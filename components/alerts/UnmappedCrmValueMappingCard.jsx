@@ -193,7 +193,7 @@ export default function UnmappedCrmValueMappingCard({
     >
       <div
         style={{
-          fontSize: "15px",
+          fontSize: "var(--pma-text-lg, 15px)",
           fontWeight: "700",
           color: "#0f172a",
           lineHeight: "1.4",
@@ -215,7 +215,7 @@ export default function UnmappedCrmValueMappingCard({
             border: "1px solid #ddd6fe",
             borderLeft: "3px solid #7c3aed",
             borderRadius: "6px",
-            fontSize: "13px",
+            fontSize: "var(--pma-text-base, 13px)",
             lineHeight: "1.5",
             color: "#4c1d95",
           }}
@@ -266,11 +266,11 @@ export default function UnmappedCrmValueMappingCard({
                   marginBottom: "10px",
                 }}
               >
-                <div style={{ fontSize: "13px", fontWeight: "700", color: "#0f172a" }}>
+                <div style={{ fontSize: "var(--pma-text-base, 13px)", fontWeight: "700", color: "#0f172a" }}>
                   {item.fieldLabel}:{" "}
                   <span style={{ color: "#6d28d9" }}>&ldquo;{item.rawCrmValue}&rdquo;</span>
                 </div>
-                <div style={{ fontSize: "12px", color: "#475569" }}>
+                <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#475569" }}>
                   Current Pulse value:{" "}
                   <strong>{item.currentPulseValue || "(blank)"}</strong>
                 </div>
@@ -284,7 +284,7 @@ export default function UnmappedCrmValueMappingCard({
                   style={{
                     padding: "6px 12px",
                     borderRadius: "6px",
-                    fontSize: "12px",
+                    fontSize: "var(--pma-text-sm, 12px)",
                     fontWeight: "600",
                     cursor: existingList.length === 0 || isSaving || disabled ? "not-allowed" : "pointer",
                     border: entry.mode === "existing" ? "1.5px solid #7c3aed" : "1px solid #cbd5e1",
@@ -302,7 +302,7 @@ export default function UnmappedCrmValueMappingCard({
                   style={{
                     padding: "6px 12px",
                     borderRadius: "6px",
-                    fontSize: "12px",
+                    fontSize: "var(--pma-text-sm, 12px)",
                     fontWeight: "600",
                     cursor: !item.canCreateNew || isSaving || disabled ? "not-allowed" : "pointer",
                     border: entry.mode === "create" ? "1.5px solid #7c3aed" : "1px solid #cbd5e1",
@@ -314,7 +314,7 @@ export default function UnmappedCrmValueMappingCard({
                   Create new {item.fieldLabel.toLowerCase()}
                 </button>
                 {!item.canCreateNew && (
-                  <span style={{ fontSize: "11px", color: "#b45309", alignSelf: "center" }}>
+                  <span style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#b45309", alignSelf: "center" }}>
                     Maximum of {item.maxCount} reached
                   </span>
                 )}
@@ -325,7 +325,7 @@ export default function UnmappedCrmValueMappingCard({
                   <label
                     style={{
                       display: "block",
-                      fontSize: "12px",
+                      fontSize: "var(--pma-text-sm, 12px)",
                       fontWeight: "600",
                       color: "#334155",
                       marginBottom: "4px",
@@ -343,7 +343,7 @@ export default function UnmappedCrmValueMappingCard({
                       borderRadius: "6px",
                       border: "1px solid #cbd5e1",
                       backgroundColor: "#ffffff",
-                      fontSize: "13px",
+                      fontSize: "var(--pma-text-input, 13px)",
                       color: "#0f172a",
                       boxSizing: "border-box",
                     }}
@@ -360,7 +360,7 @@ export default function UnmappedCrmValueMappingCard({
                   <label
                     style={{
                       display: "block",
-                      fontSize: "12px",
+                      fontSize: "var(--pma-text-sm, 12px)",
                       fontWeight: "600",
                       color: "#334155",
                       marginBottom: "4px",
@@ -384,13 +384,13 @@ export default function UnmappedCrmValueMappingCard({
                       borderRadius: "6px",
                       border: "1px solid #cbd5e1",
                       backgroundColor: "#ffffff",
-                      fontSize: "13px",
+                      fontSize: "var(--pma-text-input, 13px)",
                       color: "#0f172a",
                       boxSizing: "border-box",
                     }}
                   />
                   {item.fieldType === "productLine" ? (
-                    <div style={{ fontSize: "12px", color: "#475569", marginTop: "4px" }}>
+                    <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#475569", marginTop: "4px" }}>
                       {duplicateHit ? (
                         <span>
                           Already exists in Pulse as <strong>{duplicateHit.value}</strong> — will map to that.
@@ -404,7 +404,7 @@ export default function UnmappedCrmValueMappingCard({
                       )}
                     </div>
                   ) : (
-                    <div style={{ fontSize: "12px", color: "#475569", marginTop: "4px" }}>
+                    <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#475569", marginTop: "4px" }}>
                       {duplicateHit ? (
                         <span>
                           Already exists in Pulse as <strong>{duplicateHit.value}</strong> — will map to that.
@@ -422,7 +422,7 @@ export default function UnmappedCrmValueMappingCard({
               {canUpdateJob && (
                 <div style={{ marginTop: "10px", paddingTop: "8px", borderTop: "1px solid #e2e8f0" }}>
                   {matchesPulse ? (
-                    <div style={{ fontSize: "12px", fontWeight: "600", color: "#15803d" }}>
+                    <div style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: "600", color: "#15803d" }}>
                       Matches current Pulse value — no job update needed
                     </div>
                   ) : (
@@ -431,7 +431,7 @@ export default function UnmappedCrmValueMappingCard({
                         display: "inline-flex",
                         alignItems: "center",
                         gap: "6px",
-                        fontSize: "12px",
+                        fontSize: "var(--pma-text-sm, 12px)",
                         color: "#334155",
                         cursor: isSaving || disabled ? "not-allowed" : "pointer",
                       }}
@@ -464,7 +464,7 @@ export default function UnmappedCrmValueMappingCard({
             backgroundColor: "#fef2f2",
             border: "1px solid #fecaca",
             color: "#b91c1c",
-            fontSize: "12px",
+            fontSize: "var(--pma-text-sm, 12px)",
             fontWeight: "600",
           }}
         >
@@ -482,7 +482,7 @@ export default function UnmappedCrmValueMappingCard({
           width: "100%",
           padding: "10px 16px",
           borderRadius: "6px",
-          fontSize: "14px",
+          fontSize: "var(--pma-text-md, 14px)",
           fontWeight: "600",
           cursor: isSaving || disabled ? "not-allowed" : "pointer",
           backgroundColor: "#7c3aed",

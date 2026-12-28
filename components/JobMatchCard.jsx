@@ -435,14 +435,14 @@ export default function JobMatchCard({
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "10px" }}>
         <div style={{ flex: "1 1 200px", minWidth: 0 }}>
           <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-            <span style={{ fontSize: "16px", fontWeight: "700", color: "#0f172a", wordBreak: "break-word" }}>
+            <span style={{ fontSize: "var(--pma-text-lg, 16px)", fontWeight: "700", color: "#0f172a", wordBreak: "break-word" }}>
               {clientName} - {jobName}
             </span>
 
             {/* Retainer / Project Badge */}
             <span
               style={{
-                fontSize: "11px",
+                fontSize: "var(--pma-text-xs, 11px)",
                 fontWeight: "600",
                 background: isRetainer ? "#e0f2fe" : "#f3e8ff",
                 color: isRetainer ? "#0284c7" : "#7e22ce",
@@ -458,7 +458,7 @@ export default function JobMatchCard({
               <span
                 style={{
                   fontFamily: "monospace",
-                  fontSize: "11px",
+                  fontSize: "var(--pma-text-xs, 11px)",
                   fontWeight: "700",
                   background: "#eff6ff",
                   color: "#2563eb",
@@ -475,7 +475,7 @@ export default function JobMatchCard({
             {(!isConfirmed || infoOnly) && (
               <span
                 style={{
-                  fontSize: "11px",
+                  fontSize: "var(--pma-text-xs, 11px)",
                   fontWeight: "600",
                   background: "#fef3c7",
                   color: "#92400e",
@@ -499,7 +499,7 @@ export default function JobMatchCard({
               className="triage-btn"
               onClick={() => onViewJob(normalizedJob)}
               style={{
-                fontSize: "12px",
+                fontSize: "var(--pma-text-sm, 12px)",
                 fontWeight: "600",
                 padding: "5px 12px",
                 borderRadius: "6px",
@@ -532,7 +532,7 @@ export default function JobMatchCard({
           borderRadius: "8px",
           padding: "12px 14px",
           marginTop: "12px",
-          fontSize: "13px",
+          fontSize: "var(--pma-text-base, 13px)",
           color: "#374151"
         }}
       >
@@ -542,7 +542,7 @@ export default function JobMatchCard({
           </span>
           <strong style={{ color: "#111827" }}>
             {formatCurrency(isRetainer ? (parentRow.revenue || normalizedJob.revenue || metrics.revenue) : (normalizedJob.revenue || metrics.revenue)) || "£0.00"}
-            {isRetainer && <span style={{ fontSize: "11px", fontWeight: "normal", color: "#64748b" }}> / mo</span>}
+            {isRetainer && <span style={{ fontSize: "var(--pma-text-xs, 11px)", fontWeight: "normal", color: "#64748b" }}> / mo</span>}
           </strong>
         </div>
 
@@ -552,7 +552,7 @@ export default function JobMatchCard({
           </span>
           <strong style={{ color: "#111827" }}>
             {formatCurrency(isRetainer ? (parentRow.directCosts || normalizedJob.directCosts || metrics.directCosts) : (normalizedJob.directCosts || metrics.directCosts)) || "£0.00"}
-            {isRetainer && <span style={{ fontSize: "11px", fontWeight: "normal", color: "#64748b" }}> / mo</span>}
+            {isRetainer && <span style={{ fontSize: "var(--pma-text-xs, 11px)", fontWeight: "normal", color: "#64748b" }}> / mo</span>}
           </strong>
         </div>
 
@@ -579,7 +579,7 @@ export default function JobMatchCard({
         )}
 
         {/* Clean 1-Line Financial Progress Summary inside Grid */}
-        <div style={{ gridColumn: "1 / -1", paddingTop: "8px", borderTop: "1px solid #e2e8f0", fontSize: "12px" }}>
+        <div style={{ gridColumn: "1 / -1", paddingTop: "8px", borderTop: "1px solid #e2e8f0", fontSize: "var(--pma-text-sm, 12px)" }}>
           {mode === "invoice" ? (
             !isConfirmed ? (
               metrics.realInvoiced > 0 ? (() => {
@@ -640,7 +640,7 @@ export default function JobMatchCard({
               background: "none",
               border: "none",
               color: "#475569",
-              fontSize: "12px",
+              fontSize: "var(--pma-text-sm, 12px)",
               fontWeight: "600",
               cursor: "pointer",
               padding: "2px 0",
@@ -668,7 +668,7 @@ export default function JobMatchCard({
                       background: "#f8fafc",
                       border: "1px solid #e2e8f0",
                       borderRadius: "6px",
-                      fontSize: "12px"
+                      fontSize: "var(--pma-text-sm, 12px)"
                     }}
                   >
                     <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
@@ -679,12 +679,12 @@ export default function JobMatchCard({
                         {mode === "invoice" ? (s.ref ? `#${s.ref}` : "Placed") : (s.description || "Cost")}
                       </span>
                       {s.status && (
-                        <span style={{ fontSize: "10px", padding: "1px 6px", borderRadius: "8px", fontWeight: "600", ...pill }}>
+                        <span style={{ fontSize: "var(--pma-text-2xs, 10px)", padding: "1px 6px", borderRadius: "8px", fontWeight: "600", ...pill }}>
                           {s.status}
                         </span>
                       )}
                       {(s.sentDate || s.date) && (
-                        <span style={{ fontSize: "11px", color: "#64748b" }}>
+                        <span style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b" }}>
                           {s.sentDate || s.date}
                         </span>
                       )}
@@ -710,7 +710,7 @@ export default function JobMatchCard({
             border: "1px solid #fde68a",
             borderLeft: "3px solid #f59e0b",
             borderRadius: "6px",
-            fontSize: "13px",
+            fontSize: "var(--pma-text-base, 13px)",
             lineHeight: "1.5",
             color: "#92400e"
           }}
@@ -750,7 +750,7 @@ export default function JobMatchCard({
               border: "1px solid #15803d",
               background: "#16a34a",
               color: "#ffffff",
-              fontSize: "13px",
+              fontSize: "var(--pma-text-base, 13px)",
               fontWeight: "700",
               cursor: "pointer",
               display: "inline-flex",

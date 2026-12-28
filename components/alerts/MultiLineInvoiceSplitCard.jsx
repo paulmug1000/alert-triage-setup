@@ -997,13 +997,13 @@ export default function MultiLineInvoiceSplitCard({
       }}
     >
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "10px", flexWrap: "wrap", marginBottom: "8px" }}>
-        <div style={{ fontSize: "15px", fontWeight: "700", color: "#0f172a" }}>
+        <div style={{ fontSize: "var(--pma-text-lg, 15px)", fontWeight: "700", color: "#0f172a" }}>
           {cardTitle}
         </div>
         <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
           <span
             style={{
-              fontSize: "11px",
+              fontSize: "var(--pma-text-xs, 11px)",
               fontWeight: "600",
               padding: "3px 9px",
               borderRadius: "12px",
@@ -1020,7 +1020,7 @@ export default function MultiLineInvoiceSplitCard({
               className="triage-btn"
               onClick={onCollapse}
               style={{
-                fontSize: "12px",
+                fontSize: "var(--pma-text-sm, 12px)",
                 fontWeight: "600",
                 padding: "4px 10px",
                 borderRadius: "6px",
@@ -1036,7 +1036,7 @@ export default function MultiLineInvoiceSplitCard({
         </div>
       </div>
 
-      <div style={{ fontSize: "13px", color: "#475569", marginBottom: "12px", lineHeight: "1.5" }}>
+      <div style={{ fontSize: "var(--pma-text-base, 13px)", color: "#475569", marginBottom: "12px", lineHeight: "1.5" }}>
         {cardExplanation}
       </div>
 
@@ -1095,22 +1095,22 @@ export default function MultiLineInvoiceSplitCard({
                     style={{ marginTop: "3px", cursor: isPlaced ? "default" : "pointer", accentColor: "#0284c7" }}
                   />
                   <div style={{ minWidth: 0, flex: 1 }}>
-                    <div style={{ fontSize: "13px", fontWeight: "600", color: "#0f172a", wordBreak: "break-word", whiteSpace: "pre-line" }}>
+                    <div style={{ fontSize: "var(--pma-text-base, 13px)", fontWeight: "600", color: "#0f172a", wordBreak: "break-word", whiteSpace: "pre-line" }}>
                       {line.description || `Line ${lIdx + 1}`}
                     </div>
                     <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap", marginTop: "4px" }}>
                       {line.isRecharged && (
-                        <span style={{ fontSize: "11px", fontWeight: "600", padding: "1px 7px", borderRadius: "10px", background: "#dbeafe", color: "#1d4ed8" }}>
+                        <span style={{ fontSize: "var(--pma-text-xs, 11px)", fontWeight: "600", padding: "1px 7px", borderRadius: "10px", background: "#dbeafe", color: "#1d4ed8" }}>
                           Recharged expense
                         </span>
                       )}
                       {(line.accountCode || line.accountName) && (
-                        <span style={{ fontSize: "11px", color: "#64748b" }}>
+                        <span style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b" }}>
                           {line.accountCode ? `${line.accountCode} · ` : ""}{line.accountName}
                         </span>
                       )}
                       {isPlaced && (
-                        <span style={{ fontSize: "11px", fontWeight: "600", padding: "1px 7px", borderRadius: "10px", background: "#dcfce7", color: "#166534" }}>
+                        <span style={{ fontSize: "var(--pma-text-xs, 11px)", fontWeight: "600", padding: "1px 7px", borderRadius: "10px", background: "#dcfce7", color: "#166534" }}>
                           Placed
                         </span>
                       )}
@@ -1121,19 +1121,19 @@ export default function MultiLineInvoiceSplitCard({
                       <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap", marginTop: "8px" }}>
                         {cfg.kind === "existing_job" && (
                           <>
-                            <span style={{ fontSize: "12px", fontWeight: "700", color: "#0369a1", background: "#e0f2fe", padding: "2px 8px", borderRadius: "6px" }}>
+                            <span style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: "700", color: "#0369a1", background: "#e0f2fe", padding: "2px 8px", borderRadius: "6px" }}>
                               {cleanUserFacingText(cfg.jobName || "Confirmed job")}
                             </span>
                             {cfg.projectCode && (
-                              <span style={{ fontSize: "11px", fontWeight: "600", padding: "1px 6px", borderRadius: "4px", background: "#f1f5f9", color: "#334155" }}>
+                              <span style={{ fontSize: "var(--pma-text-xs, 11px)", fontWeight: "600", padding: "1px 6px", borderRadius: "4px", background: "#f1f5f9", color: "#334155" }}>
                                 {cfg.projectCode}
                               </span>
                             )}
-                            <span style={{ fontSize: "11px", color: line.isAutoSuggestion ? "#0284c7" : "#475569" }}>
+                            <span style={{ fontSize: "var(--pma-text-xs, 11px)", color: line.isAutoSuggestion ? "#0284c7" : "#475569" }}>
                               {line.isAutoSuggestion ? "Suggested match" : "Selected job"}
                             </span>
                             {isAdmin && cfg.jobRow && (
-                              <span style={{ fontSize: "11px", color: "#64748b" }}>
+                              <span style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b" }}>
                                 Row {cfg.jobRow}
                               </span>
                             )}
@@ -1141,7 +1141,7 @@ export default function MultiLineInvoiceSplitCard({
                               const netFee = round2(parseAmt(line.amount) - (line.isRecharged ? parseAmt(line.amount) : 0));
                               if (Math.abs(netFee - cfg.expectedSlotFee) <= 0.01) return null;
                               return (
-                                <div style={{ width: "100%", marginTop: "4px", padding: "5px 8px", borderRadius: "5px", background: "#eff6ff", border: "1px solid #bfdbfe", color: "#1e40af", fontSize: "11px" }}>
+                                <div style={{ width: "100%", marginTop: "4px", padding: "5px 8px", borderRadius: "5px", background: "#eff6ff", border: "1px solid #bfdbfe", color: "#1e40af", fontSize: "var(--pma-text-xs, 11px)" }}>
                                   {`Differs from expected period fee (${formatSignedGbp(cfg.expectedSlotFee, { useCommas: true })}) — click Configure to choose how to handle the difference, or Apply to update this period only.`}
                                 </div>
                               );
@@ -1160,7 +1160,7 @@ export default function MultiLineInvoiceSplitCard({
                               if (!showNotice) return null;
                               const choice = cfg.autoOverrunChoice || "increase_revenue";
                               return (
-                                <div style={{ width: "100%", marginTop: "4px", padding: "6px 9px", borderRadius: "5px", background: "#eff6ff", border: "1px solid #bfdbfe", color: "#1e3a8a", fontSize: "11px", display: "flex", flexDirection: "column", gap: "4px" }}>
+                                <div style={{ width: "100%", marginTop: "4px", padding: "6px 9px", borderRadius: "5px", background: "#eff6ff", border: "1px solid #bfdbfe", color: "#1e3a8a", fontSize: "var(--pma-text-xs, 11px)", display: "flex", flexDirection: "column", gap: "4px" }}>
                                   <div style={{ fontWeight: 600 }}>
                                     {`Projected total invoiced (${formatSignedGbp(projectedOnJob, { useCommas: true })}) exceeds job revenue (${formatSignedGbp(cfg.jobRevenue, { useCommas: true })})`}
                                   </div>
@@ -1203,16 +1203,16 @@ export default function MultiLineInvoiceSplitCard({
                         )}
                         {cfg.kind === "promote_pipeline" && (
                           <>
-                            <span style={{ fontSize: "12px", fontWeight: "700", color: "#92400e", background: "#fef3c7", border: "1px solid #fcd34d", padding: "2px 8px", borderRadius: "6px" }}>
+                            <span style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: "700", color: "#92400e", background: "#fef3c7", border: "1px solid #fcd34d", padding: "2px 8px", borderRadius: "6px" }}>
                               Confirm from pipeline: {cleanUserFacingText(cfg.jobName)}
                             </span>
                             {cfg.projectCode && (
-                              <span style={{ fontSize: "11px", fontWeight: "600", padding: "1px 6px", borderRadius: "4px", background: "#f1f5f9", color: "#334155" }}>
+                              <span style={{ fontSize: "var(--pma-text-xs, 11px)", fontWeight: "600", padding: "1px 6px", borderRadius: "4px", background: "#f1f5f9", color: "#334155" }}>
                                 {cfg.projectCode}
                               </span>
                             )}
                             {cfg.crmOverride && (
-                              <span style={{ fontSize: "11px", fontWeight: "600", padding: "1px 6px", borderRadius: "10px", background: "#fee2e2", color: "#991b1b" }}>
+                              <span style={{ fontSize: "var(--pma-text-xs, 11px)", fontWeight: "600", padding: "1px 6px", borderRadius: "10px", background: "#fee2e2", color: "#991b1b" }}>
                                 CRM override
                               </span>
                             )}
@@ -1220,15 +1220,15 @@ export default function MultiLineInvoiceSplitCard({
                         )}
                         {cfg.kind === "new_job" && cfg.draft && (
                           <>
-                            <span style={{ fontSize: "12px", fontWeight: "700", color: "#1d4ed8", background: "#dbeafe", padding: "2px 8px", borderRadius: "6px" }}>
+                            <span style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: "700", color: "#1d4ed8", background: "#dbeafe", padding: "2px 8px", borderRadius: "6px" }}>
                               New job: {cfg.draft.jobName}
                             </span>
                             {cfg.draft.projectCode && (
-                              <span style={{ fontSize: "11px", fontWeight: "600", padding: "1px 6px", borderRadius: "4px", background: "#f1f5f9", color: "#334155" }}>
+                              <span style={{ fontSize: "var(--pma-text-xs, 11px)", fontWeight: "600", padding: "1px 6px", borderRadius: "4px", background: "#f1f5f9", color: "#334155" }}>
                                 {cfg.draft.projectCode}
                               </span>
                             )}
-                            <span style={{ fontSize: "11px", color: "#475569" }}>
+                            <span style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#475569" }}>
                               {cfg.draft.projectType || "Project"}
                             </span>
                           </>
@@ -1239,7 +1239,7 @@ export default function MultiLineInvoiceSplitCard({
                     {/* Pipeline hint when unassigned */}
                     {!isPlaced && !cfg && (line.pipelineHint || line.pipelineJob) && (
                       <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap", marginTop: "8px" }}>
-                        <span style={{ fontSize: "11.5px", fontWeight: "600", padding: "2px 8px", borderRadius: "6px", background: "#fef3c7", color: "#92400e", border: "1px solid #fde68a" }}>
+                        <span style={{ fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: "600", padding: "2px 8px", borderRadius: "6px", background: "#fef3c7", color: "#92400e", border: "1px solid #fde68a" }}>
                           {line.pipelineJob?.jobName
                             ? `In pipeline: ${cleanUserFacingText(line.pipelineJob.jobName)}`
                             : cleanUserFacingText(line.pipelineHint)}
@@ -1259,7 +1259,7 @@ export default function MultiLineInvoiceSplitCard({
                                 disabled={isAccepting || isResolvingPipe}
                                 onClick={() => handlePipelineQuickAssignClick(lIdx)}
                                 style={{
-                                  fontSize: "12px",
+                                  fontSize: "var(--pma-text-sm, 12px)",
                                   fontWeight: "600",
                                   padding: "4px 10px",
                                   borderRadius: "6px",
@@ -1281,7 +1281,7 @@ export default function MultiLineInvoiceSplitCard({
                               disabled={isAccepting}
                               onClick={() => setExploreState({ lineIdx: lIdx, initialTab: "Confirmed", initialSearchQuery: "" })}
                               style={{
-                                fontSize: "12px",
+                                fontSize: "var(--pma-text-sm, 12px)",
                                 fontWeight: "600",
                                 padding: "4px 10px",
                                 borderRadius: "6px",
@@ -1299,7 +1299,7 @@ export default function MultiLineInvoiceSplitCard({
                               disabled={isAccepting}
                               onClick={() => openNewJobModalForLine(lIdx)}
                               style={{
-                                fontSize: "12px",
+                                fontSize: "var(--pma-text-sm, 12px)",
                                 fontWeight: "600",
                                 padding: "4px 10px",
                                 borderRadius: "6px",
@@ -1321,7 +1321,7 @@ export default function MultiLineInvoiceSplitCard({
                                 disabled={isAccepting || configuringLineIdx === lIdx}
                                 onClick={() => handleConfigureExistingOrPipelineLine(lIdx)}
                                 style={{
-                                  fontSize: "11.5px",
+                                  fontSize: "var(--pma-text-xs, 11.5px)",
                                   fontWeight: "600",
                                   padding: "4px 9px",
                                   borderRadius: "6px",
@@ -1352,7 +1352,7 @@ export default function MultiLineInvoiceSplitCard({
                                   })
                                 }
                                 style={{
-                                  fontSize: "11.5px",
+                                  fontSize: "var(--pma-text-xs, 11.5px)",
                                   fontWeight: "600",
                                   padding: "4px 9px",
                                   borderRadius: "6px",
@@ -1372,7 +1372,7 @@ export default function MultiLineInvoiceSplitCard({
                                 disabled={isAccepting}
                                 onClick={() => openNewJobModalForLine(lIdx, line.jobKey)}
                                 style={{
-                                  fontSize: "11.5px",
+                                  fontSize: "var(--pma-text-xs, 11.5px)",
                                   fontWeight: "600",
                                   padding: "4px 9px",
                                   borderRadius: "6px",
@@ -1391,7 +1391,7 @@ export default function MultiLineInvoiceSplitCard({
                                 disabled={isAccepting}
                                 onClick={() => openNewJobModalForLine(lIdx)}
                                 style={{
-                                  fontSize: "11.5px",
+                                  fontSize: "var(--pma-text-xs, 11.5px)",
                                   fontWeight: "600",
                                   padding: "4px 9px",
                                   borderRadius: "6px",
@@ -1410,7 +1410,7 @@ export default function MultiLineInvoiceSplitCard({
                               disabled={isAccepting}
                               onClick={() => setExploreState({ lineIdx: lIdx, initialTab: "Confirmed", initialSearchQuery: "" })}
                               style={{
-                                fontSize: "11.5px",
+                                fontSize: "var(--pma-text-xs, 11.5px)",
                                 fontWeight: "600",
                                 padding: "4px 9px",
                                 borderRadius: "6px",
@@ -1443,7 +1443,7 @@ export default function MultiLineInvoiceSplitCard({
                                   });
                                 }}
                                 style={{
-                                  fontSize: "11.5px",
+                                  fontSize: "var(--pma-text-xs, 11.5px)",
                                   fontWeight: "600",
                                   padding: "4px 9px",
                                   borderRadius: "6px",
@@ -1476,7 +1476,7 @@ export default function MultiLineInvoiceSplitCard({
                                 setJobConfigsByKey((prev) => syncUneditedNewJobRevenue(nextLines, prev));
                               }}
                               style={{
-                                fontSize: "11.5px",
+                                fontSize: "var(--pma-text-xs, 11.5px)",
                                 fontWeight: "600",
                                 padding: "4px 9px",
                                 borderRadius: "6px",
@@ -1507,7 +1507,7 @@ export default function MultiLineInvoiceSplitCard({
                       padding: "4px 8px",
                     }}
                   >
-                    <span style={{ fontSize: "12px", color: "#64748b", marginRight: "4px" }}>£</span>
+                    <span style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748b", marginRight: "4px" }}>£</span>
                     <input
                       type="number"
                       step="0.01"
@@ -1525,7 +1525,7 @@ export default function MultiLineInvoiceSplitCard({
                         width: "88px",
                         border: "none",
                         outline: "none",
-                        fontSize: "13px",
+                        fontSize: "var(--pma-text-input, 13px)",
                         fontWeight: "600",
                         color: "#0f172a",
                         background: "transparent",
@@ -1540,20 +1540,20 @@ export default function MultiLineInvoiceSplitCard({
       </div>
 
       {cardError && (
-        <div style={{ marginBottom: "12px", padding: "8px 12px", background: "#fef2f2", border: "1px solid #fecaca", borderRadius: "6px", color: "#b91c1c", fontSize: "12.5px" }}>
+        <div style={{ marginBottom: "12px", padding: "8px 12px", background: "#fef2f2", border: "1px solid #fecaca", borderRadius: "6px", color: "#b91c1c", fontSize: "var(--pma-text-sm, 12.5px)" }}>
           {cardError}
         </div>
       )}
 
       {aggregatedSummary.exceedsMaxTargets && (
-        <div style={{ marginBottom: "12px", padding: "8px 12px", background: "#fef2f2", border: "1px solid #fecaca", borderRadius: "6px", color: "#b91c1c", fontSize: "12.5px" }}>
+        <div style={{ marginBottom: "12px", padding: "8px 12px", background: "#fef2f2", border: "1px solid #fecaca", borderRadius: "6px", color: "#b91c1c", fontSize: "var(--pma-text-sm, 12.5px)" }}>
           Split invoice placement is limited to 25 job allocations per request. Please split into two batches.
         </div>
       )}
 
       {/* Footer summary & submit */}
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "12px", flexWrap: "wrap", paddingTop: "10px", borderTop: "1px solid #e2e8f0" }}>
-        <div style={{ fontSize: "13px", fontWeight: "600", color: aggregatedSummary.exceedsTotal ? "#b91c1c" : "#334155" }}>
+        <div style={{ fontSize: "var(--pma-text-base, 13px)", fontWeight: "600", color: aggregatedSummary.exceedsTotal ? "#b91c1c" : "#334155" }}>
           Selected total: {formatSignedGbp(aggregatedSummary.selectedTotal, { useCommas: false })}
           {Math.abs(invoiceTotalNum) > 0.005 ? ` of ${formatSignedGbp(invoiceTotalNum, { useCommas: false })}` : ""}
           {Math.abs(alreadyPlacedTotal) > 0.005 ? ` (${formatSignedGbp(alreadyPlacedTotal, { useCommas: false })} already placed)` : ""}
@@ -1573,7 +1573,7 @@ export default function MultiLineInvoiceSplitCard({
           style={{
             padding: "9px 16px",
             borderRadius: "6px",
-            fontSize: "13px",
+            fontSize: "var(--pma-text-base, 13px)",
             fontWeight: "600",
             border: "1px solid #0369a1",
             backgroundColor: "#0284c7",

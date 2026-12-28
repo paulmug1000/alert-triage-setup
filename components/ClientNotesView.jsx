@@ -177,10 +177,10 @@ export default function ClientNotesView({
         }}
       >
         <div>
-          <h1 style={{ margin: "0 0 4px 0", fontSize: "20px", fontWeight: 700, color: "#0F172A" }}>
+          <h1 style={{ margin: "0 0 4px 0", fontSize: "var(--pma-text-title, 20px)", fontWeight: 700, color: "#0F172A" }}>
             Client notes{managedClient ? ` — ${managedClient.clientName}` : ""}
           </h1>
-          <p style={{ margin: 0, fontSize: "13px", color: "#64748B" }}>
+          <p style={{ margin: 0, fontSize: "var(--pma-text-base, 13px)", color: "#64748B" }}>
             Notes and manager notifications sent by clients in Pulse
           </p>
         </div>
@@ -192,7 +192,7 @@ export default function ClientNotesView({
               onClick={onClearManagedClient}
               style={{
                 padding: "6px 12px",
-                fontSize: "12px",
+                fontSize: "var(--pma-text-sm, 12px)",
                 fontWeight: 600,
                 background: "#fef2f2",
                 color: "#dc2626",
@@ -210,7 +210,7 @@ export default function ClientNotesView({
             disabled={loading}
             style={{
               padding: "6px 14px",
-              fontSize: "12.5px",
+              fontSize: "var(--pma-text-sm, 12.5px)",
               fontWeight: 600,
               background: "#ffffff",
               color: "#0047AB",
@@ -261,7 +261,7 @@ export default function ClientNotesView({
                   border: `1px solid ${active ? "#0047AB" : "#cbd5e1"}`,
                   background: active ? "#0047AB" : "#ffffff",
                   color: active ? "#ffffff" : "#334155",
-                  fontSize: "12.5px",
+                  fontSize: "var(--pma-text-sm, 12.5px)",
                   fontWeight: active ? 700 : 600,
                   cursor: "pointer",
                   display: "inline-flex",
@@ -275,7 +275,7 @@ export default function ClientNotesView({
                   style={{
                     padding: "1px 6px",
                     borderRadius: "999px",
-                    fontSize: "11px",
+                    fontSize: "var(--pma-text-xs, 11px)",
                     background: active ? "rgba(255,255,255,0.22)" : "#f1f5f9",
                     color: active ? "#ffffff" : "#475569",
                   }}
@@ -294,7 +294,7 @@ export default function ClientNotesView({
               onChange={(e) => setSelectedClientFilter(e.target.value)}
               style={{
                 padding: "6px 10px",
-                fontSize: "12.5px",
+                fontSize: "var(--pma-text-sm, 12.5px)",
                 borderRadius: "6px",
                 border: "1px solid #cbd5e1",
                 background: "#ffffff",
@@ -320,7 +320,7 @@ export default function ClientNotesView({
             showClearButton
             style={{
               padding: "6px 10px",
-              fontSize: "12.5px",
+              fontSize: "var(--pma-text-sm, 12.5px)",
               borderRadius: "6px",
               border: "1px solid #cbd5e1",
               width: "240px",
@@ -339,7 +339,7 @@ export default function ClientNotesView({
             background: "#fef2f2",
             border: "1px solid #fecaca",
             color: "#991b1b",
-            fontSize: "13px",
+            fontSize: "var(--pma-text-base, 13px)",
           }}
         >
           {error}
@@ -350,7 +350,7 @@ export default function ClientNotesView({
       {loading && notes.length === 0 ? (
         <div style={{ padding: "3rem", textAlign: "center", color: "#64748b" }}>
           <Spinner size={24} color="#0047AB" />
-          <div style={{ marginTop: "8px", fontSize: "13px" }}>Loading client notes...</div>
+          <div style={{ marginTop: "8px", fontSize: "var(--pma-text-base, 13px)" }}>Loading client notes...</div>
         </div>
       ) : notes.length === 0 ? (
         <div
@@ -361,7 +361,7 @@ export default function ClientNotesView({
             padding: "3rem 1.5rem",
             textAlign: "center",
             color: "#64748b",
-            fontSize: "13.5px",
+            fontSize: "var(--pma-text-base, 13.5px)",
           }}
         >
           No {statusFilter === "all" ? "" : `${statusFilter} `}client notes found.
@@ -400,7 +400,7 @@ export default function ClientNotesView({
                   <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
                     <span
                       style={{
-                        fontSize: "12px",
+                        fontSize: "var(--pma-text-sm, 12px)",
                         fontWeight: 700,
                         padding: "2px 9px",
                         borderRadius: "6px",
@@ -412,7 +412,7 @@ export default function ClientNotesView({
                     </span>
                     <span
                       style={{
-                        fontSize: "11.5px",
+                        fontSize: "var(--pma-text-xs, 11.5px)",
                         fontWeight: 700,
                         padding: "2px 8px",
                         borderRadius: "6px",
@@ -423,7 +423,7 @@ export default function ClientNotesView({
                     >
                       {getEntityTypeDisplayLabel(note.entityType)}
                     </span>
-                    <span style={{ fontSize: "13.5px", fontWeight: 700, color: "#0f172a" }}>
+                    <span style={{ fontSize: "var(--pma-text-base, 13.5px)", fontWeight: 700, color: "#0f172a" }}>
                       {note.entityLabel}
                     </span>
                   </div>
@@ -431,7 +431,7 @@ export default function ClientNotesView({
                   <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
                     <span
                       style={{
-                        fontSize: "11px",
+                        fontSize: "var(--pma-text-xs, 11px)",
                         fontWeight: 700,
                         padding: "2px 9px",
                         borderRadius: "999px",
@@ -447,7 +447,7 @@ export default function ClientNotesView({
                       target="_blank"
                       rel="noopener noreferrer"
                       style={{
-                        fontSize: "12px",
+                        fontSize: "var(--pma-text-sm, 12px)",
                         fontWeight: 600,
                         color: "#0047AB",
                         textDecoration: "none",
@@ -463,7 +463,7 @@ export default function ClientNotesView({
                 </div>
 
                 {/* Author + Timestamp */}
-                <div style={{ fontSize: "12px", color: "#64748b", marginBottom: "8px" }}>
+                <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748b", marginBottom: "8px" }}>
                   From <strong style={{ color: "#334155" }}>{note.authorName || note.authorEmail}</strong> ·{" "}
                   {formatUkDateTime(note.createdAt)}
                   {note.resolvedAt && note.status === "resolved" && (
@@ -480,7 +480,7 @@ export default function ClientNotesView({
                     border: "1px solid #e2e8f0",
                     borderRadius: "8px",
                     padding: "11px 13px",
-                    fontSize: "13.5px",
+                    fontSize: "var(--pma-text-base, 13.5px)",
                     lineHeight: 1.5,
                     color: "#0f172a",
                     whiteSpace: "pre-wrap",
@@ -513,14 +513,14 @@ export default function ClientNotesView({
                           padding: "8px 11px",
                         }}
                       >
-                        <div style={{ fontSize: "11.5px", fontWeight: 700, color: rep.isStaffReply ? "#0047AB" : "#334155", marginBottom: "2px" }}>
+                        <div style={{ fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: 700, color: rep.isStaffReply ? "#0047AB" : "#334155", marginBottom: "2px" }}>
                           {rep.authorName || rep.authorEmail}
                           {rep.isStaffReply ? " (Client manager)" : ""}
                           <span style={{ fontWeight: 400, color: "#94a3b8", marginLeft: "6px" }}>
                             {formatUkDateTime(rep.createdAt)}
                           </span>
                         </div>
-                        <div style={{ fontSize: "13px", color: "#1e293b", whiteSpace: "pre-wrap" }}>{rep.body}</div>
+                        <div style={{ fontSize: "var(--pma-text-base, 13px)", color: "#1e293b", whiteSpace: "pre-wrap" }}>{rep.body}</div>
                       </div>
                     ))}
                   </div>
@@ -544,7 +544,7 @@ export default function ClientNotesView({
                     style={{
                       flex: "1 1 280px",
                       padding: "8px 10px",
-                      fontSize: "13px",
+                      fontSize: "var(--pma-text-input, 13px)",
                       borderRadius: "7px",
                       border: "1px solid #cbd5e1",
                       fontFamily: "inherit",
@@ -559,7 +559,7 @@ export default function ClientNotesView({
                       onClick={() => handleSendReply(note.id)}
                       style={{
                         padding: "8px 14px",
-                        fontSize: "12.5px",
+                        fontSize: "var(--pma-text-sm, 12.5px)",
                         fontWeight: 700,
                         background: "#0047AB",
                         color: "#ffffff",
@@ -585,7 +585,7 @@ export default function ClientNotesView({
                       onClick={() => handleToggleStatus(note)}
                       style={{
                         padding: "8px 12px",
-                        fontSize: "12.5px",
+                        fontSize: "var(--pma-text-sm, 12.5px)",
                         fontWeight: 600,
                         background: note.status === "resolved" ? "#f1f5f9" : "#f0fdf4",
                         color: note.status === "resolved" ? "#475569" : "#15803d",

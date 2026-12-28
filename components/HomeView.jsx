@@ -380,7 +380,7 @@ export default function HomeView({
                   borderRadius: "50%",
                   background: isTestOnlyBanner ? "#4F46E5" : "#DC2626",
                   color: "#FFFFFF",
-                  fontSize: "14px",
+                  fontSize: "var(--pma-text-md, 14px)",
                   fontWeight: "800",
                   flexShrink: 0,
                 }}
@@ -388,7 +388,7 @@ export default function HomeView({
                 {isTestOnlyBanner ? "T" : "!"}
               </span>
               <div>
-                <h2 style={{ margin: 0, fontSize: "15.5px", fontWeight: "700", color: isTestOnlyBanner ? "#312E81" : "#991B1B" }}>
+                <h2 style={{ margin: 0, fontSize: "var(--pma-text-lg, 15.5px)", fontWeight: "700", color: isTestOnlyBanner ? "#312E81" : "#991B1B" }}>
                   {isTestOnlyBanner
                     ? (adminSystemIssues.length === 1
                         ? (testBannerClientLabel === "APPTEST"
@@ -399,7 +399,7 @@ export default function HomeView({
                         ? "System health issue needs attention"
                         : `${adminSystemIssues.length} system health issues need attention`)}
                 </h2>
-                <p style={{ margin: "2px 0 0 0", fontSize: "12.5px", color: isTestOnlyBanner ? "#3730A3" : "#7F1D1D" }}>
+                <p style={{ margin: "2px 0 0 0", fontSize: "var(--pma-text-sm, 12.5px)", color: isTestOnlyBanner ? "#3730A3" : "#7F1D1D" }}>
                   {isTestOnlyBanner
                     ? "All live production clients are healthy. An automated check flagged a warning on the test client."
                     : "Automated system checks detected a pipeline interruption, overdue task, or server error."}
@@ -421,7 +421,7 @@ export default function HomeView({
                     border: `1px solid ${isTestOnlyBanner ? "#4338CA" : "#B91C1C"}`,
                     borderRadius: "6px",
                     padding: "7px 12px",
-                    fontSize: "12.5px",
+                    fontSize: "var(--pma-text-sm, 12.5px)",
                     fontWeight: "600",
                     cursor: rerunningHealthChecks || checkingSystemHealth ? "wait" : "pointer",
                     opacity: rerunningHealthChecks || checkingSystemHealth ? 0.75 : 1,
@@ -447,7 +447,7 @@ export default function HomeView({
                     border: `1px solid ${isTestOnlyBanner ? "#A5B4FC" : "#FCA5A5"}`,
                     borderRadius: "6px",
                     padding: "7px 12px",
-                    fontSize: "12.5px",
+                    fontSize: "var(--pma-text-sm, 12.5px)",
                     fontWeight: "600",
                     cursor: checkingSystemHealth || rerunningHealthChecks ? "wait" : "pointer",
                     opacity: checkingSystemHealth || rerunningHealthChecks ? 0.75 : 1,
@@ -487,7 +487,7 @@ export default function HomeView({
                       border: `1px solid ${isTestIssue ? "#C7D2FE" : isCritical ? "#FCA5A5" : "#FCD34D"}`,
                       borderRadius: "10px",
                       padding: "2px 8px",
-                      fontSize: "11px",
+                      fontSize: "var(--pma-text-xs, 11px)",
                       fontWeight: "700",
                       whiteSpace: "nowrap",
                       marginTop: "1px",
@@ -495,7 +495,7 @@ export default function HomeView({
                   >
                     {isTestIssue ? "Test client" : isCritical ? "Critical" : "Warning"}
                   </span>
-                  <div style={{ fontSize: "13px", lineHeight: "1.45", color: "#1E293B", flex: 1, minWidth: 0 }}>
+                  <div style={{ fontSize: "var(--pma-text-base, 13px)", lineHeight: "1.45", color: "#1E293B", flex: 1, minWidth: 0 }}>
                     <div style={{ fontWeight: "700", color: "#0F172A" }}>{iss.title}</div>
                     <div style={{ color: "#475569", marginTop: "2px" }}>{iss.detail}</div>
                   </div>
@@ -511,7 +511,7 @@ export default function HomeView({
                         border: "1px solid #FCA5A5",
                         borderRadius: "6px",
                         padding: "5px 10px",
-                        fontSize: "12px",
+                        fontSize: "var(--pma-text-sm, 12px)",
                         fontWeight: "600",
                         cursor: clearingUiClientCrashes ? "wait" : "pointer",
                         whiteSpace: "nowrap",
@@ -533,7 +533,7 @@ export default function HomeView({
                         border: "1px solid #FCA5A5",
                         borderRadius: "6px",
                         padding: "5px 10px",
-                        fontSize: "12px",
+                        fontSize: "var(--pma-text-sm, 12px)",
                         fontWeight: "600",
                         cursor: clearingApi500Errors ? "wait" : "pointer",
                         whiteSpace: "nowrap",
@@ -574,10 +574,10 @@ export default function HomeView({
           }}
         >
           <div>
-            <h1 style={{ margin: "0 0 4px 0", fontSize: "20px", fontWeight: "700", color: "#0F172A" }}>
+            <h1 style={{ margin: "0 0 4px 0", fontSize: "var(--pma-text-title, 20px)", fontWeight: "700", color: "#0F172A" }}>
               Home{managedClient ? ` — ${managedClient.clientName}` : ""}
             </h1>
-            <p style={{ margin: 0, fontSize: "13px", color: "#64748B" }}>
+            <p style={{ margin: 0, fontSize: "var(--pma-text-base, 13px)", color: "#64748B" }}>
               {managedClient
                 ? `Overview of alerts, tasks, and integrations for ${managedClient.clientName}`
                 : "Overview of alerts, tasks, setup status and integrations"}
@@ -630,7 +630,7 @@ export default function HomeView({
                         border: `1px solid ${ctrl.enabled ? "#E2E8F0" : "#FCD34D"}`,
                       }}
                     >
-                      <span style={{ fontSize: "13px", fontWeight: "600", color: "#0F172A", whiteSpace: "nowrap" }}>
+                      <span style={{ fontSize: "var(--pma-text-base, 13px)", fontWeight: "600", color: "#0F172A", whiteSpace: "nowrap" }}>
                         {ctrl.label}
                       </span>
                       <button
@@ -673,7 +673,7 @@ export default function HomeView({
                       ) : (
                         <span
                           style={{
-                            fontSize: "11.5px",
+                            fontSize: "var(--pma-text-xs, 11.5px)",
                             fontWeight: "700",
                             padding: "2px 7px",
                             borderRadius: "10px",
@@ -691,7 +691,7 @@ export default function HomeView({
                 })}
               </div>
               {executionControlsError && (
-                <div style={{ fontSize: "12px", color: "#DC2626", fontWeight: "600" }}>
+                <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#DC2626", fontWeight: "600" }}>
                   {executionControlsError}
                 </div>
               )}
@@ -708,7 +708,7 @@ export default function HomeView({
               borderLeft: "4px solid #D97706",
               borderRadius: "8px",
               padding: "10px 14px",
-              fontSize: "12.5px",
+              fontSize: "var(--pma-text-sm, 12.5px)",
               fontWeight: "500",
               color: "#92400E",
             }}
@@ -740,7 +740,7 @@ export default function HomeView({
         >
           <div>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "12px" }}>
-              <span style={{ fontSize: "12px", fontWeight: "700", textTransform: "uppercase", letterSpacing: "0.6px", color: "#64748B" }}>
+              <span style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: "700", textTransform: "uppercase", letterSpacing: "0.6px", color: "#64748B" }}>
                 Alerts needing processing
               </span>
               {!triageComplete ? (
@@ -756,7 +756,7 @@ export default function HomeView({
                     borderRadius: "50%",
                     background: totalAlertsCount > 0 ? "rgba(239, 68, 68, 0.12)" : "rgba(34, 197, 94, 0.12)",
                     color: totalAlertsCount > 0 ? "#DC2626" : "#16A34A",
-                    fontSize: "14px",
+                    fontSize: "var(--pma-text-md, 14px)",
                     fontWeight: "700",
                   }}
                 >
@@ -769,7 +769,7 @@ export default function HomeView({
               {!triageComplete ? (
                 <div style={{ display: "flex", alignItems: "baseline", gap: "10px", padding: "2px 0" }}>
                   <Skeleton width="48px" height="34px" borderRadius="6px" />
-                  <span style={{ fontSize: "14px", color: "#64748B", fontWeight: "500" }}>
+                  <span style={{ fontSize: "var(--pma-text-md, 14px)", color: "#64748B", fontWeight: "500" }}>
                     total alerts
                   </span>
                 </div>
@@ -778,14 +778,14 @@ export default function HomeView({
                   <span style={{ fontSize: "36px", fontWeight: "800", color: totalAlertsCount > 0 ? "#DC2626" : "#0F172A", lineHeight: 1 }}>
                     {totalAlertsCount}
                   </span>
-                  <span style={{ fontSize: "14px", color: "#64748B", fontWeight: "500", display: "inline-flex", alignItems: "center", gap: "6px" }}>
+                  <span style={{ fontSize: "var(--pma-text-md, 14px)", color: "#64748B", fontWeight: "500", display: "inline-flex", alignItems: "center", gap: "6px" }}>
                     total {totalAlertsCount === 1 ? "alert" : "alerts"}
                   </span>
                 </>
               )}
             </div>
 
-            <p style={{ margin: "0 0 16px 0", fontSize: "13px", color: "#64748B", lineHeight: "1.4" }}>
+            <p style={{ margin: "0 0 16px 0", fontSize: "var(--pma-text-base, 13px)", color: "#64748B", lineHeight: "1.4" }}>
               {!triageComplete
                 ? (managedClient?.clientName
                   ? `Active discrepancies and proactive alerts for ${managedClient.clientName}.`
@@ -815,7 +815,7 @@ export default function HomeView({
               border: "none",
               borderRadius: "8px",
               padding: "10px 16px",
-              fontSize: "13.5px",
+              fontSize: "var(--pma-text-base, 13.5px)",
               fontWeight: "600",
               cursor: "pointer",
               display: "inline-flex",
@@ -828,7 +828,7 @@ export default function HomeView({
             }}
           >
             <span>Go to alerts</span>
-            <span style={{ fontSize: "14px" }}>→</span>
+            <span style={{ fontSize: "var(--pma-text-md, 14px)" }}>→</span>
           </a>
           {typeof snoozedAlertCount === "number" && snoozedAlertCount > 0 && (
             <div style={{ marginTop: "8px", textAlign: "center" }}>
@@ -849,7 +849,7 @@ export default function HomeView({
                   background: "#FEF3C7",
                   color: "#92400E",
                   border: "1px solid #FCD34D",
-                  fontSize: "12px",
+                  fontSize: "var(--pma-text-sm, 12px)",
                   fontWeight: "600",
                   textDecoration: "none",
                 }}
@@ -877,7 +877,7 @@ export default function HomeView({
         >
           <div>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "12px" }}>
-              <span style={{ fontSize: "12px", fontWeight: "700", textTransform: "uppercase", letterSpacing: "0.6px", color: "#64748B" }}>
+              <span style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: "700", textTransform: "uppercase", letterSpacing: "0.6px", color: "#64748B" }}>
                 Client notes
               </span>
               <span
@@ -890,7 +890,7 @@ export default function HomeView({
                   borderRadius: "50%",
                   background: notesCount > 0 ? "rgba(0, 71, 171, 0.12)" : "rgba(34, 197, 94, 0.12)",
                   color: notesCount > 0 ? "#0047AB" : "#16A34A",
-                  fontSize: "14px",
+                  fontSize: "var(--pma-text-md, 14px)",
                   fontWeight: "700",
                 }}
               >
@@ -906,12 +906,12 @@ export default function HomeView({
               <span style={{ fontSize: "36px", fontWeight: "800", color: notesCount > 0 ? "#0047AB" : "#0F172A", lineHeight: 1 }}>
                 {notesCount}
               </span>
-              <span style={{ fontSize: "14px", color: "#64748B", fontWeight: "500" }}>
+              <span style={{ fontSize: "var(--pma-text-md, 14px)", color: "#64748B", fontWeight: "500" }}>
                 open {notesCount === 1 ? "note" : "notes"}
               </span>
             </div>
 
-            <p style={{ margin: "0 0 16px 0", fontSize: "13px", color: "#64748B", lineHeight: "1.4" }}>
+            <p style={{ margin: "0 0 16px 0", fontSize: "var(--pma-text-base, 13px)", color: "#64748B", lineHeight: "1.4" }}>
               {notesCount === 0
                 ? "No client notes awaiting a reply."
                 : "Client notes requesting manager review or reply."}
@@ -933,7 +933,7 @@ export default function HomeView({
               border: "1px solid #CBD5E1",
               borderRadius: "8px",
               padding: "10px 16px",
-              fontSize: "13.5px",
+              fontSize: "var(--pma-text-base, 13.5px)",
               fontWeight: "600",
               cursor: "pointer",
               display: "inline-flex",
@@ -946,7 +946,7 @@ export default function HomeView({
             }}
           >
             <span>Go to client notes</span>
-            <span style={{ fontSize: "14px" }}>→</span>
+            <span style={{ fontSize: "var(--pma-text-md, 14px)" }}>→</span>
           </a>
         </div>
       </div>
@@ -970,16 +970,16 @@ export default function HomeView({
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "10px", flexWrap: "wrap" }}>
             <div>
               <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-                <h2 style={{ margin: 0, fontSize: "16px", fontWeight: "700", color: "#0F172A" }}>
+                <h2 style={{ margin: 0, fontSize: "var(--pma-text-lg, 16px)", fontWeight: "700", color: "#0F172A" }}>
                   Overdue invoices
                 </h2>
                 {overdueTotals.count > 0 && (
-                  <span style={{ background: "#FEE2E2", color: "#B91C1C", border: "1px solid #FECACA", padding: "1px 8px", borderRadius: "12px", fontSize: "11px", fontWeight: "700" }}>
+                  <span style={{ background: "#FEE2E2", color: "#B91C1C", border: "1px solid #FECACA", padding: "1px 8px", borderRadius: "12px", fontSize: "var(--pma-text-xs, 11px)", fontWeight: "700" }}>
                     {overdueTotals.count} overdue
                   </span>
                 )}
               </div>
-              <p style={{ margin: "4px 0 0 0", fontSize: "12.5px", color: "#64748B" }}>
+              <p style={{ margin: "4px 0 0 0", fontSize: "var(--pma-text-sm, 12.5px)", color: "#64748B" }}>
                 Unpaid invoices past their due date.
               </p>
             </div>
@@ -995,7 +995,7 @@ export default function HomeView({
                   border: "1px solid #CBD5E1",
                   borderRadius: "6px",
                   padding: "5px 10px",
-                  fontSize: "12px",
+                  fontSize: "var(--pma-text-sm, 12px)",
                   fontWeight: "600",
                   cursor: overdueInvoicesLoading ? "wait" : "pointer",
                   whiteSpace: "nowrap",
@@ -1007,7 +1007,7 @@ export default function HomeView({
           </div>
 
           {overdueInvoicesError ? (
-            <div style={{ background: "#FEF2F2", border: "1px solid #FECACA", borderRadius: "8px", padding: "12px 14px", color: "#991B1B", fontSize: "13px" }}>
+            <div style={{ background: "#FEF2F2", border: "1px solid #FECACA", borderRadius: "8px", padding: "12px 14px", color: "#991B1B", fontSize: "var(--pma-text-base, 13px)" }}>
               {overdueInvoicesError}
             </div>
           ) : overdueInvoicesLoading && !overdueInvoicesSummary ? (
@@ -1017,7 +1017,7 @@ export default function HomeView({
               ))}
             </div>
           ) : overdueClientRows.length === 0 ? (
-            <div style={{ background: "#F0FDF4", border: "1px solid #BBF7D0", borderRadius: "8px", padding: "12px 14px", color: "#166534", fontSize: "13px", display: "flex", alignItems: "center", gap: "8px" }}>
+            <div style={{ background: "#F0FDF4", border: "1px solid #BBF7D0", borderRadius: "8px", padding: "12px 14px", color: "#166534", fontSize: "var(--pma-text-base, 13px)", display: "flex", alignItems: "center", gap: "8px" }}>
               <span style={{ fontWeight: "700" }}>✓</span>
               <span>
                 {managedClient?.clientName
@@ -1027,9 +1027,9 @@ export default function HomeView({
             </div>
           ) : (
             <div style={{ overflowX: "auto", overflowY: "auto", maxHeight: "340px", border: "1px solid #E2E8F0", borderRadius: "8px", WebkitOverflowScrolling: "touch" }}>
-              <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12.5px", textAlign: "left" }}>
+              <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "var(--pma-text-xs, 12px)", textAlign: "left" }}>
                 <thead>
-                  <tr style={{ background: "#F8FAFC", borderBottom: "1px solid #E2E8F0", color: "#475569", fontSize: "11px", position: "sticky", top: 0, zIndex: 1 }}>
+                  <tr style={{ background: "#F8FAFC", borderBottom: "1px solid #E2E8F0", color: "#475569", fontSize: "var(--pma-text-xs, 11px)", position: "sticky", top: 0, zIndex: 1 }}>
                     {!managedClient && <th style={{ padding: "8px 10px", fontWeight: "700", whiteSpace: "nowrap" }}>Client</th>}
                     <th style={{ padding: "8px 10px", fontWeight: "700", textAlign: "right", whiteSpace: "nowrap" }}>Overdue</th>
                     <th style={{ padding: "8px 10px", fontWeight: "700", textAlign: "right", whiteSpace: "nowrap" }}>Oldest</th>
@@ -1058,7 +1058,7 @@ export default function HomeView({
                               display: "inline-block",
                               padding: "1px 7px",
                               borderRadius: "10px",
-                              fontSize: "11px",
+                              fontSize: "var(--pma-text-xs, 11px)",
                               fontWeight: "700",
                               background: severe ? "#FEF2F2" : "#FFFBEB",
                               color: severe ? "#B91C1C" : "#B45309",
@@ -1090,7 +1090,7 @@ export default function HomeView({
                               border: "1px solid #CBD5E1",
                               borderRadius: "4px",
                               padding: "3px 8px",
-                              fontSize: "11px",
+                              fontSize: "var(--pma-text-xs, 11px)",
                               fontWeight: "600",
                               textDecoration: "none",
                               display: "inline-block",
@@ -1119,7 +1119,7 @@ export default function HomeView({
                           </td>
                         </>
                       ) : (
-                        <td colSpan={2} style={{ padding: "8px 10px", textAlign: "right", color: "#64748B", fontWeight: "500", fontSize: "11.5px" }}>
+                        <td colSpan={2} style={{ padding: "8px 10px", textAlign: "right", color: "#64748B", fontWeight: "500", fontSize: "var(--pma-text-xs, 11.5px)" }}>
                           Mixed currencies
                         </td>
                       )}
@@ -1149,16 +1149,16 @@ export default function HomeView({
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "10px", flexWrap: "wrap" }}>
             <div>
               <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-                <h2 style={{ margin: 0, fontSize: "16px", fontWeight: "700", color: "#0F172A" }}>
+                <h2 style={{ margin: 0, fontSize: "var(--pma-text-lg, 16px)", fontWeight: "700", color: "#0F172A" }}>
                   Stale pipeline
                 </h2>
                 {staleTotals.count > 0 && (
-                  <span style={{ background: "#FEF3C7", color: "#B45309", border: "1px solid #FCD34D", padding: "1px 8px", borderRadius: "12px", fontSize: "11px", fontWeight: "700" }}>
+                  <span style={{ background: "#FEF3C7", color: "#B45309", border: "1px solid #FCD34D", padding: "1px 8px", borderRadius: "12px", fontSize: "var(--pma-text-xs, 11px)", fontWeight: "700" }}>
                     {staleTotals.count} {staleTotals.count === 1 ? "job" : "jobs"}
                   </span>
                 )}
               </div>
-              <p style={{ margin: "4px 0 0 0", fontSize: "12.5px", color: "#64748B" }}>
+              <p style={{ margin: "4px 0 0 0", fontSize: "var(--pma-text-sm, 12.5px)", color: "#64748B" }}>
                 Active pipeline jobs whose start date has passed.
               </p>
             </div>
@@ -1174,7 +1174,7 @@ export default function HomeView({
                   border: "1px solid #CBD5E1",
                   borderRadius: "6px",
                   padding: "5px 10px",
-                  fontSize: "12px",
+                  fontSize: "var(--pma-text-sm, 12px)",
                   fontWeight: "600",
                   cursor: stalePipelineLoading ? "wait" : "pointer",
                   whiteSpace: "nowrap",
@@ -1186,7 +1186,7 @@ export default function HomeView({
           </div>
 
           {stalePipelineError ? (
-            <div style={{ background: "#FEF2F2", border: "1px solid #FECACA", borderRadius: "8px", padding: "12px 14px", color: "#991B1B", fontSize: "13px" }}>
+            <div style={{ background: "#FEF2F2", border: "1px solid #FECACA", borderRadius: "8px", padding: "12px 14px", color: "#991B1B", fontSize: "var(--pma-text-base, 13px)" }}>
               {stalePipelineError}
             </div>
           ) : stalePipelineLoading && !stalePipelineSummary ? (
@@ -1196,7 +1196,7 @@ export default function HomeView({
               ))}
             </div>
           ) : stalePipelineClientRows.length === 0 ? (
-            <div style={{ background: "#F0FDF4", border: "1px solid #BBF7D0", borderRadius: "8px", padding: "12px 14px", color: "#166534", fontSize: "13px", display: "flex", alignItems: "center", gap: "8px" }}>
+            <div style={{ background: "#F0FDF4", border: "1px solid #BBF7D0", borderRadius: "8px", padding: "12px 14px", color: "#166534", fontSize: "var(--pma-text-base, 13px)", display: "flex", alignItems: "center", gap: "8px" }}>
               <span style={{ fontWeight: "700" }}>✓</span>
               <span>
                 {managedClient?.clientName
@@ -1206,9 +1206,9 @@ export default function HomeView({
             </div>
           ) : (
             <div style={{ overflowX: "auto", overflowY: "auto", maxHeight: "340px", border: "1px solid #E2E8F0", borderRadius: "8px", WebkitOverflowScrolling: "touch" }}>
-              <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12.5px", textAlign: "left" }}>
+              <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "var(--pma-text-xs, 12px)", textAlign: "left" }}>
                 <thead>
-                  <tr style={{ background: "#F8FAFC", borderBottom: "1px solid #E2E8F0", color: "#475569", fontSize: "11px", position: "sticky", top: 0, zIndex: 1 }}>
+                  <tr style={{ background: "#F8FAFC", borderBottom: "1px solid #E2E8F0", color: "#475569", fontSize: "var(--pma-text-xs, 11px)", position: "sticky", top: 0, zIndex: 1 }}>
                     {!managedClient && <th style={{ padding: "8px 10px", fontWeight: "700", whiteSpace: "nowrap" }}>Client</th>}
                     <th style={{ padding: "8px 10px", fontWeight: "700", textAlign: "right", whiteSpace: "nowrap" }}>Stale jobs</th>
                     <th style={{ padding: "8px 10px", fontWeight: "700", textAlign: "right", whiteSpace: "nowrap" }}>Oldest</th>
@@ -1237,7 +1237,7 @@ export default function HomeView({
                               display: "inline-block",
                               padding: "1px 7px",
                               borderRadius: "10px",
-                              fontSize: "11px",
+                              fontSize: "var(--pma-text-xs, 11px)",
                               fontWeight: "700",
                               background: severe ? "#FEF2F2" : "#FFFBEB",
                               color: severe ? "#B91C1C" : "#B45309",
@@ -1269,7 +1269,7 @@ export default function HomeView({
                               border: "1px solid #CBD5E1",
                               borderRadius: "4px",
                               padding: "3px 8px",
-                              fontSize: "11px",
+                              fontSize: "var(--pma-text-xs, 11px)",
                               fontWeight: "600",
                               textDecoration: "none",
                               display: "inline-block",
@@ -1298,7 +1298,7 @@ export default function HomeView({
                           </td>
                         </>
                       ) : (
-                        <td colSpan={2} style={{ padding: "8px 10px", textAlign: "right", color: "#64748B", fontWeight: "500", fontSize: "11.5px" }}>
+                        <td colSpan={2} style={{ padding: "8px 10px", textAlign: "right", color: "#64748B", fontWeight: "500", fontSize: "var(--pma-text-xs, 11.5px)" }}>
                           Mixed currencies
                         </td>
                       )}
@@ -1317,16 +1317,16 @@ export default function HomeView({
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "16px", flexWrap: "wrap", gap: "10px" }}>
           <div>
             <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-              <h2 style={{ margin: 0, fontSize: "16px", fontWeight: "700", color: "#0F172A" }}>
+              <h2 style={{ margin: 0, fontSize: "var(--pma-text-lg, 16px)", fontWeight: "700", color: "#0F172A" }}>
                 Setup status
               </h2>
               {clientsPendingSetup.length > 0 && (
-                <span style={{ background: "#FEF3C7", color: "#B45309", border: "1px solid #FCD34D", padding: "1px 8px", borderRadius: "12px", fontSize: "11px", fontWeight: "700" }}>
+                <span style={{ background: "#FEF3C7", color: "#B45309", border: "1px solid #FCD34D", padding: "1px 8px", borderRadius: "12px", fontSize: "var(--pma-text-xs, 11px)", fontWeight: "700" }}>
                   {clientsPendingSetup.length} pending
                 </span>
               )}
             </div>
-            <p style={{ margin: "4px 0 0 0", fontSize: "13px", color: "#64748B" }}>
+            <p style={{ margin: "4px 0 0 0", fontSize: "var(--pma-text-base, 13px)", color: "#64748B" }}>
               Clients that are in setup mode or have missing tool connections.
             </p>
           </div>
@@ -1347,7 +1347,7 @@ export default function HomeView({
               border: "1px solid #CBD5E1",
               borderRadius: "6px",
               padding: "6px 12px",
-              fontSize: "12.5px",
+              fontSize: "var(--pma-text-sm, 12.5px)",
               fontWeight: "600",
               cursor: "pointer",
               textDecoration: "none",
@@ -1386,8 +1386,8 @@ export default function HomeView({
             ))}
           </div>
         ) : clientsPendingSetup.length === 0 ? (
-          <div style={{ background: "#F0FDF4", border: "1px solid #BBF7D0", borderRadius: "8px", padding: "14px 16px", color: "#166534", fontSize: "13.5px", display: "flex", alignItems: "center", gap: "10px" }}>
-            <span style={{ fontSize: "16px", fontWeight: "bold" }}>✓</span>
+          <div style={{ background: "#F0FDF4", border: "1px solid #BBF7D0", borderRadius: "8px", padding: "14px 16px", color: "#166534", fontSize: "var(--pma-text-base, 13.5px)", display: "flex", alignItems: "center", gap: "10px" }}>
+            <span style={{ fontSize: "var(--pma-text-lg, 16px)", fontWeight: "bold" }}>✓</span>
             <span>All clients are fully set up.</span>
           </div>
         ) : (
@@ -1420,16 +1420,16 @@ export default function HomeView({
                 >
                   <div>
                     <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "6px", marginBottom: "6px" }}>
-                      <span style={{ fontWeight: "700", fontSize: "14px", color: "#78350F" }}>
+                      <span style={{ fontWeight: "700", fontSize: "var(--pma-text-md, 14px)", color: "#78350F" }}>
                         {c.clientName}
                       </span>
                       {isSetupMode && (
-                        <span style={{ background: "#FEF3C7", color: "#B45309", border: "1px solid #FCD34D", padding: "1px 6px", borderRadius: "4px", fontSize: "10px", fontWeight: "700" }}>
+                        <span style={{ background: "#FEF3C7", color: "#B45309", border: "1px solid #FCD34D", padding: "1px 6px", borderRadius: "4px", fontSize: "var(--pma-text-2xs, 10px)", fontWeight: "700" }}>
                           Setup mode
                         </span>
                       )}
                     </div>
-                    <div style={{ fontSize: "12px", color: "#92400E", lineHeight: "1.5" }}>
+                    <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#92400E", lineHeight: "1.5" }}>
                       <div>Accounting: {formatAccountingToolDisplay(accTool)} {accHealthy ? "● Connected" : accTool !== "None" ? "○ Needs connection" : ""}</div>
                       <div>
                         CRM: {crmInfo.displayCrm !== "None" ? crmInfo.displayCrm : "None"}{" "}
@@ -1455,7 +1455,7 @@ export default function HomeView({
                       border: "1px solid #FCD34D",
                       borderRadius: "6px",
                       padding: "6px 12px",
-                      fontSize: "12px",
+                      fontSize: "var(--pma-text-sm, 12px)",
                       fontWeight: "600",
                       cursor: "pointer",
                       textAlign: "center",
@@ -1477,14 +1477,14 @@ export default function HomeView({
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "16px", flexWrap: "wrap", gap: "12px" }}>
           <div>
             <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-              <h2 style={{ margin: 0, fontSize: "16px", fontWeight: "700", color: "#0F172A" }}>
+              <h2 style={{ margin: 0, fontSize: "var(--pma-text-lg, 16px)", fontWeight: "700", color: "#0F172A" }}>
                 Client summary
               </h2>
-              <span style={{ background: "#F1F5F9", color: "#475569", border: "1px solid #CBD5E1", padding: "1px 8px", borderRadius: "12px", fontSize: "11px", fontWeight: "700" }}>
+              <span style={{ background: "#F1F5F9", color: "#475569", border: "1px solid #CBD5E1", padding: "1px 8px", borderRadius: "12px", fontSize: "var(--pma-text-xs, 11px)", fontWeight: "700" }}>
                 {authorizedClients.length} clients
               </span>
             </div>
-            <p style={{ margin: "4px 0 0 0", fontSize: "13px", color: "#64748B" }}>
+            <p style={{ margin: "4px 0 0 0", fontSize: "var(--pma-text-base, 13px)", color: "#64748B" }}>
               Overview of all clients, active alerts, and integrations status.
             </p>
           </div>
@@ -1500,7 +1500,7 @@ export default function HomeView({
               style={{
                 width: "100%",
                 padding: "7px 12px",
-                fontSize: "13px",
+                fontSize: "var(--pma-text-input, 13px)",
                 borderRadius: "6px",
                 border: "1px solid #CBD5E1",
                 outline: "none",
@@ -1513,9 +1513,9 @@ export default function HomeView({
 
         {/* Compact Table */}
         <div style={{ overflowX: "auto", WebkitOverflowScrolling: "touch" }}>
-          <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "13px", textAlign: "left" }}>
+          <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "var(--pma-text-sm, 12.5px)", textAlign: "left" }}>
             <thead>
-              <tr style={{ background: "#F8FAFC", borderBottom: "1px solid #E2E8F0", color: "#475569", fontSize: "11.5px", textTransform: "uppercase", letterSpacing: "0.5px" }}>
+              <tr style={{ background: "#F8FAFC", borderBottom: "1px solid #E2E8F0", color: "#475569", fontSize: "var(--pma-text-xs, 11.5px)", textTransform: "uppercase", letterSpacing: "0.5px" }}>
                 <th style={{ padding: "10px 14px", fontWeight: "700" }}>Client</th>
                 <th style={{ padding: "10px 14px", fontWeight: "700" }}>Setup status</th>
                 <th style={{ padding: "10px 14px", fontWeight: "700" }}>Active alerts</th>
@@ -1564,7 +1564,7 @@ export default function HomeView({
                               marginLeft: "7px",
                               padding: "1px 6px",
                               borderRadius: "4px",
-                              fontSize: "10px",
+                              fontSize: "var(--pma-text-2xs, 10px)",
                               fontWeight: "700",
                               background: "#F1F5F9",
                               color: "#64748B",
@@ -1585,7 +1585,7 @@ export default function HomeView({
                               display: "inline-block",
                               padding: "2px 8px",
                               borderRadius: "12px",
-                              fontSize: "11px",
+                              fontSize: "var(--pma-text-xs, 11px)",
                               fontWeight: "700",
                               background: "#FEF3C7",
                               color: "#B45309",
@@ -1600,7 +1600,7 @@ export default function HomeView({
                               display: "inline-block",
                               padding: "2px 8px",
                               borderRadius: "12px",
-                              fontSize: "11px",
+                              fontSize: "var(--pma-text-xs, 11px)",
                               fontWeight: "700",
                               background: "#DCFCE7",
                               color: "#15803D",
@@ -1626,7 +1626,7 @@ export default function HomeView({
                               border: "1px solid #FCA5A5",
                               borderRadius: "12px",
                               padding: "2px 9px",
-                              fontSize: "11.5px",
+                              fontSize: "var(--pma-text-xs, 11.5px)",
                               fontWeight: "700",
                               cursor: "pointer",
                               display: "inline-flex",
@@ -1635,10 +1635,10 @@ export default function HomeView({
                             }}
                           >
                             <span>{alertCount}</span>
-                            <span style={{ fontSize: "10px" }}>{alertCount === 1 ? "alert" : "alerts"} →</span>
+                            <span style={{ fontSize: "var(--pma-text-2xs, 10px)" }}>{alertCount === 1 ? "alert" : "alerts"} →</span>
                           </button>
                         ) : (
-                          <span style={{ color: "#94A3B8", fontSize: "12px" }}>0 alerts</span>
+                          <span style={{ color: "#94A3B8", fontSize: "var(--pma-text-sm, 12px)" }}>0 alerts</span>
                         )}
                       </td>
 
@@ -1654,7 +1654,7 @@ export default function HomeView({
                                 gap: "4px",
                                 padding: "2px 7px",
                                 borderRadius: "4px",
-                                fontSize: "11px",
+                                fontSize: "var(--pma-text-xs, 11px)",
                                 fontWeight: "600",
                                 background: accHealthy ? "#ECFDF5" : "#FEF2F2",
                                 color: accHealthy ? "#047857" : "#B91C1C",
@@ -1666,7 +1666,7 @@ export default function HomeView({
                               <span>{formatAccountingToolDisplay(accTool)}</span>
                             </span>
                           ) : (
-                            <span style={{ fontSize: "11px", color: "#94A3B8" }}>No accounting</span>
+                            <span style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#94A3B8" }}>No accounting</span>
                           )}
 
                           {/* CRM badge */}
@@ -1678,7 +1678,7 @@ export default function HomeView({
                                 gap: "4px",
                                 padding: "2px 7px",
                                 borderRadius: "4px",
-                                fontSize: "11px",
+                                fontSize: "var(--pma-text-xs, 11px)",
                                 fontWeight: "600",
                                 background: crmInfo.isHealthy ? "#ECFDF5" : "#FEF2F2",
                                 color: crmInfo.isHealthy ? "#047857" : "#B91C1C",
@@ -1712,7 +1712,7 @@ export default function HomeView({
                                 border: "1px solid #CBD5E1",
                                 borderRadius: "4px",
                                 padding: "3px 8px",
-                                fontSize: "11px",
+                                fontSize: "var(--pma-text-xs, 11px)",
                                 fontWeight: "600",
                                 cursor: "pointer",
                                 textDecoration: "none",
@@ -1737,7 +1737,7 @@ export default function HomeView({
                               border: "1px solid #CBD5E1",
                               borderRadius: "4px",
                               padding: "3px 8px",
-                              fontSize: "11px",
+                              fontSize: "var(--pma-text-xs, 11px)",
                               fontWeight: "600",
                               cursor: "pointer",
                               textDecoration: "none",

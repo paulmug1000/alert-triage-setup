@@ -402,19 +402,19 @@ export function ContractorMonthEntriesPanel({
       {/* Selected month header */}
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: "6px" }}>
         <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap", minWidth: 0 }}>
-          <span style={{ fontSize: "12px", fontWeight: 700, color: "#0f172a" }}>
+          <span style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 700, color: "#0f172a" }}>
             {`${contractorName} · ${activeCell.label || activeCell.ym}`}
           </span>
-          <span style={{ fontSize: "11.5px", fontWeight: 700, color: "#0047AB", fontVariantNumeric: "tabular-nums" }}>
+          <span style={{ fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: 700, color: "#0047AB", fontVariantNumeric: "tabular-nums" }}>
             {formatMoney(activeCell.amount || 0, 2, currencySymbol, thousandsSeparator)}
           </span>
           {activeCell.isReconciled && (
-            <span style={{ fontSize: "10px", fontWeight: 700, padding: "1px 6px", borderRadius: "999px", background: "#f1f5f9", color: "#475569", border: "1px solid #cbd5e1" }}>
+            <span style={{ fontSize: "var(--pma-text-2xs, 10px)", fontWeight: 700, padding: "1px 6px", borderRadius: "999px", background: "#f1f5f9", color: "#475569", border: "1px solid #cbd5e1" }}>
               Reconciled
             </span>
           )}
         </div>
-        <span style={{ fontSize: "11px", color: "#64748b", fontWeight: 600 }}>
+        <span style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b", fontWeight: 600 }}>
           {entries.length === 0
             ? "No entries"
             : `${entries.length} ${entries.length === 1 ? "entry" : "entries"}`}
@@ -423,7 +423,7 @@ export function ContractorMonthEntriesPanel({
 
       {/* Existing bills and placeholders list */}
       {entries.length === 0 ? (
-        <div style={{ fontSize: "12px", color: "#64748b", padding: "6px 10px", background: "#ffffff", border: "1px dashed #cbd5e1", borderRadius: "6px" }}>
+        <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748b", padding: "6px 10px", background: "#ffffff", border: "1px dashed #cbd5e1", borderRadius: "6px" }}>
           {`No existing bills or placeholders in ${activeCell.label || activeCell.ym}.`}
         </div>
       ) : (
@@ -463,17 +463,17 @@ export function ContractorMonthEntriesPanel({
               >
                 <div style={{ minWidth: 0, flex: 1, display: "flex", flexDirection: "column", gap: "2px" }}>
                   <div style={{ display: "flex", alignItems: "center", gap: "5px", flexWrap: "wrap" }}>
-                    <span style={{ fontSize: "12px", fontWeight: 700, color: entry.isPlaceholder ? "#92400e" : "#0f172a", wordBreak: "break-word" }}>
+                    <span style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 700, color: entry.isPlaceholder ? "#92400e" : "#0f172a", wordBreak: "break-word" }}>
                       {primaryText}
                     </span>
                     {entry.reference && (
-                      <span style={{ fontSize: "10.5px", fontWeight: 600, color: "#334155" }}>
+                      <span style={{ fontSize: "var(--pma-text-2xs, 10.5px)", fontWeight: 600, color: "#334155" }}>
                         {`#${String(entry.reference).replace(/^#/, "")}`}
                       </span>
                     )}
                     <span
                       style={{
-                        fontSize: "9.5px",
+                        fontSize: "var(--pma-text-2xs, 9.5px)",
                         fontWeight: 700,
                         padding: "1px 6px",
                         borderRadius: "999px",
@@ -486,19 +486,19 @@ export function ContractorMonthEntriesPanel({
                       {entry.isPlaceholder ? "Forecast placeholder" : entry.isCommission ? "Commission" : entry.status}
                     </span>
                     {entry.hasAttachment && (
-                      <span style={{ fontSize: "9.5px", fontWeight: 700, padding: "1px 5px", borderRadius: "4px", background: "#f1f5f9", color: "#334155", border: "1px solid #cbd5e1", whiteSpace: "nowrap" }}>
+                      <span style={{ fontSize: "var(--pma-text-2xs, 9.5px)", fontWeight: 700, padding: "1px 5px", borderRadius: "4px", background: "#f1f5f9", color: "#334155", border: "1px solid #cbd5e1", whiteSpace: "nowrap" }}>
                         Attachment
                       </span>
                     )}
                   </div>
 
                   {secondaryDesc && (
-                    <div style={{ fontSize: "11px", color: "#475569", lineHeight: 1.3, wordBreak: "break-word" }}>
+                    <div style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#475569", lineHeight: 1.3, wordBreak: "break-word" }}>
                       {secondaryDesc}
                     </div>
                   )}
 
-                  <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap", fontSize: "10.5px", color: "#64748b" }}>
+                  <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap", fontSize: "var(--pma-text-2xs, 10.5px)", color: "#64748b" }}>
                     {recFmt && <span>{`Rec ${recFmt}`}</span>}
                     {dueFmt && <span>{`Due ${dueFmt}`}</span>}
                     {payFmt && <span style={{ color: "#166534", fontWeight: 600 }}>{`Paid ${payFmt}`}</span>}
@@ -512,7 +512,7 @@ export function ContractorMonthEntriesPanel({
                 </div>
 
                 <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: "4px", flexShrink: 0 }}>
-                  <span style={{ fontSize: "12.5px", fontWeight: 700, color: entry.isPlaceholder ? "#92400e" : "#0f172a", fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap" }}>
+                  <span style={{ fontSize: "var(--pma-text-sm, 12.5px)", fontWeight: 700, color: entry.isPlaceholder ? "#92400e" : "#0f172a", fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap" }}>
                     {formatMoney(entry.amount, 2, currencySymbol, thousandsSeparator)}
                   </span>
                   {canInspect && (
@@ -527,7 +527,7 @@ export function ContractorMonthEntriesPanel({
                         border: "none",
                         padding: 0,
                         color: "#0047AB",
-                        fontSize: "11px",
+                        fontSize: "var(--pma-text-xs, 11px)",
                         fontWeight: 700,
                         textDecoration: "underline",
                         cursor: "pointer",
@@ -734,7 +734,7 @@ export default function MonthlyContractorCostsGrid({
                   <polyline points="15 18 9 12 15 6" />
                 </svg>
               </button>
-              <span style={{ fontSize: "12px", fontWeight: 700, color: "#0047AB", padding: "0 5px", textAlign: "center", whiteSpace: "nowrap" }}>
+              <span style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 700, color: "#0047AB", padding: "0 5px", textAlign: "center", whiteSpace: "nowrap" }}>
                 {activeFy.fyLabel}
               </span>
               <button
@@ -762,7 +762,7 @@ export default function MonthlyContractorCostsGrid({
               </button>
             </div>
           ) : (
-            <span style={{ fontSize: "12px", fontWeight: 700, color: "#0047AB", background: "#eff6ff", border: "1px solid #bfdbfe", borderRadius: "6px", padding: "4px 8px", flexShrink: 0, whiteSpace: "nowrap" }}>
+            <span style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 700, color: "#0047AB", background: "#eff6ff", border: "1px solid #bfdbfe", borderRadius: "6px", padding: "4px 8px", flexShrink: 0, whiteSpace: "nowrap" }}>
               {activeFy.fyLabel}
             </span>
           )}
@@ -774,11 +774,11 @@ export default function MonthlyContractorCostsGrid({
                 aria-label="Earlier months"
                 disabled={mobileMonthOffset <= 0}
                 onClick={() => setMobileMonthOffset((o) => Math.max(0, o - 2))}
-                style={{ width: "26px", height: "26px", borderRadius: "5px", border: "none", background: "transparent", color: mobileMonthOffset <= 0 ? "#cbd5e1" : "#0f172a", fontSize: "15px", fontWeight: 700, cursor: mobileMonthOffset <= 0 ? "not-allowed" : "pointer", padding: 0, flexShrink: 0 }}
+                style={{ width: "26px", height: "26px", borderRadius: "5px", border: "none", background: "transparent", color: mobileMonthOffset <= 0 ? "#cbd5e1" : "#0f172a", fontSize: "var(--pma-text-lg, 15px)", fontWeight: 700, cursor: mobileMonthOffset <= 0 ? "not-allowed" : "pointer", padding: 0, flexShrink: 0 }}
               >
                 ‹
               </button>
-              <span style={{ fontSize: "11.5px", fontWeight: 700, color: "#334155", whiteSpace: "nowrap", padding: "0 2px" }}>
+              <span style={{ fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: 700, color: "#334155", whiteSpace: "nowrap", padding: "0 2px" }}>
                 {mobileMonthsSlice[0]?.label || ""} – {mobileMonthsSlice[mobileMonthsSlice.length - 1]?.label || ""}
               </span>
               <button
@@ -786,7 +786,7 @@ export default function MonthlyContractorCostsGrid({
                 aria-label="Later months"
                 disabled={mobileMonthOffset >= maxMobileOffset}
                 onClick={() => setMobileMonthOffset((o) => Math.min(maxMobileOffset, o + 2))}
-                style={{ width: "26px", height: "26px", borderRadius: "5px", border: "none", background: "transparent", color: mobileMonthOffset >= maxMobileOffset ? "#cbd5e1" : "#0f172a", fontSize: "15px", fontWeight: 700, cursor: mobileMonthOffset >= maxMobileOffset ? "not-allowed" : "pointer", padding: 0, flexShrink: 0 }}
+                style={{ width: "26px", height: "26px", borderRadius: "5px", border: "none", background: "transparent", color: mobileMonthOffset >= maxMobileOffset ? "#cbd5e1" : "#0f172a", fontSize: "var(--pma-text-lg, 15px)", fontWeight: 700, cursor: mobileMonthOffset >= maxMobileOffset ? "not-allowed" : "pointer", padding: 0, flexShrink: 0 }}
               >
                 ›
               </button>
@@ -804,7 +804,7 @@ export default function MonthlyContractorCostsGrid({
                   border: hideZeroRows ? "1px solid #0047AB" : "1px solid #cbd5e1",
                   background: hideZeroRows ? "#eff6ff" : "#ffffff",
                   color: hideZeroRows ? "#0047AB" : "#475569",
-                  fontSize: "10.5px",
+                  fontSize: "var(--pma-text-2xs, 10.5px)",
                   fontWeight: 700,
                   cursor: "pointer",
                   whiteSpace: "nowrap",
@@ -821,7 +821,7 @@ export default function MonthlyContractorCostsGrid({
                   border: "1px solid #cbd5e1",
                   background: "#ffffff",
                   color: "#0047AB",
-                  fontSize: "10.5px",
+                  fontSize: "var(--pma-text-2xs, 10.5px)",
                   fontWeight: 700,
                   cursor: "pointer",
                   whiteSpace: "nowrap",
@@ -880,7 +880,7 @@ export default function MonthlyContractorCostsGrid({
                 </button>
                 <span
                   style={{
-                    fontSize: "12.5px",
+                    fontSize: "var(--pma-text-sm, 12.5px)",
                     fontWeight: 700,
                     color: "#0047AB",
                     padding: "0 8px",
@@ -917,7 +917,7 @@ export default function MonthlyContractorCostsGrid({
             ) : (
               <span
                 style={{
-                  fontSize: "12px",
+                  fontSize: "var(--pma-text-sm, 12px)",
                   fontWeight: 700,
                   color: "#0047AB",
                   background: "#eff6ff",
@@ -929,12 +929,12 @@ export default function MonthlyContractorCostsGrid({
                 {activeFy.fyLabel}
               </span>
             )}
-            <span style={{ fontSize: "11.5px", color: "#64748b" }}>
+            <span style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#64748b" }}>
               {useMobileCards ? "Tap a month pill to select contractor and month" : "Tap or click any month entry to assign"}
             </span>
           </div>
 
-          <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap", fontSize: "11px", color: "#475569" }}>
+          <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap", fontSize: "var(--pma-text-xs, 11px)", color: "#475569" }}>
             <span style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}>
               <span style={{ width: "10px", height: "10px", borderRadius: "2px", background: "#dbeafe", border: "1.5px solid #0047AB" }} />
               <span>Target</span>
@@ -965,7 +965,7 @@ export default function MonthlyContractorCostsGrid({
                   border: "1px solid #cbd5e1",
                   background: "#ffffff",
                   color: "#0047AB",
-                  fontSize: "11px",
+                  fontSize: "var(--pma-text-xs, 11px)",
                   fontWeight: 600,
                   cursor: "pointer",
                 }}
@@ -988,11 +988,11 @@ export default function MonthlyContractorCostsGrid({
 
       {/* Mobile contractor cards with touch-friendly 5-month pill strip */}
       {months.length === 0 ? (
-        <div style={{ padding: "24px 12px", textAlign: "center", color: "#64748b", fontSize: "12.5px", border: "1px solid #e2e8f0", borderRadius: "8px", background: "#ffffff" }}>
+        <div style={{ padding: "24px 12px", textAlign: "center", color: "#64748b", fontSize: "var(--pma-text-sm, 12.5px)", border: "1px solid #e2e8f0", borderRadius: "8px", background: "#ffffff" }}>
           No monthly periods available to display.
         </div>
       ) : visibleRowCount === 0 ? (
-        <div style={{ padding: "24px 12px", textAlign: "center", color: "#64748b", fontSize: "12.5px", border: "1px solid #e2e8f0", borderRadius: "8px", background: "#ffffff" }}>
+        <div style={{ padding: "24px 12px", textAlign: "center", color: "#64748b", fontSize: "var(--pma-text-sm, 12.5px)", border: "1px solid #e2e8f0", borderRadius: "8px", background: "#ffffff" }}>
           No monthly contractors match the current filter.
         </div>
       ) : useMobileCards ? (
@@ -1003,18 +1003,18 @@ export default function MonthlyContractorCostsGrid({
                 type="button"
                 disabled={mobileMonthOffset <= 0}
                 onClick={() => setMobileMonthOffset((o) => Math.max(0, o - 2))}
-                style={{ padding: "4px 10px", minHeight: "34px", borderRadius: "6px", border: "1px solid #cbd5e1", background: "#ffffff", color: mobileMonthOffset <= 0 ? "#cbd5e1" : "#0f172a", fontSize: "12px", fontWeight: 700, cursor: mobileMonthOffset <= 0 ? "not-allowed" : "pointer" }}
+                style={{ padding: "4px 10px", minHeight: "34px", borderRadius: "6px", border: "1px solid #cbd5e1", background: "#ffffff", color: mobileMonthOffset <= 0 ? "#cbd5e1" : "#0f172a", fontSize: "var(--pma-text-sm, 12px)", fontWeight: 700, cursor: mobileMonthOffset <= 0 ? "not-allowed" : "pointer" }}
               >
                 ‹ Earlier
               </button>
-              <span style={{ fontSize: "12px", fontWeight: 700, color: "#334155" }}>
+              <span style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 700, color: "#334155" }}>
                 {mobileMonthsSlice[0]?.label || ""} – {mobileMonthsSlice[mobileMonthsSlice.length - 1]?.label || ""}
               </span>
               <button
                 type="button"
                 disabled={mobileMonthOffset >= maxMobileOffset}
                 onClick={() => setMobileMonthOffset((o) => Math.min(maxMobileOffset, o + 2))}
-                style={{ padding: "4px 10px", minHeight: "34px", borderRadius: "6px", border: "1px solid #cbd5e1", background: "#ffffff", color: mobileMonthOffset >= maxMobileOffset ? "#cbd5e1" : "#0f172a", fontSize: "12px", fontWeight: 700, cursor: mobileMonthOffset >= maxMobileOffset ? "not-allowed" : "pointer" }}
+                style={{ padding: "4px 10px", minHeight: "34px", borderRadius: "6px", border: "1px solid #cbd5e1", background: "#ffffff", color: mobileMonthOffset >= maxMobileOffset ? "#cbd5e1" : "#0f172a", fontSize: "var(--pma-text-sm, 12px)", fontWeight: 700, cursor: mobileMonthOffset >= maxMobileOffset ? "not-allowed" : "pointer" }}
               >
                 Later ›
               </button>
@@ -1024,7 +1024,7 @@ export default function MonthlyContractorCostsGrid({
           {sections.map((section) => (
             <div key={section.categoryName || "__ungrouped"} style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
               {section.categoryName && (
-                <div style={{ fontSize: "11px", fontWeight: 700, color: "#334155", background: "#f1f5f9", border: "1px solid #e2e8f0", borderRadius: "6px", padding: "5px 10px" }}>
+                <div style={{ fontSize: "var(--pma-text-xs, 11px)", fontWeight: 700, color: "#334155", background: "#f1f5f9", border: "1px solid #e2e8f0", borderRadius: "6px", padding: "5px 10px" }}>
                   {section.categoryName}
                 </div>
               )}
@@ -1045,16 +1045,16 @@ export default function MonthlyContractorCostsGrid({
                   >
                     <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px" }}>
                       <div style={{ minWidth: 0, display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
-                        <span style={{ fontSize: "13.5px", fontWeight: 700, color: row.isSelected ? "#0047AB" : "#0f172a" }}>
+                        <span style={{ fontSize: "var(--pma-text-base, 13.5px)", fontWeight: 700, color: row.isSelected ? "#0047AB" : "#0f172a" }}>
                           {row.name}
                         </span>
                         {isMatch && (
-                          <span style={{ fontSize: "10px", fontWeight: 700, padding: "1px 6px", borderRadius: "999px", background: "#dbeafe", color: "#1d4ed8", border: "1px solid #93c5fd" }}>
+                          <span style={{ fontSize: "var(--pma-text-2xs, 10px)", fontWeight: 700, padding: "1px 6px", borderRadius: "999px", background: "#dbeafe", color: "#1d4ed8", border: "1px solid #93c5fd" }}>
                             Potential match
                           </span>
                         )}
                       </div>
-                      <span style={{ fontSize: "12px", fontWeight: 700, color: "#0047AB", fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap" }}>
+                      <span style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 700, color: "#0047AB", fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap" }}>
                         {formatMoney(row.rowTotal, 0, currencySymbol, thousandsSeparator)}
                       </span>
                     </div>
@@ -1075,7 +1075,7 @@ export default function MonthlyContractorCostsGrid({
                             disabled={!canTap}
                             onClick={() => canTap && onSelectCell?.(row.id, cell.ym)}
                             style={{
-                              minHeight: "54px",
+                              minHeight: "58px",
                               padding: "6px 4px",
                               borderRadius: "7px",
                               border: isTargetPill
@@ -1100,22 +1100,22 @@ export default function MonthlyContractorCostsGrid({
                               fontVariantNumeric: "tabular-nums",
                             }}
                           >
-                            <span style={{ fontSize: "10px", fontWeight: 700, color: isLikelyPill ? "#15803d" : "#475569" }}>
+                            <span style={{ fontSize: "var(--pma-text-2xs, 10px)", fontWeight: 700, color: isLikelyPill ? "#15803d" : "#475569" }}>
                               {shortLbl}
                             </span>
-                            <span style={{ fontSize: "11px", fontWeight: 700 }}>
+                            <span style={{ fontSize: "var(--pma-text-xs, 11px)", fontWeight: 700 }}>
                               {isZero ? "—" : formatMoney(cell.amount, 0, currencySymbol, thousandsSeparator)}
                             </span>
                             {cell.hasPlaceholder ? (
-                              <span style={{ fontSize: "8.5px", fontWeight: 700, color: "#92400e", background: "#fef3c7", padding: "0 4px", borderRadius: "4px" }}>
+                              <span style={{ fontSize: "var(--pma-text-2xs, 8.5px)", fontWeight: 700, color: "#92400e", background: "#fef3c7", padding: "0 4px", borderRadius: "4px" }}>
                                 Est.
                               </span>
                             ) : cell.placedBillCount > 0 ? (
-                              <span style={{ fontSize: "8.5px", fontWeight: 600, color: "#1d4ed8" }}>
+                              <span style={{ fontSize: "var(--pma-text-2xs, 8.5px)", fontWeight: 600, color: "#1d4ed8" }}>
                                 {cell.placedBillCount} {cell.placedBillCount === 1 ? "bill" : "bills"}
                               </span>
                             ) : cell.isReconciled ? (
-                              <span style={{ fontSize: "8.5px", color: "#64748b" }}>Rec</span>
+                              <span style={{ fontSize: "var(--pma-text-2xs, 8.5px)", color: "#64748b" }}>Rec</span>
                             ) : null}
                           </button>
                         );
@@ -1168,7 +1168,7 @@ export default function MonthlyContractorCostsGrid({
                               border: "1px solid #bfdbfe",
                               background: "#f8fbff",
                               color: "#1e3a8a",
-                              fontSize: "11.5px",
+                              fontSize: "var(--pma-text-xs, 11.5px)",
                               fontWeight: 600,
                               cursor: "pointer",
                               textAlign: "left",
@@ -1216,7 +1216,7 @@ export default function MonthlyContractorCostsGrid({
               width: "100%",
               borderCollapse: "separate",
               borderSpacing: 0,
-              fontSize: "11.5px",
+              fontSize: "var(--pma-text-xs, 11.5px)",
               fontVariantNumeric: "tabular-nums",
             }}
           >
@@ -1273,12 +1273,12 @@ export default function MonthlyContractorCostsGrid({
                     >
                       <div>{m.label || m.ym}</div>
                       {isLikelyCol && (
-                        <div style={{ fontSize: "8.5px", fontWeight: 700, opacity: 0.95, marginTop: "1px" }}>
+                        <div style={{ fontSize: "var(--pma-text-2xs, 8.5px)", fontWeight: 700, opacity: 0.95, marginTop: "1px" }}>
                           Bill month
                         </div>
                       )}
                       {!isLikelyCol && m.isReconciled && (
-                        <div style={{ fontSize: "9px", fontWeight: 600, opacity: 0.85, marginTop: "1px" }}>
+                        <div style={{ fontSize: "var(--pma-text-2xs, 9px)", fontWeight: 600, opacity: 0.85, marginTop: "1px" }}>
                           Rec
                         </div>
                       )}
@@ -1316,7 +1316,7 @@ export default function MonthlyContractorCostsGrid({
                           background: "#f1f5f9",
                           color: "#334155",
                           fontWeight: 700,
-                          fontSize: "11px",
+                          fontSize: "var(--pma-text-xs, 11px)",
                           borderBottom: "1px solid #cbd5e1",
                           position: "sticky",
                           left: 0,
@@ -1369,7 +1369,7 @@ export default function MonthlyContractorCostsGrid({
                               border: "none",
                               padding: "0 2px",
                               color: rowExpanded ? "#0047AB" : "#64748b",
-                              fontSize: "11px",
+                              fontSize: "var(--pma-text-xs, 11px)",
                               cursor: "pointer",
                               flexShrink: 0,
                               lineHeight: 1,
@@ -1392,7 +1392,7 @@ export default function MonthlyContractorCostsGrid({
                           {row.matchScore >= 75 && (
                             <span
                               style={{
-                                fontSize: "9.5px",
+                                fontSize: "var(--pma-text-2xs, 9.5px)",
                                 fontWeight: 700,
                                 padding: "1px 5px",
                                 borderRadius: "999px",

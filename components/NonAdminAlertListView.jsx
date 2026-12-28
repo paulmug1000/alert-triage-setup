@@ -617,7 +617,7 @@ export default function NonAdminAlertListView({
         const groupAlerts = groupedAlerts[type];
         return (
           <div key={`act-${type}`}>
-            <h3 style={{ fontSize: "14px", fontWeight: "bold", color: "#1976d2", margin: "0 0 10px 0" }}>
+            <h3 style={{ fontSize: "var(--pma-text-md, 14px)", fontWeight: "bold", color: "#1976d2", margin: "0 0 10px 0" }}>
               {getGroupSectionHeader(type, groupAlerts)}
             </h3>
             <div style={{ display: "flex", flexDirection: "column", gap: 0, marginBottom: "-8px" }}>
@@ -632,7 +632,7 @@ export default function NonAdminAlertListView({
                     .sort((a, b) => parseInt(a.summary?.invoiceNo || 0) - parseInt(b.summary?.invoiceNo || 0));
                   const renderSubList = (alerts, label) => alerts.length === 0 ? null : (
                     <div key={label} style={{ marginBottom: "16px", width: "100%" }}>
-                      <div style={{ fontSize: "11px", fontWeight: "700", color: "#888", textTransform: "uppercase", letterSpacing: "0.05em", padding: "6px 0 6px" }}>
+                      <div style={{ fontSize: "var(--pma-text-xs, 11px)", fontWeight: "700", color: "#888", textTransform: "uppercase", letterSpacing: "0.05em", padding: "6px 0 6px" }}>
                         {label}
                       </div>
                       <div style={{ display: "flex", flexDirection: "column", gap: 0, marginBottom: "-10px", width: "100%" }}>
@@ -656,7 +656,7 @@ export default function NonAdminAlertListView({
                                     borderRadius: "8px",
                                     cursor: "pointer",
                                     backgroundColor: "#fff",
-                                    fontSize: "13px",
+                                    fontSize: "var(--pma-text-base, 13px)",
                                     transition: "all 0.2s",
                                     ...cardExitStyle,
                                   }}
@@ -682,7 +682,7 @@ export default function NonAdminAlertListView({
                           <button
                             className="triage-btn"
                             onClick={() => onNavInvoices ? onNavInvoices(selectedClient) : setActiveNav("invoices")}
-                            style={{ ...styles.buttonSecondary, fontSize: "12px", padding: "6px 14px", color: "#ea580c", borderColor: "#fdba74" }}
+                            style={{ ...styles.buttonSecondary, fontSize: "var(--pma-text-sm, 12px)", padding: "6px 14px", color: "#ea580c", borderColor: "#fdba74" }}
                           >
                             Assign invoices
                           </button>
@@ -716,7 +716,7 @@ export default function NonAdminAlertListView({
                                 borderRadius: "8px",
                                 cursor: "pointer",
                                 backgroundColor: "#fff",
-                                fontSize: "13px",
+                                fontSize: "var(--pma-text-base, 13px)",
                                 transition: "all 0.2s",
                                 ...cardExitStyle,
                               }}
@@ -735,7 +735,7 @@ export default function NonAdminAlertListView({
                         <button
                           className="triage-btn"
                           onClick={() => onNavOutgoings ? onNavOutgoings(selectedClient) : setActiveNav("outgoings")}
-                          style={{ ...styles.buttonSecondary, fontSize: "12px", padding: "6px 14px", color: "#059669", borderColor: "#6ee7b7" }}
+                          style={{ ...styles.buttonSecondary, fontSize: "var(--pma-text-sm, 12px)", padding: "6px 14px", color: "#059669", borderColor: "#6ee7b7" }}
                         >
                           Assign contractor costs
                         </button>
@@ -746,7 +746,7 @@ export default function NonAdminAlertListView({
                         <button
                           className="triage-btn"
                           onClick={() => onNavPassThrough ? onNavPassThrough(selectedClient) : setActiveNav("passthrough")}
-                          style={{ ...styles.buttonSecondary, fontSize: "12px", padding: "6px 14px", color: "#059669", borderColor: "#6ee7b7" }}
+                          style={{ ...styles.buttonSecondary, fontSize: "var(--pma-text-sm, 12px)", padding: "6px 14px", color: "#059669", borderColor: "#6ee7b7" }}
                         >
                           Assign pass-through costs
                         </button>
@@ -757,7 +757,7 @@ export default function NonAdminAlertListView({
                         <button
                           className="triage-btn"
                           onClick={() => onNavInvoices ? onNavInvoices(selectedClient) : setActiveNav("invoices")}
-                          style={{ ...styles.buttonSecondary, fontSize: "12px", padding: "6px 14px", color: "#ea580c", borderColor: "#fdba74" }}
+                          style={{ ...styles.buttonSecondary, fontSize: "var(--pma-text-sm, 12px)", padding: "6px 14px", color: "#ea580c", borderColor: "#fdba74" }}
                         >
                           Assign invoices
                         </button>
@@ -785,7 +785,7 @@ export default function NonAdminAlertListView({
         if (groupAlerts.length === 0) return null;
         return (
           <div key={`info-${type}`}>
-            <h3 style={{ fontSize: "14px", fontWeight: "bold", color: "#1976d2", margin: "0 0 10px 0" }}>
+            <h3 style={{ fontSize: "var(--pma-text-md, 14px)", fontWeight: "bold", color: "#1976d2", margin: "0 0 10px 0" }}>
               {getFlagName(type)}
             </h3>
             <div style={{ display: "flex", flexDirection: "column", gap: 0, marginBottom: "-10px" }}>
@@ -834,7 +834,7 @@ export default function NonAdminAlertListView({
                         {badge}
                         <div className="pma-alert-card-title" style={{
                           fontWeight: "600",
-                          fontSize: "13.5px",
+                          fontSize: "var(--pma-text-md, 14px)",
                           color: "#0f172a",
                           display: "flex",
                           alignItems: "center",
@@ -848,7 +848,7 @@ export default function NonAdminAlertListView({
                         </div>
 
                         <div style={{
-                          fontSize: "12px",
+                          fontSize: "var(--pma-text-sm, 12px)",
                           color: "#555",
                           display: "flex",
                           flexDirection: "column",
@@ -874,7 +874,7 @@ export default function NonAdminAlertListView({
                               <div style={{ display: "flex", flexWrap: "wrap", gap: "6px" }}>
                                 {parsed.changes.map((ch, ci) => (
                                   <span key={ci} style={{
-                                    padding: "2px 7px", borderRadius: "4px", fontSize: "11px", fontWeight: "600",
+                                    padding: "2px 7px", borderRadius: "4px", fontSize: "var(--pma-text-xs, 11px)", fontWeight: "600",
                                     background: "#f1f5f9",
                                     color: "#334155",
                                     border: "1px solid #cbd5e1",
@@ -895,7 +895,7 @@ export default function NonAdminAlertListView({
                         {analysis && !isLoading && (
                           <div style={{ marginTop: "2px" }}>
                             <div style={{
-                              padding: "6px 10px", borderRadius: "4px", marginBottom: "8px", fontSize: "12px", fontWeight: "600",
+                              padding: "6px 10px", borderRadius: "4px", marginBottom: "8px", fontSize: "var(--pma-text-sm, 12px)", fontWeight: "600",
                               background: analysisBanner.bg, color: analysisBanner.color,
                               border: `1px solid ${analysisBanner.border}`
                             }}>
@@ -908,7 +908,7 @@ export default function NonAdminAlertListView({
                                 background: "#ffffff",
                               }}>
                                 {(r.jobName || r.projectCode || r.contractor) && (
-                                  <div style={{ fontSize: "12px", fontWeight: "600", color: "#333", marginBottom: "4px" }}>
+                                  <div style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: "600", color: "#333", marginBottom: "4px" }}>
                                     {r.clientName && <span style={{ fontWeight: "400", color: "#666" }}>{r.clientName} - </span>}
                                     {r.contractor && !r.jobName && <span style={{ fontWeight: "600", color: "#333" }}>{r.contractor}</span>}
                                     {r.jobName || r.projectCode}
@@ -917,10 +917,10 @@ export default function NonAdminAlertListView({
                                   </div>
                                 )}
                                 {r.message && (!r.checks || r.checks.length === 0) && (
-                                  <div style={{ fontSize: "12px", color: "#666" }}>{sanitizeSpreadsheetTerms(stripRowInfo(r.message))}</div>
+                                  <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#666" }}>{sanitizeSpreadsheetTerms(stripRowInfo(r.message))}</div>
                                 )}
                                 {(r.checks || []).map((chk, ci) => (
-                                  <div key={ci} style={{ fontSize: "12px", color: chk.awaiting ? "#1e40af" : chk.ok ? "#2e7d32" : "#c62828", marginTop: "2px" }}>
+                                  <div key={ci} style={{ fontSize: "var(--pma-text-sm, 12px)", color: chk.awaiting ? "#1e40af" : chk.ok ? "#2e7d32" : "#c62828", marginTop: "2px" }}>
                                     {sanitizeSpreadsheetTerms(stripRowInfo(chk.message || ""))}
                                   </div>
                                 ))}
@@ -929,11 +929,11 @@ export default function NonAdminAlertListView({
                           </div>
                         )}
                         {analysis && !analysis.success && (
-                          <div style={{ fontSize: "12px", color: "#c62828", marginTop: "4px" }}>Error: {sanitizeSpreadsheetTerms(analysis.error || "Analysis failed")}</div>
+                          <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#c62828", marginTop: "4px" }}>Error: {sanitizeSpreadsheetTerms(analysis.error || "Analysis failed")}</div>
                         )}
 
                         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px", marginTop: "6px" }}>
-                          <div style={{ fontSize: "11px", color: "#888" }}>
+                          <div style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#888" }}>
                             {na.firstSeen ? `First seen: ${formatSeenTimestamp(na.firstSeen)}` : ""}
                             {na.firstSeen && na.lastSeen ? " · " : ""}
                             {na.lastSeen ? `Last seen: ${formatSeenTimestamp(na.lastSeen)}` : ""}
@@ -942,18 +942,18 @@ export default function NonAdminAlertListView({
                             {isRichFlag && !analysis && !isLoading && (
                               <button className="triage-btn"
                                 onClick={() => analyzeNoActionFlag(na)}
-                                style={{ ...styles.buttonSecondary, fontSize: "12px", padding: "4px 12px" }}
+                                style={{ ...styles.buttonSecondary, fontSize: "var(--pma-text-sm, 12px)", padding: "4px 12px" }}
                               >
                                 Analyse
                               </button>
                             )}
                             {isRichFlag && isLoading && (
-                              <span style={{ fontSize: "12px", color: "#888", padding: "4px 12px", display: "inline-flex", alignItems: "center", gap: "6px" }}><Spinner size={12} />Analysing…</span>
+                              <span style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#888", padding: "4px 12px", display: "inline-flex", alignItems: "center", gap: "6px" }}><Spinner size={12} />Analysing…</span>
                             )}
                             {isRichFlag && analysis && !isLoading && (
                               <button className="triage-btn"
                                 onClick={() => analyzeNoActionFlag(na)}
-                                style={{ ...styles.buttonSecondary, fontSize: "11px", padding: "4px 8px" }}
+                                style={{ ...styles.buttonSecondary, fontSize: "var(--pma-text-xs, 11px)", padding: "4px 8px" }}
                               >
                                 ↻ Re-run
                               </button>
@@ -967,7 +967,7 @@ export default function NonAdminAlertListView({
                                 <button
                                   className="triage-btn pma-alert-card"
                                   onClick={() => onViewJob(jobTarget)}
-                                  style={{ ...styles.buttonSecondary, fontSize: "12px", padding: "4px 12px", color: "#0284c7", borderColor: "#bae6fd" }}
+                                  style={{ ...styles.buttonSecondary, fontSize: "var(--pma-text-sm, 12px)", padding: "4px 12px", color: "#0284c7", borderColor: "#bae6fd" }}
                                   title={jobTarget.isOutgoings ? "View overhead expense details" : "View and edit job details in pop-up"}
                                 >
                                   {jobTarget.isOutgoings ? "View expense" : "View job"}
@@ -986,7 +986,7 @@ export default function NonAdminAlertListView({
                                 if (typeof onSnoozeInfoAlert === "function") onSnoozeInfoAlert(na, data, preset);
                               }}
                               onCustomTask={() => (openSnoozeModal || openCreateTaskModal)?.(na, false, true)}
-                              buttonStyle={{ fontSize: "12px", padding: "4px 12px" }}
+                              buttonStyle={{ fontSize: "var(--pma-text-sm, 12px)", padding: "4px 12px" }}
                             />
                             {(() => {
                               const notes = getAlertNotesForItem ? getAlertNotesForItem(na) : [];
@@ -999,7 +999,7 @@ export default function NonAdminAlertListView({
                                     onClick={() => openAlertNotesModal?.(na, false, true)}
                                     style={{
                                       ...styles.buttonSecondary,
-                                      fontSize: "12px",
+                                      fontSize: "var(--pma-text-sm, 12px)",
                                       padding: "4px 12px",
                                       color: notes.length > 0 ? "#4338ca" : "#475569",
                                       background: notes.length > 0 ? "#eef2ff" : "#ffffff",
@@ -1016,7 +1016,7 @@ export default function NonAdminAlertListView({
                                       onClick={() => openAlertNotesModal?.(na, false, true)}
                                       onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") openAlertNotesModal?.(na, false, true); }}
                                       style={{
-                                        fontSize: "11.5px", color: "#4338ca", background: "#f5f3ff", border: "1px solid #e0e7ff",
+                                        fontSize: "var(--pma-text-xs, 11.5px)", color: "#4338ca", background: "#f5f3ff", border: "1px solid #e0e7ff",
                                         borderRadius: "5px", padding: "2px 8px", cursor: "pointer", maxWidth: "320px",
                                         overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap",
                                       }}
@@ -1035,7 +1035,7 @@ export default function NonAdminAlertListView({
                               disabled={isExiting}
                               style={{
                                 ...styles.buttonSecondary,
-                                fontSize: "12px",
+                                fontSize: "var(--pma-text-sm, 12px)",
                                 padding: "4px 12px",
                                 whiteSpace: "nowrap",
                                 ...(exitState?.kind === "acknowledged" ? { color: "#16a34a", borderColor: "#86efac", background: "#f0fdf4" } : {})
@@ -1067,7 +1067,7 @@ export default function NonAdminAlertListView({
               type="button"
               className="triage-btn"
               onClick={() => setProactiveBulkSelected(allSelected ? new Set() : new Set(allKeys))}
-              style={{ ...styles.buttonSecondary, fontSize: "11px", padding: "4px 10px" }}
+              style={{ ...styles.buttonSecondary, fontSize: "var(--pma-text-xs, 11px)", padding: "4px 10px" }}
             >
               {allSelected ? "Deselect all" : "Select all"}
             </button>
@@ -1082,7 +1082,7 @@ export default function NonAdminAlertListView({
         return (
           <div key={`proactive-${type}`}>
             <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px", margin: "0 0 10px 0" }}>
-              <h3 style={{ fontSize: "14px", fontWeight: "bold", color: "#1976d2", margin: 0 }}>
+              <h3 style={{ fontSize: "var(--pma-text-md, 14px)", fontWeight: "bold", color: "#1976d2", margin: 0 }}>
                 {PROACTIVE_TYPE_LABELS[type] || type || "Proactive alert"}
               </h3>
               {proactiveBulkMode && typeof setProactiveBulkSelected === "function" && groupKeys.length > 0 && (
@@ -1097,7 +1097,7 @@ export default function NonAdminAlertListView({
                       return next;
                     });
                   }}
-                  style={{ ...styles.buttonSecondary, fontSize: "11px", padding: "3px 10px", whiteSpace: "nowrap" }}
+                  style={{ ...styles.buttonSecondary, fontSize: "var(--pma-text-xs, 11px)", padding: "3px 10px", whiteSpace: "nowrap" }}
                 >
                   {allGroupSelected ? "Deselect group" : "Select group"}
                 </button>
@@ -1118,7 +1118,7 @@ export default function NonAdminAlertListView({
                       <div className={`non-admin-alert-card pma-alert-card ${cardClassName}`} style={{ border: `1px solid ${proactiveBulkMode && isBulkSelected ? "#7c3aed" : "#cbd5e1"}`, borderRadius: "8px", padding: "14px 16px", backgroundColor: proactiveBulkMode && isBulkSelected ? "#ede9fe" : "#ffffff", boxSizing: "border-box", width: "100%", display: "flex", flexDirection: "column", gap: "4px", transition: "background-color 200ms ease, border-color 200ms ease", ...cardExitStyle }}>
                         {badge}
                         {proactiveBulkMode && typeof setProactiveBulkSelected === "function" && (
-                          <label style={{ display: "flex", alignItems: "center", gap: "8px", marginBottom: "6px", cursor: "pointer", fontSize: "12px", fontWeight: "600", color: "#5b21b6" }}>
+                          <label style={{ display: "flex", alignItems: "center", gap: "8px", marginBottom: "6px", cursor: "pointer", fontSize: "var(--pma-text-sm, 12px)", fontWeight: "600", color: "#5b21b6" }}>
                             <input
                               type="checkbox"
                               checked={isBulkSelected}
@@ -1134,7 +1134,7 @@ export default function NonAdminAlertListView({
                             Select for bulk action
                           </label>
                         )}
-                        <div className="pma-alert-card-title" style={{ fontWeight: "600", fontSize: "13.5px", color: "#0f172a", marginBottom: "2px", wordBreak: "break-word" }}>
+                        <div className="pma-alert-card-title" style={{ fontWeight: "600", fontSize: "var(--pma-text-md, 14px)", color: "#0f172a", marginBottom: "2px", wordBreak: "break-word" }}>
                           {getProactiveCardTitle(alert, false)}
                         </div>
 
@@ -1160,7 +1160,7 @@ export default function NonAdminAlertListView({
                               : ""
                           );
                           return (
-                            <div style={{ fontSize: "12px", color: "#555", display: "flex", flexDirection: "column", gap: "2px", marginTop: "2px", marginBottom: "4px" }}>
+                            <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#555", display: "flex", flexDirection: "column", gap: "2px", marginTop: "2px", marginBottom: "4px" }}>
                               {endClientName && <div><strong>End client:</strong> {endClientName}</div>}
                               {jobName && <div><strong>Job:</strong> {jobName}</div>}
                               {revenue && <div><strong>Monthly revenue:</strong> {revenue}</div>}
@@ -1171,12 +1171,12 @@ export default function NonAdminAlertListView({
                               {possibleMatchInvoiceNo && (
                                 <div style={{ marginTop: "6px", paddingTop: "6px", borderTop: "1px solid #e2e8f0" }}>
                                   {effectiveMatchCase === "changed" && (
-                                    <div style={{ display: "inline-block", padding: "1px 8px", borderRadius: "4px", fontSize: "11px", fontWeight: "600", marginBottom: "4px", background: "#fef2f2", color: "#991b1b", border: "1px solid #fecaca" }}>
+                                    <div style={{ display: "inline-block", padding: "1px 8px", borderRadius: "4px", fontSize: "var(--pma-text-xs, 11px)", fontWeight: "600", marginBottom: "4px", background: "#fef2f2", color: "#991b1b", border: "1px solid #fecaca" }}>
                                       Possible retainer change - {possibleMatchConfidence === "high" ? "high" : "medium"} confidence
                                     </div>
                                   )}
                                   {effectiveMatchCase === "draft" && (
-                                    <div style={{ display: "inline-block", padding: "1px 8px", borderRadius: "4px", fontSize: "11px", fontWeight: "600", marginBottom: "4px", background: "#f0f9ff", color: "#0369a1", border: "1px solid #bae6fd" }}>
+                                    <div style={{ display: "inline-block", padding: "1px 8px", borderRadius: "4px", fontSize: "var(--pma-text-xs, 11px)", fontWeight: "600", marginBottom: "4px", background: "#f0f9ff", color: "#0369a1", border: "1px solid #bae6fd" }}>
                                       Draft invoice found nearby
                                     </div>
                                   )}
@@ -1198,7 +1198,7 @@ export default function NonAdminAlertListView({
                                           border: "1px solid #cbd5e1",
                                           background: "#ffffff",
                                           color: "#475569",
-                                          fontSize: "10.5px",
+                                          fontSize: "var(--pma-text-2xs, 10.5px)",
                                           fontWeight: "600",
                                           cursor: "pointer",
                                           whiteSpace: "nowrap",
@@ -1241,7 +1241,7 @@ export default function NonAdminAlertListView({
                                           alertKey: alert.alertKey,
                                           ...(targetClientId ? { clientId: targetClientId } : {})
                                         });
-                                      }} style={{ padding: "6px 12px", background: "#1976d2", color: "#fff", border: "none", borderRadius: "6px", cursor: "pointer", fontSize: "12px", fontWeight: "600" }}>Change retainer amount</button>
+                                      }} style={{ padding: "6px 12px", background: "#1976d2", color: "#fff", border: "none", borderRadius: "6px", cursor: "pointer", fontSize: "var(--pma-text-sm, 12px)", fontWeight: "600" }}>Change retainer amount</button>
                                       <button className="triage-btn" onClick={() => {
                                         const clientInfo = getClientInfoForAlert(alert);
                                         const targetClientId = clientInfo?.clientId || selectedClient?.clientId || alert.pulseClientId || alert.clientId || "";
@@ -1263,7 +1263,7 @@ export default function NonAdminAlertListView({
                                           alertKey: alert.alertKey,
                                           ...(targetClientId ? { clientId: targetClientId } : {})
                                         });
-                                      }} style={{ padding: "6px 12px", background: "#0284c7", color: "#fff", border: "none", borderRadius: "6px", cursor: "pointer", fontSize: "12px", fontWeight: "600" }}>Split invoice</button>
+                                      }} style={{ padding: "6px 12px", background: "#0284c7", color: "#fff", border: "none", borderRadius: "6px", cursor: "pointer", fontSize: "var(--pma-text-sm, 12px)", fontWeight: "600" }}>Split invoice</button>
                                     </>
                                   ) : (
                                     <button className="triage-btn" onClick={() => {
@@ -1284,7 +1284,7 @@ export default function NonAdminAlertListView({
                                         alertKey: alert.alertKey,
                                         ...(targetClientId ? { clientId: targetClientId } : {})
                                       });
-                                    }} style={{ padding: "6px 12px", background: "#dc2626", color: "#fff", border: "none", borderRadius: "6px", cursor: "pointer", fontSize: "12px", fontWeight: "600" }}>End retainer</button>
+                                    }} style={{ padding: "6px 12px", background: "#dc2626", color: "#fff", border: "none", borderRadius: "6px", cursor: "pointer", fontSize: "var(--pma-text-sm, 12px)", fontWeight: "600" }}>End retainer</button>
                                   )}
                                   {setRetainerChangeSendDates && (
                                     <button
@@ -1309,7 +1309,7 @@ export default function NonAdminAlertListView({
                                           ...(targetClientId ? { clientId: targetClientId } : {})
                                         });
                                       }}
-                                      style={{ padding: "6px 12px", background: "#0284c7", color: "#fff", border: "none", borderRadius: "6px", cursor: "pointer", fontSize: "12px", fontWeight: "600" }}
+                                      style={{ padding: "6px 12px", background: "#0284c7", color: "#fff", border: "none", borderRadius: "6px", cursor: "pointer", fontSize: "var(--pma-text-sm, 12px)", fontWeight: "600" }}
                                     >
                                       Change send dates
                                     </button>
@@ -1323,7 +1323,7 @@ export default function NonAdminAlertListView({
                                       <button
                                         className="triage-btn"
                                         onClick={() => onViewJob(jobTarget)}
-                                        style={{ ...styles.buttonSecondary, fontSize: "12px", padding: "5px 12px", color: "#0284c7", borderColor: "#bae6fd", display: "inline-flex", alignItems: "center", gap: "4px" }}
+                                        style={{ ...styles.buttonSecondary, fontSize: "var(--pma-text-sm, 12px)", padding: "5px 12px", color: "#0284c7", borderColor: "#bae6fd", display: "inline-flex", alignItems: "center", gap: "4px" }}
                                         title="View and edit job details in pop-up"
                                       >
                                         View job
@@ -1339,7 +1339,7 @@ export default function NonAdminAlertListView({
                         {alert.alertType === "uninvoiced_new_job" && (() => {
                           const displayEndDate = m.endDate || alert.endDate || alert.detail?.match(/ends\s+([0-9a-zA-Z-]+)/i)?.[1];
                           return (
-                            <div style={{ fontSize: "12px", color: "#555", display: "flex", flexDirection: "column", gap: "2px", marginTop: "2px", marginBottom: "4px" }}>
+                            <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#555", display: "flex", flexDirection: "column", gap: "2px", marginTop: "2px", marginBottom: "4px" }}>
                               {m.endClientName && <div><strong>End client:</strong> {m.endClientName}</div>}
                               {m.jobName && <div><strong>Job:</strong> {m.jobName}{m.projectCode ? ` [${m.projectCode}]` : ""}</div>}
                               {(m.jobType || alert.jobType || m.isRetainer !== undefined) && (
@@ -1392,7 +1392,7 @@ export default function NonAdminAlertListView({
                         })()}
 
                         {alert.alertType === "uninvoiced_revenue" && (
-                          <div style={{ fontSize: "12px", color: "#555", display: "flex", flexDirection: "column", gap: "2px", marginTop: "2px", marginBottom: "4px" }}>
+                          <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#555", display: "flex", flexDirection: "column", gap: "2px", marginTop: "2px", marginBottom: "4px" }}>
                             {m.endClientName && <div><strong>End client:</strong> {m.endClientName}</div>}
                             {m.jobName && <div><strong>Job:</strong> {m.jobName}{m.projectCode ? ` [${m.projectCode}]` : ""}</div>}
                             <div><strong>Job type:</strong> {resolveProactiveJobTypeLabel(alert)}</div>
@@ -1465,7 +1465,7 @@ export default function NonAdminAlertListView({
                           const pTotal = parseFloat(m.placeholderTotal || alert.placeholderTotal || parsed.placeholderTotal || "0");
 
                           return (
-                            <div style={{ fontSize: "12px", color: "#555", display: "flex", flexDirection: "column", gap: "2px", marginTop: "2px", marginBottom: "4px" }}>
+                            <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#555", display: "flex", flexDirection: "column", gap: "2px", marginTop: "2px", marginBottom: "4px" }}>
                               {clientName && <div><strong>End client:</strong> {clientName}</div>}
                               {jName && <div><strong>Job:</strong> {jName}{pCode ? ` [${pCode}]` : ""}</div>}
                               <div><strong>Job type:</strong> {resolveProactiveJobTypeLabel(alert)}</div>
@@ -1534,7 +1534,7 @@ export default function NonAdminAlertListView({
                             : weeksAgo ? `${weeksAgo} weeks ago - overdue` : "";
 
                           return (
-                            <div style={{ fontSize: "12px", color: "#555", display: "flex", flexDirection: "column", gap: "2px", marginTop: "2px", marginBottom: "4px" }}>
+                            <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#555", display: "flex", flexDirection: "column", gap: "2px", marginTop: "2px", marginBottom: "4px" }}>
                               {contractor && <div><strong>Contractor:</strong> {contractor}</div>}
                               <div><strong>Location:</strong> Expenses{month ? ` (${month})` : ""}</div>
                               {amount && <div><strong>Amount:</strong> £{parseFloat(amount).toFixed(2)}</div>}
@@ -1584,13 +1584,13 @@ export default function NonAdminAlertListView({
                           });
 
                           return (
-                            <div style={{ fontSize: "12px", color: "#555", marginTop: "2px", marginBottom: "4px", lineHeight: "1.4" }}>
+                            <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#555", marginTop: "2px", marginBottom: "4px", lineHeight: "1.4" }}>
                               {yeLink.isYeJournalDriven && (
                                 <div style={{ marginBottom: "5px" }}>
                                   <span
                                     style={{
                                       display: "inline-block",
-                                      fontSize: "11px",
+                                      fontSize: "var(--pma-text-xs, 11px)",
                                       fontWeight: 600,
                                       padding: "2px 8px",
                                       borderRadius: "999px",
@@ -1615,7 +1615,7 @@ export default function NonAdminAlertListView({
                                       className="triage-btn"
                                       onClick={() => setExpandedAutoLogAlerts(prev => ({ ...prev, [alert.alertKey]: !prev[alert.alertKey] }))}
                                       style={{
-                                        fontSize: "11px",
+                                        fontSize: "var(--pma-text-xs, 11px)",
                                         padding: "2px 8px",
                                         color: "#6366f1",
                                         borderColor: "#c7d2fe",
@@ -1631,7 +1631,7 @@ export default function NonAdminAlertListView({
                                       className="triage-btn"
                                       onClick={() => setAutoLogModalAlert(alert)}
                                       style={{
-                                        fontSize: "11px",
+                                        fontSize: "var(--pma-text-xs, 11px)",
                                         padding: "2px 8px",
                                         color: "#475569",
                                         borderColor: "#cbd5e1",
@@ -1647,7 +1647,7 @@ export default function NonAdminAlertListView({
                                   {isExpanded && (
                                     <div style={{
                                       fontFamily: "monospace",
-                                      fontSize: "11px",
+                                      fontSize: "var(--pma-text-xs, 11px)",
                                       color: "#334155",
                                       backgroundColor: "#f8fafc",
                                       border: "1px solid #e2e8f0",
@@ -1682,7 +1682,7 @@ export default function NonAdminAlertListView({
                                       border: "1px solid #023f98",
                                       background: "#EFF6FF",
                                       color: "#023f98",
-                                      fontSize: "12px",
+                                      fontSize: "var(--pma-text-sm, 12px)",
                                       fontWeight: 600,
                                       cursor: "pointer",
                                     }}
@@ -1696,7 +1696,7 @@ export default function NonAdminAlertListView({
                         })()}
 
                         {alert.alertType === "ye_journal_review" && typeof onReviewYeJournals === "function" && (
-                          <div style={{ fontSize: "12px", color: "#475569", display: "flex", flexDirection: "column", gap: "8px", marginTop: "4px" }}>
+                          <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#475569", display: "flex", flexDirection: "column", gap: "8px", marginTop: "4px" }}>
                             <div>{sanitizeSpreadsheetTerms(String(alert.detail || ""))}</div>
                             <div>
                               <button
@@ -1715,7 +1715,7 @@ export default function NonAdminAlertListView({
                                   border: "none",
                                   background: "#023f98",
                                   color: "#FFFFFF",
-                                  fontSize: "12px",
+                                  fontSize: "var(--pma-text-sm, 12px)",
                                   fontWeight: 600,
                                   cursor: "pointer",
                                 }}
@@ -1793,7 +1793,7 @@ export default function NonAdminAlertListView({
                           ];
 
                           return (
-                            <div style={{ fontSize: "12px", color: "#555", display: "flex", flexDirection: "column", gap: "4px", marginTop: "2px", marginBottom: "4px" }}>
+                            <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#555", display: "flex", flexDirection: "column", gap: "4px", marginTop: "2px", marginBottom: "4px" }}>
                               {plSectionType && (
                                 <div style={{ display: "flex", alignItems: "center", gap: "6px", marginTop: "2px", marginBottom: "2px" }}>
                                   <strong style={{ color: "#374151" }}>P&L section:</strong>
@@ -1801,7 +1801,7 @@ export default function NonAdminAlertListView({
                                     display: "inline-block",
                                     padding: "2px 8px",
                                     borderRadius: "4px",
-                                    fontSize: "11px",
+                                    fontSize: "var(--pma-text-xs, 11px)",
                                     fontWeight: "600",
                                     backgroundColor: plSectionType.includes("Cost of sale") ? "#fef3c7" : plSectionType.includes("Operating") ? "#e0e7ff" : plSectionType.includes("Revenue") ? "#dcfce7" : "#f1f5f9",
                                     color: plSectionType.includes("Cost of sale") ? "#92400e" : plSectionType.includes("Operating") ? "#3730a3" : plSectionType.includes("Revenue") ? "#166534" : "#475569",
@@ -1811,7 +1811,7 @@ export default function NonAdminAlertListView({
                                     {plSectionType}
                                   </span>
                                   {plSection && plSection.toLowerCase() !== plSectionType.toLowerCase() && (
-                                    <span style={{ fontSize: "11px", color: "#6b7280" }}>({plSection})</span>
+                                    <span style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#6b7280" }}>({plSection})</span>
                                   )}
                                 </div>
                               )}
@@ -1827,7 +1827,7 @@ export default function NonAdminAlertListView({
                                   disabled={isApplying}
                                   style={{
                                     padding: "6px 10px",
-                                    fontSize: "12px",
+                                    fontSize: "var(--pma-text-sm, 12px)",
                                     fontWeight: "500",
                                     borderRadius: "6px",
                                     border: "1px solid #c4b5fd",
@@ -1854,7 +1854,7 @@ export default function NonAdminAlertListView({
                                     border: "none",
                                     borderRadius: "6px",
                                     padding: "6px 14px",
-                                    fontSize: "12px",
+                                    fontSize: "var(--pma-text-sm, 12px)",
                                     fontWeight: "600",
                                     cursor: isApplying ? "default" : "pointer",
                                     display: "flex",
@@ -1868,7 +1868,7 @@ export default function NonAdminAlertListView({
                                 </button>
 
                                 {msg && (
-                                  <span style={{ fontSize: "12px", fontWeight: "600", color: msg.startsWith("✓") ? "#16a34a" : "#dc2626" }}>
+                                  <span style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: "600", color: msg.startsWith("✓") ? "#16a34a" : "#dc2626" }}>
                                     {msg}
                                   </span>
                                 )}
@@ -1878,12 +1878,12 @@ export default function NonAdminAlertListView({
                         })()}
 
                         {alert.alertType === "crm_wipe" && (
-                          <div style={{ fontSize: "12px", color: "#555", display: "flex", flexDirection: "column", gap: "2px", marginTop: "2px", marginBottom: "4px" }}>
+                          <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#555", display: "flex", flexDirection: "column", gap: "2px", marginTop: "2px", marginBottom: "4px" }}>
                             {m.timestamp && <div><strong>Log timestamp:</strong> {m.timestamp}</div>}
                             {m.sequenceType && <div><strong>Sequence:</strong> {m.sequenceType}</div>}
                             {m.summary && <div><strong>Summary:</strong> {m.summary}</div>}
                             {m.jobInfo && <div><strong>Job:</strong> {m.jobInfo}</div>}
-                            {m.detailsSnippet && <div style={{ marginTop: "4px" }}><strong>AutoLog details:</strong><div style={{ fontFamily: "monospace", fontSize: "11px", color: "#666", backgroundColor: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: "4px", padding: "6px 8px", marginTop: "2px", whiteSpace: "pre-wrap", wordBreak: "break-word" }}>{m.detailsSnippet}</div></div>}
+                            {m.detailsSnippet && <div style={{ marginTop: "4px" }}><strong>AutoLog details:</strong><div style={{ fontFamily: "monospace", fontSize: "var(--pma-text-xs, 11px)", color: "#666", backgroundColor: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: "4px", padding: "6px 8px", marginTop: "2px", whiteSpace: "pre-wrap", wordBreak: "break-word" }}>{m.detailsSnippet}</div></div>}
                           </div>
                         )}
 
@@ -1902,7 +1902,7 @@ export default function NonAdminAlertListView({
                           const sign = delta >= 0 ? "+" : "";
 
                           return (
-                            <div style={{ fontSize: "12px", color: "#555", display: "flex", flexDirection: "column", gap: "3px", marginTop: "2px", marginBottom: "4px" }}>
+                            <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#555", display: "flex", flexDirection: "column", gap: "3px", marginTop: "2px", marginBottom: "4px" }}>
                               <div><strong>CRM source:</strong> {crmTool}</div>
                               {existingCount !== undefined && existingCount !== null && (
                                 <div><strong>Currently synced jobs:</strong> {existingCount}</div>
@@ -1929,7 +1929,7 @@ export default function NonAdminAlertListView({
                                   marginTop: "4px",
                                   padding: "7px 10px",
                                   borderRadius: "6px",
-                                  fontSize: "12px",
+                                  fontSize: "var(--pma-text-sm, 12px)",
                                   backgroundColor: feedback.type === "error" ? "#fef2f2" : "#fffbeb",
                                   border: `1px solid ${feedback.type === "error" ? "#fecaca" : "#fde68a"}`,
                                   color: feedback.type === "error" ? "#991b1b" : "#92400e",
@@ -1946,7 +1946,7 @@ export default function NonAdminAlertListView({
                                       className="triage-btn"
                                       disabled={!!busyMode}
                                       onClick={() => handleResolveCrmSyncBlock(alert, "retry")}
-                                      style={{ ...styles.buttonSecondary, fontSize: "12px", padding: "5px 12px", opacity: busyMode ? 0.65 : 1 }}
+                                      style={{ ...styles.buttonSecondary, fontSize: "var(--pma-text-sm, 12px)", padding: "5px 12px", opacity: busyMode ? 0.65 : 1 }}
                                     >
                                       {busyMode === "retry" ? <><Spinner size={12} /> Retrying...</> : "Retry sync"}
                                     </button>
@@ -1955,14 +1955,14 @@ export default function NonAdminAlertListView({
                                       className="triage-btn"
                                       disabled={!!busyMode}
                                       onClick={() => setConfirmOverrideCrmKey(blkKey)}
-                                      style={{ padding: "6px 12px", background: "#d97706", color: "#fff", border: "none", borderRadius: "6px", cursor: busyMode ? "default" : "pointer", fontSize: "12px", fontWeight: "600", opacity: busyMode ? 0.65 : 1 }}
+                                      style={{ padding: "6px 12px", background: "#d97706", color: "#fff", border: "none", borderRadius: "6px", cursor: busyMode ? "default" : "pointer", fontSize: "var(--pma-text-sm, 12px)", fontWeight: "600", opacity: busyMode ? 0.65 : 1 }}
                                     >
                                       Override &amp; run sync
                                     </button>
                                   </>
                                 ) : (
                                   <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap", width: "100%", backgroundColor: "#fffbeb", border: "1px solid #fde68a", borderRadius: "6px", padding: "8px 10px" }}>
-                                    <span style={{ fontSize: "12px", color: "#92400e", fontWeight: "500" }}>
+                                    <span style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#92400e", fontWeight: "500" }}>
                                       Proceed with syncing {incomingCount} jobs from {crmTool}?
                                     </span>
                                     <button
@@ -1970,7 +1970,7 @@ export default function NonAdminAlertListView({
                                       className="triage-btn"
                                       disabled={!!busyMode}
                                       onClick={() => handleResolveCrmSyncBlock(alert, "override")}
-                                      style={{ padding: "5px 12px", background: "#b45309", color: "#fff", border: "none", borderRadius: "5px", cursor: busyMode ? "default" : "pointer", fontSize: "12px", fontWeight: "600", display: "inline-flex", alignItems: "center", gap: "5px", opacity: busyMode ? 0.65 : 1 }}
+                                      style={{ padding: "5px 12px", background: "#b45309", color: "#fff", border: "none", borderRadius: "5px", cursor: busyMode ? "default" : "pointer", fontSize: "var(--pma-text-sm, 12px)", fontWeight: "600", display: "inline-flex", alignItems: "center", gap: "5px", opacity: busyMode ? 0.65 : 1 }}
                                     >
                                       {busyMode === "override" ? <><Spinner size={12} color="#fff" /> Syncing...</> : "Confirm override"}
                                     </button>
@@ -1979,7 +1979,7 @@ export default function NonAdminAlertListView({
                                       className="triage-btn"
                                       disabled={!!busyMode}
                                       onClick={() => setConfirmOverrideCrmKey(null)}
-                                      style={{ ...styles.buttonSecondary, fontSize: "12px", padding: "4px 10px" }}
+                                      style={{ ...styles.buttonSecondary, fontSize: "var(--pma-text-sm, 12px)", padding: "4px 10px" }}
                                     >
                                       Cancel
                                     </button>
@@ -2068,7 +2068,7 @@ export default function NonAdminAlertListView({
                           const primaryInvDesc = rawPrimaryInvDesc ? sanitizeSpreadsheetTerms(rawPrimaryInvDesc) : "";
 
                           return (
-                            <div style={{ fontSize: "12px", color: "#555", display: "flex", flexDirection: "column", gap: "2px", marginTop: "2px", marginBottom: "4px" }}>
+                            <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#555", display: "flex", flexDirection: "column", gap: "2px", marginTop: "2px", marginBottom: "4px" }}>
                               {clientName && <div><strong>End client:</strong> {clientName}</div>}
                               {jName && <div><strong>Job:</strong> {jName}{pCode ? ` [${pCode}]` : ""}</div>}
                               <div><strong>Job type:</strong> {resolveProactiveJobTypeLabel(alert)}</div>
@@ -2118,7 +2118,7 @@ export default function NonAdminAlertListView({
                                 )
                               )}
                               {(m.scheduleOverflow || alert.scheduleOverflow) && (
-                                <div style={{ marginTop: "4px", display: "inline-block", padding: "2px 8px", borderRadius: "4px", fontSize: "11px", fontWeight: "600", background: "#fef3c7", color: "#92400e", border: "1px solid #fcd34d", width: "fit-content" }}>
+                                <div style={{ marginTop: "4px", display: "inline-block", padding: "2px 8px", borderRadius: "4px", fontSize: "var(--pma-text-xs, 11px)", fontWeight: "600", background: "#fef3c7", color: "#92400e", border: "1px solid #fcd34d", width: "fit-content" }}>
                                   Schedule overflows contract by {m.overflowMonths ?? alert.overflowMonths ?? 1} month{(m.overflowMonths ?? alert.overflowMonths ?? 1) === 1 ? "" : "s"}
                                 </div>
                               )}
@@ -2126,10 +2126,10 @@ export default function NonAdminAlertListView({
                                 const split = m.mixedRetainerSplit || alert.mixedRetainerSplit;
                                 return (
                                   <div style={{ marginTop: "4px", padding: "6px 8px", backgroundColor: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: "5px" }}>
-                                    <div style={{ fontSize: "11px", fontWeight: "600", color: "#334155", marginBottom: "4px" }}>
+                                    <div style={{ fontSize: "var(--pma-text-xs, 11px)", fontWeight: "600", color: "#334155", marginBottom: "4px" }}>
                                       Invoice line breakdown
                                     </div>
-                                    <div style={{ display: "flex", flexDirection: "column", gap: "2px", fontSize: "11px" }}>
+                                    <div style={{ display: "flex", flexDirection: "column", gap: "2px", fontSize: "var(--pma-text-xs, 11px)" }}>
                                       {(split.retainerLines || []).map((ln, idx) => (
                                         <div key={`na-ret-${idx}`} style={{ display: "flex", justifyContent: "space-between", gap: "12px", color: "#1e40af" }}>
                                           <span>{ln.description || "Retainer fee"} <em>(retainer)</em></span>
@@ -2192,9 +2192,9 @@ export default function NonAdminAlertListView({
                           const diff = m.diff || alert.diff || parsed.diff;
 
                           return (
-                            <div style={{ fontSize: "12px", color: "#555", display: "flex", flexDirection: "column", gap: "2px", marginTop: "2px", marginBottom: "4px" }}>
+                            <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#555", display: "flex", flexDirection: "column", gap: "2px", marginTop: "2px", marginBottom: "4px" }}>
                               {tabName && tabName !== "Confirmed" && (
-                                <span style={{ display: "inline-block", marginBottom: "4px", padding: "2px 8px", borderRadius: "4px", fontSize: "11px", fontWeight: "600", background: "#f0f9ff", color: "#0369a1", border: "1px solid #bae6fd", width: "fit-content" }}>
+                                <span style={{ display: "inline-block", marginBottom: "4px", padding: "2px 8px", borderRadius: "4px", fontSize: "var(--pma-text-xs, 11px)", fontWeight: "600", background: "#f0f9ff", color: "#0369a1", border: "1px solid #bae6fd", width: "fit-content" }}>
                                   {sanitizeSpreadsheetTerms(tabName)}
                                 </span>
                               )}
@@ -2249,7 +2249,7 @@ export default function NonAdminAlertListView({
                         {alert.alertType === "pipeline_confirmed_overlap" && (() => {
                           const md = alert.metadata || {};
                           return (
-                            <div style={{ fontSize: "12px", color: "#555", display: "flex", flexDirection: "column", gap: "2px", marginTop: "2px", marginBottom: "4px" }}>
+                            <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#555", display: "flex", flexDirection: "column", gap: "2px", marginTop: "2px", marginBottom: "4px" }}>
                               <div style={{ marginBottom: "2px" }}><strong>Confirmed jobs</strong></div>
                               {md.endClientName && <div style={{ paddingLeft: "8px", marginBottom: "2px" }}>Client: {md.endClientName}</div>}
                               {md.jobName && <div style={{ paddingLeft: "8px", marginBottom: "2px" }}>Job: {md.jobName}</div>}
@@ -2270,8 +2270,8 @@ export default function NonAdminAlertListView({
                           const jNm = md.jobName || alert.jobName || "";
                           const pCode = md.projectCode || alert.projectCode || "";
                           return (
-                            <div style={{ fontSize: "12px", color: "#555", display: "flex", flexDirection: "column", gap: "2px", marginTop: "2px", marginBottom: "4px" }}>
-                              <div style={{ display: "inline-block", padding: "1px 8px", borderRadius: "4px", fontSize: "11px", fontWeight: "600", marginBottom: "3px", background: "#fee2e2", color: "#991b1b", border: "1px solid #fca5a5", width: "fit-content" }}>
+                            <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#555", display: "flex", flexDirection: "column", gap: "2px", marginTop: "2px", marginBottom: "4px" }}>
+                              <div style={{ display: "inline-block", padding: "1px 8px", borderRadius: "4px", fontSize: "var(--pma-text-xs, 11px)", fontWeight: "600", marginBottom: "3px", background: "#fee2e2", color: "#991b1b", border: "1px solid #fca5a5", width: "fit-content" }}>
                                 {md.duplicateCount || alert.duplicateCount || 2} duplicate entries
                               </div>
                               {clientNm && <div><strong>End client:</strong> {clientNm}</div>}
@@ -2297,8 +2297,8 @@ export default function NonAdminAlertListView({
                                 ? "Full-month date shift"
                                 : "Schedule review";
                           return (
-                            <div style={{ fontSize: "12px", color: "#555", display: "flex", flexDirection: "column", gap: "2px", marginTop: "2px", marginBottom: "4px" }}>
-                              <div style={{ display: "inline-block", padding: "1px 8px", borderRadius: "4px", fontSize: "11px", fontWeight: "600", marginBottom: "3px", background: "#fef3c7", color: "#92400e", border: "1px solid #fcd34d", width: "fit-content" }}>
+                            <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#555", display: "flex", flexDirection: "column", gap: "2px", marginTop: "2px", marginBottom: "4px" }}>
+                              <div style={{ display: "inline-block", padding: "1px 8px", borderRadius: "4px", fontSize: "var(--pma-text-xs, 11px)", fontWeight: "600", marginBottom: "3px", background: "#fef3c7", color: "#92400e", border: "1px solid #fcd34d", width: "fit-content" }}>
                                 {badgeLabel}
                               </div>
                               {clientNm && <div><strong>End client:</strong> {clientNm}</div>}
@@ -2314,7 +2314,7 @@ export default function NonAdminAlertListView({
                         {alert.alertType === "retainer_shrink_blocked" && (() => {
                           const md = alert.metadata || {};
                           return (
-                            <div style={{ fontSize: "12px", color: "#555", display: "flex", flexDirection: "column", gap: "2px", marginTop: "2px", marginBottom: "4px" }}>
+                            <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#555", display: "flex", flexDirection: "column", gap: "2px", marginTop: "2px", marginBottom: "4px" }}>
                               {md.clientJobStr && <div style={{ marginBottom: "2px" }}><strong>Job:</strong> {md.clientJobStr}</div>}
                               {md.timestamp && <div style={{ marginBottom: "4px" }}><strong>First detected:</strong> {String(md.timestamp).slice(0, 10)}</div>}
                               <div style={{ color: "#0369a1", fontStyle: "italic" }}>A billing period falls outside the new contract period but contains actuals (invoices or expenses) so cannot be auto-removed. Manual review required.</div>
@@ -2327,14 +2327,14 @@ export default function NonAdminAlertListView({
                           const md = alert.metadata || {};
                           const fullDetails = md.detailsSnippet || md.rawSnippet;
                           return (
-                            <div style={{ fontSize: "12px", color: "#555", display: "flex", flexDirection: "column", gap: "2px", marginTop: "2px", marginBottom: "4px" }}>
+                            <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#555", display: "flex", flexDirection: "column", gap: "2px", marginTop: "2px", marginBottom: "4px" }}>
                               {md.category && <div style={{ marginBottom: "2px" }}><strong>Category / step:</strong> {md.category}</div>}
                               {md.occurrenceCount && <div style={{ marginBottom: "2px" }}><strong>Occurrences (last 100 log rows):</strong> {md.occurrenceCount}</div>}
                               {md.timestamp && <div style={{ marginBottom: "2px" }}><strong>Last seen in log:</strong> {formatSeenTimestamp(md.timestamp)}</div>}
                               {md.errorSnippet && (
                                 <div style={{ marginTop: "4px" }}>
                                   <strong>Extracted error:</strong>
-                                  <div style={{ fontFamily: "monospace", fontSize: "11px", color: "#0369a1", backgroundColor: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: "4px", padding: "6px 8px", marginTop: "2px", whiteSpace: "pre-wrap", wordBreak: "break-word" }}>
+                                  <div style={{ fontFamily: "monospace", fontSize: "var(--pma-text-xs, 11px)", color: "#0369a1", backgroundColor: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: "4px", padding: "6px 8px", marginTop: "2px", whiteSpace: "pre-wrap", wordBreak: "break-word" }}>
                                     {md.errorSnippet}
                                   </div>
                                 </div>
@@ -2342,7 +2342,7 @@ export default function NonAdminAlertListView({
                               {fullDetails && fullDetails.trim() !== (md.errorSnippet || "").trim() && (
                                 <div style={{ marginTop: "4px" }}>
                                   <strong>AutoLog details:</strong>
-                                  <div style={{ fontFamily: "monospace", fontSize: "11px", color: "#666", backgroundColor: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: "4px", padding: "6px 8px", marginTop: "2px", whiteSpace: "pre-wrap", wordBreak: "break-word" }}>
+                                  <div style={{ fontFamily: "monospace", fontSize: "var(--pma-text-xs, 11px)", color: "#666", backgroundColor: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: "4px", padding: "6px 8px", marginTop: "2px", whiteSpace: "pre-wrap", wordBreak: "break-word" }}>
                                     {fullDetails}
                                   </div>
                                 </div>
@@ -2354,8 +2354,8 @@ export default function NonAdminAlertListView({
                         {alert.alertType === "infinite_loop" && (() => {
                           const md = alert.metadata || {};
                           return (
-                            <div style={{ fontSize: "12px", color: "#555", display: "flex", flexDirection: "column", gap: "2px", marginTop: "2px", marginBottom: "4px" }}>
-                              <div style={{ display: "inline-block", padding: "1px 8px", borderRadius: "4px", fontSize: "11px", fontWeight: "600", marginBottom: "4px", background: "#f0f9ff", color: "#0369a1", border: "1px solid #bae6fd", width: "fit-content" }}>
+                            <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#555", display: "flex", flexDirection: "column", gap: "2px", marginTop: "2px", marginBottom: "4px" }}>
+                              <div style={{ display: "inline-block", padding: "1px 8px", borderRadius: "4px", fontSize: "var(--pma-text-xs, 11px)", fontWeight: "600", marginBottom: "4px", background: "#f0f9ff", color: "#0369a1", border: "1px solid #bae6fd", width: "fit-content" }}>
                                 {(md.conflictType === "intra_run" || md.conflictType === "intra_run_oscillation") ? "Within-run oscillation" : "Multi-run flip-flop"}
                               </div>
                               {md.invoiceNo && (() => {
@@ -2376,7 +2376,7 @@ export default function NonAdminAlertListView({
                                         border: "1px solid #cbd5e1",
                                         background: "#ffffff",
                                         color: "#475569",
-                                        fontSize: "10.5px",
+                                        fontSize: "var(--pma-text-2xs, 10.5px)",
                                         fontWeight: "600",
                                         cursor: "pointer",
                                         whiteSpace: "nowrap",
@@ -2402,7 +2402,7 @@ export default function NonAdminAlertListView({
                           const isCnDeleted = isCreditNoteAlert(alert);
                           const acctLabelInv = m.accountingTool || alert.accountingTool || "your accounting system";
                           return (
-                          <div style={{ fontSize: "12px", color: "#555", display: "flex", flexDirection: "column", gap: "2px", marginTop: "2px", marginBottom: "4px" }}>
+                          <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#555", display: "flex", flexDirection: "column", gap: "2px", marginTop: "2px", marginBottom: "4px" }}>
                             {(m.endClientName || alert.endClientName) && <div><strong>End client:</strong> {m.endClientName || alert.endClientName}</div>}
                             {(m.jobName || alert.jobName) && <div><strong>Job:</strong> {m.jobName || alert.jobName}{(m.projectCode || alert.projectCode) ? ` [${m.projectCode || alert.projectCode}]` : ""}</div>}
                             {(m.jobType || alert.jobType || m.isRetainer !== undefined || alert.isRetainer !== undefined) && (
@@ -2424,7 +2424,7 @@ export default function NonAdminAlertListView({
                         {alert.alertType === "deleted_expense" && (() => {
                           const acctLabelExp = m.accountingTool || alert.accountingTool || "your accounting system";
                           return (
-                          <div style={{ fontSize: "12px", color: "#555", display: "flex", flexDirection: "column", gap: "2px", marginTop: "2px", marginBottom: "4px" }}>
+                          <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#555", display: "flex", flexDirection: "column", gap: "2px", marginTop: "2px", marginBottom: "4px" }}>
                             {(m.endClientName || alert.endClientName) && <div><strong>End client:</strong> {m.endClientName || alert.endClientName}</div>}
                             {(m.jobName || alert.jobName) && <div><strong>Job:</strong> {m.jobName || alert.jobName}</div>}
                             {(m.expRef || m.stableJobKey || alert.stableJobKey) && <div><strong>Expense ID / Ref:</strong> {m.expRef || m.stableJobKey || alert.stableJobKey}</div>}
@@ -2457,7 +2457,7 @@ export default function NonAdminAlertListView({
                           const msg = partPaidMsg[alert.alertKey];
 
                           return (
-                            <div style={{ fontSize: "12px", color: "#555", display: "flex", flexDirection: "column", gap: "3px", marginTop: "2px", marginBottom: "4px" }}>
+                            <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#555", display: "flex", flexDirection: "column", gap: "3px", marginTop: "2px", marginBottom: "4px" }}>
                               {clientName && <div><strong>{isExp ? "Contractor:" : "End client:"}</strong> {clientName}</div>}
                               {jName && !isExp && <div><strong>Job:</strong> {jName}</div>}
                               {ref && (
@@ -2478,7 +2478,7 @@ export default function NonAdminAlertListView({
                                         border: "1px solid #cbd5e1",
                                         background: "#ffffff",
                                         color: "#475569",
-                                        fontSize: "10.5px",
+                                        fontSize: "var(--pma-text-2xs, 10.5px)",
                                         fontWeight: "600",
                                         cursor: "pointer",
                                         whiteSpace: "nowrap",
@@ -2502,7 +2502,7 @@ export default function NonAdminAlertListView({
                                         border: "1px solid #cbd5e1",
                                         background: "#ffffff",
                                         color: "#475569",
-                                        fontSize: "10.5px",
+                                        fontSize: "var(--pma-text-2xs, 10.5px)",
                                         fontWeight: "600",
                                         cursor: "pointer",
                                         whiteSpace: "nowrap",
@@ -2541,7 +2541,7 @@ export default function NonAdminAlertListView({
                               </div>
 
                               <div style={{ marginTop: "8px", paddingTop: "8px", borderTop: "1px solid #e2e8f0" }}>
-                                <label style={{ display: "block", fontSize: "11.5px", fontWeight: "600", color: "#374151", marginBottom: "4px" }}>
+                                <label style={{ display: "block", fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: "600", color: "#374151", marginBottom: "4px" }}>
                                   Adjust expected payment date:
                                 </label>
                                 <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
@@ -2555,7 +2555,7 @@ export default function NonAdminAlertListView({
                                       padding: "5px 8px",
                                       borderRadius: "5px",
                                       border: "1px solid #cbd5e1",
-                                      fontSize: "12px",
+                                      fontSize: "var(--pma-text-sm, 12px)",
                                       color: "#1e293b",
                                       backgroundColor: "#fff"
                                     }}
@@ -2571,7 +2571,7 @@ export default function NonAdminAlertListView({
                                       border: "none",
                                       borderRadius: "5px",
                                       cursor: isUpdating ? "default" : "pointer",
-                                      fontSize: "12px",
+                                      fontSize: "var(--pma-text-sm, 12px)",
                                       fontWeight: "600",
                                       display: "flex",
                                       alignItems: "center",
@@ -2582,7 +2582,7 @@ export default function NonAdminAlertListView({
                                     {isUpdating ? <><Spinner size={12} /> Updating...</> : "Update date"}
                                   </button>
                                   {msg && (
-                                    <span style={{ fontSize: "12px", fontWeight: "600", color: msg.startsWith("✓") ? "#16a34a" : "#dc2626" }}>
+                                    <span style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: "600", color: msg.startsWith("✓") ? "#16a34a" : "#dc2626" }}>
                                       {msg}
                                     </span>
                                   )}
@@ -2608,7 +2608,7 @@ export default function NonAdminAlertListView({
                           const msg = salaryForecastMsg[alert.alertKey];
 
                           return (
-                            <div style={{ fontSize: "12px", color: "#555", display: "flex", flexDirection: "column", gap: "4px", marginTop: "2px", marginBottom: "4px" }}>
+                            <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#555", display: "flex", flexDirection: "column", gap: "4px", marginTop: "2px", marginBottom: "4px" }}>
                               {empName && <div><strong>Employee:</strong> {empName}{empRole ? ` (${empRole})` : ""}</div>}
                               {monthLabel && <div><strong>Period:</strong> {monthLabel}</div>}
                               {startDate && <div><strong>Current start date:</strong> {startDate}</div>}
@@ -2637,7 +2637,7 @@ export default function NonAdminAlertListView({
                                   className="triage-btn"
                                   onClick={() => handleResolveSalaryForecast(alert, "zero_out")}
                                   disabled={isBusy}
-                                  style={{ padding: "5px 11px", background: "#dc2626", color: "#fff", border: "none", borderRadius: "5px", cursor: isBusy ? "default" : "pointer", fontSize: "12px", fontWeight: "600", opacity: isBusy ? 0.65 : 1 }}
+                                  style={{ padding: "5px 11px", background: "#dc2626", color: "#fff", border: "none", borderRadius: "5px", cursor: isBusy ? "default" : "pointer", fontSize: "var(--pma-text-sm, 12px)", fontWeight: "600", opacity: isBusy ? 0.65 : 1 }}
                                 >
                                   {isBusy ? "Saving..." : `Zero out for ${monthLabel || "month"}`}
                                 </button>
@@ -2647,14 +2647,14 @@ export default function NonAdminAlertListView({
                                     value={chosenStart}
                                     onChange={(e) => setSalaryForecastStartDates(prev => ({ ...prev, [alert.alertKey]: e.target.value }))}
                                     disabled={isBusy}
-                                    style={{ width: "auto", padding: "4px 6px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "12px", color: "#1e293b", backgroundColor: "#fff" }}
+                                    style={{ width: "auto", padding: "4px 6px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-sm, 12px)", color: "#1e293b", backgroundColor: "#fff" }}
                                   />
                                   <button
                                     type="button"
                                     className="triage-btn"
                                     onClick={() => handleResolveSalaryForecast(alert, "update_start_date")}
                                     disabled={isBusy || !chosenStart}
-                                    style={{ padding: "5px 11px", background: "#0369a1", color: "#fff", border: "none", borderRadius: "5px", cursor: (isBusy || !chosenStart) ? "default" : "pointer", fontSize: "12px", fontWeight: "600", opacity: (isBusy || !chosenStart) ? 0.65 : 1 }}
+                                    style={{ padding: "5px 11px", background: "#0369a1", color: "#fff", border: "none", borderRadius: "5px", cursor: (isBusy || !chosenStart) ? "default" : "pointer", fontSize: "var(--pma-text-sm, 12px)", fontWeight: "600", opacity: (isBusy || !chosenStart) ? 0.65 : 1 }}
                                   >
                                     Move start date
                                   </button>
@@ -2664,12 +2664,12 @@ export default function NonAdminAlertListView({
                                   className="triage-btn"
                                   onClick={() => handleResolveSalaryForecast(alert, "keep_forecast")}
                                   disabled={isBusy}
-                                  style={{ padding: "5px 11px", background: "#fff", color: "#475569", border: "1px solid #cbd5e1", borderRadius: "5px", cursor: isBusy ? "default" : "pointer", fontSize: "12px", fontWeight: "600", opacity: isBusy ? 0.65 : 1 }}
+                                  style={{ padding: "5px 11px", background: "#fff", color: "#475569", border: "1px solid #cbd5e1", borderRadius: "5px", cursor: isBusy ? "default" : "pointer", fontSize: "var(--pma-text-sm, 12px)", fontWeight: "600", opacity: isBusy ? 0.65 : 1 }}
                                 >
                                   Keep on forecast
                                 </button>
                                 {msg && (
-                                  <span style={{ fontSize: "12px", fontWeight: "600", color: msg.startsWith("✓") ? "#16a34a" : "#dc2626" }}>
+                                  <span style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: "600", color: msg.startsWith("✓") ? "#16a34a" : "#dc2626" }}>
                                     {msg}
                                   </span>
                                 )}
@@ -2679,7 +2679,7 @@ export default function NonAdminAlertListView({
                         })()}
 
                         {alert.alertType === "external_sheet_sync_error" && (
-                          <div style={{ fontSize: "12px", color: "#555", display: "flex", flexDirection: "column", gap: "4px", marginTop: "2px", marginBottom: "4px" }}>
+                          <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#555", display: "flex", flexDirection: "column", gap: "4px", marginTop: "2px", marginBottom: "4px" }}>
                             {(m.endClientName || alert.endClientName) && <div><strong>End client:</strong> {m.endClientName || alert.endClientName}</div>}
                             {(m.jobName || alert.jobName) && <div><strong>Job:</strong> {m.jobName || alert.jobName}</div>}
                             {(m.fieldLabel || alert.fieldLabel) && <div><strong>Linked field:</strong> {m.fieldLabel || alert.fieldLabel}</div>}
@@ -2782,7 +2782,7 @@ export default function NonAdminAlertListView({
                         })()}
 
                         {alert.alertType === "unconfigured_initial_tax_placeholder" && (
-                          <div style={{ fontSize: "12px", color: "#334155", marginTop: "4px", marginBottom: "6px", display: "flex", flexDirection: "column", gap: "6px" }}>
+                          <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#334155", marginTop: "4px", marginBottom: "6px", display: "flex", flexDirection: "column", gap: "6px" }}>
                             <div>{sanitizeSpreadsheetTerms(alert.detail || "Initial tax estimates need confirmation with an actual bill or best estimate.")}</div>
                             <div>
                               <a
@@ -2793,7 +2793,7 @@ export default function NonAdminAlertListView({
                                   borderRadius: "6px",
                                   background: "#0047AB",
                                   color: "#ffffff",
-                                  fontSize: "11.5px",
+                                  fontSize: "var(--pma-text-xs, 11.5px)",
                                   fontWeight: 600,
                                   textDecoration: "none",
                                 }}
@@ -2805,7 +2805,7 @@ export default function NonAdminAlertListView({
                         )}
 
                         {alert.alertType === "sub_zero_cash_dip" && (
-                          <div style={{ fontSize: "12px", color: "#334155", marginTop: "4px", marginBottom: "6px", display: "flex", flexDirection: "column", gap: "6px" }}>
+                          <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#334155", marginTop: "4px", marginBottom: "6px", display: "flex", flexDirection: "column", gap: "6px" }}>
                             <div>{sanitizeSpreadsheetTerms(alert.detail || "Projected operating cash balance dips below zero.")}</div>
                             <div>
                               <a
@@ -2816,7 +2816,7 @@ export default function NonAdminAlertListView({
                                   borderRadius: "6px",
                                   background: "#b91c1c",
                                   color: "#ffffff",
-                                  fontSize: "11.5px",
+                                  fontSize: "var(--pma-text-xs, 11.5px)",
                                   fontWeight: 600,
                                   textDecoration: "none",
                                 }}
@@ -2828,7 +2828,7 @@ export default function NonAdminAlertListView({
                         )}
 
                         {alert.alertType === "tax_pot_shortfall" && (
-                          <div style={{ fontSize: "12px", color: "#334155", marginTop: "4px", marginBottom: "6px", display: "flex", flexDirection: "column", gap: "6px" }}>
+                          <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#334155", marginTop: "4px", marginBottom: "6px", display: "flex", flexDirection: "column", gap: "6px" }}>
                             <div>{sanitizeSpreadsheetTerms(alert.detail || "Saved tax savings pot balance is below accrued unpaid tax.")}</div>
                             <div>
                               <a
@@ -2839,7 +2839,7 @@ export default function NonAdminAlertListView({
                                   borderRadius: "6px",
                                   background: "#b91c1c",
                                   color: "#ffffff",
-                                  fontSize: "11.5px",
+                                  fontSize: "var(--pma-text-xs, 11.5px)",
                                   fontWeight: 600,
                                   textDecoration: "none",
                                 }}
@@ -2851,7 +2851,7 @@ export default function NonAdminAlertListView({
                         )}
 
                         {!KNOWN_PROACTIVE_TYPES.has(alert.alertType) && (
-                          <div style={{ fontSize: "12px", color: "#555", display: "flex", flexDirection: "column", gap: "2px", marginTop: "2px", marginBottom: "4px" }}>
+                          <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#555", display: "flex", flexDirection: "column", gap: "2px", marginTop: "2px", marginBottom: "4px" }}>
                             {(m.endClientName || alert.endClientName) && <div><strong>End client:</strong> {m.endClientName || alert.endClientName}</div>}
                             {(m.jobName || alert.jobName) && <div><strong>Job:</strong> {m.jobName || alert.jobName}{(m.projectCode || alert.projectCode) ? ` [${m.projectCode || alert.projectCode}]` : ""}</div>}
                             {alert.detail && (
@@ -2877,7 +2877,7 @@ export default function NonAdminAlertListView({
                               background: "#fffbeb",
                               border: "1px solid #fde68a",
                               color: "#92400e",
-                              fontSize: "11.5px",
+                              fontSize: "var(--pma-text-xs, 11.5px)",
                               lineHeight: "1.4",
                             }}>
                               <strong>Previously acknowledged</strong>
@@ -2889,7 +2889,7 @@ export default function NonAdminAlertListView({
                         })()}
 
                         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px", marginTop: "6px" }}>
-                          <div style={{ fontSize: "11px", color: "#888" }}>
+                          <div style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#888" }}>
                             {alert.firstSeen ? `First seen: ${formatSeenTimestamp(alert.firstSeen)}` : ""}
                             {alert.firstSeen && alert.lastSeen ? " · " : ""}
                             {alert.lastSeen ? `Last seen: ${formatSeenTimestamp(alert.lastSeen)}` : ""}
@@ -2905,7 +2905,7 @@ export default function NonAdminAlertListView({
                                     <button
                                       className="triage-btn"
                                       onClick={() => onViewJob({ ...jobTarget, sourceProactiveAlert: alert })}
-                                      style={{ ...styles.buttonSecondary, fontSize: "12px", padding: "4px 12px", color: "#0284c7", borderColor: "#bae6fd" }}
+                                      style={{ ...styles.buttonSecondary, fontSize: "var(--pma-text-sm, 12px)", padding: "4px 12px", color: "#0284c7", borderColor: "#bae6fd" }}
                                       title={jobTarget.isOutgoings ? "View overhead expense details" : "View and edit job details in pop-up"}
                                     >
                                       {jobTarget.isOutgoings ? "View expense" : "View job"}
@@ -2936,7 +2936,7 @@ export default function NonAdminAlertListView({
                                           isCreditNote: isCnDeletedBtn,
                                         });
                                       }}
-                                      style={{ ...styles.buttonSecondary, fontSize: "12px", padding: "4px 12px", color: "#dc2626", borderColor: "#fecaca" }}
+                                      style={{ ...styles.buttonSecondary, fontSize: "var(--pma-text-sm, 12px)", padding: "4px 12px", color: "#dc2626", borderColor: "#fecaca" }}
                                       title={isCnDeletedBtn ? "Delete this credit note entry from Pulse" : "Delete this invoice entry from Pulse"}
                                     >
                                       {isCnDeletedBtn ? "Delete credit note from Pulse" : "Delete invoice from Pulse"}
@@ -2965,20 +2965,20 @@ export default function NonAdminAlertListView({
                                           recDate: m.recDate || alert.recDate,
                                         });
                                       }}
-                                      style={{ ...styles.buttonSecondary, fontSize: "12px", padding: "4px 12px", color: "#dc2626", borderColor: "#fecaca" }}
+                                      style={{ ...styles.buttonSecondary, fontSize: "var(--pma-text-sm, 12px)", padding: "4px 12px", color: "#dc2626", borderColor: "#fecaca" }}
                                       title="Delete this expense entry from Pulse"
                                     >
                                       Delete expense from Pulse
                                     </button>
                                   )}
                                   {(alert.alertType === "contractorsDashboardDiscr" || alert.alertType === "expenseDashboardDiscr") && clientInfo && (
-                                    <button className="triage-btn" onClick={() => onNavOutgoings ? onNavOutgoings(selectedClient || clientInfo) : setActiveNav("outgoings")} style={{ ...styles.buttonSecondary, fontSize: "12px", padding: "4px 12px", color: "#059669", borderColor: "#6ee7b7", whiteSpace: "nowrap" }}>Assign contractor costs</button>
+                                    <button className="triage-btn" onClick={() => onNavOutgoings ? onNavOutgoings(selectedClient || clientInfo) : setActiveNav("outgoings")} style={{ ...styles.buttonSecondary, fontSize: "var(--pma-text-sm, 12px)", padding: "4px 12px", color: "#059669", borderColor: "#6ee7b7", whiteSpace: "nowrap" }}>Assign contractor costs</button>
                                   )}
                                   {alert.alertType === "passThroughDashboardDiscr" && clientInfo && (
-                                    <button className="triage-btn" onClick={() => onNavPassThrough ? onNavPassThrough(selectedClient || clientInfo) : setActiveNav("passthrough")} style={{ ...styles.buttonSecondary, fontSize: "12px", padding: "4px 12px", color: "#059669", borderColor: "#6ee7b7", whiteSpace: "nowrap" }}>Assign pass-through costs</button>
+                                    <button className="triage-btn" onClick={() => onNavPassThrough ? onNavPassThrough(selectedClient || clientInfo) : setActiveNav("passthrough")} style={{ ...styles.buttonSecondary, fontSize: "var(--pma-text-sm, 12px)", padding: "4px 12px", color: "#059669", borderColor: "#6ee7b7", whiteSpace: "nowrap" }}>Assign pass-through costs</button>
                                   )}
                                   {alert.alertType === "invoiceDashboardDiscr" && clientInfo && (
-                                    <button className="triage-btn" onClick={() => onNavInvoices ? onNavInvoices(selectedClient || clientInfo) : setActiveNav("invoices")} style={{ ...styles.buttonSecondary, fontSize: "12px", padding: "4px 12px", color: "#ea580c", borderColor: "#fdba74", whiteSpace: "nowrap" }}>Assign invoices</button>
+                                    <button className="triage-btn" onClick={() => onNavInvoices ? onNavInvoices(selectedClient || clientInfo) : setActiveNav("invoices")} style={{ ...styles.buttonSecondary, fontSize: "var(--pma-text-sm, 12px)", padding: "4px 12px", color: "#ea580c", borderColor: "#fdba74", whiteSpace: "nowrap" }}>Assign invoices</button>
                                   )}
                                 </>
                               );
@@ -2999,7 +2999,7 @@ export default function NonAdminAlertListView({
                                 }
                               }}
                               onCustomTask={() => (openSnoozeModal || openCreateTaskModal)?.(alert, true)}
-                              buttonStyle={{ fontSize: "12px", padding: "4px 12px" }}
+                              buttonStyle={{ fontSize: "var(--pma-text-sm, 12px)", padding: "4px 12px" }}
                             />
                             {(() => {
                               const notes = getAlertNotesForItem ? getAlertNotesForItem(alert) : [];
@@ -3012,7 +3012,7 @@ export default function NonAdminAlertListView({
                                     onClick={() => openAlertNotesModal?.(alert, true, false)}
                                     style={{
                                       ...styles.buttonSecondary,
-                                      fontSize: "12px",
+                                      fontSize: "var(--pma-text-sm, 12px)",
                                       padding: "4px 12px",
                                       color: notes.length > 0 ? "#4338ca" : "#475569",
                                       background: notes.length > 0 ? "#eef2ff" : "#ffffff",
@@ -3029,7 +3029,7 @@ export default function NonAdminAlertListView({
                                       onClick={() => openAlertNotesModal?.(alert, true, false)}
                                       onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") openAlertNotesModal?.(alert, true, false); }}
                                       style={{
-                                        fontSize: "11.5px", color: "#4338ca", background: "#f5f3ff", border: "1px solid #e0e7ff",
+                                        fontSize: "var(--pma-text-xs, 11.5px)", color: "#4338ca", background: "#f5f3ff", border: "1px solid #e0e7ff",
                                         borderRadius: "5px", padding: "2px 8px", cursor: "pointer", maxWidth: "320px",
                                         overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap",
                                       }}
@@ -3049,7 +3049,7 @@ export default function NonAdminAlertListView({
                               disabled={isExiting}
                               style={{
                                 ...styles.buttonSecondary,
-                                fontSize: "12px",
+                                fontSize: "var(--pma-text-sm, 12px)",
                                 padding: "4px 12px",
                                 whiteSpace: "nowrap",
                                 ...(exitState?.kind === "acknowledged" ? { color: "#16a34a", borderColor: "#86efac", background: "#f0fdf4" } : {})
@@ -3077,7 +3077,7 @@ export default function NonAdminAlertListView({
           boxShadow: "0 -2px 8px rgba(0,0,0,0.08)", zIndex: 10, marginTop: "12px"
         }}>
           <ToastBottomOffsetReserve offsetKey="alert-bulk-nonadmin" heightPx={66} />
-          <span style={{ fontSize: "13px", color: "#5b21b6", fontWeight: "600", flex: 1 }}>
+          <span style={{ fontSize: "var(--pma-text-base, 13px)", color: "#5b21b6", fontWeight: "600", flex: 1 }}>
             {proactiveBulkSelected.size} alert{proactiveBulkSelected.size !== 1 ? "s" : ""} selected
           </span>
           {typeof proactiveBulkSnooze === "function" && (
@@ -3089,7 +3089,7 @@ export default function NonAdminAlertListView({
                 disabled={proactiveBulkSubmitting}
                 style={{
                   background: "#fffbeb", color: "#b45309", border: "1px solid #fcd34d", borderRadius: "6px",
-                  padding: "6px 12px", fontWeight: "600", fontSize: "12px", cursor: "pointer",
+                  padding: "6px 12px", fontWeight: "600", fontSize: "var(--pma-text-sm, 12px)", cursor: "pointer",
                   opacity: proactiveBulkSubmitting ? 0.5 : 1
                 }}
               >
@@ -3102,7 +3102,7 @@ export default function NonAdminAlertListView({
                 disabled={proactiveBulkSubmitting}
                 style={{
                   background: "#fffbeb", color: "#b45309", border: "1px solid #fcd34d", borderRadius: "6px",
-                  padding: "6px 12px", fontWeight: "600", fontSize: "12px", cursor: "pointer",
+                  padding: "6px 12px", fontWeight: "600", fontSize: "var(--pma-text-sm, 12px)", cursor: "pointer",
                   opacity: proactiveBulkSubmitting ? 0.5 : 1
                 }}
               >
@@ -3118,7 +3118,7 @@ export default function NonAdminAlertListView({
               disabled={proactiveBulkSubmitting}
               style={{
                 background: "#f5f3ff", color: "#7c3aed", border: "1px solid #c4b5fd", borderRadius: "6px",
-                padding: "6px 12px", fontWeight: "600", fontSize: "12px", cursor: "pointer",
+                padding: "6px 12px", fontWeight: "600", fontSize: "var(--pma-text-sm, 12px)", cursor: "pointer",
                 opacity: proactiveBulkSubmitting ? 0.5 : 1
               }}
             >
@@ -3133,7 +3133,7 @@ export default function NonAdminAlertListView({
               disabled={proactiveBulkSubmitting}
               style={{
                 background: "#d97706", color: "white", border: "none", borderRadius: "6px",
-                padding: "6px 12px", fontWeight: "600", fontSize: "12px", cursor: "pointer",
+                padding: "6px 12px", fontWeight: "600", fontSize: "var(--pma-text-sm, 12px)", cursor: "pointer",
                 opacity: proactiveBulkSubmitting ? 0.5 : 1
               }}
             >
@@ -3165,13 +3165,13 @@ export default function NonAdminAlertListView({
                 {autoLogModalAlert.timestamp && <span style={{ marginLeft: "10px" }}>• <strong>Timestamp:</strong> {autoLogModalAlert.timestamp}</span>}
               </p>
               {modalCleanHeading && (
-                <div style={{ fontSize: "12px", fontWeight: "600", color: "#374151", marginBottom: "8px" }}>
+                <div style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: "600", color: "#374151", marginBottom: "8px" }}>
                   {modalCleanHeading}
                 </div>
               )}
               <div style={{
                 fontFamily: "monospace",
-                fontSize: "11px",
+                fontSize: "var(--pma-text-xs, 11px)",
                 color: "#1e293b",
                 backgroundColor: "#f8fafc",
                 border: "1px solid #cbd5e1",

@@ -224,7 +224,7 @@ export default function UninvoicedRevenueQuickActions({
             })
           }
           style={{
-            fontSize: "11px",
+            fontSize: "var(--pma-text-xs, 11px)",
             fontWeight: "600",
             padding: "4px 10px",
             backgroundColor: "#2563eb",
@@ -252,7 +252,7 @@ export default function UninvoicedRevenueQuickActions({
               })
             }
             style={{
-              fontSize: "11px",
+              fontSize: "var(--pma-text-xs, 11px)",
               fontWeight: "500",
               padding: "4px 9px",
               backgroundColor: "#ffffff",
@@ -278,7 +278,7 @@ export default function UninvoicedRevenueQuickActions({
             marginLeft: "2px",
           }}
         >
-          <span style={{ fontSize: "11px", color: "#475569", fontWeight: "500" }}>
+          <span style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#475569", fontWeight: "500" }}>
             {showRechargedInput ? "Fee (£):" : "Custom (£):"}
           </span>
           <input
@@ -291,7 +291,7 @@ export default function UninvoicedRevenueQuickActions({
             aria-label="Custom revenue amount"
             style={{
               width: "84px",
-              fontSize: "11px",
+              fontSize: "var(--pma-text-sm, 11px)",
               padding: "3px 6px",
               border: "1px solid #cbd5e1",
               borderRadius: "4px",
@@ -301,7 +301,7 @@ export default function UninvoicedRevenueQuickActions({
           />
           {showRechargedInput && (
             <>
-              <span style={{ fontSize: "11px", color: "#475569", fontWeight: "500" }}>
+              <span style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#475569", fontWeight: "500" }}>
                 Recharged (£):
               </span>
               <input
@@ -314,7 +314,7 @@ export default function UninvoicedRevenueQuickActions({
                 aria-label="Custom recharged expenses amount"
                 style={{
                   width: "78px",
-                  fontSize: "11px",
+                  fontSize: "var(--pma-text-sm, 11px)",
                   padding: "3px 6px",
                   border: "1px solid #cbd5e1",
                   borderRadius: "4px",
@@ -336,7 +336,7 @@ export default function UninvoicedRevenueQuickActions({
               })
             }
             style={{
-              fontSize: "11px",
+              fontSize: "var(--pma-text-xs, 11px)",
               fontWeight: "600",
               padding: "4px 9px",
               backgroundColor: "#ffffff",
@@ -359,7 +359,7 @@ export default function UninvoicedRevenueQuickActions({
             backgroundColor: "#fffbeb",
             border: "1px solid #fcd34d",
             borderRadius: "5px",
-            fontSize: "11px",
+            fontSize: "var(--pma-text-xs, 11px)",
             color: "#92400e",
             display: "flex",
             alignItems: "center",
@@ -377,7 +377,7 @@ export default function UninvoicedRevenueQuickActions({
                 disabled={isBusy}
                 onClick={handleRetryOverride}
                 style={{
-                  fontSize: "11px",
+                  fontSize: "var(--pma-text-xs, 11px)",
                   fontWeight: "600",
                   padding: "3px 8px",
                   backgroundColor: "#d97706",
@@ -400,7 +400,7 @@ export default function UninvoicedRevenueQuickActions({
               disabled={isBusy}
               onClick={() => setOverridePrompt(null)}
               style={{
-                fontSize: "11px",
+                fontSize: "var(--pma-text-xs, 11px)",
                 padding: "3px 7px",
                 backgroundColor: "#ffffff",
                 color: "#78350f",
@@ -418,7 +418,7 @@ export default function UninvoicedRevenueQuickActions({
       {statusMsg && (
         <div
           style={{
-            fontSize: "11px",
+            fontSize: "var(--pma-text-xs, 11px)",
             fontWeight: "600",
             color: statusMsg.type === "error" ? "#b91c1c" : "#15803d",
           }}

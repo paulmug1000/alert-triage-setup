@@ -242,7 +242,7 @@ export default function ActionedAlertsTabView({
               style={{
                 flex: "1 1 220px",
                 minWidth: "180px",
-                fontSize: "13px",
+                fontSize: "var(--pma-text-input, 13px)",
                 padding: "6px 10px",
                 border: "1px solid #cbd5e1",
                 borderRadius: "6px",
@@ -263,7 +263,7 @@ export default function ActionedAlertsTabView({
                     type="button"
                     onClick={() => setOutcomeFilter(opt.key)}
                     style={{
-                      fontSize: "12px",
+                      fontSize: "var(--pma-text-sm, 12px)",
                       fontWeight: active ? "700" : "500",
                       padding: "5px 10px",
                       borderRadius: "6px",
@@ -284,7 +284,7 @@ export default function ActionedAlertsTabView({
                 value={clientFilter}
                 onChange={(e) => setClientFilter(e.target.value)}
                 style={{
-                  fontSize: "12.5px",
+                  fontSize: "var(--pma-text-sm, 12.5px)",
                   padding: "6px 10px",
                   border: "1px solid #cbd5e1",
                   borderRadius: "6px",
@@ -307,7 +307,7 @@ export default function ActionedAlertsTabView({
                 value={categoryFilter}
                 onChange={(e) => setCategoryFilter(e.target.value)}
                 style={{
-                  fontSize: "12.5px",
+                  fontSize: "var(--pma-text-sm, 12.5px)",
                   padding: "6px 10px",
                   border: "1px solid #cbd5e1",
                   borderRadius: "6px",
@@ -329,7 +329,7 @@ export default function ActionedAlertsTabView({
               value={days}
               onChange={(e) => setDays(Number(e.target.value) || 30)}
               style={{
-                fontSize: "12.5px",
+                fontSize: "var(--pma-text-sm, 12.5px)",
                 padding: "6px 10px",
                 border: "1px solid #cbd5e1",
                 borderRadius: "6px",
@@ -350,7 +350,7 @@ export default function ActionedAlertsTabView({
             onClick={() => void loadActioned(days)}
             style={{
               ...styles.buttonSecondary,
-              fontSize: "12.5px",
+              fontSize: "var(--pma-text-sm, 12.5px)",
               padding: "6px 12px",
               opacity: loading ? 0.6 : 1,
             }}
@@ -362,7 +362,7 @@ export default function ActionedAlertsTabView({
         {loading && items.length === 0 ? (
           <div style={{ textAlign: "center", padding: "40px 16px", color: "#64748b" }}>
             <Spinner size={24} color="#1976d2" />
-            <div style={{ marginTop: "10px", fontSize: "13px" }}>Loading actioned alerts...</div>
+            <div style={{ marginTop: "10px", fontSize: "var(--pma-text-base, 13px)" }}>Loading actioned alerts...</div>
           </div>
         ) : filteredItems.length === 0 ? (
           <div
@@ -375,10 +375,10 @@ export default function ActionedAlertsTabView({
               borderRadius: "8px",
             }}
           >
-            <div style={{ fontSize: "15px", fontWeight: "600", color: "#334155", marginBottom: "6px" }}>
+            <div style={{ fontSize: "var(--pma-text-lg, 15px)", fontWeight: "600", color: "#334155", marginBottom: "6px" }}>
               {items.length === 0 ? "No actioned alerts in this period" : "No actioned alerts match these filters"}
             </div>
-            <div style={{ fontSize: "13px" }}>
+            <div style={{ fontSize: "var(--pma-text-base, 13px)" }}>
               {items.length === 0
                 ? "Try expanding the date range above or action alerts from the Alerts tab."
                 : "Try adjusting your search or filter selections."}
@@ -390,7 +390,7 @@ export default function ActionedAlertsTabView({
               <div key={section.key}>
                 <div
                   style={{
-                    fontSize: "12px",
+                    fontSize: "var(--pma-text-sm, 12px)",
                     fontWeight: "700",
                     textTransform: "uppercase",
                     letterSpacing: "0.6px",
@@ -438,7 +438,7 @@ export default function ActionedAlertsTabView({
                           <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
                             <span
                               style={{
-                                fontSize: "11px",
+                                fontSize: "var(--pma-text-xs, 11px)",
                                 fontWeight: "700",
                                 background: isFix ? "#ecfdf5" : "#eef2ff",
                                 color: isFix ? "#065f46" : "#3730a3",
@@ -452,7 +452,7 @@ export default function ActionedAlertsTabView({
                             {item.clientName && (
                               <span
                                 style={{
-                                  fontSize: "11px",
+                                  fontSize: "var(--pma-text-xs, 11px)",
                                   fontWeight: "700",
                                   background: "#f1f5f9",
                                   color: "#1e293b",
@@ -467,7 +467,7 @@ export default function ActionedAlertsTabView({
                             {item.readableType && (
                               <span
                                 style={{
-                                  fontSize: "11px",
+                                  fontSize: "var(--pma-text-xs, 11px)",
                                   fontWeight: "600",
                                   background: "#f8fafc",
                                   color: "#475569",
@@ -483,7 +483,7 @@ export default function ActionedAlertsTabView({
 
                           <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
                             {item.actionedAt && (
-                              <span style={{ fontSize: "11.5px", color: "#64748b" }}>
+                              <span style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#64748b" }}>
                                 {formatTimestamp(item.actionedAt)}
                               </span>
                             )}
@@ -493,7 +493,7 @@ export default function ActionedAlertsTabView({
                               onClick={() => openAlertNotesModal?.(item, item.categoryGroup === "Proactive", item.categoryGroup === "Info")}
                               style={{
                                 ...styles.buttonSecondary,
-                                fontSize: "11.5px",
+                                fontSize: "var(--pma-text-xs, 11.5px)",
                                 padding: "3px 9px",
                                 color: notes.length > 0 ? "#4338ca" : "#475569",
                                 background: notes.length > 0 ? "#eef2ff" : "#ffffff",
@@ -505,12 +505,12 @@ export default function ActionedAlertsTabView({
                           </div>
                         </div>
 
-                        <div style={{ fontSize: "14px", fontWeight: "600", color: "#0f172a", wordBreak: "break-word" }}>
+                        <div style={{ fontSize: "var(--pma-text-md, 14px)", fontWeight: "600", color: "#0f172a", wordBreak: "break-word" }}>
                           {headline}
                         </div>
 
                         {detail && detail !== headline && (
-                          <div style={{ fontSize: "12.5px", color: "#475569", lineHeight: "1.45", wordBreak: "break-word", whiteSpace: item.alertType === "retroactive_outgoings_update" ? "pre-line" : undefined }}>
+                          <div style={{ fontSize: "var(--pma-text-sm, 12.5px)", color: "#475569", lineHeight: "1.45", wordBreak: "break-word", whiteSpace: item.alertType === "retroactive_outgoings_update" ? "pre-line" : undefined }}>
                             {detail}
                           </div>
                         )}
@@ -524,14 +524,14 @@ export default function ActionedAlertsTabView({
                             gap: "8px",
                             paddingTop: "4px",
                             borderTop: "1px solid #f1f5f9",
-                            fontSize: "12px",
+                            fontSize: "var(--pma-text-sm, 12px)",
                           }}
                         >
                           <div style={{ color: isFix ? "#065f46" : "#3730a3", fontWeight: "600" }}>
                             {actionTaken ? `Action taken: ${actionTaken}` : isFix ? "Fix applied" : "Acknowledged"}
                           </div>
                           {item.actionedBy && (
-                            <div style={{ color: "#64748b", fontSize: "11.5px" }}>
+                            <div style={{ color: "#64748b", fontSize: "var(--pma-text-xs, 11.5px)" }}>
                               By {item.actionedBy}
                             </div>
                           )}
@@ -544,17 +544,17 @@ export default function ActionedAlertsTabView({
                               border: "1px solid #e0e7ff",
                               borderRadius: "6px",
                               padding: "6px 10px",
-                              fontSize: "12px",
+                              fontSize: "var(--pma-text-sm, 12px)",
                               color: "#312e81",
                             }}
                           >
                             <span style={{ fontWeight: "600" }}>{latestNote.system ? "System" : (latestNote.authorName || latestNote.author || latestNote.authorEmail || "Team")}</span>
                             {latestNote.timestamp || latestNote.createdAt ? (
-                              <span style={{ color: "#6366f1", fontSize: "11px" }}> · {formatAlertNoteDate(latestNote.timestamp || latestNote.createdAt)}</span>
+                              <span style={{ color: "#6366f1", fontSize: "var(--pma-text-xs, 11px)" }}> · {formatAlertNoteDate(latestNote.timestamp || latestNote.createdAt)}</span>
                             ) : null}
                             <span>: {cleanText(latestNote.text)}</span>
                             {notes.length > 1 ? (
-                              <span style={{ color: "#4338ca", marginLeft: "6px", fontSize: "11px" }}>
+                              <span style={{ color: "#4338ca", marginLeft: "6px", fontSize: "var(--pma-text-xs, 11px)" }}>
                                 (+{notes.length - 1} earlier)
                               </span>
                             ) : null}
@@ -573,7 +573,7 @@ export default function ActionedAlertsTabView({
                   type="button"
                   className="triage-btn"
                   onClick={() => setVisibleLimit((prev) => prev + PAGE_STEP)}
-                  style={{ ...styles.buttonSecondary, fontSize: "13px", padding: "8px 18px" }}
+                  style={{ ...styles.buttonSecondary, fontSize: "var(--pma-text-base, 13px)", padding: "8px 18px" }}
                 >
                   Show more ({filteredItems.length - visibleLimit} remaining)
                 </button>

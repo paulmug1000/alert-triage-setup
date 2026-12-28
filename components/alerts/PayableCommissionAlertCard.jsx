@@ -150,7 +150,7 @@ export default function PayableCommissionAlertCard({
   };
 
   return (
-    <div style={{ fontSize: "12px", color: "#475569", display: "flex", flexDirection: "column", gap: "6px", marginTop: "4px", marginBottom: "6px" }}>
+    <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#475569", display: "flex", flexDirection: "column", gap: "6px", marginTop: "4px", marginBottom: "6px" }}>
       <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap", color: "#334155" }}>
         {endClientName && (
           <span>
@@ -188,12 +188,12 @@ export default function PayableCommissionAlertCard({
         }}
       >
         <div>
-          <div style={{ fontSize: "11px", color: "#64748b" }}>Commission payable</div>
+          <div style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b" }}>Commission payable</div>
           <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
-            <span style={{ fontSize: "13px", fontWeight: 700, color: "#0f172a" }}>
+            <span style={{ fontSize: "var(--pma-text-base, 13px)", fontWeight: 700, color: "#0f172a" }}>
               {fmtMoney(commissionAmount)}
             </span>
-            <span style={{ fontSize: "11px", color: "#64748b" }}>
+            <span style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b" }}>
               ({amountQualifier})
             </span>
             {vatEnabled && (
@@ -202,7 +202,7 @@ export default function PayableCommissionAlertCard({
                   display: "inline-block",
                   padding: "1px 6px",
                   borderRadius: "10px",
-                  fontSize: "10.5px",
+                  fontSize: "var(--pma-text-2xs, 10.5px)",
                   fontWeight: 600,
                   background: "#eff6ff",
                   color: "#1d4ed8",
@@ -216,9 +216,9 @@ export default function PayableCommissionAlertCard({
         </div>
 
         <div>
-          <div style={{ fontSize: "11px", color: "#64748b" }}>Payee</div>
+          <div style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b" }}>Payee</div>
           <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
-            <span style={{ fontSize: "12.5px", fontWeight: 600, color: "#0f172a" }}>
+            <span style={{ fontSize: "var(--pma-text-sm, 12.5px)", fontWeight: 600, color: "#0f172a" }}>
               {payeeName}
             </span>
             <span
@@ -226,7 +226,7 @@ export default function PayableCommissionAlertCard({
                 display: "inline-block",
                 padding: "1px 7px",
                 borderRadius: "10px",
-                fontSize: "10.5px",
+                fontSize: "var(--pma-text-2xs, 10.5px)",
                 fontWeight: 600,
                 background: isEmployee ? "#f0fdf4" : "#fefce8",
                 color: isEmployee ? "#15803d" : "#a16207",
@@ -240,9 +240,9 @@ export default function PayableCommissionAlertCard({
         </div>
 
         <div>
-          <div style={{ fontSize: "11px", color: "#64748b" }}>Client invoice paid</div>
+          <div style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b" }}>Client invoice paid</div>
           <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
-            <span style={{ fontSize: "12px", fontWeight: 600, color: "#334155" }}>
+            <span style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 600, color: "#334155" }}>
               {cleanInvRef ? `#${cleanInvRef}` : "Paid invoice"}
               {invAmtDisplay !== null ? ` · ${fmtMoney(invAmtDisplay)}` : ""}
             </span>
@@ -252,7 +252,7 @@ export default function PayableCommissionAlertCard({
                   display: "inline-block",
                   padding: "1px 6px",
                   borderRadius: "10px",
-                  fontSize: "10.5px",
+                  fontSize: "var(--pma-text-2xs, 10.5px)",
                   fontWeight: 600,
                   background: "#fffbeb",
                   color: "#b45309",
@@ -267,8 +267,8 @@ export default function PayableCommissionAlertCard({
 
         {paidDate && (
           <div>
-            <div style={{ fontSize: "11px", color: "#64748b" }}>Invoice paid date</div>
-            <div style={{ fontSize: "12px", fontWeight: 600, color: "#334155" }}>
+            <div style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b" }}>Invoice paid date</div>
+            <div style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 600, color: "#334155" }}>
               {formatYmdDisplay(paidDate)}
             </div>
           </div>
@@ -276,8 +276,8 @@ export default function PayableCommissionAlertCard({
 
         {scheduledYm && (
           <div>
-            <div style={{ fontSize: "11px", color: "#64748b" }}>Payout month</div>
-            <div style={{ fontSize: "12px", fontWeight: 600, color: "#334155" }}>
+            <div style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b" }}>Payout month</div>
+            <div style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 600, color: "#334155" }}>
               {formatYmDisplay(scheduledYm)}
             </div>
           </div>
@@ -289,7 +289,7 @@ export default function PayableCommissionAlertCard({
           style={{
             padding: "6px 10px",
             borderRadius: "6px",
-            fontSize: "11.5px",
+            fontSize: "var(--pma-text-xs, 11.5px)",
             background:
               feedback.type === "error"
                 ? "#fef2f2"
@@ -324,7 +324,7 @@ export default function PayableCommissionAlertCard({
           title={isReadOnly ? "Read-only sessions cannot mark alerts resolved" : "Mark this alert resolved once you have informed the client"}
           style={{
             padding: "5px 12px",
-            fontSize: "12px",
+            fontSize: "var(--pma-text-sm, 12px)",
             fontWeight: 600,
             borderRadius: "5px",
             border: "1px solid #059669",
@@ -342,7 +342,7 @@ export default function PayableCommissionAlertCard({
           onClick={handleCopySummary}
           style={{
             padding: "5px 12px",
-            fontSize: "12px",
+            fontSize: "var(--pma-text-sm, 12px)",
             fontWeight: 600,
             borderRadius: "5px",
             border: "1px solid #cbd5e1",
@@ -361,7 +361,7 @@ export default function PayableCommissionAlertCard({
             onClick={onOpenCommissions}
             style={{
               padding: "5px 12px",
-              fontSize: "12px",
+              fontSize: "var(--pma-text-sm, 12px)",
               fontWeight: 600,
               borderRadius: "5px",
               border: "1px solid #cbd5e1",

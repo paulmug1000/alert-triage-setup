@@ -171,7 +171,7 @@ export default function ClientSelectionView({
 
   const headerActionButtonStyle = {
     ...styles.buttonSecondary,
-    fontSize: "13px",
+    fontSize: "var(--pma-text-base, 13px)",
     padding: "6px 14px",
     opacity: isLoading ? 0.5 : 1,
     display: "inline-flex",
@@ -313,7 +313,7 @@ export default function ClientSelectionView({
 
         {isLoading ? (
           <div>
-            <div style={{ display: "flex", alignItems: "center", gap: "8px", marginBottom: "14px", color: "#64748b", fontSize: "13px", fontFamily: "var(--font-pulse-sans)" }}>
+            <div style={{ display: "flex", alignItems: "center", gap: "8px", marginBottom: "14px", color: "#64748b", fontSize: "var(--pma-text-base, 13px)", fontFamily: "var(--font-pulse-sans)" }}>
               <span
                 style={{
                   display: "inline-block",
@@ -353,7 +353,7 @@ export default function ClientSelectionView({
                   <div style={{ display: "flex", flexDirection: "column", gap: "6px", marginTop: "2px" }}>
                     {c.lines.map((w, l) => (
                       <div key={l} style={{ display: "flex", alignItems: "center", gap: "6px" }}>
-                        <span style={{ color: "#94a3b8", fontSize: "14px", lineHeight: "1" }}>•</span>
+                        <span style={{ color: "#94a3b8", fontSize: "var(--pma-text-md, 14px)", lineHeight: "1" }}>•</span>
                         <Skeleton className="pulse-skeleton-blue" width={w} height="13px" borderRadius="3px" />
                       </div>
                     ))}
@@ -466,7 +466,7 @@ export default function ClientSelectionView({
                         value={searchQuery}
                         onChange={(e) => setSearchQuery(e.target.value)}
                         placeholder="Filter by client or alert type..."
-                        style={{ flex: "1 1 220px", maxWidth: "340px", fontSize: "13px", padding: "7px 10px", border: "1px solid #cbd5e1", borderRadius: "6px", backgroundColor: "#ffffff" }}
+                        style={{ flex: "1 1 220px", maxWidth: "340px", fontSize: "var(--pma-text-input, 13px)", padding: "7px 10px", border: "1px solid #cbd5e1", borderRadius: "6px", backgroundColor: "#ffffff" }}
                       />
                       <div className="pma-client-filter-pills" style={{ display: "flex", gap: "6px", flexWrap: "wrap", alignItems: "center" }}>
                         {[
@@ -491,7 +491,7 @@ export default function ClientSelectionView({
                                 display: "inline-flex",
                                 alignItems: "center",
                                 gap: "5px",
-                                fontSize: "12px",
+                                fontSize: "var(--pma-text-sm, 12px)",
                                 fontWeight: isActive ? "700" : "500",
                                 padding: "5px 10px",
                                 borderRadius: "999px",
@@ -522,7 +522,7 @@ export default function ClientSelectionView({
                   )}
 
                   {visibleCards.length === 0 ? (
-                    <div style={{ textAlign: "center", padding: "24px", color: "#64748b", fontSize: "13px" }}>
+                    <div style={{ textAlign: "center", padding: "24px", color: "#64748b", fontSize: "var(--pma-text-base, 13px)" }}>
                       No clients match the selected filter.
                     </div>
                   ) : visibleCards.map(({ client, allLines, priorityCounts }, idx) => {
@@ -549,7 +549,7 @@ export default function ClientSelectionView({
                           opacity: selectingClient !== null && selectingClient !== client.clientName ? 0.5 : 1,
                         }}
                       >
-                        <div className="pma-alert-card-title pma-client-alert-header" style={{ width: "100%", fontWeight: "700", fontSize: "15px", marginBottom: "6px", display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: "8px", color: "#0f172a" }}>
+                        <div className="pma-alert-card-title pma-client-alert-header" style={{ width: "100%", fontWeight: "700", fontSize: "var(--pma-text-lg, 16px)", marginBottom: "6px", display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: "8px", color: "#0f172a" }}>
                           <span className="pma-client-alert-name" style={{ display: "inline-flex", alignItems: "center", gap: "8px", minWidth: 0 }}>
                             {selectingClient === client.clientName && <Spinner size={13} />}
                             {client.clientName}
@@ -565,7 +565,7 @@ export default function ClientSelectionView({
                                   title={fullLabel}
                                   aria-label={fullLabel}
                                   style={{
-                                    fontSize: "10.5px",
+                                    fontSize: "var(--pma-text-2xs, 10.5px)",
                                     fontWeight: "600",
                                     padding: "1px 7px",
                                     borderRadius: "999px",
@@ -581,7 +581,7 @@ export default function ClientSelectionView({
                           </span>
                         </div>
                         {allLines.map((lineItem, i) => (
-                          <div key={i} className="pma-alert-card-line" style={{ fontSize: "12.5px", color: "#1976d2", marginBottom: "2px", display: "flex", alignItems: "center" }}>
+                          <div key={i} className="pma-alert-card-line" style={{ fontSize: "var(--pma-text-base, 13px)", lineHeight: 1.4, color: "#1976d2", marginBottom: "2px", display: "flex", alignItems: "center" }}>
                             <span>• {lineItem.text}</span>
                             {isAdmin && lineItem.isAdminOnly && hasManager && (
                               <span
@@ -590,7 +590,7 @@ export default function ClientSelectionView({
                                   display: "inline-block",
                                   marginLeft: "6px",
                                   padding: "1px 5px",
-                                  fontSize: "9px",
+                                  fontSize: "var(--pma-text-2xs, 9px)",
                                   fontWeight: "700",
                                   textTransform: "uppercase",
                                   letterSpacing: "0.4px",

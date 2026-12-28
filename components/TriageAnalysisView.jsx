@@ -1039,7 +1039,7 @@ export default function TriageAnalysisView({
         />
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "10px", marginBottom: "16px" }}>
           <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-            <button className="triage-btn" onClick={() => { setAcceptError(""); setCurrentClientAlertIndex(0); setScreen("alertSelection"); }} style={{ ...styles.buttonSecondary, fontSize: "13px" }} title="Back to alerts (Esc)">
+            <button className="triage-btn" onClick={() => { setAcceptError(""); setCurrentClientAlertIndex(0); setScreen("alertSelection"); }} style={{ ...styles.buttonSecondary, fontSize: "var(--pma-text-base, 13px)" }} title="Back to alerts (Esc)">
               ← Back to alerts
             </button>
             {clientAlerts.length > 1 && (
@@ -1049,7 +1049,7 @@ export default function TriageAnalysisView({
                   className="triage-btn"
                   disabled={currentClientAlertIndex <= 0}
                   onClick={() => navigateAlertByDelta(-1)}
-                  style={{ ...styles.buttonSecondary, fontSize: "12.5px", padding: "6px 10px", opacity: currentClientAlertIndex <= 0 ? 0.45 : 1 }}
+                  style={{ ...styles.buttonSecondary, fontSize: "var(--pma-text-sm, 12.5px)", padding: "6px 10px", opacity: currentClientAlertIndex <= 0 ? 0.45 : 1 }}
                   title="Previous alert (← or k)"
                 >
                   ← Previous
@@ -1059,7 +1059,7 @@ export default function TriageAnalysisView({
                   className="triage-btn"
                   disabled={currentClientAlertIndex >= clientAlerts.length - 1}
                   onClick={() => navigateAlertByDelta(1)}
-                  style={{ ...styles.buttonSecondary, fontSize: "12.5px", padding: "6px 10px", opacity: currentClientAlertIndex >= clientAlerts.length - 1 ? 0.45 : 1 }}
+                  style={{ ...styles.buttonSecondary, fontSize: "var(--pma-text-sm, 12.5px)", padding: "6px 10px", opacity: currentClientAlertIndex >= clientAlerts.length - 1 ? 0.45 : 1 }}
                   title="Next alert (→ or j)"
                 >
                   Next →
@@ -1110,7 +1110,7 @@ export default function TriageAnalysisView({
                     await selectAlert(freshAlert);
                   } catch (e) { console.error("Cache bust failed:", e); }
                   finally { setIsRefreshingCache(false); }
-                }} style={{ fontSize: "11px", padding: "2px 8px", background: "#f0f0f0", border: "1px solid #ccc", borderRadius: "4px", cursor: isRefreshingCache ? "default" : "pointer", color: "#555", display: "inline-flex", alignItems: "center", gap: "4px", opacity: isRefreshingCache ? 0.7 : 1 }}>
+                }} style={{ fontSize: "var(--pma-text-xs, 11px)", padding: "2px 8px", background: "#f0f0f0", border: "1px solid #ccc", borderRadius: "4px", cursor: isRefreshingCache ? "default" : "pointer", color: "#555", display: "inline-flex", alignItems: "center", gap: "4px", opacity: isRefreshingCache ? 0.7 : 1 }}>
                   {isRefreshingCache ? <><Spinner size={10} color="#555" /> Refreshing...</> : "↻ Refresh"}
                 </button>
               </span>
@@ -1123,11 +1123,11 @@ export default function TriageAnalysisView({
           const key = alert.flagType || alert.alertType || alert.type;
           const fullName = getFlagName(key, alert);
           return (
-            <div className="pma-alert-detail-banner" style={{ ...styles.alertMetadata, fontSize: "15px", fontWeight: "600", padding: "14px", marginBottom: "16px", color: "#1d4ed8", backgroundColor: "#eff6ff", borderLeft: "4px solid #3b82f6" }}>
+            <div className="pma-alert-detail-banner" style={{ ...styles.alertMetadata, fontSize: "var(--pma-text-lg, 15px)", fontWeight: "600", padding: "14px", marginBottom: "16px", color: "#1d4ed8", backgroundColor: "#eff6ff", borderLeft: "4px solid #3b82f6" }}>
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
                 <span>{fullName}</span>
                 {(alert.firstSeen || alert.lastSeen) && (
-                  <span style={{ fontSize: "11px", color: "#3b82f6", fontWeight: "500", opacity: 0.8 }}>
+                  <span style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#3b82f6", fontWeight: "500", opacity: 0.8 }}>
                     {alert.firstSeen ? `First seen: ${formatSeenTimestamp(alert.firstSeen)}` : ""}
                     {alert.firstSeen && alert.lastSeen ? " · " : ""}
                     {alert.lastSeen ? `Last seen: ${formatSeenTimestamp(alert.lastSeen)}` : ""}
@@ -1140,10 +1140,10 @@ export default function TriageAnalysisView({
 
         {alert.type === "locked" && alert.summary?.lockedMessage && (
           <div style={{ ...styles.alertSummary, marginBottom: "20px", backgroundColor: "#fff3e0", borderLeft: "4px solid #f59e0b" }}>
-            <h3 style={{ fontSize: "13px", fontWeight: "700", marginBottom: "8px", color: "#92400e", textTransform: "uppercase", letterSpacing: "0.5px" }}>
+            <h3 style={{ fontSize: "var(--pma-text-base, 13px)", fontWeight: "700", marginBottom: "8px", color: "#92400e", textTransform: "uppercase", letterSpacing: "0.5px" }}>
               Automation in progress
             </h3>
-            <div style={{ fontSize: "13px", lineHeight: "1.6", color: "#78350f" }}>
+            <div style={{ fontSize: "var(--pma-text-base, 13px)", lineHeight: "1.6", color: "#78350f" }}>
               {alert.summary.lockedMessage}
             </div>
           </div>
@@ -1155,7 +1155,7 @@ export default function TriageAnalysisView({
             backgroundColor: alert.type === "expense" ? "#fffbeb" : "#eff6ff",
             borderLeft: `4px solid ${alert.type === "expense" ? "#d97706" : "#2563eb"}`
           }}>
-            <h3 className="pma-alert-detail-title" style={{ fontSize: "17px", fontWeight: "700", marginBottom: "8px", color: alert.type === "expense" ? "#92400e" : "#1e40af" }}>
+            <h3 className="pma-alert-detail-title" style={{ fontSize: "var(--pma-text-xl, 17px)", fontWeight: "700", marginBottom: "8px", color: alert.type === "expense" ? "#92400e" : "#1e40af" }}>
               {alert.type === "expense" ? (() => {
                 const expFlags = alert.data?.flags || [];
                 const isMissing = String(expFlags[0] || "").trim() === "1";
@@ -1182,7 +1182,7 @@ export default function TriageAnalysisView({
                 })()
               }
             </h3>
-            <div style={{ fontSize: "13px", lineHeight: "1.6", color: "#333" }}>
+            <div style={{ fontSize: "var(--pma-text-base, 13px)", lineHeight: "1.6", color: "#333" }}>
               {alert.type === "expense" ? (
                 // Expense display
                 <>
@@ -1195,7 +1195,7 @@ export default function TriageAnalysisView({
                         backgroundColor: "#fef3c7",
                         border: "1px solid #fcd34d",
                         color: "#78350f",
-                        fontSize: "12.5px",
+                        fontSize: "var(--pma-text-sm, 12.5px)",
                         lineHeight: "1.45",
                       }}
                     >
@@ -1204,7 +1204,7 @@ export default function TriageAnalysisView({
                           style={{
                             padding: "1px 8px",
                             borderRadius: "10px",
-                            fontSize: "11px",
+                            fontSize: "var(--pma-text-xs, 11px)",
                             fontWeight: "700",
                             backgroundColor: "#fde68a",
                             color: "#92400e",
@@ -1250,7 +1250,7 @@ export default function TriageAnalysisView({
                           border: "1px solid #cbd5e1",
                           background: "#ffffff",
                           color: "#475569",
-                          fontSize: "11px",
+                          fontSize: "var(--pma-text-xs, 11px)",
                           fontWeight: "600",
                           cursor: "pointer",
                           whiteSpace: "nowrap",
@@ -1282,7 +1282,7 @@ export default function TriageAnalysisView({
                       <span style={{
                         padding: "1px 8px",
                         borderRadius: "10px",
-                        fontSize: "11px",
+                        fontSize: "var(--pma-text-xs, 11px)",
                         fontWeight: "600",
                         background: "#ffe4e6",
                         color: "#9f1239",
@@ -1320,7 +1320,7 @@ export default function TriageAnalysisView({
                           border: "1px solid #cbd5e1",
                           background: "#ffffff",
                           color: "#475569",
-                          fontSize: "11px",
+                          fontSize: "var(--pma-text-xs, 11px)",
                           fontWeight: "600",
                           cursor: "pointer",
                           whiteSpace: "nowrap",
@@ -1477,16 +1477,16 @@ export default function TriageAnalysisView({
               };
 
               return (
-                <div style={{ display: "flex", flexDirection: "column", gap: "8px", fontSize: "13px", color: "#333", marginTop: "10px", paddingTop: "10px", borderTop: "1px solid rgba(0,0,0,0.08)" }}>
+                <div style={{ display: "flex", flexDirection: "column", gap: "8px", fontSize: "var(--pma-text-base, 13px)", color: "#333", marginTop: "10px", paddingTop: "10px", borderTop: "1px solid rgba(0,0,0,0.08)" }}>
                   {amountComparison && (
                     <div style={{ background: "#ffffff", border: "1px solid #cbd5e1", borderRadius: "6px", overflow: "hidden", maxWidth: "560px" }}>
-                      <div style={{ background: "#f8fafc", padding: "5px 10px", fontSize: "11.5px", fontWeight: "700", color: "#334155", borderBottom: "1px solid #e2e8f0" }}>
+                      <div style={{ background: "#f8fafc", padding: "5px 10px", fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: "700", color: "#334155", borderBottom: "1px solid #e2e8f0" }}>
                         Amount comparison ({accountingLabel} vs Pulse)
                       </div>
                       <div style={{ overflowX: "auto" }}>
-                        <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12px" }}>
+                        <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "var(--pma-text-xs, 11.5px)" }}>
                           <thead>
-                            <tr style={{ background: "#f8fafc", borderBottom: "1px solid #e2e8f0", color: "#475569", fontSize: "11px" }}>
+                            <tr style={{ background: "#f8fafc", borderBottom: "1px solid #e2e8f0", color: "#475569", fontSize: "var(--pma-text-xs, 11px)" }}>
                               <th style={{ padding: "6px 10px", textAlign: "left", fontWeight: "600" }}>Source</th>
                               <th style={{ padding: "6px 10px", textAlign: "right", fontWeight: "600" }}>Net (excl. VAT)</th>
                               <th style={{ padding: "6px 10px", textAlign: "right", fontWeight: "600" }}>VAT</th>
@@ -1533,23 +1533,23 @@ export default function TriageAnalysisView({
             marginBottom: "16px",
             color: "#0c4a6e"
           }}>
-            <div style={{ fontWeight: "700", fontSize: "14px", display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+            <div style={{ fontWeight: "700", fontSize: "var(--pma-text-md, 14px)", display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
               <span>{rechargedDiagnosis.isSplitInvoice ? "Split invoice — recharged expenses mismatch" : "Recharged expenses mismatch"}</span>
               <span style={{
                 background: "#0284c7",
                 color: "#ffffff",
                 padding: "2px 8px",
                 borderRadius: "4px",
-                fontSize: "11px",
+                fontSize: "var(--pma-text-xs, 11px)",
                 fontWeight: "700"
               }}>
                 {`${rechargedDiagnosis.rechargedDiff >= 0 ? "+" : "-"}£${Math.abs(rechargedDiagnosis.rechargedDiff || 0).toFixed(2)}`}
               </span>
             </div>
-            <div style={{ fontSize: "13px", marginTop: "6px", lineHeight: "1.5" }}>
+            <div style={{ fontSize: "var(--pma-text-base, 13px)", marginTop: "6px", lineHeight: "1.5" }}>
               {isSysAdmin ? rechargedDiagnosis.summary : sanitizeSpreadsheetTerms(rechargedDiagnosis.summary)}
             </div>
-            <div style={{ display: "flex", flexWrap: "wrap", gap: "8px", marginTop: "10px", fontSize: "12px" }}>
+            <div style={{ display: "flex", flexWrap: "wrap", gap: "8px", marginTop: "10px", fontSize: "var(--pma-text-sm, 12px)" }}>
               <span style={{ background: "#ffffff", border: "1px solid #bae6fd", borderRadius: "6px", padding: "4px 10px", color: "#0369a1" }}>
                 <strong>Fee revenue matched:</strong> £{Number(rechargedDiagnosis.accountingFee || 0).toFixed(2)}
               </span>
@@ -1562,10 +1562,10 @@ export default function TriageAnalysisView({
             </div>
             {Array.isArray(rechargedDiagnosis.rechargedLines) && rechargedDiagnosis.rechargedLines.length > 0 && (
               <div style={{ marginTop: "10px", background: "#ffffff", border: "1px solid #bae6fd", borderRadius: "6px", padding: "8px 10px" }}>
-                <div style={{ fontSize: "11px", fontWeight: "700", color: "#0369a1", marginBottom: "4px" }}>
+                <div style={{ fontSize: "var(--pma-text-xs, 11px)", fontWeight: "700", color: "#0369a1", marginBottom: "4px" }}>
                   Detected recharged invoice lines
                 </div>
-                <div style={{ display: "flex", flexDirection: "column", gap: "3px", fontSize: "12px", color: "#1e293b" }}>
+                <div style={{ display: "flex", flexDirection: "column", gap: "3px", fontSize: "var(--pma-text-sm, 12px)", color: "#1e293b" }}>
                   {rechargedDiagnosis.rechargedLines.map((li, lIdx) => (
                     <div key={lIdx} style={{ display: "flex", justifyContent: "space-between", gap: "12px" }}>
                       <span style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis" }}>
@@ -1579,7 +1579,7 @@ export default function TriageAnalysisView({
               </div>
             )}
             {rechargedDiagnosis.hasSplitCostMonth && (
-              <div style={{ marginTop: "8px", fontSize: "12px", color: "#92400e", background: "#fffbeb", border: "1px solid #fcd34d", borderRadius: "5px", padding: "6px 10px" }}>
+              <div style={{ marginTop: "8px", fontSize: "var(--pma-text-sm, 12px)", color: "#92400e", background: "#fffbeb", border: "1px solid #fcd34d", borderRadius: "5px", padding: "6px 10px" }}>
                 This invoice uses split cost months — please review the monthly split in Edit invoice after applying this fix.
               </div>
             )}
@@ -1592,14 +1592,14 @@ export default function TriageAnalysisView({
             borderRadius: "6px", padding: "14px 16px", marginBottom: "16px",
             color: "#92400e"
           }}>
-            <div style={{ fontWeight: "700", fontSize: "14px", display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+            <div style={{ fontWeight: "700", fontSize: "var(--pma-text-md, 14px)", display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
               <span>{rechargedDiagnosis?.isSplitInvoice ? `Split ${docLabel} breakdown` : `Duplicate ${docLabel} in Pulse notice`}</span>
-              <span style={{ background: "#d97706", color: "white", padding: "2px 8px", borderRadius: "4px", fontSize: "11px", fontWeight: "700" }}>
+              <span style={{ background: "#d97706", color: "white", padding: "2px 8px", borderRadius: "4px", fontSize: "var(--pma-text-xs, 11px)", fontWeight: "700" }}>
                 {spreadsheetItems.length > 0 ? `${spreadsheetItems.length} Pulse entries` : `Duplicate ${docLabel} no.`}
               </span>
-              {alert.summary?.invoiceNo && <span style={{ fontSize: "13px", color: "#78350f" }}>{DocLabel} #{alert.summary.invoiceNo}</span>}
+              {alert.summary?.invoiceNo && <span style={{ fontSize: "var(--pma-text-base, 13px)", color: "#78350f" }}>{DocLabel} #{alert.summary.invoiceNo}</span>}
             </div>
-            <div style={{ fontSize: "13px", marginTop: "6px", lineHeight: "1.5" }}>
+            <div style={{ fontSize: "var(--pma-text-base, 13px)", marginTop: "6px", lineHeight: "1.5" }}>
               {rechargedDiagnosis?.isSplitInvoice ? (
                 <>This {docLabel} is split across <strong>{spreadsheetItems.length} jobs in Pulse</strong> against a single accounting {docLabel}.</>
               ) : spreadsheetItems.length > 0 ? (
@@ -1614,13 +1614,13 @@ export default function TriageAnalysisView({
             {/* Pulse Line Items Table */}
             {spreadsheetItems.length > 0 && (
               <div style={{ marginTop: "12px", background: "white", border: "1px solid #fcd34d", borderRadius: "6px", overflow: "hidden" }}>
-                <div style={{ background: "#fef3c7", padding: "6px 10px", fontWeight: "700", fontSize: "12px", color: "#92400e", borderBottom: "1px solid #fde68a" }}>
+                <div style={{ background: "#fef3c7", padding: "6px 10px", fontWeight: "700", fontSize: "var(--pma-text-sm, 12px)", color: "#92400e", borderBottom: "1px solid #fde68a" }}>
                   Pulse breakdown ({spreadsheetItems.length} items for {DocLabel} #{alert.summary?.invoiceNo})
                 </div>
                 <div style={{ overflowX: "auto" }}>
-                  <table style={{ width: "100%", fontSize: "12px", borderCollapse: "collapse", textAlign: "left" }}>
+                  <table style={{ width: "100%", fontSize: "var(--pma-text-xs, 11.5px)", borderCollapse: "collapse", textAlign: "left" }}>
                     <thead>
-                      <tr style={{ background: "#fffdf5", borderBottom: "1px solid #fde68a", fontSize: "11px", color: "#78350f" }}>
+                      <tr style={{ background: "#fffdf5", borderBottom: "1px solid #fde68a", fontSize: "var(--pma-text-xs, 11px)", color: "#78350f" }}>
                         <th style={{ padding: "6px 8px" }}>Pulse job / item</th>
                         <th style={{ padding: "6px 8px", textAlign: "right" }}>Excl VAT</th>
                         {hasRechargedInBreakdown && <th style={{ padding: "6px 8px", textAlign: "right" }}>Of which recharged</th>}
@@ -1635,7 +1635,7 @@ export default function TriageAnalysisView({
                         <tr key={idx} style={{ borderBottom: "1px solid #fef3c7" }}>
                           <td style={{ padding: "6px 8px", fontWeight: "600", color: "#111827" }}>
                             {item.job || item.jobName || "(No job name)"}
-                            {(item.client || item.clientName) && <div style={{ fontSize: "10px", color: "#6b7280", fontWeight: "normal" }}>{item.client || item.clientName}</div>}
+                            {(item.client || item.clientName) && <div style={{ fontSize: "var(--pma-text-2xs, 10px)", color: "#6b7280", fontWeight: "normal" }}>{item.client || item.clientName}</div>}
                           </td>
                           <td style={{ padding: "6px 8px", textAlign: "right" }}>{formatSignedGbp(item.netAmount || 0, { useCommas: false })}</td>
                           {hasRechargedInBreakdown && <td style={{ padding: "6px 8px", textAlign: "right", color: "#0369a1" }}>{formatSignedGbp(item.rechargedAmount || 0, { useCommas: false })}</td>}
@@ -1643,7 +1643,7 @@ export default function TriageAnalysisView({
                           <td style={{ padding: "6px 8px", textAlign: "right", fontWeight: "600" }}>{formatSignedGbp(item.grossAmount || 0, { useCommas: false })}</td>
                           <td style={{ padding: "6px 8px", color: "#4b5563" }}>{item.sentDate || "-"}</td>
                           <td style={{ padding: "6px 8px" }}>
-                            <span style={{ fontSize: "10px", padding: "1px 5px", borderRadius: "3px", background: "#f3f4f6", color: "#374151" }}>
+                            <span style={{ fontSize: "var(--pma-text-2xs, 10px)", padding: "1px 5px", borderRadius: "3px", background: "#f3f4f6", color: "#374151" }}>
                               {item.status || "-"}
                             </span>
                           </td>
@@ -1693,7 +1693,7 @@ export default function TriageAnalysisView({
               </div>
             )}
 
-            <div style={{ fontSize: "12px", marginTop: "8px", color: "#b45309" }}>
+            <div style={{ fontSize: "var(--pma-text-sm, 12px)", marginTop: "8px", color: "#b45309" }}>
               Review all Pulse entries against accounting before resolving this discrepancy.
             </div>
           </div>
@@ -1714,7 +1714,7 @@ export default function TriageAnalysisView({
               borderRadius: "6px", padding: "14px 16px", marginBottom: "16px",
               color: "#92400e"
             }}>
-              <div style={{ fontWeight: "700", fontSize: "14px", display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+              <div style={{ fontWeight: "700", fontSize: "var(--pma-text-md, 14px)", display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
                 <span>
                   {alert?.isPartPaidSplit
                     ? "Part-paid expense breakdown"
@@ -1722,16 +1722,16 @@ export default function TriageAnalysisView({
                       ? "Duplicate contractor cost in Pulse notice"
                       : "Duplicate expense in Pulse notice"}
                 </span>
-                <span style={{ background: "#d97706", color: "white", padding: "2px 8px", borderRadius: "4px", fontSize: "11px", fontWeight: "700" }}>
+                <span style={{ background: "#d97706", color: "white", padding: "2px 8px", borderRadius: "4px", fontSize: "var(--pma-text-xs, 11px)", fontWeight: "700" }}>
                   {expenseSpreadsheetItems.length > 0
                     ? `${expenseSpreadsheetItems.length} Pulse entries`
                     : "Duplicate entry"}
                 </span>
                 {alert.summary?.reference && (
-                  <span style={{ fontSize: "13px", color: "#78350f" }}>Ref {alert.summary.reference}</span>
+                  <span style={{ fontSize: "var(--pma-text-base, 13px)", color: "#78350f" }}>Ref {alert.summary.reference}</span>
                 )}
               </div>
-              <div style={{ fontSize: "13px", marginTop: "6px", lineHeight: "1.5" }}>
+              <div style={{ fontSize: "var(--pma-text-base, 13px)", marginTop: "6px", lineHeight: "1.5" }}>
                 {alert?.isPartPaidSplit ? (
                   <>This expense is split into <strong>{expenseSpreadsheetItems.length} part-payment tranches in Pulse</strong> against a single accounting expense.</>
                 ) : expenseSpreadsheetItems.length > 0 ? (
@@ -1746,13 +1746,13 @@ export default function TriageAnalysisView({
 
               {expenseSpreadsheetItems.length > 0 && (
                 <div style={{ marginTop: "12px", background: "white", border: "1px solid #fcd34d", borderRadius: "6px", overflow: "hidden" }}>
-                  <div style={{ background: "#fef3c7", padding: "6px 10px", fontWeight: "700", fontSize: "12px", color: "#92400e", borderBottom: "1px solid #fde68a" }}>
+                  <div style={{ background: "#fef3c7", padding: "6px 10px", fontWeight: "700", fontSize: "var(--pma-text-sm, 12px)", color: "#92400e", borderBottom: "1px solid #fde68a" }}>
                     Pulse breakdown ({expenseSpreadsheetItems.length} entries{alert.summary?.reference ? ` for ${alert.summary.reference}` : ""})
                   </div>
                   <div style={{ overflowX: "auto" }}>
-                    <table style={{ width: "100%", fontSize: "12px", borderCollapse: "collapse", textAlign: "left" }}>
+                    <table style={{ width: "100%", fontSize: "var(--pma-text-xs, 11.5px)", borderCollapse: "collapse", textAlign: "left" }}>
                       <thead>
-                        <tr style={{ background: "#fffdf5", borderBottom: "1px solid #fde68a", fontSize: "11px", color: "#78350f" }}>
+                        <tr style={{ background: "#fffdf5", borderBottom: "1px solid #fde68a", fontSize: "var(--pma-text-xs, 11px)", color: "#78350f" }}>
                           <th style={{ padding: "6px 8px" }}>Pulse entry</th>
                           <th style={{ padding: "6px 8px", textAlign: "right" }}>Excl VAT</th>
                           <th style={{ padding: "6px 8px", textAlign: "right" }}>VAT</th>
@@ -1769,14 +1769,14 @@ export default function TriageAnalysisView({
                               {item.source === "Outgoings" ? (
                                 <>
                                   {item.contractor || "Contractor"}{item.month ? ` — ${item.month}` : ""}
-                                  <div style={{ fontSize: "10px", color: "#6b7280", fontWeight: "normal" }}>
+                                  <div style={{ fontSize: "var(--pma-text-2xs, 10px)", color: "#6b7280", fontWeight: "normal" }}>
                                     Contractors{item.month ? ` (${item.month})` : ""}
                                   </div>
                                 </>
                               ) : (
                                 <>
                                   {item.job || "(No job name)"}
-                                  <div style={{ fontSize: "10px", color: "#6b7280", fontWeight: "normal" }}>
+                                  <div style={{ fontSize: "var(--pma-text-2xs, 10px)", color: "#6b7280", fontWeight: "normal" }}>
                                     {item.client || ""}
                                   </div>
                                 </>
@@ -1788,7 +1788,7 @@ export default function TriageAnalysisView({
                             <td style={{ padding: "6px 8px", color: "#4b5563" }}>{item.recDate || "-"}</td>
                             <td style={{ padding: "6px 8px", color: "#4b5563" }}>{item.payDate || "-"}</td>
                             <td style={{ padding: "6px 8px" }}>
-                              <span style={{ fontSize: "10px", padding: "1px 5px", borderRadius: "3px", background: "#f3f4f6", color: "#374151" }}>
+                              <span style={{ fontSize: "var(--pma-text-2xs, 10px)", padding: "1px 5px", borderRadius: "3px", background: "#f3f4f6", color: "#374151" }}>
                                 {item.status || "-"}
                               </span>
                             </td>
@@ -1822,7 +1822,7 @@ export default function TriageAnalysisView({
                 </div>
               )}
 
-              <div style={{ fontSize: "12px", marginTop: "8px", color: "#b45309" }}>
+              <div style={{ fontSize: "var(--pma-text-sm, 12px)", marginTop: "8px", color: "#b45309" }}>
                 Review all Pulse entries against accounting before resolving this discrepancy.
               </div>
             </div>
@@ -1836,7 +1836,7 @@ export default function TriageAnalysisView({
               <div style={{ marginTop: "10px" }}>
                 <button className="triage-btn"
                   onClick={() => { setAcceptError(""); setCurrentClientAlertIndex(0); setScreen("alertSelection"); }}
-                  style={{ ...styles.buttonSecondary, fontSize: "13px" }}>
+                  style={{ ...styles.buttonSecondary, fontSize: "var(--pma-text-base, 13px)" }}>
                   ← Back to alert list
                 </button>
               </div>
@@ -1847,7 +1847,7 @@ export default function TriageAnalysisView({
         {claudeAnalysis && (
           <div>
             {previousIgnoreReason && (
-              <div style={{ marginBottom: "12px", padding: "10px 14px", backgroundColor: "#fff8e1", borderLeft: "4px solid #f59e0b", borderRadius: "4px", fontSize: "13px", color: "#78350f" }}>
+              <div style={{ marginBottom: "12px", padding: "10px 14px", backgroundColor: "#fff8e1", borderLeft: "4px solid #f59e0b", borderRadius: "4px", fontSize: "var(--pma-text-base, 13px)", color: "#78350f" }}>
                 <div><strong>Previously ignored:</strong> {isSysAdmin ? previousIgnoreReason.ignoreReason : sanitizeSpreadsheetTerms(previousIgnoreReason.ignoreReason)}</div>
                 {previousIgnoreReason.changeReason && (
                   <div style={{ marginTop: "6px", color: "#92400e", fontStyle: "italic" }}>
@@ -1990,15 +1990,15 @@ export default function TriageAnalysisView({
                 <div style={{ marginBottom: "16px", padding: "14px 16px", backgroundColor: "#f5f3ff", borderLeft: "4px solid #7c3aed", borderRadius: "4px" }}>
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", flexWrap: "wrap", gap: "8px", marginBottom: "8px" }}>
                     <div>
-                      <div style={{ fontSize: "17px", fontWeight: "700", color: "#5b21b6", display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                      <div style={{ fontSize: "var(--pma-text-xl, 17px)", fontWeight: "700", color: "#5b21b6", display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
                         <span>{subHeader}</span>
                         {!isMissingInCrm && (
-                          <span style={{ fontSize: "11px", fontWeight: "600", padding: "2px 8px", borderRadius: "4px", backgroundColor: "#7c3aed", color: "#ffffff" }}>
+                          <span style={{ fontSize: "var(--pma-text-xs, 11px)", fontWeight: "600", padding: "2px 8px", borderRadius: "4px", backgroundColor: "#7c3aed", color: "#ffffff" }}>
                             Details in CRM
                           </span>
                         )}
                       </div>
-                      <div style={{ fontSize: "12px", color: "#6d28d9", marginTop: "2px", fontStyle: "italic" }}>
+                      <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#6d28d9", marginTop: "2px", fontStyle: "italic" }}>
                         {isMissingInCrm
                           ? `The details below show what is currently recorded in your Pulse ${tabLabel.toLowerCase()} jobs:`
                           : "The details below show what is currently recorded in your CRM deal:"}
@@ -2018,7 +2018,7 @@ export default function TriageAnalysisView({
                         });
                       }}
                       style={{
-                        fontSize: "12px",
+                        fontSize: "var(--pma-text-sm, 12px)",
                         fontWeight: "600",
                         padding: "5px 12px",
                         borderRadius: "6px",
@@ -2035,15 +2035,15 @@ export default function TriageAnalysisView({
                       View job
                     </button>
                   </div>
-                  <div style={{ fontSize: "16px", fontWeight: "700", color: "#1a1a1a", marginBottom: "12px", display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap", wordBreak: "break-word" }}>
+                  <div style={{ fontSize: "var(--pma-text-lg, 16px)", fontWeight: "700", color: "#1a1a1a", marginBottom: "12px", display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap", wordBreak: "break-word" }}>
                     <span style={{ wordBreak: "break-word" }}>{displayClient}{displayJob ? ` - ${displayJob}` : ""}</span>
                     {displayType && (
-                      <span style={{ fontSize: "11px", fontWeight: "600", background: displayType.toLowerCase().includes("retainer") ? "#e0f2fe" : "#f3e8ff", color: displayType.toLowerCase().includes("retainer") ? "#0284c7" : "#7e22ce", padding: "2px 8px", borderRadius: "12px", whiteSpace: "nowrap" }}>
+                      <span style={{ fontSize: "var(--pma-text-xs, 11px)", fontWeight: "600", background: displayType.toLowerCase().includes("retainer") ? "#e0f2fe" : "#f3e8ff", color: displayType.toLowerCase().includes("retainer") ? "#0284c7" : "#7e22ce", padding: "2px 8px", borderRadius: "12px", whiteSpace: "nowrap" }}>
                         {displayType}
                       </span>
                     )}
                     {displayCode && (
-                      <span style={{ fontFamily: "monospace", fontSize: "11px", fontWeight: "700", background: "#eff6ff", color: "#2563eb", padding: "1px 6px", borderRadius: "4px", border: "1px solid #bfdbfe", whiteSpace: "nowrap" }}>
+                      <span style={{ fontFamily: "monospace", fontSize: "var(--pma-text-xs, 11px)", fontWeight: "700", background: "#eff6ff", color: "#2563eb", padding: "1px 6px", borderRadius: "4px", border: "1px solid #bfdbfe", whiteSpace: "nowrap" }}>
                         {displayCode}
                       </span>
                     )}
@@ -2058,7 +2058,7 @@ export default function TriageAnalysisView({
                     border: "1px solid #e9d5ff",
                     borderRadius: "6px",
                     padding: "10px 14px",
-                    fontSize: "13px",
+                    fontSize: "var(--pma-text-base, 13px)",
                     color: "#374151"
                   }}>
                     <div>
@@ -2092,9 +2092,9 @@ export default function TriageAnalysisView({
                   {/* Field Mismatch Callout */}
                   {isMismatch && (
                     <div style={{ marginTop: "12px", paddingTop: "12px", borderTop: "1px solid #e9d5ff" }}>
-                      <div style={{ fontSize: "12.5px", fontWeight: "700", color: "#5b21b6", marginBottom: "6px" }}>Field comparison</div>
+                      <div style={{ fontSize: "var(--pma-text-sm, 12.5px)", fontWeight: "700", color: "#5b21b6", marginBottom: "6px" }}>Field comparison</div>
                       <div style={{ border: "1px solid #ddd6fe", borderRadius: "6px", overflow: "hidden", backgroundColor: "#ffffff" }}>
-                        <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12px" }}>
+                        <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "var(--pma-text-xs, 11.5px)" }}>
                           <thead>
                             <tr style={{ backgroundColor: "#f5f3ff", borderBottom: "1px solid #ddd6fe", color: "#5b21b6", textAlign: "left" }}>
                               <th style={{ padding: "6px 10px", fontWeight: "700" }}>Field</th>
@@ -2119,7 +2119,7 @@ export default function TriageAnalysisView({
                   {/* For CRM Missing Job in Pulse: Clear 3-Action Cards */}
                   {!isMismatch && isDash && (
                     <div style={{ marginTop: "16px", paddingTop: "14px", borderTop: "1px solid #e9d5ff" }}>
-                      <div style={{ fontSize: "16px", fontWeight: "700", color: "#5b21b6", marginBottom: "10px" }}>
+                      <div style={{ fontSize: "var(--pma-text-lg, 16px)", fontWeight: "700", color: "#5b21b6", marginBottom: "10px" }}>
                         Possible actions
                       </div>
                       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(240px, 1fr))", gap: "12px" }}>
@@ -2127,10 +2127,10 @@ export default function TriageAnalysisView({
                         <div style={{ background: "#ffffff", border: "1.5px solid #7c3aed", borderRadius: "8px", padding: "14px", display: "flex", flexDirection: "column", justifyContent: "space-between" }}>
                           <div>
                             <div style={{ display: "flex", alignItems: "center", gap: "6px", marginBottom: "4px" }}>
-                              <span style={{ fontSize: "16px" }}>+</span>
-                              <strong style={{ color: "#6d28d9", fontSize: "14px" }}>Create job in Pulse</strong>
+                              <span style={{ fontSize: "var(--pma-text-lg, 16px)" }}>+</span>
+                              <strong style={{ color: "#6d28d9", fontSize: "var(--pma-text-md, 14px)" }}>Create job in Pulse</strong>
                             </div>
-                            <p style={{ fontSize: "12px", color: "#4b5563", margin: "4px 0 12px 0", lineHeight: "1.4" }}>
+                            <p style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#4b5563", margin: "4px 0 12px 0", lineHeight: "1.4" }}>
                               Add this CRM deal to your <strong>{tabLabel}</strong> jobs in Pulse with the pre-filled revenue, dates, and client information.
                             </p>
                           </div>
@@ -2157,7 +2157,7 @@ export default function TriageAnalysisView({
                               ...styles.approveButton,
                               width: "100%",
                               padding: "9px 14px",
-                              fontSize: "13px",
+                              fontSize: "var(--pma-text-base, 13px)",
                               fontWeight: "600",
                               background: "#7c3aed",
                               borderColor: "#6d28d9",
@@ -2176,9 +2176,9 @@ export default function TriageAnalysisView({
                           <div>
                             <div style={{ display: "flex", alignItems: "center", gap: "6px", marginBottom: "4px" }}>
                               
-                              <strong style={{ color: "#0284c7", fontSize: "14px" }}>View job in Pulse</strong>
+                              <strong style={{ color: "#0284c7", fontSize: "var(--pma-text-md, 14px)" }}>View job in Pulse</strong>
                             </div>
-                            <p style={{ fontSize: "12px", color: "#4b5563", margin: "4px 0 12px 0", lineHeight: "1.4" }}>
+                            <p style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#4b5563", margin: "4px 0 12px 0", lineHeight: "1.4" }}>
                               Inspect existing jobs in Pulse to check details or verify if this deal was recorded under a different name.
                             </p>
                           </div>
@@ -2199,7 +2199,7 @@ export default function TriageAnalysisView({
                               ...styles.buttonSecondary,
                               width: "100%",
                               padding: "9px 14px",
-                              fontSize: "13px",
+                              fontSize: "var(--pma-text-base, 13px)",
                               fontWeight: "600",
                               color: "#0284c7",
                               borderColor: "#bae6fd",
@@ -2218,9 +2218,9 @@ export default function TriageAnalysisView({
                           <div>
                             <div style={{ display: "flex", alignItems: "center", gap: "6px", marginBottom: "4px" }}>
                               
-                              <strong style={{ color: "#475569", fontSize: "14px" }}>Ignore deal</strong>
+                              <strong style={{ color: "#475569", fontSize: "var(--pma-text-md, 14px)" }}>Ignore deal</strong>
                             </div>
-                            <p style={{ fontSize: "12px", color: "#64748b", margin: "4px 0 12px 0", lineHeight: "1.4" }}>
+                            <p style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748b", margin: "4px 0 12px 0", lineHeight: "1.4" }}>
                               Dismiss this alert if this deal should not be created or tracked in Pulse (e.g. test, duplicate, or cancelled).
                             </p>
                           </div>
@@ -2232,7 +2232,7 @@ export default function TriageAnalysisView({
                               ...styles.buttonSecondary,
                               width: "100%",
                               padding: "9px 14px",
-                              fontSize: "13px",
+                              fontSize: "var(--pma-text-base, 13px)",
                               fontWeight: "600",
                               color: "#64748b",
                               borderColor: "#cbd5e1",
@@ -2255,7 +2255,7 @@ export default function TriageAnalysisView({
             {/* For CRM Missing Jobs (non-mismatch), actions are already rendered inside the CRM card above */}
             {(!((alert?.flagType || alert?.alertType || alert?.type || "").startsWith("crm")) || alert.subType === "field_mismatch" || !((alert?.flagType || alert?.alertType || alert?.type || "").includes("Dash"))) && (
               <>
-                <h3 style={{ fontSize: "16px", fontWeight: "700", marginBottom: "12px", color: "#1e293b" }}>
+                <h3 style={{ fontSize: "var(--pma-text-lg, 16px)", fontWeight: "700", marginBottom: "12px", color: "#1e293b" }}>
                   Possible actions
                 </h3>
                 {(() => {
@@ -2359,7 +2359,7 @@ export default function TriageAnalysisView({
                               border: "1px solid #e2e8f0",
                               borderRadius: "8px",
                               color: "#64748b",
-                              fontSize: "13px",
+                              fontSize: "var(--pma-text-base, 13px)",
                               marginBottom: "16px",
                               lineHeight: "1.5"
                             }}>
@@ -2433,7 +2433,7 @@ export default function TriageAnalysisView({
                                 background: "#f0f9ff",
                                 border: "1px solid #bae6fd",
                               }}>
-                                <div style={{ fontSize: "13px", color: "#0c4a6e" }}>
+                                <div style={{ fontSize: "var(--pma-text-base, 13px)", color: "#0c4a6e" }}>
                                   <strong>Multi-line {docLabel}</strong> ({nonZeroAlertLines.length} line items) — assign each line individually across jobs or create new jobs.
                                 </div>
                                 <button
@@ -2446,7 +2446,7 @@ export default function TriageAnalysisView({
                                     border: "1px solid #0284c7",
                                     background: "#0284c7",
                                     color: "#ffffff",
-                                    fontSize: "12.5px",
+                                    fontSize: "var(--pma-text-sm, 12.5px)",
                                     fontWeight: "600",
                                     cursor: "pointer",
                                     whiteSpace: "nowrap",
@@ -2495,11 +2495,11 @@ export default function TriageAnalysisView({
                           {pipelineInfoOptions.length > 0 && (
                             <div style={{ marginBottom: "16px" }}>
                               <div style={{ display: "flex", alignItems: "center", gap: "8px", marginBottom: "10px", flexWrap: "wrap" }}>
-                                <span style={{ fontSize: "14px", fontWeight: "700", color: "#92400e" }}>
+                                <span style={{ fontSize: "var(--pma-text-md, 14px)", fontWeight: "700", color: "#92400e" }}>
                                   Potential match in pipeline jobs
                                 </span>
                                 <span style={{
-                                  fontSize: "11px",
+                                  fontSize: "var(--pma-text-xs, 11px)",
                                   fontWeight: "600",
                                   padding: "2px 8px",
                                   borderRadius: "12px",
@@ -2740,7 +2740,7 @@ export default function TriageAnalysisView({
                                   <span style={{
                                     flex: "1 1 200px",
                                     minWidth: 0,
-                                    fontSize: "15px",
+                                    fontSize: "var(--pma-text-lg, 15px)",
                                     fontWeight: "700",
                                     color: isDeleteAction ? "#b91c1c" : isIgnoreAction ? "#334155" : "#0f172a",
                                     lineHeight: "1.4",
@@ -2769,7 +2769,7 @@ export default function TriageAnalysisView({
                                           });
                                         }}
                                         style={{
-                                          fontSize: "12px",
+                                          fontSize: "var(--pma-text-sm, 12px)",
                                           fontWeight: "600",
                                           padding: "4px 10px",
                                           borderRadius: "6px",
@@ -2803,7 +2803,7 @@ export default function TriageAnalysisView({
                                           });
                                         }}
                                         style={{
-                                          fontSize: "12px",
+                                          fontSize: "var(--pma-text-sm, 12px)",
                                           fontWeight: "600",
                                           padding: "4px 10px",
                                           borderRadius: "6px",
@@ -2822,7 +2822,7 @@ export default function TriageAnalysisView({
                                       </button>
                                     )}
                                     {isDeleteAction && (
-                                      <span style={{ fontSize: "11px", fontWeight: "600", color: "#dc2626", background: "#fee2e2", padding: "2px 8px", borderRadius: "12px", border: "1px solid #fca5a5" }}>
+                                      <span style={{ fontSize: "var(--pma-text-xs, 11px)", fontWeight: "600", color: "#dc2626", background: "#fee2e2", padding: "2px 8px", borderRadius: "12px", border: "1px solid #fca5a5" }}>
                                         Deletes job
                                       </span>
                                     )}
@@ -2837,7 +2837,7 @@ export default function TriageAnalysisView({
                                       gap: "6px",
                                       flexWrap: "wrap",
                                       marginBottom: singleExplanation ? "2px" : "0",
-                                      fontSize: "12.5px",
+                                      fontSize: "var(--pma-text-sm, 12.5px)",
                                     }}
                                   >
                                     <span style={{ color: "#64748b", fontWeight: "500" }}>Assigned month:</span>
@@ -2866,7 +2866,7 @@ export default function TriageAnalysisView({
                                     border: isDeleteAction ? "1px solid #fee2e2" : isIgnoreAction ? "1px solid #e2e8f0" : "1px solid #dcfce7",
                                     borderLeft: isDeleteAction ? "3px solid #ef4444" : isIgnoreAction ? "3px solid #64748b" : "3px solid #16a34a",
                                     borderRadius: "6px",
-                                    fontSize: "13px",
+                                    fontSize: "var(--pma-text-base, 13px)",
                                     lineHeight: "1.55",
                                     color: isDeleteAction ? "#991b1b" : isIgnoreAction ? "#334155" : "#166534"
                                   }}>
@@ -2945,7 +2945,7 @@ export default function TriageAnalysisView({
                                     width: "100%",
                                     padding: "10px 16px",
                                     borderRadius: "6px",
-                                    fontSize: "14px",
+                                    fontSize: "var(--pma-text-md, 14px)",
                                     fontWeight: "600",
                                     cursor: (isAccepting || isCheckingCell) ? "not-allowed" : "pointer",
                                     transition: "all 0.15s ease",
@@ -2974,7 +2974,7 @@ export default function TriageAnalysisView({
                           {/* 3. Other Action Cards (Modeled on CRM Missing Job Layout - Missing items only) */}
                           {(isInvoiceType || isExpenseType) && !isDataMismatch && (
                             <div style={{ marginTop: "16px", paddingTop: "14px", borderTop: "1px solid #e2e8f0" }}>
-                              <div style={{ fontSize: "16px", fontWeight: "700", color: "#334155", marginBottom: "10px" }}>
+                              <div style={{ fontSize: "var(--pma-text-lg, 16px)", fontWeight: "700", color: "#334155", marginBottom: "10px" }}>
                                 Other actions
                               </div>
                               <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(240px, 1fr))", gap: "12px" }}>
@@ -2991,9 +2991,9 @@ export default function TriageAnalysisView({
                                           <div>
                                             <div style={{ display: "flex", alignItems: "center", gap: "6px", marginBottom: "4px" }}>
                                               
-                                              <strong style={{ color: "#c2410c", fontSize: "14px" }}>Search all confirmed jobs</strong>
+                                              <strong style={{ color: "#c2410c", fontSize: "var(--pma-text-md, 14px)" }}>Search all confirmed jobs</strong>
                                             </div>
-                                            <p style={{ fontSize: "12px", color: "#4b5563", margin: "4px 0 12px 0", lineHeight: "1.4" }}>
+                                            <p style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#4b5563", margin: "4px 0 12px 0", lineHeight: "1.4" }}>
                                               Search and select any job across the entire client list if this {isInvoiceType ? docLabel : "expense"} belongs to a different job.
                                             </p>
                                           </div>
@@ -3005,7 +3005,7 @@ export default function TriageAnalysisView({
                                               ...styles.buttonSecondary,
                                               width: "100%",
                                               padding: "8px 14px",
-                                              fontSize: "13px",
+                                              fontSize: "var(--pma-text-base, 13px)",
                                               fontWeight: "600",
                                               color: "#ea580c",
                                               borderColor: "#fdba74",
@@ -3026,10 +3026,10 @@ export default function TriageAnalysisView({
                                         <div style={{ background: "#ffffff", border: "1px solid #93c5fd", borderRadius: "8px", padding: "14px", display: "flex", flexDirection: "column", justifyContent: "space-between" }}>
                                           <div>
                                             <div style={{ display: "flex", alignItems: "center", gap: "6px", marginBottom: "4px" }}>
-                                              <span style={{ fontSize: "16px" }}>+</span>
-                                              <strong style={{ color: "#1d4ed8", fontSize: "14px" }}>Create new job</strong>
+                                              <span style={{ fontSize: "var(--pma-text-lg, 16px)" }}>+</span>
+                                              <strong style={{ color: "#1d4ed8", fontSize: "var(--pma-text-md, 14px)" }}>Create new job</strong>
                                             </div>
-                                            <p style={{ fontSize: "12px", color: "#4b5563", margin: "4px 0 12px 0", lineHeight: "1.4" }}>
+                                            <p style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#4b5563", margin: "4px 0 12px 0", lineHeight: "1.4" }}>
                                               Create a new confirmed job and assign this {docLabel} directly to it.
                                             </p>
                                           </div>
@@ -3041,7 +3041,7 @@ export default function TriageAnalysisView({
                                               ...styles.buttonSecondary,
                                               width: "100%",
                                               padding: "8px 14px",
-                                              fontSize: "13px",
+                                              fontSize: "var(--pma-text-base, 13px)",
                                               fontWeight: "600",
                                               color: "#2563eb",
                                               borderColor: "#93c5fd",
@@ -3063,9 +3063,9 @@ export default function TriageAnalysisView({
                                           <div>
                                             <div style={{ display: "flex", alignItems: "center", gap: "6px", marginBottom: "4px" }}>
                                               
-                                              <strong style={{ color: "#047857", fontSize: "14px" }}>Place against contractor</strong>
+                                              <strong style={{ color: "#047857", fontSize: "var(--pma-text-md, 14px)" }}>Place against contractor</strong>
                                             </div>
-                                            <p style={{ fontSize: "12px", color: "#4b5563", margin: "4px 0 12px 0", lineHeight: "1.4" }}>
+                                            <p style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#4b5563", margin: "4px 0 12px 0", lineHeight: "1.4" }}>
                                               {isAdmin ? "Place on the Outgoings sheet if this is an agency contractor rather than a direct job cost." : "Allocate to Outgoings if this is an agency contractor rather than a direct job cost."}
                                             </p>
                                           </div>
@@ -3077,7 +3077,7 @@ export default function TriageAnalysisView({
                                               ...styles.buttonSecondary,
                                               width: "100%",
                                               padding: "8px 14px",
-                                              fontSize: "13px",
+                                              fontSize: "var(--pma-text-base, 13px)",
                                               fontWeight: "600",
                                               color: "#059669",
                                               borderColor: "#6ee7b7",
@@ -3101,9 +3101,9 @@ export default function TriageAnalysisView({
                                 <div style={{ background: "#ffffff", border: "1px solid #cbd5e1", borderRadius: "8px", padding: "14px", display: "flex", flexDirection: "column", justifyContent: "space-between" }}>
                                   <div>
                                     <div style={{ display: "flex", alignItems: "center", gap: "6px", marginBottom: "4px" }}>
-                                      <strong style={{ color: "#475569", fontSize: "14px" }}>Ignore alert</strong>
+                                      <strong style={{ color: "#475569", fontSize: "var(--pma-text-md, 14px)" }}>Ignore alert</strong>
                                     </div>
-                                    <p style={{ fontSize: "12px", color: "#64748b", margin: "4px 0 12px 0", lineHeight: "1.4" }}>
+                                    <p style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748b", margin: "4px 0 12px 0", lineHeight: "1.4" }}>
                                       Dismiss this alert if this transaction does not belong in Pulse tracking.
                                     </p>
                                   </div>
@@ -3115,7 +3115,7 @@ export default function TriageAnalysisView({
                                       ...styles.buttonSecondary,
                                       width: "100%",
                                       padding: "8px 14px",
-                                      fontSize: "13px",
+                                      fontSize: "var(--pma-text-base, 13px)",
                                       fontWeight: "600",
                                       color: "#64748b",
                                       borderColor: "#cbd5e1",
@@ -3418,10 +3418,10 @@ export default function TriageAnalysisView({
           const cleanLatest = isAdmin ? rawLatest : sanitizeSpreadsheetTerms(stripRowInfo(rawLatest));
           return (
             <div style={{ marginTop: "12px", padding: "10px 14px", background: "#faf5ff", border: "1px solid #ddd6fe", borderRadius: "6px", display: "flex", alignItems: "center", justifyContent: "space-between", gap: "12px", flexWrap: "wrap" }}>
-              <div style={{ fontSize: "12.5px", color: "#4c1d95", flex: 1 }}>
+              <div style={{ fontSize: "var(--pma-text-sm, 12.5px)", color: "#4c1d95", flex: 1 }}>
                 <strong>Latest note ({curNotes.length}):</strong> {cleanLatest}
                 {latest?.authorName || latest?.authorEmail ? (
-                  <span style={{ color: "#6d28d9", marginLeft: "8px", fontSize: "12px" }}>
+                  <span style={{ color: "#6d28d9", marginLeft: "8px", fontSize: "var(--pma-text-sm, 12px)" }}>
                     — {latest.authorName || latest.authorEmail}
                   </span>
                 ) : null}
@@ -3438,7 +3438,7 @@ export default function TriageAnalysisView({
                   isInfo: false,
                   notes: curNotes,
                 })}
-                style={{ ...styles.buttonSecondary, fontSize: "12px", padding: "4px 10px", color: "#6d28d9", borderColor: "#c4b5fd" }}
+                style={{ ...styles.buttonSecondary, fontSize: "var(--pma-text-sm, 12px)", padding: "4px 10px", color: "#6d28d9", borderColor: "#c4b5fd" }}
               >
                 View notes
               </button>
@@ -3464,26 +3464,26 @@ export default function TriageAnalysisView({
                 autoFocus
               />
               <div style={{ marginTop: "10px", display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-                <label style={{ fontSize: "12.5px", fontWeight: "600", color: "#475569" }}>Review after (optional):</label>
+                <label style={{ fontSize: "var(--pma-text-sm, 12.5px)", fontWeight: "600", color: "#475569" }}>Review after (optional):</label>
                 <DateInput
                   outputFormat="iso"
                   value={ignoreReviewAfterDate}
                   min={new Date().toISOString().split("T")[0]}
                   onChange={(e) => setIgnoreReviewAfterDate(e.target.value)}
-                  style={{ width: "auto", fontSize: "12.5px", padding: "5px 8px", border: "1px solid #cbd5e1", borderRadius: "4px" }}
+                  style={{ width: "auto", fontSize: "var(--pma-text-sm, 12.5px)", padding: "5px 8px", border: "1px solid #cbd5e1", borderRadius: "4px" }}
                 />
                 {ignoreReviewAfterDate && (
                   <button
                     type="button"
                     onClick={() => setIgnoreReviewAfterDate("")}
-                    style={{ fontSize: "12px", background: "none", border: "none", color: "#64748b", cursor: "pointer" }}
+                    style={{ fontSize: "var(--pma-text-sm, 12px)", background: "none", border: "none", color: "#64748b", cursor: "pointer" }}
                   >
                     Clear
                   </button>
                 )}
               </div>
               {isCurrentAlertMissingInboxItem && (
-                <label style={{ marginTop: "10px", display: "flex", alignItems: "flex-start", gap: "8px", fontSize: "12.5px", color: "#334155", cursor: "pointer", background: "#f8fafc", padding: "8px 10px", borderRadius: "6px", border: "1px solid #e2e8f0" }}>
+                <label style={{ marginTop: "10px", display: "flex", alignItems: "flex-start", gap: "8px", fontSize: "var(--pma-text-sm, 12.5px)", color: "#334155", cursor: "pointer", background: "#f8fafc", padding: "8px 10px", borderRadius: "6px", border: "1px solid #e2e8f0" }}>
                   <input
                     type="checkbox"
                     checked={alsoIgnoreInInbox}
@@ -3492,7 +3492,7 @@ export default function TriageAnalysisView({
                   />
                   <span>
                     <strong>Also permanently hide from the unassigned inbox</strong>
-                    <span style={{ display: "block", fontSize: "11.5px", color: "#64748b", marginTop: "2px" }}>
+                    <span style={{ display: "block", fontSize: "var(--pma-text-xs, 11.5px)", color: "#64748b", marginTop: "2px" }}>
                       {isCurrentAlertDraft
                         ? "This item is a Draft — leave unticked if you still expect to assign it once issued."
                         : "Removes this item from the unassigned inbox and KPI counts until restored."}
@@ -3645,10 +3645,10 @@ export default function TriageAnalysisView({
                   boxShadow: "0 25px 60px rgba(0,0,0,0.3)"
                 }}
               >
-                <h3 style={{ margin: "0 0 12px", fontSize: "16px", fontWeight: "700", color: "#0f172a" }}>
+                <h3 style={{ margin: "0 0 12px", fontSize: "var(--pma-text-lg, 16px)", fontWeight: "700", color: "#0f172a" }}>
                   Placeholder exists
                 </h3>
-                <p style={{ margin: "0 0 16px", fontSize: "13px", color: "#475569", lineHeight: "1.5" }}>
+                <p style={{ margin: "0 0 16px", fontSize: "var(--pma-text-base, 13px)", color: "#475569", lineHeight: "1.5" }}>
                   This month already contains a placeholder / gap of <strong>£{totalManual.toFixed(2)}</strong>.<br />
                   You are placing 1 expense totaling <strong>£{expAmount.toFixed(2)}</strong> against <strong>{contractorName}</strong> ({monthLabel}).<br /><br />
                   Would you like to replace it, keep both, or use up part of the estimate?
@@ -3658,7 +3658,7 @@ export default function TriageAnalysisView({
                     type="button"
                     className="triage-btn"
                     onClick={() => setOutgoingsOptionPrompt(null)}
-                    style={{ padding: "8px 16px", background: "#f8fafc", border: "1px solid #cbd5e1", borderRadius: "6px", cursor: "pointer", fontSize: "13px", color: "#475569" }}
+                    style={{ padding: "8px 16px", background: "#f8fafc", border: "1px solid #cbd5e1", borderRadius: "6px", cursor: "pointer", fontSize: "var(--pma-text-base, 13px)", color: "#475569" }}
                   >
                     Cancel
                   </button>
@@ -3669,7 +3669,7 @@ export default function TriageAnalysisView({
                       setOutgoingsOptionPrompt(null);
                       acceptOption(option, "add_alongside");
                     }}
-                    style={{ padding: "8px 16px", background: "#f0f9ff", border: "1px solid #93c5fd", borderRadius: "6px", cursor: "pointer", fontSize: "13px", fontWeight: "600", color: "#1d4ed8" }}
+                    style={{ padding: "8px 16px", background: "#f0f9ff", border: "1px solid #93c5fd", borderRadius: "6px", cursor: "pointer", fontSize: "var(--pma-text-base, 13px)", fontWeight: "600", color: "#1d4ed8" }}
                   >
                     Add alongside
                   </button>
@@ -3681,7 +3681,7 @@ export default function TriageAnalysisView({
                         setOutgoingsOptionPrompt(null);
                         acceptOption(option, "use_up");
                       }}
-                      style={{ padding: "8px 16px", background: "#f0fdf4", border: "1px solid #86efac", borderRadius: "6px", cursor: "pointer", fontSize: "13px", fontWeight: "600", color: "#166534" }}
+                      style={{ padding: "8px 16px", background: "#f0fdf4", border: "1px solid #86efac", borderRadius: "6px", cursor: "pointer", fontSize: "var(--pma-text-base, 13px)", fontWeight: "600", color: "#166534" }}
                     >
                       Use up
                     </button>
@@ -3693,7 +3693,7 @@ export default function TriageAnalysisView({
                       setOutgoingsOptionPrompt(null);
                       acceptOption(option, "replace");
                     }}
-                    style={{ padding: "8px 16px", background: "#0284c7", color: "#ffffff", border: "none", borderRadius: "6px", cursor: "pointer", fontSize: "13px", fontWeight: "600" }}
+                    style={{ padding: "8px 16px", background: "#0284c7", color: "#ffffff", border: "none", borderRadius: "6px", cursor: "pointer", fontSize: "var(--pma-text-base, 13px)", fontWeight: "600" }}
                   >
                     Replace
                   </button>
@@ -3724,10 +3724,10 @@ export default function TriageAnalysisView({
                 padding: "24px", boxShadow: "0 20px 25px -5px rgba(0,0,0,0.1), 0 10px 10px -5px rgba(0,0,0,0.04)",
                 border: "1px solid #e2e8f0"
               }}>
-                <h3 style={{ margin: "0 0 12px", fontSize: "16px", fontWeight: "700", color: "#0f172a" }}>
+                <h3 style={{ margin: "0 0 12px", fontSize: "var(--pma-text-lg, 16px)", fontWeight: "700", color: "#0f172a" }}>
                   Update job revenue to match?
                 </h3>
-                <p style={{ margin: "0 0 16px", fontSize: "13px", color: "#475569", lineHeight: "1.5" }}>
+                <p style={{ margin: "0 0 16px", fontSize: "var(--pma-text-base, 13px)", color: "#475569", lineHeight: "1.5" }}>
                   {prompt?.isMultiInvoiceJob ? (
                     <>
                       Job <strong>&ldquo;{jobLabel}&rdquo;</strong> currently has revenue <strong>£{curRev.toFixed(2)}</strong>, with <strong>£{(Number(prompt?.otherRealFeeTotal) || 0).toFixed(2)}</strong> already invoiced on other entries.<br />
@@ -3754,7 +3754,7 @@ export default function TriageAnalysisView({
                       setRevenueMatchPromptModal(null);
                       setActiveOptionIdx(null);
                     }}
-                    style={{ padding: "8px 16px", background: "#f8fafc", border: "1px solid #cbd5e1", borderRadius: "6px", cursor: "pointer", fontSize: "13px", color: "#475569" }}
+                    style={{ padding: "8px 16px", background: "#f8fafc", border: "1px solid #cbd5e1", borderRadius: "6px", cursor: "pointer", fontSize: "var(--pma-text-base, 13px)", color: "#475569" }}
                   >
                     Cancel
                   </button>
@@ -3766,7 +3766,7 @@ export default function TriageAnalysisView({
                       setRevenueMatchPromptModal(null);
                       acceptOption(option, null, { keepJobRevenue: true, updateJobRevenue: false });
                     }}
-                    style={{ padding: "8px 16px", background: "#f8fafc", border: "1px solid #cbd5e1", borderRadius: "6px", cursor: "pointer", fontSize: "13px", fontWeight: "600", color: "#334155" }}
+                    style={{ padding: "8px 16px", background: "#f8fafc", border: "1px solid #cbd5e1", borderRadius: "6px", cursor: "pointer", fontSize: "var(--pma-text-base, 13px)", fontWeight: "600", color: "#334155" }}
                   >
                     No, keep revenue at £{curRev.toFixed(2)}
                   </button>
@@ -3778,7 +3778,7 @@ export default function TriageAnalysisView({
                       setRevenueMatchPromptModal(null);
                       acceptOption(option, null, { updateJobRevenue: true, keepJobRevenue: false });
                     }}
-                    style={{ padding: "8px 16px", background: "#0284c7", color: "#ffffff", border: "none", borderRadius: "6px", cursor: "pointer", fontSize: "13px", fontWeight: "600" }}
+                    style={{ padding: "8px 16px", background: "#0284c7", color: "#ffffff", border: "none", borderRadius: "6px", cursor: "pointer", fontSize: "var(--pma-text-base, 13px)", fontWeight: "600" }}
                   >
                     Yes, update revenue to £{nextRev.toFixed(2)}
                   </button>
@@ -3854,14 +3854,14 @@ export default function TriageAnalysisView({
               {/* Placement details card */}
               <div style={{ background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: "8px", padding: "14px", marginBottom: "16px" }}>
                 {placementPrompt.type === "invoice" && (
-                  <div style={{ display: "flex", flexDirection: "column", gap: "8px", fontSize: "13px" }}>
+                  <div style={{ display: "flex", flexDirection: "column", gap: "8px", fontSize: "var(--pma-text-base, 13px)" }}>
                     <div>
                       <span style={{ color: "#64748b" }}>Target job: </span>
                       <strong style={{ color: "#0f172a" }}>{placementPrompt.jobName}</strong>
                       {placementPrompt.jobClient && <span style={{ color: "#64748b" }}> ({placementPrompt.jobClient})</span>}
                     </div>
                     {placementPrompt.clientDiffers && (
-                      <label style={{ display: "flex", alignItems: "flex-start", gap: "8px", padding: "8px 10px", background: "#eff6ff", border: "1px solid #bfdbfe", borderRadius: "6px", fontSize: "12px", color: "#1e40af", cursor: "pointer" }}>
+                      <label style={{ display: "flex", alignItems: "flex-start", gap: "8px", padding: "8px 10px", background: "#eff6ff", border: "1px solid #bfdbfe", borderRadius: "6px", fontSize: "var(--pma-text-sm, 12px)", color: "#1e40af", cursor: "pointer" }}>
                         <input
                           type="checkbox"
                           checked={Boolean(placementPrompt.updateClientName)}
@@ -3890,26 +3890,26 @@ export default function TriageAnalysisView({
                     )}
                     {/* Notice only if replacing an existing real invoice (never for placeholders) */}
                     {placementPrompt.slot && (placementPrompt.slot.ref || (placementPrompt.slot.amount && parseFloat(placementPrompt.slot.amount) > 0)) && !isPlaceholderInvoice(placementPrompt.slot.ref, placementPrompt.slot.status) && (
-                      <div style={{ padding: "6px 10px", background: "#fffbeb", border: "1px solid #fef3c7", borderRadius: "6px", fontSize: "12px", color: "#92400e" }}>
+                      <div style={{ padding: "6px 10px", background: "#fffbeb", border: "1px solid #fef3c7", borderRadius: "6px", fontSize: "var(--pma-text-sm, 12px)", color: "#92400e" }}>
                         <strong>Notice:</strong> This entry currently has invoice #{placementPrompt.slot.ref || "(no number)"} (£{parseFloat(placementPrompt.slot.amount || 0).toLocaleString()}). Confirming will update this entry with the incoming invoice details.
                       </div>
                     )}
                     <div style={{ height: "1px", background: "#e2e8f0", margin: "4px 0" }} />
                     <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "8px" }}>
                       <div>
-                        <span style={{ color: "#64748b", fontSize: "12px" }}>Invoice #:</span>
+                        <span style={{ color: "#64748b", fontSize: "var(--pma-text-sm, 12px)" }}>Invoice #:</span>
                         <div style={{ fontWeight: "600", color: "#0f172a" }}>#{placementPrompt.invoiceNo || "N/A"}</div>
                       </div>
                       <div>
-                        <span style={{ color: "#64748b", fontSize: "12px" }}>Amount:</span>
+                        <span style={{ color: "#64748b", fontSize: "var(--pma-text-sm, 12px)" }}>Amount:</span>
                         <div style={{ fontWeight: "700", color: "#16a34a" }}>£{parseFloat(placementPrompt.amount || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</div>
                       </div>
                       <div>
-                        <span style={{ color: "#64748b", fontSize: "12px" }}>Sent date:</span>
+                        <span style={{ color: "#64748b", fontSize: "var(--pma-text-sm, 12px)" }}>Sent date:</span>
                         <div style={{ fontWeight: "500", color: "#334155" }}>{placementPrompt.sentDate || "Not recorded"}</div>
                       </div>
                       <div>
-                        <span style={{ color: "#64748b", fontSize: "12px" }}>Status:</span>
+                        <span style={{ color: "#64748b", fontSize: "var(--pma-text-sm, 12px)" }}>Status:</span>
                         <div style={{ fontWeight: "500", color: "#334155" }}>{placementPrompt.status || "Sent"}</div>
                       </div>
                     </div>
@@ -3917,7 +3917,7 @@ export default function TriageAnalysisView({
                 )}
 
                 {placementPrompt.type === "expense_job" && (
-                  <div style={{ display: "flex", flexDirection: "column", gap: "8px", fontSize: "13px" }}>
+                  <div style={{ display: "flex", flexDirection: "column", gap: "8px", fontSize: "var(--pma-text-base, 13px)" }}>
                     <div>
                       <span style={{ color: "#64748b" }}>Target job: </span>
                       <strong style={{ color: "#0f172a" }}>{placementPrompt.jobName}</strong>
@@ -3933,30 +3933,30 @@ export default function TriageAnalysisView({
                     )}
                     {/* Notice only if replacing an existing real expense (never for placeholders) */}
                     {placementPrompt.slot && (placementPrompt.slot.description || (placementPrompt.slot.amount && parseFloat(placementPrompt.slot.amount) > 0)) && !isPlaceholderExpense(placementPrompt.slot?.transactionId || placementPrompt.slot?.appId, placementPrompt.slot?.description, placementPrompt.slot?.status) && (
-                      <div style={{ padding: "6px 10px", background: "#fffbeb", border: "1px solid #fef3c7", borderRadius: "6px", fontSize: "12px", color: "#92400e" }}>
+                      <div style={{ padding: "6px 10px", background: "#fffbeb", border: "1px solid #fef3c7", borderRadius: "6px", fontSize: "var(--pma-text-sm, 12px)", color: "#92400e" }}>
                         <strong>Notice:</strong> This entry currently has {placementPrompt.slot.description || "an expense"} (£{parseFloat(placementPrompt.slot.amount || 0).toLocaleString()}). Confirming will update this entry with the incoming expense.
                       </div>
                     )}
                     <div style={{ height: "1px", background: "#e2e8f0", margin: "4px 0" }} />
                     <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "8px" }}>
                       <div style={{ gridColumn: "span 2" }}>
-                        <span style={{ color: "#64748b", fontSize: "12px" }}>Description:</span>
+                        <span style={{ color: "#64748b", fontSize: "var(--pma-text-sm, 12px)" }}>Description:</span>
                         <div style={{ fontWeight: "600", color: "#0f172a" }}>{placementPrompt.description || "N/A"}</div>
                       </div>
                       <div>
-                        <span style={{ color: "#64748b", fontSize: "12px" }}>Amount:</span>
+                        <span style={{ color: "#64748b", fontSize: "var(--pma-text-sm, 12px)" }}>Amount:</span>
                         <div style={{ fontWeight: "700", color: "#dc2626" }}>£{parseFloat(placementPrompt.amount || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</div>
                       </div>
                       <div>
-                        <span style={{ color: "#64748b", fontSize: "12px" }}>Date:</span>
+                        <span style={{ color: "#64748b", fontSize: "var(--pma-text-sm, 12px)" }}>Date:</span>
                         <div style={{ fontWeight: "500", color: "#334155" }}>{placementPrompt.date || "Not recorded"}</div>
                       </div>
                       <div>
-                        <span style={{ color: "#64748b", fontSize: "12px" }}>VAT:</span>
+                        <span style={{ color: "#64748b", fontSize: "var(--pma-text-sm, 12px)" }}>VAT:</span>
                         <div style={{ fontWeight: "500", color: "#334155" }}>{placementPrompt.vat || "No"}</div>
                       </div>
                       <div>
-                        <span style={{ color: "#64748b", fontSize: "12px" }}>Status:</span>
+                        <span style={{ color: "#64748b", fontSize: "var(--pma-text-sm, 12px)" }}>Status:</span>
                         <div style={{ fontWeight: "500", color: "#334155" }}>{placementPrompt.status || "Received"}</div>
                       </div>
                     </div>
@@ -3971,7 +3971,7 @@ export default function TriageAnalysisView({
                             borderRadius: "6px",
                             background: isUnderrun ? "#eff6ff" : "#fffbeb",
                             border: isUnderrun ? "1px solid #bfdbfe" : "1px solid #fcd34d",
-                            fontSize: "12px",
+                            fontSize: "var(--pma-text-sm, 12px)",
                             color: isUnderrun ? "#1e3a8a" : "#92400e",
                             display: "flex",
                             flexDirection: "column",
@@ -4027,7 +4027,7 @@ export default function TriageAnalysisView({
                             borderRadius: "6px",
                             background: "#fffbeb",
                             border: "1px solid #fcd34d",
-                            fontSize: "12px",
+                            fontSize: "var(--pma-text-sm, 12px)",
                             color: "#92400e",
                             display: "flex",
                             flexDirection: "column",
@@ -4071,7 +4071,7 @@ export default function TriageAnalysisView({
                 )}
 
                 {placementPrompt.type === "expense_contractor" && (
-                  <div style={{ display: "flex", flexDirection: "column", gap: "8px", fontSize: "13px" }}>
+                  <div style={{ display: "flex", flexDirection: "column", gap: "8px", fontSize: "var(--pma-text-base, 13px)" }}>
                     <div>
                       <span style={{ color: "#64748b" }}>Target contractor: </span>
                       <strong style={{ color: "#0f172a" }}>{placementPrompt.contractorName}</strong>
@@ -4085,15 +4085,15 @@ export default function TriageAnalysisView({
                     <div style={{ height: "1px", background: "#e2e8f0", margin: "4px 0" }} />
                     <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "8px" }}>
                       <div style={{ gridColumn: "span 2" }}>
-                        <span style={{ color: "#64748b", fontSize: "12px" }}>Description:</span>
+                        <span style={{ color: "#64748b", fontSize: "var(--pma-text-sm, 12px)" }}>Description:</span>
                         <div style={{ fontWeight: "600", color: "#0f172a" }}>{placementPrompt.description || "N/A"}</div>
                       </div>
                       <div>
-                        <span style={{ color: "#64748b", fontSize: "12px" }}>Amount:</span>
+                        <span style={{ color: "#64748b", fontSize: "var(--pma-text-sm, 12px)" }}>Amount:</span>
                         <div style={{ fontWeight: "700", color: "#dc2626" }}>£{parseFloat(placementPrompt.amount || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</div>
                       </div>
                       <div>
-                        <span style={{ color: "#64748b", fontSize: "12px" }}>Date:</span>
+                        <span style={{ color: "#64748b", fontSize: "var(--pma-text-sm, 12px)" }}>Date:</span>
                         <div style={{ fontWeight: "500", color: "#334155" }}>{placementPrompt.date || "Not recorded"}</div>
                       </div>
                     </div>
@@ -4102,7 +4102,7 @@ export default function TriageAnalysisView({
               </div>
 
               {acceptError && (
-                <div style={{ marginBottom: "12px", padding: "8px 12px", background: "#fef2f2", border: "1px solid #fecaca", borderRadius: "6px", color: "#dc2626", fontSize: "12px" }}>
+                <div style={{ marginBottom: "12px", padding: "8px 12px", background: "#fef2f2", border: "1px solid #fecaca", borderRadius: "6px", color: "#dc2626", fontSize: "var(--pma-text-sm, 12px)" }}>
                   {isAdmin ? acceptError : sanitizeSpreadsheetTerms(acceptError)}
                 </div>
               )}
@@ -4172,47 +4172,47 @@ export default function TriageAnalysisView({
 
               {/* Job details summary card */}
               <div style={{ background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: "8px", padding: "14px", marginBottom: "16px" }}>
-                <div style={{ display: "flex", flexDirection: "column", gap: "10px", fontSize: "13px" }}>
+                <div style={{ display: "flex", flexDirection: "column", gap: "10px", fontSize: "var(--pma-text-base, 13px)" }}>
                   <div>
-                    <span style={{ color: "#64748b", fontSize: "12px" }}>Client:</span>
-                    <div style={{ fontWeight: "700", color: "#0f172a", fontSize: "14px" }}>{confirmJobModal.client}</div>
+                    <span style={{ color: "#64748b", fontSize: "var(--pma-text-sm, 12px)" }}>Client:</span>
+                    <div style={{ fontWeight: "700", color: "#0f172a", fontSize: "var(--pma-text-md, 14px)" }}>{confirmJobModal.client}</div>
                   </div>
                   <div>
-                    <span style={{ color: "#64748b", fontSize: "12px" }}>Job name:</span>
+                    <span style={{ color: "#64748b", fontSize: "var(--pma-text-sm, 12px)" }}>Job name:</span>
                     <div style={{ fontWeight: "600", color: "#0f172a" }}>{confirmJobModal.jobName}</div>
                   </div>
                   <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "8px" }}>
                     <div>
-                      <span style={{ color: "#64748b", fontSize: "12px" }}>Project code:</span>
+                      <span style={{ color: "#64748b", fontSize: "var(--pma-text-sm, 12px)" }}>Project code:</span>
                       <div style={{ fontWeight: "500", color: "#334155" }}>{confirmJobModal.projectCode || "Auto-assigned"}</div>
                     </div>
                     <div>
-                      <span style={{ color: "#64748b", fontSize: "12px" }}>{isAdmin ? "Job type / tab:" : "Job type:"}</span>
+                      <span style={{ color: "#64748b", fontSize: "var(--pma-text-sm, 12px)" }}>{isAdmin ? "Job type / tab:" : "Job type:"}</span>
                       <div style={{ display: "inline-block", background: "#f1f5f9", padding: "2px 8px", borderRadius: "4px", fontWeight: "600", color: "#334155" }}>
                         {confirmJobModal.projectRetainer} ({confirmJobModal.tabName})
                       </div>
                     </div>
                     <div>
-                      <span style={{ color: "#64748b", fontSize: "12px" }}>Revenue:</span>
+                      <span style={{ color: "#64748b", fontSize: "var(--pma-text-sm, 12px)" }}>Revenue:</span>
                       <div style={{ fontWeight: "700", color: "#16a34a" }}>
                         £{parseFloat(confirmJobModal.revenue || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                       </div>
                     </div>
                     <div>
-                      <span style={{ color: "#64748b", fontSize: "12px" }}>Direct costs:</span>
+                      <span style={{ color: "#64748b", fontSize: "var(--pma-text-sm, 12px)" }}>Direct costs:</span>
                       <div style={{ fontWeight: "700", color: "#dc2626" }}>
                         £{parseFloat(confirmJobModal.directCosts || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                       </div>
                     </div>
                     {confirmJobModal.startDate && (
                       <div>
-                        <span style={{ color: "#64748b", fontSize: "12px" }}>Start date:</span>
+                        <span style={{ color: "#64748b", fontSize: "var(--pma-text-sm, 12px)" }}>Start date:</span>
                         <div style={{ fontWeight: "500", color: "#334155" }}>{confirmJobModal.startDate}</div>
                       </div>
                     )}
                     {confirmJobModal.endDate && (
                       <div>
-                        <span style={{ color: "#64748b", fontSize: "12px" }}>End date:</span>
+                        <span style={{ color: "#64748b", fontSize: "var(--pma-text-sm, 12px)" }}>End date:</span>
                         <div style={{ fontWeight: "500", color: "#334155" }}>{formatJobEndDateDisplay(confirmJobModal.endDate)}</div>
                       </div>
                     )}
@@ -4221,7 +4221,7 @@ export default function TriageAnalysisView({
               </div>
 
               {acceptError && (
-                <div style={{ marginBottom: "12px", padding: "8px 12px", background: "#fef2f2", border: "1px solid #fecaca", borderRadius: "6px", color: "#dc2626", fontSize: "12px" }}>
+                <div style={{ marginBottom: "12px", padding: "8px 12px", background: "#fef2f2", border: "1px solid #fecaca", borderRadius: "6px", color: "#dc2626", fontSize: "var(--pma-text-sm, 12px)" }}>
                   {isAdmin ? acceptError : sanitizeSpreadsheetTerms(acceptError)}
                 </div>
               )}

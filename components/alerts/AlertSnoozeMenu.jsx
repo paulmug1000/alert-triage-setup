@@ -196,7 +196,7 @@ export default function AlertSnoozeMenu({
           border: `1px solid ${isSnoozedExit ? "#f59e0b" : "#fcd34d"}`,
           borderRadius: "6px",
           color: isSnoozedExit ? "#92400e" : "#b45309",
-          fontSize: "12px",
+          fontSize: "var(--pma-text-sm, 12px)",
           fontWeight: "600",
           lineHeight: "normal",
           boxShadow: "0 1px 2px rgba(15, 23, 42, 0.04)",
@@ -246,7 +246,7 @@ export default function AlertSnoozeMenu({
                   textAlign: "left",
                   width: "100%",
                   padding: "7px 10px",
-                  fontSize: "12px",
+                  fontSize: "var(--pma-text-sm, 12px)",
                   fontWeight: "500",
                   color: "#1e293b",
                   backgroundColor: "transparent",
@@ -266,7 +266,7 @@ export default function AlertSnoozeMenu({
                 <div
                   style={{
                     padding: "4px 10px 2px",
-                    fontSize: "10.5px",
+                    fontSize: "var(--pma-text-2xs, 10.5px)",
                     fontWeight: "600",
                     color: "#64748b",
                     letterSpacing: "0.02em",
@@ -284,7 +284,7 @@ export default function AlertSnoozeMenu({
                       textAlign: "left",
                       width: "100%",
                       padding: "7px 10px",
-                      fontSize: "12px",
+                      fontSize: "var(--pma-text-sm, 12px)",
                       fontWeight: "500",
                       color: "#1e293b",
                       backgroundColor: "transparent",
@@ -314,7 +314,7 @@ export default function AlertSnoozeMenu({
                     textAlign: "left",
                     width: "100%",
                     padding: "7px 10px",
-                    fontSize: "12px",
+                    fontSize: "var(--pma-text-sm, 12px)",
                     fontWeight: "600",
                     color: "#6d28d9",
                     backgroundColor: "transparent",
@@ -330,7 +330,7 @@ export default function AlertSnoozeMenu({
               </>
             )}
             {errorMsg && (
-              <div style={{ padding: "5px 8px", fontSize: "11px", color: "#b91c1c", backgroundColor: "#fef2f2", borderRadius: "4px", marginTop: "2px" }}>
+              <div style={{ padding: "5px 8px", fontSize: "var(--pma-text-xs, 11px)", color: "#b91c1c", backgroundColor: "#fef2f2", borderRadius: "4px", marginTop: "2px" }}>
                 {errorMsg}
               </div>
             )}

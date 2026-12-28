@@ -242,7 +242,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
             <button className="triage-btn" onClick={() => {
               setAcceptError("");
               setScreen("clientSelection");
-            }} style={{ ...styles.buttonSecondary, fontSize: "13px", whiteSpace: "nowrap" }}>
+            }} style={{ ...styles.buttonSecondary, fontSize: "var(--pma-text-base, 13px)", whiteSpace: "nowrap" }}>
               ← Back to clients
             </button>
           )}
@@ -258,7 +258,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                 setProactiveBulkSelected(new Set());
               }}
                 style={{
-                  ...styles.buttonSecondary, fontSize: "12px", padding: "5px 10px", whiteSpace: "nowrap",
+                  ...styles.buttonSecondary, fontSize: "var(--pma-text-sm, 12px)", padding: "5px 10px", whiteSpace: "nowrap",
                   ...((bulkMode || infoBulkMode || proactiveBulkMode) ? { background: "#ede9fe", borderColor: "#7c3aed", color: "#5b21b6" } : {})
                 }}>
                 {(bulkMode || infoBulkMode || proactiveBulkMode) ? "✕ Cancel bulk" : "Bulk actions"}
@@ -276,7 +276,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
               value={alertSearchQuery}
               onChange={(e) => setAlertSearchQuery(e.target.value)}
               placeholder="Search client, job, invoice ref, or keyword..."
-              style={{ flex: "1 1 200px", fontSize: "12.5px", padding: "6px 10px", border: "1px solid #cbd5e1", borderRadius: "6px", backgroundColor: "#ffffff" }}
+              style={{ flex: "1 1 200px", fontSize: "var(--pma-text-sm, 12.5px)", padding: "6px 10px", border: "1px solid #cbd5e1", borderRadius: "6px", backgroundColor: "#ffffff" }}
             />
             <div style={{ display: "flex", gap: "5px", flexWrap: "wrap", alignItems: "center" }}>
               {[
@@ -296,7 +296,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                     type="button"
                     onClick={() => setAlertPriorityFilter(pill.key)}
                     style={{
-                      fontSize: "11.5px",
+                      fontSize: "var(--pma-text-xs, 11.5px)",
                       fontWeight: isActive ? "700" : "500",
                       padding: "4px 9px",
                       borderRadius: "999px",
@@ -315,7 +315,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
               <select
                 value={alertTypeFilter}
                 onChange={(e) => setAlertTypeFilter(e.target.value)}
-                style={{ fontSize: "12.5px", padding: "6px 9px", border: "1px solid #cbd5e1", borderRadius: "6px", backgroundColor: "#ffffff", color: "#334155", maxWidth: "220px" }}
+                style={{ fontSize: "var(--pma-text-sm, 12.5px)", padding: "6px 9px", border: "1px solid #cbd5e1", borderRadius: "6px", backgroundColor: "#ffffff", color: "#334155", maxWidth: "220px" }}
               >
                 <option value="all">All alert types</option>
                 {presentAlertTypes.map((opt) => (
@@ -331,7 +331,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                   setAlertPriorityFilter("all");
                   setAlertTypeFilter("all");
                 }}
-                style={{ fontSize: "12px", background: "none", border: "none", color: "#0066cc", cursor: "pointer", fontWeight: "600" }}
+                style={{ fontSize: "var(--pma-text-sm, 12px)", background: "none", border: "none", color: "#0066cc", cursor: "pointer", fontWeight: "600" }}
               >
                 Clear
               </button>
@@ -340,7 +340,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
         )}
 
         {hasActiveAlertFilters && filteredVisibleCount === 0 && (
-          <div style={{ textAlign: "center", padding: "24px", color: "#64748b", fontSize: "13px", border: "1px dashed #cbd5e1", borderRadius: "8px", marginBottom: "16px" }}>
+          <div style={{ textAlign: "center", padding: "24px", color: "#64748b", fontSize: "var(--pma-text-base, 13px)", border: "1px dashed #cbd5e1", borderRadius: "8px", marginBottom: "16px" }}>
             No alerts match the current search or filter criteria.
           </div>
         )}
@@ -419,7 +419,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                     return (
                       <div key={type} style={{ marginBottom: "20px" }}>
                         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: "10px" }}>
-                          <h3 style={{ fontSize: "14px", fontWeight: "bold", color: "#1976d2", margin: 0, display: "flex", alignItems: "center" }}>
+                          <h3 style={{ fontSize: "var(--pma-text-md, 14px)", fontWeight: "bold", color: "#1976d2", margin: 0, display: "flex", alignItems: "center" }}>
                             <span>{getGroupSectionHeader(type, groupAlerts)}</span>
                             {isAdmin && clientHasManager && ADMIN_ONLY_ALERT_TYPES.has(type) && <AdminBadge show={clientHasManager} />}
                           </h3>
@@ -430,7 +430,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                               else { groupKeys.forEach(k => newSel.add(k)); }
                               setBulkSelected(newSel);
                             }} style={{
-                              ...styles.buttonSecondary, fontSize: "11px", padding: "3px 8px",
+                              ...styles.buttonSecondary, fontSize: "var(--pma-text-xs, 11px)", padding: "3px 8px",
                               ...(anySelected && !allSelected ? { background: "#eef4ff", borderColor: "#93c5fd", color: "#1d4ed8" } : {})
                             }}>
                               {allSelected ? "Deselect all" : anySelected ? `− Select remaining (${groupKeys.length - groupKeys.filter(k => bulkSelected.has(k)).length})` : "Select all"}
@@ -447,7 +447,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                 .sort((a, b) => parseInt(a.summary?.invoiceNo || 0) - parseInt(b.summary?.invoiceNo || 0));
                               const renderGroup = (alerts, label, globalOffset) => alerts.length === 0 ? null : (
                                 <div key={label} style={{ marginBottom: "16px", width: "100%" }}>
-                                  <div style={{ fontSize: "11px", fontWeight: "700", color: "#888", textTransform: "uppercase", letterSpacing: "0.05em", padding: "6px 0 6px" }}>{label}</div>
+                                  <div style={{ fontSize: "var(--pma-text-xs, 11px)", fontWeight: "700", color: "#888", textTransform: "uppercase", letterSpacing: "0.05em", padding: "6px 0 6px" }}>{label}</div>
                                   <div style={{ display: "flex", flexDirection: "column", gap: 0, marginBottom: "-10px", width: "100%" }}>
                                     {alerts.map((alert, localIdx) => {
                                       const selKey = getDiscrepancyAlertIdentityKey(alert, localIdx);
@@ -465,7 +465,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                                   if (isChecked) newSel.delete(selKey); else newSel.add(selKey);
                                                   setBulkSelected(newSel);
                                                 }}
-                                                style={{ display: "flex", alignItems: "flex-start", gap: "12px", padding: "14px 16px", border: `1px solid ${isChecked ? "#7c3aed" : "#cbd5e1"}`, borderRadius: "8px", cursor: "pointer", backgroundColor: isChecked ? "#ede9fe" : "#fff", fontSize: "13px", width: "100%", boxSizing: "border-box", ...cardExitStyle }}
+                                                style={{ display: "flex", alignItems: "flex-start", gap: "12px", padding: "14px 16px", border: `1px solid ${isChecked ? "#7c3aed" : "#cbd5e1"}`, borderRadius: "8px", cursor: "pointer", backgroundColor: isChecked ? "#ede9fe" : "#fff", fontSize: "var(--pma-text-base, 13px)", width: "100%", boxSizing: "border-box", ...cardExitStyle }}
                                               >
                                                 <input type="checkbox" checked={isChecked} onChange={() => { }} style={{ marginTop: "3px", accentColor: "#7c3aed", flexShrink: 0 }} />
                                                 <div style={{ flex: 1, width: "100%" }}>{renderAlertContent(alert)}</div>
@@ -475,7 +475,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                               <button
                                                 className={`triage-btn pma-alert-card ${cardClassName}`}
                                                 onClick={() => selectAlert(alert)}
-                                                style={{ ...styles.optionButton, display: "block", width: "100%", boxSizing: "border-box", textAlign: "left", padding: "14px 16px", border: "1px solid #cbd5e1", borderRadius: "8px", cursor: "pointer", backgroundColor: "#fff", fontSize: "13px", transition: "all 0.2s", ...cardExitStyle }}
+                                                style={{ ...styles.optionButton, display: "block", width: "100%", boxSizing: "border-box", textAlign: "left", padding: "14px 16px", border: "1px solid #cbd5e1", borderRadius: "8px", cursor: "pointer", backgroundColor: "#fff", fontSize: "var(--pma-text-base, 13px)", transition: "all 0.2s", ...cardExitStyle }}
                                                 onMouseEnter={(e) => { if (!exitState) { e.currentTarget.style.backgroundColor = "#f8fafc"; e.currentTarget.style.borderColor = "#2563eb"; } }}
                                                 onMouseLeave={(e) => { if (!exitState) { e.currentTarget.style.backgroundColor = "#fff"; e.currentTarget.style.borderColor = "#cbd5e1"; } }}
                                               >
@@ -499,7 +499,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                     <div style={{ display: "flex", justifyContent: "flex-start", marginTop: "8px" }}>
                                       <button className="triage-btn"
                                         onClick={() => onNavInvoices ? onNavInvoices(selectedClient) : setActiveNav("invoices")}
-                                        style={{ ...styles.buttonSecondary, fontSize: "12px", padding: "6px 14px", color: "#ea580c", borderColor: "#fdba74" }}>
+                                        style={{ ...styles.buttonSecondary, fontSize: "var(--pma-text-sm, 12px)", padding: "6px 14px", color: "#ea580c", borderColor: "#fdba74" }}>
                                         Assign invoices
                                       </button>
                                     </div>
@@ -525,7 +525,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                           if (isChecked) newSel.delete(selKey); else newSel.add(selKey);
                                           setBulkSelected(newSel);
                                         }}
-                                        style={{ display: "flex", alignItems: "flex-start", gap: "12px", padding: "14px 16px", border: `1px solid ${isChecked ? "#7c3aed" : "#cbd5e1"}`, borderRadius: "8px", cursor: "pointer", backgroundColor: isChecked ? "#ede9fe" : "#fff", fontSize: "13px", width: "100%", boxSizing: "border-box", ...cardExitStyle }}
+                                        style={{ display: "flex", alignItems: "flex-start", gap: "12px", padding: "14px 16px", border: `1px solid ${isChecked ? "#7c3aed" : "#cbd5e1"}`, borderRadius: "8px", cursor: "pointer", backgroundColor: isChecked ? "#ede9fe" : "#fff", fontSize: "var(--pma-text-base, 13px)", width: "100%", boxSizing: "border-box", ...cardExitStyle }}
                                       >
                                         <input type="checkbox" checked={isChecked} onChange={() => { }} style={{ marginTop: "3px", accentColor: "#7c3aed", flexShrink: 0 }} />
                                         <div style={{ flex: 1, width: "100%" }}>{renderAlertContent(alert)}</div>
@@ -535,7 +535,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                       <button
                                         className={`triage-btn pma-alert-card ${cardClassName}`}
                                         onClick={() => selectAlert(alert)}
-                                        style={{ ...styles.optionButton, display: "block", width: "100%", boxSizing: "border-box", textAlign: "left", padding: "14px 16px", border: "1px solid #cbd5e1", borderRadius: "8px", cursor: "pointer", backgroundColor: "#fff", fontSize: "13px", transition: "all 0.2s", ...cardExitStyle }}
+                                        style={{ ...styles.optionButton, display: "block", width: "100%", boxSizing: "border-box", textAlign: "left", padding: "14px 16px", border: "1px solid #cbd5e1", borderRadius: "8px", cursor: "pointer", backgroundColor: "#fff", fontSize: "var(--pma-text-base, 13px)", transition: "all 0.2s", ...cardExitStyle }}
                                         onMouseEnter={(e) => { if (!exitState) { e.currentTarget.style.backgroundColor = "#f8fafc"; e.currentTarget.style.borderColor = "#2563eb"; } }}
                                         onMouseLeave={(e) => { if (!exitState) { e.currentTarget.style.backgroundColor = "#fff"; e.currentTarget.style.borderColor = "#cbd5e1"; } }}
                                       >
@@ -553,7 +553,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                 <div key="assign-btn-exp" style={{ display: "flex", justifyContent: "flex-start", marginTop: "4px" }}>
                                   <button className="triage-btn"
                                     onClick={() => onNavOutgoings ? onNavOutgoings(selectedClient) : setActiveNav("outgoings")}
-                                    style={{ ...styles.buttonSecondary, fontSize: "12px", padding: "6px 14px", color: "#059669", borderColor: "#6ee7b7" }}>
+                                    style={{ ...styles.buttonSecondary, fontSize: "var(--pma-text-sm, 12px)", padding: "6px 14px", color: "#059669", borderColor: "#6ee7b7" }}>
                                     Assign contractor costs
                                   </button>
                                 </div>
@@ -563,7 +563,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                   <div key="assign-btn-passthrough" style={{ display: "flex", justifyContent: "flex-start", marginTop: "4px" }}>
                                     <button className="triage-btn"
                                       onClick={() => onNavPassThrough ? onNavPassThrough(selectedClient) : setActiveNav("passthrough")}
-                                      style={{ ...styles.buttonSecondary, fontSize: "12px", padding: "6px 14px", color: "#059669", borderColor: "#6ee7b7" }}>
+                                      style={{ ...styles.buttonSecondary, fontSize: "var(--pma-text-sm, 12px)", padding: "6px 14px", color: "#059669", borderColor: "#6ee7b7" }}>
                                       Assign pass-through costs
                                     </button>
                                   </div>
@@ -573,7 +573,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                     <div key="assign-btn-inv" style={{ display: "flex", justifyContent: "flex-start", marginTop: "4px" }}>
                                       <button className="triage-btn"
                                         onClick={() => onNavInvoices ? onNavInvoices(selectedClient) : setActiveNav("invoices")}
-                                        style={{ ...styles.buttonSecondary, fontSize: "12px", padding: "6px 14px", color: "#ea580c", borderColor: "#fdba74" }}>
+                                        style={{ ...styles.buttonSecondary, fontSize: "var(--pma-text-sm, 12px)", padding: "6px 14px", color: "#ea580c", borderColor: "#fdba74" }}>
                                         Assign invoices
                                       </button>
                                     </div>
@@ -596,17 +596,17 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                     boxShadow: "0 -2px 8px rgba(0,0,0,0.08)", zIndex: 10, marginTop: "12px"
                   }}>
                     <ToastBottomOffsetReserve offsetKey="alert-bulk-actionable" heightPx={66} />
-                    <span style={{ fontSize: "13px", color: "#5b21b6", fontWeight: "600", flex: 1 }}>
+                    <span style={{ fontSize: "var(--pma-text-base, 13px)", color: "#5b21b6", fontWeight: "600", flex: 1 }}>
                       {bulkSelected.size} alert{bulkSelected.size !== 1 ? "s" : ""} selected
                     </span>
                     <button className="triage-btn" onClick={() => setShowBulkIgnoreModal(true)}
-                      style={{ ...styles.buttonSecondary, fontSize: "12px", padding: "6px 12px", color: "#dc2626", borderColor: "#fca5a5" }}>
+                      style={{ ...styles.buttonSecondary, fontSize: "var(--pma-text-sm, 12px)", padding: "6px 12px", color: "#dc2626", borderColor: "#fca5a5" }}>
                       Ignore selected
                     </button>
                     <button className="triage-btn" onClick={() => setShowBulkTaskModal(true)}
                       style={{
                         background: "#d97706", color: "white", border: "none", borderRadius: "6px",
-                        padding: "6px 12px", fontWeight: "600", fontSize: "12px", cursor: "pointer"
+                        padding: "6px 12px", fontWeight: "600", fontSize: "var(--pma-text-sm, 12px)", cursor: "pointer"
                       }}>
                       Snooze...
                     </button>
@@ -624,7 +624,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                     <div style={{ marginBottom: "16px" }}>
                       <button className="triage-btn" onClick={() => {
                         setInfoBulkSelected(allSelected ? new Set() : new Set(allKeys));
-                      }} style={{ ...styles.buttonSecondary, fontSize: "11px", padding: "4px 10px" }}>
+                      }} style={{ ...styles.buttonSecondary, fontSize: "var(--pma-text-xs, 11px)", padding: "4px 10px" }}>
                         {allSelected ? "Deselect all" : "Select all"}
                       </button>
                     </div>
@@ -636,7 +636,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                     const groupAlerts = filteredGroupedInfoAlerts[type];
                     return (
                       <div key={type} style={{ marginBottom: "20px" }}>
-                        <h3 style={{ fontSize: "14px", fontWeight: "bold", color: "#1976d2", margin: "0 0 10px 0", display: "flex", alignItems: "center" }}>
+                        <h3 style={{ fontSize: "var(--pma-text-md, 14px)", fontWeight: "bold", color: "#1976d2", margin: "0 0 10px 0", display: "flex", alignItems: "center" }}>
                           <span>{getFlagName(type)}</span>
                           {isAdmin && clientHasManager && ADMIN_ONLY_ALERT_TYPES.has(type) && <AdminBadge show={clientHasManager} />}
                         </h3>
@@ -690,7 +690,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                     {badge}
                                     <div className="pma-alert-card-title" style={{
                                       fontWeight: "600",
-                                      fontSize: "13.5px",
+                                      fontSize: "var(--pma-text-md, 14px)",
                                       color: "#0f172a",
                                       display: "flex",
                                       alignItems: "center",
@@ -714,7 +714,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                     </div>
 
                                     <div style={{
-                                      fontSize: "12px",
+                                      fontSize: "var(--pma-text-sm, 12px)",
                                       color: "#555",
                                       display: "flex",
                                       flexDirection: "column",
@@ -742,7 +742,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                           <div style={{ display: "flex", flexWrap: "wrap", gap: "6px" }}>
                                             {parsed.changes.map((ch, ci) => (
                                               <span key={ci} style={{
-                                                padding: "2px 7px", borderRadius: "4px", fontSize: "11px", fontWeight: "600",
+                                                padding: "2px 7px", borderRadius: "4px", fontSize: "var(--pma-text-xs, 11px)", fontWeight: "600",
                                                 background: "#f1f5f9",
                                                 color: "#334155",
                                                 border: "1px solid #cbd5e1",
@@ -763,7 +763,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                     {analysis && !isLoading && (
                                       <div style={{ marginTop: "2px" }}>
                                         <div style={{
-                                          padding: "6px 10px", borderRadius: "4px", marginBottom: "8px", fontSize: "12px", fontWeight: "600",
+                                          padding: "6px 10px", borderRadius: "4px", marginBottom: "8px", fontSize: "var(--pma-text-sm, 12px)", fontWeight: "600",
                                           background: analysisBanner.bg, color: analysisBanner.color,
                                           border: `1px solid ${analysisBanner.border}`
                                         }}>
@@ -776,7 +776,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                             background: "#ffffff",
                                           }}>
                                             {(r.jobName || r.projectCode || r.contractor) && (
-                                              <div style={{ fontSize: "12px", fontWeight: "600", color: "#333", marginBottom: "4px" }}>
+                                              <div style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: "600", color: "#333", marginBottom: "4px" }}>
                                                 {r.clientName && <span style={{ fontWeight: "400", color: "#666" }}>{r.clientName} - </span>}
                                                 {r.contractor && !r.jobName && <span style={{ fontWeight: "600", color: "#333" }}>{r.contractor}</span>}
                                                 {r.jobName || r.projectCode}
@@ -785,10 +785,10 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                               </div>
                                             )}
                                             {r.message && (!r.checks || r.checks.length === 0) && (
-                                              <div style={{ fontSize: "12px", color: "#666" }}>{r.message}</div>
+                                              <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#666" }}>{r.message}</div>
                                             )}
                                             {(r.checks || []).map((chk, ci) => (
-                                              <div key={ci} style={{ fontSize: "12px", color: chk.awaiting ? "#1e40af" : chk.ok ? "#2e7d32" : "#c62828", marginTop: "2px" }}>
+                                              <div key={ci} style={{ fontSize: "var(--pma-text-sm, 12px)", color: chk.awaiting ? "#1e40af" : chk.ok ? "#2e7d32" : "#c62828", marginTop: "2px" }}>
                                                 {(() => {
                                                   const parts = [];
                                                   const re = /\(([^)]{17,})\)/g;
@@ -809,11 +809,11 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                       </div>
                                     )}
                                     {analysis && !analysis.success && (
-                                      <div style={{ fontSize: "12px", color: "#c62828", marginTop: "4px" }}>Error: {analysis.error}</div>
+                                      <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#c62828", marginTop: "4px" }}>Error: {analysis.error}</div>
                                     )}
 
                                     <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px", marginTop: "6px" }}>
-                                      <div style={{ fontSize: "11px", color: "#888" }}>
+                                      <div style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#888" }}>
                                         {na.firstSeen ? `First seen: ${formatSeenTimestamp(na.firstSeen)}` : ""}
                                         {na.firstSeen && na.lastSeen ? " · " : ""}
                                         {na.lastSeen ? `Last seen: ${formatSeenTimestamp(na.lastSeen)}` : ""}
@@ -826,7 +826,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                             <button
                                               className="triage-btn"
                                               onClick={() => handleViewJobOrExpense(jobTarget)}
-                                              style={{ ...styles.buttonSecondary, fontSize: "12px", padding: "4px 12px", color: "#0284c7", borderColor: "#bae6fd" }}
+                                              style={{ ...styles.buttonSecondary, fontSize: "var(--pma-text-sm, 12px)", padding: "4px 12px", color: "#0284c7", borderColor: "#bae6fd" }}
                                               title={jobTarget.isOutgoings ? "View Outgoings expense details" : "View and edit job details in pop-up"}
                                             >
                                               {jobTarget.isOutgoings ? "View expense" : "View job"}
@@ -836,18 +836,18 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                         {isRichFlag && !analysis && !isLoading && (
                                           <button className="triage-btn"
                                             onClick={() => analyzeNoActionFlag(na)}
-                                            style={{ ...styles.buttonSecondary, fontSize: "12px", padding: "4px 12px" }}
+                                            style={{ ...styles.buttonSecondary, fontSize: "var(--pma-text-sm, 12px)", padding: "4px 12px" }}
                                           >
                                             Analyse
                                           </button>
                                         )}
                                         {isRichFlag && isLoading && (
-                                          <span style={{ fontSize: "12px", color: "#888", padding: "4px 12px", display: "inline-flex", alignItems: "center", gap: "6px" }}><Spinner size={12} />Analysing…</span>
+                                          <span style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#888", padding: "4px 12px", display: "inline-flex", alignItems: "center", gap: "6px" }}><Spinner size={12} />Analysing…</span>
                                         )}
                                         {isRichFlag && analysis && !isLoading && (
                                           <button className="triage-btn"
                                             onClick={() => analyzeNoActionFlag(na)}
-                                            style={{ ...styles.buttonSecondary, fontSize: "11px", padding: "4px 8px" }}
+                                            style={{ ...styles.buttonSecondary, fontSize: "var(--pma-text-xs, 11px)", padding: "4px 8px" }}
                                           >
                                             ↻ Re-run
                                           </button>
@@ -862,7 +862,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                           exitState={exitState}
                                           onSnoozed={(_a, data, preset) => handleInfoAlertSnoozed(na, data, preset)}
                                           onCustomTask={() => handleOpenSnoozeModal(na, false, true)}
-                                          buttonStyle={{ fontSize: "12px", padding: "4px 12px" }}
+                                          buttonStyle={{ fontSize: "var(--pma-text-sm, 12px)", padding: "4px 12px" }}
                                         />
                                         {renderNotesPreviewAndButton(na, false, true, false)}
                                         <button className="triage-btn no-click-spinner"
@@ -870,7 +870,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                           disabled={isExiting}
                                           style={{
                                             ...styles.buttonSecondary,
-                                            fontSize: "12px",
+                                            fontSize: "var(--pma-text-sm, 12px)",
                                             padding: "4px 12px",
                                             ...(exitState?.kind === "acknowledged" ? { color: "#16a34a", borderColor: "#86efac", background: "#f0fdf4" } : {})
                                           }}
@@ -898,13 +898,13 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                     boxShadow: "0 -2px 8px rgba(0,0,0,0.08)", zIndex: 10, marginTop: "12px"
                   }}>
                     <ToastBottomOffsetReserve offsetKey="alert-bulk-info" heightPx={66} />
-                    <span style={{ fontSize: "13px", color: "#5b21b6", fontWeight: "600", flex: 1 }}>
+                    <span style={{ fontSize: "var(--pma-text-base, 13px)", color: "#5b21b6", fontWeight: "600", flex: 1 }}>
                       {infoBulkSelected.size} alert{infoBulkSelected.size !== 1 ? "s" : ""} selected
                     </span>
                     <button className="triage-btn" onClick={bulkResolveInfo} disabled={infoBulkSubmitting}
                       style={{
                         background: "#f5f3ff", color: "#7c3aed", border: "1px solid #c4b5fd", borderRadius: "6px",
-                        padding: "6px 12px", fontWeight: "600", fontSize: "12px", cursor: "pointer",
+                        padding: "6px 12px", fontWeight: "600", fontSize: "var(--pma-text-sm, 12px)", cursor: "pointer",
                         opacity: infoBulkSubmitting ? 0.5 : 1
                       }}>
                       {infoBulkSubmitting ? <><Spinner />Acknowledging...</> : `✓ Acknowledge (${infoBulkSelected.size})`}
@@ -912,7 +912,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                     <button className="triage-btn" onClick={() => setShowInfoBulkTaskModal(true)} disabled={infoBulkSubmitting}
                       style={{
                         background: "#d97706", color: "white", border: "none", borderRadius: "6px",
-                        padding: "6px 12px", fontWeight: "600", fontSize: "12px", cursor: "pointer",
+                        padding: "6px 12px", fontWeight: "600", fontSize: "var(--pma-text-sm, 12px)", cursor: "pointer",
                         opacity: infoBulkSubmitting ? 0.5 : 1
                       }}>
                       Snooze...
@@ -931,20 +931,20 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                   <textarea value={infoBulkTaskNote} onChange={e => setInfoBulkTaskNote(e.target.value)}
                     placeholder="Optional note for these alerts..." style={styles.modalTextarea} autoFocus />
                   <div style={{ marginTop: "12px", borderTop: "1px solid #eee", paddingTop: "12px" }}>
-                    <div style={{ fontSize: "13px", fontWeight: "600", color: "#444", marginBottom: "8px" }}>Snooze until</div>
+                    <div style={{ fontSize: "var(--pma-text-base, 13px)", fontWeight: "600", color: "#444", marginBottom: "8px" }}>Snooze until</div>
                     <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center" }}>
                       <DateInput outputFormat="iso" value={infoBulkTaskSnoozeDate}
                         min={new Date().toISOString().split("T")[0]}
                         onChange={e => setInfoBulkTaskSnoozeDate(e.target.value)}
-                        style={{ width: "auto", fontSize: "13px", padding: "6px 8px", border: "1px solid #ddd", borderRadius: "4px" }} />
+                        style={{ width: "auto", fontSize: "var(--pma-text-input, 13px)", padding: "6px 8px", border: "1px solid #ddd", borderRadius: "4px" }} />
                       {infoBulkTaskSnoozeDate && (
                         <input type="time" value={infoBulkTaskSnoozeTime}
                           onChange={e => setInfoBulkTaskSnoozeTime(e.target.value)}
-                          style={{ fontSize: "13px", padding: "6px 8px", border: "1px solid #ddd", borderRadius: "4px", width: "100px" }} />
+                          style={{ fontSize: "var(--pma-text-input, 13px)", padding: "6px 8px", border: "1px solid #ddd", borderRadius: "4px", width: "100px" }} />
                       )}
                     </div>
                     {infoBulkTaskSnoozeDate && (
-                      <div style={{ fontSize: "12px", color: "#d97706", marginTop: "6px" }}>
+                      <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#d97706", marginTop: "6px" }}>
                         Alerts will be snoozed until {new Date(`${infoBulkTaskSnoozeDate}T${infoBulkTaskSnoozeTime}:00`).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" })}.
                       </div>
                     )}
@@ -954,7 +954,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                     <button className="triage-btn" onClick={infoBulkCreateTasks} disabled={infoBulkSubmitting || !infoBulkTaskSnoozeDate}
                       style={{
                         background: "#d97706", color: "white", border: "none",
-                        borderRadius: "6px", padding: "9px 18px", fontWeight: "600", fontSize: "13px",
+                        borderRadius: "6px", padding: "9px 18px", fontWeight: "600", fontSize: "var(--pma-text-base, 13px)",
                         cursor: infoBulkSubmitting || !infoBulkTaskSnoozeDate ? "not-allowed" : "pointer", opacity: infoBulkSubmitting || !infoBulkTaskSnoozeDate ? 0.5 : 1
                       }}>
                       {infoBulkSubmitting ? <><Spinner />Snoozing...</> : `Snooze ${infoBulkSelected.size} alert${infoBulkSelected.size !== 1 ? "s" : ""}`}
@@ -973,7 +973,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                     <div style={{ marginBottom: "16px" }}>
                       <button className="triage-btn" onClick={() => {
                         setProactiveBulkSelected(allSelected ? new Set() : new Set(allKeys));
-                      }} style={{ ...styles.buttonSecondary, fontSize: "11px", padding: "4px 10px" }}>
+                      }} style={{ ...styles.buttonSecondary, fontSize: "var(--pma-text-xs, 11px)", padding: "4px 10px" }}>
                         {allSelected ? "Deselect all" : "Select all"}
                       </button>
                     </div>
@@ -988,7 +988,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                     return (
                       <div key={type} style={{ marginBottom: "20px" }}>
                         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px", margin: "0 0 10px 0" }}>
-                          <h3 style={{ fontSize: "14px", fontWeight: "bold", color: "#1976d2", margin: 0, display: "flex", alignItems: "center" }}>
+                          <h3 style={{ fontSize: "var(--pma-text-md, 14px)", fontWeight: "bold", color: "#1976d2", margin: 0, display: "flex", alignItems: "center" }}>
                             <span>{PROACTIVE_TYPE_LABELS[type] || type || "Proactive alert"}</span>
                             {isAdmin && clientHasManager && ADMIN_ONLY_ALERT_TYPES.has(type) && <AdminBadge show={clientHasManager} />}
                           </h3>
@@ -1007,7 +1007,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                   return next;
                                 });
                               }}
-                              style={{ ...styles.buttonSecondary, fontSize: "11px", padding: "3px 10px", whiteSpace: "nowrap" }}
+                              style={{ ...styles.buttonSecondary, fontSize: "var(--pma-text-xs, 11px)", padding: "3px 10px", whiteSpace: "nowrap" }}
                             >
                               {allGroupSelected ? "Deselect group" : "Select group"}
                             </button>
@@ -1028,7 +1028,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                   <div className={`pma-alert-card ${cardClassName}`} style={{ border: `1px solid ${proactiveBulkMode && isBulkSelected ? "#7c3aed" : "#cbd5e1"}`, borderRadius: "8px", padding: "14px 16px", backgroundColor: proactiveBulkMode && isBulkSelected ? "#ede9fe" : "#ffffff", boxSizing: "border-box", width: "100%", display: "flex", flexDirection: "column", gap: "4px", transition: "background-color 200ms ease, border-color 200ms ease", ...cardExitStyle }}>
                                     {badge}
                                     {proactiveBulkMode && (
-                                      <label style={{ display: "flex", alignItems: "center", gap: "8px", marginBottom: "6px", cursor: "pointer", fontSize: "12px", fontWeight: "600", color: "#5b21b6" }}>
+                                      <label style={{ display: "flex", alignItems: "center", gap: "8px", marginBottom: "6px", cursor: "pointer", fontSize: "var(--pma-text-sm, 12px)", fontWeight: "600", color: "#5b21b6" }}>
                                         <input type="checkbox" checked={isBulkSelected} onChange={() => {
                                           setProactiveBulkSelected(prev => {
                                             const next = new Set(prev);
@@ -1039,7 +1039,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                         Select for bulk action
                                       </label>
                                     )}
-                                    <div className="pma-alert-card-title" style={{ fontWeight: "600", fontSize: "13.5px", color: "#0f172a", marginBottom: "2px", display: "flex", alignItems: "center" }}>
+                                    <div className="pma-alert-card-title" style={{ fontWeight: "600", fontSize: "var(--pma-text-md, 14px)", color: "#0f172a", marginBottom: "2px", display: "flex", alignItems: "center" }}>
                                       <span>{getProactiveCardTitle(alert, isAdmin)}</span>
                                       {isAdmin && clientHasManager && ADMIN_ONLY_ALERT_TYPES.has(alert.alertType) && <AdminBadge show={clientHasManager} />}
                                     </div>
@@ -1065,7 +1065,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                           : ""
                                       );
                                       return (
-                                        <div style={{ fontSize: "12px", color: "#555", display: "flex", flexDirection: "column", gap: "2px", marginTop: "2px", marginBottom: "4px" }}>
+                                        <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#555", display: "flex", flexDirection: "column", gap: "2px", marginTop: "2px", marginBottom: "4px" }}>
                                           {endClientName && <div><strong>End client:</strong> {endClientName}</div>}
                                           {jobName && <div><strong>Job:</strong> {jobName}</div>}
                                           {revenue && <div><strong>Monthly revenue:</strong> {revenue}</div>}
@@ -1076,12 +1076,12 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                           {possibleMatchInvoiceNo && (
                                             <div style={{ marginTop: "6px", paddingTop: "6px", borderTop: "1px solid #e2e8f0" }}>
                                               {effectiveMatchCase === "changed" && (
-                                                <div style={{ display: "inline-block", padding: "1px 8px", borderRadius: "4px", fontSize: "11px", fontWeight: "600", marginBottom: "4px", background: "#fef2f2", color: "#991b1b", border: "1px solid #fecaca" }}>
+                                                <div style={{ display: "inline-block", padding: "1px 8px", borderRadius: "4px", fontSize: "var(--pma-text-xs, 11px)", fontWeight: "600", marginBottom: "4px", background: "#fef2f2", color: "#991b1b", border: "1px solid #fecaca" }}>
                                                   Possible retainer change - {possibleMatchConfidence === "high" ? "high" : "medium"} confidence
                                                 </div>
                                               )}
                                               {effectiveMatchCase === "draft" && (
-                                                <div style={{ display: "inline-block", padding: "1px 8px", borderRadius: "4px", fontSize: "11px", fontWeight: "600", marginBottom: "4px", background: "#f0f9ff", color: "#0369a1", border: "1px solid #bae6fd" }}>
+                                                <div style={{ display: "inline-block", padding: "1px 8px", borderRadius: "4px", fontSize: "var(--pma-text-xs, 11px)", fontWeight: "600", marginBottom: "4px", background: "#f0f9ff", color: "#0369a1", border: "1px solid #bae6fd" }}>
                                                   Draft invoice found nearby
                                                 </div>
                                               )}
@@ -1102,7 +1102,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                                     border: "1px solid #cbd5e1",
                                                     background: "#ffffff",
                                                     color: "#475569",
-                                                    fontSize: "10.5px",
+                                                    fontSize: "var(--pma-text-2xs, 10.5px)",
                                                     fontWeight: "600",
                                                     cursor: "pointer",
                                                     whiteSpace: "nowrap",
@@ -1144,7 +1144,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                                       alertKey: alert.alertKey,
                                                       ...(targetClientId ? { clientId: targetClientId } : {})
                                                     });
-                                                  }} style={{ padding: "6px 12px", background: "#7c3aed", color: "#fff", border: "none", borderRadius: "6px", cursor: "pointer", fontSize: "12px", fontWeight: "600" }}>Change retainer amount</button>
+                                                  }} style={{ padding: "6px 12px", background: "#7c3aed", color: "#fff", border: "none", borderRadius: "6px", cursor: "pointer", fontSize: "var(--pma-text-sm, 12px)", fontWeight: "600" }}>Change retainer amount</button>
                                                   <button className="triage-btn" onClick={() => {
                                                     const clientInfo = getClientInfoForAlert(alert);
                                                     const targetClientId = clientInfo?.clientId || selectedClient?.clientId || alert.pulseClientId || alert.clientId || "";
@@ -1166,7 +1166,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                                       alertKey: alert.alertKey,
                                                       ...(targetClientId ? { clientId: targetClientId } : {})
                                                     });
-                                                  }} style={{ padding: "6px 12px", background: "#0891b2", color: "#fff", border: "none", borderRadius: "6px", cursor: "pointer", fontSize: "12px", fontWeight: "600" }}>Split invoice</button>
+                                                  }} style={{ padding: "6px 12px", background: "#0891b2", color: "#fff", border: "none", borderRadius: "6px", cursor: "pointer", fontSize: "var(--pma-text-sm, 12px)", fontWeight: "600" }}>Split invoice</button>
                                                 </>
                                               ) : (
                                                 <button className="triage-btn" onClick={() => {
@@ -1187,7 +1187,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                                     alertKey: alert.alertKey,
                                                     ...(targetClientId ? { clientId: targetClientId } : {})
                                                   });
-                                                }} style={{ padding: "6px 12px", background: "#dc2626", color: "#fff", border: "none", borderRadius: "6px", cursor: "pointer", fontSize: "12px", fontWeight: "600" }}>End retainer</button>
+                                                }} style={{ padding: "6px 12px", background: "#dc2626", color: "#fff", border: "none", borderRadius: "6px", cursor: "pointer", fontSize: "var(--pma-text-sm, 12px)", fontWeight: "600" }}>End retainer</button>
                                               )}
                                               <button
                                                 className="triage-btn"
@@ -1212,7 +1212,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                                     ...(targetClientId ? { clientId: targetClientId } : {})
                                                   });
                                                 }}
-                                                style={{ padding: "6px 12px", background: "#0284c7", color: "#fff", border: "none", borderRadius: "6px", cursor: "pointer", fontSize: "12px", fontWeight: "600" }}
+                                                style={{ padding: "6px 12px", background: "#0284c7", color: "#fff", border: "none", borderRadius: "6px", cursor: "pointer", fontSize: "var(--pma-text-sm, 12px)", fontWeight: "600" }}
                                               >
                                                 Change send dates
                                               </button>
@@ -1225,7 +1225,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                                   <button
                                                     className="triage-btn"
                                                     onClick={() => handleViewJobOrExpense(jobTarget)}
-                                                    style={{ ...styles.buttonSecondary, fontSize: "12px", padding: "5px 12px", color: "#0284c7", borderColor: "#bae6fd", display: "inline-flex", alignItems: "center", gap: "4px" }}
+                                                    style={{ ...styles.buttonSecondary, fontSize: "var(--pma-text-sm, 12px)", padding: "5px 12px", color: "#0284c7", borderColor: "#bae6fd", display: "inline-flex", alignItems: "center", gap: "4px" }}
                                                     title="View and edit job details in pop-up"
                                                   >
                                                     View job
@@ -1239,7 +1239,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                     })()}
 
                                     {alert.alertType === "uninvoiced_new_job" && (
-                                      <div style={{ fontSize: "12px", color: "#555", display: "flex", flexDirection: "column", gap: "2px", marginTop: "2px", marginBottom: "4px" }}>
+                                      <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#555", display: "flex", flexDirection: "column", gap: "2px", marginTop: "2px", marginBottom: "4px" }}>
                                         {m.endClientName && <div><strong>End client:</strong> {m.endClientName}</div>}
                                         {m.jobName && <div><strong>Job:</strong> {m.jobName}{m.projectCode ? ` [${m.projectCode}]` : ""}</div>}
                                         {(m.jobType || alert.jobType || m.isRetainer !== undefined) && (
@@ -1288,7 +1288,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                     )}
 
                                     {alert.alertType === "uninvoiced_revenue" && (
-                                      <div style={{ fontSize: "12px", color: "#555", display: "flex", flexDirection: "column", gap: "2px", marginTop: "2px", marginBottom: "4px" }}>
+                                      <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#555", display: "flex", flexDirection: "column", gap: "2px", marginTop: "2px", marginBottom: "4px" }}>
                                         {m.endClientName && <div><strong>End client:</strong> {m.endClientName}</div>}
                                         {m.jobName && <div><strong>Job:</strong> {m.jobName}{m.projectCode ? ` [${m.projectCode}]` : ""}</div>}
                                         <div><strong>Job type:</strong> {resolveProactiveJobTypeLabel(alert)}</div>
@@ -1384,7 +1384,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                       const pTotal = parseFloat(m.placeholderTotal || alert.placeholderTotal || parsed.placeholderTotal || "0");
 
                                       return (
-                                        <div style={{ fontSize: "12px", color: "#555", display: "flex", flexDirection: "column", gap: "2px", marginTop: "2px", marginBottom: "4px" }}>
+                                        <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#555", display: "flex", flexDirection: "column", gap: "2px", marginTop: "2px", marginBottom: "4px" }}>
                                           {clientName && <div><strong>End client:</strong> {clientName}</div>}
                                           {jName && <div><strong>Job:</strong> {jName}{pCode ? ` [${pCode}]` : ""}</div>}
                                           <div><strong>Job type:</strong> {resolveProactiveJobTypeLabel(alert)}</div>
@@ -1449,7 +1449,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                         : weeksAgo ? `${weeksAgo} weeks ago - overdue` : "";
 
                                       return (
-                                        <div style={{ fontSize: "12px", color: "#555", display: "flex", flexDirection: "column", gap: "2px", marginTop: "2px", marginBottom: "4px" }}>
+                                        <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#555", display: "flex", flexDirection: "column", gap: "2px", marginTop: "2px", marginBottom: "4px" }}>
                                           {contractor && <div><strong>Contractor:</strong> {contractor}</div>}
                                           <div><strong>Location:</strong> {isAdmin ? `Outgoings${month ? ` (${month})` : ""}` : `Contractors${month ? ` (${month})` : ""}`}</div>
                                           {isAdmin && appId && <div><strong>App ID:</strong> {appId}</div>}
@@ -1497,13 +1497,13 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                       });
 
                                       return (
-                                        <div style={{ fontSize: "12px", color: "#555", marginTop: "2px", marginBottom: "4px", lineHeight: "1.4" }}>
+                                        <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#555", marginTop: "2px", marginBottom: "4px", lineHeight: "1.4" }}>
                                           {yeLink.isYeJournalDriven && (
                                             <div style={{ marginBottom: "5px" }}>
                                               <span
                                                 style={{
                                                   display: "inline-block",
-                                                  fontSize: "11px",
+                                                  fontSize: "var(--pma-text-xs, 11px)",
                                                   fontWeight: 600,
                                                   padding: "2px 8px",
                                                   borderRadius: "999px",
@@ -1528,7 +1528,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                                   className="triage-btn"
                                                   onClick={() => setExpandedAutoLogAlerts(prev => ({ ...prev, [alert.alertKey]: !prev[alert.alertKey] }))}
                                                   style={{
-                                                    fontSize: "11px",
+                                                    fontSize: "var(--pma-text-xs, 11px)",
                                                     padding: "2px 8px",
                                                     color: "#6366f1",
                                                     borderColor: "#c7d2fe",
@@ -1544,7 +1544,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                                   className="triage-btn"
                                                   onClick={() => setAutoLogModalAlert(alert)}
                                                   style={{
-                                                    fontSize: "11px",
+                                                    fontSize: "var(--pma-text-xs, 11px)",
                                                     padding: "2px 8px",
                                                     color: "#475569",
                                                     borderColor: "#cbd5e1",
@@ -1560,7 +1560,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                               {isExpanded && (
                                                 <div style={{
                                                   fontFamily: "monospace",
-                                                  fontSize: "11px",
+                                                  fontSize: "var(--pma-text-xs, 11px)",
                                                   color: "#334155",
                                                   backgroundColor: "#f8fafc",
                                                   border: "1px solid #e2e8f0",
@@ -1595,7 +1595,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                                   border: "1px solid #023f98",
                                                   background: "#EFF6FF",
                                                   color: "#023f98",
-                                                  fontSize: "12px",
+                                                  fontSize: "var(--pma-text-sm, 12px)",
                                                   fontWeight: 600,
                                                   cursor: "pointer",
                                                 }}
@@ -1609,7 +1609,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                     })()}
 
                                     {alert.alertType === "ye_journal_review" && (
-                                      <div style={{ fontSize: "12px", color: "#475569", display: "flex", flexDirection: "column", gap: "8px", marginTop: "4px" }}>
+                                      <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#475569", display: "flex", flexDirection: "column", gap: "8px", marginTop: "4px" }}>
                                         <div>{sanitizeSpreadsheetTerms(String(alert.detail || ""))}</div>
                                         <div>
                                           <button
@@ -1628,7 +1628,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                               border: "none",
                                               background: "#023f98",
                                               color: "#FFFFFF",
-                                              fontSize: "12px",
+                                              fontSize: "var(--pma-text-sm, 12px)",
                                               fontWeight: 600,
                                               cursor: "pointer",
                                             }}
@@ -1696,7 +1696,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                       ];
 
                                       return (
-                                        <div style={{ fontSize: "12px", color: "#555", display: "flex", flexDirection: "column", gap: "4px", marginTop: "2px", marginBottom: "4px" }}>
+                                        <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#555", display: "flex", flexDirection: "column", gap: "4px", marginTop: "2px", marginBottom: "4px" }}>
                                           {plSectionType && (
                                             <div style={{ display: "flex", alignItems: "center", gap: "6px", marginTop: "2px", marginBottom: "2px" }}>
                                               <strong style={{ color: "#374151" }}>P&L section:</strong>
@@ -1704,7 +1704,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                                 display: "inline-block",
                                                 padding: "2px 8px",
                                                 borderRadius: "4px",
-                                                fontSize: "11px",
+                                                fontSize: "var(--pma-text-xs, 11px)",
                                                 fontWeight: "600",
                                                 backgroundColor: plSectionType.includes("Cost of sale") ? "#fef3c7" : plSectionType.includes("Operating") ? "#e0e7ff" : plSectionType.includes("Revenue") ? "#dcfce7" : "#f1f5f9",
                                                 color: plSectionType.includes("Cost of sale") ? "#92400e" : plSectionType.includes("Operating") ? "#3730a3" : plSectionType.includes("Revenue") ? "#166534" : "#475569",
@@ -1714,7 +1714,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                                 {plSectionType}
                                               </span>
                                               {plSection && plSection.toLowerCase() !== plSectionType.toLowerCase() && (
-                                                <span style={{ fontSize: "11px", color: "#6b7280" }}>({plSection})</span>
+                                                <span style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#6b7280" }}>({plSection})</span>
                                               )}
                                             </div>
                                           )}
@@ -1730,7 +1730,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                               disabled={isApplying}
                                               style={{
                                                 padding: "6px 10px",
-                                                fontSize: "12px",
+                                                fontSize: "var(--pma-text-sm, 12px)",
                                                 fontWeight: "500",
                                                 borderRadius: "6px",
                                                 border: "1px solid #c4b5fd",
@@ -1755,7 +1755,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                                 border: "none",
                                                 borderRadius: "6px",
                                                 padding: "6px 14px",
-                                                fontSize: "12px",
+                                                fontSize: "var(--pma-text-sm, 12px)",
                                                 fontWeight: "600",
                                                 cursor: isApplying ? "default" : "pointer",
                                                 display: "flex",
@@ -1768,7 +1768,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                             </button>
 
                                             {msg && (
-                                              <span style={{ fontSize: "12px", fontWeight: "600", color: msg.startsWith("✓") ? "#16a34a" : "#dc2626" }}>
+                                              <span style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: "600", color: msg.startsWith("✓") ? "#16a34a" : "#dc2626" }}>
                                                 {msg}
                                               </span>
                                             )}
@@ -1778,12 +1778,12 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                     })()}
 
                                     {alert.alertType === "crm_wipe" && (
-                                      <div style={{ fontSize: "12px", color: "#555", display: "flex", flexDirection: "column", gap: "2px", marginTop: "2px", marginBottom: "4px" }}>
+                                      <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#555", display: "flex", flexDirection: "column", gap: "2px", marginTop: "2px", marginBottom: "4px" }}>
                                         {m.timestamp && <div><strong>Log timestamp:</strong> {m.timestamp}</div>}
                                         {m.sequenceType && <div><strong>Sequence:</strong> {m.sequenceType}</div>}
                                         {m.summary && <div><strong>Summary:</strong> {m.summary}</div>}
                                         {m.jobInfo && <div><strong>Job:</strong> {m.jobInfo}</div>}
-                                        {m.detailsSnippet && <div style={{ marginTop: "4px" }}><strong>AutoLog details:</strong><div style={{ fontFamily: "monospace", fontSize: "11px", color: "#666", backgroundColor: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: "4px", padding: "6px 8px", marginTop: "2px", whiteSpace: "pre-wrap", wordBreak: "break-word" }}>{m.detailsSnippet}</div></div>}
+                                        {m.detailsSnippet && <div style={{ marginTop: "4px" }}><strong>AutoLog details:</strong><div style={{ fontFamily: "monospace", fontSize: "var(--pma-text-xs, 11px)", color: "#666", backgroundColor: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: "4px", padding: "6px 8px", marginTop: "2px", whiteSpace: "pre-wrap", wordBreak: "break-word" }}>{m.detailsSnippet}</div></div>}
                                       </div>
                                     )}
 
@@ -1802,7 +1802,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                       const sign = delta >= 0 ? "+" : "";
 
                                       return (
-                                        <div style={{ fontSize: "12px", color: "#555", display: "flex", flexDirection: "column", gap: "3px", marginTop: "2px", marginBottom: "4px" }}>
+                                        <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#555", display: "flex", flexDirection: "column", gap: "3px", marginTop: "2px", marginBottom: "4px" }}>
                                           <div><strong>CRM source:</strong> {crmTool}</div>
                                           {existingCount !== undefined && existingCount !== null && (
                                             <div><strong>Currently synced jobs:</strong> {existingCount}</div>
@@ -1829,7 +1829,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                               marginTop: "4px",
                                               padding: "7px 10px",
                                               borderRadius: "6px",
-                                              fontSize: "12px",
+                                              fontSize: "var(--pma-text-sm, 12px)",
                                               backgroundColor: feedback.type === "error" ? "#fef2f2" : "#fffbeb",
                                               border: `1px solid ${feedback.type === "error" ? "#fecaca" : "#fde68a"}`,
                                               color: feedback.type === "error" ? "#991b1b" : "#92400e",
@@ -1846,7 +1846,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                                   className="triage-btn"
                                                   disabled={!!busyMode}
                                                   onClick={() => handleResolveCrmSyncBlock(alert, "retry")}
-                                                  style={{ ...styles.buttonSecondary, fontSize: "12px", padding: "5px 12px", opacity: busyMode ? 0.65 : 1 }}
+                                                  style={{ ...styles.buttonSecondary, fontSize: "var(--pma-text-sm, 12px)", padding: "5px 12px", opacity: busyMode ? 0.65 : 1 }}
                                                 >
                                                   {busyMode === "retry" ? <><Spinner size={12} /> Retrying...</> : "Retry sync"}
                                                 </button>
@@ -1855,14 +1855,14 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                                   className="triage-btn"
                                                   disabled={!!busyMode}
                                                   onClick={() => setConfirmOverrideCrmKey(blkKey)}
-                                                  style={{ padding: "6px 12px", background: "#d97706", color: "#fff", border: "none", borderRadius: "6px", cursor: busyMode ? "default" : "pointer", fontSize: "12px", fontWeight: "600", opacity: busyMode ? 0.65 : 1 }}
+                                                  style={{ padding: "6px 12px", background: "#d97706", color: "#fff", border: "none", borderRadius: "6px", cursor: busyMode ? "default" : "pointer", fontSize: "var(--pma-text-sm, 12px)", fontWeight: "600", opacity: busyMode ? 0.65 : 1 }}
                                                 >
                                                   Override &amp; run sync
                                                 </button>
                                               </>
                                             ) : (
                                               <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap", width: "100%", backgroundColor: "#fffbeb", border: "1px solid #fde68a", borderRadius: "6px", padding: "8px 10px" }}>
-                                                <span style={{ fontSize: "12px", color: "#92400e", fontWeight: "500" }}>
+                                                <span style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#92400e", fontWeight: "500" }}>
                                                   Proceed with syncing {incomingCount} jobs from {crmTool}?
                                                 </span>
                                                 <button
@@ -1870,7 +1870,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                                   className="triage-btn"
                                                   disabled={!!busyMode}
                                                   onClick={() => handleResolveCrmSyncBlock(alert, "override")}
-                                                  style={{ padding: "5px 12px", background: "#b45309", color: "#fff", border: "none", borderRadius: "5px", cursor: busyMode ? "default" : "pointer", fontSize: "12px", fontWeight: "600", display: "inline-flex", alignItems: "center", gap: "5px", opacity: busyMode ? 0.65 : 1 }}
+                                                  style={{ padding: "5px 12px", background: "#b45309", color: "#fff", border: "none", borderRadius: "5px", cursor: busyMode ? "default" : "pointer", fontSize: "var(--pma-text-sm, 12px)", fontWeight: "600", display: "inline-flex", alignItems: "center", gap: "5px", opacity: busyMode ? 0.65 : 1 }}
                                                 >
                                                   {busyMode === "override" ? <><Spinner size={12} color="#fff" /> Syncing...</> : "Confirm override"}
                                                 </button>
@@ -1879,7 +1879,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                                   className="triage-btn"
                                                   disabled={!!busyMode}
                                                   onClick={() => setConfirmOverrideCrmKey(null)}
-                                                  style={{ ...styles.buttonSecondary, fontSize: "12px", padding: "4px 10px" }}
+                                                  style={{ ...styles.buttonSecondary, fontSize: "var(--pma-text-sm, 12px)", padding: "4px 10px" }}
                                                 >
                                                   Cancel
                                                 </button>
@@ -1970,7 +1970,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                         : "";
 
                                       return (
-                                        <div style={{ fontSize: "12px", color: "#555", display: "flex", flexDirection: "column", gap: "2px", marginTop: "2px", marginBottom: "4px" }}>
+                                        <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#555", display: "flex", flexDirection: "column", gap: "2px", marginTop: "2px", marginBottom: "4px" }}>
                                           {clientName && <div><strong>End client:</strong> {clientName}</div>}
                                           {jName && <div><strong>Job:</strong> {jName}{pCode ? ` [${pCode}]` : ""}</div>}
                                           <div><strong>Job type:</strong> {resolveProactiveJobTypeLabel(alert)}</div>
@@ -2020,7 +2020,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                             )
                                           )}
                                           {(m.scheduleOverflow || alert.scheduleOverflow) && (
-                                            <div style={{ marginTop: "4px", display: "inline-block", padding: "2px 8px", borderRadius: "4px", fontSize: "11px", fontWeight: "600", background: "#fef3c7", color: "#92400e", border: "1px solid #fcd34d", width: "fit-content" }}>
+                                            <div style={{ marginTop: "4px", display: "inline-block", padding: "2px 8px", borderRadius: "4px", fontSize: "var(--pma-text-xs, 11px)", fontWeight: "600", background: "#fef3c7", color: "#92400e", border: "1px solid #fcd34d", width: "fit-content" }}>
                                               Schedule overflows contract by {m.overflowMonths ?? alert.overflowMonths ?? 1} month{(m.overflowMonths ?? alert.overflowMonths ?? 1) === 1 ? "" : "s"}
                                             </div>
                                           )}
@@ -2028,10 +2028,10 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                             const split = m.mixedRetainerSplit || alert.mixedRetainerSplit;
                                             return (
                                               <div style={{ marginTop: "4px", padding: "6px 8px", backgroundColor: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: "5px" }}>
-                                                <div style={{ fontSize: "11px", fontWeight: "600", color: "#334155", marginBottom: "4px" }}>
+                                                <div style={{ fontSize: "var(--pma-text-xs, 11px)", fontWeight: "600", color: "#334155", marginBottom: "4px" }}>
                                                   Invoice line breakdown
                                                 </div>
-                                                <div style={{ display: "flex", flexDirection: "column", gap: "2px", fontSize: "11px" }}>
+                                                <div style={{ display: "flex", flexDirection: "column", gap: "2px", fontSize: "var(--pma-text-xs, 11px)" }}>
                                                   {(split.retainerLines || []).map((ln, idx) => (
                                                     <div key={`ret-${idx}`} style={{ display: "flex", justifyContent: "space-between", gap: "12px", color: "#1e40af" }}>
                                                       <span>{ln.description || "Retainer fee"} <em>(retainer)</em></span>
@@ -2088,9 +2088,9 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                       const diff = m.diff || alert.diff || parsed.diff;
 
                                       return (
-                                        <div style={{ fontSize: "12px", color: "#555", display: "flex", flexDirection: "column", gap: "2px", marginTop: "2px", marginBottom: "4px" }}>
+                                        <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#555", display: "flex", flexDirection: "column", gap: "2px", marginTop: "2px", marginBottom: "4px" }}>
                                           {tabName && tabName !== "Confirmed" && (
-                                            <span style={{ display: "inline-block", marginBottom: "4px", padding: "2px 8px", borderRadius: "4px", fontSize: "11px", fontWeight: "600", background: "#f0f9ff", color: "#0369a1", border: "1px solid #bae6fd", width: "fit-content" }}>
+                                            <span style={{ display: "inline-block", marginBottom: "4px", padding: "2px 8px", borderRadius: "4px", fontSize: "var(--pma-text-xs, 11px)", fontWeight: "600", background: "#f0f9ff", color: "#0369a1", border: "1px solid #bae6fd", width: "fit-content" }}>
                                               {tabName} jobs
                                             </span>
                                           )}
@@ -2139,7 +2139,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                     {alert.alertType === "pipeline_confirmed_overlap" && (() => {
                                       const md = alert.metadata || {};
                                       return (
-                                        <div style={{ fontSize: "12px", color: "#555", display: "flex", flexDirection: "column", gap: "2px", marginTop: "2px", marginBottom: "4px" }}>
+                                        <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#555", display: "flex", flexDirection: "column", gap: "2px", marginTop: "2px", marginBottom: "4px" }}>
                                           <div style={{ marginBottom: "2px" }}><strong>Confirmed jobs</strong></div>
                                           {md.endClientName && <div style={{ paddingLeft: "8px", marginBottom: "2px" }}>Client: {md.endClientName}</div>}
                                           {md.jobName && <div style={{ paddingLeft: "8px", marginBottom: "2px" }}>Job: {md.jobName}</div>}
@@ -2155,7 +2155,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                             const isMarking = markingOverlapId === overlapKey;
                                             return (
                                               <div style={{ marginTop: "8px", paddingTop: "8px", borderTop: "1px solid #e2e8f0" }}>
-                                                <button className="triage-btn" disabled={isMarking} onClick={() => markPipelineCopied(alert)} style={{ padding: "6px 14px", background: "#16a34a", color: "#fff", border: "none", borderRadius: "6px", cursor: isMarking ? "default" : "pointer", fontSize: "12px", fontWeight: "600", display: "inline-flex", alignItems: "center", gap: "6px", opacity: isMarking ? 0.75 : 1 }}>
+                                                <button className="triage-btn" disabled={isMarking} onClick={() => markPipelineCopied(alert)} style={{ padding: "6px 14px", background: "#16a34a", color: "#fff", border: "none", borderRadius: "6px", cursor: isMarking ? "default" : "pointer", fontSize: "var(--pma-text-sm, 12px)", fontWeight: "600", display: "inline-flex", alignItems: "center", gap: "6px", opacity: isMarking ? 0.75 : 1 }}>
                                                   {isMarking ? <><Spinner size={12} color="#fff" /> Saving...</> : <>Mark &quot;Copied to confirmed?&quot; = Yes</>}
                                                 </button>
                                               </div>
@@ -2168,7 +2168,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                     {alert.alertType === "retainer_shrink_blocked" && (() => {
                                       const md = alert.metadata || {};
                                       return (
-                                        <div style={{ fontSize: "12px", color: "#555", display: "flex", flexDirection: "column", gap: "2px", marginTop: "2px", marginBottom: "4px" }}>
+                                        <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#555", display: "flex", flexDirection: "column", gap: "2px", marginTop: "2px", marginBottom: "4px" }}>
                                           {md.clientJobStr && <div style={{ marginBottom: "2px" }}><strong>Job:</strong> {md.clientJobStr}</div>}
                                           {md.timestamp && <div style={{ marginBottom: "4px" }}><strong>First detected:</strong> {String(md.timestamp).slice(0, 10)}</div>}
                                           <div style={{ color: "#0369a1", fontStyle: "italic" }}>
@@ -2183,14 +2183,14 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                       const md = alert.metadata || {};
                                       const fullDetails = md.detailsSnippet || md.rawSnippet;
                                       return (
-                                        <div style={{ fontSize: "12px", color: "#555", display: "flex", flexDirection: "column", gap: "2px", marginTop: "2px", marginBottom: "4px" }}>
+                                        <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#555", display: "flex", flexDirection: "column", gap: "2px", marginTop: "2px", marginBottom: "4px" }}>
                                           {md.category && <div style={{ marginBottom: "2px" }}><strong>Category / step:</strong> {md.category}</div>}
                                           {md.occurrenceCount && <div style={{ marginBottom: "2px" }}><strong>Occurrences (last 100 log rows):</strong> {md.occurrenceCount}</div>}
                                           {md.timestamp && <div style={{ marginBottom: "2px" }}><strong>Last seen in log:</strong> {formatSeenTimestamp(md.timestamp)}</div>}
                                           {md.errorSnippet && (
                                             <div style={{ marginTop: "4px" }}>
                                               <strong>Extracted error:</strong>
-                                              <div style={{ fontFamily: "monospace", fontSize: "11px", color: "#0369a1", backgroundColor: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: "4px", padding: "6px 8px", marginTop: "2px", whiteSpace: "pre-wrap", wordBreak: "break-word" }}>
+                                              <div style={{ fontFamily: "monospace", fontSize: "var(--pma-text-xs, 11px)", color: "#0369a1", backgroundColor: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: "4px", padding: "6px 8px", marginTop: "2px", whiteSpace: "pre-wrap", wordBreak: "break-word" }}>
                                                 {md.errorSnippet}
                                               </div>
                                             </div>
@@ -2198,7 +2198,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                           {fullDetails && fullDetails.trim() !== (md.errorSnippet || "").trim() && (
                                             <div style={{ marginTop: "4px" }}>
                                               <strong>AutoLog details:</strong>
-                                              <div style={{ fontFamily: "monospace", fontSize: "11px", color: "#666", backgroundColor: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: "4px", padding: "6px 8px", marginTop: "2px", whiteSpace: "pre-wrap", wordBreak: "break-word" }}>
+                                              <div style={{ fontFamily: "monospace", fontSize: "var(--pma-text-xs, 11px)", color: "#666", backgroundColor: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: "4px", padding: "6px 8px", marginTop: "2px", whiteSpace: "pre-wrap", wordBreak: "break-word" }}>
                                                 {fullDetails}
                                               </div>
                                             </div>
@@ -2214,8 +2214,8 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                       const pCode = md.projectCode || alert.projectCode || "";
                                       const dupRows = Array.isArray(md.duplicateRows) ? md.duplicateRows : [];
                                       return (
-                                        <div style={{ fontSize: "12px", color: "#555", display: "flex", flexDirection: "column", gap: "2px", marginTop: "2px", marginBottom: "4px" }}>
-                                          <div style={{ display: "inline-block", padding: "1px 8px", borderRadius: "4px", fontSize: "11px", fontWeight: "600", marginBottom: "3px", background: "#fee2e2", color: "#991b1b", border: "1px solid #fca5a5", width: "fit-content" }}>
+                                        <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#555", display: "flex", flexDirection: "column", gap: "2px", marginTop: "2px", marginBottom: "4px" }}>
+                                          <div style={{ display: "inline-block", padding: "1px 8px", borderRadius: "4px", fontSize: "var(--pma-text-xs, 11px)", fontWeight: "600", marginBottom: "3px", background: "#fee2e2", color: "#991b1b", border: "1px solid #fca5a5", width: "fit-content" }}>
                                             {md.duplicateCount || alert.duplicateCount || 2} duplicate entries
                                           </div>
                                           {clientNm && <div><strong>End client:</strong> {clientNm}</div>}
@@ -2244,8 +2244,8 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                             ? "Full-month date shift"
                                             : "Schedule review";
                                       return (
-                                        <div style={{ fontSize: "12px", color: "#555", display: "flex", flexDirection: "column", gap: "2px", marginTop: "2px", marginBottom: "4px" }}>
-                                          <div style={{ display: "inline-block", padding: "1px 8px", borderRadius: "4px", fontSize: "11px", fontWeight: "600", marginBottom: "3px", background: "#fef3c7", color: "#92400e", border: "1px solid #fcd34d", width: "fit-content" }}>
+                                        <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#555", display: "flex", flexDirection: "column", gap: "2px", marginTop: "2px", marginBottom: "4px" }}>
+                                          <div style={{ display: "inline-block", padding: "1px 8px", borderRadius: "4px", fontSize: "var(--pma-text-xs, 11px)", fontWeight: "600", marginBottom: "3px", background: "#fef3c7", color: "#92400e", border: "1px solid #fcd34d", width: "fit-content" }}>
                                             {badgeLabel}
                                           </div>
                                           {clientNm && <div><strong>End client:</strong> {clientNm}</div>}
@@ -2268,8 +2268,8 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                       const tClientId = cInfo?.clientId || selectedClient?.clientId || alert?.pulseClientId || alert?.clientId || "";
                                       const split = md.mixedRetainerSplit || alert.mixedRetainerSplit;
                                       return (
-                                        <div style={{ fontSize: "12px", color: "#555", display: "flex", flexDirection: "column", gap: "2px", marginTop: "2px", marginBottom: "4px" }}>
-                                          <div style={{ display: "inline-block", padding: "1px 8px", borderRadius: "4px", fontSize: "11px", fontWeight: "600", marginBottom: "3px", background: "#fee2e2", color: "#991b1b", border: "1px solid #fca5a5", width: "fit-content" }}>
+                                        <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#555", display: "flex", flexDirection: "column", gap: "2px", marginTop: "2px", marginBottom: "4px" }}>
+                                          <div style={{ display: "inline-block", padding: "1px 8px", borderRadius: "4px", fontSize: "var(--pma-text-xs, 11px)", fontWeight: "600", marginBottom: "3px", background: "#fee2e2", color: "#991b1b", border: "1px solid #fca5a5", width: "fit-content" }}>
                                             Admin only · Google Sheet edit
                                           </div>
                                           {clientNm && <div><strong>End client:</strong> {clientNm}</div>}
@@ -2278,10 +2278,10 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                           {alert.detail && <div style={{ marginTop: "2px", color: "#475569" }}>{alert.detail}</div>}
                                           {split?.isMixedRetainerInvoice && (
                                             <div style={{ marginTop: "4px", padding: "6px 8px", backgroundColor: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: "5px" }}>
-                                              <div style={{ fontSize: "11px", fontWeight: "600", color: "#334155", marginBottom: "4px" }}>
+                                              <div style={{ fontSize: "var(--pma-text-xs, 11px)", fontWeight: "600", color: "#334155", marginBottom: "4px" }}>
                                                 Invoice line breakdown
                                               </div>
-                                              <div style={{ display: "flex", flexDirection: "column", gap: "2px", fontSize: "11px" }}>
+                                              <div style={{ display: "flex", flexDirection: "column", gap: "2px", fontSize: "var(--pma-text-xs, 11px)" }}>
                                                 {(split.retainerLines || []).map((ln, idx) => (
                                                   <div key={`b-ret-${idx}`} style={{ display: "flex", justifyContent: "space-between", gap: "12px", color: "#1e40af" }}>
                                                     <span>{ln.description || "Retainer fee"} <em>(retainer)</em></span>
@@ -2316,8 +2316,8 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                     {alert.alertType === "infinite_loop" && (() => {
                                       const md = alert.metadata || {};
                                       return (
-                                        <div style={{ fontSize: "12px", color: "#555", display: "flex", flexDirection: "column", gap: "2px", marginTop: "2px", marginBottom: "4px" }}>
-                                          <div style={{ display: "inline-block", padding: "1px 8px", borderRadius: "4px", fontSize: "11px", fontWeight: "600", marginBottom: "4px", background: "#f0f9ff", color: "#0369a1", border: "1px solid #bae6fd", width: "fit-content" }}>
+                                        <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#555", display: "flex", flexDirection: "column", gap: "2px", marginTop: "2px", marginBottom: "4px" }}>
+                                          <div style={{ display: "inline-block", padding: "1px 8px", borderRadius: "4px", fontSize: "var(--pma-text-xs, 11px)", fontWeight: "600", marginBottom: "4px", background: "#f0f9ff", color: "#0369a1", border: "1px solid #bae6fd", width: "fit-content" }}>
                                             {(md.conflictType === "intra_run" || md.conflictType === "intra_run_oscillation") ? "Within-run oscillation" : "Multi-run flip-flop"}
                                           </div>
                                           {md.invoiceNo && (() => {
@@ -2337,7 +2337,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                                   border: "1px solid #cbd5e1",
                                                   background: "#ffffff",
                                                   color: "#475569",
-                                                  fontSize: "10.5px",
+                                                  fontSize: "var(--pma-text-2xs, 10.5px)",
                                                   fontWeight: "600",
                                                   cursor: "pointer",
                                                   whiteSpace: "nowrap",
@@ -2352,7 +2352,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                           {(md.transition1 || md.transition2) && (
                                             <div style={{ marginTop: "4px" }}>
                                               <strong>Conflicting transitions:</strong>
-                                              <div style={{ fontFamily: "monospace", fontSize: "11px", color: "#0369a1", backgroundColor: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: "4px", padding: "6px 8px", marginTop: "2px" }}>
+                                              <div style={{ fontFamily: "monospace", fontSize: "var(--pma-text-xs, 11px)", color: "#0369a1", backgroundColor: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: "4px", padding: "6px 8px", marginTop: "2px" }}>
                                                 {md.transition1 && <div>1. {md.transition1}</div>}
                                                 {md.transition2 && <div>2. {md.transition2}</div>}
                                               </div>
@@ -2366,7 +2366,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                           {md.rawSnippet && (
                                             <div style={{ marginTop: "4px" }}>
                                               <strong>AutoLog context:</strong>
-                                              <div style={{ fontFamily: "monospace", fontSize: "11px", color: "#666", backgroundColor: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: "4px", padding: "6px 8px", marginTop: "2px", whiteSpace: "pre-wrap", wordBreak: "break-word" }}>
+                                              <div style={{ fontFamily: "monospace", fontSize: "var(--pma-text-xs, 11px)", color: "#666", backgroundColor: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: "4px", padding: "6px 8px", marginTop: "2px", whiteSpace: "pre-wrap", wordBreak: "break-word" }}>
                                                 {md.rawSnippet}
                                               </div>
                                             </div>
@@ -2379,7 +2379,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                       const isCnDeleted = isCreditNoteAlert(alert);
                                       const acctLabelInv = m.accountingTool || alert.accountingTool || "your accounting system";
                                       return (
-                                      <div style={{ fontSize: "12px", color: "#555", display: "flex", flexDirection: "column", gap: "2px", marginTop: "2px", marginBottom: "4px" }}>
+                                      <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#555", display: "flex", flexDirection: "column", gap: "2px", marginTop: "2px", marginBottom: "4px" }}>
                                         {(m.endClientName || alert.endClientName) && <div><strong>End client:</strong> {m.endClientName || alert.endClientName}</div>}
                                         {(m.jobName || alert.jobName) && <div><strong>Job:</strong> {m.jobName || alert.jobName}{(m.projectCode || alert.projectCode) ? ` [${m.projectCode || alert.projectCode}]` : ""}</div>}
                                         {(m.jobType || alert.jobType || m.isRetainer !== undefined || alert.isRetainer !== undefined) && (
@@ -2401,7 +2401,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                     {alert.alertType === "deleted_expense" && (() => {
                                       const acctLabelExp = m.accountingTool || alert.accountingTool || "your accounting system";
                                       return (
-                                      <div style={{ fontSize: "12px", color: "#555", display: "flex", flexDirection: "column", gap: "2px", marginTop: "2px", marginBottom: "4px" }}>
+                                      <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#555", display: "flex", flexDirection: "column", gap: "2px", marginTop: "2px", marginBottom: "4px" }}>
                                         {(m.endClientName || alert.endClientName) && <div><strong>End client:</strong> {m.endClientName || alert.endClientName}</div>}
                                         {(m.jobName || alert.jobName) && <div><strong>Job:</strong> {m.jobName || alert.jobName}</div>}
                                         {(m.expRef || m.stableJobKey || alert.stableJobKey) && <div><strong>Expense ID / Ref:</strong> {m.expRef || m.stableJobKey || alert.stableJobKey}</div>}
@@ -2417,7 +2417,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                     })()}
 
                                     {alert.alertType === "job_structure_error" && (
-                                      <div style={{ fontSize: "12px", color: "#555", display: "flex", flexDirection: "column", gap: "2px", marginTop: "2px", marginBottom: "4px" }}>
+                                      <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#555", display: "flex", flexDirection: "column", gap: "2px", marginTop: "2px", marginBottom: "4px" }}>
                                         {(m.endClientName || alert.endClientName) && <div><strong>End client:</strong> {m.endClientName || alert.endClientName}</div>}
                                         {(m.jobName || alert.jobName) && <div><strong>Job:</strong> {m.jobName || alert.jobName}{(m.projectCode || alert.projectCode) ? ` [${m.projectCode || alert.projectCode}]` : ""}</div>}
                                         {alert.detail && (
@@ -2444,7 +2444,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                       const msg = partPaidMsg[alert.alertKey];
 
                                       return (
-                                        <div style={{ fontSize: "12px", color: "#555", display: "flex", flexDirection: "column", gap: "3px", marginTop: "2px", marginBottom: "4px" }}>
+                                        <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#555", display: "flex", flexDirection: "column", gap: "3px", marginTop: "2px", marginBottom: "4px" }}>
                                           {clientName && <div><strong>{isExp ? "Contractor:" : "End client:"}</strong> {clientName}</div>}
                                           {jName && !isExp && <div><strong>Job:</strong> {jName}</div>}
                                           {ref && (
@@ -2468,7 +2468,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                                     border: "1px solid #cbd5e1",
                                                     background: "#ffffff",
                                                     color: "#475569",
-                                                    fontSize: "10.5px",
+                                                    fontSize: "var(--pma-text-2xs, 10.5px)",
                                                     fontWeight: "600",
                                                     cursor: "pointer",
                                                     whiteSpace: "nowrap",
@@ -2491,7 +2491,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                                     border: "1px solid #cbd5e1",
                                                     background: "#ffffff",
                                                     color: "#475569",
-                                                    fontSize: "10.5px",
+                                                    fontSize: "var(--pma-text-2xs, 10.5px)",
                                                     fontWeight: "600",
                                                     cursor: "pointer",
                                                     whiteSpace: "nowrap",
@@ -2530,7 +2530,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                           </div>
 
                                           <div style={{ marginTop: "8px", paddingTop: "8px", borderTop: "1px solid #e2e8f0" }}>
-                                            <label style={{ display: "block", fontSize: "11.5px", fontWeight: "600", color: "#374151", marginBottom: "4px" }}>
+                                            <label style={{ display: "block", fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: "600", color: "#374151", marginBottom: "4px" }}>
                                               Adjust expected payment date:
                                             </label>
                                             <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
@@ -2544,7 +2544,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                                   padding: "5px 8px",
                                                   borderRadius: "5px",
                                                   border: "1px solid #cbd5e1",
-                                                  fontSize: "12px",
+                                                  fontSize: "var(--pma-text-sm, 12px)",
                                                   color: "#1e293b",
                                                   backgroundColor: "#fff"
                                                 }}
@@ -2560,7 +2560,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                                   border: "none",
                                                   borderRadius: "5px",
                                                   cursor: isUpdating ? "default" : "pointer",
-                                                  fontSize: "12px",
+                                                  fontSize: "var(--pma-text-sm, 12px)",
                                                   fontWeight: "600",
                                                   display: "flex",
                                                   alignItems: "center",
@@ -2571,7 +2571,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                                 {isUpdating ? <><Spinner size={12} /> Updating...</> : "Update date"}
                                               </button>
                                               {msg && (
-                                                <span style={{ fontSize: "12px", fontWeight: "600", color: msg.startsWith("✓") ? "#16a34a" : "#dc2626" }}>
+                                                <span style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: "600", color: msg.startsWith("✓") ? "#16a34a" : "#dc2626" }}>
                                                   {msg}
                                                 </span>
                                               )}
@@ -2597,7 +2597,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                       const msg = salaryForecastMsg[alert.alertKey];
 
                                       return (
-                                        <div style={{ fontSize: "12px", color: "#555", display: "flex", flexDirection: "column", gap: "4px", marginTop: "2px", marginBottom: "4px" }}>
+                                        <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#555", display: "flex", flexDirection: "column", gap: "4px", marginTop: "2px", marginBottom: "4px" }}>
                                           {empName && <div><strong>Employee:</strong> {empName}{empRole ? ` (${empRole})` : ""}</div>}
                                           {monthLabel && <div><strong>Period:</strong> {monthLabel}</div>}
                                           {startDate && <div><strong>Current start date:</strong> {startDate}</div>}
@@ -2629,7 +2629,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                               className="triage-btn"
                                               onClick={() => handleResolveSalaryForecast(alert, "zero_out")}
                                               disabled={isBusy}
-                                              style={{ padding: "5px 11px", background: "#dc2626", color: "#fff", border: "none", borderRadius: "5px", cursor: isBusy ? "default" : "pointer", fontSize: "12px", fontWeight: "600", opacity: isBusy ? 0.65 : 1 }}
+                                              style={{ padding: "5px 11px", background: "#dc2626", color: "#fff", border: "none", borderRadius: "5px", cursor: isBusy ? "default" : "pointer", fontSize: "var(--pma-text-sm, 12px)", fontWeight: "600", opacity: isBusy ? 0.65 : 1 }}
                                             >
                                               {isBusy ? "Saving..." : `Zero out for ${monthLabel || "month"}`}
                                             </button>
@@ -2639,14 +2639,14 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                                 value={chosenStart}
                                                 onChange={(e) => setSalaryForecastStartDates(prev => ({ ...prev, [alert.alertKey]: e.target.value }))}
                                                 disabled={isBusy}
-                                                style={{ width: "auto", padding: "4px 6px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "12px", color: "#1e293b", backgroundColor: "#fff" }}
+                                                style={{ width: "auto", padding: "4px 6px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-sm, 12px)", color: "#1e293b", backgroundColor: "#fff" }}
                                               />
                                               <button
                                                 type="button"
                                                 className="triage-btn"
                                                 onClick={() => handleResolveSalaryForecast(alert, "update_start_date")}
                                                 disabled={isBusy || !chosenStart}
-                                                style={{ padding: "5px 11px", background: "#0369a1", color: "#fff", border: "none", borderRadius: "5px", cursor: (isBusy || !chosenStart) ? "default" : "pointer", fontSize: "12px", fontWeight: "600", opacity: (isBusy || !chosenStart) ? 0.65 : 1 }}
+                                                style={{ padding: "5px 11px", background: "#0369a1", color: "#fff", border: "none", borderRadius: "5px", cursor: (isBusy || !chosenStart) ? "default" : "pointer", fontSize: "var(--pma-text-sm, 12px)", fontWeight: "600", opacity: (isBusy || !chosenStart) ? 0.65 : 1 }}
                                               >
                                                 Move start date
                                               </button>
@@ -2656,12 +2656,12 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                               className="triage-btn"
                                               onClick={() => handleResolveSalaryForecast(alert, "keep_forecast")}
                                               disabled={isBusy}
-                                              style={{ padding: "5px 11px", background: "#fff", color: "#475569", border: "1px solid #cbd5e1", borderRadius: "5px", cursor: isBusy ? "default" : "pointer", fontSize: "12px", fontWeight: "600", opacity: isBusy ? 0.65 : 1 }}
+                                              style={{ padding: "5px 11px", background: "#fff", color: "#475569", border: "1px solid #cbd5e1", borderRadius: "5px", cursor: isBusy ? "default" : "pointer", fontSize: "var(--pma-text-sm, 12px)", fontWeight: "600", opacity: isBusy ? 0.65 : 1 }}
                                             >
                                               Keep on forecast
                                             </button>
                                             {msg && (
-                                              <span style={{ fontSize: "12px", fontWeight: "600", color: msg.startsWith("✓") ? "#16a34a" : "#dc2626" }}>
+                                              <span style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: "600", color: msg.startsWith("✓") ? "#16a34a" : "#dc2626" }}>
                                                 {msg}
                                               </span>
                                             )}
@@ -2671,7 +2671,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                     })()}
 
                                     {alert.alertType === "external_sheet_sync_error" && (
-                                      <div style={{ fontSize: "12px", color: "#555", display: "flex", flexDirection: "column", gap: "4px", marginTop: "2px", marginBottom: "4px" }}>
+                                      <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#555", display: "flex", flexDirection: "column", gap: "4px", marginTop: "2px", marginBottom: "4px" }}>
                                         {(m.endClientName || alert.endClientName) && <div><strong>End client:</strong> {m.endClientName || alert.endClientName}</div>}
                                         {(m.jobName || alert.jobName) && <div><strong>Job:</strong> {m.jobName || alert.jobName}</div>}
                                         {(m.fieldLabel || alert.fieldLabel) && <div><strong>Linked field:</strong> {m.fieldLabel || alert.fieldLabel}</div>}
@@ -2685,7 +2685,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                     )}
 
                                     {alert.alertType === "accounting_cross_check_drift" && isAdmin && (
-                                      <div style={{ fontSize: "12px", color: "#555", display: "flex", flexDirection: "column", gap: "4px", marginTop: "2px", marginBottom: "6px" }}>
+                                      <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#555", display: "flex", flexDirection: "column", gap: "4px", marginTop: "2px", marginBottom: "6px" }}>
                                         {(m.monthLabel || alert.monthLabel) && (
                                           <div><strong>Closed month:</strong> {m.monthLabel || alert.monthLabel}</div>
                                         )}
@@ -2797,7 +2797,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                     })()}
 
                                     {alert.alertType === "unconfigured_initial_tax_placeholder" && (
-                                      <div style={{ fontSize: "12px", color: "#334155", marginTop: "4px", marginBottom: "6px", display: "flex", flexDirection: "column", gap: "6px" }}>
+                                      <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#334155", marginTop: "4px", marginBottom: "6px", display: "flex", flexDirection: "column", gap: "6px" }}>
                                         <div>{sanitizeSpreadsheetTerms(alert.detail || "Initial tax estimates need confirmation with an actual bill or best estimate.")}</div>
                                         <div>
                                           <a
@@ -2808,7 +2808,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                               borderRadius: "6px",
                                               background: "#0047AB",
                                               color: "#ffffff",
-                                              fontSize: "11.5px",
+                                              fontSize: "var(--pma-text-xs, 11.5px)",
                                               fontWeight: 600,
                                               textDecoration: "none",
                                             }}
@@ -2820,7 +2820,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                     )}
 
                                     {alert.alertType === "sub_zero_cash_dip" && (
-                                      <div style={{ fontSize: "12px", color: "#334155", marginTop: "4px", marginBottom: "6px", display: "flex", flexDirection: "column", gap: "6px" }}>
+                                      <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#334155", marginTop: "4px", marginBottom: "6px", display: "flex", flexDirection: "column", gap: "6px" }}>
                                         <div>{sanitizeSpreadsheetTerms(alert.detail || "Projected operating cash balance dips below zero.")}</div>
                                         <div>
                                           <a
@@ -2831,7 +2831,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                               borderRadius: "6px",
                                               background: "#b91c1c",
                                               color: "#ffffff",
-                                              fontSize: "11.5px",
+                                              fontSize: "var(--pma-text-xs, 11.5px)",
                                               fontWeight: 600,
                                               textDecoration: "none",
                                             }}
@@ -2843,7 +2843,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                     )}
 
                                     {alert.alertType === "tax_pot_shortfall" && (
-                                      <div style={{ fontSize: "12px", color: "#334155", marginTop: "4px", marginBottom: "6px", display: "flex", flexDirection: "column", gap: "6px" }}>
+                                      <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#334155", marginTop: "4px", marginBottom: "6px", display: "flex", flexDirection: "column", gap: "6px" }}>
                                         <div>{sanitizeSpreadsheetTerms(alert.detail || "Saved tax savings pot balance is below accrued unpaid tax.")}</div>
                                         <div>
                                           <a
@@ -2854,7 +2854,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                               borderRadius: "6px",
                                               background: "#b91c1c",
                                               color: "#ffffff",
-                                              fontSize: "11.5px",
+                                              fontSize: "var(--pma-text-xs, 11.5px)",
                                               fontWeight: 600,
                                               textDecoration: "none",
                                             }}
@@ -2866,7 +2866,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                     )}
 
                                     {!KNOWN_PROACTIVE_TYPES.has(alert.alertType) && (
-                                      <div style={{ fontSize: "12px", color: "#555", display: "flex", flexDirection: "column", gap: "2px", marginTop: "2px", marginBottom: "4px" }}>
+                                      <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#555", display: "flex", flexDirection: "column", gap: "2px", marginTop: "2px", marginBottom: "4px" }}>
                                         {(m.endClientName || alert.endClientName) && <div><strong>End client:</strong> {m.endClientName || alert.endClientName}</div>}
                                         {(m.jobName || alert.jobName) && <div><strong>Job:</strong> {m.jobName || alert.jobName}{(m.projectCode || alert.projectCode) ? ` [${m.projectCode || alert.projectCode}]` : ""}</div>}
                                         {alert.detail && (
@@ -2893,7 +2893,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                           background: "#fffbeb",
                                           border: "1px solid #fde68a",
                                           color: "#92400e",
-                                          fontSize: "11.5px",
+                                          fontSize: "var(--pma-text-xs, 11.5px)",
                                           lineHeight: "1.4",
                                         }}>
                                           <strong>Previously acknowledged</strong>
@@ -2905,7 +2905,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                     })()}
 
                                     <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px", marginTop: "6px" }}>
-                                      <div style={{ fontSize: "11px", color: "#888" }}>
+                                      <div style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#888" }}>
                                         {alert.firstSeen ? `First seen: ${formatSeenTimestamp(alert.firstSeen)}` : ""}
                                         {alert.firstSeen && alert.lastSeen ? " · " : ""}
                                         {alert.lastSeen ? `Last seen: ${formatSeenTimestamp(alert.lastSeen)}` : ""}
@@ -2921,7 +2921,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                                 <Link
                                                   href={`/pma?nav=crosscheck&client=${encodeURIComponent(cName || "")}&month=${encodeURIComponent(m.periodYm || alert.periodYm || "")}`}
                                                   className="triage-btn"
-                                                  style={{ ...styles.buttonSecondary, fontSize: "12px", padding: "4px 12px", color: "#0047AB", borderColor: "#bfdbfe", textDecoration: "none" }}
+                                                  style={{ ...styles.buttonSecondary, fontSize: "var(--pma-text-sm, 12px)", padding: "4px 12px", color: "#0047AB", borderColor: "#bfdbfe", textDecoration: "none" }}
                                                 >
                                                   Open cross-check
                                                 </Link>
@@ -2930,7 +2930,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                                 <button
                                                   className="triage-btn"
                                                   onClick={() => handleViewJobOrExpense({ ...jobTarget, sourceProactiveAlert: alert })}
-                                                  style={{ ...styles.buttonSecondary, fontSize: "12px", padding: "4px 12px", color: "#0284c7", borderColor: "#bae6fd" }}
+                                                  style={{ ...styles.buttonSecondary, fontSize: "var(--pma-text-sm, 12px)", padding: "4px 12px", color: "#0284c7", borderColor: "#bae6fd" }}
                                                   title={jobTarget.isOutgoings ? "View Outgoings expense details" : "View and edit job details in pop-up"}
                                                 >
                                                   {jobTarget.isOutgoings ? "View expense" : "View job"}
@@ -2961,7 +2961,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                                       isCreditNote: isCnDeletedBtn,
                                                     });
                                                   }}
-                                                  style={{ ...styles.buttonSecondary, fontSize: "12px", padding: "4px 12px", color: "#dc2626", borderColor: "#fecaca" }}
+                                                  style={{ ...styles.buttonSecondary, fontSize: "var(--pma-text-sm, 12px)", padding: "4px 12px", color: "#dc2626", borderColor: "#fecaca" }}
                                                   title={isCnDeletedBtn ? "Delete this credit note entry from Pulse" : "Delete this invoice entry from Pulse"}
                                                 >
                                                   {isCnDeletedBtn ? "Delete credit note from Pulse" : "Delete invoice from Pulse"}
@@ -2990,7 +2990,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                                       recDate: m.recDate || alert.recDate,
                                                     });
                                                   }}
-                                                  style={{ ...styles.buttonSecondary, fontSize: "12px", padding: "4px 12px", color: "#dc2626", borderColor: "#fecaca" }}
+                                                  style={{ ...styles.buttonSecondary, fontSize: "var(--pma-text-sm, 12px)", padding: "4px 12px", color: "#dc2626", borderColor: "#fecaca" }}
                                                   title="Delete this expense entry from Pulse"
                                                 >
                                                   Delete expense from Pulse
@@ -3006,20 +3006,20 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                                   className="triage-btn"
                                                   disabled={tidyingAlertKey === (alert.alertKey || `row-${alert.rowIndex}`)}
                                                   onClick={() => handleTidyJobLayout(alert, clientInfo, cName)}
-                                                  style={{ ...styles.buttonSecondary, fontSize: "12px", padding: "4px 12px", color: "#0f766e", borderColor: "#99f6e4", whiteSpace: "nowrap" }}
+                                                  style={{ ...styles.buttonSecondary, fontSize: "var(--pma-text-sm, 12px)", padding: "4px 12px", color: "#0f766e", borderColor: "#99f6e4", whiteSpace: "nowrap" }}
                                                   title="Compact and resync invoice and expense entries on the paired Google Sheet"
                                                 >
                                                   {tidyingAlertKey === (alert.alertKey || `row-${alert.rowIndex}`) ? "Tidying..." : "Tidy sheet layout"}
                                                 </button>
                                               )}
                                               {(alert.alertType === "contractorsDashboardDiscr" || alert.alertType === "expenseDashboardDiscr") && clientInfo && (
-                                                <button className="triage-btn" onClick={() => onNavOutgoings ? onNavOutgoings(selectedClient || clientInfo) : setActiveNav("outgoings")} style={{ ...styles.buttonSecondary, fontSize: "12px", padding: "4px 12px", color: "#059669", borderColor: "#6ee7b7", whiteSpace: "nowrap" }}>Assign contractor costs</button>
+                                                <button className="triage-btn" onClick={() => onNavOutgoings ? onNavOutgoings(selectedClient || clientInfo) : setActiveNav("outgoings")} style={{ ...styles.buttonSecondary, fontSize: "var(--pma-text-sm, 12px)", padding: "4px 12px", color: "#059669", borderColor: "#6ee7b7", whiteSpace: "nowrap" }}>Assign contractor costs</button>
                                               )}
                                               {alert.alertType === "passThroughDashboardDiscr" && clientInfo && (
-                                                <button className="triage-btn" onClick={() => onNavPassThrough ? onNavPassThrough(selectedClient || clientInfo) : setActiveNav("passthrough")} style={{ ...styles.buttonSecondary, fontSize: "12px", padding: "4px 12px", color: "#059669", borderColor: "#6ee7b7", whiteSpace: "nowrap" }}>Assign pass-through costs</button>
+                                                <button className="triage-btn" onClick={() => onNavPassThrough ? onNavPassThrough(selectedClient || clientInfo) : setActiveNav("passthrough")} style={{ ...styles.buttonSecondary, fontSize: "var(--pma-text-sm, 12px)", padding: "4px 12px", color: "#059669", borderColor: "#6ee7b7", whiteSpace: "nowrap" }}>Assign pass-through costs</button>
                                               )}
                                               {alert.alertType === "invoiceDashboardDiscr" && clientInfo && (
-                                                <button className="triage-btn" onClick={() => onNavInvoices ? onNavInvoices(selectedClient || clientInfo) : setActiveNav("invoices")} style={{ ...styles.buttonSecondary, fontSize: "12px", padding: "4px 12px", color: "#ea580c", borderColor: "#fdba74", whiteSpace: "nowrap" }}>Assign invoices</button>
+                                                <button className="triage-btn" onClick={() => onNavInvoices ? onNavInvoices(selectedClient || clientInfo) : setActiveNav("invoices")} style={{ ...styles.buttonSecondary, fontSize: "var(--pma-text-sm, 12px)", padding: "4px 12px", color: "#ea580c", borderColor: "#fdba74", whiteSpace: "nowrap" }}>Assign invoices</button>
                                               )}
                                             </>
                                           );
@@ -3034,7 +3034,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                           exitState={exitState}
                                           onSnoozed={(_a, data, preset) => handleProactiveAlertSnoozed(alert, data, preset)}
                                           onCustomTask={() => handleOpenSnoozeModal(alert, true)}
-                                          buttonStyle={{ fontSize: "12px", padding: "4px 12px" }}
+                                          buttonStyle={{ fontSize: "var(--pma-text-sm, 12px)", padding: "4px 12px" }}
                                         />
                                         {renderNotesPreviewAndButton(alert, true, false, false)}
                                         <button
@@ -3043,7 +3043,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                           disabled={isExiting}
                                           style={{
                                             ...styles.buttonSecondary,
-                                            fontSize: "12px",
+                                            fontSize: "var(--pma-text-sm, 12px)",
                                             padding: "4px 12px",
                                             ...(exitState?.kind === "acknowledged" ? { color: "#16a34a", borderColor: "#86efac", background: "#f0fdf4" } : {})
                                           }}
@@ -3071,13 +3071,13 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                     boxShadow: "0 -2px 8px rgba(0,0,0,0.08)", zIndex: 10, marginTop: "12px"
                   }}>
                     <ToastBottomOffsetReserve offsetKey="alert-bulk-proactive" heightPx={66} />
-                    <span style={{ fontSize: "13px", color: "#5b21b6", fontWeight: "600", flex: 1 }}>
+                    <span style={{ fontSize: "var(--pma-text-base, 13px)", color: "#5b21b6", fontWeight: "600", flex: 1 }}>
                       {proactiveBulkSelected.size} alert{proactiveBulkSelected.size !== 1 ? "s" : ""} selected
                     </span>
                     <button className="triage-btn" onClick={() => proactiveBulkSnooze("1_week")} disabled={proactiveBulkSubmitting}
                       style={{
                         background: "#fffbeb", color: "#b45309", border: "1px solid #fcd34d", borderRadius: "6px",
-                        padding: "6px 12px", fontWeight: "600", fontSize: "12px", cursor: "pointer",
+                        padding: "6px 12px", fontWeight: "600", fontSize: "var(--pma-text-sm, 12px)", cursor: "pointer",
                         opacity: proactiveBulkSubmitting ? 0.5 : 1
                       }}>
                       Snooze 1 week
@@ -3085,7 +3085,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                     <button className="triage-btn" onClick={() => proactiveBulkSnooze("month_end")} disabled={proactiveBulkSubmitting}
                       style={{
                         background: "#fffbeb", color: "#b45309", border: "1px solid #fcd34d", borderRadius: "6px",
-                        padding: "6px 12px", fontWeight: "600", fontSize: "12px", cursor: "pointer",
+                        padding: "6px 12px", fontWeight: "600", fontSize: "var(--pma-text-sm, 12px)", cursor: "pointer",
                         opacity: proactiveBulkSubmitting ? 0.5 : 1
                       }}>
                       Until month-end
@@ -3093,7 +3093,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                     <button className="triage-btn" onClick={bulkAcknowledgeProactive} disabled={proactiveBulkSubmitting}
                       style={{
                         background: "#f5f3ff", color: "#7c3aed", border: "1px solid #c4b5fd", borderRadius: "6px",
-                        padding: "6px 12px", fontWeight: "600", fontSize: "12px", cursor: "pointer",
+                        padding: "6px 12px", fontWeight: "600", fontSize: "var(--pma-text-sm, 12px)", cursor: "pointer",
                         opacity: proactiveBulkSubmitting ? 0.5 : 1
                       }}>
                       {proactiveBulkSubmitting ? <><Spinner />Acknowledging...</> : `✓ Acknowledge ${proactiveBulkSelected.size} alert${proactiveBulkSelected.size !== 1 ? "s" : ""}`}
@@ -3101,7 +3101,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                     <button className="triage-btn" onClick={() => setShowProactiveBulkTaskModal(true)} disabled={proactiveBulkSubmitting}
                       style={{
                         background: "#d97706", color: "white", border: "none", borderRadius: "6px",
-                        padding: "6px 12px", fontWeight: "600", fontSize: "12px", cursor: "pointer",
+                        padding: "6px 12px", fontWeight: "600", fontSize: "var(--pma-text-sm, 12px)", cursor: "pointer",
                         opacity: proactiveBulkSubmitting ? 0.5 : 1
                       }}>
                       Snooze...
@@ -3122,20 +3122,20 @@ export function AlertSelectionSurfaceSection({ ctx }) {
               <textarea value={proactiveBulkTaskNote} onChange={e => setProactiveBulkTaskNote(e.target.value)}
                 placeholder="Optional note for these alerts..." style={styles.modalTextarea} autoFocus />
               <div style={{ marginTop: "12px", borderTop: "1px solid #eee", paddingTop: "12px" }}>
-                <div style={{ fontSize: "13px", fontWeight: "600", color: "#444", marginBottom: "8px" }}>Snooze until</div>
+                <div style={{ fontSize: "var(--pma-text-base, 13px)", fontWeight: "600", color: "#444", marginBottom: "8px" }}>Snooze until</div>
                 <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center" }}>
                   <DateInput outputFormat="iso" value={proactiveBulkTaskSnoozeDate}
                     min={new Date().toISOString().split("T")[0]}
                     onChange={e => setProactiveBulkTaskSnoozeDate(e.target.value)}
-                    style={{ width: "auto", fontSize: "13px", padding: "6px 8px", border: "1px solid #ddd", borderRadius: "4px" }} />
+                    style={{ width: "auto", fontSize: "var(--pma-text-input, 13px)", padding: "6px 8px", border: "1px solid #ddd", borderRadius: "4px" }} />
                   {proactiveBulkTaskSnoozeDate && (
                     <input type="time" value={proactiveBulkTaskSnoozeTime}
                       onChange={e => setProactiveBulkTaskSnoozeTime(e.target.value)}
-                      style={{ fontSize: "13px", padding: "6px 8px", border: "1px solid #ddd", borderRadius: "4px", width: "100px" }} />
+                      style={{ fontSize: "var(--pma-text-input, 13px)", padding: "6px 8px", border: "1px solid #ddd", borderRadius: "4px", width: "100px" }} />
                   )}
                 </div>
                 {proactiveBulkTaskSnoozeDate && (
-                  <div style={{ fontSize: "12px", color: "#d97706", marginTop: "6px" }}>
+                  <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#d97706", marginTop: "6px" }}>
                     Alerts will be snoozed until {new Date(`${proactiveBulkTaskSnoozeDate}T${proactiveBulkTaskSnoozeTime}:00`).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" })}.
                   </div>
                 )}
@@ -3145,7 +3145,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                 <button className="triage-btn" onClick={proactiveBulkCreateTasks} disabled={proactiveBulkSubmitting || !proactiveBulkTaskSnoozeDate}
                   style={{
                     background: "#d97706", color: "white", border: "none",
-                    borderRadius: "6px", padding: "9px 18px", fontWeight: "600", fontSize: "13px",
+                    borderRadius: "6px", padding: "9px 18px", fontWeight: "600", fontSize: "var(--pma-text-base, 13px)",
                     cursor: proactiveBulkSubmitting || !proactiveBulkTaskSnoozeDate ? "not-allowed" : "pointer", opacity: proactiveBulkSubmitting || !proactiveBulkTaskSnoozeDate ? 0.5 : 1
                   }}>
                   {proactiveBulkSubmitting ? <><Spinner />Snoozing...</> : `Snooze ${proactiveBulkSelected.size} alert${proactiveBulkSelected.size !== 1 ? "s" : ""}`}
@@ -3164,19 +3164,19 @@ export function AlertSelectionSurfaceSection({ ctx }) {
               <textarea value={bulkIgnoreReason} onChange={e => setBulkIgnoreReason(e.target.value)}
                 placeholder="Reason for ignoring (optional)..." style={styles.modalTextarea} autoFocus />
               <div style={{ marginTop: "10px", display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-                <label style={{ fontSize: "12.5px", fontWeight: "600", color: "#475569" }}>Review after (optional):</label>
+                <label style={{ fontSize: "var(--pma-text-sm, 12.5px)", fontWeight: "600", color: "#475569" }}>Review after (optional):</label>
                 <DateInput
                   outputFormat="iso"
                   value={bulkReviewAfterDate}
                   min={new Date().toISOString().split("T")[0]}
                   onChange={(e) => setBulkReviewAfterDate(e.target.value)}
-                  style={{ width: "auto", fontSize: "12.5px", padding: "5px 8px", border: "1px solid #cbd5e1", borderRadius: "4px" }}
+                  style={{ width: "auto", fontSize: "var(--pma-text-sm, 12.5px)", padding: "5px 8px", border: "1px solid #cbd5e1", borderRadius: "4px" }}
                 />
                 {bulkReviewAfterDate && (
                   <button
                     type="button"
                     onClick={() => setBulkReviewAfterDate("")}
-                    style={{ fontSize: "12px", background: "none", border: "none", color: "#64748b", cursor: "pointer" }}
+                    style={{ fontSize: "var(--pma-text-sm, 12px)", background: "none", border: "none", color: "#64748b", cursor: "pointer" }}
                   >
                     Clear
                   </button>
@@ -3200,7 +3200,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                   (a) => String(a?.summary?.status || a?.data?.accounting?.[9] || a?.data?.accounting?.[5] || "").trim().toLowerCase() === "draft"
                 );
                 return (
-                  <label style={{ marginTop: "10px", display: "flex", alignItems: "flex-start", gap: "8px", fontSize: "12.5px", color: "#334155", cursor: "pointer", background: "#f8fafc", padding: "8px 10px", borderRadius: "6px", border: "1px solid #e2e8f0" }}>
+                  <label style={{ marginTop: "10px", display: "flex", alignItems: "flex-start", gap: "8px", fontSize: "var(--pma-text-sm, 12.5px)", color: "#334155", cursor: "pointer", background: "#f8fafc", padding: "8px 10px", borderRadius: "6px", border: "1px solid #e2e8f0" }}>
                     <input
                       type="checkbox"
                       checked={bulkAlsoIgnoreInInbox}
@@ -3209,7 +3209,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                     />
                     <span>
                       <strong>Also permanently hide from the unassigned inbox</strong>
-                      <span style={{ display: "block", fontSize: "11.5px", color: "#64748b", marginTop: "2px" }}>
+                      <span style={{ display: "block", fontSize: "var(--pma-text-xs, 11.5px)", color: "#64748b", marginTop: "2px" }}>
                         {hasDraft
                           ? "One or more selected items are Draft — leave unticked if you still expect to assign them once issued."
                           : "Removes these items from Invoices / Direct costs inbox and KPI counts until restored."}
@@ -3223,7 +3223,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                 <button className="triage-btn" onClick={bulkIgnore} disabled={bulkSubmitting}
                   style={{
                     background: "#dc2626", color: "white", border: "none", borderRadius: "6px",
-                    padding: "9px 18px", fontWeight: "600", fontSize: "13px", cursor: "pointer",
+                    padding: "9px 18px", fontWeight: "600", fontSize: "var(--pma-text-base, 13px)", cursor: "pointer",
                     opacity: bulkSubmitting ? 0.5 : 1
                   }}>
                   {bulkSubmitting ? <><Spinner />Ignoring...</> : `Ignore ${bulkSelected.size} alert${bulkSelected.size !== 1 ? "s" : ""}`}
@@ -3242,20 +3242,20 @@ export function AlertSelectionSurfaceSection({ ctx }) {
               <textarea value={bulkTaskNote} onChange={e => setBulkTaskNote(e.target.value)}
                 placeholder="Optional note for these alerts..." style={styles.modalTextarea} autoFocus />
               <div style={{ marginTop: "12px", borderTop: "1px solid #eee", paddingTop: "12px" }}>
-                <div style={{ fontSize: "13px", fontWeight: "600", color: "#444", marginBottom: "8px" }}>Snooze until</div>
+                <div style={{ fontSize: "var(--pma-text-base, 13px)", fontWeight: "600", color: "#444", marginBottom: "8px" }}>Snooze until</div>
                 <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center" }}>
                   <DateInput outputFormat="iso" value={bulkTaskSnoozeDate}
                     min={new Date().toISOString().split("T")[0]}
                     onChange={e => setBulkTaskSnoozeDate(e.target.value)}
-                    style={{ width: "auto", fontSize: "13px", padding: "6px 8px", border: "1px solid #ddd", borderRadius: "4px" }} />
+                    style={{ width: "auto", fontSize: "var(--pma-text-input, 13px)", padding: "6px 8px", border: "1px solid #ddd", borderRadius: "4px" }} />
                   {bulkTaskSnoozeDate && (
                     <input type="time" value={bulkTaskSnoozeTime}
                       onChange={e => setBulkTaskSnoozeTime(e.target.value)}
-                      style={{ fontSize: "13px", padding: "6px 8px", border: "1px solid #ddd", borderRadius: "4px", width: "100px" }} />
+                      style={{ fontSize: "var(--pma-text-input, 13px)", padding: "6px 8px", border: "1px solid #ddd", borderRadius: "4px", width: "100px" }} />
                   )}
                 </div>
                 {bulkTaskSnoozeDate && (
-                  <div style={{ fontSize: "12px", color: "#d97706", marginTop: "6px" }}>
+                  <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#d97706", marginTop: "6px" }}>
                     Alerts will be snoozed until {new Date(`${bulkTaskSnoozeDate}T${bulkTaskSnoozeTime}:00`).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" })}.
                   </div>
                 )}
@@ -3265,7 +3265,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                 <button className="triage-btn" onClick={bulkCreateTasks} disabled={bulkSubmitting || !bulkTaskSnoozeDate}
                   style={{
                     background: "#d97706", color: "white", border: "none",
-                    borderRadius: "6px", padding: "9px 18px", fontWeight: "600", fontSize: "13px",
+                    borderRadius: "6px", padding: "9px 18px", fontWeight: "600", fontSize: "var(--pma-text-base, 13px)",
                     cursor: bulkSubmitting || !bulkTaskSnoozeDate ? "not-allowed" : "pointer", opacity: bulkSubmitting || !bulkTaskSnoozeDate ? 0.5 : 1
                   }}>
                   {bulkSubmitting ? <><Spinner />Snoozing...</> : `Snooze ${bulkSelected.size} alert${bulkSelected.size !== 1 ? "s" : ""}`}
@@ -3300,13 +3300,13 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                 {autoLogModalAlert.timestamp && <span style={{ marginLeft: "10px" }}>• <strong>Timestamp:</strong> {autoLogModalAlert.timestamp}</span>}
               </p>
               {modalDisplayHeading && (
-                <div style={{ fontSize: "12px", fontWeight: "600", color: "#374151", marginBottom: "8px" }}>
+                <div style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: "600", color: "#374151", marginBottom: "8px" }}>
                   {modalDisplayHeading}
                 </div>
               )}
               <div style={{
                 fontFamily: "monospace",
-                fontSize: "11px",
+                fontSize: "var(--pma-text-xs, 11px)",
                 color: "#1e293b",
                 backgroundColor: "#f8fafc",
                 border: "1px solid #cbd5e1",

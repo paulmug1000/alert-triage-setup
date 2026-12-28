@@ -142,7 +142,7 @@ export default function OutgoingsGapQuickActions({
           disabled={isBusy}
           onClick={() => submitAdjustment({ mode: "cap_to_received" })}
           style={{
-            fontSize: "11px",
+            fontSize: "var(--pma-text-xs, 11px)",
             fontWeight: "600",
             padding: "4px 10px",
             backgroundColor: "#2563eb",
@@ -161,7 +161,7 @@ export default function OutgoingsGapQuickActions({
         </button>
 
         {cellBudgetTotal > realReceivedTotal + 0.01 && (
-          <span style={{ fontSize: "11px", color: "#64748b" }}>
+          <span style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b" }}>
             Budget: {formatSignedGbp(cellBudgetTotal, { useCommas: true })} · Received:{" "}
             {formatSignedGbp(realReceivedTotal, { useCommas: true })}
           </span>
@@ -169,7 +169,7 @@ export default function OutgoingsGapQuickActions({
       </div>
 
       <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
-        <span style={{ fontSize: "11px", color: "#475569", fontWeight: "500" }}>
+        <span style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#475569", fontWeight: "500" }}>
           Custom {monthLabel} total:
         </span>
         <div
@@ -182,7 +182,7 @@ export default function OutgoingsGapQuickActions({
             padding: "0 6px",
           }}
         >
-          <span style={{ fontSize: "11.5px", color: "#64748b", marginRight: "2px" }}>£</span>
+          <span style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#64748b", marginRight: "2px" }}>£</span>
           <input
             type="number"
             step="0.01"
@@ -194,7 +194,7 @@ export default function OutgoingsGapQuickActions({
               width: "80px",
               border: "none",
               outline: "none",
-              fontSize: "11.5px",
+              fontSize: "var(--pma-text-sm, 11.5px)",
               padding: "3px 2px",
               backgroundColor: "transparent",
             }}
@@ -208,7 +208,7 @@ export default function OutgoingsGapQuickActions({
             submitAdjustment({ mode: "custom_month_total", newMonthTotal: customTotalInput })
           }
           style={{
-            fontSize: "11px",
+            fontSize: "var(--pma-text-xs, 11px)",
             fontWeight: "600",
             padding: "4px 10px",
             backgroundColor: "#0f766e",
@@ -226,7 +226,7 @@ export default function OutgoingsGapQuickActions({
       {statusMsg && (
         <div
           style={{
-            fontSize: "11px",
+            fontSize: "var(--pma-text-xs, 11px)",
             color: statusMsg.type === "error" ? "#b91c1c" : "#15803d",
             fontWeight: "600",
           }}

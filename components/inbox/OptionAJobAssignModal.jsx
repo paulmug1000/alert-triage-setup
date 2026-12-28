@@ -1355,7 +1355,7 @@ export function JobAssignmentWorkspace({
     const list = Array.isArray(slots) ? slots : [];
     if (list.length === 0) {
       return (
-        <div style={{ fontSize: "12px", color: "#64748b", padding: "6px 0" }}>
+        <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748b", padding: "6px 0" }}>
           {isInvKind ? "No invoices recorded on this job yet." : "No direct costs recorded on this job yet."}
         </div>
       );
@@ -1395,21 +1395,21 @@ export function JobAssignmentWorkspace({
                 background: isPh ? "#faf5ff" : "#ffffff",
                 border: isPh ? "1px dashed #c084fc" : "1px solid #e2e8f0",
                 cursor: isReal ? "pointer" : "default",
-                fontSize: "12px",
+                fontSize: "var(--pma-text-sm, 12px)",
               }}
             >
               <div style={{ display: "flex", alignItems: "center", gap: "7px", flexWrap: "wrap", minWidth: 0, flex: 1 }}>
                 <span style={{ fontWeight: 700, color: isPh ? "#7e22ce" : "#0047AB", overflow: "hidden", textOverflow: "ellipsis" }}>
                   {primaryLabel}
                 </span>
-                {dateFmt && <span style={{ color: "#64748b", fontSize: "11.5px", whiteSpace: "nowrap" }}>{dateFmt}</span>}
+                {dateFmt && <span style={{ color: "#64748b", fontSize: "var(--pma-text-xs, 11.5px)", whiteSpace: "nowrap" }}>{dateFmt}</span>}
                 {statusStr && (
-                  <span style={{ fontSize: "10.5px", fontWeight: 600, padding: "1px 6px", borderRadius: "999px", background: stPill.bg, color: stPill.color, border: `1px solid ${stPill.border}`, whiteSpace: "nowrap" }}>
+                  <span style={{ fontSize: "var(--pma-text-2xs, 10.5px)", fontWeight: 600, padding: "1px 6px", borderRadius: "999px", background: stPill.bg, color: stPill.color, border: `1px solid ${stPill.border}`, whiteSpace: "nowrap" }}>
                     {statusStr}
                   </span>
                 )}
                 {hasRech && (
-                  <span style={{ fontSize: "10px", fontWeight: 700, padding: "1px 5px", borderRadius: "4px", background: "#fef3c7", color: "#92400e", border: "1px solid #fde68a", whiteSpace: "nowrap" }}>
+                  <span style={{ fontSize: "var(--pma-text-2xs, 10px)", fontWeight: 700, padding: "1px 5px", borderRadius: "4px", background: "#fef3c7", color: "#92400e", border: "1px solid #fde68a", whiteSpace: "nowrap" }}>
                     {`Rec ${formatDeepMoney(parseMoney(s.ofWhichRechgd, thousandsSeparator), 0, currencySymbol, thousandsSeparator)}`}
                   </span>
                 )}
@@ -1448,7 +1448,7 @@ export function JobAssignmentWorkspace({
         }}
       >
         {/* Summary strip — incremental info only (no duplicated Dates, Invoiced/Direct costs, Fee, or desktop Open job) */}
-        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: "8px", fontSize: "12px", maxWidth: isMobile ? "100%" : "920px", width: "100%" }}>
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: "8px", fontSize: "var(--pma-text-sm, 12px)", maxWidth: isMobile ? "100%" : "920px", width: "100%" }}>
           <div style={{ display: "flex", alignItems: "center", gap: "12px", flexWrap: "wrap", color: "#334155" }}>
             {periodRows.length > 0 ? (
               <>
@@ -1480,7 +1480,7 @@ export function JobAssignmentWorkspace({
                 border: "1px solid #cbd5e1",
                 background: "#ffffff",
                 color: "#0047AB",
-                fontSize: "11.5px",
+                fontSize: "var(--pma-text-xs, 11.5px)",
                 fontWeight: 600,
                 cursor: "pointer",
               }}
@@ -1499,7 +1499,7 @@ export function JobAssignmentWorkspace({
                   border: "1px solid #7c3aed",
                   background: "#f5f3ff",
                   color: "#6d28d9",
-                  fontSize: "11.5px",
+                  fontSize: "var(--pma-text-xs, 11.5px)",
                   fontWeight: 600,
                   cursor: "pointer",
                 }}
@@ -1517,7 +1517,7 @@ export function JobAssignmentWorkspace({
                   border: "1px solid #cbd5e1",
                   background: "#ffffff",
                   color: "#334155",
-                  fontSize: "11.5px",
+                  fontSize: "var(--pma-text-xs, 11.5px)",
                   fontWeight: 600,
                   cursor: "pointer",
                 }}
@@ -1531,7 +1531,7 @@ export function JobAssignmentWorkspace({
         {/* Fixed retainer month-row picker — only uninvoiced/open months when 2+ remain */}
         {openRetainerRows.length > 1 && (
           <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
-            <div style={{ fontSize: "11px", fontWeight: 700, color: "#475569", textTransform: "uppercase", letterSpacing: "0.02em" }}>
+            <div style={{ fontSize: "var(--pma-text-xs, 11px)", fontWeight: 700, color: "#475569", textTransform: "uppercase", letterSpacing: "0.02em" }}>
               Choose retainer month
             </div>
             <div style={{ display: "flex", flexWrap: "wrap", gap: "6px" }}>
@@ -1550,7 +1550,7 @@ export function JobAssignmentWorkspace({
                       border: "1px solid #0047AB",
                       background: "#eff6ff",
                       color: "#0047AB",
-                      fontSize: "11.5px",
+                      fontSize: "var(--pma-text-xs, 11.5px)",
                       fontWeight: 700,
                       cursor: saving || normalizedItems.length === 0 ? "not-allowed" : "pointer",
                       display: "inline-flex",
@@ -1575,7 +1575,7 @@ export function JobAssignmentWorkspace({
 
         {/* Existing slots list */}
         <div>
-          <div style={{ fontSize: "11px", fontWeight: 700, color: "#475569", textTransform: "uppercase", letterSpacing: "0.02em", marginBottom: "5px" }}>
+          <div style={{ fontSize: "var(--pma-text-xs, 11px)", fontWeight: 700, color: "#475569", textTransform: "uppercase", letterSpacing: "0.02em", marginBottom: "5px" }}>
             {activeKind === "invoice" ? `Existing invoices (${slots.length})` : `Existing direct costs (${slots.length})`}
           </div>
           {renderSlotListTable(job, activeKind, slots)}
@@ -1618,14 +1618,14 @@ export function JobAssignmentWorkspace({
             >
               <div style={{ minWidth: 0, flex: "1 1 200px" }}>
                 <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
-                  <span style={{ fontSize: "12.5px", fontWeight: 700, color: "#0f172a" }}>{m.displayJobName || m.jobName}</span>
+                  <span style={{ fontSize: "var(--pma-text-sm, 12.5px)", fontWeight: 700, color: "#0f172a" }}>{m.displayJobName || m.jobName}</span>
                   {isMatch && (
-                    <span style={{ fontSize: "10px", fontWeight: 700, padding: "1px 6px", borderRadius: "999px", background: "#dbeafe", color: "#1d4ed8", border: "1px solid #93c5fd" }}>
+                    <span style={{ fontSize: "var(--pma-text-2xs, 10px)", fontWeight: 700, padding: "1px 6px", borderRadius: "999px", background: "#dbeafe", color: "#1d4ed8", border: "1px solid #93c5fd" }}>
                       {isInvoice ? "Matches invoice" : "Matches bill"}
                     </span>
                   )}
                 </div>
-                <div style={{ fontSize: "11.5px", color: "#64748b", marginTop: "2px" }}>
+                <div style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#64748b", marginTop: "2px" }}>
                   {`${formatJobDatesCompact(m)} · ${isInvoice ? "Rev" : "Budget"} ${formatDeepMoney(mMetrics.limitAmount, 0, currencySymbol, thousandsSeparator)} · Remaining ${formatDeepMoney(mMetrics.remainingAmount, 0, currencySymbol, thousandsSeparator)} · ${mSlots.length} ${isInvoice ? "inv" : "cost"}${mSlots.length === 1 ? "" : "s"}`}
                 </div>
               </div>
@@ -1640,7 +1640,7 @@ export function JobAssignmentWorkspace({
                     border: "1px solid #cbd5e1",
                     background: "#ffffff",
                     color: "#334155",
-                    fontSize: "11.5px",
+                    fontSize: "var(--pma-text-xs, 11.5px)",
                     fontWeight: 600,
                     cursor: "pointer",
                   }}
@@ -1658,7 +1658,7 @@ export function JobAssignmentWorkspace({
                     border: "1px solid #0047AB",
                     background: isMatch ? "#0047AB" : "#ffffff",
                     color: isMatch ? "#ffffff" : "#0047AB",
-                    fontSize: "11.5px",
+                    fontSize: "var(--pma-text-xs, 11.5px)",
                     fontWeight: 700,
                     cursor: saving || normalizedItems.length === 0 ? "not-allowed" : "pointer",
                     display: "inline-flex",
@@ -1690,7 +1690,7 @@ export function JobAssignmentWorkspace({
               border: "1px solid #d8b4fe",
               background: "#ffffff",
               color: "#6b21a8",
-              fontSize: "11.5px",
+              fontSize: "var(--pma-text-xs, 11.5px)",
               fontWeight: 600,
               cursor: "pointer",
             }}
@@ -1713,7 +1713,7 @@ export function JobAssignmentWorkspace({
     >
       {/* Error banner */}
       {errorMsg && (
-        <div style={{ margin: "8px 16px 0", padding: "9px 12px", borderRadius: "6px", background: "#fef2f2", border: "1px solid #fecaca", color: "#b91c1c", fontSize: "12.5px", fontWeight: 600, flexShrink: 0 }}>
+        <div style={{ margin: "8px 16px 0", padding: "9px 12px", borderRadius: "6px", background: "#fef2f2", border: "1px solid #fecaca", color: "#b91c1c", fontSize: "var(--pma-text-sm, 12.5px)", fontWeight: 600, flexShrink: 0 }}>
           {errorMsg}
         </div>
       )}
@@ -1731,7 +1731,7 @@ export function JobAssignmentWorkspace({
             padding: "8px 16px",
             background: "#0047AB",
             color: "#ffffff",
-            fontSize: "12.5px",
+            fontSize: "var(--pma-text-sm, 12.5px)",
             fontWeight: 700,
             flexShrink: 0,
           }}
@@ -1755,14 +1755,14 @@ export function JobAssignmentWorkspace({
                 padding: "14px 16px",
               }}
             >
-              <div style={{ fontSize: "14px", fontWeight: 700, color: isUnderrun ? "#1e3a8a" : "#92400e", marginBottom: "6px" }}>
+              <div style={{ fontSize: "var(--pma-text-md, 14px)", fontWeight: 700, color: isUnderrun ? "#1e3a8a" : "#92400e", marginBottom: "6px" }}>
                 {re
                   ? isUnderrun
                     ? `Direct cost is lower than ${re.periodLabel} budget`
                     : `Direct cost exceeds ${re.periodLabel} budget`
                   : "Direct costs budget overrun"}
               </div>
-              <div style={{ fontSize: "13px", color: isUnderrun ? "#1e40af" : "#78350f", lineHeight: 1.45 }}>
+              <div style={{ fontSize: "var(--pma-text-base, 13px)", color: isUnderrun ? "#1e40af" : "#78350f", lineHeight: 1.45 }}>
                 {re ? (
                   isUnderrun ? (
                     <>
@@ -1796,7 +1796,7 @@ export function JobAssignmentWorkspace({
                 type="button"
                 disabled={saving}
                 onClick={() => setOverrunPrompt(null)}
-                style={{ padding: "8px 14px", minHeight: isMobile ? "44px" : undefined, borderRadius: "6px", border: "1px solid #cbd5e1", background: "#ffffff", color: "#475569", fontSize: "13px", fontWeight: 600, cursor: "pointer" }}
+                style={{ padding: "8px 14px", minHeight: isMobile ? "44px" : undefined, borderRadius: "6px", border: "1px solid #cbd5e1", background: "#ffffff", color: "#475569", fontSize: "var(--pma-text-base, 13px)", fontWeight: 600, cursor: "pointer" }}
               >
                 Back
               </button>
@@ -1815,7 +1815,7 @@ export function JobAssignmentWorkspace({
                     overrideNote: overrunPrompt.crmOpts?.overrideNote || "",
                   })
                 }
-                style={{ padding: "8px 14px", minHeight: isMobile ? "44px" : undefined, borderRadius: "6px", border: "1px solid #cbd5e1", background: "#f8fafc", color: "#1e293b", fontSize: "13px", fontWeight: 600, cursor: saving ? "wait" : "pointer", display: "inline-flex", alignItems: "center", gap: "6px" }}
+                style={{ padding: "8px 14px", minHeight: isMobile ? "44px" : undefined, borderRadius: "6px", border: "1px solid #cbd5e1", background: "#f8fafc", color: "#1e293b", fontSize: "var(--pma-text-base, 13px)", fontWeight: 600, cursor: saving ? "wait" : "pointer", display: "inline-flex", alignItems: "center", gap: "6px" }}
               >
                 {saving ? (
                   <>
@@ -1855,7 +1855,7 @@ export function JobAssignmentWorkspace({
                     overrideNote: overrunPrompt.crmOpts?.overrideNote || "",
                   })
                 }
-                style={{ padding: "8px 16px", minHeight: isMobile ? "44px" : undefined, borderRadius: "6px", border: "none", background: "#0047AB", color: "#ffffff", fontSize: "13px", fontWeight: 700, cursor: "pointer", display: "inline-flex", alignItems: "center", gap: "6px" }}
+                style={{ padding: "8px 16px", minHeight: isMobile ? "44px" : undefined, borderRadius: "6px", border: "none", background: "#0047AB", color: "#ffffff", fontSize: "var(--pma-text-base, 13px)", fontWeight: 700, cursor: "pointer", display: "inline-flex", alignItems: "center", gap: "6px" }}
               >
                 {saving ? (
                   <><Spinner size={12} color="#ffffff" /> Saving...</>
@@ -1874,20 +1874,20 @@ export function JobAssignmentWorkspace({
       {!overrunPrompt && pipelineConfirmCtx && (
         <div style={{ padding: "18px 20px", display: "flex", flexDirection: "column", gap: "14px", overflowY: "auto" }}>
           <div style={{ background: "#eff6ff", border: "1px solid #bfdbfe", borderRadius: "8px", padding: "14px 16px" }}>
-            <div style={{ fontSize: "14px", fontWeight: 700, color: "#1e3a8a", marginBottom: "6px" }}>
+            <div style={{ fontSize: "var(--pma-text-md, 14px)", fontWeight: 700, color: "#1e3a8a", marginBottom: "6px" }}>
               Confirm pipeline job and assign cost
             </div>
-            <div style={{ fontSize: "13px", color: "#1e40af", lineHeight: 1.45 }}>
+            <div style={{ fontSize: "var(--pma-text-base, 13px)", color: "#1e40af", lineHeight: 1.45 }}>
               <strong>{pipelineConfirmCtx.job.client} — {pipelineConfirmCtx.job.jobName}</strong> is currently a pipeline job. Assigning direct costs will move it to Confirmed jobs first.
             </div>
             {pipelineConfirmCtx.pipelinePromotion?.blockedByCrmPermissions && (
-              <div style={{ marginTop: "10px", padding: "8px 10px", borderRadius: "6px", background: "#fef2f2", border: "1px solid #fecaca", color: "#b91c1c", fontSize: "12.5px", fontWeight: 600 }}>
+              <div style={{ marginTop: "10px", padding: "8px 10px", borderRadius: "6px", background: "#fef2f2", border: "1px solid #fecaca", color: "#b91c1c", fontSize: "var(--pma-text-sm, 12.5px)", fontWeight: 600 }}>
                 {`This deal is managed by ${pipelineConfirmCtx.pipelinePromotion.crmDisplayName}. Only users with CRM override permission can promote it in Pulse.`}
               </div>
             )}
             {pipelineConfirmCtx.pipelinePromotion?.requiresCrmOverride && !pipelineConfirmCtx.pipelinePromotion?.blockedByCrmPermissions && (
               <div style={{ marginTop: "10px", display: "flex", flexDirection: "column", gap: "8px" }}>
-                <label style={{ display: "flex", alignItems: "flex-start", gap: "8px", fontSize: "12.5px", color: "#1e293b", cursor: "pointer" }}>
+                <label style={{ display: "flex", alignItems: "flex-start", gap: "8px", fontSize: "var(--pma-text-sm, 12.5px)", color: "#1e293b", cursor: "pointer" }}>
                   <input
                     type="checkbox"
                     checked={crmOverrideChecked}
@@ -1901,7 +1901,7 @@ export function JobAssignmentWorkspace({
                   placeholder="Optional reason for overriding CRM stage..."
                   value={crmOverrideNote}
                   onChange={(e) => setCrmOverrideNote(e.target.value)}
-                  style={{ padding: "6px 10px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "12.5px" }}
+                  style={{ padding: "6px 10px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-sm, 12.5px)" }}
                 />
               </div>
             )}
@@ -1911,7 +1911,7 @@ export function JobAssignmentWorkspace({
               type="button"
               disabled={saving}
               onClick={() => setPipelineConfirmCtx(null)}
-              style={{ padding: "8px 14px", minHeight: isMobile ? "44px" : undefined, borderRadius: "6px", border: "1px solid #cbd5e1", background: "#ffffff", color: "#475569", fontSize: "13px", fontWeight: 600, cursor: "pointer" }}
+              style={{ padding: "8px 14px", minHeight: isMobile ? "44px" : undefined, borderRadius: "6px", border: "1px solid #cbd5e1", background: "#ffffff", color: "#475569", fontSize: "var(--pma-text-base, 13px)", fontWeight: 600, cursor: "pointer" }}
             >
               Cancel
             </button>
@@ -1942,7 +1942,7 @@ export function JobAssignmentWorkspace({
                     ? "#94a3b8"
                     : "#0047AB",
                 color: "#ffffff",
-                fontSize: "13px",
+                fontSize: "var(--pma-text-base, 13px)",
                 fontWeight: 700,
                 cursor: "pointer",
               }}
@@ -1980,7 +1980,7 @@ export function JobAssignmentWorkspace({
                   padding: "8px 10px",
                   borderRadius: "6px",
                   border: "1px solid #cbd5e1",
-                  fontSize: "13px",
+                  fontSize: "var(--pma-text-input, 13px)",
                   background: "#ffffff",
                 }}
               />
@@ -2001,7 +2001,7 @@ export function JobAssignmentWorkspace({
                       border: activeFilterCount > 0 ? "1.5px solid #0047AB" : "1px solid #cbd5e1",
                       background: activeFilterCount > 0 ? "#eff6ff" : "#ffffff",
                       color: activeFilterCount > 0 ? "#0047AB" : "#334155",
-                      fontSize: "12px",
+                      fontSize: "var(--pma-text-sm, 12px)",
                       fontWeight: 700,
                       cursor: "pointer",
                       whiteSpace: "nowrap",
@@ -2039,14 +2039,14 @@ export function JobAssignmentWorkspace({
                     padding: isMobile ? "9px 10px" : "7px 10px",
                     borderRadius: "6px",
                     border: "1px solid #cbd5e1",
-                    fontSize: "13px",
+                    fontSize: "var(--pma-text-input, 13px)",
                     background: "#ffffff",
                   }}
                 />
               </div>
 
               <div style={{ display: "flex", alignItems: "center", gap: "12px", flexWrap: "wrap" }}>
-                <label style={{ display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "12px", color: "#475569", cursor: "pointer", whiteSpace: "nowrap" }}>
+                <label style={{ display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "var(--pma-text-sm, 12px)", color: "#475569", cursor: "pointer", whiteSpace: "nowrap" }}>
                   <input
                     type="checkbox"
                     checked={showZeroRemaining}
@@ -2055,7 +2055,7 @@ export function JobAssignmentWorkspace({
                   />
                   <span>{`Show jobs with ${currencySymbol}0 remaining`}</span>
                 </label>
-                <label style={{ display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "12px", color: "#475569", cursor: "pointer", whiteSpace: "nowrap" }}>
+                <label style={{ display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "var(--pma-text-sm, 12px)", color: "#475569", cursor: "pointer", whiteSpace: "nowrap" }}>
                   <input
                     type="checkbox"
                     checked={showCompleted}
@@ -2065,7 +2065,7 @@ export function JobAssignmentWorkspace({
                   <span>Show completed jobs</span>
                 </label>
                 {pipelineExists && (
-                  <label style={{ display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "12px", color: "#475569", cursor: "pointer", whiteSpace: "nowrap" }}>
+                  <label style={{ display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "var(--pma-text-sm, 12px)", color: "#475569", cursor: "pointer", whiteSpace: "nowrap" }}>
                     <input
                       type="checkbox"
                       checked={searchPipeline}
@@ -2086,7 +2086,7 @@ export function JobAssignmentWorkspace({
                       border: "1px solid #0047AB",
                       background: "#ffffff",
                       color: "#0047AB",
-                      fontSize: "12px",
+                      fontSize: "var(--pma-text-sm, 12px)",
                       fontWeight: 700,
                       cursor: "pointer",
                     }}
@@ -2100,7 +2100,7 @@ export function JobAssignmentWorkspace({
 
           <div style={{ flex: "1 1 auto", overflowY: "auto", scrollbarGutter: "stable", padding: isMobilePortrait ? "10px 16px 20px" : isMobile ? "10px 12px 16px" : "0 0 8px", minHeight: 0 }}>
             {displayEntries.length === 0 ? (
-              <div style={{ padding: "36px 20px", textAlign: "center", color: "#64748b", fontSize: "13px", display: "flex", flexDirection: "column", alignItems: "center", gap: "10px" }}>
+              <div style={{ padding: "36px 20px", textAlign: "center", color: "#64748b", fontSize: "var(--pma-text-base, 13px)", display: "flex", flexDirection: "column", alignItems: "center", gap: "10px" }}>
                 <span>
                   {searchPipeline
                     ? isInvoice
@@ -2120,7 +2120,7 @@ export function JobAssignmentWorkspace({
                       border: "1px solid #cbd5e1",
                       background: "#ffffff",
                       color: "#0047AB",
-                      fontSize: "12.5px",
+                      fontSize: "var(--pma-text-sm, 12.5px)",
                       fontWeight: 600,
                       cursor: "pointer",
                     }}
@@ -2173,36 +2173,36 @@ export function JobAssignmentWorkspace({
                       >
                         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "8px" }}>
                           <div style={{ minWidth: 0, flex: 1 }}>
-                            <div style={{ fontSize: "11.5px", fontWeight: 700, color: "#475569" }}>{entry.client || "—"}</div>
-                            <div style={{ fontSize: "14px", fontWeight: 700, color: "#0f172a", marginTop: "1px" }}>
+                            <div style={{ fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: 700, color: "#475569" }}>{entry.client || "—"}</div>
+                            <div style={{ fontSize: "var(--pma-text-md, 14px)", fontWeight: 700, color: "#0f172a", marginTop: "1px" }}>
                               {entry.displayJobName || entry.jobName || entry.seriesName || "—"}
                             </div>
                           </div>
-                          <span style={{ fontSize: "12px", fontWeight: 700, color: "#64748b", paddingTop: "2px", flexShrink: 0 }}>
+                          <span style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 700, color: "#64748b", paddingTop: "2px", flexShrink: 0 }}>
                             {isExpanded ? "▾" : "▸"}
                           </span>
                         </div>
 
                         <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
-                          <span style={{ fontSize: "10px", fontWeight: 700, padding: "2px 7px", borderRadius: "999px", background: typeBadge.bg, color: typeBadge.color, border: `1px solid ${typeBadge.border}` }}>
+                          <span style={{ fontSize: "var(--pma-text-2xs, 10px)", fontWeight: 700, padding: "2px 7px", borderRadius: "999px", background: typeBadge.bg, color: typeBadge.color, border: `1px solid ${typeBadge.border}` }}>
                             {typeBadge.label}
                           </span>
                           {isPipeline && (
-                            <span style={{ fontSize: "10px", fontWeight: 700, padding: "2px 7px", borderRadius: "999px", background: "#fff7ed", color: "#c2410c", border: "1px solid #fed7aa" }}>
+                            <span style={{ fontSize: "var(--pma-text-2xs, 10px)", fontWeight: 700, padding: "2px 7px", borderRadius: "999px", background: "#fff7ed", color: "#c2410c", border: "1px solid #fed7aa" }}>
                               Pipeline
                             </span>
                           )}
                           {isMatch && (
-                            <span style={{ fontSize: "10px", fontWeight: 700, padding: "2px 7px", borderRadius: "999px", background: "#dbeafe", color: "#1d4ed8", border: "1px solid #93c5fd" }}>
+                            <span style={{ fontSize: "var(--pma-text-2xs, 10px)", fontWeight: 700, padding: "2px 7px", borderRadius: "999px", background: "#dbeafe", color: "#1d4ed8", border: "1px solid #93c5fd" }}>
                               Potential match
                             </span>
                           )}
                           {isSeries && hasMatchingMonth && (
-                            <span style={{ fontSize: "10px", fontWeight: 700, padding: "2px 7px", borderRadius: "999px", background: "#f3e8ff", color: "#6b21a8", border: "1px solid #d8b4fe" }}>
+                            <span style={{ fontSize: "var(--pma-text-2xs, 10px)", fontWeight: 700, padding: "2px 7px", borderRadius: "999px", background: "#f3e8ff", color: "#6b21a8", border: "1px solid #d8b4fe" }}>
                               Includes matching month
                             </span>
                           )}
-                          <span style={{ fontSize: "11px", color: "#64748b" }}>{formatJobDatesCompact(entry)}</span>
+                          <span style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b" }}>{formatJobDatesCompact(entry)}</span>
                         </div>
 
                         <div
@@ -2215,36 +2215,36 @@ export function JobAssignmentWorkspace({
                         >
                           {!isInvoice && (
                             <div style={{ minWidth: 0 }}>
-                              <div style={{ fontSize: "10px", color: "#64748b", whiteSpace: "nowrap" }}>Revenue</div>
-                              <div style={{ fontSize: "11.5px", fontWeight: 700, color: "#0f172a", fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap" }}>
+                              <div style={{ fontSize: "var(--pma-text-2xs, 10px)", color: "#64748b", whiteSpace: "nowrap" }}>Revenue</div>
+                              <div style={{ fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: 700, color: "#0f172a", fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap" }}>
                                 {formatDeepMoney(revenueAmount, 0, currencySymbol, thousandsSeparator)}
-                                {isRecurringMonthly && <span style={{ fontSize: "9.5px", fontWeight: 500, color: "#64748b" }}>/mo</span>}
+                                {isRecurringMonthly && <span style={{ fontSize: "var(--pma-text-2xs, 9.5px)", fontWeight: 500, color: "#64748b" }}>/mo</span>}
                               </div>
                             </div>
                           )}
                           <div style={{ minWidth: 0 }}>
-                            <div style={{ fontSize: isInvoice ? "11px" : "10px", color: "#64748b", whiteSpace: "nowrap" }}>{isInvoice ? "Revenue" : "Budget"}</div>
-                            <div style={{ fontSize: isInvoice ? "12.5px" : "11.5px", fontWeight: 700, color: "#334155", fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap" }}>
+                            <div style={{ fontSize: isInvoice ? "var(--pma-text-xs, 11px)" : "var(--pma-text-2xs, 10px)", color: "#64748b", whiteSpace: "nowrap" }}>{isInvoice ? "Revenue" : "Budget"}</div>
+                            <div style={{ fontSize: isInvoice ? "var(--pma-text-base, 13px)" : "var(--pma-text-xs, 11.5px)", fontWeight: 700, color: "#334155", fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap" }}>
                               {formatDeepMoney(limitAmount, 0, currencySymbol, thousandsSeparator)}
-                              {isRecurringMonthly && <span style={{ fontSize: "9.5px", fontWeight: 500, color: "#64748b" }}>/mo</span>}
+                              {isRecurringMonthly && <span style={{ fontSize: "var(--pma-text-2xs, 9.5px)", fontWeight: 500, color: "#64748b" }}>/mo</span>}
                             </div>
                           </div>
                           <div style={{ minWidth: 0 }}>
-                            <div style={{ fontSize: isInvoice ? "11px" : "10px", color: "#64748b", whiteSpace: "nowrap" }}>{isInvoice ? "Invoiced" : "Assigned"}</div>
-                            <div style={{ fontSize: isInvoice ? "12.5px" : "11.5px", fontWeight: 700, color: "#475569", fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap" }}>
+                            <div style={{ fontSize: isInvoice ? "var(--pma-text-xs, 11px)" : "var(--pma-text-2xs, 10px)", color: "#64748b", whiteSpace: "nowrap" }}>{isInvoice ? "Invoiced" : "Assigned"}</div>
+                            <div style={{ fontSize: isInvoice ? "var(--pma-text-base, 13px)" : "var(--pma-text-xs, 11.5px)", fontWeight: 700, color: "#475569", fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap" }}>
                               {formatDeepMoney(committedAmount, 0, currencySymbol, thousandsSeparator)}
                             </div>
                             {isRecurringMonthly && focusMonthLabel && (
-                              <div style={{ fontSize: "9.5px", color: "#64748b", whiteSpace: "nowrap" }}>{focusMonthLabel}</div>
+                              <div style={{ fontSize: "var(--pma-text-2xs, 9.5px)", color: "#64748b", whiteSpace: "nowrap" }}>{focusMonthLabel}</div>
                             )}
                           </div>
                           <div style={{ minWidth: 0 }}>
-                            <div style={{ fontSize: isInvoice ? "11px" : "10px", color: "#64748b", whiteSpace: "nowrap" }}>{isInvoice ? "Remaining" : "Unassigned"}</div>
-                            <div style={{ fontSize: isInvoice ? "12.5px" : "11.5px", fontWeight: 700, color: remainingAmount > 0.005 ? "#0047AB" : "#64748b", fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap" }}>
+                            <div style={{ fontSize: isInvoice ? "var(--pma-text-xs, 11px)" : "var(--pma-text-2xs, 10px)", color: "#64748b", whiteSpace: "nowrap" }}>{isInvoice ? "Remaining" : "Unassigned"}</div>
+                            <div style={{ fontSize: isInvoice ? "var(--pma-text-base, 13px)" : "var(--pma-text-xs, 11.5px)", fontWeight: 700, color: remainingAmount > 0.005 ? "#0047AB" : "#64748b", fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap" }}>
                               {formatDeepMoney(remainingAmount, 0, currencySymbol, thousandsSeparator)}
                             </div>
                             {isRecurringMonthly && focusMonthLabel && (
-                              <div style={{ fontSize: "9.5px", color: "#64748b", whiteSpace: "nowrap" }}>{focusMonthLabel}</div>
+                              <div style={{ fontSize: "var(--pma-text-2xs, 9.5px)", color: "#64748b", whiteSpace: "nowrap" }}>{focusMonthLabel}</div>
                             )}
                           </div>
                         </div>
@@ -2256,7 +2256,7 @@ export function JobAssignmentWorkspace({
                               alignItems: "center",
                               justifyContent: "space-between",
                               gap: "8px",
-                              fontSize: "11.5px",
+                              fontSize: "var(--pma-text-xs, 11.5px)",
                               color: "#475569",
                               background: "#f8fafc",
                               border: "1px solid #f1f5f9",
@@ -2278,7 +2278,7 @@ export function JobAssignmentWorkspace({
                           <button
                             type="button"
                             onClick={() => toggleExpand(key)}
-                            style={{ width: "100%", minHeight: "40px", borderRadius: "8px", border: "1px solid #6b21a8", background: "#f5f3ff", color: "#6b21a8", fontSize: "13px", fontWeight: 700, cursor: "pointer" }}
+                            style={{ width: "100%", minHeight: "40px", borderRadius: "8px", border: "1px solid #6b21a8", background: "#f5f3ff", color: "#6b21a8", fontSize: "var(--pma-text-base, 13px)", fontWeight: 700, cursor: "pointer" }}
                           >
                             {isExpanded ? "Hide months" : `Choose month (${(entry.varSeriesMonths || []).length})`}
                           </button>
@@ -2303,7 +2303,7 @@ export function JobAssignmentWorkspace({
                                 border: normalizedItems.length === 0 ? "none" : "1.5px solid #0047AB",
                                 background: normalizedItems.length === 0 ? "#94a3b8" : isMatch ? "#0047AB" : "#ffffff",
                                 color: normalizedItems.length === 0 || isMatch ? "#ffffff" : "#0047AB",
-                                fontSize: "13px",
+                                fontSize: "var(--pma-text-base, 13px)",
                                 fontWeight: 700,
                                 cursor: saving || normalizedItems.length === 0 ? "not-allowed" : "pointer",
                                 display: "inline-flex",
@@ -2343,7 +2343,7 @@ export function JobAssignmentWorkspace({
                       gap: "10px",
                     }}
                   >
-                    <span style={{ fontSize: "12px", color: "#475569", fontWeight: 500 }}>
+                    <span style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#475569", fontWeight: 500 }}>
                       Can&apos;t find a matching job?
                     </span>
                     <button
@@ -2357,7 +2357,7 @@ export function JobAssignmentWorkspace({
                         border: "1px solid #0047AB",
                         background: "#ffffff",
                         color: "#0047AB",
-                        fontSize: "12px",
+                        fontSize: "var(--pma-text-sm, 12px)",
                         fontWeight: 700,
                         cursor: "pointer",
                         whiteSpace: "nowrap",
@@ -2371,7 +2371,7 @@ export function JobAssignmentWorkspace({
             ) : (
               /* Desktop expandable table */
               <div style={{ overflowX: "auto", width: "100%" }}>
-                <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12.5px", tableLayout: "fixed" }}>
+                <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "var(--pma-text-sm, 12.5px)", tableLayout: "fixed" }}>
                   <colgroup>
                     <col style={{ width: "32px" }} />
                     <col style={{ width: "14%" }} />
@@ -2387,25 +2387,25 @@ export function JobAssignmentWorkspace({
                   <thead>
                     <tr style={{ background: "#0047AB", color: "#ffffff", position: "sticky", top: 0, zIndex: 2 }}>
                       <th style={{ width: "30px", padding: "9px 6px 9px 12px" }} aria-label="Expand" />
-                      <th style={{ padding: "9px 10px", textAlign: "left", fontWeight: 700, fontSize: "11.5px", whiteSpace: "nowrap" }}>Client</th>
-                      <th style={{ padding: "9px 10px", textAlign: "left", fontWeight: 700, fontSize: "11.5px" }}>Job name</th>
-                      <th style={{ padding: "9px 8px", textAlign: "left", fontWeight: 700, fontSize: "11.5px", whiteSpace: "nowrap" }}>Dates</th>
-                      <th style={{ padding: "9px 8px", textAlign: "left", fontWeight: 700, fontSize: "11.5px", whiteSpace: "nowrap" }}>
+                      <th style={{ padding: "9px 10px", textAlign: "left", fontWeight: 700, fontSize: "var(--pma-text-xs, 11.5px)", whiteSpace: "nowrap" }}>Client</th>
+                      <th style={{ padding: "9px 10px", textAlign: "left", fontWeight: 700, fontSize: "var(--pma-text-xs, 11.5px)" }}>Job name</th>
+                      <th style={{ padding: "9px 8px", textAlign: "left", fontWeight: 700, fontSize: "var(--pma-text-xs, 11.5px)", whiteSpace: "nowrap" }}>Dates</th>
+                      <th style={{ padding: "9px 8px", textAlign: "left", fontWeight: 700, fontSize: "var(--pma-text-xs, 11.5px)", whiteSpace: "nowrap" }}>
                         {isInvoice ? "Existing invoices" : "Existing costs"}
                       </th>
                       {!isInvoice && (
-                        <th style={{ padding: "9px 8px", textAlign: "right", fontWeight: 700, fontSize: "11.5px", whiteSpace: "nowrap" }}>Revenue</th>
+                        <th style={{ padding: "9px 8px", textAlign: "right", fontWeight: 700, fontSize: "var(--pma-text-xs, 11.5px)", whiteSpace: "nowrap" }}>Revenue</th>
                       )}
-                      <th style={{ padding: "9px 8px", textAlign: "right", fontWeight: 700, fontSize: "11.5px", whiteSpace: "nowrap" }}>
+                      <th style={{ padding: "9px 8px", textAlign: "right", fontWeight: 700, fontSize: "var(--pma-text-xs, 11.5px)", whiteSpace: "nowrap" }}>
                         {isInvoice ? "Revenue" : "Direct costs"}
                       </th>
-                      <th style={{ padding: "9px 8px", textAlign: "right", fontWeight: 700, fontSize: "11.5px", whiteSpace: "nowrap" }}>
+                      <th style={{ padding: "9px 8px", textAlign: "right", fontWeight: 700, fontSize: "var(--pma-text-xs, 11.5px)", whiteSpace: "nowrap" }}>
                         {isInvoice ? "Invoiced" : "Assigned"}
                       </th>
-                      <th style={{ padding: "9px 8px", textAlign: "right", fontWeight: 700, fontSize: "11.5px", whiteSpace: "nowrap" }}>
+                      <th style={{ padding: "9px 8px", textAlign: "right", fontWeight: 700, fontSize: "var(--pma-text-xs, 11.5px)", whiteSpace: "nowrap" }}>
                         {isInvoice ? "Left to invoice" : "Unassigned"}
                       </th>
-                      <th style={{ padding: "9px 12px", textAlign: "right", fontWeight: 700, fontSize: "11.5px", whiteSpace: "nowrap" }}>Actions</th>
+                      <th style={{ padding: "9px 12px", textAlign: "right", fontWeight: 700, fontSize: "var(--pma-text-xs, 11.5px)", whiteSpace: "nowrap" }}>Actions</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -2426,7 +2426,7 @@ export function JobAssignmentWorkspace({
                               cursor: "pointer",
                             }}
                           >
-                            <td style={{ padding: "9px 4px 9px 12px", verticalAlign: "top", color: "#64748b", fontSize: "12px", userSelect: "none" }}>
+                            <td style={{ padding: "9px 4px 9px 12px", verticalAlign: "top", color: "#64748b", fontSize: "var(--pma-text-sm, 12px)", userSelect: "none" }}>
                               {isExpanded ? "▾" : "▸"}
                             </td>
                             <td style={{ padding: "9px 10px", fontWeight: 600, color: "#0f172a", verticalAlign: "top", whiteSpace: "nowrap", maxWidth: 0, overflow: "hidden", textOverflow: "ellipsis" }}>
@@ -2437,7 +2437,7 @@ export function JobAssignmentWorkspace({
                                 <span style={{ fontWeight: 600 }}>{entry.displayJobName || entry.jobName || entry.seriesName || "—"}</span>
                                 <span
                                   style={{
-                                    fontSize: "10px",
+                                    fontSize: "var(--pma-text-2xs, 10px)",
                                     fontWeight: 700,
                                     padding: "1px 6px",
                                     borderRadius: "999px",
@@ -2450,44 +2450,44 @@ export function JobAssignmentWorkspace({
                                   {typeBadge.label}
                                 </span>
                                 {isPipeline && (
-                                  <span style={{ fontSize: "10px", fontWeight: 700, padding: "1px 6px", borderRadius: "999px", background: "#fff7ed", color: "#c2410c", border: "1px solid #fed7aa", whiteSpace: "nowrap" }}>
+                                  <span style={{ fontSize: "var(--pma-text-2xs, 10px)", fontWeight: 700, padding: "1px 6px", borderRadius: "999px", background: "#fff7ed", color: "#c2410c", border: "1px solid #fed7aa", whiteSpace: "nowrap" }}>
                                     Pipeline
                                   </span>
                                 )}
                                 {isMatch && (
-                                  <span style={{ fontSize: "10px", fontWeight: 700, padding: "1px 6px", borderRadius: "999px", background: "#dbeafe", color: "#1d4ed8", border: "1px solid #93c5fd", whiteSpace: "nowrap" }}>
+                                  <span style={{ fontSize: "var(--pma-text-2xs, 10px)", fontWeight: 700, padding: "1px 6px", borderRadius: "999px", background: "#dbeafe", color: "#1d4ed8", border: "1px solid #93c5fd", whiteSpace: "nowrap" }}>
                                     Potential match
                                   </span>
                                 )}
                                 {isSeries && hasMatchingMonth && (
-                                  <span style={{ fontSize: "10px", fontWeight: 700, padding: "1px 6px", borderRadius: "999px", background: "#f3e8ff", color: "#6b21a8", border: "1px solid #d8b4fe", whiteSpace: "nowrap" }}>
+                                  <span style={{ fontSize: "var(--pma-text-2xs, 10px)", fontWeight: 700, padding: "1px 6px", borderRadius: "999px", background: "#f3e8ff", color: "#6b21a8", border: "1px solid #d8b4fe", whiteSpace: "nowrap" }}>
                                     Includes matching month
                                   </span>
                                 )}
                                 {entry.projectCode && entry.projectCode !== "-" && (
-                                  <span style={{ fontSize: "10.5px", fontWeight: 600, color: "#64748b", whiteSpace: "nowrap" }}>
+                                  <span style={{ fontSize: "var(--pma-text-2xs, 10.5px)", fontWeight: 600, color: "#64748b", whiteSpace: "nowrap" }}>
                                     {`[${entry.projectCode}]`}
                                   </span>
                                 )}
                                 {entry.isCompleted && (
-                                  <span style={{ fontSize: "10px", fontWeight: 600, padding: "1px 5px", borderRadius: "4px", background: "#f1f5f9", color: "#475569", whiteSpace: "nowrap" }}>
+                                  <span style={{ fontSize: "var(--pma-text-2xs, 10px)", fontWeight: 600, padding: "1px 5px", borderRadius: "4px", background: "#f1f5f9", color: "#475569", whiteSpace: "nowrap" }}>
                                     Completed
                                   </span>
                                 )}
                               </div>
                             </td>
-                            <td style={{ padding: "9px 8px", color: "#475569", whiteSpace: "nowrap", fontSize: "12px", verticalAlign: "top" }}>
+                            <td style={{ padding: "9px 8px", color: "#475569", whiteSpace: "nowrap", fontSize: "var(--pma-text-sm, 12px)", verticalAlign: "top" }}>
                               {formatJobDatesCompact(entry)}
                             </td>
                             <td style={{ padding: "9px 8px", verticalAlign: "top" }}>
                               {isSeries ? (
-                                <span style={{ fontSize: "11px", color: "#6b21a8", fontWeight: 600 }}>
+                                <span style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#6b21a8", fontWeight: 600 }}>
                                   {`${(entry.varSeriesMonths || []).length} monthly rows`}
                                 </span>
                               ) : slots.length === 0 ? (
-                                <span style={{ fontSize: "11px", color: "#94a3b8" }}>None</span>
+                                <span style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#94a3b8" }}>None</span>
                               ) : isExpanded ? (
-                                <span style={{ fontSize: "11px", color: "#64748b", fontWeight: 600 }}>
+                                <span style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b", fontWeight: 600 }}>
                                   {`${slots.length} ${isInvoice ? (slots.length === 1 ? "invoice" : "invoices") : (slots.length === 1 ? "cost" : "costs")}`}
                                 </span>
                               ) : (
@@ -2498,7 +2498,7 @@ export function JobAssignmentWorkspace({
                                       <span
                                         key={sIdx}
                                         style={{
-                                          fontSize: "10.5px",
+                                          fontSize: "var(--pma-text-2xs, 10.5px)",
                                           padding: "1px 6px",
                                           borderRadius: "4px",
                                           background: chip.isPh ? "#faf5ff" : "#f1f5f9",
@@ -2512,7 +2512,7 @@ export function JobAssignmentWorkspace({
                                     );
                                   })}
                                   {slots.length > 2 && (
-                                    <span style={{ fontSize: "10.5px", color: "#0047AB", fontWeight: 600, whiteSpace: "nowrap" }}>
+                                    <span style={{ fontSize: "var(--pma-text-2xs, 10.5px)", color: "#0047AB", fontWeight: 600, whiteSpace: "nowrap" }}>
                                       {`+${slots.length - 2} more`}
                                     </span>
                                   )}
@@ -2530,7 +2530,7 @@ export function JobAssignmentWorkspace({
                             <td style={{ padding: "9px 8px", textAlign: "right", color: "#475569", fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap", verticalAlign: "top" }}>
                               <div>{formatDeepMoney(committedAmount, 0, currencySymbol, thousandsSeparator)}</div>
                               {isRecurringMonthly && focusMonthLabel && (
-                                <div style={{ fontSize: "10px", fontWeight: 500, color: "#64748b", marginTop: "1px" }}>{focusMonthLabel}</div>
+                                <div style={{ fontSize: "var(--pma-text-2xs, 10px)", fontWeight: 500, color: "#64748b", marginTop: "1px" }}>{focusMonthLabel}</div>
                               )}
                             </td>
                             <td
@@ -2546,7 +2546,7 @@ export function JobAssignmentWorkspace({
                             >
                               <div>{formatDeepMoney(remainingAmount, 0, currencySymbol, thousandsSeparator)}</div>
                               {isRecurringMonthly && focusMonthLabel && (
-                                <div style={{ fontSize: "10px", fontWeight: 500, color: "#64748b", marginTop: "1px" }}>{focusMonthLabel}</div>
+                                <div style={{ fontSize: "var(--pma-text-2xs, 10px)", fontWeight: 500, color: "#64748b", marginTop: "1px" }}>{focusMonthLabel}</div>
                               )}
                             </td>
                             <td style={{ padding: "9px 12px", textAlign: "right", whiteSpace: "nowrap", verticalAlign: "top" }} onClick={(e) => e.stopPropagation()}>
@@ -2560,7 +2560,7 @@ export function JobAssignmentWorkspace({
                                     border: "1px solid #cbd5e1",
                                     background: "#ffffff",
                                     color: "#334155",
-                                    fontSize: "11px",
+                                    fontSize: "var(--pma-text-xs, 11px)",
                                     fontWeight: 600,
                                     cursor: "pointer",
                                   }}
@@ -2577,7 +2577,7 @@ export function JobAssignmentWorkspace({
                                       border: "1px solid #6b21a8",
                                       background: "#f5f3ff",
                                       color: "#6b21a8",
-                                      fontSize: "11px",
+                                      fontSize: "var(--pma-text-xs, 11px)",
                                       fontWeight: 700,
                                       cursor: "pointer",
                                     }}
@@ -2604,7 +2604,7 @@ export function JobAssignmentWorkspace({
                                         border: "1px solid #0047AB",
                                         background: isMatch && normalizedItems.length > 0 ? "#0047AB" : "#ffffff",
                                         color: isMatch && normalizedItems.length > 0 ? "#ffffff" : "#0047AB",
-                                        fontSize: "11.5px",
+                                        fontSize: "var(--pma-text-xs, 11.5px)",
                                         fontWeight: 700,
                                         cursor: saving || normalizedItems.length === 0 ? "not-allowed" : "pointer",
                                         display: "inline-flex",
@@ -2854,17 +2854,17 @@ export function JobAssignmentWorkspace({
             }}
           >
             <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", paddingBottom: "6px", borderBottom: "1px solid #e2e8f0" }}>
-              <span style={{ fontSize: "14px", fontWeight: 700, color: "#0f172a" }}>Job filters</span>
+              <span style={{ fontSize: "var(--pma-text-md, 14px)", fontWeight: 700, color: "#0f172a" }}>Job filters</span>
               <button
                 type="button"
                 aria-label="Close filters"
                 onClick={() => setMobileFiltersOpen(false)}
-                style={{ width: "30px", height: "30px", borderRadius: "6px", border: "1px solid #cbd5e1", background: "#ffffff", color: "#475569", fontSize: "14px", cursor: "pointer" }}
+                style={{ width: "30px", height: "30px", borderRadius: "6px", border: "1px solid #cbd5e1", background: "#ffffff", color: "#475569", fontSize: "var(--pma-text-md, 14px)", cursor: "pointer" }}
               >
                 ✕
               </button>
             </div>
-            <label style={{ display: "flex", alignItems: "center", gap: "10px", minHeight: "44px", fontSize: "13.5px", fontWeight: 600, color: "#1e293b", cursor: "pointer" }}>
+            <label style={{ display: "flex", alignItems: "center", gap: "10px", minHeight: "44px", fontSize: "var(--pma-text-base, 13.5px)", fontWeight: 600, color: "#1e293b", cursor: "pointer" }}>
               <input
                 type="checkbox"
                 checked={showZeroRemaining}
@@ -2875,7 +2875,7 @@ export function JobAssignmentWorkspace({
                 {`Show jobs with ${currencySymbol}0 remaining${!showZeroRemaining && hiddenZeroRemainingCount > 0 ? ` (${hiddenZeroRemainingCount})` : ""}`}
               </span>
             </label>
-            <label style={{ display: "flex", alignItems: "center", gap: "10px", minHeight: "44px", fontSize: "13.5px", fontWeight: 600, color: "#1e293b", cursor: "pointer" }}>
+            <label style={{ display: "flex", alignItems: "center", gap: "10px", minHeight: "44px", fontSize: "var(--pma-text-base, 13.5px)", fontWeight: 600, color: "#1e293b", cursor: "pointer" }}>
               <input
                 type="checkbox"
                 checked={showCompleted}
@@ -2885,7 +2885,7 @@ export function JobAssignmentWorkspace({
               <span>Show completed jobs</span>
             </label>
             {pipelineExists && (
-              <label style={{ display: "flex", alignItems: "center", gap: "10px", minHeight: "44px", fontSize: "13.5px", fontWeight: 600, color: "#1e293b", cursor: "pointer" }}>
+              <label style={{ display: "flex", alignItems: "center", gap: "10px", minHeight: "44px", fontSize: "var(--pma-text-base, 13.5px)", fontWeight: 600, color: "#1e293b", cursor: "pointer" }}>
                 <input
                   type="checkbox"
                   checked={searchPipeline}
@@ -2903,14 +2903,14 @@ export function JobAssignmentWorkspace({
                   setShowCompleted(false);
                   setSearchPipeline(false);
                 }}
-                style={{ minHeight: "40px", padding: "0 14px", borderRadius: "7px", border: "1px solid #cbd5e1", background: "#ffffff", color: "#475569", fontSize: "13px", fontWeight: 600, cursor: "pointer" }}
+                style={{ minHeight: "40px", padding: "0 14px", borderRadius: "7px", border: "1px solid #cbd5e1", background: "#ffffff", color: "#475569", fontSize: "var(--pma-text-base, 13px)", fontWeight: 600, cursor: "pointer" }}
               >
                 Reset
               </button>
               <button
                 type="button"
                 onClick={() => setMobileFiltersOpen(false)}
-                style={{ minHeight: "40px", padding: "0 20px", borderRadius: "7px", border: "none", background: "#0047AB", color: "#ffffff", fontSize: "13px", fontWeight: 700, cursor: "pointer" }}
+                style={{ minHeight: "40px", padding: "0 20px", borderRadius: "7px", border: "none", background: "#0047AB", color: "#ffffff", fontSize: "var(--pma-text-base, 13px)", fontWeight: 700, cursor: "pointer" }}
               >
                 Apply
               </button>
@@ -3018,10 +3018,10 @@ export default function OptionAJobAssignModal({
           }}
         >
           <div style={{ flex: "1 1 0%", minWidth: 0 }}>
-            <h3 style={{ margin: 0, fontSize: isMobile ? "15px" : "16px", fontWeight: 700 }}>
+            <h3 style={{ margin: 0, fontSize: "var(--pma-text-lg, 16px)", fontWeight: 700 }}>
               {`Assign ${itemList.length} ${itemList.length === 1 ? (isInvoice ? "invoice" : "bill") : isInvoice ? "invoices" : "bills"} to a job`}
             </h3>
-            <div style={{ fontSize: "12px", opacity: 0.9, marginTop: "2px", wordBreak: "break-word" }}>
+            <div style={{ fontSize: "var(--pma-text-sm, 12px)", opacity: 0.9, marginTop: "2px", wordBreak: "break-word" }}>
               {`Total net: ${formatDeepMoney(itemsNetTotal, 2, currencySymbol, thousandsSeparator)}`}
               {itemList.length === 1 && (() => {
                 const rawDate = isInvoice ? (itemList[0]?.sendDate || itemList[0]?.sentDate) : (itemList[0]?.recDate || itemList[0]?.txnDate);
@@ -3062,7 +3062,7 @@ export default function OptionAJobAssignModal({
               border: "none",
               borderRadius: "6px",
               color: "#ffffff",
-              fontSize: "16px",
+              fontSize: "var(--pma-text-lg, 16px)",
               width: isShortMobile ? "32px" : isMobile ? "40px" : "30px",
               height: isShortMobile ? "32px" : isMobile ? "40px" : "30px",
               display: "inline-flex",

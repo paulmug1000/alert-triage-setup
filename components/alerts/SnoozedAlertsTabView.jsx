@@ -476,7 +476,7 @@ export default function SnoozedAlertsTabView({
               style={{
                 flex: "1 1 220px",
                 minWidth: "180px",
-                fontSize: "13px",
+                fontSize: "var(--pma-text-input, 13px)",
                 padding: "6px 10px",
                 border: "1px solid #cbd5e1",
                 borderRadius: "6px",
@@ -497,7 +497,7 @@ export default function SnoozedAlertsTabView({
                     type="button"
                     onClick={() => setStatusFilter(opt.key)}
                     style={{
-                      fontSize: "12px",
+                      fontSize: "var(--pma-text-sm, 12px)",
                       fontWeight: active ? "700" : "500",
                       padding: "5px 10px",
                       borderRadius: "6px",
@@ -518,7 +518,7 @@ export default function SnoozedAlertsTabView({
                 value={clientFilter}
                 onChange={(e) => setClientFilter(e.target.value)}
                 style={{
-                  fontSize: "12.5px",
+                  fontSize: "var(--pma-text-sm, 12.5px)",
                   padding: "6px 10px",
                   border: "1px solid #cbd5e1",
                   borderRadius: "6px",
@@ -541,7 +541,7 @@ export default function SnoozedAlertsTabView({
                 value={typeFilter}
                 onChange={(e) => setTypeFilter(e.target.value)}
                 style={{
-                  fontSize: "12.5px",
+                  fontSize: "var(--pma-text-sm, 12.5px)",
                   padding: "6px 10px",
                   border: "1px solid #cbd5e1",
                   borderRadius: "6px",
@@ -567,7 +567,7 @@ export default function SnoozedAlertsTabView({
             onClick={() => void loadSnoozed(false)}
             style={{
               ...styles.buttonSecondary,
-              fontSize: "12.5px",
+              fontSize: "var(--pma-text-sm, 12.5px)",
               padding: "6px 12px",
               opacity: loading ? 0.6 : 1,
             }}
@@ -592,7 +592,7 @@ export default function SnoozedAlertsTabView({
               borderRadius: "6px",
             }}
           >
-            <label style={{ display: "inline-flex", alignItems: "center", gap: "8px", fontSize: "12.5px", color: "#334155", cursor: "pointer", fontWeight: "600" }}>
+            <label style={{ display: "inline-flex", alignItems: "center", gap: "8px", fontSize: "var(--pma-text-sm, 12.5px)", color: "#334155", cursor: "pointer", fontWeight: "600" }}>
               <input
                 type="checkbox"
                 checked={allFilteredSelected}
@@ -620,7 +620,7 @@ export default function SnoozedAlertsTabView({
                   onClick={() => setShowBulkDateModal(true)}
                   style={{
                     ...styles.buttonSecondary,
-                    fontSize: "12px",
+                    fontSize: "var(--pma-text-sm, 12px)",
                     padding: "5px 12px",
                     color: "#b45309",
                     borderColor: "#fcd34d",
@@ -640,7 +640,7 @@ export default function SnoozedAlertsTabView({
                     border: "none",
                     borderRadius: "6px",
                     padding: "5px 12px",
-                    fontSize: "12px",
+                    fontSize: "var(--pma-text-sm, 12px)",
                     fontWeight: "600",
                     cursor: bulkBusy ? "not-allowed" : "pointer",
                     opacity: bulkBusy ? 0.6 : 1,
@@ -656,7 +656,7 @@ export default function SnoozedAlertsTabView({
         {loading && items.length === 0 ? (
           <div style={{ textAlign: "center", padding: "40px 16px", color: "#64748b" }}>
             <Spinner size={24} color="#d97706" />
-            <div style={{ marginTop: "10px", fontSize: "13px" }}>Loading snoozed alerts...</div>
+            <div style={{ marginTop: "10px", fontSize: "var(--pma-text-base, 13px)" }}>Loading snoozed alerts...</div>
           </div>
         ) : filteredItems.length === 0 ? (
           <div
@@ -669,10 +669,10 @@ export default function SnoozedAlertsTabView({
               borderRadius: "8px",
             }}
           >
-            <div style={{ fontSize: "15px", fontWeight: "600", color: "#334155", marginBottom: "6px" }}>
+            <div style={{ fontSize: "var(--pma-text-lg, 15px)", fontWeight: "600", color: "#334155", marginBottom: "6px" }}>
               {items.length === 0 ? "No snoozed alerts" : "No snoozed alerts match these filters"}
             </div>
-            <div style={{ fontSize: "13px" }}>
+            <div style={{ fontSize: "var(--pma-text-base, 13px)" }}>
               {items.length === 0
                 ? "When you snooze an alert, it appears here so anyone assigned to the client can review, add notes, or unsnooze it."
                 : "Try clearing your search or changing the client or status filter."}
@@ -733,7 +733,7 @@ export default function SnoozedAlertsTabView({
                           {item.clientName && (
                             <span
                               style={{
-                                fontSize: "11px",
+                                fontSize: "var(--pma-text-xs, 11px)",
                                 fontWeight: "700",
                                 background: "#f1f5f9",
                                 color: "#1e293b",
@@ -748,7 +748,7 @@ export default function SnoozedAlertsTabView({
                           {item.readableType && (
                             <span
                               style={{
-                                fontSize: "11px",
+                                fontSize: "var(--pma-text-xs, 11px)",
                                 fontWeight: "600",
                                 background: "#eff6ff",
                                 color: "#1d4ed8",
@@ -763,7 +763,7 @@ export default function SnoozedAlertsTabView({
                           {priorityMeta && (
                             <span
                               style={{
-                                fontSize: "10.5px",
+                                fontSize: "var(--pma-text-2xs, 10.5px)",
                                 fontWeight: "700",
                                 background: priorityMeta.bg,
                                 color: priorityMeta.color,
@@ -778,7 +778,7 @@ export default function SnoozedAlertsTabView({
                           {isAdmin && item.isAdminOnly && (
                             <span
                               style={{
-                                fontSize: "10.5px",
+                                fontSize: "var(--pma-text-2xs, 10.5px)",
                                 fontWeight: "700",
                                 background: "#f1f5f9",
                                 color: "#64748b",
@@ -792,7 +792,7 @@ export default function SnoozedAlertsTabView({
                           )}
                           <span
                             style={{
-                              fontSize: "11px",
+                              fontSize: "var(--pma-text-xs, 11px)",
                               fontWeight: "600",
                               background: item.isDueNow ? "#fee2e2" : "#fef3c7",
                               color: item.isDueNow ? "#b91c1c" : "#92400e",
@@ -807,17 +807,17 @@ export default function SnoozedAlertsTabView({
                           </span>
                         </div>
 
-                        <div style={{ fontSize: "14px", fontWeight: "600", color: "#0f172a", wordBreak: "break-word" }}>
+                        <div style={{ fontSize: "var(--pma-text-md, 14px)", fontWeight: "600", color: "#0f172a", wordBreak: "break-word" }}>
                           {headline}
                         </div>
 
                         {detailText && detailText !== headline && (
-                          <div style={{ fontSize: "12.5px", color: "#475569", marginTop: "3px", lineHeight: "1.45", wordBreak: "break-word", whiteSpace: item.alertType === "retroactive_outgoings_update" ? "pre-line" : undefined }}>
+                          <div style={{ fontSize: "var(--pma-text-sm, 12.5px)", color: "#475569", marginTop: "3px", lineHeight: "1.45", wordBreak: "break-word", whiteSpace: item.alertType === "retroactive_outgoings_update" ? "pre-line" : undefined }}>
                             {detailText}
                           </div>
                         )}
 
-                        <div style={{ fontSize: "11.5px", color: "#64748b", marginTop: "5px" }}>
+                        <div style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#64748b", marginTop: "5px" }}>
                           Snoozed by {item.snoozedByName || "Team member"}
                           {item.snoozedAt ? ` · ${formatAlertNoteDate(item.snoozedAt)}` : ""}
                         </div>
@@ -831,7 +831,7 @@ export default function SnoozedAlertsTabView({
                         onClick={() => openAlertNotesModal?.(item, Boolean(item.isProactive), Boolean(item.isInfo))}
                         style={{
                           ...styles.buttonSecondary,
-                          fontSize: "12px",
+                          fontSize: "var(--pma-text-sm, 12px)",
                           padding: "5px 10px",
                           color: notes.length > 0 ? "#4338ca" : "#475569",
                           background: notes.length > 0 ? "#eef2ff" : "#ffffff",
@@ -850,7 +850,7 @@ export default function SnoozedAlertsTabView({
                             onClick={() => handleOpenChangeDate(item)}
                             style={{
                               ...styles.buttonSecondary,
-                              fontSize: "12px",
+                              fontSize: "var(--pma-text-sm, 12px)",
                               padding: "5px 10px",
                               color: "#b45309",
                               borderColor: "#fcd34d",
@@ -870,7 +870,7 @@ export default function SnoozedAlertsTabView({
                               border: "1px solid #cbd5e1",
                               borderRadius: "6px",
                               padding: "5px 12px",
-                              fontSize: "12px",
+                              fontSize: "var(--pma-text-sm, 12px)",
                               fontWeight: "600",
                               cursor: isUnsnoozing ? "not-allowed" : "pointer",
                               opacity: isUnsnoozing ? 0.6 : 1,
@@ -896,10 +896,10 @@ export default function SnoozedAlertsTabView({
                       }}
                     >
                       {latestNotes.map((n, idx) => (
-                        <div key={n.id || `${n.timestamp || idx}`} style={{ fontSize: "12px", color: "#312e81", lineHeight: "1.4" }}>
+                        <div key={n.id || `${n.timestamp || idx}`} style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#312e81", lineHeight: "1.4" }}>
                           <span style={{ fontWeight: "600" }}>{n.system ? "System" : (n.authorName || n.author || n.authorEmail || "Team")}</span>
                           {n.timestamp || n.createdAt ? (
-                            <span style={{ color: "#6366f1", fontSize: "11px" }}> · {formatAlertNoteDate(n.timestamp || n.createdAt)}</span>
+                            <span style={{ color: "#6366f1", fontSize: "var(--pma-text-xs, 11px)" }}> · {formatAlertNoteDate(n.timestamp || n.createdAt)}</span>
                           ) : null}
                           <span>: {cleanText(n.text)}</span>
                         </div>
@@ -913,7 +913,7 @@ export default function SnoozedAlertsTabView({
                             background: "none",
                             border: "none",
                             padding: 0,
-                            fontSize: "11.5px",
+                            fontSize: "var(--pma-text-xs, 11.5px)",
                             color: "#4338ca",
                             fontWeight: "600",
                             cursor: "pointer",
@@ -949,7 +949,7 @@ export default function SnoozedAlertsTabView({
               Choose a new wake date for the selected snoozed alerts and optionally append a shared note.
             </p>
             <div style={{ marginTop: "10px" }}>
-              <div style={{ fontSize: "13px", fontWeight: "600", color: "#334155", marginBottom: "8px" }}>
+              <div style={{ fontSize: "var(--pma-text-base, 13px)", fontWeight: "600", color: "#334155", marginBottom: "8px" }}>
                 Snooze until
               </div>
               <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center" }}>
@@ -958,13 +958,13 @@ export default function SnoozedAlertsTabView({
                   value={bulkSnoozeDate}
                   min={new Date().toISOString().split("T")[0]}
                   onChange={(e) => setBulkSnoozeDate(e.target.value)}
-                  style={{ width: "auto", fontSize: "13px", padding: "6px 8px", border: "1px solid #ddd", borderRadius: "4px" }}
+                  style={{ width: "auto", fontSize: "var(--pma-text-input, 13px)", padding: "6px 8px", border: "1px solid #ddd", borderRadius: "4px" }}
                 />
                 <input
                   type="time"
                   value={bulkSnoozeTime}
                   onChange={(e) => setBulkSnoozeTime(e.target.value)}
-                  style={{ fontSize: "13px", padding: "6px 8px", border: "1px solid #ddd", borderRadius: "4px", width: "105px" }}
+                  style={{ fontSize: "var(--pma-text-input, 13px)", padding: "6px 8px", border: "1px solid #ddd", borderRadius: "4px", width: "105px" }}
                 />
               </div>
             </div>
@@ -996,7 +996,7 @@ export default function SnoozedAlertsTabView({
                   borderRadius: "6px",
                   padding: "9px 18px",
                   fontWeight: "600",
-                  fontSize: "13px",
+                  fontSize: "var(--pma-text-base, 13px)",
                   cursor: bulkBusy || !bulkSnoozeDate ? "not-allowed" : "pointer",
                   opacity: bulkBusy || !bulkSnoozeDate ? 0.6 : 1,
                 }}

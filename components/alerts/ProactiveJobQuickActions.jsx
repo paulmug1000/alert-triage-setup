@@ -269,7 +269,7 @@ export default function ProactiveJobQuickActions({
                 gap: "6px",
               }}
             >
-              <div style={{ fontSize: "11px", color: "#334155", lineHeight: "1.45" }}>
+              <div style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#334155", lineHeight: "1.45" }}>
                 This invoice is an exact multiple of the monthly retainer fee ({multipleCount}×). If it legitimately covers multiple retainer months rather than extra ad-hoc work, ignore or dismiss this alert instead of splitting it.
               </div>
               <div>
@@ -279,7 +279,7 @@ export default function ProactiveJobQuickActions({
                   disabled={isBusy}
                   onClick={() => setSplitPanelExpanded(true)}
                   style={{
-                    fontSize: "11px", fontWeight: "500", padding: "3px 9px",
+                    fontSize: "var(--pma-text-xs, 11px)", fontWeight: "500", padding: "3px 9px",
                     backgroundColor: "#ffffff", color: "#334155", border: "1px solid #cbd5e1", borderRadius: "5px",
                     cursor: isBusy ? "wait" : "pointer",
                   }}
@@ -324,12 +324,12 @@ export default function ProactiveJobQuickActions({
               gap: "6px",
             }}
           >
-            <div style={{ fontSize: "11px", fontWeight: "600", color: "#1e3a8a" }}>
+            <div style={{ fontSize: "var(--pma-text-xs, 11px)", fontWeight: "600", color: "#1e3a8a" }}>
               Split extra to ad-hoc project
               {primaryInvoiceRef ? ` (${primaryInvoiceRef}: £${defaultRetainerKeep.toFixed(2)} retainer + £${defaultExtraAmt.toFixed(2)} extra)` : ""}
             </div>
             <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-              <label style={{ fontSize: "11px", color: "#334155", display: "inline-flex", alignItems: "center", gap: "4px" }}>
+              <label style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#334155", display: "inline-flex", alignItems: "center", gap: "4px" }}>
                 Project name:
                 <input
                   type="text"
@@ -337,22 +337,22 @@ export default function ProactiveJobQuickActions({
                   onChange={(e) => setSplitJobName(e.target.value)}
                   disabled={isBusy}
                   maxLength={120}
-                  style={{ fontSize: "11px", padding: "3px 6px", border: "1px solid #cbd5e1", borderRadius: "4px", width: "180px", backgroundColor: "#ffffff" }}
+                  style={{ fontSize: "var(--pma-text-sm, 11px)", padding: "3px 6px", border: "1px solid #cbd5e1", borderRadius: "4px", width: "180px", backgroundColor: "#ffffff" }}
                 />
               </label>
-              <label style={{ fontSize: "11px", color: "#334155", display: "inline-flex", alignItems: "center", gap: "4px" }}>
+              <label style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#334155", display: "inline-flex", alignItems: "center", gap: "4px" }}>
                 Month:
                 <input
                   type="month"
                   value={splitMonthYm}
                   onChange={(e) => setSplitMonthYm(e.target.value)}
                   disabled={isBusy}
-                  style={{ fontSize: "11px", padding: "2px 6px", border: "1px solid #cbd5e1", borderRadius: "4px", backgroundColor: "#ffffff" }}
+                  style={{ fontSize: "var(--pma-text-sm, 11px)", padding: "2px 6px", border: "1px solid #cbd5e1", borderRadius: "4px", backgroundColor: "#ffffff" }}
                 />
               </label>
             </div>
             {hasRetainerCommission && (
-              <label style={{ fontSize: "11px", color: "#334155", display: "inline-flex", alignItems: "center", gap: "5px", cursor: "pointer" }}>
+              <label style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#334155", display: "inline-flex", alignItems: "center", gap: "5px", cursor: "pointer" }}>
                 <input
                   type="checkbox"
                   checked={splitCopyCommission}
@@ -369,7 +369,7 @@ export default function ProactiveJobQuickActions({
                 disabled={isBusy}
                 onClick={handleSplitSubmit}
                 style={{
-                  fontSize: "11px", fontWeight: "600", padding: "4px 10px",
+                  fontSize: "var(--pma-text-xs, 11px)", fontWeight: "600", padding: "4px 10px",
                   backgroundColor: "#1d4ed8", color: "#ffffff", border: "1px solid #1e40af", borderRadius: "5px",
                   cursor: isBusy ? "wait" : "pointer", opacity: isBusy ? 0.7 : 1,
                 }}
@@ -385,7 +385,7 @@ export default function ProactiveJobQuickActions({
                   disabled={isBusy}
                   onClick={() => setSplitPanelExpanded(false)}
                   style={{
-                    fontSize: "11px", fontWeight: "500", padding: "4px 8px",
+                    fontSize: "var(--pma-text-xs, 11px)", fontWeight: "500", padding: "4px 8px",
                     backgroundColor: "transparent", color: "#475569", border: "none",
                     cursor: isBusy ? "wait" : "pointer", textDecoration: "underline",
                   }}
@@ -407,7 +407,7 @@ export default function ProactiveJobQuickActions({
               disabled={isBusy}
               onClick={() => submitAdjustment({ mode: "match_invoiced_revenue", includeRecharged: hasRechargedDiff })}
               style={{
-                fontSize: "11px", fontWeight: "600", padding: "4px 10px",
+                fontSize: "var(--pma-text-xs, 11px)", fontWeight: "600", padding: "4px 10px",
                 backgroundColor: "#2563eb", color: "#ffffff", border: "1px solid #1d4ed8", borderRadius: "5px",
                 cursor: isBusy ? "wait" : "pointer", opacity: isBusy ? 0.7 : 1,
               }}
@@ -430,7 +430,7 @@ export default function ProactiveJobQuickActions({
                   })
                 }
                 style={{
-                  fontSize: "11px", fontWeight: "600", padding: "4px 10px",
+                  fontSize: "var(--pma-text-xs, 11px)", fontWeight: "600", padding: "4px 10px",
                   backgroundColor: "#ffffff", color: "#1e40af", border: "1px solid #93c5fd", borderRadius: "5px",
                   cursor: isBusy ? "wait" : "pointer", opacity: isBusy ? 0.7 : 1,
                 }}
@@ -444,30 +444,30 @@ export default function ProactiveJobQuickActions({
             )}
           </div>
           <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
-            <span style={{ fontSize: "11px", color: "#475569", fontWeight: "500" }}>
+            <span style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#475569", fontWeight: "500" }}>
               {showRecharged ? "Custom fee revenue:" : "Custom revenue:"}
             </span>
             <div style={{ display: "inline-flex", alignItems: "center", border: "1px solid #cbd5e1", borderRadius: "5px", backgroundColor: "#ffffff", padding: "0 6px" }}>
-              <span style={{ fontSize: "11.5px", color: "#64748b", marginRight: "2px" }}>£</span>
+              <span style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#64748b", marginRight: "2px" }}>£</span>
               <input
                 type="number" step="0.01" min="0"
                 value={customRevenueInput}
                 onChange={(e) => setCustomRevenueInput(e.target.value)}
                 disabled={isBusy}
-                style={{ width: "80px", border: "none", outline: "none", fontSize: "11.5px", padding: "3px 2px", backgroundColor: "transparent" }}
+                style={{ width: "80px", border: "none", outline: "none", fontSize: "var(--pma-text-sm, 11.5px)", padding: "3px 2px", backgroundColor: "transparent" }}
               />
             </div>
             {showRecharged && (
               <>
-                <span style={{ fontSize: "11px", color: "#475569", fontWeight: "500" }}>Recharged:</span>
+                <span style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#475569", fontWeight: "500" }}>Recharged:</span>
                 <div style={{ display: "inline-flex", alignItems: "center", border: "1px solid #cbd5e1", borderRadius: "5px", backgroundColor: "#ffffff", padding: "0 6px" }}>
-                  <span style={{ fontSize: "11.5px", color: "#64748b", marginRight: "2px" }}>£</span>
+                  <span style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#64748b", marginRight: "2px" }}>£</span>
                   <input
                     type="number" step="0.01" min="0"
                     value={customRechargedInput}
                     onChange={(e) => setCustomRechargedInput(e.target.value)}
                     disabled={isBusy}
-                    style={{ width: "74px", border: "none", outline: "none", fontSize: "11.5px", padding: "3px 2px", backgroundColor: "transparent" }}
+                    style={{ width: "74px", border: "none", outline: "none", fontSize: "var(--pma-text-sm, 11.5px)", padding: "3px 2px", backgroundColor: "transparent" }}
                   />
                 </div>
               </>
@@ -482,7 +482,7 @@ export default function ProactiveJobQuickActions({
                 ...(showRecharged ? { newRechargedExpenses: customRechargedInput } : {}),
               })}
               style={{
-                fontSize: "11px", fontWeight: "600", padding: "4px 10px",
+                fontSize: "var(--pma-text-xs, 11px)", fontWeight: "600", padding: "4px 10px",
                 backgroundColor: "#0f766e", color: "#ffffff", border: "1px solid #115e59", borderRadius: "5px",
                 cursor: isBusy ? "wait" : "pointer", opacity: isBusy ? 0.7 : 1,
               }}
@@ -504,7 +504,7 @@ export default function ProactiveJobQuickActions({
                   disabled={isBusy}
                   onClick={() => submitAdjustment({ mode: "match_period_received_expenses" })}
                   style={{
-                    fontSize: "11px", fontWeight: "600", padding: "4px 10px",
+                    fontSize: "var(--pma-text-xs, 11px)", fontWeight: "600", padding: "4px 10px",
                     backgroundColor: "#2563eb", color: "#ffffff", border: "1px solid #1d4ed8", borderRadius: "5px",
                     cursor: isBusy ? "wait" : "pointer", opacity: isBusy ? 0.7 : 1,
                   }}
@@ -520,7 +520,7 @@ export default function ProactiveJobQuickActions({
                   disabled={isBusy}
                   onClick={() => submitAdjustment({ mode: "zero_period_direct_costs" })}
                   style={{
-                    fontSize: "11px", fontWeight: "600", padding: "4px 10px",
+                    fontSize: "var(--pma-text-xs, 11px)", fontWeight: "600", padding: "4px 10px",
                     backgroundColor: "#2563eb", color: "#ffffff", border: "1px solid #1d4ed8", borderRadius: "5px",
                     cursor: isBusy ? "wait" : "pointer", opacity: isBusy ? 0.7 : 1,
                   }}
@@ -536,7 +536,7 @@ export default function ProactiveJobQuickActions({
                 disabled={isBusy}
                 onClick={() => submitAdjustment({ mode: "match_received_expenses" })}
                 style={{
-                  fontSize: "11px", fontWeight: "500", padding: "4px 9px",
+                  fontSize: "var(--pma-text-xs, 11px)", fontWeight: "500", padding: "4px 9px",
                   backgroundColor: "#ffffff", color: "#334155", border: "1px solid #cbd5e1", borderRadius: "5px",
                   cursor: isBusy ? "wait" : "pointer", opacity: isBusy ? 0.7 : 1,
                 }}
@@ -547,15 +547,15 @@ export default function ProactiveJobQuickActions({
               </button>
             </div>
             <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
-              <span style={{ fontSize: "11px", color: "#475569", fontWeight: "500" }}>Custom {periodLabel} budget:</span>
+              <span style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#475569", fontWeight: "500" }}>Custom {periodLabel} budget:</span>
               <div style={{ display: "inline-flex", alignItems: "center", border: "1px solid #cbd5e1", borderRadius: "5px", backgroundColor: "#ffffff", padding: "0 6px" }}>
-                <span style={{ fontSize: "11.5px", color: "#64748b", marginRight: "2px" }}>£</span>
+                <span style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#64748b", marginRight: "2px" }}>£</span>
                 <input
                   type="number" step="0.01" min="0"
                   value={customDirectCostsInput}
                   onChange={(e) => setCustomDirectCostsInput(e.target.value)}
                   disabled={isBusy}
-                  style={{ width: "80px", border: "none", outline: "none", fontSize: "11.5px", padding: "3px 2px", backgroundColor: "transparent" }}
+                  style={{ width: "80px", border: "none", outline: "none", fontSize: "var(--pma-text-sm, 11.5px)", padding: "3px 2px", backgroundColor: "transparent" }}
                 />
               </div>
               <button
@@ -564,7 +564,7 @@ export default function ProactiveJobQuickActions({
                 disabled={isBusy}
                 onClick={() => submitAdjustment({ mode: "custom_period_direct_costs", newDirectCosts: customDirectCostsInput })}
                 style={{
-                  fontSize: "11px", fontWeight: "600", padding: "4px 10px",
+                  fontSize: "var(--pma-text-xs, 11px)", fontWeight: "600", padding: "4px 10px",
                   backgroundColor: "#0f766e", color: "#ffffff", border: "1px solid #115e59", borderRadius: "5px",
                   cursor: isBusy ? "wait" : "pointer", opacity: isBusy ? 0.7 : 1,
                 }}
@@ -584,7 +584,7 @@ export default function ProactiveJobQuickActions({
                   mode: alertType === "unreceived_expenses" ? "match_received_expenses" : "match_expenses_budget",
                 })}
                 style={{
-                  fontSize: "11px", fontWeight: "600", padding: "4px 10px",
+                  fontSize: "var(--pma-text-xs, 11px)", fontWeight: "600", padding: "4px 10px",
                   backgroundColor: "#2563eb", color: "#ffffff", border: "1px solid #1d4ed8", borderRadius: "5px",
                   cursor: isBusy ? "wait" : "pointer", opacity: isBusy ? 0.7 : 1,
                 }}
@@ -602,7 +602,7 @@ export default function ProactiveJobQuickActions({
                   disabled={isBusy}
                   onClick={() => submitAdjustment({ mode: "zero_direct_costs" })}
                   style={{
-                    fontSize: "11px", fontWeight: "500", padding: "4px 9px",
+                    fontSize: "var(--pma-text-xs, 11px)", fontWeight: "500", padding: "4px 9px",
                     backgroundColor: "#ffffff", color: "#334155", border: "1px solid #cbd5e1", borderRadius: "5px",
                     cursor: isBusy ? "wait" : "pointer", opacity: isBusy ? 0.7 : 1,
                   }}
@@ -612,15 +612,15 @@ export default function ProactiveJobQuickActions({
               )}
             </div>
             <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
-              <span style={{ fontSize: "11px", color: "#475569", fontWeight: "500" }}>Custom direct cost budget:</span>
+              <span style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#475569", fontWeight: "500" }}>Custom direct cost budget:</span>
               <div style={{ display: "inline-flex", alignItems: "center", border: "1px solid #cbd5e1", borderRadius: "5px", backgroundColor: "#ffffff", padding: "0 6px" }}>
-                <span style={{ fontSize: "11.5px", color: "#64748b", marginRight: "2px" }}>£</span>
+                <span style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#64748b", marginRight: "2px" }}>£</span>
                 <input
                   type="number" step="0.01" min="0"
                   value={customDirectCostsInput}
                   onChange={(e) => setCustomDirectCostsInput(e.target.value)}
                   disabled={isBusy}
-                  style={{ width: "80px", border: "none", outline: "none", fontSize: "11.5px", padding: "3px 2px", backgroundColor: "transparent" }}
+                  style={{ width: "80px", border: "none", outline: "none", fontSize: "var(--pma-text-sm, 11.5px)", padding: "3px 2px", backgroundColor: "transparent" }}
                 />
               </div>
               <button
@@ -629,7 +629,7 @@ export default function ProactiveJobQuickActions({
                 disabled={isBusy}
                 onClick={() => submitAdjustment({ mode: "custom_direct_costs", newDirectCosts: customDirectCostsInput })}
                 style={{
-                  fontSize: "11px", fontWeight: "600", padding: "4px 10px",
+                  fontSize: "var(--pma-text-xs, 11px)", fontWeight: "600", padding: "4px 10px",
                   backgroundColor: "#0f766e", color: "#ffffff", border: "1px solid #115e59", borderRadius: "5px",
                   cursor: isBusy ? "wait" : "pointer", opacity: isBusy ? 0.7 : 1,
                 }}
@@ -643,13 +643,13 @@ export default function ProactiveJobQuickActions({
 
       {alertType === "uninvoiced_new_job" && (
         <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
-          <span style={{ fontSize: "11px", color: "#475569", fontWeight: "500" }}>Push start date to:</span>
+          <span style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#475569", fontWeight: "500" }}>Push start date to:</span>
           <DateInput
             outputFormat="iso"
             value={pushStartDate}
             onChange={(e) => setPushStartDate(e.target.value)}
             disabled={isBusy}
-            style={{ width: "auto", fontSize: "11.5px", padding: "3px 7px", border: "1px solid #cbd5e1", borderRadius: "5px", backgroundColor: "#ffffff" }}
+            style={{ width: "auto", fontSize: "var(--pma-text-sm, 11.5px)", padding: "3px 7px", border: "1px solid #cbd5e1", borderRadius: "5px", backgroundColor: "#ffffff" }}
           />
           <button
             type="button"
@@ -657,7 +657,7 @@ export default function ProactiveJobQuickActions({
             disabled={isBusy || !pushStartDate}
             onClick={() => submitAdjustment({ mode: "push_start_date", newStartDate: pushStartDate })}
             style={{
-              fontSize: "11px", fontWeight: "600", padding: "4px 10px",
+              fontSize: "var(--pma-text-xs, 11px)", fontWeight: "600", padding: "4px 10px",
               backgroundColor: "#2563eb", color: "#ffffff", border: "1px solid #1d4ed8", borderRadius: "5px",
               cursor: isBusy ? "wait" : "pointer", opacity: isBusy || !pushStartDate ? 0.7 : 1,
             }}
@@ -668,7 +668,7 @@ export default function ProactiveJobQuickActions({
       )}
 
       {overridePrompt && (
-        <div style={{ marginTop: "2px", padding: "8px 10px", backgroundColor: "#fffbeb", border: "1px solid #fcd34d", borderRadius: "5px", fontSize: "11.5px", color: "#92400e", display: "flex", flexDirection: "column", gap: "6px" }}>
+        <div style={{ marginTop: "2px", padding: "8px 10px", backgroundColor: "#fffbeb", border: "1px solid #fcd34d", borderRadius: "5px", fontSize: "var(--pma-text-xs, 11.5px)", color: "#92400e", display: "flex", flexDirection: "column", gap: "6px" }}>
           <div>{overridePrompt.message}</div>
           <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
             {(overridePrompt.kind === "formula" || canCrmOverride) && (
@@ -676,7 +676,7 @@ export default function ProactiveJobQuickActions({
                 type="button"
                 disabled={isBusy}
                 onClick={handleRetryOverride}
-                style={{ fontSize: "11px", fontWeight: "600", padding: "4px 9px", backgroundColor: "#d97706", color: "#ffffff", border: "none", borderRadius: "4px", cursor: isBusy ? "wait" : "pointer" }}
+                style={{ fontSize: "var(--pma-text-xs, 11px)", fontWeight: "600", padding: "4px 9px", backgroundColor: "#d97706", color: "#ffffff", border: "none", borderRadius: "4px", cursor: isBusy ? "wait" : "pointer" }}
               >
                 {busyMode === "override" ? "Saving..." : overridePrompt.kind === "crm" ? "Confirm CRM override" : "Confirm overwrite"}
               </button>
@@ -685,7 +685,7 @@ export default function ProactiveJobQuickActions({
               type="button"
               disabled={isBusy}
               onClick={() => setOverridePrompt(null)}
-              style={{ fontSize: "11px", padding: "4px 9px", backgroundColor: "#ffffff", color: "#475569", border: "1px solid #cbd5e1", borderRadius: "4px", cursor: "pointer" }}
+              style={{ fontSize: "var(--pma-text-xs, 11px)", padding: "4px 9px", backgroundColor: "#ffffff", color: "#475569", border: "1px solid #cbd5e1", borderRadius: "4px", cursor: "pointer" }}
             >
               Cancel
             </button>
@@ -696,7 +696,7 @@ export default function ProactiveJobQuickActions({
       {statusMsg && (
         <div
           style={{
-            fontSize: "11.5px",
+            fontSize: "var(--pma-text-xs, 11.5px)",
             fontWeight: "600",
             padding: "5px 8px",
             borderRadius: "4px",

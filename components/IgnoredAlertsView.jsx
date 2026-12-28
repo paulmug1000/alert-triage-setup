@@ -92,7 +92,7 @@ export default function IgnoredAlertsView({
       <div style={styles.card}>
         {acceptError && <div style={styles.errorBanner}>{acceptError}</div>}
         {rehashSuccessMsg && (
-          <div style={{ padding: "10px 14px", marginBottom: "12px", borderRadius: "8px", background: "#f0fdf4", border: "1px solid #bbf7d0", color: "#166534", fontSize: "13px", fontWeight: 600 }}>
+          <div style={{ padding: "10px 14px", marginBottom: "12px", borderRadius: "8px", background: "#f0fdf4", border: "1px solid #bbf7d0", color: "#166534", fontSize: "var(--pma-text-base, 13px)", fontWeight: 600 }}>
             {rehashSuccessMsg}
           </div>
         )}
@@ -104,12 +104,12 @@ export default function IgnoredAlertsView({
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="Search by client, alert type, summary, or reason..."
-              style={{ flex: "1 1 220px", fontSize: "13px", padding: "7px 10px", border: "1px solid #cbd5e1", borderRadius: "6px", backgroundColor: "#ffffff" }}
+              style={{ flex: "1 1 220px", fontSize: "var(--pma-text-input, 13px)", padding: "7px 10px", border: "1px solid #cbd5e1", borderRadius: "6px", backgroundColor: "#ffffff" }}
             />
             <select
               value={clientFilter}
               onChange={(e) => setClientFilter(e.target.value)}
-              style={{ fontSize: "13px", padding: "7px 10px", border: "1px solid #cbd5e1", borderRadius: "6px", backgroundColor: "#ffffff", color: "#334155" }}
+              style={{ fontSize: "var(--pma-text-input, 13px)", padding: "7px 10px", border: "1px solid #cbd5e1", borderRadius: "6px", backgroundColor: "#ffffff", color: "#334155" }}
             >
               <option value="all">All clients ({clientOptions.length})</option>
               {clientOptions.map((c) => (
@@ -119,7 +119,7 @@ export default function IgnoredAlertsView({
             <select
               value={typeFilter}
               onChange={(e) => setTypeFilter(e.target.value)}
-              style={{ fontSize: "13px", padding: "7px 10px", border: "1px solid #cbd5e1", borderRadius: "6px", backgroundColor: "#ffffff", color: "#334155" }}
+              style={{ fontSize: "var(--pma-text-input, 13px)", padding: "7px 10px", border: "1px solid #cbd5e1", borderRadius: "6px", backgroundColor: "#ffffff", color: "#334155" }}
             >
               <option value="all">All alert types</option>
               {typeOptions.map(([k, label]) => (
@@ -130,7 +130,7 @@ export default function IgnoredAlertsView({
               type="button"
               onClick={() => setOnlyReviewDue((v) => !v)}
               style={{
-                fontSize: "12px",
+                fontSize: "var(--pma-text-sm, 12px)",
                 fontWeight: "600",
                 padding: "6px 11px",
                 borderRadius: "999px",
@@ -151,7 +151,7 @@ export default function IgnoredAlertsView({
                   setTypeFilter("all");
                   setOnlyReviewDue(false);
                 }}
-                style={{ fontSize: "12px", background: "none", border: "none", color: "#0066cc", cursor: "pointer", fontWeight: "600" }}
+                style={{ fontSize: "var(--pma-text-sm, 12px)", background: "none", border: "none", color: "#0066cc", cursor: "pointer", fontWeight: "600" }}
               >
                 Clear filters
               </button>
@@ -176,7 +176,7 @@ export default function IgnoredAlertsView({
             No ignored alerts yet.
           </div>
         ) : filteredAlerts.length === 0 ? (
-          <div style={{ textAlign: "center", padding: "24px", color: "#64748b", fontSize: "13px" }}>
+          <div style={{ textAlign: "center", padding: "24px", color: "#64748b", fontSize: "var(--pma-text-base, 13px)" }}>
             No ignored alerts match your current filters.
           </div>
         ) : (
@@ -202,12 +202,12 @@ export default function IgnoredAlertsView({
                       {badge}
                 <div style={{ flex: 1 }}>
                   <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap", marginBottom: "4px" }}>
-                    <span style={{ fontSize: "11px", fontWeight: "600", padding: "2px 8px", borderRadius: "999px", background: "#eff6ff", color: "#1d4ed8", border: "1px solid #bfdbfe" }}>
+                    <span style={{ fontSize: "var(--pma-text-xs, 11px)", fontWeight: "600", padding: "2px 8px", borderRadius: "999px", background: "#eff6ff", color: "#1d4ed8", border: "1px solid #bfdbfe" }}>
                       {getReadableType(a)}
                     </span>
                     {a.status === "superseded" && (
                       <span style={{
-                        fontSize: "11px",
+                        fontSize: "var(--pma-text-xs, 11px)",
                         fontWeight: "600",
                         padding: "2px 8px",
                         borderRadius: "999px",
@@ -220,7 +220,7 @@ export default function IgnoredAlertsView({
                     )}
                     {a.reviewAfterDate && (
                       <span style={{
-                        fontSize: "11px",
+                        fontSize: "var(--pma-text-xs, 11px)",
                         fontWeight: "600",
                         padding: "2px 8px",
                         borderRadius: "999px",
@@ -232,7 +232,7 @@ export default function IgnoredAlertsView({
                       </span>
                     )}
                   </div>
-                  <div style={{ fontWeight: "600", fontSize: "14px", color: "#1a1a1a" }}>
+                  <div style={{ fontWeight: "600", fontSize: "var(--pma-text-md, 14px)", color: "#1a1a1a" }}>
                     {a.alertSummary || "(no summary)"}
                   </div>
                   <div style={styles.ignoredAlertMeta}>
@@ -240,7 +240,7 @@ export default function IgnoredAlertsView({
                     {a.ignoredBy ? ` by ${a.ignoredBy}` : ""}
                   </div>
                   {a.ignoreReason && (
-                    <div style={{ fontSize: "12px", color: "#64748b", marginTop: "4px", fontStyle: "italic" }}>
+                    <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748b", marginTop: "4px", fontStyle: "italic" }}>
                       Reason: {a.ignoreReason}
                     </div>
                   )}
@@ -302,7 +302,7 @@ export default function IgnoredAlertsView({
               } catch (e) { setAcceptError(`Error: ${e.message}`); }
               finally { setIsFixingHashes(false); }
             }}
-            style={{ ...styles.buttonSecondary, fontSize: "13px", display: "inline-flex", alignItems: "center", gap: "6px", opacity: isFixingHashes ? 0.7 : 1 }}
+            style={{ ...styles.buttonSecondary, fontSize: "var(--pma-text-base, 13px)", display: "inline-flex", alignItems: "center", gap: "6px", opacity: isFixingHashes ? 0.7 : 1 }}
             title="Fix ignored alerts that reappeared after a system update"
           >
             {isFixingHashes ? <><Spinner size={12} /> Fixing hashes...</> : "Fix stale hashes"}

@@ -15,11 +15,11 @@ const appRoot = fs.existsSync(path.join(process.cwd(), "components"))
   : path.join(process.cwd(), "pulse-management-system");
 const readRel = (rel) => readModuleFamilySource(appRoot, rel);
 
-test("Cat188.1: SYSTEM_VERSION bumped to >= 3.151", () => {
+test("Cat188.1: SYSTEM_VERSION bumped to >= 3.154", () => {
   assert.match(SYSTEM_VERSION, /^\d+\.\d{3}$/);
   assert.ok(
-    Number.parseFloat(SYSTEM_VERSION) >= 3.151,
-    `Expected SYSTEM_VERSION >= 3.151, got ${SYSTEM_VERSION}`
+    Number.parseFloat(SYSTEM_VERSION) >= 3.154,
+    `Expected SYSTEM_VERSION >= 3.154, got ${SYSTEM_VERSION}`
   );
 });
 
@@ -699,5 +699,74 @@ test("Cat188.11: Assign modals deduplicate descriptions & expanded job drawers, 
     for (const tok of forbiddenTokens) {
       assert.equal(src.includes(tok), false, `${label} must not contain forbidden token ${tok}`);
     }
+  }
+});
+
+test("Cat188.12: Tier 1 PMA mobile portrait typography tokens, proportional Pulse logo scaling, and non-16px inputs", () => {
+  const appSrc = readRel("pages/_app.jsx");
+  assert.ok(
+    appSrc.includes("--pma-text-2xs: 10px;") &&
+      appSrc.includes("--pma-text-xs: 11px;") &&
+      appSrc.includes("--pma-text-sm: 12px;") &&
+      appSrc.includes("--pma-text-input: 13px;") &&
+      appSrc.includes("--pma-text-base: 13px;") &&
+      appSrc.includes("--pma-text-md: 14px;") &&
+      appSrc.includes("--pma-text-lg: 16px;") &&
+      appSrc.includes("--pma-text-xl: 18px;") &&
+      appSrc.includes("--pma-text-title: 20px;"),
+    "pages/_app.jsx must define full desktop --pma-text-* token scale"
+  );
+  const mobileBlockMatch = appSrc.match(/@media\s*\(max-width:\s*768px\)\s*\{\s*:root\s*\{([\s\S]*?)\}/);
+  assert.ok(mobileBlockMatch, "pages/_app.jsx must define @media (max-width: 768px) :root typography token overrides");
+  assert.ok(
+    mobileBlockMatch[1].includes("--pma-text-2xs: 11px;") &&
+      mobileBlockMatch[1].includes("--pma-text-xs: 12px;") &&
+      mobileBlockMatch[1].includes("--pma-text-sm: 13px;") &&
+      mobileBlockMatch[1].includes("--pma-text-input: 13.5px;") &&
+      mobileBlockMatch[1].includes("--pma-text-base: 14px;") &&
+      !mobileBlockMatch[1].includes("16px"),
+    "Mobile portrait tokens must retire sub-11px and keep --pma-text-input <= 13.5px (never 16px)"
+  );
+  assert.ok(
+    /@media\s*\(orientation:\s*landscape\)\s*and\s*\(max-height:\s*520px\)\s*and\s*\(min-width:\s*560px\)\s*\{\s*:root\s*\{[\s\S]*?--pma-text-base:\s*13px;/.test(appSrc),
+    "pages/_app.jsx must reset --pma-text-* tokens on true phone landscape (min-width: 560px)"
+  );
+
+  const navSrc = readRel("components/NavShell.jsx");
+  assert.ok(
+    /@media\s*\(max-width:\s*600px\)\s*\{[\s\S]*?\.pma-topbar-brand-logo\s*\{\s*height:\s*26px;\s*\}[\s\S]*?\.pma-topbar-title\s*\{[\s\S]*?font-size:\s*18px;/.test(navSrc),
+    "NavShell must scale .pma-topbar-brand-logo to 26px proportionally alongside 18px .pma-topbar-title on <= 600px"
+  );
+  assert.ok(
+    /@media\s*\(max-width:\s*360px\)\s*\{[\s\S]*?\.pma-topbar-brand-logo\s*\{\s*height:\s*22px;\s*\}[\s\S]*?\.pma-topbar-title\s*\{\s*font-size:\s*15px;/.test(navSrc),
+    "NavShell must keep proportional 22px logo / 15px title on <= 360px"
+  );
+  assert.ok(
+    navSrc.includes('fontSize: "var(--pma-text-md, 14px)"') &&
+      navSrc.includes('fontSize: "var(--pma-text-base, 13px)"') &&
+      navSrc.includes('fontSize: "var(--pma-text-sm, 12px)"'),
+    "NavShell must use var(--pma-text-*) tokens for nav items, dropdowns, and controls"
+  );
+
+  const tier1Files = [
+    "utils/styles.js",
+    "components/HomeView.jsx",
+    "components/ClientNotesView.jsx",
+    "components/ClientSelectionView.jsx",
+    "components/AlertSelectionView.jsx",
+    "components/alerts/AlertSelectionSurfaceSection.jsx",
+    "components/NonAdminAlertListView.jsx",
+    "components/TriageAnalysisView.jsx",
+    "components/inbox/UnassignedItemsModal.jsx",
+    "components/inbox/OptionAJobAssignModal.jsx",
+    "components/inbox/MonthlyContractorCostsGrid.jsx",
+  ];
+  const rawSub11Re = /fontSize:\s*["'](?:8\.5|9|9\.5|10|10\.5)px["']/;
+  const input16Re = /<(input|select|textarea|DeferredSearchInput|DateInput)\b[^>]*?(?:fontSize:\s*["']?[^"',}]*16px|font-size:\s*16px)/i;
+  for (const rel of tier1Files) {
+    const src = readRel(rel);
+    assert.ok(src.includes("var(--pma-text-"), `${rel} must use var(--pma-text-*) typography tokens`);
+    assert.equal(rawSub11Re.test(src), false, `${rel} must not contain raw inline sub-11px fontSize literals`);
+    assert.equal(input16Re.test(src), false, `${rel} must never set 16px font-size on inputs/selects/textareas`);
   }
 });

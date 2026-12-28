@@ -52,7 +52,7 @@ export default function AlertsTopTabBar({
               background: "transparent",
               color: isActive ? "#1976d2" : "#64748b",
               fontWeight: isActive ? "700" : "500",
-              fontSize: "13.5px",
+              fontSize: "var(--pma-text-base, 13.5px)",
               cursor: "pointer",
               display: "inline-flex",
               alignItems: "center",
@@ -66,7 +66,7 @@ export default function AlertsTopTabBar({
             {showCount && (
               <span
                 style={{
-                  fontSize: "11px",
+                  fontSize: "var(--pma-text-xs, 11px)",
                   fontWeight: "700",
                   padding: "1px 7px",
                   borderRadius: "10px",

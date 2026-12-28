@@ -125,7 +125,7 @@ export function UnassignedAssignButton({
         border: "1.5px solid #f59e0b",
         background: "#fffbeb",
         color: "#92400e",
-        fontSize: "12.5px",
+        fontSize: "var(--pma-text-sm, 12.5px)",
         fontWeight: 700,
         cursor: "pointer",
         whiteSpace: "nowrap",
@@ -146,7 +146,7 @@ export function UnassignedAssignButton({
       />
       <span>{label}</span>
       {typeof netTotal === "number" && Number.isFinite(netTotal) && (
-        <span style={{ fontWeight: 600, opacity: 0.85, fontSize: "12px" }}>
+        <span style={{ fontWeight: 600, opacity: 0.85, fontSize: "var(--pma-text-sm, 12px)" }}>
           ({formatDeepMoney(netTotal, 0, currencySymbol, thousandsSeparator)})
         </span>
       )}
@@ -760,7 +760,7 @@ export default function UnassignedItemsModal({
             padding: forMobileStep ? "8px 10px" : "6px 10px",
             borderRadius: "6px",
             border: "1px solid #cbd5e1",
-            fontSize: "12.5px",
+            fontSize: "var(--pma-text-sm, 12.5px)",
             background: "#ffffff",
           }}
         />
@@ -775,7 +775,7 @@ export default function UnassignedItemsModal({
                 border: "1px solid #cbd5e1",
                 background: "#f8fafc",
                 color: "#334155",
-                fontSize: "12px",
+                fontSize: "var(--pma-text-sm, 12px)",
                 fontWeight: 600,
                 cursor: "pointer",
                 whiteSpace: "nowrap",
@@ -793,7 +793,7 @@ export default function UnassignedItemsModal({
                   border: "1px solid #cbd5e1",
                   background: "#ffffff",
                   color: "#0047AB",
-                  fontSize: "12px",
+                  fontSize: "var(--pma-text-sm, 12px)",
                   fontWeight: 600,
                   cursor: "pointer",
                 }}
@@ -816,7 +816,7 @@ export default function UnassignedItemsModal({
           }}
         >
           {filteredItems.length === 0 ? (
-            <div style={{ padding: "24px 12px", textAlign: "center", color: "#64748b", fontSize: "13px" }}>
+            <div style={{ padding: "24px 12px", textAlign: "center", color: "#64748b", fontSize: "var(--pma-text-base, 13px)" }}>
               No unassigned items match your search.
             </div>
           ) : (
@@ -887,22 +887,22 @@ export default function UnassignedItemsModal({
                           />
                         )}
                         <div style={{ minWidth: 0 }}>
-                          <div style={{ fontSize: "12.5px", fontWeight: 700, color: "#0f172a", display: "flex", alignItems: "center", gap: "5px", flexWrap: "wrap" }}>
+                          <div style={{ fontSize: "var(--pma-text-sm, 12.5px)", fontWeight: 700, color: "#0f172a", display: "flex", alignItems: "center", gap: "5px", flexWrap: "wrap" }}>
                             <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: forMobileStep ? "normal" : "nowrap" }}>{party}</span>
                             {isCredit && (
-                              <span style={{ fontSize: "9.5px", fontWeight: 700, padding: "1px 4px", borderRadius: "4px", background: "#fef2f2", color: "#b91c1c", border: "1px solid #fecaca" }}>
+                              <span style={{ fontSize: "var(--pma-text-2xs, 9.5px)", fontWeight: 700, padding: "1px 4px", borderRadius: "4px", background: "#fef2f2", color: "#b91c1c", border: "1px solid #fecaca" }}>
                                 Credit
                               </span>
                             )}
                           </div>
-                          <div style={{ fontSize: "11px", color: "#64748b", marginTop: "1px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: forMobileStep ? "normal" : "nowrap" }}>
+                          <div style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b", marginTop: "1px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: forMobileStep ? "normal" : "nowrap" }}>
                             {displayDate}
                             {refLine ? ` · ${refLine}` : ""}
                           </div>
                         </div>
                       </div>
                       <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: "1px", flexShrink: 0 }}>
-                        <div style={{ fontSize: "13px", fontWeight: 800, color: isCredit ? "#b91c1c" : "#0f172a", fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap" }}>
+                        <div style={{ fontSize: "var(--pma-text-base, 13px)", fontWeight: 800, color: isCredit ? "#b91c1c" : "#0f172a", fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap" }}>
                           {formatDeepMoney(netVal, 2, currencySymbol, thousandsSeparator)}
                         </div>
                         {typeof onOpenItemDetails === "function" && !isMobilePortrait && (
@@ -912,7 +912,7 @@ export default function UnassignedItemsModal({
                               e.stopPropagation();
                               onOpenItemDetails(it);
                             }}
-                            style={{ background: "none", border: "none", padding: 0, color: "#64748b", fontSize: "10.5px", fontWeight: 600, cursor: "pointer", textDecoration: "underline", lineHeight: 1.2 }}
+                            style={{ background: "none", border: "none", padding: 0, color: "#64748b", fontSize: "var(--pma-text-2xs, 10.5px)", fontWeight: 600, cursor: "pointer", textDecoration: "underline", lineHeight: 1.2 }}
                           >
                             Details
                           </button>
@@ -923,7 +923,7 @@ export default function UnassignedItemsModal({
                     {showDescLine && (
                       <div
                         style={{
-                          fontSize: "11px",
+                          fontSize: "var(--pma-text-xs, 11px)",
                           color: "#475569",
                           lineHeight: 1.3,
                           ...(forMobileStep
@@ -951,7 +951,7 @@ export default function UnassignedItemsModal({
                               border: "1px solid #93c5fd",
                               background: "#eff6ff",
                               color: "#1d4ed8",
-                              fontSize: "10.5px",
+                              fontSize: "var(--pma-text-2xs, 10.5px)",
                               fontWeight: 700,
                               cursor: "pointer",
                               maxWidth: "100%",
@@ -976,7 +976,7 @@ export default function UnassignedItemsModal({
                               border: "1px solid #93c5fd",
                               background: "#eff6ff",
                               color: "#1d4ed8",
-                              fontSize: "10.5px",
+                              fontSize: "var(--pma-text-2xs, 10.5px)",
                               fontWeight: 700,
                               cursor: "pointer",
                               maxWidth: "100%",
@@ -1009,7 +1009,7 @@ export default function UnassignedItemsModal({
                             <button
                               type="button"
                               onClick={() => onOpenItemDetails(it)}
-                              style={{ background: "none", border: "none", padding: "6px 2px", color: "#475569", fontSize: "12px", fontWeight: 600, cursor: "pointer", textDecoration: "underline" }}
+                              style={{ background: "none", border: "none", padding: "6px 2px", color: "#475569", fontSize: "var(--pma-text-sm, 12px)", fontWeight: 600, cursor: "pointer", textDecoration: "underline" }}
                             >
                               Details
                             </button>
@@ -1017,7 +1017,7 @@ export default function UnassignedItemsModal({
                           <button
                             type="button"
                             onClick={openCardForAssign}
-                            style={{ minHeight: "36px", padding: "0 14px", borderRadius: "7px", border: "1px solid #0047AB", background: "#eff6ff", color: "#0047AB", fontSize: "12px", fontWeight: 700, cursor: "pointer" }}
+                            style={{ minHeight: "36px", padding: "0 14px", borderRadius: "7px", border: "1px solid #0047AB", background: "#eff6ff", color: "#0047AB", fontSize: "var(--pma-text-sm, 12px)", fontWeight: 700, cursor: "pointer" }}
                           >
                             Assign →
                           </button>
@@ -1032,7 +1032,7 @@ export default function UnassignedItemsModal({
                                 setContractorDestMode("monthly");
                                 setMobileStep("destination");
                               }}
-                              style={{ flex: "1 1 140px", minHeight: "44px", borderRadius: "8px", border: "1px solid #0047AB", background: "#eff6ff", color: "#0047AB", fontSize: "12px", fontWeight: 700, cursor: "pointer" }}
+                              style={{ flex: "1 1 140px", minHeight: "44px", borderRadius: "8px", border: "1px solid #0047AB", background: "#eff6ff", color: "#0047AB", fontSize: "var(--pma-text-sm, 12px)", fontWeight: 700, cursor: "pointer" }}
                             >
                               Assign to monthly contractor
                             </button>
@@ -1044,7 +1044,7 @@ export default function UnassignedItemsModal({
                               if (isContractors) setContractorDestMode("job");
                               setMobileStep("destination");
                             }}
-                            style={{ flex: "1 1 120px", minHeight: "44px", borderRadius: "8px", border: "1px solid #cbd5e1", background: "#ffffff", color: "#0f172a", fontSize: "12px", fontWeight: 700, cursor: "pointer" }}
+                            style={{ flex: "1 1 120px", minHeight: "44px", borderRadius: "8px", border: "1px solid #cbd5e1", background: "#ffffff", color: "#0f172a", fontSize: "var(--pma-text-sm, 12px)", fontWeight: 700, cursor: "pointer" }}
                           >
                             Assign to a job
                           </button>
@@ -1113,33 +1113,33 @@ export default function UnassignedItemsModal({
           }}
         >
           {selectedItems.length === 0 ? (
-            <span style={{ fontSize: "12.5px", color: "#475569", fontWeight: 600 }}>
+            <span style={{ fontSize: "var(--pma-text-sm, 12.5px)", color: "#475569", fontWeight: 600 }}>
               {`Select ${isInvoice ? "an invoice" : domain === "passthrough" ? "a pass-through cost" : "a bill"} above to assign.`}
             </span>
           ) : selectedItems.length === 1 && primarySelected ? (
             <>
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: "8px", minWidth: 0 }}>
                 <div style={{ minWidth: 0, flex: 1, display: "flex", alignItems: "baseline", gap: "6px", flexWrap: "wrap" }}>
-                  <span style={{ fontSize: "13px", fontWeight: 700, color: "#0f172a" }}>{primaryParty}</span>
+                  <span style={{ fontSize: "var(--pma-text-base, 13px)", fontWeight: 700, color: "#0f172a" }}>{primaryParty}</span>
                   {(primarySelected.displayRef || primarySelected.invoiceNo || primarySelected.reference) && (
-                    <span style={{ fontSize: "12px", color: "#334155", fontWeight: 600 }}>
+                    <span style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#334155", fontWeight: 600 }}>
                       {isInvoice
                         ? `#${String(primarySelected.displayRef || primarySelected.invoiceNo).replace(/^#/, "")}`
                         : primarySelected.reference}
                     </span>
                   )}
                 </div>
-                <span style={{ fontSize: "13.5px", fontWeight: 800, color: "#0047AB", fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap", flexShrink: 0 }}>
+                <span style={{ fontSize: "var(--pma-text-base, 13.5px)", fontWeight: 800, color: "#0047AB", fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap", flexShrink: 0 }}>
                   {formatDeepMoney(selectedTotalNet, 2, currencySymbol, thousandsSeparator)}
                 </span>
               </div>
 
-              <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap", fontSize: "11.5px", color: "#475569" }}>
+              <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap", fontSize: "var(--pma-text-xs, 11.5px)", color: "#475569" }}>
                 {primaryDateFmt && <span>{`${isInvoice ? "Sent" : "Rec"} ${primaryDateFmt}`}</span>}
                 {dueFmt && <span>{`Due ${dueFmt}`}</span>}
                 {paidFmt && <span style={{ color: "#166534", fontWeight: 600 }}>{`Paid ${paidFmt}`}</span>}
                 {primarySelected.status && (
-                  <span style={{ fontSize: "10.5px", fontWeight: 700, padding: "1px 6px", borderRadius: "999px", background: "#ffffff", color: "#1e3a8a", border: "1px solid #bfdbfe" }}>
+                  <span style={{ fontSize: "var(--pma-text-2xs, 10.5px)", fontWeight: 700, padding: "1px 6px", borderRadius: "999px", background: "#ffffff", color: "#1e3a8a", border: "1px solid #bfdbfe" }}>
                     {primarySelected.status}
                   </span>
                 )}
@@ -1147,7 +1147,7 @@ export default function UnassignedItemsModal({
                   <button
                     type="button"
                     onClick={() => onOpenItemDetails(primarySelected)}
-                    style={{ marginLeft: "auto", background: "none", border: "none", padding: 0, color: "#0047AB", fontSize: "11.5px", fontWeight: 700, cursor: "pointer", textDecoration: "underline" }}
+                    style={{ marginLeft: "auto", background: "none", border: "none", padding: 0, color: "#0047AB", fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: 700, cursor: "pointer", textDecoration: "underline" }}
                   >
                     Details
                   </button>
@@ -1159,10 +1159,10 @@ export default function UnassignedItemsModal({
                   data-testid="unassigned-selected-description"
                   title={contextDescText}
                   style={{
-                    fontSize: "12px",
+                    fontSize: "var(--pma-text-sm, 12px)",
                     color: "#1e3a8a",
                     fontWeight: 500,
-                    lineHeight: 1.35,
+                    lineHeight: 1.4,
                     wordBreak: "break-word",
                   }}
                 >
@@ -1172,10 +1172,10 @@ export default function UnassignedItemsModal({
             </>
           ) : (
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px" }}>
-              <span style={{ fontSize: "12px", fontWeight: 700, padding: "2px 8px", borderRadius: "999px", background: "#0047AB", color: "#ffffff" }}>
+              <span style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 700, padding: "2px 8px", borderRadius: "999px", background: "#0047AB", color: "#ffffff" }}>
                 {`${selectedItems.length} selected`}
               </span>
-              <span style={{ fontSize: "13px", fontWeight: 800, color: "#0f172a", fontVariantNumeric: "tabular-nums" }}>
+              <span style={{ fontSize: "var(--pma-text-base, 13px)", fontWeight: 800, color: "#0f172a", fontVariantNumeric: "tabular-nums" }}>
                 {`Total: ${formatDeepMoney(selectedTotalNet, 2, currencySymbol, thousandsSeparator)}`}
               </span>
             </div>
@@ -1194,7 +1194,7 @@ export default function UnassignedItemsModal({
                   border: "none",
                   background: contractorDestMode === "monthly" ? "#0047AB" : "transparent",
                   color: contractorDestMode === "monthly" ? "#ffffff" : "#1e3a8a",
-                  fontSize: "12px",
+                  fontSize: "var(--pma-text-sm, 12px)",
                   fontWeight: 700,
                   cursor: "pointer",
                   whiteSpace: "nowrap",
@@ -1213,7 +1213,7 @@ export default function UnassignedItemsModal({
                   border: "none",
                   background: contractorDestMode === "job" ? "#0047AB" : "transparent",
                   color: contractorDestMode === "job" ? "#ffffff" : "#1e3a8a",
-                  fontSize: "12px",
+                  fontSize: "var(--pma-text-sm, 12px)",
                   fontWeight: 700,
                   cursor: "pointer",
                   whiteSpace: "nowrap",
@@ -1244,27 +1244,27 @@ export default function UnassignedItemsModal({
         <div style={{ display: "flex", flexDirection: "column", gap: "3px", minWidth: 0, flex: "1 1 280px" }}>
           <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap", minWidth: 0 }}>
             {selectedItems.length === 0 ? (
-              <span style={{ fontSize: "12.5px", color: "#475569", fontWeight: 600 }}>
+              <span style={{ fontSize: "var(--pma-text-sm, 12.5px)", color: "#475569", fontWeight: 600 }}>
                 {`Select ${isInvoice ? "an invoice" : domain === "passthrough" ? "a pass-through cost" : "a bill"} above to assign.`}
               </span>
             ) : selectedItems.length === 1 && primarySelected ? (
               <>
-                <span style={{ fontSize: "12px", fontWeight: 700, padding: "2px 8px", borderRadius: "999px", background: "#0047AB", color: "#ffffff", whiteSpace: "nowrap" }}>
+                <span style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 700, padding: "2px 8px", borderRadius: "999px", background: "#0047AB", color: "#ffffff", whiteSpace: "nowrap" }}>
                   {formatDeepMoney(selectedTotalNet, 2, currencySymbol, thousandsSeparator)}
                 </span>
-                <span style={{ fontSize: "12.5px", fontWeight: 700, color: "#0f172a" }}>{primaryParty}</span>
+                <span style={{ fontSize: "var(--pma-text-sm, 12.5px)", fontWeight: 700, color: "#0f172a" }}>{primaryParty}</span>
                 {(primarySelected.displayRef || primarySelected.invoiceNo || primarySelected.reference) && (
-                  <span style={{ fontSize: "11.5px", color: "#334155", fontWeight: 600 }}>
+                  <span style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#334155", fontWeight: 600 }}>
                     {isInvoice
                       ? `#${String(primarySelected.displayRef || primarySelected.invoiceNo).replace(/^#/, "")}`
                       : primarySelected.reference}
                   </span>
                 )}
-                {primaryDateFmt && <span style={{ fontSize: "11.5px", color: "#475569" }}>{`${isInvoice ? "Sent" : "Rec"} ${primaryDateFmt}`}</span>}
-                {dueFmt && <span style={{ fontSize: "11.5px", color: "#475569" }}>{`Due ${dueFmt}`}</span>}
-                {paidFmt && <span style={{ fontSize: "11.5px", color: "#166534", fontWeight: 600 }}>{`Paid ${paidFmt}`}</span>}
+                {primaryDateFmt && <span style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#475569" }}>{`${isInvoice ? "Sent" : "Rec"} ${primaryDateFmt}`}</span>}
+                {dueFmt && <span style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#475569" }}>{`Due ${dueFmt}`}</span>}
+                {paidFmt && <span style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#166534", fontWeight: 600 }}>{`Paid ${paidFmt}`}</span>}
                 {primarySelected.status && (
-                  <span style={{ fontSize: "10.5px", fontWeight: 700, padding: "1px 6px", borderRadius: "999px", background: "#ffffff", color: "#1e3a8a", border: "1px solid #bfdbfe" }}>
+                  <span style={{ fontSize: "var(--pma-text-2xs, 10.5px)", fontWeight: 700, padding: "1px 6px", borderRadius: "999px", background: "#ffffff", color: "#1e3a8a", border: "1px solid #bfdbfe" }}>
                     {primarySelected.status}
                   </span>
                 )}
@@ -1272,7 +1272,7 @@ export default function UnassignedItemsModal({
                   <button
                     type="button"
                     onClick={() => onOpenItemDetails(primarySelected)}
-                    style={{ background: "none", border: "none", padding: 0, color: "#0047AB", fontSize: "11.5px", fontWeight: 700, cursor: "pointer", textDecoration: "underline" }}
+                    style={{ background: "none", border: "none", padding: 0, color: "#0047AB", fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: 700, cursor: "pointer", textDecoration: "underline" }}
                   >
                     Details
                   </button>
@@ -1280,10 +1280,10 @@ export default function UnassignedItemsModal({
               </>
             ) : (
               <>
-                <span style={{ fontSize: "12px", fontWeight: 700, padding: "2px 8px", borderRadius: "999px", background: "#0047AB", color: "#ffffff" }}>
+                <span style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 700, padding: "2px 8px", borderRadius: "999px", background: "#0047AB", color: "#ffffff" }}>
                   {`${selectedItems.length} selected`}
                 </span>
-                <span style={{ fontSize: "12.5px", fontWeight: 700, color: "#0f172a" }}>
+                <span style={{ fontSize: "var(--pma-text-sm, 12.5px)", fontWeight: 700, color: "#0f172a" }}>
                   {`Total net: ${formatDeepMoney(selectedTotalNet, 2, currencySymbol, thousandsSeparator)}`}
                 </span>
               </>
@@ -1294,7 +1294,7 @@ export default function UnassignedItemsModal({
               data-testid="unassigned-selected-description"
               title={contextDescText}
               style={{
-                fontSize: "12px",
+                fontSize: "var(--pma-text-sm, 12px)",
                 color: "#1e3a8a",
                 fontWeight: 500,
                 lineHeight: 1.35,
@@ -1319,7 +1319,7 @@ export default function UnassignedItemsModal({
                     border: "none",
                     background: contractorDestMode === "monthly" ? "#0047AB" : "transparent",
                     color: contractorDestMode === "monthly" ? "#ffffff" : "#1e3a8a",
-                    fontSize: "11.5px",
+                    fontSize: "var(--pma-text-xs, 11.5px)",
                     fontWeight: 700,
                     cursor: "pointer",
                     whiteSpace: "nowrap",
@@ -1336,7 +1336,7 @@ export default function UnassignedItemsModal({
                     border: "none",
                     background: contractorDestMode === "job" ? "#0047AB" : "transparent",
                     color: contractorDestMode === "job" ? "#ffffff" : "#1e3a8a",
-                    fontSize: "11.5px",
+                    fontSize: "var(--pma-text-xs, 11.5px)",
                     fontWeight: 700,
                     cursor: "pointer",
                     whiteSpace: "nowrap",
@@ -1357,7 +1357,7 @@ export default function UnassignedItemsModal({
                   border: "1px solid #0047AB",
                   background: "#ffffff",
                   color: "#0047AB",
-                  fontSize: "12px",
+                  fontSize: "var(--pma-text-sm, 12px)",
                   fontWeight: 700,
                   cursor: "pointer",
                   whiteSpace: "nowrap",
@@ -1382,7 +1382,7 @@ export default function UnassignedItemsModal({
                   border: "1px solid #fecaca",
                   background: "#fef2f2",
                   color: "#b91c1c",
-                  fontSize: "11.5px",
+                  fontSize: "var(--pma-text-xs, 11.5px)",
                   fontWeight: 700,
                   cursor: "pointer",
                   whiteSpace: "nowrap",
@@ -1405,7 +1405,7 @@ export default function UnassignedItemsModal({
                   border: "1px solid #cbd5e1",
                   background: "#ffffff",
                   color: "#475569",
-                  fontSize: "11.5px",
+                  fontSize: "var(--pma-text-xs, 11.5px)",
                   fontWeight: 600,
                   cursor: "pointer",
                 }}
@@ -1450,7 +1450,7 @@ export default function UnassignedItemsModal({
               padding: "8px 10px",
               borderRadius: "6px",
               border: "1px solid #cbd5e1",
-              fontSize: "12.5px",
+              fontSize: "var(--pma-text-sm, 12.5px)",
               background: "#ffffff",
             }}
           />
@@ -1465,7 +1465,7 @@ export default function UnassignedItemsModal({
               border: mobileContractorFilterCount > 0 ? "1.5px solid #0047AB" : "1px solid #cbd5e1",
               background: mobileContractorFilterCount > 0 ? "#eff6ff" : "#ffffff",
               color: mobileContractorFilterCount > 0 ? "#0047AB" : "#334155",
-              fontSize: "12px",
+              fontSize: "var(--pma-text-sm, 12px)",
               fontWeight: 700,
               cursor: "pointer",
               whiteSpace: "nowrap",
@@ -1485,7 +1485,7 @@ export default function UnassignedItemsModal({
               border: "1px solid #0047AB",
               background: "#ffffff",
               color: "#0047AB",
-              fontSize: "12px",
+              fontSize: "var(--pma-text-sm, 12px)",
               fontWeight: 700,
               cursor: "pointer",
               whiteSpace: "nowrap",
@@ -1521,7 +1521,7 @@ export default function UnassignedItemsModal({
                 padding: isMobile ? "8px 10px" : "5px 9px",
                 borderRadius: "6px",
                 border: "1px solid #cbd5e1",
-                fontSize: "12.5px",
+                fontSize: "var(--pma-text-sm, 12.5px)",
                 background: "#ffffff",
               }}
             />
@@ -1529,7 +1529,7 @@ export default function UnassignedItemsModal({
 
           <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
             {!showMonthlyCostsGrid && (
-              <label style={{ display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "12px", fontWeight: 600, color: "#334155" }}>
+              <label style={{ display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "var(--pma-text-sm, 12px)", fontWeight: 600, color: "#334155" }}>
                 <span>Target month</span>
                 <select
                   value={selectedYm}
@@ -1540,7 +1540,7 @@ export default function UnassignedItemsModal({
                     border: "1px solid #cbd5e1",
                     background: "#ffffff",
                     color: "#0f172a",
-                    fontSize: "12.5px",
+                    fontSize: "var(--pma-text-sm, 12.5px)",
                     fontWeight: 600,
                   }}
                 >
@@ -1566,7 +1566,7 @@ export default function UnassignedItemsModal({
                 border: "1px solid #0047AB",
                 background: showMonthlyCostsGrid ? "#0047AB" : "#eff6ff",
                 color: showMonthlyCostsGrid ? "#ffffff" : "#0047AB",
-                fontSize: "12px",
+                fontSize: "var(--pma-text-sm, 12px)",
                 fontWeight: 700,
                 cursor: "pointer",
               }}
@@ -1583,7 +1583,7 @@ export default function UnassignedItemsModal({
                 border: "1px solid #0047AB",
                 background: "#ffffff",
                 color: "#0047AB",
-                fontSize: "12px",
+                fontSize: "var(--pma-text-sm, 12px)",
                 fontWeight: 700,
                 cursor: "pointer",
               }}
@@ -1595,7 +1595,7 @@ export default function UnassignedItemsModal({
       )}
 
       {selectedMonthMeta?.isReconciled && (
-        <div style={{ margin: isMobilePortrait ? "8px 16px 0" : "8px 16px 0", padding: "7px 12px", borderRadius: "6px", background: "#fffbeb", border: "1px solid #fde68a", color: "#92400e", fontSize: "12px", fontWeight: 600, flexShrink: 0 }}>
+        <div style={{ margin: isMobilePortrait ? "8px 16px 0" : "8px 16px 0", padding: "7px 12px", borderRadius: "6px", background: "#fffbeb", border: "1px solid #fde68a", color: "#92400e", fontSize: "var(--pma-text-sm, 12px)", fontWeight: 600, flexShrink: 0 }}>
           This month is already reconciled. Check before placing the bill here or choose an open month.
         </div>
       )}
@@ -1656,7 +1656,7 @@ export default function UnassignedItemsModal({
             }}
           />
         ) : rankedContractors.length === 0 ? (
-          <div style={{ padding: "24px 12px", textAlign: "center", color: "#64748b", fontSize: "13px" }}>
+          <div style={{ padding: "24px 12px", textAlign: "center", color: "#64748b", fontSize: "var(--pma-text-base, 13px)" }}>
             No monthly contractors found. Add a new contractor above to place this bill.
           </div>
         ) : (
@@ -1723,18 +1723,18 @@ export default function UnassignedItemsModal({
                   >
                     <div style={{ minWidth: 0 }}>
                       <div style={{ display: "flex", alignItems: "center", gap: "7px", flexWrap: "wrap" }}>
-                        <span style={{ fontSize: "13px", fontWeight: 700, color: "#0f172a" }}>{contractor.name}</span>
+                        <span style={{ fontSize: "var(--pma-text-base, 13px)", fontWeight: 700, color: "#0f172a" }}>{contractor.name}</span>
                         {isMatch && (
-                          <span style={{ fontSize: "10px", fontWeight: 700, padding: "1px 6px", borderRadius: "999px", background: "#dbeafe", color: "#1d4ed8", border: "1px solid #93c5fd" }}>
+                          <span style={{ fontSize: "var(--pma-text-2xs, 10px)", fontWeight: 700, padding: "1px 6px", borderRadius: "999px", background: "#dbeafe", color: "#1d4ed8", border: "1px solid #93c5fd" }}>
                             Potential match
                           </span>
                         )}
                       </div>
                       {contractor.categoryName && (
-                        <div style={{ fontSize: "11.5px", color: "#64748b", marginTop: "2px" }}>{contractor.categoryName}</div>
+                        <div style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#64748b", marginTop: "2px" }}>{contractor.categoryName}</div>
                       )}
                     </div>
-                    <span style={{ fontSize: "12px", fontWeight: 700, color: isSelected ? "#0047AB" : "#64748b", whiteSpace: "nowrap" }}>
+                    <span style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 700, color: isSelected ? "#0047AB" : "#64748b", whiteSpace: "nowrap" }}>
                       {isSelected ? "Selected" : "Select"}
                     </span>
                   </button>
@@ -1801,7 +1801,7 @@ export default function UnassignedItemsModal({
         }}
       >
         {!isMobilePortrait && (
-          <div style={{ fontSize: "12.5px", color: "#475569", minWidth: 0 }}>
+          <div style={{ fontSize: "var(--pma-text-sm, 12.5px)", color: "#475569", minWidth: 0 }}>
             {selectedContractor && selectedYm ? (
               <span>
                 Selected:{" "}
@@ -1826,7 +1826,7 @@ export default function UnassignedItemsModal({
             border: "none",
             background: selectedItems.length === 0 || !selectedContractor || !selectedYm ? "#94a3b8" : "#0047AB",
             color: "#ffffff",
-            fontSize: "13px",
+            fontSize: "var(--pma-text-base, 13px)",
             fontWeight: 700,
             cursor: selectedItems.length === 0 || !selectedContractor || !selectedYm || isPlacing ? "not-allowed" : "pointer",
             display: "inline-flex",
@@ -1938,7 +1938,7 @@ export default function UnassignedItemsModal({
                         border: "1px solid #cbd5e1",
                         background: "#f8fafc",
                         color: "#0047AB",
-                        fontSize: "16px",
+                        fontSize: "var(--pma-text-lg, 16px)",
                         fontWeight: 700,
                         lineHeight: 1,
                         display: "inline-flex",
@@ -1953,16 +1953,16 @@ export default function UnassignedItemsModal({
                   )}
                   <div style={{ flex: "1 1 0%", minWidth: 0, display: "flex", flexDirection: "column", gap: "2px" }}>
                     <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap", minWidth: 0 }}>
-                      <h2 style={{ margin: 0, fontSize: "15px", fontWeight: 700, color: "#0f172a", lineHeight: 1.2 }}>
+                      <h2 style={{ margin: 0, fontSize: "var(--pma-text-lg, 15px)", fontWeight: 700, color: "#0f172a", lineHeight: 1.2 }}>
                         {title}
                       </h2>
                       {clientName && (
-                        <span style={{ fontSize: "11px", fontWeight: 600, color: "#0047AB", background: "#eff6ff", border: "1px solid #bfdbfe", borderRadius: "999px", padding: "1px 8px", lineHeight: 1.35, maxWidth: "100%", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                        <span style={{ fontSize: "var(--pma-text-xs, 11px)", fontWeight: 600, color: "#0047AB", background: "#eff6ff", border: "1px solid #bfdbfe", borderRadius: "999px", padding: "1px 8px", lineHeight: 1.35, maxWidth: "100%", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                           {clientName}
                         </span>
                       )}
                     </div>
-                    <div style={{ fontSize: "11.5px", color: "#64748b", fontWeight: 600, lineHeight: 1.25 }}>
+                    <div style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#64748b", fontWeight: 600, lineHeight: 1.25 }}>
                       {activeTab === "ignored"
                         ? `${domainIgnoredItems.length} ignored`
                         : `${items.length} remaining · ${formatDeepMoney(totalUnassignedNet, 2, currencySymbol, thousandsSeparator)} excl. VAT`}
@@ -1984,7 +1984,7 @@ export default function UnassignedItemsModal({
                         border: "1px solid #cbd5e1",
                         background: "#f8fafc",
                         color: "#0047AB",
-                        fontSize: "12px",
+                        fontSize: "var(--pma-text-sm, 12px)",
                         fontWeight: 700,
                         cursor: "pointer",
                       }}
@@ -1992,15 +1992,15 @@ export default function UnassignedItemsModal({
                       ← Back to items
                     </button>
                   )}
-                  <h2 style={{ margin: 0, fontSize: isMobile ? "15px" : "16.5px", fontWeight: 700, color: "#0f172a" }}>
+                  <h2 style={{ margin: 0, fontSize: "var(--pma-text-lg, 16.5px)", fontWeight: 700, color: "#0f172a" }}>
                     {title}
                   </h2>
                   {clientName && (
-                    <span style={{ fontSize: "12px", fontWeight: 600, color: "#0047AB", background: "#eff6ff", border: "1px solid #bfdbfe", borderRadius: "999px", padding: "2px 9px" }}>
+                    <span style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 600, color: "#0047AB", background: "#eff6ff", border: "1px solid #bfdbfe", borderRadius: "999px", padding: "2px 9px" }}>
                       {clientName}
                     </span>
                   )}
-                  <span style={{ fontSize: "12px", color: "#64748b", fontWeight: 600 }}>
+                  <span style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748b", fontWeight: 600 }}>
                     {activeTab === "ignored"
                       ? `${domainIgnoredItems.length} ignored`
                       : `${items.length} remaining · ${formatDeepMoney(totalUnassignedNet, 2, currencySymbol, thousandsSeparator)} excl. VAT`}
@@ -2016,7 +2016,7 @@ export default function UnassignedItemsModal({
                           border: "none",
                           background: activeTab === "unassigned" ? "#0047AB" : "transparent",
                           color: activeTab === "unassigned" ? "#ffffff" : "#334155",
-                          fontSize: "11.5px",
+                          fontSize: "var(--pma-text-xs, 11.5px)",
                           fontWeight: 700,
                           cursor: "pointer",
                           whiteSpace: "nowrap",
@@ -2033,7 +2033,7 @@ export default function UnassignedItemsModal({
                           border: "none",
                           background: activeTab === "ignored" ? "#334155" : "transparent",
                           color: activeTab === "ignored" ? "#ffffff" : "#334155",
-                          fontSize: "11.5px",
+                          fontSize: "var(--pma-text-xs, 11.5px)",
                           fontWeight: 700,
                           cursor: "pointer",
                           whiteSpace: "nowrap",
@@ -2060,7 +2060,7 @@ export default function UnassignedItemsModal({
                       border: mobileHeaderMenuOpen ? "1.5px solid #0047AB" : "1px solid #cbd5e1",
                       background: mobileHeaderMenuOpen ? "#eff6ff" : "#ffffff",
                       color: mobileHeaderMenuOpen ? "#0047AB" : "#334155",
-                      fontSize: "15px",
+                      fontSize: "var(--pma-text-lg, 15px)",
                       fontWeight: 800,
                       lineHeight: 1,
                       display: "inline-flex",
@@ -2085,7 +2085,7 @@ export default function UnassignedItemsModal({
                     border: "1px solid #cbd5e1",
                     background: "#ffffff",
                     color: "#475569",
-                    fontSize: "16px",
+                    fontSize: "var(--pma-text-lg, 16px)",
                     lineHeight: 1,
                     display: "inline-flex",
                     alignItems: "center",
@@ -2114,7 +2114,7 @@ export default function UnassignedItemsModal({
                       border: "none",
                       background: activeTab === "unassigned" ? "#0047AB" : "transparent",
                       color: activeTab === "unassigned" ? "#ffffff" : "#334155",
-                      fontSize: "12px",
+                      fontSize: "var(--pma-text-sm, 12px)",
                       fontWeight: 700,
                       cursor: "pointer",
                       whiteSpace: "nowrap",
@@ -2132,7 +2132,7 @@ export default function UnassignedItemsModal({
                       border: "none",
                       background: activeTab === "ignored" ? "#334155" : "transparent",
                       color: activeTab === "ignored" ? "#ffffff" : "#334155",
-                      fontSize: "12px",
+                      fontSize: "var(--pma-text-sm, 12px)",
                       fontWeight: 700,
                       cursor: "pointer",
                       whiteSpace: "nowrap",
@@ -2157,7 +2157,7 @@ export default function UnassignedItemsModal({
                 alignItems: "center",
                 justifyContent: "center",
                 gap: "8px",
-                fontSize: "12.5px",
+                fontSize: "var(--pma-text-sm, 12.5px)",
                 fontWeight: 700,
                 flexShrink: 0,
               }}
@@ -2177,7 +2177,7 @@ export default function UnassignedItemsModal({
           {activeTab === "ignored" ? (
             <div style={{ flex: "1 1 auto", display: "flex", flexDirection: "column", minHeight: 0, overflow: "hidden", background: "#ffffff" }}>
               <div style={{ padding: isMobile ? "10px 12px" : "10px 18px", borderBottom: "1px solid #e2e8f0", background: "#f8fafc", display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: "8px", flexShrink: 0 }}>
-                <div style={{ fontSize: "12.5px", color: "#475569" }}>
+                <div style={{ fontSize: "var(--pma-text-sm, 12.5px)", color: "#475569" }}>
                   Items permanently hidden from the unassigned inbox and missing-item alerts. Restoring an item returns it to the inbox.
                 </div>
                 <DeferredSearchInput
@@ -2185,17 +2185,17 @@ export default function UnassignedItemsModal({
                   onChange={(e) => setIgnoredSearch(e.target.value)}
                   showClearButton
                   placeholder="Search ignored items..."
-                  style={{ flex: "0 1 260px", padding: "6px 10px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "12.5px", background: "#ffffff" }}
+                  style={{ flex: "0 1 260px", padding: "6px 10px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-sm, 12.5px)", background: "#ffffff" }}
                 />
               </div>
               {ignoreError && (
-                <div style={{ margin: "10px 18px 0", padding: "8px 12px", borderRadius: "6px", background: "#fef2f2", border: "1px solid #fecaca", color: "#b91c1c", fontSize: "12.5px" }}>
+                <div style={{ margin: "10px 18px 0", padding: "8px 12px", borderRadius: "6px", background: "#fef2f2", border: "1px solid #fecaca", color: "#b91c1c", fontSize: "var(--pma-text-sm, 12.5px)" }}>
                   {ignoreError}
                 </div>
               )}
               <div style={{ flex: "1 1 auto", overflowY: "auto", padding: isMobile ? "10px 12px" : "12px 18px", minHeight: 0 }}>
                 {filteredIgnoredItems.length === 0 ? (
-                  <div style={{ padding: "40px 16px", textAlign: "center", color: "#64748b", fontSize: "13px" }}>
+                  <div style={{ padding: "40px 16px", textAlign: "center", color: "#64748b", fontSize: "var(--pma-text-base, 13px)" }}>
                     {domainIgnoredItems.length === 0 ? "No permanently ignored items for this client." : "No ignored items match your search."}
                   </div>
                 ) : (
@@ -2223,27 +2223,27 @@ export default function UnassignedItemsModal({
                         >
                           <div style={{ minWidth: 0, flex: "1 1 260px" }}>
                             <div style={{ display: "flex", alignItems: "center", gap: "7px", flexWrap: "wrap" }}>
-                              <span style={{ fontSize: "13px", fontWeight: 700, color: "#0f172a" }}>
+                              <span style={{ fontSize: "var(--pma-text-base, 13px)", fontWeight: 700, color: "#0f172a" }}>
                                 {it.partyName || (it.itemType === "invoice" ? "Unknown client" : "Unknown supplier")}
                               </span>
                               {it.displayRef && (
-                                <span style={{ fontSize: "11.5px", fontWeight: 600, color: "#334155" }}>
+                                <span style={{ fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: 600, color: "#334155" }}>
                                   {it.itemType === "invoice" ? `#${it.displayRef}` : it.displayRef}
                                 </span>
                               )}
                               {it.isCreditNote && (
-                                <span style={{ fontSize: "10px", fontWeight: 700, padding: "1px 5px", borderRadius: "4px", background: "#fee2e2", color: "#991b1b" }}>
+                                <span style={{ fontSize: "var(--pma-text-2xs, 10px)", fontWeight: 700, padding: "1px 5px", borderRadius: "4px", background: "#fee2e2", color: "#991b1b" }}>
                                   Credit note
                                 </span>
                               )}
-                              <span style={{ fontSize: "12.5px", fontWeight: 700, color: it.netAmount < -0.005 ? "#b91c1c" : "#0f172a", fontVariantNumeric: "tabular-nums" }}>
+                              <span style={{ fontSize: "var(--pma-text-sm, 12.5px)", fontWeight: 700, color: it.netAmount < -0.005 ? "#b91c1c" : "#0f172a", fontVariantNumeric: "tabular-nums" }}>
                                 {formatDeepMoney(it.netAmount, 2, currencySymbol, thousandsSeparator)}
                               </span>
                             </div>
-                            <div style={{ fontSize: "11.5px", color: "#475569", marginTop: "2px" }}>
+                            <div style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#475569", marginTop: "2px" }}>
                               {[it.txnDate ? formatPulseShortDate(it.txnDate) : "", it.description].filter(Boolean).join(" · ")}
                             </div>
-                            <div style={{ fontSize: "11.5px", color: "#64748b", marginTop: "3px" }}>
+                            <div style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#64748b", marginTop: "3px" }}>
                               {`Ignored${ignoredDateLabel ? ` ${ignoredDateLabel}` : ""}${it.ignoredByName || it.ignoredBy ? ` by ${it.ignoredByName || it.ignoredBy}` : ""}`}
                               {it.ignoreReason ? ` — Reason: ${it.ignoreReason}` : ""}
                             </div>
@@ -2258,7 +2258,7 @@ export default function UnassignedItemsModal({
                               border: "1px solid #cbd5e1",
                               background: "#ffffff",
                               color: "#0047AB",
-                              fontSize: "12px",
+                              fontSize: "var(--pma-text-sm, 12px)",
                               fontWeight: 700,
                               cursor: restoringKey ? "not-allowed" : "pointer",
                               opacity: isRestoring ? 0.65 : 1,
@@ -2279,20 +2279,20 @@ export default function UnassignedItemsModal({
               </div>
             </div>
           ) : isLoading && items.length === 0 ? (
-            <div style={{ flex: "1 1 auto", display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: "10px", color: "#64748b", fontSize: "13px" }}>
+            <div style={{ flex: "1 1 auto", display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: "10px", color: "#64748b", fontSize: "var(--pma-text-base, 13px)" }}>
               <Spinner size={22} color="#0047AB" />
               <span>Loading unassigned items...</span>
             </div>
           ) : items.length === 0 ? (
             <div style={{ flex: "1 1 auto", padding: "56px 16px", textAlign: "center", display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: "10px" }}>
-              <div style={{ fontSize: "16px", fontWeight: 700, color: "#15803d" }}>All items have been assigned</div>
-              <div style={{ fontSize: "13px", color: "#64748b" }}>
+              <div style={{ fontSize: "var(--pma-text-lg, 16px)", fontWeight: 700, color: "#15803d" }}>All items have been assigned</div>
+              <div style={{ fontSize: "var(--pma-text-base, 13px)", color: "#64748b" }}>
                 {`There are no unassigned ${isInvoice ? "invoices" : isContractors ? "contractor bills" : "pass-through costs"} remaining for this client.`}
               </div>
               <button
                 type="button"
                 onClick={() => onClose?.()}
-                style={{ marginTop: "6px", padding: "8px 18px", borderRadius: "6px", border: "none", background: "#0047AB", color: "#ffffff", fontSize: "13px", fontWeight: 600, cursor: "pointer" }}
+                style={{ marginTop: "6px", padding: "8px 18px", borderRadius: "6px", border: "none", background: "#0047AB", color: "#ffffff", fontSize: "var(--pma-text-base, 13px)", fontWeight: 600, cursor: "pointer" }}
               >
                 Done
               </button>
@@ -2318,7 +2318,7 @@ export default function UnassignedItemsModal({
                       flexShrink: 0,
                     }}
                   >
-                    <div style={{ fontSize: "12.5px", fontWeight: 700 }}>
+                    <div style={{ fontSize: "var(--pma-text-sm, 12.5px)", fontWeight: 700 }}>
                       {`${selectedItems.length} selected · ${formatDeepMoney(selectedTotalNet, 2, currencySymbol, thousandsSeparator)}`}
                     </div>
                     <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
@@ -2329,7 +2329,7 @@ export default function UnassignedItemsModal({
                           setIgnoreReasonInput("");
                           setIgnoreConfirmOpen(true);
                         }}
-                        style={{ minHeight: isShortMobile ? "34px" : "40px", padding: "0 12px", borderRadius: "7px", border: "1px solid rgba(254,202,202,0.8)", background: "rgba(185,28,28,0.88)", color: "#ffffff", fontSize: "12px", fontWeight: 700, cursor: "pointer" }}
+                        style={{ minHeight: isShortMobile ? "34px" : "40px", padding: "0 12px", borderRadius: "7px", border: "1px solid rgba(254,202,202,0.8)", background: "rgba(185,28,28,0.88)", color: "#ffffff", fontSize: "var(--pma-text-sm, 12px)", fontWeight: 700, cursor: "pointer" }}
                       >
                         Ignore
                       </button>
@@ -2340,7 +2340,7 @@ export default function UnassignedItemsModal({
                             setContractorDestMode("monthly");
                             setMobileStep("destination");
                           }}
-                          style={{ minHeight: isShortMobile ? "34px" : "40px", padding: "0 12px", borderRadius: "7px", border: "1px solid rgba(255,255,255,0.5)", background: "rgba(255,255,255,0.16)", color: "#ffffff", fontSize: "12px", fontWeight: 700, cursor: "pointer" }}
+                          style={{ minHeight: isShortMobile ? "34px" : "40px", padding: "0 12px", borderRadius: "7px", border: "1px solid rgba(255,255,255,0.5)", background: "rgba(255,255,255,0.16)", color: "#ffffff", fontSize: "var(--pma-text-sm, 12px)", fontWeight: 700, cursor: "pointer" }}
                         >
                           Monthly contractor →
                         </button>
@@ -2351,7 +2351,7 @@ export default function UnassignedItemsModal({
                           if (isContractors) setContractorDestMode("job");
                           setMobileStep("destination");
                         }}
-                        style={{ minHeight: isShortMobile ? "34px" : "40px", padding: "0 12px", borderRadius: "7px", border: "none", background: "#ffffff", color: "#0047AB", fontSize: "12px", fontWeight: 700, cursor: "pointer" }}
+                        style={{ minHeight: isShortMobile ? "34px" : "40px", padding: "0 12px", borderRadius: "7px", border: "none", background: "#ffffff", color: "#0047AB", fontSize: "var(--pma-text-sm, 12px)", fontWeight: 700, cursor: "pointer" }}
                       >
                         Choose job →
                       </button>
@@ -2463,12 +2463,12 @@ export default function UnassignedItemsModal({
             }}
           >
             <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", paddingBottom: "6px", borderBottom: "1px solid #e2e8f0" }}>
-              <span style={{ fontSize: "14px", fontWeight: 700, color: "#0f172a" }}>Actions</span>
+              <span style={{ fontSize: "var(--pma-text-md, 14px)", fontWeight: 700, color: "#0f172a" }}>Actions</span>
               <button
                 type="button"
                 aria-label="Close actions menu"
                 onClick={() => setMobileHeaderMenuOpen(false)}
-                style={{ width: "30px", height: "30px", borderRadius: "6px", border: "1px solid #cbd5e1", background: "#ffffff", color: "#475569", fontSize: "14px", cursor: "pointer" }}
+                style={{ width: "30px", height: "30px", borderRadius: "6px", border: "1px solid #cbd5e1", background: "#ffffff", color: "#475569", fontSize: "var(--pma-text-md, 14px)", cursor: "pointer" }}
               >
                 ✕
               </button>
@@ -2488,7 +2488,7 @@ export default function UnassignedItemsModal({
                   border: "1px solid #0047AB",
                   background: "#eff6ff",
                   color: "#0047AB",
-                  fontSize: "13.5px",
+                  fontSize: "var(--pma-text-base, 13.5px)",
                   fontWeight: 700,
                   textAlign: "left",
                   cursor: "pointer",
@@ -2512,7 +2512,7 @@ export default function UnassignedItemsModal({
                   border: "1px solid #0047AB",
                   background: "#eff6ff",
                   color: "#0047AB",
-                  fontSize: "13.5px",
+                  fontSize: "var(--pma-text-base, 13.5px)",
                   fontWeight: 700,
                   textAlign: "left",
                   cursor: "pointer",
@@ -2538,7 +2538,7 @@ export default function UnassignedItemsModal({
                   border: "1px solid #fecaca",
                   background: "#fef2f2",
                   color: "#b91c1c",
-                  fontSize: "13.5px",
+                  fontSize: "var(--pma-text-base, 13.5px)",
                   fontWeight: 700,
                   textAlign: "left",
                   cursor: "pointer",
@@ -2582,17 +2582,17 @@ export default function UnassignedItemsModal({
             }}
           >
             <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", paddingBottom: "6px", borderBottom: "1px solid #e2e8f0" }}>
-              <span style={{ fontSize: "14px", fontWeight: 700, color: "#0f172a" }}>Contractor filters</span>
+              <span style={{ fontSize: "var(--pma-text-md, 14px)", fontWeight: 700, color: "#0f172a" }}>Contractor filters</span>
               <button
                 type="button"
                 aria-label="Close filters"
                 onClick={() => setMobileContractorFiltersOpen(false)}
-                style={{ width: "30px", height: "30px", borderRadius: "6px", border: "1px solid #cbd5e1", background: "#ffffff", color: "#475569", fontSize: "14px", cursor: "pointer" }}
+                style={{ width: "30px", height: "30px", borderRadius: "6px", border: "1px solid #cbd5e1", background: "#ffffff", color: "#475569", fontSize: "var(--pma-text-md, 14px)", cursor: "pointer" }}
               >
                 ✕
               </button>
             </div>
-            <label style={{ display: "flex", alignItems: "center", gap: "10px", minHeight: "44px", fontSize: "13.5px", fontWeight: 600, color: "#1e293b", cursor: "pointer" }}>
+            <label style={{ display: "flex", alignItems: "center", gap: "10px", minHeight: "44px", fontSize: "var(--pma-text-base, 13.5px)", fontWeight: 600, color: "#1e293b", cursor: "pointer" }}>
               <input
                 type="checkbox"
                 checked={contractorHideZeroRows}
@@ -2601,7 +2601,7 @@ export default function UnassignedItemsModal({
               />
               <span>{`Hide ${currencySymbol}0 rows`}</span>
             </label>
-            <label style={{ display: "flex", alignItems: "center", gap: "10px", minHeight: "44px", fontSize: "13.5px", fontWeight: 600, color: "#1e293b", cursor: "pointer" }}>
+            <label style={{ display: "flex", alignItems: "center", gap: "10px", minHeight: "44px", fontSize: "var(--pma-text-base, 13.5px)", fontWeight: 600, color: "#1e293b", cursor: "pointer" }}>
               <input
                 type="checkbox"
                 checked={contractorForceTableOnMobile}
@@ -2617,14 +2617,14 @@ export default function UnassignedItemsModal({
                   setContractorHideZeroRows(false);
                   setContractorForceTableOnMobile(false);
                 }}
-                style={{ minHeight: "40px", padding: "0 14px", borderRadius: "7px", border: "1px solid #cbd5e1", background: "#ffffff", color: "#475569", fontSize: "13px", fontWeight: 600, cursor: "pointer" }}
+                style={{ minHeight: "40px", padding: "0 14px", borderRadius: "7px", border: "1px solid #cbd5e1", background: "#ffffff", color: "#475569", fontSize: "var(--pma-text-base, 13px)", fontWeight: 600, cursor: "pointer" }}
               >
                 Reset
               </button>
               <button
                 type="button"
                 onClick={() => setMobileContractorFiltersOpen(false)}
-                style={{ minHeight: "40px", padding: "0 20px", borderRadius: "7px", border: "none", background: "#0047AB", color: "#ffffff", fontSize: "13px", fontWeight: 700, cursor: "pointer" }}
+                style={{ minHeight: "40px", padding: "0 20px", borderRadius: "7px", border: "none", background: "#0047AB", color: "#ffffff", fontSize: "var(--pma-text-base, 13px)", fontWeight: 700, cursor: "pointer" }}
               >
                 Apply
               </button>
@@ -2724,17 +2724,17 @@ export default function UnassignedItemsModal({
             }}
           >
             <div>
-              <h3 style={{ margin: 0, fontSize: "16px", fontWeight: 700, color: "#0f172a" }}>
+              <h3 style={{ margin: 0, fontSize: "var(--pma-text-lg, 16px)", fontWeight: 700, color: "#0f172a" }}>
                 {selectedItems.length === 1
                   ? `Permanently ignore ${isInvoice ? "invoice" : "bill"}`
                   : `Permanently ignore ${selectedItems.length} ${isInvoice ? "invoices" : "bills"}`}
               </h3>
-              <p style={{ margin: "6px 0 0", fontSize: "12.5px", color: "#475569", lineHeight: 1.45 }}>
+              <p style={{ margin: "6px 0 0", fontSize: "var(--pma-text-sm, 12.5px)", color: "#475569", lineHeight: 1.45 }}>
                 {selectedItems.length === 1 ? "This item" : "These items"} will be hidden from the unassigned inbox and suppressed from missing-item alerts, even after future accounting syncs. You can restore {selectedItems.length === 1 ? "it" : "them"} later from the Ignored tab.
               </p>
             </div>
 
-            <div style={{ maxHeight: "120px", overflowY: "auto", background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: "8px", padding: "8px 10px", display: "flex", flexDirection: "column", gap: "4px", fontSize: "12px" }}>
+            <div style={{ maxHeight: "120px", overflowY: "auto", background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: "8px", padding: "8px 10px", display: "flex", flexDirection: "column", gap: "4px", fontSize: "var(--pma-text-sm, 12px)" }}>
               {selectedItems.map((it) => (
                 <div key={it.id} style={{ display: "flex", justifyContent: "space-between", gap: "8px" }}>
                   <span style={{ color: "#0f172a", fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
@@ -2750,7 +2750,7 @@ export default function UnassignedItemsModal({
             </div>
 
             <div>
-              <label htmlFor="permanent-ignore-reason" style={{ display: "block", fontSize: "12px", fontWeight: 600, color: "#334155", marginBottom: "4px" }}>
+              <label htmlFor="permanent-ignore-reason" style={{ display: "block", fontSize: "var(--pma-text-sm, 12px)", fontWeight: 600, color: "#334155", marginBottom: "4px" }}>
                 Reason (optional)
               </label>
               <textarea
@@ -2766,7 +2766,7 @@ export default function UnassignedItemsModal({
                   padding: "8px 10px",
                   borderRadius: "7px",
                   border: "1px solid #cbd5e1",
-                  fontSize: "12.5px",
+                  fontSize: "var(--pma-text-sm, 12.5px)",
                   fontFamily: "inherit",
                   resize: "vertical",
                 }}
@@ -2774,7 +2774,7 @@ export default function UnassignedItemsModal({
             </div>
 
             {ignoreError && (
-              <div style={{ padding: "8px 10px", borderRadius: "6px", background: "#fef2f2", border: "1px solid #fecaca", color: "#b91c1c", fontSize: "12px" }}>
+              <div style={{ padding: "8px 10px", borderRadius: "6px", background: "#fef2f2", border: "1px solid #fecaca", color: "#b91c1c", fontSize: "var(--pma-text-sm, 12px)" }}>
                 {ignoreError}
               </div>
             )}
@@ -2784,7 +2784,7 @@ export default function UnassignedItemsModal({
                 type="button"
                 disabled={ignoreSubmitting}
                 onClick={() => setIgnoreConfirmOpen(false)}
-                style={{ padding: "7px 14px", borderRadius: "6px", border: "1px solid #cbd5e1", background: "#ffffff", color: "#334155", fontSize: "12.5px", fontWeight: 600, cursor: "pointer" }}
+                style={{ padding: "7px 14px", borderRadius: "6px", border: "1px solid #cbd5e1", background: "#ffffff", color: "#334155", fontSize: "var(--pma-text-sm, 12.5px)", fontWeight: 600, cursor: "pointer" }}
               >
                 Cancel
               </button>
@@ -2799,7 +2799,7 @@ export default function UnassignedItemsModal({
                   border: "none",
                   background: "#b91c1c",
                   color: "#ffffff",
-                  fontSize: "12.5px",
+                  fontSize: "var(--pma-text-sm, 12.5px)",
                   fontWeight: 700,
                   cursor: ignoreSubmitting ? "not-allowed" : "pointer",
                   opacity: ignoreSubmitting ? 0.65 : 1,

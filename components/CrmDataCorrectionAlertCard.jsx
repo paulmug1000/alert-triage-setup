@@ -135,12 +135,12 @@ export default function CrmDataCorrectionAlertCard({
   const displayEndApplied = appliedValues?.endDisplay || (isNoEndDateSentinel(appliedValues?.endIso) ? "No end date" : appliedValues?.endIso) || "—";
 
   return (
-    <div style={{ fontSize: "12px", color: "#475569", display: "flex", flexDirection: "column", gap: "6px", marginTop: "4px", marginBottom: "4px" }}>
+    <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#475569", display: "flex", flexDirection: "column", gap: "6px", marginTop: "4px", marginBottom: "4px" }}>
       <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-        <span style={{ ...badgeStyle, borderRadius: "999px", padding: "2px 9px", fontSize: "11px", fontWeight: "600" }}>
+        <span style={{ ...badgeStyle, borderRadius: "999px", padding: "2px 9px", fontSize: "var(--pma-text-xs, 11px)", fontWeight: "600" }}>
           {badgeText}
         </span>
-        <span style={{ background: "#f1f5f9", color: "#334155", border: "1px solid #cbd5e1", borderRadius: "999px", padding: "2px 8px", fontSize: "11px", fontWeight: "600" }}>
+        <span style={{ background: "#f1f5f9", color: "#334155", border: "1px solid #cbd5e1", borderRadius: "999px", padding: "2px 8px", fontSize: "var(--pma-text-xs, 11px)", fontWeight: "600" }}>
           {stage}
         </span>
       </div>
@@ -157,7 +157,7 @@ export default function CrmDataCorrectionAlertCard({
 
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))", gap: "8px", marginTop: "2px" }}>
         <div style={{ background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: "6px", padding: "8px 10px" }}>
-          <div style={{ fontSize: "11px", fontWeight: "700", color: "#64748b", marginBottom: "4px" }}>Received from {crmTool}</div>
+          <div style={{ fontSize: "var(--pma-text-xs, 11px)", fontWeight: "700", color: "#64748b", marginBottom: "4px" }}>Received from {crmTool}</div>
           {(hasDateIssue || rawValues.startDate || rawValues.endDate) && (
             <div><strong>Dates:</strong> {formatRawDateDisplay(rawValues.startDate)} to {formatRawDateDisplay(rawValues.endDate)}</div>
           )}
@@ -173,7 +173,7 @@ export default function CrmDataCorrectionAlertCard({
         </div>
 
         <div style={{ background: isPausedClosed ? "#fef2f2" : "#f0f9ff", border: `1px solid ${isPausedClosed ? "#fecaca" : "#bae6fd"}`, borderRadius: "6px", padding: "8px 10px" }}>
-          <div style={{ fontSize: "11px", fontWeight: "700", color: isPausedClosed ? "#991b1b" : "#0369a1", marginBottom: "4px" }}>
+          <div style={{ fontSize: "var(--pma-text-xs, 11px)", fontWeight: "700", color: isPausedClosed ? "#991b1b" : "#0369a1", marginBottom: "4px" }}>
             {isPausedClosed
               ? (existingValues ? "Kept in Pulse (paused)" : "Proposed dates (paused)")
               : "Applied in Pulse"}
@@ -255,7 +255,7 @@ export default function CrmDataCorrectionAlertCard({
             className="triage-btn"
             disabled={!!busyMode}
             onClick={() => submitAlternativeDates(true)}
-            style={{ padding: "5px 11px", background: "#b45309", color: "#fff", border: "none", borderRadius: "5px", cursor: busyMode ? "default" : "pointer", fontSize: "12px", fontWeight: "600", display: "inline-flex", alignItems: "center", gap: "5px" }}
+            style={{ padding: "5px 11px", background: "#b45309", color: "#fff", border: "none", borderRadius: "5px", cursor: busyMode ? "default" : "pointer", fontSize: "var(--pma-text-sm, 12px)", fontWeight: "600", display: "inline-flex", alignItems: "center", gap: "5px" }}
           >
             {busyMode ? <><Spinner size={12} color="#fff" /> Applying...</> : "Confirm closed-month change"}
           </button>
@@ -264,7 +264,7 @@ export default function CrmDataCorrectionAlertCard({
             className="triage-btn"
             disabled={!!busyMode}
             onClick={() => setEditingDates(false)}
-            style={{ ...styles.buttonSecondary, fontSize: "12px", padding: "4px 10px" }}
+            style={{ ...styles.buttonSecondary, fontSize: "var(--pma-text-sm, 12px)", padding: "4px 10px" }}
           >
             Cancel
           </button>
@@ -284,7 +284,7 @@ export default function CrmDataCorrectionAlertCard({
         }}>
           {alternatives.length > 0 && (
             <div style={{ display: "flex", flexDirection: "column", gap: "5px" }}>
-              <div style={{ fontSize: "11px", fontWeight: "600", color: "#475569" }}>Suggested alternatives</div>
+              <div style={{ fontSize: "var(--pma-text-xs, 11px)", fontWeight: "600", color: "#475569" }}>Suggested alternatives</div>
               <div style={{ display: "flex", flexWrap: "wrap", gap: "6px" }}>
                 {alternatives.map((alt) => {
                   const isSelected =
@@ -298,7 +298,7 @@ export default function CrmDataCorrectionAlertCard({
                       onClick={() => handleSelectAlt(alt)}
                       style={{
                         padding: "4px 9px",
-                        fontSize: "11.5px",
+                        fontSize: "var(--pma-text-xs, 11.5px)",
                         borderRadius: "999px",
                         border: isSelected ? "1px solid #0284c7" : "1px solid #cbd5e1",
                         background: isSelected ? "#e0f2fe" : "#ffffff",
@@ -316,27 +316,27 @@ export default function CrmDataCorrectionAlertCard({
           )}
 
           <div style={{ display: "flex", alignItems: "flex-end", gap: "10px", flexWrap: "wrap" }}>
-            <label style={{ display: "flex", flexDirection: "column", gap: "3px", fontSize: "11.5px", fontWeight: "600", color: "#334155" }}>
+            <label style={{ display: "flex", flexDirection: "column", gap: "3px", fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: "600", color: "#334155" }}>
               Start date
               <DateInput
                 value={startIso}
                 outputFormat="iso"
                 disabled={!!busyMode}
                 onChange={(_e, val) => { setLocalError(""); setStartIso(val || ""); }}
-                style={{ padding: "5px 8px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "12px", background: "#fff" }}
+                style={{ padding: "5px 8px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-sm, 12px)", background: "#fff" }}
               />
             </label>
-            <label style={{ display: "flex", flexDirection: "column", gap: "3px", fontSize: "11.5px", fontWeight: "600", color: "#334155" }}>
+            <label style={{ display: "flex", flexDirection: "column", gap: "3px", fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: "600", color: "#334155" }}>
               End date
               <DateInput
                 value={useNoEndDate ? "" : endIso}
                 outputFormat="iso"
                 disabled={!!busyMode || useNoEndDate}
                 onChange={(_e, val) => { setLocalError(""); setEndIso(val || ""); }}
-                style={{ padding: "5px 8px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "12px", background: useNoEndDate ? "#f1f5f9" : "#fff" }}
+                style={{ padding: "5px 8px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-sm, 12px)", background: useNoEndDate ? "#f1f5f9" : "#fff" }}
               />
             </label>
-            <label style={{ display: "inline-flex", alignItems: "center", gap: "5px", fontSize: "12px", color: "#334155", paddingBottom: "6px", cursor: "pointer" }}>
+            <label style={{ display: "inline-flex", alignItems: "center", gap: "5px", fontSize: "var(--pma-text-sm, 12px)", color: "#334155", paddingBottom: "6px", cursor: "pointer" }}>
               <input
                 type="checkbox"
                 checked={useNoEndDate}
@@ -356,7 +356,7 @@ export default function CrmDataCorrectionAlertCard({
               className="triage-btn"
               disabled={!!busyMode}
               onClick={() => submitAlternativeDates(false)}
-              style={{ ...styles.buttonPrimary, fontSize: "12px", padding: "5px 12px", display: "inline-flex", alignItems: "center", gap: "5px", opacity: busyMode ? 0.65 : 1 }}
+              style={{ ...styles.buttonPrimary, fontSize: "var(--pma-text-sm, 12px)", padding: "5px 12px", display: "inline-flex", alignItems: "center", gap: "5px", opacity: busyMode ? 0.65 : 1 }}
             >
               {busyMode === "use_alternative_dates" ? <><Spinner size={12} color="#fff" /> Applying...</> : "Apply selected dates"}
             </button>
@@ -365,7 +365,7 @@ export default function CrmDataCorrectionAlertCard({
               className="triage-btn"
               disabled={!!busyMode}
               onClick={() => { setEditingDates(false); setLocalError(""); }}
-              style={{ ...styles.buttonSecondary, fontSize: "12px", padding: "5px 10px" }}
+              style={{ ...styles.buttonSecondary, fontSize: "var(--pma-text-sm, 12px)", padding: "5px 10px" }}
             >
               Cancel
             </button>
@@ -381,7 +381,7 @@ export default function CrmDataCorrectionAlertCard({
             className="triage-btn"
             disabled={!!busyMode}
             onClick={() => { setEditingDates(true); setConfirmApplyPaused(false); setLocalError(""); }}
-            style={{ ...styles.buttonSecondary, fontSize: "12px", padding: "5px 12px", opacity: busyMode ? 0.65 : 1 }}
+            style={{ ...styles.buttonSecondary, fontSize: "var(--pma-text-sm, 12px)", padding: "5px 12px", opacity: busyMode ? 0.65 : 1 }}
           >
             Use alternative dates instead
           </button>
@@ -393,7 +393,7 @@ export default function CrmDataCorrectionAlertCard({
             className="triage-btn"
             disabled={!!busyMode}
             onClick={() => onResolve(alert, { mode: "keep_existing_dates" })}
-            style={{ ...styles.buttonSecondary, fontSize: "12px", padding: "5px 12px", opacity: busyMode ? 0.65 : 1 }}
+            style={{ ...styles.buttonSecondary, fontSize: "var(--pma-text-sm, 12px)", padding: "5px 12px", opacity: busyMode ? 0.65 : 1 }}
           >
             {busyMode === "keep_existing_dates" ? <><Spinner size={12} /> Saving...</> : "Keep current dates"}
           </button>
@@ -405,7 +405,7 @@ export default function CrmDataCorrectionAlertCard({
             className="triage-btn"
             disabled={!!busyMode}
             onClick={() => setConfirmApplyPaused(true)}
-            style={{ padding: "5px 12px", background: "#d97706", color: "#fff", border: "none", borderRadius: "6px", cursor: busyMode ? "default" : "pointer", fontSize: "12px", fontWeight: "600", opacity: busyMode ? 0.65 : 1 }}
+            style={{ padding: "5px 12px", background: "#d97706", color: "#fff", border: "none", borderRadius: "6px", cursor: busyMode ? "default" : "pointer", fontSize: "var(--pma-text-sm, 12px)", fontWeight: "600", opacity: busyMode ? 0.65 : 1 }}
           >
             Apply CRM dates anyway
           </button>
@@ -413,7 +413,7 @@ export default function CrmDataCorrectionAlertCard({
 
         {isPausedClosed && confirmApplyPaused && (
           <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap", background: "#fffbeb", border: "1px solid #fde68a", borderRadius: "6px", padding: "6px 10px" }}>
-            <span style={{ fontSize: "12px", color: "#92400e", fontWeight: "500" }}>
+            <span style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#92400e", fontWeight: "500" }}>
               Apply dates in closed month {closedMonthLabel}?
             </span>
             <button
@@ -426,7 +426,7 @@ export default function CrmDataCorrectionAlertCard({
                 endDate: proposedValues?.endIso || appliedValues?.endIso || "",
                 confirmClosedMonth: true,
               })}
-              style={{ padding: "4px 11px", background: "#b45309", color: "#fff", border: "none", borderRadius: "5px", cursor: busyMode ? "default" : "pointer", fontSize: "12px", fontWeight: "600", display: "inline-flex", alignItems: "center", gap: "5px" }}
+              style={{ padding: "4px 11px", background: "#b45309", color: "#fff", border: "none", borderRadius: "5px", cursor: busyMode ? "default" : "pointer", fontSize: "var(--pma-text-sm, 12px)", fontWeight: "600", display: "inline-flex", alignItems: "center", gap: "5px" }}
             >
               {busyMode === "apply_paused_dates" ? <><Spinner size={12} color="#fff" /> Applying...</> : "Confirm apply"}
             </button>
@@ -435,7 +435,7 @@ export default function CrmDataCorrectionAlertCard({
               className="triage-btn"
               disabled={!!busyMode}
               onClick={() => setConfirmApplyPaused(false)}
-              style={{ ...styles.buttonSecondary, fontSize: "12px", padding: "4px 10px" }}
+              style={{ ...styles.buttonSecondary, fontSize: "var(--pma-text-sm, 12px)", padding: "4px 10px" }}
             >
               Cancel
             </button>

@@ -85,7 +85,7 @@ const GLOBAL_STYLES = `
       margin-bottom: 12px !important;
     }
     .pma-host-header-card h1 {
-      font-size: 17px !important;
+      font-size: 18.5px !important;
       line-height: 1.2 !important;
     }
     .pma-desktop-only-header-btn {
@@ -118,7 +118,7 @@ const GLOBAL_STYLES = `
       justify-content: center !important;
       padding: 1px 6px !important;
       min-width: 20px !important;
-      font-size: 10.5px !important;
+      font-size: var(--pma-text-2xs, 11px) !important;
       text-align: center !important;
       font-weight: 700 !important;
       line-height: 1.35 !important;
@@ -224,14 +224,14 @@ const GLOBAL_STYLES = `
     .pma-topbar-brand {
       grid-column: 1 / 2;
       grid-row: 1 / 2;
-      gap: 6px;
+      gap: 7px;
       align-self: center;
     }
     .pma-topbar-brand-logo {
-      height: 24px;
+      height: 26px;
     }
     .pma-topbar-title {
-      font-size: 16.5px;
+      font-size: 18px;
       letter-spacing: -0.2px;
       line-height: 1.3;
       white-space: nowrap;
@@ -263,6 +263,10 @@ const GLOBAL_STYLES = `
       max-width: 100% !important;
       justify-content: space-between !important;
     }
+    .pma-manage-btn,
+    .pma-pulse-btn {
+      padding: 6px 12px !important;
+    }
     .pma-pulse-btn-wrapper {
       flex-shrink: 0;
     }
@@ -283,7 +287,7 @@ const GLOBAL_STYLES = `
     }
     .pma-managed-banner {
       padding: 7px 16px !important;
-      font-size: 12px !important;
+      font-size: var(--pma-text-sm, 13px) !important;
     }
   }
 
@@ -292,8 +296,8 @@ const GLOBAL_STYLES = `
       padding: 0 16px !important;
     }
     .pma-navbar .pulse-nav-item {
-      padding: 11px 7px !important;
-      font-size: 13px !important;
+      padding: 11px 8px !important;
+      font-size: var(--pma-text-base, 14px) !important;
     }
   }
 
@@ -325,7 +329,7 @@ const GLOBAL_STYLES = `
       height: 22px;
     }
     .pma-topbar-title {
-      font-size: 12.5px;
+      font-size: 15px;
     }
   }
 
@@ -612,7 +616,7 @@ export default function NavShell({
     <span style={{
       display: "inline-flex", alignItems: "center", justifyContent: "center",
       background: "#e53e3e", color: "#fff", borderRadius: "10px",
-      fontSize: "10px", fontWeight: "700", minWidth: "17px", height: "17px",
+      fontSize: "var(--pma-text-2xs, 10px)", fontWeight: "700", minWidth: "17px", height: "17px",
       padding: "0 5px", marginLeft: "5px", lineHeight: "1", verticalAlign: "middle",
     }}>{count > 99 ? "99+" : count}</span>
   ) : null;
@@ -624,7 +628,7 @@ export default function NavShell({
       style={{
         display: "inline-flex", alignItems: "center", justifyContent: "center",
         background: "#dc2626", color: "#ffffff", borderRadius: "50%",
-        fontSize: "11px", fontWeight: "800", width: "17px", height: "17px",
+        fontSize: "var(--pma-text-xs, 11px)", fontWeight: "800", width: "17px", height: "17px",
         marginLeft: "5px", lineHeight: "1", verticalAlign: "middle", flexShrink: 0,
       }}
     >!</span>
@@ -670,7 +674,7 @@ export default function NavShell({
   const navBtnStyle = (name) => ({
     background: "none", border: "none", cursor: "pointer",
     padding: isMobile ? "12px 10px" : "12px 14px",
-    fontSize: "14px", fontWeight: isTabActive(name) ? "600" : "500",
+    fontSize: "var(--pma-text-md, 14px)", fontWeight: isTabActive(name) ? "600" : "500",
     fontFamily: "inherit", lineHeight: "1.5",
     color: isTabActive(name) ? "#0047AB" : "#475569",
     borderBottom: isTabActive(name) ? "2px solid #0047AB" : "2px solid transparent",
@@ -818,7 +822,7 @@ export default function NavShell({
                       border: managedClient ? "1.5px solid #0047AB" : "1px solid rgba(0, 71, 171, 0.28)",
                       borderRadius: "6px",
                       color: "#0047AB",
-                      fontSize: "13px",
+                      fontSize: "var(--pma-text-base, 13px)",
                       fontWeight: 600,
                       padding: "5px 12px",
                       cursor: "pointer",
@@ -836,7 +840,7 @@ export default function NavShell({
                     <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                       Manage client{managedClient ? `: ${managedClient.clientName}` : ""}
                     </span>
-                    <span style={{ fontSize: "10px", opacity: 0.85, lineHeight: 1 }}>{manageDropdownOpen ? "▲" : "▼"}</span>
+                    <span style={{ fontSize: "var(--pma-text-2xs, 10px)", opacity: 0.85, lineHeight: 1 }}>{manageDropdownOpen ? "▲" : "▼"}</span>
                   </button>
 
                   {manageDropdownOpen && (
@@ -859,7 +863,7 @@ export default function NavShell({
                       <div
                         style={{
                           padding: "0.55rem 0.85rem",
-                          fontSize: "11px",
+                          fontSize: "var(--pma-text-xs, 11px)",
                           fontWeight: 700,
                           color: "#64748b",
                           textTransform: "uppercase",
@@ -873,7 +877,7 @@ export default function NavShell({
                       >
                         <span>Manage client</span>
                         {managedClient && (
-                          <span style={{ fontSize: "10px", color: "#0047AB", textTransform: "none", fontWeight: 600 }}>Active</span>
+                          <span style={{ fontSize: "var(--pma-text-2xs, 10px)", color: "#0047AB", textTransform: "none", fontWeight: 600 }}>Active</span>
                         )}
                       </div>
 
@@ -888,7 +892,7 @@ export default function NavShell({
                             width: "100%",
                             padding: "8px 14px",
                             textAlign: "left",
-                            fontSize: "12px",
+                            fontSize: "var(--pma-text-sm, 12px)",
                             fontWeight: 600,
                             color: "#dc2626",
                             background: "#fef2f2",
@@ -920,7 +924,7 @@ export default function NavShell({
                             style={{
                               width: "100%",
                               padding: "5px 8px",
-                              fontSize: "12px",
+                              fontSize: "var(--pma-text-sm, 12px)",
                               borderRadius: "4px",
                               border: "1px solid #cbd5e1",
                               outline: "none",
@@ -934,11 +938,11 @@ export default function NavShell({
 
                       <div style={{ maxHeight: "280px", overflowY: "auto" }}>
                         {clientsLoading ? (
-                          <div style={{ padding: "14px", fontSize: "13px", color: "#64748b", textAlign: "center", display: "flex", alignItems: "center", justifyContent: "center", gap: "6px" }}>
+                          <div style={{ padding: "14px", fontSize: "var(--pma-text-base, 13px)", color: "#64748b", textAlign: "center", display: "flex", alignItems: "center", justifyContent: "center", gap: "6px" }}>
                             <Spinner size={14} color="#0047AB" /> Loading clients...
                           </div>
                         ) : filteredManageClients.length === 0 ? (
-                          <div style={{ padding: "14px", fontSize: "13px", color: "#94a3b8", textAlign: "center" }}>
+                          <div style={{ padding: "14px", fontSize: "var(--pma-text-base, 13px)", color: "#94a3b8", textAlign: "center" }}>
                             No clients found
                           </div>
                         ) : (
@@ -960,7 +964,7 @@ export default function NavShell({
                                   width: "100%",
                                   padding: "8px 14px",
                                   textAlign: "left",
-                                  fontSize: "13px",
+                                  fontSize: "var(--pma-text-base, 13px)",
                                   fontWeight: isSelected ? 700 : 500,
                                   color: isSelected ? "#0047AB" : "#1e293b",
                                   background: isSelected ? "#eff6ff" : "transparent",
@@ -1026,7 +1030,7 @@ export default function NavShell({
                     border: "1px solid #0047AB",
                     borderRadius: "6px",
                     color: "#ffffff",
-                    fontSize: "13px",
+                    fontSize: "var(--pma-text-base, 13px)",
                     fontWeight: 600,
                     padding: "5px 12px",
                     cursor: navigatingPulseClient ? "wait" : "pointer",
@@ -1044,7 +1048,7 @@ export default function NavShell({
                   {navigatingPulseClient && <Spinner size={13} color="#ffffff" />}
                   <span>{navigatingPulseClient ? "Opening Pulse..." : "Pulse"}</span>
                   {!isSingleClientUser && !navigatingPulseClient && (
-                    <span style={{ fontSize: "10px", opacity: 0.85, lineHeight: 1 }}>{pulseDropdownOpen ? "▲" : "▼"}</span>
+                    <span style={{ fontSize: "var(--pma-text-2xs, 10px)", opacity: 0.85, lineHeight: 1 }}>{pulseDropdownOpen ? "▲" : "▼"}</span>
                   )}
                 </button>
 
@@ -1068,7 +1072,7 @@ export default function NavShell({
                     <div
                       style={{
                         padding: "0.55rem 0.85rem",
-                        fontSize: "11px",
+                        fontSize: "var(--pma-text-xs, 11px)",
                         fontWeight: 700,
                         color: "#64748b",
                         textTransform: "uppercase",
@@ -1096,7 +1100,7 @@ export default function NavShell({
                           style={{
                             width: "100%",
                             padding: "5px 8px",
-                            fontSize: "12px",
+                            fontSize: "var(--pma-text-sm, 12px)",
                             borderRadius: "4px",
                             border: "1px solid #cbd5e1",
                             outline: "none",
@@ -1110,11 +1114,11 @@ export default function NavShell({
 
                     <div style={{ maxHeight: "280px", overflowY: "auto" }}>
                       {clientsLoading ? (
-                        <div style={{ padding: "14px", fontSize: "13px", color: "#64748b", textAlign: "center", display: "flex", alignItems: "center", justifyContent: "center", gap: "6px" }}>
+                        <div style={{ padding: "14px", fontSize: "var(--pma-text-base, 13px)", color: "#64748b", textAlign: "center", display: "flex", alignItems: "center", justifyContent: "center", gap: "6px" }}>
                           <Spinner size={14} color="#0047AB" /> Loading clients...
                         </div>
                       ) : filteredClients.length === 0 ? (
-                        <div style={{ padding: "14px", fontSize: "13px", color: "#94a3b8", textAlign: "center" }}>
+                        <div style={{ padding: "14px", fontSize: "var(--pma-text-base, 13px)", color: "#94a3b8", textAlign: "center" }}>
                           No clients found
                         </div>
                       ) : (
@@ -1135,7 +1139,7 @@ export default function NavShell({
                                 width: "100%",
                                 padding: "8px 14px",
                                 textAlign: "left",
-                                fontSize: "13px",
+                                fontSize: "var(--pma-text-base, 13px)",
                                 fontWeight: isNavigatingThis ? 700 : 500,
                                 color: isNavigatingThis ? "#0047AB" : "#1e293b",
                                 background: isNavigatingThis ? "#eff6ff" : "transparent",
@@ -1170,7 +1174,7 @@ export default function NavShell({
                             >
                               <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>{c.clientName}</span>
                               {isNavigatingThis && (
-                                <span style={{ display: "inline-flex", alignItems: "center", gap: "5px", fontSize: "11px", fontWeight: 600, color: "#0047AB", flexShrink: 0 }}>
+                                <span style={{ display: "inline-flex", alignItems: "center", gap: "5px", fontSize: "var(--pma-text-xs, 11px)", fontWeight: 600, color: "#0047AB", flexShrink: 0 }}>
                                   <Spinner size={13} color="#0047AB" />
                                   <span>Opening...</span>
                                 </span>
@@ -1288,10 +1292,10 @@ export default function NavShell({
                   }}
                 >
                   <div style={{ padding: "0.5rem 1rem", borderBottom: "1px solid #e2e8f0" }}>
-                    <div style={{ fontSize: "14px", fontWeight: 700, color: "#1e293b" }}>
+                    <div style={{ fontSize: "var(--pma-text-md, 14px)", fontWeight: 700, color: "#1e293b" }}>
                       {user?.name || "User"}
                     </div>
-                    <div style={{ fontSize: "12px", color: "#64748b", overflow: "hidden", textOverflow: "ellipsis" }}>
+                    <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748b", overflow: "hidden", textOverflow: "ellipsis" }}>
                       {user?.email}
                     </div>
                   </div>
@@ -1308,7 +1312,7 @@ export default function NavShell({
                       alignItems: "center",
                       justifyContent: "space-between",
                       padding: "0.6rem 1rem",
-                      fontSize: "13px",
+                      fontSize: "var(--pma-text-base, 13px)",
                       fontWeight: 600,
                       color: "#0047AB",
                       background: "transparent",
@@ -1330,7 +1334,7 @@ export default function NavShell({
                   <div
                     style={{
                       padding: "0.5rem 1rem",
-                      fontSize: "11px",
+                      fontSize: "var(--pma-text-xs, 11px)",
                       color: "#94a3b8",
                       lineHeight: "1.4"
                     }}
@@ -1358,7 +1362,7 @@ export default function NavShell({
                         alignItems: "center",
                         gap: "8px",
                         padding: "0.65rem 1rem",
-                        fontSize: "13px",
+                        fontSize: "var(--pma-text-base, 13px)",
                         fontWeight: 600,
                         color: "#ef4444",
                         background: "transparent",
@@ -1445,7 +1449,7 @@ export default function NavShell({
                   }}
                 >
                   <span>{item.label}</span>
-                  <span style={{ fontSize: "10px", opacity: 0.8, lineHeight: 1 }}>{isOpen ? "▲" : "▼"}</span>
+                  <span style={{ fontSize: "var(--pma-text-2xs, 10px)", opacity: 0.8, lineHeight: 1 }}>{isOpen ? "▲" : "▼"}</span>
                 </a>
                 {isOpen && (
                   <div
@@ -1481,7 +1485,7 @@ export default function NavShell({
                             width: "100%",
                             padding: "9px 14px",
                             textAlign: "left",
-                            fontSize: "13px",
+                            fontSize: "var(--pma-text-base, 13px)",
                             fontWeight: active ? 700 : 500,
                             color: active ? "#0047AB" : "#334155",
                             background: active ? "#eff6ff" : "transparent",
@@ -1635,7 +1639,7 @@ export default function NavShell({
                             cursor: "pointer",
                             width: "100%",
                             padding: "12px 16px",
-                            fontSize: "14px",
+                            fontSize: "var(--pma-text-md, 14px)",
                             fontWeight: groupActive ? "600" : "500",
                             color: groupActive ? "#0047AB" : "#475569",
                             display: "flex",
@@ -1645,7 +1649,7 @@ export default function NavShell({
                           }}
                         >
                           <span>{item.label}</span>
-                          <span style={{ fontSize: "10px", opacity: 0.8 }}>{isExpanded ? "▲" : "▼"}</span>
+                          <span style={{ fontSize: "var(--pma-text-2xs, 10px)", opacity: 0.8 }}>{isExpanded ? "▲" : "▼"}</span>
                         </button>
                         {isExpanded && (
                           <div style={{ background: "#f8fafc", borderTop: "1px solid #f1f5f9" }}>
@@ -1669,7 +1673,7 @@ export default function NavShell({
                                     width: "100%",
                                     textAlign: "left",
                                     padding: "10px 16px 10px 26px",
-                                    fontSize: "13px",
+                                    fontSize: "var(--pma-text-base, 13px)",
                                     fontWeight: active ? "600" : "400",
                                     color: active ? "#0047AB" : "#475569",
                                     display: "flex",
@@ -1697,7 +1701,7 @@ export default function NavShell({
                           setShowMore(false);
                         });
                       }}
-                      style={{ background: "none", border: "none", cursor: "pointer", width: "100%", justifyContent: "space-between", borderBottom: "1px solid #f0f0f0", padding: "12px 16px", fontSize: "14px", fontWeight: isTabActive(item.key) ? "600" : "400", color: isTabActive(item.key) ? "#0047AB" : "#475569", display: "flex", alignItems: "center", textDecoration: "none", boxSizing: "border-box" }}>
+                      style={{ background: "none", border: "none", cursor: "pointer", width: "100%", justifyContent: "space-between", borderBottom: "1px solid #f0f0f0", padding: "12px 16px", fontSize: "var(--pma-text-md, 14px)", fontWeight: isTabActive(item.key) ? "600" : "400", color: isTabActive(item.key) ? "#0047AB" : "#475569", display: "flex", alignItems: "center", textDecoration: "none", boxSizing: "border-box" }}>
                       <span style={{ display: "inline-flex", alignItems: "center" }}>
                         {item.label}
                         {item.warning && <WarningMarker />}
@@ -1729,7 +1733,7 @@ export default function NavShell({
         >
           <span
             style={{
-              fontSize: "11.5px",
+              fontSize: "var(--pma-text-xs, 11.5px)",
               fontWeight: 600,
               color: "#64748b",
               marginRight: "4px",
@@ -1748,7 +1752,7 @@ export default function NavShell({
                 style={{
                   padding: "4px 11px",
                   borderRadius: "6px",
-                  fontSize: "12.5px",
+                  fontSize: "var(--pma-text-sm, 12.5px)",
                   fontWeight: active ? 600 : 500,
                   color: active ? "#ffffff" : "#475569",
                   background: active ? "#0047AB" : "transparent",
@@ -1794,7 +1798,7 @@ export default function NavShell({
         >
           <span
             style={{
-              fontSize: "11.5px",
+              fontSize: "var(--pma-text-xs, 11.5px)",
               fontWeight: 600,
               color: "#64748b",
               marginRight: "4px",
@@ -1813,7 +1817,7 @@ export default function NavShell({
                 style={{
                   padding: "4px 11px",
                   borderRadius: "6px",
-                  fontSize: "12.5px",
+                  fontSize: "var(--pma-text-sm, 12.5px)",
                   fontWeight: active ? 600 : 500,
                   color: active ? "#ffffff" : "#475569",
                   background: active ? "#0047AB" : "transparent",
@@ -1859,7 +1863,7 @@ export default function NavShell({
         >
           <span
             style={{
-              fontSize: "11.5px",
+              fontSize: "var(--pma-text-xs, 11.5px)",
               fontWeight: 600,
               color: "#64748b",
               marginRight: "4px",
@@ -1878,7 +1882,7 @@ export default function NavShell({
                 style={{
                   padding: "4px 11px",
                   borderRadius: "6px",
-                  fontSize: "12.5px",
+                  fontSize: "var(--pma-text-sm, 12.5px)",
                   fontWeight: active ? 600 : 500,
                   color: active ? "#ffffff" : "#475569",
                   background: active ? "#0047AB" : "transparent",
@@ -1914,7 +1918,7 @@ export default function NavShell({
             background: "#0047AB",
             color: "#ffffff",
             padding: "7px 32px",
-            fontSize: "13px",
+            fontSize: "var(--pma-text-base, 13px)",
             fontWeight: 500,
             display: "flex",
             alignItems: "center",

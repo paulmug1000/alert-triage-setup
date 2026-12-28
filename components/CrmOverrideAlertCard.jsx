@@ -30,7 +30,7 @@ export default function CrmOverrideAlertCard({
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: "8px", marginTop: "4px", width: "100%" }}>
-      <div style={{ fontSize: "12px", color: "#475569", display: "flex", flexDirection: "column", gap: "3px" }}>
+      <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#475569", display: "flex", flexDirection: "column", gap: "3px" }}>
         {(endClientName || jobName) && (
           <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
             <span>
@@ -52,7 +52,7 @@ export default function CrmOverrideAlertCard({
               border: "1px solid #bfdbfe",
               borderRadius: "6px",
               padding: "8px 10px",
-              fontSize: "12px",
+              fontSize: "var(--pma-text-sm, 12px)",
               color: "#1e3a8a",
               marginTop: "2px",
             }}
@@ -77,7 +77,7 @@ export default function CrmOverrideAlertCard({
               border: "1px solid #fde68a",
               borderRadius: "6px",
               padding: "8px 10px",
-              fontSize: "12px",
+              fontSize: "var(--pma-text-sm, 12px)",
               color: "#78350f",
               display: "flex",
               flexDirection: "column",
@@ -102,7 +102,7 @@ export default function CrmOverrideAlertCard({
         )}
 
         {forcedBy && (
-          <div style={{ fontSize: "11px", color: "#64748b" }}>
+          <div style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b" }}>
             Overridden by {forcedBy}
             {note ? ` — "${note}"` : ""}
           </div>
@@ -125,7 +125,7 @@ export default function CrmOverrideAlertCard({
                 }
                 style={{
                   ...styles.buttonPrimary,
-                  fontSize: "12px",
+                  fontSize: "var(--pma-text-sm, 12px)",
                   padding: "5px 12px",
                   display: "inline-flex",
                   alignItems: "center",
@@ -149,7 +149,7 @@ export default function CrmOverrideAlertCard({
                 }
                 style={{
                   ...styles.buttonSecondary,
-                  fontSize: "12px",
+                  fontSize: "var(--pma-text-sm, 12px)",
                   padding: "5px 12px",
                   color: "#b91c1c",
                   borderColor: "#fecaca",
@@ -174,7 +174,7 @@ export default function CrmOverrideAlertCard({
               }
               style={{
                 ...styles.buttonPrimary,
-                fontSize: "12px",
+                fontSize: "var(--pma-text-sm, 12px)",
                 padding: "5px 12px",
                 display: "inline-flex",
                 alignItems: "center",
@@ -200,7 +200,7 @@ export default function CrmOverrideAlertCard({
                 }
                 style={{
                   ...styles.buttonPrimary,
-                  fontSize: "12px",
+                  fontSize: "var(--pma-text-sm, 12px)",
                   padding: "5px 12px",
                   display: "inline-flex",
                   alignItems: "center",
@@ -225,7 +225,7 @@ export default function CrmOverrideAlertCard({
                   }
                   style={{
                     ...styles.buttonSecondary,
-                    fontSize: "12px",
+                    fontSize: "var(--pma-text-sm, 12px)",
                     padding: "5px 12px",
                     color: "#b91c1c",
                     borderColor: "#fecaca",
@@ -243,7 +243,7 @@ export default function CrmOverrideAlertCard({
       {feedback?.text && (
         <div
           style={{
-            fontSize: "12px",
+            fontSize: "var(--pma-text-sm, 12px)",
             color: feedback.type === "error" ? "#b91c1c" : "#065f46",
             backgroundColor: feedback.type === "error" ? "#fef2f2" : "#ecfdf5",
             border: `1px solid ${feedback.type === "error" ? "#fecaca" : "#a7f3d0"}`,

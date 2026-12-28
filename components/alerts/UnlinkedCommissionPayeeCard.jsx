@@ -198,12 +198,12 @@ export default function UnlinkedCommissionPayeeCard({
   };
 
   return (
-    <div style={{ fontSize: "12px", color: "#475569", display: "flex", flexDirection: "column", gap: "6px", marginTop: "4px", marginBottom: "6px" }}>
+    <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#475569", display: "flex", flexDirection: "column", gap: "6px", marginTop: "4px", marginBottom: "6px" }}>
       <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
         <span>
           <strong>CRM payee name:</strong> {aliasRaw}
         </span>
-        <span style={{ padding: "1px 8px", borderRadius: "999px", fontSize: "11px", fontWeight: 600, background: "#fef2f2", color: "#b91c1c", border: "1px solid #fecaca" }}>
+        <span style={{ padding: "1px 8px", borderRadius: "999px", fontSize: "var(--pma-text-xs, 11px)", fontWeight: 600, background: "#fef2f2", color: "#b91c1c", border: "1px solid #fecaca" }}>
           {agreementCount} {agreementCount === 1 ? "agreement" : "agreements"} · {fmtMoney(totalEffectiveAmount)}
         </span>
       </div>
@@ -211,7 +211,7 @@ export default function UnlinkedCommissionPayeeCard({
       {deals.length > 0 && (
         <div style={{ background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: "6px", padding: "7px 10px", display: "flex", flexDirection: "column", gap: "3px" }}>
           {deals.slice(0, 5).map((d, idx) => (
-            <div key={d.commissionId || idx} style={{ display: "flex", justifyContent: "space-between", gap: "10px", fontSize: "11.5px" }}>
+            <div key={d.commissionId || idx} style={{ display: "flex", justifyContent: "space-between", gap: "10px", fontSize: "var(--pma-text-xs, 11.5px)" }}>
               <span style={{ color: "#1e293b", fontWeight: 500 }}>
                 {d.customerName ? `${d.customerName} — ` : ""}{d.jobName || "Untitled job"}
                 <span style={{ color: "#64748b", fontWeight: 400 }}> ({d.tabType === "pipeline" ? "Pipeline" : "Confirmed"})</span>
@@ -220,7 +220,7 @@ export default function UnlinkedCommissionPayeeCard({
             </div>
           ))}
           {deals.length > 5 && (
-            <div style={{ fontSize: "11px", color: "#64748b" }}>
+            <div style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b" }}>
               and {deals.length - 5} more deal{deals.length - 5 === 1 ? "" : "s"}
             </div>
           )}
@@ -229,7 +229,7 @@ export default function UnlinkedCommissionPayeeCard({
 
       {canEdit && (
         <div style={{ marginTop: "4px", padding: "10px 12px", background: "#f8fafc", border: "1px solid #cbd5e1", borderRadius: "6px", display: "flex", flexDirection: "column", gap: "8px" }}>
-          <div style={{ display: "flex", gap: "12px", flexWrap: "wrap", fontSize: "12px", fontWeight: 600, color: "#334155" }}>
+          <div style={{ display: "flex", gap: "12px", flexWrap: "wrap", fontSize: "var(--pma-text-sm, 12px)", fontWeight: 600, color: "#334155" }}>
             <label style={{ display: "inline-flex", alignItems: "center", gap: "4px", cursor: "pointer" }}>
               <input type="radio" name={`comm-link-mode-${alert.alertKey}`} checked={mode === "contractor"} onChange={() => setMode("contractor")} />
               <span>Link to external payee</span>
@@ -269,7 +269,7 @@ export default function UnlinkedCommissionPayeeCard({
                   }
                 }}
                 disabled={saving}
-                style={{ minWidth: "220px", padding: "5px 8px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "12px", background: "#ffffff" }}
+                style={{ minWidth: "220px", padding: "5px 8px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-sm, 12px)", background: "#ffffff" }}
               >
                 <option value="">Select existing external payee...</option>
                 {savedEps.length > 0 && (
@@ -298,7 +298,7 @@ export default function UnlinkedCommissionPayeeCard({
                 value={selectedEmployeeId}
                 onChange={(e) => setSelectedEmployeeId(e.target.value)}
                 disabled={saving}
-                style={{ minWidth: "220px", padding: "5px 8px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "12px", background: "#ffffff" }}
+                style={{ minWidth: "220px", padding: "5px 8px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-sm, 12px)", background: "#ffffff" }}
               >
                 <option value="">Select existing employee...</option>
                 {employees.map((emp) => (
@@ -315,13 +315,13 @@ export default function UnlinkedCommissionPayeeCard({
                   onChange={(e) => setNewContractorName(e.target.value)}
                   placeholder="External payee name"
                   disabled={saving}
-                  style={{ minWidth: "180px", padding: "5px 8px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "12px", background: "#ffffff" }}
+                  style={{ minWidth: "180px", padding: "5px 8px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-sm, 12px)", background: "#ffffff" }}
                 />
                 <select
                   value={selectedCostType}
                   onChange={(e) => setSelectedCostType(e.target.value)}
                   disabled={saving}
-                  style={{ padding: "5px 8px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "12px", background: "#ffffff" }}
+                  style={{ padding: "5px 8px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-sm, 12px)", background: "#ffffff" }}
                 >
                   <option value="delivery">Other costs - delivery</option>
                   <option value="non_delivery">Other costs - non-delivery</option>
@@ -331,7 +331,7 @@ export default function UnlinkedCommissionPayeeCard({
                     value={selectedExpenseItemId}
                     onChange={(e) => setSelectedExpenseItemId(e.target.value)}
                     disabled={saving}
-                    style={{ padding: "5px 8px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "12px", background: "#ffffff" }}
+                    style={{ padding: "5px 8px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-sm, 12px)", background: "#ffffff" }}
                   >
                     <option value="">Default expense category</option>
                     {expenseCategories.map((c) => (
@@ -343,7 +343,7 @@ export default function UnlinkedCommissionPayeeCard({
                   value={newContractorVat}
                   onChange={(e) => setNewContractorVat(e.target.value)}
                   disabled={saving}
-                  style={{ padding: "5px 8px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "12px", background: "#ffffff" }}
+                  style={{ padding: "5px 8px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-sm, 12px)", background: "#ffffff" }}
                 >
                   <option value="No">VAT: No</option>
                   <option value="Yes">VAT: Yes</option>
@@ -362,7 +362,7 @@ export default function UnlinkedCommissionPayeeCard({
                 border: "none",
                 background: "#023f98",
                 color: "#ffffff",
-                fontSize: "12px",
+                fontSize: "var(--pma-text-sm, 12px)",
                 fontWeight: 600,
                 cursor: saving ? "wait" : "pointer",
                 opacity: saving ? 0.7 : 1,
@@ -386,7 +386,7 @@ export default function UnlinkedCommissionPayeeCard({
                   border: "1px solid #cbd5e1",
                   background: "#ffffff",
                   color: "#334155",
-                  fontSize: "12px",
+                  fontSize: "var(--pma-text-sm, 12px)",
                   fontWeight: 600,
                   cursor: "pointer",
                 }}
@@ -397,7 +397,7 @@ export default function UnlinkedCommissionPayeeCard({
           </div>
 
           {feedback && (
-            <div style={{ fontSize: "12px", fontWeight: 600, color: feedback.type === "error" ? "#dc2626" : "#15803d" }}>
+            <div style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 600, color: feedback.type === "error" ? "#dc2626" : "#15803d" }}>
               {feedback.text}
             </div>
           )}

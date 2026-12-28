@@ -84,7 +84,7 @@ export default function StaleCarryoverAlertCard({
         borderRadius: "8px",
         border: "1px solid #bfdbfe",
         background: "#eff6ff",
-        fontSize: "12px",
+        fontSize: "var(--pma-text-sm, 12px)",
         color: "#1e3a8a",
         display: "flex",
         flexDirection: "column",
@@ -116,7 +116,7 @@ export default function StaleCarryoverAlertCard({
       </div>
 
       {error && (
-        <div style={{ color: "#b91c1c", fontSize: "11.5px", fontWeight: 500 }}>{error}</div>
+        <div style={{ color: "#b91c1c", fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: 500 }}>{error}</div>
       )}
 
       {!isReadOnly && itemId && (
@@ -131,7 +131,7 @@ export default function StaleCarryoverAlertCard({
               border: "1px solid #1d4ed8",
               background: "#1d4ed8",
               color: "#ffffff",
-              fontSize: "12px",
+              fontSize: "var(--pma-text-sm, 12px)",
               fontWeight: 600,
               cursor: busy ? "wait" : "pointer",
             }}
@@ -149,7 +149,7 @@ export default function StaleCarryoverAlertCard({
                 border: "1px solid #93c5fd",
                 background: "#ffffff",
                 color: "#1d4ed8",
-                fontSize: "12px",
+                fontSize: "var(--pma-text-sm, 12px)",
                 fontWeight: 600,
                 cursor: busy ? "wait" : "pointer",
               }}

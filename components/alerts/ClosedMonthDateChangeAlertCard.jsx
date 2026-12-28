@@ -51,11 +51,11 @@ export default function ClosedMonthDateChangeAlertCard({
         borderRadius: "8px",
         border: "1px solid #bfdbfe",
         background: "#f8fafc",
-        fontSize: "12.5px",
+        fontSize: "var(--pma-text-sm, 12.5px)",
         color: "#0f172a",
       }}
     >
-      <div style={{ display: "flex", flexWrap: "wrap", gap: "8px 16px", marginBottom: "8px", fontSize: "12px" }}>
+      <div style={{ display: "flex", flexWrap: "wrap", gap: "8px 16px", marginBottom: "8px", fontSize: "var(--pma-text-sm, 12px)" }}>
         {(endClientName || jobName) && (
           <span>
             <strong style={{ color: "#334155" }}>Project:</strong>{" "}
@@ -83,7 +83,7 @@ export default function ClosedMonthDateChangeAlertCard({
           background: "#eff6ff",
           border: "1px solid #dbeafe",
           color: "#1e3a8a",
-          fontSize: "12px",
+          fontSize: "var(--pma-text-sm, 12px)",
           lineHeight: 1.45,
           marginBottom: "10px",
         }}
@@ -100,7 +100,7 @@ export default function ClosedMonthDateChangeAlertCard({
             borderRadius: "6px",
             border: "1px solid #e2e8f0",
             background: "#ffffff",
-            fontSize: "12px",
+            fontSize: "var(--pma-text-sm, 12px)",
           }}
         >
           <div style={{ fontWeight: 600, color: "#334155", marginBottom: "4px" }}>
@@ -139,7 +139,7 @@ export default function ClosedMonthDateChangeAlertCard({
             border: "none",
             background: "#0047AB",
             color: "#ffffff",
-            fontSize: "12px",
+            fontSize: "var(--pma-text-sm, 12px)",
             fontWeight: 600,
             cursor: !canAct || isBusy ? "not-allowed" : "pointer",
             opacity: !canAct || isBusy ? 0.65 : 1,
@@ -161,7 +161,7 @@ export default function ClosedMonthDateChangeAlertCard({
             border: "1px solid #cbd5e1",
             background: "#ffffff",
             color: "#0f172a",
-            fontSize: "12px",
+            fontSize: "var(--pma-text-sm, 12px)",
             fontWeight: 600,
             cursor: !canAct || isBusy || !canLockClosed ? "not-allowed" : "pointer",
             opacity: !canAct || isBusy || !canLockClosed ? 0.55 : 1,
@@ -174,7 +174,7 @@ export default function ClosedMonthDateChangeAlertCard({
       </div>
 
       {canLockClosed && (
-        <div style={{ marginTop: "6px", fontSize: "11.5px", color: "#475569" }}>
+        <div style={{ marginTop: "6px", fontSize: "var(--pma-text-xs, 11.5px)", color: "#475569" }}>
           If locked: closed months stay at {formatMoney(lockClosed.closedPinnedRevenueSum)} and remaining{" "}
           {formatMoney(lockClosed.openRemainingRevenue)} spreads evenly across {lockClosed.openMonthsCount} open month
           {lockClosed.openMonthsCount === 1 ? "" : "s"} (approx. {formatMoney(lockClosed.openMonthlyRevenue)}/month).
@@ -182,7 +182,7 @@ export default function ClosedMonthDateChangeAlertCard({
       )}
 
       {!canLockClosed && (
-        <div style={{ marginTop: "6px", fontSize: "11.5px", color: "#b45309" }}>
+        <div style={{ marginTop: "6px", fontSize: "var(--pma-text-xs, 11.5px)", color: "#b45309" }}>
           {disabledReason}
         </div>
       )}
@@ -191,7 +191,7 @@ export default function ClosedMonthDateChangeAlertCard({
         <div
           style={{
             marginTop: "8px",
-            fontSize: "12px",
+            fontSize: "var(--pma-text-sm, 12px)",
             fontWeight: 600,
             color: feedback?.type === "error" ? "#b91c1c" : "#15803d",
           }}

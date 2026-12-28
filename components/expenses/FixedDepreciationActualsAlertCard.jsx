@@ -67,7 +67,7 @@ export default function FixedDepreciationActualsAlertCard({
   };
 
   return (
-    <div style={{ fontSize: "12px", color: "#334155", display: "flex", flexDirection: "column", gap: "8px", marginTop: "4px" }}>
+    <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#334155", display: "flex", flexDirection: "column", gap: "8px", marginTop: "4px" }}>
       <div>{sanitizeSpreadsheetTerms(String(alert?.detail || ""))}</div>
 
       <div
@@ -92,7 +92,7 @@ export default function FixedDepreciationActualsAlertCard({
       </div>
 
       {error && (
-        <div style={{ color: "#b91c1c", fontSize: "11.5px", fontWeight: 500 }}>{error}</div>
+        <div style={{ color: "#b91c1c", fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: 500 }}>{error}</div>
       )}
 
       {!isReadOnly && (
@@ -107,7 +107,7 @@ export default function FixedDepreciationActualsAlertCard({
               border: "none",
               background: "#023f98",
               color: "#ffffff",
-              fontSize: "12px",
+              fontSize: "var(--pma-text-sm, 12px)",
               fontWeight: 600,
               cursor: busy ? "wait" : "pointer",
             }}
@@ -128,7 +128,7 @@ export default function FixedDepreciationActualsAlertCard({
                 border: "1px solid #93c5fd",
                 background: "#ffffff",
                 color: "#023f98",
-                fontSize: "12px",
+                fontSize: "var(--pma-text-sm, 12px)",
                 fontWeight: 600,
                 cursor: busy ? "not-allowed" : "pointer",
               }}

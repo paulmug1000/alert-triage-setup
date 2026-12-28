@@ -27,7 +27,7 @@ export default function UnallocatedCreditNoteCard({ alert, onViewInvoiceDetails 
   const matchedJobName = m.matchedJobName || alert.matchedJobName || "";
 
   return (
-    <div style={{ fontSize: "12px", color: "#555", display: "flex", flexDirection: "column", gap: "4px", marginTop: "2px", marginBottom: "6px" }}>
+    <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#555", display: "flex", flexDirection: "column", gap: "4px", marginTop: "2px", marginBottom: "6px" }}>
       {contactName && <div><strong>Customer:</strong> {contactName}</div>}
       <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
         {creditNoteNumber && (
@@ -41,7 +41,7 @@ export default function UnallocatedCreditNoteCard({ alert, onViewInvoiceDetails 
               display: "inline-block",
               padding: "1px 7px",
               borderRadius: "10px",
-              fontSize: "11px",
+              fontSize: "var(--pma-text-xs, 11px)",
               fontWeight: "600",
               background: "#fffbeb",
               color: "#b45309",
@@ -56,7 +56,7 @@ export default function UnallocatedCreditNoteCard({ alert, onViewInvoiceDetails 
             display: "inline-block",
             padding: "1px 7px",
             borderRadius: "10px",
-            fontSize: "11px",
+            fontSize: "var(--pma-text-xs, 11px)",
             fontWeight: "600",
             background: placedInPulse ? "#ecfdf5" : "#fef2f2",
             color: placedInPulse ? "#047857" : "#b91c1c",
@@ -82,20 +82,20 @@ export default function UnallocatedCreditNoteCard({ alert, onViewInvoiceDetails 
         }}
       >
         <div>
-          <div style={{ fontSize: "11px", color: "#64748b" }}>Credit note total</div>
-          <div style={{ fontSize: "13px", fontWeight: "700", color: "#0f172a" }}>
+          <div style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b" }}>Credit note total</div>
+          <div style={{ fontSize: "var(--pma-text-base, 13px)", fontWeight: "700", color: "#0f172a" }}>
             {formatMoney(totalAmount, currencyCode)}
           </div>
         </div>
         <div>
-          <div style={{ fontSize: "11px", color: "#64748b" }}>Unallocated balance</div>
-          <div style={{ fontSize: "13px", fontWeight: "700", color: "#b45309" }}>
+          <div style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b" }}>Unallocated balance</div>
+          <div style={{ fontSize: "var(--pma-text-base, 13px)", fontWeight: "700", color: "#b45309" }}>
             {formatMoney(remainingCredit, currencyCode)}
           </div>
         </div>
         <div>
-          <div style={{ fontSize: "11px", color: "#64748b" }}>Source</div>
-          <div style={{ fontSize: "12px", fontWeight: "600", color: "#334155" }}>
+          <div style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b" }}>Source</div>
+          <div style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: "600", color: "#334155" }}>
             {accountingTool}
           </div>
         </div>
@@ -126,7 +126,7 @@ export default function UnallocatedCreditNoteCard({ alert, onViewInvoiceDetails 
               });
             }}
             style={{
-              fontSize: "11.5px",
+              fontSize: "var(--pma-text-xs, 11.5px)",
               padding: "3px 10px",
               borderRadius: "5px",
               border: "1px solid #cbd5e1",

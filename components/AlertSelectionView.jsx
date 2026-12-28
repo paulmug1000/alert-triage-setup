@@ -73,7 +73,7 @@ function AdminBadge({ style = {}, show = true }) {
         display: "inline-block",
         marginLeft: "8px",
         padding: "1px 6px",
-        fontSize: "10px",
+        fontSize: "var(--pma-text-2xs, 10px)",
         fontWeight: "700",
         textTransform: "uppercase",
         letterSpacing: "0.5px",
@@ -341,7 +341,7 @@ export default function AlertSelectionView({
           }}
           style={{
             ...styles.buttonSecondary,
-            fontSize: stopProp ? "11.5px" : "12px",
+            fontSize: stopProp ? "var(--pma-text-xs, 11.5px)" : "var(--pma-text-sm, 12px)",
             padding: stopProp ? "3px 10px" : "4px 12px",
             color: notes.length > 0 ? "#4338ca" : "#475569",
             background: notes.length > 0 ? "#eef2ff" : "#ffffff",
@@ -361,7 +361,7 @@ export default function AlertSelectionView({
               if (e.key === "Enter" || e.key === " ") handleOpen(e);
             }}
             style={{
-              fontSize: "11.5px",
+              fontSize: "var(--pma-text-xs, 11.5px)",
               color: "#4338ca",
               background: "#f5f3ff",
               border: "1px solid #e0e7ff",
@@ -2545,7 +2545,7 @@ export default function AlertSelectionView({
   const renderAlertContent = (alert) => {
     const detailSub = getActionableDetail(alert);
     const alertDates = (alert.firstSeen || alert.lastSeen) ? (
-      <div style={{ fontSize: "11px", color: "#888", marginTop: "6px" }}>
+      <div style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#888", marginTop: "6px" }}>
         {alert.firstSeen ? `First seen: ${formatSeenTimestamp(alert.firstSeen)}` : ""}
         {alert.firstSeen && alert.lastSeen ? " · " : ""}
         {alert.lastSeen ? `Last seen: ${formatSeenTimestamp(alert.lastSeen)}` : ""}
@@ -2553,7 +2553,7 @@ export default function AlertSelectionView({
     ) : null;
 
     const ignoreBanner = alert.previousIgnoreReason ? (
-      <div style={{ backgroundColor: "#fef3c7", color: "#92400e", padding: "8px 10px", borderRadius: "6px", fontSize: "11px", marginTop: "8px", border: "1px solid #fde68a", pointerEvents: "auto" }}>
+      <div style={{ backgroundColor: "#fef3c7", color: "#92400e", padding: "8px 10px", borderRadius: "6px", fontSize: "var(--pma-text-xs, 11px)", marginTop: "8px", border: "1px solid #fde68a", pointerEvents: "auto" }}>
         <strong>⚠ Previously ignored:</strong> {alert.previousIgnoreReason.ignoreReason || "No reason provided"}
         <div style={{ marginTop: "4px", color: "#b45309" }}>
           <em>Resurfaced: {alert.previousIgnoreReason.changeReason}</em>
@@ -2578,20 +2578,20 @@ export default function AlertSelectionView({
       const isMismatch = alert.subType === "field_mismatch";
       return (
         <div className="pma-alert-card-body" style={{ pointerEvents: "none", width: "100%" }}>
-          <div className="pma-alert-card-title" style={{ fontWeight: "600", fontSize: "13.5px", color: "#0f172a", display: "flex", alignItems: "flex-start", justifyContent: "space-between", flexWrap: "wrap", gap: "6px", wordBreak: "break-word" }}>
+          <div className="pma-alert-card-title" style={{ fontWeight: "600", fontSize: "var(--pma-text-md, 14px)", color: "#0f172a", display: "flex", alignItems: "flex-start", justifyContent: "space-between", flexWrap: "wrap", gap: "6px", wordBreak: "break-word" }}>
             <span style={{ wordBreak: "break-word", flex: "1 1 auto" }}>{client}{job ? ` - ${job}` : ""}</span>
             {isAdmin && clientHasManager && ADMIN_ONLY_ALERT_TYPES.has(ft) && <AdminBadge show={clientHasManager} />}
           </div>
-          {code && <div style={{ fontSize: "12px", color: "#555", marginTop: "2px", wordBreak: "break-word" }}>Code: {code}</div>}
-          {rev && <div style={{ fontSize: "12px", color: "#555", wordBreak: "break-word" }}>Revenue: {rev}</div>}
-          {(start || end) && <div style={{ fontSize: "12px", color: "#555", wordBreak: "break-word" }}>Dates: {start}{end ? ` → ${end}` : ""}</div>}
-          {isPipeline && likely && <div style={{ fontSize: "12px", color: "#555", wordBreak: "break-word" }}>Likelihood: {formatLikelihood(likely)}</div>}
+          {code && <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#555", marginTop: "2px", wordBreak: "break-word" }}>Code: {code}</div>}
+          {rev && <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#555", wordBreak: "break-word" }}>Revenue: {rev}</div>}
+          {(start || end) && <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#555", wordBreak: "break-word" }}>Dates: {start}{end ? ` → ${end}` : ""}</div>}
+          {isPipeline && likely && <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#555", wordBreak: "break-word" }}>Likelihood: {formatLikelihood(likely)}</div>}
           {isMismatch ? (
-            <div style={{ fontSize: "12px", color: "#d97706", marginTop: "4px", wordBreak: "break-word" }}>
+            <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#d97706", marginTop: "4px", wordBreak: "break-word" }}>
               ⚠ Field mismatch: {(alert.mismatchFields || []).join(", ")}
             </div>
           ) : (
-            <div style={{ fontSize: "12px", color: "#c62828", marginTop: "4px", wordBreak: "break-word" }}>
+            <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#c62828", marginTop: "4px", wordBreak: "break-word" }}>
               {isPipeline ? "In Pulse pipeline jobs - not in CRM" : "In Pulse confirmed jobs - not in CRM"}
             </div>
           )}
@@ -2615,20 +2615,20 @@ export default function AlertSelectionView({
       const mismatchFields = alert.mismatchFields || [];
       return (
         <div className="pma-alert-card-body" style={{ pointerEvents: "none", width: "100%" }}>
-          <div className="pma-alert-card-title" style={{ fontWeight: "600", fontSize: "13.5px", color: "#0f172a", display: "flex", alignItems: "flex-start", justifyContent: "space-between", flexWrap: "wrap", gap: "6px", wordBreak: "break-word" }}>
+          <div className="pma-alert-card-title" style={{ fontWeight: "600", fontSize: "var(--pma-text-md, 14px)", color: "#0f172a", display: "flex", alignItems: "flex-start", justifyContent: "space-between", flexWrap: "wrap", gap: "6px", wordBreak: "break-word" }}>
             <span style={{ wordBreak: "break-word", flex: "1 1 auto" }}>{client}{job ? ` - ${job}` : ""}</span>
             {isAdmin && clientHasManager && ADMIN_ONLY_ALERT_TYPES.has(ft) && <AdminBadge show={clientHasManager} />}
           </div>
-          {code && <div style={{ fontSize: "12px", color: "#555", marginTop: "2px", wordBreak: "break-word" }}>Code: {code}</div>}
-          {rev && <div style={{ fontSize: "12px", color: "#555", wordBreak: "break-word" }}>Revenue: {rev}</div>}
-          {(start || end) && <div style={{ fontSize: "12px", color: "#555", wordBreak: "break-word" }}>Dates: {start}{end ? ` → ${end}` : ""}</div>}
-          {isPipeline && likely && <div style={{ fontSize: "12px", color: "#555", wordBreak: "break-word" }}>Likelihood: {formatLikelihood(likely)}</div>}
+          {code && <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#555", marginTop: "2px", wordBreak: "break-word" }}>Code: {code}</div>}
+          {rev && <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#555", wordBreak: "break-word" }}>Revenue: {rev}</div>}
+          {(start || end) && <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#555", wordBreak: "break-word" }}>Dates: {start}{end ? ` → ${end}` : ""}</div>}
+          {isPipeline && likely && <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#555", wordBreak: "break-word" }}>Likelihood: {formatLikelihood(likely)}</div>}
           {isMismatch ? (
-            <div style={{ fontSize: "12px", color: "#d97706", marginTop: "4px", wordBreak: "break-word" }}>
+            <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#d97706", marginTop: "4px", wordBreak: "break-word" }}>
               ⚠ Field mismatch: {mismatchFields.join(", ")}
             </div>
           ) : (
-            <div style={{ fontSize: "12px", color: "#c62828", marginTop: "4px", wordBreak: "break-word" }}>
+            <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#c62828", marginTop: "4px", wordBreak: "break-word" }}>
               {isPipeline ? "In CRM - not in Pulse pipeline jobs" : "In CRM - not in Pulse confirmed jobs"}
             </div>
           )}
@@ -2675,16 +2675,16 @@ export default function AlertSelectionView({
 
       return (
         <div className="pma-alert-card-body" style={{ pointerEvents: "none", width: "100%" }}>
-          <div className="pma-alert-card-title" style={{ fontWeight: "600", fontSize: "13.5px", color: "#0f172a", display: "flex", alignItems: "flex-start", justifyContent: "space-between", flexWrap: "wrap", gap: "6px", wordBreak: "break-word" }}>
+          <div className="pma-alert-card-title" style={{ fontWeight: "600", fontSize: "var(--pma-text-md, 14px)", color: "#0f172a", display: "flex", alignItems: "flex-start", justifyContent: "space-between", flexWrap: "wrap", gap: "6px", wordBreak: "break-word" }}>
             <span style={{ wordBreak: "break-word", flex: "1 1 auto" }}>{title}</span>
             {isAdmin && clientHasManager && ADMIN_ONLY_ALERT_TYPES.has(ft) && <AdminBadge show={clientHasManager} />}
           </div>
           {invNo && (
-            <div style={{ fontSize: "12px", color: "#555", marginTop: "2px", wordBreak: "break-word", display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+            <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#555", marginTop: "2px", wordBreak: "break-word", display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
               <span>{isCn ? "Credit note number:" : "Invoice number:"} {String(invNo).startsWith("#") ? invNo : `#${invNo}`}</span>
               {isCn && (
                 <span style={{
-                  fontSize: "10.5px",
+                  fontSize: "var(--pma-text-2xs, 10.5px)",
                   fontWeight: "600",
                   background: "#ffe4e6",
                   color: "#9f1239",
@@ -2747,7 +2747,7 @@ export default function AlertSelectionView({
                   border: "1px solid #cbd5e1",
                   background: "#ffffff",
                   color: "#475569",
-                  fontSize: "10.5px",
+                  fontSize: "var(--pma-text-2xs, 10.5px)",
                   fontWeight: "600",
                   cursor: "pointer",
                   whiteSpace: "nowrap",
@@ -2758,42 +2758,42 @@ export default function AlertSelectionView({
             </div>
           )}
           {formattedAmt && (
-            <div style={{ fontSize: "12px", color: "#555", wordBreak: "break-word", display: "flex", alignItems: "center", flexWrap: "wrap", gap: "6px" }}>
+            <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#555", wordBreak: "break-word", display: "flex", alignItems: "center", flexWrap: "wrap", gap: "6px" }}>
               <span>Amount: {formattedAmt}{vatLabel}</span>
               {Math.abs(detectedRech) > 0.005 && (
-                <span style={{ fontSize: "10.5px", fontWeight: "600", background: "#dbeafe", color: "#1d4ed8", padding: "1px 6px", borderRadius: "10px" }}>
+                <span style={{ fontSize: "var(--pma-text-2xs, 10.5px)", fontWeight: "600", background: "#dbeafe", color: "#1d4ed8", padding: "1px 6px", borderRadius: "10px" }}>
                   Incl. {formatSignedGbp(detectedRech, { useCommas: true })} recharged
                 </span>
               )}
             </div>
           )}
           {(sentDate || datePaid) && (
-            <div style={{ fontSize: "12px", color: "#555", wordBreak: "break-word" }}>
+            <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#555", wordBreak: "break-word" }}>
               {sentDate && datePaid
                 ? `Dates: ${isCn ? "Issued" : "Sent"} ${sentDate} → ${isCn ? "Applied" : "Paid"} ${datePaid}`
                 : (sentDate ? `${isCn ? "Issue date:" : "Sent date:"} ${sentDate}` : `Paid date: ${datePaid}`)}
             </div>
           )}
           {isCn && allocatedInvNums.length > 0 && (
-            <div style={{ fontSize: "12px", color: "#9f1239", wordBreak: "break-word" }}>
+            <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#9f1239", wordBreak: "break-word" }}>
               Allocated to: {allocatedInvNums.map(n => `#${String(n).replace(/^#/, "")}`).join(", ")}
             </div>
           )}
           {status && (
-            <div style={{ fontSize: "12px", color: "#555", wordBreak: "break-word" }}>
+            <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#555", wordBreak: "break-word" }}>
               Status: {status}
             </div>
           )}
           {isMissing ? (
-            <div style={{ fontSize: "12px", color: "#c62828", marginTop: "4px", wordBreak: "break-word" }}>
+            <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#c62828", marginTop: "4px", wordBreak: "break-word" }}>
               {isCn ? "Credit note in accounting - not in Pulse confirmed jobs" : "In accounting - not in Pulse confirmed jobs"}
             </div>
           ) : activeMismatches.length > 0 ? (
-            <div style={{ fontSize: "12px", color: "#d97706", marginTop: "4px", wordBreak: "break-word" }}>
+            <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#d97706", marginTop: "4px", wordBreak: "break-word" }}>
               ⚠ Field mismatch: {activeMismatches.join(", ")}
             </div>
           ) : detailSub ? (
-            <div style={{ fontSize: "12px", color: "#d97706", marginTop: "4px", wordBreak: "break-word" }}>
+            <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#d97706", marginTop: "4px", wordBreak: "break-word" }}>
               ⚠ {detailSub}
             </div>
           ) : null}
@@ -2852,7 +2852,7 @@ export default function AlertSelectionView({
 
       return (
         <div className="pma-alert-card-body" style={{ pointerEvents: "none", width: "100%" }}>
-          <div className="pma-alert-card-title" style={{ fontWeight: "600", fontSize: "13.5px", color: "#0f172a", display: "flex", alignItems: "flex-start", justifyContent: "space-between", flexWrap: "wrap", gap: "6px", wordBreak: "break-word" }}>
+          <div className="pma-alert-card-title" style={{ fontWeight: "600", fontSize: "var(--pma-text-md, 14px)", color: "#0f172a", display: "flex", alignItems: "flex-start", justifyContent: "space-between", flexWrap: "wrap", gap: "6px", wordBreak: "break-word" }}>
             <span style={{ wordBreak: "break-word", flex: "1 1 auto" }}>{title}</span>
             {expSourceInfo.isNonBill && (
               <span
@@ -2861,7 +2861,7 @@ export default function AlertSelectionView({
                   background: "#fef3c7",
                   color: "#92400e",
                   border: "1px solid #fcd34d",
-                  fontSize: "10.5px",
+                  fontSize: "var(--pma-text-2xs, 10.5px)",
                   fontWeight: 700,
                   padding: "1px 7px",
                   borderRadius: "10px",
@@ -2874,7 +2874,7 @@ export default function AlertSelectionView({
             {isAdmin && clientHasManager && ADMIN_ONLY_ALERT_TYPES.has(ft) && <AdminBadge show={clientHasManager} />}
           </div>
           {(expCleanRef || expTxId) && (
-            <div style={{ fontSize: "12px", color: "#555", marginTop: "2px", wordBreak: "break-word", display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+            <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#555", marginTop: "2px", wordBreak: "break-word", display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
               <span title={expCleanRef ? undefined : expTxId}>
                 {expCleanRef ? `Reference: ${expCleanRef}` : `Expense ID: ${formatCompactId(expTxId)}`}
               </span>
@@ -2922,7 +2922,7 @@ export default function AlertSelectionView({
                   border: "1px solid #cbd5e1",
                   background: "#ffffff",
                   color: "#475569",
-                  fontSize: "10.5px",
+                  fontSize: "var(--pma-text-2xs, 10.5px)",
                   fontWeight: "600",
                   cursor: "pointer",
                   whiteSpace: "nowrap",
@@ -2933,35 +2933,35 @@ export default function AlertSelectionView({
             </div>
           )}
           {formattedAmt && (
-            <div style={{ fontSize: "12px", color: "#555", marginTop: !reference || reference === "-" ? "2px" : 0, wordBreak: "break-word" }}>
+            <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#555", marginTop: !reference || reference === "-" ? "2px" : 0, wordBreak: "break-word" }}>
               Amount: {formattedAmt}{vatLabel}
             </div>
           )}
           {(date || datePaid) && (
-            <div style={{ fontSize: "12px", color: "#555", wordBreak: "break-word" }}>
+            <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#555", wordBreak: "break-word" }}>
               {date && datePaid && date !== datePaid ? `Dates: ${date} → Paid ${datePaid}` : (date ? `Date: ${date}` : `Paid date: ${datePaid}`)}
             </div>
           )}
           {accountName && (
-            <div style={{ fontSize: "12px", color: "#555", wordBreak: "break-word" }}>
+            <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#555", wordBreak: "break-word" }}>
               Category: {accountName}
             </div>
           )}
           {status && (
-            <div style={{ fontSize: "12px", color: "#555", wordBreak: "break-word" }}>
+            <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#555", wordBreak: "break-word" }}>
               Status: {status}
             </div>
           )}
           {isMissing ? (
-            <div style={{ fontSize: "12px", color: "#c62828", marginTop: "4px", wordBreak: "break-word" }}>
+            <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#c62828", marginTop: "4px", wordBreak: "break-word" }}>
               In accounting - not in Pulse confirmed jobs
             </div>
           ) : activeExpMismatches.length > 0 ? (
-            <div style={{ fontSize: "12px", color: "#d97706", marginTop: "4px", wordBreak: "break-word" }}>
+            <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#d97706", marginTop: "4px", wordBreak: "break-word" }}>
               ⚠ Field mismatch: {activeExpMismatches.join(", ")}
             </div>
           ) : detailSub ? (
-            <div style={{ fontSize: "12px", color: "#d97706", marginTop: "4px", wordBreak: "break-word" }}>
+            <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#d97706", marginTop: "4px", wordBreak: "break-word" }}>
               ⚠ {detailSub}
             </div>
           ) : null}
@@ -2974,11 +2974,11 @@ export default function AlertSelectionView({
 
     return (
       <div className="pma-alert-card-body" style={{ pointerEvents: "none", width: "100%" }}>
-        <div className="pma-alert-card-title" style={{ fontWeight: "600", fontSize: "13.5px", color: "#0f172a", display: "flex", alignItems: "flex-start", justifyContent: "space-between", flexWrap: "wrap", gap: "6px", wordBreak: "break-word" }}>
+        <div className="pma-alert-card-title" style={{ fontWeight: "600", fontSize: "var(--pma-text-md, 14px)", color: "#0f172a", display: "flex", alignItems: "flex-start", justifyContent: "space-between", flexWrap: "wrap", gap: "6px", wordBreak: "break-word" }}>
           <span style={{ wordBreak: "break-word", flex: "1 1 auto" }}>{getAlertSummary(alert)}</span>
           {isAdmin && clientHasManager && ADMIN_ONLY_ALERT_TYPES.has(ft) && <AdminBadge show={clientHasManager} />}
         </div>
-        {detailSub && <div style={{ fontSize: "12px", fontWeight: "600", color: "#d97706", marginTop: "4px", wordBreak: "break-word" }}>⚠ {detailSub}</div>}
+        {detailSub && <div style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: "600", color: "#d97706", marginTop: "4px", wordBreak: "break-word" }}>⚠ {detailSub}</div>}
         {ignoreBanner}
         {alertDates}
         {renderNotesPreviewAndButton(alert, false, false, true)}

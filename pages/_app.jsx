@@ -88,6 +88,41 @@ export default function App({ Component, pageProps }) {
         :root {
           --font-kumbh-sans: ${kumbhSans.style.fontFamily};
           --font-pulse-sans: ${kumbhSans.style.fontFamily}, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+          --pma-text-2xs: 10px;
+          --pma-text-xs: 11px;
+          --pma-text-sm: 12px;
+          --pma-text-input: 13px;
+          --pma-text-base: 13px;
+          --pma-text-md: 14px;
+          --pma-text-lg: 16px;
+          --pma-text-xl: 18px;
+          --pma-text-title: 20px;
+        }
+        @media (max-width: 768px) {
+          :root {
+            --pma-text-2xs: 11px;
+            --pma-text-xs: 12px;
+            --pma-text-sm: 13px;
+            --pma-text-input: 13.5px;
+            --pma-text-base: 14px;
+            --pma-text-md: 15px;
+            --pma-text-lg: 17px;
+            --pma-text-xl: 19px;
+            --pma-text-title: 20px;
+          }
+        }
+        @media (orientation: landscape) and (max-height: 520px) and (min-width: 560px) {
+          :root {
+            --pma-text-2xs: 10px;
+            --pma-text-xs: 11px;
+            --pma-text-sm: 12px;
+            --pma-text-input: 13px;
+            --pma-text-base: 13px;
+            --pma-text-md: 14px;
+            --pma-text-lg: 16px;
+            --pma-text-xl: 18px;
+            --pma-text-title: 20px;
+          }
         }
         *, *::before, *::after {
           box-sizing: border-box;

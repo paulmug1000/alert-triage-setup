@@ -23,7 +23,7 @@ export default function ProactiveFinancialImpactNote({ alert }) {
         backgroundColor: isWarning ? "#fffbeb" : "#f0f9ff",
         border: `1px solid ${isWarning ? "#fde68a" : "#bae6fd"}`,
         borderLeft: `3px solid ${isWarning ? "#d97706" : "#0284c7"}`,
-        fontSize: "11.5px",
+        fontSize: "var(--pma-text-xs, 11.5px)",
         lineHeight: "1.45",
         color: isWarning ? "#78350f" : "#0c4a6e",
         display: "flex",

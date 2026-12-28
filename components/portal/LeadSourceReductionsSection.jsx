@@ -39,13 +39,13 @@ export function ReductionsKpiStrip({
           minWidth: 0,
         }}
       >
-        <div style={{ fontSize: "12px", fontWeight: 700, color: "#475569", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+        <div style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 700, color: "#475569", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
           Total reductions
         </div>
         <div className="portal-kpi-value" style={{ fontSize: "1.3rem", fontWeight: 800, color: "#dc2626", lineHeight: 1.15, fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
           {redVal > 0 ? `-${fmtMoney(redVal)}` : fmtMoney(0)}
         </div>
-        <div style={{ fontSize: "12px", color: "#64748b", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+        <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748b", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
           {viewData.totalJobCount} {viewData.totalJobCount === 1 ? "reduction" : "reductions"}
         </div>
       </div>
@@ -63,13 +63,13 @@ export function ReductionsKpiStrip({
           minWidth: 0,
         }}
       >
-        <div style={{ fontSize: "12px", fontWeight: 700, color: "#475569", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+        <div style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 700, color: "#475569", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
           Monthly average
         </div>
         <div className="portal-kpi-value" style={{ fontSize: "1.3rem", fontWeight: 800, color: "#0f172a", lineHeight: 1.15, fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
           {viewData.monthlyAverage > 0 ? `-${fmtMoney(viewData.monthlyAverage)}` : fmtMoney(0)}
         </div>
-        <div style={{ fontSize: "12px", color: "#64748b", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+        <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748b", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
           Across {periodMonths} {periodMonths === 1 ? "month" : "months"}
         </div>
       </div>
@@ -87,7 +87,7 @@ export function ReductionsKpiStrip({
           minWidth: 0,
         }}
       >
-        <div style={{ fontSize: "12px", fontWeight: 700, color: "#475569", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+        <div style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 700, color: "#475569", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
           Top reduction type
         </div>
         <div
@@ -97,7 +97,7 @@ export function ReductionsKpiStrip({
         >
           {viewData.topSource ? viewData.topSource.displayLabel : "—"}
         </div>
-        <div style={{ fontSize: "12px", color: "#64748b", lineHeight: "16px", fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+        <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748b", lineHeight: "16px", fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
           {viewData.topSource
             ? `-${fmtMoney(viewData.topSource.total)} (${viewData.topSource.sharePct.toFixed(1)}%)`
             : "No reductions in period"}
@@ -117,7 +117,7 @@ export function ReductionsKpiStrip({
           minWidth: 0,
         }}
       >
-        <div style={{ fontSize: "12px", fontWeight: 700, color: "#475569", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+        <div style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 700, color: "#475569", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
           Net bookings
         </div>
         <div
@@ -126,7 +126,7 @@ export function ReductionsKpiStrip({
         >
           {fmtMoney(netVal)}
         </div>
-        <div style={{ fontSize: "12px", color: "#64748b", lineHeight: "16px", fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+        <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748b", lineHeight: "16px", fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
           Gross bookings {fmtMoney(viewData.grossBookingsTotal)} minus reductions
         </div>
       </div>
@@ -215,10 +215,10 @@ export function ExcludedBookingsModal({
           }}
         >
           <div>
-            <h3 style={{ margin: 0, fontSize: "15px", fontWeight: 700, color: "#0f172a" }}>
+            <h3 style={{ margin: 0, fontSize: "var(--pma-text-lg, 15px)", fontWeight: 700, color: "#0f172a" }}>
               {title}
             </h3>
-            <div style={{ fontSize: "12px", color: "#64748b", marginTop: "2px" }}>
+            <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748b", marginTop: "2px" }}>
               These items are hidden from charts and totals. Click restore to include them again.
             </div>
           </div>
@@ -242,18 +242,18 @@ export function ExcludedBookingsModal({
         </div>
 
         {errorMsg && (
-          <div style={{ padding: "8px 18px", background: "#fef2f2", color: "#b91c1c", fontSize: "12.5px", borderBottom: "1px solid #fecaca" }}>
+          <div style={{ padding: "8px 18px", background: "#fef2f2", color: "#b91c1c", fontSize: "var(--pma-text-sm, 12.5px)", borderBottom: "1px solid #fecaca" }}>
             {errorMsg}
           </div>
         )}
 
         <div style={{ overflow: "auto", flex: 1 }}>
           {items.length === 0 ? (
-            <div style={{ padding: "28px 18px", textAlign: "center", color: "#64748b", fontSize: "13px" }}>
+            <div style={{ padding: "28px 18px", textAlign: "center", color: "#64748b", fontSize: "var(--pma-text-base, 13px)" }}>
               No excluded items in this period.
             </div>
           ) : (
-            <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12.5px" }}>
+            <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "var(--pma-text-sm, 12.5px)" }}>
               <thead>
                 <tr style={{ background: "#f8fafc", borderBottom: "1px solid #cbd5e1", position: "sticky", top: 0 }}>
                   <th style={{ padding: "9px 12px", textAlign: "left", fontWeight: 700, color: "#334155" }}>Date</th>
@@ -279,7 +279,7 @@ export function ExcludedBookingsModal({
                       <td style={{ padding: "8px 12px", color: "#334155" }}>
                         <div>{it.jobName || "—"}</div>
                         {it.excludeReason && (
-                          <div style={{ fontSize: "11px", color: "#64748b", marginTop: "1px" }}>
+                          <div style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b", marginTop: "1px" }}>
                             {it.excludeReason}
                           </div>
                         )}
@@ -298,7 +298,7 @@ export function ExcludedBookingsModal({
                             onClick={() => handleRestore(it)}
                             style={{
                               padding: "4px 10px",
-                              fontSize: "11.5px",
+                              fontSize: "var(--pma-text-xs, 11.5px)",
                               fontWeight: 600,
                               color: "#0047AB",
                               background: "#eff6ff",

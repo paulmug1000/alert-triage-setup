@@ -310,7 +310,7 @@ export default function ActivityView({
         alignItems: "center",
         padding: "2px 8px",
         borderRadius: "4px",
-        fontSize: "11px",
+        fontSize: "var(--pma-text-xs, 11px)",
         fontWeight: "600",
         background: bg,
         border: `1px solid ${border}`,
@@ -363,18 +363,18 @@ export default function ActivityView({
         background: "#f8fafc",
         border: "1px solid #e2e8f0",
         borderRadius: "6px",
-        fontSize: "12px",
+        fontSize: "var(--pma-text-sm, 12px)",
         color: "#334155"
       }}>
         {/* PMA ACTION DETAILS DRAWER */}
         {isPma && (
           <div style={{ marginBottom: "12px" }}>
             <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: "8px", flexWrap: "wrap", gap: "6px" }}>
-              <div style={{ fontWeight: "700", color: "#0f172a", fontSize: "12.5px" }}>
+              <div style={{ fontWeight: "700", color: "#0f172a", fontSize: "var(--pma-text-sm, 12.5px)" }}>
                 {ev.action || "Pulse Management Action"}
               </div>
               <span style={{
-                fontSize: "11px",
+                fontSize: "var(--pma-text-xs, 11px)",
                 fontWeight: "600",
                 color: "#475569",
                 background: "#ffffff",
@@ -413,10 +413,10 @@ export default function ActivityView({
                       borderRadius: "4px",
                       padding: "6px 10px"
                     }}>
-                      <div style={{ fontSize: "10px", color: "#64748b", textTransform: "capitalize", fontWeight: "600" }}>
+                      <div style={{ fontSize: "var(--pma-text-2xs, 10px)", color: "#64748b", textTransform: "capitalize", fontWeight: "600" }}>
                         {k.replace(/([A-Z])/g, " $1").toLowerCase()}
                       </div>
-                      <div style={{ fontSize: "11.5px", color: "#0f172a", fontWeight: "600", marginTop: "2px" }}>
+                      <div style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#0f172a", fontWeight: "600", marginTop: "2px" }}>
                         {displayVal}
                       </div>
                     </div>
@@ -447,7 +447,7 @@ export default function ActivityView({
                   gap: "8px"
                 }}>
                   <div>
-                    <div style={{ fontWeight: "600", color: "#0f172a", fontSize: "12.5px" }}>
+                    <div style={{ fontWeight: "600", color: "#0f172a", fontSize: "var(--pma-text-sm, 12.5px)" }}>
                       {gap.client || "Client"} {gap.jobName ? <span style={{ color: "#64748b", fontWeight: "normal" }}>• {gap.jobName}</span> : null}
                     </div>
                     <div style={{ display: "flex", alignItems: "center", gap: "6px", marginTop: "4px", flexWrap: "wrap" }}>
@@ -456,7 +456,7 @@ export default function ActivityView({
                         borderRadius: "3px",
                         background: "#f1f5f9",
                         color: "#475569",
-                        fontSize: "10.5px",
+                        fontSize: "var(--pma-text-2xs, 10.5px)",
                         fontWeight: "600"
                       }}>
                         {gap.invoiceType || "Invoice"}
@@ -467,7 +467,7 @@ export default function ActivityView({
                           borderRadius: "3px",
                           background: "#e0f2fe",
                           color: "#0369a1",
-                          fontSize: "10.5px"
+                          fontSize: "var(--pma-text-2xs, 10.5px)"
                         }}>
                           {gap.slot} {gap.row ? `(Row ${gap.row})` : ""}
                         </span>
@@ -478,13 +478,13 @@ export default function ActivityView({
                           borderRadius: "3px",
                           background: "#fef3c7",
                           color: "#92400e",
-                          fontSize: "10.5px"
+                          fontSize: "var(--pma-text-2xs, 10.5px)"
                         }}>
                           {gap.sheet || "Pipeline"}
                         </span>
                       )}
                       {gap.rawChanges && (
-                        <span style={{ fontSize: "10.5px", color: "#64748b", fontStyle: "italic" }}>
+                        <span style={{ fontSize: "var(--pma-text-2xs, 10.5px)", color: "#64748b", fontStyle: "italic" }}>
                           {effectiveIsAdmin ? gap.rawChanges : sanitizeSpreadsheetTerms(String(gap.rawChanges))}
                         </span>
                       )}
@@ -492,7 +492,7 @@ export default function ActivityView({
                   </div>
                   {gap.amount && (
                     <div style={{
-                      fontSize: "13.5px",
+                      fontSize: "var(--pma-text-base, 13.5px)",
                       fontWeight: "700",
                       color: "#0f766e"
                     }}>
@@ -512,7 +512,7 @@ export default function ActivityView({
               {accountingInvoices.length} invoice{accountingInvoices.length > 1 ? "s" : ""} adjusted / imported from accounting tool:
             </div>
             <div style={{ overflowX: "auto", border: "1px solid #e2e8f0", borderRadius: "6px" }}>
-              <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "11px", background: "#fff" }}>
+              <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "var(--pma-text-xs, 11px)", background: "#fff" }}>
                 <thead>
                   <tr style={{ background: "#f1f5f9", textAlign: "left", borderBottom: "1px solid #e2e8f0" }}>
                     <th style={{ padding: "6px 10px", fontWeight: "600", color: "#475569", width: "95px" }}>Invoice #</th>
@@ -527,7 +527,7 @@ export default function ActivityView({
                     return (
                       <tr key={i} style={{ borderBottom: i < accountingInvoices.length - 1 ? "1px solid #f1f5f9" : "none" }}>
                         <td style={{ padding: "8px 10px", verticalAlign: "top", width: "95px" }}>
-                          <div style={{ fontWeight: "700", color: "#1e293b", fontFamily: "monospace", fontSize: "11.5px" }}>
+                          <div style={{ fontWeight: "700", color: "#1e293b", fontFamily: "monospace", fontSize: "var(--pma-text-xs, 11.5px)" }}>
                             {inv.invoiceNumber || "-"}
                           </div>
                           <div style={{ marginTop: "4px" }}>
@@ -535,7 +535,7 @@ export default function ActivityView({
                               display: "inline-block",
                               padding: "2px 6px",
                               borderRadius: "4px",
-                              fontSize: "10px",
+                              fontSize: "var(--pma-text-2xs, 10px)",
                               fontWeight: "600",
                               background: bStyle.bg,
                               color: bStyle.color,
@@ -548,11 +548,11 @@ export default function ActivityView({
                         </td>
                         <td style={{ padding: "8px 10px", verticalAlign: "top" }}>
                           <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: "4px" }}>
-                            <strong style={{ color: "#0f172a", fontSize: "12px" }}>
+                            <strong style={{ color: "#0f172a", fontSize: "var(--pma-text-sm, 12px)" }}>
                               {inv.clientName || inv.description || "Invoice"}
                             </strong>
                             {inv.jobName && (
-                              <span style={{ color: "#64748b", fontSize: "11.5px" }}>• {inv.jobName}</span>
+                              <span style={{ color: "#64748b", fontSize: "var(--pma-text-xs, 11.5px)" }}>• {inv.jobName}</span>
                             )}
                           </div>
                           <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: "6px", marginTop: "5px" }}>
@@ -560,7 +560,7 @@ export default function ActivityView({
                               <span style={{
                                 padding: "2px 7px",
                                 borderRadius: "4px",
-                                fontSize: "11px",
+                                fontSize: "var(--pma-text-xs, 11px)",
                                 fontWeight: "700",
                                 background: "#f0fdf4",
                                 color: "#0f766e",
@@ -573,7 +573,7 @@ export default function ActivityView({
                               <span key={dIdx} style={{
                                 padding: "2px 6px",
                                 borderRadius: "3px",
-                                fontSize: "10.5px",
+                                fontSize: "var(--pma-text-2xs, 10.5px)",
                                 fontWeight: "500",
                                 background: "#f8fafc",
                                 border: "1px solid #e2e8f0",
@@ -584,7 +584,7 @@ export default function ActivityView({
                             ))}
                           </div>
                           {inv.rawChanges && inv.rawChanges !== inv.status && !inv.rawChanges.startsWith("Amount:") && (
-                            <div style={{ fontSize: "10.5px", color: "#64748b", marginTop: "4px", fontStyle: "italic" }}>
+                            <div style={{ fontSize: "var(--pma-text-2xs, 10.5px)", color: "#64748b", marginTop: "4px", fontStyle: "italic" }}>
                               {inv.rawChanges}
                             </div>
                           )}
@@ -605,7 +605,7 @@ export default function ActivityView({
               {matchedInvoices.length} invoice{matchedInvoices.length > 1 ? "s" : ""} matched & updated in Pulse:
             </div>
             <div style={{ overflowX: "auto", border: "1px solid #e2e8f0", borderRadius: "6px" }}>
-              <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "11px", background: "#fff" }}>
+              <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "var(--pma-text-xs, 11px)", background: "#fff" }}>
                 <thead>
                   <tr style={{ background: "#f1f5f9", textAlign: "left", borderBottom: "1px solid #e2e8f0" }}>
                     <th style={{ padding: "6px 10px", fontWeight: "600", color: "#475569", width: "95px" }}>Invoice #</th>
@@ -620,7 +620,7 @@ export default function ActivityView({
                     return (
                       <tr key={i} style={{ borderBottom: i < matchedInvoices.length - 1 ? "1px solid #f1f5f9" : "none" }}>
                         <td style={{ padding: "8px 10px", verticalAlign: "top", width: "95px" }}>
-                          <div style={{ fontWeight: "700", color: "#1e293b", fontFamily: "monospace", fontSize: "11.5px" }}>
+                          <div style={{ fontWeight: "700", color: "#1e293b", fontFamily: "monospace", fontSize: "var(--pma-text-xs, 11.5px)" }}>
                             {inv.invoiceNumber || "-"}
                           </div>
                           <div style={{ marginTop: "4px" }}>
@@ -628,7 +628,7 @@ export default function ActivityView({
                               display: "inline-block",
                               padding: "2px 6px",
                               borderRadius: "4px",
-                              fontSize: "10px",
+                              fontSize: "var(--pma-text-2xs, 10px)",
                               fontWeight: "600",
                               background: bStyle.bg,
                               color: bStyle.color,
@@ -641,11 +641,11 @@ export default function ActivityView({
                         </td>
                         <td style={{ padding: "8px 10px", verticalAlign: "top" }}>
                           <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: "4px" }}>
-                            <strong style={{ color: "#0f172a", fontSize: "12px" }}>
+                            <strong style={{ color: "#0f172a", fontSize: "var(--pma-text-sm, 12px)" }}>
                               {inv.clientName || inv.description || "Invoice"}
                             </strong>
                             {inv.jobName && (
-                              <span style={{ color: "#64748b", fontSize: "11.5px" }}>• {inv.jobName}</span>
+                              <span style={{ color: "#64748b", fontSize: "var(--pma-text-xs, 11.5px)" }}>• {inv.jobName}</span>
                             )}
                           </div>
                           <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: "6px", marginTop: "5px" }}>
@@ -655,7 +655,7 @@ export default function ActivityView({
                                 borderRadius: "3px",
                                 background: "#fef3c7",
                                 color: "#92400e",
-                                fontSize: "10.5px",
+                                fontSize: "var(--pma-text-2xs, 10.5px)",
                                 fontWeight: "600"
                               }}>
                                 {inv.sheet || "Confirmed"}{inv.slot ? ` • ${inv.slot}` : ""}{inv.row ? ` (Row ${inv.row})` : ""}
@@ -665,7 +665,7 @@ export default function ActivityView({
                               <span style={{
                                 padding: "2px 7px",
                                 borderRadius: "4px",
-                                fontSize: "11px",
+                                fontSize: "var(--pma-text-xs, 11px)",
                                 fontWeight: "700",
                                 background: "#f0fdf4",
                                 color: "#0f766e",
@@ -678,7 +678,7 @@ export default function ActivityView({
                               <span key={dIdx} style={{
                                 padding: "2px 6px",
                                 borderRadius: "3px",
-                                fontSize: "10.5px",
+                                fontSize: "var(--pma-text-2xs, 10.5px)",
                                 fontWeight: "500",
                                 background: "#f8fafc",
                                 border: "1px solid #e2e8f0",
@@ -689,7 +689,7 @@ export default function ActivityView({
                             ))}
                           </div>
                           {inv.rawChanges && inv.rawChanges !== inv.status && (
-                            <div style={{ fontSize: "10.5px", color: "#64748b", marginTop: "4px", fontStyle: "italic" }}>
+                            <div style={{ fontSize: "var(--pma-text-2xs, 10.5px)", color: "#64748b", marginTop: "4px", fontStyle: "italic" }}>
                               {inv.rawChanges}
                             </div>
                           )}
@@ -710,7 +710,7 @@ export default function ActivityView({
               {accountingExpenses.length} expense{accountingExpenses.length > 1 ? "s" : ""} adjusted / imported from accounting tool:
             </div>
             <div style={{ overflowX: "auto", border: "1px solid #e2e8f0", borderRadius: "6px" }}>
-              <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "11px", background: "#fff" }}>
+              <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "var(--pma-text-xs, 11px)", background: "#fff" }}>
                 <thead>
                   <tr style={{ background: "#f1f5f9", textAlign: "left", borderBottom: "1px solid #e2e8f0" }}>
                     <th style={{ padding: "6px 10px", fontWeight: "600", color: "#475569", width: "105px" }}>Supplier / ref</th>
@@ -725,7 +725,7 @@ export default function ActivityView({
                     return (
                       <tr key={i} style={{ borderBottom: i < accountingExpenses.length - 1 ? "1px solid #f1f5f9" : "none" }}>
                         <td style={{ padding: "8px 10px", verticalAlign: "top", width: "105px" }}>
-                          <div style={{ fontWeight: "700", color: "#1e293b", fontFamily: "monospace", fontSize: "11.5px" }}>
+                          <div style={{ fontWeight: "700", color: "#1e293b", fontFamily: "monospace", fontSize: "var(--pma-text-xs, 11.5px)" }}>
                             {exp.ref || exp.supplier || "-"}
                           </div>
                           <div style={{ marginTop: "4px" }}>
@@ -733,7 +733,7 @@ export default function ActivityView({
                               display: "inline-block",
                               padding: "2px 6px",
                               borderRadius: "4px",
-                              fontSize: "10px",
+                              fontSize: "var(--pma-text-2xs, 10px)",
                               fontWeight: "600",
                               background: bStyle.bg,
                               color: bStyle.color,
@@ -746,11 +746,11 @@ export default function ActivityView({
                         </td>
                         <td style={{ padding: "8px 10px", verticalAlign: "top" }}>
                           <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: "4px" }}>
-                            <strong style={{ color: "#0f172a", fontSize: "12px" }}>
+                            <strong style={{ color: "#0f172a", fontSize: "var(--pma-text-sm, 12px)" }}>
                               {exp.supplier || exp.description || "Expense"}
                             </strong>
                             {exp.jobOrRef && (
-                              <span style={{ color: "#64748b", fontSize: "11.5px" }}>• {exp.jobOrRef}</span>
+                              <span style={{ color: "#64748b", fontSize: "var(--pma-text-xs, 11.5px)" }}>• {exp.jobOrRef}</span>
                             )}
                           </div>
                           <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: "6px", marginTop: "5px" }}>
@@ -758,7 +758,7 @@ export default function ActivityView({
                               <span style={{
                                 padding: "2px 7px",
                                 borderRadius: "4px",
-                                fontSize: "11px",
+                                fontSize: "var(--pma-text-xs, 11px)",
                                 fontWeight: "700",
                                 background: "#f0fdf4",
                                 color: "#0f766e",
@@ -771,7 +771,7 @@ export default function ActivityView({
                               <span key={dIdx} style={{
                                 padding: "2px 6px",
                                 borderRadius: "3px",
-                                fontSize: "10.5px",
+                                fontSize: "var(--pma-text-2xs, 10.5px)",
                                 fontWeight: "500",
                                 background: "#f8fafc",
                                 border: "1px solid #e2e8f0",
@@ -782,7 +782,7 @@ export default function ActivityView({
                             ))}
                           </div>
                           {exp.rawChanges && exp.rawChanges !== exp.status && (
-                            <div style={{ fontSize: "10.5px", color: "#64748b", marginTop: "4px", fontStyle: "italic" }}>
+                            <div style={{ fontSize: "var(--pma-text-2xs, 10.5px)", color: "#64748b", marginTop: "4px", fontStyle: "italic" }}>
                               {exp.rawChanges}
                             </div>
                           )}
@@ -803,7 +803,7 @@ export default function ActivityView({
               {matchedExpenses.length} expense{matchedExpenses.length > 1 ? "s" : ""} matched & updated in Pulse:
             </div>
             <div style={{ overflowX: "auto", border: "1px solid #e2e8f0", borderRadius: "6px" }}>
-              <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "11px", background: "#fff" }}>
+              <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "var(--pma-text-xs, 11px)", background: "#fff" }}>
                 <thead>
                   <tr style={{ background: "#f1f5f9", textAlign: "left", borderBottom: "1px solid #e2e8f0" }}>
                     <th style={{ padding: "6px 10px", fontWeight: "600", color: "#475569", width: "110px" }}>Supplier / item</th>
@@ -818,7 +818,7 @@ export default function ActivityView({
                     return (
                       <tr key={i} style={{ borderBottom: i < matchedExpenses.length - 1 ? "1px solid #f1f5f9" : "none" }}>
                         <td style={{ padding: "8px 10px", verticalAlign: "top", width: "110px" }}>
-                          <div style={{ fontWeight: "700", color: "#1e293b", fontSize: "11.5px" }}>
+                          <div style={{ fontWeight: "700", color: "#1e293b", fontSize: "var(--pma-text-xs, 11.5px)" }}>
                             {exp.supplier || exp.description || "-"}
                           </div>
                           <div style={{ marginTop: "4px" }}>
@@ -826,7 +826,7 @@ export default function ActivityView({
                               display: "inline-block",
                               padding: "2px 6px",
                               borderRadius: "4px",
-                              fontSize: "10px",
+                              fontSize: "var(--pma-text-2xs, 10px)",
                               fontWeight: "600",
                               background: bStyle.bg,
                               color: bStyle.color,
@@ -845,7 +845,7 @@ export default function ActivityView({
                                 borderRadius: "3px",
                                 background: "#fef3c7",
                                 color: "#92400e",
-                                fontSize: "10.5px",
+                                fontSize: "var(--pma-text-2xs, 10.5px)",
                                 fontWeight: "600"
                               }}>
                                 {exp.sheet}{exp.slot ? ` • ${exp.slot}` : ""}{exp.row && !String(exp.row).includes("-") ? ` (Row ${exp.row})` : ""}
@@ -855,7 +855,7 @@ export default function ActivityView({
                               <span style={{
                                 padding: "2px 7px",
                                 borderRadius: "4px",
-                                fontSize: "11px",
+                                fontSize: "var(--pma-text-xs, 11px)",
                                 fontWeight: "700",
                                 background: "#f0fdf4",
                                 color: "#0f766e",
@@ -866,7 +866,7 @@ export default function ActivityView({
                             )}
                           </div>
                           {exp.rawChanges && exp.rawChanges !== exp.status && (
-                            <div style={{ fontSize: "10.5px", color: "#64748b", marginTop: "4px", fontStyle: "italic" }}>
+                            <div style={{ fontSize: "var(--pma-text-2xs, 10.5px)", color: "#64748b", marginTop: "4px", fontStyle: "italic" }}>
                               {exp.rawChanges}
                             </div>
                           )}
@@ -887,7 +887,7 @@ export default function ActivityView({
               {manualAdjustments.length} placeholder entry / gap adjustment{manualAdjustments.length > 1 ? "s" : ""} in Pulse:
             </div>
             <div style={{ overflowX: "auto", border: "1px solid #e2e8f0", borderRadius: "6px" }}>
-              <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "11px", background: "#fff" }}>
+              <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "var(--pma-text-xs, 11px)", background: "#fff" }}>
                 <thead>
                   <tr style={{ background: "#f1f5f9", textAlign: "left", borderBottom: "1px solid #e2e8f0" }}>
                     <th style={{ padding: "6px 10px", fontWeight: "600", color: "#475569", width: "115px" }}>Entry / description</th>
@@ -902,7 +902,7 @@ export default function ActivityView({
                     return (
                       <tr key={i} style={{ borderBottom: i < manualAdjustments.length - 1 ? "1px solid #f1f5f9" : "none" }}>
                         <td style={{ padding: "8px 10px", verticalAlign: "top", width: "115px" }}>
-                          <div style={{ fontWeight: "600", color: "#0f172a", fontSize: "11.5px" }}>
+                          <div style={{ fontWeight: "600", color: "#0f172a", fontSize: "var(--pma-text-xs, 11.5px)" }}>
                             {exp.entry || exp.supplier || exp.description || "Placeholder Entry"}
                           </div>
                           <div style={{ marginTop: "4px" }}>
@@ -910,7 +910,7 @@ export default function ActivityView({
                               display: "inline-block",
                               padding: "2px 6px",
                               borderRadius: "4px",
-                              fontSize: "10px",
+                              fontSize: "var(--pma-text-2xs, 10px)",
                               fontWeight: "600",
                               background: bStyle.bg,
                               color: bStyle.color,
@@ -929,7 +929,7 @@ export default function ActivityView({
                                 borderRadius: "3px",
                                 background: "#fef3c7",
                                 color: "#92400e",
-                                fontSize: "10.5px",
+                                fontSize: "var(--pma-text-2xs, 10.5px)",
                                 fontWeight: "600"
                               }}>
                                 {exp.sheet || "Outgoings"}{exp.slot ? ` • ${exp.slot}` : ""}{exp.row && !String(exp.row).includes("-") ? ` (Row ${exp.row})` : ""}
@@ -939,7 +939,7 @@ export default function ActivityView({
                               <span style={{
                                 padding: "2px 7px",
                                 borderRadius: "4px",
-                                fontSize: "11px",
+                                fontSize: "var(--pma-text-xs, 11px)",
                                 fontWeight: "700",
                                 background: "#f0fdf4",
                                 color: "#0f766e",
@@ -952,7 +952,7 @@ export default function ActivityView({
                               <span key={dIdx} style={{
                                 padding: "2px 6px",
                                 borderRadius: "3px",
-                                fontSize: "10.5px",
+                                fontSize: "var(--pma-text-2xs, 10.5px)",
                                 fontWeight: "500",
                                 background: "#f8fafc",
                                 border: "1px solid #e2e8f0",
@@ -963,7 +963,7 @@ export default function ActivityView({
                             ))}
                           </div>
                           {exp.rawChanges && exp.rawChanges !== exp.status && (
-                            <div style={{ fontSize: "10.5px", color: "#64748b", marginTop: "4px", fontStyle: "italic" }}>
+                            <div style={{ fontSize: "var(--pma-text-2xs, 10.5px)", color: "#64748b", marginTop: "4px", fontStyle: "italic" }}>
                               {exp.rawChanges}
                             </div>
                           )}
@@ -995,7 +995,7 @@ export default function ActivityView({
                   alignItems: "center"
                 }}>
                   <div>
-                    <strong style={{ color: "#0f172a", fontSize: "12px" }}>{cj.client}</strong>
+                    <strong style={{ color: "#0f172a", fontSize: "var(--pma-text-sm, 12px)" }}>{cj.client}</strong>
                     <span style={{ color: "#64748b", marginLeft: "4px" }}>• {cj.jobName}</span>
                   </div>
                   {effectiveIsAdmin && (
@@ -1004,7 +1004,7 @@ export default function ActivityView({
                       borderRadius: "3px",
                       background: "#dcfce7",
                       color: "#166534",
-                      fontSize: "10.5px",
+                      fontSize: "var(--pma-text-2xs, 10.5px)",
                       fontWeight: "600"
                     }}>
                       Confirmed{cj.row ? ` (Row ${cj.row})` : ""}
@@ -1037,10 +1037,10 @@ export default function ActivityView({
             <div style={{ fontWeight: "600", color: "#475569", marginBottom: "6px" }}>
               Verified / skipped existing jobs ({details.skippedJobs.length}):
             </div>
-            <ul style={{ margin: "0", paddingLeft: "18px", lineHeight: "1.5", fontSize: "11px", color: "#64748b" }}>
+            <ul style={{ margin: "0", paddingLeft: "18px", lineHeight: "1.5", fontSize: "var(--pma-text-xs, 11px)", color: "#64748b" }}>
               {details.skippedJobs.map((sj, i) => (
                 <li key={i}>
-                  <code style={{ fontSize: "10.5px", color: "#0369a1" }}>{sj.projectCode}</code>: {effectiveIsAdmin ? sj.reason : sanitizeSpreadsheetTerms(String(sj.reason || ""))}
+                  <code style={{ fontSize: "var(--pma-text-2xs, 10.5px)", color: "#0369a1" }}>{sj.projectCode}</code>: {effectiveIsAdmin ? sj.reason : sanitizeSpreadsheetTerms(String(sj.reason || ""))}
                 </li>
               ))}
             </ul>
@@ -1056,7 +1056,7 @@ export default function ActivityView({
               </div>
               {details.timeSpanText && (
                 <span style={{
-                  fontSize: "11px",
+                  fontSize: "var(--pma-text-xs, 11px)",
                   fontWeight: "600",
                   color: "#0369a1",
                   background: "#e0f2fe",
@@ -1077,7 +1077,7 @@ export default function ActivityView({
                     border: "1px solid #cbd5e1",
                     borderRadius: "4px",
                     padding: "3px 8px",
-                    fontSize: "11px",
+                    fontSize: "var(--pma-text-xs, 11px)",
                     color: "#334155"
                   }}>
                     <strong style={{ textTransform: "capitalize", color: "#0284c7" }}>{pg}</strong>
@@ -1090,7 +1090,7 @@ export default function ActivityView({
             {/* Individual view stream */}
             {hasViews && (
               <details style={{ marginTop: "6px" }}>
-                <summary style={{ color: "#64748b", fontSize: "11px", fontWeight: "600", cursor: "pointer" }}>
+                <summary style={{ color: "#64748b", fontSize: "var(--pma-text-xs, 11px)", fontWeight: "600", cursor: "pointer" }}>
                   View click stream ({details.viewsLog.length} events)
                 </summary>
                 <div style={{
@@ -1110,7 +1110,7 @@ export default function ActivityView({
                       ? new Date(v.time).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", second: "2-digit" })
                       : null;
                     return (
-                      <div key={i} style={{ display: "flex", justifyContent: "space-between", fontSize: "11px" }}>
+                      <div key={i} style={{ display: "flex", justifyContent: "space-between", fontSize: "var(--pma-text-xs, 11px)" }}>
                         <span style={{ textTransform: "capitalize", fontWeight: "500", color: "#1e293b" }}>
                           {v.page || "page view"}
                         </span>
@@ -1130,7 +1130,7 @@ export default function ActivityView({
             <div style={{ fontWeight: "600", color: "#1e293b", marginBottom: "6px" }}>Modified fields:</div>
             <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
               {Object.entries(details.changes).map(([field, val], i) => (
-                <div key={i} style={{ fontFamily: "monospace", fontSize: "11px" }}>
+                <div key={i} style={{ fontFamily: "monospace", fontSize: "var(--pma-text-xs, 11px)" }}>
                   <span style={{ fontWeight: "600", color: "#0f766e" }}>{field}:</span>{" "}
                   <span style={{ color: "#334155" }}>{effectiveIsAdmin ? JSON.stringify(val) : sanitizeSpreadsheetTerms(JSON.stringify(val))}</span>
                 </div>
@@ -1142,14 +1142,14 @@ export default function ActivityView({
         {/* RAW LOG ACCORDION */}
         {effectiveIsAdmin && ev.rawDetails && (
           <details style={{ marginTop: "6px", cursor: "pointer" }}>
-            <summary style={{ color: "#64748b", fontSize: "11px", fontWeight: "600" }}>Raw log detail</summary>
+            <summary style={{ color: "#64748b", fontSize: "var(--pma-text-xs, 11px)", fontWeight: "600" }}>Raw log detail</summary>
             <pre style={{
               margin: "6px 0 0 0",
               padding: "8px",
               background: "#1e293b",
               color: "#f1f5f9",
               borderRadius: "4px",
-              fontSize: "10.5px",
+              fontSize: "var(--pma-text-2xs, 10.5px)",
               overflowX: "auto",
               whiteSpace: "pre-wrap",
               wordBreak: "break-word"
@@ -1186,12 +1186,12 @@ export default function ActivityView({
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "8px" }}>
             <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
               {renderBadge(ev)}
-              <span style={{ fontSize: "11.5px", color: "#64748b", fontWeight: "500" }}>
+              <span style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#64748b", fontWeight: "500" }}>
                 {ev.relativeTime}
               </span>
               {ev.userEmail && (
                 <span style={{
-                  fontSize: "10.5px",
+                  fontSize: "var(--pma-text-2xs, 10.5px)",
                   color: "#475569",
                   background: "#f1f5f9",
                   padding: "1px 6px",
@@ -1206,7 +1206,7 @@ export default function ActivityView({
             <div
               style={{
                 color: "#0284c7",
-                fontSize: "11px",
+                fontSize: "var(--pma-text-xs, 11px)",
                 fontWeight: "600",
                 padding: "2px 4px",
                 display: "flex",
@@ -1221,7 +1221,7 @@ export default function ActivityView({
 
           <div style={{
             marginTop: "6px",
-            fontSize: compact ? "12px" : "13.5px",
+            fontSize: compact ? "var(--pma-text-sm, 12px)" : "var(--pma-text-base, 13.5px)",
             fontWeight: "500",
             color: "#1e293b",
             lineHeight: "1.4"
@@ -1339,13 +1339,13 @@ export default function ActivityView({
               color: "#475569",
               padding: "2px 8px",
               borderRadius: "12px",
-              fontSize: "11px",
+              fontSize: "var(--pma-text-xs, 11px)",
               fontWeight: "600"
             }}>
               Last 30 days
             </span>
           </div>
-          <div style={{ fontSize: "12.5px", color: "#64748b", marginTop: "4px" }}>
+          <div style={{ fontSize: "var(--pma-text-sm, 12.5px)", color: "#64748b", marginTop: "4px" }}>
             Timeline of all activity including accounting and CRM syncs plus user actions
             {lastRefreshStr && <span style={{ marginLeft: "6px" }}>• Last synced {lastRefreshStr}</span>}
             {(isRefreshing || isLoading) && (
@@ -1367,7 +1367,7 @@ export default function ActivityView({
           {/* CLIENT SELECTOR DROPDOWN */}
           {!managedClient && (allOutgoingsClients || []).length > 1 && (
             <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
-              <label htmlFor="pma-activity-client-select" style={{ fontSize: "12px", fontWeight: "600", color: "#475569" }}>Client:</label>
+              <label htmlFor="pma-activity-client-select" style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: "600", color: "#475569" }}>Client:</label>
               <select
                 id="pma-activity-client-select"
                 value={selectedClient}
@@ -1376,7 +1376,7 @@ export default function ActivityView({
                   padding: "7px 12px",
                   borderRadius: "6px",
                   border: "1px solid #cbd5e1",
-                  fontSize: "13px",
+                  fontSize: "var(--pma-text-input, 13px)",
                   fontWeight: "500",
                   color: "#1e293b",
                   background: "#f8fafc",
@@ -1397,7 +1397,7 @@ export default function ActivityView({
 
           {/* ACTIVITY TYPE SELECTOR DROPDOWN */}
           <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
-            <label htmlFor="pma-activity-type-select" style={{ fontSize: "12px", fontWeight: "600", color: "#475569" }}>Type:</label>
+            <label htmlFor="pma-activity-type-select" style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: "600", color: "#475569" }}>Type:</label>
             <select
               id="pma-activity-type-select"
               value={selectedEventType}
@@ -1406,7 +1406,7 @@ export default function ActivityView({
                 padding: "7px 12px",
                 borderRadius: "6px",
                 border: selectedEventType !== "all" ? "1px solid #0284c7" : "1px solid #cbd5e1",
-                fontSize: "13px",
+                fontSize: "var(--pma-text-input, 13px)",
                 fontWeight: "500",
                 color: selectedEventType !== "all" ? "#0369a1" : "#1e293b",
                 background: selectedEventType !== "all" ? "#f0f9ff" : "#f8fafc",
@@ -1427,7 +1427,7 @@ export default function ActivityView({
             display: "inline-flex",
             alignItems: "center",
             gap: "6px",
-            fontSize: "12px",
+            fontSize: "var(--pma-text-sm, 12px)",
             color: "#475569",
             cursor: "pointer",
             userSelect: "none"
@@ -1449,7 +1449,7 @@ export default function ActivityView({
                 display: "inline-flex",
                 alignItems: "center",
                 gap: "6px",
-                fontSize: "12px",
+                fontSize: "var(--pma-text-sm, 12px)",
                 color: excludeAdmin ? "#0369a1" : "#475569",
                 fontWeight: excludeAdmin ? "600" : "400",
                 background: excludeAdmin ? "#f0f9ff" : "transparent",
@@ -1484,7 +1484,7 @@ export default function ActivityView({
               border: "none",
               padding: "7px 14px",
               borderRadius: "6px",
-              fontSize: "13px",
+              fontSize: "var(--pma-text-base, 13px)",
               fontWeight: "600",
               cursor: isLoading || isRefreshing ? "not-allowed" : "pointer",
               boxShadow: "0 1px 2px rgba(0,0,0,0.05)"
@@ -1509,7 +1509,7 @@ export default function ActivityView({
         border: "1px solid #e2e8f0",
         boxShadow: "0 1px 2px rgba(0,0,0,0.03)"
       }}>
-        <span style={{ fontSize: "11.5px", fontWeight: "600", color: "#64748b", marginRight: "2px" }}>
+        <span style={{ fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: "600", color: "#64748b", marginRight: "2px" }}>
           Filter by alert type:
         </span>
         {visibleEventTypeOptions.map((opt) => {
@@ -1526,7 +1526,7 @@ export default function ActivityView({
                 gap: "5px",
                 padding: "4px 10px",
                 borderRadius: "9999px",
-                fontSize: "12px",
+                fontSize: "var(--pma-text-sm, 12px)",
                 fontWeight: isSelected ? "700" : "500",
                 background: isSelected ? opt.badgeBg : "#f8fafc",
                 color: isSelected ? opt.badgeColor : "#475569",
@@ -1538,7 +1538,7 @@ export default function ActivityView({
               <span>{opt.label}</span>
               {typeof count === "number" && (
                 <span style={{
-                  fontSize: "10.5px",
+                  fontSize: "var(--pma-text-2xs, 10.5px)",
                   fontWeight: "600",
                   padding: "0 5px",
                   borderRadius: "9999px",
@@ -1560,7 +1560,7 @@ export default function ActivityView({
               background: "transparent",
               border: "none",
               color: "#0284c7",
-              fontSize: "12px",
+              fontSize: "var(--pma-text-sm, 12px)",
               fontWeight: "600",
               cursor: "pointer",
               padding: "2px 6px"
@@ -1580,7 +1580,7 @@ export default function ActivityView({
           padding: "12px 16px",
           borderRadius: "6px",
           marginBottom: "16px",
-          fontSize: "13px"
+          fontSize: "var(--pma-text-base, 13px)"
         }}>
           ⚠️ {effectiveIsAdmin ? error : sanitizeSpreadsheetTerms(error)}
         </div>
@@ -1599,7 +1599,7 @@ export default function ActivityView({
             border: "1px solid #e2e8f0",
             borderRadius: "8px",
             color: "#334155",
-            fontSize: "13px",
+            fontSize: "var(--pma-text-base, 13px)",
             fontWeight: "600"
           }}>
             <Spinner size={16} color="#0284c7" />
@@ -1627,7 +1627,7 @@ export default function ActivityView({
             <div>
               {!managedClient && (allOutgoingsClients || []).length > 1 && (
                 <span
-                  style={{ fontSize: "12px", color: "#0284c7", fontWeight: "600", cursor: "pointer" }}
+                  style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#0284c7", fontWeight: "600", cursor: "pointer" }}
                   onClick={() => {
                     setSelectedClient("ALL");
                     loadActivity({ clientName: "ALL", includeRoutine, eventType: selectedEventType });
@@ -1636,11 +1636,11 @@ export default function ActivityView({
                   ← Back to all clients
                 </span>
               )}
-              <h3 style={{ margin: "4px 0 0 0", fontSize: "18px", color: "#0f172a" }}>
+              <h3 style={{ margin: "4px 0 0 0", fontSize: "var(--pma-text-xl, 18px)", color: "#0f172a" }}>
                 {selectedClient === "SYSTEM" ? "System & security timeline" : `${selectedClient} timeline`}
               </h3>
             </div>
-            <div style={{ fontSize: "12px", color: "#64748b" }}>
+            <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748b" }}>
               {(isLoading || isRefreshing) && singleClientFilteredEvents.length === 0
                 ? "Loading..."
                 : `${singleClientFilteredEvents.length} ${singleClientFilteredEvents.length === 1 ? "event" : "events"} found`}
@@ -1649,7 +1649,7 @@ export default function ActivityView({
 
           <div style={{ maxHeight: "75vh", overflowY: "auto" }}>
             {(isLoading || isRefreshing) && singleClientFilteredEvents.length === 0 ? (
-              <div style={{ padding: "48px 24px", display: "flex", alignItems: "center", justifyContent: "center", gap: "10px", color: "#475569", fontSize: "13px", fontWeight: "500" }}>
+              <div style={{ padding: "48px 24px", display: "flex", alignItems: "center", justifyContent: "center", gap: "10px", color: "#475569", fontSize: "var(--pma-text-base, 13px)", fontWeight: "500" }}>
                 <Spinner size={18} color="#0284c7" />
                 <span>Loading activity...</span>
               </div>
@@ -1707,7 +1707,7 @@ export default function ActivityView({
                       borderRadius: "50%",
                       background: hasEvents ? "#10b981" : "#cbd5e1"
                     }} />
-                    <strong style={{ fontSize: "15px", color: "#0f172a" }}>
+                    <strong style={{ fontSize: "var(--pma-text-lg, 15px)", color: "#0f172a" }}>
                       {cardTitle}
                     </strong>
                   </div>
@@ -1720,7 +1720,7 @@ export default function ActivityView({
                       background: "none",
                       border: "none",
                       color: "#0284c7",
-                      fontSize: "12px",
+                      fontSize: "var(--pma-text-sm, 12px)",
                       fontWeight: "600",
                       cursor: "pointer",
                       padding: "0"
@@ -1733,12 +1733,12 @@ export default function ActivityView({
                 {/* IN-CARD SCROLLABLE CONTAINER WITH HOVER-INTENT ACTIVATION */}
                 <CardScrollContainer hasEvents={hasEvents}>
                   {!hasEvents && (isLoading || isRefreshing) ? (
-                    <div style={{ padding: "30px 16px", display: "flex", alignItems: "center", justifyContent: "center", gap: "8px", color: "#64748b", fontSize: "12px", fontWeight: "500" }}>
+                    <div style={{ padding: "30px 16px", display: "flex", alignItems: "center", justifyContent: "center", gap: "8px", color: "#64748b", fontSize: "var(--pma-text-sm, 12px)", fontWeight: "500" }}>
                       <Spinner size={14} color="#0284c7" />
                       <span>Loading activity...</span>
                     </div>
                   ) : !hasEvents ? (
-                    <div style={{ padding: "30px 16px", textAlign: "center", color: "#94a3b8", fontSize: "12px" }}>
+                    <div style={{ padding: "30px 16px", textAlign: "center", color: "#94a3b8", fontSize: "var(--pma-text-sm, 12px)" }}>
                       {selectedEventType !== "all"
                         ? `No ${effectiveIsAdmin && excludeAdmin ? "non-admin " : ""}${activeEventTypeOption.label.toLowerCase()} activity recorded`
                         : `No recent ${effectiveIsAdmin && excludeAdmin ? "non-admin " : ""}activity recorded`}
@@ -1754,7 +1754,7 @@ export default function ActivityView({
                     padding: "8px 16px",
                     background: "#f8fafc",
                     borderTop: "1px solid #f1f5f9",
-                    fontSize: "11px",
+                    fontSize: "var(--pma-text-xs, 11px)",
                     color: "#64748b",
                     display: "flex",
                     justifyContent: "space-between"

@@ -381,11 +381,11 @@ export default function ExternalSheetLinkModal({
           }}
         >
           <div>
-            <h3 style={{ margin: 0, fontSize: "15px", fontWeight: "700", color: "#0f172a" }}>
+            <h3 style={{ margin: 0, fontSize: "var(--pma-text-lg, 15px)", fontWeight: "700", color: "#0f172a" }}>
               Link {fieldLabel} to external Google Sheet
             </h3>
             {jobLabel && (
-              <div style={{ fontSize: "12px", color: "#64748b", marginTop: "2px" }}>
+              <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748b", marginTop: "2px" }}>
                 {jobLabel}
               </div>
             )}
@@ -398,7 +398,7 @@ export default function ExternalSheetLinkModal({
             style={{
               background: "transparent",
               border: "none",
-              fontSize: "18px",
+              fontSize: "var(--pma-text-xl, 18px)",
               color: "#64748b",
               cursor: busy ? "default" : "pointer",
               padding: "4px",
@@ -416,7 +416,7 @@ export default function ExternalSheetLinkModal({
               borderRadius: "8px",
               background: "#f0f9ff",
               border: "1px solid #bae6fd",
-              fontSize: "11.5px",
+              fontSize: "var(--pma-text-xs, 11.5px)",
               color: "#0369a1",
               lineHeight: 1.4,
               display: "flex",
@@ -432,7 +432,7 @@ export default function ExternalSheetLinkModal({
                 <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
                   <code
                     style={{
-                      fontSize: "11px",
+                      fontSize: "var(--pma-text-xs, 11px)",
                       background: "#ffffff",
                       padding: "2px 6px",
                       borderRadius: "4px",
@@ -451,7 +451,7 @@ export default function ExternalSheetLinkModal({
                       setTimeout(() => setCopiedEmail(false), 2000);
                     }}
                     style={{
-                      fontSize: "11px",
+                      fontSize: "var(--pma-text-xs, 11px)",
                       padding: "2px 8px",
                       borderRadius: "4px",
                       border: "1px solid #7dd3fc",
@@ -479,7 +479,7 @@ export default function ExternalSheetLinkModal({
                 borderRadius: "6px",
                 background: currentLink.lastStatus === "error" ? "#fef2f2" : "#f8fafc",
                 border: `1px solid ${currentLink.lastStatus === "error" ? "#fecaca" : "#e2e8f0"}`,
-                fontSize: "11.5px",
+                fontSize: "var(--pma-text-xs, 11.5px)",
                 color: currentLink.lastStatus === "error" ? "#991b1b" : "#475569",
               }}
             >
@@ -495,7 +495,7 @@ export default function ExternalSheetLinkModal({
                   disabled={busy}
                   onClick={handleSyncNow}
                   style={{
-                    fontSize: "11px",
+                    fontSize: "var(--pma-text-xs, 11px)",
                     fontWeight: "600",
                     padding: "3px 9px",
                     borderRadius: "5px",
@@ -517,7 +517,7 @@ export default function ExternalSheetLinkModal({
           )}
 
           <div>
-            <label style={{ display: "block", fontSize: "12px", fontWeight: "600", color: "#334155", marginBottom: "4px" }}>
+            <label style={{ display: "block", fontSize: "var(--pma-text-sm, 12px)", fontWeight: "600", color: "#334155", marginBottom: "4px" }}>
               Google Sheet URL
             </label>
             <div style={{ display: "flex", gap: "6px" }}>
@@ -539,7 +539,7 @@ export default function ExternalSheetLinkModal({
                   padding: "7px 10px",
                   borderRadius: "6px",
                   border: "1px solid #cbd5e1",
-                  fontSize: "12.5px",
+                  fontSize: "var(--pma-text-sm, 12.5px)",
                   boxSizing: "border-box",
                 }}
               />
@@ -553,7 +553,7 @@ export default function ExternalSheetLinkModal({
                   border: "1px solid #cbd5e1",
                   background: "#f8fafc",
                   color: "#334155",
-                  fontSize: "12px",
+                  fontSize: "var(--pma-text-sm, 12px)",
                   fontWeight: "600",
                   cursor: busy || !spreadsheetUrl.trim() ? "default" : "pointer",
                   whiteSpace: "nowrap",
@@ -563,7 +563,7 @@ export default function ExternalSheetLinkModal({
               </button>
             </div>
             {sheetTitle && (
-              <div style={{ fontSize: "11px", color: "#64748b", marginTop: "3px" }}>
+              <div style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b", marginTop: "3px" }}>
                 Spreadsheet: <strong>{sheetTitle}</strong>
               </div>
             )}
@@ -572,7 +572,7 @@ export default function ExternalSheetLinkModal({
           <div style={{ display: "grid", gridTemplateColumns: "1.4fr 1fr", gap: "10px" }}>
             <div>
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "4px" }}>
-                <label style={{ fontSize: "12px", fontWeight: "600", color: "#334155", margin: 0 }}>
+                <label style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: "600", color: "#334155", margin: 0 }}>
                   Tab name
                 </label>
                 {availableTabs.length > 0 && (
@@ -583,7 +583,7 @@ export default function ExternalSheetLinkModal({
                       border: "none",
                       background: "transparent",
                       color: "#0284c7",
-                      fontSize: "11px",
+                      fontSize: "var(--pma-text-xs, 11px)",
                       fontWeight: "600",
                       cursor: "pointer",
                       padding: 0,
@@ -605,7 +605,7 @@ export default function ExternalSheetLinkModal({
                     padding: "7px 10px",
                     borderRadius: "6px",
                     border: "1px solid #cbd5e1",
-                    fontSize: "12.5px",
+                    fontSize: "var(--pma-text-sm, 12.5px)",
                     background: "#ffffff",
                     boxSizing: "border-box",
                   }}
@@ -631,7 +631,7 @@ export default function ExternalSheetLinkModal({
                     padding: "7px 10px",
                     borderRadius: "6px",
                     border: "1px solid #cbd5e1",
-                    fontSize: "12.5px",
+                    fontSize: "var(--pma-text-sm, 12.5px)",
                     boxSizing: "border-box",
                   }}
                 />
@@ -639,7 +639,7 @@ export default function ExternalSheetLinkModal({
             </div>
 
             <div>
-              <label style={{ display: "block", fontSize: "12px", fontWeight: "600", color: "#334155", marginBottom: "4px" }}>
+              <label style={{ display: "block", fontSize: "var(--pma-text-sm, 12px)", fontWeight: "600", color: "#334155", marginBottom: "4px" }}>
                 Cell coordinates
               </label>
               <input
@@ -655,7 +655,7 @@ export default function ExternalSheetLinkModal({
                   padding: "7px 10px",
                   borderRadius: "6px",
                   border: "1px solid #cbd5e1",
-                  fontSize: "12.5px",
+                  fontSize: "var(--pma-text-sm, 12.5px)",
                   boxSizing: "border-box",
                   textTransform: "uppercase",
                 }}
@@ -674,7 +674,7 @@ export default function ExternalSheetLinkModal({
                 border: "1px solid #cbd5e1",
                 background: "#f8fafc",
                 color: "#0f172a",
-                fontSize: "12px",
+                fontSize: "var(--pma-text-sm, 12px)",
                 fontWeight: "600",
                 cursor: busy || !spreadsheetUrl.trim() || !sheetName.trim() || !cellRef.trim() ? "default" : "pointer",
               }}
@@ -690,7 +690,7 @@ export default function ExternalSheetLinkModal({
                   background: "#dcfce7",
                   border: "1px solid #bbf7d0",
                   color: "#166534",
-                  fontSize: "12px",
+                  fontSize: "var(--pma-text-sm, 12px)",
                   fontWeight: "600",
                 }}
               >
@@ -708,7 +708,7 @@ export default function ExternalSheetLinkModal({
                 background: "#fef2f2",
                 border: "1px solid #fecaca",
                 color: "#b91c1c",
-                fontSize: "12px",
+                fontSize: "var(--pma-text-sm, 12px)",
                 lineHeight: 1.4,
               }}
             >
@@ -740,7 +740,7 @@ export default function ExternalSheetLinkModal({
                   border: "1px solid #fecaca",
                   background: "#ffffff",
                   color: "#dc2626",
-                  fontSize: "12px",
+                  fontSize: "var(--pma-text-sm, 12px)",
                   fontWeight: "600",
                   cursor: busy ? "default" : "pointer",
                 }}
@@ -760,7 +760,7 @@ export default function ExternalSheetLinkModal({
                 border: "1px solid #cbd5e1",
                 background: "#ffffff",
                 color: "#475569",
-                fontSize: "12.5px",
+                fontSize: "var(--pma-text-sm, 12.5px)",
                 fontWeight: "600",
                 cursor: busy ? "default" : "pointer",
               }}
@@ -777,7 +777,7 @@ export default function ExternalSheetLinkModal({
                 border: "none",
                 background: "#0284c7",
                 color: "#ffffff",
-                fontSize: "12.5px",
+                fontSize: "var(--pma-text-sm, 12.5px)",
                 fontWeight: "600",
                 cursor: busy || !spreadsheetUrl.trim() || !sheetName.trim() || !cellRef.trim() ? "not-allowed" : "pointer",
                 opacity: busy || !spreadsheetUrl.trim() || !sheetName.trim() || !cellRef.trim() ? 0.6 : 1,

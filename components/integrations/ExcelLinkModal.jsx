@@ -503,17 +503,17 @@ export default function ExcelLinkModal({
                   alignItems: "center",
                   justifyContent: "center",
                   fontWeight: "700",
-                  fontSize: "15px"
+                  fontSize: "var(--pma-text-lg, 15px)"
                 }}
               >
                 XL
               </div>
             )}
             <div>
-              <h3 style={{ margin: 0, fontSize: "16px", fontWeight: "700", color: "#0f172a" }}>
+              <h3 style={{ margin: 0, fontSize: "var(--pma-text-lg, 16px)", fontWeight: "700", color: "#0f172a" }}>
                 {isClientView ? "Connect Microsoft Excel" : "Connect Microsoft Excel CRM"}
               </h3>
-              <span style={{ fontSize: "12px", color: "#64748b" }}>
+              <span style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748b" }}>
                 For {resolvedClientName}
               </span>
             </div>
@@ -524,7 +524,7 @@ export default function ExcelLinkModal({
             style={{
               background: "none",
               border: "none",
-              fontSize: "18px",
+              fontSize: "var(--pma-text-xl, 18px)",
               color: "#94a3b8",
               cursor: "pointer",
               padding: "4px 8px"
@@ -545,7 +545,7 @@ export default function ExcelLinkModal({
                 borderRadius: "8px",
                 padding: "12px 14px",
                 marginBottom: "18px",
-                fontSize: "12.5px",
+                fontSize: "var(--pma-text-sm, 12.5px)",
                 color: "#0369a1",
                 lineHeight: "1.5"
               }}
@@ -562,7 +562,7 @@ export default function ExcelLinkModal({
                 borderRadius: "8px",
                 padding: "10px 14px",
                 marginBottom: "16px",
-                fontSize: "12px",
+                fontSize: "var(--pma-text-sm, 12px)",
                 color: "#991b1b"
               }}
             >
@@ -574,11 +574,11 @@ export default function ExcelLinkModal({
           {!isLinkSubmitted && (
             <div style={{ marginBottom: "20px" }}>
               {!isClientView && (
-                <label style={{ display: "block", fontSize: "11px", fontWeight: "700", textTransform: "uppercase", letterSpacing: "0.5px", color: "#64748b", marginBottom: "8px" }}>
+                <label style={{ display: "block", fontSize: "var(--pma-text-xs, 11px)", fontWeight: "700", textTransform: "uppercase", letterSpacing: "0.5px", color: "#64748b", marginBottom: "8px" }}>
                   1. Paste link to your Excel workbook
                 </label>
               )}
-              <p style={{ margin: "0 0 12px 0", fontSize: isClientView ? "14px" : "12.5px", color: isClientView ? "#1e293b" : "#475569", lineHeight: "1.5", fontWeight: isClientView ? 500 : 400 }}>
+              <p style={{ margin: "0 0 12px 0", fontSize: isClientView ? "var(--pma-text-md, 14px)" : "var(--pma-text-sm, 12.5px)", color: isClientView ? "#1e293b" : "#475569", lineHeight: "1.5", fontWeight: isClientView ? 500 : 400 }}>
                 {isClientView
                   ? "To start, please enter the OneDrive or SharePoint URL of your CRM Excel spreadsheet:"
                   : "Paste the OneDrive or SharePoint web link to your Excel workbook."}
@@ -594,12 +594,12 @@ export default function ExcelLinkModal({
                     padding: "10px 14px",
                     borderRadius: "8px",
                     border: "1px solid #cbd5e1",
-                    fontSize: "13.5px",
+                    fontSize: "var(--pma-text-input, 13.5px)",
                     boxSizing: "border-box"
                   }}
                 />
                 {excelUrl.trim() && excelUrl.includes("docs.google.com") && (
-                  <div style={{ fontSize: "11.5px", color: "#b91c1c" }}>
+                  <div style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#b91c1c" }}>
                     This looks like a Google Sheet link. Please use the Google Sheet CRM integration instead.
                   </div>
                 )}
@@ -613,7 +613,7 @@ export default function ExcelLinkModal({
                       border: "none",
                       background: "#0f6cbd",
                       color: "#ffffff",
-                      fontSize: "13px",
+                      fontSize: "var(--pma-text-base, 13px)",
                       fontWeight: "600",
                       cursor: !excelUrl.trim() ? "not-allowed" : "pointer",
                       opacity: !excelUrl.trim() ? 0.6 : 1,
@@ -642,11 +642,11 @@ export default function ExcelLinkModal({
               >
                 <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px" }}>
                   <div style={{ flex: 1, minWidth: 0 }}>
-                    <div style={{ fontSize: "11px", fontWeight: "700", textTransform: "uppercase", letterSpacing: "0.5px", color: "#0369a1", display: "flex", alignItems: "center", gap: "6px" }}>
+                    <div style={{ fontSize: "var(--pma-text-xs, 11px)", fontWeight: "700", textTransform: "uppercase", letterSpacing: "0.5px", color: "#0369a1", display: "flex", alignItems: "center", gap: "6px" }}>
                       <span>✓</span>
                       <span>{isClientView ? "Spreadsheet link submitted" : "1. Excel workbook link submitted"}</span>
                     </div>
-                    <div style={{ fontSize: "12px", color: "#0f172a", marginTop: "4px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontFamily: "monospace" }}>
+                    <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#0f172a", marginTop: "4px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontFamily: "monospace" }}>
                       {excelUrl}
                     </div>
                   </div>
@@ -659,7 +659,7 @@ export default function ExcelLinkModal({
                       borderRadius: "6px",
                       padding: "5px 10px",
                       color: "#475569",
-                      fontSize: "11.5px",
+                      fontSize: "var(--pma-text-xs, 11.5px)",
                       fontWeight: "600",
                       cursor: "pointer",
                       whiteSpace: "nowrap"
@@ -673,11 +673,11 @@ export default function ExcelLinkModal({
               {/* 2. Microsoft 365 Account Authorisation */}
               <div style={{ marginBottom: isClientView ? "16px" : "20px" }}>
                 {!isClientView ? (
-                  <label style={{ display: "block", fontSize: "11px", fontWeight: "700", textTransform: "uppercase", letterSpacing: "0.5px", color: "#64748b", marginBottom: "8px" }}>
+                  <label style={{ display: "block", fontSize: "var(--pma-text-xs, 11px)", fontWeight: "700", textTransform: "uppercase", letterSpacing: "0.5px", color: "#64748b", marginBottom: "8px" }}>
                     2. Microsoft 365 account authorisation
                   </label>
                 ) : (
-                  <label style={{ display: "block", fontSize: "13px", fontWeight: "600", color: "#1e293b", marginBottom: "6px" }}>
+                  <label style={{ display: "block", fontSize: "var(--pma-text-base, 13px)", fontWeight: "600", color: "#1e293b", marginBottom: "6px" }}>
                     Authorise access with Microsoft 365
                   </label>
                 )}
@@ -694,12 +694,12 @@ export default function ExcelLinkModal({
                     }}
                   >
                     <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
-                      <span style={{ color: "#1d4ed8", fontSize: "16px", fontWeight: "700" }}>✓</span>
+                      <span style={{ color: "#1d4ed8", fontSize: "var(--pma-text-lg, 16px)", fontWeight: "700" }}>✓</span>
                       <div>
-                        <div style={{ fontSize: "13px", color: "#1d4ed8", fontWeight: "600" }}>
+                        <div style={{ fontSize: "var(--pma-text-base, 13px)", color: "#1d4ed8", fontWeight: "600" }}>
                           Connected to {connectedEmail}
                         </div>
-                        <div style={{ fontSize: "12px", color: "#2563eb", marginTop: "2px" }}>
+                        <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#2563eb", marginTop: "2px" }}>
                           {isClientView ? "Authorised via Microsoft. Ready to complete connection below." : "Ready to inspect workbook and map columns."}
                         </div>
                       </div>
@@ -711,7 +711,7 @@ export default function ExcelLinkModal({
                         background: "none",
                         border: "none",
                         color: "#2563eb",
-                        fontSize: "11.5px",
+                        fontSize: "var(--pma-text-xs, 11.5px)",
                         fontWeight: "600",
                         textDecoration: "underline",
                         cursor: "pointer",
@@ -723,7 +723,7 @@ export default function ExcelLinkModal({
                   </div>
                 ) : (
                   <div style={{ background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: "8px", padding: "14px" }}>
-                    <p style={{ margin: "0 0 12px 0", fontSize: isClientView ? "13px" : "12px", color: "#475569", lineHeight: "1.4" }}>
+                    <p style={{ margin: "0 0 12px 0", fontSize: isClientView ? "var(--pma-text-base, 13px)" : "var(--pma-text-sm, 12px)", color: "#475569", lineHeight: "1.4" }}>
                       {isClientView
                         ? "Sign in with your Microsoft 365 account to grant Pulse secure, read-only access to this spreadsheet."
                         : "Sign in to grant Pulse read-only access to your OneDrive or SharePoint Excel workbook."}
@@ -738,7 +738,7 @@ export default function ExcelLinkModal({
                         border: "1px solid #cbd5e1",
                         background: "#ffffff",
                         color: "#1e293b",
-                        fontSize: "13px",
+                        fontSize: "var(--pma-text-base, 13px)",
                         fontWeight: "600",
                         cursor: "pointer",
                         display: "flex",
@@ -774,7 +774,7 @@ export default function ExcelLinkModal({
                       border: "none",
                       background: "#0f6cbd",
                       color: "#ffffff",
-                      fontSize: "13.5px",
+                      fontSize: "var(--pma-text-base, 13.5px)",
                       fontWeight: "600",
                       cursor: linking || !excelUrl.trim() ? "not-allowed" : "pointer",
                       boxShadow: "0 1px 2px rgba(0,0,0,0.05)",
@@ -816,10 +816,10 @@ export default function ExcelLinkModal({
                 }}
               />
               <div>
-                <div style={{ fontSize: "13.5px", fontWeight: "600", color: "#0f172a", marginBottom: "4px" }}>
+                <div style={{ fontSize: "var(--pma-text-base, 13.5px)", fontWeight: "600", color: "#0f172a", marginBottom: "4px" }}>
                   Reading spreadsheet structure...
                 </div>
-                <div style={{ fontSize: "12px", color: "#64748b", maxWidth: "400px", lineHeight: "1.4" }}>
+                <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748b", maxWidth: "400px", lineHeight: "1.4" }}>
                   Accessing worksheets, discovering header columns, and preparing field mapping suggestions.
                 </div>
               </div>
@@ -829,19 +829,19 @@ export default function ExcelLinkModal({
           {/* Worksheet Selection and Column Mapping */}
           {!isClientView && inspectionData && (
             <div style={{ background: "#f8fafc", borderRadius: "10px", padding: "16px", border: "1px solid #e2e8f0", marginBottom: "18px" }}>
-              <h4 style={{ margin: "0 0 12px 0", fontSize: "13px", fontWeight: "700", color: "#0f172a" }}>
+              <h4 style={{ margin: "0 0 12px 0", fontSize: "var(--pma-text-base, 13px)", fontWeight: "700", color: "#0f172a" }}>
                 Choose sheet
               </h4>
               <div style={{ display: "grid", gridTemplateColumns: "2fr 1fr", gap: "10px", marginBottom: "14px" }}>
                 <div>
-                  <label style={{ display: "block", fontSize: "11.5px", fontWeight: "600", color: "#475569", marginBottom: "4px" }}>
+                  <label style={{ display: "block", fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: "600", color: "#475569", marginBottom: "4px" }}>
                     Select pipeline worksheet
                   </label>
                   {inspectionData?.worksheets ? (
                     <select
                       value={sheetName}
                       onChange={handleSheetChange}
-                      style={{ width: "100%", padding: "8px 10px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "12.5px", background: "#fff" }}
+                      style={{ width: "100%", padding: "8px 10px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-sm, 12.5px)", background: "#fff" }}
                     >
                       {inspectionData.worksheets.map((w) => (
                         <option key={w.name} value={w.name}>
@@ -855,13 +855,13 @@ export default function ExcelLinkModal({
                       value={sheetName}
                       onChange={(e) => setSheetName(e.target.value)}
                       placeholder="e.g. Pipeline or Sheet1"
-                      style={{ width: "100%", padding: "8px 10px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "12.5px", boxSizing: "border-box" }}
+                      style={{ width: "100%", padding: "8px 10px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-sm, 12.5px)", boxSizing: "border-box" }}
                     />
                   )}
                 </div>
 
                 <div>
-                  <label style={{ display: "block", fontSize: "11.5px", fontWeight: "600", color: "#475569", marginBottom: "4px" }}>
+                  <label style={{ display: "block", fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: "600", color: "#475569", marginBottom: "4px" }}>
                     Header row number
                   </label>
                   <div style={{ display: "flex", gap: "6px" }}>
@@ -870,7 +870,7 @@ export default function ExcelLinkModal({
                       min="1"
                       value={headerRowNum}
                       onChange={handleHeaderRowChange}
-                      style={{ width: "100%", padding: "8px 10px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "12.5px", boxSizing: "border-box" }}
+                      style={{ width: "100%", padding: "8px 10px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-sm, 12.5px)", boxSizing: "border-box" }}
                     />
                     <button
                       type="button"
@@ -882,7 +882,7 @@ export default function ExcelLinkModal({
                         borderRadius: "6px",
                         border: "1px solid #cbd5e1",
                         background: "#ffffff",
-                        fontSize: "11px",
+                        fontSize: "var(--pma-text-xs, 11px)",
                         fontWeight: "600",
                         color: inspecting ? "#94a3b8" : "#475569",
                         cursor: inspecting ? "wait" : "pointer",
@@ -897,17 +897,17 @@ export default function ExcelLinkModal({
 
               {/* 6 CRM Column Mapping Selectors */}
               <div style={{ marginTop: "14px", borderTop: "1px solid #e2e8f0", paddingTop: "14px" }}>
-                <span style={{ fontSize: "12px", fontWeight: "700", color: "#0f172a", display: "block", marginBottom: "8px" }}>
+                <span style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: "700", color: "#0f172a", display: "block", marginBottom: "8px" }}>
                   Map key CRM columns
                 </span>
-                <p style={{ margin: "0 0 12px 0", fontSize: "11.5px", color: "#64748b" }}>
+                <p style={{ margin: "0 0 12px 0", fontSize: "var(--pma-text-xs, 11.5px)", color: "#64748b" }}>
                   Pulse maps your deal tracking to these standard fields. Only client and job name are required.
                 </p>
 
                 <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "10px" }}>
                   {/* Client name (Required) */}
                   <div>
-                    <label style={{ display: "block", fontSize: "11px", fontWeight: "600", color: "#334155", marginBottom: "3px" }}>
+                    <label style={{ display: "block", fontSize: "var(--pma-text-xs, 11px)", fontWeight: "600", color: "#334155", marginBottom: "3px" }}>
                       Client name *
                     </label>
                     <select
@@ -918,7 +918,7 @@ export default function ExcelLinkModal({
                         padding: "7px 9px",
                         borderRadius: "6px",
                         border: clientCol ? "1px solid #cbd5e1" : "1px solid #f87171",
-                        fontSize: "12px",
+                        fontSize: "var(--pma-text-sm, 12px)",
                         background: "#ffffff"
                       }}
                     >
@@ -933,7 +933,7 @@ export default function ExcelLinkModal({
 
                   {/* Job or project name (Required) */}
                   <div>
-                    <label style={{ display: "block", fontSize: "11px", fontWeight: "600", color: "#334155", marginBottom: "3px" }}>
+                    <label style={{ display: "block", fontSize: "var(--pma-text-xs, 11px)", fontWeight: "600", color: "#334155", marginBottom: "3px" }}>
                       Job or project name *
                     </label>
                     <select
@@ -944,7 +944,7 @@ export default function ExcelLinkModal({
                         padding: "7px 9px",
                         borderRadius: "6px",
                         border: jobCol ? "1px solid #cbd5e1" : "1px solid #f87171",
-                        fontSize: "12px",
+                        fontSize: "var(--pma-text-sm, 12px)",
                         background: "#ffffff"
                       }}
                     >
@@ -959,7 +959,7 @@ export default function ExcelLinkModal({
 
                   {/* Deal value or revenue (Optional) */}
                   <div>
-                    <label style={{ display: "block", fontSize: "11px", fontWeight: "600", color: "#334155", marginBottom: "3px" }}>
+                    <label style={{ display: "block", fontSize: "var(--pma-text-xs, 11px)", fontWeight: "600", color: "#334155", marginBottom: "3px" }}>
                       Deal value or revenue (optional)
                     </label>
                     <select
@@ -970,7 +970,7 @@ export default function ExcelLinkModal({
                         padding: "7px 9px",
                         borderRadius: "6px",
                         border: "1px solid #cbd5e1",
-                        fontSize: "12px",
+                        fontSize: "var(--pma-text-sm, 12px)",
                         background: "#ffffff"
                       }}
                     >
@@ -985,7 +985,7 @@ export default function ExcelLinkModal({
 
                   {/* Start date */}
                   <div>
-                    <label style={{ display: "block", fontSize: "11px", fontWeight: "600", color: "#334155", marginBottom: "3px" }}>
+                    <label style={{ display: "block", fontSize: "var(--pma-text-xs, 11px)", fontWeight: "600", color: "#334155", marginBottom: "3px" }}>
                       Start date
                     </label>
                     <select
@@ -996,7 +996,7 @@ export default function ExcelLinkModal({
                         padding: "7px 9px",
                         borderRadius: "6px",
                         border: "1px solid #cbd5e1",
-                        fontSize: "12px",
+                        fontSize: "var(--pma-text-sm, 12px)",
                         background: "#ffffff"
                       }}
                     >
@@ -1011,7 +1011,7 @@ export default function ExcelLinkModal({
 
                   {/* End date */}
                   <div>
-                    <label style={{ display: "block", fontSize: "11px", fontWeight: "600", color: "#334155", marginBottom: "3px" }}>
+                    <label style={{ display: "block", fontSize: "var(--pma-text-xs, 11px)", fontWeight: "600", color: "#334155", marginBottom: "3px" }}>
                       End date
                     </label>
                     <select
@@ -1022,7 +1022,7 @@ export default function ExcelLinkModal({
                         padding: "7px 9px",
                         borderRadius: "6px",
                         border: "1px solid #cbd5e1",
-                        fontSize: "12px",
+                        fontSize: "var(--pma-text-sm, 12px)",
                         background: "#ffffff"
                       }}
                     >
@@ -1037,7 +1037,7 @@ export default function ExcelLinkModal({
 
                   {/* Stage or probability */}
                   <div>
-                    <label style={{ display: "block", fontSize: "11px", fontWeight: "600", color: "#334155", marginBottom: "3px" }}>
+                    <label style={{ display: "block", fontSize: "var(--pma-text-xs, 11px)", fontWeight: "600", color: "#334155", marginBottom: "3px" }}>
                       Stage or probability
                     </label>
                     <select
@@ -1048,7 +1048,7 @@ export default function ExcelLinkModal({
                         padding: "7px 9px",
                         borderRadius: "6px",
                         border: "1px solid #cbd5e1",
-                        fontSize: "12px",
+                        fontSize: "var(--pma-text-sm, 12px)",
                         background: "#ffffff"
                       }}
                     >
@@ -1078,7 +1078,7 @@ export default function ExcelLinkModal({
                 border: "none",
                 background: "#0f6cbd",
                 color: "#ffffff",
-                fontSize: "13px",
+                fontSize: "var(--pma-text-base, 13px)",
                 fontWeight: "700",
                 cursor: linking ? "wait" : "pointer"
               }}

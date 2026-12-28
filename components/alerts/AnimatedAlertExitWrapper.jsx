@@ -73,7 +73,7 @@ export function AlertActionStatusBadge({ exitState, style = {} }) {
         backgroundColor: theme.badgeBg,
         border: `1px solid ${theme.badgeBorder}`,
         color: theme.badgeText,
-        fontSize: "11.5px",
+        fontSize: "var(--pma-text-xs, 11.5px)",
         fontWeight: 700,
         lineHeight: 1.25,
         whiteSpace: "nowrap",

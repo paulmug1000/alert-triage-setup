@@ -938,3 +938,55 @@ test("Cat188.15: PMA Alerts single-row header/compact sub-tabs and Wave 2B modal
     assert.equal(input16Re.test(src), false, `${rel} must never set 16px font-size on inputs/selects/textareas`);
   }
 });
+
+test("Cat188.16: Tier 3 Item 1 Portal sub-sections, alert helpers, and everyday PMA screens apply --pma-text-* tokens without 16px inputs", () => {
+  const tier3Item1Files = [
+    "components/portal/jobs/JobBookingsAdjustmentStrip.jsx",
+    "components/portal/LeadSourceReductionsSection.jsx",
+    "components/alerts/ProactiveFinancialComparisonTable.jsx",
+    "components/alerts/AnimatedAlertExitWrapper.jsx",
+    "components/ActivityView.jsx",
+    "components/AppLogView.jsx",
+    "components/IntegrationsView.jsx",
+    "components/integrations/ExcelLinkModal.jsx",
+    "components/integrations/GoogleSheetLinkModal.jsx",
+    "components/ExternalSheetLinkModal.jsx",
+    "components/SettingsView.jsx",
+    "components/GlobalSettingsView.jsx",
+    "components/AutomationSettingsPanel.jsx",
+  ];
+  const rawSub11Re = /fontSize:\s*["'](?:8\.5|9|9\.5|10|10\.5)px["']/;
+  const input16Re = /<(input|select|textarea|DeferredSearchInput|DateInput)\b[^>]*?(?:fontSize:\s*["']?[^"',}]*16px|font-size:\s*16px)/i;
+  for (const rel of tier3Item1Files) {
+    const src = readRel(rel);
+    assert.ok(src.includes("var(--pma-text-"), `${rel} must use var(--pma-text-*) typography tokens`);
+    assert.equal(rawSub11Re.test(src), false, `${rel} must not contain raw inline sub-11px fontSize literals`);
+    assert.equal(input16Re.test(src), false, `${rel} must never set 16px font-size on inputs/selects/textareas`);
+  }
+
+  const settingsSrc = readRel("components/SettingsView.jsx");
+  assert.ok(
+    settingsSrc.includes("font-size: var(--pma-text-sm, 12px) !important;"),
+    "SettingsView mobile mode button CSS must use --pma-text-sm"
+  );
+
+  const appLogSrc = readRel("components/AppLogView.jsx");
+  assert.ok(
+    appLogSrc.includes("font-size: var(--pma-text-sm, 12px);") &&
+      appLogSrc.includes("font-size: var(--pma-text-xs, 11px);"),
+    "AppLogView table CSS must use --pma-text-sm and --pma-text-xs"
+  );
+
+  const activitySrc = readRel("components/ActivityView.jsx");
+  assert.ok(
+    activitySrc.includes('fontSize: compact ? "var(--pma-text-sm, 12px)" : "var(--pma-text-base, 13.5px)",'),
+    "ActivityView compact ternary must use --pma-text-* tokens"
+  );
+
+  const excelSrc = readRel("components/integrations/ExcelLinkModal.jsx");
+  assert.ok(
+    excelSrc.includes('fontSize: isClientView ? "var(--pma-text-md, 14px)" : "var(--pma-text-sm, 12.5px)"') &&
+      excelSrc.includes('fontSize: isClientView ? "var(--pma-text-base, 13px)" : "var(--pma-text-sm, 12px)"'),
+    "ExcelLinkModal client-view ternaries must use --pma-text-* tokens"
+  );
+});

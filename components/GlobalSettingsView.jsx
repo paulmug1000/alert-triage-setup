@@ -461,10 +461,10 @@ export default function GlobalSettingsView({ user, isAdmin = false, onRegisterNa
         boxShadow: "0 1px 2px rgba(0,0,0,0.03)",
       }}>
         <div>
-          <div style={{ fontSize: "15px", fontWeight: "700", color: "#0047AB" }}>
+          <div style={{ fontSize: "var(--pma-text-lg, 15px)", fontWeight: "700", color: "#0047AB" }}>
             Global settings
           </div>
-          <div style={{ fontSize: "11.5px", color: "#64748B", marginTop: "2px" }}>
+          <div style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#64748B", marginTop: "2px" }}>
             {meta?.seededFromTenants
               ? "Initialised from active client defaults (not yet saved to global config)"
               : meta?.updatedAt
@@ -475,7 +475,7 @@ export default function GlobalSettingsView({ user, isAdmin = false, onRegisterNa
 
         <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
           {isDirty && (
-            <span style={{ fontSize: "12px", color: "#B45309", background: "#FEF3F2", padding: "4px 10px", borderRadius: "12px", fontWeight: "600" }}>
+            <span style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#B45309", background: "#FEF3F2", padding: "4px 10px", borderRadius: "12px", fontWeight: "600" }}>
               ● Unsaved changes
             </span>
           )}
@@ -486,7 +486,7 @@ export default function GlobalSettingsView({ user, isAdmin = false, onRegisterNa
             disabled={loading || saving}
             style={{
               padding: "7px 12px",
-              fontSize: "12px",
+              fontSize: "var(--pma-text-sm, 12px)",
               fontWeight: "600",
               color: "#334155",
               background: "#F1F5F9",
@@ -505,7 +505,7 @@ export default function GlobalSettingsView({ user, isAdmin = false, onRegisterNa
               disabled={loading || saving}
               style={{
                 padding: "7px 14px",
-                fontSize: "13px",
+                fontSize: "var(--pma-text-base, 13px)",
                 fontWeight: "600",
                 color: "#64748B",
                 background: "#F8FAFC",
@@ -524,7 +524,7 @@ export default function GlobalSettingsView({ user, isAdmin = false, onRegisterNa
             disabled={!isDirty || saving || loading || isReadOnly}
             style={{
               padding: "7px 18px",
-              fontSize: "13px",
+              fontSize: "var(--pma-text-base, 13px)",
               fontWeight: "600",
               color: "#FFFFFF",
               background: isDirty && !isReadOnly ? "#0066CC" : "#94A3B8",
@@ -543,7 +543,7 @@ export default function GlobalSettingsView({ user, isAdmin = false, onRegisterNa
       </div>
 
       {errorMsg && (
-        <div style={{ background: "#FEE2E2", border: "1px solid #FECACA", color: "#991B1B", padding: "10px 14px", borderRadius: "8px", fontSize: "13px", marginBottom: "16px" }}>
+        <div style={{ background: "#FEE2E2", border: "1px solid #FECACA", color: "#991B1B", padding: "10px 14px", borderRadius: "8px", fontSize: "var(--pma-text-base, 13px)", marginBottom: "16px" }}>
           {errorMsg}
         </div>
       )}
@@ -568,14 +568,14 @@ export default function GlobalSettingsView({ user, isAdmin = false, onRegisterNa
             padding: "24px",
             boxShadow: "0 20px 25px -5px rgba(0, 0, 0, 0.15)",
           }}>
-            <h3 style={{ margin: "0 0 8px", fontSize: "17px", fontWeight: "700", color: "#0F172A" }}>
+            <h3 style={{ margin: "0 0 8px", fontSize: "var(--pma-text-xl, 17px)", fontWeight: "700", color: "#0F172A" }}>
               Save pending global changes?
             </h3>
-            <p style={{ margin: "0 0 16px", fontSize: "13px", color: "#475569", lineHeight: "1.5" }}>
+            <p style={{ margin: "0 0 16px", fontSize: "var(--pma-text-base, 13px)", color: "#475569", lineHeight: "1.5" }}>
               You have unsaved changes in Global settings. Would you like to save and propagate them before leaving?
             </p>
             {modalSaveError && (
-              <div style={{ background: "#FEE2E2", border: "1px solid #FECACA", color: "#991B1B", padding: "8px 12px", borderRadius: "6px", fontSize: "12px", marginBottom: "12px" }}>
+              <div style={{ background: "#FEE2E2", border: "1px solid #FECACA", color: "#991B1B", padding: "8px 12px", borderRadius: "6px", fontSize: "var(--pma-text-sm, 12px)", marginBottom: "12px" }}>
                 {modalSaveError}
               </div>
             )}
@@ -584,7 +584,7 @@ export default function GlobalSettingsView({ user, isAdmin = false, onRegisterNa
                 type="button"
                 disabled={modalSaving}
                 onClick={() => { setShowUnsavedModal(false); setPendingNavAction(null); }}
-                style={{ padding: "8px 14px", fontSize: "13px", fontWeight: "600", color: "#475569", background: "#F1F5F9", border: "1px solid #CBD5E1", borderRadius: "6px", cursor: "pointer" }}
+                style={{ padding: "8px 14px", fontSize: "var(--pma-text-base, 13px)", fontWeight: "600", color: "#475569", background: "#F1F5F9", border: "1px solid #CBD5E1", borderRadius: "6px", cursor: "pointer" }}
               >
                 Cancel
               </button>
@@ -598,7 +598,7 @@ export default function GlobalSettingsView({ user, isAdmin = false, onRegisterNa
                   setPendingNavAction(null);
                   fn?.();
                 }}
-                style={{ padding: "8px 14px", fontSize: "13px", fontWeight: "600", color: "#DC2626", background: "#FEF2F2", border: "1px solid #FCA5A5", borderRadius: "6px", cursor: "pointer" }}
+                style={{ padding: "8px 14px", fontSize: "var(--pma-text-base, 13px)", fontWeight: "600", color: "#DC2626", background: "#FEF2F2", border: "1px solid #FCA5A5", borderRadius: "6px", cursor: "pointer" }}
               >
                 Discard changes
               </button>
@@ -619,7 +619,7 @@ export default function GlobalSettingsView({ user, isAdmin = false, onRegisterNa
                     setModalSaveError("Failed to save global settings.");
                   }
                 }}
-                style={{ padding: "8px 16px", fontSize: "13px", fontWeight: "600", color: "#FFFFFF", background: "#0066CC", border: "none", borderRadius: "6px", cursor: "pointer" }}
+                style={{ padding: "8px 16px", fontSize: "var(--pma-text-base, 13px)", fontWeight: "600", color: "#FFFFFF", background: "#0066CC", border: "none", borderRadius: "6px", cursor: "pointer" }}
               >
                 {modalSaving ? "Saving..." : "Save changes"}
               </button>
@@ -631,7 +631,7 @@ export default function GlobalSettingsView({ user, isAdmin = false, onRegisterNa
       {loading || !formState ? (
         <div style={{ padding: "60px 24px", background: "#FFFFFF", borderRadius: "10px", border: "1px solid #E2E8F0", textAlign: "center" }}>
           <Spinner size={28} color="#0066CC" />
-          <div style={{ marginTop: "12px", fontSize: "14px", fontWeight: "600", color: "#0F172A" }}>
+          <div style={{ marginTop: "12px", fontSize: "var(--pma-text-md, 14px)", fontWeight: "600", color: "#0F172A" }}>
             Loading global settings...
           </div>
         </div>
@@ -656,7 +656,7 @@ export default function GlobalSettingsView({ user, isAdmin = false, onRegisterNa
                     border: "none",
                     background: active ? "#EFF6FF" : "transparent",
                     color: active ? "#0066CC" : "#334155",
-                    fontSize: "13px",
+                    fontSize: "var(--pma-text-base, 13px)",
                     fontWeight: active ? 700 : 500,
                     cursor: "pointer",
                     textAlign: "left",
@@ -676,15 +676,15 @@ export default function GlobalSettingsView({ user, isAdmin = false, onRegisterNa
               <div>
                 <div style={{ marginBottom: "18px", borderBottom: "1px solid #F1F5F9", paddingBottom: "12px", display: "flex", justifyContent: "space-between", alignItems: "flex-start", flexWrap: "wrap", gap: "12px" }}>
                   <div>
-                    <h3 style={{ margin: "0 0 4px", fontSize: "18px", fontWeight: "700", color: "#0F172A", display: "flex", alignItems: "center", gap: "6px" }}>
+                    <h3 style={{ margin: "0 0 4px", fontSize: "var(--pma-text-xl, 18px)", fontWeight: "700", color: "#0F172A", display: "flex", alignItems: "center", gap: "6px" }}>
                       <span>Payroll / UK tax tables</span>
                       <HelpTooltip helpKey="global.payrollTaxTables" isAdmin={effectiveIsAdmin} />
                     </h3>
-                    <p style={{ margin: 0, fontSize: "13px", color: "#64748B" }}>
+                    <p style={{ margin: 0, fontSize: "var(--pma-text-base, 13px)", color: "#64748B" }}>
                       Monthly NIC, student loan, pension, and PAYE bands synced to active clients. Rational expressions (for example <code style={{ background: "#F1F5F9", padding: "1px 4px", borderRadius: "4px" }}>50270/12</code>) preserve full unrounded precision.
                     </p>
                   </div>
-                  <div style={{ fontSize: "11px", color: "#64748B", fontFamily: "monospace" }}>
+                  <div style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748B", fontFamily: "monospace" }}>
                     Parent: Info!A59:S87 · KeyInfo!A77:S105
                   </div>
                 </div>
@@ -704,7 +704,7 @@ export default function GlobalSettingsView({ user, isAdmin = false, onRegisterNa
                           border: isAct ? "1px solid #0066CC" : "1px solid #CBD5E1",
                           background: isAct ? "#EFF6FF" : "#FFFFFF",
                           color: isAct ? "#0066CC" : "#334155",
-                          fontSize: "12px",
+                          fontSize: "var(--pma-text-sm, 12px)",
                           fontWeight: isAct ? "700" : "600",
                           cursor: "pointer",
                         }}
@@ -723,7 +723,7 @@ export default function GlobalSettingsView({ user, isAdmin = false, onRegisterNa
                         border: "1px solid #CBD5E1",
                         background: "#F8FAFC",
                         color: "#334155",
-                        fontSize: "12px",
+                        fontSize: "var(--pma-text-sm, 12px)",
                         fontWeight: "600",
                         cursor: "pointer",
                       }}
@@ -740,7 +740,7 @@ export default function GlobalSettingsView({ user, isAdmin = false, onRegisterNa
                       border: "1px dashed #0066CC",
                       background: "#FFFFFF",
                       color: "#0066CC",
-                      fontSize: "12px",
+                      fontSize: "var(--pma-text-sm, 12px)",
                       fontWeight: "600",
                       cursor: "pointer",
                     }}
@@ -753,7 +753,7 @@ export default function GlobalSettingsView({ user, isAdmin = false, onRegisterNa
                 <div style={{ display: "flex", flexDirection: "column", gap: "18px" }}>
                   {TAX_GROUPS.map((grp) => (
                     <div key={grp.title} style={{ background: "#F8FAFC", borderRadius: "10px", border: "1px solid #E2E8F0", padding: "16px" }}>
-                      <h4 style={{ margin: "0 0 12px", fontSize: "14px", fontWeight: "700", color: "#0F172A" }}>
+                      <h4 style={{ margin: "0 0 12px", fontSize: "var(--pma-text-md, 14px)", fontWeight: "700", color: "#0F172A" }}>
                         {grp.title}
                       </h4>
                       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 240px), 1fr))", gap: "12px" }}>
@@ -762,10 +762,10 @@ export default function GlobalSettingsView({ user, isAdmin = false, onRegisterNa
                             const derivedVal = derivedPreview[f.key] ?? 0;
                             return (
                               <div key={f.key} style={{ background: "#F1F5F9", padding: "10px 12px", borderRadius: "6px", border: "1px solid #CBD5E1" }}>
-                                <div style={{ fontSize: "11.5px", fontWeight: "600", color: "#475569", marginBottom: "4px" }}>
-                                  {f.label} <span style={{ fontSize: "10px", color: "#64748B" }}>(auto-calculated)</span>
+                                <div style={{ fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: "600", color: "#475569", marginBottom: "4px" }}>
+                                  {f.label} <span style={{ fontSize: "var(--pma-text-2xs, 10px)", color: "#64748B" }}>(auto-calculated)</span>
                                 </div>
-                                <div style={{ fontSize: "13px", fontWeight: "700", color: "#0F172A", fontFamily: "monospace" }}>
+                                <div style={{ fontSize: "var(--pma-text-base, 13px)", fontWeight: "700", color: "#0F172A", fontFamily: "monospace" }}>
                                   £{Number(derivedVal).toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 4 })}
                                 </div>
                               </div>
@@ -787,7 +787,7 @@ export default function GlobalSettingsView({ user, isAdmin = false, onRegisterNa
 
                           return (
                             <div key={f.key}>
-                              <label style={{ fontSize: "12px", fontWeight: "600", color: "#334155", display: "block", marginBottom: "4px" }}>
+                              <label style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: "600", color: "#334155", display: "block", marginBottom: "4px" }}>
                                 {f.label}
                               </label>
                               <input
@@ -798,10 +798,10 @@ export default function GlobalSettingsView({ user, isAdmin = false, onRegisterNa
                                   setEditingTaxDrafts((prev) => ({ ...prev, [draftKey]: v }));
                                 }}
                                 onBlur={(e) => commitTaxFieldValue(f.key, f.kind, e.target.value)}
-                                style={{ width: "100%", padding: "7px 10px", borderRadius: "6px", border: "1px solid #CBD5E1", fontSize: "13px", background: "#FFFFFF", boxSizing: "border-box" }}
+                                style={{ width: "100%", padding: "7px 10px", borderRadius: "6px", border: "1px solid #CBD5E1", fontSize: "var(--pma-text-input, 13px)", background: "#FFFFFF", boxSizing: "border-box" }}
                               />
                               {annualPreview && (
-                                <div style={{ fontSize: "11px", color: "#64748B", marginTop: "3px" }}>
+                                <div style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748B", marginTop: "3px" }}>
                                   {annualPreview}
                                 </div>
                               )}
@@ -820,11 +820,11 @@ export default function GlobalSettingsView({ user, isAdmin = false, onRegisterNa
               <div>
                 <div style={{ marginBottom: "18px", borderBottom: "1px solid #F1F5F9", paddingBottom: "12px", display: "flex", justifyContent: "space-between", alignItems: "flex-start", flexWrap: "wrap", gap: "12px" }}>
                   <div>
-                    <h3 style={{ margin: "0 0 4px", fontSize: "18px", fontWeight: "700", color: "#0F172A", display: "flex", alignItems: "center", gap: "6px" }}>
+                    <h3 style={{ margin: "0 0 4px", fontSize: "var(--pma-text-xl, 18px)", fontWeight: "700", color: "#0F172A", display: "flex", alignItems: "center", gap: "6px" }}>
                       <span>Standard lead sources</span>
                       <HelpTooltip helpKey="global.standardLeadSources" isAdmin={effectiveIsAdmin} />
                     </h3>
-                    <p style={{ margin: 0, fontSize: "13px", color: "#64748B" }}>
+                    <p style={{ margin: 0, fontSize: "var(--pma-text-base, 13px)", color: "#64748B" }}>
                       Shared baseline lead sources ({formState.standardLeadSources.length} configured; sheet slots 1–29 map to <code style={{ background: "#F1F5F9", padding: "1px 4px", borderRadius: "4px" }}>KeyInfo!G32:G60</code>). Client-specific lead sources in <code style={{ background: "#F1F5F9", padding: "1px 4px", borderRadius: "4px" }}>G63:G72</code> are preserved per client.
                     </p>
                   </div>
@@ -842,7 +842,7 @@ export default function GlobalSettingsView({ user, isAdmin = false, onRegisterNa
                       }
                     }}
                     placeholder="Add new standard lead source (e.g. PAR - Partnership)..."
-                    style={{ flex: "1 1 260px", padding: "8px 12px", borderRadius: "6px", border: "1px solid #CBD5E1", fontSize: "13px", boxSizing: "border-box" }}
+                    style={{ flex: "1 1 260px", padding: "8px 12px", borderRadius: "6px", border: "1px solid #CBD5E1", fontSize: "var(--pma-text-input, 13px)", boxSizing: "border-box" }}
                   />
                   <button
                     type="button"
@@ -854,7 +854,7 @@ export default function GlobalSettingsView({ user, isAdmin = false, onRegisterNa
                       border: "none",
                       background: newLeadSourceText.trim() ? "#0066CC" : "#94A3B8",
                       color: "#FFFFFF",
-                      fontSize: "13px",
+                      fontSize: "var(--pma-text-base, 13px)",
                       fontWeight: "600",
                       cursor: newLeadSourceText.trim() ? "pointer" : "not-allowed",
                     }}
@@ -876,7 +876,7 @@ export default function GlobalSettingsView({ user, isAdmin = false, onRegisterNa
                         background: idx % 2 === 0 ? "#FFFFFF" : "#F8FAFC",
                       }}
                     >
-                      <span style={{ fontSize: "11px", color: "#64748B", fontWeight: "700", width: "26px", textAlign: "right", flexShrink: 0 }}>
+                      <span style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748B", fontWeight: "700", width: "26px", textAlign: "right", flexShrink: 0 }}>
                         {idx + 1}.
                       </span>
                       <input
@@ -890,7 +890,7 @@ export default function GlobalSettingsView({ user, isAdmin = false, onRegisterNa
                             return { ...prev, standardLeadSources: next };
                           });
                         }}
-                        style={{ flex: 1, padding: "6px 10px", borderRadius: "5px", border: "1px solid #CBD5E1", fontSize: "13px", background: "#FFFFFF" }}
+                        style={{ flex: 1, padding: "6px 10px", borderRadius: "5px", border: "1px solid #CBD5E1", fontSize: "var(--pma-text-input, 13px)", background: "#FFFFFF" }}
                       />
                       <button
                         type="button"
@@ -903,7 +903,7 @@ export default function GlobalSettingsView({ user, isAdmin = false, onRegisterNa
                           });
                         }}
                         title="Move up"
-                        style={{ padding: "4px 8px", borderRadius: "4px", border: "1px solid #CBD5E1", background: "#FFFFFF", color: idx === 0 ? "#CBD5E1" : "#334155", cursor: idx === 0 ? "default" : "pointer", fontSize: "12px" }}
+                        style={{ padding: "4px 8px", borderRadius: "4px", border: "1px solid #CBD5E1", background: "#FFFFFF", color: idx === 0 ? "#CBD5E1" : "#334155", cursor: idx === 0 ? "default" : "pointer", fontSize: "var(--pma-text-sm, 12px)" }}
                       >
                         ↑
                       </button>
@@ -918,7 +918,7 @@ export default function GlobalSettingsView({ user, isAdmin = false, onRegisterNa
                           });
                         }}
                         title="Move down"
-                        style={{ padding: "4px 8px", borderRadius: "4px", border: "1px solid #CBD5E1", background: "#FFFFFF", color: idx === formState.standardLeadSources.length - 1 ? "#CBD5E1" : "#334155", cursor: idx === formState.standardLeadSources.length - 1 ? "default" : "pointer", fontSize: "12px" }}
+                        style={{ padding: "4px 8px", borderRadius: "4px", border: "1px solid #CBD5E1", background: "#FFFFFF", color: idx === formState.standardLeadSources.length - 1 ? "#CBD5E1" : "#334155", cursor: idx === formState.standardLeadSources.length - 1 ? "default" : "pointer", fontSize: "var(--pma-text-sm, 12px)" }}
                       >
                         ↓
                       </button>
@@ -931,7 +931,7 @@ export default function GlobalSettingsView({ user, isAdmin = false, onRegisterNa
                           }));
                         }}
                         title="Remove lead source"
-                        style={{ padding: "4px 8px", borderRadius: "4px", border: "1px solid #FECACA", background: "#FEF2F2", color: "#DC2626", cursor: "pointer", fontSize: "12px", fontWeight: "700" }}
+                        style={{ padding: "4px 8px", borderRadius: "4px", border: "1px solid #FECACA", background: "#FEF2F2", color: "#DC2626", cursor: "pointer", fontSize: "var(--pma-text-sm, 12px)", fontWeight: "700" }}
                       >
                         ✕
                       </button>
@@ -946,11 +946,11 @@ export default function GlobalSettingsView({ user, isAdmin = false, onRegisterNa
               <div>
                 <div style={{ marginBottom: "18px", borderBottom: "1px solid #F1F5F9", paddingBottom: "12px", display: "flex", justifyContent: "space-between", alignItems: "flex-start", flexWrap: "wrap", gap: "12px" }}>
                   <div>
-                    <h3 style={{ margin: "0 0 4px", fontSize: "18px", fontWeight: "700", color: "#0F172A", display: "flex", alignItems: "center", gap: "6px" }}>
+                    <h3 style={{ margin: "0 0 4px", fontSize: "var(--pma-text-xl, 18px)", fontWeight: "700", color: "#0F172A", display: "flex", alignItems: "center", gap: "6px" }}>
                       <span>Default KPI colouring rules</span>
                       <HelpTooltip helpKey="global.defaultKpiColourRules" isAdmin={effectiveIsAdmin} />
                     </h3>
-                    <p style={{ margin: 0, fontSize: "13px", color: "#64748B" }}>
+                    <p style={{ margin: 0, fontSize: "var(--pma-text-base, 13px)", color: "#64748B" }}>
                       System-wide default thresholds (replacing the parent sheet <code style={{ background: "#F1F5F9", padding: "1px 4px", borderRadius: "4px" }}>Info!A110:B131</code> block) used when resetting or propagating client KPI colouring rules.
                     </p>
                   </div>
@@ -958,9 +958,9 @@ export default function GlobalSettingsView({ user, isAdmin = false, onRegisterNa
 
                 <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 200px), 1fr))", gap: "14px", marginBottom: "20px" }}>
                   <div style={{ background: "#F8FAFC", padding: "12px", borderRadius: "8px", border: "1px solid #E2E8F0" }}>
-                    <div style={{ fontSize: "13px", fontWeight: "700", color: "#1E293B", marginBottom: "8px" }}>Gross profit</div>
+                    <div style={{ fontSize: "var(--pma-text-base, 13px)", fontWeight: "700", color: "#1E293B", marginBottom: "8px" }}>Gross profit</div>
                     <div style={{ marginBottom: "8px" }}>
-                      <label style={{ fontSize: "11px", color: "#64748B", display: "block" }}>Green is above:</label>
+                      <label style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748B", display: "block" }}>Green is above:</label>
                       <input
                         type="text"
                         value={formState.defaultKpiColourRules?.grossProfit?.greenAbove || ""}
@@ -971,11 +971,11 @@ export default function GlobalSettingsView({ user, isAdmin = false, onRegisterNa
                             grossProfit: { ...prev.defaultKpiColourRules.grossProfit, greenAbove: e.target.value },
                           },
                         }))}
-                        style={{ width: "100%", padding: "6px 8px", borderRadius: "4px", border: "1px solid #CBD5E1", fontSize: "12px", marginTop: "2px", background: "#FFFFFF", boxSizing: "border-box" }}
+                        style={{ width: "100%", padding: "6px 8px", borderRadius: "4px", border: "1px solid #CBD5E1", fontSize: "var(--pma-text-sm, 12px)", marginTop: "2px", background: "#FFFFFF", boxSizing: "border-box" }}
                       />
                     </div>
                     <div>
-                      <label style={{ fontSize: "11px", color: "#64748B", display: "block" }}>Orange is above / red below:</label>
+                      <label style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748B", display: "block" }}>Orange is above / red below:</label>
                       <input
                         type="text"
                         value={formState.defaultKpiColourRules?.grossProfit?.orangeAbove || ""}
@@ -986,15 +986,15 @@ export default function GlobalSettingsView({ user, isAdmin = false, onRegisterNa
                             grossProfit: { ...prev.defaultKpiColourRules.grossProfit, orangeAbove: e.target.value },
                           },
                         }))}
-                        style={{ width: "100%", padding: "6px 8px", borderRadius: "4px", border: "1px solid #CBD5E1", fontSize: "12px", marginTop: "2px", background: "#FFFFFF", boxSizing: "border-box" }}
+                        style={{ width: "100%", padding: "6px 8px", borderRadius: "4px", border: "1px solid #CBD5E1", fontSize: "var(--pma-text-sm, 12px)", marginTop: "2px", background: "#FFFFFF", boxSizing: "border-box" }}
                       />
                     </div>
                   </div>
 
                   <div style={{ background: "#F8FAFC", padding: "12px", borderRadius: "8px", border: "1px solid #E2E8F0" }}>
-                    <div style={{ fontSize: "13px", fontWeight: "700", color: "#1E293B", marginBottom: "8px" }}>Overheads</div>
+                    <div style={{ fontSize: "var(--pma-text-base, 13px)", fontWeight: "700", color: "#1E293B", marginBottom: "8px" }}>Overheads</div>
                     <div style={{ marginBottom: "8px" }}>
-                      <label style={{ fontSize: "11px", color: "#64748B", display: "block" }}>Red is above:</label>
+                      <label style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748B", display: "block" }}>Red is above:</label>
                       <input
                         type="text"
                         value={formState.defaultKpiColourRules?.overheads?.redAbove || ""}
@@ -1005,11 +1005,11 @@ export default function GlobalSettingsView({ user, isAdmin = false, onRegisterNa
                             overheads: { ...prev.defaultKpiColourRules.overheads, redAbove: e.target.value },
                           },
                         }))}
-                        style={{ width: "100%", padding: "6px 8px", borderRadius: "4px", border: "1px solid #CBD5E1", fontSize: "12px", marginTop: "2px", background: "#FFFFFF", boxSizing: "border-box" }}
+                        style={{ width: "100%", padding: "6px 8px", borderRadius: "4px", border: "1px solid #CBD5E1", fontSize: "var(--pma-text-sm, 12px)", marginTop: "2px", background: "#FFFFFF", boxSizing: "border-box" }}
                       />
                     </div>
                     <div>
-                      <label style={{ fontSize: "11px", color: "#64748B", display: "block" }}>Orange below, green above:</label>
+                      <label style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748B", display: "block" }}>Orange below, green above:</label>
                       <input
                         type="text"
                         value={formState.defaultKpiColourRules?.overheads?.greenAbove || ""}
@@ -1020,15 +1020,15 @@ export default function GlobalSettingsView({ user, isAdmin = false, onRegisterNa
                             overheads: { ...prev.defaultKpiColourRules.overheads, greenAbove: e.target.value },
                           },
                         }))}
-                        style={{ width: "100%", padding: "6px 8px", borderRadius: "4px", border: "1px solid #CBD5E1", fontSize: "12px", marginTop: "2px", background: "#FFFFFF", boxSizing: "border-box" }}
+                        style={{ width: "100%", padding: "6px 8px", borderRadius: "4px", border: "1px solid #CBD5E1", fontSize: "var(--pma-text-sm, 12px)", marginTop: "2px", background: "#FFFFFF", boxSizing: "border-box" }}
                       />
                     </div>
                   </div>
 
                   <div style={{ background: "#F8FAFC", padding: "12px", borderRadius: "8px", border: "1px solid #E2E8F0" }}>
-                    <div style={{ fontSize: "13px", fontWeight: "700", color: "#1E293B", marginBottom: "8px" }}>Operating profit</div>
+                    <div style={{ fontSize: "var(--pma-text-base, 13px)", fontWeight: "700", color: "#1E293B", marginBottom: "8px" }}>Operating profit</div>
                     <div style={{ marginBottom: "8px" }}>
-                      <label style={{ fontSize: "11px", color: "#64748B", display: "block" }}>Green is above:</label>
+                      <label style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748B", display: "block" }}>Green is above:</label>
                       <input
                         type="text"
                         value={formState.defaultKpiColourRules?.operatingProfit?.greenAbove || ""}
@@ -1039,11 +1039,11 @@ export default function GlobalSettingsView({ user, isAdmin = false, onRegisterNa
                             operatingProfit: { ...prev.defaultKpiColourRules.operatingProfit, greenAbove: e.target.value },
                           },
                         }))}
-                        style={{ width: "100%", padding: "6px 8px", borderRadius: "4px", border: "1px solid #CBD5E1", fontSize: "12px", marginTop: "2px", background: "#FFFFFF", boxSizing: "border-box" }}
+                        style={{ width: "100%", padding: "6px 8px", borderRadius: "4px", border: "1px solid #CBD5E1", fontSize: "var(--pma-text-sm, 12px)", marginTop: "2px", background: "#FFFFFF", boxSizing: "border-box" }}
                       />
                     </div>
                     <div>
-                      <label style={{ fontSize: "11px", color: "#64748B", display: "block" }}>Orange above, red below:</label>
+                      <label style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748B", display: "block" }}>Orange above, red below:</label>
                       <input
                         type="text"
                         value={formState.defaultKpiColourRules?.operatingProfit?.orangeAbove || ""}
@@ -1054,15 +1054,15 @@ export default function GlobalSettingsView({ user, isAdmin = false, onRegisterNa
                             operatingProfit: { ...prev.defaultKpiColourRules.operatingProfit, orangeAbove: e.target.value },
                           },
                         }))}
-                        style={{ width: "100%", padding: "6px 8px", borderRadius: "4px", border: "1px solid #CBD5E1", fontSize: "12px", marginTop: "2px", background: "#FFFFFF", boxSizing: "border-box" }}
+                        style={{ width: "100%", padding: "6px 8px", borderRadius: "4px", border: "1px solid #CBD5E1", fontSize: "var(--pma-text-sm, 12px)", marginTop: "2px", background: "#FFFFFF", boxSizing: "border-box" }}
                       />
                     </div>
                   </div>
 
                   <div style={{ background: "#F8FAFC", padding: "12px", borderRadius: "8px", border: "1px solid #E2E8F0" }}>
-                    <div style={{ fontSize: "13px", fontWeight: "700", color: "#1E293B", marginBottom: "8px" }}>Staff costs ratio</div>
+                    <div style={{ fontSize: "var(--pma-text-base, 13px)", fontWeight: "700", color: "#1E293B", marginBottom: "8px" }}>Staff costs ratio</div>
                     <div style={{ marginBottom: "6px" }}>
-                      <label style={{ fontSize: "11px", color: "#64748B", display: "block" }}>Red is above:</label>
+                      <label style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748B", display: "block" }}>Red is above:</label>
                       <input
                         type="text"
                         value={formState.defaultKpiColourRules?.staffCostsRatio?.redAbove || ""}
@@ -1073,11 +1073,11 @@ export default function GlobalSettingsView({ user, isAdmin = false, onRegisterNa
                             staffCostsRatio: { ...prev.defaultKpiColourRules.staffCostsRatio, redAbove: e.target.value },
                           },
                         }))}
-                        style={{ width: "100%", padding: "6px 8px", borderRadius: "4px", border: "1px solid #CBD5E1", fontSize: "12px", marginTop: "2px", background: "#FFFFFF", boxSizing: "border-box" }}
+                        style={{ width: "100%", padding: "6px 8px", borderRadius: "4px", border: "1px solid #CBD5E1", fontSize: "var(--pma-text-sm, 12px)", marginTop: "2px", background: "#FFFFFF", boxSizing: "border-box" }}
                       />
                     </div>
                     <div style={{ marginBottom: "6px" }}>
-                      <label style={{ fontSize: "11px", color: "#64748B", display: "block" }}>Orange is above:</label>
+                      <label style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748B", display: "block" }}>Orange is above:</label>
                       <input
                         type="text"
                         value={formState.defaultKpiColourRules?.staffCostsRatio?.orangeAbove || ""}
@@ -1088,11 +1088,11 @@ export default function GlobalSettingsView({ user, isAdmin = false, onRegisterNa
                             staffCostsRatio: { ...prev.defaultKpiColourRules.staffCostsRatio, orangeAbove: e.target.value },
                           },
                         }))}
-                        style={{ width: "100%", padding: "6px 8px", borderRadius: "4px", border: "1px solid #CBD5E1", fontSize: "12px", marginTop: "2px", background: "#FFFFFF", boxSizing: "border-box" }}
+                        style={{ width: "100%", padding: "6px 8px", borderRadius: "4px", border: "1px solid #CBD5E1", fontSize: "var(--pma-text-sm, 12px)", marginTop: "2px", background: "#FFFFFF", boxSizing: "border-box" }}
                       />
                     </div>
                     <div>
-                      <label style={{ fontSize: "11px", color: "#64748B", display: "block" }}>Green above, orange below:</label>
+                      <label style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748B", display: "block" }}>Green above, orange below:</label>
                       <input
                         type="text"
                         value={formState.defaultKpiColourRules?.staffCostsRatio?.greenAbove || ""}
@@ -1103,7 +1103,7 @@ export default function GlobalSettingsView({ user, isAdmin = false, onRegisterNa
                             staffCostsRatio: { ...prev.defaultKpiColourRules.staffCostsRatio, greenAbove: e.target.value },
                           },
                         }))}
-                        style={{ width: "100%", padding: "6px 8px", borderRadius: "4px", border: "1px solid #CBD5E1", fontSize: "12px", marginTop: "2px", background: "#FFFFFF", boxSizing: "border-box" }}
+                        style={{ width: "100%", padding: "6px 8px", borderRadius: "4px", border: "1px solid #CBD5E1", fontSize: "var(--pma-text-sm, 12px)", marginTop: "2px", background: "#FFFFFF", boxSizing: "border-box" }}
                       />
                     </div>
                   </div>
@@ -1114,18 +1114,18 @@ export default function GlobalSettingsView({ user, isAdmin = false, onRegisterNa
             {/* ── PROPAGATION SCOPE FOOTER (SHOWN ON ALL GLOBAL SECTIONS) ── */}
             <div style={{ marginTop: "24px", paddingTop: "18px", borderTop: "1px solid #E2E8F0" }}>
               <div style={{ background: "#F8FAFC", borderRadius: "10px", border: "1px solid #E2E8F0", padding: "14px 16px" }}>
-                <div style={{ fontSize: "13px", fontWeight: "700", color: "#0F172A", marginBottom: "6px", display: "flex", alignItems: "center", gap: "6px" }}>
+                <div style={{ fontSize: "var(--pma-text-base, 13px)", fontWeight: "700", color: "#0F172A", marginBottom: "6px", display: "flex", alignItems: "center", gap: "6px" }}>
                   <span>Client propagation options</span>
                   <HelpTooltip helpKey="global.fleetPropagation" isAdmin={effectiveIsAdmin} />
                 </div>
-                <div style={{ fontSize: "12px", color: "#64748B", marginBottom: "10px" }}>
+                <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748B", marginBottom: "10px" }}>
                   Active / setup clients: <strong>{fleetStats.totalActiveClients}</strong> · Matching KPI defaults:{" "}
                   <strong>{fleetStats.kpiMatchingDefaultCount}</strong> · Custom KPI overrides:{" "}
                   <strong>{fleetStats.kpiCustomOverrideCount}</strong>
                 </div>
 
                 <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
-                  <label style={{ display: "flex", alignItems: "center", gap: "8px", fontSize: "12.5px", color: "#334155", cursor: "pointer" }}>
+                  <label style={{ display: "flex", alignItems: "center", gap: "8px", fontSize: "var(--pma-text-sm, 12.5px)", color: "#334155", cursor: "pointer" }}>
                     <input
                       type="checkbox"
                       checked={propagateToClients}
@@ -1134,7 +1134,7 @@ export default function GlobalSettingsView({ user, isAdmin = false, onRegisterNa
                     <span>Propagate changes to all active and setup clients</span>
                   </label>
 
-                  <label style={{ display: "flex", alignItems: "center", gap: "8px", fontSize: "12.5px", color: propagateToClients ? "#334155" : "#94A3B8", cursor: propagateToClients ? "pointer" : "not-allowed" }}>
+                  <label style={{ display: "flex", alignItems: "center", gap: "8px", fontSize: "var(--pma-text-sm, 12.5px)", color: propagateToClients ? "#334155" : "#94A3B8", cursor: propagateToClients ? "pointer" : "not-allowed" }}>
                     <input
                       type="checkbox"
                       disabled={!propagateToClients}
@@ -1144,7 +1144,7 @@ export default function GlobalSettingsView({ user, isAdmin = false, onRegisterNa
                     <span>Apply default KPI colouring rules to clients matching previous defaults</span>
                   </label>
 
-                  <label style={{ display: "flex", alignItems: "center", gap: "8px", fontSize: "12.5px", color: propagateToClients ? "#92400E" : "#94A3B8", cursor: propagateToClients ? "pointer" : "not-allowed" }}>
+                  <label style={{ display: "flex", alignItems: "center", gap: "8px", fontSize: "var(--pma-text-sm, 12.5px)", color: propagateToClients ? "#92400E" : "#94A3B8", cursor: propagateToClients ? "pointer" : "not-allowed" }}>
                     <input
                       type="checkbox"
                       disabled={!propagateToClients}

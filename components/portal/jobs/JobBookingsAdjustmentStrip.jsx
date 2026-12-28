@@ -28,7 +28,7 @@ export function JobExcludeBookingsCheckbox({
         display: "inline-flex",
         alignItems: "center",
         gap: "6px",
-        fontSize: "12px",
+        fontSize: "var(--pma-text-sm, 12px)",
         fontWeight: 600,
         color: checked ? "#b45309" : "#475569",
         cursor: disabled ? "not-allowed" : "pointer",
@@ -89,7 +89,7 @@ export function JobBookingsDeltaPreviewStrip({
         borderRadius: "8px",
         border: `1px solid ${isAddition ? "#bfdbfe" : "#fecaca"}`,
         background: isAddition ? "#eff6ff" : "#fef2f2",
-        fontSize: "12px",
+        fontSize: "var(--pma-text-sm, 12px)",
         color: "#0f172a",
         display: "flex",
         flexDirection: "column",
@@ -102,7 +102,7 @@ export function JobBookingsDeltaPreviewStrip({
           {preview.reasonLabel ? ` · ${preview.reasonLabel}` : ""}
         </div>
         {!treatAsCorrection && !ignoreAdjustment && (
-          <div style={{ fontSize: "11px", color: "#475569" }}>
+          <div style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#475569" }}>
             Original confirmation month stays locked
           </div>
         )}
@@ -110,7 +110,7 @@ export function JobBookingsDeltaPreviewStrip({
 
       {!treatAsCorrection && !ignoreAdjustment && (
         <div style={{ display: "flex", flexWrap: "wrap", gap: "8px 12px", alignItems: "center" }}>
-          <label style={{ display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "11.5px", color: "#334155" }}>
+          <label style={{ display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "var(--pma-text-xs, 11.5px)", color: "#334155" }}>
             <span style={{ fontWeight: 600 }}>Date</span>
             <input
               type="date"
@@ -120,7 +120,7 @@ export function JobBookingsDeltaPreviewStrip({
                 padding: "3px 7px",
                 borderRadius: "5px",
                 border: "1px solid #cbd5e1",
-                fontSize: "11.5px",
+                fontSize: "var(--pma-text-sm, 11.5px)",
                 background: "#ffffff",
                 color: "#0f172a",
               }}
@@ -128,7 +128,7 @@ export function JobBookingsDeltaPreviewStrip({
           </label>
 
           {isAddition ? (
-            <label style={{ display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "11.5px", color: "#334155" }}>
+            <label style={{ display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "var(--pma-text-xs, 11.5px)", color: "#334155" }}>
               <span style={{ fontWeight: 600 }}>Lead source</span>
               <select
                 value={effectiveLeadSource}
@@ -137,7 +137,7 @@ export function JobBookingsDeltaPreviewStrip({
                   padding: "3px 7px",
                   borderRadius: "5px",
                   border: "1px solid #cbd5e1",
-                  fontSize: "11.5px",
+                  fontSize: "var(--pma-text-sm, 11.5px)",
                   background: "#ffffff",
                   color: "#0f172a",
                   maxWidth: "240px",
@@ -151,7 +151,7 @@ export function JobBookingsDeltaPreviewStrip({
               </select>
             </label>
           ) : (
-            <span style={{ fontSize: "11.5px", color: "#475569" }}>
+            <span style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#475569" }}>
               Original lead source: <strong>{preview.originalLeadSource || "Not set"}</strong>
             </span>
           )}
@@ -159,7 +159,7 @@ export function JobBookingsDeltaPreviewStrip({
       )}
 
       <div style={{ display: "flex", flexWrap: "wrap", gap: "14px", alignItems: "center" }}>
-        <label style={{ display: "inline-flex", alignItems: "center", gap: "5px", fontSize: "11.5px", color: "#334155", cursor: "pointer" }}>
+        <label style={{ display: "inline-flex", alignItems: "center", gap: "5px", fontSize: "var(--pma-text-xs, 11.5px)", color: "#334155", cursor: "pointer" }}>
           <input
             type="checkbox"
             checked={treatAsCorrection}
@@ -172,7 +172,7 @@ export function JobBookingsDeltaPreviewStrip({
           />
           <span>This is a correction</span>
         </label>
-        <label style={{ display: "inline-flex", alignItems: "center", gap: "5px", fontSize: "11.5px", color: "#334155", cursor: "pointer" }}>
+        <label style={{ display: "inline-flex", alignItems: "center", gap: "5px", fontSize: "var(--pma-text-xs, 11.5px)", color: "#334155", cursor: "pointer" }}>
           <input
             type="checkbox"
             checked={ignoreAdjustment}
@@ -287,25 +287,25 @@ export function JobBookingsHistorySection({
           alignItems: "center",
           justifyContent: "space-between",
           cursor: "pointer",
-          fontSize: "12.5px",
+          fontSize: "var(--pma-text-sm, 12.5px)",
           fontWeight: 700,
           color: "#334155",
           textAlign: "left",
         }}
       >
         <span>Bookings history{items.length > 0 ? ` (${items.length})` : ""}</span>
-        <span style={{ fontSize: "11px", color: "#64748b" }}>{open ? "Hide" : "Show"}</span>
+        <span style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b" }}>{open ? "Hide" : "Show"}</span>
       </button>
 
       {open && (
         <div style={{ padding: "8px 12px 12px 12px", borderTop: "1px solid #e2e8f0", background: "#ffffff" }}>
           {errorMsg && (
-            <div style={{ fontSize: "12px", color: "#b91c1c", marginBottom: "8px" }}>{errorMsg}</div>
+            <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#b91c1c", marginBottom: "8px" }}>{errorMsg}</div>
           )}
           {loading ? (
-            <div style={{ fontSize: "12px", color: "#64748b", padding: "6px 0" }}>Loading history...</div>
+            <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748b", padding: "6px 0" }}>Loading history...</div>
           ) : items.length === 0 ? (
-            <div style={{ fontSize: "12px", color: "#64748b", padding: "6px 0" }}>
+            <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748b", padding: "6px 0" }}>
               No later-month booking adjustments recorded for this job.
             </div>
           ) : (
@@ -321,7 +321,7 @@ export function JobBookingsHistorySection({
                       border: "1px solid #e2e8f0",
                       borderRadius: "6px",
                       padding: "8px 10px",
-                      fontSize: "11.5px",
+                      fontSize: "var(--pma-text-xs, 11.5px)",
                       background: adj.is_ignored ? "#f8fafc" : "#ffffff",
                       opacity: adj.is_ignored ? 0.7 : 1,
                       display: "flex",
@@ -339,7 +339,7 @@ export function JobBookingsHistorySection({
                         </span>
                         <span style={{ color: "#64748b" }}> · {adj.effective_date || adj.effective_ym}</span>
                         {adj.is_ignored && (
-                          <span style={{ marginLeft: "6px", padding: "1px 6px", borderRadius: "999px", background: "#e2e8f0", color: "#475569", fontSize: "10.5px", fontWeight: 600 }}>
+                          <span style={{ marginLeft: "6px", padding: "1px 6px", borderRadius: "999px", background: "#e2e8f0", color: "#475569", fontSize: "var(--pma-text-2xs, 10.5px)", fontWeight: 600 }}>
                             Ignored
                           </span>
                         )}
@@ -356,7 +356,7 @@ export function JobBookingsHistorySection({
                           }
                           style={{
                             padding: "2px 8px",
-                            fontSize: "11px",
+                            fontSize: "var(--pma-text-xs, 11px)",
                             fontWeight: 600,
                             borderRadius: "4px",
                             border: "1px solid #cbd5e1",
@@ -373,7 +373,7 @@ export function JobBookingsHistorySection({
                           onClick={() => postAction(adj.id, { action: "convert_to_correction" })}
                           style={{
                             padding: "2px 8px",
-                            fontSize: "11px",
+                            fontSize: "var(--pma-text-xs, 11px)",
                             fontWeight: 600,
                             borderRadius: "4px",
                             border: "1px solid #bfdbfe",
@@ -399,7 +399,7 @@ export function JobBookingsHistorySection({
                         }
                         style={{
                           padding: "2px 6px",
-                          fontSize: "11px",
+                          fontSize: "var(--pma-text-sm, 11px)",
                           borderRadius: "4px",
                           border: "1px solid #cbd5e1",
                           background: "#ffffff",

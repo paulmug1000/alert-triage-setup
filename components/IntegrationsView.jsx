@@ -818,10 +818,10 @@ export default function IntegrationsView({
         }}
       >
         <div>
-          <h1 style={{ fontSize: "20px", fontWeight: "700", color: "#0f172a", margin: "0 0 4px 0", display: "flex", alignItems: "center", gap: "10px" }}>
+          <h1 style={{ fontSize: "var(--pma-text-title, 20px)", fontWeight: "700", color: "#0f172a", margin: "0 0 4px 0", display: "flex", alignItems: "center", gap: "10px" }}>
             <span>Integrations</span>
           </h1>
-          <p style={{ margin: 0, fontSize: "13px", color: "#64748b" }}>
+          <p style={{ margin: 0, fontSize: "var(--pma-text-base, 13px)", color: "#64748b" }}>
             Manage connections with third-party accounting and CRM tools
           </p>
         </div>
@@ -840,7 +840,7 @@ export default function IntegrationsView({
               borderRadius: "8px",
               border: "1px solid #93c5fd",
               background: "#eff6ff",
-              fontSize: "13px",
+              fontSize: "var(--pma-text-base, 13px)",
               fontWeight: "600",
               cursor: "pointer",
               color: "#1d4ed8",
@@ -862,7 +862,7 @@ export default function IntegrationsView({
               borderRadius: "8px",
               border: "1px solid #cbd5e1",
               background: "#ffffff",
-              fontSize: "13px",
+              fontSize: "var(--pma-text-base, 13px)",
               fontWeight: "600",
               cursor: "pointer",
               color: "#334155",
@@ -878,25 +878,25 @@ export default function IntegrationsView({
       {/* ── METRICS SUMMARY PILLS ───────────────────────────────────────────── */}
       {!loading && !managedClient && (
         <div style={{ display: "flex", alignItems: "center", gap: "12px", flexWrap: "wrap", marginBottom: "20px" }}>
-          <div style={{ display: "flex", alignItems: "center", gap: "8px", padding: "8px 14px", borderRadius: "10px", background: "#f8fafc", border: "1px solid #e2e8f0", fontSize: "12px" }}>
+          <div style={{ display: "flex", alignItems: "center", gap: "8px", padding: "8px 14px", borderRadius: "10px", background: "#f8fafc", border: "1px solid #e2e8f0", fontSize: "var(--pma-text-sm, 12px)" }}>
             <span style={{ color: "#64748b", fontWeight: "600" }}>Total clients:</span>
             <span style={{ fontWeight: "700", color: "#0f172a" }}>{metrics.total}</span>
           </div>
-          <div style={{ display: "flex", alignItems: "center", gap: "8px", padding: "8px 14px", borderRadius: "10px", background: "#f0fdf4", border: "1px solid #bbf7d0", fontSize: "12px" }}>
+          <div style={{ display: "flex", alignItems: "center", gap: "8px", padding: "8px 14px", borderRadius: "10px", background: "#f0fdf4", border: "1px solid #bbf7d0", fontSize: "var(--pma-text-sm, 12px)" }}>
             <span style={{ color: "#166534", fontWeight: "600" }}>Accounting active:</span>
             <span style={{ fontWeight: "700", color: "#15803d" }}>{metrics.accountingConnected} / {metrics.total}</span>
           </div>
-          <div style={{ display: "flex", alignItems: "center", gap: "8px", padding: "8px 14px", borderRadius: "10px", background: "#eff6ff", border: "1px solid #bfdbfe", fontSize: "12px" }}>
+          <div style={{ display: "flex", alignItems: "center", gap: "8px", padding: "8px 14px", borderRadius: "10px", background: "#eff6ff", border: "1px solid #bfdbfe", fontSize: "var(--pma-text-sm, 12px)" }}>
             <span style={{ color: "#1e40af", fontWeight: "600" }}>CRM active:</span>
             <span style={{ fontWeight: "700", color: "#1d4ed8" }}>{metrics.crmConnected} / {metrics.total}</span>
           </div>
           {metrics.attentionCount > 0 ? (
-            <div style={{ display: "flex", alignItems: "center", gap: "8px", padding: "8px 14px", borderRadius: "10px", background: "#fef2f2", border: "1px solid #fecaca", fontSize: "12px" }}>
+            <div style={{ display: "flex", alignItems: "center", gap: "8px", padding: "8px 14px", borderRadius: "10px", background: "#fef2f2", border: "1px solid #fecaca", fontSize: "var(--pma-text-sm, 12px)" }}>
               <span style={{ color: "#991b1b", fontWeight: "700" }}>Attention required:</span>
               <span style={{ fontWeight: "700", color: "#dc2626" }}>{metrics.attentionCount}</span>
             </div>
           ) : (
-            <div style={{ display: "flex", alignItems: "center", gap: "8px", padding: "8px 14px", borderRadius: "10px", background: "#f8fafc", border: "1px solid #e2e8f0", fontSize: "12px", color: "#475569" }}>
+            <div style={{ display: "flex", alignItems: "center", gap: "8px", padding: "8px 14px", borderRadius: "10px", background: "#f8fafc", border: "1px solid #e2e8f0", fontSize: "var(--pma-text-sm, 12px)", color: "#475569" }}>
               <span>✓ All active tokens healthy</span>
             </div>
           )}
@@ -942,12 +942,12 @@ export default function IntegrationsView({
             </div>
             <div>
               <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap", marginBottom: "4px" }}>
-                <h2 style={{ margin: 0, fontSize: "15px", fontWeight: "700", color: "#0f172a" }}>
+                <h2 style={{ margin: 0, fontSize: "var(--pma-text-lg, 15px)", fontWeight: "700", color: "#0f172a" }}>
                   Central advisor Xero account
                 </h2>
                 <span
                   style={{
-                    fontSize: "11px",
+                    fontSize: "var(--pma-text-xs, 11px)",
                     fontWeight: "700",
                     padding: "2px 9px",
                     borderRadius: "20px",
@@ -960,7 +960,7 @@ export default function IntegrationsView({
                 {sharedXero?.connected && sharedXero?.hasAttachmentScope && (
                   <span
                     style={{
-                      fontSize: "11px",
+                      fontSize: "var(--pma-text-xs, 11px)",
                       fontWeight: "600",
                       padding: "2px 9px",
                       borderRadius: "20px",
@@ -973,7 +973,7 @@ export default function IntegrationsView({
                   </span>
                 )}
               </div>
-              <p style={{ margin: 0, fontSize: "12px", color: "#64748b", lineHeight: "1.4" }}>
+              <p style={{ margin: 0, fontSize: "var(--pma-text-sm, 12px)", color: "#64748b", lineHeight: "1.4" }}>
                 Your advisor account powers multiple client organisations in Pulse through a single consolidated OAuth grant, ensuring tokens refresh smoothly without cross-client session conflicts.
               </p>
               {sharedXero?.connected && !sharedXero?.hasAttachmentScope && (
@@ -985,7 +985,7 @@ export default function IntegrationsView({
                     background: "#f0f9ff",
                     border: "1px solid #bae6fd",
                     color: "#0369a1",
-                    fontSize: "11.5px",
+                    fontSize: "var(--pma-text-xs, 11.5px)",
                     lineHeight: "1.4"
                   }}
                 >
@@ -994,14 +994,14 @@ export default function IntegrationsView({
               )}
               {sharedXero?.connected && sharedXero?.availableTenants && sharedXero.availableTenants.length > 0 && (
                 <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap", marginTop: "8px" }}>
-                  <span style={{ fontSize: "11px", fontWeight: "600", color: "#475569" }}>
+                  <span style={{ fontSize: "var(--pma-text-xs, 11px)", fontWeight: "600", color: "#475569" }}>
                     Linked organisations ({sharedXero.availableTenants.length}):
                   </span>
                   {sharedXero.availableTenants.map((t) => (
                     <span
                       key={t.tenantId}
                       style={{
-                        fontSize: "11px",
+                        fontSize: "var(--pma-text-xs, 11px)",
                         padding: "2px 8px",
                         borderRadius: "6px",
                         background: "#e0f2fe",
@@ -1027,7 +1027,7 @@ export default function IntegrationsView({
                 border: "none",
                 background: "#00b4d8",
                 color: "#ffffff",
-                fontSize: "13px",
+                fontSize: "var(--pma-text-base, 13px)",
                 fontWeight: "600",
                 cursor: redirectingKey === "advisor_xero" ? "wait" : "pointer",
                 boxShadow: "0 1px 2px rgba(0, 180, 216, 0.2)",
@@ -1077,7 +1077,7 @@ export default function IntegrationsView({
                 padding: "7px 12px",
                 borderRadius: "8px",
                 border: "1px solid #cbd5e1",
-                fontSize: "13px",
+                fontSize: "var(--pma-text-input, 13px)",
                 outline: "none"
               }}
             />
@@ -1087,7 +1087,7 @@ export default function IntegrationsView({
                 style={{
                   background: "none",
                   border: "none",
-                  fontSize: "12px",
+                  fontSize: "var(--pma-text-sm, 12px)",
                   color: "#64748b",
                   cursor: "pointer",
                   padding: "4px 8px"
@@ -1099,7 +1099,7 @@ export default function IntegrationsView({
           </div>
 
           <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
-            <label htmlFor="jump-to-client" style={{ fontSize: "12.5px", fontWeight: "600", color: "#475569", whiteSpace: "nowrap" }}>
+            <label htmlFor="jump-to-client" style={{ fontSize: "var(--pma-text-sm, 12.5px)", fontWeight: "600", color: "#475569", whiteSpace: "nowrap" }}>
               Jump to client:
             </label>
             <select
@@ -1113,7 +1113,7 @@ export default function IntegrationsView({
                 padding: "7px 12px",
                 borderRadius: "8px",
                 border: "1px solid #cbd5e1",
-                fontSize: "13px",
+                fontSize: "var(--pma-text-input, 13px)",
                 fontWeight: "600",
                 color: "#0f172a",
                 background: "#ffffff",
@@ -1181,7 +1181,7 @@ export default function IntegrationsView({
                     <h2
                       style={{
                         margin: "0 0 10px 0",
-                        fontSize: "20px",
+                        fontSize: "var(--pma-text-title, 20px)",
                         fontWeight: "800",
                         color: "#0f172a",
                         lineHeight: "1.25",
@@ -1195,7 +1195,7 @@ export default function IntegrationsView({
                       {client.isSetupMode ? (
                         <span
                           style={{
-                            fontSize: "11px",
+                            fontSize: "var(--pma-text-xs, 11px)",
                             fontWeight: "700",
                             padding: "3px 9px",
                             borderRadius: "12px",
@@ -1209,7 +1209,7 @@ export default function IntegrationsView({
                       ) : (
                         <span
                           style={{
-                            fontSize: "11px",
+                            fontSize: "var(--pma-text-xs, 11px)",
                             fontWeight: "600",
                             padding: "3px 9px",
                             borderRadius: "12px",
@@ -1225,7 +1225,7 @@ export default function IntegrationsView({
                         <span
                           title={`Client ID: ${client.clientId}`}
                           style={{
-                            fontSize: "10.5px",
+                            fontSize: "var(--pma-text-2xs, 10.5px)",
                             fontFamily: "monospace",
                             color: "#64748b",
                             background: "#f8fafc",
@@ -1246,7 +1246,7 @@ export default function IntegrationsView({
                         href={`/pma?nav=settings&client=${encodeURIComponent(client.clientName)}&section=main&subsection=integration-tools`}
                         title="Configure integration tools in client settings"
                         style={{
-                          fontSize: "12px",
+                          fontSize: "var(--pma-text-sm, 12px)",
                           fontWeight: "600",
                           color: "#0369a1",
                           textDecoration: "none",
@@ -1281,7 +1281,7 @@ export default function IntegrationsView({
                 >
                   {/* ── COLUMN 1: ACCOUNTING TOOL BOX ─────────────────────────── */}
                   <div>
-                    <div style={{ fontSize: "11px", textTransform: "uppercase", letterSpacing: "0.5px", color: "#64748b", fontWeight: "700", marginBottom: "8px", display: "flex", alignItems: "center", gap: "6px" }}>
+                    <div style={{ fontSize: "var(--pma-text-xs, 11px)", textTransform: "uppercase", letterSpacing: "0.5px", color: "#64748b", fontWeight: "700", marginBottom: "8px", display: "flex", alignItems: "center", gap: "6px" }}>
                       
                       <span>Accounting tool</span>
                       <span style={{ color: "#94a3b8", textTransform: "none", letterSpacing: "normal" }}>({formatAccountingToolDisplay(client.accountingTool, "None")})</span>
@@ -1330,7 +1330,7 @@ export default function IntegrationsView({
 
                   {/* ── COLUMN 2: CRM TOOL BOX ─────────────────────────────────── */}
                   <div>
-                    <div style={{ fontSize: "11px", textTransform: "uppercase", letterSpacing: "0.5px", color: "#64748b", fontWeight: "700", marginBottom: "8px", display: "flex", alignItems: "center", gap: "6px" }}>
+                    <div style={{ fontSize: "var(--pma-text-xs, 11px)", textTransform: "uppercase", letterSpacing: "0.5px", color: "#64748b", fontWeight: "700", marginBottom: "8px", display: "flex", alignItems: "center", gap: "6px" }}>
                       
                       <span>CRM tool</span>
                       <span style={{ color: "#94a3b8", textTransform: "none", letterSpacing: "normal" }}>
@@ -1379,10 +1379,10 @@ export default function IntegrationsView({
       {/* ── FOOTER ARCHITECTURE NOTE ────────────────────────────────────────── */}
       {isAdmin && (
         <div style={{ marginTop: "32px", background: "#f8fafc", borderRadius: "12px", border: "1px solid #e2e8f0", padding: "16px 20px" }}>
-          <h4 style={{ margin: "0 0 6px 0", fontSize: "13.5px", fontWeight: "700", color: "#0f172a" }}>
+          <h4 style={{ margin: "0 0 6px 0", fontSize: "var(--pma-text-base, 13.5px)", fontWeight: "700", color: "#0f172a" }}>
             Vault & broker architecture
           </h4>
-          <p style={{ margin: 0, fontSize: "12px", color: "#475569", lineHeight: "1.6" }}>
+          <p style={{ margin: 0, fontSize: "var(--pma-text-sm, 12px)", color: "#475569", lineHeight: "1.6" }}>
             All credentials are encrypted with AES-256-GCM in Redis. Google Apps Script queries <code style={{ background: "#e2e8f0", padding: "2px 5px", borderRadius: "4px" }}>/api/integrations/token</code> during automated sync cycles using client-specific tokens. When any connection is authorised, automated notifications are immediately sent to all Admins and assigned Client Managers.
           </p>
         </div>
@@ -1449,7 +1449,7 @@ export default function IntegrationsView({
                     <line x1="12" y1="17" x2="12.01" y2="17" />
                   </svg>
                 </div>
-                <h3 style={{ margin: 0, fontSize: "15px", fontWeight: "700", color: "#0f172a" }}>
+                <h3 style={{ margin: 0, fontSize: "var(--pma-text-lg, 15px)", fontWeight: "700", color: "#0f172a" }}>
                   {disconnectDialog.title}
                 </h3>
               </div>
@@ -1459,7 +1459,7 @@ export default function IntegrationsView({
                 style={{
                   background: "none",
                   border: "none",
-                  fontSize: "18px",
+                  fontSize: "var(--pma-text-xl, 18px)",
                   color: "#94a3b8",
                   cursor: "pointer",
                   padding: "4px 8px"
@@ -1471,7 +1471,7 @@ export default function IntegrationsView({
 
             {/* Content */}
             <div style={{ padding: "20px 24px" }}>
-              <p style={{ margin: 0, fontSize: "13.5px", color: "#475569", lineHeight: "1.55" }}>
+              <p style={{ margin: 0, fontSize: "var(--pma-text-base, 13.5px)", color: "#475569", lineHeight: "1.55" }}>
                 {disconnectDialog.message}
               </p>
             </div>
@@ -1497,7 +1497,7 @@ export default function IntegrationsView({
                   border: "1px solid #cbd5e1",
                   background: "#ffffff",
                   color: "#475569",
-                  fontSize: "13px",
+                  fontSize: "var(--pma-text-base, 13px)",
                   fontWeight: "600",
                   cursor: disconnectDialog.loading ? "not-allowed" : "pointer"
                 }}
@@ -1521,7 +1521,7 @@ export default function IntegrationsView({
                   border: "none",
                   background: "#dc2626",
                   color: "#ffffff",
-                  fontSize: "13px",
+                  fontSize: "var(--pma-text-base, 13px)",
                   fontWeight: "600",
                   cursor: disconnectDialog.loading ? "wait" : "pointer",
                   display: "flex",
@@ -1624,17 +1624,17 @@ function XeroCard({
         {/* Header */}
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: "12px" }}>
           <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
-            <div style={{ width: "36px", height: "36px", borderRadius: "8px", background: "rgba(0, 180, 216, 0.12)", color: "#00b4d8", display: "flex", alignItems: "center", justifyContent: "center", fontSize: "18px", fontWeight: "700" }}>
+            <div style={{ width: "36px", height: "36px", borderRadius: "8px", background: "rgba(0, 180, 216, 0.12)", color: "#00b4d8", display: "flex", alignItems: "center", justifyContent: "center", fontSize: "var(--pma-text-xl, 18px)", fontWeight: "700" }}>
               X
             </div>
             <div>
-              <h3 style={{ margin: 0, fontSize: "15px", fontWeight: "700", color: "#0f172a" }}>Xero accounting</h3>
-              <span style={{ fontSize: "11.5px", color: "#64748b" }}>Financials, invoices &amp; P&amp;L sync</span>
+              <h3 style={{ margin: 0, fontSize: "var(--pma-text-lg, 15px)", fontWeight: "700", color: "#0f172a" }}>Xero accounting</h3>
+              <span style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#64748b" }}>Financials, invoices &amp; P&amp;L sync</span>
             </div>
           </div>
           <span
             style={{
-              fontSize: "11px",
+              fontSize: "var(--pma-text-xs, 11px)",
               fontWeight: "700",
               padding: "2px 9px",
               borderRadius: "20px",
@@ -1654,13 +1654,13 @@ function XeroCard({
           </span>
         </div>
 
-        <p style={{ fontSize: "12.5px", color: "#475569", lineHeight: "1.4", margin: "0 0 14px 0" }}>
+        <p style={{ fontSize: "var(--pma-text-sm, 12.5px)", color: "#475569", lineHeight: "1.4", margin: "0 0 14px 0" }}>
           Connects via OAuth 2.0 PKCE. Automated rolling refresh with AES-256-GCM encryption in Vault.
         </p>
 
         {/* Not in Central Grant Helper Banner */}
         {!isConnected && sharedXero?.connected && (
-          <div style={{ background: "#f0f9ff", borderRadius: "10px", padding: "10px 12px", border: "1px solid #bae6fd", marginBottom: "14px", fontSize: "12px" }}>
+          <div style={{ background: "#f0f9ff", borderRadius: "10px", padding: "10px 12px", border: "1px solid #bae6fd", marginBottom: "14px", fontSize: "var(--pma-text-sm, 12px)" }}>
             <div style={{ fontWeight: "700", color: "#0369a1", marginBottom: "4px", display: "flex", alignItems: "center", gap: "5px" }}>
               Central advisor account active
             </div>
@@ -1669,7 +1669,7 @@ function XeroCard({
             </p>
             {sharedXero?.availableTenants && sharedXero.availableTenants.length > 0 && (
               <div style={{ marginTop: "6px", paddingTop: "6px", borderTop: "1px dashed #bae6fd" }}>
-                <span style={{ fontSize: "11px", fontWeight: "600", color: "#0369a1", display: "flex", alignItems: "center", gap: "6px", marginBottom: "4px" }}>
+                <span style={{ fontSize: "var(--pma-text-xs, 11px)", fontWeight: "600", color: "#0369a1", display: "flex", alignItems: "center", gap: "6px", marginBottom: "4px" }}>
                   <span>Already authorised in Xero? Link organisation:</span>
                   {switchingTenant && <Spinner size={11} color="#0369a1" />}
                 </span>
@@ -1684,7 +1684,7 @@ function XeroCard({
                     padding: "5px 8px",
                     borderRadius: "6px",
                     border: "1px solid #7dd3fc",
-                    fontSize: "11.5px",
+                    fontSize: "var(--pma-text-sm, 11.5px)",
                     background: switchingTenant ? "#f1f5f9" : "#fff",
                     color: "#0f172a",
                     cursor: switchingTenant ? "wait" : "pointer"
@@ -1702,7 +1702,7 @@ function XeroCard({
 
         {/* Connected Details */}
         {(isConnected || xero.reconnectRequired || needsOrgSelection) && (
-          <div style={{ background: "#f8fafc", borderRadius: "10px", padding: "10px 12px", border: "1px solid #e2e8f0", marginBottom: "14px", fontSize: "11.5px" }}>
+          <div style={{ background: "#f8fafc", borderRadius: "10px", padding: "10px 12px", border: "1px solid #e2e8f0", marginBottom: "14px", fontSize: "var(--pma-text-xs, 11.5px)" }}>
             <div style={{ display: "flex", justifyContent: "space-between", marginBottom: "5px" }}>
               <span style={{ color: "#64748b" }}>Connection mode:</span>
               <span style={{ fontWeight: "600", color: xero.isSharedGrant ? "#0284c7" : "#0f172a" }}>
@@ -1735,7 +1735,7 @@ function XeroCard({
             {/* Tenant Switcher */}
             {xero.availableTenants && xero.availableTenants.length > 1 && (
               <div style={{ marginTop: "10px", paddingTop: "8px", borderTop: "1px dashed #cbd5e1" }}>
-                <label style={{ display: "block", fontSize: "11px", color: "#475569", fontWeight: "700", marginBottom: "4px" }}>
+                <label style={{ display: "block", fontSize: "var(--pma-text-xs, 11px)", color: "#475569", fontWeight: "700", marginBottom: "4px" }}>
                   Switch organisation ({xero.availableTenants.length} available):
                 </label>
                 <div style={{ display: "flex", gap: "6px" }}>
@@ -1747,7 +1747,7 @@ function XeroCard({
                       padding: "5px 7px",
                       borderRadius: "6px",
                       border: "1px solid #cbd5e1",
-                      fontSize: "11.5px",
+                      fontSize: "var(--pma-text-sm, 11.5px)",
                       background: "#fff",
                       color: "#0f172a"
                     }}
@@ -1768,7 +1768,7 @@ function XeroCard({
                       border: "none",
                       background: selectedTenantId === xero.tenantId ? "#94a3b8" : "#2563eb",
                       color: "#fff",
-                      fontSize: "11.5px",
+                      fontSize: "var(--pma-text-xs, 11.5px)",
                       fontWeight: "600",
                       cursor: selectedTenantId === xero.tenantId ? "default" : "pointer",
                       display: "inline-flex",
@@ -1800,7 +1800,7 @@ function XeroCard({
                   border: "1px solid #fecaca",
                   background: "#fff",
                   color: "#dc2626",
-                  fontSize: "12px",
+                  fontSize: "var(--pma-text-sm, 12px)",
                   fontWeight: "600",
                   cursor: "pointer"
                 }}
@@ -1818,7 +1818,7 @@ function XeroCard({
                   border: "1px solid #cbd5e1",
                   background: "#f1f5f9",
                   color: "#475569",
-                  fontSize: "12px",
+                  fontSize: "var(--pma-text-sm, 12px)",
                   fontWeight: "600",
                   cursor: "pointer",
                   boxShadow: "0 1px 2px rgba(0,0,0,0.02)"
@@ -1839,7 +1839,7 @@ function XeroCard({
                   border: "none",
                   background: "#dc2626",
                   color: "#ffffff",
-                  fontSize: "12.5px",
+                  fontSize: "var(--pma-text-sm, 12.5px)",
                   fontWeight: "600",
                   cursor: redirecting ? "wait" : "pointer",
                   boxShadow: "0 1px 2px rgba(0,0,0,0.08)",
@@ -1862,7 +1862,7 @@ function XeroCard({
                     border: "1px solid #fecaca",
                     background: "#fff",
                     color: "#dc2626",
-                    fontSize: "12px",
+                    fontSize: "var(--pma-text-sm, 12px)",
                     fontWeight: "600",
                     cursor: "pointer"
                   }}
@@ -1880,7 +1880,7 @@ function XeroCard({
                     border: "1px solid #cbd5e1",
                     background: "#f1f5f9",
                     color: "#475569",
-                    fontSize: "12px",
+                    fontSize: "var(--pma-text-sm, 12px)",
                     fontWeight: "600",
                     cursor: "pointer"
                   }}
@@ -1901,7 +1901,7 @@ function XeroCard({
                   border: "none",
                   background: xero.reconnectRequired ? "#dc2626" : "#0284c7",
                   color: "#ffffff",
-                  fontSize: "12.5px",
+                  fontSize: "var(--pma-text-sm, 12.5px)",
                   fontWeight: "600",
                   cursor: redirecting ? "wait" : "pointer",
                   boxShadow: "0 1px 2px rgba(0,0,0,0.08)",
@@ -1930,7 +1930,7 @@ function XeroCard({
               marginTop: "10px",
               padding: "8px 10px",
               borderRadius: "6px",
-              fontSize: "10.5px",
+              fontSize: "var(--pma-text-2xs, 10.5px)",
               fontFamily: "monospace",
               background: brokerTestResult.success ? "#f0fdf4" : "#fef2f2",
               border: `1px solid ${brokerTestResult.success ? "#bbf7d0" : "#fecaca"}`,
@@ -1987,17 +1987,17 @@ function QuickBooksCard({
         {/* Header */}
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: "12px" }}>
           <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
-            <div style={{ width: "36px", height: "36px", borderRadius: "8px", background: "rgba(44, 160, 28, 0.12)", color: "#2ca01c", display: "flex", alignItems: "center", justifyContent: "center", fontSize: "18px", fontWeight: "700" }}>
+            <div style={{ width: "36px", height: "36px", borderRadius: "8px", background: "rgba(44, 160, 28, 0.12)", color: "#2ca01c", display: "flex", alignItems: "center", justifyContent: "center", fontSize: "var(--pma-text-xl, 18px)", fontWeight: "700" }}>
               Q
             </div>
             <div>
-              <h3 style={{ margin: 0, fontSize: "15px", fontWeight: "700", color: "#0f172a" }}>QuickBooks Online</h3>
-              <span style={{ fontSize: "11.5px", color: "#64748b" }}>Invoices, outgoings &amp; expenses</span>
+              <h3 style={{ margin: 0, fontSize: "var(--pma-text-lg, 15px)", fontWeight: "700", color: "#0f172a" }}>QuickBooks Online</h3>
+              <span style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#64748b" }}>Invoices, outgoings &amp; expenses</span>
             </div>
           </div>
           <span
             style={{
-              fontSize: "11px",
+              fontSize: "var(--pma-text-xs, 11px)",
               fontWeight: "700",
               padding: "2px 9px",
               borderRadius: "20px",
@@ -2009,13 +2009,13 @@ function QuickBooksCard({
           </span>
         </div>
 
-        <p style={{ fontSize: "12.5px", color: "#475569", lineHeight: "1.4", margin: "0 0 14px 0" }}>
+        <p style={{ fontSize: "var(--pma-text-sm, 12.5px)", color: "#475569", lineHeight: "1.4", margin: "0 0 14px 0" }}>
           Connects via Intuit OAuth 2.0 PKCE. Tokens are stored encrypted (AES-256-GCM) in the Vault.
         </p>
 
         {/* Connected Details */}
         {(isConnected || qb.reconnectRequired) && (
-          <div style={{ background: "#f8fafc", borderRadius: "10px", padding: "10px 12px", border: "1px solid #e2e8f0", marginBottom: "14px", fontSize: "11.5px" }}>
+          <div style={{ background: "#f8fafc", borderRadius: "10px", padding: "10px 12px", border: "1px solid #e2e8f0", marginBottom: "14px", fontSize: "var(--pma-text-xs, 11.5px)" }}>
             <div style={{ display: "flex", justifyContent: "space-between", marginBottom: "5px" }}>
               <span style={{ color: "#64748b" }}>Company name:</span>
               <span style={{ fontWeight: "600", color: "#0f172a" }}>{qb.companyName || qb.tenantName || "N/A"}</span>
@@ -2055,7 +2055,7 @@ function QuickBooksCard({
                   border: "1px solid #fecaca",
                   background: "#fff",
                   color: "#dc2626",
-                  fontSize: "12px",
+                  fontSize: "var(--pma-text-sm, 12px)",
                   fontWeight: "600",
                   cursor: "pointer"
                 }}
@@ -2073,7 +2073,7 @@ function QuickBooksCard({
                   border: "1px solid #cbd5e1",
                   background: "#f1f5f9",
                   color: "#475569",
-                  fontSize: "12px",
+                  fontSize: "var(--pma-text-sm, 12px)",
                   fontWeight: "600",
                   cursor: "pointer",
                   boxShadow: "0 1px 2px rgba(0,0,0,0.02)"
@@ -2094,7 +2094,7 @@ function QuickBooksCard({
                   border: "none",
                   background: "#dc2626",
                   color: "#ffffff",
-                  fontSize: "12.5px",
+                  fontSize: "var(--pma-text-sm, 12.5px)",
                   fontWeight: "600",
                   cursor: redirecting ? "wait" : "pointer",
                   boxShadow: "0 1px 2px rgba(0,0,0,0.08)",
@@ -2117,7 +2117,7 @@ function QuickBooksCard({
                     border: "1px solid #fecaca",
                     background: "#fff",
                     color: "#dc2626",
-                    fontSize: "12px",
+                    fontSize: "var(--pma-text-sm, 12px)",
                     fontWeight: "600",
                     cursor: "pointer"
                   }}
@@ -2135,7 +2135,7 @@ function QuickBooksCard({
                     border: "1px solid #cbd5e1",
                     background: "#f1f5f9",
                     color: "#475569",
-                    fontSize: "12px",
+                    fontSize: "var(--pma-text-sm, 12px)",
                     fontWeight: "600",
                     cursor: "pointer"
                   }}
@@ -2155,7 +2155,7 @@ function QuickBooksCard({
                 border: "none",
                 background: qb.reconnectRequired ? "#dc2626" : "#2ca01c",
                 color: "#ffffff",
-                fontSize: "12.5px",
+                fontSize: "var(--pma-text-sm, 12.5px)",
                 fontWeight: "600",
                 cursor: redirecting ? "wait" : "pointer",
                 boxShadow: "0 1px 2px rgba(0,0,0,0.08)",
@@ -2183,7 +2183,7 @@ function QuickBooksCard({
               marginTop: "10px",
               padding: "8px 10px",
               borderRadius: "6px",
-              fontSize: "10.5px",
+              fontSize: "var(--pma-text-2xs, 10.5px)",
               fontFamily: "monospace",
               background: brokerTestResult.success ? "#f0fdf4" : "#fef2f2",
               border: `1px solid ${brokerTestResult.success ? "#bbf7d0" : "#fecaca"}`,
@@ -2249,17 +2249,17 @@ function CrmCard({
         {/* Header */}
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: "12px" }}>
           <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
-            <div style={{ width: "36px", height: "36px", borderRadius: "8px", background: config.bgColor, color: config.color, display: "flex", alignItems: "center", justifyContent: "center", fontSize: "16px", fontWeight: "700" }}>
+            <div style={{ width: "36px", height: "36px", borderRadius: "8px", background: config.bgColor, color: config.color, display: "flex", alignItems: "center", justifyContent: "center", fontSize: "var(--pma-text-lg, 16px)", fontWeight: "700" }}>
               {config.icon}
             </div>
             <div>
-              <h3 style={{ margin: 0, fontSize: "15px", fontWeight: "700", color: "#0f172a" }}>{config.name}</h3>
-              <span style={{ fontSize: "11.5px", color: "#64748b" }}>{config.subtitle}</span>
+              <h3 style={{ margin: 0, fontSize: "var(--pma-text-lg, 15px)", fontWeight: "700", color: "#0f172a" }}>{config.name}</h3>
+              <span style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#64748b" }}>{config.subtitle}</span>
             </div>
           </div>
           <span
             style={{
-              fontSize: "11px",
+              fontSize: "var(--pma-text-xs, 11px)",
               fontWeight: "700",
               padding: "2px 9px",
               borderRadius: "20px",
@@ -2271,13 +2271,13 @@ function CrmCard({
           </span>
         </div>
 
-        <p style={{ fontSize: "12.5px", color: "#475569", lineHeight: "1.4", margin: "0 0 14px 0" }}>
+        <p style={{ fontSize: "var(--pma-text-sm, 12.5px)", color: "#475569", lineHeight: "1.4", margin: "0 0 14px 0" }}>
           {config.description}
         </p>
 
         {/* Connected Details */}
         {(isConnected || toolData.reconnectRequired) && (
-          <div style={{ background: "#f8fafc", borderRadius: "10px", padding: "10px 12px", border: "1px solid #e2e8f0", marginBottom: "14px", fontSize: "11.5px" }}>
+          <div style={{ background: "#f8fafc", borderRadius: "10px", padding: "10px 12px", border: "1px solid #e2e8f0", marginBottom: "14px", fontSize: "var(--pma-text-xs, 11.5px)" }}>
             {accountValue && (
               <div style={{ display: "flex", justifyContent: "space-between", marginBottom: "5px" }}>
                 <span style={{ color: "#64748b" }}>{config.accountLabel}:</span>
@@ -2326,7 +2326,7 @@ function CrmCard({
                     border: "1px solid #cbd5e1",
                     background: "#ffffff",
                     color: "#0f172a",
-                    fontSize: "12px",
+                    fontSize: "var(--pma-text-sm, 12px)",
                     fontWeight: "600",
                     cursor: "pointer"
                   }}
@@ -2344,7 +2344,7 @@ function CrmCard({
                   border: "1px solid #fecaca",
                   background: "#fff",
                   color: "#dc2626",
-                  fontSize: "12px",
+                  fontSize: "var(--pma-text-sm, 12px)",
                   fontWeight: "600",
                   cursor: "pointer"
                 }}
@@ -2362,7 +2362,7 @@ function CrmCard({
                   border: "1px solid #cbd5e1",
                   background: "#f1f5f9",
                   color: "#475569",
-                  fontSize: "12px",
+                  fontSize: "var(--pma-text-sm, 12px)",
                   fontWeight: "600",
                   cursor: "pointer",
                   boxShadow: "0 1px 2px rgba(0,0,0,0.02)"
@@ -2383,7 +2383,7 @@ function CrmCard({
                   border: "none",
                   background: "#dc2626",
                   color: "#ffffff",
-                  fontSize: "12.5px",
+                  fontSize: "var(--pma-text-sm, 12.5px)",
                   fontWeight: "600",
                   cursor: redirecting ? "wait" : "pointer",
                   boxShadow: "0 1px 2px rgba(0,0,0,0.08)",
@@ -2406,7 +2406,7 @@ function CrmCard({
                     border: "1px solid #fecaca",
                     background: "#fff",
                     color: "#dc2626",
-                    fontSize: "12px",
+                    fontSize: "var(--pma-text-sm, 12px)",
                     fontWeight: "600",
                     cursor: "pointer"
                   }}
@@ -2424,7 +2424,7 @@ function CrmCard({
                     border: "1px solid #cbd5e1",
                     background: "#f1f5f9",
                     color: "#475569",
-                    fontSize: "12px",
+                    fontSize: "var(--pma-text-sm, 12px)",
                     fontWeight: "600",
                     cursor: "pointer"
                   }}
@@ -2444,7 +2444,7 @@ function CrmCard({
                 border: "none",
                 background: toolData.reconnectRequired ? "#dc2626" : config.color,
                 color: "#ffffff",
-                fontSize: "12.5px",
+                fontSize: "var(--pma-text-sm, 12.5px)",
                 fontWeight: "600",
                 cursor: redirecting ? "wait" : "pointer",
                 boxShadow: "0 1px 2px rgba(0,0,0,0.08)",
@@ -2472,7 +2472,7 @@ function CrmCard({
               marginTop: "10px",
               padding: "8px 10px",
               borderRadius: "6px",
-              fontSize: "10.5px",
+              fontSize: "var(--pma-text-2xs, 10.5px)",
               fontFamily: "monospace",
               background: brokerTestResult.success ? "#f0fdf4" : "#fef2f2",
               border: `1px solid ${brokerTestResult.success ? "#bbf7d0" : "#fecaca"}`,
@@ -2592,24 +2592,24 @@ function EmptyToolCard({
                   display: "flex",
                   alignItems: "center",
                   justifyContent: "center",
-                  fontSize: "14px",
+                  fontSize: "var(--pma-text-md, 14px)",
                   fontWeight: "700"
                 }}
               >
                 {iconText}
               </div>
               <div>
-                <h3 style={{ margin: 0, fontSize: "15px", fontWeight: "700", color: "#1e293b" }}>
+                <h3 style={{ margin: 0, fontSize: "var(--pma-text-lg, 15px)", fontWeight: "700", color: "#1e293b" }}>
                   {toolTitle}
                 </h3>
-                <span style={{ fontSize: "11.5px", color: "#64748b" }}>
+                <span style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#64748b" }}>
                   {isAdmin ? "Spreadsheet source (direct ingestion)" : "External file source (direct ingestion)"}
                 </span>
               </div>
             </div>
             <span
               style={{
-                fontSize: "11px",
+                fontSize: "var(--pma-text-xs, 11px)",
                 fontWeight: "600",
                 padding: "3px 9px",
                 borderRadius: "20px",
@@ -2634,7 +2634,7 @@ function EmptyToolCard({
           </div>
 
           {/* Status descriptive summary */}
-          <p style={{ fontSize: "12.5px", color: "#475569", lineHeight: "1.45", margin: "0 0 14px 0" }}>
+          <p style={{ fontSize: "var(--pma-text-sm, 12.5px)", color: "#475569", lineHeight: "1.45", margin: "0 0 14px 0" }}>
             {status === "healthy"
               ? `Automated ${categoryProseLabel} sequences are running successfully on cadence and ingesting data.`
               : status === "running"
@@ -2655,11 +2655,11 @@ function EmptyToolCard({
               display: "grid",
               gridTemplateColumns: "1fr 1fr",
               gap: "8px",
-              fontSize: "11.5px"
+              fontSize: "var(--pma-text-xs, 11.5px)"
             }}
           >
             <div>
-              <span style={{ color: "#64748b", display: "block", fontSize: "10.5px", fontWeight: "600" }}>
+              <span style={{ color: "#64748b", display: "block", fontSize: "var(--pma-text-2xs, 10.5px)", fontWeight: "600" }}>
                 Cadence
               </span>
               <span style={{ color: "#1e293b", fontWeight: "600" }}>
@@ -2669,7 +2669,7 @@ function EmptyToolCard({
               </span>
             </div>
             <div>
-              <span style={{ color: "#64748b", display: "block", fontSize: "10.5px", fontWeight: "600" }}>
+              <span style={{ color: "#64748b", display: "block", fontSize: "var(--pma-text-2xs, 10.5px)", fontWeight: "600" }}>
                 Last run
               </span>
               <span style={{ color: "#1e293b", fontWeight: "500" }}>
@@ -2677,7 +2677,7 @@ function EmptyToolCard({
               </span>
             </div>
             <div style={{ gridColumn: "span 2" }}>
-              <span style={{ color: "#64748b", display: "block", fontSize: "10.5px", fontWeight: "600" }}>
+              <span style={{ color: "#64748b", display: "block", fontSize: "var(--pma-text-2xs, 10.5px)", fontWeight: "600" }}>
                 Sequence summary
               </span>
               <span style={{ color: status === "error" ? "#dc2626" : "#334155", fontWeight: "500" }}>
@@ -2693,7 +2693,7 @@ function EmptyToolCard({
                 borderRadius: "8px",
                 padding: "8px 12px",
                 marginBottom: "14px",
-                fontSize: "11.5px",
+                fontSize: "var(--pma-text-xs, 11.5px)",
                 background: sourceTestResult.success ? "#ecfdf5" : "#fef2f2",
                 border: `1px solid ${sourceTestResult.success ? "#a7f3d0" : "#fecaca"}`,
                 color: sourceTestResult.success ? "#065f46" : "#991b1b"
@@ -2728,7 +2728,7 @@ function EmptyToolCard({
                 background: "#ffffff",
                 color: "#1e293b",
                 border: "1px solid #cbd5e1",
-                fontSize: "12px",
+                fontSize: "var(--pma-text-sm, 12px)",
                 fontWeight: "600",
                 cursor: sourceTesting ? "wait" : "pointer",
                 boxShadow: "0 1px 2px rgba(0,0,0,0.04)"
@@ -2758,7 +2758,7 @@ function EmptyToolCard({
                 background: "#ffffff",
                 color: "#0369a1",
                 border: "1px solid #bae6fd",
-                fontSize: "12px",
+                fontSize: "var(--pma-text-sm, 12px)",
                 fontWeight: "600",
                 textDecoration: "none",
                 cursor: "pointer"
@@ -2793,21 +2793,21 @@ function EmptyToolCard({
       <div>
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: "12px" }}>
           <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
-            <div style={{ width: "36px", height: "36px", borderRadius: "8px", background: "#e2e8f0", color: "#64748b", display: "flex", alignItems: "center", justifyContent: "center", fontSize: "16px", fontWeight: "700" }}>
+            <div style={{ width: "36px", height: "36px", borderRadius: "8px", background: "#e2e8f0", color: "#64748b", display: "flex", alignItems: "center", justifyContent: "center", fontSize: "var(--pma-text-lg, 16px)", fontWeight: "700" }}>
               —
             </div>
             <div>
-              <h3 style={{ margin: 0, fontSize: "14.5px", fontWeight: "700", color: "#334155" }}>
+              <h3 style={{ margin: 0, fontSize: "var(--pma-text-md, 14.5px)", fontWeight: "700", color: "#334155" }}>
                 No {category === "CRM" ? "CRM" : category.toLowerCase()} tool configured
               </h3>
-              <span style={{ fontSize: "11.5px", color: "#94a3b8" }}>
+              <span style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#94a3b8" }}>
                 {isAdmin ? `KeyInfo is set to "${displayVal}"` : `Currently set to "${displayVal}"`}
               </span>
             </div>
           </div>
           <span
             style={{
-              fontSize: "11px",
+              fontSize: "var(--pma-text-xs, 11px)",
               fontWeight: "600",
               padding: "2px 8px",
               borderRadius: "20px",
@@ -2819,7 +2819,7 @@ function EmptyToolCard({
           </span>
         </div>
 
-        <p style={{ fontSize: "12px", color: "#64748b", lineHeight: "1.45", margin: "0 0 14px 0" }}>
+        <p style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748b", lineHeight: "1.45", margin: "0 0 14px 0" }}>
           This client does not currently have an automated {categoryProseLabel} connection {isAdmin ? "configured in their spreadsheet settings." : "configured in Pulse."}
         </p>
       </div>
@@ -2840,7 +2840,7 @@ function EmptyToolCard({
               background: "#ffffff",
               color: "#334155",
               border: "1px solid #cbd5e1",
-              fontSize: "12px",
+              fontSize: "var(--pma-text-sm, 12px)",
               fontWeight: "600",
               textDecoration: "none",
               cursor: "pointer"

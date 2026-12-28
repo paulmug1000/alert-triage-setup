@@ -602,7 +602,7 @@ export default function GoogleSheetLinkModal({
               <h3
                 style={{
                   margin: 0,
-                  fontSize: "16px",
+                  fontSize: "var(--pma-text-lg, 16px)",
                   fontWeight: 600,
                   color: "#ffffff",
                   letterSpacing: "-0.1px",
@@ -612,7 +612,7 @@ export default function GoogleSheetLinkModal({
                 Connect Pulse to your CRM Google Sheet
               </h3>
               {!isClientView && (
-                <div style={{ fontSize: "12px", color: "rgba(255, 255, 255, 0.78)", marginTop: "2px" }}>
+                <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "rgba(255, 255, 255, 0.78)", marginTop: "2px" }}>
                   {resolvedClientName}
                 </div>
               )}
@@ -625,7 +625,7 @@ export default function GoogleSheetLinkModal({
             style={{
               background: "transparent",
               border: "none",
-              fontSize: "18px",
+              fontSize: "var(--pma-text-xl, 18px)",
               color: "rgba(255, 255, 255, 0.8)",
               cursor: "pointer",
               padding: "4px 6px",
@@ -647,7 +647,7 @@ export default function GoogleSheetLinkModal({
                 borderRadius: "10px",
                 padding: "12px 14px",
                 marginBottom: "18px",
-                fontSize: "13px",
+                fontSize: "var(--pma-text-base, 13px)",
                 color: "#991b1b",
                 lineHeight: "1.45"
               }}
@@ -660,7 +660,7 @@ export default function GoogleSheetLinkModal({
           <div style={{ marginBottom: isConnected ? "18px" : "4px" }}>
             <div
               style={{
-                fontSize: "13px",
+                fontSize: "var(--pma-text-base, 13px)",
                 fontWeight: 600,
                 color: "#0f172a",
                 marginBottom: "8px"
@@ -683,10 +683,10 @@ export default function GoogleSheetLinkModal({
                 }}
               >
                 <div>
-                  <div style={{ fontSize: "13.5px", color: "#0f172a", fontWeight: 600 }}>
+                  <div style={{ fontSize: "var(--pma-text-base, 13.5px)", color: "#0f172a", fontWeight: 600 }}>
                     Connected as {connectedEmail}
                   </div>
-                  <div style={{ fontSize: "12.5px", color: "#475569", marginTop: "2px" }}>
+                  <div style={{ fontSize: "var(--pma-text-sm, 12.5px)", color: "#475569", marginTop: "2px" }}>
                     {isSheetSelected
                       ? "Google account authorised."
                       : "Google account authorised — now choose your CRM file below."}
@@ -699,7 +699,7 @@ export default function GoogleSheetLinkModal({
                     background: "none",
                     border: "none",
                     color: "#0047AB",
-                    fontSize: "12.5px",
+                    fontSize: "var(--pma-text-sm, 12.5px)",
                     fontWeight: 600,
                     cursor: "pointer",
                     whiteSpace: "nowrap",
@@ -718,7 +718,7 @@ export default function GoogleSheetLinkModal({
                   padding: "18px"
                 }}
               >
-                <p style={{ margin: "0 0 14px 0", fontSize: "13.5px", color: "#475569", lineHeight: "1.5" }}>
+                <p style={{ margin: "0 0 14px 0", fontSize: "var(--pma-text-base, 13.5px)", color: "#475569", lineHeight: "1.5" }}>
                   Sign in with your Google account so you can choose your CRM Google Sheet from Google Drive.
                 </p>
                 <button
@@ -731,7 +731,7 @@ export default function GoogleSheetLinkModal({
                     border: "none",
                     background: "#0047AB",
                     color: "#ffffff",
-                    fontSize: "14px",
+                    fontSize: "var(--pma-text-md, 14px)",
                     fontWeight: 600,
                     cursor: "pointer",
                     display: "flex",
@@ -771,7 +771,7 @@ export default function GoogleSheetLinkModal({
             <div style={{ marginBottom: isSheetSelected ? "18px" : "4px" }}>
               <div
                 style={{
-                  fontSize: "13px",
+                  fontSize: "var(--pma-text-base, 13px)",
                   fontWeight: 600,
                   color: "#0f172a",
                   marginBottom: "8px"
@@ -794,12 +794,12 @@ export default function GoogleSheetLinkModal({
                   }}
                 >
                   <div style={{ flex: 1, minWidth: 0 }}>
-                    <div style={{ fontSize: "12px", color: "#64748b" }}>
+                    <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748b" }}>
                       Selected file
                     </div>
                     <div
                       style={{
-                        fontSize: "14px",
+                        fontSize: "var(--pma-text-md, 14px)",
                         fontWeight: 600,
                         color: "#0f172a",
                         marginTop: "2px",
@@ -821,7 +821,7 @@ export default function GoogleSheetLinkModal({
                       borderRadius: "8px",
                       padding: "7px 12px",
                       color: "#334155",
-                      fontSize: "12.5px",
+                      fontSize: "var(--pma-text-sm, 12.5px)",
                       fontWeight: 600,
                       cursor: openingPicker ? "wait" : "pointer",
                       whiteSpace: "nowrap"
@@ -839,7 +839,7 @@ export default function GoogleSheetLinkModal({
                     padding: "18px"
                   }}
                 >
-                  <p style={{ margin: "0 0 14px 0", fontSize: "13.5px", color: "#475569", lineHeight: "1.5" }}>
+                  <p style={{ margin: "0 0 14px 0", fontSize: "var(--pma-text-base, 13.5px)", color: "#475569", lineHeight: "1.5" }}>
                     Open Google Drive and select your CRM Google Sheet. Pulse will only have read access to the file you choose.
                   </p>
                   <button
@@ -853,7 +853,7 @@ export default function GoogleSheetLinkModal({
                       border: "none",
                       background: "#0047AB",
                       color: "#ffffff",
-                      fontSize: "14px",
+                      fontSize: "var(--pma-text-md, 14px)",
                       fontWeight: 600,
                       cursor: openingPicker ? "wait" : "pointer",
                       display: "flex",
@@ -884,7 +884,7 @@ export default function GoogleSheetLinkModal({
                   border: "none",
                   background: "#0047AB",
                   color: "#ffffff",
-                  fontSize: "14px",
+                  fontSize: "var(--pma-text-md, 14px)",
                   fontWeight: 600,
                   cursor: linking || !url.trim() ? "not-allowed" : "pointer",
                   boxShadow: "0 2px 4px rgba(0, 71, 171, 0.18)",
@@ -924,10 +924,10 @@ export default function GoogleSheetLinkModal({
                 }}
               />
               <div>
-                <div style={{ fontSize: "13.5px", fontWeight: "600", color: "#0f172a", marginBottom: "4px" }}>
+                <div style={{ fontSize: "var(--pma-text-base, 13.5px)", fontWeight: "600", color: "#0f172a", marginBottom: "4px" }}>
                   Reading spreadsheet structure...
                 </div>
-                <div style={{ fontSize: "12px", color: "#64748b", maxWidth: "400px", lineHeight: "1.4" }}>
+                <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748b", maxWidth: "400px", lineHeight: "1.4" }}>
                   Accessing worksheets, discovering header columns, and preparing field mapping suggestions.
                 </div>
               </div>
@@ -945,13 +945,13 @@ export default function GoogleSheetLinkModal({
                 marginBottom: "18px"
               }}
             >
-              <h4 style={{ margin: "0 0 12px 0", fontSize: "13px", fontWeight: "700", color: "#0f172a" }}>
+              <h4 style={{ margin: "0 0 12px 0", fontSize: "var(--pma-text-base, 13px)", fontWeight: "700", color: "#0f172a" }}>
                 3. Choose tab
               </h4>
 
               <div style={{ display: "grid", gridTemplateColumns: "2fr 1fr", gap: "10px", marginBottom: "14px" }}>
                 <div>
-                  <label style={{ display: "block", fontSize: "11.5px", fontWeight: "600", color: "#475569", marginBottom: "4px" }}>
+                  <label style={{ display: "block", fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: "600", color: "#475569", marginBottom: "4px" }}>
                     Select pipeline worksheet tab
                   </label>
                   <select
@@ -962,7 +962,7 @@ export default function GoogleSheetLinkModal({
                       padding: "8px 10px",
                       borderRadius: "6px",
                       border: "1px solid #cbd5e1",
-                      fontSize: "12.5px",
+                      fontSize: "var(--pma-text-sm, 12.5px)",
                       background: "#ffffff"
                     }}
                   >
@@ -974,7 +974,7 @@ export default function GoogleSheetLinkModal({
                   </select>
                 </div>
                 <div>
-                  <label style={{ display: "block", fontSize: "11.5px", fontWeight: "600", color: "#475569", marginBottom: "4px" }}>
+                  <label style={{ display: "block", fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: "600", color: "#475569", marginBottom: "4px" }}>
                     Header row number
                   </label>
                   <div style={{ display: "flex", gap: "6px" }}>
@@ -988,7 +988,7 @@ export default function GoogleSheetLinkModal({
                         padding: "8px 10px",
                         borderRadius: "6px",
                         border: "1px solid #cbd5e1",
-                        fontSize: "12.5px",
+                        fontSize: "var(--pma-text-sm, 12.5px)",
                         boxSizing: "border-box"
                       }}
                     />
@@ -1002,7 +1002,7 @@ export default function GoogleSheetLinkModal({
                         borderRadius: "6px",
                         border: "1px solid #cbd5e1",
                         background: "#ffffff",
-                        fontSize: "11px",
+                        fontSize: "var(--pma-text-xs, 11px)",
                         fontWeight: "600",
                         color: inspecting ? "#94a3b8" : "#475569",
                         cursor: inspecting ? "wait" : "pointer",
@@ -1017,17 +1017,17 @@ export default function GoogleSheetLinkModal({
 
               {/* 6 CRM Column Mapping Selectors */}
               <div style={{ marginTop: "14px", borderTop: "1px solid #e2e8f0", paddingTop: "14px" }}>
-                <span style={{ fontSize: "12px", fontWeight: "700", color: "#0f172a", display: "block", marginBottom: "8px" }}>
+                <span style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: "700", color: "#0f172a", display: "block", marginBottom: "8px" }}>
                   Map key CRM columns
                 </span>
-                <p style={{ margin: "0 0 12px 0", fontSize: "11.5px", color: "#64748b" }}>
+                <p style={{ margin: "0 0 12px 0", fontSize: "var(--pma-text-xs, 11.5px)", color: "#64748b" }}>
                   Pulse maps your deal tracking to these standard fields. Only client and job name are required.
                 </p>
 
                 <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "10px" }}>
                   {/* Client name (Required) */}
                   <div>
-                    <label style={{ display: "block", fontSize: "11px", fontWeight: "600", color: "#334155", marginBottom: "3px" }}>
+                    <label style={{ display: "block", fontSize: "var(--pma-text-xs, 11px)", fontWeight: "600", color: "#334155", marginBottom: "3px" }}>
                       Client name *
                     </label>
                     <select
@@ -1038,7 +1038,7 @@ export default function GoogleSheetLinkModal({
                         padding: "7px 9px",
                         borderRadius: "6px",
                         border: clientCol ? "1px solid #cbd5e1" : "1px solid #f87171",
-                        fontSize: "12px",
+                        fontSize: "var(--pma-text-sm, 12px)",
                         background: "#ffffff"
                       }}
                     >
@@ -1053,7 +1053,7 @@ export default function GoogleSheetLinkModal({
 
                   {/* Job or project name (Required) */}
                   <div>
-                    <label style={{ display: "block", fontSize: "11px", fontWeight: "600", color: "#334155", marginBottom: "3px" }}>
+                    <label style={{ display: "block", fontSize: "var(--pma-text-xs, 11px)", fontWeight: "600", color: "#334155", marginBottom: "3px" }}>
                       Job or project name *
                     </label>
                     <select
@@ -1064,7 +1064,7 @@ export default function GoogleSheetLinkModal({
                         padding: "7px 9px",
                         borderRadius: "6px",
                         border: jobCol ? "1px solid #cbd5e1" : "1px solid #f87171",
-                        fontSize: "12px",
+                        fontSize: "var(--pma-text-sm, 12px)",
                         background: "#ffffff"
                       }}
                     >
@@ -1079,7 +1079,7 @@ export default function GoogleSheetLinkModal({
 
                   {/* Deal value or revenue */}
                   <div>
-                    <label style={{ display: "block", fontSize: "11px", fontWeight: "600", color: "#334155", marginBottom: "3px" }}>
+                    <label style={{ display: "block", fontSize: "var(--pma-text-xs, 11px)", fontWeight: "600", color: "#334155", marginBottom: "3px" }}>
                       Deal value or revenue
                     </label>
                     <select
@@ -1090,7 +1090,7 @@ export default function GoogleSheetLinkModal({
                         padding: "7px 9px",
                         borderRadius: "6px",
                         border: "1px solid #cbd5e1",
-                        fontSize: "12px",
+                        fontSize: "var(--pma-text-sm, 12px)",
                         background: "#ffffff"
                       }}
                     >
@@ -1105,7 +1105,7 @@ export default function GoogleSheetLinkModal({
 
                   {/* Start date */}
                   <div>
-                    <label style={{ display: "block", fontSize: "11px", fontWeight: "600", color: "#334155", marginBottom: "3px" }}>
+                    <label style={{ display: "block", fontSize: "var(--pma-text-xs, 11px)", fontWeight: "600", color: "#334155", marginBottom: "3px" }}>
                       Start date
                     </label>
                     <select
@@ -1116,7 +1116,7 @@ export default function GoogleSheetLinkModal({
                         padding: "7px 9px",
                         borderRadius: "6px",
                         border: "1px solid #cbd5e1",
-                        fontSize: "12px",
+                        fontSize: "var(--pma-text-sm, 12px)",
                         background: "#ffffff"
                       }}
                     >
@@ -1131,7 +1131,7 @@ export default function GoogleSheetLinkModal({
 
                   {/* End date */}
                   <div>
-                    <label style={{ display: "block", fontSize: "11px", fontWeight: "600", color: "#334155", marginBottom: "3px" }}>
+                    <label style={{ display: "block", fontSize: "var(--pma-text-xs, 11px)", fontWeight: "600", color: "#334155", marginBottom: "3px" }}>
                       End date
                     </label>
                     <select
@@ -1142,7 +1142,7 @@ export default function GoogleSheetLinkModal({
                         padding: "7px 9px",
                         borderRadius: "6px",
                         border: "1px solid #cbd5e1",
-                        fontSize: "12px",
+                        fontSize: "var(--pma-text-sm, 12px)",
                         background: "#ffffff"
                       }}
                     >
@@ -1157,7 +1157,7 @@ export default function GoogleSheetLinkModal({
 
                   {/* Stage or probability */}
                   <div>
-                    <label style={{ display: "block", fontSize: "11px", fontWeight: "600", color: "#334155", marginBottom: "3px" }}>
+                    <label style={{ display: "block", fontSize: "var(--pma-text-xs, 11px)", fontWeight: "600", color: "#334155", marginBottom: "3px" }}>
                       Stage or probability
                     </label>
                     <select
@@ -1168,7 +1168,7 @@ export default function GoogleSheetLinkModal({
                         padding: "7px 9px",
                         borderRadius: "6px",
                         border: "1px solid #cbd5e1",
-                        fontSize: "12px",
+                        fontSize: "var(--pma-text-sm, 12px)",
                         background: "#ffffff"
                       }}
                     >
@@ -1198,7 +1198,7 @@ export default function GoogleSheetLinkModal({
                 border: "none",
                 background: "#0047AB",
                 color: "#ffffff",
-                fontSize: "13.5px",
+                fontSize: "var(--pma-text-base, 13.5px)",
                 fontWeight: "600",
                 cursor: linking ? "wait" : "pointer",
                 marginBottom: "8px",

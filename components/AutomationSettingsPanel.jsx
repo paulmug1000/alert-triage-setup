@@ -77,7 +77,7 @@ const inputStyle = {
   padding: "6px 10px",
   borderRadius: "6px",
   border: "1px solid #CBD5E1",
-  fontSize: "12px",
+  fontSize: "var(--pma-text-sm, 12px)",
   boxSizing: "border-box",
   background: "#FFFFFF",
 };
@@ -85,7 +85,7 @@ const inputStyle = {
 const ruleBadgeStyle = (variant = "neutral") => {
   if (variant === "warning") {
     return {
-      fontSize: "10px",
+      fontSize: "var(--pma-text-2xs, 10px)",
       fontWeight: "600",
       padding: "1px 6px",
       borderRadius: "999px",
@@ -96,7 +96,7 @@ const ruleBadgeStyle = (variant = "neutral") => {
   }
   if (variant === "accent") {
     return {
-      fontSize: "10px",
+      fontSize: "var(--pma-text-2xs, 10px)",
       fontWeight: "600",
       padding: "1px 6px",
       borderRadius: "999px",
@@ -106,7 +106,7 @@ const ruleBadgeStyle = (variant = "neutral") => {
     };
   }
   return {
-    fontSize: "10px",
+    fontSize: "var(--pma-text-2xs, 10px)",
     fontWeight: "600",
     padding: "1px 6px",
     borderRadius: "999px",
@@ -225,7 +225,7 @@ export default function AutomationSettingsPanel({
   const renderCellRef = (cell) => {
     if (!isAdmin || !showCellRefs || !cell) return null;
     return (
-      <div style={{ fontSize: "11px", color: "#94A3B8", marginTop: "3px", fontFamily: "monospace" }}>
+      <div style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#94A3B8", marginTop: "3px", fontFamily: "monospace" }}>
         Cell: {cell}
       </div>
     );
@@ -273,7 +273,7 @@ export default function AutomationSettingsPanel({
 
   const renderSelectField = (label, value, options, onChange, { cell = undefined, noteKey = undefined, suffix = "", settingId = "" } = {}) => (
     <div data-setting-id={settingId || undefined} style={highlightStyle(settingId)}>
-      <label style={{ fontSize: "12px", fontWeight: "600", color: "#334155", display: "flex", alignItems: "center", gap: "5px", marginBottom: "3px" }}>
+      <label style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: "600", color: "#334155", display: "flex", alignItems: "center", gap: "5px", marginBottom: "3px" }}>
         <span>{label}</span>
         {noteKey && renderAdminNote(noteKey)}
       </label>
@@ -294,7 +294,7 @@ export default function AutomationSettingsPanel({
 
   const renderTextField = (label, value, onChange, { cell = undefined, noteKey = undefined, settingId = "", placeholder = undefined, onBlur = undefined } = {}) => (
     <div data-setting-id={settingId || undefined} style={highlightStyle(settingId)}>
-      <label style={{ fontSize: "12px", fontWeight: "600", color: "#334155", display: "flex", alignItems: "center", gap: "5px", marginBottom: "3px" }}>
+      <label style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: "600", color: "#334155", display: "flex", alignItems: "center", gap: "5px", marginBottom: "3px" }}>
         <span>{label}</span>
         {noteKey && renderAdminNote(noteKey)}
       </label>
@@ -306,14 +306,14 @@ export default function AutomationSettingsPanel({
   const renderAccountingSyncRulesCard = (title, sectionKey, catalog, headerNoteKey = "", cellHint = "") => (
     <div style={{ background: "#F8FAFC", borderRadius: "8px", padding: "14px", border: "1px solid #E2E8F0" }}>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px", marginBottom: "10px" }}>
-        <div style={{ fontSize: "13px", fontWeight: "700", color: "#0F172A", display: "flex", alignItems: "center", gap: "6px" }}>
+        <div style={{ fontSize: "var(--pma-text-base, 13px)", fontWeight: "700", color: "#0F172A", display: "flex", alignItems: "center", gap: "6px" }}>
           <span>{title}</span>
           {headerNoteKey && renderAdminNote(headerNoteKey)}
         </div>
         {renderCellRef(cellHint)}
       </div>
       <div style={{ border: "1px solid #E2E8F0", borderRadius: "6px", overflowX: "auto", WebkitOverflowScrolling: "touch", background: "#FFFFFF" }}>
-        <table style={{ width: "100%", minWidth: "420px", borderCollapse: "collapse", fontSize: "12px" }}>
+        <table style={{ width: "100%", minWidth: "420px", borderCollapse: "collapse", fontSize: "var(--pma-text-xs, 12px)" }}>
           <thead>
             <tr style={{ background: "#F1F5F9", borderBottom: "1px solid #E2E8F0", textAlign: "left" }}>
               <th style={{ padding: "6px 10px", fontWeight: "600", color: "#475569" }}>Sync rule</th>
@@ -339,7 +339,7 @@ export default function AutomationSettingsPanel({
                         <span style={ruleBadgeStyle("neutral")}>{r.badge}</span>
                       )}
                       {isAdmin && showCellRefs && r.cell && (
-                        <span style={{ fontSize: "10.5px", color: "#94A3B8", fontFamily: "monospace" }}>
+                        <span style={{ fontSize: "var(--pma-text-2xs, 10.5px)", color: "#94A3B8", fontFamily: "monospace" }}>
                           {r.cell}
                         </span>
                       )}
@@ -354,7 +354,7 @@ export default function AutomationSettingsPanel({
                         padding: "4px 8px",
                         borderRadius: "4px",
                         border: "1px solid #CBD5E1",
-                        fontSize: "11.5px",
+                        fontSize: "var(--pma-text-sm, 11.5px)",
                         fontWeight: "600",
                         background: "#FFFFFF",
                         color: "#0F172A",
@@ -383,13 +383,13 @@ export default function AutomationSettingsPanel({
     return (
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px", marginBottom: "12px" }}>
         <div style={{ display: "inline-flex", alignItems: "center", gap: "6px" }}>
-          <h4 style={{ margin: 0, fontSize: "14px", fontWeight: "700", color: "#0F172A" }}>{title}</h4>
+          <h4 style={{ margin: 0, fontSize: "var(--pma-text-md, 14px)", fontWeight: "700", color: "#0F172A" }}>{title}</h4>
           {noteKey && renderAdminNote(noteKey)}
         </div>
         {detection && (
           <span
             style={{
-              fontSize: "11px",
+              fontSize: "var(--pma-text-xs, 11px)",
               fontWeight: "600",
               padding: "3px 9px",
               borderRadius: "999px",
@@ -442,14 +442,14 @@ export default function AutomationSettingsPanel({
           >
             <div>
               <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: "6px", marginBottom: "5px" }}>
-                <span style={{ fontSize: "12.5px", fontWeight: "700", color: isActive ? "#1E3A8A" : "#0F172A", lineHeight: 1.3 }}>
+                <span style={{ fontSize: "var(--pma-text-sm, 12.5px)", fontWeight: "700", color: isActive ? "#1E3A8A" : "#0F172A", lineHeight: 1.3 }}>
                   {preset.title}
                 </span>
                 <div style={{ display: "inline-flex", flexWrap: "wrap", gap: "4px", flexShrink: 0 }}>
                   {isRec && (
                     <span
                       style={{
-                        fontSize: "10px",
+                        fontSize: "var(--pma-text-2xs, 10px)",
                         fontWeight: "700",
                         padding: "1px 6px",
                         borderRadius: "999px",
@@ -464,7 +464,7 @@ export default function AutomationSettingsPanel({
                   {isActive && (
                     <span
                       style={{
-                        fontSize: "10px",
+                        fontSize: "var(--pma-text-2xs, 10px)",
                         fontWeight: "700",
                         padding: "1px 6px",
                         borderRadius: "999px",
@@ -477,12 +477,12 @@ export default function AutomationSettingsPanel({
                   )}
                 </div>
               </div>
-              <p style={{ margin: 0, fontSize: "11.5px", color: "#475569", lineHeight: 1.45 }}>
+              <p style={{ margin: 0, fontSize: "var(--pma-text-xs, 11.5px)", color: "#475569", lineHeight: 1.45 }}>
                 {preset.summary}
               </p>
             </div>
             {isRec && recommendation?.reason && (
-              <div style={{ fontSize: "11px", color: "#065F46", background: "#F0FDF4", border: "1px solid #DCFCE7", borderRadius: "5px", padding: "5px 8px", lineHeight: 1.35 }}>
+              <div style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#065F46", background: "#F0FDF4", border: "1px solid #DCFCE7", borderRadius: "5px", padding: "5px 8px", lineHeight: 1.35 }}>
                 {recommendation.reason}
               </div>
             )}
@@ -502,12 +502,12 @@ export default function AutomationSettingsPanel({
         marginBottom: "12px",
       }}
     >
-      <div style={{ fontSize: "11.5px", fontWeight: "700", color: "#334155", marginBottom: "6px" }}>
+      <div style={{ fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: "700", color: "#334155", marginBottom: "6px" }}>
         What happens in practice
       </div>
       <div style={{ display: "grid", gap: "5px" }}>
         {bullets.map((b, idx) => (
-          <div key={idx} style={{ fontSize: "12px", color: "#475569", lineHeight: 1.45 }}>
+          <div key={idx} style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#475569", lineHeight: 1.45 }}>
             <strong style={{ color: "#0F172A" }}>{b.scenario}:</strong> {b.outcome}
           </div>
         ))}
@@ -534,7 +534,7 @@ export default function AutomationSettingsPanel({
           background: "transparent",
           border: "none",
           padding: "4px 0",
-          fontSize: "12px",
+          fontSize: "var(--pma-text-sm, 12px)",
           fontWeight: "600",
           color: "#2563EB",
           cursor: "pointer",
@@ -559,7 +559,7 @@ export default function AutomationSettingsPanel({
               border: "1px solid #CBD5E1",
               borderRadius: "5px",
               padding: "3px 9px",
-              fontSize: "11px",
+              fontSize: "var(--pma-text-xs, 11px)",
               fontWeight: "600",
               color: "#334155",
               cursor: "pointer",
@@ -587,8 +587,8 @@ export default function AutomationSettingsPanel({
     <div>
       {showHeader && (
         <div style={{ marginBottom: "20px", borderBottom: "1px solid #F1F5F9", paddingBottom: "12px" }}>
-          <h3 style={{ margin: "0 0 4px", fontSize: "18px", fontWeight: "700", color: "#0F172A" }}>Automations & tolerances</h3>
-          <p style={{ margin: 0, fontSize: "13px", color: "#64748B" }}>
+          <h3 style={{ margin: "0 0 4px", fontSize: "var(--pma-text-xl, 18px)", fontWeight: "700", color: "#0F172A" }}>Automations & tolerances</h3>
+          <p style={{ margin: 0, fontSize: "var(--pma-text-base, 13px)", color: "#64748B" }}>
             Choose an automation preset per domain or expand individual tolerances and sync rules below.
           </p>
         </div>
@@ -610,7 +610,7 @@ export default function AutomationSettingsPanel({
           }}
         >
           <div style={{ flex: "1 1 320px" }}>
-            <div style={{ fontSize: "13px", fontWeight: "700", color: "#1E3A8A", marginBottom: "4px" }}>
+            <div style={{ fontSize: "var(--pma-text-base, 13px)", fontWeight: "700", color: "#1E3A8A", marginBottom: "4px" }}>
               Recommended setup presets detected
             </div>
             <div style={{ display: "flex", flexWrap: "wrap", gap: "6px" }}>
@@ -618,7 +618,7 @@ export default function AutomationSettingsPanel({
                 <span
                   key={tag}
                   style={{
-                    fontSize: "11px",
+                    fontSize: "var(--pma-text-xs, 11px)",
                     fontWeight: "600",
                     padding: "2px 8px",
                     borderRadius: "999px",
@@ -635,7 +635,7 @@ export default function AutomationSettingsPanel({
           {allRecommendedActive ? (
             <span
               style={{
-                fontSize: "12px",
+                fontSize: "var(--pma-text-sm, 12px)",
                 fontWeight: "700",
                 padding: "7px 14px",
                 borderRadius: "6px",
@@ -656,7 +656,7 @@ export default function AutomationSettingsPanel({
                 border: "none",
                 background: "#023f98",
                 color: "#FFFFFF",
-                fontSize: "12.5px",
+                fontSize: "var(--pma-text-sm, 12.5px)",
                 fontWeight: "700",
                 cursor: "pointer",
               }}
@@ -677,7 +677,7 @@ export default function AutomationSettingsPanel({
           border: "1px solid #E2E8F0",
         }}
       >
-        <div style={{ fontSize: "13px", fontWeight: "700", color: "#0F172A", marginBottom: "8px" }}>
+        <div style={{ fontSize: "var(--pma-text-base, 13px)", fontWeight: "700", color: "#0F172A", marginBottom: "8px" }}>
           Post-month-end alert timing
         </div>
         <div style={{ maxWidth: "360px" }}>
@@ -692,7 +692,7 @@ export default function AutomationSettingsPanel({
             { settingId: "setting-automation-postMonthEndAlertDays" }
           )}
         </div>
-        <div style={{ fontSize: "11.5px", color: "#64748B", marginTop: "6px", lineHeight: "1.45" }}>
+        <div style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#64748B", marginTop: "6px", lineHeight: "1.45" }}>
           Applies to completed retainer billing periods (uninvoiced fees and unreceived direct costs) and past-month contractor gaps. Default: 5 days.
         </div>
       </div>
@@ -911,7 +911,7 @@ export default function AutomationSettingsPanel({
               borderRadius: "8px",
               background: "#F8FAFC",
               border: "1px solid #E2E8F0",
-              fontSize: "12px",
+              fontSize: "var(--pma-text-sm, 12px)",
               color: "#475569",
               marginBottom: "12px",
             }}
@@ -969,7 +969,7 @@ export default function AutomationSettingsPanel({
               {showPipelineOnlyHint && (
                 <div
                   style={{
-                    fontSize: "12px",
+                    fontSize: "var(--pma-text-sm, 12px)",
                     color: "#475569",
                     background: "#F8FAFC",
                     border: "1px solid #E2E8F0",
@@ -1022,7 +1022,7 @@ export default function AutomationSettingsPanel({
                             padding: "4px 8px",
                             borderRadius: "4px",
                             border: "1px solid #CBD5E1",
-                            fontSize: "11.5px",
+                            fontSize: "var(--pma-text-sm, 11.5px)",
                             fontWeight: "600",
                             background: "#FFFFFF",
                             color: "#0F172A",
@@ -1051,7 +1051,7 @@ export default function AutomationSettingsPanel({
                     }}
                   >
                     <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px", marginBottom: "10px" }}>
-                      <div style={{ fontSize: "13px", fontWeight: "700", color: "#0F172A", display: "flex", alignItems: "center", gap: "6px" }}>
+                      <div style={{ fontSize: "var(--pma-text-base, 13px)", fontWeight: "700", color: "#0F172A", display: "flex", alignItems: "center", gap: "6px" }}>
                         <span>{stageTitle}</span>
                         {renderAdminNote(isConfirmed ? "automation.crm.table.crmConf" : "automation.crm.table.pipe")}
                         {vm.hasAnyDirectionalOverride && (
@@ -1062,7 +1062,7 @@ export default function AutomationSettingsPanel({
                     </div>
 
                     <div style={{ border: "1px solid #E2E8F0", borderRadius: "6px", overflowX: "auto", WebkitOverflowScrolling: "touch", background: "#FFFFFF" }}>
-                      <table style={{ width: "100%", minWidth: "420px", borderCollapse: "collapse", fontSize: "12px" }}>
+                      <table style={{ width: "100%", minWidth: "420px", borderCollapse: "collapse", fontSize: "var(--pma-text-xs, 12px)" }}>
                         <thead>
                           <tr style={{ background: "#F1F5F9", borderBottom: "1px solid #E2E8F0", textAlign: "left" }}>
                             <th style={{ padding: "6px 10px", fontWeight: "600", color: "#475569" }}>Sync rule</th>
@@ -1121,7 +1121,7 @@ export default function AutomationSettingsPanel({
                                       padding: "4px 8px",
                                       borderRadius: "4px",
                                       border: row.isSymmetric ? "1px solid #CBD5E1" : "1px solid #93C5FD",
-                                      fontSize: "11.5px",
+                                      fontSize: "var(--pma-text-sm, 11.5px)",
                                       fontWeight: "600",
                                       background: row.isSymmetric ? "#FFFFFF" : "#EFF6FF",
                                       color: row.isSymmetric ? "#0F172A" : "#1D4ED8",
@@ -1153,7 +1153,7 @@ export default function AutomationSettingsPanel({
                             background: "transparent",
                             border: "none",
                             padding: "2px 0",
-                            fontSize: "11.5px",
+                            fontSize: "var(--pma-text-xs, 11.5px)",
                             fontWeight: "600",
                             color: "#2563EB",
                             cursor: "pointer",
@@ -1169,10 +1169,10 @@ export default function AutomationSettingsPanel({
 
                       {isAdvOpen && (
                         <div style={{ marginTop: "8px", border: "1px solid #CBD5E1", borderRadius: "6px", background: "#FFFFFF", overflowX: "auto" }}>
-                          <div style={{ padding: "8px 10px", borderBottom: "1px solid #E2E8F0", fontSize: "11px", color: "#64748B", background: "#F8FAFC" }}>
+                          <div style={{ padding: "8px 10px", borderBottom: "1px solid #E2E8F0", fontSize: "var(--pma-text-xs, 11px)", color: "#64748B", background: "#F8FAFC" }}>
                             Override forward (CRM to Pulse lookback) and reverse (Pulse to CRM lookback) rules independently when needed.
                           </div>
-                          <table style={{ width: "100%", minWidth: "540px", borderCollapse: "collapse", fontSize: "11.5px" }}>
+                          <table style={{ width: "100%", minWidth: "540px", borderCollapse: "collapse", fontSize: "var(--pma-text-xs, 11.5px)" }}>
                             <thead>
                               <tr style={{ background: "#F1F5F9", borderBottom: "1px solid #E2E8F0", textAlign: "left" }}>
                                 <th style={{ padding: "5px 10px", fontWeight: "600", color: "#475569" }}>Field</th>
@@ -1210,7 +1210,7 @@ export default function AutomationSettingsPanel({
                                             side: "left",
                                           })
                                         }
-                                        style={{ width: "100%", padding: "3px 6px", borderRadius: "4px", border: "1px solid #CBD5E1", fontSize: "11px" }}
+                                        style={{ width: "100%", padding: "3px 6px", borderRadius: "4px", border: "1px solid #CBD5E1", fontSize: "var(--pma-text-sm, 11px)" }}
                                       >
                                         {dashOpts.map((opt) => (
                                           <option key={opt.value} value={opt.value}>{opt.label}</option>
@@ -1229,7 +1229,7 @@ export default function AutomationSettingsPanel({
                                             side: "right",
                                           })
                                         }
-                                        style={{ width: "100%", padding: "3px 6px", borderRadius: "4px", border: "1px solid #CBD5E1", fontSize: "11px" }}
+                                        style={{ width: "100%", padding: "3px 6px", borderRadius: "4px", border: "1px solid #CBD5E1", fontSize: "var(--pma-text-sm, 11px)" }}
                                       >
                                         {crmOpts.map((opt) => (
                                           <option key={opt.value} value={opt.value}>{opt.label}</option>
@@ -1256,7 +1256,7 @@ export default function AutomationSettingsPanel({
                                             border: "1px solid #CBD5E1",
                                             background: "#F8FAFC",
                                             color: "#334155",
-                                            fontSize: "10.5px",
+                                            fontSize: "var(--pma-text-2xs, 10.5px)",
                                             fontWeight: "600",
                                             cursor: "pointer",
                                           }}

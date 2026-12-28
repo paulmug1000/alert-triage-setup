@@ -15,7 +15,7 @@ const ClientSettingsView = dynamic(() => import("./ClientSettingsView"), {
   loading: () => (
     <div style={{ padding: "48px 24px", textAlign: "center", background: "#FFFFFF", borderRadius: "10px", border: "1px solid #E2E8F0" }}>
       <Spinner size={24} color="#0066CC" />
-      <div style={{ marginTop: "10px", fontSize: "13px", color: "#64748B" }}>
+      <div style={{ marginTop: "10px", fontSize: "var(--pma-text-base, 13px)", color: "#64748B" }}>
         Loading client settings...
       </div>
     </div>
@@ -27,7 +27,7 @@ const GlobalSettingsView = dynamic(() => import("./GlobalSettingsView"), {
   loading: () => (
     <div style={{ padding: "48px 24px", textAlign: "center", background: "#FFFFFF", borderRadius: "10px", border: "1px solid #E2E8F0" }}>
       <Spinner size={24} color="#0066CC" />
-      <div style={{ marginTop: "10px", fontSize: "13px", color: "#64748B" }}>
+      <div style={{ marginTop: "10px", fontSize: "var(--pma-text-base, 13px)", color: "#64748B" }}>
         Loading global settings...
       </div>
     </div>
@@ -393,16 +393,16 @@ export default function SettingsView({
 
   const notificationsSection = (
     <div style={{ background: "#fff", borderRadius: "10px", border: "1px solid #e0e0e0", padding: "16px 20px", marginBottom: "20px" }}>
-      <h3 style={{ margin: "0 0 6px", fontSize: "15px", fontWeight: "700", display: "flex", alignItems: "center", gap: "6px" }}>
+      <h3 style={{ margin: "0 0 6px", fontSize: "var(--pma-text-lg, 15px)", fontWeight: "700", display: "flex", alignItems: "center", gap: "6px" }}>
         <span>Notifications</span>
         <HelpTooltip helpKey="system.dailyDigest" isAdmin={effectiveIsAdmin} />
       </h3>
-      <p style={{ margin: "0 0 14px", fontSize: "12px", color: "#666" }}>
+      <p style={{ margin: "0 0 14px", fontSize: "var(--pma-text-sm, 12px)", color: "#666" }}>
         Configure automated alert digests sent to your email address ({user?.email || "your account"}).
       </p>
 
       <div style={{ display: "flex", alignItems: "center", gap: "12px", flexWrap: "wrap" }}>
-        <label style={{ fontSize: "13px", fontWeight: "600", color: "#333" }}>
+        <label style={{ fontSize: "var(--pma-text-base, 13px)", fontWeight: "600", color: "#333" }}>
           Receive daily digest email?
         </label>
         <select
@@ -413,7 +413,7 @@ export default function SettingsView({
             padding: "6px 12px",
             borderRadius: "6px",
             border: "1px solid #ccc",
-            fontSize: "13px",
+            fontSize: "var(--pma-text-input, 13px)",
             background: "#fff",
             cursor: (prefLoading || prefSaving) ? "wait" : "pointer",
             fontWeight: "500"
@@ -423,7 +423,7 @@ export default function SettingsView({
           <option value="No">No</option>
         </select>
         {prefSaving && (
-          <span style={{ fontSize: "12px", color: "#666", display: "inline-flex", alignItems: "center", gap: "5px" }}>
+          <span style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#666", display: "inline-flex", alignItems: "center", gap: "5px" }}>
             <Spinner size={12} color="#0066cc" /> Saving...
           </span>
         )}
@@ -450,8 +450,8 @@ export default function SettingsView({
         }}
       >
         <div>
-          <h1 style={{ margin: "0 0 4px 0", fontSize: "20px", fontWeight: "700", color: "#0f172a" }}>Settings</h1>
-          <div style={{ fontSize: "12.5px", color: "#64748b" }}>
+          <h1 style={{ margin: "0 0 4px 0", fontSize: "var(--pma-text-title, 20px)", fontWeight: "700", color: "#0f172a" }}>Settings</h1>
+          <div style={{ fontSize: "var(--pma-text-sm, 12.5px)", color: "#64748b" }}>
             Pulse v{SYSTEM_VERSION} — {getSystemCopyright()}
           </div>
         </div>
@@ -469,7 +469,7 @@ export default function SettingsView({
                   background: settingsMode === "system" ? "#ffffff" : "transparent",
                   color: settingsMode === "system" ? "#0047AB" : "#64748b",
                   fontWeight: settingsMode === "system" ? "700" : "500",
-                  fontSize: "13px",
+                  fontSize: "var(--pma-text-base, 13px)",
                   cursor: "pointer",
                   boxShadow: settingsMode === "system" ? "0 1px 3px rgba(0,0,0,0.1)" : "none",
                   transition: "all 0.15s ease"
@@ -487,7 +487,7 @@ export default function SettingsView({
                   background: settingsMode === "client" ? "#ffffff" : "transparent",
                   color: settingsMode === "client" ? "#0047AB" : "#64748b",
                   fontWeight: settingsMode === "client" ? "700" : "500",
-                  fontSize: "13px",
+                  fontSize: "var(--pma-text-base, 13px)",
                   cursor: "pointer",
                   boxShadow: settingsMode === "client" ? "0 1px 3px rgba(0,0,0,0.1)" : "none",
                   transition: "all 0.15s ease"
@@ -510,7 +510,7 @@ export default function SettingsView({
                   background: settingsMode === "global" ? "#ffffff" : "transparent",
                   color: settingsMode === "global" ? "#0047AB" : "#64748b",
                   fontWeight: settingsMode === "global" ? "700" : "500",
-                  fontSize: "13px",
+                  fontSize: "var(--pma-text-base, 13px)",
                   cursor: "pointer",
                   boxShadow: settingsMode === "global" ? "0 1px 3px rgba(0,0,0,0.1)" : "none",
                   transition: "all 0.15s ease"
@@ -531,7 +531,7 @@ export default function SettingsView({
                   background: settingsMode === "client" ? "#ffffff" : "transparent",
                   color: settingsMode === "client" ? "#0047AB" : "#64748b",
                   fontWeight: settingsMode === "client" ? "700" : "500",
-                  fontSize: "13px",
+                  fontSize: "var(--pma-text-base, 13px)",
                   cursor: "pointer",
                   boxShadow: settingsMode === "client" ? "0 1px 3px rgba(0,0,0,0.1)" : "none",
                   transition: "all 0.15s ease"
@@ -554,7 +554,7 @@ export default function SettingsView({
                   background: settingsMode === "notifications" ? "#ffffff" : "transparent",
                   color: settingsMode === "notifications" ? "#0047AB" : "#64748b",
                   fontWeight: settingsMode === "notifications" ? "700" : "500",
-                  fontSize: "13px",
+                  fontSize: "var(--pma-text-base, 13px)",
                   cursor: "pointer",
                   boxShadow: settingsMode === "notifications" ? "0 1px 3px rgba(0,0,0,0.1)" : "none",
                   transition: "all 0.15s ease"
@@ -622,18 +622,18 @@ export default function SettingsView({
                 <>
                   {/* Alert System */}
                   <div style={{ background: "#fff", borderRadius: "10px", border: "1px solid #e0e0e0", padding: "16px 20px", marginBottom: "20px" }}>
-                    <h3 style={{ margin: "0 0 6px", fontSize: "16px", fontWeight: "700", display: "flex", alignItems: "center", gap: "6px" }}>
+                    <h3 style={{ margin: "0 0 6px", fontSize: "var(--pma-text-lg, 16px)", fontWeight: "700", display: "flex", alignItems: "center", gap: "6px" }}>
                       <span>Alert system</span>
                       <HelpTooltip helpKey="system.alertSweeps" isAdmin={effectiveIsAdmin} />
                     </h3>
-                    <p style={{ margin: "0 0 18px", fontSize: "12px", color: "#666" }}>
+                    <p style={{ margin: "0 0 18px", fontSize: "var(--pma-text-sm, 12px)", color: "#666" }}>
                       Every alert - actionable, informational, or proactive - is detected, resolved, and cleared independently of every other. The three categories below each run on their own schedule.
                     </p>
 
                     {/* Check frequency */}
                     <div style={{ marginBottom: "20px", paddingBottom: "18px", borderBottom: "1px solid #f0f0f0" }}>
-                      <div style={{ fontSize: "13px", fontWeight: "700", color: "#1a1a1a", marginBottom: "4px" }}>Check frequency</div>
-                      <p style={{ margin: "0 0 12px", fontSize: "12px", color: "#888888ff" }}>
+                      <div style={{ fontSize: "var(--pma-text-base, 13px)", fontWeight: "700", color: "#1a1a1a", marginBottom: "4px" }}>Check frequency</div>
+                      <p style={{ margin: "0 0 12px", fontSize: "var(--pma-text-sm, 12px)", color: "#888888ff" }}>
                         How often each category is checked for. A single 30-minute Google Apps Script trigger drives all three - each just decides independently whether it&apos;s actually due yet.
                       </p>
                       <div style={{ display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: "8px" }}>
@@ -645,8 +645,8 @@ export default function SettingsView({
                           const entry = sweepSchedule?.[cat.key];
                           return (
                             <div key={cat.key} style={{ background: "#fafafa", border: "1px solid #eee", borderRadius: "8px", padding: "8px", minWidth: 0, wordBreak: "break-word" }}>
-                              <div style={{ fontSize: "12px", fontWeight: "600", color: "#1a1a1a", marginBottom: "2px", hyphens: "auto" }}>{cat.label}</div>
-                              <div style={{ fontSize: "10px", color: "#888", marginBottom: "8px", hyphens: "auto" }}>{cat.hint}</div>
+                              <div style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: "600", color: "#1a1a1a", marginBottom: "2px", hyphens: "auto" }}>{cat.label}</div>
+                              <div style={{ fontSize: "var(--pma-text-2xs, 10px)", color: "#888", marginBottom: "8px", hyphens: "auto" }}>{cat.hint}</div>
                               <div style={{ display: "flex", alignItems: "center", gap: "4px", flexWrap: "wrap" }}>
                                 <input
                                   type="number"
@@ -658,12 +658,12 @@ export default function SettingsView({
                                     const val = parseInt(e.target.value, 10);
                                     if (val > 0) saveSweepFrequency(cat.key, val);
                                   }}
-                                  style={{ width: "min(100%, 50px)", fontSize: "12px", padding: "4px 6px", borderRadius: "6px", border: "1px solid #ddd", opacity: sweepFrequencySaving === cat.key ? 0.5 : 1, boxSizing: "border-box" }}
+                                  style={{ width: "min(100%, 50px)", fontSize: "var(--pma-text-sm, 12px)", padding: "4px 6px", borderRadius: "6px", border: "1px solid #ddd", opacity: sweepFrequencySaving === cat.key ? 0.5 : 1, boxSizing: "border-box" }}
                                 />
-                                <span style={{ fontSize: "11px", color: "#666" }}>mins</span>
+                                <span style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#666" }}>mins</span>
                               </div>
                               {entry?.lastCheckedAt && (
-                                <div style={{ fontSize: "9px", color: "#aaa", marginTop: "6px", lineHeight: "1.2" }}>
+                                <div style={{ fontSize: "var(--pma-text-2xs, 9px)", color: "#aaa", marginTop: "6px", lineHeight: "1.2" }}>
                                   Last checked:<br />{new Date(entry.lastCheckedAt).toLocaleString("en-GB", { dateStyle: "short", timeStyle: "short" })}
                                 </div>
                               )}
@@ -677,13 +677,13 @@ export default function SettingsView({
                     <div style={{ marginBottom: "20px" }}>
                       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", flexWrap: "wrap", gap: "12px", marginBottom: "16px" }}>
                         <div style={{ flex: "1 1 200px" }}>
-                          <h3 style={{ margin: "0 0 4px", fontSize: "15px", fontWeight: "700" }}>Alert pipeline activity</h3>
-                          <p style={{ margin: 0, fontSize: "12px", color: "#666" }}>
+                          <h3 style={{ margin: "0 0 4px", fontSize: "var(--pma-text-lg, 15px)", fontWeight: "700" }}>Alert pipeline activity</h3>
+                          <p style={{ margin: 0, fontSize: "var(--pma-text-sm, 12px)", color: "#666" }}>
                             The end-to-end flow of alerts: detection (sweep) → AI &amp; logic (build) → app cache (precompute).
                           </p>
                         </div>
                         <div style={{ display: "flex", alignItems: "center", gap: "12px", flexWrap: "wrap" }}>
-                          <label style={{ display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "12px", color: "#475569", cursor: "pointer", userSelect: "none" }}>
+                          <label style={{ display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "var(--pma-text-sm, 12px)", color: "#475569", cursor: "pointer", userSelect: "none" }}>
                             <input
                               type="checkbox"
                               checked={showZeroActivityLogs}
@@ -696,7 +696,7 @@ export default function SettingsView({
                             className="triage-btn"
                             disabled={flagSweepLogLoading || buildOptionsLogLoading || precomputeLogLoading}
                             onClick={() => { loadFlagSweepLog(); loadBuildOptionsLog(); loadPrecomputeLog(); }}
-                            style={{ background: "#f0f0f0", color: "#1a1a1a", border: "1px solid #ddd", padding: "6px 12px", borderRadius: "6px", fontSize: "12px", cursor: (flagSweepLogLoading || buildOptionsLogLoading || precomputeLogLoading) ? "wait" : "pointer", whiteSpace: "nowrap", display: "inline-flex", alignItems: "center", gap: "6px" }}
+                            style={{ background: "#f0f0f0", color: "#1a1a1a", border: "1px solid #ddd", padding: "6px 12px", borderRadius: "6px", fontSize: "var(--pma-text-sm, 12px)", cursor: (flagSweepLogLoading || buildOptionsLogLoading || precomputeLogLoading) ? "wait" : "pointer", whiteSpace: "nowrap", display: "inline-flex", alignItems: "center", gap: "6px" }}
                           >
                             {(flagSweepLogLoading || buildOptionsLogLoading || precomputeLogLoading) ? <><Spinner size={12} /> Refreshing...</> : "Refresh logs"}
                           </button>
@@ -751,32 +751,32 @@ export default function SettingsView({
                             {/* Column 1: Sweep */}
                             <div style={{ background: "#f8f9ff", border: "1px solid #e8eaf0", borderRadius: "8px", display: "flex", flexDirection: "column", height: "400px", minWidth: 0 }}>
                               <div style={{ padding: "8px", background: "#eef2ff", borderBottom: "1px solid #e8eaf0", borderRadius: "8px 8px 0 0", wordBreak: "break-word" }}>
-                                <div style={{ fontSize: "12px", fontWeight: "700", color: "#1d4ed8", marginBottom: "2px", hyphens: "auto" }}>1. Flag sweep</div>
-                                <div style={{ fontSize: "10px", color: "#666", hyphens: "auto" }}>Searches sheets for new discrepancies</div>
+                                <div style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: "700", color: "#1d4ed8", marginBottom: "2px", hyphens: "auto" }}>1. Flag sweep</div>
+                                <div style={{ fontSize: "var(--pma-text-2xs, 10px)", color: "#666", hyphens: "auto" }}>Searches sheets for new discrepancies</div>
                               </div>
 
                               <div style={{ padding: "6px", overflowY: "auto", flex: 1, minWidth: 0 }}>
-                                {flagSweepLogLoading && <div style={{ fontSize: "11px", color: "#999", textAlign: "center", padding: "10px" }}>Loading...</div>}
-                                {!flagSweepLogLoading && flagSweepLog && flagSweepLog.length === 0 && <div style={{ fontSize: "11px", color: "#888", textAlign: "center", padding: "10px" }}>No runs logged yet</div>}
-                                {!flagSweepLogLoading && flagSweepLog && flagSweepLog.length > 0 && visibleFlagSweep.length === 0 && <div style={{ fontSize: "11px", color: "#888", textAlign: "center", padding: "10px" }}>No activity in recent runs</div>}
+                                {flagSweepLogLoading && <div style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#999", textAlign: "center", padding: "10px" }}>Loading...</div>}
+                                {!flagSweepLogLoading && flagSweepLog && flagSweepLog.length === 0 && <div style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#888", textAlign: "center", padding: "10px" }}>No runs logged yet</div>}
+                                {!flagSweepLogLoading && flagSweepLog && flagSweepLog.length > 0 && visibleFlagSweep.length === 0 && <div style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#888", textAlign: "center", padding: "10px" }}>No activity in recent runs</div>}
                                 {visibleFlagSweep.map(({ run, origIdx }) => {
                                   const rowKey = `${run.runAt}_${origIdx}`;
                                   return (
-                                    <div key={rowKey} style={{ fontSize: "10px", color: "#555", marginBottom: "6px", padding: "6px", background: "#fff", borderRadius: "6px", border: "1px solid #e0e0e0", wordBreak: "break-word" }}>
+                                    <div key={rowKey} style={{ fontSize: "var(--pma-text-2xs, 10px)", color: "#555", marginBottom: "6px", padding: "6px", background: "#fff", borderRadius: "6px", border: "1px solid #e0e0e0", wordBreak: "break-word" }}>
                                       <div onClick={() => run.raisedDetail?.length > 0 && toggleFlagSweepLogDetail(rowKey)} style={{ display: "flex", flexDirection: "column", gap: "2px", cursor: run.raisedDetail?.length > 0 ? "pointer" : "default", fontWeight: "600", color: "#333", marginBottom: "4px" }}>
                                         <span>{run.raisedDetail?.length > 0 ? (flagSweepLogExpanded.has(rowKey) ? "▾ " : "▸ ") : ""}{new Date(run.runAt).toLocaleString("en-GB", { timeStyle: "short", dateStyle: "short" })}</span>
                                         <span style={{ color: (run.flagsRaised > 0 || run.alertsWoken > 0) ? "#b45309" : "#166534" }}>
                                           {run.flagsRaised} raised{run.alertsDelayed > 0 ? ` (${run.alertsDelayed} delayed)` : ""}{run.alertsWoken > 0 ? ` · ${run.alertsWoken} woken` : ""}
                                         </span>
                                       </div>
-                                      <div style={{ display: "flex", flexDirection: "column", gap: "2px", fontSize: "9px", color: "#888" }}>
+                                      <div style={{ display: "flex", flexDirection: "column", gap: "2px", fontSize: "var(--pma-text-2xs, 9px)", color: "#888" }}>
                                         <span>{run.clientsChecked} checked {run.categoriesRun ? `(${run.categoriesRun})` : ""}</span>
                                         <span>{run.elapsedSeconds}s{run.errors > 0 ? ` · ${run.errors} err` : ""}</span>
                                       </div>
                                       {flagSweepLogExpanded.has(rowKey) && run.raisedDetail?.length > 0 && (
                                         <div style={{ marginTop: "4px", paddingTop: "4px", borderTop: "1px dashed #eee", display: "flex", flexDirection: "column", gap: "4px" }}>
                                           {run.raisedDetail.map((d, di) => (
-                                            <div key={di} style={{ fontSize: "9px", color: "#555" }}>
+                                            <div key={di} style={{ fontSize: "var(--pma-text-2xs, 9px)", color: "#555" }}>
                                               <strong>{d.clientName}</strong>:<br />{getFlagName(d.flagKey)}
                                               <span style={{ color: d.status === "delayed" ? "#d97706" : d.status === "woken" ? "#059669" : "#1d4ed8", fontWeight: "600" }}> ({d.status || "raised"})</span>
                                             </div>
@@ -792,29 +792,29 @@ export default function SettingsView({
                             {/* Column 2: Build */}
                             <div style={{ background: "#fdf8ff", border: "1px solid #f3e8ff", borderRadius: "8px", display: "flex", flexDirection: "column", height: "400px", minWidth: 0 }}>
                               <div style={{ padding: "8px", background: "#f3e8ff", borderBottom: "1px solid #e8eaf0", borderRadius: "8px 8px 0 0", wordBreak: "break-word" }}>
-                                <div style={{ fontSize: "12px", fontWeight: "700", color: "#7c3aed", marginBottom: "2px", hyphens: "auto" }}>2. Build options</div>
-                                <div style={{ fontSize: "10px", color: "#666", hyphens: "auto" }}>Generates resolutions for new alerts</div>
+                                <div style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: "700", color: "#7c3aed", marginBottom: "2px", hyphens: "auto" }}>2. Build options</div>
+                                <div style={{ fontSize: "var(--pma-text-2xs, 10px)", color: "#666", hyphens: "auto" }}>Generates resolutions for new alerts</div>
                               </div>
                               <div style={{ padding: "6px", overflowY: "auto", flex: 1, minWidth: 0 }}>
-                                {buildOptionsLogLoading && <div style={{ fontSize: "11px", color: "#999", textAlign: "center", padding: "10px" }}>Loading...</div>}
-                                {!buildOptionsLogLoading && buildOptionsLog && buildOptionsLog.length === 0 && <div style={{ fontSize: "11px", color: "#888", textAlign: "center", padding: "10px" }}>No runs logged yet</div>}
-                                {!buildOptionsLogLoading && buildOptionsLog && buildOptionsLog.length > 0 && visibleBuildOptions.length === 0 && <div style={{ fontSize: "11px", color: "#888", textAlign: "center", padding: "10px" }}>No activity in recent runs</div>}
+                                {buildOptionsLogLoading && <div style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#999", textAlign: "center", padding: "10px" }}>Loading...</div>}
+                                {!buildOptionsLogLoading && buildOptionsLog && buildOptionsLog.length === 0 && <div style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#888", textAlign: "center", padding: "10px" }}>No runs logged yet</div>}
+                                {!buildOptionsLogLoading && buildOptionsLog && buildOptionsLog.length > 0 && visibleBuildOptions.length === 0 && <div style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#888", textAlign: "center", padding: "10px" }}>No activity in recent runs</div>}
                                 {visibleBuildOptions.map(({ run, origIdx }) => {
                                   const rowKey = `${run.runAt}_${origIdx}`;
                                   return (
-                                    <div key={rowKey} style={{ fontSize: "10px", color: "#555", marginBottom: "6px", padding: "6px", background: "#fff", borderRadius: "6px", border: "1px solid #e0e0e0", wordBreak: "break-word" }}>
+                                    <div key={rowKey} style={{ fontSize: "var(--pma-text-2xs, 10px)", color: "#555", marginBottom: "6px", padding: "6px", background: "#fff", borderRadius: "6px", border: "1px solid #e0e0e0", wordBreak: "break-word" }}>
                                       <div onClick={() => run.builtDetail?.length > 0 && toggleBuildOptionsLogDetail(rowKey)} style={{ display: "flex", flexDirection: "column", gap: "2px", cursor: run.builtDetail?.length > 0 ? "pointer" : "default", fontWeight: "600", color: "#333", marginBottom: "4px" }}>
                                         <span>{run.builtDetail?.length > 0 ? (buildOptionsLogExpanded.has(rowKey) ? "▾ " : "▸ ") : ""}{new Date(run.runAt).toLocaleString("en-GB", { timeStyle: "short", dateStyle: "short" })}</span>
                                         <span style={{ color: run.built > 0 ? "#7c3aed" : "#666" }}>{run.built} built</span>
                                       </div>
-                                      <div style={{ display: "flex", flexDirection: "column", gap: "2px", fontSize: "9px", color: "#888" }}>
+                                      <div style={{ display: "flex", flexDirection: "column", gap: "2px", fontSize: "var(--pma-text-2xs, 9px)", color: "#888" }}>
                                         <span>{run.processed} processed</span>
                                         <span>{run.elapsedSeconds}s{run.errors > 0 ? ` · ${run.errors} err` : ""}{run.notFound > 0 ? ` · ${run.notFound} skip` : ""}</span>
                                       </div>
                                       {buildOptionsLogExpanded.has(rowKey) && run.builtDetail?.length > 0 && (
                                         <div style={{ marginTop: "4px", paddingTop: "4px", borderTop: "1px dashed #eee", display: "flex", flexDirection: "column", gap: "4px" }}>
                                           {run.builtDetail.map((d, di) => (
-                                            <div key={di} style={{ fontSize: "9px", color: "#555", display: "flex", flexDirection: "column", gap: "1px" }}>
+                                            <div key={di} style={{ fontSize: "var(--pma-text-2xs, 9px)", color: "#555", display: "flex", flexDirection: "column", gap: "1px" }}>
                                               <strong>{d.clientName}</strong>
                                               <span>{getFlagName(d.flagKey)}{d.fromCache ? " (cached)" : ""}</span>
                                             </div>
@@ -830,31 +830,31 @@ export default function SettingsView({
                             {/* Column 3: Precompute */}
                             <div style={{ background: "#f0fdf4", border: "1px solid #dcfce7", borderRadius: "8px", display: "flex", flexDirection: "column", height: "400px", minWidth: 0 }}>
                               <div style={{ padding: "8px", background: "#dcfce7", borderBottom: "1px solid #bbf7d0", borderRadius: "8px 8px 0 0", wordBreak: "break-word" }}>
-                                <div style={{ fontSize: "12px", fontWeight: "700", color: "#15803d", marginBottom: "2px", hyphens: "auto" }}>3. Precompute</div>
-                                <div style={{ fontSize: "10px", color: "#666", hyphens: "auto" }}>Compiles final data for the app</div>
+                                <div style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: "700", color: "#15803d", marginBottom: "2px", hyphens: "auto" }}>3. Precompute</div>
+                                <div style={{ fontSize: "var(--pma-text-2xs, 10px)", color: "#666", hyphens: "auto" }}>Compiles final data for the app</div>
                               </div>
                               <div style={{ padding: "6px", overflowY: "auto", flex: 1, minWidth: 0 }}>
-                                {precomputeLogLoading && <div style={{ fontSize: "11px", color: "#999", textAlign: "center", padding: "10px" }}>Loading...</div>}
-                                {!precomputeLogLoading && precomputeLog && precomputeLog.length === 0 && <div style={{ fontSize: "11px", color: "#888", textAlign: "center", padding: "10px" }}>No runs logged yet</div>}
-                                {!precomputeLogLoading && precomputeLog && precomputeLog.length > 0 && visiblePrecompute.length === 0 && <div style={{ fontSize: "11px", color: "#888", textAlign: "center", padding: "10px" }}>No activity in recent runs</div>}
+                                {precomputeLogLoading && <div style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#999", textAlign: "center", padding: "10px" }}>Loading...</div>}
+                                {!precomputeLogLoading && precomputeLog && precomputeLog.length === 0 && <div style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#888", textAlign: "center", padding: "10px" }}>No runs logged yet</div>}
+                                {!precomputeLogLoading && precomputeLog && precomputeLog.length > 0 && visiblePrecompute.length === 0 && <div style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#888", textAlign: "center", padding: "10px" }}>No activity in recent runs</div>}
                                 {visiblePrecompute.map(({ run, origIdx }) => {
                                   const rowKey = `${run.runAt}_${origIdx}`;
                                   return (
-                                    <div key={rowKey} style={{ fontSize: "10px", color: "#555", marginBottom: "6px", padding: "6px", background: "#fff", borderRadius: "6px", border: "1px solid #e0e0e0", wordBreak: "break-word" }}>
+                                    <div key={rowKey} style={{ fontSize: "var(--pma-text-2xs, 10px)", color: "#555", marginBottom: "6px", padding: "6px", background: "#fff", borderRadius: "6px", border: "1px solid #e0e0e0", wordBreak: "break-word" }}>
                                       <div onClick={() => run.clientDetail?.length > 0 && togglePrecomputeLogDetail(rowKey)} style={{ display: "flex", flexDirection: "column", gap: "2px", cursor: run.clientDetail?.length > 0 ? "pointer" : "default", fontWeight: "600", color: "#333", marginBottom: "4px" }}>
                                         <span>{run.clientDetail?.length > 0 ? (precomputeLogExpanded.has(rowKey) ? "▾ " : "▸ ") : ""}{new Date(run.runAt).toLocaleString("en-GB", { timeStyle: "short", dateStyle: "short" })}</span>
                                         <span style={{ color: (run.totalAlerts + run.noActionCount + (run.proactiveCount || 0)) > 0 ? "#15803d" : "#666" }}>
                                           {(run.totalAlerts || 0) + (run.noActionCount || 0) + (run.proactiveCount || 0)} alerts
                                         </span>
                                       </div>
-                                      <div style={{ display: "flex", flexDirection: "column", gap: "2px", fontSize: "9px", color: "#888" }}>
+                                      <div style={{ display: "flex", flexDirection: "column", gap: "2px", fontSize: "var(--pma-text-2xs, 9px)", color: "#888" }}>
                                         <span>{run.clientsWithFlags} clients</span>
                                         <span>{run.totalAlerts} a · {run.noActionCount} i · {run.proactiveCount || 0} p</span>
                                       </div>
                                       {precomputeLogExpanded.has(rowKey) && run.clientDetail?.length > 0 && (
                                         <div style={{ marginTop: "4px", paddingTop: "4px", borderTop: "1px dashed #eee", display: "flex", flexDirection: "column", gap: "2px" }}>
                                           {run.clientDetail.map((c, ci) => (
-                                            <div key={ci} style={{ fontSize: "9px", color: "#555", display: "flex", flexDirection: "column", gap: "1px" }}>
+                                            <div key={ci} style={{ fontSize: "var(--pma-text-2xs, 9px)", color: "#555", display: "flex", flexDirection: "column", gap: "1px" }}>
                                               <strong>{c.clientName}</strong>
                                               <span>{c.alertCount} a, {c.noActionCount} i, {c.proactiveCount || 0} p</span>
                                             </div>
@@ -873,11 +873,11 @@ export default function SettingsView({
 
                     {/* Alert Types */}
                     <div style={{ marginBottom: "20px", paddingTop: "18px", borderTop: "1px solid #f0f0f0" }}>
-                      <h3 style={{ margin: "0 0 6px", fontSize: "15px", fontWeight: "700", display: "flex", alignItems: "center", gap: "6px" }}>
+                      <h3 style={{ margin: "0 0 6px", fontSize: "var(--pma-text-lg, 15px)", fontWeight: "700", display: "flex", alignItems: "center", gap: "6px" }}>
                         <span>Alert types</span>
                         <HelpTooltip helpKey="system.alertTypes" isAdmin={effectiveIsAdmin} />
                       </h3>
-                      <p style={{ margin: "0 0 14px", fontSize: "12px", color: "#666" }}>
+                      <p style={{ margin: "0 0 14px", fontSize: "var(--pma-text-sm, 12px)", color: "#666" }}>
                         Every alert type the system can raise. Each one is detected, resolved, and cleared entirely on its own - nothing here is grouped, and resolving one alert never depends on or affects any other.
                       </p>
 
@@ -914,11 +914,11 @@ export default function SettingsView({
                         },
                       ].map((g, gi) => (
                         <div key={g.group} style={{ marginTop: gi > 0 ? "14px" : 0, paddingTop: gi > 0 ? "12px" : 0, borderTop: gi > 0 ? "1px solid #f5f5f5" : "none" }}>
-                          <div style={{ fontSize: "13px", fontWeight: "700", color: "#1a56db", marginBottom: "8px" }}>{g.group}</div>
+                          <div style={{ fontSize: "var(--pma-text-base, 13px)", fontWeight: "700", color: "#1a56db", marginBottom: "8px" }}>{g.group}</div>
                           {g.items.map((it, i) => (
                             <div key={it.key} style={{ display: "flex", alignItems: "center", gap: "10px", padding: "6px 0", borderTop: i > 0 ? "1px solid #f5f5f5" : "none" }}>
                               <span style={{
-                                fontSize: "10px", fontWeight: "700", textTransform: "uppercase", letterSpacing: "0.02em",
+                                fontSize: "var(--pma-text-2xs, 10px)", fontWeight: "700", textTransform: "uppercase", letterSpacing: "0.02em",
                                 padding: "2px 7px", borderRadius: "10px", height: "fit-content", whiteSpace: "nowrap",
                                 ...(it.kind === "actionable"
                                   ? { background: "#eef4ff", color: "#1d4ed8" }
@@ -926,13 +926,13 @@ export default function SettingsView({
                               }}>
                                 {it.kind === "actionable" ? "Actionable" : "Informational"}
                               </span>
-                              <div style={{ fontSize: "13px", color: "#1a1a1a", paddingTop: "1px", flex: 1 }}>{it.name}</div>
+                              <div style={{ fontSize: "var(--pma-text-base, 13px)", color: "#1a1a1a", paddingTop: "1px", flex: 1 }}>{it.name}</div>
                             </div>
                           ))}
                         </div>
                       ))}
 
-                      <div style={{ marginTop: "16px", paddingTop: "14px", borderTop: "1px solid #e8e8e8", fontSize: "11px", color: "#888", lineHeight: "1.6" }}>
+                      <div style={{ marginTop: "16px", paddingTop: "14px", borderTop: "1px solid #e8e8e8", fontSize: "var(--pma-text-xs, 11px)", color: "#888", lineHeight: "1.6" }}>
                         <strong>Actionable</strong> - generates an individual alert with options to accept or ignore, shown in the main alert list.{" "}
                         <strong>Informational</strong> - an event worth knowing about; acknowledge it directly on the alert card, with no options to act on.
                       </div>
@@ -942,11 +942,11 @@ export default function SettingsView({
                     <div style={{ paddingTop: "18px", borderTop: "1px solid #f0f0f0" }}>
                       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: "14px" }}>
                         <div style={{ paddingRight: "16px" }}>
-                          <h3 style={{ margin: "0 0 6px", fontSize: "15px", fontWeight: "700", display: "flex", alignItems: "center", gap: "6px" }}>
+                          <h3 style={{ margin: "0 0 6px", fontSize: "var(--pma-text-lg, 15px)", fontWeight: "700", display: "flex", alignItems: "center", gap: "6px" }}>
                             <span>Proactive checks</span>
                             <HelpTooltip helpKey="system.proactiveChecks" isAdmin={effectiveIsAdmin} />
                           </h3>
-                          <p style={{ margin: 0, fontSize: "12px", color: "#666" }}>
+                          <p style={{ margin: 0, fontSize: "var(--pma-text-sm, 12px)", color: "#666" }}>
                             These checks run whenever the proactive category is due (see the frequency setting above), across every client, and surface as alerts on the Home screen when something needs attention.
                           </p>
                         </div>
@@ -959,7 +959,7 @@ export default function SettingsView({
                             } catch (e) {
                               toast.error(e.message || "Failed to run checks", { id: "settings-proactive" });
                             }
-                          }} style={{ background: "#f0f0f0", color: "#1a1a1a", border: "1px solid #ddd", padding: "6px 12px", borderRadius: "6px", fontSize: "12px", cursor: isLoading ? "default" : "pointer", whiteSpace: "nowrap" }}>
+                          }} style={{ background: "#f0f0f0", color: "#1a1a1a", border: "1px solid #ddd", padding: "6px 12px", borderRadius: "6px", fontSize: "var(--pma-text-sm, 12px)", cursor: isLoading ? "default" : "pointer", whiteSpace: "nowrap" }}>
                             {isLoading ? <><Spinner size={12} />Running...</> : "Run checks now"}
                           </button>
                         </div>
@@ -985,10 +985,10 @@ export default function SettingsView({
                         { name: "Unmapped P&L category quarantined", detail: "Flags newly detected nominal accounts in the P&L that are temporarily quarantined from Outgoings, allowing you to classify and map them with one click." },
                       ].map((c, i) => (
                         <div key={c.name} style={{ display: "flex", gap: "10px", padding: "8px 0", borderTop: i > 0 ? "1px solid #f0f0f0" : "none" }}>
-                          <span style={{ color: "#16a34a", fontSize: "14px", lineHeight: "20px" }}>✓</span>
+                          <span style={{ color: "#16a34a", fontSize: "var(--pma-text-md, 14px)", lineHeight: "20px" }}>✓</span>
                           <div>
-                            <div style={{ fontSize: "13px", fontWeight: "600", color: "#1a1a1a" }}>{c.name}</div>
-                            <div style={{ fontSize: "12px", color: "#777", marginTop: "2px" }}>{c.detail}</div>
+                            <div style={{ fontSize: "var(--pma-text-base, 13px)", fontWeight: "600", color: "#1a1a1a" }}>{c.name}</div>
+                            <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#777", marginTop: "2px" }}>{c.detail}</div>
                           </div>
                         </div>
                       ))}
@@ -1000,7 +1000,7 @@ export default function SettingsView({
 
                   {/* Claude API Usage */}
                   <div style={{ background: "#fff", borderRadius: "10px", border: "1px solid #e0e0e0", padding: "16px 20px", marginBottom: "20px" }}>
-                    <h3 style={{ margin: "0 0 14px", fontSize: "15px", fontWeight: "700" }}>Claude API usage</h3>
+                    <h3 style={{ margin: "0 0 14px", fontSize: "var(--pma-text-lg, 15px)", fontWeight: "700" }}>Claude API usage</h3>
                     <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(120px, 1fr))", gap: "12px" }}>
                       {[
                         { label: "This hour", calls: u?.thisHour?.calls ?? "–", cost: u?.thisHour?.cost ?? "–" },
@@ -1008,9 +1008,9 @@ export default function SettingsView({
                         { label: "This week", calls: u?.week?.calls ?? "–", cost: u?.week?.cost ?? "–" },
                       ].map(({ label, calls, cost }) => (
                         <div key={label} style={{ background: "#f8f9ff", borderRadius: "8px", padding: "12px 14px", border: "1px solid #e8eaf0" }}>
-                          <div style={{ fontSize: "11px", color: "#888", marginBottom: "4px" }}>{label}</div>
+                          <div style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#888", marginBottom: "4px" }}>{label}</div>
                           <div style={{ fontSize: "20px", fontWeight: "700", color: "#1a56db" }}>{calls}</div>
-                          <div style={{ fontSize: "12px", color: "#666", marginTop: "2px" }}>calls · ${cost}</div>
+                          <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#666", marginTop: "2px" }}>calls · ${cost}</div>
                         </div>
                       ))}
                     </div>
@@ -1018,7 +1018,7 @@ export default function SettingsView({
 
                   {/* Limits config */}
                   <div style={{ background: "#fff", borderRadius: "10px", border: "1px solid #e0e0e0", padding: "16px 20px", marginBottom: "20px" }}>
-                    <h3 style={{ margin: "0 0 14px", fontSize: "15px", fontWeight: "700", display: "flex", alignItems: "center", gap: "6px" }}>
+                    <h3 style={{ margin: "0 0 14px", fontSize: "var(--pma-text-lg, 15px)", fontWeight: "700", display: "flex", alignItems: "center", gap: "6px" }}>
                       <span>Usage limits (precompute only)</span>
                       <HelpTooltip helpKey="system.claudeUsageLimits" isAdmin={effectiveIsAdmin} />
                     </h3>
@@ -1029,21 +1029,21 @@ export default function SettingsView({
                         { label: "Anomaly threshold", val: settingsEditAnomaly, set: setSettingsEditAnomaly, hint: "If a client has ≥ this many invoice/expense alerts, skip ALL precompute Claude calls for that client" },
                       ].map(({ label, val, set, hint }) => (
                         <div key={label}>
-                          <label style={{ fontSize: "12px", color: "#666", display: "block", marginBottom: "4px", fontWeight: "600" }}>{label}</label>
+                          <label style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#666", display: "block", marginBottom: "4px", fontWeight: "600" }}>{label}</label>
                           <input type="number" value={val} min={1} max={500}
                             onChange={e => set(parseInt(e.target.value) || 1)}
                             style={{ width: "100%", padding: "8px 10px", border: "1px solid #ddd", borderRadius: "6px", fontSize: "15px", boxSizing: "border-box" }} />
-                          <div style={{ fontSize: "10px", color: "#999", marginTop: "4px" }}>{hint}</div>
+                          <div style={{ fontSize: "var(--pma-text-2xs, 10px)", color: "#999", marginTop: "4px" }}>{hint}</div>
                         </div>
                       ))}
                     </div>
                     <div style={{ display: "flex", gap: "10px", alignItems: "center" }}>
                       <button onClick={saveSettings} disabled={settingsSaving}
-                        style={{ padding: "8px 20px", background: settingsSaving ? "#ccc" : "#0066cc", color: "#fff", border: "none", borderRadius: "6px", cursor: settingsSaving ? "default" : "pointer", fontSize: "13px", fontWeight: "600" }}>
+                        style={{ padding: "8px 20px", background: settingsSaving ? "#ccc" : "#0066cc", color: "#fff", border: "none", borderRadius: "6px", cursor: settingsSaving ? "default" : "pointer", fontSize: "var(--pma-text-base, 13px)", fontWeight: "600" }}>
                         {settingsSaving ? "Saving..." : "Save changes"}
                       </button>
                     </div>
-                    <div style={{ marginTop: "12px", fontSize: "12px", color: "#888" }}>
+                    <div style={{ marginTop: "12px", fontSize: "var(--pma-text-sm, 12px)", color: "#888" }}>
                       Note: limits apply to automated precompute only. On-demand analysis (clicking an alert) is always unrestricted.
                     </div>
                   </div>
@@ -1051,13 +1051,13 @@ export default function SettingsView({
                   {/* Recent call log */}
                   <div style={{ background: "#fff", borderRadius: "10px", border: "1px solid #e0e0e0", padding: "16px 20px", marginBottom: "20px" }}>
                     <details>
-                      <summary style={{ fontSize: "15px", fontWeight: "700", cursor: "pointer", userSelect: "none" }}>Recent Claude API calls (last 50)</summary>
+                      <summary style={{ fontSize: "var(--pma-text-lg, 15px)", fontWeight: "700", cursor: "pointer", userSelect: "none" }}>Recent Claude API calls (last 50)</summary>
                       <div style={{ marginTop: "14px" }}>
                         {rows.length === 0 ? (
-                          <div style={{ color: "#999", fontSize: "13px" }}>No calls recorded yet</div>
+                          <div style={{ color: "#999", fontSize: "var(--pma-text-base, 13px)" }}>No calls recorded yet</div>
                         ) : (
                           <div style={{ overflowX: "auto" }}>
-                            <table style={{ borderCollapse: "collapse", width: "100%", fontSize: "12px" }}>
+                            <table style={{ borderCollapse: "collapse", width: "100%", fontSize: "var(--pma-text-xs, 12px)" }}>
                               <thead>
                                 <tr style={{ borderBottom: "2px solid #e0e0e0" }}>
                                   {["Time", "Source", "Client", "Alert type", "Tokens", "Cost (USD)"].map(h => (
@@ -1090,12 +1090,12 @@ export default function SettingsView({
                       <div>
                         <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
                           
-                          <h3 style={{ margin: 0, fontSize: "15px", fontWeight: "700", display: "inline-flex", alignItems: "center", gap: "6px" }}>
+                          <h3 style={{ margin: 0, fontSize: "var(--pma-text-lg, 15px)", fontWeight: "700", display: "inline-flex", alignItems: "center", gap: "6px" }}>
                             <span>Platform access & security log</span>
                             <HelpTooltip helpKey="system.securityLog" isAdmin={effectiveIsAdmin} />
                           </h3>
                         </div>
-                        <p style={{ margin: "4px 0 0", fontSize: "12px", color: "#666" }}>
+                        <p style={{ margin: "4px 0 0", fontSize: "var(--pma-text-sm, 12px)", color: "#666" }}>
                           Global authentication activity, login requests, verification outcomes, and cross-client portal access.
                         </p>
                       </div>
@@ -1111,7 +1111,7 @@ export default function SettingsView({
                           color: "#0066cc",
                           border: "1px solid #d0e0ff",
                           borderRadius: "6px",
-                          fontSize: "12px",
+                          fontSize: "var(--pma-text-sm, 12px)",
                           fontWeight: "600",
                           cursor: securityLogsLoading ? "wait" : "pointer",
                           transition: "all 0.15s ease"
@@ -1156,8 +1156,8 @@ export default function SettingsView({
                               { label: "Failed / blocked", count: blocked, color: blocked > 0 ? "#991b1b" : "#666", bg: blocked > 0 ? "#fef2f2" : "#f9fafb", border: blocked > 0 ? "#fecaca" : "#e5e7eb" }
                             ].map(k => (
                               <div key={k.label} style={{ background: k.bg, borderRadius: "8px", padding: "8px 12px", border: `1px solid ${k.border}` }}>
-                                <div style={{ fontSize: "11px", color: "#666", marginBottom: "1px" }}>{k.label}</div>
-                                <div style={{ fontSize: "18px", fontWeight: "700", color: k.color, lineHeight: 1.15 }}>{securityLogsLoading ? "–" : k.count}</div>
+                                <div style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#666", marginBottom: "1px" }}>{k.label}</div>
+                                <div style={{ fontSize: "var(--pma-text-xl, 18px)", fontWeight: "700", color: k.color, lineHeight: 1.15 }}>{securityLogsLoading ? "–" : k.count}</div>
                               </div>
                             ))}
                           </div>
@@ -1180,7 +1180,7 @@ export default function SettingsView({
                                     border: securityFilter === f.key ? "1px solid #1a56db" : "1px solid #d1d5db",
                                     background: securityFilter === f.key ? "#1a56db" : "#fff",
                                     color: securityFilter === f.key ? "#fff" : "#4b5563",
-                                    fontSize: "12px",
+                                    fontSize: "var(--pma-text-sm, 12px)",
                                     fontWeight: securityFilter === f.key ? "600" : "500",
                                     cursor: "pointer",
                                     transition: "all 0.1s ease"
@@ -1203,7 +1203,7 @@ export default function SettingsView({
                                   padding: "6px 12px",
                                   borderRadius: "6px",
                                   border: "1px solid #d1d5db",
-                                  fontSize: "12px",
+                                  fontSize: "var(--pma-text-sm, 12px)",
                                   boxSizing: "border-box"
                                 }}
                               />
@@ -1212,7 +1212,7 @@ export default function SettingsView({
 
                           {securityLogsLoading && securityLogs.length === 0 ? (
                             <div style={{ overflowX: "auto", border: "1px solid #e5e7eb", borderRadius: "8px" }}>
-                              <table style={{ borderCollapse: "collapse", width: "100%", fontSize: "12px", textAlign: "left" }}>
+                              <table style={{ borderCollapse: "collapse", width: "100%", fontSize: "var(--pma-text-xs, 12px)", textAlign: "left" }}>
                                 <thead>
                                   <tr style={{ background: "#f9fafb", borderBottom: "1px solid #e5e7eb" }}>
                                     {["Time", "Status", "User", "Client / Scope", "IP / Method", "Details"].map(h => (
@@ -1235,14 +1235,14 @@ export default function SettingsView({
                               </table>
                             </div>
                           ) : filtered.length === 0 ? (
-                            <div style={{ padding: "24px", textAlign: "center", background: "#f9fafb", borderRadius: "8px", border: "1px dashed #d1d5db", color: "#6b7280", fontSize: "13px" }}>
+                            <div style={{ padding: "24px", textAlign: "center", background: "#f9fafb", borderRadius: "8px", border: "1px dashed #d1d5db", color: "#6b7280", fontSize: "var(--pma-text-base, 13px)" }}>
                               {securitySearch.trim() || securityFilter !== "all"
                                 ? "No security events match the active filters."
                                 : "No security or authentication events recorded yet."}
                             </div>
                           ) : (
                             <div style={{ overflowX: "auto", border: "1px solid #e5e7eb", borderRadius: "8px" }}>
-                              <table style={{ borderCollapse: "collapse", width: "100%", fontSize: "12px", textAlign: "left" }}>
+                              <table style={{ borderCollapse: "collapse", width: "100%", fontSize: "var(--pma-text-xs, 12px)", textAlign: "left" }}>
                                 <thead>
                                   <tr style={{ background: "#f9fafb", borderBottom: "1px solid #e5e7eb" }}>
                                     {["Time", "Status", "User", "Client / Scope", "IP / Method", "Details"].map(h => (
@@ -1263,7 +1263,7 @@ export default function SettingsView({
                                             background: i % 2 === 0 ? "#fff" : "#fafafa"
                                           }}
                                         >
-                                          <td style={{ padding: "8px 12px", whiteSpace: "nowrap", color: "#6b7280", fontSize: "11px" }}>
+                                          <td style={{ padding: "8px 12px", whiteSpace: "nowrap", color: "#6b7280", fontSize: "var(--pma-text-xs, 11px)" }}>
                                             {r.timestamp}
                                           </td>
                                           <td style={{ padding: "8px 12px", whiteSpace: "nowrap" }}>
@@ -1276,7 +1276,7 @@ export default function SettingsView({
                                               background: badge.bg,
                                               color: badge.color,
                                               border: `1px solid ${badge.border}`,
-                                              fontSize: "11px",
+                                              fontSize: "var(--pma-text-xs, 11px)",
                                               fontWeight: "600"
                                             }}>
                                               {badge.label}
@@ -1293,18 +1293,18 @@ export default function SettingsView({
                                               background: isSystemScope ? "#f3e8ff" : "#eff6ff",
                                               color: isSystemScope ? "#6b21a8" : "#1e40af",
                                               border: `1px solid ${isSystemScope ? "#e9d5ff" : "#dbeafe"}`,
-                                              fontSize: "11px",
+                                              fontSize: "var(--pma-text-xs, 11px)",
                                               fontWeight: "500"
                                             }}>
                                               {r.client || "System"}
                                             </span>
                                           </td>
-                                          <td style={{ padding: "8px 12px", color: "#6b7280", whiteSpace: "nowrap", fontSize: "11px" }}>
+                                          <td style={{ padding: "8px 12px", color: "#6b7280", whiteSpace: "nowrap", fontSize: "var(--pma-text-xs, 11px)" }}>
                                             {r.ip !== "-" ? r.ip : ""} {r.provider !== "-" ? `(${r.provider})` : ""}
                                           </td>
                                           <td style={{ padding: "8px 12px", color: "#374151" }}>
                                             <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px" }}>
-                                              <span style={{ fontSize: "12px" }}>{r.summary}</span>
+                                              <span style={{ fontSize: "var(--pma-text-sm, 12px)" }}>{r.summary}</span>
                                               {r.details && Object.keys(r.details).length > 0 && (
                                                 <button
                                                   onClick={() => setExpandedLogId(isExpanded ? null : r.id)}
@@ -1313,7 +1313,7 @@ export default function SettingsView({
                                                     border: "none",
                                                     color: "#0066cc",
                                                     cursor: "pointer",
-                                                    fontSize: "11px",
+                                                    fontSize: "var(--pma-text-xs, 11px)",
                                                     padding: "2px 6px",
                                                     whiteSpace: "nowrap"
                                                   }}
@@ -1333,7 +1333,7 @@ export default function SettingsView({
                                                 background: "#1f2937",
                                                 color: "#f3f4f6",
                                                 borderRadius: "6px",
-                                                fontSize: "11px",
+                                                fontSize: "var(--pma-text-xs, 11px)",
                                                 overflowX: "auto",
                                                 fontFamily: "monospace"
                                               }}>
@@ -1379,7 +1379,7 @@ export default function SettingsView({
             flex: 1 1 0 !important;
             text-align: center !important;
             padding: 7px 8px !important;
-            font-size: 12px !important;
+            font-size: var(--pma-text-sm, 12px) !important;
             justify-content: center !important;
           }
           .pma-settings-mode-label-full {

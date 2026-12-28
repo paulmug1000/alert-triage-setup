@@ -28,7 +28,7 @@ export default function ProactiveFinancialComparisonTable({ alertType, rows = []
         alignSelf: "flex-start",
       }}
     >
-      <table style={{ width: "auto", borderCollapse: "collapse", fontSize: "11.5px", fontVariantNumeric: "tabular-nums" }}>
+      <table style={{ width: "auto", borderCollapse: "collapse", fontSize: "var(--pma-text-xs, 11.5px)", fontVariantNumeric: "tabular-nums" }}>
         <thead>
           <tr style={{ backgroundColor: "#f8fafc", borderBottom: "1px solid #e2e8f0", color: "#475569", textAlign: "left" }}>
             <th style={{ padding: "5px 12px", fontWeight: "700", whiteSpace: "nowrap" }}>Category</th>
@@ -57,7 +57,7 @@ export default function ProactiveFinancialComparisonTable({ alertType, rows = []
                 <td style={{ padding: "5px 12px", textAlign: "right", color: "#0f172a", whiteSpace: "nowrap", verticalAlign: "top" }}>
                   <div>{fmtGbp(row.actuals)}</div>
                   {row.actualsNote && (
-                    <div style={{ fontSize: "10.5px", fontWeight: "500", color: "#b45309", marginTop: "2px", whiteSpace: "nowrap" }}>
+                    <div style={{ fontSize: "var(--pma-text-2xs, 10.5px)", fontWeight: "500", color: "#b45309", marginTop: "2px", whiteSpace: "nowrap" }}>
                       {row.actualsNote}
                     </div>
                   )}

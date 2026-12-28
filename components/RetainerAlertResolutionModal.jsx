@@ -211,7 +211,7 @@ export default function RetainerAlertResolutionModal({
     >
       <div style={{ background: "#fff", borderRadius: "12px", padding: "24px", width: "min(92vw, 480px)", maxHeight: "88vh", overflowY: "auto", boxShadow: "0 20px 60px rgba(0,0,0,0.3)" }}>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "16px" }}>
-          <h3 style={{ margin: 0, fontSize: "15px", fontWeight: "700" }}>
+          <h3 style={{ margin: 0, fontSize: "var(--pma-text-lg, 15px)", fontWeight: "700" }}>
             {resolutionType === "end" ? "End retainer" : "Change retainer amount"} - {alertMeta?.endClientName}
           </h3>
           {!applying && <button onClick={close} style={{ background: "none", border: "none", fontSize: "22px", cursor: "pointer", color: "#999" }}>×</button>}
@@ -220,28 +220,28 @@ export default function RetainerAlertResolutionModal({
         {(loading || applying) ? (
           <div style={{ padding: "30px 10px", display: "flex", flexDirection: "column", alignItems: "center", gap: "14px", textAlign: "center" }}>
             <Spinner size={32} color="#7c3aed" />
-            <div style={{ fontSize: "14px", color: "#5b21b6", fontWeight: "600" }}>
+            <div style={{ fontSize: "var(--pma-text-md, 14px)", color: "#5b21b6", fontWeight: "600" }}>
               {applying ? "Applying the change - this can take a little while..." : "Working out what this change would do..."}
             </div>
-            {applying && <div style={{ fontSize: "12px", color: "#999" }}>Please don&apos;t close this window until it&apos;s done.</div>}
+            {applying && <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#999" }}>Please don&apos;t close this window until it&apos;s done.</div>}
           </div>
         ) : error && !preview ? (
           <div>
-            <div style={{ fontSize: "13px", color: "#d32f2f", background: "#fff5f5", padding: "12px", borderRadius: "6px", marginBottom: "16px" }}>
+            <div style={{ fontSize: "var(--pma-text-base, 13px)", color: "#d32f2f", background: "#fff5f5", padding: "12px", borderRadius: "6px", marginBottom: "16px" }}>
               {error}
             </div>
             <div style={{ display: "flex", gap: "8px", justifyContent: "flex-end" }}>
               <button
                 type="button"
                 onClick={close}
-                style={{ padding: "8px 16px", background: "#f5f5f5", border: "1px solid #ddd", borderRadius: "6px", cursor: "pointer", fontSize: "13px" }}
+                style={{ padding: "8px 16px", background: "#f5f5f5", border: "1px solid #ddd", borderRadius: "6px", cursor: "pointer", fontSize: "var(--pma-text-base, 13px)" }}
               >
                 Close
               </button>
               <button
                 type="button"
                 onClick={() => setRetryKey(k => k + 1)}
-                style={{ padding: "8px 16px", background: "#7c3aed", color: "#fff", border: "none", borderRadius: "6px", cursor: "pointer", fontSize: "13px", fontWeight: "600" }}
+                style={{ padding: "8px 16px", background: "#7c3aed", color: "#fff", border: "none", borderRadius: "6px", cursor: "pointer", fontSize: "var(--pma-text-base, 13px)", fontWeight: "600" }}
               >
                 Try again
               </button>
@@ -249,7 +249,7 @@ export default function RetainerAlertResolutionModal({
           </div>
         ) : preview && (
           <>
-            <div style={{ fontSize: "13px", color: "#333", marginBottom: "16px" }}>
+            <div style={{ fontSize: "var(--pma-text-base, 13px)", color: "#333", marginBottom: "16px" }}>
               <div><strong>Job:</strong> {alertMeta?.jobName}</div>
               {resolutionType === "end" ? (
                 <>
@@ -273,14 +273,14 @@ export default function RetainerAlertResolutionModal({
               )}
             </div>
 
-            {error && <div style={{ fontSize: "12px", color: "#d32f2f", background: "#fff5f5", padding: "8px", borderRadius: "4px", marginBottom: "12px" }}>{error}</div>}
+            {error && <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#d32f2f", background: "#fff5f5", padding: "8px", borderRadius: "4px", marginBottom: "12px" }}>{error}</div>}
 
             <div style={{ display: "flex", gap: "8px", justifyContent: "flex-end" }}>
               <button
                 type="button"
                 onClick={close}
                 disabled={applying}
-                style={{ padding: "8px 16px", background: "#f5f5f5", border: "1px solid #ddd", borderRadius: "6px", cursor: "pointer", fontSize: "13px" }}
+                style={{ padding: "8px 16px", background: "#f5f5f5", border: "1px solid #ddd", borderRadius: "6px", cursor: "pointer", fontSize: "var(--pma-text-base, 13px)" }}
               >
                 Cancel
               </button>
@@ -288,7 +288,7 @@ export default function RetainerAlertResolutionModal({
                 type="button"
                 onClick={handleConfirm}
                 disabled={applying}
-                style={{ padding: "8px 22px", background: resolutionType === "end" ? "#dc2626" : "#7c3aed", color: "#fff", border: "none", borderRadius: "6px", cursor: "pointer", fontSize: "13px", fontWeight: "600" }}
+                style={{ padding: "8px 22px", background: resolutionType === "end" ? "#dc2626" : "#7c3aed", color: "#fff", border: "none", borderRadius: "6px", cursor: "pointer", fontSize: "var(--pma-text-base, 13px)", fontWeight: "600" }}
               >
                 Confirm {resolutionType === "end" ? "end retainer" : "change amount"}
               </button>

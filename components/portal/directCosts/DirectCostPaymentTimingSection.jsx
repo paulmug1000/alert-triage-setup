@@ -172,12 +172,12 @@ export default function DirectCostPaymentTimingSection({
         }}
       >
         <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "8px" }}>
-          <span style={{ fontSize: "12px", fontWeight: 600, color: "#0f172a" }}>
+          <span style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 600, color: "#0f172a" }}>
             Expected payment date
           </span>
           <span
             style={{
-              fontSize: "11px",
+              fontSize: "var(--pma-text-xs, 11px)",
               fontWeight: 600,
               padding: "2px 7px",
               borderRadius: "999px",
@@ -188,7 +188,7 @@ export default function DirectCostPaymentTimingSection({
             {isLapsed ? "Missed plan" : sourceLabel}
           </span>
           {effTermsDueDate && (
-            <span style={{ fontSize: "11.5px", color: "#64748b" }}>
+            <span style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#64748b" }}>
               Terms due: {effTermsDueDate}
             </span>
           )}
@@ -203,7 +203,7 @@ export default function DirectCostPaymentTimingSection({
               color: "#0f172a",
               borderRadius: "6px",
               padding: "3px 9px",
-              fontSize: "12px",
+              fontSize: "var(--pma-text-sm, 12px)",
               fontWeight: 500,
               cursor: "pointer",
             }}
@@ -214,7 +214,7 @@ export default function DirectCostPaymentTimingSection({
       </div>
 
       {hasOverride && !expanded && (
-        <div style={{ marginTop: "6px", fontSize: "12px", color: "#475569" }}>
+        <div style={{ marginTop: "6px", fontSize: "var(--pma-text-sm, 12px)", color: "#475569" }}>
           Planned date: <strong>{effOverridePaymentDate}</strong>
           {effOverrideNote ? ` — ${effOverrideNote}` : ""}
         </div>
@@ -223,13 +223,13 @@ export default function DirectCostPaymentTimingSection({
       {expanded && (
         <div style={{ marginTop: "10px", display: "flex", flexDirection: "column", gap: "8px" }}>
           <div style={{ display: "flex", flexWrap: "wrap", gap: "8px", alignItems: "center" }}>
-            <label style={{ fontSize: "12px", color: "#475569", display: "flex", flexDirection: "column", gap: "3px" }}>
+            <label style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#475569", display: "flex", flexDirection: "column", gap: "3px" }}>
               Custom payment date
               <DateInput
                 value={draftDate}
                 onChange={(val) => setDraftDate(val)}
                 style={{
-                  fontSize: "12.5px",
+                  fontSize: "var(--pma-text-sm, 12.5px)",
                   padding: "5px 8px",
                   borderRadius: "6px",
                   border: "1px solid #cbd5e1",
@@ -237,7 +237,7 @@ export default function DirectCostPaymentTimingSection({
                 }}
               />
             </label>
-            <label style={{ fontSize: "12px", color: "#475569", flex: "1 1 200px", display: "flex", flexDirection: "column", gap: "3px" }}>
+            <label style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#475569", flex: "1 1 200px", display: "flex", flexDirection: "column", gap: "3px" }}>
               Note (optional)
               <input
                 type="text"
@@ -246,7 +246,7 @@ export default function DirectCostPaymentTimingSection({
                 onChange={(e) => setDraftNote(e.target.value)}
                 placeholder="e.g. Agreed in Friday payment run"
                 style={{
-                  fontSize: "12.5px",
+                  fontSize: "var(--pma-text-sm, 12.5px)",
                   padding: "5px 8px",
                   borderRadius: "6px",
                   border: "1px solid #cbd5e1",
@@ -257,7 +257,7 @@ export default function DirectCostPaymentTimingSection({
           </div>
 
           {errorMsg && (
-            <div style={{ fontSize: "12px", color: "#b91c1c" }}>{errorMsg}</div>
+            <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#b91c1c" }}>{errorMsg}</div>
           )}
 
           <div style={{ display: "flex", flexWrap: "wrap", gap: "8px", alignItems: "center" }}>
@@ -271,7 +271,7 @@ export default function DirectCostPaymentTimingSection({
                 color: "#ffffff",
                 borderRadius: "6px",
                 padding: "5px 12px",
-                fontSize: "12px",
+                fontSize: "var(--pma-text-sm, 12px)",
                 fontWeight: 600,
                 cursor: busy ? "not-allowed" : "pointer",
                 display: "inline-flex",
@@ -293,7 +293,7 @@ export default function DirectCostPaymentTimingSection({
                   color: "#475569",
                   borderRadius: "6px",
                   padding: "5px 12px",
-                  fontSize: "12px",
+                  fontSize: "var(--pma-text-sm, 12px)",
                   fontWeight: 500,
                   cursor: busy ? "not-allowed" : "pointer",
                 }}

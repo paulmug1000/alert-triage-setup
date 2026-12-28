@@ -120,12 +120,12 @@ export default function SalaryCellBreakdownPopover({
         >
           <div style={{ minWidth: 0 }}>
             <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-              <h3 style={{ margin: 0, fontSize: "15.5px", fontWeight: 700, color: "#0f172a" }}>
+              <h3 style={{ margin: 0, fontSize: "var(--pma-text-lg, 15.5px)", fontWeight: 700, color: "#0f172a" }}>
                 {employeeAmount.name}
               </h3>
               <span
                 style={{
-                  fontSize: "10.5px",
+                  fontSize: "var(--pma-text-2xs, 10.5px)",
                   fontWeight: 700,
                   padding: "2px 8px",
                   borderRadius: "999px",
@@ -137,7 +137,7 @@ export default function SalaryCellBreakdownPopover({
                 {statusLabel}
               </span>
             </div>
-            <div style={{ marginTop: 3, fontSize: "12px", color: "#475569" }}>
+            <div style={{ marginTop: 3, fontSize: "var(--pma-text-sm, 12px)", color: "#475569" }}>
               {month.label}
               {roleLabel ? ` · ${roleLabel}` : ""}
               {` · Delivery ${delLabel}`}
@@ -151,7 +151,7 @@ export default function SalaryCellBreakdownPopover({
               background: "none",
               border: "none",
               color: "#64748b",
-              fontSize: "18px",
+              fontSize: "var(--pma-text-xl, 18px)",
               cursor: "pointer",
               lineHeight: 1,
               padding: "2px 4px",
@@ -166,17 +166,17 @@ export default function SalaryCellBreakdownPopover({
           {(employeeAmount.hasOneOffBonus || employeeAmount.hasTemporaryAdjustment || employeeAmount.hasCommission) && (
             <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
               {employeeAmount.hasOneOffBonus && (
-                <div style={{ padding: "7px 10px", borderRadius: "6px", background: "#ecfdf5", border: "1px solid #a7f3d0", fontSize: "12px", color: "#065f46" }}>
+                <div style={{ padding: "7px 10px", borderRadius: "6px", background: "#ecfdf5", border: "1px solid #a7f3d0", fontSize: "var(--pma-text-sm, 12px)", color: "#065f46" }}>
                   Includes one-off bonus: <strong>{employeeAmount.bonusFormatted || "Included"}</strong>
                 </div>
               )}
               {employeeAmount.hasCommission && (
-                <div style={{ padding: "7px 10px", borderRadius: "6px", background: "#eef2ff", border: "1px solid #c7d2fe", fontSize: "12px", color: "#3730a3" }}>
+                <div style={{ padding: "7px 10px", borderRadius: "6px", background: "#eef2ff", border: "1px solid #c7d2fe", fontSize: "var(--pma-text-sm, 12px)", color: "#3730a3" }}>
                   Includes commission{employeeAmount.commissionAmount ? `: ${fmt(parseSalaryNum(employeeAmount.commissionAmount))}` : ""}
                 </div>
               )}
               {employeeAmount.hasTemporaryAdjustment && (
-                <div style={{ padding: "7px 10px", borderRadius: "6px", background: "#fffbeb", border: "1px solid #fde68a", fontSize: "12px", color: "#92400e" }}>
+                <div style={{ padding: "7px 10px", borderRadius: "6px", background: "#fffbeb", border: "1px solid #fde68a", fontSize: "var(--pma-text-sm, 12px)", color: "#92400e" }}>
                   Temporary adjustment: <strong>{employeeAmount.temporaryAdjustmentSummary || "Active"}</strong>
                 </div>
               )}
@@ -185,10 +185,10 @@ export default function SalaryCellBreakdownPopover({
 
           {/* Employer P&L cost breakdown */}
           <div style={{ background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: "8px", padding: "12px 14px" }}>
-            <div style={{ fontSize: "11px", fontWeight: 700, color: "#475569", textTransform: "uppercase", letterSpacing: "0.04em", marginBottom: "8px" }}>
+            <div style={{ fontSize: "var(--pma-text-xs, 11px)", fontWeight: 700, color: "#475569", textTransform: "uppercase", letterSpacing: "0.04em", marginBottom: "8px" }}>
               Employer cost breakdown
             </div>
-            <div style={{ display: "flex", flexDirection: "column", gap: "6px", fontSize: "13px" }}>
+            <div style={{ display: "flex", flexDirection: "column", gap: "6px", fontSize: "var(--pma-text-base, 13px)" }}>
               <div style={{ display: "flex", justifyContent: "space-between", color: "#334155" }}>
                 <span>Gross salary</span>
                 <span style={{ fontWeight: 600 }}>{fmt(grossSalary)}</span>
@@ -201,17 +201,17 @@ export default function SalaryCellBreakdownPopover({
                 <span>Employer pension</span>
                 <span style={{ fontWeight: 600 }}>{fmt(erPension)}</span>
               </div>
-              <div style={{ display: "flex", justifyContent: "space-between", paddingTop: "8px", borderTop: "1px solid #cbd5e1", color: "#0047AB", fontWeight: 700, fontSize: "13.5px" }}>
+              <div style={{ display: "flex", justifyContent: "space-between", paddingTop: "8px", borderTop: "1px solid #cbd5e1", color: "#0047AB", fontWeight: 700, fontSize: "var(--pma-text-base, 13.5px)" }}>
                 <span>Total employer cost</span>
                 <span>{fmt(totalEmployerCost)}</span>
               </div>
               {delFrac > 0 && delFrac < 1 ? (
-                <div style={{ fontSize: "11.5px", color: "#64748b", display: "flex", justifyContent: "space-between" }}>
+                <div style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#64748b", display: "flex", justifyContent: "space-between" }}>
                   <span>Split ({delLabel} delivery / {Math.round((1 - delFrac) * 100)}% overhead)</span>
                   <span>{fmt(delCost)} / {fmt(nonDelCost)}</span>
                 </div>
               ) : (
-                <div style={{ fontSize: "11.5px", color: "#64748b" }}>
+                <div style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#64748b" }}>
                   Allocated to {delFrac > 0 ? "Delivery (Cost of sales)" : "Non-delivery (Overheads)"}
                 </div>
               )}
@@ -232,14 +232,14 @@ export default function SalaryCellBreakdownPopover({
                 display: "flex",
                 justifyContent: "space-between",
                 alignItems: "center",
-                fontSize: "12.5px",
+                fontSize: "var(--pma-text-sm, 12.5px)",
                 fontWeight: 700,
                 color: "#1e293b",
                 cursor: "pointer",
               }}
             >
               <span>Payroll &amp; HMRC breakdown</span>
-              <span style={{ fontSize: "11px", color: "#64748b" }}>
+              <span style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b" }}>
                 {showPayrollHmrc ? "Hide ▲" : "Show ▼"}
               </span>
             </button>
@@ -252,7 +252,7 @@ export default function SalaryCellBreakdownPopover({
                   display: "flex",
                   flexDirection: "column",
                   gap: "6px",
-                  fontSize: "12.5px",
+                  fontSize: "var(--pma-text-sm, 12.5px)",
                 }}
               >
                 <div style={{ display: "flex", justifyContent: "space-between", color: "#475569" }}>
@@ -313,7 +313,7 @@ export default function SalaryCellBreakdownPopover({
                     border: "1px solid #0047AB",
                     background: "#0047AB",
                     color: "#ffffff",
-                    fontSize: "12px",
+                    fontSize: "var(--pma-text-sm, 12px)",
                     fontWeight: 600,
                     cursor: "pointer",
                   }}
@@ -330,7 +330,7 @@ export default function SalaryCellBreakdownPopover({
                       border: "1px solid #cbd5e1",
                       background: "#ffffff",
                       color: "#1e293b",
-                      fontSize: "12px",
+                      fontSize: "var(--pma-text-sm, 12px)",
                       fontWeight: 600,
                       cursor: "pointer",
                     }}
@@ -348,7 +348,7 @@ export default function SalaryCellBreakdownPopover({
                       border: "1px solid #c7d2fe",
                       background: "#eef2ff",
                       color: "#3730a3",
-                      fontSize: "12px",
+                      fontSize: "var(--pma-text-sm, 12px)",
                       fontWeight: 600,
                       cursor: "pointer",
                     }}
@@ -368,7 +368,7 @@ export default function SalaryCellBreakdownPopover({
               border: "1px solid #cbd5e1",
               background: "#ffffff",
               color: "#475569",
-              fontSize: "12px",
+              fontSize: "var(--pma-text-sm, 12px)",
               fontWeight: 600,
               cursor: "pointer",
               marginLeft: "auto",

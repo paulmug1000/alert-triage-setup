@@ -556,7 +556,7 @@ export default function PmaQuickSumBar({ scopeRef, resetKey }) {
         borderRadius: "10px",
         boxShadow: "0 10px 28px -6px rgba(15, 23, 42, 0.45), 0 4px 12px rgba(15, 23, 42, 0.25)",
         fontFamily: "var(--font-pulse-sans)",
-        fontSize: "12.5px",
+        fontSize: "var(--pma-text-sm, 12.5px)",
         lineHeight: 1.2,
         maxWidth: "calc(100vw - 24px)",
         boxSizing: "border-box",
@@ -591,7 +591,7 @@ export default function PmaQuickSumBar({ scopeRef, resetKey }) {
 
       {/* Average */}
       <div style={{ display: "inline-flex", alignItems: "baseline", gap: "5px", whiteSpace: "nowrap" }}>
-        <span style={{ color: "#94a3b8", fontSize: "11.5px", fontWeight: 500 }}>Average</span>
+        <span style={{ color: "#94a3b8", fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: 500 }}>Average</span>
         <span style={{ color: "#e2e8f0", fontWeight: 700, fontVariantNumeric: "tabular-nums" }}>
           {summary.formattedAverage}
         </span>
@@ -601,12 +601,12 @@ export default function PmaQuickSumBar({ scopeRef, resetKey }) {
 
       {/* Sum */}
       <div style={{ display: "inline-flex", alignItems: "baseline", gap: "6px", whiteSpace: "nowrap" }}>
-        <span style={{ color: "#94a3b8", fontSize: "11.5px", fontWeight: 500 }}>Sum</span>
+        <span style={{ color: "#94a3b8", fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: 500 }}>Sum</span>
         <span
           style={{
             color: "#ffffff",
             fontWeight: 800,
-            fontSize: "14px",
+            fontSize: "var(--pma-text-md, 14px)",
             fontVariantNumeric: "tabular-nums",
           }}
         >
@@ -618,7 +618,7 @@ export default function PmaQuickSumBar({ scopeRef, resetKey }) {
       {notice && (
         <span
           style={{
-            fontSize: "11px",
+            fontSize: "var(--pma-text-xs, 11px)",
             fontWeight: 600,
             color: "#fcd34d",
             background: "rgba(245, 158, 11, 0.14)",
@@ -647,7 +647,7 @@ export default function PmaQuickSumBar({ scopeRef, resetKey }) {
             border: copied ? "1px solid #16a34a" : "1px solid #475569",
             background: copied ? "#15803d" : "#1e293b",
             color: "#ffffff",
-            fontSize: "11.5px",
+            fontSize: "var(--pma-text-xs, 11.5px)",
             fontWeight: 600,
             cursor: "pointer",
             whiteSpace: "nowrap",

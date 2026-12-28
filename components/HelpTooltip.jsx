@@ -283,7 +283,7 @@ export default function HelpTooltip({
               borderRadius: "10px",
               padding: "12px 14px",
               boxShadow: "0 14px 32px -8px rgba(15, 23, 42, 0.22), 0 4px 12px -2px rgba(15, 23, 42, 0.12)",
-              fontSize: "12.5px",
+              fontSize: "var(--pma-text-sm, 12.5px)",
               lineHeight: "1.5",
               textAlign: "left",
               fontWeight: 400,
@@ -296,7 +296,7 @@ export default function HelpTooltip({
             {resolvedTitle && (
               <div
                 style={{
-                  fontSize: "12.5px",
+                  fontSize: "var(--pma-text-sm, 12.5px)",
                   fontWeight: 700,
                   color: "#0F172A",
                   marginBottom: "4px",
@@ -311,7 +311,7 @@ export default function HelpTooltip({
             )}
 
             {resolvedDetails && (
-              <div style={{ color: "#475569", marginTop: "6px", fontSize: "12px", lineHeight: 1.5 }}>
+              <div style={{ color: "#475569", marginTop: "6px", fontSize: "var(--pma-text-sm, 12px)", lineHeight: 1.5 }}>
                 {resolvedDetails}
               </div>
             )}
@@ -328,7 +328,7 @@ export default function HelpTooltip({
                 }}
               >
                 {resolvedOptions.map((opt) => (
-                  <div key={opt.label} style={{ fontSize: "11.5px", color: "#334155", lineHeight: 1.45 }}>
+                  <div key={opt.label} style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#334155", lineHeight: 1.45 }}>
                     <strong style={{ color: "#0F172A" }}>{opt.label}:</strong> {opt.description}
                   </div>
                 ))}
@@ -357,7 +357,7 @@ export default function HelpTooltip({
                       border: "none",
                       padding: 0,
                       color: "#0047AB",
-                      fontSize: "12px",
+                      fontSize: "var(--pma-text-sm, 12px)",
                       fontWeight: 600,
                       cursor: "pointer",
                       fontFamily: "inherit",
@@ -383,7 +383,7 @@ export default function HelpTooltip({
                       border: "1px solid #CBD5E1",
                       borderRadius: "5px",
                       padding: "2px 7px",
-                      fontSize: "11px",
+                      fontSize: "var(--pma-text-xs, 11px)",
                       fontWeight: 600,
                       color: "#334155",
                       cursor: "pointer",
@@ -405,7 +405,7 @@ export default function HelpTooltip({
                   border: "1px solid #334155",
                   borderRadius: "7px",
                   padding: "8px 10px",
-                  fontSize: "11.5px",
+                  fontSize: "var(--pma-text-xs, 11.5px)",
                   lineHeight: 1.45,
                 }}
               >
@@ -423,7 +423,7 @@ export default function HelpTooltip({
                         style={{
                           display: "inline-block",
                           fontFamily: "monospace",
-                          fontSize: "10px",
+                          fontSize: "var(--pma-text-2xs, 10px)",
                           fontWeight: 600,
                           color: "#93C5FD",
                           background: "#1E293B",

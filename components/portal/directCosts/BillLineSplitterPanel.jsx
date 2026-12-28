@@ -195,7 +195,7 @@ export default function BillLineSplitterPanel({
             color: "#0f172a",
             borderRadius: "6px",
             padding: "5px 10px",
-            fontSize: "12px",
+            fontSize: "var(--pma-text-sm, 12px)",
             fontWeight: 500,
             cursor: "pointer",
           }}
@@ -212,20 +212,20 @@ export default function BillLineSplitterPanel({
           }}
         >
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", marginBottom: "8px" }}>
-            <div style={{ fontSize: "12.5px", fontWeight: 600, color: "#0f172a" }}>
+            <div style={{ fontSize: "var(--pma-text-sm, 12.5px)", fontWeight: 600, color: "#0f172a" }}>
               Split bill across targets
             </div>
             <button
               type="button"
               onClick={() => setOpen(false)}
-              style={{ border: "none", background: "none", color: "#64748b", fontSize: "12px", cursor: "pointer" }}
+              style={{ border: "none", background: "none", color: "#64748b", fontSize: "var(--pma-text-sm, 12px)", cursor: "pointer" }}
             >
               Close
             </button>
           </div>
 
           {loadingCtx ? (
-            <div style={{ padding: "12px 0", display: "flex", alignItems: "center", gap: "8px", fontSize: "12px", color: "#64748b" }}>
+            <div style={{ padding: "12px 0", display: "flex", alignItems: "center", gap: "8px", fontSize: "var(--pma-text-sm, 12px)", color: "#64748b" }}>
               <Spinner size={14} /> Loading available targets...
             </div>
           ) : (
@@ -247,7 +247,7 @@ export default function BillLineSplitterPanel({
                     <select
                       value={leg.targetDomain}
                       onChange={(e) => updateLeg(leg.localId, { targetDomain: e.target.value, jobUuid: "", outgoingItemUuid: "" })}
-                      style={{ fontSize: "12px", padding: "4px 6px", borderRadius: "5px", border: "1px solid #cbd5e1", background: "#fff" }}
+                      style={{ fontSize: "var(--pma-text-sm, 12px)", padding: "4px 6px", borderRadius: "5px", border: "1px solid #cbd5e1", background: "#fff" }}
                     >
                       <option value="job_expense">Confirmed job</option>
                       <option value="contractor_entry">Monthly contractor</option>
@@ -258,7 +258,7 @@ export default function BillLineSplitterPanel({
                       <select
                         value={leg.jobUuid}
                         onChange={(e) => updateLeg(leg.localId, { jobUuid: e.target.value })}
-                        style={{ fontSize: "12px", padding: "4px 6px", borderRadius: "5px", border: "1px solid #cbd5e1", background: "#fff", flex: "1 1 180px" }}
+                        style={{ fontSize: "var(--pma-text-sm, 12px)", padding: "4px 6px", borderRadius: "5px", border: "1px solid #cbd5e1", background: "#fff", flex: "1 1 180px" }}
                       >
                         <option value="">Select job...</option>
                         {confirmedJobs.map((j) => (
@@ -274,7 +274,7 @@ export default function BillLineSplitterPanel({
                         <select
                           value={leg.outgoingItemUuid}
                           onChange={(e) => updateLeg(leg.localId, { outgoingItemUuid: e.target.value })}
-                          style={{ fontSize: "12px", padding: "4px 6px", borderRadius: "5px", border: "1px solid #cbd5e1", background: "#fff", flex: "1 1 160px" }}
+                          style={{ fontSize: "var(--pma-text-sm, 12px)", padding: "4px 6px", borderRadius: "5px", border: "1px solid #cbd5e1", background: "#fff", flex: "1 1 160px" }}
                         >
                           <option value="">Select contractor...</option>
                           {contractors.map((c) => (
@@ -285,7 +285,7 @@ export default function BillLineSplitterPanel({
                           type="month"
                           value={leg.periodYm}
                           onChange={(e) => updateLeg(leg.localId, { periodYm: e.target.value })}
-                          style={{ fontSize: "12px", padding: "4px 6px", borderRadius: "5px", border: "1px solid #cbd5e1", background: "#fff" }}
+                          style={{ fontSize: "var(--pma-text-sm, 12px)", padding: "4px 6px", borderRadius: "5px", border: "1px solid #cbd5e1", background: "#fff" }}
                         />
                       </>
                     )}
@@ -295,7 +295,7 @@ export default function BillLineSplitterPanel({
                         <select
                           value={leg.outgoingItemUuid}
                           onChange={(e) => updateLeg(leg.localId, { outgoingItemUuid: e.target.value })}
-                          style={{ fontSize: "12px", padding: "4px 6px", borderRadius: "5px", border: "1px solid #cbd5e1", background: "#fff", flex: "1 1 160px" }}
+                          style={{ fontSize: "var(--pma-text-sm, 12px)", padding: "4px 6px", borderRadius: "5px", border: "1px solid #cbd5e1", background: "#fff", flex: "1 1 160px" }}
                         >
                           <option value="">Select category...</option>
                           {overheadCategories.map((c) => (
@@ -306,7 +306,7 @@ export default function BillLineSplitterPanel({
                           type="month"
                           value={leg.periodYm}
                           onChange={(e) => updateLeg(leg.localId, { periodYm: e.target.value })}
-                          style={{ fontSize: "12px", padding: "4px 6px", borderRadius: "5px", border: "1px solid #cbd5e1", background: "#fff" }}
+                          style={{ fontSize: "var(--pma-text-sm, 12px)", padding: "4px 6px", borderRadius: "5px", border: "1px solid #cbd5e1", background: "#fff" }}
                         />
                       </>
                     )}
@@ -317,13 +317,13 @@ export default function BillLineSplitterPanel({
                       value={leg.netAmount}
                       onChange={(e) => updateLeg(leg.localId, { netAmount: e.target.value })}
                       placeholder="Net amount"
-                      style={{ width: "100px", fontSize: "12px", padding: "4px 6px", borderRadius: "5px", border: "1px solid #cbd5e1", background: "#fff" }}
+                      style={{ width: "100px", fontSize: "var(--pma-text-sm, 12px)", padding: "4px 6px", borderRadius: "5px", border: "1px solid #cbd5e1", background: "#fff" }}
                     />
                     {legs.length > 1 && (
                       <button
                         type="button"
                         onClick={() => removeLeg(leg.localId)}
-                        style={{ border: "none", background: "none", color: "#dc2626", fontSize: "12px", cursor: "pointer" }}
+                        style={{ border: "none", background: "none", color: "#dc2626", fontSize: "var(--pma-text-sm, 12px)", cursor: "pointer" }}
                       >
                         Remove
                       </button>
@@ -334,16 +334,16 @@ export default function BillLineSplitterPanel({
                     value={leg.description}
                     onChange={(e) => updateLeg(leg.localId, { description: e.target.value })}
                     placeholder="Description (optional)"
-                    style={{ fontSize: "12px", padding: "4px 6px", borderRadius: "5px", border: "1px solid #e2e8f0", background: "#fff" }}
+                    style={{ fontSize: "var(--pma-text-sm, 12px)", padding: "4px 6px", borderRadius: "5px", border: "1px solid #e2e8f0", background: "#fff" }}
                   />
                 </div>
               ))}
 
-              <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "space-between", alignItems: "center", gap: "8px", fontSize: "12px" }}>
+              <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "space-between", alignItems: "center", gap: "8px", fontSize: "var(--pma-text-sm, 12px)" }}>
                 <button
                   type="button"
                   onClick={() => setLegs((prev) => [...prev, createEmptyLeg(Math.max(0, remainder), billVatApplicable)])}
-                  style={{ border: "1px dashed #94a3b8", background: "#fff", color: "#334155", borderRadius: "6px", padding: "4px 9px", fontSize: "12px", cursor: "pointer" }}
+                  style={{ border: "1px dashed #94a3b8", background: "#fff", color: "#334155", borderRadius: "6px", padding: "4px 9px", fontSize: "var(--pma-text-sm, 12px)", cursor: "pointer" }}
                 >
                   + Add leg
                 </button>
@@ -353,7 +353,7 @@ export default function BillLineSplitterPanel({
                 </span>
               </div>
 
-              <label style={{ fontSize: "11.5px", color: "#475569", display: "inline-flex", alignItems: "center", gap: "6px" }}>
+              <label style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#475569", display: "inline-flex", alignItems: "center", gap: "6px" }}>
                 <input
                   type="checkbox"
                   checked={replaceExisting}
@@ -362,7 +362,7 @@ export default function BillLineSplitterPanel({
                 Replace any existing allocations for this bill
               </label>
 
-              {errorMsg && <div style={{ fontSize: "12px", color: "#b91c1c" }}>{errorMsg}</div>}
+              {errorMsg && <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#b91c1c" }}>{errorMsg}</div>}
 
               <div style={{ display: "flex", gap: "8px", alignItems: "center" }}>
                 <button
@@ -375,7 +375,7 @@ export default function BillLineSplitterPanel({
                     color: "#ffffff",
                     borderRadius: "6px",
                     padding: "5px 12px",
-                    fontSize: "12px",
+                    fontSize: "var(--pma-text-sm, 12px)",
                     fontWeight: 600,
                     cursor: saving ? "not-allowed" : "pointer",
                     display: "inline-flex",

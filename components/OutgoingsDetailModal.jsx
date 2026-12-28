@@ -1555,7 +1555,7 @@ export default function OutgoingsDetailModal({
                 style={{
                   padding: "2px 8px",
                   borderRadius: "10px",
-                  fontSize: "11px",
+                  fontSize: "var(--pma-text-xs, 11px)",
                   fontWeight: "700",
                   background: "#fef3c7",
                   color: "#92400e",
@@ -1564,11 +1564,11 @@ export default function OutgoingsDetailModal({
               >
                 {isAdmin ? "Outgoings contractor" : "Contractor"}
               </span>
-              <h2 style={{ margin: 0, fontSize: "17px", fontWeight: "700", color: "#0f172a" }}>
+              <h2 style={{ margin: 0, fontSize: "var(--pma-text-xl, 17px)", fontWeight: "700", color: "#0f172a" }}>
                 {viewingBillDetails ? "Bill details" : contractorDisplayName}
               </h2>
             </div>
-            <div style={{ fontSize: "12px", color: "#64748b", marginTop: "3px", display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+            <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748b", marginTop: "3px", display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
               <span>
                 {isAdmin ? (
                   <>
@@ -1583,7 +1583,7 @@ export default function OutgoingsDetailModal({
                 )}
               </span>
               {loadingCellData && (
-                <span style={{ color: "#0284c7", fontSize: "11px", display: "inline-flex", alignItems: "center", gap: "4px" }}>
+                <span style={{ color: "#0284c7", fontSize: "var(--pma-text-xs, 11px)", display: "inline-flex", alignItems: "center", gap: "4px" }}>
                   <Spinner size={10} color="#0284c7" /> {isAdmin ? "Loading month context…" : "Loading expense details…"}
                 </span>
               )}
@@ -1600,7 +1600,7 @@ export default function OutgoingsDetailModal({
                   border: "1px solid #cbd5e1",
                   borderRadius: "6px",
                   padding: "6px 12px",
-                  fontSize: "12.5px",
+                  fontSize: "var(--pma-text-sm, 12.5px)",
                   fontWeight: "600",
                   color: "#334155",
                   cursor: "pointer"
@@ -1617,7 +1617,7 @@ export default function OutgoingsDetailModal({
                 border: "1px solid #e2e8f0",
                 borderRadius: "6px",
                 padding: "6px 14px",
-                fontSize: "13px",
+                fontSize: "var(--pma-text-base, 13px)",
                 fontWeight: "600",
                 color: "#475569",
                 cursor: "pointer"
@@ -1673,7 +1673,7 @@ export default function OutgoingsDetailModal({
                     justifyContent: "space-between",
                     gap: "10px",
                     flexWrap: "wrap",
-                    fontSize: "12px",
+                    fontSize: "var(--pma-text-sm, 12px)",
                     color: "#92400e",
                   }}
                 >
@@ -1688,7 +1688,7 @@ export default function OutgoingsDetailModal({
                         border: "1px solid #d97706",
                         background: "#ffffff",
                         color: "#92400e",
-                        fontSize: "11.5px",
+                        fontSize: "var(--pma-text-xs, 11.5px)",
                         fontWeight: "600",
                         cursor: "pointer",
                       }}
@@ -1704,7 +1704,7 @@ export default function OutgoingsDetailModal({
                         border: "1px solid #cbd5e1",
                         background: "#ffffff",
                         color: "#475569",
-                        fontSize: "11.5px",
+                        fontSize: "var(--pma-text-xs, 11.5px)",
                         fontWeight: "600",
                         cursor: "pointer",
                       }}
@@ -1746,13 +1746,13 @@ export default function OutgoingsDetailModal({
                         }}
                       >
                         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "6px" }}>
-                          <span style={{ fontSize: "12px", fontWeight: "700", color: isActiveM ? "#1d4ed8" : "#334155" }}>
+                          <span style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: "700", color: isActiveM ? "#1d4ed8" : "#334155" }}>
                             {m.label || formatIsoMonthShort(m.isoMonth)}
                           </span>
                           {isAlertedM && (
                             <span
                               style={{
-                                fontSize: "10px",
+                                fontSize: "var(--pma-text-2xs, 10px)",
                                 fontWeight: "700",
                                 padding: "1px 6px",
                                 borderRadius: "999px",
@@ -1765,10 +1765,10 @@ export default function OutgoingsDetailModal({
                             </span>
                           )}
                         </div>
-                        <div style={{ fontSize: "14px", fontWeight: "700", color: "#0f172a", marginTop: "3px" }}>
+                        <div style={{ fontSize: "var(--pma-text-md, 14px)", fontWeight: "700", color: "#0f172a", marginTop: "3px" }}>
                           {fmtMoney(mSum.headlineTotal, currencySymbol)}
                         </div>
-                        <div style={{ fontSize: "11px", color: "#64748b", marginTop: "1px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                        <div style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b", marginTop: "1px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
                           {mSum.shortBreakdown}
                         </div>
                       </button>
@@ -1790,7 +1790,7 @@ export default function OutgoingsDetailModal({
                     justifyContent: "space-between",
                     gap: "10px",
                     flexWrap: "wrap",
-                    fontSize: "12px",
+                    fontSize: "var(--pma-text-sm, 12px)",
                     color: isActiveMonthLocked ? "#92400e" : "#0369a1",
                   }}
                 >
@@ -1814,7 +1814,7 @@ export default function OutgoingsDetailModal({
                       border: isActiveMonthLocked ? "1px solid #fcd34d" : "1px solid #7dd3fc",
                       background: "#ffffff",
                       color: isActiveMonthLocked ? "#92400e" : "#0369a1",
-                      fontSize: "11.5px",
+                      fontSize: "var(--pma-text-xs, 11.5px)",
                       fontWeight: "600",
                       cursor: "pointer",
                     }}
@@ -1837,13 +1837,13 @@ export default function OutgoingsDetailModal({
                 }}
               >
                 <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px", flexWrap: "wrap" }}>
-                  <div style={{ fontSize: "11px", fontWeight: "700", textTransform: "uppercase", letterSpacing: "0.04em", color: "#64748b" }}>
+                  <div style={{ fontSize: "var(--pma-text-xs, 11px)", fontWeight: "700", textTransform: "uppercase", letterSpacing: "0.04em", color: "#64748b" }}>
                     Month summary · {activeMonthLabel}
                   </div>
                   {activeSummary.hasHeadlineMismatch && (
                     <span
                       style={{
-                        fontSize: "11px",
+                        fontSize: "var(--pma-text-xs, 11px)",
                         fontWeight: "600",
                         padding: "2px 8px",
                         borderRadius: "999px",
@@ -1859,35 +1859,35 @@ export default function OutgoingsDetailModal({
 
                 <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(120px, 1fr))", gap: "10px" }}>
                   <div>
-                    <div style={{ fontSize: "11px", color: "#64748b" }}>
+                    <div style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b" }}>
                       {isAdmin ? "Cell total" : "Month total"}
                     </div>
-                    <div style={{ fontSize: "15px", fontWeight: "700", color: "#0f172a" }}>
+                    <div style={{ fontSize: "var(--pma-text-lg, 15px)", fontWeight: "700", color: "#0f172a" }}>
                       {fmtMoney(activeSummary.headlineTotal, currencySymbol)}
                     </div>
                   </div>
                   <div>
-                    <div style={{ fontSize: "11px", color: "#64748b" }}>
+                    <div style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b" }}>
                       Received / paid ({activeSummary.receivedPaidCount})
                     </div>
-                    <div style={{ fontSize: "15px", fontWeight: "700", color: activeSummary.receivedPaidCount > 0 ? "#166534" : "#64748b" }}>
+                    <div style={{ fontSize: "var(--pma-text-lg, 15px)", fontWeight: "700", color: activeSummary.receivedPaidCount > 0 ? "#166534" : "#64748b" }}>
                       {fmtMoney(activeSummary.receivedPaidTotal, currencySymbol)}
                     </div>
                   </div>
                   <div>
-                    <div style={{ fontSize: "11px", color: "#64748b" }}>
+                    <div style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b" }}>
                       Placeholders / gaps ({activeSummary.placeholderGapCount})
                     </div>
-                    <div style={{ fontSize: "15px", fontWeight: "700", color: activeSummary.placeholderGapCount > 0 ? "#9a3412" : "#64748b" }}>
+                    <div style={{ fontSize: "var(--pma-text-lg, 15px)", fontWeight: "700", color: activeSummary.placeholderGapCount > 0 ? "#9a3412" : "#64748b" }}>
                       {fmtMoney(activeSummary.placeholderGapTotal, currencySymbol)}
                     </div>
                   </div>
                   {activeSummary.commissionCount > 0 && (
                     <div>
-                      <div style={{ fontSize: "11px", color: "#64748b" }}>
+                      <div style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b" }}>
                         Commissions ({activeSummary.commissionCount})
                       </div>
-                      <div style={{ fontSize: "15px", fontWeight: "700", color: "#3730a3" }}>
+                      <div style={{ fontSize: "var(--pma-text-lg, 15px)", fontWeight: "700", color: "#3730a3" }}>
                         {fmtMoney(activeSummary.commissionTotal, currencySymbol)}
                       </div>
                     </div>
@@ -1901,7 +1901,7 @@ export default function OutgoingsDetailModal({
                       borderRadius: "6px",
                       background: "#ffffff",
                       border: "1px solid #e2e8f0",
-                      fontSize: "12px",
+                      fontSize: "var(--pma-text-sm, 12px)",
                       color: "#334155",
                       lineHeight: "1.4",
                       whiteSpace: "pre-wrap",
@@ -1934,22 +1934,22 @@ export default function OutgoingsDetailModal({
                     flexWrap: "wrap",
                   }}
                 >
-                  <span style={{ fontSize: "12px", fontWeight: "700", color: "#1e293b" }}>
+                  <span style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: "700", color: "#1e293b" }}>
                     Entries in {activeMonthLabel} ({activeBlocks.length})
                   </span>
                   {canEditActiveMonth && activeBlocks.length > 1 && (
-                    <span style={{ fontSize: "11px", color: "#64748b" }}>
+                    <span style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b" }}>
                       Click an entry to select below
                     </span>
                   )}
                 </div>
 
                 {loadingCellData && activeBlocks.length === 0 ? (
-                  <div style={{ padding: "14px", fontSize: "12px", color: "#64748b", display: "flex", alignItems: "center", gap: "8px" }}>
+                  <div style={{ padding: "14px", fontSize: "var(--pma-text-sm, 12px)", color: "#64748b", display: "flex", alignItems: "center", gap: "8px" }}>
                     <Spinner size={12} color="#0284c7" /> Loading entries for {activeMonthLabel}…
                   </div>
                 ) : activeBlocks.length === 0 ? (
-                  <div style={{ padding: "14px", fontSize: "12.5px", color: "#64748b" }}>
+                  <div style={{ padding: "14px", fontSize: "var(--pma-text-sm, 12.5px)", color: "#64748b" }}>
                     No entries recorded in {activeMonthLabel} for {contractorDisplayName}.
                   </div>
                 ) : (
@@ -1980,7 +1980,7 @@ export default function OutgoingsDetailModal({
                             <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap", minWidth: 0 }}>
                               <span
                                 style={{
-                                  fontSize: "10.5px",
+                                  fontSize: "var(--pma-text-2xs, 10.5px)",
                                   fontWeight: "700",
                                   padding: "2px 7px",
                                   borderRadius: "999px",
@@ -1993,7 +1993,7 @@ export default function OutgoingsDetailModal({
                               {isAlertedRow && (
                                 <span
                                   style={{
-                                    fontSize: "10.5px",
+                                    fontSize: "var(--pma-text-2xs, 10.5px)",
                                     fontWeight: "700",
                                     padding: "2px 7px",
                                     borderRadius: "999px",
@@ -2006,13 +2006,13 @@ export default function OutgoingsDetailModal({
                                   Alerted entry
                                 </span>
                               )}
-                              <span style={{ fontSize: "13px", fontWeight: "600", color: "#0f172a" }}>
+                              <span style={{ fontSize: "var(--pma-text-base, 13px)", fontWeight: "600", color: "#0f172a" }}>
                                 {b?.description || (bMeta.isRealBill ? bMeta.appId : "Entry")}
                               </span>
                             </div>
 
                             <div style={{ display: "flex", alignItems: "center", gap: "8px", flexShrink: 0 }}>
-                              <span style={{ fontSize: "13.5px", fontWeight: "700", color: "#0f172a" }}>
+                              <span style={{ fontSize: "var(--pma-text-base, 13.5px)", fontWeight: "700", color: "#0f172a" }}>
                                 {fmtMoney(bAmt, currencySymbol)}
                               </span>
                               {bMeta.isRealBill && (
@@ -2037,7 +2037,7 @@ export default function OutgoingsDetailModal({
                                     border: "1px solid #93c5fd",
                                     background: "#ffffff",
                                     color: "#1d4ed8",
-                                    fontSize: "11px",
+                                    fontSize: "var(--pma-text-xs, 11px)",
                                     fontWeight: "600",
                                     cursor: "pointer",
                                     whiteSpace: "nowrap",
@@ -2049,7 +2049,7 @@ export default function OutgoingsDetailModal({
                             </div>
                           </div>
 
-                          <div style={{ display: "flex", alignItems: "center", gap: "12px", flexWrap: "wrap", fontSize: "11.5px", color: "#64748b" }}>
+                          <div style={{ display: "flex", alignItems: "center", gap: "12px", flexWrap: "wrap", fontSize: "var(--pma-text-xs, 11.5px)", color: "#64748b" }}>
                             {b?.recDate && <span>Received: {b.recDate}</span>}
                             {b?.payDate && <span>Pay date: {b.payDate}</span>}
                             {showAppId && (
@@ -2068,7 +2068,7 @@ export default function OutgoingsDetailModal({
                           padding: "9px 14px",
                           background: "#f8fafc",
                           borderTop: "1px solid #f1f5f9",
-                          fontSize: "12px",
+                          fontSize: "var(--pma-text-sm, 12px)",
                           color: "#64748b",
                         }}
                       >
@@ -2089,7 +2089,7 @@ export default function OutgoingsDetailModal({
                         border: "1px solid #fde68a",
                         borderRadius: "8px",
                         padding: "11px 14px",
-                        fontSize: "12.5px",
+                        fontSize: "var(--pma-text-sm, 12.5px)",
                         color: "#92400e",
                         lineHeight: "1.4",
                       }}
@@ -2117,7 +2117,7 @@ export default function OutgoingsDetailModal({
                         padding: "11px 14px"
                       }}
                     >
-                      <div style={{ fontSize: "12px", fontWeight: "700", color: "#0369a1", marginBottom: "6px" }}>
+                      <div style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: "700", color: "#0369a1", marginBottom: "6px" }}>
                         Date changes
                       </div>
                       <div style={{ display: "flex", flexWrap: "wrap", gap: "6px" }}>
@@ -2127,7 +2127,7 @@ export default function OutgoingsDetailModal({
                             style={{
                               padding: "3px 8px",
                               borderRadius: "4px",
-                              fontSize: "12px",
+                              fontSize: "var(--pma-text-sm, 12px)",
                               fontWeight: "600",
                               background: "#ffffff",
                               color: "#0369a1",
@@ -2152,12 +2152,12 @@ export default function OutgoingsDetailModal({
                   >
                     <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px", marginBottom: "12px", flexWrap: "wrap" }}>
                       <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-                        <span style={{ fontSize: "11px", fontWeight: "700", textTransform: "uppercase", letterSpacing: "0.04em", color: "#64748b" }}>
+                        <span style={{ fontSize: "var(--pma-text-xs, 11px)", fontWeight: "700", textTransform: "uppercase", letterSpacing: "0.04em", color: "#64748b" }}>
                           Selected entry
                         </span>
                         <span
                           style={{
-                            fontSize: "10.5px",
+                            fontSize: "var(--pma-text-2xs, 10.5px)",
                             fontWeight: "700",
                             padding: "1px 7px",
                             borderRadius: "999px",
@@ -2169,7 +2169,7 @@ export default function OutgoingsDetailModal({
                         {isSelectedAlertedEntry && existingBlocks.length > 1 && (
                           <span
                             style={{
-                              fontSize: "10.5px",
+                              fontSize: "var(--pma-text-2xs, 10.5px)",
                               fontWeight: "700",
                               padding: "1px 7px",
                               borderRadius: "999px",
@@ -2201,7 +2201,7 @@ export default function OutgoingsDetailModal({
                             border: "1px solid #93c5fd",
                             borderRadius: "6px",
                             color: "#1d4ed8",
-                            fontSize: "11.5px",
+                            fontSize: "var(--pma-text-xs, 11.5px)",
                             fontWeight: "600",
                             cursor: "pointer",
                             whiteSpace: "nowrap",
@@ -2219,7 +2219,7 @@ export default function OutgoingsDetailModal({
                           border: "1px solid #c7d2fe",
                           borderRadius: "6px",
                           padding: "8px 12px",
-                          fontSize: "12px",
+                          fontSize: "var(--pma-text-sm, 12px)",
                           color: "#3730a3",
                           fontWeight: 600,
                           marginBottom: "12px",
@@ -2236,7 +2236,7 @@ export default function OutgoingsDetailModal({
                           border: "1px solid #bbf7d0",
                           borderRadius: "6px",
                           padding: "8px 12px",
-                          fontSize: "12px",
+                          fontSize: "var(--pma-text-sm, 12px)",
                           color: "#166534",
                           marginBottom: "12px",
                         }}
@@ -2252,7 +2252,7 @@ export default function OutgoingsDetailModal({
                           border: "1px solid #bfdbfe",
                           borderRadius: "6px",
                           padding: "8px 12px",
-                          fontSize: "12px",
+                          fontSize: "var(--pma-text-sm, 12px)",
                           color: "#1e40af",
                           marginBottom: "12px",
                         }}
@@ -2263,7 +2263,7 @@ export default function OutgoingsDetailModal({
 
                     <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "12px" }}>
                       <div>
-                        <label style={{ display: "block", fontSize: "11px", fontWeight: "600", color: "#64748b", marginBottom: "3px" }}>
+                        <label style={{ display: "block", fontSize: "var(--pma-text-xs, 11px)", fontWeight: "600", color: "#64748b", marginBottom: "3px" }}>
                           Contractor / description
                         </label>
                         <input
@@ -2279,7 +2279,7 @@ export default function OutgoingsDetailModal({
                             padding: "6px 8px",
                             borderRadius: "5px",
                             border: "1px solid #cbd5e1",
-                            fontSize: "13px",
+                            fontSize: "var(--pma-text-input, 13px)",
                             fontWeight: "500",
                             outline: "none",
                             boxSizing: "border-box",
@@ -2290,7 +2290,7 @@ export default function OutgoingsDetailModal({
                       </div>
 
                       <div>
-                        <label style={{ display: "block", fontSize: "11px", fontWeight: "600", color: "#64748b", marginBottom: "3px" }}>
+                        <label style={{ display: "block", fontSize: "var(--pma-text-xs, 11px)", fontWeight: "600", color: "#64748b", marginBottom: "3px" }}>
                           Amount
                         </label>
                         <input
@@ -2307,7 +2307,7 @@ export default function OutgoingsDetailModal({
                             padding: "6px 8px",
                             borderRadius: "5px",
                             border: "1px solid #cbd5e1",
-                            fontSize: "13px",
+                            fontSize: "var(--pma-text-input, 13px)",
                             fontWeight: "600",
                             outline: "none",
                             boxSizing: "border-box",
@@ -2318,7 +2318,7 @@ export default function OutgoingsDetailModal({
                       </div>
 
                       <div>
-                        <label style={{ display: "block", fontSize: "11px", fontWeight: "600", color: "#64748b", marginBottom: "3px" }}>
+                        <label style={{ display: "block", fontSize: "var(--pma-text-xs, 11px)", fontWeight: "600", color: "#64748b", marginBottom: "3px" }}>
                           Received date
                         </label>
                         {isDescAmtRecLocked ? (
@@ -2328,7 +2328,7 @@ export default function OutgoingsDetailModal({
                               padding: "6px 8px",
                               borderRadius: "5px",
                               border: "1px solid #cbd5e1",
-                              fontSize: "13px",
+                              fontSize: "var(--pma-text-base, 13px)",
                               background: "#f8fafc",
                               color: "#475569",
                               boxSizing: "border-box",
@@ -2352,7 +2352,7 @@ export default function OutgoingsDetailModal({
                       </div>
 
                       <div>
-                        <label style={{ display: "block", fontSize: "11px", fontWeight: "600", color: "#64748b", marginBottom: "3px" }}>
+                        <label style={{ display: "block", fontSize: "var(--pma-text-xs, 11px)", fontWeight: "600", color: "#64748b", marginBottom: "3px" }}>
                           Pay date
                         </label>
                         {isPayDateLocked ? (
@@ -2362,7 +2362,7 @@ export default function OutgoingsDetailModal({
                               padding: "6px 8px",
                               borderRadius: "5px",
                               border: "1px solid #cbd5e1",
-                              fontSize: "13px",
+                              fontSize: "var(--pma-text-base, 13px)",
                               background: "#f8fafc",
                               color: "#475569",
                               boxSizing: "border-box",
@@ -2449,7 +2449,7 @@ export default function OutgoingsDetailModal({
                     )}
 
                     {effectiveAppId && (
-                      <div style={{ marginTop: "12px", paddingTop: "10px", borderTop: "1px solid #f1f5f9", fontSize: "11px", color: "#64748b" }}>
+                      <div style={{ marginTop: "12px", paddingTop: "10px", borderTop: "1px solid #f1f5f9", fontSize: "var(--pma-text-xs, 11px)", color: "#64748b" }}>
                         <strong>App ID:</strong>{" "}
                         <span style={{ fontFamily: isPlaceholderExpense(effectiveAppId) ? "inherit" : "monospace", color: isCommissionBlock ? "#3730a3" : isPlaceholderExpense(effectiveAppId) ? "#6b21a8" : "#334155", fontWeight: isPlaceholderExpense(effectiveAppId) ? 600 : "normal" }}>
                           {isCommissionBlock
@@ -2464,7 +2464,7 @@ export default function OutgoingsDetailModal({
                     )}
 
                     {target.rawText && isSelectedAlertedEntry && (
-                      <div style={{ marginTop: "8px", fontSize: "11px", color: "#64748b" }}>
+                      <div style={{ marginTop: "8px", fontSize: "var(--pma-text-xs, 11px)", color: "#64748b" }}>
                         <strong>Alert log entry:</strong>{" "}
                         {(() => {
                           const cleaned = String(target.rawText).replace(/\s*[-–]\s*$/, "").trim();
@@ -2488,11 +2488,11 @@ export default function OutgoingsDetailModal({
                           flexShrink: 0,
                         }}
                       >
-                        <div style={{ fontSize: "12.5px", fontWeight: "700", color: "#1e3a8a" }}>
+                        <div style={{ fontSize: "var(--pma-text-sm, 12.5px)", fontWeight: "700", color: "#1e3a8a" }}>
                           Move entry to another month
                         </div>
                         <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-                          <label htmlFor="outgoings-move-dest-month" style={{ fontSize: "12px", color: "#1e40af", fontWeight: "600" }}>
+                          <label htmlFor="outgoings-move-dest-month" style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#1e40af", fontWeight: "600" }}>
                             Destination month
                           </label>
                           <select
@@ -2510,7 +2510,7 @@ export default function OutgoingsDetailModal({
                               border: "1px solid #93c5fd",
                               background: "#ffffff",
                               color: "#0f172a",
-                              fontSize: "12.5px",
+                              fontSize: "var(--pma-text-sm, 12.5px)",
                               fontWeight: "600",
                             }}
                           >
@@ -2527,7 +2527,7 @@ export default function OutgoingsDetailModal({
                             })}
                           </select>
                         </div>
-                        <div style={{ fontSize: "11.5px", color: "#1e40af", lineHeight: "1.4" }}>
+                        <div style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#1e40af", lineHeight: "1.4" }}>
                           {isRealBill
                             ? `Moves this bill from ${activeMonthLabel} to ${destMonthLabel} while keeping its accounting dates.`
                             : `Dates will update for ${destMonthLabel} (Received: ${destDefaultDates.rec || "-"} · Pay date: ${destDefaultDates.pay || "-"}).`}
@@ -2549,7 +2549,7 @@ export default function OutgoingsDetailModal({
                                 display: "flex",
                                 alignItems: "flex-start",
                                 gap: "8px",
-                                fontSize: "12px",
+                                fontSize: "var(--pma-text-sm, 12px)",
                                 fontWeight: "600",
                                 color: "#0f172a",
                                 cursor: moving ? "default" : "pointer",
@@ -2569,7 +2569,7 @@ export default function OutgoingsDetailModal({
                               </span>
                             </label>
                             {reconcileDestPlaceholder && isDestAlertedMonth && reconcilePreview.alertedPlaceholderCleared && (
-                              <div style={{ fontSize: "11.5px", color: "#15803d", fontWeight: "600", paddingLeft: "22px" }}>
+                              <div style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#15803d", fontWeight: "600", paddingLeft: "22px" }}>
                                 This resolves the {destMonthLabel} alert and will clear it automatically.
                               </div>
                             )}
@@ -2586,7 +2586,7 @@ export default function OutgoingsDetailModal({
                               border: "none",
                               background: "#2563eb",
                               color: "#ffffff",
-                              fontSize: "12px",
+                              fontSize: "var(--pma-text-sm, 12px)",
                               fontWeight: "600",
                               cursor: moving ? "wait" : "pointer",
                               display: "inline-flex",
@@ -2606,7 +2606,7 @@ export default function OutgoingsDetailModal({
                               border: "1px solid #cbd5e1",
                               background: "#ffffff",
                               color: "#475569",
-                              fontSize: "12px",
+                              fontSize: "var(--pma-text-sm, 12px)",
                               fontWeight: "600",
                               cursor: "pointer",
                             }}
@@ -2649,18 +2649,18 @@ export default function OutgoingsDetailModal({
                     }}
                   >
                     <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-                      <span style={{ fontSize: "12px", fontWeight: "700", color: totalRelatedFound > 0 ? "#0369a1" : "#334155" }}>
+                      <span style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: "700", color: totalRelatedFound > 0 ? "#0369a1" : "#334155" }}>
                         Also found for {contractorDisplayName}
                         {relatedData?.windowLabel ? ` (${relatedData.windowLabel})` : ""}
                       </span>
                       {relatedLoading ? (
-                        <span style={{ fontSize: "11px", color: "#0284c7", display: "inline-flex", alignItems: "center", gap: "4px" }}>
+                        <span style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#0284c7", display: "inline-flex", alignItems: "center", gap: "4px" }}>
                           <Spinner size={10} color="#0284c7" /> Checking…
                         </span>
                       ) : relatedData ? (
                         <span
                           style={{
-                            fontSize: "10.5px",
+                            fontSize: "var(--pma-text-2xs, 10.5px)",
                             fontWeight: "700",
                             padding: "1px 7px",
                             borderRadius: "999px",
@@ -2672,7 +2672,7 @@ export default function OutgoingsDetailModal({
                         </span>
                       ) : null}
                     </div>
-                    <span style={{ fontSize: "11.5px", color: "#64748b", fontWeight: "600" }}>
+                    <span style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#64748b", fontWeight: "600" }}>
                       {relatedExpanded ? "Hide" : "Show"}
                     </span>
                   </button>
@@ -2680,15 +2680,15 @@ export default function OutgoingsDetailModal({
                   {relatedExpanded && (
                     <div style={{ padding: "12px 14px", display: "flex", flexDirection: "column", gap: "12px" }}>
                       {relatedLoading && !relatedData ? (
-                        <div style={{ fontSize: "12px", color: "#64748b" }}>
+                        <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748b" }}>
                           Searching unassigned bills, job direct costs, and other contractor rows…
                         </div>
                       ) : relatedError ? (
-                        <div style={{ fontSize: "12px", color: "#64748b" }}>
+                        <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748b" }}>
                           {relatedError}
                         </div>
                       ) : totalRelatedFound === 0 ? (
-                        <div style={{ fontSize: "12px", color: "#64748b" }}>
+                        <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748b" }}>
                           No unassigned bills or job direct costs found for {contractorDisplayName}
                           {relatedData?.windowLabel ? ` in ${relatedData.windowLabel}` : ""}.
                         </div>
@@ -2696,7 +2696,7 @@ export default function OutgoingsDetailModal({
                         <>
                           {unassignedBills.length > 0 && (
                             <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
-                              <div style={{ fontSize: "11px", fontWeight: "700", color: "#475569", textTransform: "uppercase", letterSpacing: "0.03em" }}>
+                              <div style={{ fontSize: "var(--pma-text-xs, 11px)", fontWeight: "700", color: "#475569", textTransform: "uppercase", letterSpacing: "0.03em" }}>
                                 Unassigned accounting bills ({unassignedBills.length})
                               </div>
                               {unassignedBills.map((item, idx) => (
@@ -2716,19 +2716,19 @@ export default function OutgoingsDetailModal({
                                 >
                                   <div style={{ minWidth: 0, flex: 1 }}>
                                     <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
-                                      <span style={{ fontSize: "10px", fontWeight: "700", padding: "1px 6px", borderRadius: "999px", background: "#fee2e2", color: "#991b1b", border: "1px solid #fecaca" }}>
+                                      <span style={{ fontSize: "var(--pma-text-2xs, 10px)", fontWeight: "700", padding: "1px 6px", borderRadius: "999px", background: "#fee2e2", color: "#991b1b", border: "1px solid #fecaca" }}>
                                         Unassigned bill
                                       </span>
                                       {item.inTargetMonth && (
-                                        <span style={{ fontSize: "10px", fontWeight: "700", padding: "1px 6px", borderRadius: "999px", background: "#fef3c7", color: "#92400e", border: "1px solid #fde68a" }}>
+                                        <span style={{ fontSize: "var(--pma-text-2xs, 10px)", fontWeight: "700", padding: "1px 6px", borderRadius: "999px", background: "#fef3c7", color: "#92400e", border: "1px solid #fde68a" }}>
                                           Same month
                                         </span>
                                       )}
-                                      <span style={{ fontSize: "12.5px", fontWeight: "600", color: "#0f172a" }}>
+                                      <span style={{ fontSize: "var(--pma-text-sm, 12.5px)", fontWeight: "600", color: "#0f172a" }}>
                                         {item.supplierName || item.description || item.appId}
                                       </span>
                                     </div>
-                                    <div style={{ fontSize: "11.5px", color: "#64748b", marginTop: "2px" }}>
+                                    <div style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#64748b", marginTop: "2px" }}>
                                       {[
                                         item.description && item.description !== item.supplierName ? item.description : "",
                                         item.accountName,
@@ -2738,7 +2738,7 @@ export default function OutgoingsDetailModal({
                                     </div>
                                   </div>
                                   <div style={{ display: "flex", alignItems: "center", gap: "8px", flexShrink: 0 }}>
-                                    <span style={{ fontSize: "12.5px", fontWeight: "700", color: "#0f172a" }}>
+                                    <span style={{ fontSize: "var(--pma-text-sm, 12.5px)", fontWeight: "700", color: "#0f172a" }}>
                                       {fmtMoney(item.amount, currencySymbol)}
                                     </span>
                                     <button
@@ -2759,7 +2759,7 @@ export default function OutgoingsDetailModal({
                                         border: "1px solid #93c5fd",
                                         background: "#ffffff",
                                         color: "#1d4ed8",
-                                        fontSize: "11px",
+                                        fontSize: "var(--pma-text-xs, 11px)",
                                         fontWeight: "600",
                                         cursor: "pointer",
                                         whiteSpace: "nowrap",
@@ -2775,7 +2775,7 @@ export default function OutgoingsDetailModal({
 
                           {jobDirectCosts.length > 0 && (
                             <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
-                              <div style={{ fontSize: "11px", fontWeight: "700", color: "#475569", textTransform: "uppercase", letterSpacing: "0.03em" }}>
+                              <div style={{ fontSize: "var(--pma-text-xs, 11px)", fontWeight: "700", color: "#475569", textTransform: "uppercase", letterSpacing: "0.03em" }}>
                                 Job direct costs ({jobDirectCosts.length})
                               </div>
                               {jobDirectCosts.map((item, idx) => {
@@ -2800,7 +2800,7 @@ export default function OutgoingsDetailModal({
                                       <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
                                         <span
                                           style={{
-                                            fontSize: "10px",
+                                            fontSize: "var(--pma-text-2xs, 10px)",
                                             fontWeight: "700",
                                             padding: "1px 6px",
                                             borderRadius: "999px",
@@ -2812,16 +2812,16 @@ export default function OutgoingsDetailModal({
                                           {isPipe ? "Pipeline job" : "Confirmed job"}
                                         </span>
                                         {item.inTargetMonth && (
-                                          <span style={{ fontSize: "10px", fontWeight: "700", padding: "1px 6px", borderRadius: "999px", background: "#fef3c7", color: "#92400e", border: "1px solid #fde68a" }}>
+                                          <span style={{ fontSize: "var(--pma-text-2xs, 10px)", fontWeight: "700", padding: "1px 6px", borderRadius: "999px", background: "#fef3c7", color: "#92400e", border: "1px solid #fde68a" }}>
                                             Same month
                                           </span>
                                         )}
-                                        <span style={{ fontSize: "12.5px", fontWeight: "600", color: "#0f172a" }}>
+                                        <span style={{ fontSize: "var(--pma-text-sm, 12.5px)", fontWeight: "600", color: "#0f172a" }}>
                                           {[item.customerName, item.jobName].filter(Boolean).join(" — ") || "Job"}
                                           {item.projectCode ? ` (${item.projectCode})` : ""}
                                         </span>
                                       </div>
-                                      <div style={{ fontSize: "11.5px", color: "#64748b", marginTop: "2px" }}>
+                                      <div style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#64748b", marginTop: "2px" }}>
                                         {[
                                           item.description,
                                           item.recDate ? `Received: ${item.recDate}` : "",
@@ -2830,7 +2830,7 @@ export default function OutgoingsDetailModal({
                                       </div>
                                     </div>
                                     <div style={{ display: "flex", alignItems: "center", gap: "8px", flexShrink: 0 }}>
-                                      <span style={{ fontSize: "12.5px", fontWeight: "700", color: "#0f172a" }}>
+                                      <span style={{ fontSize: "var(--pma-text-sm, 12.5px)", fontWeight: "700", color: "#0f172a" }}>
                                         {fmtMoney(item.amount, currencySymbol)}
                                       </span>
                                       {canInspect && (
@@ -2850,7 +2850,7 @@ export default function OutgoingsDetailModal({
                                             border: "1px solid #93c5fd",
                                             background: "#ffffff",
                                             color: "#1d4ed8",
-                                            fontSize: "11px",
+                                            fontSize: "var(--pma-text-xs, 11px)",
                                             fontWeight: "600",
                                             cursor: "pointer",
                                             whiteSpace: "nowrap",
@@ -2868,7 +2868,7 @@ export default function OutgoingsDetailModal({
 
                           {otherContractorRows.length > 0 && (
                             <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
-                              <div style={{ fontSize: "11px", fontWeight: "700", color: "#475569", textTransform: "uppercase", letterSpacing: "0.03em" }}>
+                              <div style={{ fontSize: "var(--pma-text-xs, 11px)", fontWeight: "700", color: "#475569", textTransform: "uppercase", letterSpacing: "0.03em" }}>
                                 Other contractor rows ({otherContractorRows.length})
                               </div>
                               {otherContractorRows.map((item, idx) => (
@@ -2888,19 +2888,19 @@ export default function OutgoingsDetailModal({
                                 >
                                   <div style={{ minWidth: 0, flex: 1 }}>
                                     <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
-                                      <span style={{ fontSize: "10px", fontWeight: "700", padding: "1px 6px", borderRadius: "999px", background: "#e0e7ff", color: "#3730a3", border: "1px solid #c7d2fe" }}>
+                                      <span style={{ fontSize: "var(--pma-text-2xs, 10px)", fontWeight: "700", padding: "1px 6px", borderRadius: "999px", background: "#e0e7ff", color: "#3730a3", border: "1px solid #c7d2fe" }}>
                                         Other contractor
                                       </span>
                                       {item.inTargetMonth && (
-                                        <span style={{ fontSize: "10px", fontWeight: "700", padding: "1px 6px", borderRadius: "999px", background: "#fef3c7", color: "#92400e", border: "1px solid #fde68a" }}>
+                                        <span style={{ fontSize: "var(--pma-text-2xs, 10px)", fontWeight: "700", padding: "1px 6px", borderRadius: "999px", background: "#fef3c7", color: "#92400e", border: "1px solid #fde68a" }}>
                                           Same month
                                         </span>
                                       )}
-                                      <span style={{ fontSize: "12.5px", fontWeight: "600", color: "#0f172a" }}>
+                                      <span style={{ fontSize: "var(--pma-text-sm, 12.5px)", fontWeight: "600", color: "#0f172a" }}>
                                         {item.contractorRowName}{item.monthLabel ? ` · ${item.monthLabel}` : ""}
                                       </span>
                                     </div>
-                                    <div style={{ fontSize: "11.5px", color: "#64748b", marginTop: "2px" }}>
+                                    <div style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#64748b", marginTop: "2px" }}>
                                       {[
                                         item.description,
                                         item.recDate ? `Received: ${item.recDate}` : "",
@@ -2909,7 +2909,7 @@ export default function OutgoingsDetailModal({
                                     </div>
                                   </div>
                                   <div style={{ display: "flex", alignItems: "center", gap: "8px", flexShrink: 0 }}>
-                                    <span style={{ fontSize: "12.5px", fontWeight: "700", color: "#0f172a" }}>
+                                    <span style={{ fontSize: "var(--pma-text-sm, 12.5px)", fontWeight: "700", color: "#0f172a" }}>
                                       {fmtMoney(item.amount, currencySymbol)}
                                     </span>
                                     {item.appId && (
@@ -2930,7 +2930,7 @@ export default function OutgoingsDetailModal({
                                           border: "1px solid #93c5fd",
                                           background: "#ffffff",
                                           color: "#1d4ed8",
-                                          fontSize: "11px",
+                                          fontSize: "var(--pma-text-xs, 11px)",
                                           fontWeight: "600",
                                           cursor: "pointer",
                                           whiteSpace: "nowrap",
@@ -2991,7 +2991,7 @@ export default function OutgoingsDetailModal({
                   border: "1px solid #cbd5e1",
                   background: "#ffffff",
                   color: "#334155",
-                  fontSize: "12px",
+                  fontSize: "var(--pma-text-sm, 12px)",
                   fontWeight: "600",
                   cursor: "pointer"
                 }}
@@ -3007,7 +3007,7 @@ export default function OutgoingsDetailModal({
                   border: "1px solid #cbd5e1",
                   background: "#ffffff",
                   color: "#334155",
-                  fontSize: "12px",
+                  fontSize: "var(--pma-text-sm, 12px)",
                   fontWeight: "600",
                   cursor: "pointer"
                 }}
@@ -3019,27 +3019,27 @@ export default function OutgoingsDetailModal({
             <>
               <div>
                 {operationError ? (
-                  <span style={{ fontSize: "12px", color: "#dc2626", fontWeight: "600" }}>
+                  <span style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#dc2626", fontWeight: "600" }}>
                     {operationError}
                   </span>
                 ) : deletedMessage ? (
-                  <span style={{ fontSize: "12px", color: "#16a34a", fontWeight: "700" }}>
+                  <span style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#16a34a", fontWeight: "700" }}>
                     {deletedMessage}
                   </span>
                 ) : movedMessage ? (
-                  <span style={{ fontSize: "12px", color: "#16a34a", fontWeight: "700" }}>
+                  <span style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#16a34a", fontWeight: "700" }}>
                     {movedMessage}
                   </span>
                 ) : savedMessage ? (
-                  <span style={{ fontSize: "12px", color: "#16a34a", fontWeight: "700" }}>
+                  <span style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#16a34a", fontWeight: "700" }}>
                     {savedMessage}
                   </span>
                 ) : isActiveMonthLocked ? (
-                  <span style={{ fontSize: "12px", color: "#92400e" }}>
+                  <span style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#92400e" }}>
                     {activeMonthLabel} is reconciled and locked
                   </span>
                 ) : (
-                  <span style={{ fontSize: "12px", color: "#64748b" }}>
+                  <span style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748b" }}>
                     {canSave
                       ? (hasFormChanges
                           ? (isAdmin ? "Unsaved changes — click Save expense to update Outgoings" : "Unsaved changes — click Save expense to update")
@@ -3061,7 +3061,7 @@ export default function OutgoingsDetailModal({
                       border: "1px solid #bfdbfe",
                       background: "#eff6ff",
                       color: "#1d4ed8",
-                      fontSize: "12px",
+                      fontSize: "var(--pma-text-sm, 12px)",
                       fontWeight: "600",
                       cursor: saving || deleting || moving ? "not-allowed" : "pointer",
                     }}
@@ -3083,7 +3083,7 @@ export default function OutgoingsDetailModal({
                           border: "none",
                           background: "#dc2626",
                           color: "#ffffff",
-                          fontSize: "12px",
+                          fontSize: "var(--pma-text-sm, 12px)",
                           fontWeight: "600",
                           cursor: deleting ? "wait" : "pointer",
                           display: "inline-flex",
@@ -3103,7 +3103,7 @@ export default function OutgoingsDetailModal({
                           border: "1px solid #cbd5e1",
                           background: "#ffffff",
                           color: "#475569",
-                          fontSize: "12px",
+                          fontSize: "var(--pma-text-sm, 12px)",
                           fontWeight: "600",
                           cursor: "pointer"
                         }}
@@ -3122,7 +3122,7 @@ export default function OutgoingsDetailModal({
                         border: "1px solid #fecaca",
                         background: "#fef2f2",
                         color: "#dc2626",
-                        fontSize: "12px",
+                        fontSize: "var(--pma-text-sm, 12px)",
                         fontWeight: "600",
                         cursor: "pointer"
                       }}
@@ -3144,7 +3144,7 @@ export default function OutgoingsDetailModal({
                       border: "none",
                       background: !hasFormChanges && !saving ? "#cbd5e1" : "#16a34a",
                       color: !hasFormChanges && !saving ? "#64748b" : "#ffffff",
-                      fontSize: "12px",
+                      fontSize: "var(--pma-text-sm, 12px)",
                       fontWeight: "600",
                       cursor: saving ? "wait" : (!hasFormChanges ? "not-allowed" : "pointer"),
                       display: "inline-flex",
@@ -3165,7 +3165,7 @@ export default function OutgoingsDetailModal({
                     border: "1px solid #cbd5e1",
                     background: "#ffffff",
                     color: "#334155",
-                    fontSize: "12px",
+                    fontSize: "var(--pma-text-sm, 12px)",
                     fontWeight: "600",
                     cursor: "pointer"
                   }}

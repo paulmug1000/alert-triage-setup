@@ -89,7 +89,7 @@ function CalendarDatePicker({ value, onChange, placeholder = "Select date" }) {
         padding: "7px 10px",
         border: "1px solid #ddd",
         borderRadius: "6px",
-        fontSize: "14px",
+        fontSize: "var(--pma-text-md, 14px)",
         backgroundColor: "#ffffff",
         boxSizing: "border-box",
         cursor: "pointer",
@@ -238,8 +238,8 @@ export default function OutgoingsEstimateModal({ estimateData, outgoingsData, up
           flexShrink: 0,
         }}>
           <div>
-            <h3 style={{ margin: 0, fontSize: "15px", fontWeight: "700" }}>Add estimate</h3>
-            <div style={{ fontSize: "12px", color: "#666", marginTop: "2px" }}>{contractor.name}</div>
+            <h3 style={{ margin: 0, fontSize: "var(--pma-text-lg, 15px)", fontWeight: "700" }}>Add estimate</h3>
+            <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#666", marginTop: "2px" }}>{contractor.name}</div>
           </div>
           <button onClick={() => { if (!saving) onClose(); }} disabled={saving} style={{ background: "none", border: "none", fontSize: "22px", cursor: saving ? "not-allowed" : "pointer", color: "#999" }}>×</button>
         </div>
@@ -258,28 +258,28 @@ export default function OutgoingsEstimateModal({ estimateData, outgoingsData, up
           }}
         >
           {saveError && (
-            <div style={{ padding: "8px 12px", background: "#fef2f2", border: "1px solid #fecaca", borderRadius: "6px", color: "#b91c1c", fontSize: "12.5px", fontWeight: "600" }}>
+            <div style={{ padding: "8px 12px", background: "#fef2f2", border: "1px solid #fecaca", borderRadius: "6px", color: "#b91c1c", fontSize: "var(--pma-text-sm, 12.5px)", fontWeight: "600" }}>
               {saveError}
             </div>
           )}
           <div>
-            <label style={{ fontSize: "12px", color: "#666", display: "block", marginBottom: "4px" }}>Month *</label>
+            <label style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#666", display: "block", marginBottom: "4px" }}>Month *</label>
             <select value={selectedMonthIdx} onChange={e => setSelectedMonthIdx(parseInt(e.target.value, 10))}
               style={{ width: "100%", padding: "9px 11px", border: "1px solid #ddd", borderRadius: "6px", fontSize: inputFont }}>
               {(outgoingsData?.months || []).map((m, idx) => <option key={m.colLetter} value={idx}>{fmtMonthLabel(m.isoMonth || m.label)}</option>)}
             </select>
           </div>
           <div>
-            <label style={{ fontSize: "12px", color: "#666", display: "block", marginBottom: "4px" }}>Amount ({effectiveCurrencySymbol}) *</label>
+            <label style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#666", display: "block", marginBottom: "4px" }}>Amount ({effectiveCurrencySymbol}) *</label>
             <input type="number" step="0.01" min="0.01" value={amount} onChange={e => { setAmount(e.target.value); setSaveError(""); }} placeholder="0.00" autoFocus
               style={{ width: "100%", padding: "9px 11px", border: "1px solid #ddd", borderRadius: "6px", fontSize: inputFont, boxSizing: "border-box" }} />
           </div>
           <div>
-            <label style={{ fontSize: "12px", color: "#666", display: "block", marginBottom: "4px" }}>Expected pay date</label>
+            <label style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#666", display: "block", marginBottom: "4px" }}>Expected pay date</label>
             <CalendarDatePicker value={payDate} onChange={val => setPayDate(val)} placeholder="Select pay date" />
           </div>
           <div>
-            <label style={{ fontSize: "12px", color: "#666", display: "block", marginBottom: "4px" }}>Description</label>
+            <label style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#666", display: "block", marginBottom: "4px" }}>Description</label>
             <input type="text" value={desc} onChange={e => setDesc(e.target.value)} placeholder={`e.g. ${contractor.name} expense`}
               style={{ width: "100%", padding: "9px 11px", border: "1px solid #ddd", borderRadius: "6px", fontSize: inputFont, boxSizing: "border-box" }} />
           </div>
@@ -294,9 +294,9 @@ export default function OutgoingsEstimateModal({ estimateData, outgoingsData, up
           flexShrink: 0,
         }}>
           <button onClick={() => { if (!saving) onClose(); }} disabled={saving}
-            style={{ padding: "8px 16px", background: "#f5f5f5", border: "1px solid #ddd", borderRadius: "6px", cursor: saving ? "not-allowed" : "pointer", fontSize: "13px" }}>Cancel</button>
+            style={{ padding: "8px 16px", background: "#f5f5f5", border: "1px solid #ddd", borderRadius: "6px", cursor: saving ? "not-allowed" : "pointer", fontSize: "var(--pma-text-base, 13px)" }}>Cancel</button>
           <button onClick={save} disabled={!isValidPositiveAmount || !selectedMonth || saving}
-            style={{ padding: "8px 22px", background: (!isValidPositiveAmount || !selectedMonth || saving) ? "#ccc" : "#0066cc", color: "#fff", border: "none", borderRadius: "6px", cursor: (!isValidPositiveAmount || !selectedMonth || saving) ? "not-allowed" : "pointer", fontSize: "13px", fontWeight: "600", display: "inline-flex", alignItems: "center", gap: "6px" }}>
+            style={{ padding: "8px 22px", background: (!isValidPositiveAmount || !selectedMonth || saving) ? "#ccc" : "#0066cc", color: "#fff", border: "none", borderRadius: "6px", cursor: (!isValidPositiveAmount || !selectedMonth || saving) ? "not-allowed" : "pointer", fontSize: "var(--pma-text-base, 13px)", fontWeight: "600", display: "inline-flex", alignItems: "center", gap: "6px" }}>
             {saving ? <><Spinner size={12} color="#fff" /> Adding...</> : "Add estimate"}
           </button>
         </div>

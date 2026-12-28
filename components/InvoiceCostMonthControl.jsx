@@ -28,7 +28,7 @@ function MonthYearPicker({ value, onChange, disabled, compact }) {
   const years = getYearOptions(parsed.year);
   const selectStyle = {
     padding: compact ? "4px 6px" : "5px 8px",
-    fontSize: "12px",
+    fontSize: "var(--pma-text-sm, 12px)",
     border: "1px solid #cbd5e1",
     borderRadius: "6px",
     background: disabled ? "#f8fafc" : "#ffffff",
@@ -201,7 +201,7 @@ export default function InvoiceCostMonthControl({
 
   const inputStyle = {
     padding: compact ? "4px 8px" : "5px 8px",
-    fontSize: "12px",
+    fontSize: "var(--pma-text-sm, 12px)",
     border: "1px solid #cbd5e1",
     borderRadius: "6px",
     background: disabled ? "#f8fafc" : "#ffffff",
@@ -248,7 +248,7 @@ export default function InvoiceCostMonthControl({
           }}
         >
           <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: "8px" }}>
-            <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap", fontSize: "12px", color: "#475569" }}>
+            <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap", fontSize: "var(--pma-text-sm, 12px)", color: "#475569" }}>
               <span>From</span>
               <MonthYearPicker
                 value={spanStart}
@@ -282,7 +282,7 @@ export default function InvoiceCostMonthControl({
 
             <div
               style={{
-                fontSize: "11px",
+                fontSize: "var(--pma-text-xs, 11px)",
                 fontWeight: 600,
                 color: splitSummary?.mismatch ? "#dc2626" : "#0369a1",
               }}
@@ -322,7 +322,7 @@ export default function InvoiceCostMonthControl({
           </div>
 
           {splitSummary?.mismatch && (
-            <div style={{ fontSize: "11px", color: "#dc2626", fontWeight: 500 }}>
+            <div style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#dc2626", fontWeight: 500 }}>
               Locked month amounts do not equal {currencySymbol}
               {numericTotal.toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}. Unlock a month or adjust amounts to match.
             </div>

@@ -51,7 +51,7 @@ function RechargedRecoveryHelperBanner({
         background: deductRecharged ? "#f0fdfa" : "#fffbeb",
         border: `1px solid ${deductRecharged ? "#99f6e4" : "#fde68a"}`,
         borderRadius: "8px",
-        fontSize: "12.5px",
+        fontSize: "var(--pma-text-sm, 12.5px)",
         color: deductRecharged ? "#115e59" : "#92400e",
         display: "flex",
         flexDirection: "column",
@@ -59,17 +59,17 @@ function RechargedRecoveryHelperBanner({
       }}
     >
       <div style={{ display: "flex", flexWrap: "wrap", alignItems: "baseline", justifyContent: "space-between", gap: "8px" }}>
-        <div style={{ fontWeight: 700, fontSize: "13px" }}>
+        <div style={{ fontWeight: 700, fontSize: "var(--pma-text-base, 13px)" }}>
           Recharged expenses recovery{periodLabel ? ` in ${periodLabel}` : ""}
         </div>
         {source === "accounting_invoices" && (
-          <span style={{ fontSize: "11px", color: "#475569" }}>
+          <span style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#475569" }}>
             Detected from prior-year accounting invoices.
           </span>
         )}
       </div>
 
-      <div style={{ fontSize: "12px", lineHeight: 1.45 }}>
+      <div style={{ fontSize: "var(--pma-text-sm, 12px)", lineHeight: 1.45 }}>
         <strong>{fmt(recoveryAmount)}</strong> of {sectionLabel} expenses were recharged
         {eligibleCategories.length > 0 ? (
           <>
@@ -92,16 +92,16 @@ function RechargedRecoveryHelperBanner({
 
       {deductRecharged ? (
         eligibleCategories.length === 0 ? (
-          <div style={{ fontSize: "11.5px", color: "#92400e", paddingLeft: "21px" }}>
+          <div style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#92400e", paddingLeft: "21px" }}>
             No selected {sectionLabel} categories have positive spend to offset.
           </div>
         ) : eligibleCategories.length === 1 ? (
-          <div style={{ fontSize: "11.5px", color: "#0f766e", paddingLeft: "21px" }}>
+          <div style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#0f766e", paddingLeft: "21px" }}>
             Deducting from <strong>{eligibleCategories[0].name}</strong> ({fmt(eligibleCategories[0].grossTotal)} →{" "}
             <strong>{fmt(Math.max(0, eligibleCategories[0].grossTotal - appliedTotal))}</strong>).
           </div>
         ) : (
-          <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "12px", paddingLeft: "21px", fontSize: "12px" }}>
+          <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "12px", paddingLeft: "21px", fontSize: "var(--pma-text-sm, 12px)" }}>
             <label style={{ display: "inline-flex", alignItems: "center", gap: "5px", cursor: "pointer" }}>
               <input
                 type="radio"
@@ -135,7 +135,7 @@ function RechargedRecoveryHelperBanner({
                   border: "1px solid #99f6e4",
                   background: "#ffffff",
                   color: "#0f172a",
-                  fontSize: "12px",
+                  fontSize: "var(--pma-text-sm, 12px)",
                   maxWidth: "280px",
                 }}
               >
@@ -149,20 +149,20 @@ function RechargedRecoveryHelperBanner({
           </div>
         )
       ) : (
-        <div style={{ fontSize: "11.5px", color: "#92400e", paddingLeft: "21px" }}>
+        <div style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#92400e", paddingLeft: "21px" }}>
           Gross amounts will be applied without deducting recharged recovery.
         </div>
       )}
 
       {deductRecharged && eligibleCategories.length > 0 && unallocatedTotal > 0.005 && (
-        <div style={{ fontSize: "11.5px", color: "#92400e", paddingLeft: "21px" }}>
+        <div style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#92400e", paddingLeft: "21px" }}>
           {fmt(unallocatedTotal)} of recovery exceeds the selected{" "}
           {effectiveMode === "single" ? "category" : `${sectionLabel} categories`} and was capped at {currencySymbol}0.
         </div>
       )}
 
       {deductRecharged && usedTimingLagCarryover && (
-        <div style={{ fontSize: "11.5px", color: "#0f766e", paddingLeft: "21px" }}>
+        <div style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#0f766e", paddingLeft: "21px" }}>
           Includes cross-month timing adjustment where recharged invoices fell in a different month from supplier costs.
         </div>
       )}
@@ -662,10 +662,10 @@ export function PullCurrentExpensesModal({
       >
         <div style={{ padding: "14px 20px", background: "#334155", color: "#ffffff", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
           <div>
-            <h3 style={{ margin: 0, fontSize: "16px", fontWeight: 700 }}>
+            <h3 style={{ margin: 0, fontSize: "var(--pma-text-lg, 16px)", fontWeight: 700 }}>
               {isSingleMonth ? `Copy from expenses (${activeMonthLabel})` : `Copy from actual expenses (${activeFyLabel})`}
             </h3>
-            <div style={{ fontSize: "12px", color: "#cbd5e1", marginTop: "2px" }}>
+            <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#cbd5e1", marginTop: "2px" }}>
               {isSingleMonth
                 ? `Preview ${activeMonthLabel} expenses from the Expenses screen and copy selected categories into ${activeMonthLabel} (${activeFyLabel})`
                 : `Preview month-by-month expenses from the Expenses screen and copy selected categories into ${activeFyLabel}`}
@@ -675,7 +675,7 @@ export function PullCurrentExpensesModal({
             type="button"
             disabled={applying}
             onClick={onClose}
-            style={{ background: "none", border: "none", color: "#ffffff", fontSize: "18px", cursor: "pointer" }}
+            style={{ background: "none", border: "none", color: "#ffffff", fontSize: "var(--pma-text-xl, 18px)", cursor: "pointer" }}
           >
             ✕
           </button>
@@ -686,7 +686,7 @@ export function PullCurrentExpensesModal({
           style={{ padding: "18px 20px", overflowY: "auto", overscrollBehavior: "contain", flex: 1 }}
         >
           {loading ? (
-            <div style={{ display: "flex", alignItems: "center", gap: "10px", padding: "30px 0", justifyContent: "center", color: "#475569", fontSize: "13px" }}>
+            <div style={{ display: "flex", alignItems: "center", gap: "10px", padding: "30px 0", justifyContent: "center", color: "#475569", fontSize: "var(--pma-text-base, 13px)" }}>
               <Spinner size={18} color="#334155" />
               <span>
                 {isSingleMonth
@@ -695,12 +695,12 @@ export function PullCurrentExpensesModal({
               </span>
             </div>
           ) : error ? (
-            <div style={{ padding: "12px 14px", background: "#fef2f2", border: "1px solid #fecaca", color: "#b91c1c", borderRadius: "6px", fontSize: "13px" }}>
+            <div style={{ padding: "12px 14px", background: "#fef2f2", border: "1px solid #fecaca", color: "#b91c1c", borderRadius: "6px", fontSize: "var(--pma-text-base, 13px)" }}>
               {error}
             </div>
           ) : preview ? (
             <div style={{ display: "flex", flexDirection: "column", gap: "14px" }}>
-              <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: "12px", padding: "10px 12px", background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: "6px", fontSize: "12.5px" }}>
+              <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: "12px", padding: "10px 12px", background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: "6px", fontSize: "var(--pma-text-sm, 12.5px)" }}>
                 <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "16px" }}>
                   <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
                     <span style={{ fontWeight: 700, color: "#334155" }}>Existing values:</span>
@@ -745,7 +745,7 @@ export function PullCurrentExpensesModal({
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
                   placeholder="Filter categories..."
-                  style={{ padding: "5px 8px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "12px", width: "200px", background: "#ffffff" }}
+                  style={{ padding: "5px 8px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-sm, 12px)", width: "200px", background: "#ffffff" }}
                 />
               </div>
 
@@ -753,7 +753,7 @@ export function PullCurrentExpensesModal({
                 (preview.items || []).some(
                   (it) => it.isCommissionLikeCategory || isExternalCommissionExpenseCategoryName(it.name)
                 ) && (
-                  <div style={{ padding: "10px 14px", background: "#fffbeb", border: "1px solid #fde68a", borderRadius: "6px", fontSize: "12.5px", color: "#92400e", lineHeight: 1.45 }}>
+                  <div style={{ padding: "10px 14px", background: "#fffbeb", border: "1px solid #fde68a", borderRadius: "6px", fontSize: "var(--pma-text-sm, 12.5px)", color: "#92400e", lineHeight: 1.45 }}>
                     <strong>Duplicate commission guard:</strong> Assumed commissions are enabled for {activeFyLabel}. Commission-related categories (such as Commissions, Referral fees, Introducer fees, or Finder&apos;s fees) have been unchecked by default so they are not double-counted. Re-tick any external-only category if you intend to include it alongside assumed commissions.
                   </div>
                 )}
@@ -782,7 +782,7 @@ export function PullCurrentExpensesModal({
               )}
 
               {(unlistedToClear.length > 0 || unnamedToClear.length > 0) && (
-                <div style={{ padding: "10px 12px", background: "#fffbeb", border: "1px solid #fde68a", borderRadius: "6px", fontSize: "12px", color: "#92400e", display: "flex", flexDirection: "column", gap: "4px" }}>
+                <div style={{ padding: "10px 12px", background: "#fffbeb", border: "1px solid #fde68a", borderRadius: "6px", fontSize: "var(--pma-text-sm, 12px)", color: "#92400e", display: "flex", flexDirection: "column", gap: "4px" }}>
                   {unlistedToClear.length > 0 && (
                     <div>
                       <strong>{unlistedToClear.length}</strong> budget categor{unlistedToClear.length === 1 ? "y is" : "ies are"} not in actual expenses and will be{" "}
@@ -807,7 +807,7 @@ export function PullCurrentExpensesModal({
                 </div>
               )}
 
-              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", fontSize: "12px" }}>
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", fontSize: "var(--pma-text-sm, 12px)" }}>
                 <span style={{ color: "#475569", fontWeight: 600 }}>
                   {preview.items?.length || 0} categories available ({selectedNames.size} selected ·{" "}
                   {isSingleMonth ? `${activeMonthLabel} total` : "annual total"}:{" "}
@@ -826,7 +826,7 @@ export function PullCurrentExpensesModal({
 
               <div style={{ border: "1px solid #e2e8f0", borderRadius: "6px", overflowX: "auto" }}>
                 {isSingleMonth ? (
-                  <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12px", minWidth: "560px" }}>
+                  <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "var(--pma-text-xs, 12px)", minWidth: "560px" }}>
                     <thead>
                       <tr style={{ background: "#f1f5f9", color: "#334155", textAlign: "left" }}>
                         <th style={{ padding: "8px 6px", width: "30px", textAlign: "center" }} />
@@ -872,7 +872,7 @@ export function PullCurrentExpensesModal({
                               <span
                                 style={{
                                   marginLeft: "6px",
-                                  fontSize: "10px",
+                                  fontSize: "var(--pma-text-2xs, 10px)",
                                   fontWeight: 600,
                                   padding: "1px 5px",
                                   borderRadius: "4px",
@@ -890,7 +890,7 @@ export function PullCurrentExpensesModal({
                             <td style={{ padding: "6px 10px", textAlign: "right", fontVariantNumeric: "tabular-nums", fontWeight: 600, borderLeft: "1px solid #f1f5f9", color: nextRaw === 0 ? "#94a3b8" : "#1e293b" }}>
                               <div>{formatMoney(nextRaw)}</div>
                               {it.rechargedDeductionTotal > 0.005 && (
-                                <div style={{ fontSize: "10px", fontWeight: 500, color: "#0f766e" }}>
+                                <div style={{ fontSize: "var(--pma-text-2xs, 10px)", fontWeight: 500, color: "#0f766e" }}>
                                   −{formatMoney(it.rechargedDeductionTotal)} rech.
                                 </div>
                               )}
@@ -930,7 +930,7 @@ export function PullCurrentExpensesModal({
                     </tfoot>
                   </table>
                 ) : (
-                <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "11.5px", minWidth: "1080px" }}>
+                <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "var(--pma-text-xs, 11.5px)", minWidth: "1080px" }}>
                   <thead>
                     <tr style={{ background: "#f1f5f9", color: "#334155", textAlign: "left" }}>
                       <th style={{ padding: "8px 6px", width: "30px", textAlign: "center" }} />
@@ -994,7 +994,7 @@ export function PullCurrentExpensesModal({
                             <span
                               style={{
                                 marginLeft: "6px",
-                                fontSize: "10px",
+                                fontSize: "var(--pma-text-2xs, 10px)",
                                 fontWeight: 600,
                                 padding: "1px 5px",
                                 borderRadius: "4px",
@@ -1035,7 +1035,7 @@ export function PullCurrentExpensesModal({
                           >
                             <div>{formatMoney(it.annualTotal)}</div>
                             {it.rechargedDeductionTotal > 0.005 && (
-                              <div style={{ fontSize: "10px", fontWeight: 500, color: "#0f766e" }}>
+                              <div style={{ fontSize: "var(--pma-text-2xs, 10px)", fontWeight: 500, color: "#0f766e" }}>
                                 −{formatMoney(it.rechargedDeductionTotal)} rech.
                               </div>
                             )}
@@ -1097,7 +1097,7 @@ export function PullCurrentExpensesModal({
             type="button"
             disabled={applying}
             onClick={onClose}
-            style={{ padding: "7px 14px", borderRadius: "6px", border: "1px solid #cbd5e1", background: "#ffffff", color: "#334155", fontSize: "13px", fontWeight: 600, cursor: "pointer" }}
+            style={{ padding: "7px 14px", borderRadius: "6px", border: "1px solid #cbd5e1", background: "#ffffff", color: "#334155", fontSize: "var(--pma-text-base, 13px)", fontWeight: 600, cursor: "pointer" }}
           >
             Cancel
           </button>
@@ -1111,7 +1111,7 @@ export function PullCurrentExpensesModal({
               border: "none",
               background: canApply ? "#0047AB" : "#94a3b8",
               color: "#ffffff",
-              fontSize: "13px",
+              fontSize: "var(--pma-text-base, 13px)",
               fontWeight: 600,
               cursor: canApply && !applying ? "pointer" : "not-allowed",
               display: "inline-flex",
@@ -1451,10 +1451,10 @@ export function PullPrevFyActualsModal({
       >
         <div style={{ padding: "14px 20px", background: "#334155", color: "#ffffff", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
           <div>
-            <h3 style={{ margin: 0, fontSize: "16px", fontWeight: 700 }}>
+            <h3 style={{ margin: 0, fontSize: "var(--pma-text-lg, 16px)", fontWeight: 700 }}>
               Pull previous FY actuals &amp; monthly averages
             </h3>
-            <div style={{ fontSize: "12px", color: "#cbd5e1", marginTop: "2px" }}>
+            <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#cbd5e1", marginTop: "2px" }}>
               Set monthly budget figures for {targetFyDisplay} from {preview?.prevFyLabel || "prior year"} actual spend
             </div>
           </div>
@@ -1462,7 +1462,7 @@ export function PullPrevFyActualsModal({
             type="button"
             disabled={applying}
             onClick={onClose}
-            style={{ background: "none", border: "none", color: "#ffffff", fontSize: "18px", cursor: "pointer" }}
+            style={{ background: "none", border: "none", color: "#ffffff", fontSize: "var(--pma-text-xl, 18px)", cursor: "pointer" }}
           >
             ✕
           </button>
@@ -1473,21 +1473,21 @@ export function PullPrevFyActualsModal({
           style={{ padding: "18px 20px", overflowY: "auto", overscrollBehavior: "contain", flex: 1 }}
         >
           {loading ? (
-            <div style={{ display: "flex", alignItems: "center", gap: "10px", padding: "30px 0", justifyContent: "center", color: "#475569", fontSize: "13px" }}>
+            <div style={{ display: "flex", alignItems: "center", gap: "10px", padding: "30px 0", justifyContent: "center", color: "#475569", fontSize: "var(--pma-text-base, 13px)" }}>
               <Spinner size={18} color="#334155" />
               <span>Loading prior year expense actuals...</span>
             </div>
           ) : error ? (
-            <div style={{ padding: "12px 14px", background: "#fef2f2", border: "1px solid #fecaca", color: "#b91c1c", borderRadius: "6px", fontSize: "13px" }}>
+            <div style={{ padding: "12px 14px", background: "#fef2f2", border: "1px solid #fecaca", color: "#b91c1c", borderRadius: "6px", fontSize: "var(--pma-text-base, 13px)" }}>
               {error}
             </div>
           ) : preview ? (
             <div style={{ display: "flex", flexDirection: "column", gap: "14px" }}>
               {/* Controls Banner */}
-              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))", gap: "12px", padding: "12px 14px", background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: "8px", fontSize: "12.5px" }}>
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))", gap: "12px", padding: "12px 14px", background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: "8px", fontSize: "var(--pma-text-sm, 12.5px)" }}>
                 <div>
                   <div style={{ fontWeight: 700, color: "#334155", marginBottom: "4px" }}>Source &amp; divisor</div>
-                  <div style={{ fontSize: "11.5px", color: "#64748b", marginBottom: "6px" }}>{preview.sourceDescription}</div>
+                  <div style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#64748b", marginBottom: "6px" }}>{preview.sourceDescription}</div>
                   {preview.hasIncompleteYear ? (
                     <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
                       <label style={{ display: "flex", alignItems: "center", gap: "6px", cursor: "pointer" }}>
@@ -1500,7 +1500,7 @@ export function PullPrevFyActualsModal({
                       </label>
                     </div>
                   ) : (
-                    <span style={{ fontSize: "12px", color: "#15803d", fontWeight: 600 }}>Full 12 months available</span>
+                    <span style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#15803d", fontWeight: 600 }}>Full 12 months available</span>
                   )}
                 </div>
 
@@ -1512,7 +1512,7 @@ export function PullPrevFyActualsModal({
                       setRoundingInc(Number(e.target.value));
                       setManualAmounts({});
                     }}
-                    style={{ width: "100%", padding: "6px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", background: "#ffffff", fontSize: "12.5px" }}
+                    style={{ width: "100%", padding: "6px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", background: "#ffffff", fontSize: "var(--pma-text-sm, 12.5px)" }}
                   >
                     <option value={10}>Nearest {currencySymbol}10 (default)</option>
                     <option value={50}>Nearest {currencySymbol}50</option>
@@ -1561,7 +1561,7 @@ export function PullPrevFyActualsModal({
                 (preview.categories || []).some(
                   (c) => c.isCommissionLikeCategory || isExternalCommissionExpenseCategoryName(c.name)
                 ) && (
-                  <div style={{ padding: "10px 14px", background: "#fffbeb", border: "1px solid #fde68a", borderRadius: "6px", fontSize: "12.5px", color: "#92400e", lineHeight: 1.45 }}>
+                  <div style={{ padding: "10px 14px", background: "#fffbeb", border: "1px solid #fde68a", borderRadius: "6px", fontSize: "var(--pma-text-sm, 12.5px)", color: "#92400e", lineHeight: 1.45 }}>
                     <strong>Duplicate commission guard:</strong> Assumed commissions are enabled for {targetFyDisplay}. Commission-related categories have been unchecked by default to avoid double-counting. Re-tick any category below if you intend to include it manually as well.
                   </div>
                 )}
@@ -1599,7 +1599,7 @@ export function PullPrevFyActualsModal({
               )}
 
               {(unlistedToZero.length > 0 || unnamedToZero.length > 0) && (
-                <div style={{ padding: "10px 12px", background: "#fffbeb", border: "1px solid #fde68a", borderRadius: "6px", fontSize: "12px", color: "#92400e", display: "flex", flexDirection: "column", gap: "4px" }}>
+                <div style={{ padding: "10px 12px", background: "#fffbeb", border: "1px solid #fde68a", borderRadius: "6px", fontSize: "var(--pma-text-sm, 12px)", color: "#92400e", display: "flex", flexDirection: "column", gap: "4px" }}>
                   {unlistedToZero.length > 0 && (
                     <div>
                       <strong>{unlistedToZero.length}</strong> categor{unlistedToZero.length === 1 ? "y has" : "ies have"} existing amounts in {targetFyDisplay} with no spend in {preview.prevFyLabel} and will be set to <strong>{currencySymbol}0</strong>:{" "}
@@ -1618,7 +1618,7 @@ export function PullPrevFyActualsModal({
                 </div>
               )}
 
-              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", fontSize: "12px" }}>
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", fontSize: "var(--pma-text-sm, 12px)" }}>
                 <span style={{ color: "#475569", fontWeight: 600 }}>
                   {computedCategories.length} active categories found ({selectedNames.size} selected · annualised total: <strong>{formatMoney(totalAnnualised)}</strong>)
                 </span>
@@ -1634,12 +1634,12 @@ export function PullPrevFyActualsModal({
               </div>
 
               {computedCategories.length === 0 ? (
-                <div style={{ padding: "20px", textAlign: "center", color: "#64748b", background: "#f8fafc", borderRadius: "6px", fontSize: "13px" }}>
+                <div style={{ padding: "20px", textAlign: "center", color: "#64748b", background: "#f8fafc", borderRadius: "6px", fontSize: "var(--pma-text-base, 13px)" }}>
                   No non-zero expense categories were found in {preview.prevFyLabel}.
                 </div>
               ) : (
                 <div style={{ border: "1px solid #e2e8f0", borderRadius: "6px", overflowX: "auto" }}>
-                  <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12px" }}>
+                  <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "var(--pma-text-xs, 12px)" }}>
                     <thead>
                       <tr style={{ background: "#f1f5f9", color: "#334155", textAlign: "left" }}>
                         <th style={{ padding: "7px 8px", width: "32px" }} />
@@ -1672,14 +1672,14 @@ export function PullPrevFyActualsModal({
                             </td>
                             <td style={{ padding: "7px 8px", fontWeight: 600, color: "#1e293b" }}>
                               {c.name}
-                              <span style={{ marginLeft: "6px", fontSize: "10.5px", color: c.isDelivery ? "#166534" : "#64748b" }}>
+                              <span style={{ marginLeft: "6px", fontSize: "var(--pma-text-2xs, 10.5px)", color: c.isDelivery ? "#166534" : "#64748b" }}>
                                 ({c.deliveryPct}% del)
                               </span>
                             </td>
                             <td style={{ padding: "7px 8px", textAlign: "center" }}>
                               <span
                                 style={{
-                                  fontSize: "10.5px",
+                                  fontSize: "var(--pma-text-2xs, 10.5px)",
                                   fontWeight: 600,
                                   padding: "1px 6px",
                                   borderRadius: "4px",
@@ -1693,7 +1693,7 @@ export function PullPrevFyActualsModal({
                             <td style={{ padding: "7px 8px", textAlign: "right", fontVariantNumeric: "tabular-nums", color: "#475569" }}>
                               <div>{formatMoney(c.priorTotal)}</div>
                               {c.rechargedDeduction > 0.005 && (
-                                <div style={{ fontSize: "10px", color: "#0f766e", marginTop: "1px" }}>
+                                <div style={{ fontSize: "var(--pma-text-2xs, 10px)", color: "#0f766e", marginTop: "1px" }}>
                                   {formatMoney(c.grossPriorTotal)} gross − {formatMoney(c.rechargedDeduction)} rech.
                                 </div>
                               )}
@@ -1713,7 +1713,7 @@ export function PullPrevFyActualsModal({
                                 style={{
                                   width: "96px",
                                   padding: "4px 6px",
-                                  fontSize: "12px",
+                                  fontSize: "var(--pma-text-sm, 12px)",
                                   fontWeight: 600,
                                   border: "1px solid #cbd5e1",
                                   borderRadius: "4px",
@@ -1741,7 +1741,7 @@ export function PullPrevFyActualsModal({
             type="button"
             disabled={applying}
             onClick={onClose}
-            style={{ padding: "7px 14px", borderRadius: "6px", border: "1px solid #cbd5e1", background: "#ffffff", color: "#334155", fontSize: "13px", fontWeight: 600, cursor: "pointer" }}
+            style={{ padding: "7px 14px", borderRadius: "6px", border: "1px solid #cbd5e1", background: "#ffffff", color: "#334155", fontSize: "var(--pma-text-base, 13px)", fontWeight: 600, cursor: "pointer" }}
           >
             Cancel
           </button>
@@ -1755,7 +1755,7 @@ export function PullPrevFyActualsModal({
               border: "none",
               background: canApply ? "#0047AB" : "#94a3b8",
               color: "#ffffff",
-              fontSize: "13px",
+              fontSize: "var(--pma-text-base, 13px)",
               fontWeight: 600,
               cursor: canApply && !applying ? "pointer" : "not-allowed",
               display: "inline-flex",

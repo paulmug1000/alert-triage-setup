@@ -82,19 +82,19 @@ export default function CrmOverrideUnlockModal({
           <div style={{ flex: 1 }}>
             <h3
               id="crm-override-unlock-title"
-              style={{ margin: 0, fontSize: "15.5px", fontWeight: "700", color: "#0f172a" }}
+              style={{ margin: 0, fontSize: "var(--pma-text-lg, 15.5px)", fontWeight: "700", color: "#0f172a" }}
             >
               Unlock CRM-synced job?
             </h3>
             {jobLabel ? (
-              <div style={{ marginTop: "3px", fontSize: "12.5px", fontWeight: "600", color: "#475569", wordBreak: "break-word" }}>
+              <div style={{ marginTop: "3px", fontSize: "var(--pma-text-sm, 12.5px)", fontWeight: "600", color: "#475569", wordBreak: "break-word" }}>
                 {jobLabel}
               </div>
             ) : null}
           </div>
         </div>
 
-        <p style={{ margin: "0 0 12px", fontSize: "13px", color: "#475569", lineHeight: "1.5" }}>
+        <p style={{ margin: "0 0 12px", fontSize: "var(--pma-text-base, 13px)", color: "#475569", lineHeight: "1.5" }}>
           This job is synced with {crmName}. Your manual changes will hold for a 14-day grace period until {crmName} catches up:
         </p>
 
@@ -105,7 +105,7 @@ export default function CrmOverrideUnlockModal({
             borderRadius: "8px",
             padding: "10px 12px",
             marginBottom: "14px",
-            fontSize: "12.5px",
+            fontSize: "var(--pma-text-sm, 12.5px)",
             color: "#92400e",
             lineHeight: "1.45",
           }}
@@ -125,7 +125,7 @@ export default function CrmOverrideUnlockModal({
         <div style={{ marginBottom: "18px" }}>
           <label
             htmlFor="crm-override-note-input"
-            style={{ display: "block", fontSize: "12px", fontWeight: "600", color: "#334155", marginBottom: "5px" }}
+            style={{ display: "block", fontSize: "var(--pma-text-sm, 12px)", fontWeight: "600", color: "#334155", marginBottom: "5px" }}
           >
             Reason or note (optional)
           </label>
@@ -141,7 +141,7 @@ export default function CrmOverrideUnlockModal({
               padding: "8px 10px",
               borderRadius: "6px",
               border: "1px solid #cbd5e1",
-              fontSize: "12.5px",
+              fontSize: "var(--pma-text-sm, 12.5px)",
               color: "#0f172a",
               boxSizing: "border-box",
               outline: "none",
@@ -159,7 +159,7 @@ export default function CrmOverrideUnlockModal({
               border: "1px solid #cbd5e1",
               background: "#ffffff",
               color: "#334155",
-              fontSize: "13px",
+              fontSize: "var(--pma-text-base, 13px)",
               fontWeight: "600",
               cursor: "pointer",
             }}
@@ -175,7 +175,7 @@ export default function CrmOverrideUnlockModal({
               border: "none",
               background: "#d97706",
               color: "#ffffff",
-              fontSize: "13px",
+              fontSize: "var(--pma-text-base, 13px)",
               fontWeight: "600",
               cursor: "pointer",
             }}

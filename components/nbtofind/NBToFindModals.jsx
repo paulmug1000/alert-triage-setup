@@ -80,7 +80,7 @@ export function NBSetForYearModal({
             alignItems: "center",
           }}
         >
-          <h3 style={{ margin: 0, fontSize: "16px", fontWeight: 700 }}>
+          <h3 style={{ margin: 0, fontSize: "var(--pma-text-lg, 16px)", fontWeight: 700 }}>
             Set {rowLabel.toLowerCase()} for {fyLabel}
           </h3>
           <button
@@ -92,7 +92,7 @@ export function NBSetForYearModal({
               background: "none",
               border: "none",
               color: "#ffffff",
-              fontSize: "18px",
+              fontSize: "var(--pma-text-xl, 18px)",
               cursor: saving ? "not-allowed" : "pointer",
             }}
           >
@@ -101,7 +101,7 @@ export function NBSetForYearModal({
         </div>
 
         <div style={{ padding: "20px" }}>
-          <p style={{ margin: "0 0 14px 0", fontSize: "13px", color: "#475569" }}>
+          <p style={{ margin: "0 0 14px 0", fontSize: "var(--pma-text-base, 13px)", color: "#475569" }}>
             Apply a single amount across months in <strong>{fyLabel}</strong>.
           </p>
 
@@ -130,7 +130,7 @@ export function NBSetForYearModal({
                   onClick={() => onChangeMode?.(opt.id)}
                   style={{
                     padding: "7px 10px",
-                    fontSize: "12px",
+                    fontSize: "var(--pma-text-sm, 12px)",
                     fontWeight: 700,
                     borderRadius: "4px",
                     border: "none",
@@ -149,7 +149,7 @@ export function NBSetForYearModal({
           <label
             style={{
               display: "block",
-              fontSize: "13px",
+              fontSize: "var(--pma-text-base, 13px)",
               fontWeight: 600,
               color: "#1e293b",
               marginBottom: "6px",
@@ -183,7 +183,7 @@ export function NBSetForYearModal({
           />
 
           <div style={{ marginBottom: "14px" }}>
-            <div style={{ fontSize: "12px", fontWeight: 600, color: "#334155", marginBottom: "6px" }}>
+            <div style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 600, color: "#334155", marginBottom: "6px" }}>
               Apply to
             </div>
             <div
@@ -213,7 +213,7 @@ export function NBSetForYearModal({
                     onClick={() => onChangeScope?.(opt.id)}
                     style={{
                       padding: "6px 8px",
-                      fontSize: "12px",
+                      fontSize: "var(--pma-text-sm, 12px)",
                       fontWeight: 600,
                       borderRadius: "4px",
                       border: "none",
@@ -229,7 +229,7 @@ export function NBSetForYearModal({
               })}
             </div>
             {scope === "active_only" && (
-              <div style={{ fontSize: "11px", color: "#64748b", marginTop: "5px" }}>
+              <div style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b", marginTop: "5px" }}>
                 Updates only open months (skips months marked closed).
               </div>
             )}
@@ -243,7 +243,7 @@ export function NBSetForYearModal({
                 color: "#b91c1c",
                 padding: "8px 10px",
                 borderRadius: "6px",
-                fontSize: "12px",
+                fontSize: "var(--pma-text-sm, 12px)",
                 marginBottom: "14px",
               }}
             >
@@ -261,13 +261,13 @@ export function NBSetForYearModal({
                 marginBottom: "18px",
               }}
             >
-              <div style={{ fontSize: "12px", color: "#64748b", marginBottom: "4px" }}>
+              <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748b", marginBottom: "4px" }}>
                 Preview
               </div>
-              <div style={{ fontSize: "16px", fontWeight: 700, color: "#0047AB" }}>
+              <div style={{ fontSize: "var(--pma-text-lg, 16px)", fontWeight: 700, color: "#0047AB" }}>
                 {safePlan.displayValue} / month ({safePlan.targetCount} {safePlan.targetCount === 1 ? "month" : "months"})
               </div>
-              <div style={{ fontSize: "12px", color: "#475569", marginTop: "4px" }}>
+              <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#475569", marginTop: "4px" }}>
                 {safePlan.isRoundedDiff ? "Rounded total: " : "Total across applied months: "}
                 <strong>{safePlan.appliedTotalFormatted}</strong>
               </div>
@@ -285,7 +285,7 @@ export function NBSetForYearModal({
                 border: "1px solid #cbd5e1",
                 background: "#ffffff",
                 color: "#475569",
-                fontSize: "13px",
+                fontSize: "var(--pma-text-base, 13px)",
                 fontWeight: 600,
                 cursor: saving ? "not-allowed" : "pointer",
               }}
@@ -302,7 +302,7 @@ export function NBSetForYearModal({
                 border: "none",
                 background: saving || !safePlan.valid ? "#94a3b8" : "#0047AB",
                 color: "#ffffff",
-                fontSize: "13px",
+                fontSize: "var(--pma-text-base, 13px)",
                 fontWeight: 700,
                 cursor: saving || !safePlan.valid ? "not-allowed" : "pointer",
                 display: "inline-flex",
@@ -378,15 +378,15 @@ export function NBEntryEditModal({
         }}
         onClick={(e) => e.stopPropagation()}
       >
-        <h3 style={{ margin: "0 0 8px", fontSize: "16px", fontWeight: 700, color: "#1e293b" }}>
+        <h3 style={{ margin: "0 0 8px", fontSize: "var(--pma-text-lg, 16px)", fontWeight: 700, color: "#1e293b" }}>
           Edit {entry.title || "monthly amount"}
         </h3>
-        <p style={{ margin: "0 0 14px", fontSize: "12.5px", color: "#64748b" }}>
+        <p style={{ margin: "0 0 14px", fontSize: "var(--pma-text-sm, 12.5px)", color: "#64748b" }}>
           Month: <strong style={{ color: "#0f172a" }}>{entry.label}</strong>
         </p>
 
         <div style={{ marginBottom: "14px" }}>
-          <label style={{ display: "block", fontSize: "12px", fontWeight: 600, color: "#334155", marginBottom: "5px" }}>
+          <label style={{ display: "block", fontSize: "var(--pma-text-sm, 12px)", fontWeight: 600, color: "#334155", marginBottom: "5px" }}>
             {entry.amountLabel || `Amount (${currencySymbol})`}
           </label>
           <input
@@ -413,7 +413,7 @@ export function NBEntryEditModal({
         </div>
 
         <div style={{ marginBottom: "16px" }}>
-          <label style={{ display: "block", fontSize: "12px", fontWeight: 600, color: "#334155", marginBottom: "5px" }}>
+          <label style={{ display: "block", fontSize: "var(--pma-text-sm, 12px)", fontWeight: 600, color: "#334155", marginBottom: "5px" }}>
             Note
           </label>
           <textarea
@@ -424,7 +424,7 @@ export function NBEntryEditModal({
             style={{
               width: "100%",
               padding: "8px 10px",
-              fontSize: "13px",
+              fontSize: "var(--pma-text-input, 13px)",
               borderRadius: "6px",
               border: "1px solid #cbd5e1",
               outline: "none",
@@ -445,7 +445,7 @@ export function NBEntryEditModal({
               background: "#f1f5f9",
               border: "1px solid #cbd5e1",
               borderRadius: "6px",
-              fontSize: "12.5px",
+              fontSize: "var(--pma-text-sm, 12.5px)",
               fontWeight: 600,
               color: "#475569",
               cursor: saving ? "not-allowed" : "pointer",
@@ -463,7 +463,7 @@ export function NBEntryEditModal({
               color: "#fff",
               border: "none",
               borderRadius: "6px",
-              fontSize: "12.5px",
+              fontSize: "var(--pma-text-sm, 12.5px)",
               fontWeight: 700,
               cursor: saving ? "not-allowed" : "pointer",
               display: "inline-flex",
@@ -538,10 +538,10 @@ export function NBDirectCostPctModal({
         }}
         onClick={(e) => e.stopPropagation()}
       >
-        <h3 style={{ margin: "0 0 8px", fontSize: "16px", fontWeight: 700, color: "#1e293b" }}>
+        <h3 style={{ margin: "0 0 8px", fontSize: "var(--pma-text-lg, 16px)", fontWeight: 700, color: "#1e293b" }}>
           Estimated {dcTerm} on new business
         </h3>
-        <p style={{ margin: "0 0 14px", fontSize: "12.5px", color: "#475569", lineHeight: 1.45 }}>
+        <p style={{ margin: "0 0 14px", fontSize: "var(--pma-text-sm, 12.5px)", color: "#475569", lineHeight: 1.45 }}>
           Choose a percentage of new business revenue to estimate {dcTerm} automatically, or set to <strong>0%</strong> to enter manual monthly amounts directly in the table.
         </p>
 
@@ -563,7 +563,7 @@ export function NBDirectCostPctModal({
                 style={{
                   padding: "6px 10px",
                   borderRadius: "6px",
-                  fontSize: "12px",
+                  fontSize: "var(--pma-text-sm, 12px)",
                   fontWeight: 600,
                   border: active ? "1px solid #0047AB" : "1px solid #cbd5e1",
                   background: active ? "#eff6ff" : "#ffffff",
@@ -577,7 +577,7 @@ export function NBDirectCostPctModal({
           })}
         </div>
 
-        <label style={{ display: "block", fontSize: "12px", fontWeight: 600, color: "#334155", marginBottom: "5px" }}>
+        <label style={{ display: "block", fontSize: "var(--pma-text-sm, 12px)", fontWeight: 600, color: "#334155", marginBottom: "5px" }}>
           Custom percentage (0–100%)
         </label>
         <div style={{ display: "flex", alignItems: "center", gap: "6px", marginBottom: "18px" }}>
@@ -604,7 +604,7 @@ export function NBDirectCostPctModal({
               outline: "none",
             }}
           />
-          <span style={{ fontSize: "13px", fontWeight: 600, color: "#475569" }}>% of new business revenue</span>
+          <span style={{ fontSize: "var(--pma-text-base, 13px)", fontWeight: 600, color: "#475569" }}>% of new business revenue</span>
         </div>
 
         <div style={{ display: "flex", justifyContent: "flex-end", gap: "10px" }}>
@@ -618,7 +618,7 @@ export function NBDirectCostPctModal({
               border: "1px solid #cbd5e1",
               background: "#ffffff",
               color: "#475569",
-              fontSize: "12.5px",
+              fontSize: "var(--pma-text-sm, 12.5px)",
               fontWeight: 600,
               cursor: saving ? "not-allowed" : "pointer",
             }}
@@ -635,7 +635,7 @@ export function NBDirectCostPctModal({
               border: "none",
               background: saving ? "#94a3b8" : "#0047AB",
               color: "#ffffff",
-              fontSize: "12.5px",
+              fontSize: "var(--pma-text-sm, 12.5px)",
               fontWeight: 700,
               cursor: saving ? "not-allowed" : "pointer",
               display: "inline-flex",
@@ -749,7 +749,7 @@ export function NBModeSwitchConfirmModal({
             alignItems: "center",
           }}
         >
-          <h3 style={{ margin: 0, fontSize: "15.5px", fontWeight: 700 }}>
+          <h3 style={{ margin: 0, fontSize: "var(--pma-text-lg, 15.5px)", fontWeight: 700 }}>
             Change target calculation mode
           </h3>
           <button
@@ -761,7 +761,7 @@ export function NBModeSwitchConfirmModal({
               background: "none",
               border: "none",
               color: "#ffffff",
-              fontSize: "18px",
+              fontSize: "var(--pma-text-xl, 18px)",
               cursor: saving ? "not-allowed" : "pointer",
             }}
           >
@@ -772,7 +772,7 @@ export function NBModeSwitchConfirmModal({
         <div style={{ padding: "18px 20px" }}>
           <div
             style={{
-              fontSize: "12px",
+              fontSize: "var(--pma-text-sm, 12px)",
               fontWeight: 700,
               color: "#0047AB",
               background: "#eff6ff",
@@ -785,10 +785,10 @@ export function NBModeSwitchConfirmModal({
           >
             {info.label}
           </div>
-          <p style={{ margin: "0 0 12px 0", fontSize: "13px", lineHeight: 1.5, color: "#334155" }}>
+          <p style={{ margin: "0 0 12px 0", fontSize: "var(--pma-text-base, 13px)", lineHeight: 1.5, color: "#334155" }}>
             {info.description}
           </p>
-          <p style={{ margin: "0 0 18px 0", fontSize: "13px", fontWeight: 600, color: "#0f172a" }}>
+          <p style={{ margin: "0 0 18px 0", fontSize: "var(--pma-text-base, 13px)", fontWeight: 600, color: "#0f172a" }}>
             Do you want to switch to this calculation mode?
           </p>
 
@@ -803,7 +803,7 @@ export function NBModeSwitchConfirmModal({
                 border: "1px solid #cbd5e1",
                 background: "#ffffff",
                 color: "#334155",
-                fontSize: "12.5px",
+                fontSize: "var(--pma-text-sm, 12.5px)",
                 fontWeight: 600,
                 cursor: saving ? "not-allowed" : "pointer",
               }}
@@ -820,7 +820,7 @@ export function NBModeSwitchConfirmModal({
                 border: "none",
                 background: saving ? "#94a3b8" : "#0047AB",
                 color: "#ffffff",
-                fontSize: "12.5px",
+                fontSize: "var(--pma-text-sm, 12.5px)",
                 fontWeight: 700,
                 cursor: saving ? "not-allowed" : "pointer",
                 display: "inline-flex",

@@ -556,7 +556,7 @@ export default function TemporaryAdjustmentsModal({
           }}
         >
           <div>
-            <label style={{ fontSize: "10.5px", color: "#64748b", display: "block" }}>Weeks</label>
+            <label style={{ fontSize: "var(--pma-text-2xs, 10.5px)", color: "#64748b", display: "block" }}>Weeks</label>
             <input
               type="number"
               min="1"
@@ -571,7 +571,7 @@ export default function TemporaryAdjustmentsModal({
             />
           </div>
           <div>
-            <label style={{ fontSize: "10.5px", color: "#64748b", display: "block" }}>Pay (%)</label>
+            <label style={{ fontSize: "var(--pma-text-2xs, 10.5px)", color: "#64748b", display: "block" }}>Pay (%)</label>
             <input
               type="number"
               min="0"
@@ -586,7 +586,7 @@ export default function TemporaryAdjustmentsModal({
               style={smallInputStyle}
             />
           </div>
-          <label style={{ fontSize: "11.5px", color: "#334155", display: "flex", alignItems: "center", gap: "5px", cursor: "pointer" }}>
+          <label style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#334155", display: "flex", alignItems: "center", gap: "5px", cursor: "pointer" }}>
             <input
               type="checkbox"
               checked={t.includesStatutory !== false}
@@ -606,7 +606,7 @@ export default function TemporaryAdjustmentsModal({
               border: "none",
               color: "#dc2626",
               cursor: "pointer",
-              fontSize: "12px",
+              fontSize: "var(--pma-text-sm, 12px)",
               fontWeight: 600,
             }}
           >
@@ -709,10 +709,10 @@ export default function TemporaryAdjustmentsModal({
           }}
         >
           <div>
-            <h3 style={{ margin: 0, fontSize: "16px", fontWeight: 700, color: "#0f172a" }}>
+            <h3 style={{ margin: 0, fontSize: "var(--pma-text-lg, 16px)", fontWeight: 700, color: "#0f172a" }}>
               Temporary salary adjustments &amp; leave
             </h3>
-            <div style={{ fontSize: "12px", color: "#64748b", marginTop: "2px" }}>
+            <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748b", marginTop: "2px" }}>
               {isBudgetMode
                 ? `${clientName || "Client"} · ${fyLabel || "Budget"}${serEligible ? " · Small Employers' Relief active" : ""}`
                 : `${clientName || "Client"} · Live salaries${serEligible ? " · Small Employers' Relief active" : ""}`}
@@ -725,7 +725,7 @@ export default function TemporaryAdjustmentsModal({
             style={{
               background: "none",
               border: "none",
-              fontSize: "18px",
+              fontSize: "var(--pma-text-xl, 18px)",
               color: "#64748b",
               cursor: "pointer",
               padding: "4px 8px",
@@ -767,7 +767,7 @@ export default function TemporaryAdjustmentsModal({
                   borderBottom: active ? "2px solid #0047AB" : "2px solid transparent",
                   background: "transparent",
                   color: active ? "#0047AB" : "#475569",
-                  fontSize: "12.5px",
+                  fontSize: "var(--pma-text-sm, 12.5px)",
                   fontWeight: active ? 700 : 600,
                   cursor: "pointer",
                 }}
@@ -789,7 +789,7 @@ export default function TemporaryAdjustmentsModal({
                 background: "#fffbeb",
                 border: "1px solid #fcd34d",
                 color: "#92400e",
-                fontSize: "12.5px",
+                fontSize: "var(--pma-text-sm, 12.5px)",
               }}
             >
               Temporary adjustments storage has not been enabled yet on this database. Contact an administrator to apply the latest database migration before saving adjustments.
@@ -805,7 +805,7 @@ export default function TemporaryAdjustmentsModal({
                 background: "#fef2f2",
                 border: "1px solid #fecaca",
                 color: "#b91c1c",
-                fontSize: "12.5px",
+                fontSize: "var(--pma-text-sm, 12.5px)",
               }}
             >
               {error}
@@ -821,7 +821,7 @@ export default function TemporaryAdjustmentsModal({
                 background: "#f0fdf4",
                 border: "1px solid #bbf7d0",
                 color: "#166534",
-                fontSize: "12.5px",
+                fontSize: "var(--pma-text-sm, 12.5px)",
               }}
             >
               {successMsg}
@@ -837,7 +837,7 @@ export default function TemporaryAdjustmentsModal({
             <div>
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "10px", marginBottom: "14px" }}>
                 <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-                  <label style={{ fontSize: "12px", fontWeight: 600, color: "#475569" }}>Filter by employee:</label>
+                  <label style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 600, color: "#475569" }}>Filter by employee:</label>
                   <select
                     value={filterEmpId}
                     onChange={(e) => setFilterEmpId(e.target.value)}
@@ -864,7 +864,7 @@ export default function TemporaryAdjustmentsModal({
                     border: "none",
                     background: schemaReady ? "#0047AB" : "#94a3b8",
                     color: "#ffffff",
-                    fontSize: "12.5px",
+                    fontSize: "var(--pma-text-sm, 12.5px)",
                     fontWeight: 600,
                     cursor: schemaReady ? "pointer" : "not-allowed",
                   }}
@@ -882,7 +882,7 @@ export default function TemporaryAdjustmentsModal({
                     border: "1px dashed #cbd5e1",
                     borderRadius: "10px",
                     color: "#64748b",
-                    fontSize: "13px",
+                    fontSize: "var(--pma-text-base, 13px)",
                   }}
                 >
                   No temporary salary adjustments configured{filterEmpId ? " for this employee" : ""}. Add maternity leave, sick leave, unpaid leave, or temporary FTE/pay changes to model them automatically.
@@ -911,14 +911,14 @@ export default function TemporaryAdjustmentsModal({
                       >
                         <div style={{ minWidth: "240px", flex: 1 }}>
                           <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-                            <span style={{ fontSize: "13.5px", fontWeight: 700, color: "#0f172a" }}>
+                            <span style={{ fontSize: "var(--pma-text-base, 13.5px)", fontWeight: 700, color: "#0f172a" }}>
                               {emp?.name || adj.employee_name || "Employee"}
                             </span>
                             <span
                               style={{
                                 padding: "2px 8px",
                                 borderRadius: "999px",
-                                fontSize: "11px",
+                                fontSize: "var(--pma-text-xs, 11px)",
                                 fontWeight: 700,
                                 background: meta.colorBg,
                                 color: meta.colorText,
@@ -932,7 +932,7 @@ export default function TemporaryAdjustmentsModal({
                                 style={{
                                   padding: "2px 7px",
                                   borderRadius: "999px",
-                                  fontSize: "10.5px",
+                                  fontSize: "var(--pma-text-2xs, 10.5px)",
                                   fontWeight: 600,
                                   background: "#e2e8f0",
                                   color: "#475569",
@@ -942,13 +942,13 @@ export default function TemporaryAdjustmentsModal({
                               </span>
                             )}
                           </div>
-                          <div style={{ fontSize: "12px", color: "#475569", marginTop: "4px" }}>
+                          <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#475569", marginTop: "4px" }}>
                             <strong>{formatShortUkDate(adj.start_date)}</strong> to{" "}
                             <strong>{formatShortUkDate(adj.end_date)}</strong> ·{" "}
                             {describeAdjustmentShort(adj, defaultMatPolicy)}
                           </div>
                           {adj.note && (
-                            <div style={{ fontSize: "11.5px", color: "#64748b", marginTop: "2px" }}>
+                            <div style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#64748b", marginTop: "2px" }}>
                               {adj.note}
                             </div>
                           )}
@@ -1107,7 +1107,7 @@ export default function TemporaryAdjustmentsModal({
                     background: "#fffbeb",
                     border: "1px solid #fcd34d",
                     color: "#92400e",
-                    fontSize: "12px",
+                    fontSize: "var(--pma-text-sm, 12px)",
                     lineHeight: 1.4,
                   }}
                 >
@@ -1178,7 +1178,7 @@ export default function TemporaryAdjustmentsModal({
                       </div>
                     )}
 
-                    <div style={{ display: "flex", flexWrap: "wrap", gap: "14px", fontSize: "12px", color: "#334155" }}>
+                    <div style={{ display: "flex", flexWrap: "wrap", gap: "14px", fontSize: "var(--pma-text-sm, 12px)", color: "#334155" }}>
                       <label style={{ display: "flex", alignItems: "center", gap: "6px", cursor: "pointer" }}>
                         <input
                           type="checkbox"
@@ -1215,7 +1215,7 @@ export default function TemporaryAdjustmentsModal({
 
                     {/* Optional KIT days */}
                     <div style={{ borderTop: "1px solid #e2e8f0", paddingTop: "8px" }}>
-                      <div style={{ fontSize: "11.5px", fontWeight: 600, color: "#475569", marginBottom: "6px" }}>
+                      <div style={{ fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: 600, color: "#475569", marginBottom: "6px" }}>
                         Keeping in Touch (KIT) days (optional)
                       </div>
                       <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
@@ -1260,7 +1260,7 @@ export default function TemporaryAdjustmentsModal({
                               borderRadius: "999px",
                               background: "#e0f2fe",
                               color: "#0369a1",
-                              fontSize: "11px",
+                              fontSize: "var(--pma-text-xs, 11px)",
                               fontWeight: 600,
                             }}
                           >
@@ -1285,7 +1285,7 @@ export default function TemporaryAdjustmentsModal({
 
                 {draft.adjustmentType === "sick_leave" && (
                   <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
-                    <div style={{ fontSize: "12px", color: "#475569", background: "#fff", border: "1px solid #e2e8f0", borderRadius: "6px", padding: "8px 10px" }}>
+                    <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#475569", background: "#fff", border: "1px solid #e2e8f0", borderRadius: "6px", padding: "8px 10px" }}>
                       Automatically applies UK Statutory Sick Pay rules by tax year: pre-6 April 2026 uses 3 waiting days + LEL check; from 6 April 2026 applies day-one entitlement at the lower of the flat weekly SSP rate or 80% of average weekly earnings (up to 28 weeks). SSP is not recoverable from HMRC.
                     </div>
                     <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 200px), 1fr))", gap: "12px" }}>
@@ -1320,7 +1320,7 @@ export default function TemporaryAdjustmentsModal({
                         )}
                       </div>
                     )}
-                    <div style={{ display: "flex", flexWrap: "wrap", gap: "14px", fontSize: "12px", color: "#334155" }}>
+                    <div style={{ display: "flex", flexWrap: "wrap", gap: "14px", fontSize: "var(--pma-text-sm, 12px)", color: "#334155" }}>
                       <label style={{ display: "flex", alignItems: "center", gap: "6px", cursor: "pointer" }}>
                         <input
                           type="checkbox"
@@ -1457,11 +1457,11 @@ export default function TemporaryAdjustmentsModal({
               {schedulePreview.months.length > 0 && (
                 <div style={{ marginBottom: "16px", border: "1px solid #cbd5e1", borderRadius: "8px", overflow: "hidden" }}>
                   <div style={{ padding: "8px 12px", background: "#f1f5f9", borderBottom: "1px solid #cbd5e1", display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px" }}>
-                    <span style={{ fontSize: "12px", fontWeight: 700, color: "#0f172a" }}>
+                    <span style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 700, color: "#0f172a" }}>
                       Month-by-month financial preview
                     </span>
                     {schedulePreview.totals && (
-                      <span style={{ fontSize: "11.5px", color: "#334155" }}>
+                      <span style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#334155" }}>
                         Net cost change:{" "}
                         <strong style={{ color: schedulePreview.totals.deltaVsNormal <= 0 ? "#166534" : "#b91c1c" }}>
                           {formatMoneyGBP(schedulePreview.totals.deltaVsNormal, currencySymbol)}
@@ -1478,7 +1478,7 @@ export default function TemporaryAdjustmentsModal({
                     )}
                   </div>
                   <div style={{ overflowX: "auto", maxHeight: "230px" }}>
-                    <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "11.5px" }}>
+                    <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "var(--pma-text-xs, 11.5px)" }}>
                       <thead>
                         <tr style={{ background: "#f8fafc", borderBottom: "1px solid #e2e8f0", color: "#475569" }}>
                           <th style={{ padding: "6px 8px", textAlign: "left" }}>Month</th>
@@ -1539,7 +1539,7 @@ export default function TemporaryAdjustmentsModal({
                     border: "none",
                     background: saving || !schemaReady || !draftValidation.valid ? "#94a3b8" : "#0047AB",
                     color: "#ffffff",
-                    fontSize: "13px",
+                    fontSize: "var(--pma-text-base, 13px)",
                     fontWeight: 600,
                     cursor: saving || !schemaReady || !draftValidation.valid ? "not-allowed" : "pointer",
                     display: "inline-flex",
@@ -1555,10 +1555,10 @@ export default function TemporaryAdjustmentsModal({
           ) : activeTab === "pull" ? (
             <div>
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "10px", marginBottom: "12px" }}>
-                <div style={{ fontSize: "12.5px", color: "#475569" }}>
+                <div style={{ fontSize: "var(--pma-text-sm, 12.5px)", color: "#475569" }}>
                   Select temporary adjustments from live salaries to copy into {fyLabel || "this budget year"}.
                 </div>
-                <label style={{ fontSize: "12px", color: "#334155", display: "flex", alignItems: "center", gap: "6px", cursor: "pointer" }}>
+                <label style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#334155", display: "flex", alignItems: "center", gap: "6px", cursor: "pointer" }}>
                   <input
                     type="checkbox"
                     checked={pullReplaceExisting}
@@ -1574,7 +1574,7 @@ export default function TemporaryAdjustmentsModal({
                   <span>Loading live salary adjustments...</span>
                 </div>
               ) : pullCandidates.length === 0 ? (
-                <div style={{ padding: "28px", textAlign: "center", background: "#f8fafc", border: "1px dashed #cbd5e1", borderRadius: "8px", color: "#64748b", fontSize: "13px" }}>
+                <div style={{ padding: "28px", textAlign: "center", background: "#f8fafc", border: "1px dashed #cbd5e1", borderRadius: "8px", color: "#64748b", fontSize: "var(--pma-text-base, 13px)" }}>
                   No temporary adjustments found in live salaries.
                 </div>
               ) : (
@@ -1612,17 +1612,17 @@ export default function TemporaryAdjustmentsModal({
                             }}
                           />
                           <div>
-                            <div style={{ fontSize: "13px", fontWeight: 700, color: "#0f172a" }}>
+                            <div style={{ fontSize: "var(--pma-text-base, 13px)", fontWeight: 700, color: "#0f172a" }}>
                               {c.employeeName} · {ADJUSTMENT_TYPES[c.adjustmentType]?.label || c.adjustmentType}
                             </div>
-                            <div style={{ fontSize: "11.5px", color: "#475569" }}>
+                            <div style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#475569" }}>
                               {formatShortUkDate(c.startDate)} to {formatShortUkDate(c.endDate)}
                               {c.label ? ` · ${c.label}` : ""}
                             </div>
                           </div>
                         </div>
                         {c.reason && (
-                          <span style={{ fontSize: "11px", color: "#64748b", fontWeight: 600 }}>
+                          <span style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b", fontWeight: 600 }}>
                             {c.reason}
                           </span>
                         )}
@@ -1646,7 +1646,7 @@ export default function TemporaryAdjustmentsModal({
                     border: "none",
                     background: saving || pullSelectedIds.size === 0 || !schemaReady ? "#94a3b8" : "#0047AB",
                     color: "#ffffff",
-                    fontSize: "12.5px",
+                    fontSize: "var(--pma-text-sm, 12.5px)",
                     fontWeight: 600,
                     cursor: saving || pullSelectedIds.size === 0 || !schemaReady ? "not-allowed" : "pointer",
                   }}
@@ -1658,13 +1658,13 @@ export default function TemporaryAdjustmentsModal({
           ) : (
             <div style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
               <div style={{ padding: "14px", borderRadius: "8px", border: "1px solid #e2e8f0", background: "#f8fafc" }}>
-                <h4 style={{ margin: "0 0 6px", fontSize: "13.5px", fontWeight: 700, color: "#0f172a" }}>
+                <h4 style={{ margin: "0 0 6px", fontSize: "var(--pma-text-base, 13.5px)", fontWeight: 700, color: "#0f172a" }}>
                   HMRC statutory pay recovery (Small Employers&apos; Relief)
                 </h4>
-                <p style={{ margin: "0 0 10px", fontSize: "12px", color: "#475569", lineHeight: 1.45 }}>
+                <p style={{ margin: "0 0 10px", fontSize: "var(--pma-text-sm, 12px)", color: "#475569", lineHeight: 1.45 }}>
                   Employers normally recover 92% of Statutory Maternity, Adoption, Paternity, and Shared Parental Pay from HMRC. If total Class 1 National Insurance contributions (employer + employee, before Employment Allowance) were £45,000 or less in the prior tax year, the business qualifies for Small Employers&apos; Relief (108.5% in 2025/26, 109% in 2026/27+).
                 </p>
-                <label style={{ display: "flex", alignItems: "center", gap: "8px", fontSize: "12.5px", fontWeight: 600, color: "#0f172a", cursor: "pointer" }}>
+                <label style={{ display: "flex", alignItems: "center", gap: "8px", fontSize: "var(--pma-text-sm, 12.5px)", fontWeight: 600, color: "#0f172a", cursor: "pointer" }}>
                   <input
                     type="checkbox"
                     checked={serEligible}
@@ -1675,10 +1675,10 @@ export default function TemporaryAdjustmentsModal({
               </div>
 
               <div style={{ padding: "14px", borderRadius: "8px", border: "1px solid #e2e8f0", background: "#ffffff" }}>
-                <h4 style={{ margin: "0 0 6px", fontSize: "13.5px", fontWeight: 700, color: "#0f172a" }}>
+                <h4 style={{ margin: "0 0 6px", fontSize: "var(--pma-text-base, 13.5px)", fontWeight: 700, color: "#0f172a" }}>
                   Client default maternity policy
                 </h4>
-                <p style={{ margin: "0 0 10px", fontSize: "12px", color: "#475569" }}>
+                <p style={{ margin: "0 0 10px", fontSize: "var(--pma-text-sm, 12px)", color: "#475569" }}>
                   Maternity leave entries set to &ldquo;Use client default policy&rdquo; automatically inherit these tiers and pension rules.
                 </p>
 
@@ -1713,7 +1713,7 @@ export default function TemporaryAdjustmentsModal({
                   </div>
                 )}
 
-                <div style={{ display: "flex", flexDirection: "column", gap: "6px", fontSize: "12px", color: "#334155" }}>
+                <div style={{ display: "flex", flexDirection: "column", gap: "6px", fontSize: "var(--pma-text-sm, 12px)", color: "#334155" }}>
                   <label style={{ display: "flex", alignItems: "center", gap: "6px", cursor: "pointer" }}>
                     <input
                       type="checkbox"
@@ -1767,7 +1767,7 @@ export default function TemporaryAdjustmentsModal({
                     border: "none",
                     background: saving ? "#94a3b8" : "#0047AB",
                     color: "#ffffff",
-                    fontSize: "13px",
+                    fontSize: "var(--pma-text-base, 13px)",
                     fontWeight: 600,
                     cursor: saving ? "not-allowed" : "pointer",
                   }}
@@ -1784,7 +1784,7 @@ export default function TemporaryAdjustmentsModal({
 }
 
 const fieldLabelStyle = {
-  fontSize: "11.5px",
+  fontSize: "var(--pma-text-xs, 11.5px)",
   fontWeight: 600,
   color: "#334155",
   display: "block",
@@ -1796,7 +1796,7 @@ const inputStyle = {
   padding: "7px 10px",
   borderRadius: "6px",
   border: "1px solid #cbd5e1",
-  fontSize: "12.5px",
+  fontSize: "var(--pma-text-sm, 12.5px)",
   color: "#0f172a",
   background: "#ffffff",
   boxSizing: "border-box",
@@ -1807,7 +1807,7 @@ const smallInputStyle = {
   padding: "5px 8px",
   borderRadius: "5px",
   border: "1px solid #cbd5e1",
-  fontSize: "12px",
+  fontSize: "var(--pma-text-sm, 12px)",
   color: "#0f172a",
   background: "#ffffff",
   boxSizing: "border-box",
@@ -1819,7 +1819,7 @@ const secondaryBtnSmall = {
   border: "1px solid #cbd5e1",
   background: "#ffffff",
   color: "#334155",
-  fontSize: "11.5px",
+  fontSize: "var(--pma-text-xs, 11.5px)",
   fontWeight: 600,
   cursor: "pointer",
 };

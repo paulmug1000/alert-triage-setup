@@ -160,7 +160,7 @@ export default function OutgoingsNewVendorModal({
           borderBottom: "1px solid #f1f5f9",
           flexShrink: 0,
         }}>
-          <h3 style={{ margin: 0, fontSize: "15px", fontWeight: "700" }}>Create new vendor</h3>
+          <h3 style={{ margin: 0, fontSize: "var(--pma-text-lg, 15px)", fontWeight: "700" }}>Create new vendor</h3>
           <button onClick={onClose} style={{ background: "none", border: "none", fontSize: "22px", cursor: "pointer", color: "#999" }}>×</button>
         </div>
         <div
@@ -175,14 +175,14 @@ export default function OutgoingsNewVendorModal({
           }}
         >
         {exp && (
-          <div style={{ fontSize: "12px", color: "#888", background: "#f8f8f8", borderRadius: "6px", padding: "10px", marginBottom: "16px" }}>
+          <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#888", background: "#f8f8f8", borderRadius: "6px", padding: "10px", marginBottom: "16px" }}>
             <strong>Expense to place:</strong> {exp.description || exp.accountName} - £{exp.amount}<br/>
-            <span style={{ fontFamily: "monospace", fontSize: "10px" }}>{exp.appId}</span>
+            <span style={{ fontFamily: "monospace", fontSize: "var(--pma-text-2xs, 10px)" }}>{exp.appId}</span>
           </div>
         )}
         <div style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
           <div>
-            <label style={{ fontSize: "12px", color: "#666", display: "block", marginBottom: "4px" }}>Vendor name *</label>
+            <label style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#666", display: "block", marginBottom: "4px" }}>Vendor name *</label>
             <input type="text" value={vendorName} onChange={e => setVendorName(e.target.value)} autoFocus
               style={{ width: "100%", padding: "9px 11px", border: "1px solid #ddd", borderRadius: "6px", fontSize: inputFont, boxSizing: "border-box" }} />
             {unusedContractors.length > 0 && (() => {
@@ -194,7 +194,7 @@ export default function OutgoingsNewVendorModal({
               if (suggestions.length === 0) return null;
               return (
                 <div style={{ marginTop: "8px", display: "flex", flexWrap: "wrap", gap: "5px", alignItems: "center" }}>
-                  <span style={{ fontSize: "11px", color: "#64748b", fontWeight: 600 }}>Reuse existing vendor:</span>
+                  <span style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b", fontWeight: 600 }}>Reuse existing vendor:</span>
                   {suggestions.map((c) => (
                     <button
                       key={c.outgoingItemUuid || c.sheetRow || c.name}
@@ -212,7 +212,7 @@ export default function OutgoingsNewVendorModal({
                       }}
                       style={{
                         padding: "2px 8px",
-                        fontSize: "11px",
+                        fontSize: "var(--pma-text-xs, 11px)",
                         fontWeight: 600,
                         borderRadius: "999px",
                         border: "1px solid #bfdbfe",
@@ -231,7 +231,7 @@ export default function OutgoingsNewVendorModal({
           </div>
           {categories.length > 0 && (
             <div>
-              <label style={{ fontSize: "12px", color: "#666", display: "block", marginBottom: "4px" }}>Category</label>
+              <label style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#666", display: "block", marginBottom: "4px" }}>Category</label>
               <select
                 value={categoryName}
                 onChange={(e) => setCategoryName(e.target.value)}
@@ -248,37 +248,37 @@ export default function OutgoingsNewVendorModal({
           )}
           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "10px" }}>
             <div>
-              <label style={{ fontSize: "11px", color: "#666", display: "block", marginBottom: "3px" }}>VAT?</label>
+              <label style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#666", display: "block", marginBottom: "3px" }}>VAT?</label>
               <select value={vatFlag} onChange={e => setVatFlag(e.target.value)}
                 style={{ width: "100%", padding: "7px", border: "1px solid #ddd", borderRadius: "5px", fontSize: inputFont }}>
                 <option>Yes</option><option>No</option>
               </select>
             </div>
             <div>
-              <label style={{ fontSize: "11px", color: "#666", display: "block", marginBottom: "3px" }}>Delivery %</label>
+              <label style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#666", display: "block", marginBottom: "3px" }}>Delivery %</label>
               <input type="number" min="0" max="100" value={deliveryPct} onChange={e => setDeliveryPct(e.target.value)}
                 style={{ width: "100%", padding: "7px", border: "1px solid #ddd", borderRadius: "5px", fontSize: inputFont, boxSizing: "border-box" }} />
             </div>
           </div>
           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "10px" }}>
             <div>
-              <label style={{ fontSize: "11px", color: "#666", display: "block", marginBottom: "3px" }}>Inv timing</label>
+              <label style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#666", display: "block", marginBottom: "3px" }}>Inv timing</label>
               <select value={invTiming} onChange={e => setInvTiming(e.target.value)}
                 style={{ width: "100%", padding: "7px", border: "1px solid #ddd", borderRadius: "5px", fontSize: inputFont }}>
                 <option>Next</option><option>Curr</option>
               </select>
             </div>
             <div>
-              <label style={{ fontSize: "11px", color: "#666", display: "block", marginBottom: "3px" }}>Pay timing</label>
+              <label style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#666", display: "block", marginBottom: "3px" }}>Pay timing</label>
               <select value={payTiming} onChange={e => setPayTiming(e.target.value)}
                 style={{ width: "100%", padding: "7px", border: "1px solid #ddd", borderRadius: "5px", fontSize: inputFont }}>
                 <option>Next</option><option>Curr</option>
               </select>
             </div>
           </div>
-          {error && <div style={{ fontSize: "12px", color: "#d32f2f", background: "#fff5f5", padding: "8px", borderRadius: "4px" }}>{error}</div>}
+          {error && <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#d32f2f", background: "#fff5f5", padding: "8px", borderRadius: "4px" }}>{error}</div>}
         </div>
-        <p style={{ fontSize: "11px", color: "#999", margin: "12px 0 0" }}>
+        <p style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#999", margin: "12px 0 0" }}>
           {exp
             ? (isAdmin
               ? "A new vendor will be added to the Contractors section of Outgoings. You can then allocate the expense to the appropriate month."
@@ -298,9 +298,9 @@ export default function OutgoingsNewVendorModal({
           flexShrink: 0,
         }}>
           <button onClick={onClose} disabled={saving}
-            style={{ padding: "8px 16px", background: "#f5f5f5", border: "1px solid #ddd", borderRadius: "6px", cursor: "pointer", fontSize: "13px" }}>Cancel</button>
+            style={{ padding: "8px 16px", background: "#f5f5f5", border: "1px solid #ddd", borderRadius: "6px", cursor: "pointer", fontSize: "var(--pma-text-base, 13px)" }}>Cancel</button>
           <button onClick={save} disabled={saving || !vendorName.trim()}
-            style={{ padding: "8px 22px", background: saving || !vendorName.trim() ? "#ccc" : "#0066cc", color: "#fff", border: "none", borderRadius: "6px", cursor: saving ? "default" : "pointer", fontSize: "13px", fontWeight: "600", display: "inline-flex", alignItems: "center", gap: "6px" }}>
+            style={{ padding: "8px 22px", background: saving || !vendorName.trim() ? "#ccc" : "#0066cc", color: "#fff", border: "none", borderRadius: "6px", cursor: saving ? "default" : "pointer", fontSize: "var(--pma-text-base, 13px)", fontWeight: "600", display: "inline-flex", alignItems: "center", gap: "6px" }}>
             {saving ? <><Spinner size={12} color="#fff" /> Creating...</> : "Create vendor"}
           </button>
         </div>

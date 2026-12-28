@@ -1287,7 +1287,7 @@ export default function PortalDirectCostDetailModal({
                   ...pillStyle,
                   padding: "2px 9px",
                   borderRadius: "12px",
-                  fontSize: "11.5px",
+                  fontSize: "var(--pma-text-xs, 11.5px)",
                   fontWeight: 700,
                 }}
               >
@@ -1298,7 +1298,7 @@ export default function PortalDirectCostDetailModal({
                   style={{
                     padding: "2px 8px",
                     borderRadius: "12px",
-                    fontSize: "11px",
+                    fontSize: "var(--pma-text-xs, 11px)",
                     fontWeight: 700,
                     background: "#f3e8ff",
                     color: "#7e22ce",
@@ -1313,7 +1313,7 @@ export default function PortalDirectCostDetailModal({
                   style={{
                     padding: "2px 8px",
                     borderRadius: "12px",
-                    fontSize: "11px",
+                    fontSize: "var(--pma-text-xs, 11px)",
                     fontWeight: 700,
                     background: "#fee2e2",
                     color: "#991b1b",
@@ -1328,7 +1328,7 @@ export default function PortalDirectCostDetailModal({
                   style={{
                     padding: "2px 8px",
                     borderRadius: "12px",
-                    fontSize: "11px",
+                    fontSize: "var(--pma-text-xs, 11px)",
                     fontWeight: 700,
                     background: "#fffbeb",
                     color: "#b45309",
@@ -1343,7 +1343,7 @@ export default function PortalDirectCostDetailModal({
                   style={{
                     padding: "2px 8px",
                     borderRadius: "12px",
-                    fontSize: "11px",
+                    fontSize: "var(--pma-text-xs, 11px)",
                     fontWeight: 700,
                     background: "#fff7ed",
                     color: "#c2410c",
@@ -1358,7 +1358,7 @@ export default function PortalDirectCostDetailModal({
                   style={{
                     padding: "2px 8px",
                     borderRadius: "12px",
-                    fontSize: "11px",
+                    fontSize: "var(--pma-text-xs, 11px)",
                     fontWeight: 600,
                     background: "#eef2ff",
                     color: "#3730a3",
@@ -1370,7 +1370,7 @@ export default function PortalDirectCostDetailModal({
               )}
             </div>
             {(item.displayDescription && item.displayDescription !== headerTitle) || item.reference ? (
-              <div style={{ fontSize: "12.5px", color: "#475569" }}>
+              <div style={{ fontSize: "var(--pma-text-sm, 12.5px)", color: "#475569" }}>
                 {item.displayDescription && item.displayDescription !== headerTitle && (
                   <span>{item.displayDescription}</span>
                 )}
@@ -1458,7 +1458,7 @@ export default function PortalDirectCostDetailModal({
                 background: "#fef2f2",
                 border: "1px solid #fecaca",
                 color: "#991b1b",
-                fontSize: "12.5px",
+                fontSize: "var(--pma-text-sm, 12.5px)",
                 fontWeight: 600,
               }}
             >
@@ -1474,7 +1474,7 @@ export default function PortalDirectCostDetailModal({
                 background: "#f0fdf4",
                 border: "1px solid #bbf7d0",
                 color: "#166534",
-                fontSize: "12.5px",
+                fontSize: "var(--pma-text-sm, 12.5px)",
                 fontWeight: 600,
               }}
             >
@@ -1532,12 +1532,12 @@ export default function PortalDirectCostDetailModal({
                   border: `1px solid ${card.highlight ? "#bfdbfe" : "#e2e8f0"}`,
                 }}
               >
-                <div style={{ fontSize: "10.5px", fontWeight: 600, color: "#64748b", marginBottom: "2px" }}>
+                <div style={{ fontSize: "var(--pma-text-2xs, 10.5px)", fontWeight: 600, color: "#64748b", marginBottom: "2px" }}>
                   {card.label}
                 </div>
                 <div
                   style={{
-                    fontSize: "14px",
+                    fontSize: "var(--pma-text-md, 14px)",
                     fontWeight: 700,
                     color: card.accent || (card.highlight ? "#0047AB" : "#0f172a"),
                   }}
@@ -1545,7 +1545,7 @@ export default function PortalDirectCostDetailModal({
                   {card.value}
                 </div>
                 {card.sub && (
-                  <div style={{ fontSize: "10.5px", color: "#64748b", marginTop: "1px" }}>
+                  <div style={{ fontSize: "var(--pma-text-2xs, 10.5px)", color: "#64748b", marginTop: "1px" }}>
                     {card.sub}
                   </div>
                 )}
@@ -1556,7 +1556,7 @@ export default function PortalDirectCostDetailModal({
           {/* Part-paid progress bar */}
           {item.status === "Part-paid" && (
             <div style={{ display: "flex", flexDirection: "column", gap: "4px", flexShrink: 0 }}>
-              <div style={{ display: "flex", justifyContent: "space-between", fontSize: "11.5px", color: "#475569", fontWeight: 600 }}>
+              <div style={{ display: "flex", justifyContent: "space-between", fontSize: "var(--pma-text-xs, 11.5px)", color: "#475569", fontWeight: 600 }}>
                 <span>Payment progress ({item.percentPaid.toFixed(1)}% paid)</span>
                 <span>
                   {fmtCurrency(item.paidNetAmount, currencySymbol, thousandsSeparator)} of{" "}
@@ -1589,19 +1589,19 @@ export default function PortalDirectCostDetailModal({
             }}
           >
             <div>
-              <div style={{ fontSize: "10.5px", fontWeight: 600, color: "#64748b", marginBottom: "1px" }}>
+              <div style={{ fontSize: "var(--pma-text-2xs, 10.5px)", fontWeight: 600, color: "#64748b", marginBottom: "1px" }}>
                 {item.status === "None" ? "Expected date" : "Received date"}
               </div>
-              <div style={{ fontSize: "12.5px", fontWeight: 600, color: "#0f172a" }}>
+              <div style={{ fontSize: "var(--pma-text-sm, 12.5px)", fontWeight: 600, color: "#0f172a" }}>
                 {formatInvoiceDateDdMmmYy(item.recDate)}
               </div>
             </div>
             <div>
-              <div style={{ fontSize: "10.5px", fontWeight: 600, color: "#64748b", marginBottom: "1px" }}>
+              <div style={{ fontSize: "var(--pma-text-2xs, 10.5px)", fontWeight: 600, color: "#64748b", marginBottom: "1px" }}>
                 {item.status === "Paid" ? "Days taken to pay" : "Days to pay"}
               </div>
               <div style={{ display: "inline-flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-                <span style={{ fontSize: "12.5px", fontWeight: 600, color: "#0f172a" }}>
+                <span style={{ fontSize: "var(--pma-text-sm, 12.5px)", fontWeight: 600, color: "#0f172a" }}>
                   {item.recDate ? `${item.daysToPay} ${Number(item.daysToPay) === 1 ? "day" : "days"}` : "—"}
                 </span>
                 {canEditDaysToPay && !isEditingDaysToPay && (
@@ -1615,7 +1615,7 @@ export default function PortalDirectCostDetailModal({
                       border: "1px solid #cbd5e1",
                       background: "#f8fafc",
                       color: "#0047AB",
-                      fontSize: "11.5px",
+                      fontSize: "var(--pma-text-xs, 11.5px)",
                       fontWeight: 600,
                       cursor: "pointer",
                       lineHeight: 1.4,
@@ -1628,19 +1628,19 @@ export default function PortalDirectCostDetailModal({
             </div>
             {item.paymentDateKind !== "actual" && item.dueDate && item.dueDate !== item.paymentDate && (
               <div>
-                <div style={{ fontSize: "10.5px", fontWeight: 600, color: "#64748b", marginBottom: "1px" }}>Due date</div>
-                <div style={{ fontSize: "12.5px", fontWeight: 600, color: item.isOverdue ? "#b91c1c" : "#0f172a" }}>
+                <div style={{ fontSize: "var(--pma-text-2xs, 10.5px)", fontWeight: 600, color: "#64748b", marginBottom: "1px" }}>Due date</div>
+                <div style={{ fontSize: "var(--pma-text-sm, 12.5px)", fontWeight: 600, color: item.isOverdue ? "#b91c1c" : "#0f172a" }}>
                   {formatInvoiceDateDdMmmYy(item.dueDate)}
                 </div>
               </div>
             )}
             <div>
-              <div style={{ fontSize: "10.5px", fontWeight: 600, color: "#64748b", marginBottom: "1px" }}>
+              <div style={{ fontSize: "var(--pma-text-2xs, 10.5px)", fontWeight: 600, color: "#64748b", marginBottom: "1px" }}>
                 {item.paymentDateKind === "actual" ? "Paid date" : "Expected payment date"}
               </div>
               <div
                 style={{
-                  fontSize: "12.5px",
+                  fontSize: "var(--pma-text-sm, 12.5px)",
                   fontWeight: 600,
                   color: item.paymentDateKind === "actual" ? "#15803d" : item.isOverdue ? "#b91c1c" : "#0f172a",
                 }}
@@ -1649,8 +1649,8 @@ export default function PortalDirectCostDetailModal({
               </div>
             </div>
             <div>
-              <div style={{ fontSize: "10.5px", fontWeight: 600, color: "#64748b", marginBottom: "1px" }}>Account / category</div>
-              <div style={{ fontSize: "12.5px", color: "#334155", wordBreak: "break-word" }}>
+              <div style={{ fontSize: "var(--pma-text-2xs, 10.5px)", fontWeight: 600, color: "#64748b", marginBottom: "1px" }}>Account / category</div>
+              <div style={{ fontSize: "var(--pma-text-sm, 12.5px)", color: "#334155", wordBreak: "break-word" }}>
                 {item.accountName || item.reference || "—"}
               </div>
             </div>
@@ -1726,7 +1726,7 @@ export default function PortalDirectCostDetailModal({
                   <div>
                     <label
                       htmlFor="portal-dc-edit-days"
-                      style={{ display: "block", fontSize: "11.5px", fontWeight: 700, color: "#0f172a", marginBottom: "4px" }}
+                      style={{ display: "block", fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: 700, color: "#0f172a", marginBottom: "4px" }}
                     >
                       Days to pay
                     </label>
@@ -1743,14 +1743,14 @@ export default function PortalDirectCostDetailModal({
                         borderRadius: "6px",
                         border: "1px solid #93c5fd",
                         background: "#ffffff",
-                        fontSize: "13px",
+                        fontSize: "var(--pma-text-input, 13px)",
                         fontWeight: 600,
                         boxSizing: "border-box",
                       }}
                     />
                   </div>
                   {daysEditPreviewPaymentDate && (
-                    <div style={{ fontSize: "12px", color: "#475569", paddingBottom: "6px" }}>
+                    <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#475569", paddingBottom: "6px" }}>
                       Expected payment date:{" "}
                       <strong style={{ color: "#0f172a" }}>
                         {formatInvoiceDateDdMmmYy(daysEditPreviewPaymentDate)}
@@ -1770,7 +1770,7 @@ export default function PortalDirectCostDetailModal({
                       border: "none",
                       background: "#0047AB",
                       color: "#ffffff",
-                      fontSize: "12px",
+                      fontSize: "var(--pma-text-sm, 12px)",
                       fontWeight: 700,
                       cursor: "pointer",
                     }}
@@ -1787,7 +1787,7 @@ export default function PortalDirectCostDetailModal({
                       border: "1px solid #cbd5e1",
                       background: "#ffffff",
                       color: "#475569",
-                      fontSize: "12px",
+                      fontSize: "var(--pma-text-sm, 12px)",
                       fontWeight: 600,
                       cursor: "pointer",
                     }}
@@ -1798,7 +1798,7 @@ export default function PortalDirectCostDetailModal({
               </div>
 
               {isAccountingLocked && (
-                <div style={{ fontSize: "11.5px", color: "#475569" }}>
+                <div style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#475569" }}>
                   Other bill details (supplier, description, amount, status and received date) are synced from your accounting software.
                 </div>
               )}
@@ -1821,10 +1821,10 @@ export default function PortalDirectCostDetailModal({
               }}
             >
               <div>
-                <div style={{ fontSize: "13px", fontWeight: 700, color: "#9a3412" }}>
+                <div style={{ fontSize: "var(--pma-text-base, 13px)", fontWeight: 700, color: "#9a3412" }}>
                   This bill is not assigned to a job in Pulse
                 </div>
-                <div style={{ fontSize: "12px", color: "#c2410c", marginTop: "2px" }}>
+                <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#c2410c", marginTop: "2px" }}>
                   {isContractorsMode
                     ? "Assign it to an existing confirmed job or allocate it to a monthly contractor."
                     : "Assign it to an existing confirmed job."}
@@ -1847,7 +1847,7 @@ export default function PortalDirectCostDetailModal({
                     border: "none",
                     background: "#0047AB",
                     color: "#ffffff",
-                    fontSize: "12.5px",
+                    fontSize: "var(--pma-text-sm, 12.5px)",
                     fontWeight: 700,
                     cursor: "pointer",
                   }}
@@ -1865,7 +1865,7 @@ export default function PortalDirectCostDetailModal({
                       border: "1px solid #cbd5e1",
                       background: "#ffffff",
                       color: "#0f172a",
-                      fontSize: "12.5px",
+                      fontSize: "var(--pma-text-sm, 12.5px)",
                       fontWeight: 600,
                       cursor: "pointer",
                     }}
@@ -1888,7 +1888,7 @@ export default function PortalDirectCostDetailModal({
                     border: "1px solid #fecaca",
                     background: "#fef2f2",
                     color: "#b91c1c",
-                    fontSize: "12.5px",
+                    fontSize: "var(--pma-text-sm, 12.5px)",
                     fontWeight: 700,
                     cursor: "pointer",
                   }}
@@ -1898,7 +1898,7 @@ export default function PortalDirectCostDetailModal({
               </div>
               {ignoreConfirmOpen && (
                 <div style={{ width: "100%", marginTop: "6px", padding: "10px 12px", background: "#ffffff", border: "1px solid #fecaca", borderRadius: "7px", display: "flex", flexDirection: "column", gap: "8px" }}>
-                  <div style={{ fontSize: "12px", color: "#475569", lineHeight: 1.4 }}>
+                  <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#475569", lineHeight: 1.4 }}>
                     Hide this bill from the unassigned inbox and missing-item alerts, even after future accounting syncs. You can restore it later from the Ignored tab.
                   </div>
                   <textarea
@@ -1906,14 +1906,14 @@ export default function PortalDirectCostDetailModal({
                     onChange={(e) => setIgnoreReasonInput(e.target.value)}
                     rows={2}
                     placeholder="Reason for ignoring (optional)..."
-                    style={{ width: "100%", boxSizing: "border-box", padding: "7px 9px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "12px", fontFamily: "inherit", resize: "vertical" }}
+                    style={{ width: "100%", boxSizing: "border-box", padding: "7px 9px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-sm, 12px)", fontFamily: "inherit", resize: "vertical" }}
                   />
                   <div style={{ display: "flex", justifyContent: "flex-end", gap: "8px" }}>
                     <button
                       type="button"
                       disabled={actionBusy}
                       onClick={() => setIgnoreConfirmOpen(false)}
-                      style={{ padding: "5px 11px", borderRadius: "6px", border: "1px solid #cbd5e1", background: "#ffffff", color: "#334155", fontSize: "12px", fontWeight: 600, cursor: "pointer" }}
+                      style={{ padding: "5px 11px", borderRadius: "6px", border: "1px solid #cbd5e1", background: "#ffffff", color: "#334155", fontSize: "var(--pma-text-sm, 12px)", fontWeight: 600, cursor: "pointer" }}
                     >
                       Cancel
                     </button>
@@ -1970,7 +1970,7 @@ export default function PortalDirectCostDetailModal({
                           setActionBusy(false);
                         }
                       }}
-                      style={{ padding: "5px 11px", borderRadius: "6px", border: "none", background: "#b91c1c", color: "#ffffff", fontSize: "12px", fontWeight: 700, cursor: actionBusy ? "not-allowed" : "pointer", opacity: actionBusy ? 0.65 : 1 }}
+                      style={{ padding: "5px 11px", borderRadius: "6px", border: "none", background: "#b91c1c", color: "#ffffff", fontSize: "var(--pma-text-sm, 12px)", fontWeight: 700, cursor: actionBusy ? "not-allowed" : "pointer", opacity: actionBusy ? 0.65 : 1 }}
                     >
                       {actionBusy ? "Ignoring..." : "Confirm permanent ignore"}
                     </button>
@@ -1994,7 +1994,7 @@ export default function PortalDirectCostDetailModal({
               }}
             >
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-                <span style={{ fontSize: "13px", fontWeight: 700, color: "#0047AB" }}>
+                <span style={{ fontSize: "var(--pma-text-base, 13px)", fontWeight: 700, color: "#0047AB" }}>
                   Assign to monthly contractor
                 </span>
                 <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
@@ -2012,7 +2012,7 @@ export default function PortalDirectCostDetailModal({
                       border: "1px solid #0047AB",
                       background: showContractorCostsGrid ? "#0047AB" : "#ffffff",
                       color: showContractorCostsGrid ? "#ffffff" : "#0047AB",
-                      fontSize: "11.5px",
+                      fontSize: "var(--pma-text-xs, 11.5px)",
                       fontWeight: 700,
                       cursor: "pointer",
                     }}
@@ -2036,7 +2036,7 @@ export default function PortalDirectCostDetailModal({
                       background: "none",
                       border: "none",
                       color: "#64748b",
-                      fontSize: "12px",
+                      fontSize: "var(--pma-text-sm, 12px)",
                       fontWeight: 600,
                       cursor: "pointer",
                     }}
@@ -2051,7 +2051,7 @@ export default function PortalDirectCostDetailModal({
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "4px" }}>
                     <label
                       htmlFor="portal-dc-monthly-contractor"
-                      style={{ fontSize: "11.5px", fontWeight: 600, color: "#334155" }}
+                      style={{ fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: 600, color: "#334155" }}
                     >
                       Contractor
                     </label>
@@ -2062,7 +2062,7 @@ export default function PortalDirectCostDetailModal({
                         background: "none",
                         border: "none",
                         color: "#0047AB",
-                        fontSize: "11.5px",
+                        fontSize: "var(--pma-text-xs, 11.5px)",
                         fontWeight: 700,
                         cursor: "pointer",
                         padding: 0,
@@ -2081,7 +2081,7 @@ export default function PortalDirectCostDetailModal({
                       borderRadius: "6px",
                       border: "1px solid #cbd5e1",
                       background: "#ffffff",
-                      fontSize: "12.5px",
+                      fontSize: "var(--pma-text-sm, 12.5px)",
                       fontWeight: 600,
                       color: "#0f172a",
                       boxSizing: "border-box",
@@ -2112,7 +2112,7 @@ export default function PortalDirectCostDetailModal({
                 <div>
                   <label
                     htmlFor="portal-dc-monthly-ym"
-                    style={{ display: "block", fontSize: "11.5px", fontWeight: 600, color: "#334155", marginBottom: "4px" }}
+                    style={{ display: "block", fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: 600, color: "#334155", marginBottom: "4px" }}
                   >
                     Month
                   </label>
@@ -2126,7 +2126,7 @@ export default function PortalDirectCostDetailModal({
                       borderRadius: "6px",
                       border: "1px solid #cbd5e1",
                       background: "#ffffff",
-                      fontSize: "12.5px",
+                      fontSize: "var(--pma-text-sm, 12.5px)",
                       fontWeight: 600,
                       color: "#0f172a",
                       boxSizing: "border-box",
@@ -2195,10 +2195,10 @@ export default function PortalDirectCostDetailModal({
                     gap: "6px",
                   }}
                 >
-                  <div style={{ fontSize: "12px", fontWeight: 600, color: "#92400e" }}>
+                  <div style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 600, color: "#92400e" }}>
                     This contractor month already has a placeholder entry ({fmtCurrency(selectedMonthPlaceholderTotal, currencySymbol, thousandsSeparator)}).
                   </div>
-                  <div style={{ display: "flex", gap: "12px", flexWrap: "wrap", fontSize: "12px", color: "#334155" }}>
+                  <div style={{ display: "flex", gap: "12px", flexWrap: "wrap", fontSize: "var(--pma-text-sm, 12px)", color: "#334155" }}>
                     <label style={{ display: "inline-flex", alignItems: "center", gap: "5px", cursor: "pointer" }}>
                       <input
                         type="radio"
@@ -2256,7 +2256,7 @@ export default function PortalDirectCostDetailModal({
                     border: "none",
                     background: !selectedContractorUuid || !selectedContractorYm ? "#94a3b8" : "#0047AB",
                     color: "#ffffff",
-                    fontSize: "12.5px",
+                    fontSize: "var(--pma-text-sm, 12.5px)",
                     fontWeight: 700,
                     cursor: actionBusy || !selectedContractorUuid || !selectedContractorYm ? "not-allowed" : "pointer",
                     display: "inline-flex",
@@ -2291,7 +2291,7 @@ export default function PortalDirectCostDetailModal({
               }}
             >
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px" }}>
-                <span style={{ fontSize: "13px", fontWeight: 700, color: "#0047AB" }}>
+                <span style={{ fontSize: "var(--pma-text-base, 13px)", fontWeight: 700, color: "#0047AB" }}>
                   {pickerMode === "move"
                     ? "Move cost to another confirmed job"
                     : "Assign bill to a confirmed job"}
@@ -2306,7 +2306,7 @@ export default function PortalDirectCostDetailModal({
                     background: "none",
                     border: "none",
                     color: "#64748b",
-                    fontSize: "12px",
+                    fontSize: "var(--pma-text-sm, 12px)",
                     fontWeight: 600,
                     cursor: "pointer",
                   }}
@@ -2328,7 +2328,7 @@ export default function PortalDirectCostDetailModal({
                     background: "#eff6ff",
                     border: "1px solid #bfdbfe",
                     color: "#0047AB",
-                    fontSize: "12.5px",
+                    fontSize: "var(--pma-text-sm, 12.5px)",
                     fontWeight: 700,
                   }}
                 >
@@ -2352,7 +2352,7 @@ export default function PortalDirectCostDetailModal({
                     gap: "10px",
                   }}
                 >
-                  <div style={{ fontSize: "12.5px", color: isUnderrun ? "#1e3a8a" : "#92400e", lineHeight: 1.45 }}>
+                  <div style={{ fontSize: "var(--pma-text-sm, 12.5px)", color: isUnderrun ? "#1e3a8a" : "#92400e", lineHeight: 1.45 }}>
                     {re ? (
                       isUnderrun ? (
                         <>
@@ -2406,7 +2406,7 @@ export default function PortalDirectCostDetailModal({
                         border: "none",
                         background: "#0047AB",
                         color: "#ffffff",
-                        fontSize: "12px",
+                        fontSize: "var(--pma-text-sm, 12px)",
                         fontWeight: 700,
                         cursor: "pointer",
                       }}
@@ -2432,7 +2432,7 @@ export default function PortalDirectCostDetailModal({
                         border: "1px solid #cbd5e1",
                         background: "#ffffff",
                         color: "#334155",
-                        fontSize: "12px",
+                        fontSize: "var(--pma-text-sm, 12px)",
                         fontWeight: 600,
                         cursor: "pointer",
                       }}
@@ -2451,7 +2451,7 @@ export default function PortalDirectCostDetailModal({
                         border: "none",
                         background: "transparent",
                         color: "#64748b",
-                        fontSize: "12px",
+                        fontSize: "var(--pma-text-sm, 12px)",
                         cursor: "pointer",
                       }}
                     >
@@ -2472,14 +2472,14 @@ export default function PortalDirectCostDetailModal({
                       padding: "7px 10px",
                       borderRadius: "6px",
                       border: "1px solid #cbd5e1",
-                      fontSize: "12.5px",
+                      fontSize: "var(--pma-text-sm, 12.5px)",
                       width: "100%",
                       boxSizing: "border-box",
                     }}
                   />
                   <div style={{ maxHeight: "210px", overflowY: "auto", border: "1px solid #e2e8f0", borderRadius: "6px", background: "#ffffff" }}>
                     {candidateConfirmedJobs.length === 0 ? (
-                      <div style={{ padding: "14px", fontSize: "12.5px", color: "#64748b", textAlign: "center" }}>
+                      <div style={{ padding: "14px", fontSize: "var(--pma-text-sm, 12.5px)", color: "#64748b", textAlign: "center" }}>
                         No confirmed jobs match your search.
                       </div>
                     ) : (
@@ -2508,16 +2508,16 @@ export default function PortalDirectCostDetailModal({
                           >
                             <div style={{ minWidth: 0 }}>
                               <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
-                                <span style={{ fontSize: "12.5px", fontWeight: 700, color: "#0f172a" }}>
+                                <span style={{ fontSize: "var(--pma-text-sm, 12.5px)", fontWeight: 700, color: "#0f172a" }}>
                                   {j.client}
                                 </span>
-                                <span style={{ fontSize: "12.5px", color: "#334155" }}>· {j.jobName}</span>
+                                <span style={{ fontSize: "var(--pma-text-sm, 12.5px)", color: "#334155" }}>· {j.jobName}</span>
                                 {cand.score >= candidateBadgeThreshold && (
                                   <span
                                     style={{
                                       padding: "1px 6px",
                                       borderRadius: "10px",
-                                      fontSize: "10px",
+                                      fontSize: "var(--pma-text-2xs, 10px)",
                                       fontWeight: 700,
                                       background: "#dcfce7",
                                       color: "#166534",
@@ -2527,13 +2527,13 @@ export default function PortalDirectCostDetailModal({
                                   </span>
                                 )}
                               </div>
-                              <div style={{ fontSize: "11px", color: "#64748b", marginTop: "2px" }}>
+                              <div style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b", marginTop: "2px" }}>
                                 Direct costs budget: {fmtCurrency(cand.budget, currencySymbol, thousandsSeparator)} · Committed:{" "}
                                 {fmtCurrency(cand.committedSoFar, currencySymbol, thousandsSeparator)} · Remaining:{" "}
                                 {fmtCurrency(remaining, currencySymbol, thousandsSeparator)}
                               </div>
                             </div>
-                            <span style={{ fontSize: "12px", fontWeight: 700, color: "#0047AB", whiteSpace: "nowrap" }}>
+                            <span style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 700, color: "#0047AB", whiteSpace: "nowrap" }}>
                               Select →
                             </span>
                           </button>
@@ -2557,7 +2557,7 @@ export default function PortalDirectCostDetailModal({
                 minHeight: canFlexFitDesktop ? 0 : "auto",
               }}
             >
-              <div style={{ fontSize: "12.5px", fontWeight: 700, color: "#0f172a", flexShrink: 0 }}>
+              <div style={{ fontSize: "var(--pma-text-sm, 12.5px)", fontWeight: 700, color: "#0f172a", flexShrink: 0 }}>
                 {item.attachedJobs.length > 1
                   ? `Attached jobs (${item.attachedJobs.length})`
                   : "Attached job"}
@@ -2638,14 +2638,14 @@ export default function PortalDirectCostDetailModal({
                     >
                       <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
                         <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
-                          <span style={{ fontSize: "14px", fontWeight: 700, color: "#0f172a" }}>
+                          <span style={{ fontSize: "var(--pma-text-md, 14px)", fontWeight: 700, color: "#0f172a" }}>
                             {attJob.displayJobName || attJob.jobName}
                           </span>
                           <span
                             style={{
                               padding: "1px 7px",
                               borderRadius: "10px",
-                              fontSize: "11px",
+                              fontSize: "var(--pma-text-xs, 11px)",
                               fontWeight: 700,
                               background: attJob.type === "Confirmed" ? "#dcfce7" : "#e0f2fe",
                               color: attJob.type === "Confirmed" ? "#166534" : "#0369a1",
@@ -2657,7 +2657,7 @@ export default function PortalDirectCostDetailModal({
                             style={{
                               padding: "1px 7px",
                               borderRadius: "4px",
-                              fontSize: "11px",
+                              fontSize: "var(--pma-text-xs, 11px)",
                               fontWeight: 600,
                               background: "#f1f5f9",
                               color: "#475569",
@@ -2671,7 +2671,7 @@ export default function PortalDirectCostDetailModal({
                               style={{
                                 padding: "1px 8px",
                                 borderRadius: "10px",
-                                fontSize: "11.5px",
+                                fontSize: "var(--pma-text-xs, 11.5px)",
                                 fontWeight: 700,
                                 background: "#eff6ff",
                                 color: "#0047AB",
@@ -2682,7 +2682,7 @@ export default function PortalDirectCostDetailModal({
                             </span>
                           )}
                         </div>
-                        <div style={{ fontSize: "12px", color: "#64748b" }}>
+                        <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748b" }}>
                           Client: <strong style={{ color: "#334155" }}>{attJob.client}</strong>
                           {(attJob.dateRangeLabel || attJob.startDate) && (
                             <span>
@@ -2716,7 +2716,7 @@ export default function PortalDirectCostDetailModal({
                               border: "1px solid #cbd5e1",
                               background: "#ffffff",
                               color: "#0047AB",
-                              fontSize: "11.5px",
+                              fontSize: "var(--pma-text-xs, 11.5px)",
                               fontWeight: 600,
                               cursor: "pointer",
                             }}
@@ -2744,7 +2744,7 @@ export default function PortalDirectCostDetailModal({
                               border: "1px solid #cbd5e1",
                               background: "#ffffff",
                               color: "#334155",
-                              fontSize: "11.5px",
+                              fontSize: "var(--pma-text-xs, 11.5px)",
                               fontWeight: 600,
                               cursor: "pointer",
                             }}
@@ -2770,7 +2770,7 @@ export default function PortalDirectCostDetailModal({
                                 border: "1px solid #cbd5e1",
                                 background: "#ffffff",
                                 color: "#334155",
-                                fontSize: "11.5px",
+                                fontSize: "var(--pma-text-xs, 11.5px)",
                                 fontWeight: 600,
                                 cursor: "pointer",
                               }}
@@ -2788,7 +2788,7 @@ export default function PortalDirectCostDetailModal({
                                   border: "1px solid #fecaca",
                                   background: "#fef2f2",
                                   color: "#b91c1c",
-                                  fontSize: "11.5px",
+                                  fontSize: "var(--pma-text-xs, 11.5px)",
                                   fontWeight: 600,
                                   cursor: "pointer",
                                 }}
@@ -2806,7 +2806,7 @@ export default function PortalDirectCostDetailModal({
                                   border: "1px solid #fecaca",
                                   background: "#fef2f2",
                                   color: "#b91c1c",
-                                  fontSize: "11.5px",
+                                  fontSize: "var(--pma-text-xs, 11.5px)",
                                   fontWeight: 600,
                                   cursor: "pointer",
                                 }}
@@ -2832,7 +2832,7 @@ export default function PortalDirectCostDetailModal({
                             gap: "10px",
                           }}
                         >
-                          <div style={{ fontSize: "12.5px", color: "#991b1b", lineHeight: 1.45 }}>
+                          <div style={{ fontSize: "var(--pma-text-sm, 12.5px)", color: "#991b1b", lineHeight: 1.45 }}>
                             <strong>This automatic placeholder fills the remaining {ps.periodLabel} retainer budget</strong>{" "}
                             ({fmtCurrency(ps.effectivePeriodBudget, currencySymbol, thousandsSeparator)}).
                             To remove it permanently, lower the {ps.periodLabel} expected direct costs budget.
@@ -2852,7 +2852,7 @@ export default function PortalDirectCostDetailModal({
                                 border: "none",
                                 background: "#dc2626",
                                 color: "#ffffff",
-                                fontSize: "12px",
+                                fontSize: "var(--pma-text-sm, 12px)",
                                 fontWeight: 700,
                                 cursor: "pointer",
                               }}
@@ -2875,7 +2875,7 @@ export default function PortalDirectCostDetailModal({
                                 border: "1px solid #93c5fd",
                                 background: "#ffffff",
                                 color: "#0047AB",
-                                fontSize: "12px",
+                                fontSize: "var(--pma-text-sm, 12px)",
                                 fontWeight: 600,
                                 cursor: "pointer",
                               }}
@@ -2892,7 +2892,7 @@ export default function PortalDirectCostDetailModal({
                                 border: "1px solid #cbd5e1",
                                 background: "#ffffff",
                                 color: "#475569",
-                                fontSize: "12px",
+                                fontSize: "var(--pma-text-sm, 12px)",
                                 fontWeight: 600,
                                 cursor: "pointer",
                               }}
@@ -2914,7 +2914,7 @@ export default function PortalDirectCostDetailModal({
                             gap: "8px",
                           }}
                         >
-                          <span style={{ fontSize: "12.5px", color: "#991b1b", fontWeight: 600 }}>
+                          <span style={{ fontSize: "var(--pma-text-sm, 12.5px)", color: "#991b1b", fontWeight: 600 }}>
                             {item.isPlaceholder
                               ? `Delete this placeholder cost from "${attJob.displayJobName || attJob.jobName}"?`
                               : `Remove this cost from "${attJob.displayJobName || attJob.jobName}"?${isAccountingLocked ? " It will return to unassigned bills." : ""}`}
@@ -2930,7 +2930,7 @@ export default function PortalDirectCostDetailModal({
                                 border: "none",
                                 background: "#dc2626",
                                 color: "#ffffff",
-                                fontSize: "12px",
+                                fontSize: "var(--pma-text-sm, 12px)",
                                 fontWeight: 700,
                                 cursor: "pointer",
                               }}
@@ -2950,7 +2950,7 @@ export default function PortalDirectCostDetailModal({
                                 border: "1px solid #cbd5e1",
                                 background: "#ffffff",
                                 color: "#475569",
-                                fontSize: "12px",
+                                fontSize: "var(--pma-text-sm, 12px)",
                                 fontWeight: 600,
                                 cursor: "pointer",
                               }}
@@ -2975,10 +2975,10 @@ export default function PortalDirectCostDetailModal({
                         }}
                       >
                         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px" }}>
-                          <span style={{ fontSize: "12.5px", fontWeight: 700, color: "#0047AB" }}>
+                          <span style={{ fontSize: "var(--pma-text-sm, 12.5px)", fontWeight: 700, color: "#0047AB" }}>
                             {ps.periodLabel} expected direct costs (excl. VAT)
                           </span>
-                          <span style={{ fontSize: "11.5px", color: "#475569" }}>
+                          <span style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#475569" }}>
                             Default monthly budget: <strong>{fmtCurrency(ps.basePeriodBudget, currencySymbol, thousandsSeparator)}</strong>
                           </span>
                         </div>
@@ -2986,7 +2986,7 @@ export default function PortalDirectCostDetailModal({
                           <div>
                             <label
                               htmlFor={`portal-dc-period-budget-${attJob.jobId}`}
-                              style={{ display: "block", fontSize: "11px", fontWeight: 600, color: "#475569", marginBottom: "4px" }}
+                              style={{ display: "block", fontSize: "var(--pma-text-xs, 11px)", fontWeight: 600, color: "#475569", marginBottom: "4px" }}
                             >
                               Budget for {ps.periodLabel}
                             </label>
@@ -3003,7 +3003,7 @@ export default function PortalDirectCostDetailModal({
                                 borderRadius: "6px",
                                 border: "1px solid #93c5fd",
                                 background: "#ffffff",
-                                fontSize: "13px",
+                                fontSize: "var(--pma-text-input, 13px)",
                                 fontWeight: 600,
                                 boxSizing: "border-box",
                               }}
@@ -3019,7 +3019,7 @@ export default function PortalDirectCostDetailModal({
                               border: "1px solid #cbd5e1",
                               background: "#ffffff",
                               color: "#0047AB",
-                              fontSize: "12px",
+                              fontSize: "var(--pma-text-sm, 12px)",
                               fontWeight: 600,
                               cursor: "pointer",
                             }}
@@ -3038,7 +3038,7 @@ export default function PortalDirectCostDetailModal({
                               border: "none",
                               background: "#0047AB",
                               color: "#ffffff",
-                              fontSize: "12px",
+                              fontSize: "var(--pma-text-sm, 12px)",
                               fontWeight: 700,
                               cursor: "pointer",
                             }}
@@ -3058,7 +3058,7 @@ export default function PortalDirectCostDetailModal({
                                 border: "1px solid #cbd5e1",
                                 background: "#ffffff",
                                 color: "#334155",
-                                fontSize: "12px",
+                                fontSize: "var(--pma-text-sm, 12px)",
                                 fontWeight: 600,
                                 cursor: "pointer",
                               }}
@@ -3076,7 +3076,7 @@ export default function PortalDirectCostDetailModal({
                               border: "1px solid #cbd5e1",
                               background: "#ffffff",
                               color: "#475569",
-                              fontSize: "12px",
+                              fontSize: "var(--pma-text-sm, 12px)",
                               fontWeight: 600,
                               cursor: "pointer",
                             }}
@@ -3084,7 +3084,7 @@ export default function PortalDirectCostDetailModal({
                             Cancel
                           </button>
                         </div>
-                        <div style={{ fontSize: "11.5px", color: "#475569" }}>
+                        <div style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#475569" }}>
                           Changing this only adjusts {ps.periodLabel}. Other billing periods keep the retainer&apos;s monthly budget.
                         </div>
                       </div>
@@ -3102,12 +3102,12 @@ export default function PortalDirectCostDetailModal({
                           gap: "10px",
                         }}
                       >
-                        <div style={{ fontSize: "12px", fontWeight: 700, color: "#0047AB" }}>
+                        <div style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 700, color: "#0047AB" }}>
                           {item.isPlaceholder ? "Edit placeholder cost" : "Edit direct cost"}
                         </div>
                         <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(140px, 1fr))", gap: "10px" }}>
                           <div>
-                            <label style={{ display: "block", fontSize: "11px", fontWeight: 600, color: "#475569", marginBottom: "4px" }}>
+                            <label style={{ display: "block", fontSize: "var(--pma-text-xs, 11px)", fontWeight: 600, color: "#475569", marginBottom: "4px" }}>
                               Type / placeholder
                             </label>
                             {isPlaceholderExpense(editAppId, editDesc, editStatus) && isAutoPlaceholder(editAppId) ? (
@@ -3130,7 +3130,7 @@ export default function PortalDirectCostDetailModal({
                             )}
                           </div>
                           <div>
-                            <label style={{ display: "block", fontSize: "11px", fontWeight: 600, color: "#475569", marginBottom: "4px" }}>
+                            <label style={{ display: "block", fontSize: "var(--pma-text-xs, 11px)", fontWeight: 600, color: "#475569", marginBottom: "4px" }}>
                               Description / supplier
                             </label>
                             <input
@@ -3144,14 +3144,14 @@ export default function PortalDirectCostDetailModal({
                                 padding: "6px 8px",
                                 borderRadius: "6px",
                                 border: "1px solid #cbd5e1",
-                                fontSize: "12.5px",
+                                fontSize: "var(--pma-text-sm, 12.5px)",
                                 boxSizing: "border-box",
                                 background: isAutoPlaceholder(editAppId) ? "#f1f5f9" : "#ffffff",
                               }}
                             />
                           </div>
                           <div>
-                            <label style={{ display: "block", fontSize: "11px", fontWeight: 600, color: "#475569", marginBottom: "4px" }}>
+                            <label style={{ display: "block", fontSize: "var(--pma-text-xs, 11px)", fontWeight: 600, color: "#475569", marginBottom: "4px" }}>
                               Amount (excl. VAT)
                             </label>
                             <input
@@ -3165,14 +3165,14 @@ export default function PortalDirectCostDetailModal({
                                 padding: "6px 8px",
                                 borderRadius: "6px",
                                 border: "1px solid #cbd5e1",
-                                fontSize: "12.5px",
+                                fontSize: "var(--pma-text-sm, 12.5px)",
                                 boxSizing: "border-box",
                                 background: isAutoPlaceholder(editAppId) ? "#f1f5f9" : "#ffffff",
                               }}
                             />
                           </div>
                           <div>
-                            <label style={{ display: "block", fontSize: "11px", fontWeight: 600, color: "#475569", marginBottom: "4px" }}>
+                            <label style={{ display: "block", fontSize: "var(--pma-text-xs, 11px)", fontWeight: 600, color: "#475569", marginBottom: "4px" }}>
                               VAT
                             </label>
                             <select
@@ -3184,7 +3184,7 @@ export default function PortalDirectCostDetailModal({
                                 padding: "6px 8px",
                                 borderRadius: "6px",
                                 border: "1px solid #cbd5e1",
-                                fontSize: "12.5px",
+                                fontSize: "var(--pma-text-sm, 12.5px)",
                                 boxSizing: "border-box",
                                 background: isAutoPlaceholder(editAppId) ? "#f1f5f9" : "#ffffff",
                               }}
@@ -3194,7 +3194,7 @@ export default function PortalDirectCostDetailModal({
                             </select>
                           </div>
                           <div>
-                            <label style={{ display: "block", fontSize: "11px", fontWeight: 600, color: "#475569", marginBottom: "4px" }}>
+                            <label style={{ display: "block", fontSize: "var(--pma-text-xs, 11px)", fontWeight: 600, color: "#475569", marginBottom: "4px" }}>
                               Status
                             </label>
                             <select
@@ -3205,7 +3205,7 @@ export default function PortalDirectCostDetailModal({
                                 padding: "6px 8px",
                                 borderRadius: "6px",
                                 border: "1px solid #cbd5e1",
-                                fontSize: "12.5px",
+                                fontSize: "var(--pma-text-sm, 12.5px)",
                                 boxSizing: "border-box",
                                 background: "#ffffff",
                               }}
@@ -3219,7 +3219,7 @@ export default function PortalDirectCostDetailModal({
                             </select>
                           </div>
                           <div>
-                            <label style={{ display: "block", fontSize: "11px", fontWeight: 600, color: "#475569", marginBottom: "4px" }}>
+                            <label style={{ display: "block", fontSize: "var(--pma-text-xs, 11px)", fontWeight: 600, color: "#475569", marginBottom: "4px" }}>
                               Received / expected date
                             </label>
                             <DateInput
@@ -3232,13 +3232,13 @@ export default function PortalDirectCostDetailModal({
                                 padding: "6px 8px",
                                 borderRadius: "6px",
                                 border: "1px solid #cbd5e1",
-                                fontSize: "12.5px",
+                                fontSize: "var(--pma-text-sm, 12.5px)",
                                 boxSizing: "border-box",
                               }}
                             />
                           </div>
                           <div>
-                            <label style={{ display: "block", fontSize: "11px", fontWeight: 600, color: "#475569", marginBottom: "4px" }}>
+                            <label style={{ display: "block", fontSize: "var(--pma-text-xs, 11px)", fontWeight: 600, color: "#475569", marginBottom: "4px" }}>
                               Days to pay
                             </label>
                             <input
@@ -3253,14 +3253,14 @@ export default function PortalDirectCostDetailModal({
                                 padding: "6px 8px",
                                 borderRadius: "6px",
                                 border: "1px solid #cbd5e1",
-                                fontSize: "12.5px",
+                                fontSize: "var(--pma-text-sm, 12.5px)",
                                 boxSizing: "border-box",
                               }}
                             />
                           </div>
                         </div>
                         {liveEditPreviewPaymentDate && (
-                          <div style={{ fontSize: "12px", color: "#475569" }}>
+                          <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#475569" }}>
                             Projected payment date:{" "}
                             <strong style={{ color: "#0f172a" }}>
                               {formatInvoiceDateDdMmmYy(liveEditPreviewPaymentDate)}
@@ -3278,7 +3278,7 @@ export default function PortalDirectCostDetailModal({
                               border: "none",
                               background: "#0047AB",
                               color: "#ffffff",
-                              fontSize: "12px",
+                              fontSize: "var(--pma-text-sm, 12px)",
                               fontWeight: 700,
                               cursor: "pointer",
                             }}
@@ -3295,7 +3295,7 @@ export default function PortalDirectCostDetailModal({
                               border: "1px solid #cbd5e1",
                               background: "#ffffff",
                               color: "#475569",
-                              fontSize: "12px",
+                              fontSize: "var(--pma-text-sm, 12px)",
                               fontWeight: 600,
                               cursor: "pointer",
                             }}
@@ -3317,7 +3317,7 @@ export default function PortalDirectCostDetailModal({
                         minHeight: canFlexFitDesktop ? 0 : "auto",
                       }}
                     >
-                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px", fontSize: "12px", flexShrink: 0 }}>
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px", fontSize: "var(--pma-text-sm, 12px)", flexShrink: 0 }}>
                         <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap", color: "#475569" }}>
                           <span>
                             {primaryBudgetLabel}:{" "}
@@ -3331,7 +3331,7 @@ export default function PortalDirectCostDetailModal({
                               style={{
                                 padding: "1px 7px",
                                 borderRadius: "10px",
-                                fontSize: "10px",
+                                fontSize: "var(--pma-text-2xs, 10px)",
                                 fontWeight: 700,
                                 background: "#fef3c7",
                                 color: "#92400e",
@@ -3376,7 +3376,7 @@ export default function PortalDirectCostDetailModal({
                             alignItems: "center",
                             flexWrap: "wrap",
                             gap: "8px",
-                            fontSize: "11.5px",
+                            fontSize: "var(--pma-text-xs, 11.5px)",
                             flexShrink: 0,
                           }}
                         >
@@ -3422,7 +3422,7 @@ export default function PortalDirectCostDetailModal({
                                   border: "none",
                                   padding: 0,
                                   color: "#0047AB",
-                                  fontSize: "11.5px",
+                                  fontSize: "var(--pma-text-xs, 11.5px)",
                                   fontWeight: 600,
                                   cursor: "pointer",
                                 }}
@@ -3441,7 +3441,7 @@ export default function PortalDirectCostDetailModal({
                                     border: "none",
                                     padding: 0,
                                     color: "#475569",
-                                    fontSize: "11.5px",
+                                    fontSize: "var(--pma-text-xs, 11.5px)",
                                     fontWeight: 600,
                                     cursor: "pointer",
                                     textDecoration: "underline",
@@ -3465,7 +3465,7 @@ export default function PortalDirectCostDetailModal({
                             minHeight: canFlexFitDesktop ? 0 : "auto",
                           }}
                         >
-                          <div style={{ fontSize: "11.5px", fontWeight: 700, color: "#475569", marginBottom: "5px", flexShrink: 0 }}>
+                          <div style={{ fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: 700, color: "#475569", marginBottom: "5px", flexShrink: 0 }}>
                             Direct costs on this job ({siblingItems.length})
                           </div>
                           <div
@@ -3503,9 +3503,9 @@ export default function PortalDirectCostDetailModal({
                               background: "#ffffff",
                             }}
                           >
-                            <table style={{ width: "100%", minWidth: "520px", borderCollapse: "collapse", fontSize: "12px", tableLayout: "fixed" }}>
+                            <table style={{ width: "100%", minWidth: "520px", borderCollapse: "collapse", fontSize: "var(--pma-text-xs, 12px)", tableLayout: "fixed" }}>
                               <thead>
-                                <tr style={{ color: "#64748b", fontSize: "11px" }}>
+                                <tr style={{ color: "#64748b", fontSize: "var(--pma-text-xs, 11px)" }}>
                                   <th style={{ position: "sticky", top: 0, zIndex: 2, background: "#f8fafc", borderBottom: "1px solid #e2e8f0", padding: "6px 10px", textAlign: "left", fontWeight: 600, width: "34%" }}>Supplier / description</th>
                                   <th style={{ position: "sticky", top: 0, zIndex: 2, background: "#f8fafc", borderBottom: "1px solid #e2e8f0", padding: "6px 10px", textAlign: "left", fontWeight: 600, width: "18%" }}>Status</th>
                                   <th style={{ position: "sticky", top: 0, zIndex: 2, background: "#f8fafc", borderBottom: "1px solid #e2e8f0", padding: "6px 10px", textAlign: "left", fontWeight: 600, width: "18%" }}>Received date</th>
@@ -3534,7 +3534,7 @@ export default function PortalDirectCostDetailModal({
                                       }}
                                     >
                                       <td colSpan={5} style={{ padding: "5px 10px" }}>
-                                        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap", fontSize: "11px" }}>
+                                        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap", fontSize: "var(--pma-text-xs, 11px)" }}>
                                           <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
                                             <span style={{ fontWeight: 700, color: group.isActiveMonth ? "#0047AB" : "#0f172a" }}>
                                               {group.monthLabel}
@@ -3596,7 +3596,7 @@ export default function PortalDirectCostDetailModal({
                                                     alignItems: "center",
                                                     padding: "2px 8px",
                                                     borderRadius: "12px",
-                                                    fontSize: "11px",
+                                                    fontSize: "var(--pma-text-xs, 11px)",
                                                     fontWeight: 600,
                                                     background: "#f5f3ff",
                                                     color: "#6b21a8",
@@ -3607,13 +3607,13 @@ export default function PortalDirectCostDetailModal({
                                                   Placeholder
                                                 </span>
                                                 {extractPlaceholderPeriodSuffix(sib) && (
-                                                  <span style={{ fontSize: "11px", color: "#64748b", fontWeight: 500, whiteSpace: "nowrap" }}>
+                                                  <span style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b", fontWeight: 500, whiteSpace: "nowrap" }}>
                                                     {extractPlaceholderPeriodSuffix(sib)}
                                                   </span>
                                                 )}
                                               </div>
                                             ) : (
-                                              <span style={{ fontSize: "12.5px", fontWeight: 700, color: "#0f172a" }}>
+                                              <span style={{ fontSize: "var(--pma-text-sm, 12.5px)", fontWeight: 700, color: "#0f172a" }}>
                                                 {sibTitle}
                                               </span>
                                             )}
@@ -3625,7 +3625,7 @@ export default function PortalDirectCostDetailModal({
                                                 display: "inline-block",
                                                 padding: "1px 7px",
                                                 borderRadius: "10px",
-                                                fontSize: "10.5px",
+                                                fontSize: "var(--pma-text-2xs, 10.5px)",
                                                 fontWeight: 600,
                                                 whiteSpace: "nowrap",
                                               }}
@@ -3641,7 +3641,7 @@ export default function PortalDirectCostDetailModal({
                                               padding: "7px 10px",
                                               verticalAlign: "middle",
                                               textAlign: "right",
-                                              fontSize: "12.5px",
+                                              fontSize: "var(--pma-text-sm, 12.5px)",
                                               fontWeight: 700,
                                               color: "#0f172a",
                                               fontVariantNumeric: "tabular-nums",
@@ -3657,7 +3657,7 @@ export default function PortalDirectCostDetailModal({
                                                   display: "inline-block",
                                                   padding: "1px 7px",
                                                   borderRadius: "10px",
-                                                  fontSize: "10.5px",
+                                                  fontSize: "var(--pma-text-2xs, 10.5px)",
                                                   fontWeight: 600,
                                                   background: "#f1f5f9",
                                                   color: "#64748b",
@@ -3667,7 +3667,7 @@ export default function PortalDirectCostDetailModal({
                                                 Current
                                               </span>
                                             ) : (
-                                              <span style={{ fontSize: "11px", fontWeight: 700, color: "#0047AB" }}>
+                                              <span style={{ fontSize: "var(--pma-text-xs, 11px)", fontWeight: 700, color: "#0047AB" }}>
                                                 View →
                                               </span>
                                             )}
@@ -3738,7 +3738,7 @@ export default function PortalDirectCostDetailModal({
               border: "1px solid #cbd5e1",
               background: "#ffffff",
               color: "#334155",
-              fontSize: "12.5px",
+              fontSize: "var(--pma-text-sm, 12.5px)",
               fontWeight: 600,
               cursor: "pointer",
             }}

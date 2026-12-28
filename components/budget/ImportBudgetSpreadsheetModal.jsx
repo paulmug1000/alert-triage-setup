@@ -331,10 +331,10 @@ export default function ImportBudgetSpreadsheetModal({
           }}
         >
           <div>
-            <h3 style={{ margin: 0, fontSize: "16px", fontWeight: 700 }}>
+            <h3 style={{ margin: 0, fontSize: "var(--pma-text-lg, 16px)", fontWeight: 700 }}>
               Import budget from file ({activeFyLabel})
             </h3>
-            <p style={{ margin: "3px 0 0", fontSize: "12px", color: "#dbeafe" }}>
+            <p style={{ margin: "3px 0 0", fontSize: "var(--pma-text-sm, 12px)", color: "#dbeafe" }}>
               Upload an Excel or CSV file (.xlsx, .xls, .csv) to create or update this financial year.
             </p>
           </div>
@@ -346,7 +346,7 @@ export default function ImportBudgetSpreadsheetModal({
               background: "none",
               border: "none",
               color: "#ffffff",
-              fontSize: "18px",
+              fontSize: "var(--pma-text-xl, 18px)",
               cursor: "pointer",
               padding: "4px 6px",
             }}
@@ -392,14 +392,14 @@ export default function ImportBudgetSpreadsheetModal({
                   border: "1px solid #0047AB",
                   background: "#0047AB",
                   color: "#ffffff",
-                  fontSize: "13px",
+                  fontSize: "var(--pma-text-base, 13px)",
                   fontWeight: 600,
                   cursor: parsing || importing ? "wait" : "pointer",
                 }}
               >
                 {parsing ? "Reading file..." : fileName ? "Choose a different file" : "Choose file"}
               </button>
-              <span style={{ fontSize: "12.5px", color: fileName ? "#0f172a" : "#64748b", fontWeight: fileName ? 600 : 400 }}>
+              <span style={{ fontSize: "var(--pma-text-sm, 12.5px)", color: fileName ? "#0f172a" : "#64748b", fontWeight: fileName ? 600 : 400 }}>
                 {fileName || "No file chosen (up to 15 MB)"}
               </span>
             </div>
@@ -413,7 +413,7 @@ export default function ImportBudgetSpreadsheetModal({
                 border: "1px solid #cbd5e1",
                 background: "#ffffff",
                 color: "#334155",
-                fontSize: "12px",
+                fontSize: "var(--pma-text-sm, 12px)",
                 fontWeight: 600,
                 cursor: "pointer",
               }}
@@ -433,7 +433,7 @@ export default function ImportBudgetSpreadsheetModal({
                 padding: "10px 14px",
                 background: "#f1f5f9",
                 borderRadius: "8px",
-                fontSize: "12.5px",
+                fontSize: "var(--pma-text-sm, 12.5px)",
               }}
             >
               {sheetNames.length > 1 && (
@@ -443,7 +443,7 @@ export default function ImportBudgetSpreadsheetModal({
                     value={selectedSheet}
                     onChange={(e) => handleSheetChange(e.target.value)}
                     disabled={parsing || importing}
-                    style={{ padding: "4px 8px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "12px", background: "#fff" }}
+                    style={{ padding: "4px 8px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-sm, 12px)", background: "#fff" }}
                   >
                     {sheetNames.map((sn) => (
                       <option key={sn} value={sn}>
@@ -460,7 +460,7 @@ export default function ImportBudgetSpreadsheetModal({
                   value={importMode}
                   onChange={(e) => setImportMode(e.target.value)}
                   disabled={importing}
-                  style={{ padding: "4px 8px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "12px", background: "#fff" }}
+                  style={{ padding: "4px 8px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-sm, 12px)", background: "#fff" }}
                 >
                   <option value="replace">Start from scratch (remove existing entries first)</option>
                   <option value="overwrite">Overwrite existing monthly values</option>
@@ -492,7 +492,7 @@ export default function ImportBudgetSpreadsheetModal({
 
           {/* Start from scratch scope notice */}
           {items.length > 0 && importMode === "replace" && activeItems.length > 0 && (
-            <div style={{ padding: "10px 12px", background: "#fffbeb", border: "1px solid #fde68a", borderRadius: "6px", fontSize: "12px", color: "#92400e" }}>
+            <div style={{ padding: "10px 12px", background: "#fffbeb", border: "1px solid #fde68a", borderRadius: "6px", fontSize: "var(--pma-text-sm, 12px)", color: "#92400e" }}>
               {summaryCounts.expenses > 0 && summaryCounts.contractors > 0
                 ? `Start from scratch will remove all existing other expenses and contractors in ${activeFyLabel} before importing the selected rows. Salaries are not affected.`
                 : summaryCounts.expenses > 0
@@ -505,7 +505,7 @@ export default function ImportBudgetSpreadsheetModal({
 
           {/* Warnings */}
           {warnings.length > 0 && (
-            <div style={{ padding: "10px 12px", background: "#fffbeb", border: "1px solid #fde68a", borderRadius: "6px", fontSize: "12px", color: "#92400e" }}>
+            <div style={{ padding: "10px 12px", background: "#fffbeb", border: "1px solid #fde68a", borderRadius: "6px", fontSize: "var(--pma-text-sm, 12px)", color: "#92400e" }}>
               {warnings.map((w, i) => (
                 <div key={i}>{isSysAdmin ? w : sanitizeSpreadsheetTerms(w)}</div>
               ))}
@@ -514,7 +514,7 @@ export default function ImportBudgetSpreadsheetModal({
 
           {/* Error */}
           {error && (
-            <div style={{ padding: "10px 12px", background: "#fef2f2", border: "1px solid #fecaca", borderRadius: "6px", fontSize: "12.5px", color: "#b91c1c" }}>
+            <div style={{ padding: "10px 12px", background: "#fef2f2", border: "1px solid #fecaca", borderRadius: "6px", fontSize: "var(--pma-text-sm, 12.5px)", color: "#b91c1c" }}>
               {error}
             </div>
           )}
@@ -522,7 +522,7 @@ export default function ImportBudgetSpreadsheetModal({
           {/* Preview summary + table */}
           {items.length > 0 && (
             <>
-              <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: "8px", fontSize: "12.5px", color: "#475569" }}>
+              <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: "8px", fontSize: "var(--pma-text-sm, 12.5px)", color: "#475569" }}>
                 <div>
                   Matched <strong>{matchedMonths.length}</strong> of 12 months · Selected{" "}
                   <strong>{summaryCounts.total}</strong> rows ({summaryCounts.overview} overview,{" "}
@@ -533,14 +533,14 @@ export default function ImportBudgetSpreadsheetModal({
                   <button
                     type="button"
                     onClick={() => setItems((prev) => prev.map((x) => ({ ...x, included: x.section !== "ignore" })))}
-                    style={{ background: "none", border: "none", color: "#0047AB", fontSize: "12px", fontWeight: 600, cursor: "pointer", padding: 0 }}
+                    style={{ background: "none", border: "none", color: "#0047AB", fontSize: "var(--pma-text-sm, 12px)", fontWeight: 600, cursor: "pointer", padding: 0 }}
                   >
                     Select all
                   </button>
                   <button
                     type="button"
                     onClick={() => setItems((prev) => prev.map((x) => ({ ...x, included: false })))}
-                    style={{ background: "none", border: "none", color: "#64748b", fontSize: "12px", fontWeight: 600, cursor: "pointer", padding: 0 }}
+                    style={{ background: "none", border: "none", color: "#64748b", fontSize: "var(--pma-text-sm, 12px)", fontWeight: 600, cursor: "pointer", padding: 0 }}
                   >
                     Deselect all
                   </button>
@@ -548,7 +548,7 @@ export default function ImportBudgetSpreadsheetModal({
               </div>
 
               <div style={{ border: "1px solid #e2e8f0", borderRadius: "8px", overflowX: "auto", maxHeight: "min(52vh, 460px)", overflowY: "auto" }}>
-                <table style={{ width: "100%", minWidth: "1260px", borderCollapse: "separate", borderSpacing: 0, fontSize: "11.5px" }}>
+                <table style={{ width: "100%", minWidth: "1260px", borderCollapse: "separate", borderSpacing: 0, fontSize: "var(--pma-text-xs, 11.5px)" }}>
                   <thead>
                     <tr style={{ background: "#f8fafc", color: "#475569" }}>
                       <th
@@ -726,7 +726,7 @@ export default function ImportBudgetSpreadsheetModal({
                           >
                             <div>{item.name}</div>
                             {item.matchedExisting && (
-                              <span style={{ fontSize: "10.5px", color: rowMuted ? "#94a3b8" : "#0369a1", fontWeight: 500 }}>
+                              <span style={{ fontSize: "var(--pma-text-2xs, 10.5px)", color: rowMuted ? "#94a3b8" : "#0369a1", fontWeight: 500 }}>
                                 Matches existing item
                               </span>
                             )}
@@ -749,7 +749,7 @@ export default function ImportBudgetSpreadsheetModal({
                                 padding: "4px 6px",
                                 borderRadius: "5px",
                                 border: "1px solid #cbd5e1",
-                                fontSize: "11.5px",
+                                fontSize: "var(--pma-text-sm, 11.5px)",
                                 background: "#fff",
                                 opacity: rowMuted ? 0.65 : 1,
                               }}
@@ -851,7 +851,7 @@ export default function ImportBudgetSpreadsheetModal({
               border: "1px solid #cbd5e1",
               background: "#ffffff",
               color: "#334155",
-              fontSize: "13px",
+              fontSize: "var(--pma-text-base, 13px)",
               fontWeight: 600,
               cursor: "pointer",
             }}
@@ -868,7 +868,7 @@ export default function ImportBudgetSpreadsheetModal({
               border: "none",
               background: activeItems.length > 0 ? "#0047AB" : "#94a3b8",
               color: "#ffffff",
-              fontSize: "13px",
+              fontSize: "var(--pma-text-base, 13px)",
               fontWeight: 600,
               cursor: importing || activeItems.length === 0 ? "not-allowed" : "pointer",
               display: "inline-flex",

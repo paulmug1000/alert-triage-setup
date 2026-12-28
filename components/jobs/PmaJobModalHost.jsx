@@ -381,10 +381,10 @@ export default function PmaJobModalHost({
           color: "#991b1b",
         }}
       >
-        <h4 style={{ margin: "0 0 8px 0", fontSize: "15px", fontWeight: 700 }}>
+        <h4 style={{ margin: "0 0 8px 0", fontSize: "var(--pma-text-lg, 15px)", fontWeight: 700 }}>
           Unable to open job details
         </h4>
-        <p style={{ margin: "0 0 14px 0", fontSize: "13px", color: "#475569", lineHeight: 1.45 }}>
+        <p style={{ margin: "0 0 14px 0", fontSize: "var(--pma-text-base, 13px)", color: "#475569", lineHeight: 1.45 }}>
           {missingClientMessage}
         </p>
         <div style={{ display: "flex", justifyContent: "flex-end" }}>
@@ -397,7 +397,7 @@ export default function PmaJobModalHost({
               border: "none",
               background: "#0047AB",
               color: "#ffffff",
-              fontSize: "12.5px",
+              fontSize: "var(--pma-text-sm, 12.5px)",
               fontWeight: 600,
               cursor: "pointer",
             }}

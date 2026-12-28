@@ -445,10 +445,10 @@ export default function YeJournalReviewModal({
           }}
         >
           <div>
-            <h3 style={{ margin: 0, fontSize: "17px", fontWeight: 700, color: "#0F172A" }}>
+            <h3 style={{ margin: 0, fontSize: "var(--pma-text-xl, 17px)", fontWeight: 700, color: "#0F172A" }}>
               Year-end journals &amp; depreciation
             </h3>
-            <div style={{ fontSize: "12px", color: "#64748B", marginTop: "2px" }}>
+            <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748B", marginTop: "2px" }}>
               {clientName} — Manage manual journals in the final month of each financial year and reversals in month 1.
             </div>
           </div>
@@ -500,7 +500,7 @@ export default function YeJournalReviewModal({
                     borderBottom: active ? "2px solid #023f98" : "2px solid transparent",
                     background: "transparent",
                     color: active ? "#023f98" : "#475569",
-                    fontSize: "13px",
+                    fontSize: "var(--pma-text-base, 13px)",
                     fontWeight: active ? 700 : 600,
                     cursor: "pointer",
                   }}
@@ -521,7 +521,7 @@ export default function YeJournalReviewModal({
                 border: "1px solid #CBD5E1",
                 background: "#FFFFFF",
                 color: "#334155",
-                fontSize: "12px",
+                fontSize: "var(--pma-text-sm, 12px)",
                 fontWeight: 600,
                 cursor: loading || saving ? "not-allowed" : "pointer",
                 margin: "6px 0",
@@ -536,18 +536,18 @@ export default function YeJournalReviewModal({
         <div style={{ padding: "18px 20px", overflowY: "auto", flex: "1 1 auto", minHeight: 0 }}>
           <div style={{ display: "flex", flexDirection: "column", gap: "14px" }}>
           {error && (
-            <div style={{ padding: "10px 12px", borderRadius: "8px", background: "#FEF2F2", border: "1px solid #FECACA", color: "#991B1B", fontSize: "12px" }}>
+            <div style={{ padding: "10px 12px", borderRadius: "8px", background: "#FEF2F2", border: "1px solid #FECACA", color: "#991B1B", fontSize: "var(--pma-text-sm, 12px)" }}>
               {error}
             </div>
           )}
           {warning && (
-            <div style={{ padding: "10px 12px", borderRadius: "8px", background: "#FFFBEB", border: "1px solid #FDE68A", color: "#92400E", fontSize: "12px" }}>
+            <div style={{ padding: "10px 12px", borderRadius: "8px", background: "#FFFBEB", border: "1px solid #FDE68A", color: "#92400E", fontSize: "var(--pma-text-sm, 12px)" }}>
               {warning}
             </div>
           )}
 
           {loading ? (
-            <div style={{ padding: "48px 16px", textAlign: "center", color: "#64748B", fontSize: "13px", display: "flex", flexDirection: "column", alignItems: "center", gap: "10px" }}>
+            <div style={{ padding: "48px 16px", textAlign: "center", color: "#64748B", fontSize: "var(--pma-text-base, 13px)", display: "flex", flexDirection: "column", alignItems: "center", gap: "10px" }}>
               <Spinner size={24} color="#023f98" />
               <span>Checking year-end and start-of-year manual journals...</span>
             </div>
@@ -566,7 +566,7 @@ export default function YeJournalReviewModal({
               disabled={saving}
             />
           ) : displayedJournals.length === 0 ? (
-            <div style={{ padding: "36px 20px", textAlign: "center", background: "#F8FAFC", borderRadius: "10px", border: "1px solid #E2E8F0", color: "#475569", fontSize: "13px" }}>
+            <div style={{ padding: "36px 20px", textAlign: "center", background: "#F8FAFC", borderRadius: "10px", border: "1px solid #E2E8F0", color: "#475569", fontSize: "var(--pma-text-base, 13px)" }}>
               No manual journals affecting operating expenses were found in the final month or opening month of this client&apos;s financial years.
             </div>
           ) : (
@@ -583,7 +583,7 @@ export default function YeJournalReviewModal({
                     alignItems: "center",
                     gap: "12px",
                     flexWrap: "wrap",
-                    fontSize: "12px",
+                    fontSize: "var(--pma-text-sm, 12px)",
                     color: "#334155",
                     flexShrink: 0,
                   }}
@@ -606,7 +606,7 @@ export default function YeJournalReviewModal({
                       border: "1px solid #CBD5E1",
                       background: "#FFFFFF",
                       color: "#023f98",
-                      fontSize: "12px",
+                      fontSize: "var(--pma-text-sm, 12px)",
                       fontWeight: 600,
                       cursor: "pointer",
                     }}
@@ -630,7 +630,7 @@ export default function YeJournalReviewModal({
                     alignItems: "center",
                     gap: "12px",
                     flexWrap: "wrap",
-                    fontSize: "12px",
+                    fontSize: "var(--pma-text-sm, 12px)",
                     color: "#1E3A8A",
                     flexShrink: 0,
                   }}
@@ -647,7 +647,7 @@ export default function YeJournalReviewModal({
                         border: "1px solid #93C5FD",
                         background: "#FFFFFF",
                         color: "#1D4ED8",
-                        fontSize: "12px",
+                        fontSize: "var(--pma-text-sm, 12px)",
                         fontWeight: 600,
                         cursor: saving ? "not-allowed" : "pointer",
                       }}
@@ -691,11 +691,11 @@ export default function YeJournalReviewModal({
                   >
                     <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "12px", flexWrap: "wrap" }}>
                       <div style={{ flex: "1 1 260px", minWidth: 0 }}>
-                        <div style={{ fontSize: "13px", fontWeight: 600, color: "#1E293B", display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                        <div style={{ fontSize: "var(--pma-text-base, 13px)", fontWeight: 600, color: "#1E293B", display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
                           <span>{ln.accountName}</span>
                           <span
                             style={{
-                              fontSize: "10px",
+                              fontSize: "var(--pma-text-2xs, 10px)",
                               fontWeight: 700,
                               padding: "1px 6px",
                               borderRadius: "999px",
@@ -708,7 +708,7 @@ export default function YeJournalReviewModal({
                           </span>
                         </div>
                         {ln.lineDescription && (
-                          <div style={{ fontSize: "11px", color: "#64748B", marginTop: "2px" }}>
+                          <div style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748B", marginTop: "2px" }}>
                             {ln.lineDescription}
                           </div>
                         )}
@@ -734,10 +734,10 @@ export default function YeJournalReviewModal({
                                   border: "#86EFAC",
                                 };
                           return (
-                            <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap", marginTop: "4px", fontSize: "11px", color: "#475569" }}>
+                            <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap", marginTop: "4px", fontSize: "var(--pma-text-xs, 11px)", color: "#475569" }}>
                               <span
                                 style={{
-                                  fontSize: "10px",
+                                  fontSize: "var(--pma-text-2xs, 10px)",
                                   fontWeight: 700,
                                   padding: "1px 6px",
                                   borderRadius: "999px",
@@ -761,7 +761,7 @@ export default function YeJournalReviewModal({
                                     background: "transparent",
                                     padding: 0,
                                     color: "#023f98",
-                                    fontSize: "11px",
+                                    fontSize: "var(--pma-text-xs, 11px)",
                                     fontWeight: 600,
                                     textDecoration: "underline",
                                     cursor: saving ? "not-allowed" : "pointer",
@@ -775,7 +775,7 @@ export default function YeJournalReviewModal({
                         })()}
                       </div>
 
-                      <div style={{ fontSize: "13px", fontWeight: 700, color: Number(ln.signedNetAmount) < 0 ? "#047857" : "#0F172A", minWidth: "95px", textAlign: "right" }}>
+                      <div style={{ fontSize: "var(--pma-text-base, 13px)", fontWeight: 700, color: Number(ln.signedNetAmount) < 0 ? "#047857" : "#0F172A", minWidth: "95px", textAlign: "right" }}>
                         {fmtSignedMoney(ln.signedNetAmount, currencySymbol)}
                       </div>
 
@@ -791,7 +791,7 @@ export default function YeJournalReviewModal({
                                 padding: "5px 8px",
                                 borderRadius: "6px",
                                 border: "1px solid #CBD5E1",
-                                fontSize: "12px",
+                                fontSize: "var(--pma-text-sm, 12px)",
                                 fontWeight: 600,
                                 color: "#0F172A",
                                 background: "#FFFFFF",
@@ -802,13 +802,13 @@ export default function YeJournalReviewModal({
                               <option value="exclude">Ignore line</option>
                             </select>
                             {curChoice === "spread_fy" && j.fyRangeLabel && (
-                              <div style={{ fontSize: "11px", color: "#1E40AF", marginTop: "3px" }}>
+                              <div style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#1E40AF", marginTop: "3px" }}>
                                 Spreads {fmtSignedMoney(Math.round((Number(ln.signedNetAmount) / 12) * 100) / 100, currencySymbol)}/mo across {j.fyRangeLabel}
                               </div>
                             )}
                           </>
                         ) : (
-                          <span style={{ fontSize: "11px", color: "#64748B", fontStyle: "italic" }}>
+                          <span style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748B", fontStyle: "italic" }}>
                             Managed outside operating expenses
                           </span>
                         )}
@@ -826,7 +826,7 @@ export default function YeJournalReviewModal({
                           display: "flex",
                           flexDirection: "column",
                           gap: "4px",
-                          fontSize: "12px",
+                          fontSize: "var(--pma-text-sm, 12px)",
                           color: "#1E3A8A",
                         }}
                       >
@@ -844,7 +844,7 @@ export default function YeJournalReviewModal({
                           </span>
                         </label>
                         {depShortcutByKey[k] && (
-                          <label style={{ display: "flex", alignItems: "center", gap: "8px", marginLeft: "22px", cursor: "pointer", fontSize: "11px", color: "#1D4ED8" }}>
+                          <label style={{ display: "flex", alignItems: "center", gap: "8px", marginLeft: "22px", cursor: "pointer", fontSize: "var(--pma-text-xs, 11px)", color: "#1D4ED8" }}>
                             <input
                               type="checkbox"
                               checked={Boolean(depShortcutFutureByKey[k])}
@@ -882,23 +882,23 @@ export default function YeJournalReviewModal({
                     }}
                   >
                     <div>
-                      <div style={{ fontSize: "13px", fontWeight: 700, color: "#0F172A", display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                      <div style={{ fontSize: "var(--pma-text-base, 13px)", fontWeight: 700, color: "#0F172A", display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
                         <span>{formatYmShortLabel(j.periodYm)} — {j.docNumber || j.journalId}</span>
-                        <span style={{ fontSize: "11px", fontWeight: 600, padding: "2px 7px", borderRadius: "999px", background: "#E2E8F0", color: "#334155" }}>
+                        <span style={{ fontSize: "var(--pma-text-xs, 11px)", fontWeight: 600, padding: "2px 7px", borderRadius: "999px", background: "#E2E8F0", color: "#334155" }}>
                           {roleLabel}
                         </span>
                         {j.fyRangeLabel && (
-                          <span style={{ fontSize: "11px", fontWeight: 600, padding: "2px 7px", borderRadius: "999px", background: "#EEF2FF", color: "#3730A3", border: "1px solid #C7D2FE" }}>
+                          <span style={{ fontSize: "var(--pma-text-xs, 11px)", fontWeight: 600, padding: "2px 7px", borderRadius: "999px", background: "#EEF2FF", color: "#3730A3", border: "1px solid #C7D2FE" }}>
                             Spread target FY: {j.fyRangeLabel}
                           </span>
                         )}
                         {j.isAdjusting && (
-                          <span style={{ fontSize: "11px", fontWeight: 600, padding: "2px 7px", borderRadius: "999px", background: "#FEF3C7", color: "#92400E" }}>
+                          <span style={{ fontSize: "var(--pma-text-xs, 11px)", fontWeight: 600, padding: "2px 7px", borderRadius: "999px", background: "#FEF3C7", color: "#92400E" }}>
                             Adjusting journal
                           </span>
                         )}
                       </div>
-                      <div style={{ fontSize: "11px", color: "#64748B", marginTop: "2px" }}>
+                      <div style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748B", marginTop: "2px" }}>
                         {j.txnDate ? `${j.txnDate} · ` : ""}{j.narration || "Manual journal"} ({j.fyRangeLabel})
                       </div>
                     </div>
@@ -921,7 +921,7 @@ export default function YeJournalReviewModal({
                             border: "1px solid #CBD5E1",
                             background: "#FFFFFF",
                             color: "#334155",
-                            fontSize: "11px",
+                            fontSize: "var(--pma-text-xs, 11px)",
                             fontWeight: 600,
                             cursor: saving ? "not-allowed" : "pointer",
                           }}
@@ -957,7 +957,7 @@ export default function YeJournalReviewModal({
                               background: "transparent",
                               padding: 0,
                               color: "#475569",
-                              fontSize: "12px",
+                              fontSize: "var(--pma-text-sm, 12px)",
                               fontWeight: 600,
                               cursor: "pointer",
                             }}
@@ -989,7 +989,7 @@ export default function YeJournalReviewModal({
             gap: "12px",
           }}
         >
-          <div style={{ fontSize: "12px", color: "#64748B" }}>
+          <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748B" }}>
             {depConfig?.mode === "fixed_per_month" &&
             journals.some((j) =>
               (j.lines || []).some(
@@ -1012,7 +1012,7 @@ export default function YeJournalReviewModal({
                 border: "1px solid #CBD5E1",
                 background: "#FFFFFF",
                 color: "#334155",
-                fontSize: "13px",
+                fontSize: "var(--pma-text-base, 13px)",
                 fontWeight: 600,
                 cursor: saving ? "not-allowed" : "pointer",
               }}
@@ -1029,7 +1029,7 @@ export default function YeJournalReviewModal({
                 border: "none",
                 background: "#023f98",
                 color: "#FFFFFF",
-                fontSize: "13px",
+                fontSize: "var(--pma-text-base, 13px)",
                 fontWeight: 700,
                 cursor: (loading || saving || (activeTab === "journals" && displayedJournals.length === 0)) ? "not-allowed" : "pointer",
                 opacity: (activeTab === "journals" && displayedJournals.length === 0) ? 0.6 : 1,

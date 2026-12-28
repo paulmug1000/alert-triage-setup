@@ -523,10 +523,10 @@ export default function ContractorExpenseModal({
           }}
         >
           <div>
-            <h3 style={{ margin: 0, fontSize: "16px", fontWeight: 700, color: "#0f172a" }}>
+            <h3 style={{ margin: 0, fontSize: "var(--pma-text-lg, 16px)", fontWeight: 700, color: "#0f172a" }}>
               {viewingDetails ? "Expense details" : (isReadOnlyBlocked ? "View contractor expense" : (isNew ? "Add contractor expense" : "Edit contractor expense"))}
             </h3>
-            <div style={{ fontSize: "12.5px", color: "#64748b", marginTop: "2px" }}>
+            <div style={{ fontSize: "var(--pma-text-sm, 12.5px)", color: "#64748b", marginTop: "2px" }}>
               <strong>{contractor.name}</strong> · {monthLabel}
             </div>
           </div>
@@ -541,7 +541,7 @@ export default function ContractorExpenseModal({
                   border: "1px solid #cbd5e1",
                   borderRadius: "6px",
                   cursor: "pointer",
-                  fontSize: "12px",
+                  fontSize: "var(--pma-text-sm, 12px)",
                   fontWeight: 600,
                   color: "#334155",
                 }}
@@ -633,7 +633,7 @@ export default function ContractorExpenseModal({
                   border: "1px solid #cbd5e1",
                   borderRadius: "6px",
                   padding: "6px 14px",
-                  fontSize: "12.5px",
+                  fontSize: "var(--pma-text-sm, 12.5px)",
                   fontWeight: 600,
                   color: "#334155",
                   cursor: "pointer",
@@ -649,7 +649,7 @@ export default function ContractorExpenseModal({
                   border: "1px solid #cbd5e1",
                   borderRadius: "6px",
                   padding: "6px 14px",
-                  fontSize: "12.5px",
+                  fontSize: "var(--pma-text-sm, 12.5px)",
                   fontWeight: 600,
                   color: "#334155",
                   cursor: "pointer",
@@ -674,7 +674,7 @@ export default function ContractorExpenseModal({
                 borderRadius: "8px",
               }}
             >
-              <span style={{ fontSize: "12px", color: "#475569" }}>
+              <span style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#475569" }}>
                 Want to inspect the bill breakdown and attachments?
               </span>
               <button
@@ -686,7 +686,7 @@ export default function ContractorExpenseModal({
                   border: "1px solid #93c5fd",
                   borderRadius: "6px",
                   color: "#1d4ed8",
-                  fontSize: "12px",
+                  fontSize: "var(--pma-text-sm, 12px)",
                   fontWeight: 600,
                   cursor: "pointer",
                   whiteSpace: "nowrap",
@@ -704,7 +704,7 @@ export default function ContractorExpenseModal({
                 borderRadius: "6px",
                 padding: "8px 12px",
                 color: "#991b1b",
-                fontSize: "12px",
+                fontSize: "var(--pma-text-sm, 12px)",
               }}
             >
               {error}
@@ -719,7 +719,7 @@ export default function ContractorExpenseModal({
                 borderRadius: "6px",
                 padding: "8px 12px",
                 color: "#92400e",
-                fontSize: "12px",
+                fontSize: "var(--pma-text-sm, 12px)",
               }}
             >
               {isReadOnly
@@ -736,7 +736,7 @@ export default function ContractorExpenseModal({
                 borderRadius: "6px",
                 padding: "8px 12px",
                 color: "#3730a3",
-                fontSize: "12px",
+                fontSize: "var(--pma-text-sm, 12px)",
                 fontWeight: 600,
               }}
             >
@@ -752,7 +752,7 @@ export default function ContractorExpenseModal({
                 borderRadius: "6px",
                 padding: "8px 12px",
                 color: "#1e40af",
-                fontSize: "12px",
+                fontSize: "var(--pma-text-sm, 12px)",
                 display: "flex",
                 alignItems: "center",
                 gap: "6px",
@@ -782,7 +782,7 @@ export default function ContractorExpenseModal({
                     border: isCommissionManaged ? "1px solid #a5b4fc" : "1px solid #bae6fd",
                     borderRadius: "12px",
                     padding: "2px 8px",
-                    fontSize: "11px",
+                    fontSize: "var(--pma-text-xs, 11px)",
                     fontWeight: 600,
                     lineHeight: 1.3,
                   }}
@@ -972,7 +972,7 @@ export default function ContractorExpenseModal({
                           color: "#ffffff",
                           borderRadius: "6px",
                           padding: "6px 12px",
-                          fontSize: "12px",
+                          fontSize: "var(--pma-text-sm, 12px)",
                           fontWeight: 600,
                           cursor: isManagingBill ? "wait" : "pointer",
                         }}
@@ -989,7 +989,7 @@ export default function ContractorExpenseModal({
                           color: "#475569",
                           borderRadius: "6px",
                           padding: "6px 10px",
-                          fontSize: "12px",
+                          fontSize: "var(--pma-text-sm, 12px)",
                           fontWeight: 500,
                           cursor: "pointer",
                         }}
@@ -1011,7 +1011,7 @@ export default function ContractorExpenseModal({
                         color: "#be123c",
                         borderRadius: "6px",
                         padding: "6px 11px",
-                        fontSize: "12px",
+                        fontSize: "var(--pma-text-sm, 12px)",
                         fontWeight: 600,
                         cursor: "pointer",
                       }}
@@ -1033,7 +1033,7 @@ export default function ContractorExpenseModal({
                           padding: "5px 8px",
                           borderRadius: "6px",
                           border: "1px solid #cbd5e1",
-                          fontSize: "12px",
+                          fontSize: "var(--pma-text-sm, 12px)",
                           color: "#0f172a",
                           background: "#ffffff",
                         }}
@@ -1059,7 +1059,7 @@ export default function ContractorExpenseModal({
                           color: "#ffffff",
                           borderRadius: "6px",
                           padding: "6px 12px",
-                          fontSize: "12px",
+                          fontSize: "var(--pma-text-sm, 12px)",
                           fontWeight: 600,
                           cursor: isManagingBill ? "wait" : "pointer",
                         }}
@@ -1076,7 +1076,7 @@ export default function ContractorExpenseModal({
                           color: "#475569",
                           borderRadius: "6px",
                           padding: "6px 10px",
-                          fontSize: "12px",
+                          fontSize: "var(--pma-text-sm, 12px)",
                           fontWeight: 500,
                           cursor: "pointer",
                         }}
@@ -1099,7 +1099,7 @@ export default function ContractorExpenseModal({
                         color: "#1d4ed8",
                         borderRadius: "6px",
                         padding: "6px 11px",
-                        fontSize: "12px",
+                        fontSize: "var(--pma-text-sm, 12px)",
                         fontWeight: 600,
                         cursor: "pointer",
                       }}
@@ -1124,7 +1124,7 @@ export default function ContractorExpenseModal({
                       color: "#ffffff",
                       borderRadius: "6px",
                       padding: "6px 12px",
-                      fontSize: "12px",
+                      fontSize: "var(--pma-text-sm, 12px)",
                       fontWeight: 600,
                       cursor: isDeleting ? "wait" : "pointer",
                       display: "flex",
@@ -1144,7 +1144,7 @@ export default function ContractorExpenseModal({
                       color: "#475569",
                       borderRadius: "6px",
                       padding: "6px 10px",
-                      fontSize: "12px",
+                      fontSize: "var(--pma-text-sm, 12px)",
                       fontWeight: 500,
                       cursor: "pointer"
                     }}
@@ -1163,7 +1163,7 @@ export default function ContractorExpenseModal({
                     color: "#dc2626",
                     borderRadius: "6px",
                     padding: "6px 14px",
-                    fontSize: "12.5px",
+                    fontSize: "var(--pma-text-sm, 12.5px)",
                     fontWeight: 600,
                     cursor: "pointer",
                   }}
@@ -1183,7 +1183,7 @@ export default function ContractorExpenseModal({
                   border: "1px solid #cbd5e1",
                   borderRadius: "6px",
                   padding: "6px 14px",
-                  fontSize: "12.5px",
+                  fontSize: "var(--pma-text-sm, 12.5px)",
                   fontWeight: 600,
                   color: "#475569",
                   cursor: "pointer",
@@ -1200,7 +1200,7 @@ export default function ContractorExpenseModal({
                     border: "none",
                     borderRadius: "6px",
                     padding: "6px 16px",
-                    fontSize: "12.5px",
+                    fontSize: "var(--pma-text-sm, 12.5px)",
                     fontWeight: 700,
                     color: "#ffffff",
                     cursor: isSaveBlocked ? "not-allowed" : isSaving ? "wait" : "pointer",
@@ -1230,7 +1230,7 @@ export default function ContractorExpenseModal({
 
 const labelStyle = {
   display: "block",
-  fontSize: "11px",
+  fontSize: "var(--pma-text-xs, 11px)",
   fontWeight: 700,
   color: "#475569",
   marginBottom: "4px",
@@ -1241,7 +1241,7 @@ const inputStyle = {
   padding: "6px 10px",
   borderRadius: "6px",
   border: "1px solid #cbd5e1",
-  fontSize: "13px",
+  fontSize: "var(--pma-text-base, 13px)",
   outline: "none",
   boxSizing: "border-box",
   background: "#ffffff",

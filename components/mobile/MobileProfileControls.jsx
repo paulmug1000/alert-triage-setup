@@ -156,7 +156,7 @@ export default function MobileProfileControls({ user }) {
 
   return (
     <div style={{ padding: "0.5rem 1rem", borderTop: "1px solid #e2e8f0", borderBottom: "1px solid #e2e8f0", background: "#f8fafc" }}>
-      <div style={{ fontSize: "11px", fontWeight: 700, color: "#64748b", marginBottom: "6px" }}>
+      <div style={{ fontSize: "var(--pma-text-xs, 11px)", fontWeight: 700, color: "#64748b", marginBottom: "6px" }}>
         Mobile app settings
       </div>
       {biometricAvailable && (
@@ -197,7 +197,7 @@ const rowBtnStyle = {
   background: "none",
   border: "none",
   color: "#1e293b",
-  fontSize: "13px",
+  fontSize: "var(--pma-text-base, 13px)",
   fontWeight: 500,
   cursor: "pointer",
   fontFamily: "inherit",
@@ -205,7 +205,7 @@ const rowBtnStyle = {
 };
 
 const pillStyle = (active) => ({
-  fontSize: "11px",
+  fontSize: "var(--pma-text-xs, 11px)",
   fontWeight: 700,
   padding: "2px 8px",
   borderRadius: "999px",

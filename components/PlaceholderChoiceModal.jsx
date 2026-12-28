@@ -87,10 +87,10 @@ export default function PlaceholderChoiceModal({
           }}
         >
           <div>
-            <h3 style={{ margin: 0, fontSize: "16px", fontWeight: "700", color: "#0f172a" }}>
+            <h3 style={{ margin: 0, fontSize: "var(--pma-text-lg, 16px)", fontWeight: "700", color: "#0f172a" }}>
               Placeholder choice
             </h3>
-            <div style={{ fontSize: "12px", color: "#64748b", marginTop: "3px" }}>
+            <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748b", marginTop: "3px" }}>
               {job.client} · {job.jobName}
             </div>
           </div>
@@ -113,13 +113,13 @@ export default function PlaceholderChoiceModal({
 
         {/* Body */}
         <div style={{ padding: "20px 22px", display: "flex", flexDirection: "column", gap: "16px" }}>
-          <div style={{ fontSize: "13px", color: "#334155", lineHeight: "1.5" }}>
+          <div style={{ fontSize: "var(--pma-text-base, 13px)", color: "#334155", lineHeight: "1.5" }}>
             Placing <strong>{itemTitle}</strong> ({itemAmt}){isMulti ? " — the first invoice will replace your chosen placeholder and any remaining invoices will be placed into the next available slots" : ""}. This job contains existing manual placeholder(s). How would you like to proceed?
           </div>
 
           {/* Option 1: Replace a manual placeholder */}
           <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
-            <div style={{ fontSize: "11px", fontWeight: "700", textTransform: "uppercase", letterSpacing: "0.03em", color: "#475569" }}>
+            <div style={{ fontSize: "var(--pma-text-xs, 11px)", fontWeight: "700", textTransform: "uppercase", letterSpacing: "0.03em", color: "#475569" }}>
               Option 1: Replace a manual placeholder
             </div>
             <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
@@ -156,17 +156,17 @@ export default function PlaceholderChoiceModal({
                     }}
                   >
                     <div style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
-                      <span style={{ fontSize: "13px", fontWeight: "600", color: "#1e293b" }}>
+                      <span style={{ fontSize: "var(--pma-text-base, 13px)", fontWeight: "600", color: "#1e293b" }}>
                         Replace {label}
                         {p._isBlankStatusRef ? " (blank status / forecast ref)" : ""}
                       </span>
-                      <span style={{ fontSize: "11px", color: "#64748b" }}>
+                      <span style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b" }}>
                         Current placeholder amount: {pAmt}
                       </span>
                     </div>
                     <span
                       style={{
-                        fontSize: "11px",
+                        fontSize: "var(--pma-text-xs, 11px)",
                         fontWeight: "600",
                         padding: "3px 8px",
                         borderRadius: "5px",
@@ -185,7 +185,7 @@ export default function PlaceholderChoiceModal({
 
           {/* Option 2: Use auto placeholder / add new */}
           <div style={{ display: "flex", flexDirection: "column", gap: "8px", paddingTop: "6px", borderTop: "1px solid #f1f5f9" }}>
-            <div style={{ fontSize: "11px", fontWeight: "700", textTransform: "uppercase", letterSpacing: "0.03em", color: "#475569" }}>
+            <div style={{ fontSize: "var(--pma-text-xs, 11px)", fontWeight: "700", textTransform: "uppercase", letterSpacing: "0.03em", color: "#475569" }}>
               Option 2: Keep manual placeholders
             </div>
             <button
@@ -214,10 +214,10 @@ export default function PlaceholderChoiceModal({
                 e.currentTarget.style.background = "#f8fafc";
               }}
             >
-              <span style={{ fontSize: "13px", fontWeight: "600" }}>
+              <span style={{ fontSize: "var(--pma-text-base, 13px)", fontWeight: "600" }}>
                 Use automatic placeholder / add as new
               </span>
-              <span style={{ fontSize: "11px", color: "#64748b" }}>
+              <span style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b" }}>
                 Leaves your manual placeholder(s) intact and automatically adjusts remaining revenue/budget.
               </span>
             </button>
@@ -243,7 +243,7 @@ export default function PlaceholderChoiceModal({
               border: "1px solid #cbd5e1",
               background: "#ffffff",
               color: "#475569",
-              fontSize: "12px",
+              fontSize: "var(--pma-text-sm, 12px)",
               fontWeight: "600",
               cursor: "pointer",
             }}

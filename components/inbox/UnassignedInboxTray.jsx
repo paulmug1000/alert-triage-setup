@@ -118,7 +118,7 @@ export default function UnassignedInboxTray({
             justifyContent: "space-between",
             flexWrap: "wrap",
             gap: "10px",
-            fontSize: "13px",
+            fontSize: "var(--pma-text-base, 13px)",
           }}
         >
           <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
@@ -147,7 +147,7 @@ export default function UnassignedInboxTray({
                 >
                   ◀
                 </button>
-                <span style={{ fontSize: "12px", fontWeight: 700 }}>{fyLabel}</span>
+                <span style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 700 }}>{fyLabel}</span>
                 <button
                   type="button"
                   disabled={!canNextFy}
@@ -170,7 +170,7 @@ export default function UnassignedInboxTray({
                   border: "none",
                   background: "#ffffff",
                   color: "#1a56db",
-                  fontSize: "12.5px",
+                  fontSize: "var(--pma-text-sm, 12.5px)",
                   fontWeight: 700,
                   cursor: "pointer",
                 }}
@@ -189,7 +189,7 @@ export default function UnassignedInboxTray({
                   border: "1px solid rgba(255,255,255,0.55)",
                   background: "rgba(255,255,255,0.12)",
                   color: "#ffffff",
-                  fontSize: "12.5px",
+                  fontSize: "var(--pma-text-sm, 12.5px)",
                   fontWeight: 600,
                   cursor: "pointer",
                 }}
@@ -207,7 +207,7 @@ export default function UnassignedInboxTray({
                 border: "1px solid rgba(255,255,255,0.45)",
                 background: "transparent",
                 color: "#ffffff",
-                fontSize: "12.5px",
+                fontSize: "var(--pma-text-sm, 12.5px)",
                 fontWeight: 600,
                 cursor: "pointer",
               }}
@@ -238,7 +238,7 @@ export default function UnassignedInboxTray({
           }}
         >
           <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
-            <span style={{ fontSize: "13.5px", fontWeight: 700, color: items.length > 0 ? "#b45309" : "#475569" }}>
+            <span style={{ fontSize: "var(--pma-text-base, 13.5px)", fontWeight: 700, color: items.length > 0 ? "#b45309" : "#475569" }}>
               {isLoading && items.length === 0 ? (
                 <span style={{ display: "inline-flex", alignItems: "center", gap: "8px", color: "#1d4ed8" }}>
                   <Spinner size={13} color="#2563eb" /> Synchronising unmatched {nounPlural}...
@@ -250,7 +250,7 @@ export default function UnassignedInboxTray({
               )}
             </span>
             {items.length > 0 && (
-              <span style={{ fontSize: "12px", color: "#64748b" }}>
+              <span style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748b" }}>
                 {domain === "contractors" && activeContractorsSubMode === "monthly"
                   ? "Select bill(s) and click a contractor month below, or assign directly to a job"
                   : `Select ${nounSingle}(s) to assign to a job`}
@@ -270,7 +270,7 @@ export default function UnassignedInboxTray({
                     border: "1px solid #cbd5e1",
                     background: "#f8fafc",
                     color: "#334155",
-                    fontSize: "12px",
+                    fontSize: "var(--pma-text-sm, 12px)",
                     fontWeight: 600,
                     cursor: "pointer",
                   }}
@@ -288,7 +288,7 @@ export default function UnassignedInboxTray({
                     border: "1px solid #cbd5e1",
                     background: "#ffffff",
                     color: "#475569",
-                    fontSize: "12px",
+                    fontSize: "var(--pma-text-sm, 12px)",
                     fontWeight: 600,
                     cursor: "pointer",
                   }}
@@ -305,7 +305,7 @@ export default function UnassignedInboxTray({
                   border: "1px solid #cbd5e1",
                   background: "#ffffff",
                   color: "#475569",
-                  fontSize: "12px",
+                  fontSize: "var(--pma-text-sm, 12px)",
                   fontWeight: 600,
                   cursor: "pointer",
                 }}
@@ -351,7 +351,7 @@ export default function UnassignedInboxTray({
                     flexDirection: "column",
                     justifyContent: "space-between",
                     gap: "6px",
-                    fontSize: "12px",
+                    fontSize: "var(--pma-text-sm, 12px)",
                   }}
                 >
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "8px" }}>
@@ -371,30 +371,30 @@ export default function UnassignedInboxTray({
                               : `${item.supplier || "Supplier"} · ${formatDeepMoney(netAmt, 2, currencySymbol, thousandsSeparator)}`}
                           </span>
                           {isCredit && (
-                            <span style={{ fontSize: "10px", fontWeight: 700, padding: "1px 5px", borderRadius: "4px", background: "#fee2e2", color: "#991b1b" }}>
+                            <span style={{ fontSize: "var(--pma-text-2xs, 10px)", fontWeight: 700, padding: "1px 5px", borderRadius: "4px", background: "#fee2e2", color: "#991b1b" }}>
                               Credit note
                             </span>
                           )}
                           {domain === "invoices" && Math.abs(Number(item.rechargedAmount) || 0) > 0.005 && (
-                            <span style={{ fontSize: "10px", fontWeight: 700, padding: "1px 5px", borderRadius: "4px", background: "#e0f2fe", color: "#0369a1" }}>
+                            <span style={{ fontSize: "var(--pma-text-2xs, 10px)", fontWeight: 700, padding: "1px 5px", borderRadius: "4px", background: "#e0f2fe", color: "#0369a1" }}>
                               Incl. {formatDeepMoney(item.rechargedAmount, 0, currencySymbol, thousandsSeparator)} recharged
                             </span>
                           )}
                         </div>
-                        <div style={{ fontSize: "11.5px", color: "#475569", marginTop: "2px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                        <div style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#475569", marginTop: "2px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                           {domain === "invoices"
                             ? `${item.client || ""}${item.displayDescription ? ` — ${item.displayDescription}` : ""}`
                             : `${item.displayDescription || ""}${item.reference ? ` (${item.reference})` : ""}`}
                         </div>
                         {domain === "invoices" && isCredit && Array.isArray(item.allocatedInvoiceNumbers) && item.allocatedInvoiceNumbers.length > 0 && (
-                          <div style={{ fontSize: "11px", fontWeight: 600, color: "#991b1b", marginTop: "2px" }}>
+                          <div style={{ fontSize: "var(--pma-text-xs, 11px)", fontWeight: 600, color: "#991b1b", marginTop: "2px" }}>
                             Allocated to: {item.allocatedInvoiceNumbers.map((n) => `#${String(n).replace(/^#/, "")}`).join(", ")}
                           </div>
                         )}
                       </div>
                     </div>
 
-                    <span style={{ fontSize: "11px", color: "#64748b", whiteSpace: "nowrap" }}>
+                    <span style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b", whiteSpace: "nowrap" }}>
                       {domain === "invoices" ? item.sendDate || "—" : item.recDate || "—"}
                     </span>
                   </div>
@@ -415,7 +415,7 @@ export default function UnassignedInboxTray({
                             border: "1px solid #93c5fd",
                             background: "#eff6ff",
                             color: "#1d4ed8",
-                            fontSize: "11px",
+                            fontSize: "var(--pma-text-xs, 11px)",
                             fontWeight: 700,
                             cursor: "pointer",
                           }}
@@ -434,7 +434,7 @@ export default function UnassignedInboxTray({
                             border: "1px solid #86efac",
                             background: "#f0fdf4",
                             color: "#15803d",
-                            fontSize: "11px",
+                            fontSize: "var(--pma-text-xs, 11px)",
                             fontWeight: 700,
                             cursor: "pointer",
                           }}
@@ -452,7 +452,7 @@ export default function UnassignedInboxTray({
                             border: "1px solid #cbd5e1",
                             background: "#ffffff",
                             color: "#0047AB",
-                            fontSize: "11px",
+                            fontSize: "var(--pma-text-xs, 11px)",
                             fontWeight: 600,
                             cursor: "pointer",
                           }}
@@ -470,7 +470,7 @@ export default function UnassignedInboxTray({
                             border: "1px solid #cbd5e1",
                             background: "#ffffff",
                             color: "#334155",
-                            fontSize: "11px",
+                            fontSize: "var(--pma-text-xs, 11px)",
                             fontWeight: 600,
                             cursor: "pointer",
                           }}
@@ -488,7 +488,7 @@ export default function UnassignedInboxTray({
                           background: "none",
                           border: "none",
                           color: "#475569",
-                          fontSize: "11px",
+                          fontSize: "var(--pma-text-xs, 11px)",
                           fontWeight: 600,
                           textDecoration: "underline",
                           cursor: "pointer",

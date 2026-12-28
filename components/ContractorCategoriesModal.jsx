@@ -292,10 +292,10 @@ export default function ContractorCategoriesModal({
           }}
         >
           <div>
-            <h3 style={{ margin: 0, fontSize: "16px", fontWeight: 700, color: "#0f172a" }}>
+            <h3 style={{ margin: 0, fontSize: "var(--pma-text-lg, 16px)", fontWeight: 700, color: "#0f172a" }}>
               Manage contractor categories
             </h3>
-            <p style={{ margin: "2px 0 0", fontSize: "12px", color: "#64748b" }}>
+            <p style={{ margin: "2px 0 0", fontSize: "var(--pma-text-sm, 12px)", color: "#64748b" }}>
               Group contractors into sections with live subtotals.
             </p>
           </div>
@@ -340,7 +340,7 @@ export default function ContractorCategoriesModal({
                 borderRadius: "6px",
                 padding: "8px 12px",
                 color: "#b91c1c",
-                fontSize: "12.5px",
+                fontSize: "var(--pma-text-sm, 12.5px)",
               }}
             >
               {error}
@@ -361,7 +361,7 @@ export default function ContractorCategoriesModal({
                   padding: "8px 11px",
                   border: "1px solid #cbd5e1",
                   borderRadius: "6px",
-                  fontSize: "13px",
+                  fontSize: "var(--pma-text-input, 13px)",
                   color: "#0f172a",
                   outline: "none",
                 }}
@@ -375,7 +375,7 @@ export default function ContractorCategoriesModal({
                   color: "#ffffff",
                   border: "none",
                   borderRadius: "6px",
-                  fontSize: "13px",
+                  fontSize: "var(--pma-text-base, 13px)",
                   fontWeight: 600,
                   cursor: Boolean(busyKey) || !newCategoryName.trim() ? "not-allowed" : "pointer",
                   whiteSpace: "nowrap",
@@ -400,7 +400,7 @@ export default function ContractorCategoriesModal({
                   border: "1px dashed #cbd5e1",
                   borderRadius: "8px",
                   color: "#64748b",
-                  fontSize: "13px",
+                  fontSize: "var(--pma-text-base, 13px)",
                 }}
               >
                 No contractor categories created yet.
@@ -451,7 +451,7 @@ export default function ContractorCategoriesModal({
                               padding: "5px 8px",
                               border: "1px solid #0047AB",
                               borderRadius: "5px",
-                              fontSize: "13px",
+                              fontSize: "var(--pma-text-input, 13px)",
                             }}
                           />
                           <button
@@ -464,7 +464,7 @@ export default function ContractorCategoriesModal({
                               color: "#ffffff",
                               border: "none",
                               borderRadius: "5px",
-                              fontSize: "12px",
+                              fontSize: "var(--pma-text-sm, 12px)",
                               fontWeight: 600,
                               cursor: "pointer",
                             }}
@@ -484,7 +484,7 @@ export default function ContractorCategoriesModal({
                               color: "#475569",
                               border: "1px solid #cbd5e1",
                               borderRadius: "5px",
-                              fontSize: "12px",
+                              fontSize: "var(--pma-text-sm, 12px)",
                               fontWeight: 600,
                               cursor: "pointer",
                             }}
@@ -498,7 +498,7 @@ export default function ContractorCategoriesModal({
                             <span
                               style={{
                                 fontWeight: 700,
-                                fontSize: "13.5px",
+                                fontSize: "var(--pma-text-base, 13.5px)",
                                 color: "#0f172a",
                                 overflow: "hidden",
                                 textOverflow: "ellipsis",
@@ -509,7 +509,7 @@ export default function ContractorCategoriesModal({
                             </span>
                             <span
                               style={{
-                                fontSize: "11px",
+                                fontSize: "var(--pma-text-xs, 11px)",
                                 fontWeight: 600,
                                 color: "#475569",
                                 background: "#f1f5f9",
@@ -579,7 +579,7 @@ export default function ContractorCategoriesModal({
                                   background: "#ffffff",
                                   border: "1px solid #cbd5e1",
                                   borderRadius: "5px",
-                                  fontSize: "12px",
+                                  fontSize: "var(--pma-text-sm, 12px)",
                                   fontWeight: 600,
                                   color: "#334155",
                                   cursor: busyKey ? "not-allowed" : "pointer",
@@ -604,7 +604,7 @@ export default function ContractorCategoriesModal({
                                   background: "#fef2f2",
                                   border: "1px solid #fecaca",
                                   borderRadius: "5px",
-                                  fontSize: "12px",
+                                  fontSize: "var(--pma-text-sm, 12px)",
                                   fontWeight: 600,
                                   color: "#b91c1c",
                                   cursor: busyKey ? "not-allowed" : "pointer",
@@ -628,7 +628,7 @@ export default function ContractorCategoriesModal({
                           display: "flex",
                           flexDirection: "column",
                           gap: "8px",
-                          fontSize: "12px",
+                          fontSize: "var(--pma-text-sm, 12px)",
                         }}
                       >
                         <div style={{ color: "#9a3412", fontWeight: 600 }}>
@@ -644,7 +644,7 @@ export default function ContractorCategoriesModal({
                             borderRadius: "5px",
                             border: "1px solid #cbd5e1",
                             background: "#ffffff",
-                            fontSize: "12.5px",
+                            fontSize: "var(--pma-text-sm, 12.5px)",
                           }}
                         >
                           <option value="">Uncategorised</option>
@@ -669,7 +669,7 @@ export default function ContractorCategoriesModal({
                               background: "#ffffff",
                               border: "1px solid #cbd5e1",
                               borderRadius: "5px",
-                              fontSize: "12px",
+                              fontSize: "var(--pma-text-sm, 12px)",
                               fontWeight: 600,
                               color: "#475569",
                               cursor: "pointer",
@@ -686,7 +686,7 @@ export default function ContractorCategoriesModal({
                               background: "#dc2626",
                               border: "none",
                               borderRadius: "5px",
-                              fontSize: "12px",
+                              fontSize: "var(--pma-text-sm, 12px)",
                               fontWeight: 600,
                               color: "#ffffff",
                               cursor: "pointer",
@@ -723,7 +723,7 @@ export default function ContractorCategoriesModal({
               background: "#f1f5f9",
               border: "1px solid #cbd5e1",
               borderRadius: "6px",
-              fontSize: "13px",
+              fontSize: "var(--pma-text-base, 13px)",
               fontWeight: 600,
               color: "#334155",
               cursor: busyKey ? "not-allowed" : "pointer",

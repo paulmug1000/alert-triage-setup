@@ -331,10 +331,10 @@ export function PullEmployeesModal({
           }}
         >
           <div>
-            <h3 style={{ margin: 0, fontSize: "16px", fontWeight: 700 }}>
+            <h3 style={{ margin: 0, fontSize: "var(--pma-text-lg, 16px)", fontWeight: 700 }}>
               Pull latest employee information
             </h3>
-            <div style={{ fontSize: "12px", color: "#c7d2fe", marginTop: "2px" }}>
+            <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#c7d2fe", marginTop: "2px" }}>
               Merge current staff from Salaries into Budget (dividends are not changed)
             </div>
           </div>
@@ -342,7 +342,7 @@ export function PullEmployeesModal({
             type="button"
             disabled={applying}
             onClick={onClose}
-            style={{ background: "none", border: "none", color: "#ffffff", fontSize: "18px", cursor: "pointer" }}
+            style={{ background: "none", border: "none", color: "#ffffff", fontSize: "var(--pma-text-xl, 18px)", cursor: "pointer" }}
           >
             ✕
           </button>
@@ -353,12 +353,12 @@ export function PullEmployeesModal({
           style={{ padding: "18px 20px", overflowY: "auto", overscrollBehavior: "contain", flex: 1 }}
         >
           {loading ? (
-            <div style={{ display: "flex", alignItems: "center", gap: "10px", padding: "30px 0", justifyContent: "center", color: "#475569", fontSize: "13px" }}>
+            <div style={{ display: "flex", alignItems: "center", gap: "10px", padding: "30px 0", justifyContent: "center", color: "#475569", fontSize: "var(--pma-text-base, 13px)" }}>
               <Spinner size={18} color="#312e81" />
               <span>Comparing Salaries roster against Budget...</span>
             </div>
           ) : error ? (
-            <div style={{ padding: "12px 14px", background: "#fef2f2", border: "1px solid #fecaca", color: "#b91c1c", borderRadius: "6px", fontSize: "13px" }}>
+            <div style={{ padding: "12px 14px", background: "#fef2f2", border: "1px solid #fecaca", color: "#b91c1c", borderRadius: "6px", fontSize: "var(--pma-text-base, 13px)" }}>
               {error}
             </div>
           ) : preview ? (
@@ -380,7 +380,7 @@ export function PullEmployeesModal({
                         padding: "5px 12px",
                         borderRadius: "4px",
                         border: "none",
-                        fontSize: "12.5px",
+                        fontSize: "var(--pma-text-sm, 12.5px)",
                         fontWeight: active ? 700 : 500,
                         background: active ? "#ffffff" : "transparent",
                         color: active ? activeColor : "#475569",
@@ -394,7 +394,7 @@ export function PullEmployeesModal({
               </div>
 
               <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: "10px", padding: "10px 12px", background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: "6px" }}>
-                <label style={{ display: "flex", alignItems: "center", gap: "8px", fontSize: "12.5px", color: "#334155", cursor: "pointer", fontWeight: 600 }}>
+                <label style={{ display: "flex", alignItems: "center", gap: "8px", fontSize: "var(--pma-text-sm, 12.5px)", color: "#334155", cursor: "pointer", fontWeight: 600 }}>
                   <input
                     type="checkbox"
                     checked={includeLeavers}
@@ -406,7 +406,7 @@ export function PullEmployeesModal({
                   </span>
                 </label>
                 {hiddenLeaversCount > 0 && (
-                  <span style={{ fontSize: "12px", color: "#64748b" }}>
+                  <span style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748b" }}>
                     {hiddenLeaversCount} historical leaver{hiddenLeaversCount === 1 ? "" : "s"} hidden
                   </span>
                 )}
@@ -421,7 +421,7 @@ export function PullEmployeesModal({
                       background: "#fef2f2",
                       border: "1px solid #fecaca",
                       color: "#7f1d1d",
-                      fontSize: "12.5px",
+                      fontSize: "var(--pma-text-sm, 12.5px)",
                       lineHeight: 1.5,
                     }}
                   >
@@ -453,7 +453,7 @@ export function PullEmployeesModal({
                         background: "#fef2f2",
                         border: "1px solid #f87171",
                         color: "#b91c1c",
-                        fontSize: "12.5px",
+                        fontSize: "var(--pma-text-sm, 12.5px)",
                         fontWeight: 600,
                       }}
                     >
@@ -462,16 +462,16 @@ export function PullEmployeesModal({
                   )}
 
                   <div>
-                    <h4 style={{ margin: "0 0 8px", fontSize: "13.5px", fontWeight: 700, color: "#1e293b" }}>
+                    <h4 style={{ margin: "0 0 8px", fontSize: "var(--pma-text-base, 13.5px)", fontWeight: 700, color: "#1e293b" }}>
                       Actual employees to copy into budget ({visibleActualsForOverwrite.length})
                     </h4>
                     {visibleActualsForOverwrite.length === 0 ? (
-                      <div style={{ fontSize: "12.5px", color: "#64748b", padding: "8px 0" }}>
+                      <div style={{ fontSize: "var(--pma-text-sm, 12.5px)", color: "#64748b", padding: "8px 0" }}>
                         No actual employees found to copy. Applying will clear all existing budget employee entries.
                       </div>
                     ) : (
                       <div style={{ border: "1px solid #e2e8f0", borderRadius: "6px", overflowX: "auto" }}>
-                        <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12px" }}>
+                        <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "var(--pma-text-xs, 12px)" }}>
                           <thead>
                             <tr style={{ background: "#f1f5f9", color: "#334155", textAlign: "left" }}>
                               <th style={{ padding: "7px 8px" }}>Employee</th>
@@ -495,7 +495,7 @@ export function PullEmployeesModal({
                                 <td style={{ padding: "7px 8px", fontWeight: 600, color: "#1e293b" }}>
                                   {emp.name}
                                   {emp.isHistoricalLeaver && (
-                                    <span style={{ marginLeft: "6px", fontSize: "10.5px", background: "#f1f5f9", color: "#64748b", padding: "1px 6px", borderRadius: "4px" }}>
+                                    <span style={{ marginLeft: "6px", fontSize: "var(--pma-text-2xs, 10.5px)", background: "#f1f5f9", color: "#64748b", padding: "1px 6px", borderRadius: "4px" }}>
                                       Historical leaver
                                     </span>
                                   )}
@@ -533,10 +533,10 @@ export function PullEmployeesModal({
               {/* 1. Matched Employees */}
               <div>
                 <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: "8px" }}>
-                  <h4 style={{ margin: 0, fontSize: "13.5px", fontWeight: 700, color: "#1e293b" }}>
+                  <h4 style={{ margin: 0, fontSize: "var(--pma-text-base, 13.5px)", fontWeight: 700, color: "#1e293b" }}>
                     Existing employees to update ({visibleMatched.length})
                   </h4>
-                  <div style={{ display: "flex", gap: "8px", fontSize: "12px" }}>
+                  <div style={{ display: "flex", gap: "8px", fontSize: "var(--pma-text-sm, 12px)" }}>
                     <button
                       type="button"
                       onClick={() =>
@@ -559,12 +559,12 @@ export function PullEmployeesModal({
                   </div>
                 </div>
                 {visibleMatched.length === 0 ? (
-                  <div style={{ fontSize: "12.5px", color: "#64748b", padding: "8px 0" }}>
+                  <div style={{ fontSize: "var(--pma-text-sm, 12.5px)", color: "#64748b", padding: "8px 0" }}>
                     No matching employees found in Budget.
                   </div>
                 ) : (
                   <div style={{ border: "1px solid #e2e8f0", borderRadius: "6px", overflowX: "auto" }}>
-                    <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12px" }}>
+                    <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "var(--pma-text-xs, 12px)" }}>
                       <thead>
                         <tr style={{ background: "#f1f5f9", color: "#334155", textAlign: "left" }}>
                           <th style={{ padding: "7px 8px", width: "32px" }} />
@@ -607,7 +607,7 @@ export function PullEmployeesModal({
                               <td style={{ padding: "7px 8px", fontWeight: 600, color: "#1e293b" }}>
                                 {m.name}
                                 {!m.hasChanges && (
-                                  <span style={{ marginLeft: "6px", fontSize: "10.5px", background: "#f1f5f9", color: "#64748b", padding: "1px 6px", borderRadius: "4px" }}>
+                                  <span style={{ marginLeft: "6px", fontSize: "var(--pma-text-2xs, 10.5px)", background: "#f1f5f9", color: "#64748b", padding: "1px 6px", borderRadius: "4px" }}>
                                     Up to date
                                   </span>
                                 )}
@@ -713,11 +713,11 @@ export function PullEmployeesModal({
               {/* 2. New Employees from Salaries */}
               <div>
                 <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: "8px" }}>
-                  <h4 style={{ margin: 0, fontSize: "13.5px", fontWeight: 700, color: "#1e293b" }}>
+                  <h4 style={{ margin: 0, fontSize: "var(--pma-text-base, 13.5px)", fontWeight: 700, color: "#1e293b" }}>
                     New employees to add ({visibleNew.length})
                   </h4>
                   {visibleNew.length > 0 && (
-                    <div style={{ display: "flex", gap: "8px", fontSize: "12px" }}>
+                    <div style={{ display: "flex", gap: "8px", fontSize: "var(--pma-text-sm, 12px)" }}>
                       <button
                         type="button"
                         onClick={() => setSelectedAdditionIds(new Set(visibleNew.map((n) => n.employeeId)))}
@@ -737,12 +737,12 @@ export function PullEmployeesModal({
                   )}
                 </div>
                 {visibleNew.length === 0 ? (
-                  <div style={{ fontSize: "12.5px", color: "#64748b" }}>
+                  <div style={{ fontSize: "var(--pma-text-sm, 12.5px)", color: "#64748b" }}>
                     All active employees are already included in the budget.
                   </div>
                 ) : (
                   <div style={{ border: "1px solid #bbf7d0", borderRadius: "6px", overflowX: "auto" }}>
-                    <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12px" }}>
+                    <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "var(--pma-text-xs, 12px)" }}>
                       <thead>
                         <tr style={{ background: "#f0fdf4", color: "#166534", textAlign: "left" }}>
                           <th style={{ padding: "7px 8px", width: "32px" }} />
@@ -814,14 +814,14 @@ export function PullEmployeesModal({
               {/* 3. Budget-only Planned Hires */}
               {preview.budgetOnly?.length > 0 && (
                 <div>
-                  <h4 style={{ margin: "0 0 8px", fontSize: "13.5px", fontWeight: 700, color: "#1e293b" }}>
+                  <h4 style={{ margin: "0 0 8px", fontSize: "var(--pma-text-base, 13.5px)", fontWeight: 700, color: "#1e293b" }}>
                     Planned hires in Budget only ({preview.budgetOnly.length})
                   </h4>
-                  <div style={{ fontSize: "12px", color: "#64748b", marginBottom: "8px" }}>
+                  <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748b", marginBottom: "8px" }}>
                     These entries are not on the Salaries roster and will be kept by default. Tick &ldquo;Remove&rdquo; only for entries you wish to delete.
                   </div>
                   <div style={{ border: "1px solid #e2e8f0", borderRadius: "6px", overflowX: "auto" }}>
-                    <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12px" }}>
+                    <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "var(--pma-text-xs, 12px)" }}>
                       <thead>
                         <tr style={{ background: "#f8fafc", color: "#475569", textAlign: "left" }}>
                           <th style={{ padding: "7px 8px" }}>Name</th>
@@ -884,7 +884,7 @@ export function PullEmployeesModal({
             alignItems: "center",
           }}
         >
-          <span style={{ fontSize: "12px", color: isOverwriteMode ? "#991b1b" : "#475569", fontWeight: isOverwriteMode ? 600 : 400 }}>
+          <span style={{ fontSize: "var(--pma-text-sm, 12px)", color: isOverwriteMode ? "#991b1b" : "#475569", fontWeight: isOverwriteMode ? 600 : 400 }}>
             {isOverwriteMode
               ? `Remove all ${currentBudgetCount} existing · import ${visibleActualsForOverwrite.length} actual employee(s)`
               : `${selectedUpdateRows.size} update(s), ${selectedAdditionIds.size} addition(s), ${removeBudgetRows.size} removal(s)`}
@@ -900,7 +900,7 @@ export function PullEmployeesModal({
                 border: "1px solid #cbd5e1",
                 background: "#ffffff",
                 color: "#334155",
-                fontSize: "13px",
+                fontSize: "var(--pma-text-base, 13px)",
                 fontWeight: 600,
                 cursor: "pointer",
               }}
@@ -922,7 +922,7 @@ export function PullEmployeesModal({
                       ? "#b91c1c"
                       : "#312e81",
                 color: "#ffffff",
-                fontSize: "13px",
+                fontSize: "var(--pma-text-base, 13px)",
                 fontWeight: 600,
                 cursor: !exceedsBudgetCap && totalActions > 0 && !applying ? "pointer" : "not-allowed",
                 display: "inline-flex",
@@ -1511,12 +1511,12 @@ export function SalaryIncreasesModal({
           }}
         >
           <div>
-            <h3 style={{ margin: 0, fontSize: "16px", fontWeight: 700 }}>
+            <h3 style={{ margin: 0, fontSize: "var(--pma-text-lg, 16px)", fontWeight: 700 }}>
               {!isLiveMode && perFyListsEnabled && fyLabel
                 ? `Planned salary increases (${fyLabel})`
                 : "Planned salary increases"}
             </h3>
-            <div style={{ fontSize: "12px", color: "#c7d2fe", marginTop: "2px" }}>
+            <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#c7d2fe", marginTop: "2px" }}>
               {!isLiveMode && perFyListsEnabled && fyLabel
                 ? `Applies to ${fyLabel} budget · recalculates Employer NIC & pension automatically`
                 : "Stackable across financial years · recalculates Employer NIC & pension automatically"}
@@ -1526,7 +1526,7 @@ export function SalaryIncreasesModal({
             type="button"
             disabled={saving}
             onClick={onClose}
-            style={{ background: "none", border: "none", color: "#ffffff", fontSize: "18px", cursor: "pointer" }}
+            style={{ background: "none", border: "none", color: "#ffffff", fontSize: "var(--pma-text-xl, 18px)", cursor: "pointer" }}
           >
             ✕
           </button>
@@ -1537,7 +1537,7 @@ export function SalaryIncreasesModal({
           style={{ padding: "18px 20px", overflowY: "auto", overscrollBehavior: "contain", flex: 1, display: "flex", flexDirection: "column", gap: "18px" }}
         >
           {error && (
-            <div style={{ padding: "10px 12px", background: "#fef2f2", border: "1px solid #fecaca", color: "#b91c1c", borderRadius: "6px", fontSize: "12.5px" }}>
+            <div style={{ padding: "10px 12px", background: "#fef2f2", border: "1px solid #fecaca", color: "#b91c1c", borderRadius: "6px", fontSize: "var(--pma-text-sm, 12.5px)" }}>
               {error}
             </div>
           )}
@@ -1545,7 +1545,7 @@ export function SalaryIncreasesModal({
           {/* Existing Saved Rules */}
           <div>
             <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: "8px", marginBottom: "8px" }}>
-              <h4 style={{ margin: 0, fontSize: "13.5px", fontWeight: 700, color: "#1e293b" }}>
+              <h4 style={{ margin: 0, fontSize: "var(--pma-text-base, 13.5px)", fontWeight: 700, color: "#1e293b" }}>
                 Active increase rules ({localRules.length})
               </h4>
               <button
@@ -1558,7 +1558,7 @@ export function SalaryIncreasesModal({
                   border: "1px solid #c7d2fe",
                   background: "#eef2ff",
                   color: "#312e81",
-                  fontSize: "12px",
+                  fontSize: "var(--pma-text-sm, 12px)",
                   fontWeight: 600,
                   cursor: saving || pullLoading ? "wait" : "pointer",
                 }}
@@ -1570,12 +1570,12 @@ export function SalaryIncreasesModal({
             {pullPanelOpen && (
               <div style={{ marginBottom: "14px", padding: "12px 14px", borderRadius: "8px", border: "1px solid #c7d2fe", background: "#f8faff" }}>
                 <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: "8px", gap: "8px", flexWrap: "wrap" }}>
-                  <strong style={{ fontSize: "12.5px", color: "#312e81" }}>
+                  <strong style={{ fontSize: "var(--pma-text-sm, 12.5px)", color: "#312e81" }}>
                     {isLiveMode ? "Pull salary increases from budget" : "Pull salary increases from live salaries"}
                   </strong>
                   <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
                     {isLiveMode && pullAvailableFys.length > 0 && (
-                      <label style={{ display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "12px", color: "#334155", fontWeight: 600 }}>
+                      <label style={{ display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "var(--pma-text-sm, 12px)", color: "#334155", fontWeight: 600 }}>
                         <span>Financial year</span>
                         <select
                           value={pullSelectedFyStartYm}
@@ -1587,7 +1587,7 @@ export function SalaryIncreasesModal({
                             border: "1px solid #cbd5e1",
                             background: "#ffffff",
                             color: "#1e293b",
-                            fontSize: "12px",
+                            fontSize: "var(--pma-text-sm, 12px)",
                             fontWeight: 600,
                           }}
                         >
@@ -1602,7 +1602,7 @@ export function SalaryIncreasesModal({
                     <button
                       type="button"
                       onClick={() => setPullPanelOpen(false)}
-                      style={{ background: "none", border: "none", color: "#64748b", fontSize: "12px", fontWeight: 600, cursor: "pointer" }}
+                      style={{ background: "none", border: "none", color: "#64748b", fontSize: "var(--pma-text-sm, 12px)", fontWeight: 600, cursor: "pointer" }}
                     >
                       Close
                     </button>
@@ -1610,16 +1610,16 @@ export function SalaryIncreasesModal({
                 </div>
 
                 {pullLoading ? (
-                  <div style={{ display: "flex", alignItems: "center", gap: "8px", fontSize: "12.5px", color: "#475569", padding: "8px 0" }}>
+                  <div style={{ display: "flex", alignItems: "center", gap: "8px", fontSize: "var(--pma-text-sm, 12.5px)", color: "#475569", padding: "8px 0" }}>
                     <Spinner size={14} color="#312e81" />
                     <span>Loading rules from {isLiveMode ? "budget" : "live salaries"}...</span>
                   </div>
                 ) : pullError ? (
-                  <div style={{ padding: "8px 10px", background: "#fef2f2", border: "1px solid #fecaca", color: "#b91c1c", borderRadius: "6px", fontSize: "12px" }}>
+                  <div style={{ padding: "8px 10px", background: "#fef2f2", border: "1px solid #fecaca", color: "#b91c1c", borderRadius: "6px", fontSize: "var(--pma-text-sm, 12px)" }}>
                     {pullError}
                   </div>
                 ) : pullCandidates.length === 0 ? (
-                  <div style={{ fontSize: "12.5px", color: "#64748b", padding: "4px 0" }}>
+                  <div style={{ fontSize: "var(--pma-text-sm, 12.5px)", color: "#64748b", padding: "4px 0" }}>
                     No planned salary increase rules found in {isLiveMode ? "budget" : "live salaries"}.
                   </div>
                 ) : (
@@ -1658,24 +1658,24 @@ export function SalaryIncreasesModal({
                               style={{ marginTop: "2px" }}
                             />
                             <div style={{ flex: 1, minWidth: 0 }}>
-                              <div style={{ fontSize: "12.5px", fontWeight: 600, color: "#1e293b" }}>
+                              <div style={{ fontSize: "var(--pma-text-sm, 12.5px)", fontWeight: 600, color: "#1e293b" }}>
                                 {describeRule(cand)}
                               </div>
                               {cand.label && (
-                                <div style={{ fontSize: "11.5px", color: "#64748b" }}>{cand.label}</div>
+                                <div style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#64748b" }}>{cand.label}</div>
                               )}
                               {!cand.canPull && cand.reason && (
-                                <div style={{ fontSize: "11px", color: "#b45309", fontWeight: 600, marginTop: "2px" }}>
+                                <div style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#b45309", fontWeight: 600, marginTop: "2px" }}>
                                   {cand.reason}
                                 </div>
                               )}
                               {cand.conversionNote && (
-                                <div style={{ fontSize: "11px", color: "#4338ca", marginTop: "2px" }}>
+                                <div style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#4338ca", marginTop: "2px" }}>
                                   {cand.conversionNote}
                                 </div>
                               )}
                               {Array.isArray(cand.unmatchedExclusions) && cand.unmatchedExclusions.length > 0 && (
-                                <div style={{ fontSize: "11px", color: "#b45309", marginTop: "2px" }}>
+                                <div style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#b45309", marginTop: "2px" }}>
                                   Excluded staff not matched: {cand.unmatchedExclusions.join(", ")}
                                 </div>
                               )}
@@ -1699,7 +1699,7 @@ export function SalaryIncreasesModal({
                               padding: "4px 9px",
                               borderRadius: "4px",
                               border: "none",
-                              fontSize: "11.5px",
+                              fontSize: "var(--pma-text-xs, 11.5px)",
                               fontWeight: pullReplaceExisting === opt.id ? 700 : 500,
                               background: pullReplaceExisting === opt.id ? "#ffffff" : "transparent",
                               color: pullReplaceExisting === opt.id ? "#312e81" : "#475569",
@@ -1720,7 +1720,7 @@ export function SalaryIncreasesModal({
                             border: "1px solid #cbd5e1",
                             background: "#ffffff",
                             color: "#475569",
-                            fontSize: "12px",
+                            fontSize: "var(--pma-text-sm, 12px)",
                             fontWeight: 600,
                             cursor: "pointer",
                           }}
@@ -1737,7 +1737,7 @@ export function SalaryIncreasesModal({
                             border: "none",
                             background: pullSelectedIds.size > 0 ? "#312e81" : "#94a3b8",
                             color: "#ffffff",
-                            fontSize: "12px",
+                            fontSize: "var(--pma-text-sm, 12px)",
                             fontWeight: 600,
                             cursor: pullSelectedIds.size > 0 ? "pointer" : "not-allowed",
                           }}
@@ -1752,7 +1752,7 @@ export function SalaryIncreasesModal({
             )}
 
             {localRules.length === 0 ? (
-              <div style={{ padding: "12px", background: "#f8fafc", border: "1px dashed #cbd5e1", borderRadius: "6px", fontSize: "12.5px", color: "#64748b" }}>
+              <div style={{ padding: "12px", background: "#f8fafc", border: "1px dashed #cbd5e1", borderRadius: "6px", fontSize: "var(--pma-text-sm, 12.5px)", color: "#64748b" }}>
                 No salary increase rules configured yet. Use the form below to add a company-wide or individual increase.
               </div>
             ) : (
@@ -1772,11 +1772,11 @@ export function SalaryIncreasesModal({
                     }}
                   >
                     <div>
-                      <div style={{ fontSize: "13px", fontWeight: 600, color: "#1e293b" }}>
+                      <div style={{ fontSize: "var(--pma-text-base, 13px)", fontWeight: 600, color: "#1e293b" }}>
                         {describeRule(r)}
                       </div>
                       {r.label && (
-                        <div style={{ fontSize: "11.5px", color: "#64748b", marginTop: "2px" }}>
+                        <div style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#64748b", marginTop: "2px" }}>
                           {r.label}
                         </div>
                       )}
@@ -1787,7 +1787,7 @@ export function SalaryIncreasesModal({
                         onClick={() => startEditRule(r)}
                         style={{
                           padding: "4px 9px",
-                          fontSize: "11.5px",
+                          fontSize: "var(--pma-text-xs, 11.5px)",
                           fontWeight: 600,
                           borderRadius: "4px",
                           border: "1px solid #cbd5e1",
@@ -1806,7 +1806,7 @@ export function SalaryIncreasesModal({
                         }}
                         style={{
                           padding: "4px 9px",
-                          fontSize: "11.5px",
+                          fontSize: "var(--pma-text-xs, 11.5px)",
                           fontWeight: 600,
                           borderRadius: "4px",
                           border: "1px solid #fecaca",
@@ -1827,14 +1827,14 @@ export function SalaryIncreasesModal({
           {/* Add / Edit Rule Form */}
           <div style={{ padding: "14px 16px", borderRadius: "8px", border: "1px solid #cbd5e1", background: "#f8fafc" }}>
             <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: "12px" }}>
-              <h4 style={{ margin: 0, fontSize: "13.5px", fontWeight: 700, color: "#1e293b" }}>
+              <h4 style={{ margin: 0, fontSize: "var(--pma-text-base, 13.5px)", fontWeight: 700, color: "#1e293b" }}>
                 {editingRuleId ? "Edit salary increase rule" : "Add salary increase rule"}
               </h4>
               {editingRuleId && (
                 <button
                   type="button"
                   onClick={resetForm}
-                  style={{ background: "none", border: "none", color: "#64748b", fontSize: "12px", fontWeight: 600, cursor: "pointer" }}
+                  style={{ background: "none", border: "none", color: "#64748b", fontSize: "var(--pma-text-sm, 12px)", fontWeight: 600, cursor: "pointer" }}
                 >
                   Cancel edit
                 </button>
@@ -1859,7 +1859,7 @@ export function SalaryIncreasesModal({
                     padding: "5px 12px",
                     borderRadius: "4px",
                     border: "none",
-                    fontSize: "12px",
+                    fontSize: "var(--pma-text-sm, 12px)",
                     fontWeight: scope === opt.id ? 700 : 500,
                     background: scope === opt.id ? "#ffffff" : "transparent",
                     color: scope === opt.id ? "#312e81" : "#475569",
@@ -1874,13 +1874,13 @@ export function SalaryIncreasesModal({
             <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(190px, 1fr))", gap: "10px", marginBottom: "12px" }}>
               {scope === "employee" && (
                 <div>
-                  <label style={{ display: "block", fontSize: "11.5px", fontWeight: 600, color: "#334155", marginBottom: "4px" }}>
+                  <label style={{ display: "block", fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: 600, color: "#334155", marginBottom: "4px" }}>
                     Employee
                   </label>
                   <select
                     value={selectedEmpKey}
                     onChange={(e) => setSelectedEmpKey(e.target.value)}
-                    style={{ width: "100%", padding: "7px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "12.5px", background: "#ffffff" }}
+                    style={{ width: "100%", padding: "7px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-sm, 12.5px)", background: "#ffffff" }}
                   >
                     {activeEmployees.map((e) => {
                       const k = getSalaryModalEmpKey(e);
@@ -1895,13 +1895,13 @@ export function SalaryIncreasesModal({
               )}
 
               <div>
-                <label style={{ display: "block", fontSize: "11.5px", fontWeight: 600, color: "#334155", marginBottom: "4px" }}>
+                <label style={{ display: "block", fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: 600, color: "#334155", marginBottom: "4px" }}>
                   Increase type
                 </label>
                 <select
                   value={adjustmentType}
                   onChange={(e) => setAdjustmentType(e.target.value)}
-                  style={{ width: "100%", padding: "7px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "12.5px", background: "#ffffff" }}
+                  style={{ width: "100%", padding: "7px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-sm, 12.5px)", background: "#ffffff" }}
                 >
                   <option value="pct">Percentage increase (%)</option>
                   <option value="fixed">Fixed increase (+{currencySymbol})</option>
@@ -1914,7 +1914,7 @@ export function SalaryIncreasesModal({
               </div>
 
               <div>
-                <label style={{ display: "block", fontSize: "11.5px", fontWeight: 600, color: "#334155", marginBottom: "4px" }}>
+                <label style={{ display: "block", fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: 600, color: "#334155", marginBottom: "4px" }}>
                   {adjustmentType === "pct"
                     ? "Percentage (%)"
                     : adjustmentType === "fixed"
@@ -1926,25 +1926,25 @@ export function SalaryIncreasesModal({
                   value={amountInput}
                   onChange={(e) => setAmountInput(e.target.value)}
                   placeholder={adjustmentType === "pct" ? "e.g. 5" : "e.g. 5000"}
-                  style={{ width: "100%", padding: "7px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "12.5px", boxSizing: "border-box" }}
+                  style={{ width: "100%", padding: "7px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-sm, 12.5px)", boxSizing: "border-box" }}
                 />
               </div>
 
               <div>
-                <label style={{ display: "block", fontSize: "11.5px", fontWeight: 600, color: "#334155", marginBottom: "4px" }}>
+                <label style={{ display: "block", fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: 600, color: "#334155", marginBottom: "4px" }}>
                   Effective date
                 </label>
                 <DateInput
                   value={effectiveDate}
                   outputFormat="sheet"
                   onChange={(e, formatted) => setEffectiveDate(formatted || e?.target?.value || "")}
-                  style={{ width: "100%", padding: "6px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "12.5px", background: "#ffffff", boxSizing: "border-box" }}
+                  style={{ width: "100%", padding: "6px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-sm, 12.5px)", background: "#ffffff", boxSizing: "border-box" }}
                 />
               </div>
             </div>
 
             <div style={{ marginBottom: "12px" }}>
-              <label style={{ display: "block", fontSize: "11.5px", fontWeight: 600, color: "#334155", marginBottom: "4px" }}>
+              <label style={{ display: "block", fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: 600, color: "#334155", marginBottom: "4px" }}>
                 Optional note
               </label>
               <input
@@ -1952,14 +1952,14 @@ export function SalaryIncreasesModal({
                 value={label}
                 onChange={(e) => setLabel(e.target.value)}
                 placeholder="e.g. Annual pay review"
-                style={{ width: "100%", padding: "7px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "12.5px", boxSizing: "border-box" }}
+                style={{ width: "100%", padding: "7px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-sm, 12.5px)", boxSizing: "border-box" }}
               />
             </div>
 
             {scope === "all" && activeEmployees.length > 0 && (
               <div style={{ marginBottom: "12px", padding: "10px 12px", background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "6px" }}>
                 <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: "8px", marginBottom: "8px" }}>
-                  <span style={{ fontSize: "12px", fontWeight: 600, color: "#334155" }}>
+                  <span style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 600, color: "#334155" }}>
                     Exclude specific employees ({excludedKeys.size} excluded)
                   </span>
                   <input
@@ -1967,7 +1967,7 @@ export function SalaryIncreasesModal({
                     value={empSearch}
                     onChange={(e) => setEmpSearch(e.target.value)}
                     placeholder="Filter staff..."
-                    style={{ padding: "3px 8px", borderRadius: "4px", border: "1px solid #cbd5e1", fontSize: "11.5px", width: "150px" }}
+                    style={{ padding: "3px 8px", borderRadius: "4px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-sm, 11.5px)", width: "150px" }}
                   />
                 </div>
                 <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(180px, 1fr))", gap: "6px", maxHeight: "110px", overflowY: "auto" }}>
@@ -1975,7 +1975,7 @@ export function SalaryIncreasesModal({
                     const key = getSalaryModalEmpKey(e);
                     const isExcluded = excludedKeys.has(key);
                     return (
-                      <label key={key} style={{ display: "flex", alignItems: "center", gap: "6px", fontSize: "12px", color: isExcluded ? "#94a3b8" : "#1e293b", cursor: "pointer" }}>
+                      <label key={key} style={{ display: "flex", alignItems: "center", gap: "6px", fontSize: "var(--pma-text-sm, 12px)", color: isExcluded ? "#94a3b8" : "#1e293b", cursor: "pointer" }}>
                         <input
                           type="checkbox"
                           checked={isExcluded}
@@ -1999,7 +1999,7 @@ export function SalaryIncreasesModal({
             )}
 
             {previewImpact && (
-              <div style={{ padding: "8px 12px", background: "#eef2ff", border: "1px solid #c7d2fe", borderRadius: "6px", fontSize: "12px", color: "#312e81", marginBottom: "12px" }}>
+              <div style={{ padding: "8px 12px", background: "#eef2ff", border: "1px solid #c7d2fe", borderRadius: "6px", fontSize: "var(--pma-text-sm, 12px)", color: "#312e81", marginBottom: "12px" }}>
                 <strong>Preview ({previewImpact.label}):</strong>{" "}
                 {useFteSalary ? "FTE salary" : "Equiv salary"} {formatMoney2(previewImpact.baseSal)} → <strong>{formatMoney2(previewImpact.nextSal)}</strong>{" "}
                 · Monthly employer cost (incl. NIC &amp; pension) {formatMoney2(previewImpact.baseCostPm)} →{" "}
@@ -2016,7 +2016,7 @@ export function SalaryIncreasesModal({
                 border: "none",
                 background: "#4338ca",
                 color: "#ffffff",
-                fontSize: "12.5px",
+                fontSize: "var(--pma-text-sm, 12.5px)",
                 fontWeight: 600,
                 cursor: "pointer",
               }}
@@ -2040,7 +2040,7 @@ export function SalaryIncreasesModal({
         >
           <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
             {!isLiveMode && (
-              <label style={{ display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "12.5px", color: readOnly ? "#94a3b8" : "#334155", cursor: readOnly ? "not-allowed" : "pointer" }}>
+              <label style={{ display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "var(--pma-text-sm, 12.5px)", color: readOnly ? "#94a3b8" : "#334155", cursor: readOnly ? "not-allowed" : "pointer" }}>
                 <input
                   type="checkbox"
                   checked={alsoApplyToLive}
@@ -2052,7 +2052,7 @@ export function SalaryIncreasesModal({
             )}
             {isLiveMode && !isPortalSurface && (budgetSyncMeta?.availableFys || []).length > 0 && (
               <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-                <label style={{ display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "12.5px", color: "#334155", cursor: "pointer" }}>
+                <label style={{ display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "var(--pma-text-sm, 12.5px)", color: "#334155", cursor: "pointer" }}>
                   <input
                     type="checkbox"
                     checked={alsoApplyToBudget}
@@ -2079,7 +2079,7 @@ export function SalaryIncreasesModal({
                             border: "1px solid #cbd5e1",
                             background: blocked ? "#f1f5f9" : checked ? "#eef2ff" : "#ffffff",
                             color: blocked ? "#64748b" : "#1e293b",
-                            fontSize: "11.5px",
+                            fontSize: "var(--pma-text-xs, 11.5px)",
                             cursor: blocked ? "not-allowed" : "pointer",
                           }}
                         >
@@ -2108,7 +2108,7 @@ export function SalaryIncreasesModal({
                 )}
               </div>
             )}
-            <span style={{ fontSize: "12px", color: hasUnsavedDraft ? "#4338ca" : "#64748b", fontWeight: hasUnsavedDraft ? 600 : 400 }}>
+            <span style={{ fontSize: "var(--pma-text-sm, 12px)", color: hasUnsavedDraft ? "#4338ca" : "#64748b", fontWeight: hasUnsavedDraft ? 600 : 400 }}>
               {hasUnsavedDraft ? "Unsaved rule in the form will be included when you save." : ""}
             </span>
           </div>
@@ -2123,7 +2123,7 @@ export function SalaryIncreasesModal({
               border: "1px solid #cbd5e1",
               background: "#ffffff",
               color: "#334155",
-              fontSize: "13px",
+              fontSize: "var(--pma-text-base, 13px)",
               fontWeight: 600,
               cursor: "pointer",
             }}
@@ -2140,7 +2140,7 @@ export function SalaryIncreasesModal({
               border: "none",
               background: readOnly ? "#94a3b8" : "#312e81",
               color: "#ffffff",
-              fontSize: "13px",
+              fontSize: "var(--pma-text-base, 13px)",
               fontWeight: 600,
               cursor: saving ? "wait" : readOnly ? "not-allowed" : "pointer",
               display: "inline-flex",
@@ -2519,10 +2519,10 @@ export function CopyBudgetSectionModal({
           }}
         >
           <div>
-            <h3 style={{ margin: 0, fontSize: "15.5px", fontWeight: 700 }}>
+            <h3 style={{ margin: 0, fontSize: "var(--pma-text-lg, 15.5px)", fontWeight: 700 }}>
               Copy {sectionNoun} into {resolvedTargetLabel}
             </h3>
-            <div style={{ fontSize: "12px", color: "#cbd5e1", marginTop: "2px" }}>
+            <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#cbd5e1", marginTop: "2px" }}>
               {sectionNounCap} are managed independently per financial year
             </div>
           </div>
@@ -2530,7 +2530,7 @@ export function CopyBudgetSectionModal({
             type="button"
             disabled={copying}
             onClick={onClose}
-            style={{ background: "none", border: "none", color: "#ffffff", fontSize: "18px", cursor: "pointer" }}
+            style={{ background: "none", border: "none", color: "#ffffff", fontSize: "var(--pma-text-xl, 18px)", cursor: "pointer" }}
           >
             ✕
           </button>
@@ -2541,13 +2541,13 @@ export function CopyBudgetSectionModal({
           style={{ padding: "18px 20px", overflowY: "auto", overscrollBehavior: "contain", flex: 1, display: "flex", flexDirection: "column", gap: "14px" }}
         >
           {error && (
-            <div style={{ padding: "10px 12px", background: "#fef2f2", border: "1px solid #fecaca", color: "#b91c1c", borderRadius: "6px", fontSize: "12.5px" }}>
+            <div style={{ padding: "10px 12px", background: "#fef2f2", border: "1px solid #fecaca", color: "#b91c1c", borderRadius: "6px", fontSize: "var(--pma-text-sm, 12.5px)" }}>
               {error}
             </div>
           )}
 
           <div>
-            <label style={{ display: "block", fontSize: "12px", fontWeight: 600, color: "#334155", marginBottom: "6px" }}>
+            <label style={{ display: "block", fontSize: "var(--pma-text-sm, 12px)", fontWeight: 600, color: "#334155", marginBottom: "6px" }}>
               Source financial year
             </label>
             <select
@@ -2567,7 +2567,7 @@ export function CopyBudgetSectionModal({
                 padding: "8px 10px",
                 borderRadius: "6px",
                 border: "1px solid #cbd5e1",
-                fontSize: "13px",
+                fontSize: "var(--pma-text-input, 13px)",
                 background: "#ffffff",
                 color: "#0f172a",
                 fontWeight: 600,
@@ -2597,7 +2597,7 @@ export function CopyBudgetSectionModal({
 
           {section === "salary" ? (
             <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
-              <label style={{ display: "flex", alignItems: "flex-start", gap: "8px", fontSize: "12.5px", color: "#1e293b", cursor: "pointer" }}>
+              <label style={{ display: "flex", alignItems: "flex-start", gap: "8px", fontSize: "var(--pma-text-sm, 12.5px)", color: "#1e293b", cursor: "pointer" }}>
                 <input
                   type="checkbox"
                   checked={excludeHistoricalLeavers}
@@ -2609,7 +2609,7 @@ export function CopyBudgetSectionModal({
                   Exclude employees who left before {resolvedTargetLabel}
                   {preview?.targetFyStartDate ? ` (${preview.targetFyStartDate})` : ""}
                   {preview && historicalLeaverCount > 0 && (
-                    <span style={{ display: "block", fontSize: "11.5px", color: "#64748b", marginTop: "2px" }}>
+                    <span style={{ display: "block", fontSize: "var(--pma-text-xs, 11.5px)", color: "#64748b", marginTop: "2px" }}>
                       {historicalLeaverCount} {historicalLeaverCount === 1 ? "employee in" : "employees in"} {resolvedSourceLabel} left before {resolvedTargetLabel}.
                     </span>
                   )}
@@ -2621,7 +2621,7 @@ export function CopyBudgetSectionModal({
                   display: "flex",
                   alignItems: "flex-start",
                   gap: "8px",
-                  fontSize: "12.5px",
+                  fontSize: "var(--pma-text-sm, 12.5px)",
                   color: sourceRuleCount === 0 && preview ? "#64748b" : "#1e293b",
                   cursor: sourceRuleCount === 0 && preview ? "not-allowed" : "pointer",
                 }}
@@ -2638,7 +2638,7 @@ export function CopyBudgetSectionModal({
                 />
                 <span>
                   Also copy planned salary increase rules from {resolvedSourceLabel}
-                  <span style={{ display: "block", fontSize: "11.5px", color: "#64748b", marginTop: "2px" }}>
+                  <span style={{ display: "block", fontSize: "var(--pma-text-xs, 11.5px)", color: "#64748b", marginTop: "2px" }}>
                     {sourceRuleCount > 0
                       ? `${sourceRuleCount} rule${sourceRuleCount === 1 ? "" : "s"} in ${resolvedSourceLabel}; effective dates will shift to match ${resolvedTargetLabel}.`
                       : `No planned salary increase rules currently configured in ${resolvedSourceLabel}.`}
@@ -2647,7 +2647,7 @@ export function CopyBudgetSectionModal({
               </label>
             </div>
           ) : (
-            <label style={{ display: "flex", alignItems: "flex-start", gap: "8px", fontSize: "12.5px", color: "#1e293b", cursor: "pointer" }}>
+            <label style={{ display: "flex", alignItems: "flex-start", gap: "8px", fontSize: "var(--pma-text-sm, 12.5px)", color: "#1e293b", cursor: "pointer" }}>
               <input
                 type="checkbox"
                 checked={includeMonthlyAmounts}
@@ -2665,11 +2665,11 @@ export function CopyBudgetSectionModal({
 
           {effectiveTargetCount > 0 && (
             <div style={{ padding: "10px 12px", borderRadius: "6px", background: "#f8fafc", border: "1px solid #e2e8f0" }}>
-              <div style={{ fontSize: "12px", fontWeight: 600, color: "#334155", marginBottom: "8px" }}>
+              <div style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 600, color: "#334155", marginBottom: "8px" }}>
                 {resolvedTargetLabel} already has {effectiveTargetCount} {effectiveTargetCount === 1 ? "entry" : "entries"}
               </div>
               <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
-                <label style={{ display: "flex", alignItems: "center", gap: "8px", fontSize: "12.5px", color: "#1e293b", cursor: "pointer" }}>
+                <label style={{ display: "flex", alignItems: "center", gap: "8px", fontSize: "var(--pma-text-sm, 12.5px)", color: "#1e293b", cursor: "pointer" }}>
                   <input
                     type="radio"
                     name="copyReplaceMode"
@@ -2679,7 +2679,7 @@ export function CopyBudgetSectionModal({
                   />
                   <span>Replace existing {sectionNoun} in {resolvedTargetLabel}</span>
                 </label>
-                <label style={{ display: "flex", alignItems: "center", gap: "8px", fontSize: "12.5px", color: "#1e293b", cursor: "pointer" }}>
+                <label style={{ display: "flex", alignItems: "center", gap: "8px", fontSize: "var(--pma-text-sm, 12.5px)", color: "#1e293b", cursor: "pointer" }}>
                   <input
                     type="radio"
                     name="copyReplaceMode"
@@ -2703,7 +2703,7 @@ export function CopyBudgetSectionModal({
                   background: "#fffbeb",
                   border: "1px solid #fde68a",
                   color: "#92400e",
-                  fontSize: "12px",
+                  fontSize: "var(--pma-text-sm, 12px)",
                   lineHeight: 1.45,
                 }}
               >
@@ -2714,11 +2714,11 @@ export function CopyBudgetSectionModal({
           {/* Live Copy Preview */}
           <div style={{ borderTop: "1px solid #e2e8f0", paddingTop: "12px", display: "flex", flexDirection: "column", gap: "12px" }}>
             <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px" }}>
-              <span style={{ fontSize: "12.5px", fontWeight: 700, color: "#1e293b" }}>
+              <span style={{ fontSize: "var(--pma-text-sm, 12.5px)", fontWeight: 700, color: "#1e293b" }}>
                 Preview of what will be copied
               </span>
               {preview && copyPlan && !previewLoading && (
-                <span style={{ fontSize: "11.5px", color: "#475569", fontWeight: 600 }}>
+                <span style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#475569", fontWeight: 600 }}>
                   {copiedItemCount} {copiedItemCount === 1 ? sectionNounSingular : sectionNoun}
                   {section === "salary" && copySalaryIncreaseRules ? ` · ${copiedRuleCount} ${copiedRuleCount === 1 ? "rule" : "rules"}` : ""}
                 </span>
@@ -2726,22 +2726,22 @@ export function CopyBudgetSectionModal({
             </div>
 
             {previewLoading ? (
-              <div style={{ display: "flex", alignItems: "center", gap: "8px", padding: "18px 12px", justifyContent: "center", background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: "6px", fontSize: "12.5px", color: "#475569" }}>
+              <div style={{ display: "flex", alignItems: "center", gap: "8px", padding: "18px 12px", justifyContent: "center", background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: "6px", fontSize: "var(--pma-text-sm, 12.5px)", color: "#475569" }}>
                 <Spinner size={15} color="#1e293b" />
                 <span>Loading preview from {resolvedSourceLabel}...</span>
               </div>
             ) : previewError ? (
-              <div style={{ padding: "10px 12px", background: "#fef2f2", border: "1px solid #fecaca", color: "#b91c1c", borderRadius: "6px", fontSize: "12.5px" }}>
+              <div style={{ padding: "10px 12px", background: "#fef2f2", border: "1px solid #fecaca", color: "#b91c1c", borderRadius: "6px", fontSize: "var(--pma-text-sm, 12.5px)" }}>
                 {previewError}
               </div>
             ) : preview && copyPlan ? (
               preview.sourceItems.length === 0 ? (
-                <div style={{ padding: "12px 14px", background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: "6px", fontSize: "12.5px", color: "#475569", lineHeight: 1.5 }}>
+                <div style={{ padding: "12px 14px", background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: "6px", fontSize: "var(--pma-text-sm, 12.5px)", color: "#475569", lineHeight: 1.5 }}>
                   <div style={{ fontWeight: 600, color: "#1e293b" }}>
                     No {sectionNoun} found in {resolvedSourceLabel} to copy.
                   </div>
                   {otherPopulatedSource && (
-                    <div style={{ marginTop: "4px", fontSize: "12px", color: "#64748b" }}>
+                    <div style={{ marginTop: "4px", fontSize: "var(--pma-text-sm, 12px)", color: "#64748b" }}>
                       {otherPopulatedSource.label} currently has {otherPopulatedSource.itemCount}{" "}
                       {otherPopulatedSource.itemCount === 1 ? sectionNounSingular : sectionNoun} — switch the source financial year above to copy from {otherPopulatedSource.label} instead.
                     </div>
@@ -2750,13 +2750,13 @@ export function CopyBudgetSectionModal({
               ) : (
                 <>
                   {copyPlan.exceedsSlotCap && (
-                    <div style={{ padding: "10px 12px", background: "#fef2f2", border: "1px solid #f87171", color: "#b91c1c", borderRadius: "6px", fontSize: "12.5px", fontWeight: 600 }}>
+                    <div style={{ padding: "10px 12px", background: "#fef2f2", border: "1px solid #f87171", color: "#b91c1c", borderRadius: "6px", fontSize: "var(--pma-text-sm, 12.5px)", fontWeight: 600 }}>
                       Only {copyPlan.freeSlotCount} free {sectionNounSingular} slot{copyPlan.freeSlotCount === 1 ? "" : "s"} remaining in {resolvedTargetLabel} (need {copiedItemCount}).
                     </div>
                   )}
 
                   {copyPlan.replacingExistingCount > 0 && copiedItemCount > 0 && !copyPlan.exceedsSlotCap && (
-                    <div style={{ padding: "9px 12px", background: "#fffbeb", border: "1px solid #fde68a", color: "#92400e", borderRadius: "6px", fontSize: "12px", lineHeight: 1.45 }}>
+                    <div style={{ padding: "9px 12px", background: "#fffbeb", border: "1px solid #fde68a", color: "#92400e", borderRadius: "6px", fontSize: "var(--pma-text-sm, 12px)", lineHeight: 1.45 }}>
                       Replacing will remove{" "}
                       <strong>{copyPlan.replacingExistingCount}</strong> existing {copyPlan.replacingExistingCount === 1 ? sectionNounSingular : sectionNoun}
                       {copyPlan.replacingExistingRuleCount > 0 ? (
@@ -2769,7 +2769,7 @@ export function CopyBudgetSectionModal({
                   )}
 
                   {copiedItemCount === 0 ? (
-                    <div style={{ padding: "12px 14px", background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: "6px", fontSize: "12.5px", color: "#475569", lineHeight: 1.5 }}>
+                    <div style={{ padding: "12px 14px", background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: "6px", fontSize: "var(--pma-text-sm, 12.5px)", color: "#475569", lineHeight: 1.5 }}>
                       {copyPlan.eligibleItems.length === 0
                         ? `All ${preview.sourceItems.length} ${preview.sourceItems.length === 1 ? sectionNounSingular : sectionNoun} in ${resolvedSourceLabel} left before ${resolvedTargetLabel}. Uncheck "Exclude employees who left before ${resolvedTargetLabel}" above to include them.`
                         : `All ${copyPlan.eligibleItems.length} eligible ${copyPlan.eligibleItems.length === 1 ? sectionNounSingular : sectionNoun} from ${resolvedSourceLabel} already exist in ${resolvedTargetLabel}.`}
@@ -2777,7 +2777,7 @@ export function CopyBudgetSectionModal({
                   ) : (
                     <div style={{ border: "1px solid #e2e8f0", borderRadius: "6px", overflow: "hidden" }}>
                       <div style={{ maxHeight: "220px", overflowY: "auto" }}>
-                        <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12px" }}>
+                        <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "var(--pma-text-xs, 12px)" }}>
                           <thead style={{ position: "sticky", top: 0, zIndex: 1 }}>
                             <tr style={{ background: "#f1f5f9", color: "#334155", textAlign: "left" }}>
                               <th style={{ padding: "7px 10px" }}>
@@ -2806,12 +2806,12 @@ export function CopyBudgetSectionModal({
                                 <td style={{ padding: "7px 10px", fontWeight: 600, color: "#1e293b" }}>
                                   {item.name || "Unnamed"}
                                   {section === "salary" && !excludeHistoricalLeavers && item.isHistoricalLeaver && (
-                                    <span style={{ marginLeft: "6px", fontSize: "10.5px", background: "#fef3c7", color: "#92400e", padding: "1px 6px", borderRadius: "4px", fontWeight: 600 }}>
+                                    <span style={{ marginLeft: "6px", fontSize: "var(--pma-text-2xs, 10.5px)", background: "#fef3c7", color: "#92400e", padding: "1px 6px", borderRadius: "4px", fontWeight: 600 }}>
                                       Left before {resolvedTargetLabel}
                                     </span>
                                   )}
                                   {effectiveTargetCount > 0 && !replaceExisting && (
-                                    <span style={{ marginLeft: "6px", fontSize: "10.5px", background: "#ecfdf5", color: "#166534", padding: "1px 6px", borderRadius: "4px", fontWeight: 600 }}>
+                                    <span style={{ marginLeft: "6px", fontSize: "var(--pma-text-2xs, 10.5px)", background: "#ecfdf5", color: "#166534", padding: "1px 6px", borderRadius: "4px", fontWeight: 600 }}>
                                       New
                                     </span>
                                   )}
@@ -2847,12 +2847,12 @@ export function CopyBudgetSectionModal({
 
                   {notCopiedItems.length > 0 && (
                     <div style={{ padding: "9px 12px", background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: "6px" }}>
-                      <div style={{ fontSize: "11.5px", fontWeight: 700, color: "#475569", marginBottom: "6px" }}>
+                      <div style={{ fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: 700, color: "#475569", marginBottom: "6px" }}>
                         Not copied ({notCopiedItems.length})
                       </div>
                       <div style={{ display: "flex", flexDirection: "column", gap: "4px", maxHeight: "110px", overflowY: "auto" }}>
                         {notCopiedItems.map((item) => (
-                          <div key={item.sourceKey} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "10px", fontSize: "11.5px", color: "#475569" }}>
+                          <div key={item.sourceKey} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "10px", fontSize: "var(--pma-text-xs, 11.5px)", color: "#475569" }}>
                             <span style={{ fontWeight: 600, color: "#334155" }}>{item.name || "Unnamed"}</span>
                             <span style={{ color: "#64748b", textAlign: "right" }}>{item.notCopiedReason}</span>
                           </div>
@@ -2864,18 +2864,18 @@ export function CopyBudgetSectionModal({
                   {section === "salary" && preview.sourceRules.length > 0 && (
                     <div style={{ padding: "10px 12px", background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: "6px", display: "flex", flexDirection: "column", gap: "8px" }}>
                       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                        <span style={{ fontSize: "12px", fontWeight: 700, color: "#334155" }}>
+                        <span style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 700, color: "#334155" }}>
                           Planned salary increase rules
                         </span>
                         {copySalaryIncreaseRules && (
-                          <span style={{ fontSize: "11.5px", color: "#475569", fontWeight: 600 }}>
+                          <span style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#475569", fontWeight: 600 }}>
                             {copiedRuleCount} to copy{copyPlan.skippedRules.length > 0 ? ` · ${copyPlan.skippedRules.length} skipped` : ""}
                           </span>
                         )}
                       </div>
 
                       {!copySalaryIncreaseRules ? (
-                        <div style={{ fontSize: "12px", color: "#64748b" }}>
+                        <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748b" }}>
                           {preview.sourceRules.length} planned salary increase rule{preview.sourceRules.length === 1 ? "" : "s"} in {resolvedSourceLabel} will not be copied.
                         </div>
                       ) : (
@@ -2892,12 +2892,12 @@ export function CopyBudgetSectionModal({
                                     ? `${rule.effectiveDate} → ${rule.shiftedEffectiveDate}`
                                     : rule.shiftedEffectiveDate || rule.effectiveDate || "—";
                                 return (
-                                  <div key={rule.id || `${scopeText}-${dateText}`} style={{ padding: "7px 9px", background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "5px", fontSize: "11.5px" }}>
+                                  <div key={rule.id || `${scopeText}-${dateText}`} style={{ padding: "7px 9px", background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "5px", fontSize: "var(--pma-text-xs, 11.5px)" }}>
                                     <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
                                       <span style={{ fontWeight: 600, color: "#1e293b" }}>
                                         {scopeText}: {describeRuleAdjustment(rule)}
                                         {rule.enabled === false && (
-                                          <span style={{ marginLeft: "6px", fontSize: "10.5px", background: "#f1f5f9", color: "#64748b", padding: "1px 5px", borderRadius: "4px" }}>
+                                          <span style={{ marginLeft: "6px", fontSize: "var(--pma-text-2xs, 10.5px)", background: "#f1f5f9", color: "#64748b", padding: "1px 5px", borderRadius: "4px" }}>
                                             Paused
                                           </span>
                                         )}
@@ -2917,13 +2917,13 @@ export function CopyBudgetSectionModal({
                               })}
                             </div>
                           ) : (
-                            <div style={{ fontSize: "12px", color: "#64748b" }}>
+                            <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748b" }}>
                               No planned salary increase rules match the employees being copied.
                             </div>
                           )}
 
                           {copyPlan.skippedRules.length > 0 && (
-                            <div style={{ fontSize: "11.5px", color: "#64748b", borderTop: "1px solid #e2e8f0", paddingTop: "6px", display: "flex", flexDirection: "column", gap: "3px" }}>
+                            <div style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#64748b", borderTop: "1px solid #e2e8f0", paddingTop: "6px", display: "flex", flexDirection: "column", gap: "3px" }}>
                               {copyPlan.skippedRules.map((rule) => {
                                 const reasonText =
                                   rule.skipReason === "employee_left"
@@ -2961,7 +2961,7 @@ export function CopyBudgetSectionModal({
             flexShrink: 0,
           }}
         >
-          <span style={{ fontSize: "12px", color: copyPlan?.exceedsSlotCap ? "#b91c1c" : "#475569", fontWeight: copyPlan?.exceedsSlotCap ? 600 : 400 }}>
+          <span style={{ fontSize: "var(--pma-text-sm, 12px)", color: copyPlan?.exceedsSlotCap ? "#b91c1c" : "#475569", fontWeight: copyPlan?.exceedsSlotCap ? 600 : 400 }}>
             {footerSummary}
           </span>
           <div style={{ display: "flex", gap: "10px" }}>
@@ -2975,7 +2975,7 @@ export function CopyBudgetSectionModal({
                 border: "1px solid #cbd5e1",
                 background: "#ffffff",
                 color: "#334155",
-                fontSize: "13px",
+                fontSize: "var(--pma-text-base, 13px)",
                 fontWeight: 600,
                 cursor: "pointer",
               }}
@@ -2992,7 +2992,7 @@ export function CopyBudgetSectionModal({
                 border: "none",
                 background: disableCopyBtn ? "#94a3b8" : "#1e293b",
                 color: "#ffffff",
-                fontSize: "13px",
+                fontSize: "var(--pma-text-base, 13px)",
                 fontWeight: 600,
                 cursor: copying ? "wait" : disableCopyBtn ? "not-allowed" : "pointer",
                 display: "inline-flex",

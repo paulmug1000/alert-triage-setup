@@ -131,6 +131,22 @@ const GLOBAL_STYLES = `
       font-size: 11px !important;
       padding: 4px 8px !important;
     }
+    .pma-alerts-top-tabs {
+      gap: 2px !important;
+    }
+    .pma-alerts-top-tab {
+      padding: 8px 6px !important;
+      gap: 4px !important;
+      font-size: var(--pma-text-sm, 13px) !important;
+      flex-shrink: 0 !important;
+    }
+    .pma-alerts-top-tab-count {
+      padding: 1px 5px !important;
+      font-size: var(--pma-text-2xs, 11px) !important;
+    }
+    .pma-alerts-top-tabs-help {
+      padding: 0 0 0 2px !important;
+    }
   }
   @media (max-width: 768px) and (orientation: portrait) {
     .pma-alerts-filter-bar {

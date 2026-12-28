@@ -475,8 +475,8 @@ export default function ActualTaxBillModal({
           }}
         >
           <div>
-            <h2 style={{ margin: 0, fontSize: "17px", fontWeight: 700, color: "#0f172a" }}>{titleText}</h2>
-            <div style={{ fontSize: "12.5px", color: "#475569", marginTop: "2px" }}>
+            <h2 style={{ margin: 0, fontSize: "var(--pma-text-xl, 17px)", fontWeight: 700, color: "#0f172a" }}>{titleText}</h2>
+            <div style={{ fontSize: "var(--pma-text-sm, 12.5px)", color: "#475569", marginTop: "2px" }}>
               {clientName} • {billContext.periodLabel || billContext.periodKey}
             </div>
           </div>
@@ -487,7 +487,7 @@ export default function ActualTaxBillModal({
             style={{
               border: "none",
               background: "transparent",
-              fontSize: "18px",
+              fontSize: "var(--pma-text-xl, 18px)",
               color: "#64748b",
               cursor: "pointer",
               padding: "4px 8px",
@@ -511,8 +511,8 @@ export default function ActualTaxBillModal({
             }}
           >
             <div>
-              <div style={{ fontSize: "11px", fontWeight: 600, color: "#64748b" }}>Pulse modelled estimate</div>
-              <div style={{ fontSize: "15px", fontWeight: 700, color: "#0f172a", marginTop: "2px" }}>
+              <div style={{ fontSize: "var(--pma-text-xs, 11px)", fontWeight: 600, color: "#64748b" }}>Pulse modelled estimate</div>
+              <div style={{ fontSize: "var(--pma-text-lg, 15px)", fontWeight: 700, color: "#0f172a", marginTop: "2px" }}>
                 {billContext.modelledAmount !== null && billContext.modelledAmount !== undefined
                   ? fmtMoney(billContext.modelledAmount)
                   : billContext.isPlaceholder
@@ -521,15 +521,15 @@ export default function ActualTaxBillModal({
               </div>
             </div>
             <div>
-              <div style={{ fontSize: "11px", fontWeight: 600, color: "#64748b" }}>Standard due month</div>
-              <div style={{ fontSize: "15px", fontWeight: 700, color: "#0f172a", marginTop: "2px" }}>
+              <div style={{ fontSize: "var(--pma-text-xs, 11px)", fontWeight: 600, color: "#64748b" }}>Standard due month</div>
+              <div style={{ fontSize: "var(--pma-text-lg, 15px)", fontWeight: 700, color: "#0f172a", marginTop: "2px" }}>
                 {billContext.defaultDueLabel || billContext.defaultDueYm}
               </div>
             </div>
             {isTransfersMode && (
               <div>
-                <div style={{ fontSize: "11px", fontWeight: 600, color: "#64748b" }}>Transfers set aside</div>
-                <div style={{ fontSize: "15px", fontWeight: 700, color: "#0f172a", marginTop: "2px" }}>
+                <div style={{ fontSize: "var(--pma-text-xs, 11px)", fontWeight: 600, color: "#64748b" }}>Transfers set aside</div>
+                <div style={{ fontSize: "var(--pma-text-lg, 15px)", fontWeight: 700, color: "#0f172a", marginTop: "2px" }}>
                   {billContext.transfersSetAside !== null && billContext.transfersSetAside !== undefined
                     ? fmtMoney(billContext.transfersSetAside)
                     : "—"}
@@ -545,7 +545,7 @@ export default function ActualTaxBillModal({
                 border: "1px solid #fde68a",
                 borderRadius: "6px",
                 padding: "9px 12px",
-                fontSize: "12px",
+                fontSize: "var(--pma-text-sm, 12px)",
                 color: "#92400e",
               }}
             >
@@ -555,7 +555,7 @@ export default function ActualTaxBillModal({
 
           {/* Amount & direction */}
           <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
-            <label style={{ fontSize: "12.5px", fontWeight: 700, color: "#1e293b" }}>
+            <label style={{ fontSize: "var(--pma-text-sm, 12.5px)", fontWeight: 700, color: "#1e293b" }}>
               Actual bill amount
             </label>
             <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
@@ -578,7 +578,7 @@ export default function ActualTaxBillModal({
                     borderColor: direction === opt.key ? "#0047AB" : "#cbd5e1",
                     background: direction === opt.key ? "#eff6ff" : "#ffffff",
                     color: direction === opt.key ? "#0047AB" : "#475569",
-                    fontSize: "12px",
+                    fontSize: "var(--pma-text-sm, 12px)",
                     fontWeight: 600,
                     cursor: "pointer",
                   }}
@@ -591,7 +591,7 @@ export default function ActualTaxBillModal({
             {direction !== "nil" && (
               <div style={{ display: "flex", alignItems: "center", gap: "12px", flexWrap: "wrap", marginTop: "4px" }}>
                 <div style={{ position: "relative", display: "inline-flex", alignItems: "center" }}>
-                  <span style={{ position: "absolute", left: "10px", fontWeight: 700, color: "#64748b", fontSize: "13px" }}>
+                  <span style={{ position: "absolute", left: "10px", fontWeight: 700, color: "#64748b", fontSize: "var(--pma-text-base, 13px)" }}>
                     {direction === "refund" ? `-${currencySymbol}` : currencySymbol}
                   </span>
                   <input
@@ -615,7 +615,7 @@ export default function ActualTaxBillModal({
                 </div>
 
                 {liveVariance !== null && (
-                  <div style={{ fontSize: "12.5px", color: "#475569" }}>
+                  <div style={{ fontSize: "var(--pma-text-sm, 12.5px)", color: "#475569" }}>
                     Variance vs modelled:{" "}
                     <strong style={{ color: liveVariance > 0.005 ? "#b91c1c" : liveVariance < -0.005 ? "#15803d" : "#0f172a" }}>
                       {liveVariance > 0 ? "+" : ""}
@@ -635,11 +635,11 @@ export default function ActualTaxBillModal({
           {/* Standard mode payment schedule */}
           {!isTransfersMode && (
             <div style={{ border: "1px solid #e2e8f0", borderRadius: "8px", padding: "12px 14px", display: "flex", flexDirection: "column", gap: "10px" }}>
-              <div style={{ fontSize: "12.5px", fontWeight: 700, color: "#1e293b" }}>
+              <div style={{ fontSize: "var(--pma-text-sm, 12.5px)", fontWeight: 700, color: "#1e293b" }}>
                 Cashflow payment timing
               </div>
               <div style={{ display: "flex", gap: "16px", flexWrap: "wrap" }}>
-                <label style={{ display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "12.5px", cursor: "pointer" }}>
+                <label style={{ display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "var(--pma-text-sm, 12.5px)", cursor: "pointer" }}>
                   <input
                     type="radio"
                     name="scheduleMode"
@@ -648,7 +648,7 @@ export default function ActualTaxBillModal({
                   />
                   <span>Single payment</span>
                 </label>
-                <label style={{ display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "12.5px", cursor: "pointer" }}>
+                <label style={{ display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "var(--pma-text-sm, 12.5px)", cursor: "pointer" }}>
                   <input
                     type="radio"
                     name="scheduleMode"
@@ -673,11 +673,11 @@ export default function ActualTaxBillModal({
 
               {scheduleMode === "single" ? (
                 <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
-                  <label style={{ fontSize: "12px", color: "#475569", fontWeight: 600 }}>Payment month:</label>
+                  <label style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#475569", fontWeight: 600 }}>Payment month:</label>
                   <select
                     value={singlePaymentYm}
                     onChange={(e) => setSinglePaymentYm(e.target.value)}
-                    style={{ padding: "6px 10px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "12.5px" }}
+                    style={{ padding: "6px 10px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-sm, 12.5px)" }}
                   >
                     {monthOptions.map((m) => (
                       <option key={m.ym} value={m.ym}>
@@ -689,21 +689,21 @@ export default function ActualTaxBillModal({
               ) : (
                 <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
                   <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap", background: "#f8fafc", padding: "8px 10px", borderRadius: "6px" }}>
-                    <span style={{ fontSize: "12px", color: "#475569", fontWeight: 600 }}>Quick split:</span>
+                    <span style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#475569", fontWeight: 600 }}>Quick split:</span>
                     <select
                       value={splitCount}
                       onChange={(e) => setSplitCount(Number(e.target.value))}
-                      style={{ padding: "4px 8px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "12px" }}
+                      style={{ padding: "4px 8px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-sm, 12px)" }}
                     >
                       {[2, 3, 4, 6, 9, 12].map((n) => (
                         <option key={n} value={n}>{n} instalments</option>
                       ))}
                     </select>
-                    <span style={{ fontSize: "12px", color: "#475569" }}>starting</span>
+                    <span style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#475569" }}>starting</span>
                     <select
                       value={splitStartYm || singlePaymentYm}
                       onChange={(e) => setSplitStartYm(e.target.value)}
-                      style={{ padding: "4px 8px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "12px" }}
+                      style={{ padding: "4px 8px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-sm, 12px)" }}
                     >
                       {monthOptions.map((m) => (
                         <option key={m.ym} value={m.ym}>{m.label}</option>
@@ -718,7 +718,7 @@ export default function ActualTaxBillModal({
                         border: "1px solid #0047AB",
                         background: "#ffffff",
                         color: "#0047AB",
-                        fontSize: "12px",
+                        fontSize: "var(--pma-text-sm, 12px)",
                         fontWeight: 600,
                         cursor: "pointer",
                       }}
@@ -729,14 +729,14 @@ export default function ActualTaxBillModal({
 
                   {instalments.map((inst, idx) => (
                     <div key={inst.id} style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-                      <span style={{ fontSize: "11.5px", color: "#64748b", width: "20px" }}>#{idx + 1}</span>
+                      <span style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#64748b", width: "20px" }}>#{idx + 1}</span>
                       <select
                         value={inst.payment_ym}
                         onChange={(e) => {
                           const val = e.target.value;
                           setInstalments((prev) => prev.map((r) => (r.id === inst.id ? { ...r, payment_ym: val } : r)));
                         }}
-                        style={{ padding: "5px 8px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "12px" }}
+                        style={{ padding: "5px 8px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-sm, 12px)" }}
                       >
                         {monthOptions.map((m) => (
                           <option key={m.ym} value={m.ym}>{m.label}</option>
@@ -750,7 +750,7 @@ export default function ActualTaxBillModal({
                           const val = e.target.value;
                           setInstalments((prev) => prev.map((r) => (r.id === inst.id ? { ...r, amountStr: val } : r)));
                         }}
-                        style={{ width: "120px", padding: "5px 8px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "12.5px", textAlign: "right" }}
+                        style={{ width: "120px", padding: "5px 8px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-sm, 12.5px)", textAlign: "right" }}
                       />
                       <input
                         type="text"
@@ -760,13 +760,13 @@ export default function ActualTaxBillModal({
                           const val = e.target.value;
                           setInstalments((prev) => prev.map((r) => (r.id === inst.id ? { ...r, note: val } : r)));
                         }}
-                        style={{ flex: 1, minWidth: "120px", padding: "5px 8px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "12px" }}
+                        style={{ flex: 1, minWidth: "120px", padding: "5px 8px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-sm, 12px)" }}
                       />
                       {instalments.length > 1 && (
                         <button
                           type="button"
                           onClick={() => setInstalments((prev) => prev.filter((r) => r.id !== inst.id))}
-                          style={{ border: "none", background: "transparent", color: "#b91c1c", cursor: "pointer", fontSize: "13px" }}
+                          style={{ border: "none", background: "transparent", color: "#b91c1c", cursor: "pointer", fontSize: "var(--pma-text-base, 13px)" }}
                           title="Remove instalment"
                         >
                           ✕
@@ -785,14 +785,14 @@ export default function ActualTaxBillModal({
                         border: "1px solid #cbd5e1",
                         background: "#ffffff",
                         color: "#334155",
-                        fontSize: "12px",
+                        fontSize: "var(--pma-text-sm, 12px)",
                         fontWeight: 600,
                         cursor: "pointer",
                       }}
                     >
                       + Add instalment
                     </button>
-                    <div style={{ fontSize: "12px", fontWeight: 700, color: isSplitBalanced ? "#15803d" : "#b91c1c" }}>
+                    <div style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 700, color: isSplitBalanced ? "#15803d" : "#b91c1c" }}>
                       Allocated: {fmtMoney(allocatedTotal)} / {fmtMoney(signedActualAmount)}
                       {!isSplitBalanced && ` (Remaining: ${fmtMoney(remainingToAllocate)})`}
                     </div>
@@ -806,11 +806,11 @@ export default function ActualTaxBillModal({
           {isTransfersMode && (
             <div style={{ border: "1px solid #e2e8f0", borderRadius: "8px", padding: "12px 14px", display: "flex", flexDirection: "column", gap: "10px" }}>
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px" }}>
-                <span style={{ fontSize: "12.5px", fontWeight: 700, color: "#1e293b" }}>
+                <span style={{ fontSize: "var(--pma-text-sm, 12.5px)", fontWeight: 700, color: "#1e293b" }}>
                   Transfers mode handling
                 </span>
                 {livePotVariance !== null && (
-                  <span style={{ fontSize: "12px", color: "#475569" }}>
+                  <span style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#475569" }}>
                     Tax pot variance:{" "}
                     <strong style={{ color: livePotVariance > 0.005 ? "#b91c1c" : livePotVariance < -0.005 ? "#15803d" : "#0f172a" }}>
                       {livePotVariance > 0 ? "+" : ""}
@@ -820,7 +820,7 @@ export default function ActualTaxBillModal({
                 )}
               </div>
 
-              <label style={{ display: "flex", alignItems: "flex-start", gap: "8px", fontSize: "12.5px", cursor: "pointer" }}>
+              <label style={{ display: "flex", alignItems: "flex-start", gap: "8px", fontSize: "var(--pma-text-sm, 12.5px)", cursor: "pointer" }}>
                 <input
                   type="radio"
                   name="transfersCashMode"
@@ -831,7 +831,7 @@ export default function ActualTaxBillModal({
                 <span>Settled from tax account (record actual bill and track pot variance without changing operating cashflow)</span>
               </label>
 
-              <label style={{ display: "flex", alignItems: "flex-start", gap: "8px", fontSize: "12.5px", cursor: "pointer" }}>
+              <label style={{ display: "flex", alignItems: "flex-start", gap: "8px", fontSize: "var(--pma-text-sm, 12.5px)", cursor: "pointer" }}>
                 <input
                   type="radio"
                   name="transfersCashMode"
@@ -850,7 +850,7 @@ export default function ActualTaxBillModal({
 
               {cashflowMode === "transfers_rebalance" && (
                 <div style={{ paddingLeft: "22px", display: "flex", flexDirection: "column", gap: "8px" }}>
-                  <div style={{ display: "flex", gap: "14px", flexWrap: "wrap", fontSize: "12px" }}>
+                  <div style={{ display: "flex", gap: "14px", flexWrap: "wrap", fontSize: "var(--pma-text-sm, 12px)" }}>
                     <label style={{ display: "inline-flex", alignItems: "center", gap: "5px", cursor: "pointer" }}>
                       <input
                         type="radio"
@@ -886,7 +886,7 @@ export default function ActualTaxBillModal({
                       <select
                         value={rebalanceDirection}
                         onChange={(e) => setRebalanceDirection(e.target.value)}
-                        style={{ padding: "5px 8px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "12px" }}
+                        style={{ padding: "5px 8px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-sm, 12px)" }}
                       >
                         <option value="topup">Top-up transfer to tax account (outflow)</option>
                         <option value="sweepback">Sweepback from tax account (inflow)</option>
@@ -897,12 +897,12 @@ export default function ActualTaxBillModal({
                         min="0"
                         value={rebalanceAbsStr}
                         onChange={(e) => setRebalanceAbsStr(e.target.value)}
-                        style={{ width: "130px", padding: "5px 8px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "12.5px", textAlign: "right" }}
+                        style={{ width: "130px", padding: "5px 8px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-sm, 12.5px)", textAlign: "right" }}
                       />
                       <select
                         value={rebalanceSingleYm}
                         onChange={(e) => setRebalanceSingleYm(e.target.value)}
-                        style={{ padding: "5px 8px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "12px" }}
+                        style={{ padding: "5px 8px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-sm, 12px)" }}
                       >
                         {monthOptions.map((m) => (
                           <option key={m.ym} value={m.ym}>{m.label}</option>
@@ -913,14 +913,14 @@ export default function ActualTaxBillModal({
                     <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
                       {rebalanceItems.map((inst, idx) => (
                         <div key={inst.id} style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-                          <span style={{ fontSize: "11.5px", color: "#64748b", width: "20px" }}>#{idx + 1}</span>
+                          <span style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#64748b", width: "20px" }}>#{idx + 1}</span>
                           <select
                             value={inst.payment_ym}
                             onChange={(e) => {
                               const val = e.target.value;
                               setRebalanceItems((prev) => prev.map((r) => (r.id === inst.id ? { ...r, payment_ym: val } : r)));
                             }}
-                            style={{ padding: "5px 8px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "12px" }}
+                            style={{ padding: "5px 8px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-sm, 12px)" }}
                           >
                             {monthOptions.map((m) => (
                               <option key={m.ym} value={m.ym}>{m.label}</option>
@@ -934,7 +934,7 @@ export default function ActualTaxBillModal({
                               const val = e.target.value;
                               setRebalanceItems((prev) => prev.map((r) => (r.id === inst.id ? { ...r, amountStr: val } : r)));
                             }}
-                            style={{ width: "120px", padding: "5px 8px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "12.5px", textAlign: "right" }}
+                            style={{ width: "120px", padding: "5px 8px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-sm, 12.5px)", textAlign: "right" }}
                           />
                           <input
                             type="text"
@@ -944,13 +944,13 @@ export default function ActualTaxBillModal({
                               const val = e.target.value;
                               setRebalanceItems((prev) => prev.map((r) => (r.id === inst.id ? { ...r, note: val } : r)));
                             }}
-                            style={{ flex: "1 1 120px", padding: "5px 8px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "12px" }}
+                            style={{ flex: "1 1 120px", padding: "5px 8px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-sm, 12px)" }}
                           />
                           {rebalanceItems.length > 1 && (
                             <button
                               type="button"
                               onClick={() => setRebalanceItems((prev) => prev.filter((r) => r.id !== inst.id))}
-                              style={{ padding: "3px 7px", borderRadius: "4px", border: "1px solid #fecaca", background: "#fef2f2", color: "#b91c1c", fontSize: "11px", cursor: "pointer" }}
+                              style={{ padding: "3px 7px", borderRadius: "4px", border: "1px solid #fecaca", background: "#fef2f2", color: "#b91c1c", fontSize: "var(--pma-text-xs, 11px)", cursor: "pointer" }}
                             >
                               Remove
                             </button>
@@ -961,7 +961,7 @@ export default function ActualTaxBillModal({
                         <button
                           type="button"
                           onClick={() => setRebalanceItems((prev) => [...prev, { id: createInstId(), payment_ym: rebalanceSingleYm || monthOptions[0]?.ym || "", amountStr: "0", note: "" }])}
-                          style={{ padding: "4px 10px", borderRadius: "5px", border: "1px solid #cbd5e1", background: "#ffffff", color: "#334155", fontSize: "11.5px", fontWeight: 600, cursor: "pointer" }}
+                          style={{ padding: "4px 10px", borderRadius: "5px", border: "1px solid #cbd5e1", background: "#ffffff", color: "#334155", fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: 600, cursor: "pointer" }}
                         >
                           + Add instalment
                         </button>
@@ -976,11 +976,11 @@ export default function ActualTaxBillModal({
           {/* Provenance & status */}
           <div style={{ display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: "10px" }}>
             <div>
-              <label style={{ display: "block", fontSize: "11.5px", fontWeight: 600, color: "#475569", marginBottom: "4px" }}>Source</label>
+              <label style={{ display: "block", fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: 600, color: "#475569", marginBottom: "4px" }}>Source</label>
               <select
                 value={source}
                 onChange={(e) => setSource(e.target.value)}
-                style={{ width: "100%", padding: "6px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "12.5px" }}
+                style={{ width: "100%", padding: "6px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-sm, 12.5px)" }}
               >
                 <option value="Client">Client</option>
                 <option value="Accountant">Accountant</option>
@@ -990,41 +990,41 @@ export default function ActualTaxBillModal({
               </select>
             </div>
             <div>
-              <label style={{ display: "block", fontSize: "11.5px", fontWeight: 600, color: "#475569", marginBottom: "4px" }}>Status</label>
+              <label style={{ display: "block", fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: 600, color: "#475569", marginBottom: "4px" }}>Status</label>
               <select
                 value={status}
                 onChange={(e) => setStatus(e.target.value)}
-                style={{ width: "100%", padding: "6px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "12.5px" }}
+                style={{ width: "100%", padding: "6px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-sm, 12.5px)" }}
               >
                 <option value="confirmed">Confirmed</option>
                 <option value="paid">Paid</option>
               </select>
             </div>
             <div>
-              <label style={{ display: "block", fontSize: "11.5px", fontWeight: 600, color: "#475569", marginBottom: "4px" }}>Reference</label>
+              <label style={{ display: "block", fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: 600, color: "#475569", marginBottom: "4px" }}>Reference</label>
               <input
                 type="text"
                 value={reference}
                 onChange={(e) => setReference(e.target.value)}
                 placeholder="Optional ref"
-                style={{ width: "100%", padding: "6px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "12.5px", boxSizing: "border-box" }}
+                style={{ width: "100%", padding: "6px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-sm, 12.5px)", boxSizing: "border-box" }}
               />
             </div>
           </div>
 
           <div>
-            <label style={{ display: "block", fontSize: "11.5px", fontWeight: 600, color: "#475569", marginBottom: "4px" }}>Notes</label>
+            <label style={{ display: "block", fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: 600, color: "#475569", marginBottom: "4px" }}>Notes</label>
             <textarea
               rows={2}
               value={notes}
               onChange={(e) => setNotes(e.target.value)}
               placeholder="Optional context (e.g. agreed Time to Pay plan, R&D credit adjustment)"
-              style={{ width: "100%", padding: "7px 9px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "12.5px", boxSizing: "border-box", resize: "vertical" }}
+              style={{ width: "100%", padding: "7px 9px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-sm, 12.5px)", boxSizing: "border-box", resize: "vertical" }}
             />
           </div>
 
           {error && (
-            <div style={{ background: "#fef2f2", border: "1px solid #fecaca", color: "#b91c1c", padding: "8px 12px", borderRadius: "6px", fontSize: "12.5px" }}>
+            <div style={{ background: "#fef2f2", border: "1px solid #fecaca", color: "#b91c1c", padding: "8px 12px", borderRadius: "6px", fontSize: "var(--pma-text-sm, 12.5px)" }}>
               {error}
             </div>
           )}
@@ -1035,7 +1035,7 @@ export default function ActualTaxBillModal({
               {billContext.existingBill && (
                 confirmRevert ? (
                   <div style={{ display: "inline-flex", alignItems: "center", gap: "6px" }}>
-                    <span style={{ fontSize: "12px", color: "#b91c1c", fontWeight: 600 }}>Revert to modelled estimate?</span>
+                    <span style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#b91c1c", fontWeight: 600 }}>Revert to modelled estimate?</span>
                     <button
                       type="button"
                       disabled={reverting}
@@ -1046,7 +1046,7 @@ export default function ActualTaxBillModal({
                         border: "1px solid #dc2626",
                         background: "#dc2626",
                         color: "#ffffff",
-                        fontSize: "12px",
+                        fontSize: "var(--pma-text-sm, 12px)",
                         fontWeight: 600,
                         cursor: "pointer",
                       }}
@@ -1056,7 +1056,7 @@ export default function ActualTaxBillModal({
                     <button
                       type="button"
                       onClick={() => setConfirmRevert(false)}
-                      style={{ padding: "5px 8px", borderRadius: "5px", border: "1px solid #cbd5e1", background: "#fff", fontSize: "12px", cursor: "pointer" }}
+                      style={{ padding: "5px 8px", borderRadius: "5px", border: "1px solid #cbd5e1", background: "#fff", fontSize: "var(--pma-text-sm, 12px)", cursor: "pointer" }}
                     >
                       Cancel
                     </button>
@@ -1071,7 +1071,7 @@ export default function ActualTaxBillModal({
                       border: "1px solid #fecaca",
                       background: "#fef2f2",
                       color: "#b91c1c",
-                      fontSize: "12.5px",
+                      fontSize: "var(--pma-text-sm, 12.5px)",
                       fontWeight: 600,
                       cursor: "pointer",
                     }}
@@ -1092,7 +1092,7 @@ export default function ActualTaxBillModal({
                   border: "1px solid #cbd5e1",
                   background: "#ffffff",
                   color: "#334155",
-                  fontSize: "12.5px",
+                  fontSize: "var(--pma-text-sm, 12.5px)",
                   fontWeight: 600,
                   cursor: "pointer",
                 }}
@@ -1108,7 +1108,7 @@ export default function ActualTaxBillModal({
                   border: "1px solid #0047AB",
                   background: saving || (cashflowMode === "standard" && !isSplitBalanced) ? "#94a3b8" : "#0047AB",
                   color: "#ffffff",
-                  fontSize: "12.5px",
+                  fontSize: "var(--pma-text-sm, 12.5px)",
                   fontWeight: 700,
                   cursor: saving ? "not-allowed" : "pointer",
                   display: "inline-flex",

@@ -215,10 +215,10 @@ export default function OutgoingsEditVendorModal({
           }}
         >
           <div>
-            <h3 style={{ margin: 0, fontSize: "16px", fontWeight: "700", color: "#1e293b" }}>
+            <h3 style={{ margin: 0, fontSize: "var(--pma-text-lg, 16px)", fontWeight: "700", color: "#1e293b" }}>
               Edit contractor
             </h3>
-            <p style={{ margin: "2px 0 0", fontSize: "12px", color: "#64748b" }}>
+            <p style={{ margin: "2px 0 0", fontSize: "var(--pma-text-sm, 12px)", color: "#64748b" }}>
               Update details and timings for this contractor
             </p>
           </div>
@@ -253,7 +253,7 @@ export default function OutgoingsEditVendorModal({
         >
         <form id="outgoings-edit-vendor-form" onSubmit={handleSave} style={{ display: "flex", flexDirection: "column", gap: "14px" }}>
           <div>
-            <label style={{ fontSize: "12px", fontWeight: "600", color: "#475569", display: "block", marginBottom: "4px" }}>
+            <label style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: "600", color: "#475569", display: "block", marginBottom: "4px" }}>
               Contractor name *
             </label>
             <input
@@ -276,7 +276,7 @@ export default function OutgoingsEditVendorModal({
 
           {categories.length > 0 && (
             <div>
-              <label style={{ fontSize: "12px", fontWeight: "600", color: "#475569", display: "block", marginBottom: "4px" }}>
+              <label style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: "600", color: "#475569", display: "block", marginBottom: "4px" }}>
                 Category
               </label>
               <select
@@ -305,7 +305,7 @@ export default function OutgoingsEditVendorModal({
 
           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "12px" }}>
             <div>
-              <label style={{ fontSize: "12px", fontWeight: "600", color: "#475569", display: "block", marginBottom: "4px" }}>
+              <label style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: "600", color: "#475569", display: "block", marginBottom: "4px" }}>
                 VAT registered?
               </label>
               <select
@@ -328,7 +328,7 @@ export default function OutgoingsEditVendorModal({
             </div>
 
             <div>
-              <label style={{ fontSize: "12px", fontWeight: "600", color: "#475569", display: "block", marginBottom: "4px" }}>
+              <label style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: "600", color: "#475569", display: "block", marginBottom: "4px" }}>
                 Delivery %
               </label>
               <div style={{ position: "relative", display: "flex", alignItems: "center" }}>
@@ -349,7 +349,7 @@ export default function OutgoingsEditVendorModal({
                     boxSizing: "border-box",
                   }}
                 />
-                <span style={{ position: "absolute", right: "10px", fontSize: "12px", color: "#94a3b8" }}>
+                <span style={{ position: "absolute", right: "10px", fontSize: "var(--pma-text-sm, 12px)", color: "#94a3b8" }}>
                   %
                 </span>
               </div>
@@ -358,7 +358,7 @@ export default function OutgoingsEditVendorModal({
 
           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "12px" }}>
             <div>
-              <label style={{ fontSize: "12px", fontWeight: "600", color: "#475569", display: "block", marginBottom: "4px" }}>
+              <label style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: "600", color: "#475569", display: "block", marginBottom: "4px" }}>
                 Invoice month
               </label>
               <select
@@ -381,7 +381,7 @@ export default function OutgoingsEditVendorModal({
             </div>
 
             <div>
-              <label style={{ fontSize: "12px", fontWeight: "600", color: "#475569", display: "block", marginBottom: "4px" }}>
+              <label style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: "600", color: "#475569", display: "block", marginBottom: "4px" }}>
                 Payment month
               </label>
               <select
@@ -407,7 +407,7 @@ export default function OutgoingsEditVendorModal({
           {error && (
             <div
               style={{
-                fontSize: "12px",
+                fontSize: "var(--pma-text-sm, 12px)",
                 color: "#b91c1c",
                 background: "#fef2f2",
                 border: "1px solid #fecaca",
@@ -454,7 +454,7 @@ export default function OutgoingsEditVendorModal({
                 border: "1px solid #cbd5e1",
                 borderRadius: "6px",
                 cursor: saving ? "default" : "pointer",
-                fontSize: "13px",
+                fontSize: "var(--pma-text-base, 13px)",
                 fontWeight: "500",
                 color: "#475569",
               }}
@@ -472,7 +472,7 @@ export default function OutgoingsEditVendorModal({
                 border: "none",
                 borderRadius: "6px",
                 cursor: effectiveReadOnly || saving || !vendorName.trim() ? "default" : "pointer",
-                fontSize: "13px",
+                fontSize: "var(--pma-text-base, 13px)",
                 fontWeight: "600",
                 display: "inline-flex",
                 alignItems: "center",

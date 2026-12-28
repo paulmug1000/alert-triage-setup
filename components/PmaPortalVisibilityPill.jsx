@@ -54,7 +54,7 @@ export default function PmaPortalVisibilityPill({
         background: "#fff7ed",
         border: "1px solid #fdba74",
         color: "#c2410c",
-        fontSize: "12px",
+        fontSize: "var(--pma-text-sm, 12px)",
         fontWeight: 600,
         whiteSpace: "nowrap",
       }}
@@ -70,7 +70,7 @@ export default function PmaPortalVisibilityPill({
           border: "1px solid #ea580c",
           background: "#ea580c",
           color: "#ffffff",
-          fontSize: "11.5px",
+          fontSize: "var(--pma-text-xs, 11.5px)",
           fontWeight: 700,
           cursor: saving ? "not-allowed" : "pointer",
           opacity: saving ? 0.7 : 1,

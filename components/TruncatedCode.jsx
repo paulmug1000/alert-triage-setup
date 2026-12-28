@@ -20,7 +20,7 @@ export default function TruncatedCode({ code }) {
       onClick={isLong ? (e) => { e.stopPropagation(); setExpanded(v => !v); } : undefined}
     >
       ({display}{isLong && (
-        <span style={{ color: "#aaa", fontSize: "10px", marginLeft: "3px" }}>
+        <span style={{ color: "#aaa", fontSize: "var(--pma-text-2xs, 10px)", marginLeft: "3px" }}>
           {expanded ? "▲" : "▼"}
         </span>
       )})

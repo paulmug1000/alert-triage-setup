@@ -23,6 +23,7 @@ export default function AlertsTopTabBar({
 
   return (
     <div
+      className="pma-alerts-top-tabs"
       role="tablist"
       aria-label="Alerts sections"
       style={{
@@ -41,6 +42,7 @@ export default function AlertsTopTabBar({
         return (
           <button
             key={tab.key}
+            className="pma-alerts-top-tab"
             role="tab"
             type="button"
             aria-selected={isActive}
@@ -65,6 +67,7 @@ export default function AlertsTopTabBar({
             <span>{tab.label}</span>
             {showCount && (
               <span
+                className="pma-alerts-top-tab-count"
                 style={{
                   fontSize: "var(--pma-text-xs, 11px)",
                   fontWeight: "700",
@@ -89,7 +92,7 @@ export default function AlertsTopTabBar({
           </button>
         );
       })}
-      <div style={{ marginLeft: "auto", padding: "0 6px", display: "inline-flex", alignItems: "center", flexShrink: 0 }}>
+      <div className="pma-alerts-top-tabs-help" style={{ marginLeft: "auto", padding: "0 6px", display: "inline-flex", alignItems: "center", flexShrink: 0 }}>
         <HelpTooltip helpKey="pma.alerts.tabs" />
       </div>
     </div>

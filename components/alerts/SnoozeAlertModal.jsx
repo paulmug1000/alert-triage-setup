@@ -466,7 +466,7 @@ export default function SnoozeAlertModal({ onSnoozeUpdated }) {
         </p>
 
         {taskModalAlert && (
-          <div style={{ fontSize: "13px", color: "#475569", marginBottom: "14px", padding: "9px 12px", background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: "6px" }}>
+          <div style={{ fontSize: "var(--pma-text-base, 13px)", color: "#475569", marginBottom: "14px", padding: "9px 12px", background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: "6px" }}>
             <strong style={{ color: "#0f172a" }}>{taskModalAlert.clientName}</strong>
             {taskModalIsProactive
               ? ` · ${cleanText(taskModalAlert.heading || taskModalAlert.alertSummary || taskModalAlert.alertType || "Proactive alert")}`
@@ -477,7 +477,7 @@ export default function SnoozeAlertModal({ onSnoozeUpdated }) {
         )}
 
         <div style={{ marginBottom: "14px" }}>
-          <div style={{ fontSize: "12px", fontWeight: "600", color: "#475569", marginBottom: "6px" }}>Quick presets</div>
+          <div style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: "600", color: "#475569", marginBottom: "6px" }}>Quick presets</div>
           <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
             {quickPresets.map((p) => (
               <button
@@ -485,7 +485,7 @@ export default function SnoozeAlertModal({ onSnoozeUpdated }) {
                 type="button"
                 className="triage-btn"
                 onClick={() => applyPreset(p.key)}
-                style={{ fontSize: "12px", padding: "5px 10px", borderRadius: "6px", background: "#fef3c7", color: "#92400e", border: "1px solid #fcd34d", fontWeight: "600", cursor: "pointer" }}
+                style={{ fontSize: "var(--pma-text-sm, 12px)", padding: "5px 10px", borderRadius: "6px", background: "#fef3c7", color: "#92400e", border: "1px solid #fcd34d", fontWeight: "600", cursor: "pointer" }}
               >
                 {p.label}
               </button>
@@ -494,7 +494,7 @@ export default function SnoozeAlertModal({ onSnoozeUpdated }) {
         </div>
 
         <div style={{ marginBottom: "14px" }}>
-          <div style={{ fontSize: "13px", fontWeight: "600", color: "#334155", marginBottom: "6px" }}>
+          <div style={{ fontSize: "var(--pma-text-base, 13px)", fontWeight: "600", color: "#334155", marginBottom: "6px" }}>
             Snooze until
           </div>
           <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center" }}>
@@ -503,17 +503,17 @@ export default function SnoozeAlertModal({ onSnoozeUpdated }) {
               value={taskModalSnoozeDate}
               min={new Date().toISOString().split("T")[0]}
               onChange={e => setTaskModalSnoozeDate(e.target.value)}
-              style={{ width: "auto", fontSize: "13px", padding: "6px 10px", border: "1px solid #cbd5e1", borderRadius: "6px", color: "#1e293b" }}
+              style={{ width: "auto", fontSize: "var(--pma-text-input, 13px)", padding: "6px 10px", border: "1px solid #cbd5e1", borderRadius: "6px", color: "#1e293b" }}
             />
             <input
               type="time"
               value={taskModalSnoozeTime}
               onChange={e => setTaskModalSnoozeTime(e.target.value)}
-              style={{ fontSize: "13px", padding: "6px 10px", border: "1px solid #cbd5e1", borderRadius: "6px", width: "110px", color: "#1e293b" }}
+              style={{ fontSize: "var(--pma-text-input, 13px)", padding: "6px 10px", border: "1px solid #cbd5e1", borderRadius: "6px", width: "110px", color: "#1e293b" }}
             />
           </div>
           {taskModalSnoozeDate && (
-            <div style={{ fontSize: "12px", color: "#b45309", marginTop: "6px" }}>
+            <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#b45309", marginTop: "6px" }}>
               Alert will return on {new Date(`${taskModalSnoozeDate}T${taskModalSnoozeTime || "07:00"}:00`).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" })}.
             </div>
           )}
@@ -541,7 +541,7 @@ export default function SnoozeAlertModal({ onSnoozeUpdated }) {
               borderRadius: "6px",
               padding: "9px 18px",
               fontWeight: "600",
-              fontSize: "13px",
+              fontSize: "var(--pma-text-base, 13px)",
               cursor: taskModalSubmitting || !taskModalSnoozeDate ? "not-allowed" : "pointer",
               opacity: taskModalSubmitting ? 0.6 : 1,
               display: "inline-flex",

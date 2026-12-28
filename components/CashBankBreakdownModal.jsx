@@ -283,7 +283,7 @@ export default function CashBankBreakdownModal({
           }}
         >
           <div>
-            <div style={{ fontSize: "15px", fontWeight: 700, color: "#0f172a", display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+            <div style={{ fontSize: "var(--pma-text-lg, 15px)", fontWeight: 700, color: "#0f172a", display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
               <span>Actual closing balance •</span>
               {Array.isArray(availableMonths) && availableMonths.length > 1 && typeof onSelectMonth === "function" ? (
                 <select
@@ -292,7 +292,7 @@ export default function CashBankBreakdownModal({
                   disabled={saving}
                   onChange={(e) => onSelectMonth(e.target.value)}
                   style={{
-                    fontSize: "13px",
+                    fontSize: "var(--pma-text-input, 13px)",
                     fontWeight: 700,
                     color: "#0047AB",
                     background: "#ffffff",
@@ -312,7 +312,7 @@ export default function CashBankBreakdownModal({
                 <span>{formatPulseMonthYm(monthKey || monthLabel)}</span>
               )}
             </div>
-            <div style={{ fontSize: "12px", color: "#64748b", marginTop: "2px" }}>
+            <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748b", marginTop: "2px" }}>
               {isSysAdmin && colLetter
                 ? `Cell Cash!${colLetter}36 • Enter month-end balances by bank account`
                 : "Enter month-end balances by bank account"}
@@ -326,7 +326,7 @@ export default function CashBankBreakdownModal({
             style={{
               background: "none",
               border: "none",
-              fontSize: "18px",
+              fontSize: "var(--pma-text-xl, 18px)",
               color: "#94a3b8",
               cursor: saving ? "not-allowed" : "pointer",
               padding: "4px",
@@ -348,7 +348,7 @@ export default function CashBankBreakdownModal({
                 background: "#eff6ff",
                 border: "1px solid #bfdbfe",
                 color: "#1e40af",
-                fontSize: "12px",
+                fontSize: "var(--pma-text-sm, 12px)",
               }}
             >
               Account names were inferred from existing balances. Confirm or update the names below before saving.
@@ -376,7 +376,7 @@ export default function CashBankBreakdownModal({
                       style={{
                         width: "100%",
                         padding: "7px 10px",
-                        fontSize: "13px",
+                        fontSize: "var(--pma-text-input, 13px)",
                         fontWeight: 500,
                         color: "#0f172a",
                         border: "1px solid #cbd5e1",
@@ -388,7 +388,7 @@ export default function CashBankBreakdownModal({
                   ) : (
                     <div
                       style={{
-                        fontSize: "13px",
+                        fontSize: "var(--pma-text-base, 13px)",
                         fontWeight: 600,
                         color: "#1e293b",
                         padding: "7px 2px",
@@ -411,7 +411,7 @@ export default function CashBankBreakdownModal({
                   style={{
                     flex: "0 0 112px",
                     padding: "7px 6px",
-                    fontSize: "12px",
+                    fontSize: "var(--pma-text-sm, 12px)",
                     color: "#334155",
                     background: "#f8fafc",
                     border: "1px solid #cbd5e1",
@@ -431,7 +431,7 @@ export default function CashBankBreakdownModal({
                       left: "10px",
                       top: "50%",
                       transform: "translateY(-50%)",
-                      fontSize: "13px",
+                      fontSize: "var(--pma-text-base, 13px)",
                       color: "#64748b",
                       pointerEvents: "none",
                     }}
@@ -449,7 +449,7 @@ export default function CashBankBreakdownModal({
                     style={{
                       width: "100%",
                       padding: "7px 10px 7px 24px",
-                      fontSize: "13px",
+                      fontSize: "var(--pma-text-input, 13px)",
                       fontWeight: 600,
                       textAlign: "right",
                       color: "#0f172a",
@@ -475,7 +475,7 @@ export default function CashBankBreakdownModal({
                       color: "#64748b",
                       cursor: saving ? "not-allowed" : "pointer",
                       padding: "6px 8px",
-                      fontSize: "12px",
+                      fontSize: "var(--pma-text-sm, 12px)",
                       lineHeight: 1,
                     }}
                   >
@@ -497,7 +497,7 @@ export default function CashBankBreakdownModal({
                 background: "none",
                 border: "none",
                 color: "#0047AB",
-                fontSize: "12px",
+                fontSize: "var(--pma-text-sm, 12px)",
                 fontWeight: 600,
                 cursor: saving ? "not-allowed" : "pointer",
                 padding: "2px 0",
@@ -518,14 +518,14 @@ export default function CashBankBreakdownModal({
               justifyContent: "space-between",
             }}
           >
-            <span style={{ fontSize: "13px", fontWeight: 700, color: "#0f172a" }}>
+            <span style={{ fontSize: "var(--pma-text-base, 13px)", fontWeight: 700, color: "#0f172a" }}>
               {isTransfersMode && potTotals.taxReserve !== 0
                 ? "Operating cash closing balance"
                 : "Total actual closing balance"}
             </span>
             <span
               style={{
-                fontSize: "15px",
+                fontSize: "var(--pma-text-lg, 15px)",
                 fontWeight: 700,
                 color:
                   (isTransfersMode ? round2(potTotals.operating + potTotals.savings) : liveTotal) < 0
@@ -543,7 +543,7 @@ export default function CashBankBreakdownModal({
             <div
               style={{
                 marginTop: "6px",
-                fontSize: "11.5px",
+                fontSize: "var(--pma-text-xs, 11.5px)",
                 color: "#475569",
                 display: "flex",
                 justifyContent: "space-between",
@@ -578,7 +578,7 @@ export default function CashBankBreakdownModal({
                     borderRadius: "6px",
                     background: isShort ? "#fef2f2" : "#ecfdf5",
                     border: `1px solid ${isShort ? "#fecaca" : "#a7f3d0"}`,
-                    fontSize: "11.5px",
+                    fontSize: "var(--pma-text-xs, 11.5px)",
                     color: isShort ? "#991b1b" : "#065f46",
                     display: "flex",
                     justifyContent: "space-between",
@@ -611,7 +611,7 @@ export default function CashBankBreakdownModal({
                 background: "#fef2f2",
                 border: "1px solid #fecaca",
                 color: "#b91c1c",
-                fontSize: "12px",
+                fontSize: "var(--pma-text-sm, 12px)",
               }}
             >
               {displayError}
@@ -643,7 +643,7 @@ export default function CashBankBreakdownModal({
                   color: "#dc2626",
                   borderRadius: "6px",
                   padding: "7px 12px",
-                  fontSize: "12px",
+                  fontSize: "var(--pma-text-sm, 12px)",
                   fontWeight: 600,
                   cursor: saving ? "not-allowed" : "pointer",
                 }}
@@ -663,7 +663,7 @@ export default function CashBankBreakdownModal({
                 color: "#475569",
                 borderRadius: "6px",
                 padding: "7px 14px",
-                fontSize: "12px",
+                fontSize: "var(--pma-text-sm, 12px)",
                 fontWeight: 600,
                 cursor: saving ? "not-allowed" : "pointer",
               }}
@@ -679,7 +679,7 @@ export default function CashBankBreakdownModal({
                 color: "#ffffff",
                 borderRadius: "6px",
                 padding: "7px 16px",
-                fontSize: "12px",
+                fontSize: "var(--pma-text-sm, 12px)",
                 fontWeight: 600,
                 cursor: saving ? "not-allowed" : "pointer",
                 display: "inline-flex",

@@ -261,10 +261,10 @@ export default function OutgoingsContractorPickerModal({
           alignItems: "center"
         }}>
           <div>
-            <h2 style={{ fontSize: "17px", fontWeight: "700", color: "#0f172a", margin: 0 }}>
+            <h2 style={{ fontSize: "var(--pma-text-xl, 17px)", fontWeight: "700", color: "#0f172a", margin: 0 }}>
               {isAdmin ? "Place expense against contractor (Outgoings)" : "Place expense against contractor"}
             </h2>
-            <div style={{ fontSize: "13px", color: "#64748b", marginTop: "3px" }}>
+            <div style={{ fontSize: "var(--pma-text-base, 13px)", color: "#64748b", marginTop: "3px" }}>
               Placing <strong style={{ color: "#059669" }}>{expAmountStr}</strong>
               {" · "}{expense?.description || expense?.reference || "Expense"}
               {expense?.date && <span>{" · Date: "}<strong>{toSheetDateFormat(expense.date)}</strong></span>}
@@ -279,7 +279,7 @@ export default function OutgoingsContractorPickerModal({
               background: "#ffffff",
               border: "1px solid #cbd5e1",
               borderRadius: "6px",
-              fontSize: "13px",
+              fontSize: "var(--pma-text-base, 13px)",
               fontWeight: "600",
               color: "#475569",
               cursor: "pointer"
@@ -301,7 +301,7 @@ export default function OutgoingsContractorPickerModal({
         }}>
           <div style={{ flex: 1, maxWidth: "480px", display: "flex", gap: "8px", alignItems: "center" }}>
             <div style={{ flex: 1, position: "relative" }}>
-              <span style={{ position: "absolute", left: "10px", top: "50%", transform: "translateY(-50%)", fontSize: "13px", color: "#94a3b8" }}>
+              <span style={{ position: "absolute", left: "10px", top: "50%", transform: "translateY(-50%)", fontSize: "var(--pma-text-base, 13px)", color: "#94a3b8" }}>
               </span>
               <DeferredSearchInput
                 bare
@@ -317,7 +317,7 @@ export default function OutgoingsContractorPickerModal({
                   padding: "8px 44px 8px 32px",
                   borderRadius: "6px",
                   border: "1px solid #cbd5e1",
-                  fontSize: "13px",
+                  fontSize: "var(--pma-text-input, 13px)",
                   outline: "none",
                   boxSizing: "border-box"
                 }}
@@ -333,7 +333,7 @@ export default function OutgoingsContractorPickerModal({
                 color: "#ffffff",
                 border: "none",
                 borderRadius: "6px",
-                fontSize: "12px",
+                fontSize: "var(--pma-text-sm, 12px)",
                 fontWeight: "600",
                 cursor: "pointer",
                 whiteSpace: "nowrap"
@@ -356,7 +356,7 @@ export default function OutgoingsContractorPickerModal({
                 background: "#ffffff",
                 border: "1px solid #cbd5e1",
                 borderRadius: "6px",
-                fontSize: "12px",
+                fontSize: "var(--pma-text-sm, 12px)",
                 fontWeight: "600",
                 color: !canScrollBack ? "#cbd5e1" : "#334155",
                 cursor: !canScrollBack ? "not-allowed" : "pointer"
@@ -376,7 +376,7 @@ export default function OutgoingsContractorPickerModal({
                 background: "#ffffff",
                 border: "1px solid #cbd5e1",
                 borderRadius: "6px",
-                fontSize: "12px",
+                fontSize: "var(--pma-text-sm, 12px)",
                 fontWeight: "600",
                 color: !canScrollBack ? "#cbd5e1" : "#334155",
                 cursor: !canScrollBack ? "not-allowed" : "pointer"
@@ -385,7 +385,7 @@ export default function OutgoingsContractorPickerModal({
               ‹ Earlier
             </button>
             {visibleMonthRangeLabel && (
-              <span style={{ fontSize: "12px", fontWeight: "600", color: "#475569", minWidth: "115px", textAlign: "center" }}>
+              <span style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: "600", color: "#475569", minWidth: "115px", textAlign: "center" }}>
                 {visibleMonthRangeLabel}
               </span>
             )}
@@ -401,7 +401,7 @@ export default function OutgoingsContractorPickerModal({
                 background: "#ffffff",
                 border: "1px solid #cbd5e1",
                 borderRadius: "6px",
-                fontSize: "12px",
+                fontSize: "var(--pma-text-sm, 12px)",
                 fontWeight: "600",
                 color: !canScrollForward ? "#cbd5e1" : "#334155",
                 cursor: !canScrollForward ? "not-allowed" : "pointer"
@@ -421,7 +421,7 @@ export default function OutgoingsContractorPickerModal({
                 background: "#ffffff",
                 border: "1px solid #cbd5e1",
                 borderRadius: "6px",
-                fontSize: "12px",
+                fontSize: "var(--pma-text-sm, 12px)",
                 fontWeight: "600",
                 color: !canScrollForward ? "#cbd5e1" : "#334155",
                 cursor: !canScrollForward ? "not-allowed" : "pointer"
@@ -437,19 +437,19 @@ export default function OutgoingsContractorPickerModal({
           {loading && (
             <div style={{ padding: "50px", textAlign: "center", color: "#64748b" }}>
               <Spinner color="#059669" />
-              <div style={{ marginTop: "12px", fontSize: "14px" }}>Loading contractors and months...</div>
+              <div style={{ marginTop: "12px", fontSize: "var(--pma-text-md, 14px)" }}>Loading contractors and months...</div>
             </div>
           )}
 
           {error && !loading && (
-            <div style={{ padding: "16px", background: "#fef2f2", border: "1px solid #fecaca", borderRadius: "8px", color: "#991b1b", fontSize: "13px" }}>
+            <div style={{ padding: "16px", background: "#fef2f2", border: "1px solid #fecaca", borderRadius: "8px", color: "#991b1b", fontSize: "var(--pma-text-base, 13px)" }}>
               {error}
             </div>
           )}
 
           {!loading && !error && (
             <div style={{ background: "#ffffff", borderRadius: "8px", border: "1px solid #e2e8f0" }}>
-              <table style={{ width: "100%", borderCollapse: "separate", borderSpacing: 0, fontSize: "12px", textAlign: "left" }}>
+              <table style={{ width: "100%", borderCollapse: "separate", borderSpacing: 0, fontSize: "var(--pma-text-xs, 12px)", textAlign: "left" }}>
                 <thead style={{ position: "sticky", top: 0, zIndex: 3 }}>
                   <tr style={{ background: "#f1f5f9" }}>
                     <th style={{ padding: "10px 14px", fontWeight: "700", color: "#334155", minWidth: "180px", position: "sticky", top: 0, left: 0, background: "#f1f5f9", zIndex: 4, borderBottom: "2px solid #cbd5e1", borderRight: "1px solid #e2e8f0" }}>
@@ -474,7 +474,7 @@ export default function OutgoingsContractorPickerModal({
                                 background: "#ffffff",
                                 color: canScrollBack ? "#334155" : "#cbd5e1",
                                 cursor: canScrollBack ? "pointer" : "not-allowed",
-                                fontSize: "13px",
+                                fontSize: "var(--pma-text-base, 13px)",
                                 fontWeight: "700",
                                 lineHeight: 1,
                                 padding: 0
@@ -499,7 +499,7 @@ export default function OutgoingsContractorPickerModal({
                                 background: "#ffffff",
                                 color: canScrollForward ? "#334155" : "#cbd5e1",
                                 cursor: canScrollForward ? "pointer" : "not-allowed",
-                                fontSize: "13px",
+                                fontSize: "var(--pma-text-base, 13px)",
                                 fontWeight: "700",
                                 lineHeight: 1,
                                 padding: 0
@@ -551,7 +551,7 @@ export default function OutgoingsContractorPickerModal({
                                   background: "#ffffff",
                                   color: canScrollBack ? "#334155" : "#cbd5e1",
                                   cursor: canScrollBack ? "pointer" : "not-allowed",
-                                  fontSize: "12px",
+                                  fontSize: "var(--pma-text-sm, 12px)",
                                   fontWeight: "700",
                                   lineHeight: 1,
                                   padding: 0,
@@ -564,7 +564,7 @@ export default function OutgoingsContractorPickerModal({
                             <div style={{ flex: 1, textAlign: "center" }}>
                               <div>{m.label}</div>
                               {isLikelyMonth && (
-                                <span style={{ fontSize: "9px", color: "#059669", fontWeight: "700", textTransform: "uppercase" }}>
+                                <span style={{ fontSize: "var(--pma-text-2xs, 9px)", color: "#059669", fontWeight: "700", textTransform: "uppercase" }}>
                                   Expense month
                                 </span>
                               )}
@@ -587,7 +587,7 @@ export default function OutgoingsContractorPickerModal({
                                   background: "#ffffff",
                                   color: canScrollForward ? "#334155" : "#cbd5e1",
                                   cursor: canScrollForward ? "pointer" : "not-allowed",
-                                  fontSize: "12px",
+                                  fontSize: "var(--pma-text-sm, 12px)",
                                   fontWeight: "700",
                                   lineHeight: 1,
                                   padding: 0,
@@ -607,7 +607,7 @@ export default function OutgoingsContractorPickerModal({
                   {filteredContractors.length === 0 ? (
                     <tr>
                       <td colSpan={visibleMonths.length + 1} style={{ padding: "36px", textAlign: "center", color: "#64748b" }}>
-                        <div style={{ marginBottom: "12px", fontSize: "13px" }}>No contractors match your search query.</div>
+                        <div style={{ marginBottom: "12px", fontSize: "var(--pma-text-base, 13px)" }}>No contractors match your search query.</div>
                         <button
                           type="button"
                           className="triage-btn"
@@ -621,7 +621,7 @@ export default function OutgoingsContractorPickerModal({
                             border: "1px solid #c5cff0",
                             borderRadius: "6px",
                             color: "#1a56db",
-                            fontSize: "12px",
+                            fontSize: "var(--pma-text-sm, 12px)",
                             fontWeight: "600",
                             cursor: "pointer"
                           }}
@@ -640,7 +640,7 @@ export default function OutgoingsContractorPickerModal({
                               style={{
                                 padding: "7px 14px",
                                 fontWeight: "700",
-                                fontSize: "11.5px",
+                                fontSize: "var(--pma-text-xs, 11.5px)",
                                 color: "#1e3a8a",
                                 borderBottom: "1px solid #cbd5e1",
                                 borderTop: "1px solid #cbd5e1",
@@ -678,7 +678,7 @@ export default function OutgoingsContractorPickerModal({
                               <span>{c.name}</span>
                               {isLikelyContractor && (
                                 <span style={{
-                                  fontSize: "10px", padding: "1px 6px",
+                                  fontSize: "var(--pma-text-2xs, 10px)", padding: "1px 6px",
                                   borderRadius: "10px", background: "#dcfce7",
                                   color: "#166534", fontWeight: "700", border: "1px solid #bbf7d0"
                                 }}>
@@ -687,7 +687,7 @@ export default function OutgoingsContractorPickerModal({
                               )}
                             </div>
                             {isAdmin && (
-                              <div style={{ fontSize: "10px", color: "#94a3b8" }}>Row {c.sheetRow}</div>
+                              <div style={{ fontSize: "var(--pma-text-2xs, 10px)", color: "#94a3b8" }}>Row {c.sheetRow}</div>
                             )}
                           </td>
 
@@ -710,11 +710,11 @@ export default function OutgoingsContractorPickerModal({
                                   border: isLikelyCell ? "2px solid #f59e0b" : undefined
                                 }}
                               >
-                                <div style={{ fontSize: "12px", fontWeight: cell.value ? "700" : "normal", color: cell.value ? "#0f172a" : "#94a3b8" }}>
+                                <div style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: cell.value ? "700" : "normal", color: cell.value ? "#0f172a" : "#94a3b8" }}>
                                   {val}
                                 </div>
                                 {blockCount > 0 && (
-                                  <div style={{ fontSize: "10px", color: "#64748b" }}>
+                                  <div style={{ fontSize: "var(--pma-text-2xs, 10px)", color: "#64748b" }}>
                                     {blockCount} item{blockCount !== 1 ? "s" : ""}
                                   </div>
                                 )}
@@ -765,7 +765,7 @@ export default function OutgoingsContractorPickerModal({
                                     style={{
                                       padding: "4px 8px",
                                       borderRadius: "4px",
-                                      fontSize: "11px",
+                                      fontSize: "var(--pma-text-xs, 11px)",
                                       fontWeight: "600",
                                       cursor: "pointer",
                                       border: isLikelyCell ? "1px solid #d97706" : "1px solid #cbd5e1",
@@ -818,10 +818,10 @@ export default function OutgoingsContractorPickerModal({
                   boxShadow: "0 25px 60px rgba(0,0,0,0.3)"
                 }}
               >
-                <h3 style={{ margin: "0 0 12px", fontSize: "16px", fontWeight: "700", color: "#0f172a" }}>
+                <h3 style={{ margin: "0 0 12px", fontSize: "var(--pma-text-lg, 16px)", fontWeight: "700", color: "#0f172a" }}>
                   Placeholder exists
                 </h3>
-                <p style={{ margin: "0 0 16px", fontSize: "13px", color: "#475569", lineHeight: "1.5" }}>
+                <p style={{ margin: "0 0 16px", fontSize: "var(--pma-text-base, 13px)", color: "#475569", lineHeight: "1.5" }}>
                   This month already contains a placeholder / gap of <strong>{currencySymbol}{totalManual.toFixed(2)}</strong>.<br />
                   You are placing 1 expense totaling <strong>{currencySymbol}{expAmount.toFixed(2)}</strong> against <strong>{contractor.name}</strong> ({month.label}).<br /><br />
                   Would you like to replace it, keep both, or use up part of the estimate?
@@ -831,7 +831,7 @@ export default function OutgoingsContractorPickerModal({
                     type="button"
                     className="triage-btn"
                     onClick={() => setReplacePrompt(null)}
-                    style={{ padding: "8px 16px", background: "#f8fafc", border: "1px solid #cbd5e1", borderRadius: "6px", cursor: "pointer", fontSize: "13px", color: "#475569" }}
+                    style={{ padding: "8px 16px", background: "#f8fafc", border: "1px solid #cbd5e1", borderRadius: "6px", cursor: "pointer", fontSize: "var(--pma-text-base, 13px)", color: "#475569" }}
                   >
                     Cancel
                   </button>
@@ -842,7 +842,7 @@ export default function OutgoingsContractorPickerModal({
                       setReplacePrompt(null);
                       if (onSelectCell) onSelectCell({ contractor, month, colLetter, sheetRow, cell, mode: "add_alongside" });
                     }}
-                    style={{ padding: "8px 16px", background: "#f0f9ff", border: "1px solid #93c5fd", borderRadius: "6px", cursor: "pointer", fontSize: "13px", fontWeight: "600", color: "#1d4ed8" }}
+                    style={{ padding: "8px 16px", background: "#f0f9ff", border: "1px solid #93c5fd", borderRadius: "6px", cursor: "pointer", fontSize: "var(--pma-text-base, 13px)", fontWeight: "600", color: "#1d4ed8" }}
                   >
                     Add alongside
                   </button>
@@ -854,7 +854,7 @@ export default function OutgoingsContractorPickerModal({
                         setReplacePrompt(null);
                         if (onSelectCell) onSelectCell({ contractor, month, colLetter, sheetRow, cell, mode: "use_up" });
                       }}
-                      style={{ padding: "8px 16px", background: "#f0fdf4", border: "1px solid #86efac", borderRadius: "6px", cursor: "pointer", fontSize: "13px", fontWeight: "600", color: "#166534" }}
+                      style={{ padding: "8px 16px", background: "#f0fdf4", border: "1px solid #86efac", borderRadius: "6px", cursor: "pointer", fontSize: "var(--pma-text-base, 13px)", fontWeight: "600", color: "#166534" }}
                     >
                       Use up
                     </button>
@@ -866,7 +866,7 @@ export default function OutgoingsContractorPickerModal({
                       setReplacePrompt(null);
                       if (onSelectCell) onSelectCell({ contractor, month, colLetter, sheetRow, cell, mode: "replace" });
                     }}
-                    style={{ padding: "8px 16px", background: "#0284c7", color: "#ffffff", border: "none", borderRadius: "6px", cursor: "pointer", fontSize: "13px", fontWeight: "600" }}
+                    style={{ padding: "8px 16px", background: "#0284c7", color: "#ffffff", border: "none", borderRadius: "6px", cursor: "pointer", fontSize: "var(--pma-text-base, 13px)", fontWeight: "600" }}
                   >
                     Replace
                   </button>

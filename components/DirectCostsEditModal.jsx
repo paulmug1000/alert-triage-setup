@@ -803,8 +803,8 @@ export default function DirectCostsEditModal({
   const detailExpenseId = String(slot?.transactionId || transactionId || "").replace(/^#/, "").trim();
   const canViewDetails = Boolean(!isPlaceholder && !editSlot?.isNewPlaceholder && (detailExpenseId || description));
 
-  const inputStyle = { width: "100%", padding: "7px 9px", border: "1px solid #ddd", borderRadius: "5px", fontSize: "14px", boxSizing: "border-box" };
-  const labelStyle = { display: "block", fontSize: "11px", fontWeight: "600", color: "#666", marginBottom: "3px" };
+  const inputStyle = { width: "100%", padding: "7px 9px", border: "1px solid #ddd", borderRadius: "5px", fontSize: "var(--pma-text-md, 14px)", boxSizing: "border-box" };
+  const labelStyle = { display: "block", fontSize: "var(--pma-text-xs, 11px)", fontWeight: "600", color: "#666", marginBottom: "3px" };
 
   const modalContent = (
     <div
@@ -848,7 +848,7 @@ export default function DirectCostsEditModal({
           gap: "12px",
         }}>
           <div>
-            <h3 style={{ margin: 0, fontSize: "16px", fontWeight: "700", color: "#1e293b" }}>
+            <h3 style={{ margin: 0, fontSize: "var(--pma-text-lg, 16px)", fontWeight: "700", color: "#1e293b" }}>
               {viewingDetails
                 ? `Expense details${detailExpenseId ? ` · #${detailExpenseId}` : (cleanModalLabel ? ` · ${cleanModalLabel}` : "")}`
                 : movingExpense
@@ -857,7 +857,7 @@ export default function DirectCostsEditModal({
                     ? (jobName ? `${jobName} · New placeholder` : "New placeholder")
                     : (jobName ? `${jobName} · ${cleanModalLabel}` : `Edit expense: ${cleanModalLabel}`)}
             </h3>
-            {jobClient && <div style={{ fontSize: "12px", color: "#64748b", marginTop: "2px" }}>Client: <strong>{jobClient}</strong></div>}
+            {jobClient && <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748b", marginTop: "2px" }}>Client: <strong>{jobClient}</strong></div>}
           </div>
           <div style={{ display: "flex", alignItems: "center", gap: "8px", flexShrink: 0 }}>
             {viewingDetails && (
@@ -870,7 +870,7 @@ export default function DirectCostsEditModal({
                   border: "1px solid #cbd5e1",
                   borderRadius: "6px",
                   cursor: "pointer",
-                  fontSize: "12px",
+                  fontSize: "var(--pma-text-sm, 12px)",
                   fontWeight: "600",
                   color: "#334155",
                 }}
@@ -917,7 +917,7 @@ export default function DirectCostsEditModal({
                   background: "#fffbeb",
                   border: "1px solid #fde68a",
                   color: "#92400e",
-                  fontSize: "12px",
+                  fontSize: "var(--pma-text-sm, 12px)",
                   lineHeight: 1.4,
                 }}
               >
@@ -939,7 +939,7 @@ export default function DirectCostsEditModal({
               borderRadius: "8px",
             }}
           >
-            <span style={{ fontSize: "12px", color: "#475569" }}>
+            <span style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#475569" }}>
               Want to inspect the bill breakdown and attachments?
             </span>
             <button
@@ -954,7 +954,7 @@ export default function DirectCostsEditModal({
                 border: "1px solid #93c5fd",
                 borderRadius: "6px",
                 color: "#1d4ed8",
-                fontSize: "12px",
+                fontSize: "var(--pma-text-sm, 12px)",
                 fontWeight: "600",
                 cursor: "pointer",
                 whiteSpace: "nowrap",
@@ -977,14 +977,14 @@ export default function DirectCostsEditModal({
           const isUnderrun = Boolean(re?.isUnderrun);
           return (
           <div style={{ background: "#eff6ff", border: "1px solid #bfdbfe", borderRadius: "8px", padding: "14px", marginBottom: "16px" }}>
-            <div style={{ fontSize: "13.5px", fontWeight: "600", color: "#1e40af", marginBottom: "6px" }}>
+            <div style={{ fontSize: "var(--pma-text-base, 13.5px)", fontWeight: "600", color: "#1e40af", marginBottom: "6px" }}>
               {re
                 ? isUnderrun
                   ? `Set ${re.periodLabel} direct costs budget to match?`
                   : `Increase ${re.periodLabel} direct costs budget to match?`
                 : "Increase job direct costs to match?"}
             </div>
-            <div style={{ fontSize: "12.5px", color: "#334155", lineHeight: "1.5", marginBottom: "12px" }}>
+            <div style={{ fontSize: "var(--pma-text-sm, 12.5px)", color: "#334155", lineHeight: "1.5", marginBottom: "12px" }}>
               {re ? (
                 isUnderrun ? (
                   <>
@@ -1008,7 +1008,7 @@ export default function DirectCostsEditModal({
                 type="button"
                 onClick={() => setBudgetPrompt(null)}
                 disabled={saving}
-                style={{ padding: "6px 12px", background: "#ffffff", border: "1px solid #cbd5e1", borderRadius: "5px", fontSize: "12px", cursor: "pointer", color: "#475569" }}
+                style={{ padding: "6px 12px", background: "#ffffff", border: "1px solid #cbd5e1", borderRadius: "5px", fontSize: "var(--pma-text-sm, 12px)", cursor: "pointer", color: "#475569" }}
               >
                 Cancel
               </button>
@@ -1016,7 +1016,7 @@ export default function DirectCostsEditModal({
                 type="button"
                 onClick={budgetPrompt.onConfirmNo}
                 disabled={saving}
-                style={{ padding: "6px 12px", background: "#f1f5f9", border: "1px solid #cbd5e1", borderRadius: "5px", fontSize: "12px", fontWeight: "600", cursor: "pointer", color: "#334155" }}
+                style={{ padding: "6px 12px", background: "#f1f5f9", border: "1px solid #cbd5e1", borderRadius: "5px", fontSize: "var(--pma-text-sm, 12px)", fontWeight: "600", cursor: "pointer", color: "#334155" }}
               >
                 {re ? `Keep ${re.periodLabel} budget` : "No, keep current budget"}
               </button>
@@ -1024,7 +1024,7 @@ export default function DirectCostsEditModal({
                 type="button"
                 onClick={budgetPrompt.onConfirmYes}
                 disabled={saving}
-                style={{ padding: "6px 14px", background: "#2563eb", border: "none", borderRadius: "5px", fontSize: "12px", fontWeight: "600", color: "#ffffff", cursor: "pointer" }}
+                style={{ padding: "6px 14px", background: "#2563eb", border: "none", borderRadius: "5px", fontSize: "var(--pma-text-sm, 12px)", fontWeight: "600", color: "#ffffff", cursor: "pointer" }}
               >
                 {re
                   ? `${isUnderrun ? "Set" : "Update"} ${re.periodLabel} budget to £${re.projectedTotal.toFixed(2)}`
@@ -1058,14 +1058,14 @@ export default function DirectCostsEditModal({
               <button
                 type="button"
                 onClick={() => setViewingDetails(false)}
-                style={{ padding: "8px 16px", background: "#f8fafc", border: "1px solid #cbd5e1", borderRadius: "6px", cursor: "pointer", fontSize: "13px", fontWeight: "600", color: "#334155" }}
+                style={{ padding: "8px 16px", background: "#f8fafc", border: "1px solid #cbd5e1", borderRadius: "6px", cursor: "pointer", fontSize: "var(--pma-text-base, 13px)", fontWeight: "600", color: "#334155" }}
               >
                 Back to edit
               </button>
               <button
                 type="button"
                 onClick={close}
-                style={{ padding: "8px 18px", background: "#f1f5f9", border: "1px solid #cbd5e1", borderRadius: "6px", cursor: "pointer", fontSize: "13px", fontWeight: "600", color: "#334155" }}
+                style={{ padding: "8px 18px", background: "#f1f5f9", border: "1px solid #cbd5e1", borderRadius: "6px", cursor: "pointer", fontSize: "var(--pma-text-base, 13px)", fontWeight: "600", color: "#334155" }}
               >
                 Close
               </button>
@@ -1073,12 +1073,12 @@ export default function DirectCostsEditModal({
           </div>
         ) : movingExpense ? (
           <div>
-            <div style={{ fontSize: "13px", color: "#475569", marginBottom: "12px" }}>
+            <div style={{ fontSize: "var(--pma-text-base, 13px)", color: "#475569", marginBottom: "12px" }}>
               Select a new destination job for <strong>{cleanModalLabel || "this expense"}</strong> (£{fullExpenseAmount.toFixed(2)}):
             </div>
 
             {partPaidOverview && (
-              <div style={{ fontSize: "12px", color: "#0369a1", background: "#f0f9ff", border: "1px solid #bae6fd", borderRadius: "6px", padding: "8px 10px", marginBottom: "12px" }}>
+              <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#0369a1", background: "#f0f9ff", border: "1px solid #bae6fd", borderRadius: "6px", padding: "8px 10px", marginBottom: "12px" }}>
                 Part-paid bill ({partPaidOverview.siblingSlots.length} entries, total £{partPaidOverview.totalAmount.toFixed(2)}) — moving applies to all entries together.
               </div>
             )}
@@ -1097,11 +1097,11 @@ export default function DirectCostsEditModal({
 
             <div style={{ maxHeight: "280px", overflowY: "auto", border: "1px solid #e2e8f0", borderRadius: "8px", background: "#f8fafc", marginBottom: "16px" }}>
               {loadingJobs ? (
-                <div style={{ padding: "24px", textAlign: "center", color: "#64748b", fontSize: "13px" }}>
+                <div style={{ padding: "24px", textAlign: "center", color: "#64748b", fontSize: "var(--pma-text-base, 13px)" }}>
                   <Spinner size={14} color="#2563eb" /> Loading available jobs...
                 </div>
               ) : groupedTargetJobs.length === 0 ? (
-                <div style={{ padding: "24px", textAlign: "center", color: "#64748b", fontSize: "13px" }}>
+                <div style={{ padding: "24px", textAlign: "center", color: "#64748b", fontSize: "var(--pma-text-base, 13px)" }}>
                   No available jobs found.
                 </div>
               ) : (
@@ -1128,14 +1128,14 @@ export default function DirectCostsEditModal({
                           }}
                         >
                           <div>
-                            <div style={{ fontWeight: "600", fontSize: "13px", color: "#1e293b", display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
-                              <span style={{ fontSize: "10px", color: "#64748b" }}>{isSeriesExpanded ? "▼" : "▶"}</span>
+                            <div style={{ fontWeight: "600", fontSize: "var(--pma-text-base, 13px)", color: "#1e293b", display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+                              <span style={{ fontSize: "var(--pma-text-2xs, 10px)", color: "#64748b" }}>{isSeriesExpanded ? "▼" : "▶"}</span>
                               <span>{j.seriesName}</span>
-                              <span style={{ fontSize: "10.5px", padding: "1px 7px", borderRadius: "999px", background: "#f0fdf4", color: "#166534", border: "1px solid #bbf7d0", fontWeight: "600" }}>
+                              <span style={{ fontSize: "var(--pma-text-2xs, 10.5px)", padding: "1px 7px", borderRadius: "999px", background: "#f0fdf4", color: "#166534", border: "1px solid #bbf7d0", fontWeight: "600" }}>
                                 Retainer (variable · {j.varSeriesMonths.length}m)
                               </span>
                             </div>
-                            <div style={{ fontSize: "11px", color: "#64748b", marginTop: "2px", paddingLeft: "16px" }}>
+                            <div style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b", marginTop: "2px", paddingLeft: "16px" }}>
                               {j.client}{j.projectCode ? ` · ${j.projectCode}` : ""}
                             </div>
                           </div>
@@ -1145,7 +1145,7 @@ export default function DirectCostsEditModal({
                               e.stopPropagation();
                               toggleVarSeriesExpand(seriesKey);
                             }}
-                            style={{ padding: "4px 9px", borderRadius: "5px", border: "1px solid #cbd5e1", background: "#ffffff", color: "#334155", fontSize: "11px", fontWeight: "600", cursor: "pointer", whiteSpace: "nowrap" }}
+                            style={{ padding: "4px 9px", borderRadius: "5px", border: "1px solid #cbd5e1", background: "#ffffff", color: "#334155", fontSize: "var(--pma-text-xs, 11px)", fontWeight: "600", cursor: "pointer", whiteSpace: "nowrap" }}
                           >
                             {isSeriesExpanded ? "Hide months" : "Choose month"}
                           </button>
@@ -1183,17 +1183,17 @@ export default function DirectCostsEditModal({
                                   onMouseLeave={(e) => { if (!saving && !isMovingToThis) e.currentTarget.style.backgroundColor = "#f8fafc"; }}
                                 >
                                   <div>
-                                    <div style={{ fontWeight: "600", fontSize: "12.5px", color: "#0f172a", display: "flex", alignItems: "center", gap: "6px" }}>
+                                    <div style={{ fontWeight: "600", fontSize: "var(--pma-text-sm, 12.5px)", color: "#0f172a", display: "flex", alignItems: "center", gap: "6px" }}>
                                       <span>↳ {mLabel}</span>
-                                      {isMovingToThis && <span style={{ fontSize: "11px", color: "#2563eb", display: "inline-flex", alignItems: "center", gap: "4px" }}><Spinner size={11} color="#2563eb" /> Moving...</span>}
+                                      {isMovingToThis && <span style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#2563eb", display: "inline-flex", alignItems: "center", gap: "4px" }}><Spinner size={11} color="#2563eb" /> Moving...</span>}
                                     </div>
-                                    <div style={{ fontSize: "11px", color: "#64748b" }}>{mrJob.jobName}</div>
+                                    <div style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b" }}>{mrJob.jobName}</div>
                                   </div>
                                   <div style={{ textAlign: "right" }}>
-                                    <div style={{ fontSize: "12px", fontWeight: "600", color: "#0f172a" }}>
+                                    <div style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: "600", color: "#0f172a" }}>
                                       {dcBudget > 0 ? `£${dcBudget.toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : "—"}
                                     </div>
-                                    <div style={{ fontSize: "10px", color: "#64748b" }}>Direct costs</div>
+                                    <div style={{ fontSize: "var(--pma-text-2xs, 10px)", color: "#64748b" }}>Direct costs</div>
                                   </div>
                                 </div>
                               );
@@ -1204,7 +1204,7 @@ export default function DirectCostsEditModal({
                                 <button
                                   type="button"
                                   onClick={() => setExpandedAllFutureSeriesKeys((prev) => new Set(prev).add(seriesKey))}
-                                  style={{ padding: "4px 10px", borderRadius: "5px", border: "1px solid #cbd5e1", background: "#ffffff", color: "#334155", fontSize: "11px", fontWeight: "600", cursor: "pointer" }}
+                                  style={{ padding: "4px 10px", borderRadius: "5px", border: "1px solid #cbd5e1", background: "#ffffff", color: "#334155", fontSize: "var(--pma-text-xs, 11px)", fontWeight: "600", cursor: "pointer" }}
                                 >
                                   Show {hiddenFutureCount} more future {hiddenFutureCount === 1 ? "month" : "months"}
                                 </button>
@@ -1245,19 +1245,19 @@ export default function DirectCostsEditModal({
                       onMouseLeave={(e) => { if (!saving && !isMovingToThis) e.currentTarget.style.backgroundColor = "#ffffff"; }}
                     >
                       <div>
-                        <div style={{ fontWeight: "600", fontSize: "13px", color: "#1e293b", display: "flex", alignItems: "center", gap: "6px" }}>
+                        <div style={{ fontWeight: "600", fontSize: "var(--pma-text-base, 13px)", color: "#1e293b", display: "flex", alignItems: "center", gap: "6px" }}>
                           {j.jobName}
-                          {isMovingToThis && <span style={{ fontSize: "11px", color: "#2563eb", display: "inline-flex", alignItems: "center", gap: "4px" }}><Spinner size={11} color="#2563eb" /> Moving...</span>}
+                          {isMovingToThis && <span style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#2563eb", display: "inline-flex", alignItems: "center", gap: "4px" }}><Spinner size={11} color="#2563eb" /> Moving...</span>}
                         </div>
-                        <div style={{ fontSize: "11px", color: "#64748b" }}>
+                        <div style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b" }}>
                           {j.client}{j.projectCode ? ` · ${j.projectCode}` : ""}
                         </div>
                       </div>
                       <div style={{ textAlign: "right" }}>
-                        <div style={{ fontSize: "12px", fontWeight: "600", color: "#0f172a" }}>
+                        <div style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: "600", color: "#0f172a" }}>
                           {dcBudget > 0 ? `£${dcBudget.toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : "—"}
                         </div>
-                        <div style={{ fontSize: "10.5px", color: "#64748b" }}>Direct costs</div>
+                        <div style={{ fontSize: "var(--pma-text-2xs, 10.5px)", color: "#64748b" }}>Direct costs</div>
                       </div>
                     </div>
                   );
@@ -1270,7 +1270,7 @@ export default function DirectCostsEditModal({
                 type="button"
                 onClick={() => setMovingExpense(false)}
                 disabled={saving}
-                style={{ padding: "8px 16px", background: "#f5f5f5", border: "1px solid #ddd", borderRadius: "6px", cursor: "pointer", fontSize: "13px" }}
+                style={{ padding: "8px 16px", background: "#f5f5f5", border: "1px solid #ddd", borderRadius: "6px", cursor: "pointer", fontSize: "var(--pma-text-base, 13px)" }}
               >
                 Back to edit
               </button>
@@ -1280,7 +1280,7 @@ export default function DirectCostsEditModal({
           <>
             {partPaidOverview && (
               <div style={{
-                fontSize: "12px",
+                fontSize: "var(--pma-text-sm, 12px)",
                 color: partPaidOverview.isFullyPaid ? "#166534" : "#0369a1",
                 background: partPaidOverview.isFullyPaid ? "#f0fdf4" : "#f0f9ff",
                 border: `1px solid ${partPaidOverview.isFullyPaid ? "#bbf7d0" : "#bae6fd"}`,
@@ -1295,7 +1295,7 @@ export default function DirectCostsEditModal({
 
             {isAutoLocked && (
               <div style={{
-                fontSize: "12px",
+                fontSize: "var(--pma-text-sm, 12px)",
                 color: "#4338ca",
                 background: "#f5f3ff",
                 border: "1px solid #ddd6fe",
@@ -1317,7 +1317,7 @@ export default function DirectCostsEditModal({
                 </div>
                 {fixedRetainerPeriodCtx && !isReadOnly && (
                   <div style={{ paddingTop: "8px", borderTop: "1px solid #ddd6fe", display: "flex", flexDirection: "column", gap: "6px" }}>
-                    <div style={{ fontWeight: "600", color: "#312e81", fontSize: "11.5px" }}>
+                    <div style={{ fontWeight: "600", color: "#312e81", fontSize: "var(--pma-text-xs, 11.5px)" }}>
                       Period direct cost budget ({fixedRetainerPeriodCtx.periodLabel})
                     </div>
                     <div style={{ display: "flex", gap: "6px", flexWrap: "wrap", alignItems: "center" }}>
@@ -1325,7 +1325,7 @@ export default function DirectCostsEditModal({
                         type="button"
                         disabled={saving}
                         onClick={() => doUpdatePeriodBudget({ newAmount: fixedRetainerPeriodCtx.committedTotal })}
-                        style={{ padding: "5px 10px", borderRadius: "5px", border: "none", background: "#4f46e5", color: "#ffffff", fontSize: "11.5px", fontWeight: "600", cursor: "pointer" }}
+                        style={{ padding: "5px 10px", borderRadius: "5px", border: "none", background: "#4f46e5", color: "#ffffff", fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: "600", cursor: "pointer" }}
                       >
                         Set {fixedRetainerPeriodCtx.periodLabel} budget to £{fixedRetainerPeriodCtx.committedTotal.toFixed(2)}
                       </button>
@@ -1336,7 +1336,7 @@ export default function DirectCostsEditModal({
                           setPeriodBudgetInput(String(fixedRetainerPeriodCtx.committedTotal));
                           setShowPeriodBudgetEditor((v) => !v);
                         }}
-                        style={{ padding: "5px 10px", borderRadius: "5px", border: "1px solid #c7d2fe", background: "#ffffff", color: "#4338ca", fontSize: "11.5px", fontWeight: "600", cursor: "pointer" }}
+                        style={{ padding: "5px 10px", borderRadius: "5px", border: "1px solid #c7d2fe", background: "#ffffff", color: "#4338ca", fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: "600", cursor: "pointer" }}
                       >
                         Set custom budget…
                       </button>
@@ -1345,7 +1345,7 @@ export default function DirectCostsEditModal({
                           type="button"
                           disabled={saving}
                           onClick={() => doUpdatePeriodBudget({ resetToBase: true })}
-                          style={{ padding: "5px 10px", borderRadius: "5px", border: "1px solid #cbd5e1", background: "#ffffff", color: "#334155", fontSize: "11.5px", fontWeight: "600", cursor: "pointer" }}
+                          style={{ padding: "5px 10px", borderRadius: "5px", border: "1px solid #cbd5e1", background: "#ffffff", color: "#334155", fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: "600", cursor: "pointer" }}
                         >
                           Reset to monthly default
                         </button>
@@ -1359,13 +1359,13 @@ export default function DirectCostsEditModal({
                           step="0.01"
                           value={periodBudgetInput}
                           onChange={(e) => setPeriodBudgetInput(e.target.value)}
-                          style={{ ...inputStyle, width: "130px", padding: "5px 8px", fontSize: "12.5px" }}
+                          style={{ ...inputStyle, width: "130px", padding: "5px 8px", fontSize: "var(--pma-text-sm, 12.5px)" }}
                         />
                         <button
                           type="button"
                           disabled={saving}
                           onClick={() => doUpdatePeriodBudget({ newAmount: periodBudgetInput })}
-                          style={{ padding: "5px 10px", borderRadius: "5px", border: "none", background: "#0066cc", color: "#ffffff", fontSize: "11.5px", fontWeight: "600", cursor: "pointer" }}
+                          style={{ padding: "5px 10px", borderRadius: "5px", border: "none", background: "#0066cc", color: "#ffffff", fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: "600", cursor: "pointer" }}
                         >
                           Apply
                         </button>
@@ -1378,7 +1378,7 @@ export default function DirectCostsEditModal({
 
             {isLocked && (
               <div style={{
-                fontSize: "12px",
+                fontSize: "var(--pma-text-sm, 12px)",
                 color: "#334155",
                 background: "#f8fafc",
                 border: "1px solid #e2e8f0",
@@ -1401,7 +1401,7 @@ export default function DirectCostsEditModal({
             <div style={{ display: "grid", gap: "12px" }}>
               <div style={{ padding: "10px 12px", background: isFieldLocked ? "#f8fafc" : "#ffffff", borderRadius: "8px", border: isFieldLocked ? "1px solid #e2e8f0" : "1.5px solid #cbd5e1" }}>
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "4px" }}>
-                  <label style={{ ...labelStyle, color: "#1e293b", fontSize: "12px", letterSpacing: "0.02em", marginBottom: 0 }}>Item description</label>
+                  <label style={{ ...labelStyle, color: "#1e293b", fontSize: "var(--pma-text-sm, 12px)", letterSpacing: "0.02em", marginBottom: 0 }}>Item description</label>
                   {isPlaceholder && (
                     <PlaceholderPill
                       isAuto={isAuto}
@@ -1495,7 +1495,7 @@ export default function DirectCostsEditModal({
                     title={isAutoLocked ? "Automatic placeholder. Convert to manual placeholder to edit." : (isPaid ? "Days to pay is determined once a bill is marked as paid." : undefined)}
                   />
                   {calculatePaymentDate(date, daysToPay) && (
-                    <div style={{ fontSize: "11px", color: "#64748b", marginTop: "4px" }}>
+                    <div style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b", marginTop: "4px" }}>
                       Expected payment date: <strong style={{ color: "#0f172a", fontWeight: "600" }}>{calculatePaymentDate(date, daysToPay)}</strong>
                     </div>
                   )}
@@ -1542,10 +1542,10 @@ export default function DirectCostsEditModal({
 
             {confirmingDelete ? (
               <div style={{ marginTop: "18px", padding: "14px", background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: "8px" }}>
-                <div style={{ fontSize: "13px", fontWeight: "600", color: "#0f172a", marginBottom: "4px" }}>
+                <div style={{ fontSize: "var(--pma-text-base, 13px)", fontWeight: "600", color: "#0f172a", marginBottom: "4px" }}>
                   Delete expense from this job?
                 </div>
-                <div style={{ fontSize: "12px", color: "#64748b", marginBottom: "12px", lineHeight: "1.4" }}>
+                <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748b", marginBottom: "12px", lineHeight: "1.4" }}>
                   {isAutoLocked && fixedRetainerPeriodCtx
                     ? `This automatic placeholder fills the remaining ${fixedRetainerPeriodCtx.periodLabel} retainer budget. To remove it permanently, lower the ${fixedRetainerPeriodCtx.periodLabel} direct cost budget.`
                     : isLocked
@@ -1557,7 +1557,7 @@ export default function DirectCostsEditModal({
                     type="button"
                     onClick={() => setConfirmingDelete(false)}
                     disabled={saving}
-                    style={{ padding: "7px 12px", background: "#f1f5f9", border: "1px solid #cbd5e1", borderRadius: "6px", cursor: "pointer", fontSize: "12.5px", color: "#334155" }}
+                    style={{ padding: "7px 12px", background: "#f1f5f9", border: "1px solid #cbd5e1", borderRadius: "6px", cursor: "pointer", fontSize: "var(--pma-text-sm, 12.5px)", color: "#334155" }}
                   >
                     Cancel
                   </button>
@@ -1566,7 +1566,7 @@ export default function DirectCostsEditModal({
                       type="button"
                       disabled={saving}
                       onClick={() => doUpdatePeriodBudget({ newAmount: fixedRetainerPeriodCtx.committedTotal })}
-                      style={{ padding: "7px 12px", background: "#4f46e5", border: "none", borderRadius: "6px", cursor: saving ? "default" : "pointer", fontSize: "12.5px", color: "#ffffff", fontWeight: "600" }}
+                      style={{ padding: "7px 12px", background: "#4f46e5", border: "none", borderRadius: "6px", cursor: saving ? "default" : "pointer", fontSize: "var(--pma-text-sm, 12.5px)", color: "#ffffff", fontWeight: "600" }}
                     >
                       Set {fixedRetainerPeriodCtx.periodLabel} budget to £{fixedRetainerPeriodCtx.committedTotal.toFixed(2)}
                     </button>
@@ -1576,7 +1576,7 @@ export default function DirectCostsEditModal({
                       type="button"
                       onClick={() => { setConfirmingDelete(false); setMovingExpense(true); }}
                       disabled={saving}
-                      style={{ padding: "7px 12px", background: "#ffffff", border: "1px solid #bfdbfe", borderRadius: "6px", cursor: "pointer", fontSize: "12.5px", color: "#1d4ed8", fontWeight: "500" }}
+                      style={{ padding: "7px 12px", background: "#ffffff", border: "1px solid #bfdbfe", borderRadius: "6px", cursor: "pointer", fontSize: "var(--pma-text-sm, 12.5px)", color: "#1d4ed8", fontWeight: "500" }}
                     >
                       Move to a different job
                     </button>
@@ -1585,7 +1585,7 @@ export default function DirectCostsEditModal({
                     type="button"
                     onClick={doDelete}
                     disabled={saving}
-                    style={{ padding: "7px 12px", background: "#fee2e2", border: "1px solid #fecaca", borderRadius: "6px", cursor: saving ? "default" : "pointer", fontSize: "12.5px", color: "#b91c1c", fontWeight: "600", opacity: saving ? 0.7 : 1, display: "inline-flex", alignItems: "center", gap: "6px" }}
+                    style={{ padding: "7px 12px", background: "#fee2e2", border: "1px solid #fecaca", borderRadius: "6px", cursor: saving ? "default" : "pointer", fontSize: "var(--pma-text-sm, 12.5px)", color: "#b91c1c", fontWeight: "600", opacity: saving ? 0.7 : 1, display: "inline-flex", alignItems: "center", gap: "6px" }}
                   >
                     {saving ? <><Spinner size={12} color="#b91c1c" /> Deleting...</> : "Delete from job anyway"}
                   </button>
@@ -1599,7 +1599,7 @@ export default function DirectCostsEditModal({
                       type="button"
                       onClick={() => setConfirmingDelete(true)}
                       disabled={saving}
-                      style={{ padding: "8px 14px", background: "#fff", color: "#dc2626", border: "1px solid #fecaca", borderRadius: "6px", cursor: "pointer", fontSize: "13px", fontWeight: "600" }}
+                      style={{ padding: "8px 14px", background: "#fff", color: "#dc2626", border: "1px solid #fecaca", borderRadius: "6px", cursor: "pointer", fontSize: "var(--pma-text-base, 13px)", fontWeight: "600" }}
                     >
                       Delete expense
                     </button>
@@ -1609,7 +1609,7 @@ export default function DirectCostsEditModal({
                       type="button"
                       onClick={() => setMovingExpense(true)}
                       disabled={saving}
-                      style={{ padding: "8px 14px", background: "#ffffff", color: "#2563eb", border: "1px solid #bfdbfe", borderRadius: "6px", cursor: "pointer", fontSize: "13px", fontWeight: "600" }}
+                      style={{ padding: "8px 14px", background: "#ffffff", color: "#2563eb", border: "1px solid #bfdbfe", borderRadius: "6px", cursor: "pointer", fontSize: "var(--pma-text-base, 13px)", fontWeight: "600" }}
                     >
                       Move to a different job
                     </button>
@@ -1617,10 +1617,10 @@ export default function DirectCostsEditModal({
                 </div>
                 <div style={{ display: "flex", gap: "8px" }}>
                   <button onClick={close} disabled={saving}
-                    style={{ padding: "8px 16px", background: "#f5f5f5", border: "1px solid #ddd", borderRadius: "6px", cursor: "pointer", fontSize: "13px" }}>Cancel</button>
+                    style={{ padding: "8px 16px", background: "#f5f5f5", border: "1px solid #ddd", borderRadius: "6px", cursor: "pointer", fontSize: "var(--pma-text-base, 13px)" }}>Cancel</button>
                   {!isReadOnly && (
                     <button onClick={handleSaveClick} disabled={saving}
-                      style={{ padding: "8px 22px", background: saving ? "#4caf50" : "#0066cc", color: "#fff", border: "none", borderRadius: "6px", cursor: saving ? "default" : "pointer", fontSize: "13px", fontWeight: "600", opacity: saving ? 0.8 : 1, display: "inline-flex", alignItems: "center", gap: "6px" }}>
+                      style={{ padding: "8px 22px", background: saving ? "#4caf50" : "#0066cc", color: "#fff", border: "none", borderRadius: "6px", cursor: saving ? "default" : "pointer", fontSize: "var(--pma-text-base, 13px)", fontWeight: "600", opacity: saving ? 0.8 : 1, display: "inline-flex", alignItems: "center", gap: "6px" }}>
                       {saving ? <><Spinner size={12} color="#fff" /> Saving...</> : "Save changes"}
                     </button>
                   )}

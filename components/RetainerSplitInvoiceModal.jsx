@@ -250,7 +250,7 @@ export default function RetainerSplitInvoiceModal({
           borderBottom: "1px solid #f1f5f9",
           flexShrink: 0,
         }}>
-          <h3 style={{ margin: 0, fontSize: "15px", fontWeight: "700" }}>
+          <h3 style={{ margin: 0, fontSize: "var(--pma-text-lg, 15px)", fontWeight: "700" }}>
             Split invoice - {alertMeta?.endClientName}
           </h3>
           {!applying && <button onClick={close} style={{ background: "none", border: "none", fontSize: "22px", cursor: "pointer", color: "#999" }}>×</button>}
@@ -270,28 +270,28 @@ export default function RetainerSplitInvoiceModal({
         {(loading || applying) ? (
           <div style={{ padding: "30px 10px", display: "flex", flexDirection: "column", alignItems: "center", gap: "14px", textAlign: "center" }}>
             <Spinner size={32} color="#0891b2" />
-            <div style={{ fontSize: "14px", color: "#0e7490", fontWeight: "600" }}>
+            <div style={{ fontSize: "var(--pma-text-md, 14px)", color: "#0e7490", fontWeight: "600" }}>
               {applying ? "Applying changes - this can take a little while..." : "Working out the split..."}
             </div>
-            {applying && <div style={{ fontSize: "12px", color: "#999" }}>Please don&apos;t close this window until it&apos;s done.</div>}
+            {applying && <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#999" }}>Please don&apos;t close this window until it&apos;s done.</div>}
           </div>
         ) : error && !preview ? (
           <div>
-            <div style={{ fontSize: "13px", color: "#d32f2f", background: "#fff5f5", padding: "12px", borderRadius: "6px", marginBottom: "16px" }}>
+            <div style={{ fontSize: "var(--pma-text-base, 13px)", color: "#d32f2f", background: "#fff5f5", padding: "12px", borderRadius: "6px", marginBottom: "16px" }}>
               {error}
             </div>
             <div style={{ display: "flex", gap: "8px", justifyContent: "flex-end" }}>
               <button
                 type="button"
                 onClick={close}
-                style={{ padding: "8px 16px", background: "#f5f5f5", border: "1px solid #ddd", borderRadius: "6px", cursor: "pointer", fontSize: "13px" }}
+                style={{ padding: "8px 16px", background: "#f5f5f5", border: "1px solid #ddd", borderRadius: "6px", cursor: "pointer", fontSize: "var(--pma-text-base, 13px)" }}
               >
                 Close
               </button>
               <button
                 type="button"
                 onClick={() => setRetryKey(k => k + 1)}
-                style={{ padding: "8px 16px", background: "#0891b2", color: "#fff", border: "none", borderRadius: "6px", cursor: "pointer", fontSize: "13px", fontWeight: "600" }}
+                style={{ padding: "8px 16px", background: "#0891b2", color: "#fff", border: "none", borderRadius: "6px", cursor: "pointer", fontSize: "var(--pma-text-base, 13px)", fontWeight: "600" }}
               >
                 Try again
               </button>
@@ -299,7 +299,7 @@ export default function RetainerSplitInvoiceModal({
           </div>
         ) : preview && (
           <>
-            <div style={{ fontSize: "13px", color: "#333", marginBottom: "16px" }}>
+            <div style={{ fontSize: "var(--pma-text-base, 13px)", color: "#333", marginBottom: "16px" }}>
               <div><strong>Job:</strong> {alertMeta?.jobName}</div>
               <div style={{ marginTop: "8px", padding: "10px", background: "#ecfeff", border: "1px solid #a5f3fc", borderRadius: "6px" }}>
                 {preview.difference > 0 ? (
@@ -315,7 +315,7 @@ export default function RetainerSplitInvoiceModal({
 
               {preview.difference > 0 ? (
                 <div style={{ marginTop: "10px", display: "flex", flexDirection: "column", gap: "8px" }}>
-                  <div style={{ fontSize: "12px", fontWeight: "600", color: "#475569" }}>
+                  <div style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: "600", color: "#475569" }}>
                     Choose how to handle the +£{preview.difference.toFixed(2)} difference:
                   </div>
 
@@ -328,7 +328,7 @@ export default function RetainerSplitInvoiceModal({
                       onChange={() => setSplitMode("extra_revenue")}
                       style={{ marginTop: "3px" }}
                     />
-                    <div style={{ fontSize: "12.5px", lineHeight: "1.45" }}>
+                    <div style={{ fontSize: "var(--pma-text-sm, 12.5px)", lineHeight: "1.45" }}>
                       <div style={{ fontWeight: "600", color: "#0f172a" }}>Create extra revenue job</div>
                       <div style={{ color: "#475569", marginTop: "2px" }}>
                         Records <strong>£{preview.standardMonthlyAmount.toFixed(2)}</strong> on the <strong>{preview.missingRowPeriodLabel}</strong> retainer invoice{isAdmin ? ` (row ${preview.missingRowNum})` : ""}.{" "}
@@ -350,14 +350,14 @@ export default function RetainerSplitInvoiceModal({
                       onChange={() => setSplitMode("recharged_expense")}
                       style={{ marginTop: "3px" }}
                     />
-                    <div style={{ fontSize: "12.5px", lineHeight: "1.45", flex: 1 }}>
+                    <div style={{ fontSize: "var(--pma-text-sm, 12.5px)", lineHeight: "1.45", flex: 1 }}>
                       <div style={{ fontWeight: "600", color: "#0f172a" }}>Record excess as recharged expenses on this invoice</div>
                       <div style={{ color: "#475569", marginTop: "2px" }}>
                         Records the full <strong>£{preview.altAmount.toFixed(2)}</strong> on the <strong>{preview.missingRowPeriodLabel}</strong> retainer invoice{isAdmin ? ` (row ${preview.missingRowNum})` : ""}, marks <strong>£{preview.difference.toFixed(2)}</strong> as recharged expenses, and adds £{preview.difference.toFixed(2)} to the retainer&apos;s recharged expenses budget (fee revenue stays £{preview.standardMonthlyAmount.toFixed(2)}/mo).
                       </div>
                       {splitMode === "recharged_expense" && (
                         <div style={{ marginTop: "8px" }} onClick={e => e.stopPropagation()}>
-                          <label style={{ display: "block", fontSize: "11.5px", fontWeight: "600", color: "#334155", marginBottom: "4px" }}>
+                          <label style={{ display: "block", fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: "600", color: "#334155", marginBottom: "4px" }}>
                             Cost month (optional, e.g. {preview.defaultCostMonth || "Oct-26"})
                           </label>
                           <input
@@ -365,9 +365,9 @@ export default function RetainerSplitInvoiceModal({
                             value={costMonth}
                             onChange={e => setCostMonth(e.target.value)}
                             placeholder={preview.defaultCostMonth || "e.g. Oct-26"}
-                            style={{ width: "100%", boxSizing: "border-box", padding: "6px 8px", fontSize: "12px", borderRadius: "5px", border: "1px solid #cbd5e1", background: "#fff", color: "#0f172a" }}
+                            style={{ width: "100%", boxSizing: "border-box", padding: "6px 8px", fontSize: "var(--pma-text-sm, 12px)", borderRadius: "5px", border: "1px solid #cbd5e1", background: "#fff", color: "#0f172a" }}
                           />
-                          <div style={{ fontSize: "11px", color: "#64748b", marginTop: "3px" }}>
+                          <div style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b", marginTop: "3px" }}>
                             Leave blank to align with the invoice date, or specify when the underlying expense was incurred.
                           </div>
                         </div>
@@ -387,14 +387,14 @@ export default function RetainerSplitInvoiceModal({
               )}
             </div>
 
-            {error && <div style={{ fontSize: "12px", color: "#d32f2f", background: "#fff5f5", padding: "8px", borderRadius: "4px", marginBottom: "12px" }}>{error}</div>}
+            {error && <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#d32f2f", background: "#fff5f5", padding: "8px", borderRadius: "4px", marginBottom: "12px" }}>{error}</div>}
 
             <div style={{ display: "flex", gap: "8px", justifyContent: "flex-end" }}>
               <button
                 type="button"
                 onClick={close}
                 disabled={applying}
-                style={{ padding: "8px 16px", background: "#f5f5f5", border: "1px solid #ddd", borderRadius: "6px", cursor: "pointer", fontSize: "13px" }}
+                style={{ padding: "8px 16px", background: "#f5f5f5", border: "1px solid #ddd", borderRadius: "6px", cursor: "pointer", fontSize: "var(--pma-text-base, 13px)" }}
               >
                 Cancel
               </button>
@@ -402,7 +402,7 @@ export default function RetainerSplitInvoiceModal({
                 type="button"
                 onClick={handleConfirm}
                 disabled={applying}
-                style={{ padding: "8px 22px", background: "#0891b2", color: "#fff", border: "none", borderRadius: "6px", cursor: "pointer", fontSize: "13px", fontWeight: "600" }}
+                style={{ padding: "8px 22px", background: "#0891b2", color: "#fff", border: "none", borderRadius: "6px", cursor: "pointer", fontSize: "var(--pma-text-base, 13px)", fontWeight: "600" }}
               >
                 {splitMode === "recharged_expense" && preview.difference > 0 ? "Confirm recharged expenses" : "Confirm split"}
               </button>

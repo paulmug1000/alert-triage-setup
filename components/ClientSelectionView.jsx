@@ -165,23 +165,23 @@ export default function ClientSelectionView({
     display: "flex",
     justifyContent: "space-between",
     alignItems: "center",
-    flexWrap: "wrap",
-    gap: "12px",
+    flexWrap: "nowrap",
+    gap: "10px",
   };
 
   const headerActionButtonStyle = {
     ...styles.buttonSecondary,
     fontSize: "var(--pma-text-base, 13px)",
-    padding: "6px 14px",
+    padding: "6px 11px",
     opacity: isLoading ? 0.5 : 1,
     display: "inline-flex",
     alignItems: "center",
-    gap: "6px",
+    gap: "5px",
     whiteSpace: "nowrap",
   };
 
   const headerActions = (
-    <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+    <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "nowrap", flexShrink: 0 }}>
       <button
         type="button"
         className="triage-btn"
@@ -231,12 +231,7 @@ export default function ClientSelectionView({
     return (
       <div className="pma-page-container" style={styles.container}>
         <div style={headerBarStyle}>
-          <div>
-            <h1 style={styles.title}>Alerts{managedClient ? ` — ${managedClient.clientName}` : ""}</h1>
-            <p style={styles.subtitle}>
-              {managedClient ? `All alerts for ${managedClient.clientName} have been resolved` : "All alerts have been resolved"}
-            </p>
-          </div>
+          <h1 style={{ ...styles.title, margin: 0 }}>Alerts{managedClient ? ` — ${managedClient.clientName}` : ""}</h1>
           {headerActions}
         </div>
         {topTabsBar}
@@ -266,12 +261,7 @@ export default function ClientSelectionView({
     return (
       <div className="pma-page-container" style={styles.container}>
         <div style={headerBarStyle}>
-          <div>
-            <h1 style={styles.title}>Alerts{managedClient ? ` — ${managedClient.clientName}` : ""}</h1>
-            <p style={styles.subtitle}>
-              {error ? "Could not load alerts right now" : (managedClient ? `No outstanding alerts for ${managedClient.clientName}` : "No outstanding alerts")}
-            </p>
-          </div>
+          <h1 style={{ ...styles.title, margin: 0 }}>Alerts{managedClient ? ` — ${managedClient.clientName}` : ""}</h1>
           {headerActions}
         </div>
         {topTabsBar}
@@ -293,14 +283,7 @@ export default function ClientSelectionView({
   return (
     <div className="pma-page-container" style={styles.container}>
       <div style={headerBarStyle}>
-        <div>
-          <h1 style={styles.title}>Alerts{managedClient ? ` — ${managedClient.clientName}` : ""}</h1>
-          <p style={styles.subtitle}>
-            {managedClient
-              ? `${totalAlertsCount} alert${totalAlertsCount !== 1 ? "s" : ""} requiring attention for ${managedClient.clientName}`
-              : `Select a client to review alert details (${totalAlertsCount} total)`}
-          </p>
-        </div>
+        <h1 style={{ ...styles.title, margin: 0 }}>Alerts{managedClient ? ` — ${managedClient.clientName}` : ""}</h1>
         {headerActions}
       </div>
 

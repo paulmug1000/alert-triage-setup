@@ -201,14 +201,14 @@ export default function PortalJobModalItemsSection({ ctx }) {
                             borderRadius: "6px",
                             background: "#eff6ff",
                             border: "1px solid #bfdbfe",
-                            fontSize: "11.5px",
+                            fontSize: "var(--pma-text-xs, 11.5px)",
                             color: "#1e40af",
                             lineHeight: 1.45,
                             marginBottom: "8px",
                           }}
                         >
                           <div style={{ fontWeight: 600 }}>{pipelineRetainerRecurrenceText}</div>
-                          <div style={{ color: "#1d4ed8", fontSize: "11px" }}>
+                          <div style={{ color: "#1d4ed8", fontSize: "var(--pma-text-xs, 11px)" }}>
                             Only the first month is scheduled below — it repeats automatically each month across the retainer dates.
                           </div>
                         </div>
@@ -258,13 +258,13 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                 >
                                   <polyline points="6 9 12 15 18 9" />
                                 </svg>
-                                <span style={{ fontSize: "12px", fontWeight: 600, color: "#0047AB" }}>
+                                <span style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 600, color: "#0047AB" }}>
                                   Invoices
                                 </span>
                                 {modalHasRealOrManualInvs && (
                                   <span
                                     style={{
-                                      fontSize: "10.5px",
+                                      fontSize: "var(--pma-text-2xs, 10.5px)",
                                       fontWeight: 600,
                                       padding: "1px 6px",
                                       borderRadius: "8px",
@@ -275,11 +275,11 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                     Customised
                                   </span>
                                 )}
-                                <span style={{ fontSize: "11.5px", color: "#64748b", fontWeight: 400 }}>
+                                <span style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#64748b", fontWeight: 400 }}>
                                   {modalHasRealOrManualInvs ? `· ${pipelineInvSummaryText}` : `· Auto-scheduled · ${pipelineInvSummaryText}`}
                                 </span>
                               </div>
-                              <span style={{ fontSize: "11.5px", fontWeight: 500, color: "#64748b", flexShrink: 0 }}>
+                              <span style={{ fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: 500, color: "#64748b", flexShrink: 0 }}>
                                 {pipelineInvoicesExpanded ? "Hide" : "Show"}
                               </span>
                             </button>
@@ -294,7 +294,7 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                 marginBottom: "0.6rem",
                               }}
                             >
-                              <h4 style={{ margin: 0, fontSize: "13.5px", fontWeight: 700, color: "#0047AB", display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                              <h4 style={{ margin: 0, fontSize: "var(--pma-text-base, 13.5px)", fontWeight: 700, color: "#0047AB", display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
                                 <span>Invoices</span>
                                 {editingJob.type === "Confirmed" && isRechargedActiveForJob(editingJob) && (() => {
                                   const targetRech = Math.max(0, parseMoney(editingJob.rechargedExpenses, thousandsSeparator) || 0);
@@ -306,7 +306,7 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                   return (
                                     <span
                                       style={{
-                                        fontSize: "11px",
+                                        fontSize: "var(--pma-text-xs, 11px)",
                                         fontWeight: 600,
                                         padding: "2px 8px",
                                         borderRadius: "10px",
@@ -323,7 +323,7 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                   <span
                                     title="Invoices are syncing with your accounting software."
                                     style={{
-                                      fontSize: "11px",
+                                      fontSize: "var(--pma-text-xs, 11px)",
                                       fontWeight: "normal",
                                       color: "#64748b",
                                       background: "#f1f5f9",
@@ -357,7 +357,7 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                             border: isCurActive ? "1px solid #0047AB" : "1px solid #cbd5e1",
                                             background: isCurActive ? "#eff6ff" : "#ffffff",
                                             color: isCurActive ? "#0047AB" : "#475569",
-                                            fontSize: "11px",
+                                            fontSize: "var(--pma-text-xs, 11px)",
                                             fontWeight: 600,
                                             cursor: "pointer",
                                           }}
@@ -375,7 +375,7 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                           width: "auto",
                                           minWidth: "125px",
                                           padding: "3px 8px",
-                                          fontSize: "11.5px",
+                                          fontSize: "var(--pma-text-sm, 11.5px)",
                                           fontWeight: 600,
                                         }}
                                       >
@@ -411,7 +411,7 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                         background: "#f8fafc",
                                         border: "1px solid #cbd5e1",
                                         color: "#334155",
-                                        fontSize: "11px",
+                                        fontSize: "var(--pma-text-xs, 11px)",
                                         fontWeight: 600,
                                         padding: "4px 10px",
                                         borderRadius: "5px",
@@ -431,7 +431,7 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                       background: isPersistedEditingJob ? "#eff6ff" : "#f1f5f9",
                                       border: `1px solid ${isPersistedEditingJob ? "#bfdbfe" : "#e2e8f0"}`,
                                       color: isPersistedEditingJob ? "#1d4ed8" : "#94a3b8",
-                                      fontSize: "11px",
+                                      fontSize: "var(--pma-text-xs, 11px)",
                                       fontWeight: 700,
                                       padding: "4px 10px",
                                       borderRadius: "5px",
@@ -459,7 +459,7 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                       background: "#fffbeb",
                                       border: "1px solid #fde68a",
                                       color: "#92400e",
-                                      fontSize: "11.5px",
+                                      fontSize: "var(--pma-text-xs, 11.5px)",
                                       lineHeight: 1.4,
                                     }}
                                   >
@@ -481,13 +481,13 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                 >
                                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "6px" }}>
                                     <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
-                                      <span style={{ fontSize: "12.5px", fontWeight: 700, color: "#0f172a" }}>
+                                      <span style={{ fontSize: "var(--pma-text-sm, 12.5px)", fontWeight: 700, color: "#0f172a" }}>
                                         Auto-scheduled forecast
                                       </span>
                                       {hasCopiedInvDefaults && (
                                         <span
                                           style={{
-                                            fontSize: "10.5px",
+                                            fontSize: "var(--pma-text-2xs, 10.5px)",
                                             fontWeight: 600,
                                             padding: "1px 7px",
                                             borderRadius: "10px",
@@ -499,11 +499,11 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                         </span>
                                       )}
                                     </div>
-                                    <span style={{ fontSize: "12px", fontWeight: 600, color: "#334155" }}>
+                                    <span style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 600, color: "#334155" }}>
                                       {formatGBP(effectiveModalRevNum)}{isPipelineFixedRetainerModal ? " / month" : ""}
                                     </span>
                                   </div>
-                                  <div style={{ fontSize: "11.5px", color: "#64748b" }}>
+                                  <div style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#64748b" }}>
                                     {isPipelineFixedRetainerModal
                                       ? (editingJob?.invoiceFrequency === "quarterly"
                                         ? `Quarterly invoicing on day ${effInvDay} (bills 3 × monthly revenue)`
@@ -513,7 +513,7 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                   <div style={{ display: "flex", alignItems: "center", gap: "12px", flexWrap: "wrap" }}>
                                     {isPipelineFixedRetainerModal && (
                                       <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
-                                        <label style={{ fontSize: "11px", color: "#475569", fontWeight: 600 }}>
+                                        <label style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#475569", fontWeight: 600 }}>
                                           Invoice send day (1–28)
                                         </label>
                                         <input
@@ -528,12 +528,12 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                               updateInheritedPlaceholderField({ invoiceSendDay: Math.min(28, Math.max(1, raw)) });
                                             }
                                           }}
-                                          style={{ ...formInputStyle, width: "64px", padding: "3px 6px", fontSize: "11.5px", textAlign: "center" }}
+                                          style={{ ...formInputStyle, width: "64px", padding: "3px 6px", fontSize: "var(--pma-text-sm, 11.5px)", textAlign: "center" }}
                                         />
                                       </div>
                                     )}
                                     <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
-                                      <label style={{ fontSize: "11px", color: "#475569", fontWeight: 600 }}>
+                                      <label style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#475569", fontWeight: 600 }}>
                                         Days to pay
                                       </label>
                                       <input
@@ -548,7 +548,7 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                             updateInheritedPlaceholderField({ invoiceDaysToPay: Math.min(365, Math.max(0, raw)) });
                                           }
                                         }}
-                                        style={{ ...formInputStyle, width: "64px", padding: "3px 6px", fontSize: "11.5px", textAlign: "center" }}
+                                        style={{ ...formInputStyle, width: "64px", padding: "3px 6px", fontSize: "var(--pma-text-sm, 11.5px)", textAlign: "center" }}
                                       />
                                     </div>
                                     {!isPipelineFixedRetainerModal && !isReadOnly && (
@@ -562,7 +562,7 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                           border: "1px solid #cbd5e1",
                                           background: "#ffffff",
                                           color: "#334155",
-                                          fontSize: "11px",
+                                          fontSize: "var(--pma-text-xs, 11px)",
                                           fontWeight: 600,
                                           cursor: "pointer",
                                         }}
@@ -585,7 +585,7 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                           border: "1px solid #cbd5e1",
                                           background: "#f8fafc",
                                           color: "#475569",
-                                          fontSize: "11px",
+                                          fontSize: "var(--pma-text-xs, 11px)",
                                           fontWeight: 600,
                                           cursor: "pointer",
                                         }}
@@ -621,7 +621,7 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                           gap: "5px",
                                         }}
                                       >
-                                        <div style={{ fontSize: "11px", fontWeight: 700, color: "#92400e" }}>
+                                        <div style={{ fontSize: "var(--pma-text-xs, 11px)", fontWeight: 700, color: "#92400e" }}>
                                           Custom period retainer fees
                                         </div>
                                         {entries.map(([key, ov]) => {
@@ -637,7 +637,7 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                                 alignItems: "center",
                                                 flexWrap: "wrap",
                                                 gap: "8px",
-                                                fontSize: "11.5px",
+                                                fontSize: "var(--pma-text-xs, 11.5px)",
                                                 color: "#78350f",
                                               }}
                                             >
@@ -688,7 +688,7 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                                     border: "1px solid #fcd34d",
                                                     background: "#ffffff",
                                                     color: "#92400e",
-                                                    fontSize: "11px",
+                                                    fontSize: "var(--pma-text-xs, 11px)",
                                                     fontWeight: 600,
                                                     cursor: "pointer",
                                                   }}
@@ -737,7 +737,7 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                     const dispRef = formatInvoiceRefForDisplay(rawRef, invoiceNumberFormatting || "Full") || rawRef;
                                     return (
                                       <span
-                                        style={{ fontWeight: 700, fontSize: "13px", color: "#0047AB" }}
+                                        style={{ fontWeight: 700, fontSize: "var(--pma-text-base, 13px)", color: "#0047AB" }}
                                         title={dispRef !== rawRef ? `Full reference: ${rawRef}` : undefined}
                                       >
                                         {dispRef}
@@ -746,7 +746,7 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                   })()}
                                   <span
                                     style={{
-                                      fontSize: "10px",
+                                      fontSize: "var(--pma-text-2xs, 10px)",
                                       fontWeight: 600,
                                       background: inv.isFullyPaid ? "#dcfce7" : "#eff6ff",
                                       color: inv.isFullyPaid ? "#166534" : "#1d4ed8",
@@ -760,7 +760,7 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                   {editingJob.isVariableRetainerSeries && compMonthLabel && (
                                     <span
                                       style={{
-                                        fontSize: "10px",
+                                        fontSize: "var(--pma-text-2xs, 10px)",
                                         fontWeight: 600,
                                         background: "#f0f9ff",
                                         color: "#0369a1",
@@ -775,7 +775,7 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                   {isLocked && (
                                     <span
                                       title="Synced from accounting software"
-                                      style={{ display: "inline-flex", alignItems: "center", gap: "3px", fontSize: "10px", color: "#64748b" }}
+                                      style={{ display: "inline-flex", alignItems: "center", gap: "3px", fontSize: "var(--pma-text-2xs, 10px)", color: "#64748b" }}
                                     >
                                       <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="#64748b" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                                         <rect x="3" y="11" width="18" height="11" rx="2" ry="2" />
@@ -809,7 +809,7 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                         border: "1px solid #cbd5e1",
                                         background: "#ffffff",
                                         color: "#475569",
-                                        fontSize: "10.5px",
+                                        fontSize: "var(--pma-text-2xs, 10.5px)",
                                         fontWeight: 600,
                                         cursor: "pointer",
                                         whiteSpace: "nowrap",
@@ -831,7 +831,7 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                         border: "1px solid #bfdbfe",
                                         background: "#eff6ff",
                                         color: "#0047AB",
-                                        fontSize: "10.5px",
+                                        fontSize: "var(--pma-text-2xs, 10.5px)",
                                         fontWeight: 600,
                                         cursor: "pointer",
                                         whiteSpace: "nowrap",
@@ -882,7 +882,7 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                       />
                                     );
                                   })()}
-                                  <div style={{ fontSize: "13px", fontWeight: 700, color: "#0f172a" }}>
+                                  <div style={{ fontSize: "var(--pma-text-base, 13px)", fontWeight: 700, color: "#0f172a" }}>
                                     Total: {currencySymbol}{formatSummaryNum(inv.totalAmount)}
                                   </div>
                                   {!isReadOnly && canManageAdvanced && (() => {
@@ -905,7 +905,7 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                           border: "none",
                                           color: "#94a3b8",
                                           cursor: "pointer",
-                                          fontSize: "14px",
+                                          fontSize: "var(--pma-text-md, 14px)",
                                           padding: "2px",
                                           display: "flex",
                                           alignItems: "center",
@@ -938,16 +938,16 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                 <div className="modal-tranche-grid" style={{ display: "grid", gridTemplateColumns: inv.receivedTranches.length === 2 ? "1fr 1fr" : "repeat(auto-fit, minmax(130px, 1fr))", gap: "10px", background: "#f8fafc", padding: "8px 10px", borderRadius: "6px", border: "1px solid #e2e8f0" }}>
                                   {inv.receivedTranches.map((t, tIdx) => (
                                     <div key={tIdx}>
-                                      <div style={{ display: "flex", alignItems: "center", gap: "4px", fontSize: "10px", fontWeight: 700, color: "#166534" }}>
+                                      <div style={{ display: "flex", alignItems: "center", gap: "4px", fontSize: "var(--pma-text-2xs, 10px)", fontWeight: 700, color: "#166534" }}>
                                         <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#166534" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
                                           <polyline points="20 6 9 17 4 12" />
                                         </svg>
                                         <span>Payment {tIdx + 1}</span>
                                       </div>
-                                      <div style={{ fontSize: "12.5px", fontWeight: 600, color: "#0f172a", marginTop: "2px" }}>
+                                      <div style={{ fontSize: "var(--pma-text-sm, 12.5px)", fontWeight: 600, color: "#0f172a", marginTop: "2px" }}>
                                         {currencySymbol}{formatSummaryNum(parseMoney(t.amount, thousandsSeparator))}
                                       </div>
-                                      <div style={{ fontSize: "10px", color: "#64748b", marginTop: "2px" }}>
+                                      <div style={{ fontSize: "var(--pma-text-2xs, 10px)", color: "#64748b", marginTop: "2px" }}>
                                         Sent: {toSheetDateFormat(t.sendDate) || "-"}
                                         {t.days ? <span> · Paid in {t.days} days</span> : ""}
                                       </div>
@@ -958,16 +958,16 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                 <div className="modal-tranche-grid" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "10px", background: "#f8fafc", padding: "8px 10px", borderRadius: "6px", border: "1px solid #e2e8f0" }}>
                                   {/* Received Tranche */}
                                   <div>
-                                    <div style={{ display: "flex", alignItems: "center", gap: "4px", fontSize: "10px", fontWeight: 700, color: "#166534" }}>
+                                    <div style={{ display: "flex", alignItems: "center", gap: "4px", fontSize: "var(--pma-text-2xs, 10px)", fontWeight: 700, color: "#166534" }}>
                                       <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#166534" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
                                         <polyline points="20 6 9 17 4 12" />
                                       </svg>
                                       <span>Received payment</span>
                                     </div>
-                                    <div style={{ fontSize: "12.5px", fontWeight: 600, color: "#0f172a", marginTop: "2px" }}>
+                                    <div style={{ fontSize: "var(--pma-text-sm, 12.5px)", fontWeight: 600, color: "#0f172a", marginTop: "2px" }}>
                                       {currencySymbol}{formatSummaryNum(inv.receivedAmount)}
                                     </div>
-                                    <div style={{ fontSize: "10px", color: "#64748b", marginTop: "2px" }}>
+                                    <div style={{ fontSize: "var(--pma-text-2xs, 10px)", color: "#64748b", marginTop: "2px" }}>
                                       Sent: {toSheetDateFormat(inv.receivedTranches[0]?.sendDate) || "-"}
                                       {inv.receivedTranches[0]?.days ? (
                                         <span> · Paid in {inv.receivedTranches[0].days} days</span>
@@ -977,19 +977,19 @@ export default function PortalJobModalItemsSection({ ctx }) {
 
                                   {/* Balance Tranche */}
                                   <div>
-                                    <div style={{ display: "flex", alignItems: "center", gap: "4px", fontSize: "10px", fontWeight: 700, color: "#b45309" }}>
+                                    <div style={{ display: "flex", alignItems: "center", gap: "4px", fontSize: "var(--pma-text-2xs, 10px)", fontWeight: 700, color: "#b45309" }}>
                                       <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#b45309" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                                         <circle cx="12" cy="12" r="10" />
                                         <polyline points="12 6 12 12 16 14" />
                                       </svg>
                                       <span>Remaining balance</span>
                                     </div>
-                                    <div style={{ fontSize: "12.5px", fontWeight: 600, color: "#b45309", marginTop: "2px" }}>
+                                    <div style={{ fontSize: "var(--pma-text-sm, 12.5px)", fontWeight: 600, color: "#b45309", marginTop: "2px" }}>
                                       {currencySymbol}{formatSummaryNum(inv.balanceAmount)}
                                     </div>
                                     {inv.balanceTranche ? (
                                       <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: "6px", marginTop: "4px" }}>
-                                        <label style={{ fontSize: "10px", color: "#64748b", fontWeight: 600, whiteSpace: "nowrap" }}>
+                                        <label style={{ fontSize: "var(--pma-text-2xs, 10px)", color: "#64748b", fontWeight: 600, whiteSpace: "nowrap" }}>
                                           Days to pay:
                                         </label>
                                         <input
@@ -1001,19 +1001,19 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                             ...formInputStyle,
                                             width: "55px",
                                             padding: "2px 5px",
-                                            fontSize: "11px",
+                                            fontSize: "var(--pma-text-sm, 11px)",
                                             textAlign: "center",
                                             background: "#ffffff",
                                           }}
                                         />
                                         {calculatePaymentDate(inv.balanceTranche.sendDate, inv.balanceTranche.days) && (
-                                          <span style={{ fontSize: "10px", color: "#64748b", whiteSpace: "normal" }}>
+                                          <span style={{ fontSize: "var(--pma-text-2xs, 10px)", color: "#64748b", whiteSpace: "normal" }}>
                                             Expected payment date: <strong style={{ color: "#0f172a" }}>{calculatePaymentDate(inv.balanceTranche.sendDate, inv.balanceTranche.days)}</strong>
                                           </span>
                                         )}
                                       </div>
                                     ) : (
-                                      <div style={{ fontSize: "10px", color: "#64748b", marginTop: "2px" }}>Fully paid</div>
+                                      <div style={{ fontSize: "var(--pma-text-2xs, 10px)", color: "#64748b", marginTop: "2px" }}>Fully paid</div>
                                     )}
                                   </div>
                                 </div>
@@ -1026,7 +1026,7 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                 return (
                                   <div style={{ borderTop: "1px dashed #cbd5e1", paddingTop: "8px", display: "flex", flexDirection: "column", gap: "6px" }}>
                                     <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-                                      <label style={{ fontSize: "10px", color: "#475569", fontWeight: 600, whiteSpace: "nowrap" }}>
+                                      <label style={{ fontSize: "var(--pma-text-2xs, 10px)", color: "#475569", fontWeight: 600, whiteSpace: "nowrap" }}>
                                         Of which recharged ({currencySymbol}):
                                       </label>
                                       <input
@@ -1035,12 +1035,12 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                         value={compSlot.ofWhichRechgd || ""}
                                         onChange={(e) => updateInvoice(compIdx, "ofWhichRechgd", e.target.value)}
                                         disabled={isReadOnly}
-                                        style={{ ...formInputStyle, width: "95px", padding: "2px 6px", fontSize: "11px", fontWeight: 600 }}
+                                        style={{ ...formInputStyle, width: "95px", padding: "2px 6px", fontSize: "var(--pma-text-sm, 11px)", fontWeight: 600 }}
                                       />
                                     </div>
                                     {(compOfWhichNum > 0 || Boolean(compSlot.costMonth)) && (
                                       <div>
-                                        <div style={{ fontSize: "10px", color: "#475569", fontWeight: 600, marginBottom: "3px" }}>Cost month</div>
+                                        <div style={{ fontSize: "var(--pma-text-2xs, 10px)", color: "#475569", fontWeight: 600, marginBottom: "3px" }}>Cost month</div>
                                         <InvoiceCostMonthControl
                                           value={compSlot.costMonth || ""}
                                           onChange={(nextVal) => updateInvoice(compIdx, "costMonth", nextVal)}
@@ -1113,7 +1113,7 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                     const dispRef = formatInvoiceRefForDisplay(rawRef, invoiceNumberFormatting || "Full") || rawRef;
                                     return (
                                       <span
-                                        style={{ fontSize: "14px", fontWeight: 700, color: "#0047AB" }}
+                                        style={{ fontSize: "var(--pma-text-md, 14px)", fontWeight: 700, color: "#0047AB" }}
                                         title={dispRef !== rawRef ? `Full reference: ${rawRef}` : undefined}
                                       >
                                         {dispRef}
@@ -1122,7 +1122,7 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                   })()
                                 ) : (
                                   <div style={{ display: "flex", alignItems: "center", gap: "4px" }}>
-                                    <span style={{ fontSize: "11px", color: "#64748b", fontWeight: 600 }}>Ref:</span>
+                                    <span style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b", fontWeight: 600 }}>Ref:</span>
                                     <input
                                       type="text"
                                       placeholder="e.g. 0849"
@@ -1134,7 +1134,7 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                         ...formInputStyle,
                                         width: "90px",
                                         padding: "2px 6px",
-                                        fontSize: "12px",
+                                        fontSize: "var(--pma-text-sm, 12px)",
                                         fontWeight: 600,
                                         color: "#0047AB",
                                         ...(isLocked ? { background: "#f8fafc", color: "#64748b", cursor: "not-allowed", borderColor: "#e2e8f0" } : {})
@@ -1147,7 +1147,7 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                 {isFieldLocked ? (
                                   <span
                                     style={{
-                                      fontSize: "11px",
+                                      fontSize: "var(--pma-text-xs, 11px)",
                                       padding: "2px 8px",
                                       borderRadius: "12px",
                                       fontWeight: 600,
@@ -1163,7 +1163,7 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                     disabled={isReadOnly}
                                     title={fieldLockTitle}
                                     style={{
-                                      fontSize: "11px",
+                                      fontSize: "var(--pma-text-sm, 11px)",
                                       fontWeight: 600,
                                       padding: "2px 8px",
                                       borderRadius: "12px",
@@ -1186,7 +1186,7 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                 {hasAccounting && isLocked && (
                                   <span
                                     title="Synced from accounting software"
-                                    style={{ display: "inline-flex", alignItems: "center", gap: "3px", fontSize: "10px", color: "#64748b" }}
+                                    style={{ display: "inline-flex", alignItems: "center", gap: "3px", fontSize: "var(--pma-text-2xs, 10px)", color: "#64748b" }}
                                   >
                                     <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="#64748b" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                                       <rect x="3" y="11" width="18" height="11" rx="2" ry="2" />
@@ -1221,7 +1221,7 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                       border: "1px solid #cbd5e1",
                                       background: "#ffffff",
                                       color: "#475569",
-                                      fontSize: "10.5px",
+                                      fontSize: "var(--pma-text-2xs, 10.5px)",
                                       fontWeight: 600,
                                       cursor: "pointer",
                                       whiteSpace: "nowrap",
@@ -1243,7 +1243,7 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                       border: "1px solid #bfdbfe",
                                       background: "#eff6ff",
                                       color: "#0047AB",
-                                      fontSize: "10.5px",
+                                      fontSize: "var(--pma-text-2xs, 10.5px)",
                                       fontWeight: 600,
                                       cursor: "pointer",
                                       whiteSpace: "nowrap",
@@ -1273,7 +1273,7 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                       });
                                     }}
                                     style={{
-                                      fontSize: "10.5px",
+                                      fontSize: "var(--pma-text-xs, 10.5px)",
                                       fontWeight: 600,
                                       padding: "2px 6px",
                                       borderRadius: "6px",
@@ -1332,7 +1332,7 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                     />
                                   );
                                 })()}
-                                <div style={{ fontSize: "13px", fontWeight: 700, color: "#0f172a" }}>
+                                <div style={{ fontSize: "var(--pma-text-base, 13px)", fontWeight: 700, color: "#0f172a" }}>
                                   Total: {currencySymbol}{formatSummaryNum(parseMoney(inv.amount, thousandsSeparator))}
                                 </div>
                                 {!isReadOnly && (!isLocked || canManageAdvanced) && (
@@ -1352,7 +1352,7 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                       border: "none",
                                       color: "#94a3b8",
                                       cursor: "pointer",
-                                      fontSize: "14px",
+                                      fontSize: "var(--pma-text-md, 14px)",
                                       padding: "2px",
                                       display: "flex",
                                       alignItems: "center"
@@ -1386,16 +1386,16 @@ export default function PortalJobModalItemsSection({ ctx }) {
                               {isPaid ? (
                                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px" }}>
                                   <div>
-                                    <div style={{ display: "flex", alignItems: "center", gap: "4px", fontSize: "10px", fontWeight: 700, color: "#166534" }}>
+                                    <div style={{ display: "flex", alignItems: "center", gap: "4px", fontSize: "var(--pma-text-2xs, 10px)", fontWeight: 700, color: "#166534" }}>
                                       <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#166534" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
                                         <polyline points="20 6 9 17 4 12" />
                                       </svg>
                                       <span>Payment received</span>
                                     </div>
-                                    <div style={{ fontSize: "12.5px", fontWeight: 600, color: "#0f172a", marginTop: "2px" }}>
+                                    <div style={{ fontSize: "var(--pma-text-sm, 12.5px)", fontWeight: 600, color: "#0f172a", marginTop: "2px" }}>
                                       {currencySymbol}{formatSummaryNum(parseMoney(inv.amount, thousandsSeparator))}
                                     </div>
-                                    <div style={{ fontSize: "10px", color: "#64748b", marginTop: "2px" }}>
+                                    <div style={{ fontSize: "var(--pma-text-2xs, 10px)", color: "#64748b", marginTop: "2px" }}>
                                       Sent: {toSheetDateFormat(inv.sendDate) || "-"}
                                       {inv.days ? <span> · Paid in {inv.days} days</span> : ""}
                                     </div>
@@ -1407,10 +1407,10 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                   <div>
                                     {isFieldLocked ? (
                                       <>
-                                        <div style={{ fontSize: "12.5px", fontWeight: 600, color: "#0f172a" }}>
+                                        <div style={{ fontSize: "var(--pma-text-sm, 12.5px)", fontWeight: 600, color: "#0f172a" }}>
                                           {currencySymbol}{formatSummaryNum(parseMoney(inv.amount, thousandsSeparator))}
                                         </div>
-                                        <div style={{ fontSize: "10px", color: "#64748b", marginTop: "2px" }}>
+                                        <div style={{ fontSize: "var(--pma-text-2xs, 10px)", color: "#64748b", marginTop: "2px" }}>
                                           Sent: {toSheetDateFormat(inv.sendDate) || "Unsent"}
                                         </div>
                                       </>
@@ -1426,12 +1426,12 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                             ...formInputStyle,
                                             width: "105px",
                                             padding: "2px 5px",
-                                            fontSize: "11px",
+                                            fontSize: "var(--pma-text-sm, 11px)",
                                             fontWeight: 600
                                           }}
                                         />
                                         <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: "4px" }}>
-                                          <label style={{ fontSize: "9.5px", color: "#64748b", fontWeight: 600, whiteSpace: "nowrap" }}>Sent:</label>
+                                          <label style={{ fontSize: "var(--pma-text-2xs, 9.5px)", color: "#64748b", fontWeight: 600, whiteSpace: "nowrap" }}>Sent:</label>
                                           <DateInput
                                             outputFormat="iso"
                                             value={inv.sendDate || ""}
@@ -1443,7 +1443,7 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                               minWidth: 0,
                                               maxWidth: "100%",
                                               padding: "2px 4px",
-                                              fontSize: "10px"
+                                              fontSize: "var(--pma-text-xs, 10px)"
                                             }}
                                           />
                                         </div>
@@ -1454,7 +1454,7 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                   {/* Right: Days to pay & projected collection */}
                                   <div style={{ display: "flex", alignItems: "center" }}>
                                     <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: "6px" }}>
-                                      <label style={{ fontSize: "10px", color: "#64748b", fontWeight: 600, whiteSpace: "nowrap" }}>
+                                      <label style={{ fontSize: "var(--pma-text-2xs, 10px)", color: "#64748b", fontWeight: 600, whiteSpace: "nowrap" }}>
                                         Days to pay:
                                       </label>
                                       <input
@@ -1468,13 +1468,13 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                           ...formInputStyle,
                                           width: "55px",
                                           padding: "2px 5px",
-                                          fontSize: "11px",
+                                          fontSize: "var(--pma-text-sm, 11px)",
                                           textAlign: "center",
                                           background: (isPaid || isAutoLocked) ? "#f8fafc" : "#ffffff",
                                         }}
                                       />
                                       {calculatePaymentDate(inv.sendDate, inv.days) && (
-                                        <span style={{ fontSize: "10px", color: "#64748b", whiteSpace: "normal" }}>
+                                        <span style={{ fontSize: "var(--pma-text-2xs, 10px)", color: "#64748b", whiteSpace: "normal" }}>
                                           Expected payment date: <strong style={{ color: "#0f172a" }}>{calculatePaymentDate(inv.sendDate, inv.days)}</strong>
                                         </span>
                                       )}
@@ -1488,7 +1488,7 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                 return (
                                   <div style={{ marginTop: "8px", paddingTop: "8px", borderTop: "1px dashed #cbd5e1", display: "flex", flexDirection: "column", gap: "6px" }}>
                                     <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-                                      <label style={{ fontSize: "10px", color: "#475569", fontWeight: 600, whiteSpace: "nowrap" }}>
+                                      <label style={{ fontSize: "var(--pma-text-2xs, 10px)", color: "#475569", fontWeight: 600, whiteSpace: "nowrap" }}>
                                         Of which recharged ({currencySymbol}):
                                       </label>
                                       <input
@@ -1501,14 +1501,14 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                           ...formInputStyle,
                                           width: "95px",
                                           padding: "2px 6px",
-                                          fontSize: "11px",
+                                          fontSize: "var(--pma-text-sm, 11px)",
                                           fontWeight: 600,
                                         }}
                                       />
                                     </div>
                                     {(ofWhichNum > 0 || Boolean(inv.costMonth)) && (
                                       <div>
-                                        <div style={{ fontSize: "10px", color: "#475569", fontWeight: 600, marginBottom: "3px" }}>Cost month</div>
+                                        <div style={{ fontSize: "var(--pma-text-2xs, 10px)", color: "#475569", fontWeight: 600, marginBottom: "3px" }}>Cost month</div>
                                         <InvoiceCostMonthControl
                                           value={inv.costMonth || ""}
                                           onChange={(nextVal) => updateInvoice(idx, "costMonth", nextVal)}
@@ -1576,12 +1576,12 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                 alignItems: "center",
                                 flexWrap: "wrap",
                                 gap: "8px",
-                                fontSize: "12px",
+                                fontSize: "var(--pma-text-sm, 12px)",
                               }}
                             >
                               <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
                                 <span style={{ fontWeight: 700, color: "#7e22ce" }}>Placeholder (auto-created on save)</span>
-                                <span style={{ color: "#64748b", fontSize: "11.5px" }}>{toSheetDateFormat(dt)}</span>
+                                <span style={{ color: "#64748b", fontSize: "var(--pma-text-xs, 11.5px)" }}>{toSheetDateFormat(dt)}</span>
                               </div>
                               <div style={{ fontWeight: 700, color: "#7e22ce", fontVariantNumeric: "tabular-nums" }}>
                                 {`${currencySymbol}${formatSummaryNum(perPeriodAmt)}`}
@@ -1604,7 +1604,7 @@ export default function PortalJobModalItemsSection({ ctx }) {
                             border: "1px dashed #cbd5e1",
                             background: "#f8fafc",
                             color: "#475569",
-                            fontSize: "12px",
+                            fontSize: "var(--pma-text-sm, 12px)",
                             fontWeight: 600,
                             cursor: "pointer",
                             marginTop: "2px",
@@ -1631,10 +1631,10 @@ export default function PortalJobModalItemsSection({ ctx }) {
                           borderRadius: "6px",
                         }}
                       >
-                        <div style={{ fontSize: "12.5px", fontWeight: "600", color: "#0f172a", marginBottom: "4px" }}>
+                        <div style={{ fontSize: "var(--pma-text-sm, 12.5px)", fontWeight: "600", color: "#0f172a", marginBottom: "4px" }}>
                           Delete invoice from this job?
                         </div>
-                        <div style={{ fontSize: "11.5px", color: "#64748b", marginBottom: "10px", lineHeight: "1.4" }}>
+                        <div style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#64748b", marginBottom: "10px", lineHeight: "1.4" }}>
                           Would you prefer to move this invoice to another job or create a new job for it instead?
                         </div>
                         <div style={{ display: "flex", gap: "6px", flexWrap: "wrap", justifyContent: "flex-end" }}>
@@ -1647,7 +1647,7 @@ export default function PortalJobModalItemsSection({ ctx }) {
                               border: "1px solid #cbd5e1",
                               borderRadius: "5px",
                               cursor: "pointer",
-                              fontSize: "12px",
+                              fontSize: "var(--pma-text-sm, 12px)",
                               color: "#334155",
                             }}
                           >
@@ -1665,7 +1665,7 @@ export default function PortalJobModalItemsSection({ ctx }) {
                               border: "1px solid #bfdbfe",
                               borderRadius: "5px",
                               cursor: "pointer",
-                              fontSize: "12px",
+                              fontSize: "var(--pma-text-sm, 12px)",
                               color: "#1d4ed8",
                               fontWeight: "500",
                             }}
@@ -1684,7 +1684,7 @@ export default function PortalJobModalItemsSection({ ctx }) {
                               border: "1px solid #cbd5e1",
                               borderRadius: "5px",
                               cursor: "pointer",
-                              fontSize: "12px",
+                              fontSize: "var(--pma-text-sm, 12px)",
                               color: "#0f172a",
                               fontWeight: "500",
                             }}
@@ -1703,7 +1703,7 @@ export default function PortalJobModalItemsSection({ ctx }) {
                               border: "1px solid #fecaca",
                               borderRadius: "5px",
                               cursor: "pointer",
-                              fontSize: "12px",
+                              fontSize: "var(--pma-text-sm, 12px)",
                               color: "#b91c1c",
                               fontWeight: "600",
                             }}
@@ -1725,13 +1725,13 @@ export default function PortalJobModalItemsSection({ ctx }) {
                         }}
                       >
                         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "8px" }}>
-                          <div style={{ fontSize: "12.5px", fontWeight: "600", color: "#0f172a" }}>
+                          <div style={{ fontSize: "var(--pma-text-sm, 12.5px)", fontWeight: "600", color: "#0f172a" }}>
                             Move invoice {movingPromptInvoice.inv.ref ? (formatInvoiceRefForDisplay(String(movingPromptInvoice.inv.ref).replace(/^#/, ""), invoiceNumberFormatting || "Full") || String(movingPromptInvoice.inv.ref).replace(/^#/, "")) : `(invoice ${movingPromptInvoice.idx + 1})`} to another job
                           </div>
                           <button
                             type="button"
                             onClick={() => setMovingPromptInvoice(null)}
-                            style={{ background: "transparent", border: "none", cursor: "pointer", fontSize: "16px", color: "#94a3b8" }}
+                            style={{ background: "transparent", border: "none", cursor: "pointer", fontSize: "var(--pma-text-lg, 16px)", color: "#94a3b8" }}
                           >
                             ×
                           </button>
@@ -1746,7 +1746,7 @@ export default function PortalJobModalItemsSection({ ctx }) {
                           style={{
                             ...formInputStyle,
                             padding: "5px 8px",
-                            fontSize: "12px",
+                            fontSize: "var(--pma-text-sm, 12px)",
                             marginBottom: "8px",
                             width: "100%",
                             boxSizing: "border-box",
@@ -1754,7 +1754,7 @@ export default function PortalJobModalItemsSection({ ctx }) {
                         />
                         <div style={{ maxHeight: "150px", overflowY: "auto", border: "1px solid #e2e8f0", borderRadius: "5px", background: "#ffffff" }}>
                           {candidateTargetJobs.length === 0 ? (
-                            <div style={{ padding: "10px", fontSize: "12px", color: "#64748b", textAlign: "center" }}>
+                            <div style={{ padding: "10px", fontSize: "var(--pma-text-sm, 12px)", color: "#64748b", textAlign: "center" }}>
                               No matching jobs found
                             </div>
                           ) : (
@@ -1769,18 +1769,18 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                   display: "flex",
                                   justifyContent: "space-between",
                                   alignItems: "center",
-                                  fontSize: "12px",
+                                  fontSize: "var(--pma-text-sm, 12px)",
                                 }}
                                 onMouseEnter={(e) => (e.currentTarget.style.background = "#f8fafc")}
                                 onMouseLeave={(e) => (e.currentTarget.style.background = "#ffffff")}
                               >
                                 <div>
                                   <div style={{ fontWeight: "600", color: "#1e293b" }}>{j.jobName}</div>
-                                  <div style={{ fontSize: "10.5px", color: "#64748b" }}>
+                                  <div style={{ fontSize: "var(--pma-text-2xs, 10.5px)", color: "#64748b" }}>
                                     {j.client}{j.projectCode ? ` · ${j.projectCode}` : ""}
                                   </div>
                                 </div>
-                                <div style={{ fontSize: "11px", fontWeight: "600", color: "#0284c7" }}>
+                                <div style={{ fontSize: "var(--pma-text-xs, 11px)", fontWeight: "600", color: "#0284c7" }}>
                                   Select
                                 </div>
                               </div>
@@ -1798,7 +1798,7 @@ export default function PortalJobModalItemsSection({ ctx }) {
                               border: "1px solid #cbd5e1",
                               borderRadius: "5px",
                               cursor: "pointer",
-                              fontSize: "12px",
+                              fontSize: "var(--pma-text-sm, 12px)",
                               color: "#334155",
                             }}
                           >
@@ -1854,13 +1854,13 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                   >
                                     <polyline points="6 9 12 15 18 9" />
                                   </svg>
-                                  <span style={{ fontSize: "12px", fontWeight: 600, color: "#0047AB" }}>
+                                  <span style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 600, color: "#0047AB" }}>
                                     Direct costs
                                   </span>
                                   {modalHasRealOrManualExps && (
                                     <span
                                       style={{
-                                        fontSize: "10.5px",
+                                        fontSize: "var(--pma-text-2xs, 10.5px)",
                                         fontWeight: 600,
                                         padding: "1px 6px",
                                         borderRadius: "8px",
@@ -1871,11 +1871,11 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                       Customised
                                     </span>
                                   )}
-                                  <span style={{ fontSize: "11.5px", color: "#64748b", fontWeight: 400 }}>
+                                  <span style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#64748b", fontWeight: 400 }}>
                                     {modalHasRealOrManualExps ? `· ${pipelineExpSummaryText}` : `· Auto-scheduled · ${pipelineExpSummaryText}`}
                                   </span>
                                 </div>
-                                <span style={{ fontSize: "11.5px", fontWeight: 500, color: "#64748b", flexShrink: 0 }}>
+                                <span style={{ fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: 500, color: "#64748b", flexShrink: 0 }}>
                                   {pipelineExpensesExpanded ? "Hide" : "Show"}
                                 </span>
                               </button>
@@ -1890,13 +1890,13 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                   marginBottom: "0.6rem",
                                 }}
                               >
-                                <h4 style={{ margin: 0, fontSize: "13.5px", fontWeight: 700, color: "#0047AB", display: "flex", alignItems: "center", gap: "8px" }}>
+                                <h4 style={{ margin: 0, fontSize: "var(--pma-text-base, 13.5px)", fontWeight: 700, color: "#0047AB", display: "flex", alignItems: "center", gap: "8px" }}>
                                   <span>Direct expenses</span>
                                   {hasAccounting && (
                                     <span
                                       title="Direct expenses are syncing with your accounting software."
                                       style={{
-                                        fontSize: "11px",
+                                        fontSize: "var(--pma-text-xs, 11px)",
                                         fontWeight: "normal",
                                         color: "#64748b",
                                         background: "#f1f5f9",
@@ -1930,7 +1930,7 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                               border: isCurActive ? "1px solid #0047AB" : "1px solid #cbd5e1",
                                               background: isCurActive ? "#eff6ff" : "#ffffff",
                                               color: isCurActive ? "#0047AB" : "#475569",
-                                              fontSize: "11px",
+                                              fontSize: "var(--pma-text-xs, 11px)",
                                               fontWeight: 600,
                                               cursor: "pointer",
                                             }}
@@ -1948,7 +1948,7 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                             width: "auto",
                                             minWidth: "125px",
                                             padding: "3px 8px",
-                                            fontSize: "11.5px",
+                                            fontSize: "var(--pma-text-sm, 11.5px)",
                                             fontWeight: 600,
                                           }}
                                         >
@@ -1972,7 +1972,7 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                         background: isPersistedEditingJob ? "#eff6ff" : "#f1f5f9",
                                         border: `1px solid ${isPersistedEditingJob ? "#bfdbfe" : "#e2e8f0"}`,
                                         color: isPersistedEditingJob ? "#1d4ed8" : "#94a3b8",
-                                        fontSize: "11px",
+                                        fontSize: "var(--pma-text-xs, 11px)",
                                         fontWeight: 700,
                                         padding: "4px 10px",
                                         borderRadius: "5px",
@@ -2000,7 +2000,7 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                         background: "#fffbeb",
                                         border: "1px solid #fde68a",
                                         color: "#92400e",
-                                        fontSize: "11.5px",
+                                        fontSize: "var(--pma-text-xs, 11.5px)",
                                         lineHeight: 1.4,
                                       }}
                                     >
@@ -2022,13 +2022,13 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                   >
                                     <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "6px" }}>
                                       <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
-                                        <span style={{ fontSize: "12.5px", fontWeight: 700, color: "#0f172a" }}>
+                                        <span style={{ fontSize: "var(--pma-text-sm, 12.5px)", fontWeight: 700, color: "#0f172a" }}>
                                           Auto-scheduled forecast
                                         </span>
                                         {hasCopiedExpDefaults && (
                                           <span
                                             style={{
-                                              fontSize: "10.5px",
+                                              fontSize: "var(--pma-text-2xs, 10.5px)",
                                               fontWeight: 600,
                                               padding: "1px 7px",
                                               borderRadius: "10px",
@@ -2040,25 +2040,25 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                           </span>
                                         )}
                                       </div>
-                                      <span style={{ fontSize: "12px", fontWeight: 600, color: "#334155" }}>
+                                      <span style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 600, color: "#334155" }}>
                                         {formatGBP(effectiveModalDirectCostsNum)}{isPipelineFixedRetainerModal ? " / month" : ""}
                                       </span>
                                     </div>
-                                    <div style={{ fontSize: "11.5px", color: "#64748b" }}>
+                                    <div style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#64748b" }}>
                                       {isPipelineFixedRetainerModal
                                         ? `Monthly on day ${effExpDay}`
                                         : `Project schedule rule: ${clientPlaceholderDefaults.expenseLogicMode}`}
                                     </div>
                                     <div style={{ display: "flex", alignItems: "center", gap: "12px", flexWrap: "wrap" }}>
                                       <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
-                                        <label style={{ fontSize: "11px", color: "#475569", fontWeight: 600 }}>
+                                        <label style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#475569", fontWeight: 600 }}>
                                           Direct cost VAT
                                         </label>
                                         <select
                                           disabled={isReadOnly}
                                           value={effExpVat}
                                           onChange={(e) => updateInheritedPlaceholderField({ directCostVat: e.target.value })}
-                                          style={{ ...formSelectStyle, width: "auto", padding: "3px 8px", fontSize: "11.5px" }}
+                                          style={{ ...formSelectStyle, width: "auto", padding: "3px 8px", fontSize: "var(--pma-text-sm, 11.5px)" }}
                                         >
                                           <option value="Yes">Yes</option>
                                           <option value="No">No</option>
@@ -2066,7 +2066,7 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                       </div>
                                       {isPipelineFixedRetainerModal && (
                                         <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
-                                          <label style={{ fontSize: "11px", color: "#475569", fontWeight: 600 }}>
+                                          <label style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#475569", fontWeight: 600 }}>
                                             Received day (1–28)
                                           </label>
                                           <input
@@ -2081,12 +2081,12 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                                 updateInheritedPlaceholderField({ expenseRecDay: Math.min(28, Math.max(1, raw)) });
                                               }
                                             }}
-                                            style={{ ...formInputStyle, width: "64px", padding: "3px 6px", fontSize: "11.5px", textAlign: "center" }}
+                                            style={{ ...formInputStyle, width: "64px", padding: "3px 6px", fontSize: "var(--pma-text-sm, 11.5px)", textAlign: "center" }}
                                           />
                                         </div>
                                       )}
                                       <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
-                                        <label style={{ fontSize: "11px", color: "#475569", fontWeight: 600 }}>
+                                        <label style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#475569", fontWeight: 600 }}>
                                           Days to pay
                                         </label>
                                         <input
@@ -2101,7 +2101,7 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                               updateInheritedPlaceholderField({ expenseDaysToPay: Math.min(365, Math.max(0, raw)) });
                                             }
                                           }}
-                                          style={{ ...formInputStyle, width: "64px", padding: "3px 6px", fontSize: "11.5px", textAlign: "center" }}
+                                          style={{ ...formInputStyle, width: "64px", padding: "3px 6px", fontSize: "var(--pma-text-sm, 11.5px)", textAlign: "center" }}
                                         />
                                       </div>
                                       {!isPipelineFixedRetainerModal && !isReadOnly && (
@@ -2115,7 +2115,7 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                             border: "1px solid #cbd5e1",
                                             background: "#ffffff",
                                             color: "#334155",
-                                            fontSize: "11px",
+                                            fontSize: "var(--pma-text-xs, 11px)",
                                             fontWeight: 600,
                                             cursor: "pointer",
                                           }}
@@ -2138,7 +2138,7 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                             border: "1px solid #cbd5e1",
                                             background: "#f8fafc",
                                             color: "#475569",
-                                            fontSize: "11px",
+                                            fontSize: "var(--pma-text-xs, 11px)",
                                             fontWeight: 600,
                                             cursor: "pointer",
                                           }}
@@ -2174,7 +2174,7 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                             gap: "5px",
                                           }}
                                         >
-                                          <div style={{ fontSize: "11px", fontWeight: 700, color: "#92400e" }}>
+                                          <div style={{ fontSize: "var(--pma-text-xs, 11px)", fontWeight: 700, color: "#92400e" }}>
                                             Custom period direct cost budgets
                                           </div>
                                           {entries.map(([key, ov]) => {
@@ -2190,7 +2190,7 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                                   alignItems: "center",
                                                   flexWrap: "wrap",
                                                   gap: "8px",
-                                                  fontSize: "11.5px",
+                                                  fontSize: "var(--pma-text-xs, 11.5px)",
                                                   color: "#78350f",
                                                 }}
                                               >
@@ -2241,7 +2241,7 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                                       border: "1px solid #fcd34d",
                                                       background: "#ffffff",
                                                       color: "#92400e",
-                                                      fontSize: "11px",
+                                                      fontSize: "var(--pma-text-xs, 11px)",
                                                       fontWeight: 600,
                                                       cursor: "pointer",
                                                     }}
@@ -2290,12 +2290,12 @@ export default function PortalJobModalItemsSection({ ctx }) {
                               {/* Header */}
                               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px" }}>
                                 <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-                                  <span style={{ fontWeight: 700, fontSize: "13px", color: "#0047AB" }}>
+                                  <span style={{ fontWeight: 700, fontSize: "var(--pma-text-base, 13px)", color: "#0047AB" }}>
                                     {exp.desc || "Expense"}
                                   </span>
                                   <span
                                     style={{
-                                      fontSize: "10px",
+                                      fontSize: "var(--pma-text-2xs, 10px)",
                                       fontWeight: 600,
                                       background: exp.isFullyPaid ? "#dcfce7" : "#eff6ff",
                                       color: exp.isFullyPaid ? "#166534" : "#1d4ed8",
@@ -2309,7 +2309,7 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                   {editingJob.isVariableRetainerSeries && compMonthLabel && (
                                     <span
                                       style={{
-                                        fontSize: "10px",
+                                        fontSize: "var(--pma-text-2xs, 10px)",
                                         fontWeight: 600,
                                         background: "#f0f9ff",
                                         color: "#0369a1",
@@ -2324,7 +2324,7 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                   {isActual && (
                                     <span
                                       title="Synced from accounting software"
-                                      style={{ display: "inline-flex", alignItems: "center", gap: "3px", fontSize: "10px", color: "#64748b" }}
+                                      style={{ display: "inline-flex", alignItems: "center", gap: "3px", fontSize: "var(--pma-text-2xs, 10px)", color: "#64748b" }}
                                     >
                                       <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="#64748b" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                                         <rect x="3" y="11" width="18" height="11" rx="2" ry="2" />
@@ -2359,7 +2359,7 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                         border: "1px solid #cbd5e1",
                                         background: "#ffffff",
                                         color: "#475569",
-                                        fontSize: "10.5px",
+                                        fontSize: "var(--pma-text-2xs, 10.5px)",
                                         fontWeight: 600,
                                         cursor: "pointer",
                                       }}
@@ -2383,7 +2383,7 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                         border: "1px solid #bfdbfe",
                                         background: "#eff6ff",
                                         color: "#0047AB",
-                                        fontSize: "10.5px",
+                                        fontSize: "var(--pma-text-2xs, 10.5px)",
                                         fontWeight: 600,
                                         cursor: "pointer",
                                         whiteSpace: "nowrap",
@@ -2435,7 +2435,7 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                       />
                                     );
                                   })()}
-                                  <div style={{ fontSize: "13px", fontWeight: 700, color: "#0f172a" }}>
+                                  <div style={{ fontSize: "var(--pma-text-base, 13px)", fontWeight: 700, color: "#0f172a" }}>
                                     Total: {currencySymbol}{formatSummaryNum(exp.totalAmount)}
                                   </div>
                                   {!isReadOnly && canManageAdvanced && (() => {
@@ -2468,7 +2468,7 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                           border: "none",
                                           color: "#94a3b8",
                                           cursor: "pointer",
-                                          fontSize: "14px",
+                                          fontSize: "var(--pma-text-md, 14px)",
                                           padding: "2px",
                                           display: "flex",
                                           alignItems: "center",
@@ -2501,16 +2501,16 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                 <div className="modal-tranche-grid" style={{ display: "grid", gridTemplateColumns: exp.paidTranches.length === 2 ? "1fr 1fr" : "repeat(auto-fit, minmax(130px, 1fr))", gap: "10px", background: "#f8fafc", padding: "8px 10px", borderRadius: "6px", border: "1px solid #e2e8f0" }}>
                                   {exp.paidTranches.map((t, tIdx) => (
                                     <div key={tIdx}>
-                                      <div style={{ display: "flex", alignItems: "center", gap: "4px", fontSize: "10px", fontWeight: 700, color: "#166534" }}>
+                                      <div style={{ display: "flex", alignItems: "center", gap: "4px", fontSize: "var(--pma-text-2xs, 10px)", fontWeight: 700, color: "#166534" }}>
                                         <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#166534" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
                                           <polyline points="20 6 9 17 4 12" />
                                         </svg>
                                         <span>Payment {tIdx + 1}</span>
                                       </div>
-                                      <div style={{ fontSize: "12.5px", fontWeight: 600, color: "#0f172a", marginTop: "2px" }}>
+                                      <div style={{ fontSize: "var(--pma-text-sm, 12.5px)", fontWeight: 600, color: "#0f172a", marginTop: "2px" }}>
                                         {currencySymbol}{formatSummaryNum(parseMoney(t.amount, thousandsSeparator))}
                                       </div>
-                                      <div style={{ fontSize: "10px", color: "#64748b", marginTop: "2px" }}>
+                                      <div style={{ fontSize: "var(--pma-text-2xs, 10px)", color: "#64748b", marginTop: "2px" }}>
                                         Date: {toSheetDateFormat(t.recDate) || "-"}
                                         {t.days ? <span> · Paid in {t.days} days</span> : ""}
                                       </div>
@@ -2521,16 +2521,16 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                 <div className="modal-tranche-grid" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "10px", background: "#f8fafc", padding: "8px 10px", borderRadius: "6px", border: "1px solid #e2e8f0" }}>
                                   {/* Paid Tranche */}
                                   <div>
-                                    <div style={{ display: "flex", alignItems: "center", gap: "4px", fontSize: "10px", fontWeight: 700, color: "#166534" }}>
+                                    <div style={{ display: "flex", alignItems: "center", gap: "4px", fontSize: "var(--pma-text-2xs, 10px)", fontWeight: 700, color: "#166534" }}>
                                       <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#166534" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
                                         <polyline points="20 6 9 17 4 12" />
                                       </svg>
                                       <span>Paid payment</span>
                                     </div>
-                                    <div style={{ fontSize: "12.5px", fontWeight: 600, color: "#0f172a", marginTop: "2px" }}>
+                                    <div style={{ fontSize: "var(--pma-text-sm, 12.5px)", fontWeight: 600, color: "#0f172a", marginTop: "2px" }}>
                                       {currencySymbol}{formatSummaryNum(exp.paidAmount)}
                                     </div>
-                                    <div style={{ fontSize: "10px", color: "#64748b", marginTop: "2px" }}>
+                                    <div style={{ fontSize: "var(--pma-text-2xs, 10px)", color: "#64748b", marginTop: "2px" }}>
                                       Date: {toSheetDateFormat(exp.paidTranches[0]?.recDate) || "-"}
                                       {exp.paidTranches[0]?.days ? (
                                         <span> · Paid in {exp.paidTranches[0].days} days</span>
@@ -2540,19 +2540,19 @@ export default function PortalJobModalItemsSection({ ctx }) {
 
                                   {/* Balance Tranche */}
                                   <div>
-                                    <div style={{ display: "flex", alignItems: "center", gap: "4px", fontSize: "10px", fontWeight: 700, color: "#b45309" }}>
+                                    <div style={{ display: "flex", alignItems: "center", gap: "4px", fontSize: "var(--pma-text-2xs, 10px)", fontWeight: 700, color: "#b45309" }}>
                                       <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#b45309" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                                         <circle cx="12" cy="12" r="10" />
                                         <polyline points="12 6 12 12 16 14" />
                                       </svg>
                                       <span>Remaining balance</span>
                                     </div>
-                                    <div style={{ fontSize: "12.5px", fontWeight: 600, color: "#b45309", marginTop: "2px" }}>
+                                    <div style={{ fontSize: "var(--pma-text-sm, 12.5px)", fontWeight: 600, color: "#b45309", marginTop: "2px" }}>
                                       {currencySymbol}{formatSummaryNum(exp.balanceAmount)}
                                     </div>
                                     {exp.balanceTranche ? (
                                       <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: "6px", marginTop: "4px" }}>
-                                        <label style={{ fontSize: "10px", color: "#64748b", fontWeight: 600, whiteSpace: "nowrap" }}>
+                                        <label style={{ fontSize: "var(--pma-text-2xs, 10px)", color: "#64748b", fontWeight: 600, whiteSpace: "nowrap" }}>
                                           Days to pay:
                                         </label>
                                         <input
@@ -2564,19 +2564,19 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                             ...formInputStyle,
                                             width: "55px",
                                             padding: "2px 5px",
-                                            fontSize: "11px",
+                                            fontSize: "var(--pma-text-sm, 11px)",
                                             textAlign: "center",
                                             background: "#ffffff",
                                           }}
                                         />
                                         {calculatePaymentDate(exp.balanceTranche.recDate, exp.balanceTranche.days) && (
-                                          <span style={{ fontSize: "10px", color: "#64748b", whiteSpace: "normal" }}>
+                                          <span style={{ fontSize: "var(--pma-text-2xs, 10px)", color: "#64748b", whiteSpace: "normal" }}>
                                             Expected payment date: <strong style={{ color: "#0f172a" }}>{calculatePaymentDate(exp.balanceTranche.recDate, exp.balanceTranche.days)}</strong>
                                           </span>
                                         )}
                                       </div>
                                     ) : (
-                                      <div style={{ fontSize: "10px", color: "#64748b", marginTop: "2px" }}>Fully paid</div>
+                                      <div style={{ fontSize: "var(--pma-text-2xs, 10px)", color: "#64748b", marginTop: "2px" }}>Fully paid</div>
                                     )}
                                   </div>
                                 </div>
@@ -2652,7 +2652,7 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                         maxWidth: "100%",
                                         minWidth: 0,
                                         padding: "2px 6px",
-                                        fontSize: "12px",
+                                        fontSize: "var(--pma-text-sm, 12px)",
                                         fontWeight: 600,
                                         color: "#0047AB",
                                         ...(isFieldLocked ? { background: "#f8fafc", color: "#64748b", cursor: "not-allowed", borderColor: "#e2e8f0" } : {})
@@ -2660,7 +2660,7 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                     />
                                   </div>
                                 ) : isFieldLocked && exp.desc ? (
-                                  <span style={{ fontSize: "14px", fontWeight: 700, color: "#0047AB" }}>
+                                  <span style={{ fontSize: "var(--pma-text-md, 14px)", fontWeight: 700, color: "#0047AB" }}>
                                     {exp.desc}
                                   </span>
                                 ) : (
@@ -2677,7 +2677,7 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                       maxWidth: "100%",
                                       minWidth: 0,
                                       padding: "2px 6px",
-                                      fontSize: "12px",
+                                      fontSize: "var(--pma-text-sm, 12px)",
                                       fontWeight: 600,
                                       color: "#0047AB",
                                       ...(isFieldLocked ? { background: "#f8fafc", color: "#64748b", cursor: "not-allowed", borderColor: "#e2e8f0" } : {})
@@ -2690,7 +2690,7 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                   isFieldLocked ? (
                                     <span
                                       style={{
-                                        fontSize: "11px",
+                                        fontSize: "var(--pma-text-xs, 11px)",
                                         padding: "2px 8px",
                                         borderRadius: "12px",
                                         fontWeight: 600,
@@ -2706,7 +2706,7 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                       disabled={isReadOnly}
                                       title={fieldLockTitle}
                                       style={{
-                                        fontSize: "11px",
+                                        fontSize: "var(--pma-text-sm, 11px)",
                                         fontWeight: 600,
                                         padding: "2px 8px",
                                         borderRadius: "12px",
@@ -2729,7 +2729,7 @@ export default function PortalJobModalItemsSection({ ctx }) {
 
                                 {/* VAT Selector / Pill */}
                                 {isFieldLocked ? (
-                                  <span style={{ fontSize: "10px", color: "#64748b", background: "#f1f5f9", padding: "1px 6px", borderRadius: "4px", border: "1px solid #e2e8f0" }}>
+                                  <span style={{ fontSize: "var(--pma-text-2xs, 10px)", color: "#64748b", background: "#f1f5f9", padding: "1px 6px", borderRadius: "4px", border: "1px solid #e2e8f0" }}>
                                     VAT: {exp.vat || "Yes"}
                                   </span>
                                 ) : (
@@ -2739,7 +2739,7 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                     disabled={isReadOnly}
                                     title={fieldLockTitle || (isActual ? "VAT treatment is determined upstream in your accounting software." : undefined)}
                                     style={{
-                                      fontSize: "10px",
+                                      fontSize: "var(--pma-text-xs, 10px)",
                                       padding: "2px 6px",
                                       borderRadius: "4px",
                                       border: "1px solid #cbd5e1",
@@ -2756,7 +2756,7 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                 {hasAccounting && isActual && (
                                   <span
                                     title="Synced from accounting software"
-                                    style={{ display: "inline-flex", alignItems: "center", gap: "3px", fontSize: "10px", color: "#64748b" }}
+                                    style={{ display: "inline-flex", alignItems: "center", gap: "3px", fontSize: "var(--pma-text-2xs, 10px)", color: "#64748b" }}
                                   >
                                     <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="#64748b" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                                       <rect x="3" y="11" width="18" height="11" rx="2" ry="2" />
@@ -2792,7 +2792,7 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                       border: "1px solid #cbd5e1",
                                       background: "#ffffff",
                                       color: "#475569",
-                                      fontSize: "10.5px",
+                                      fontSize: "var(--pma-text-2xs, 10.5px)",
                                       fontWeight: 600,
                                       cursor: "pointer",
                                     }}
@@ -2816,7 +2816,7 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                       border: "1px solid #bfdbfe",
                                       background: "#eff6ff",
                                       color: "#0047AB",
-                                      fontSize: "10.5px",
+                                      fontSize: "var(--pma-text-2xs, 10.5px)",
                                       fontWeight: 600,
                                       cursor: "pointer",
                                       whiteSpace: "nowrap",
@@ -2846,7 +2846,7 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                       });
                                     }}
                                     style={{
-                                      fontSize: "10.5px",
+                                      fontSize: "var(--pma-text-xs, 10.5px)",
                                       fontWeight: 600,
                                       padding: "2px 6px",
                                       borderRadius: "6px",
@@ -2906,7 +2906,7 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                     />
                                   );
                                 })()}
-                                <div style={{ fontSize: "13px", fontWeight: 700, color: "#0f172a" }}>
+                                <div style={{ fontSize: "var(--pma-text-base, 13px)", fontWeight: 700, color: "#0f172a" }}>
                                   Total: {currencySymbol}{formatSummaryNum(parseMoney(exp.amount, thousandsSeparator))}
                                 </div>
                                 {!isReadOnly && (!isActual || canManageAdvanced) && (
@@ -2926,7 +2926,7 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                       border: "none",
                                       color: "#94a3b8",
                                       cursor: "pointer",
-                                      fontSize: "14px",
+                                      fontSize: "var(--pma-text-md, 14px)",
                                       padding: "2px",
                                       display: "flex",
                                       alignItems: "center",
@@ -2960,16 +2960,16 @@ export default function PortalJobModalItemsSection({ ctx }) {
                               {isPaid ? (
                                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px" }}>
                                   <div>
-                                    <div style={{ display: "flex", alignItems: "center", gap: "4px", fontSize: "10px", fontWeight: 700, color: "#166534" }}>
+                                    <div style={{ display: "flex", alignItems: "center", gap: "4px", fontSize: "var(--pma-text-2xs, 10px)", fontWeight: 700, color: "#166534" }}>
                                       <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#166534" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
                                         <polyline points="20 6 9 17 4 12" />
                                       </svg>
                                       <span>Payment settled</span>
                                     </div>
-                                    <div style={{ fontSize: "12.5px", fontWeight: 600, color: "#0f172a", marginTop: "2px" }}>
+                                    <div style={{ fontSize: "var(--pma-text-sm, 12.5px)", fontWeight: 600, color: "#0f172a", marginTop: "2px" }}>
                                       {currencySymbol}{formatSummaryNum(parseMoney(exp.amount, thousandsSeparator))}
                                     </div>
-                                    <div style={{ fontSize: "10px", color: "#64748b", marginTop: "2px" }}>
+                                    <div style={{ fontSize: "var(--pma-text-2xs, 10px)", color: "#64748b", marginTop: "2px" }}>
                                       Received date: {toSheetDateFormat(exp.recDate) || "-"}
                                       {exp.days ? <span> · Paid in {exp.days} days</span> : ""}
                                     </div>
@@ -2981,10 +2981,10 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                   <div>
                                     {isFieldLocked ? (
                                       <>
-                                        <div style={{ fontSize: "12.5px", fontWeight: 600, color: "#0f172a" }}>
+                                        <div style={{ fontSize: "var(--pma-text-sm, 12.5px)", fontWeight: 600, color: "#0f172a" }}>
                                           {currencySymbol}{formatSummaryNum(parseMoney(exp.amount, thousandsSeparator))}
                                         </div>
-                                        <div style={{ fontSize: "10px", color: "#64748b", marginTop: "2px" }}>
+                                        <div style={{ fontSize: "var(--pma-text-2xs, 10px)", color: "#64748b", marginTop: "2px" }}>
                                           Received date: {toSheetDateFormat(exp.recDate) || "Unset"}
                                         </div>
                                       </>
@@ -3000,12 +3000,12 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                             ...formInputStyle,
                                             width: "105px",
                                             padding: "2px 5px",
-                                            fontSize: "11px",
+                                            fontSize: "var(--pma-text-sm, 11px)",
                                             fontWeight: 600
                                           }}
                                         />
                                         <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: "4px" }}>
-                                          <label style={{ fontSize: "9.5px", color: "#64748b", fontWeight: 600, whiteSpace: "nowrap" }}>Received date:</label>
+                                          <label style={{ fontSize: "var(--pma-text-2xs, 9.5px)", color: "#64748b", fontWeight: 600, whiteSpace: "nowrap" }}>Received date:</label>
                                           <DateInput
                                             outputFormat="iso"
                                             value={exp.recDate || ""}
@@ -3017,7 +3017,7 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                               minWidth: 0,
                                               maxWidth: "100%",
                                               padding: "2px 4px",
-                                              fontSize: "10px"
+                                              fontSize: "var(--pma-text-xs, 10px)"
                                             }}
                                           />
                                         </div>
@@ -3028,7 +3028,7 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                   {/* Right: Payment timing */}
                                   <div style={{ display: "flex", alignItems: "center" }}>
                                     <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: "6px" }}>
-                                      <label style={{ fontSize: "10px", color: "#64748b", fontWeight: 600, whiteSpace: "nowrap" }}>
+                                      <label style={{ fontSize: "var(--pma-text-2xs, 10px)", color: "#64748b", fontWeight: 600, whiteSpace: "nowrap" }}>
                                         Days to pay:
                                       </label>
                                       <input
@@ -3042,13 +3042,13 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                           ...formInputStyle,
                                           width: "55px",
                                           padding: "2px 5px",
-                                          fontSize: "11px",
+                                          fontSize: "var(--pma-text-sm, 11px)",
                                           textAlign: "center",
                                           background: (isPaid || isAutoLocked) ? "#f8fafc" : "#ffffff",
                                         }}
                                       />
                                       {calculatePaymentDate(exp.recDate, exp.days) && (
-                                        <span style={{ fontSize: "10px", color: "#64748b", whiteSpace: "normal" }}>
+                                        <span style={{ fontSize: "var(--pma-text-2xs, 10px)", color: "#64748b", whiteSpace: "normal" }}>
                                           Expected payment date: <strong style={{ color: "#0f172a" }}>{calculatePaymentDate(exp.recDate, exp.days)}</strong>
                                         </span>
                                       )}
@@ -3075,7 +3075,7 @@ export default function PortalJobModalItemsSection({ ctx }) {
                             border: "1px dashed #cbd5e1",
                             background: "#f8fafc",
                             color: "#475569",
-                            fontSize: "12px",
+                            fontSize: "var(--pma-text-sm, 12px)",
                             fontWeight: 600,
                             cursor: "pointer",
                             marginTop: "2px",
@@ -3100,10 +3100,10 @@ export default function PortalJobModalItemsSection({ ctx }) {
                           borderRadius: "6px",
                         }}
                       >
-                        <div style={{ fontSize: "12.5px", fontWeight: "600", color: "#0f172a", marginBottom: "4px" }}>
+                        <div style={{ fontSize: "var(--pma-text-sm, 12.5px)", fontWeight: "600", color: "#0f172a", marginBottom: "4px" }}>
                           Remove direct cost from this job?
                         </div>
-                        <div style={{ fontSize: "11.5px", color: "#64748b", marginBottom: "10px", lineHeight: "1.4" }}>
+                        <div style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#64748b", marginBottom: "10px", lineHeight: "1.4" }}>
                           Would you like to move this direct cost to another job or remove it from this job?
                         </div>
                         <div style={{ display: "flex", gap: "6px", flexWrap: "wrap", justifyContent: "flex-end" }}>
@@ -3117,7 +3117,7 @@ export default function PortalJobModalItemsSection({ ctx }) {
                               border: "1px solid #cbd5e1",
                               borderRadius: "5px",
                               cursor: "pointer",
-                              fontSize: "12px",
+                              fontSize: "var(--pma-text-sm, 12px)",
                               color: "#334155",
                             }}
                           >
@@ -3136,7 +3136,7 @@ export default function PortalJobModalItemsSection({ ctx }) {
                               border: "1px solid #bfdbfe",
                               borderRadius: "5px",
                               cursor: "pointer",
-                              fontSize: "12px",
+                              fontSize: "var(--pma-text-sm, 12px)",
                               color: "#1d4ed8",
                               fontWeight: "500",
                             }}
@@ -3153,7 +3153,7 @@ export default function PortalJobModalItemsSection({ ctx }) {
                               border: "1px solid #fecaca",
                               borderRadius: "5px",
                               cursor: isMovingExpense ? "wait" : "pointer",
-                              fontSize: "12px",
+                              fontSize: "var(--pma-text-sm, 12px)",
                               color: "#b91c1c",
                               fontWeight: "600",
                             }}
@@ -3175,13 +3175,13 @@ export default function PortalJobModalItemsSection({ ctx }) {
                         }}
                       >
                         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "8px" }}>
-                          <div style={{ fontSize: "12.5px", fontWeight: "600", color: "#0f172a" }}>
+                          <div style={{ fontSize: "var(--pma-text-sm, 12.5px)", fontWeight: "600", color: "#0f172a" }}>
                             Move {movingPromptExpense.exp.desc || movingPromptExpense.exp.appId || `direct cost ${movingPromptExpense.idx + 1}`} to another job
                           </div>
                           <button
                             type="button"
                             onClick={() => setMovingPromptExpense(null)}
-                            style={{ background: "transparent", border: "none", cursor: "pointer", fontSize: "16px", color: "#94a3b8" }}
+                            style={{ background: "transparent", border: "none", cursor: "pointer", fontSize: "var(--pma-text-lg, 16px)", color: "#94a3b8" }}
                           >
                             ×
                           </button>
@@ -3196,7 +3196,7 @@ export default function PortalJobModalItemsSection({ ctx }) {
                           style={{
                             ...formInputStyle,
                             padding: "5px 8px",
-                            fontSize: "12px",
+                            fontSize: "var(--pma-text-sm, 12px)",
                             marginBottom: "8px",
                             width: "100%",
                             boxSizing: "border-box",
@@ -3204,7 +3204,7 @@ export default function PortalJobModalItemsSection({ ctx }) {
                         />
                         <div style={{ maxHeight: "150px", overflowY: "auto", border: "1px solid #e2e8f0", borderRadius: "5px", background: "#ffffff" }}>
                           {candidateTargetJobs.length === 0 ? (
-                            <div style={{ padding: "10px", fontSize: "12px", color: "#64748b", textAlign: "center" }}>
+                            <div style={{ padding: "10px", fontSize: "var(--pma-text-sm, 12px)", color: "#64748b", textAlign: "center" }}>
                               No matching jobs found
                             </div>
                           ) : (
@@ -3219,18 +3219,18 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                   display: "flex",
                                   justifyContent: "space-between",
                                   alignItems: "center",
-                                  fontSize: "12px",
+                                  fontSize: "var(--pma-text-sm, 12px)",
                                 }}
                                 onMouseEnter={(e) => (e.currentTarget.style.background = "#f8fafc")}
                                 onMouseLeave={(e) => (e.currentTarget.style.background = "#ffffff")}
                               >
                                 <div>
                                   <div style={{ fontWeight: "600", color: "#1e293b" }}>{j.jobName}</div>
-                                  <div style={{ fontSize: "10.5px", color: "#64748b" }}>
+                                  <div style={{ fontSize: "var(--pma-text-2xs, 10.5px)", color: "#64748b" }}>
                                     {j.client}{j.projectCode ? ` · ${j.projectCode}` : ""}
                                   </div>
                                 </div>
-                                <div style={{ fontSize: "11px", fontWeight: "600", color: "#0284c7" }}>
+                                <div style={{ fontSize: "var(--pma-text-xs, 11px)", fontWeight: "600", color: "#0284c7" }}>
                                   Select
                                 </div>
                               </div>
@@ -3248,7 +3248,7 @@ export default function PortalJobModalItemsSection({ ctx }) {
                               border: "1px solid #cbd5e1",
                               borderRadius: "5px",
                               cursor: "pointer",
-                              fontSize: "12px",
+                              fontSize: "var(--pma-text-sm, 12px)",
                               color: "#334155",
                             }}
                           >

@@ -74,11 +74,11 @@ export default function ClosedMonthDateChangeModal({
         >
           <h3
             id="closed-month-date-change-title"
-            style={{ margin: 0, fontSize: "15px", fontWeight: 700, color: "#0f172a" }}
+            style={{ margin: 0, fontSize: "var(--pma-text-lg, 15px)", fontWeight: 700, color: "#0f172a" }}
           >
             Closed-month date change
           </h3>
-          <p style={{ margin: "6px 0 0", fontSize: "12.5px", lineHeight: 1.45, color: "#475569" }}>
+          <p style={{ margin: "6px 0 0", fontSize: "var(--pma-text-sm, 12.5px)", lineHeight: 1.45, color: "#475569" }}>
             Changing dates from <strong>{impact.prevStartDate} – {impact.prevEndDate}</strong> to{" "}
             <strong>{impact.nextStartDate} – {impact.nextEndDate}</strong> affects reconciled months up to{" "}
             <strong>{impact.reconciledThroughLabel || impact.reconciledThroughYm}</strong>. Choose how revenue
@@ -94,7 +94,7 @@ export default function ClosedMonthDateChangeModal({
                 borderRadius: "6px",
                 background: "#f8fafc",
                 padding: "10px 12px",
-                fontSize: "12px",
+                fontSize: "var(--pma-text-sm, 12px)",
               }}
             >
               <div style={{ fontWeight: 600, color: "#334155", marginBottom: "6px" }}>
@@ -145,12 +145,12 @@ export default function ClosedMonthDateChangeModal({
             />
             <div style={{ flex: 1 }}>
               <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-                <span style={{ fontSize: "13px", fontWeight: 700, color: "#0f172a" }}>
+                <span style={{ fontSize: "var(--pma-text-base, 13px)", fontWeight: 700, color: "#0f172a" }}>
                   Spread evenly across all months (including closed)
                 </span>
                 <span
                   style={{
-                    fontSize: "10.5px",
+                    fontSize: "var(--pma-text-2xs, 10.5px)",
                     fontWeight: 700,
                     color: "#1d4ed8",
                     background: "#dbeafe",
@@ -161,7 +161,7 @@ export default function ClosedMonthDateChangeModal({
                   Default
                 </span>
               </div>
-              <div style={{ marginTop: "4px", fontSize: "12px", lineHeight: 1.45, color: "#475569" }}>
+              <div style={{ marginTop: "4px", fontSize: "var(--pma-text-sm, 12px)", lineHeight: 1.45, color: "#475569" }}>
                 Spreads {formatMoney(impact.totalRevenue, currencySymbol)} revenue
                 {Number(impact.totalDirectCosts) > 0
                   ? ` and ${formatMoney(impact.totalDirectCosts, currencySymbol)} direct costs`
@@ -201,11 +201,11 @@ export default function ClosedMonthDateChangeModal({
               style={{ marginTop: "2px" }}
             />
             <div style={{ flex: 1 }}>
-              <div style={{ fontSize: "13px", fontWeight: 700, color: "#0f172a" }}>
+              <div style={{ fontSize: "var(--pma-text-base, 13px)", fontWeight: 700, color: "#0f172a" }}>
                 Lock closed months and spread remainder evenly across remaining months
               </div>
               {canLockClosed ? (
-                <div style={{ marginTop: "4px", fontSize: "12px", lineHeight: 1.45, color: "#475569" }}>
+                <div style={{ marginTop: "4px", fontSize: "var(--pma-text-sm, 12px)", lineHeight: 1.45, color: "#475569" }}>
                   Keeps closed months up to {impact.reconciledThroughLabel || impact.reconciledThroughYm} locked at{" "}
                   {formatMoney(lockClosed.closedPinnedRevenueSum, currencySymbol)} and spreads the remaining{" "}
                   {formatMoney(lockClosed.openRemainingRevenue, currencySymbol)} evenly across{" "}
@@ -213,7 +213,7 @@ export default function ClosedMonthDateChangeModal({
                   {formatMoney(lockClosed.openMonthlyRevenue, currencySymbol)}/month).
                 </div>
               ) : (
-                <div style={{ marginTop: "4px", fontSize: "12px", lineHeight: 1.45, color: "#b45309" }}>
+                <div style={{ marginTop: "4px", fontSize: "var(--pma-text-sm, 12px)", lineHeight: 1.45, color: "#b45309" }}>
                   {lockClosed.disabledReason ||
                     "All months in the new date range are already closed, so no open months remain to spread the difference across."}
                 </div>
@@ -242,7 +242,7 @@ export default function ClosedMonthDateChangeModal({
               border: "1px solid #cbd5e1",
               background: "#ffffff",
               color: "#334155",
-              fontSize: "12.5px",
+              fontSize: "var(--pma-text-sm, 12.5px)",
               fontWeight: 600,
               cursor: isSaving ? "not-allowed" : "pointer",
             }}
@@ -259,7 +259,7 @@ export default function ClosedMonthDateChangeModal({
               border: "none",
               background: "#0047AB",
               color: "#ffffff",
-              fontSize: "12.5px",
+              fontSize: "var(--pma-text-sm, 12.5px)",
               fontWeight: 600,
               cursor: isSaving ? "not-allowed" : "pointer",
               opacity: isSaving ? 0.7 : 1,

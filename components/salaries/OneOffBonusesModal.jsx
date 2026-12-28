@@ -1012,10 +1012,10 @@ export default function OneOffBonusesModal({
           }}
         >
           <div>
-            <h2 style={{ margin: 0, fontSize: "17px", fontWeight: 700, color: "#0f172a" }}>
+            <h2 style={{ margin: 0, fontSize: "var(--pma-text-xl, 17px)", fontWeight: 700, color: "#0f172a" }}>
               One-off bonuses — {selectedClient?.clientName || "Client"}
             </h2>
-            <div style={{ fontSize: "12px", color: "#64748b", marginTop: "2px" }}>
+            <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748b", marginTop: "2px" }}>
               Added directly to employee forecast pay for the selected month (pensionable, separate from profit share).
             </div>
           </div>
@@ -1034,7 +1034,7 @@ export default function OneOffBonusesModal({
                   border: "none",
                   background: activeTab === "add" ? "#ffffff" : "transparent",
                   color: activeTab === "add" ? "#0f172a" : "#475569",
-                  fontSize: "12.5px",
+                  fontSize: "var(--pma-text-sm, 12.5px)",
                   fontWeight: 600,
                   cursor: "pointer",
                   boxShadow: activeTab === "add" ? "0 1px 2px rgba(0,0,0,0.08)" : "none",
@@ -1055,7 +1055,7 @@ export default function OneOffBonusesModal({
                   border: "none",
                   background: activeTab === "existing" ? "#ffffff" : "transparent",
                   color: activeTab === "existing" ? "#0f172a" : "#475569",
-                  fontSize: "12.5px",
+                  fontSize: "var(--pma-text-sm, 12.5px)",
                   fontWeight: 600,
                   cursor: "pointer",
                   display: "inline-flex",
@@ -1072,7 +1072,7 @@ export default function OneOffBonusesModal({
                       color: "#ffffff",
                       borderRadius: "999px",
                       padding: "0 6px",
-                      fontSize: "11px",
+                      fontSize: "var(--pma-text-xs, 11px)",
                       fontWeight: 700,
                     }}
                   >
@@ -1093,7 +1093,7 @@ export default function OneOffBonusesModal({
                   border: "none",
                   background: activeTab === "pull_budget" ? "#ffffff" : "transparent",
                   color: activeTab === "pull_budget" ? "#0f172a" : "#475569",
-                  fontSize: "12.5px",
+                  fontSize: "var(--pma-text-sm, 12.5px)",
                   fontWeight: 600,
                   cursor: "pointer",
                   boxShadow: activeTab === "pull_budget" ? "0 1px 2px rgba(0,0,0,0.08)" : "none",
@@ -1110,7 +1110,7 @@ export default function OneOffBonusesModal({
               style={{
                 background: "none",
                 border: "none",
-                fontSize: "18px",
+                fontSize: "var(--pma-text-xl, 18px)",
                 color: "#64748b",
                 cursor: saving || extracting ? "not-allowed" : "pointer",
                 padding: "4px 6px",
@@ -1133,7 +1133,7 @@ export default function OneOffBonusesModal({
                 background: "#fffbeb",
                 border: "1px solid #fde68a",
                 color: "#92400e",
-                fontSize: "12.5px",
+                fontSize: "var(--pma-text-sm, 12.5px)",
               }}
             >
               Database migration 0052 has not been applied yet. You can preview parsing and calculations, and saving will become active once migration 0052 is executed.
@@ -1149,7 +1149,7 @@ export default function OneOffBonusesModal({
                 background: "#fef2f2",
                 border: "1px solid #fecaca",
                 color: "#991b1b",
-                fontSize: "12.5px",
+                fontSize: "var(--pma-text-sm, 12.5px)",
               }}
             >
               {errorMsg}
@@ -1165,7 +1165,7 @@ export default function OneOffBonusesModal({
                 background: "#ecfdf5",
                 border: "1px solid #a7f3d0",
                 color: "#065f46",
-                fontSize: "12.5px",
+                fontSize: "var(--pma-text-sm, 12.5px)",
               }}
             >
               {infoMsg}
@@ -1185,7 +1185,7 @@ export default function OneOffBonusesModal({
                 }}
               >
                 <div>
-                  <label style={{ display: "block", fontSize: "12px", fontWeight: 600, color: "#475569", marginBottom: "4px" }}>
+                  <label style={{ display: "block", fontSize: "var(--pma-text-sm, 12px)", fontWeight: 600, color: "#475569", marginBottom: "4px" }}>
                     Pay month
                   </label>
                   <select
@@ -1197,7 +1197,7 @@ export default function OneOffBonusesModal({
                       padding: "8px 10px",
                       borderRadius: "6px",
                       border: "1px solid #cbd5e1",
-                      fontSize: "13px",
+                      fontSize: "var(--pma-text-input, 13px)",
                       fontWeight: 600,
                       color: "#0f172a",
                       background: "#ffffff",
@@ -1212,7 +1212,7 @@ export default function OneOffBonusesModal({
                 </div>
 
                 <div>
-                  <label style={{ display: "block", fontSize: "12px", fontWeight: 600, color: "#475569", marginBottom: "4px" }}>
+                  <label style={{ display: "block", fontSize: "var(--pma-text-sm, 12px)", fontWeight: 600, color: "#475569", marginBottom: "4px" }}>
                     Bonus label (optional)
                   </label>
                   <input
@@ -1226,7 +1226,7 @@ export default function OneOffBonusesModal({
                       padding: "8px 10px",
                       borderRadius: "6px",
                       border: "1px solid #cbd5e1",
-                      fontSize: "13px",
+                      fontSize: "var(--pma-text-input, 13px)",
                       color: "#0f172a",
                       boxSizing: "border-box",
                     }}
@@ -1243,7 +1243,7 @@ export default function OneOffBonusesModal({
                       border: "none",
                       background: inputMode === "import" ? "#0047AB" : "transparent",
                       color: inputMode === "import" ? "#ffffff" : "#475569",
-                      fontSize: "12.5px",
+                      fontSize: "var(--pma-text-sm, 12.5px)",
                       fontWeight: 600,
                       cursor: "pointer",
                     }}
@@ -1259,7 +1259,7 @@ export default function OneOffBonusesModal({
                       border: "none",
                       background: inputMode === "manual" ? "#0047AB" : "transparent",
                       color: inputMode === "manual" ? "#ffffff" : "#475569",
-                      fontSize: "12.5px",
+                      fontSize: "var(--pma-text-sm, 12.5px)",
                       fontWeight: 600,
                       cursor: "pointer",
                     }}
@@ -1278,7 +1278,7 @@ export default function OneOffBonusesModal({
                     background: "#fffbeb",
                     border: "1px solid #fde68a",
                     color: "#92400e",
-                    fontSize: "12px",
+                    fontSize: "var(--pma-text-sm, 12px)",
                   }}
                 >
                   Actual payroll is already recorded for {selectedMonthMeta.label}. Employees with actuals in this month will be locked and skipped.
@@ -1286,7 +1286,7 @@ export default function OneOffBonusesModal({
               )}
 
               {loadingList && !previewContext ? (
-                <div style={{ padding: "40px", textAlign: "center", color: "#64748b", fontSize: "13px" }}>
+                <div style={{ padding: "40px", textAlign: "center", color: "#64748b", fontSize: "var(--pma-text-base, 13px)" }}>
                   <Spinner size={18} color="#0047AB" /> Loading employee roster...
                 </div>
               ) : inputMode === "import" ? (
@@ -1311,7 +1311,7 @@ export default function OneOffBonusesModal({
                           padding: "10px 12px",
                           borderRadius: "8px",
                           border: "1px solid #cbd5e1",
-                          fontSize: "12.5px",
+                          fontSize: "var(--pma-text-sm, 12.5px)",
                           fontFamily: "inherit",
                           color: "#0f172a",
                           resize: "vertical",
@@ -1319,7 +1319,7 @@ export default function OneOffBonusesModal({
                         }}
                       />
                       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: "6px", gap: "8px", flexWrap: "wrap" }}>
-                        <span style={{ fontSize: "11.5px", color: "#64748b" }}>
+                        <span style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#64748b" }}>
                           Tables parse instantly. Screenshots, PDFs, and unstructured email text use AI extraction.
                         </span>
                         {pasteText.trim() && !tableMeta?.isTabular && (
@@ -1333,7 +1333,7 @@ export default function OneOffBonusesModal({
                               border: "1px solid #4338ca",
                               background: "#eef2ff",
                               color: "#312e81",
-                              fontSize: "12px",
+                              fontSize: "var(--pma-text-sm, 12px)",
                               fontWeight: 600,
                               cursor: extracting ? "not-allowed" : "pointer",
                               display: "inline-flex",
@@ -1387,7 +1387,7 @@ export default function OneOffBonusesModal({
                         }}
                       />
                       {extracting ? (
-                        <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: "6px", color: "#0047AB", fontSize: "12.5px", fontWeight: 600 }}>
+                        <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: "6px", color: "#0047AB", fontSize: "var(--pma-text-sm, 12.5px)", fontWeight: 600 }}>
                           <Spinner size={18} color="#0047AB" />
                           <span>Extracting employee bonuses...</span>
                         </div>
@@ -1399,18 +1399,18 @@ export default function OneOffBonusesModal({
                             alt="Uploaded bonus source"
                             style={{ maxHeight: "72px", maxWidth: "100%", borderRadius: "4px", border: "1px solid #cbd5e1" }}
                           />
-                          <span style={{ fontSize: "11px", color: "#475569" }}>Click or drop another image/file</span>
+                          <span style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#475569" }}>Click or drop another image/file</span>
                         </div>
                       ) : (
                         <>
-                          <div style={{ fontSize: "12.5px", fontWeight: 600, color: "#1e293b" }}>
+                          <div style={{ fontSize: "var(--pma-text-sm, 12.5px)", fontWeight: 600, color: "#1e293b" }}>
                             Drop file or click to browse
                           </div>
-                          <div style={{ fontSize: "11px", color: "#64748b", marginTop: "4px" }}>
+                          <div style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b", marginTop: "4px" }}>
                             Screenshot (PNG/JPG), PDF, CSV, or Excel
                           </div>
                           {workbookFileName && (
-                            <div style={{ fontSize: "11px", color: "#0047AB", marginTop: "4px", fontWeight: 600 }}>
+                            <div style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#0047AB", marginTop: "4px", fontWeight: 600 }}>
                               {workbookFileName}
                             </div>
                           )}
@@ -1432,7 +1432,7 @@ export default function OneOffBonusesModal({
                         background: "#f8fafc",
                         border: "1px solid #e2e8f0",
                         borderRadius: "8px",
-                        fontSize: "12px",
+                        fontSize: "var(--pma-text-sm, 12px)",
                       }}
                     >
                       {workbookSheets.length > 1 && (
@@ -1441,7 +1441,7 @@ export default function OneOffBonusesModal({
                           <select
                             value={selectedWorkbookSheet}
                             onChange={(e) => handleWorkbookSheetChange(e.target.value)}
-                            style={{ padding: "4px 8px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "12px" }}
+                            style={{ padding: "4px 8px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-sm, 12px)" }}
                           >
                             {workbookSheets.map((s) => (
                               <option key={s} value={s}>
@@ -1457,7 +1457,7 @@ export default function OneOffBonusesModal({
                           <select
                             value={tableMeta?.selectedAmountColIdx ?? ""}
                             onChange={(e) => handleAmountColumnSwitch(e.target.value)}
-                            style={{ padding: "4px 8px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "12px" }}
+                            style={{ padding: "4px 8px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-sm, 12px)" }}
                           >
                             {numericColumns.map((c) => (
                               <option key={c.colIdx} value={c.colIdx}>
@@ -1483,15 +1483,15 @@ export default function OneOffBonusesModal({
                           alignItems: "center",
                         }}
                       >
-                        <span style={{ fontSize: "12.5px", fontWeight: 700, color: "#0f172a" }}>
+                        <span style={{ fontSize: "var(--pma-text-sm, 12.5px)", fontWeight: 700, color: "#0f172a" }}>
                           Review &amp; confirm ({reviewRows.length} extracted)
                         </span>
-                        <span style={{ fontSize: "11.5px", color: "#64748b" }}>
+                        <span style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#64748b" }}>
                           Zero amounts are skipped automatically. Employer cost includes ER NI and ER pension.
                         </span>
                       </div>
                       <div onFocusCapture={(e) => scrollFieldIntoViewOnMobile(e.target, e.currentTarget)} style={{ overflowX: "auto", maxHeight: "340px", overflowY: "auto" }}>
-                        <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12px" }}>
+                        <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "var(--pma-text-xs, 12px)" }}>
                           <thead>
                             <tr style={{ background: "#f1f5f9", borderBottom: "1px solid #cbd5e1", textAlign: "left" }}>
                               <th style={{ padding: "7px 8px", width: "32px", textAlign: "center" }}>Include</th>
@@ -1536,7 +1536,7 @@ export default function OneOffBonusesModal({
                                         padding: "4px 6px",
                                         borderRadius: "5px",
                                         border: `1px solid ${needsMatch ? "#f59e0b" : "#cbd5e1"}`,
-                                        fontSize: "12px",
+                                        fontSize: "var(--pma-text-sm, 12px)",
                                         background: "#ffffff",
                                       }}
                                     >
@@ -1549,7 +1549,7 @@ export default function OneOffBonusesModal({
                                       ))}
                                     </select>
                                     {row.manuallyMatched && row.rawName && row.matchedEmployeeId && (
-                                      <label style={{ display: "inline-flex", alignItems: "center", gap: "4px", marginTop: "3px", fontSize: "11px", color: "#475569", cursor: "pointer" }}>
+                                      <label style={{ display: "inline-flex", alignItems: "center", gap: "4px", marginTop: "3px", fontSize: "var(--pma-text-xs, 11px)", color: "#475569", cursor: "pointer" }}>
                                         <input
                                           type="checkbox"
                                           checked={Boolean(row.rememberAlias)}
@@ -1573,7 +1573,7 @@ export default function OneOffBonusesModal({
                                         padding: "4px 6px",
                                         borderRadius: "5px",
                                         border: "1px solid #cbd5e1",
-                                        fontSize: "12px",
+                                        fontSize: "var(--pma-text-sm, 12px)",
                                         fontWeight: 600,
                                       }}
                                     />
@@ -1590,7 +1590,7 @@ export default function OneOffBonusesModal({
                                         padding: "4px 6px",
                                         borderRadius: "5px",
                                         border: "1px solid #cbd5e1",
-                                        fontSize: "12px",
+                                        fontSize: "var(--pma-text-sm, 12px)",
                                         boxSizing: "border-box",
                                       }}
                                     />
@@ -1600,32 +1600,32 @@ export default function OneOffBonusesModal({
                                   </td>
                                   <td style={{ padding: "6px 8px", textAlign: "center", whiteSpace: "nowrap" }}>
                                     {row.rowStatus === "ready" && (
-                                      <span style={{ padding: "2px 7px", borderRadius: "999px", fontSize: "10.5px", fontWeight: 700, background: "#dcfce7", color: "#166534" }}>
+                                      <span style={{ padding: "2px 7px", borderRadius: "999px", fontSize: "var(--pma-text-2xs, 10.5px)", fontWeight: 700, background: "#dcfce7", color: "#166534" }}>
                                         Ready
                                       </span>
                                     )}
                                     {row.rowStatus === "zero_skipped" && (
-                                      <span style={{ padding: "2px 7px", borderRadius: "999px", fontSize: "10.5px", fontWeight: 700, background: "#f1f5f9", color: "#64748b" }}>
+                                      <span style={{ padding: "2px 7px", borderRadius: "999px", fontSize: "var(--pma-text-2xs, 10.5px)", fontWeight: 700, background: "#f1f5f9", color: "#64748b" }}>
                                         Zero — skipped
                                       </span>
                                     )}
                                     {row.rowStatus === "actuals_locked" && (
-                                      <span style={{ padding: "2px 7px", borderRadius: "999px", fontSize: "10.5px", fontWeight: 700, background: "#fee2e2", color: "#991b1b" }}>
+                                      <span style={{ padding: "2px 7px", borderRadius: "999px", fontSize: "var(--pma-text-2xs, 10.5px)", fontWeight: 700, background: "#fee2e2", color: "#991b1b" }}>
                                         Actuals locked
                                       </span>
                                     )}
                                     {row.rowStatus === "inactive_warning" && (
-                                      <span style={{ padding: "2px 7px", borderRadius: "999px", fontSize: "10.5px", fontWeight: 700, background: "#fef3c7", color: "#92400e" }}>
+                                      <span style={{ padding: "2px 7px", borderRadius: "999px", fontSize: "var(--pma-text-2xs, 10.5px)", fontWeight: 700, background: "#fef3c7", color: "#92400e" }}>
                                         Outside dates
                                       </span>
                                     )}
                                     {row.rowStatus === "ambiguous" && (
-                                      <span style={{ padding: "2px 7px", borderRadius: "999px", fontSize: "10.5px", fontWeight: 700, background: "#fef3c7", color: "#92400e" }}>
+                                      <span style={{ padding: "2px 7px", borderRadius: "999px", fontSize: "var(--pma-text-2xs, 10.5px)", fontWeight: 700, background: "#fef3c7", color: "#92400e" }}>
                                         Ambiguous
                                       </span>
                                     )}
                                     {row.rowStatus === "unmatched" && (
-                                      <span style={{ padding: "2px 7px", borderRadius: "999px", fontSize: "10.5px", fontWeight: 700, background: "#fef3c7", color: "#92400e" }}>
+                                      <span style={{ padding: "2px 7px", borderRadius: "999px", fontSize: "var(--pma-text-2xs, 10.5px)", fontWeight: 700, background: "#fef3c7", color: "#92400e" }}>
                                         Unmatched
                                       </span>
                                     )}
@@ -1656,12 +1656,12 @@ export default function OneOffBonusesModal({
                       borderRadius: "8px",
                     }}
                   >
-                    <div style={{ display: "inline-flex", alignItems: "center", gap: "8px", flexWrap: "wrap", fontSize: "12px" }}>
+                    <div style={{ display: "inline-flex", alignItems: "center", gap: "8px", flexWrap: "wrap", fontSize: "var(--pma-text-sm, 12px)" }}>
                       <span style={{ fontWeight: 600, color: "#334155" }}>Apply to all active:</span>
                       <select
                         value={bulkHelperType}
                         onChange={(e) => setBulkHelperType(e.target.value)}
-                        style={{ padding: "4px 8px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "12px" }}
+                        style={{ padding: "4px 8px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-sm, 12px)" }}
                       >
                         <option value="flat">Flat amount ({resolvedCurrencySym})</option>
                         <option value="pct">% of monthly salary</option>
@@ -1671,7 +1671,7 @@ export default function OneOffBonusesModal({
                         value={bulkHelperVal}
                         onChange={(e) => setBulkHelperVal(e.target.value)}
                         placeholder={bulkHelperType === "pct" ? "e.g. 10" : "e.g. 500"}
-                        style={{ width: "90px", padding: "4px 8px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "12px" }}
+                        style={{ width: "90px", padding: "4px 8px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-sm, 12px)" }}
                       />
                       <button
                         type="button"
@@ -1682,7 +1682,7 @@ export default function OneOffBonusesModal({
                           border: "1px solid #cbd5e1",
                           background: "#ffffff",
                           color: "#0f172a",
-                          fontSize: "12px",
+                          fontSize: "var(--pma-text-sm, 12px)",
                           fontWeight: 600,
                           cursor: "pointer",
                         }}
@@ -1691,7 +1691,7 @@ export default function OneOffBonusesModal({
                       </button>
                     </div>
 
-                    <label style={{ display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "12px", color: "#475569", cursor: "pointer" }}>
+                    <label style={{ display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "var(--pma-text-sm, 12px)", color: "#475569", cursor: "pointer" }}>
                       <input
                         type="checkbox"
                         checked={showInactiveManual}
@@ -1703,7 +1703,7 @@ export default function OneOffBonusesModal({
 
                   <div style={{ border: "1px solid #e2e8f0", borderRadius: "8px", overflow: "hidden" }}>
                     <div onFocusCapture={(e) => scrollFieldIntoViewOnMobile(e.target, e.currentTarget)} style={{ overflowX: "auto", maxHeight: "340px", overflowY: "auto" }}>
-                      <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12px" }}>
+                      <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "var(--pma-text-xs, 12px)" }}>
                         <thead>
                           <tr style={{ background: "#f1f5f9", borderBottom: "1px solid #cbd5e1", textAlign: "left" }}>
                             <th style={{ padding: "7px 10px" }}>Employee</th>
@@ -1720,12 +1720,12 @@ export default function OneOffBonusesModal({
                               <td style={{ padding: "6px 10px", fontWeight: 600, color: "#1e293b" }}>
                                 {emp.name}
                                 {emp.hasActualInMonth && (
-                                  <span style={{ marginLeft: "6px", fontSize: "10.5px", color: "#991b1b", fontWeight: 700 }}>
+                                  <span style={{ marginLeft: "6px", fontSize: "var(--pma-text-2xs, 10.5px)", color: "#991b1b", fontWeight: 700 }}>
                                     (Actuals locked)
                                   </span>
                                 )}
                                 {!emp.hasActualInMonth && emp.isInactiveInMonth && (
-                                  <span style={{ marginLeft: "6px", fontSize: "10.5px", color: "#92400e", fontWeight: 700 }}>
+                                  <span style={{ marginLeft: "6px", fontSize: "var(--pma-text-2xs, 10.5px)", color: "#92400e", fontWeight: 700 }}>
                                     (Outside dates)
                                   </span>
                                 )}
@@ -1754,7 +1754,7 @@ export default function OneOffBonusesModal({
                                     padding: "4px 6px",
                                     borderRadius: "5px",
                                     border: "1px solid #cbd5e1",
-                                    fontSize: "12px",
+                                    fontSize: "var(--pma-text-sm, 12px)",
                                     fontWeight: 600,
                                   }}
                                 />
@@ -1777,7 +1777,7 @@ export default function OneOffBonusesModal({
                                     padding: "4px 6px",
                                     borderRadius: "5px",
                                     border: "1px solid #cbd5e1",
-                                    fontSize: "12px",
+                                    fontSize: "var(--pma-text-sm, 12px)",
                                     boxSizing: "border-box",
                                   }}
                                 />
@@ -1799,11 +1799,11 @@ export default function OneOffBonusesModal({
             <div>
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "12px", gap: "10px", flexWrap: "wrap" }}>
                 <div style={{ display: "inline-flex", alignItems: "center", gap: "8px" }}>
-                  <span style={{ fontSize: "12.5px", fontWeight: 600, color: "#475569" }}>Filter:</span>
+                  <span style={{ fontSize: "var(--pma-text-sm, 12.5px)", fontWeight: 600, color: "#475569" }}>Filter:</span>
                   <select
                     value={existingScope}
                     onChange={(e) => setExistingScope(e.target.value)}
-                    style={{ padding: "5px 10px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "12.5px", fontWeight: 600 }}
+                    style={{ padding: "5px 10px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-sm, 12.5px)", fontWeight: 600 }}
                   >
                     <option value="month">
                       {selectedMonthMeta?.label || targetMonthKey || "Selected month"} ({monthForecastBonusCount} forecast)
@@ -1820,7 +1820,7 @@ export default function OneOffBonusesModal({
                     border: "1px solid #0047AB",
                     background: "#eff6ff",
                     color: "#0047AB",
-                    fontSize: "12.5px",
+                    fontSize: "var(--pma-text-sm, 12.5px)",
                     fontWeight: 600,
                     cursor: "pointer",
                   }}
@@ -1830,11 +1830,11 @@ export default function OneOffBonusesModal({
               </div>
 
               {loadingList ? (
-                <div style={{ padding: "32px", textAlign: "center", color: "#64748b", fontSize: "13px" }}>
+                <div style={{ padding: "32px", textAlign: "center", color: "#64748b", fontSize: "var(--pma-text-base, 13px)" }}>
                   <Spinner size={18} color="#0047AB" /> Loading bonuses...
                 </div>
               ) : filteredBatches.length === 0 ? (
-                <div style={{ padding: "36px", textAlign: "center", color: "#64748b", fontSize: "13px", border: "1px dashed #cbd5e1", borderRadius: "8px" }}>
+                <div style={{ padding: "36px", textAlign: "center", color: "#64748b", fontSize: "var(--pma-text-base, 13px)", border: "1px dashed #cbd5e1", borderRadius: "8px" }}>
                   No one-off bonuses recorded for {existingScope === "all" ? "this client" : selectedMonthMeta?.label || targetMonthKey}.
                 </div>
               ) : (
@@ -1854,14 +1854,14 @@ export default function OneOffBonusesModal({
                         }}
                       >
                         <div>
-                          <span style={{ fontSize: "13px", fontWeight: 700, color: "#0f172a" }}>
+                          <span style={{ fontSize: "var(--pma-text-base, 13px)", fontWeight: 700, color: "#0f172a" }}>
                             {batch.label || "One-off bonus batch"} · {batch.periodYm}
                           </span>
-                          <span style={{ marginLeft: "8px", fontSize: "12px", color: "#065f46", fontWeight: 700 }}>
+                          <span style={{ marginLeft: "8px", fontSize: "var(--pma-text-sm, 12px)", color: "#065f46", fontWeight: 700 }}>
                             {fmtMoney2(batch.totalAmount, resolvedCurrencySym)} across {batch.count} {batch.count === 1 ? "employee" : "employees"}
                           </span>
                           {batch.createdBy && (
-                            <span style={{ marginLeft: "8px", fontSize: "11px", color: "#64748b" }}>
+                            <span style={{ marginLeft: "8px", fontSize: "var(--pma-text-xs, 11px)", color: "#64748b" }}>
                               Added by {batch.createdBy}
                             </span>
                           )}
@@ -1869,12 +1869,12 @@ export default function OneOffBonusesModal({
                         {batch.batchId && batch.forecastCount > 0 && (
                           confirmDeleteBatchId === batch.batchId ? (
                             <div style={{ display: "inline-flex", alignItems: "center", gap: "6px" }}>
-                              <span style={{ fontSize: "11.5px", color: "#991b1b", fontWeight: 600 }}>Remove all {batch.forecastCount}?</span>
+                              <span style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#991b1b", fontWeight: 600 }}>Remove all {batch.forecastCount}?</span>
                               <button
                                 type="button"
                                 disabled={saving}
                                 onClick={() => handleDeleteBonusOrBatch({ batchId: batch.batchId })}
-                                style={{ padding: "4px 8px", borderRadius: "5px", border: "none", background: "#dc2626", color: "#fff", fontSize: "11.5px", fontWeight: 600, cursor: "pointer" }}
+                                style={{ padding: "4px 8px", borderRadius: "5px", border: "none", background: "#dc2626", color: "#fff", fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: 600, cursor: "pointer" }}
                               >
                                 Confirm
                               </button>
@@ -1882,7 +1882,7 @@ export default function OneOffBonusesModal({
                                 type="button"
                                 disabled={saving}
                                 onClick={() => setConfirmDeleteBatchId(null)}
-                                style={{ padding: "4px 8px", borderRadius: "5px", border: "1px solid #cbd5e1", background: "#fff", color: "#475569", fontSize: "11.5px", cursor: "pointer" }}
+                                style={{ padding: "4px 8px", borderRadius: "5px", border: "1px solid #cbd5e1", background: "#fff", color: "#475569", fontSize: "var(--pma-text-xs, 11.5px)", cursor: "pointer" }}
                               >
                                 Cancel
                               </button>
@@ -1898,7 +1898,7 @@ export default function OneOffBonusesModal({
                                 border: "1px solid #fecaca",
                                 background: "#fef2f2",
                                 color: "#991b1b",
-                                fontSize: "11.5px",
+                                fontSize: "var(--pma-text-xs, 11.5px)",
                                 fontWeight: 600,
                                 cursor: "pointer",
                               }}
@@ -1909,7 +1909,7 @@ export default function OneOffBonusesModal({
                         )}
                       </div>
 
-                      <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12px" }}>
+                      <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "var(--pma-text-xs, 12px)" }}>
                         <tbody>
                           {batch.items.map((item) => {
                             const isEditing = editingBonusId === item.id;
@@ -1925,7 +1925,7 @@ export default function OneOffBonusesModal({
                                       type="text"
                                       value={editDraft.amount}
                                       onChange={(e) => setEditDraft({ ...editDraft, amount: e.target.value })}
-                                      style={{ width: "90px", textAlign: "right", padding: "3px 6px", borderRadius: "4px", border: "1px solid #cbd5e1", fontSize: "12px" }}
+                                      style={{ width: "90px", textAlign: "right", padding: "3px 6px", borderRadius: "4px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-sm, 12px)" }}
                                     />
                                   ) : (
                                     fmtMoney2(item.amount, resolvedCurrencySym)
@@ -1939,14 +1939,14 @@ export default function OneOffBonusesModal({
                                         value={editDraft.label}
                                         onChange={(e) => setEditDraft({ ...editDraft, label: e.target.value })}
                                         placeholder="Label"
-                                        style={{ flex: 1, padding: "3px 6px", borderRadius: "4px", border: "1px solid #cbd5e1", fontSize: "12px" }}
+                                        style={{ flex: 1, padding: "3px 6px", borderRadius: "4px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-sm, 12px)" }}
                                       />
                                       <input
                                         type="text"
                                         value={editDraft.note}
                                         onChange={(e) => setEditDraft({ ...editDraft, note: e.target.value })}
                                         placeholder="Note"
-                                        style={{ flex: 1, padding: "3px 6px", borderRadius: "4px", border: "1px solid #cbd5e1", fontSize: "12px" }}
+                                        style={{ flex: 1, padding: "3px 6px", borderRadius: "4px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-sm, 12px)" }}
                                       />
                                     </div>
                                   ) : (
@@ -1955,7 +1955,7 @@ export default function OneOffBonusesModal({
                                 </td>
                                 <td style={{ padding: "7px 12px", textAlign: "right", whiteSpace: "nowrap" }}>
                                   {isSettled ? (
-                                    <span style={{ padding: "2px 7px", borderRadius: "999px", fontSize: "10.5px", fontWeight: 700, background: "#dcfce7", color: "#166534" }}>
+                                    <span style={{ padding: "2px 7px", borderRadius: "999px", fontSize: "var(--pma-text-2xs, 10.5px)", fontWeight: 700, background: "#dcfce7", color: "#166534" }}>
                                       Settled in actuals
                                     </span>
                                   ) : isEditing ? (
@@ -1964,7 +1964,7 @@ export default function OneOffBonusesModal({
                                         type="button"
                                         disabled={saving}
                                         onClick={() => handleSaveSingleEdit(item.id)}
-                                        style={{ padding: "3px 9px", borderRadius: "4px", border: "none", background: "#0047AB", color: "#fff", fontSize: "11.5px", fontWeight: 600, cursor: "pointer" }}
+                                        style={{ padding: "3px 9px", borderRadius: "4px", border: "none", background: "#0047AB", color: "#fff", fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: 600, cursor: "pointer" }}
                                       >
                                         Save
                                       </button>
@@ -1972,7 +1972,7 @@ export default function OneOffBonusesModal({
                                         type="button"
                                         disabled={saving}
                                         onClick={() => setEditingBonusId(null)}
-                                        style={{ padding: "3px 9px", borderRadius: "4px", border: "1px solid #cbd5e1", background: "#fff", color: "#475569", fontSize: "11.5px", cursor: "pointer" }}
+                                        style={{ padding: "3px 9px", borderRadius: "4px", border: "1px solid #cbd5e1", background: "#fff", color: "#475569", fontSize: "var(--pma-text-xs, 11.5px)", cursor: "pointer" }}
                                       >
                                         Cancel
                                       </button>
@@ -1990,7 +1990,7 @@ export default function OneOffBonusesModal({
                                             note: item.note || "",
                                           });
                                         }}
-                                        style={{ padding: "3px 8px", borderRadius: "4px", border: "1px solid #cbd5e1", background: "#fff", color: "#334155", fontSize: "11.5px", cursor: "pointer" }}
+                                        style={{ padding: "3px 8px", borderRadius: "4px", border: "1px solid #cbd5e1", background: "#fff", color: "#334155", fontSize: "var(--pma-text-xs, 11.5px)", cursor: "pointer" }}
                                       >
                                         Edit
                                       </button>
@@ -1998,7 +1998,7 @@ export default function OneOffBonusesModal({
                                         type="button"
                                         disabled={saving}
                                         onClick={() => handleDeleteBonusOrBatch({ bonusId: item.id })}
-                                        style={{ padding: "3px 8px", borderRadius: "4px", border: "1px solid #fecaca", background: "#fef2f2", color: "#991b1b", fontSize: "11.5px", cursor: "pointer" }}
+                                        style={{ padding: "3px 8px", borderRadius: "4px", border: "1px solid #fecaca", background: "#fef2f2", color: "#991b1b", fontSize: "var(--pma-text-xs, 11.5px)", cursor: "pointer" }}
                                       >
                                         Remove
                                       </button>
@@ -2020,12 +2020,12 @@ export default function OneOffBonusesModal({
           {activeTab === "pull_budget" && (
             <div style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
               <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: "10px", background: "#f8fafc", padding: "10px 14px", borderRadius: "8px", border: "1px solid #e2e8f0" }}>
-                <div style={{ fontSize: "12.5px", color: "#334155" }}>
+                <div style={{ fontSize: "var(--pma-text-sm, 12.5px)", color: "#334155" }}>
                   Select planned bonuses from the client&apos;s budget to copy into live salary forecasts.
                 </div>
                 {pullBudFys.length > 0 && (
                   <div style={{ display: "inline-flex", alignItems: "center", gap: "6px" }}>
-                    <span style={{ fontSize: "12px", color: "#475569", fontWeight: 600 }}>Budget FY:</span>
+                    <span style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#475569", fontWeight: 600 }}>Budget FY:</span>
                     <select
                       value={pullBudSelectedFyYm}
                       disabled={pullBudLoading || pullBudApplying}
@@ -2034,7 +2034,7 @@ export default function OneOffBonusesModal({
                         padding: "5px 8px",
                         borderRadius: "6px",
                         border: "1px solid #cbd5e1",
-                        fontSize: "12.5px",
+                        fontSize: "var(--pma-text-sm, 12.5px)",
                         background: "#ffffff",
                       }}
                     >
@@ -2049,17 +2049,17 @@ export default function OneOffBonusesModal({
               </div>
 
               {pullBudLoading ? (
-                <div style={{ padding: "28px", textAlign: "center", color: "#64748b", fontSize: "13px", display: "flex", alignItems: "center", justifyContent: "center", gap: "8px" }}>
+                <div style={{ padding: "28px", textAlign: "center", color: "#64748b", fontSize: "var(--pma-text-base, 13px)", display: "flex", alignItems: "center", justifyContent: "center", gap: "8px" }}>
                   <Spinner size={15} color="#059669" />
                   <span>Checking budget planned bonuses...</span>
                 </div>
               ) : pullBudItems.length === 0 ? (
-                <div style={{ padding: "28px", textAlign: "center", color: "#64748b", fontSize: "13px", background: "#f8fafc", borderRadius: "8px", border: "1px solid #e2e8f0" }}>
+                <div style={{ padding: "28px", textAlign: "center", color: "#64748b", fontSize: "var(--pma-text-base, 13px)", background: "#f8fafc", borderRadius: "8px", border: "1px solid #e2e8f0" }}>
                   No enabled planned bonuses found in the selected budget year.
                 </div>
               ) : (
                 <div style={{ border: "1px solid #e2e8f0", borderRadius: "8px", overflow: "hidden" }}>
-                  <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12.5px" }}>
+                  <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "var(--pma-text-sm, 12.5px)" }}>
                     <thead>
                       <tr style={{ background: "#f8fafc", borderBottom: "1px solid #e2e8f0", textAlign: "left", color: "#475569" }}>
                         <th style={{ padding: "8px 10px", width: "36px" }}></th>
@@ -2101,7 +2101,7 @@ export default function OneOffBonusesModal({
                               {fmtMoney2(it.amount, resolvedCurrencySym)}
                             </td>
                             <td style={{ padding: "8px 10px", color: "#64748b" }}>{it.label || "—"}</td>
-                            <td style={{ padding: "8px 10px", fontSize: "11.5px" }}>
+                            <td style={{ padding: "8px 10px", fontSize: "var(--pma-text-xs, 11.5px)" }}>
                               {!it.matchedEmployeeId ? (
                                 <span style={{ color: "#b91c1c", fontWeight: 600 }}>Unmatched</span>
                               ) : it.hasActualInMonth ? (
@@ -2138,7 +2138,7 @@ export default function OneOffBonusesModal({
         >
           {activeTab === "add" ? (
             <>
-              <div style={{ display: "flex", gap: "16px", fontSize: "12.5px", color: "#334155", flexWrap: "wrap", alignItems: "center" }}>
+              <div style={{ display: "flex", gap: "16px", fontSize: "var(--pma-text-sm, 12.5px)", color: "#334155", flexWrap: "wrap", alignItems: "center" }}>
                 <span>
                   Selected: <strong>{activeCommitSummary.count}</strong>
                 </span>
@@ -2158,7 +2158,7 @@ export default function OneOffBonusesModal({
 
               <div style={{ display: "flex", gap: "12px", alignItems: "center", flexWrap: "wrap" }}>
                 {budgetFyContext?.matchingFy && !budgetFyContext.matchingFy.locked && !budgetFyContext.matchingFy.liveSyncEnabled && (
-                  <label style={{ display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "12.5px", color: "#334155", cursor: "pointer" }}>
+                  <label style={{ display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "var(--pma-text-sm, 12.5px)", color: "#334155", cursor: "pointer" }}>
                     <input
                       type="checkbox"
                       checked={alsoApplyToBudget}
@@ -2169,12 +2169,12 @@ export default function OneOffBonusesModal({
                   </label>
                 )}
                 {budgetFyContext?.matchingFy?.liveSyncEnabled && !budgetFyContext.matchingFy.locked && (
-                  <span style={{ fontSize: "11.5px", color: "#0f766e", background: "#f0fdfa", border: "1px solid #99f6e4", padding: "3px 8px", borderRadius: "999px", fontWeight: 600 }}>
+                  <span style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#0f766e", background: "#f0fdfa", border: "1px solid #99f6e4", padding: "3px 8px", borderRadius: "999px", fontWeight: 600 }}>
                     Auto-syncs to {budgetFyContext.matchingFy.label} budget
                   </span>
                 )}
                 {budgetFyContext?.matchingFy?.locked && (
-                  <span style={{ fontSize: "11.5px", color: "#64748b", background: "#f1f5f9", border: "1px solid #cbd5e1", padding: "3px 8px", borderRadius: "999px", fontWeight: 600 }}>
+                  <span style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#64748b", background: "#f1f5f9", border: "1px solid #cbd5e1", padding: "3px 8px", borderRadius: "999px", fontWeight: 600 }}>
                     {budgetFyContext.matchingFy.label} budget is locked
                   </span>
                 )}
@@ -2188,7 +2188,7 @@ export default function OneOffBonusesModal({
                     border: "1px solid #cbd5e1",
                     background: "#ffffff",
                     color: "#334155",
-                    fontSize: "13px",
+                    fontSize: "var(--pma-text-base, 13px)",
                     fontWeight: 600,
                     cursor: "pointer",
                   }}
@@ -2208,7 +2208,7 @@ export default function OneOffBonusesModal({
                         ? "#94a3b8"
                         : "#059669",
                     color: "#ffffff",
-                    fontSize: "13px",
+                    fontSize: "var(--pma-text-base, 13px)",
                     fontWeight: 600,
                     cursor:
                       saving || extracting || !schemaReady || activeCommitSummary.count === 0
@@ -2226,7 +2226,7 @@ export default function OneOffBonusesModal({
             </>
           ) : activeTab === "pull_budget" ? (
             <>
-              <span style={{ fontSize: "12px", color: "#64748b" }}>
+              <span style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748b" }}>
                 Applies selected planned bonuses into live forecast payroll (skips employees with actuals recorded).
               </span>
               <div style={{ display: "flex", gap: "8px" }}>
@@ -2240,7 +2240,7 @@ export default function OneOffBonusesModal({
                     border: "1px solid #cbd5e1",
                     background: "#ffffff",
                     color: "#334155",
-                    fontSize: "13px",
+                    fontSize: "var(--pma-text-base, 13px)",
                     fontWeight: 600,
                     cursor: "pointer",
                   }}
@@ -2260,7 +2260,7 @@ export default function OneOffBonusesModal({
                         ? "#94a3b8"
                         : "#059669",
                     color: "#ffffff",
-                    fontSize: "13px",
+                    fontSize: "var(--pma-text-base, 13px)",
                     fontWeight: 600,
                     cursor:
                       pullBudLoading || pullBudApplying || pullBudSelectedIds.size === 0
@@ -2278,7 +2278,7 @@ export default function OneOffBonusesModal({
             </>
           ) : (
             <>
-              <span style={{ fontSize: "12px", color: "#64748b" }}>
+              <span style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748b" }}>
                 Settled bonuses are locked once payroll actuals are recorded for that month.
               </span>
               <button
@@ -2291,7 +2291,7 @@ export default function OneOffBonusesModal({
                   border: "1px solid #cbd5e1",
                   background: "#ffffff",
                   color: "#334155",
-                  fontSize: "13px",
+                  fontSize: "var(--pma-text-base, 13px)",
                   fontWeight: 600,
                   cursor: "pointer",
                 }}

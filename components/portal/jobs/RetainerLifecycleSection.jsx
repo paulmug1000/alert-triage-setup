@@ -266,7 +266,7 @@ export default function RetainerLifecycleSection({
     border: active ? "1px solid #0047AB" : "1px solid #cbd5e1",
     background: active ? "#eff6ff" : "#ffffff",
     color: active ? "#0047AB" : "#475569",
-    fontSize: "12px",
+    fontSize: "var(--pma-text-sm, 12px)",
     fontWeight: 600,
     cursor: "pointer",
   });
@@ -275,7 +275,7 @@ export default function RetainerLifecycleSection({
     padding: "4px 6px",
     borderRadius: "5px",
     border: "1px solid #cbd5e1",
-    fontSize: "12px",
+    fontSize: "var(--pma-text-sm, 12px)",
     color: "#0f172a",
     background: "#ffffff",
   };
@@ -308,12 +308,12 @@ export default function RetainerLifecycleSection({
         }}
       >
         <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-          <span style={{ fontSize: "12.5px", fontWeight: 700, color: "#0047AB" }}>
+          <span style={{ fontSize: "var(--pma-text-sm, 12.5px)", fontWeight: 700, color: "#0047AB" }}>
             Retainer contract timeline
           </span>
-          <span style={{ fontSize: "11.5px", color: "#475569" }}>{summaryText}</span>
+          <span style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#475569" }}>{summaryText}</span>
         </div>
-        <span style={{ fontSize: "11.5px", fontWeight: 600, color: "#0047AB" }}>
+        <span style={{ fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: 600, color: "#0047AB" }}>
           {expanded ? "Hide" : "Manage"}
         </span>
       </button>
@@ -332,7 +332,7 @@ export default function RetainerLifecycleSection({
                   borderRadius: "6px",
                   border: "1px solid #bfdbfe",
                   background: "#eff6ff",
-                  fontSize: "11.5px",
+                  fontSize: "var(--pma-text-xs, 11.5px)",
                   color: "#1e293b",
                   display: "flex",
                   flexWrap: "wrap",
@@ -349,7 +349,7 @@ export default function RetainerLifecycleSection({
                         type="date"
                         value={bookingOptions.effectiveDate || getLondonTodayYmd()}
                         onChange={(e) => setBookingOptions((prev) => ({ ...prev, effectiveDate: e.target.value }))}
-                        style={{ ...inputStyle, fontSize: "11px", padding: "2px 6px" }}
+                        style={{ ...inputStyle, fontSize: "var(--pma-text-sm, 11px)", padding: "2px 6px" }}
                       />
                     </label>
                     <label style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}>
@@ -361,7 +361,7 @@ export default function RetainerLifecycleSection({
                           DEFAULT_STRETCH_LEAD_SOURCE
                         }
                         onChange={(e) => setBookingOptions((prev) => ({ ...prev, leadSource: e.target.value }))}
-                        style={{ ...inputStyle, fontSize: "11px", padding: "2px 6px", maxWidth: "200px" }}
+                        style={{ ...inputStyle, fontSize: "var(--pma-text-sm, 11px)", padding: "2px 6px", maxWidth: "200px" }}
                       >
                         {Array.from(
                           new Set(
@@ -410,13 +410,13 @@ export default function RetainerLifecycleSection({
               </div>
             )}
           {!schemaReady && (
-            <div style={{ marginBottom: "8px", padding: "6px 8px", borderRadius: "6px", background: "#fefce8", border: "1px solid #fde047", fontSize: "11.5px", color: "#854d0e" }}>
+            <div style={{ marginBottom: "8px", padding: "6px 8px", borderRadius: "6px", background: "#fefce8", border: "1px solid #fde047", fontSize: "var(--pma-text-xs, 11.5px)", color: "#854d0e" }}>
               Compatibility mode is active until the latest database update is applied.
             </div>
           )}
 
           {isLegacyVar && (
-            <div style={{ marginBottom: "8px", padding: "8px 10px", borderRadius: "6px", background: "#f0f9ff", border: "1px solid #bae6fd", fontSize: "11.5px", color: "#0369a1", display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px", flexWrap: "wrap" }}>
+            <div style={{ marginBottom: "8px", padding: "8px 10px", borderRadius: "6px", background: "#f0f9ff", border: "1px solid #bae6fd", fontSize: "var(--pma-text-xs, 11.5px)", color: "#0369a1", display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px", flexWrap: "wrap" }}>
               <span>This legacy variable retainer is shown in read-only timeline mode until consolidated into a single retainer schedule.</span>
               {!isReadOnly && (
                 <button
@@ -429,7 +429,7 @@ export default function RetainerLifecycleSection({
                     border: "1px solid #0284c7",
                     background: "#0284c7",
                     color: "#ffffff",
-                    fontSize: "11.5px",
+                    fontSize: "var(--pma-text-xs, 11.5px)",
                     fontWeight: 600,
                     cursor: saving ? "wait" : "pointer",
                     whiteSpace: "nowrap",
@@ -442,7 +442,7 @@ export default function RetainerLifecycleSection({
           )}
 
           {reconciledThroughYm && (
-            <div style={{ marginBottom: "8px", display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px", fontSize: "11.5px", color: "#475569" }}>
+            <div style={{ marginBottom: "8px", display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px", fontSize: "var(--pma-text-xs, 11.5px)", color: "#475569" }}>
               <span>Closed months locked through {formatYmShortLabel(reconciledThroughYm)}.</span>
               {canUnlockClosedMonths && !isReadOnly && (
                 <label style={{ display: "inline-flex", alignItems: "center", gap: "5px", cursor: "pointer", fontWeight: 600, color: "#b45309" }}>
@@ -458,7 +458,7 @@ export default function RetainerLifecycleSection({
           )}
 
           {unlockClosedMonths && hasSignedOffOverlap && (
-            <div style={{ marginBottom: "8px", padding: "6px 8px", borderRadius: "6px", background: "#fffbeb", border: "1px solid #f59e0b", fontSize: "11.5px", color: "#92400e" }}>
+            <div style={{ marginBottom: "8px", padding: "6px 8px", borderRadius: "6px", background: "#fffbeb", border: "1px solid #f59e0b", fontSize: "var(--pma-text-xs, 11.5px)", color: "#92400e" }}>
               One or more affected months have a completed cross-check sign-off. Restating may trigger a drift warning.
             </div>
           )}
@@ -486,7 +486,7 @@ export default function RetainerLifecycleSection({
                   border: "none",
                   background: "#16a34a",
                   color: "#ffffff",
-                  fontSize: "12px",
+                  fontSize: "var(--pma-text-sm, 12px)",
                   fontWeight: 600,
                   cursor: saving ? "wait" : "pointer",
                 }}
@@ -497,18 +497,18 @@ export default function RetainerLifecycleSection({
           </div>
 
           {error && (
-            <div style={{ marginBottom: "8px", fontSize: "12px", color: "#dc2626", fontWeight: 600 }}>{error}</div>
+            <div style={{ marginBottom: "8px", fontSize: "var(--pma-text-sm, 12px)", color: "#dc2626", fontWeight: 600 }}>{error}</div>
           )}
           {notice && (
-            <div style={{ marginBottom: "8px", fontSize: "12px", color: "#15803d", fontWeight: 600 }}>{notice}</div>
+            <div style={{ marginBottom: "8px", fontSize: "var(--pma-text-sm, 12px)", color: "#15803d", fontWeight: 600 }}>{notice}</div>
           )}
 
           {loading ? (
-            <div style={{ fontSize: "12px", color: "#64748b", padding: "6px 0" }}>Loading retainer timeline...</div>
+            <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748b", padding: "6px 0" }}>Loading retainer timeline...</div>
           ) : activeTab === "tiers" ? (
             <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
               <div style={{ overflowX: "auto" }}>
-                <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12px" }}>
+                <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "var(--pma-text-xs, 12px)" }}>
                   <thead>
                     <tr style={{ borderBottom: "1px solid #e2e8f0", textAlign: "left", color: "#475569" }}>
                       <th style={{ padding: "5px 6px" }}>Effective</th>
@@ -540,7 +540,7 @@ export default function RetainerLifecycleSection({
                               type="button"
                               disabled={saving}
                               onClick={() => runAction({ action: "delete_tier", tierId: t.id })}
-                              style={{ border: "none", background: "transparent", color: "#dc2626", fontSize: "11.5px", fontWeight: 600, cursor: "pointer" }}
+                              style={{ border: "none", background: "transparent", color: "#dc2626", fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: 600, cursor: "pointer" }}
                             >
                               Remove
                             </button>
@@ -554,21 +554,21 @@ export default function RetainerLifecycleSection({
 
               {!isReadOnly && !isLegacyVar && (
                 <div style={{ padding: "8px", borderRadius: "6px", background: "#f8fafc", border: "1px solid #e2e8f0", display: "flex", flexDirection: "column", gap: "8px" }}>
-                  <div style={{ fontSize: "12px", fontWeight: 600, color: "#0f172a" }}>Add rate change or renewal</div>
+                  <div style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 600, color: "#0f172a" }}>Add rate change or renewal</div>
                   <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(120px, 1fr))", gap: "6px" }}>
-                    <label style={{ display: "flex", flexDirection: "column", gap: "2px", fontSize: "11px", color: "#475569" }}>
+                    <label style={{ display: "flex", flexDirection: "column", gap: "2px", fontSize: "var(--pma-text-xs, 11px)", color: "#475569" }}>
                       <span>Effective from</span>
                       <input type="month" value={tierFromYm} onChange={(e) => setTierFromYm(e.target.value)} style={inputStyle} />
                     </label>
-                    <label style={{ display: "flex", flexDirection: "column", gap: "2px", fontSize: "11px", color: "#475569" }}>
+                    <label style={{ display: "flex", flexDirection: "column", gap: "2px", fontSize: "var(--pma-text-xs, 11px)", color: "#475569" }}>
                       <span>Monthly fee</span>
                       <input type="number" step="0.01" min="0" value={tierRevenue} onChange={(e) => setTierRevenue(e.target.value)} placeholder="0.00" style={inputStyle} />
                     </label>
-                    <label style={{ display: "flex", flexDirection: "column", gap: "2px", fontSize: "11px", color: "#475569" }}>
+                    <label style={{ display: "flex", flexDirection: "column", gap: "2px", fontSize: "var(--pma-text-xs, 11px)", color: "#475569" }}>
                       <span>Monthly direct costs</span>
                       <input type="number" step="0.01" min="0" value={tierDirectCosts} onChange={(e) => setTierDirectCosts(e.target.value)} style={inputStyle} />
                     </label>
-                    <label style={{ display: "flex", flexDirection: "column", gap: "2px", fontSize: "11px", color: "#475569" }}>
+                    <label style={{ display: "flex", flexDirection: "column", gap: "2px", fontSize: "var(--pma-text-xs, 11px)", color: "#475569" }}>
                       <span>Billing cadence</span>
                       <select value={tierInterval} onChange={(e) => setTierInterval(e.target.value)} style={inputStyle}>
                         <option value="1">Monthly</option>
@@ -578,7 +578,7 @@ export default function RetainerLifecycleSection({
                         <option value="12">Annual</option>
                       </select>
                     </label>
-                    <label style={{ display: "flex", flexDirection: "column", gap: "2px", fontSize: "11px", color: "#475569" }}>
+                    <label style={{ display: "flex", flexDirection: "column", gap: "2px", fontSize: "var(--pma-text-xs, 11px)", color: "#475569" }}>
                       <span>Billing timing</span>
                       <select value={tierTiming} onChange={(e) => setTierTiming(e.target.value)} style={inputStyle}>
                         <option value="upfront">Upfront</option>
@@ -586,7 +586,7 @@ export default function RetainerLifecycleSection({
                         <option value="arrears">In arrears</option>
                       </select>
                     </label>
-                    <label style={{ display: "flex", flexDirection: "column", gap: "2px", fontSize: "11px", color: "#475569" }}>
+                    <label style={{ display: "flex", flexDirection: "column", gap: "2px", fontSize: "var(--pma-text-xs, 11px)", color: "#475569" }}>
                       <span>Invoice send day</span>
                       <input type="number" min="1" max="31" value={tierSendDay} onChange={(e) => setTierSendDay(e.target.value)} style={inputStyle} />
                     </label>
@@ -609,7 +609,7 @@ export default function RetainerLifecycleSection({
                         border: "none",
                         background: "#0047AB",
                         color: "#ffffff",
-                        fontSize: "12px",
+                        fontSize: "var(--pma-text-sm, 12px)",
                         fontWeight: 600,
                         cursor: saving ? "wait" : "pointer",
                       }}
@@ -623,7 +623,7 @@ export default function RetainerLifecycleSection({
           ) : activeTab === "pauses" ? (
             <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
               {pausedPeriods.length === 0 ? (
-                <div style={{ fontSize: "12px", color: "#64748b" }}>No paused months scheduled.</div>
+                <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748b" }}>No paused months scheduled.</div>
               ) : (
                 <div style={{ display: "flex", flexWrap: "wrap", gap: "6px" }}>
                   {pausedPeriods.map((p) => (
@@ -638,7 +638,7 @@ export default function RetainerLifecycleSection({
                         background: "#fff7ed",
                         border: "1px solid #fdba74",
                         color: "#9a3412",
-                        fontSize: "12px",
+                        fontSize: "var(--pma-text-sm, 12px)",
                         fontWeight: 600,
                       }}
                     >
@@ -648,7 +648,7 @@ export default function RetainerLifecycleSection({
                           type="button"
                           disabled={saving}
                           onClick={() => runAction({ action: "set_pause_range", startYm: p.periodYm, endYm: p.periodYm, paused: false })}
-                          style={{ border: "none", background: "transparent", color: "#0047AB", fontSize: "11px", fontWeight: 700, cursor: "pointer", padding: 0 }}
+                          style={{ border: "none", background: "transparent", color: "#0047AB", fontSize: "var(--pma-text-xs, 11px)", fontWeight: 700, cursor: "pointer", padding: 0 }}
                         >
                           Resume
                         </button>
@@ -660,15 +660,15 @@ export default function RetainerLifecycleSection({
 
               {!isReadOnly && !isLegacyVar && (
                 <div style={{ padding: "8px", borderRadius: "6px", background: "#f8fafc", border: "1px solid #e2e8f0", display: "flex", gap: "6px", alignItems: "flex-end", flexWrap: "wrap" }}>
-                  <label style={{ display: "flex", flexDirection: "column", gap: "2px", fontSize: "11px", color: "#475569" }}>
+                  <label style={{ display: "flex", flexDirection: "column", gap: "2px", fontSize: "var(--pma-text-xs, 11px)", color: "#475569" }}>
                     <span>From month</span>
                     <input type="month" value={pauseStartYm} onChange={(e) => setPauseStartYm(e.target.value)} style={inputStyle} />
                   </label>
-                  <label style={{ display: "flex", flexDirection: "column", gap: "2px", fontSize: "11px", color: "#475569" }}>
+                  <label style={{ display: "flex", flexDirection: "column", gap: "2px", fontSize: "var(--pma-text-xs, 11px)", color: "#475569" }}>
                     <span>To month</span>
                     <input type="month" value={pauseEndYm} onChange={(e) => setPauseEndYm(e.target.value)} style={inputStyle} />
                   </label>
-                  <label style={{ display: "flex", flexDirection: "column", gap: "2px", fontSize: "11px", color: "#475569", flex: "1 1 160px" }}>
+                  <label style={{ display: "flex", flexDirection: "column", gap: "2px", fontSize: "var(--pma-text-xs, 11px)", color: "#475569", flex: "1 1 160px" }}>
                     <span>Reason</span>
                     <input type="text" value={pauseReason} onChange={(e) => setPauseReason(e.target.value)} placeholder="Temporary pause" style={inputStyle} />
                   </label>
@@ -682,7 +682,7 @@ export default function RetainerLifecycleSection({
                       border: "1px solid #f59e0b",
                       background: "#fffbeb",
                       color: "#b45309",
-                      fontSize: "12px",
+                      fontSize: "var(--pma-text-sm, 12px)",
                       fontWeight: 600,
                       cursor: saving ? "wait" : "pointer",
                     }}
@@ -694,7 +694,7 @@ export default function RetainerLifecycleSection({
             </div>
           ) : (
             <div style={{ maxHeight: "260px", overflowY: "auto", overflowX: "auto" }}>
-              <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12px" }}>
+              <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "var(--pma-text-xs, 12px)" }}>
                 <thead>
                   <tr style={{ borderBottom: "1px solid #e2e8f0", textAlign: "left", color: "#475569" }}>
                     <th style={{ padding: "5px 6px" }}>Month</th>
@@ -745,10 +745,10 @@ export default function RetainerLifecycleSection({
                           {!isReadOnly && !isLegacyVar && (
                             isEditing ? (
                               <span style={{ display: "inline-flex", gap: "6px" }}>
-                                <button type="button" disabled={saving} onClick={() => handleSaveOverride(p.periodYm)} style={{ border: "none", background: "transparent", color: "#0047AB", fontSize: "11.5px", fontWeight: 700, cursor: "pointer" }}>
+                                <button type="button" disabled={saving} onClick={() => handleSaveOverride(p.periodYm)} style={{ border: "none", background: "transparent", color: "#0047AB", fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: 700, cursor: "pointer" }}>
                                   Save
                                 </button>
-                                <button type="button" onClick={() => setEditingYm("")} style={{ border: "none", background: "transparent", color: "#64748b", fontSize: "11.5px", cursor: "pointer" }}>
+                                <button type="button" onClick={() => setEditingYm("")} style={{ border: "none", background: "transparent", color: "#64748b", fontSize: "var(--pma-text-xs, 11.5px)", cursor: "pointer" }}>
                                   Cancel
                                 </button>
                               </span>
@@ -761,7 +761,7 @@ export default function RetainerLifecycleSection({
                                     setEditRev(String(p.monthlyRevenue ?? 0));
                                     setEditDc(String(p.monthlyDirectCosts ?? 0));
                                   }}
-                                  style={{ border: "none", background: "transparent", color: "#0047AB", fontSize: "11.5px", fontWeight: 600, cursor: "pointer" }}
+                                  style={{ border: "none", background: "transparent", color: "#0047AB", fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: 600, cursor: "pointer" }}
                                 >
                                   Override
                                 </button>
@@ -770,7 +770,7 @@ export default function RetainerLifecycleSection({
                                     type="button"
                                     disabled={saving}
                                     onClick={() => runAction({ action: "set_period_override", periodYm: p.periodYm, resetToTier: true })}
-                                    style={{ border: "none", background: "transparent", color: "#475569", fontSize: "11.5px", cursor: "pointer" }}
+                                    style={{ border: "none", background: "transparent", color: "#475569", fontSize: "var(--pma-text-xs, 11.5px)", cursor: "pointer" }}
                                   >
                                     Reset
                                   </button>

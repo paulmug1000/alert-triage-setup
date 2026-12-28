@@ -134,8 +134,8 @@ export default function CellNoteModal({
           }}
         >
           <div>
-            <div style={{ fontSize: "14px", fontWeight: 700, color: "#0f172a" }}>{title}</div>
-            {subtitle && <div style={{ fontSize: "12px", color: "#64748b", marginTop: "2px" }}>{subtitle}</div>}
+            <div style={{ fontSize: "var(--pma-text-md, 14px)", fontWeight: 700, color: "#0f172a" }}>{title}</div>
+            {subtitle && <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748b", marginTop: "2px" }}>{subtitle}</div>}
           </div>
           <button
             type="button"
@@ -144,7 +144,7 @@ export default function CellNoteModal({
             style={{
               background: "none",
               border: "none",
-              fontSize: "18px",
+              fontSize: "var(--pma-text-xl, 18px)",
               color: "#94a3b8",
               cursor: "pointer",
               padding: "4px",
@@ -170,14 +170,14 @@ export default function CellNoteModal({
                 background: "#fef2f2",
                 border: "1px solid #fecaca",
                 color: "#991b1b",
-                fontSize: "12px",
+                fontSize: "var(--pma-text-sm, 12px)",
               }}
             >
               {error}
             </div>
           )}
 
-          <label style={{ display: "block", fontSize: "12px", fontWeight: 600, color: "#334155", marginBottom: "6px" }}>
+          <label style={{ display: "block", fontSize: "var(--pma-text-sm, 12px)", fontWeight: 600, color: "#334155", marginBottom: "6px" }}>
             Note content
           </label>
           <textarea
@@ -190,7 +190,7 @@ export default function CellNoteModal({
             style={{
               width: "100%",
               padding: "10px 12px",
-              fontSize: "13px",
+              fontSize: "var(--pma-text-input, 13px)",
               lineHeight: "1.5",
               borderRadius: "8px",
               border: "1px solid #cbd5e1",
@@ -223,7 +223,7 @@ export default function CellNoteModal({
                 onClick={handleDelete}
                 style={{
                   padding: "6px 12px",
-                  fontSize: "12px",
+                  fontSize: "var(--pma-text-sm, 12px)",
                   fontWeight: 600,
                   color: "#dc2626",
                   background: "#fee2e2",
@@ -244,7 +244,7 @@ export default function CellNoteModal({
               onClick={onClose}
               style={{
                 padding: "7px 14px",
-                fontSize: "12px",
+                fontSize: "var(--pma-text-sm, 12px)",
                 fontWeight: 600,
                 color: "#475569",
                 background: "#ffffff",
@@ -262,7 +262,7 @@ export default function CellNoteModal({
                 onClick={handleSave}
                 style={{
                   padding: "7px 16px",
-                  fontSize: "12px",
+                  fontSize: "var(--pma-text-sm, 12px)",
                   fontWeight: 700,
                   color: "#ffffff",
                   background: "#0047AB",

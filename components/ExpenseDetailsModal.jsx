@@ -161,7 +161,7 @@ function PdfCanvasPreview({ bytes, fileName, zoom = 1, onPageCount, onDownload }
       }}
     >
       {renderStatus === "loading" && (
-        <div style={{ padding: "20px 12px", textAlign: "center", fontSize: "12.5px", color: "#475569" }}>
+        <div style={{ padding: "20px 12px", textAlign: "center", fontSize: "var(--pma-text-sm, 12.5px)", color: "#475569" }}>
           Rendering PDF preview...
         </div>
       )}
@@ -176,11 +176,11 @@ function PdfCanvasPreview({ bytes, fileName, zoom = 1, onPageCount, onDownload }
             border: "1px solid #cbd5e1",
           }}
         >
-          <div style={{ fontSize: "12.5px", color: "#334155", marginBottom: "10px" }}>
+          <div style={{ fontSize: "var(--pma-text-sm, 12.5px)", color: "#334155", marginBottom: "10px" }}>
             Unable to render inline preview for this PDF. Use Download to open it locally.
           </div>
           {renderError && (
-            <div style={{ fontSize: "11px", color: "#64748b", marginBottom: "10px" }}>
+            <div style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b", marginBottom: "10px" }}>
               {renderError}
             </div>
           )}
@@ -194,7 +194,7 @@ function PdfCanvasPreview({ bytes, fileName, zoom = 1, onPageCount, onDownload }
                 border: "1px solid #cbd5e1",
                 background: "#f8fafc",
                 color: "#0f172a",
-                fontSize: "12px",
+                fontSize: "var(--pma-text-sm, 12px)",
                 fontWeight: "600",
                 cursor: "pointer",
               }}
@@ -215,7 +215,7 @@ function PdfCanvasPreview({ bytes, fileName, zoom = 1, onPageCount, onDownload }
             background: "#f8fafc",
             border: "1px solid #cbd5e1",
             borderRadius: "6px",
-            fontSize: "11.5px",
+            fontSize: "var(--pma-text-xs, 11.5px)",
             color: "#475569",
             textAlign: "center",
           }}
@@ -658,7 +658,7 @@ export function ExpenseDetailsContent({
           }}
         >
           <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-            <span style={{ fontSize: "15px", fontWeight: "700", color: "#0f172a" }}>
+            <span style={{ fontSize: "var(--pma-text-lg, 15px)", fontWeight: "700", color: "#0f172a" }}>
               {displaySupplier || (displayRef ? `Ref ${displayRef}` : "Expense")}
             </span>
             {displayStatus && (
@@ -667,7 +667,7 @@ export function ExpenseDetailsContent({
                   ...getStatusBadgeStyle(displayStatus),
                   padding: "2px 8px",
                   borderRadius: "12px",
-                  fontSize: "11px",
+                  fontSize: "var(--pma-text-xs, 11px)",
                   fontWeight: "600",
                 }}
               >
@@ -680,7 +680,7 @@ export function ExpenseDetailsContent({
                 style={{
                   padding: "2px 8px",
                   borderRadius: "12px",
-                  fontSize: "11px",
+                  fontSize: "var(--pma-text-xs, 11px)",
                   fontWeight: isNonBill ? "700" : "600",
                   background: isNonBill ? "#fef3c7" : "#f1f5f9",
                   color: isNonBill ? "#92400e" : "#475569",
@@ -695,7 +695,7 @@ export function ExpenseDetailsContent({
                 style={{
                   padding: "2px 8px",
                   borderRadius: "12px",
-                  fontSize: "11px",
+                  fontSize: "var(--pma-text-xs, 11px)",
                   fontWeight: "600",
                   background: "#f5f3ff",
                   color: "#6d28d9",
@@ -710,7 +710,7 @@ export function ExpenseDetailsContent({
                 style={{
                   padding: "2px 8px",
                   borderRadius: "12px",
-                  fontSize: "11px",
+                  fontSize: "var(--pma-text-xs, 11px)",
                   fontWeight: "600",
                   background: "#eef2ff",
                   color: "#3730a3",
@@ -722,7 +722,7 @@ export function ExpenseDetailsContent({
             )}
           </div>
           {cleanExpId && (
-            <span style={{ fontSize: "11px", color: "#64748b", fontWeight: "600" }}>
+            <span style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b", fontWeight: "600" }}>
               ID: {cleanExpId}
             </span>
           )}
@@ -737,7 +737,7 @@ export function ExpenseDetailsContent({
             background: "#fef3c7",
             border: "1px solid #fcd34d",
             color: "#78350f",
-            fontSize: "12px",
+            fontSize: "var(--pma-text-sm, 12px)",
             lineHeight: "1.45",
           }}
         >
@@ -757,7 +757,7 @@ export function ExpenseDetailsContent({
             border: "1px solid #bfdbfe",
             borderRadius: "8px",
             color: "#1e40af",
-            fontSize: "12.5px",
+            fontSize: "var(--pma-text-sm, 12.5px)",
             fontWeight: "600",
           }}
         >
@@ -774,7 +774,7 @@ export function ExpenseDetailsContent({
             border: "1px solid #fecaca",
             borderRadius: "8px",
             color: "#991b1b",
-            fontSize: "12.5px",
+            fontSize: "var(--pma-text-sm, 12.5px)",
           }}
         >
           {error}
@@ -796,56 +796,56 @@ export function ExpenseDetailsContent({
         >
           {!displaySupplier && (
             <div>
-              <div style={{ fontSize: "11px", fontWeight: "600", color: "#64748b", marginBottom: "2px" }}>Supplier</div>
-              <div style={{ fontSize: "13px", fontWeight: "600", color: "#0f172a", wordBreak: "break-word" }}>—</div>
+              <div style={{ fontSize: "var(--pma-text-xs, 11px)", fontWeight: "600", color: "#64748b", marginBottom: "2px" }}>Supplier</div>
+              <div style={{ fontSize: "var(--pma-text-base, 13px)", fontWeight: "600", color: "#0f172a", wordBreak: "break-word" }}>—</div>
             </div>
           )}
           <div>
-            <div style={{ fontSize: "11px", fontWeight: "600", color: "#64748b", marginBottom: "2px" }}>
+            <div style={{ fontSize: "var(--pma-text-xs, 11px)", fontWeight: "600", color: "#64748b", marginBottom: "2px" }}>
               {isNonBill ? "Reference" : "Bill / ref number"}
             </div>
-            <div style={{ fontSize: "13px", fontWeight: "600", color: "#0f172a", wordBreak: "break-word" }}>
+            <div style={{ fontSize: "var(--pma-text-base, 13px)", fontWeight: "600", color: "#0f172a", wordBreak: "break-word" }}>
               {displayRef || "—"}
             </div>
           </div>
           {displayBillNo && (
             <div>
-              <div style={{ fontSize: "11px", fontWeight: "600", color: "#64748b", marginBottom: "2px" }}>Bill number</div>
-              <div style={{ fontSize: "13px", color: "#334155", wordBreak: "break-word" }}>{displayBillNo}</div>
+              <div style={{ fontSize: "var(--pma-text-xs, 11px)", fontWeight: "600", color: "#64748b", marginBottom: "2px" }}>Bill number</div>
+              <div style={{ fontSize: "var(--pma-text-base, 13px)", color: "#334155", wordBreak: "break-word" }}>{displayBillNo}</div>
             </div>
           )}
           {displayJobName && (
             <div>
-              <div style={{ fontSize: "11px", fontWeight: "600", color: "#64748b", marginBottom: "2px" }}>Job</div>
-              <div style={{ fontSize: "13px", fontWeight: "600", color: "#0f172a", wordBreak: "break-word" }}>
+              <div style={{ fontSize: "var(--pma-text-xs, 11px)", fontWeight: "600", color: "#64748b", marginBottom: "2px" }}>Job</div>
+              <div style={{ fontSize: "var(--pma-text-base, 13px)", fontWeight: "600", color: "#0f172a", wordBreak: "break-word" }}>
                 {displayJobName}
               </div>
             </div>
           )}
           <div>
-            <div style={{ fontSize: "11px", fontWeight: "600", color: "#64748b", marginBottom: "2px" }}>Account / category</div>
-            <div style={{ fontSize: "13px", color: "#334155", wordBreak: "break-word" }}>{displayAccount || "—"}</div>
+            <div style={{ fontSize: "var(--pma-text-xs, 11px)", fontWeight: "600", color: "#64748b", marginBottom: "2px" }}>Account / category</div>
+            <div style={{ fontSize: "var(--pma-text-base, 13px)", color: "#334155", wordBreak: "break-word" }}>{displayAccount || "—"}</div>
           </div>
           <div>
-            <div style={{ fontSize: "11px", fontWeight: "600", color: "#64748b", marginBottom: "2px" }}>
+            <div style={{ fontSize: "var(--pma-text-xs, 11px)", fontWeight: "600", color: "#64748b", marginBottom: "2px" }}>
               {isNonBill ? "Transaction date" : "Bill date"}
             </div>
-            <div style={{ fontSize: "13px", color: "#0f172a" }}>{displayTxnDate || "—"}</div>
+            <div style={{ fontSize: "var(--pma-text-base, 13px)", color: "#0f172a" }}>{displayTxnDate || "—"}</div>
           </div>
           <div>
-            <div style={{ fontSize: "11px", fontWeight: "600", color: "#64748b", marginBottom: "2px" }}>Due date</div>
-            <div style={{ fontSize: "13px", color: "#0f172a" }}>{displayDueDate || "—"}</div>
+            <div style={{ fontSize: "var(--pma-text-xs, 11px)", fontWeight: "600", color: "#64748b", marginBottom: "2px" }}>Due date</div>
+            <div style={{ fontSize: "var(--pma-text-base, 13px)", color: "#0f172a" }}>{displayDueDate || "—"}</div>
           </div>
           {displayPaidDate && (
             <div>
-              <div style={{ fontSize: "11px", fontWeight: "600", color: "#64748b", marginBottom: "2px" }}>Paid date</div>
-              <div style={{ fontSize: "13px", fontWeight: "600", color: "#15803d" }}>{displayPaidDate}</div>
+              <div style={{ fontSize: "var(--pma-text-xs, 11px)", fontWeight: "600", color: "#64748b", marginBottom: "2px" }}>Paid date</div>
+              <div style={{ fontSize: "var(--pma-text-base, 13px)", fontWeight: "600", color: "#15803d" }}>{displayPaidDate}</div>
             </div>
           )}
           {detail?.paymentTerms && (
             <div>
-              <div style={{ fontSize: "11px", fontWeight: "600", color: "#64748b", marginBottom: "2px" }}>Payment terms</div>
-              <div style={{ fontSize: "13px", color: "#334155" }}>{detail.paymentTerms}</div>
+              <div style={{ fontSize: "var(--pma-text-xs, 11px)", fontWeight: "600", color: "#64748b", marginBottom: "2px" }}>Payment terms</div>
+              <div style={{ fontSize: "var(--pma-text-base, 13px)", color: "#334155" }}>{detail.paymentTerms}</div>
             </div>
           )}
         </div>
@@ -868,7 +868,7 @@ export function ExpenseDetailsContent({
             <span
               key={`${tp.label}-${i}`}
               style={{
-                fontSize: "11.5px",
+                fontSize: "var(--pma-text-xs, 11.5px)",
                 padding: "3px 9px",
                 borderRadius: "6px",
                 background: "#ffffff",
@@ -891,12 +891,12 @@ export function ExpenseDetailsContent({
             background: "#fffbeb",
             border: "1px solid #fde68a",
             borderRadius: "8px",
-            fontSize: "12.5px",
+            fontSize: "var(--pma-text-sm, 12.5px)",
             color: "#78350f",
             lineHeight: "1.45",
           }}
         >
-          <div style={{ fontSize: "11px", fontWeight: "700", color: "#92400e", marginBottom: "2px" }}>
+          <div style={{ fontSize: "var(--pma-text-xs, 11px)", fontWeight: "700", color: "#92400e", marginBottom: "2px" }}>
             {isNonBill ? "Transaction memo / note" : "Bill memo / note"}
           </div>
           <div>{detail.memo}</div>
@@ -922,19 +922,19 @@ export function ExpenseDetailsContent({
                 borderRadius: "7px",
               }}
             >
-              <div style={{ fontSize: "10.5px", fontWeight: "600", color: "#64748b", marginBottom: "3px" }}>
+              <div style={{ fontSize: "var(--pma-text-2xs, 10.5px)", fontWeight: "600", color: "#64748b", marginBottom: "3px" }}>
                 {card.label}
               </div>
               <div
                 style={{
-                  fontSize: "14px",
+                  fontSize: "var(--pma-text-md, 14px)",
                   fontWeight: "700",
                   color: card.accent || (card.highlight ? "#0369a1" : "#0f172a"),
                 }}
               >
                 {card.value}
               </div>
-              {card.sub && <div style={{ fontSize: "10.5px", color: "#64748b", marginTop: "2px" }}>{card.sub}</div>}
+              {card.sub && <div style={{ fontSize: "var(--pma-text-2xs, 10.5px)", color: "#64748b", marginTop: "2px" }}>{card.sub}</div>}
             </div>
           ))}
         </div>
@@ -960,11 +960,11 @@ export function ExpenseDetailsContent({
             borderBottom: "1px solid #e2e8f0",
           }}
         >
-          <span style={{ fontSize: "12.5px", fontWeight: "700", color: "#0f172a" }}>
+          <span style={{ fontSize: "var(--pma-text-sm, 12.5px)", fontWeight: "700", color: "#0f172a" }}>
             Line-by-line breakdown
           </span>
           {lineItems.length > 0 && (
-            <span style={{ fontSize: "11px", color: "#64748b" }}>
+            <span style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b" }}>
               {lineItems.length} {lineItems.length === 1 ? "line" : "lines"}
             </span>
           )}
@@ -973,9 +973,9 @@ export function ExpenseDetailsContent({
         {lineItems.length > 0 ? (
           <>
             <div style={{ overflowX: "auto", WebkitOverflowScrolling: "touch" }}>
-              <table style={{ width: "100%", minWidth: "460px", borderCollapse: "collapse", fontSize: "12px", textAlign: "left" }}>
+              <table style={{ width: "100%", minWidth: "460px", borderCollapse: "collapse", fontSize: "var(--pma-text-xs, 12px)", textAlign: "left" }}>
                 <thead>
-                  <tr style={{ background: "#f8fafc", borderBottom: "1px solid #e2e8f0", color: "#64748b", fontSize: "11px" }}>
+                  <tr style={{ background: "#f8fafc", borderBottom: "1px solid #e2e8f0", color: "#64748b", fontSize: "var(--pma-text-xs, 11px)" }}>
                     <th style={{ padding: "7px 10px", width: "28px", fontWeight: "600" }}>#</th>
                     <th style={{ padding: "7px 10px", fontWeight: "600" }}>Description</th>
                     <th style={{ padding: "7px 10px", fontWeight: "600" }}>Account / category</th>
@@ -1021,7 +1021,7 @@ export function ExpenseDetailsContent({
                             {li.description || emptyDescLabel}
                           </div>
                           {subMeta.length > 0 && (
-                            <div style={{ fontSize: "10.5px", color: "#64748b", marginTop: "2px" }}>
+                            <div style={{ fontSize: "var(--pma-text-2xs, 10.5px)", color: "#64748b", marginTop: "2px" }}>
                               {subMeta.join(" · ")}
                             </div>
                           )}
@@ -1032,7 +1032,7 @@ export function ExpenseDetailsContent({
                                 marginTop: "3px",
                                 padding: "1px 6px",
                                 borderRadius: "10px",
-                                fontSize: "10px",
+                                fontSize: "var(--pma-text-2xs, 10px)",
                                 fontWeight: "600",
                                 background: "#dbeafe",
                                 color: "#1d4ed8",
@@ -1042,14 +1042,14 @@ export function ExpenseDetailsContent({
                             </span>
                           )}
                         </td>
-                        <td style={{ padding: "8px 10px", color: "#64748b", verticalAlign: "top", fontSize: "11.5px" }}>
+                        <td style={{ padding: "8px 10px", color: "#64748b", verticalAlign: "top", fontSize: "var(--pma-text-xs, 11.5px)" }}>
                           {acctLabel}
                         </td>
                         <td style={{ padding: "8px 10px", textAlign: "right", fontWeight: "600", color: "#0f172a", verticalAlign: "top", whiteSpace: "nowrap" }}>
                           {isForeignCurrency && li.amount !== undefined ? (
                             <div>
                               <div>{formatMoney(lineAmtNative, displayCurrency)}</div>
-                              <div style={{ fontSize: "10.5px", color: "#64748b", fontWeight: "500" }}>
+                              <div style={{ fontSize: "var(--pma-text-2xs, 10.5px)", color: "#64748b", fontWeight: "500" }}>
                                 {formatGbp(lineAmtGbp)} GBP
                               </div>
                             </div>
@@ -1071,7 +1071,7 @@ export function ExpenseDetailsContent({
                         {isForeignCurrency ? (
                           <div>
                             <div>{formatMoney(lineItemsTotalNative, displayCurrency)}</div>
-                            <div style={{ fontSize: "10.5px", color: "#64748b", fontWeight: "600" }}>
+                            <div style={{ fontSize: "var(--pma-text-2xs, 10.5px)", color: "#64748b", fontWeight: "600" }}>
                               {formatGbp(lineItemsTotalGbp)} GBP
                             </div>
                           </div>
@@ -1085,13 +1085,13 @@ export function ExpenseDetailsContent({
               </table>
             </div>
             {detail?.lineBreakdownTruncated && (
-              <div style={{ padding: "6px 12px", background: "#f8fafc", borderTop: "1px solid #e2e8f0", fontSize: "11px", color: "#64748b" }}>
+              <div style={{ padding: "6px 12px", background: "#f8fafc", borderTop: "1px solid #e2e8f0", fontSize: "var(--pma-text-xs, 11px)", color: "#64748b" }}>
                 {isNonBill ? "Showing the first 40 line items for this transaction." : "Showing the first 40 line items for this bill."}
               </div>
             )}
           </>
         ) : !loading ? (
-          <div style={{ padding: embedded ? "10px 12px" : "18px 14px", fontSize: "12.5px", color: "#64748b", textAlign: "center", lineHeight: "1.5" }}>
+          <div style={{ padding: embedded ? "10px 12px" : "18px 14px", fontSize: "var(--pma-text-sm, 12.5px)", color: "#64748b", textAlign: "center", lineHeight: "1.5" }}>
             {foundInAccounting
               ? "Line-by-line breakdown is not available for this expense yet. It will populate after the next accounting sync."
               : hasLookupContext
@@ -1122,11 +1122,11 @@ export function ExpenseDetailsContent({
               borderBottom: "1px solid #e2e8f0",
             }}
           >
-            <span style={{ fontSize: "12.5px", fontWeight: "700", color: "#0f172a" }}>
+            <span style={{ fontSize: "var(--pma-text-sm, 12.5px)", fontWeight: "700", color: "#0f172a" }}>
               Supplier attachments
             </span>
             {attachments.length > 0 && (
-              <span style={{ fontSize: "11px", color: "#64748b" }}>
+              <span style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b" }}>
                 {attachments.length} {attachments.length === 1 ? "file" : "files"}
               </span>
             )}
@@ -1142,7 +1142,7 @@ export function ExpenseDetailsContent({
                   border: "1px solid #fecaca",
                   borderRadius: "6px",
                   color: "#991b1b",
-                  fontSize: "12px",
+                  fontSize: "var(--pma-text-sm, 12px)",
                 }}
               >
                 {attError}
@@ -1165,11 +1165,11 @@ export function ExpenseDetailsContent({
                           background: "#f8fafc",
                           border: "1px solid #e2e8f0",
                           borderRadius: "6px",
-                          fontSize: "12px",
+                          fontSize: "var(--pma-text-sm, 12px)",
                           color: "#334155",
                         }}
                       >
-                        <div style={{ fontSize: "11px", fontWeight: "600", color: "#64748b", marginBottom: "2px" }}>
+                        <div style={{ fontSize: "var(--pma-text-xs, 11px)", fontWeight: "600", color: "#64748b", marginBottom: "2px" }}>
                           {att.fileName || "Attached note"}
                         </div>
                         <div>{att.note}</div>
@@ -1196,11 +1196,11 @@ export function ExpenseDetailsContent({
                           <path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48" />
                         </svg>
                         <div style={{ minWidth: 0 }}>
-                          <div style={{ fontSize: "12.5px", fontWeight: "600", color: "#0f172a", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                          <div style={{ fontSize: "var(--pma-text-sm, 12.5px)", fontWeight: "600", color: "#0f172a", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                             {att.fileName}
                           </div>
                           {(sizeLabel || att.note) && (
-                            <div style={{ fontSize: "11px", color: "#64748b" }}>
+                            <div style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b" }}>
                               {[sizeLabel, att.note].filter(Boolean).join(" · ")}
                             </div>
                           )}
@@ -1219,7 +1219,7 @@ export function ExpenseDetailsContent({
                                 border: "1px solid #93c5fd",
                                 background: "#eff6ff",
                                 color: "#1d4ed8",
-                                fontSize: "11.5px",
+                                fontSize: "var(--pma-text-xs, 11.5px)",
                                 fontWeight: "600",
                                 cursor: attBusyId ? "wait" : "pointer",
                               }}
@@ -1237,7 +1237,7 @@ export function ExpenseDetailsContent({
                               border: "1px solid #cbd5e1",
                               background: "#ffffff",
                               color: "#334155",
-                              fontSize: "11.5px",
+                              fontSize: "var(--pma-text-xs, 11.5px)",
                               fontWeight: "600",
                               cursor: attBusyId ? "wait" : "pointer",
                             }}
@@ -1273,11 +1273,11 @@ export function ExpenseDetailsContent({
                       }}
                     >
                       <div style={{ display: "flex", alignItems: "center", gap: "8px", minWidth: 0, flex: "1 1 180px" }}>
-                        <span style={{ fontSize: "12px", fontWeight: "600", color: "#0f172a", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                        <span style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: "600", color: "#0f172a", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                           Preview: {previewState.fileName}
                         </span>
                         {previewState.isPdf && Number(pdfPageCount) > 0 && (
-                          <span style={{ fontSize: "11px", color: "#64748b", flexShrink: 0 }}>
+                          <span style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b", flexShrink: 0 }}>
                             ({pdfPageCount} {pdfPageCount === 1 ? "page" : "pages"})
                           </span>
                         )}
@@ -1296,7 +1296,7 @@ export function ExpenseDetailsContent({
                                 border: "1px solid #cbd5e1",
                                 background: "#ffffff",
                                 color: "#334155",
-                                fontSize: "11px",
+                                fontSize: "var(--pma-text-xs, 11px)",
                                 fontWeight: "600",
                                 cursor: previewZoom <= 0.75 ? "not-allowed" : "pointer",
                                 opacity: previewZoom <= 0.75 ? 0.5 : 1,
@@ -1304,7 +1304,7 @@ export function ExpenseDetailsContent({
                             >
                               −
                             </button>
-                            <span style={{ fontSize: "11px", color: "#475569", minWidth: "38px", textAlign: "center", fontWeight: "600" }}>
+                            <span style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#475569", minWidth: "38px", textAlign: "center", fontWeight: "600" }}>
                               {Math.round(previewZoom * 100)}%
                             </span>
                             <button
@@ -1318,7 +1318,7 @@ export function ExpenseDetailsContent({
                                 border: "1px solid #cbd5e1",
                                 background: "#ffffff",
                                 color: "#334155",
-                                fontSize: "11px",
+                                fontSize: "var(--pma-text-xs, 11px)",
                                 fontWeight: "600",
                                 cursor: previewZoom >= 2.0 ? "not-allowed" : "pointer",
                                 opacity: previewZoom >= 2.0 ? 0.5 : 1,
@@ -1335,7 +1335,7 @@ export function ExpenseDetailsContent({
                                 border: "1px solid #cbd5e1",
                                 background: "#ffffff",
                                 color: "#1d4ed8",
-                                fontSize: "11px",
+                                fontSize: "var(--pma-text-xs, 11px)",
                                 fontWeight: "600",
                                 cursor: "pointer",
                               }}
@@ -1348,7 +1348,7 @@ export function ExpenseDetailsContent({
                             href={previewState.url}
                             target="_blank"
                             rel="noopener noreferrer"
-                            style={{ fontSize: "11.5px", fontWeight: "600", color: "#1d4ed8", textDecoration: "none" }}
+                            style={{ fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: "600", color: "#1d4ed8", textDecoration: "none" }}
                           >
                             Open in new tab
                           </a>
@@ -1366,7 +1366,7 @@ export function ExpenseDetailsContent({
                             border: "1px solid #cbd5e1",
                             background: "#ffffff",
                             color: "#475569",
-                            fontSize: "11px",
+                            fontSize: "var(--pma-text-xs, 11px)",
                             fontWeight: "600",
                             cursor: "pointer",
                           }}
@@ -1404,7 +1404,7 @@ export function ExpenseDetailsContent({
                   border: "1px solid #bae6fd",
                   borderRadius: "6px",
                   color: "#0369a1",
-                  fontSize: "12px",
+                  fontSize: "var(--pma-text-sm, 12px)",
                   lineHeight: "1.45",
                 }}
               >
@@ -1421,11 +1421,11 @@ export function ExpenseDetailsContent({
                     : "Attachment access is not yet enabled for this connection."}
               </div>
             ) : attachmentsState === "none" || detail?.hasAttachments === false ? (
-              <div style={{ fontSize: "12.5px", color: "#64748b", textAlign: "center", padding: "6px 0" }}>
+              <div style={{ fontSize: "var(--pma-text-sm, 12.5px)", color: "#64748b", textAlign: "center", padding: "6px 0" }}>
                 {isNonBill ? "No files attached to this transaction." : "No files attached to this bill."}
               </div>
             ) : (
-              <div style={{ fontSize: "12.5px", color: "#64748b", textAlign: "center", padding: "6px 0" }}>
+              <div style={{ fontSize: "var(--pma-text-sm, 12.5px)", color: "#64748b", textAlign: "center", padding: "6px 0" }}>
                 Attachment preview is unavailable for this entry.
               </div>
             )}
@@ -1498,11 +1498,11 @@ export default function ExpenseDetailsModal({
       >
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", padding: mobileViewport ? "14px 16px 12px" : "20px 24px 14px", borderBottom: "1px solid #f1f5f9", flexShrink: 0 }}>
           <div>
-            <h3 style={{ margin: 0, fontSize: "16px", fontWeight: "700", color: "#1e293b" }}>
+            <h3 style={{ margin: 0, fontSize: "var(--pma-text-lg, 16px)", fontWeight: "700", color: "#1e293b" }}>
               Expense details{expId ? ` · #${expId}` : ""}
             </h3>
             {target.fallbackSummary?.client && (
-              <div style={{ fontSize: "12px", color: "#64748b", marginTop: "2px" }}>
+              <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748b", marginTop: "2px" }}>
                 Client: <strong>{target.fallbackSummary.client}</strong>
               </div>
             )}
@@ -1540,7 +1540,7 @@ export default function ExpenseDetailsModal({
               border: "1px solid #cbd5e1",
               borderRadius: "6px",
               cursor: "pointer",
-              fontSize: "13px",
+              fontSize: "var(--pma-text-base, 13px)",
               fontWeight: "600",
               color: "#334155",
             }}

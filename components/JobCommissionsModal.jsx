@@ -544,7 +544,7 @@ export default function JobCommissionsModal({
   const renderOverrideEditor = (inst) => (
     <div className="job-comm-override-grid">
       <div>
-        <label style={{ display: "block", fontSize: "10.5px", fontWeight: 600, color: "#334155", marginBottom: "2px" }}>
+        <label style={{ display: "block", fontSize: "var(--pma-text-2xs, 10.5px)", fontWeight: 600, color: "#334155", marginBottom: "2px" }}>
           Payout month (YYYY-MM)
         </label>
         <input
@@ -552,22 +552,22 @@ export default function JobCommissionsModal({
           value={instDraft.overrideYm}
           onChange={(e) => setInstDraft((p) => ({ ...p, overrideYm: e.target.value }))}
           placeholder="YYYY-MM"
-          style={{ width: "104px", padding: "5px 7px", fontSize: "12px", border: "1px solid #cbd5e1", borderRadius: "5px", background: "#ffffff" }}
+          style={{ width: "104px", padding: "5px 7px", fontSize: "var(--pma-text-sm, 12px)", border: "1px solid #cbd5e1", borderRadius: "5px", background: "#ffffff" }}
         />
       </div>
       <div>
-        <label style={{ display: "block", fontSize: "10.5px", fontWeight: 600, color: "#334155", marginBottom: "2px" }}>
+        <label style={{ display: "block", fontSize: "var(--pma-text-2xs, 10.5px)", fontWeight: 600, color: "#334155", marginBottom: "2px" }}>
           Payment date
         </label>
         <input
           type="date"
           value={instDraft.overridePaymentDate}
           onChange={(e) => setInstDraft((p) => ({ ...p, overridePaymentDate: e.target.value }))}
-          style={{ padding: "5px 7px", fontSize: "12px", border: "1px solid #cbd5e1", borderRadius: "5px", background: "#ffffff" }}
+          style={{ padding: "5px 7px", fontSize: "var(--pma-text-sm, 12px)", border: "1px solid #cbd5e1", borderRadius: "5px", background: "#ffffff" }}
         />
       </div>
       <div>
-        <label style={{ display: "block", fontSize: "10.5px", fontWeight: 600, color: "#334155", marginBottom: "2px" }}>
+        <label style={{ display: "block", fontSize: "var(--pma-text-2xs, 10.5px)", fontWeight: 600, color: "#334155", marginBottom: "2px" }}>
           Amount ({currencySymbol})
         </label>
         <input
@@ -576,17 +576,17 @@ export default function JobCommissionsModal({
           step="0.01"
           value={instDraft.overrideAmount}
           onChange={(e) => setInstDraft((p) => ({ ...p, overrideAmount: e.target.value }))}
-          style={{ width: "104px", padding: "5px 7px", fontSize: "12px", border: "1px solid #cbd5e1", borderRadius: "5px", background: "#ffffff" }}
+          style={{ width: "104px", padding: "5px 7px", fontSize: "var(--pma-text-sm, 12px)", border: "1px solid #cbd5e1", borderRadius: "5px", background: "#ffffff" }}
         />
       </div>
       <div>
-        <label style={{ display: "block", fontSize: "10.5px", fontWeight: 600, color: "#334155", marginBottom: "2px" }}>
+        <label style={{ display: "block", fontSize: "var(--pma-text-2xs, 10.5px)", fontWeight: 600, color: "#334155", marginBottom: "2px" }}>
           Status
         </label>
         <select
           value={instDraft.status}
           onChange={(e) => setInstDraft((p) => ({ ...p, status: e.target.value }))}
-          style={{ padding: "5px 7px", fontSize: "12px", border: "1px solid #cbd5e1", borderRadius: "5px", background: "#ffffff" }}
+          style={{ padding: "5px 7px", fontSize: "var(--pma-text-sm, 12px)", border: "1px solid #cbd5e1", borderRadius: "5px", background: "#ffffff" }}
         >
           {Object.entries(STATUS_BADGE_STYLES).map(([k, v]) => (
             <option key={k} value={k}>{v.label}</option>
@@ -606,7 +606,7 @@ export default function JobCommissionsModal({
               overrideAmount: instDraft.overrideAmount === "" ? null : parseFloat(instDraft.overrideAmount),
             })
           }
-          style={{ padding: "6px 12px", fontSize: "12px", fontWeight: 600, borderRadius: "5px", border: "none", background: "#0047AB", color: "#ffffff", cursor: "pointer" }}
+          style={{ padding: "6px 12px", fontSize: "var(--pma-text-sm, 12px)", fontWeight: 600, borderRadius: "5px", border: "none", background: "#0047AB", color: "#ffffff", cursor: "pointer" }}
         >
           Apply
         </button>
@@ -615,7 +615,7 @@ export default function JobCommissionsModal({
             type="button"
             disabled={saving}
             onClick={() => handleSaveInstalmentOverride({ id: inst.id, resetOverride: true })}
-            style={{ padding: "6px 10px", fontSize: "12px", fontWeight: 600, borderRadius: "5px", border: "1px solid #cbd5e1", background: "#ffffff", color: "#475569", cursor: "pointer" }}
+            style={{ padding: "6px 10px", fontSize: "var(--pma-text-sm, 12px)", fontWeight: 600, borderRadius: "5px", border: "1px solid #cbd5e1", background: "#ffffff", color: "#475569", cursor: "pointer" }}
           >
             Reset
           </button>
@@ -737,12 +737,12 @@ export default function JobCommissionsModal({
           }}
         >
           <div style={{ minWidth: 0, flex: 1 }}>
-            <h3 style={{ margin: 0, fontSize: "17px", fontWeight: 700, color: "#0f172a" }}>
+            <h3 style={{ margin: 0, fontSize: "var(--pma-text-xl, 17px)", fontWeight: 700, color: "#0f172a" }}>
               Commissions
             </h3>
             <div
               style={{
-                fontSize: "12.5px",
+                fontSize: "var(--pma-text-sm, 12.5px)",
                 color: "#475569",
                 marginTop: "2px",
                 overflow: "hidden",
@@ -803,18 +803,18 @@ export default function JobCommissionsModal({
           }}
         >
           {loadingData && (
-            <div style={{ display: "flex", alignItems: "center", gap: "8px", fontSize: "13px", color: "#475569" }}>
+            <div style={{ display: "flex", alignItems: "center", gap: "8px", fontSize: "var(--pma-text-base, 13px)", color: "#475569" }}>
               <Spinner size={15} color="#0047AB" /> Loading commissions...
             </div>
           )}
 
           {errorMsg && (
-            <div style={{ padding: "10px 12px", borderRadius: "8px", background: "#fef2f2", border: "1px solid #fecaca", color: "#991b1b", fontSize: "12.5px" }}>
+            <div style={{ padding: "10px 12px", borderRadius: "8px", background: "#fef2f2", border: "1px solid #fecaca", color: "#991b1b", fontSize: "var(--pma-text-sm, 12.5px)" }}>
               {errorMsg}
             </div>
           )}
           {successMsg && (
-            <div style={{ padding: "10px 12px", borderRadius: "8px", background: "#ecfdf5", border: "1px solid #a7f3d0", color: "#065f46", fontSize: "12.5px" }}>
+            <div style={{ padding: "10px 12px", borderRadius: "8px", background: "#ecfdf5", border: "1px solid #a7f3d0", color: "#065f46", fontSize: "var(--pma-text-sm, 12.5px)" }}>
               {successMsg}
             </div>
           )}
@@ -822,7 +822,7 @@ export default function JobCommissionsModal({
           {/* Deal picker when opened from central tracker */}
           {!deal && (
             <div style={{ background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: "8px", padding: "12px 14px" }}>
-              <label style={{ display: "block", fontSize: "12px", fontWeight: 700, color: "#334155", marginBottom: "6px" }}>
+              <label style={{ display: "block", fontSize: "var(--pma-text-sm, 12px)", fontWeight: 700, color: "#334155", marginBottom: "6px" }}>
                 Job or retainer
               </label>
               <DeferredSearchInput
@@ -837,7 +837,7 @@ export default function JobCommissionsModal({
                   padding: "7px 10px",
                   borderRadius: "6px",
                   border: "1px solid #cbd5e1",
-                  fontSize: "13px",
+                  fontSize: "var(--pma-text-input, 13px)",
                   marginBottom: "8px",
                   boxSizing: "border-box",
                 }}
@@ -851,7 +851,7 @@ export default function JobCommissionsModal({
                   padding: "8px 10px",
                   borderRadius: "6px",
                   border: "1px solid #cbd5e1",
-                  fontSize: "13px",
+                  fontSize: "var(--pma-text-input, 13px)",
                   background: "#ffffff",
                   color: "#0f172a",
                   textOverflow: "ellipsis",
@@ -880,27 +880,27 @@ export default function JobCommissionsModal({
               }}
             >
               <div>
-                <div style={{ fontSize: "11px", color: "#64748b", fontWeight: 600 }}>Fee revenue</div>
-                <div style={{ fontSize: "14px", fontWeight: 700, color: "#0f172a", marginTop: "2px" }}>
+                <div style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b", fontWeight: 600 }}>Fee revenue</div>
+                <div style={{ fontSize: "var(--pma-text-md, 14px)", fontWeight: 700, color: "#0f172a", marginTop: "2px" }}>
                   {fmtMoney(feeRevenueNum, currencySymbol, thousandsSeparator)}
                 </div>
                 {rechargedNum > 0 && (
-                  <div style={{ fontSize: "10.5px", color: "#0369a1" }}>
+                  <div style={{ fontSize: "var(--pma-text-2xs, 10.5px)", color: "#0369a1" }}>
                     Excl. {fmtMoney(rechargedNum, currencySymbol, thousandsSeparator)} recharged
                   </div>
                 )}
               </div>
               <div>
-                <div style={{ fontSize: "11px", color: "#64748b", fontWeight: 600 }}>
+                <div style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b", fontWeight: 600 }}>
                   {isJobCostingDeal ? "External costs" : "Direct costs"}
                 </div>
-                <div style={{ fontSize: "14px", fontWeight: 700, color: "#334155", marginTop: "2px" }}>
+                <div style={{ fontSize: "var(--pma-text-md, 14px)", fontWeight: 700, color: "#334155", marginTop: "2px" }}>
                   {fmtMoney(deductibleCostsNum, currencySymbol, thousandsSeparator)}
                 </div>
               </div>
               <div>
-                <div style={{ fontSize: "11px", color: "#4338ca", fontWeight: 600 }}>Total commission</div>
-                <div style={{ fontSize: "14px", fontWeight: 700, color: "#3730a3", marginTop: "2px" }}>
+                <div style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#4338ca", fontWeight: 600 }}>Total commission</div>
+                <div style={{ fontSize: "var(--pma-text-md, 14px)", fontWeight: 700, color: "#3730a3", marginTop: "2px" }}>
                   {fmtMoney(dealTotalCommission, currencySymbol, thousandsSeparator)}
                 </div>
               </div>
@@ -911,7 +911,7 @@ export default function JobCommissionsModal({
           {activeDeal && dealAgreements.length > 0 && (
             <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
               <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px", flexWrap: "wrap" }}>
-                <h4 style={{ margin: 0, fontSize: "13.5px", fontWeight: 700, color: "#1e293b" }}>
+                <h4 style={{ margin: 0, fontSize: "var(--pma-text-base, 13.5px)", fontWeight: 700, color: "#1e293b" }}>
                   Commission agreements ({dealAgreements.length})
                 </h4>
                 {!isReadOnly && !showForm && (
@@ -927,7 +927,7 @@ export default function JobCommissionsModal({
                       border: "none",
                       background: "#0047AB",
                       color: "#ffffff",
-                      fontSize: "12px",
+                      fontSize: "var(--pma-text-sm, 12px)",
                       fontWeight: 600,
                       cursor: "pointer",
                     }}
@@ -966,12 +966,12 @@ export default function JobCommissionsModal({
                     >
                       <div style={{ display: "flex", flexDirection: "column", gap: "4px", minWidth: 0 }}>
                         <div style={{ display: "flex", alignItems: "center", gap: "7px", flexWrap: "wrap" }}>
-                          <span style={{ fontWeight: 700, fontSize: "13.5px", color: "#0f172a" }}>
+                          <span style={{ fontWeight: 700, fontSize: "var(--pma-text-base, 13.5px)", color: "#0f172a" }}>
                             {agr.payeeDisplayName || "Unlinked payee"}
                           </span>
                           <span
                             style={{
-                              fontSize: "11px",
+                              fontSize: "var(--pma-text-xs, 11px)",
                               fontWeight: 600,
                               padding: "1px 7px",
                               borderRadius: "999px",
@@ -982,9 +982,9 @@ export default function JobCommissionsModal({
                           >
                             {agr.payeeType === "employee" ? "Employee" : agr.payeeType === "contractor" ? "External payee" : "Unlinked payee"}
                           </span>
-                          <span style={{ fontSize: "12px", color: "#334155", fontWeight: 600 }}>{basisText}</span>
+                          <span style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#334155", fontWeight: 600 }}>{basisText}</span>
                         </div>
-                        <div style={{ fontSize: "11.5px", color: "#64748b", display: "flex", flexWrap: "wrap", gap: "8px" }}>
+                        <div style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#64748b", display: "flex", flexWrap: "wrap", gap: "8px" }}>
                           <span>{TRIGGER_LABELS[agr.paymentTrigger] || agr.paymentTrigger}</span>
                           {activeDeal.isRetainer && (
                             <span>
@@ -1012,7 +1012,7 @@ export default function JobCommissionsModal({
                             border: "1px solid #cbd5e1",
                             background: isExpanded ? "#eff6ff" : "#f8fafc",
                             color: "#1e293b",
-                            fontSize: "11.5px",
+                            fontSize: "var(--pma-text-xs, 11.5px)",
                             fontWeight: 600,
                             cursor: "pointer",
                           }}
@@ -1030,7 +1030,7 @@ export default function JobCommissionsModal({
                                 border: "1px solid #cbd5e1",
                                 background: "#ffffff",
                                 color: "#0047AB",
-                                fontSize: "11.5px",
+                                fontSize: "var(--pma-text-xs, 11.5px)",
                                 fontWeight: 600,
                                 cursor: "pointer",
                               }}
@@ -1048,7 +1048,7 @@ export default function JobCommissionsModal({
                                   border: "none",
                                   background: "#dc2626",
                                   color: "#ffffff",
-                                  fontSize: "11.5px",
+                                  fontSize: "var(--pma-text-xs, 11.5px)",
                                   fontWeight: 600,
                                   cursor: saving ? "wait" : "pointer",
                                 }}
@@ -1065,7 +1065,7 @@ export default function JobCommissionsModal({
                                   border: "1px solid #fecaca",
                                   background: "#fef2f2",
                                   color: "#b91c1c",
-                                  fontSize: "11.5px",
+                                  fontSize: "var(--pma-text-xs, 11.5px)",
                                   fontWeight: 600,
                                   cursor: "pointer",
                                 }}
@@ -1081,11 +1081,11 @@ export default function JobCommissionsModal({
                     {isExpanded && (
                       <div style={{ borderTop: "1px solid #e2e8f0", background: "#f8fafc", padding: "10px 14px" }}>
                         {insts.length === 0 ? (
-                          <div style={{ fontSize: "12px", color: "#64748b" }}>No instalments scheduled for this agreement yet.</div>
+                          <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748b" }}>No instalments scheduled for this agreement yet.</div>
                         ) : (
                           <>
                             <div className="job-comm-inst-desktop" style={{ overflowX: "auto", WebkitOverflowScrolling: "touch" }}>
-                              <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12px" }}>
+                              <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "var(--pma-text-xs, 12px)" }}>
                                 <thead>
                                   <tr style={{ textAlign: "left", color: "#64748b", borderBottom: "1px solid #e2e8f0" }}>
                                     <th style={{ padding: "5px 6px", fontWeight: 600 }}>Description</th>
@@ -1106,7 +1106,7 @@ export default function JobCommissionsModal({
                                           <td style={{ padding: "6px", color: "#1e293b" }}>
                                             <div>{inst.description || `Instalment #${inst.instalmentIndex + 1}`}</div>
                                             {inst.isManualOverride && (
-                                              <span style={{ fontSize: "10px", color: "#4338ca", fontWeight: 600 }}>Manual override</span>
+                                              <span style={{ fontSize: "var(--pma-text-2xs, 10px)", color: "#4338ca", fontWeight: 600 }}>Manual override</span>
                                             )}
                                           </td>
                                           <td style={{ padding: "6px", color: "#334155", whiteSpace: "nowrap" }}>{inst.scheduledYm || "—"}</td>
@@ -1114,7 +1114,7 @@ export default function JobCommissionsModal({
                                           <td style={{ padding: "6px", textAlign: "right", fontWeight: 700, color: "#0f172a", whiteSpace: "nowrap" }}>
                                             {fmtMoney(inst.effectiveAmount, currencySymbol, thousandsSeparator)}
                                             {inst.status === "pipeline" && inst.unweightedAmount !== inst.effectiveAmount && (
-                                              <div style={{ fontSize: "10px", color: "#64748b", fontWeight: 500 }}>
+                                              <div style={{ fontSize: "var(--pma-text-2xs, 10px)", color: "#64748b", fontWeight: 500 }}>
                                                 of {fmtMoney(inst.unweightedAmount, currencySymbol, thousandsSeparator)}
                                               </div>
                                             )}
@@ -1124,7 +1124,7 @@ export default function JobCommissionsModal({
                                               style={{
                                                 padding: "1px 7px",
                                                 borderRadius: "999px",
-                                                fontSize: "10.5px",
+                                                fontSize: "var(--pma-text-2xs, 10.5px)",
                                                 fontWeight: 600,
                                                 background: stMeta.bg,
                                                 color: stMeta.color,
@@ -1142,7 +1142,7 @@ export default function JobCommissionsModal({
                                                     type="button"
                                                     disabled={saving}
                                                     onClick={() => handleSaveInstalmentOverride({ id: inst.id, status: "payable" })}
-                                                    style={{ padding: "2px 6px", fontSize: "10.5px", fontWeight: 600, borderRadius: "4px", border: "1px solid #fde68a", background: "#fffbeb", color: "#92400e", cursor: "pointer" }}
+                                                    style={{ padding: "2px 6px", fontSize: "var(--pma-text-2xs, 10.5px)", fontWeight: 600, borderRadius: "4px", border: "1px solid #fde68a", background: "#fffbeb", color: "#92400e", cursor: "pointer" }}
                                                   >
                                                     Mark payable
                                                   </button>
@@ -1152,7 +1152,7 @@ export default function JobCommissionsModal({
                                                     type="button"
                                                     disabled={saving}
                                                     onClick={() => handleSaveInstalmentOverride({ id: inst.id, status: "paid" })}
-                                                    style={{ padding: "2px 6px", fontSize: "10.5px", fontWeight: 600, borderRadius: "4px", border: "1px solid #bbf7d0", background: "#dcfce7", color: "#166534", cursor: "pointer" }}
+                                                    style={{ padding: "2px 6px", fontSize: "var(--pma-text-2xs, 10.5px)", fontWeight: 600, borderRadius: "4px", border: "1px solid #bbf7d0", background: "#dcfce7", color: "#166534", cursor: "pointer" }}
                                                   >
                                                     Mark paid
                                                   </button>
@@ -1174,7 +1174,7 @@ export default function JobCommissionsModal({
                                                       setInstDraft(nextInst);
                                                     }
                                                   }}
-                                                  style={{ padding: "2px 6px", fontSize: "10.5px", fontWeight: 600, borderRadius: "4px", border: "1px solid #cbd5e1", background: "#ffffff", color: "#334155", cursor: "pointer" }}
+                                                  style={{ padding: "2px 6px", fontSize: "var(--pma-text-2xs, 10.5px)", fontWeight: 600, borderRadius: "4px", border: "1px solid #cbd5e1", background: "#ffffff", color: "#334155", cursor: "pointer" }}
                                                 >
                                                   {isEditingThis ? "Cancel" : "Override"}
                                                 </button>
@@ -1215,25 +1215,25 @@ export default function JobCommissionsModal({
                                   >
                                     <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "8px" }}>
                                       <div style={{ minWidth: 0 }}>
-                                        <div style={{ fontSize: "12.5px", fontWeight: 600, color: "#1e293b", wordBreak: "break-word" }}>
+                                        <div style={{ fontSize: "var(--pma-text-sm, 12.5px)", fontWeight: 600, color: "#1e293b", wordBreak: "break-word" }}>
                                           {inst.description || `Instalment #${inst.instalmentIndex + 1}`}
                                         </div>
                                         {inst.isManualOverride && (
-                                          <span style={{ fontSize: "10px", color: "#4338ca", fontWeight: 600 }}>Manual override</span>
+                                          <span style={{ fontSize: "var(--pma-text-2xs, 10px)", color: "#4338ca", fontWeight: 600 }}>Manual override</span>
                                         )}
                                       </div>
                                       <div style={{ textAlign: "right", flexShrink: 0 }}>
-                                        <div style={{ fontSize: "13.5px", fontWeight: 700, color: "#0f172a" }}>
+                                        <div style={{ fontSize: "var(--pma-text-base, 13.5px)", fontWeight: 700, color: "#0f172a" }}>
                                           {fmtMoney(inst.effectiveAmount, currencySymbol, thousandsSeparator)}
                                         </div>
                                         {inst.status === "pipeline" && inst.unweightedAmount !== inst.effectiveAmount && (
-                                          <div style={{ fontSize: "10.5px", color: "#64748b" }}>
+                                          <div style={{ fontSize: "var(--pma-text-2xs, 10.5px)", color: "#64748b" }}>
                                             of {fmtMoney(inst.unweightedAmount, currencySymbol, thousandsSeparator)}
                                           </div>
                                         )}
                                       </div>
                                     </div>
-                                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap", fontSize: "11.5px", color: "#475569" }}>
+                                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap", fontSize: "var(--pma-text-xs, 11.5px)", color: "#475569" }}>
                                       <span>
                                         Month: <strong style={{ color: "#1e293b" }}>{inst.scheduledYm || "—"}</strong>
                                         {inst.paymentDate ? ` · Pay: ${fmtPulseDate(inst.paymentDate)}` : ""}
@@ -1242,7 +1242,7 @@ export default function JobCommissionsModal({
                                         style={{
                                           padding: "2px 8px",
                                           borderRadius: "999px",
-                                          fontSize: "10.5px",
+                                          fontSize: "var(--pma-text-2xs, 10.5px)",
                                           fontWeight: 600,
                                           background: stMeta.bg,
                                           color: stMeta.color,
@@ -1259,7 +1259,7 @@ export default function JobCommissionsModal({
                                             type="button"
                                             disabled={saving}
                                             onClick={() => handleSaveInstalmentOverride({ id: inst.id, status: "payable" })}
-                                            style={{ flex: "1 1 auto", padding: "6px 10px", fontSize: "11.5px", fontWeight: 600, borderRadius: "6px", border: "1px solid #fde68a", background: "#fffbeb", color: "#92400e", cursor: "pointer" }}
+                                            style={{ flex: "1 1 auto", padding: "6px 10px", fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: 600, borderRadius: "6px", border: "1px solid #fde68a", background: "#fffbeb", color: "#92400e", cursor: "pointer" }}
                                           >
                                             Mark payable
                                           </button>
@@ -1269,7 +1269,7 @@ export default function JobCommissionsModal({
                                             type="button"
                                             disabled={saving}
                                             onClick={() => handleSaveInstalmentOverride({ id: inst.id, status: "paid" })}
-                                            style={{ flex: "1 1 auto", padding: "6px 10px", fontSize: "11.5px", fontWeight: 600, borderRadius: "6px", border: "1px solid #bbf7d0", background: "#dcfce7", color: "#166534", cursor: "pointer" }}
+                                            style={{ flex: "1 1 auto", padding: "6px 10px", fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: 600, borderRadius: "6px", border: "1px solid #bbf7d0", background: "#dcfce7", color: "#166534", cursor: "pointer" }}
                                           >
                                             Mark paid
                                           </button>
@@ -1291,7 +1291,7 @@ export default function JobCommissionsModal({
                                               setInstDraft(nextInst);
                                             }
                                           }}
-                                          style={{ flex: "1 1 auto", padding: "6px 10px", fontSize: "11.5px", fontWeight: 600, borderRadius: "6px", border: "1px solid #cbd5e1", background: "#ffffff", color: "#334155", cursor: "pointer" }}
+                                          style={{ flex: "1 1 auto", padding: "6px 10px", fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: 600, borderRadius: "6px", border: "1px solid #cbd5e1", background: "#ffffff", color: "#334155", cursor: "pointer" }}
                                         >
                                           {isEditingThis ? "Cancel" : "Override"}
                                         </button>
@@ -1332,7 +1332,7 @@ export default function JobCommissionsModal({
               }}
             >
               <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px", flexWrap: "wrap" }}>
-                <h4 style={{ margin: 0, fontSize: "13.5px", fontWeight: 700, color: "#0047AB" }}>
+                <h4 style={{ margin: 0, fontSize: "var(--pma-text-base, 13.5px)", fontWeight: 700, color: "#0047AB" }}>
                   {form.id ? "Edit commission agreement" : "Add commission agreement"}
                 </h4>
                 {dealAgreements.length > 0 && (
@@ -1342,7 +1342,7 @@ export default function JobCommissionsModal({
                       setShowForm(false);
                       setForm(getDefaultAgreementForm(activeData.settings));
                     }}
-                    style={{ background: "none", border: "none", color: "#64748b", fontSize: "12px", fontWeight: 600, cursor: "pointer" }}
+                    style={{ background: "none", border: "none", color: "#64748b", fontSize: "var(--pma-text-sm, 12px)", fontWeight: 600, cursor: "pointer" }}
                   >
                     Cancel
                   </button>
@@ -1352,13 +1352,13 @@ export default function JobCommissionsModal({
               {/* Payee selection */}
               <div className="job-comm-payee-grid">
                 <div>
-                  <label style={{ display: "block", fontSize: "11.5px", fontWeight: 600, color: "#334155", marginBottom: "4px" }}>
+                  <label style={{ display: "block", fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: 600, color: "#334155", marginBottom: "4px" }}>
                     Payee type
                   </label>
                   <select
                     value={form.payeeType}
                     onChange={(e) => setForm((p) => ({ ...p, payeeType: e.target.value, createNewContractor: false }))}
-                    style={{ width: "100%", padding: "7px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "13px", background: "#ffffff" }}
+                    style={{ width: "100%", padding: "7px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-input, 13px)", background: "#ffffff" }}
                   >
                     <option value="contractor">External payee</option>
                     <option value="employee">Employee</option>
@@ -1367,13 +1367,13 @@ export default function JobCommissionsModal({
 
                 {form.payeeType === "employee" ? (
                   <div>
-                    <label style={{ display: "block", fontSize: "11.5px", fontWeight: 600, color: "#334155", marginBottom: "4px" }}>
+                    <label style={{ display: "block", fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: 600, color: "#334155", marginBottom: "4px" }}>
                       Employee
                     </label>
                     <select
                       value={form.employeeId}
                       onChange={(e) => setForm((p) => ({ ...p, employeeId: e.target.value }))}
-                      style={{ width: "100%", padding: "7px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "13px", background: "#ffffff" }}
+                      style={{ width: "100%", padding: "7px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-input, 13px)", background: "#ffffff" }}
                     >
                       <option value="">Select an employee...</option>
                       {employees.map((emp) => (
@@ -1382,14 +1382,14 @@ export default function JobCommissionsModal({
                         </option>
                       ))}
                     </select>
-                    <div style={{ fontSize: "11px", color: "#64748b", marginTop: "3px" }}>
+                    <div style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b", marginTop: "3px" }}>
                       Calculates PAYE, NIC &amp; pension via payroll and routes employer P&amp;L cost into Other expenses (leaving base salaries clean).
                     </div>
                   </div>
                 ) : (
                   <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
                     <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "6px" }}>
-                      <label style={{ fontSize: "11.5px", fontWeight: 600, color: "#334155" }}>External payee (person or company)</label>
+                      <label style={{ fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: 600, color: "#334155" }}>External payee (person or company)</label>
                       {(externalPayees.length > 0 || dedupedContractors.length > 0) && (
                         <button
                           type="button"
@@ -1401,7 +1401,7 @@ export default function JobCommissionsModal({
                               newContractorName: "",
                             }))
                           }
-                          style={{ background: "none", border: "none", color: "#0047AB", fontSize: "11.5px", fontWeight: 600, cursor: "pointer", padding: 0 }}
+                          style={{ background: "none", border: "none", color: "#0047AB", fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: 600, cursor: "pointer", padding: 0 }}
                         >
                           {form.createNewContractor ? "Choose saved external payee" : "+ New external payee"}
                         </button>
@@ -1419,7 +1419,7 @@ export default function JobCommissionsModal({
                             ...(matched ? { costType: matched.defaultCostType || "delivery", newContractorVat: matched.vatApplicable || "No" } : {}),
                           }));
                         }}
-                        style={{ width: "100%", padding: "7px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "13px", background: "#ffffff" }}
+                        style={{ width: "100%", padding: "7px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-input, 13px)", background: "#ffffff" }}
                       >
                         <option value="">Select an external payee...</option>
                         {savedExternalPayees.length > 0 && (
@@ -1458,7 +1458,7 @@ export default function JobCommissionsModal({
                           )
                         }
                         placeholder="e.g. Noughts & Ones"
-                        style={{ width: "100%", padding: "7px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "13px", boxSizing: "border-box" }}
+                        style={{ width: "100%", padding: "7px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-input, 13px)", boxSizing: "border-box" }}
                       />
                     )}
                     <div className="job-comm-ext-routing-grid">
@@ -1469,7 +1469,7 @@ export default function JobCommissionsModal({
                           const defId = ct === "non_delivery" ? activeData.settings?.nonDeliveryExpenseItemId : activeData.settings?.deliveryExpenseItemId;
                           setForm((p) => ({ ...p, costType: ct, ...(defId ? { expenseItemId: defId } : {}) }));
                         }}
-                        style={{ padding: "6px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "12px", background: "#ffffff" }}
+                        style={{ padding: "6px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-sm, 12px)", background: "#ffffff" }}
                       >
                         <option value="delivery">Other costs - delivery</option>
                         <option value="non_delivery">Other costs - non-delivery</option>
@@ -1484,7 +1484,7 @@ export default function JobCommissionsModal({
                             ...(chosen ? { costType: chosen.costType || p.costType } : {}),
                           }));
                         }}
-                        style={{ padding: "6px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "12px", background: "#ffffff" }}
+                        style={{ padding: "6px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-sm, 12px)", background: "#ffffff" }}
                       >
                         <option value="">Auto ({activeData.settings?.defaultExpenseCategory || "Referral fees"})</option>
                         {expenseCategories.map((c) => (
@@ -1495,7 +1495,7 @@ export default function JobCommissionsModal({
                         value={form.newContractorVat}
                         onChange={(e) => setForm((p) => ({ ...p, newContractorVat: e.target.value }))}
                         title="VAT applicable"
-                        style={{ padding: "6px 6px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "12px", background: "#ffffff" }}
+                        style={{ padding: "6px 6px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-sm, 12px)", background: "#ffffff" }}
                       >
                         <option value="No">VAT: No</option>
                         <option value="Yes">VAT: Yes</option>
@@ -1508,13 +1508,13 @@ export default function JobCommissionsModal({
               {/* Calculation Basis & Amount */}
               <div className="job-comm-calc-grid">
                 <div>
-                  <label style={{ display: "block", fontSize: "11.5px", fontWeight: 600, color: "#334155", marginBottom: "4px" }}>
+                  <label style={{ display: "block", fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: 600, color: "#334155", marginBottom: "4px" }}>
                     Calculation basis
                   </label>
                   <select
                     value={form.calcBasis}
                     onChange={(e) => setForm((p) => ({ ...p, calcBasis: e.target.value }))}
-                    style={{ width: "100%", padding: "7px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "13px", background: "#ffffff" }}
+                    style={{ width: "100%", padding: "7px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-input, 13px)", background: "#ffffff" }}
                   >
                     {Object.entries(basisLabels).map(([k, lbl]) => (
                       <option key={k} value={k}>{lbl}</option>
@@ -1524,7 +1524,7 @@ export default function JobCommissionsModal({
 
                 {form.calcBasis === "fixed_amount" ? (
                   <div>
-                    <label style={{ display: "block", fontSize: "11.5px", fontWeight: 600, color: "#334155", marginBottom: "4px" }}>
+                    <label style={{ display: "block", fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: 600, color: "#334155", marginBottom: "4px" }}>
                       Fixed amount ({currencySymbol})
                     </label>
                     <input
@@ -1535,12 +1535,12 @@ export default function JobCommissionsModal({
                       value={form.fixedAmount}
                       onChange={(e) => setForm((p) => ({ ...p, fixedAmount: e.target.value }))}
                       placeholder="0.00"
-                      style={{ width: "100%", padding: "7px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "13px", boxSizing: "border-box" }}
+                      style={{ width: "100%", padding: "7px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-input, 13px)", boxSizing: "border-box" }}
                     />
                   </div>
                 ) : (
                   <div>
-                    <label style={{ display: "block", fontSize: "11.5px", fontWeight: 600, color: "#334155", marginBottom: "4px" }}>
+                    <label style={{ display: "block", fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: 600, color: "#334155", marginBottom: "4px" }}>
                       Commission rate (%)
                     </label>
                     <input
@@ -1552,12 +1552,12 @@ export default function JobCommissionsModal({
                       value={form.ratePct}
                       onChange={(e) => setForm((p) => ({ ...p, ratePct: e.target.value }))}
                       placeholder="10"
-                      style={{ width: "100%", padding: "7px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "13px", boxSizing: "border-box" }}
+                      style={{ width: "100%", padding: "7px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-input, 13px)", boxSizing: "border-box" }}
                     />
                   </div>
                 )}
 
-                <div style={{ padding: "8px 10px", borderRadius: "6px", background: "#eef2ff", border: "1px solid #c7d2fe", fontSize: "12.5px", color: "#3730a3", fontWeight: 600 }}>
+                <div style={{ padding: "8px 10px", borderRadius: "6px", background: "#eef2ff", border: "1px solid #c7d2fe", fontSize: "var(--pma-text-sm, 12.5px)", color: "#3730a3", fontWeight: 600 }}>
                   Estimated total: {fmtMoney(liveFormPreviewAmount, currencySymbol, thousandsSeparator)}
                   {activeDeal?.isRetainer ? " / period" : ""}
                 </div>
@@ -1565,7 +1565,7 @@ export default function JobCommissionsModal({
 
               {form.calcBasis !== "fixed_amount" && (
                 <div style={{ display: "flex", flexDirection: "column", gap: "5px" }}>
-                  <div style={{ fontSize: "11.5px", fontWeight: 600, color: "#334155" }}>
+                  <div style={{ fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: 600, color: "#334155" }}>
                     Commission payable on
                   </div>
                   <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))", gap: "8px" }}>
@@ -1579,7 +1579,7 @@ export default function JobCommissionsModal({
                         border: form.calcBasis === "pct_fee_revenue" ? "1.5px solid #0047AB" : "1px solid #cbd5e1",
                         background: form.calcBasis === "pct_fee_revenue" ? "#eff6ff" : "#ffffff",
                         color: form.calcBasis === "pct_fee_revenue" ? "#0047AB" : "#334155",
-                        fontSize: "12px",
+                        fontSize: "var(--pma-text-sm, 12px)",
                         fontWeight: 600,
                         cursor: "pointer",
                         fontFamily: "inherit",
@@ -1597,7 +1597,7 @@ export default function JobCommissionsModal({
                         border: form.calcBasis === "pct_gross_margin" ? "1.5px solid #0047AB" : "1px solid #cbd5e1",
                         background: form.calcBasis === "pct_gross_margin" ? "#eff6ff" : "#ffffff",
                         color: form.calcBasis === "pct_gross_margin" ? "#0047AB" : "#334155",
-                        fontSize: "12px",
+                        fontSize: "var(--pma-text-sm, 12px)",
                         fontWeight: 600,
                         cursor: "pointer",
                         fontFamily: "inherit",
@@ -1612,13 +1612,13 @@ export default function JobCommissionsModal({
               {/* Payment Trigger & Timing Override */}
               <div className="job-comm-trigger-grid">
                 <div>
-                  <label style={{ display: "block", fontSize: "11.5px", fontWeight: 600, color: "#334155", marginBottom: "4px" }}>
+                  <label style={{ display: "block", fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: 600, color: "#334155", marginBottom: "4px" }}>
                     Payment schedule trigger
                   </label>
                   <select
                     value={form.paymentTrigger}
                     onChange={(e) => setForm((p) => ({ ...p, paymentTrigger: e.target.value }))}
-                    style={{ width: "100%", padding: "7px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "13px", background: "#ffffff" }}
+                    style={{ width: "100%", padding: "7px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-input, 13px)", background: "#ffffff" }}
                   >
                     {Object.entries(TRIGGER_LABELS).map(([k, lbl]) => (
                       <option key={k} value={k}>{lbl}</option>
@@ -1627,13 +1627,13 @@ export default function JobCommissionsModal({
                 </div>
 
                 <div>
-                  <label style={{ display: "block", fontSize: "11.5px", fontWeight: 600, color: "#334155", marginBottom: "4px" }}>
+                  <label style={{ display: "block", fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: 600, color: "#334155", marginBottom: "4px" }}>
                     Payout month rule
                   </label>
                   <select
                     value={form.timingOverrideMode}
                     onChange={(e) => setForm((p) => ({ ...p, timingOverrideMode: e.target.value }))}
-                    style={{ width: "100%", padding: "7px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "13px", background: "#ffffff" }}
+                    style={{ width: "100%", padding: "7px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-input, 13px)", background: "#ffffff" }}
                   >
                     <option value="inherit">Use client default</option>
                     <option value="same_month">Same month as trigger</option>
@@ -1645,7 +1645,7 @@ export default function JobCommissionsModal({
               </div>
 
               {form.timingOverrideMode === "cutoff_day" && (
-                <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: "8px", fontSize: "12.5px" }}>
+                <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: "8px", fontSize: "var(--pma-text-sm, 12.5px)" }}>
                   <label style={{ fontWeight: 600, color: "#334155" }}>Payroll cutoff day (1–31):</label>
                   <input
                     type="number"
@@ -1654,14 +1654,14 @@ export default function JobCommissionsModal({
                     max="31"
                     value={form.timingCutoffDay}
                     onChange={(e) => setForm((p) => ({ ...p, timingCutoffDay: e.target.value }))}
-                    style={{ width: "80px", padding: "5px 8px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "12.5px" }}
+                    style={{ width: "80px", padding: "5px 8px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-sm, 12.5px)" }}
                   />
-                  <span style={{ color: "#64748b", fontSize: "11.5px" }}>Triggers on or before this day pay in the same month.</span>
+                  <span style={{ color: "#64748b", fontSize: "var(--pma-text-xs, 11.5px)" }}>Triggers on or before this day pay in the same month.</span>
                 </div>
               )}
 
               {form.timingOverrideMode === "days_after_trigger" && (
-                <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: "8px", fontSize: "12.5px" }}>
+                <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: "8px", fontSize: "var(--pma-text-sm, 12.5px)" }}>
                   <label style={{ fontWeight: 600, color: "#334155" }}>Days after trigger:</label>
                   <input
                     type="number"
@@ -1670,7 +1670,7 @@ export default function JobCommissionsModal({
                     max="365"
                     value={form.timingLagDays}
                     onChange={(e) => setForm((p) => ({ ...p, timingLagDays: e.target.value }))}
-                    style={{ width: "84px", padding: "5px 8px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "12.5px" }}
+                    style={{ width: "84px", padding: "5px 8px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-sm, 12.5px)" }}
                   />
                 </div>
               )}
@@ -1678,7 +1678,7 @@ export default function JobCommissionsModal({
               {form.paymentTrigger === "monthly_spread" && (
                 <div className="job-comm-spread-grid">
                   <div>
-                    <label style={{ display: "block", fontSize: "11.5px", fontWeight: 600, color: "#334155", marginBottom: "4px" }}>
+                    <label style={{ display: "block", fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: 600, color: "#334155", marginBottom: "4px" }}>
                       Number of months
                     </label>
                     <input
@@ -1688,17 +1688,17 @@ export default function JobCommissionsModal({
                       max="120"
                       value={form.spreadMonths}
                       onChange={(e) => setForm((p) => ({ ...p, spreadMonths: e.target.value }))}
-                      style={{ width: "100%", padding: "7px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "13px", boxSizing: "border-box" }}
+                      style={{ width: "100%", padding: "7px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-input, 13px)", boxSizing: "border-box" }}
                     />
                   </div>
                   <div>
-                    <label style={{ display: "block", fontSize: "11.5px", fontWeight: 600, color: "#334155", marginBottom: "4px" }}>
+                    <label style={{ display: "block", fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: 600, color: "#334155", marginBottom: "4px" }}>
                       Spread starts from
                     </label>
                     <select
                       value={form.spreadAnchor}
                       onChange={(e) => setForm((p) => ({ ...p, spreadAnchor: e.target.value }))}
-                      style={{ width: "100%", padding: "7px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "13px", background: "#ffffff" }}
+                      style={{ width: "100%", padding: "7px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-input, 13px)", background: "#ffffff" }}
                     >
                       <option value="confirmation">Confirmation date</option>
                       <option value="job_start">Job start date</option>
@@ -1711,7 +1711,7 @@ export default function JobCommissionsModal({
               {form.paymentTrigger === "custom_split" && (
                 <div style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "6px", padding: "10px 12px" }}>
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px", marginBottom: "6px" }}>
-                    <span style={{ fontSize: "12px", fontWeight: 700, color: "#334155" }}>Custom milestone splits</span>
+                    <span style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 700, color: "#334155" }}>Custom milestone splits</span>
                     <button
                       type="button"
                       onClick={() =>
@@ -1720,7 +1720,7 @@ export default function JobCommissionsModal({
                           customSchedule: [...(p.customSchedule || []), { label: "", sharePct: "", fixedAmount: "", targetYm: "" }],
                         }))
                       }
-                      style={{ padding: "4px 9px", fontSize: "11.5px", fontWeight: 600, borderRadius: "5px", border: "1px solid #cbd5e1", background: "#f8fafc", color: "#0047AB", cursor: "pointer" }}
+                      style={{ padding: "4px 9px", fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: 600, borderRadius: "5px", border: "1px solid #cbd5e1", background: "#f8fafc", color: "#0047AB", cursor: "pointer" }}
                     >
                       + Add milestone
                     </button>
@@ -1740,7 +1740,7 @@ export default function JobCommissionsModal({
                             }));
                           }}
                           placeholder={`Milestone ${idx + 1}`}
-                          style={{ width: "100%", padding: "5px 7px", fontSize: "12px", border: "1px solid #cbd5e1", borderRadius: "4px", background: "#ffffff" }}
+                          style={{ width: "100%", padding: "5px 7px", fontSize: "var(--pma-text-sm, 12px)", border: "1px solid #cbd5e1", borderRadius: "4px", background: "#ffffff" }}
                         />
                         <input
                           type="number"
@@ -1756,7 +1756,7 @@ export default function JobCommissionsModal({
                             }));
                           }}
                           placeholder="Share %"
-                          style={{ width: "100%", padding: "5px 7px", fontSize: "12px", border: "1px solid #cbd5e1", borderRadius: "4px", background: "#ffffff" }}
+                          style={{ width: "100%", padding: "5px 7px", fontSize: "var(--pma-text-sm, 12px)", border: "1px solid #cbd5e1", borderRadius: "4px", background: "#ffffff" }}
                         />
                         <input
                           type="number"
@@ -1772,7 +1772,7 @@ export default function JobCommissionsModal({
                             }));
                           }}
                           placeholder={`Or ${currencySymbol}`}
-                          style={{ width: "100%", padding: "5px 7px", fontSize: "12px", border: "1px solid #cbd5e1", borderRadius: "4px", background: "#ffffff" }}
+                          style={{ width: "100%", padding: "5px 7px", fontSize: "var(--pma-text-sm, 12px)", border: "1px solid #cbd5e1", borderRadius: "4px", background: "#ffffff" }}
                         />
                         <input
                           type="text"
@@ -1786,7 +1786,7 @@ export default function JobCommissionsModal({
                             }));
                           }}
                           placeholder="YYYY-MM"
-                          style={{ width: "100%", padding: "5px 7px", fontSize: "12px", border: "1px solid #cbd5e1", borderRadius: "4px", background: "#ffffff" }}
+                          style={{ width: "100%", padding: "5px 7px", fontSize: "var(--pma-text-sm, 12px)", border: "1px solid #cbd5e1", borderRadius: "4px", background: "#ffffff" }}
                         />
                         <button
                           type="button"
@@ -1798,7 +1798,7 @@ export default function JobCommissionsModal({
                             }))
                           }
                           aria-label={`Remove milestone ${idx + 1}`}
-                          style={{ background: "none", border: "none", color: "#dc2626", cursor: "pointer", fontSize: "16px", fontWeight: 700 }}
+                          style={{ background: "none", border: "none", color: "#dc2626", cursor: "pointer", fontSize: "var(--pma-text-lg, 16px)", fontWeight: 700 }}
                           title="Remove milestone"
                         >
                           ×
@@ -1812,13 +1812,13 @@ export default function JobCommissionsModal({
               {(activeDeal?.isRetainer || activeDeal?.retainerSeriesId) && (
                 <div className={`job-comm-retainer-grid${form.retainerDurationMode === "first_x_months" ? "" : " single"}`}>
                   <div>
-                    <label style={{ display: "block", fontSize: "11.5px", fontWeight: 600, color: "#334155", marginBottom: "4px" }}>
+                    <label style={{ display: "block", fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: 600, color: "#334155", marginBottom: "4px" }}>
                       Retainer commission duration
                     </label>
                     <select
                       value={form.retainerDurationMode}
                       onChange={(e) => setForm((p) => ({ ...p, retainerDurationMode: e.target.value }))}
-                      style={{ width: "100%", padding: "7px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "13px", background: "#ffffff" }}
+                      style={{ width: "100%", padding: "7px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-input, 13px)", background: "#ffffff" }}
                     >
                       <option value="ongoing">Ongoing across all retainer periods</option>
                       <option value="first_x_months">First X months only</option>
@@ -1827,7 +1827,7 @@ export default function JobCommissionsModal({
                   </div>
                   {form.retainerDurationMode === "first_x_months" && (
                     <div>
-                      <label style={{ display: "block", fontSize: "11.5px", fontWeight: 600, color: "#334155", marginBottom: "4px" }}>
+                      <label style={{ display: "block", fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: 600, color: "#334155", marginBottom: "4px" }}>
                         Months cap
                       </label>
                       <input
@@ -1837,7 +1837,7 @@ export default function JobCommissionsModal({
                         max="120"
                         value={form.retainerDurationMonths}
                         onChange={(e) => setForm((p) => ({ ...p, retainerDurationMonths: e.target.value }))}
-                        style={{ width: "100%", padding: "7px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "13px", boxSizing: "border-box" }}
+                        style={{ width: "100%", padding: "7px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-input, 13px)", boxSizing: "border-box" }}
                       />
                     </div>
                   )}
@@ -1845,7 +1845,7 @@ export default function JobCommissionsModal({
               )}
 
               <div>
-                <label style={{ display: "block", fontSize: "11.5px", fontWeight: 600, color: "#334155", marginBottom: "4px" }}>
+                <label style={{ display: "block", fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: 600, color: "#334155", marginBottom: "4px" }}>
                   Notes (optional)
                 </label>
                 <input
@@ -1853,12 +1853,12 @@ export default function JobCommissionsModal({
                   value={form.notes}
                   onChange={(e) => setForm((p) => ({ ...p, notes: e.target.value }))}
                   placeholder="Optional reference or terms note..."
-                  style={{ width: "100%", padding: "7px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "13px", boxSizing: "border-box" }}
+                  style={{ width: "100%", padding: "7px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-input, 13px)", boxSizing: "border-box" }}
                 />
               </div>
 
               {form.id && form.source !== "manual" && (
-                <label style={{ display: "flex", alignItems: "center", gap: "8px", fontSize: "12.5px", fontWeight: 600, color: "#334155", cursor: "pointer" }}>
+                <label style={{ display: "flex", alignItems: "center", gap: "8px", fontSize: "var(--pma-text-sm, 12.5px)", fontWeight: 600, color: "#334155", cursor: "pointer" }}>
                   <input
                     type="checkbox"
                     checked={Boolean(form.crmLocked)}
@@ -1886,7 +1886,7 @@ export default function JobCommissionsModal({
                     border: "1px solid #cbd5e1",
                     background: "#ffffff",
                     color: "#334155",
-                    fontSize: "13px",
+                    fontSize: "var(--pma-text-base, 13px)",
                     fontWeight: 600,
                     cursor: saving ? "wait" : "pointer",
                   }}
@@ -1902,7 +1902,7 @@ export default function JobCommissionsModal({
                     border: "none",
                     background: saving || !activeDeal ? "#94a3b8" : "#0047AB",
                     color: "#ffffff",
-                    fontSize: "13px",
+                    fontSize: "var(--pma-text-base, 13px)",
                     fontWeight: 600,
                     cursor: saving ? "wait" : "pointer",
                     display: "inline-flex",

@@ -112,7 +112,7 @@ function countRecurring(startYm, endYm, frequency) {
 const inputStyle = {
   width: "100%",
   padding: "8px 10px",
-  fontSize: "13px",
+  fontSize: "var(--pma-text-base, 13px)",
   borderRadius: "6px",
   border: "1px solid #cbd5e1",
   color: "#0f172a",
@@ -122,7 +122,7 @@ const inputStyle = {
 
 const labelStyle = {
   display: "block",
-  fontSize: "12px",
+  fontSize: "var(--pma-text-sm, 12px)",
   fontWeight: 600,
   color: "#334155",
   marginBottom: "4px",
@@ -460,10 +460,10 @@ export default function CashAdjustmentModal({
           }}
         >
           <div>
-            <h3 style={{ margin: 0, fontSize: "16px", fontWeight: 700, color: "#0f172a" }}>
+            <h3 style={{ margin: 0, fontSize: "var(--pma-text-lg, 16px)", fontWeight: 700, color: "#0f172a" }}>
               {editingExisting ? "Edit cashflow adjustment" : "Add cashflow adjustment"}
             </h3>
-            <div style={{ fontSize: "12px", color: "#64748b", marginTop: "2px" }}>
+            <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748b", marginTop: "2px" }}>
               {clientName || "Client forecast"}
             </div>
           </div>
@@ -527,7 +527,7 @@ export default function CashAdjustmentModal({
                         border: "none",
                         borderRadius: "6px",
                         padding: "7px 8px",
-                        fontSize: "12.5px",
+                        fontSize: "var(--pma-text-sm, 12.5px)",
                         fontWeight: active ? 700 : 500,
                         background: active ? "#fff" : "transparent",
                         color: active ? "#0047AB" : "#475569",
@@ -668,7 +668,7 @@ export default function CashAdjustmentModal({
                       onClick={() => setAmountStr(String(Math.abs(validAmt)))}
                       style={{
                         padding: "7px 9px",
-                        fontSize: "12px",
+                        fontSize: "var(--pma-text-sm, 12px)",
                         borderRadius: "6px",
                         border: "1px solid #cbd5e1",
                         background: validAmt > 0 ? "#ecfdf5" : "#fff",
@@ -684,7 +684,7 @@ export default function CashAdjustmentModal({
                       onClick={() => setAmountStr(String(-Math.abs(validAmt)))}
                       style={{
                         padding: "7px 9px",
-                        fontSize: "12px",
+                        fontSize: "var(--pma-text-sm, 12px)",
                         borderRadius: "6px",
                         border: "1px solid #cbd5e1",
                         background: validAmt < 0 ? "#fef2f2" : "#fff",
@@ -771,7 +771,7 @@ export default function CashAdjustmentModal({
                     border: "1px solid #e2e8f0",
                     borderRadius: "8px",
                     padding: "10px 12px",
-                    fontSize: "12px",
+                    fontSize: "var(--pma-text-sm, 12px)",
                     color: "#334155",
                     display: "flex",
                     flexDirection: "column",
@@ -865,7 +865,7 @@ export default function CashAdjustmentModal({
                     border: "1px solid #e2e8f0",
                     borderRadius: "8px",
                     padding: "10px 12px",
-                    fontSize: "12px",
+                    fontSize: "var(--pma-text-sm, 12px)",
                     color: "#334155",
                   }}
                 >
@@ -893,7 +893,7 @@ export default function CashAdjustmentModal({
                 <label style={{ ...labelStyle, marginBottom: 0 }}>Internal team note</label>
                 <span
                   style={{
-                    fontSize: "11px",
+                    fontSize: "var(--pma-text-xs, 11px)",
                     fontWeight: 600,
                     color: "#92400e",
                     background: "#fef3c7",
@@ -923,7 +923,7 @@ export default function CashAdjustmentModal({
                   color: "#b91c1c",
                   padding: "8px 12px",
                   borderRadius: "6px",
-                  fontSize: "12.5px",
+                  fontSize: "var(--pma-text-sm, 12.5px)",
                 }}
               >
                 {error}
@@ -951,7 +951,7 @@ export default function CashAdjustmentModal({
                 border: "1px solid #cbd5e1",
                 background: "#fff",
                 color: "#334155",
-                fontSize: "13px",
+                fontSize: "var(--pma-text-base, 13px)",
                 fontWeight: 600,
                 cursor: "pointer",
               }}
@@ -967,7 +967,7 @@ export default function CashAdjustmentModal({
                 border: "none",
                 background: "#0047AB",
                 color: "#fff",
-                fontSize: "13px",
+                fontSize: "var(--pma-text-base, 13px)",
                 fontWeight: 600,
                 cursor: saving ? "default" : "pointer",
                 display: "flex",

@@ -946,8 +946,8 @@ export default function InvoicesEditModal({
     });
   }, [jobsList, jobSearch, jobName, jobClient, editSlot.jobUuid, job?.jobUuid, rowNum]);
 
-  const inputStyle = { width: "100%", padding: "7px 9px", border: "1px solid #ddd", borderRadius: "5px", fontSize: "14px", boxSizing: "border-box" };
-  const labelStyle = { display: "block", fontSize: "11px", fontWeight: "600", color: "#666", marginBottom: "3px" };
+  const inputStyle = { width: "100%", padding: "7px 9px", border: "1px solid #ddd", borderRadius: "5px", fontSize: "var(--pma-text-md, 14px)", boxSizing: "border-box" };
+  const labelStyle = { display: "block", fontSize: "var(--pma-text-xs, 11px)", fontWeight: "600", color: "#666", marginBottom: "3px" };
 
   const modalContent = (
     <div
@@ -993,7 +993,7 @@ export default function InvoicesEditModal({
           gap: "12px",
         }}>
           <div>
-            <h3 style={{ margin: 0, fontSize: "16px", fontWeight: "700", color: "#1e293b" }}>
+            <h3 style={{ margin: 0, fontSize: "var(--pma-text-lg, 16px)", fontWeight: "700", color: "#1e293b" }}>
               {viewingDetails ? (
                 `Invoice details · #${displayDetailLabel}`
               ) : movingInvoice ? (
@@ -1007,7 +1007,7 @@ export default function InvoicesEditModal({
               )}
             </h3>
             {jobClient && (
-              <div style={{ fontSize: "12px", color: "#64748b", marginTop: "2px" }}>
+              <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748b", marginTop: "2px" }}>
                 Client: <strong>{jobClient}</strong>
               </div>
             )}
@@ -1023,7 +1023,7 @@ export default function InvoicesEditModal({
                   border: "1px solid #cbd5e1",
                   borderRadius: "6px",
                   cursor: "pointer",
-                  fontSize: "12px",
+                  fontSize: "var(--pma-text-sm, 12px)",
                   fontWeight: "600",
                   color: "#334155",
                 }}
@@ -1068,7 +1068,7 @@ export default function InvoicesEditModal({
                   background: "#fffbeb",
                   border: "1px solid #fde68a",
                   color: "#92400e",
-                  fontSize: "12px",
+                  fontSize: "var(--pma-text-sm, 12px)",
                   lineHeight: 1.4,
                 }}
               >
@@ -1090,7 +1090,7 @@ export default function InvoicesEditModal({
               borderRadius: "8px",
             }}
           >
-            <span style={{ fontSize: "12px", color: "#475569" }}>
+            <span style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#475569" }}>
               Want to inspect the line-by-line accounting breakdown?
             </span>
             <button
@@ -1105,7 +1105,7 @@ export default function InvoicesEditModal({
                 border: "1px solid #93c5fd",
                 borderRadius: "6px",
                 color: "#1d4ed8",
-                fontSize: "12px",
+                fontSize: "var(--pma-text-sm, 12px)",
                 fontWeight: "600",
                 cursor: "pointer",
                 whiteSpace: "nowrap",
@@ -1125,10 +1125,10 @@ export default function InvoicesEditModal({
         {/* RECHARGED EXPENSES TOTAL PROMPT MODAL */}
         {rechargedPrompt && (
           <div style={{ background: "#f0f9ff", border: "1px solid #bae6fd", borderRadius: "8px", padding: "14px", marginBottom: "16px" }}>
-            <div style={{ fontSize: "13.5px", fontWeight: "600", color: "#0369a1", marginBottom: "6px" }}>
+            <div style={{ fontSize: "var(--pma-text-base, 13.5px)", fontWeight: "600", color: "#0369a1", marginBottom: "6px" }}>
               Update job recharged expenses to match?
             </div>
-            <div style={{ fontSize: "12.5px", color: "#334155", lineHeight: "1.5", marginBottom: "12px" }}>
+            <div style={{ fontSize: "var(--pma-text-sm, 12.5px)", color: "#334155", lineHeight: "1.5", marginBottom: "12px" }}>
               Saving this invoice gives total invoice recharged expenses of <strong>£{rechargedPrompt.newRecharged.toFixed(2)}</strong>, which does not match the job&apos;s current recharged expenses total of <strong>£{rechargedPrompt.currentRecharged.toFixed(2)}</strong>.
             </div>
             <div style={{ display: "flex", justifyContent: "flex-end", flexWrap: "wrap", gap: "8px" }}>
@@ -1136,7 +1136,7 @@ export default function InvoicesEditModal({
                 type="button"
                 onClick={() => setRechargedPrompt(null)}
                 disabled={saving}
-                style={{ padding: "6px 12px", background: "#ffffff", border: "1px solid #cbd5e1", borderRadius: "5px", fontSize: "12px", cursor: "pointer", color: "#475569" }}
+                style={{ padding: "6px 12px", background: "#ffffff", border: "1px solid #cbd5e1", borderRadius: "5px", fontSize: "var(--pma-text-sm, 12px)", cursor: "pointer", color: "#475569" }}
               >
                 Cancel
               </button>
@@ -1144,7 +1144,7 @@ export default function InvoicesEditModal({
                 type="button"
                 onClick={rechargedPrompt.onConfirmUpdateRechargedOnly}
                 disabled={saving}
-                style={{ padding: "6px 12px", background: "#f1f5f9", border: "1px solid #cbd5e1", borderRadius: "5px", fontSize: "12px", fontWeight: "600", cursor: "pointer", color: "#334155" }}
+                style={{ padding: "6px 12px", background: "#f1f5f9", border: "1px solid #cbd5e1", borderRadius: "5px", fontSize: "var(--pma-text-sm, 12px)", fontWeight: "600", cursor: "pointer", color: "#334155" }}
               >
                 Update job recharged to £{rechargedPrompt.newRecharged.toFixed(2)} (keep fee revenue at £{rechargedPrompt.currentRevenue.toFixed(2)})
               </button>
@@ -1153,7 +1153,7 @@ export default function InvoicesEditModal({
                   type="button"
                   onClick={rechargedPrompt.onConfirmAdjustBoth}
                   disabled={saving}
-                  style={{ padding: "6px 14px", background: "#0284c7", border: "none", borderRadius: "5px", fontSize: "12px", fontWeight: "600", color: "#ffffff", cursor: "pointer" }}
+                  style={{ padding: "6px 14px", background: "#0284c7", border: "none", borderRadius: "5px", fontSize: "var(--pma-text-sm, 12px)", fontWeight: "600", color: "#ffffff", cursor: "pointer" }}
                 >
                   Update recharged to £{rechargedPrompt.newRecharged.toFixed(2)} and fee revenue to £{rechargedPrompt.adjustedFeeRevenue.toFixed(2)}
                 </button>
@@ -1165,7 +1165,7 @@ export default function InvoicesEditModal({
         {/* REVENUE MATCH / INCREASE PROMPT MODAL */}
         {revenuePrompt && (
           <div style={{ background: "#eff6ff", border: "1px solid #bfdbfe", borderRadius: "8px", padding: "14px", marginBottom: "16px" }}>
-            <div style={{ fontSize: "13.5px", fontWeight: "600", color: "#1e40af", marginBottom: "6px" }}>
+            <div style={{ fontSize: "var(--pma-text-base, 13.5px)", fontWeight: "600", color: "#1e40af", marginBottom: "6px" }}>
               {revenuePrompt.type === "full_revenue_match"
                 ? "Update job revenue to match?"
                 : revenuePrompt.type === "fixed_retainer_move"
@@ -1174,7 +1174,7 @@ export default function InvoicesEditModal({
                     ? `Update ${revenuePrompt.periodLabel} revenue to match?`
                     : "Increase job revenue to match?"}
             </div>
-            <div style={{ fontSize: "12.5px", color: "#334155", lineHeight: "1.5", marginBottom: "12px" }}>
+            <div style={{ fontSize: "var(--pma-text-sm, 12.5px)", color: "#334155", lineHeight: "1.5", marginBottom: "12px" }}>
               {revenuePrompt.type === "full_revenue_match" ? (
                 <>
                   This invoice currently makes up the full fee revenue of this job (<strong>£{revenuePrompt.currentRevenue.toFixed(2)}</strong>). Updating it changes the fee revenue portion to <strong>£{revenuePrompt.newJobRevenue.toFixed(2)}</strong>.
@@ -1205,7 +1205,7 @@ export default function InvoicesEditModal({
                 type="button"
                 onClick={() => setRevenuePrompt(null)}
                 disabled={saving}
-                style={{ padding: "6px 12px", background: "#ffffff", border: "1px solid #cbd5e1", borderRadius: "5px", fontSize: "12px", cursor: "pointer", color: "#475569" }}
+                style={{ padding: "6px 12px", background: "#ffffff", border: "1px solid #cbd5e1", borderRadius: "5px", fontSize: "var(--pma-text-sm, 12px)", cursor: "pointer", color: "#475569" }}
               >
                 Cancel
               </button>
@@ -1213,7 +1213,7 @@ export default function InvoicesEditModal({
                 type="button"
                 onClick={revenuePrompt.onConfirmNo}
                 disabled={saving}
-                style={{ padding: "6px 12px", background: "#f1f5f9", border: "1px solid #cbd5e1", borderRadius: "5px", fontSize: "12px", fontWeight: "600", cursor: "pointer", color: "#334155" }}
+                style={{ padding: "6px 12px", background: "#f1f5f9", border: "1px solid #cbd5e1", borderRadius: "5px", fontSize: "var(--pma-text-sm, 12px)", fontWeight: "600", cursor: "pointer", color: "#334155" }}
               >
                 {revenuePrompt.type === "fixed_retainer_move"
                   ? `Apply to ${revenuePrompt.periodLabel} only`
@@ -1226,7 +1226,7 @@ export default function InvoicesEditModal({
                   type="button"
                   onClick={revenuePrompt.onConfirmYes}
                   disabled={saving}
-                  style={{ padding: "6px 14px", background: "#2563eb", border: "none", borderRadius: "5px", fontSize: "12px", fontWeight: "600", color: "#ffffff", cursor: "pointer" }}
+                  style={{ padding: "6px 14px", background: "#2563eb", border: "none", borderRadius: "5px", fontSize: "var(--pma-text-sm, 12px)", fontWeight: "600", color: "#ffffff", cursor: "pointer" }}
                 >
                   {revenuePrompt.type === "full_revenue_match"
                     ? "Yes, update revenue"
@@ -1263,14 +1263,14 @@ export default function InvoicesEditModal({
               <button
                 type="button"
                 onClick={() => setViewingDetails(false)}
-                style={{ padding: "8px 16px", background: "#f8fafc", border: "1px solid #cbd5e1", borderRadius: "6px", cursor: "pointer", fontSize: "13px", fontWeight: "600", color: "#334155" }}
+                style={{ padding: "8px 16px", background: "#f8fafc", border: "1px solid #cbd5e1", borderRadius: "6px", cursor: "pointer", fontSize: "var(--pma-text-base, 13px)", fontWeight: "600", color: "#334155" }}
               >
                 Back to edit
               </button>
               <button
                 type="button"
                 onClick={close}
-                style={{ padding: "8px 16px", background: "#f5f5f5", border: "1px solid #ddd", borderRadius: "6px", cursor: "pointer", fontSize: "13px", color: "#334155" }}
+                style={{ padding: "8px 16px", background: "#f5f5f5", border: "1px solid #ddd", borderRadius: "6px", cursor: "pointer", fontSize: "var(--pma-text-base, 13px)", color: "#334155" }}
               >
                 Close
               </button>
@@ -1278,7 +1278,7 @@ export default function InvoicesEditModal({
           </div>
         ) : movingInvoice ? (
           <div>
-            <div style={{ fontSize: "13px", color: "#475569", marginBottom: "12px" }}>
+            <div style={{ fontSize: "var(--pma-text-base, 13px)", color: "#475569", marginBottom: "12px" }}>
               Select a new destination job for invoice <strong>#{displayInvNo}</strong> (£{parseFloat(amount || 0).toFixed(2)}):
             </div>
 
@@ -1296,11 +1296,11 @@ export default function InvoicesEditModal({
 
             <div style={{ maxHeight: "260px", overflowY: "auto", border: "1px solid #e2e8f0", borderRadius: "8px", background: "#f8fafc", marginBottom: "16px" }}>
               {loadingJobs ? (
-                <div style={{ padding: "24px", textAlign: "center", color: "#64748b", fontSize: "13px" }}>
+                <div style={{ padding: "24px", textAlign: "center", color: "#64748b", fontSize: "var(--pma-text-base, 13px)" }}>
                   <Spinner size={14} color="#2563eb" /> Loading available jobs...
                 </div>
               ) : filteredTargetJobs.length === 0 ? (
-                <div style={{ padding: "24px", textAlign: "center", color: "#64748b", fontSize: "13px" }}>
+                <div style={{ padding: "24px", textAlign: "center", color: "#64748b", fontSize: "var(--pma-text-base, 13px)" }}>
                   No available jobs found.
                 </div>
               ) : (
@@ -1334,19 +1334,19 @@ export default function InvoicesEditModal({
                       onMouseLeave={e => { if (!saving) e.currentTarget.style.backgroundColor = "#ffffff"; }}
                     >
                       <div>
-                        <div style={{ fontWeight: "600", fontSize: "13px", color: "#1e293b", display: "flex", alignItems: "center", gap: "6px" }}>
+                        <div style={{ fontWeight: "600", fontSize: "var(--pma-text-base, 13px)", color: "#1e293b", display: "flex", alignItems: "center", gap: "6px" }}>
                           {j.jobName}
-                          {isMovingToThis && <span style={{ fontSize: "11px", color: "#2563eb", display: "inline-flex", alignItems: "center", gap: "4px" }}><Spinner size={11} color="#2563eb" /> Moving...</span>}
+                          {isMovingToThis && <span style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#2563eb", display: "inline-flex", alignItems: "center", gap: "4px" }}><Spinner size={11} color="#2563eb" /> Moving...</span>}
                         </div>
-                        <div style={{ fontSize: "11px", color: "#64748b" }}>
+                        <div style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b" }}>
                           {j.client}{j.projectCode ? ` · ${j.projectCode}` : ""}
                         </div>
                       </div>
                       <div style={{ textAlign: "right" }}>
-                        <div style={{ fontSize: "12px", fontWeight: "600", color: "#0f172a" }}>
+                        <div style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: "600", color: "#0f172a" }}>
                           {rev > 0 ? `£${rev.toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : "—"}
                         </div>
-                        <div style={{ fontSize: "10.5px", color: "#64748b" }}>Revenue</div>
+                        <div style={{ fontSize: "var(--pma-text-2xs, 10.5px)", color: "#64748b" }}>Revenue</div>
                       </div>
                     </div>
                   );
@@ -1359,7 +1359,7 @@ export default function InvoicesEditModal({
                 type="button"
                 onClick={() => setMovingInvoice(false)}
                 disabled={saving}
-                style={{ padding: "8px 16px", background: "#f5f5f5", border: "1px solid #ddd", borderRadius: "6px", cursor: "pointer", fontSize: "13px" }}
+                style={{ padding: "8px 16px", background: "#f5f5f5", border: "1px solid #ddd", borderRadius: "6px", cursor: "pointer", fontSize: "var(--pma-text-base, 13px)" }}
               >
                 Back to edit
               </button>
@@ -1371,7 +1371,7 @@ export default function InvoicesEditModal({
             {partPaidOverview && (
               <div
                 style={{
-                  fontSize: "12px",
+                  fontSize: "var(--pma-text-sm, 12px)",
                   color: partPaidOverview.isFullyPaid ? "#166534" : "#0369a1",
                   background: partPaidOverview.isFullyPaid ? "#f0fdf4" : "#f0f9ff",
                   border: `1px solid ${partPaidOverview.isFullyPaid ? "#bbf7d0" : "#bae6fd"}`,
@@ -1393,7 +1393,7 @@ export default function InvoicesEditModal({
                     </span>
                     <span
                       style={{
-                        fontSize: "10px",
+                        fontSize: "var(--pma-text-2xs, 10px)",
                         background: partPaidOverview.isFullyPaid ? "#dcfce7" : "#e0f2fe",
                         color: partPaidOverview.isFullyPaid ? "#15803d" : "#0369a1",
                         padding: "1px 6px",
@@ -1418,7 +1418,7 @@ export default function InvoicesEditModal({
                       padding: "6px 10px",
                       borderRadius: "4px",
                       border: "1px solid #dcfce7",
-                      fontSize: "11px",
+                      fontSize: "var(--pma-text-xs, 11px)",
                       display: "flex",
                       flexDirection: "column",
                       gap: "4px"
@@ -1437,7 +1437,7 @@ export default function InvoicesEditModal({
                               <span style={{ color: "#64748b" }}> · Paid in {s.daysToPay}d</span>
                             )}
                           </span>
-                          <span style={{ fontSize: "10px", color: "#64748b" }}>
+                          <span style={{ fontSize: "var(--pma-text-2xs, 10px)", color: "#64748b" }}>
                             {isAdmin ? (s.slotNum ? `Slot ${s.slotNum}` : `Row ${s.rowNum}`) : (s.slotNum ? `Entry ${s.slotNum}` : "")}
                           </span>
                         </div>
@@ -1445,7 +1445,7 @@ export default function InvoicesEditModal({
                     })}
                   </div>
                 ) : (
-                  <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "8px", background: "#ffffff", padding: "6px 10px", borderRadius: "4px", border: "1px solid #e0f2fe", fontSize: "11px" }}>
+                  <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "8px", background: "#ffffff", padding: "6px 10px", borderRadius: "4px", border: "1px solid #e0f2fe", fontSize: "var(--pma-text-xs, 11px)" }}>
                     <div>
                       <span style={{ color: "#166534", fontWeight: 600 }}>✓ Received: </span>
                       <strong style={{ color: "#0f172a" }}>
@@ -1472,7 +1472,7 @@ export default function InvoicesEditModal({
             )}
             {fixedRetainerPeriodRevCtx && !auth.user?.isReadOnly && (
               <div style={{
-                fontSize: "12px",
+                fontSize: "var(--pma-text-sm, 12px)",
                 color: "#1e3a8a",
                 background: "#eff6ff",
                 border: "1px solid #bfdbfe",
@@ -1483,7 +1483,7 @@ export default function InvoicesEditModal({
                 flexDirection: "column",
                 gap: "6px",
               }}>
-                <div style={{ fontWeight: "600", fontSize: "11.5px" }}>
+                <div style={{ fontWeight: "600", fontSize: "var(--pma-text-xs, 11.5px)" }}>
                   Period retainer fee ({fixedRetainerPeriodRevCtx.periodLabel})
                 </div>
                 <div style={{ display: "flex", gap: "6px", flexWrap: "wrap", alignItems: "center" }}>
@@ -1494,7 +1494,7 @@ export default function InvoicesEditModal({
                       setPeriodRevInput(String(stripCurrency(slot.amount) || "0"));
                       setShowPeriodRevEditor((v) => !v);
                     }}
-                    style={{ padding: "4px 10px", borderRadius: "5px", border: "1px solid #93c5fd", background: "#ffffff", color: "#1d4ed8", fontSize: "11.5px", fontWeight: "600", cursor: "pointer" }}
+                    style={{ padding: "4px 10px", borderRadius: "5px", border: "1px solid #93c5fd", background: "#ffffff", color: "#1d4ed8", fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: "600", cursor: "pointer" }}
                   >
                     Override {fixedRetainerPeriodRevCtx.periodLabel} fee…
                   </button>
@@ -1502,7 +1502,7 @@ export default function InvoicesEditModal({
                     type="button"
                     disabled={saving}
                     onClick={() => doUpdatePeriodRevenue({ newAmount: 0 })}
-                    style={{ padding: "4px 10px", borderRadius: "5px", border: "1px solid #cbd5e1", background: "#ffffff", color: "#334155", fontSize: "11.5px", fontWeight: "600", cursor: "pointer" }}
+                    style={{ padding: "4px 10px", borderRadius: "5px", border: "1px solid #cbd5e1", background: "#ffffff", color: "#334155", fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: "600", cursor: "pointer" }}
                   >
                     Pause (£0.00)
                   </button>
@@ -1511,7 +1511,7 @@ export default function InvoicesEditModal({
                       type="button"
                       disabled={saving}
                       onClick={() => doUpdatePeriodRevenue({ resetToBase: true })}
-                      style={{ padding: "4px 10px", borderRadius: "5px", border: "1px solid #cbd5e1", background: "#ffffff", color: "#334155", fontSize: "11.5px", fontWeight: "600", cursor: "pointer" }}
+                      style={{ padding: "4px 10px", borderRadius: "5px", border: "1px solid #cbd5e1", background: "#ffffff", color: "#334155", fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: "600", cursor: "pointer" }}
                     >
                       Reset to monthly default
                     </button>
@@ -1525,13 +1525,13 @@ export default function InvoicesEditModal({
                       step="0.01"
                       value={periodRevInput}
                       onChange={(e) => setPeriodRevInput(e.target.value)}
-                      style={{ ...inputStyle, width: "130px", padding: "5px 8px", fontSize: "12.5px" }}
+                      style={{ ...inputStyle, width: "130px", padding: "5px 8px", fontSize: "var(--pma-text-sm, 12.5px)" }}
                     />
                     <button
                       type="button"
                       disabled={saving}
                       onClick={() => doUpdatePeriodRevenue({ newAmount: periodRevInput })}
-                      style={{ padding: "5px 10px", borderRadius: "5px", border: "none", background: "#0066cc", color: "#ffffff", fontSize: "11.5px", fontWeight: "600", cursor: "pointer" }}
+                      style={{ padding: "5px 10px", borderRadius: "5px", border: "none", background: "#0066cc", color: "#ffffff", fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: "600", cursor: "pointer" }}
                     >
                       Apply
                     </button>
@@ -1541,7 +1541,7 @@ export default function InvoicesEditModal({
             )}
             {isAutoLocked && (
               <div style={{
-                fontSize: "12px",
+                fontSize: "var(--pma-text-sm, 12px)",
                 color: "#4338ca",
                 background: "#f5f3ff",
                 border: "1px solid #ddd6fe",
@@ -1563,7 +1563,7 @@ export default function InvoicesEditModal({
             )}
             {isLocked && (
               <div style={{
-                fontSize: "12px",
+                fontSize: "var(--pma-text-sm, 12px)",
                 color: "#334155",
                 background: "#f8fafc",
                 border: "1px solid #e2e8f0",
@@ -1607,7 +1607,7 @@ export default function InvoicesEditModal({
                         placeholder="e.g. INV-1001 (leave blank for manual placeholder)"
                       />
                     ) : (
-                      <div style={{ fontSize: "12px", color: "#64748b", background: "#f8fafc", padding: "7px 10px", borderRadius: "5px", border: "1px solid #e2e8f0" }}>
+                      <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748b", background: "#f8fafc", padding: "7px 10px", borderRadius: "5px", border: "1px solid #e2e8f0" }}>
                         Reference: <code style={{ color: "#7c3aed" }}>{invoiceNo || slot?.ref || "Automatic"}</code>
                       </div>
                     )}
@@ -1663,7 +1663,7 @@ export default function InvoicesEditModal({
                   {!(isPaid || isAutoLocked) && (
                     <div style={{ marginTop: "6px", display: "flex", flexDirection: "column", gap: "4px" }}>
                       <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
-                        <label style={{ fontSize: "11px", color: "#475569", fontWeight: 600 }}>
+                        <label style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#475569", fontWeight: 600 }}>
                           Expected payment date
                         </label>
                         <input
@@ -1684,7 +1684,7 @@ export default function InvoicesEditModal({
                             padding: "3px 6px",
                             borderRadius: "5px",
                             border: "1px solid #cbd5e1",
-                            fontSize: "12px",
+                            fontSize: "var(--pma-text-sm, 12px)",
                             background: "#ffffff",
                           }}
                         />
@@ -1701,7 +1701,7 @@ export default function InvoicesEditModal({
                               border: "1px solid #cbd5e1",
                               borderRadius: "4px",
                               padding: "2px 6px",
-                              fontSize: "10.5px",
+                              fontSize: "var(--pma-text-2xs, 10.5px)",
                               fontWeight: 600,
                               color: "#475569",
                               cursor: "pointer",
@@ -1725,7 +1725,7 @@ export default function InvoicesEditModal({
                             padding: "4px 7px",
                             borderRadius: "5px",
                             border: "1px solid #cbd5e1",
-                            fontSize: "11.5px",
+                            fontSize: "var(--pma-text-sm, 11.5px)",
                             background: "#ffffff",
                             width: "100%",
                             boxSizing: "border-box",
@@ -1733,19 +1733,19 @@ export default function InvoicesEditModal({
                         />
                       )}
                       {resetPaymentOverride && (
-                        <div style={{ fontSize: "10.5px", color: "#64748b" }}>
+                        <div style={{ fontSize: "var(--pma-text-2xs, 10.5px)", color: "#64748b" }}>
                           Custom date will be cleared on save.
                         </div>
                       )}
                     </div>
                   )}
                   {calculatePaymentDate(sentDate, daysToPay) && !overridePaymentDate && (
-                    <div style={{ fontSize: "11px", color: "#64748b", marginTop: "4px" }}>
+                    <div style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b", marginTop: "4px" }}>
                       Expected payment date: <strong style={{ color: "#0f172a", fontWeight: "600" }}>{calculatePaymentDate(sentDate, daysToPay)}</strong>
                     </div>
                   )}
                   {customerPayStat && customerPayStat.sampleCount >= 2 && (
-                    <div style={{ fontSize: "11px", color: "#64748b", marginTop: "3px", display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+                    <div style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b", marginTop: "3px", display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
                       <span>
                         Typical payment: {customerPayStat.medianDaysToPay} days (75th pct {customerPayStat.p75DaysToPay}d · {customerPayStat.sampleCount} paid invoices)
                       </span>
@@ -1758,7 +1758,7 @@ export default function InvoicesEditModal({
                             border: "1px solid #cbd5e1",
                             borderRadius: "4px",
                             padding: "1px 6px",
-                            fontSize: "10.5px",
+                            fontSize: "var(--pma-text-2xs, 10.5px)",
                             fontWeight: 600,
                             color: "#0047AB",
                             cursor: "pointer",
@@ -1792,7 +1792,7 @@ export default function InvoicesEditModal({
                     background: "#f8fafc",
                     border: "1px solid #e2e8f0",
                     borderRadius: "6px",
-                    fontSize: "13px",
+                    fontSize: "var(--pma-text-base, 13px)",
                     fontWeight: "600",
                     color: "#334155",
                     display: "inline-block"
@@ -1823,7 +1823,7 @@ export default function InvoicesEditModal({
                   <label style={{ ...labelStyle, marginBottom: 0, color: "#0f172a" }}>
                     Of which recharged (excl. VAT)
                   </label>
-                  <span style={{ fontSize: "11px", color: "#64748b" }}>
+                  <span style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b" }}>
                     Job recharged expenses: £{jobRecharged.toFixed(2)} · Other invoices: £{otherSlotsStats.otherNonAutoRechgd.toFixed(2)}
                   </span>
                 </div>
@@ -1854,10 +1854,10 @@ export default function InvoicesEditModal({
 
             {confirmingDelete ? (
               <div style={{ marginTop: "18px", padding: "14px", background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: "8px" }}>
-                <div style={{ fontSize: "13px", fontWeight: "600", color: "#0f172a", marginBottom: "4px" }}>
+                <div style={{ fontSize: "var(--pma-text-base, 13px)", fontWeight: "600", color: "#0f172a", marginBottom: "4px" }}>
                   Delete invoice from this job?
                 </div>
-                <div style={{ fontSize: "12px", color: "#64748b", marginBottom: "12px", lineHeight: "1.4" }}>
+                <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748b", marginBottom: "12px", lineHeight: "1.4" }}>
                   Would you prefer to move this invoice to another job or create a new job for it instead?
                 </div>
                 <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", justifyContent: "flex-end" }}>
@@ -1865,7 +1865,7 @@ export default function InvoicesEditModal({
                     type="button"
                     onClick={() => setConfirmingDelete(false)}
                     disabled={saving}
-                    style={{ padding: "7px 12px", background: "#f1f5f9", border: "1px solid #cbd5e1", borderRadius: "6px", cursor: "pointer", fontSize: "12.5px", color: "#334155" }}
+                    style={{ padding: "7px 12px", background: "#f1f5f9", border: "1px solid #cbd5e1", borderRadius: "6px", cursor: "pointer", fontSize: "var(--pma-text-sm, 12.5px)", color: "#334155" }}
                   >
                     Cancel
                   </button>
@@ -1873,7 +1873,7 @@ export default function InvoicesEditModal({
                     type="button"
                     onClick={() => { setConfirmingDelete(false); setMovingInvoice(true); }}
                     disabled={saving}
-                    style={{ padding: "7px 12px", background: "#ffffff", border: "1px solid #bfdbfe", borderRadius: "6px", cursor: "pointer", fontSize: "12.5px", color: "#1d4ed8", fontWeight: "500" }}
+                    style={{ padding: "7px 12px", background: "#ffffff", border: "1px solid #bfdbfe", borderRadius: "6px", cursor: "pointer", fontSize: "var(--pma-text-sm, 12.5px)", color: "#1d4ed8", fontWeight: "500" }}
                   >
                     Move to a different job
                   </button>
@@ -1881,7 +1881,7 @@ export default function InvoicesEditModal({
                     type="button"
                     onClick={() => { setConfirmingDelete(false); setShowNewJobModal(true); }}
                     disabled={saving}
-                    style={{ padding: "7px 12px", background: "#ffffff", border: "1px solid #cbd5e1", borderRadius: "6px", cursor: "pointer", fontSize: "12.5px", color: "#0f172a", fontWeight: "500" }}
+                    style={{ padding: "7px 12px", background: "#ffffff", border: "1px solid #cbd5e1", borderRadius: "6px", cursor: "pointer", fontSize: "var(--pma-text-sm, 12.5px)", color: "#0f172a", fontWeight: "500" }}
                   >
                     Create new job
                   </button>
@@ -1889,7 +1889,7 @@ export default function InvoicesEditModal({
                     type="button"
                     onClick={doDelete}
                     disabled={saving}
-                    style={{ padding: "7px 12px", background: "#fee2e2", border: "1px solid #fecaca", borderRadius: "6px", cursor: saving ? "default" : "pointer", fontSize: "12.5px", color: "#b91c1c", fontWeight: "600", opacity: saving ? 0.7 : 1, display: "inline-flex", alignItems: "center", gap: "6px" }}
+                    style={{ padding: "7px 12px", background: "#fee2e2", border: "1px solid #fecaca", borderRadius: "6px", cursor: saving ? "default" : "pointer", fontSize: "var(--pma-text-sm, 12.5px)", color: "#b91c1c", fontWeight: "600", opacity: saving ? 0.7 : 1, display: "inline-flex", alignItems: "center", gap: "6px" }}
                   >
                     {saving ? <><Spinner size={12} color="#b91c1c" /> Deleting...</> : "Delete from job anyway"}
                   </button>
@@ -1902,7 +1902,7 @@ export default function InvoicesEditModal({
                     type="button"
                     onClick={() => setConfirmingDelete(true)}
                     disabled={saving}
-                    style={{ padding: "8px 14px", background: "#fff", color: "#dc2626", border: "1px solid #fecaca", borderRadius: "6px", cursor: "pointer", fontSize: "13px", fontWeight: "600" }}
+                    style={{ padding: "8px 14px", background: "#fff", color: "#dc2626", border: "1px solid #fecaca", borderRadius: "6px", cursor: "pointer", fontSize: "var(--pma-text-base, 13px)", fontWeight: "600" }}
                   >
                     Delete invoice
                   </button>
@@ -1910,16 +1910,16 @@ export default function InvoicesEditModal({
                     type="button"
                     onClick={() => setMovingInvoice(true)}
                     disabled={saving}
-                    style={{ padding: "8px 14px", background: "#ffffff", color: "#2563eb", border: "1px solid #bfdbfe", borderRadius: "6px", cursor: "pointer", fontSize: "13px", fontWeight: "600" }}
+                    style={{ padding: "8px 14px", background: "#ffffff", color: "#2563eb", border: "1px solid #bfdbfe", borderRadius: "6px", cursor: "pointer", fontSize: "var(--pma-text-base, 13px)", fontWeight: "600" }}
                   >
                     Move to a different job
                   </button>
                 </div>
                 <div style={{ display: "flex", gap: "8px" }}>
                   <button onClick={close} disabled={saving}
-                    style={{ padding: "8px 16px", background: "#f5f5f5", border: "1px solid #ddd", borderRadius: "6px", cursor: "pointer", fontSize: "13px" }}>Cancel</button>
+                    style={{ padding: "8px 16px", background: "#f5f5f5", border: "1px solid #ddd", borderRadius: "6px", cursor: "pointer", fontSize: "var(--pma-text-base, 13px)" }}>Cancel</button>
                   <button onClick={handleSaveClick} disabled={saving}
-                    style={{ padding: "8px 22px", background: saving ? "#4caf50" : "#0066cc", color: "#fff", border: "none", borderRadius: "6px", cursor: saving ? "default" : "pointer", fontSize: "13px", fontWeight: "600", opacity: saving ? 0.8 : 1, display: "inline-flex", alignItems: "center", gap: "6px" }}>
+                    style={{ padding: "8px 22px", background: saving ? "#4caf50" : "#0066cc", color: "#fff", border: "none", borderRadius: "6px", cursor: saving ? "default" : "pointer", fontSize: "var(--pma-text-base, 13px)", fontWeight: "600", opacity: saving ? 0.8 : 1, display: "inline-flex", alignItems: "center", gap: "6px" }}>
                     {saving ? <><Spinner size={12} color="#fff" /> Saving...</> : "Save changes"}
                   </button>
                 </div>

@@ -139,8 +139,8 @@ export default function AlertNotesModal() {
           <div>
             <h3 style={{ ...styles.modalTitle, marginBottom: "4px" }}>Alert notes</h3>
             <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-              {clientName && <span style={{ fontSize: "12.5px", fontWeight: "700", color: "#0f172a" }}>{clientName}</span>}
-              <span style={{ fontSize: "11px", fontWeight: "600", padding: "2px 8px", borderRadius: "999px", background: "#eff6ff", color: "#1d4ed8", border: "1px solid #bfdbfe" }}>
+              {clientName && <span style={{ fontSize: "var(--pma-text-sm, 12.5px)", fontWeight: "700", color: "#0f172a" }}>{clientName}</span>}
+              <span style={{ fontSize: "var(--pma-text-xs, 11px)", fontWeight: "600", padding: "2px 8px", borderRadius: "999px", background: "#eff6ff", color: "#1d4ed8", border: "1px solid #bfdbfe" }}>
                 {typeLabel}
               </span>
             </div>
@@ -148,7 +148,7 @@ export default function AlertNotesModal() {
           <button
             type="button"
             onClick={() => !submitting && setNotesModalTarget(null)}
-            style={{ background: "none", border: "none", fontSize: "18px", color: "#94a3b8", cursor: "pointer", padding: "2px 6px" }}
+            style={{ background: "none", border: "none", fontSize: "var(--pma-text-xl, 18px)", color: "#94a3b8", cursor: "pointer", padding: "2px 6px" }}
             aria-label="Close"
           >
             ✕
@@ -156,14 +156,14 @@ export default function AlertNotesModal() {
         </div>
 
         {summaryText && (
-          <div style={{ fontSize: "12.5px", color: "#475569", padding: "8px 10px", background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: "6px", marginBottom: "14px" }}>
+          <div style={{ fontSize: "var(--pma-text-sm, 12.5px)", color: "#475569", padding: "8px 10px", background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: "6px", marginBottom: "14px" }}>
             {summaryText}
           </div>
         )}
 
         <div style={{ maxHeight: "260px", overflowY: "auto", marginBottom: "14px", display: "flex", flexDirection: "column", gap: "8px" }}>
           {notes.length === 0 ? (
-            <div style={{ fontSize: "13px", color: "#64748b", padding: "16px", textAlign: "center", background: "#f8fafc", borderRadius: "6px", border: "1px dashed #cbd5e1" }}>
+            <div style={{ fontSize: "var(--pma-text-base, 13px)", color: "#64748b", padding: "16px", textAlign: "center", background: "#f8fafc", borderRadius: "6px", border: "1px dashed #cbd5e1" }}>
               No notes recorded for this alert yet.
             </div>
           ) : (
@@ -177,14 +177,14 @@ export default function AlertNotesModal() {
                   borderLeft: `3px solid ${n.system ? "#3b82f6" : "#7c3aed"}`,
                 }}
               >
-                <div style={{ fontSize: "11.5px", color: "#64748b", marginBottom: "3px", display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+                <div style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#64748b", marginBottom: "3px", display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
                   <span style={{ fontWeight: "600", color: "#334155" }}>
                     {n.system ? "System" : (n.authorName || n.authorEmail || "Team member")}
                   </span>
                   <span>·</span>
                   <span>{formatAlertNoteDate(n, true)}</span>
                 </div>
-                <div style={{ fontSize: "13px", color: "#1e293b", whiteSpace: "pre-wrap" }}>
+                <div style={{ fontSize: "var(--pma-text-base, 13px)", color: "#1e293b", whiteSpace: "pre-wrap" }}>
                   {cleanText(n.text)}
                 </div>
               </div>
@@ -223,7 +223,7 @@ export default function AlertNotesModal() {
                   border: "none",
                   borderRadius: "6px",
                   padding: "8px 16px",
-                  fontSize: "13px",
+                  fontSize: "var(--pma-text-base, 13px)",
                   fontWeight: "600",
                   cursor: submitting || !noteInput.trim() ? "not-allowed" : "pointer",
                   opacity: submitting || !noteInput.trim() ? 0.55 : 1,

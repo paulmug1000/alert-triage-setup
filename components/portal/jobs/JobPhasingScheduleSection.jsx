@@ -278,12 +278,12 @@ export default function JobPhasingScheduleSection({
         }}
       >
         <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-          <span style={{ fontSize: "12.5px", fontWeight: 600, color: "#0f172a" }}>
+          <span style={{ fontSize: "var(--pma-text-sm, 12.5px)", fontWeight: 600, color: "#0f172a" }}>
             Delivery &amp; cost phasing
           </span>
           <span
             style={{
-              fontSize: "11px",
+              fontSize: "var(--pma-text-xs, 11px)",
               fontWeight: 600,
               padding: "2px 8px",
               borderRadius: "999px",
@@ -303,7 +303,7 @@ export default function JobPhasingScheduleSection({
             border: "1px solid #cbd5e1",
             background: "#ffffff",
             color: "#334155",
-            fontSize: "12px",
+            fontSize: "var(--pma-text-sm, 12px)",
             fontWeight: 600,
             cursor: "pointer",
           }}
@@ -313,7 +313,7 @@ export default function JobPhasingScheduleSection({
       </div>
 
       {!schemaReady && (
-        <div style={{ marginTop: "6px", fontSize: "11.5px", color: "#92400e" }}>
+        <div style={{ marginTop: "6px", fontSize: "var(--pma-text-xs, 11.5px)", color: "#92400e" }}>
           Saving schedules in compatibility mode while database updates finish.
         </div>
       )}
@@ -326,7 +326,7 @@ export default function JobPhasingScheduleSection({
             borderRadius: "6px",
             background: "#fffbeb",
             border: "1px solid #fde68a",
-            fontSize: "12px",
+            fontSize: "var(--pma-text-sm, 12px)",
             color: "#92400e",
           }}
         >
@@ -346,7 +346,7 @@ export default function JobPhasingScheduleSection({
                 border: activeTab === "revenue" ? "1px solid #0047AB" : "1px solid #cbd5e1",
                 background: activeTab === "revenue" ? "#eff6ff" : "#ffffff",
                 color: activeTab === "revenue" ? "#0047AB" : "#334155",
-                fontSize: "12px",
+                fontSize: "var(--pma-text-sm, 12px)",
                 fontWeight: 600,
                 cursor: "pointer",
               }}
@@ -363,7 +363,7 @@ export default function JobPhasingScheduleSection({
                   border: activeTab === "direct_costs" ? "1px solid #0047AB" : "1px solid #cbd5e1",
                   background: activeTab === "direct_costs" ? "#eff6ff" : "#ffffff",
                   color: activeTab === "direct_costs" ? "#0047AB" : "#334155",
-                  fontSize: "12px",
+                  fontSize: "var(--pma-text-sm, 12px)",
                   fontWeight: 600,
                   cursor: "pointer",
                 }}
@@ -391,7 +391,7 @@ export default function JobPhasingScheduleSection({
                     border: recognitionMode === val ? "1px solid #0047AB" : "1px solid #cbd5e1",
                     background: recognitionMode === val ? "#0047AB" : "#ffffff",
                     color: recognitionMode === val ? "#ffffff" : "#334155",
-                    fontSize: "11.5px",
+                    fontSize: "var(--pma-text-xs, 11.5px)",
                     fontWeight: 600,
                     cursor: revLocked || saving ? "not-allowed" : "pointer",
                   }}
@@ -420,7 +420,7 @@ export default function JobPhasingScheduleSection({
                     border: directCostPhasingMode === val ? "1px solid #0047AB" : "1px solid #cbd5e1",
                     background: directCostPhasingMode === val ? "#0047AB" : "#ffffff",
                     color: directCostPhasingMode === val ? "#ffffff" : "#334155",
-                    fontSize: "11.5px",
+                    fontSize: "var(--pma-text-xs, 11.5px)",
                     fontWeight: 600,
                     cursor: isReadOnly || saving ? "not-allowed" : "pointer",
                   }}
@@ -433,7 +433,7 @@ export default function JobPhasingScheduleSection({
 
           {canUnlockClosedMonths && closedOverlapMonths.length > 0 && !isReadOnly && (
             <div style={{ marginBottom: "8px" }}>
-              <label style={{ display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "12px", color: "#334155", cursor: "pointer" }}>
+              <label style={{ display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "var(--pma-text-sm, 12px)", color: "#334155", cursor: "pointer" }}>
                 <input
                   type="checkbox"
                   checked={unlockClosedMonths}
@@ -442,7 +442,7 @@ export default function JobPhasingScheduleSection({
                 Unlock closed months to restate
               </label>
               {unlockClosedMonths && closedOverlapSignedOff.length > 0 && (
-                <div style={{ marginTop: "4px", fontSize: "11.5px", color: "#b91c1c" }}>
+                <div style={{ marginTop: "4px", fontSize: "var(--pma-text-xs, 11.5px)", color: "#b91c1c" }}>
                   Warning: {closedOverlapSignedOff.map((m) => m.mmmYyLabel).join(", ")} already has a completed cross-check sign-off.
                 </div>
               )}
@@ -450,7 +450,7 @@ export default function JobPhasingScheduleSection({
           )}
 
           {compiled.months.length === 0 ? (
-            <div style={{ fontSize: "12px", color: "#64748b" }}>
+            <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748b" }}>
               Set valid start and end dates above to view monthly phasing.
             </div>
           ) : (
@@ -473,7 +473,7 @@ export default function JobPhasingScheduleSection({
                       padding: "5px 8px",
                     }}
                   >
-                    <span style={{ fontSize: "12px", fontWeight: 600, color: "#0f172a" }}>{m.mmmYyLabel}</span>
+                    <span style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 600, color: "#0f172a" }}>{m.mmmYyLabel}</span>
                     {isRevTab && recognitionMode === "milestone_pct" ? (
                       <input
                         type="number"
@@ -489,7 +489,7 @@ export default function JobPhasingScheduleSection({
                         aria-label={`${m.mmmYyLabel} milestone percent`}
                         style={{
                           width: "100%",
-                          fontSize: "12px",
+                          fontSize: "var(--pma-text-sm, 12px)",
                           padding: "3px 6px",
                           borderRadius: "5px",
                           border: "1px solid #cbd5e1",
@@ -525,7 +525,7 @@ export default function JobPhasingScheduleSection({
                         aria-label={`${m.mmmYyLabel} ${isRevTab ? "revenue" : "direct cost"}`}
                         style={{
                           width: "100%",
-                          fontSize: "12px",
+                          fontSize: "var(--pma-text-sm, 12px)",
                           padding: "3px 6px",
                           borderRadius: "5px",
                           border: "1px solid #cbd5e1",
@@ -534,7 +534,7 @@ export default function JobPhasingScheduleSection({
                     )}
                     <span
                       style={{
-                        fontSize: "11px",
+                        fontSize: "var(--pma-text-xs, 11px)",
                         fontWeight: 600,
                         padding: "2px 6px",
                         borderRadius: "999px",
@@ -583,7 +583,7 @@ export default function JobPhasingScheduleSection({
                             border: "1px solid #cbd5e1",
                             background: "#ffffff",
                             color: "#475569",
-                            fontSize: "11px",
+                            fontSize: "var(--pma-text-xs, 11px)",
                             cursor: "pointer",
                           }}
                         >
@@ -607,7 +607,7 @@ export default function JobPhasingScheduleSection({
               gap: "8px",
             }}
           >
-            <div style={{ fontSize: "12px", fontWeight: 600, color: compiled.isValid ? "#166534" : "#b91c1c" }}>
+            <div style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 600, color: compiled.isValid ? "#166534" : "#b91c1c" }}>
               {compiled.isValid
                 ? activeTab === "revenue"
                   ? `Allocated ${fmtMoney(compiled.totalAllocatedRevenue, currencySymbol)} of ${fmtMoney(draftRev, currencySymbol)}`
@@ -627,7 +627,7 @@ export default function JobPhasingScheduleSection({
                       border: "1px solid #cbd5e1",
                       background: "#ffffff",
                       color: "#334155",
-                      fontSize: "12px",
+                      fontSize: "var(--pma-text-sm, 12px)",
                       fontWeight: 600,
                       cursor: "pointer",
                     }}
@@ -645,7 +645,7 @@ export default function JobPhasingScheduleSection({
                     border: "none",
                     background: compiled.isValid ? "#0047AB" : "#94a3b8",
                     color: "#ffffff",
-                    fontSize: "12px",
+                    fontSize: "var(--pma-text-sm, 12px)",
                     fontWeight: 600,
                     cursor: saving || !compiled.isValid ? "not-allowed" : "pointer",
                   }}
@@ -656,8 +656,8 @@ export default function JobPhasingScheduleSection({
             )}
           </div>
 
-          {error && <div style={{ marginTop: "6px", fontSize: "12px", color: "#b91c1c" }}>{error}</div>}
-          {notice && <div style={{ marginTop: "6px", fontSize: "12px", color: "#166534" }}>{notice}</div>}
+          {error && <div style={{ marginTop: "6px", fontSize: "var(--pma-text-sm, 12px)", color: "#b91c1c" }}>{error}</div>}
+          {notice && <div style={{ marginTop: "6px", fontSize: "var(--pma-text-sm, 12px)", color: "#166534" }}>{notice}</div>}
         </div>
       )}
     </div>

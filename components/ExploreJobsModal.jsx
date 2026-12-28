@@ -255,10 +255,10 @@ export default function ExploreJobsModal({
           alignItems: "center"
         }}>
           <div style={{ flex: 1, minWidth: 0, paddingRight: "16px" }}>
-            <h2 style={{ fontSize: "17px", fontWeight: "700", color: "#0f172a", margin: 0 }}>
+            <h2 style={{ fontSize: "var(--pma-text-xl, 17px)", fontWeight: "700", color: "#0f172a", margin: 0 }}>
               {activeTab === "Pipeline" ? "Search pipeline jobs (confirm & assign)" : "Search & explore all confirmed jobs"}
             </h2>
-            <div style={{ fontSize: "13px", color: "#475569", marginTop: "4px", display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+            <div style={{ fontSize: "var(--pma-text-base, 13px)", color: "#475569", marginTop: "4px", display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
               <span>
                 Placing <strong style={{ color: isExpense ? "#059669" : "#ea580c" }}>{itemTitle}</strong>
               </span>
@@ -267,7 +267,7 @@ export default function ExploreJobsModal({
                   ...getStatusPill(itemStatus),
                   padding: "1px 8px",
                   borderRadius: "999px",
-                  fontSize: "11px",
+                  fontSize: "var(--pma-text-xs, 11px)",
                   fontWeight: "600"
                 }}>
                   {itemStatus}
@@ -301,7 +301,7 @@ export default function ExploreJobsModal({
                     border: "1px solid #cbd5e1",
                     background: "#ffffff",
                     color: "#475569",
-                    fontSize: "11px",
+                    fontSize: "var(--pma-text-xs, 11px)",
                     fontWeight: "600",
                     cursor: "pointer",
                     whiteSpace: "nowrap",
@@ -317,7 +317,7 @@ export default function ExploreJobsModal({
                 display: "flex",
                 flexWrap: "wrap",
                 gap: "6px 16px",
-                fontSize: "12px",
+                fontSize: "var(--pma-text-sm, 12px)",
                 color: "#334155",
                 background: "#ffffff",
                 border: "1px solid #e2e8f0",
@@ -354,7 +354,7 @@ export default function ExploreJobsModal({
               background: "#ffffff",
               border: "1px solid #cbd5e1",
               borderRadius: "6px",
-              fontSize: "13px",
+              fontSize: "var(--pma-text-base, 13px)",
               fontWeight: "600",
               color: "#475569",
               cursor: "pointer"
@@ -375,7 +375,7 @@ export default function ExploreJobsModal({
                 style={{
                   padding: "6px 12px",
                   borderRadius: "6px",
-                  fontSize: "12.5px",
+                  fontSize: "var(--pma-text-sm, 12.5px)",
                   fontWeight: "600",
                   cursor: "pointer",
                   border: activeTab === "Confirmed" ? "1px solid #0284c7" : "1px solid #cbd5e1",
@@ -392,7 +392,7 @@ export default function ExploreJobsModal({
                 style={{
                   padding: "6px 12px",
                   borderRadius: "6px",
-                  fontSize: "12.5px",
+                  fontSize: "var(--pma-text-sm, 12.5px)",
                   fontWeight: "600",
                   cursor: "pointer",
                   border: activeTab === "Pipeline" ? "1px solid #d97706" : "1px solid #cbd5e1",
@@ -438,7 +438,7 @@ export default function ExploreJobsModal({
         <div style={{ flex: 1, overflowY: "auto", padding: "18px 24px", background: "#f8fafc" }}>
           {activeTab === "Confirmed" && stagedNewJobs.length > 0 && typeof onSelectStagedNewJob === "function" && (
             <div style={{ marginBottom: "16px", background: "#eff6ff", border: "1px solid #bfdbfe", borderRadius: "8px", padding: "12px 14px" }}>
-              <div style={{ fontSize: "12.5px", fontWeight: "700", color: "#1e3a8a", marginBottom: "8px" }}>
+              <div style={{ fontSize: "var(--pma-text-sm, 12.5px)", fontWeight: "700", color: "#1e3a8a", marginBottom: "8px" }}>
                 Staged new jobs on this invoice
               </div>
               <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
@@ -459,17 +459,17 @@ export default function ExploreJobsModal({
                   >
                     <div style={{ minWidth: 0 }}>
                       <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
-                        <span style={{ fontSize: "13px", fontWeight: "700", color: "#0f172a" }}>{snj.jobName}</span>
+                        <span style={{ fontSize: "var(--pma-text-base, 13px)", fontWeight: "700", color: "#0f172a" }}>{snj.jobName}</span>
                         {snj.projectCode && (
-                          <span style={{ fontSize: "11px", fontWeight: "600", padding: "1px 6px", borderRadius: "4px", background: "#e0f2fe", color: "#0369a1" }}>
+                          <span style={{ fontSize: "var(--pma-text-xs, 11px)", fontWeight: "600", padding: "1px 6px", borderRadius: "4px", background: "#e0f2fe", color: "#0369a1" }}>
                             {snj.projectCode}
                           </span>
                         )}
-                        <span style={{ fontSize: "11px", color: "#64748b" }}>
+                        <span style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b" }}>
                           {snj.projectType || "Project"}
                         </span>
                       </div>
-                      <div style={{ fontSize: "11.5px", color: "#475569", marginTop: "2px" }}>
+                      <div style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#475569", marginTop: "2px" }}>
                         Currently staged: {formatSignedGbp(snj.stagedAmount || 0)}
                       </div>
                     </div>
@@ -483,7 +483,7 @@ export default function ExploreJobsModal({
                         border: "1px solid #2563eb",
                         background: "#2563eb",
                         color: "#ffffff",
-                        fontSize: "12px",
+                        fontSize: "var(--pma-text-sm, 12px)",
                         fontWeight: "600",
                         cursor: "pointer",
                         whiteSpace: "nowrap",
@@ -500,22 +500,22 @@ export default function ExploreJobsModal({
           {loading && (
             <div style={{ padding: "40px", textAlign: "center", color: "#64748b" }}>
               <Spinner color="#3b82f6" />
-              <div style={{ marginTop: "12px", fontSize: "14px" }}>
+              <div style={{ marginTop: "12px", fontSize: "var(--pma-text-md, 14px)" }}>
                 {activeTab === "Pipeline" ? "Loading pipeline jobs..." : "Loading confirmed jobs..."}
               </div>
             </div>
           )}
 
           {error && !loading && (
-            <div style={{ padding: "16px", background: "#fef2f2", border: "1px solid #fecaca", borderRadius: "8px", color: "#991b1b", fontSize: "13px" }}>
+            <div style={{ padding: "16px", background: "#fef2f2", border: "1px solid #fecaca", borderRadius: "8px", color: "#991b1b", fontSize: "var(--pma-text-base, 13px)" }}>
               {error}
             </div>
           )}
 
           {!loading && !error && sortedAndFilteredJobs.length === 0 && (
             <div style={{ padding: "40px", textAlign: "center", color: "#64748b", background: "#ffffff", borderRadius: "8px", border: "1px solid #e2e8f0" }}>
-              <div style={{ fontSize: "15px", fontWeight: "600", color: "#334155" }}>No matching jobs found</div>
-              <div style={{ fontSize: "13px", marginTop: "4px" }}>
+              <div style={{ fontSize: "var(--pma-text-lg, 15px)", fontWeight: "600", color: "#334155" }}>No matching jobs found</div>
+              <div style={{ fontSize: "var(--pma-text-base, 13px)", marginTop: "4px" }}>
                 {searchQuery
                   ? `No jobs match "${searchQuery}". Try a different keyword.`
                   : activeTab === "Pipeline"
@@ -576,22 +576,22 @@ export default function ExploreJobsModal({
               >
                 <div style={{ minWidth: 0, flex: "1 1 260px" }}>
                   <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
-                    <span style={{ fontSize: "14px", fontWeight: "700", color: "#0f172a" }}>
+                    <span style={{ fontSize: "var(--pma-text-md, 14px)", fontWeight: "700", color: "#0f172a" }}>
                       {job.client ? `${job.client} - ` : ""}{job.jobName}
                     </span>
                     {job.projectCode && (
-                      <span style={{ fontSize: "11px", fontWeight: "600", padding: "1px 6px", borderRadius: "4px", background: "#e0f2fe", color: "#0369a1" }}>
+                      <span style={{ fontSize: "var(--pma-text-xs, 11px)", fontWeight: "600", padding: "1px 6px", borderRadius: "4px", background: "#e0f2fe", color: "#0369a1" }}>
                         {job.projectCode}
                       </span>
                     )}
-                    <span style={{ fontSize: "11px", fontWeight: "600", padding: "1px 6px", borderRadius: "10px", background: "#fef3c7", color: "#92400e" }}>
+                    <span style={{ fontSize: "var(--pma-text-xs, 11px)", fontWeight: "600", padding: "1px 6px", borderRadius: "10px", background: "#fef3c7", color: "#92400e" }}>
                       Pipeline · {jobType}
                     </span>
                     {isAdmin && rowNum && (
-                      <span style={{ fontSize: "11px", color: "#64748b" }}>Row {rowNum}</span>
+                      <span style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b" }}>Row {rowNum}</span>
                     )}
                   </div>
-                  <div style={{ fontSize: "12px", color: "#475569", marginTop: "4px", display: "flex", gap: "12px", flexWrap: "wrap" }}>
+                  <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#475569", marginTop: "4px", display: "flex", gap: "12px", flexWrap: "wrap" }}>
                     <span>Revenue: <strong>{formatSignedGbp(revVal)}</strong></span>
                     {(startD || endD) && <span>Dates: {startD || "?"}{endD ? ` to ${endD}` : ""}</span>}
                     {pRow.likelihood && <span>Likelihood: {pRow.likelihood}</span>}
@@ -616,7 +616,7 @@ export default function ExploreJobsModal({
                         border: "1px solid #cbd5e1",
                         background: "#ffffff",
                         color: "#334155",
-                        fontSize: "12px",
+                        fontSize: "var(--pma-text-sm, 12px)",
                         fontWeight: "600",
                         cursor: "pointer",
                       }}
@@ -634,7 +634,7 @@ export default function ExploreJobsModal({
                       border: "1px solid #b45309",
                       background: "#d97706",
                       color: "#ffffff",
-                      fontSize: "12px",
+                      fontSize: "var(--pma-text-sm, 12px)",
                       fontWeight: "600",
                       cursor: "pointer",
                       whiteSpace: "nowrap",

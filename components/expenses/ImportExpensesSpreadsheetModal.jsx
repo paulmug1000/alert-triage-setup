@@ -342,10 +342,10 @@ export default function ImportExpensesSpreadsheetModal({
             }}
           >
             <div>
-              <h3 style={{ margin: 0, fontSize: "16px", fontWeight: 700 }}>
+              <h3 style={{ margin: 0, fontSize: "var(--pma-text-lg, 16px)", fontWeight: 700 }}>
                 Import expenses from file ({activeFyLabel})
               </h3>
-              <p style={{ margin: "3px 0 0", fontSize: "12px", color: "#dbeafe" }}>
+              <p style={{ margin: "3px 0 0", fontSize: "var(--pma-text-sm, 12px)", color: "#dbeafe" }}>
                 Upload an Excel or CSV file (.xlsx, .xls, .csv) to update unlocked months in {activeFyLabel}. Reconciled months are skipped automatically.
               </p>
             </div>
@@ -358,7 +358,7 @@ export default function ImportExpensesSpreadsheetModal({
                 background: "none",
                 border: "none",
                 color: "#ffffff",
-                fontSize: "18px",
+                fontSize: "var(--pma-text-xl, 18px)",
                 cursor: importing ? "not-allowed" : "pointer",
                 padding: "4px 6px",
                 lineHeight: 1,
@@ -402,14 +402,14 @@ export default function ImportExpensesSpreadsheetModal({
                     border: "1px solid #0047AB",
                     background: "#0047AB",
                     color: "#ffffff",
-                    fontSize: "13px",
+                    fontSize: "var(--pma-text-base, 13px)",
                     fontWeight: 600,
                     cursor: parsing || importing ? "wait" : "pointer",
                   }}
                 >
                   {parsing ? "Reading file..." : fileName ? "Choose a different file" : "Choose file"}
                 </button>
-                <span style={{ fontSize: "12.5px", color: fileName ? "#0f172a" : "#64748b", fontWeight: fileName ? 600 : 400 }}>
+                <span style={{ fontSize: "var(--pma-text-sm, 12.5px)", color: fileName ? "#0f172a" : "#64748b", fontWeight: fileName ? 600 : 400 }}>
                   {fileName || "No file chosen (up to 15 MB)"}
                 </span>
               </div>
@@ -423,7 +423,7 @@ export default function ImportExpensesSpreadsheetModal({
                   border: "1px solid #cbd5e1",
                   background: "#ffffff",
                   color: "#334155",
-                  fontSize: "12px",
+                  fontSize: "var(--pma-text-sm, 12px)",
                   fontWeight: 600,
                   cursor: "pointer",
                 }}
@@ -443,7 +443,7 @@ export default function ImportExpensesSpreadsheetModal({
                   padding: "10px 14px",
                   background: "#f1f5f9",
                   borderRadius: "8px",
-                  fontSize: "12.5px",
+                  fontSize: "var(--pma-text-sm, 12.5px)",
                 }}
               >
                 {sheetNames.length > 1 && (
@@ -453,7 +453,7 @@ export default function ImportExpensesSpreadsheetModal({
                       value={selectedSheet}
                       onChange={(e) => handleSheetChange(e.target.value)}
                       disabled={parsing || importing}
-                      style={{ padding: "4px 8px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "12px", background: "#fff" }}
+                      style={{ padding: "4px 8px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-sm, 12px)", background: "#fff" }}
                     >
                       {sheetNames.map((sn) => (
                         <option key={sn} value={sn}>
@@ -470,7 +470,7 @@ export default function ImportExpensesSpreadsheetModal({
                     value={importMode}
                     onChange={(e) => setImportMode(e.target.value)}
                     disabled={importing}
-                    style={{ padding: "4px 8px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "12px", background: "#fff" }}
+                    style={{ padding: "4px 8px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-sm, 12px)", background: "#fff" }}
                   >
                     <option value="overwrite">Overwrite existing unlocked values</option>
                     <option value="fill_zeros_only">Only fill empty or zero values</option>
@@ -500,7 +500,7 @@ export default function ImportExpensesSpreadsheetModal({
                       borderRadius: "999px",
                       border: "1px solid #94a3b8",
                       color: "#475569",
-                      fontSize: "10px",
+                      fontSize: "var(--pma-text-2xs, 10px)",
                       fontWeight: 700,
                       lineHeight: 1,
                       cursor: "help",
@@ -532,7 +532,7 @@ export default function ImportExpensesSpreadsheetModal({
 
             {/* Warnings (includes reconciled month lock notices & capacity warnings) */}
             {warnings.length > 0 && (
-              <div style={{ padding: "10px 12px", background: "#fffbeb", border: "1px solid #fde68a", borderRadius: "6px", fontSize: "12px", color: "#92400e", display: "flex", flexDirection: "column", gap: "4px" }}>
+              <div style={{ padding: "10px 12px", background: "#fffbeb", border: "1px solid #fde68a", borderRadius: "6px", fontSize: "var(--pma-text-sm, 12px)", color: "#92400e", display: "flex", flexDirection: "column", gap: "4px" }}>
                 {warnings.map((w, i) => (
                   <div key={i}>{isSysAdmin ? w : sanitizeSpreadsheetTerms(w)}</div>
                 ))}
@@ -541,7 +541,7 @@ export default function ImportExpensesSpreadsheetModal({
 
             {/* Error */}
             {error && (
-              <div style={{ padding: "10px 12px", background: "#fef2f2", border: "1px solid #fecaca", borderRadius: "6px", fontSize: "12.5px", color: "#b91c1c" }}>
+              <div style={{ padding: "10px 12px", background: "#fef2f2", border: "1px solid #fecaca", borderRadius: "6px", fontSize: "var(--pma-text-sm, 12.5px)", color: "#b91c1c" }}>
                 {error}
               </div>
             )}
@@ -549,7 +549,7 @@ export default function ImportExpensesSpreadsheetModal({
             {/* Preview summary + table */}
             {items.length > 0 && (
               <>
-                <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: "8px", fontSize: "12.5px", color: "#475569" }}>
+                <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: "8px", fontSize: "var(--pma-text-sm, 12.5px)", color: "#475569" }}>
                   <div>
                     Matched <strong>{unlockedMatchedMonthIndices.length}</strong> unlocked of{" "}
                     <strong>{matchedMonths.length}</strong> detected {matchedMonths.length === 1 ? "month" : "months"}
@@ -561,14 +561,14 @@ export default function ImportExpensesSpreadsheetModal({
                     <button
                       type="button"
                       onClick={() => setItems((prev) => prev.map((x) => ({ ...x, included: true })))}
-                      style={{ background: "none", border: "none", color: "#0047AB", fontSize: "12px", fontWeight: 600, cursor: "pointer", padding: 0 }}
+                      style={{ background: "none", border: "none", color: "#0047AB", fontSize: "var(--pma-text-sm, 12px)", fontWeight: 600, cursor: "pointer", padding: 0 }}
                     >
                       Select all
                     </button>
                     <button
                       type="button"
                       onClick={() => setItems((prev) => prev.map((x) => ({ ...x, included: false })))}
-                      style={{ background: "none", border: "none", color: "#64748b", fontSize: "12px", fontWeight: 600, cursor: "pointer", padding: 0 }}
+                      style={{ background: "none", border: "none", color: "#64748b", fontSize: "var(--pma-text-sm, 12px)", fontWeight: 600, cursor: "pointer", padding: 0 }}
                     >
                       Deselect all
                     </button>
@@ -592,7 +592,7 @@ export default function ImportExpensesSpreadsheetModal({
                           gap: "4px",
                           padding: "2px 8px",
                           borderRadius: "999px",
-                          fontSize: "11px",
+                          fontSize: "var(--pma-text-xs, 11px)",
                           fontWeight: 600,
                           background: m.isReconciled ? "#f1f5f9" : "#eff6ff",
                           color: m.isReconciled ? "#64748b" : "#1d4ed8",
@@ -612,7 +612,7 @@ export default function ImportExpensesSpreadsheetModal({
                 )}
 
                 <div style={{ border: "1px solid #e2e8f0", borderRadius: "8px", overflowX: "auto", maxHeight: "min(52vh, 460px)", overflowY: "auto" }}>
-                  <table style={{ width: "100%", minWidth: "1320px", borderCollapse: "separate", borderSpacing: 0, fontSize: "11.5px" }}>
+                  <table style={{ width: "100%", minWidth: "1320px", borderCollapse: "separate", borderSpacing: 0, fontSize: "var(--pma-text-xs, 11.5px)" }}>
                     <thead>
                       <tr style={{ background: "#f8fafc", color: "#475569" }}>
                         <th
@@ -802,16 +802,16 @@ export default function ImportExpensesSpreadsheetModal({
                               <div>{item.name}</div>
                               <div style={{ display: "flex", flexWrap: "wrap", gap: "6px", marginTop: "2px", opacity: rowMuted ? 0.65 : 1 }}>
                                 {item.matchedExisting ? (
-                                  <span style={{ fontSize: "10.5px", color: "#0369a1", fontWeight: 500 }}>
+                                  <span style={{ fontSize: "var(--pma-text-2xs, 10.5px)", color: "#0369a1", fontWeight: 500 }}>
                                     Matches existing
                                   </span>
                                 ) : (
-                                  <span style={{ fontSize: "10.5px", color: "#047857", fontWeight: 500 }}>
+                                  <span style={{ fontSize: "var(--pma-text-2xs, 10.5px)", color: "#047857", fontWeight: 500 }}>
                                     New category
                                   </span>
                                 )}
                                 {item.isDuplicateInFile && (
-                                  <span style={{ fontSize: "10.5px", color: "#b45309", fontWeight: 500 }}>
+                                  <span style={{ fontSize: "var(--pma-text-2xs, 10.5px)", color: "#b45309", fontWeight: 500 }}>
                                     Duplicate in file
                                   </span>
                                 )}
@@ -826,7 +826,7 @@ export default function ImportExpensesSpreadsheetModal({
                                   padding: "3px 6px",
                                   borderRadius: "5px",
                                   border: "1px solid #cbd5e1",
-                                  fontSize: "11.5px",
+                                  fontSize: "var(--pma-text-sm, 11.5px)",
                                   background: "#fff",
                                   opacity: rowMuted ? 0.6 : 1,
                                 }}
@@ -850,12 +850,12 @@ export default function ImportExpensesSpreadsheetModal({
                                     padding: "3px 5px",
                                     borderRadius: "5px",
                                     border: "1px solid #cbd5e1",
-                                    fontSize: "11.5px",
+                                    fontSize: "var(--pma-text-sm, 11.5px)",
                                     textAlign: "right",
                                     fontVariantNumeric: "tabular-nums",
                                   }}
                                 />
-                                <span style={{ color: "#64748b", fontSize: "11px" }}>%</span>
+                                <span style={{ color: "#64748b", fontSize: "var(--pma-text-xs, 11px)" }}>%</span>
                               </div>
                             </td>
                             {displayMonthCols.map((col) => {
@@ -915,7 +915,7 @@ export default function ImportExpensesSpreadsheetModal({
                             >
                               <div>{fmtAmount(item.unlockedTotal)}</div>
                               {Math.abs(item.lockedTotal || 0) > 0.005 && (
-                                <div style={{ fontSize: "10px", fontWeight: 500, color: "#64748b" }}>
+                                <div style={{ fontSize: "var(--pma-text-2xs, 10px)", fontWeight: 500, color: "#64748b" }}>
                                   Locked skipped: {fmtAmount(item.lockedTotal)}
                                 </div>
                               )}
@@ -1022,7 +1022,7 @@ export default function ImportExpensesSpreadsheetModal({
                         >
                           <div>{fmtAmount(summaryCounts.totalUnlockedAmount)}</div>
                           {Math.abs(summaryCounts.totalLockedAmount) > 0.005 && (
-                            <div style={{ fontSize: "10px", fontWeight: 500, color: "#64748b" }}>
+                            <div style={{ fontSize: "var(--pma-text-2xs, 10px)", fontWeight: 500, color: "#64748b" }}>
                               Locked skipped: {fmtAmount(summaryCounts.totalLockedAmount)}
                             </div>
                           )}
@@ -1057,7 +1057,7 @@ export default function ImportExpensesSpreadsheetModal({
                 border: "1px solid #cbd5e1",
                 background: "#ffffff",
                 color: "#334155",
-                fontSize: "13px",
+                fontSize: "var(--pma-text-base, 13px)",
                 fontWeight: 600,
                 cursor: importing ? "not-allowed" : "pointer",
               }}
@@ -1074,7 +1074,7 @@ export default function ImportExpensesSpreadsheetModal({
                 border: "none",
                 background: canImport ? "#0047AB" : "#94a3b8",
                 color: "#ffffff",
-                fontSize: "13px",
+                fontSize: "var(--pma-text-base, 13px)",
                 fontWeight: 600,
                 cursor: canImport ? "pointer" : "not-allowed",
                 display: "inline-flex",

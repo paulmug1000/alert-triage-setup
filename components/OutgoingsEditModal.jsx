@@ -149,7 +149,7 @@ function CalendarDatePicker({ value, onChange, placeholder = "Select date" }) {
         padding: "7px 10px",
         border: "1px solid #cbd5e1",
         borderRadius: "5px",
-        fontSize: "13px",
+        fontSize: "var(--pma-text-base, 13px)",
         backgroundColor: "#ffffff",
         boxSizing: "border-box",
         cursor: "pointer",
@@ -505,7 +505,7 @@ export default function OutgoingsEditModal({ editCellData, outgoingsData, client
         }}
       >
         {saving && (
-          <div style={{ position: "absolute", inset: 0, background: "rgba(255,255,255,0.8)", borderRadius: "12px", display: "flex", alignItems: "center", justifyContent: "center", gap: "8px", zIndex: 10, fontSize: "14px", color: "#0066cc", fontWeight: "600" }}>
+          <div style={{ position: "absolute", inset: 0, background: "rgba(255,255,255,0.8)", borderRadius: "12px", display: "flex", alignItems: "center", justifyContent: "center", gap: "8px", zIndex: 10, fontSize: "var(--pma-text-md, 14px)", color: "#0066cc", fontWeight: "600" }}>
             <Spinner size={16} color="#0066cc" /> Saving changes...
           </div>
         )}
@@ -518,10 +518,10 @@ export default function OutgoingsEditModal({ editCellData, outgoingsData, client
           flexShrink: 0,
         }}>
           <div>
-            <h3 style={{ margin: 0, fontSize: "16px", fontWeight: "700" }}>
+            <h3 style={{ margin: 0, fontSize: "var(--pma-text-lg, 16px)", fontWeight: "700" }}>
               {viewingDetailsBlock ? "Expense details" : contractor.name}
             </h3>
-            <div style={{ fontSize: "12px", color: "#666", marginTop: "2px" }}>
+            <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#666", marginTop: "2px" }}>
               {viewingDetailsBlock ? `${contractor.name} · ${fmtMonthLabel(monthLabel)}` : fmtMonthLabel(monthLabel)}
             </div>
           </div>
@@ -536,7 +536,7 @@ export default function OutgoingsEditModal({ editCellData, outgoingsData, client
                   border: "1px solid #cbd5e1",
                   borderRadius: "6px",
                   cursor: "pointer",
-                  fontSize: "12px",
+                  fontSize: "var(--pma-text-sm, 12px)",
                   fontWeight: 600,
                   color: "#334155",
                 }}
@@ -582,7 +582,7 @@ export default function OutgoingsEditModal({ editCellData, outgoingsData, client
 
         {/* ── SECTION 1: EXPENSES ────────────────────────────────────────── */}
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "10px" }}>
-          <h4 style={{ margin: 0, fontSize: "13px", fontWeight: "700", color: "#334155" }}>
+          <h4 style={{ margin: 0, fontSize: "var(--pma-text-base, 13px)", fontWeight: "700", color: "#334155" }}>
             Expenses ({blocks.length})
           </h4>
           {blocks.length > 0 && !showAddForm && (
@@ -594,7 +594,7 @@ export default function OutgoingsEditModal({ editCellData, outgoingsData, client
                 border: "1px solid #c5cff0",
                 borderRadius: "5px",
                 padding: "4px 10px",
-                fontSize: "11px",
+                fontSize: "var(--pma-text-xs, 11px)",
                 fontWeight: "600",
                 color: "#1a56db",
                 cursor: "pointer",
@@ -606,8 +606,8 @@ export default function OutgoingsEditModal({ editCellData, outgoingsData, client
         </div>
 
         {blocks.length === 0 && Math.abs(initialCellValue) > 0.001 ? (
-          <div style={{ marginBottom: "14px", padding: "12px 14px", background: "#eef2ff", borderRadius: "8px", border: "1px solid #c7d2fe", fontSize: "12px", color: "#312e81" }}>
-            <div style={{ fontWeight: 700, fontSize: "13px", marginBottom: "4px" }}>
+          <div style={{ marginBottom: "14px", padding: "12px 14px", background: "#eef2ff", borderRadius: "8px", border: "1px solid #c7d2fe", fontSize: "var(--pma-text-sm, 12px)", color: "#312e81" }}>
+            <div style={{ fontWeight: 700, fontSize: "var(--pma-text-base, 13px)", marginBottom: "4px" }}>
               Unitemised amount: £{initialCellValue.toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
             </div>
             <div style={{ color: "#3730a3", lineHeight: 1.45, marginBottom: "10px" }}>
@@ -636,7 +636,7 @@ export default function OutgoingsEditModal({ editCellData, outgoingsData, client
                 color: "#ffffff",
                 border: "none",
                 borderRadius: "6px",
-                fontSize: "12px",
+                fontSize: "var(--pma-text-sm, 12px)",
                 fontWeight: 600,
                 cursor: "pointer",
               }}
@@ -645,7 +645,7 @@ export default function OutgoingsEditModal({ editCellData, outgoingsData, client
             </button>
           </div>
         ) : blocks.length === 0 ? (
-          <div style={{ marginBottom: "14px", padding: "10px 14px", background: "#f8fafc", borderRadius: "6px", border: "1px dashed #cbd5e1", fontSize: "12px", color: "#64748b" }}>
+          <div style={{ marginBottom: "14px", padding: "10px 14px", background: "#f8fafc", borderRadius: "6px", border: "1px dashed #cbd5e1", fontSize: "var(--pma-text-sm, 12px)", color: "#64748b" }}>
             No expenses recorded for this month yet. Enter an amount below to create a new expense for this vendor, or leave blank to save only the note.
           </div>
         ) : null}
@@ -658,7 +658,7 @@ export default function OutgoingsEditModal({ editCellData, outgoingsData, client
           const fmtGBP = (n) => n.toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
           if (syncCellToEntries) {
             return (
-              <div style={{ marginBottom: "14px", padding: "10px 14px", background: "#f0fdf4", borderRadius: "8px", border: "1px solid #86efac", fontSize: "12px", color: "#166534", display: "flex", alignItems: "center", justifyContent: "space-between", gap: "10px", flexWrap: "wrap" }}>
+              <div style={{ marginBottom: "14px", padding: "10px 14px", background: "#f0fdf4", borderRadius: "8px", border: "1px solid #86efac", fontSize: "var(--pma-text-sm, 12px)", color: "#166534", display: "flex", alignItems: "center", justifyContent: "space-between", gap: "10px", flexWrap: "wrap" }}>
                 <div style={{ fontWeight: 600 }}>
                   {isAdmin
                     ? `Outgoings cell value will be updated from £${fmtGBP(initialCellValue)} to £${fmtGBP(blocksTotal)} when you save.`
@@ -674,7 +674,7 @@ export default function OutgoingsEditModal({ editCellData, outgoingsData, client
                     color: "#166534",
                     border: "1px solid #86efac",
                     borderRadius: "5px",
-                    fontSize: "11.5px",
+                    fontSize: "var(--pma-text-xs, 11.5px)",
                     fontWeight: 600,
                     cursor: saving ? "default" : "pointer",
                     whiteSpace: "nowrap",
@@ -711,7 +711,7 @@ export default function OutgoingsEditModal({ editCellData, outgoingsData, client
               : `Remove placeholder to match £${fmtGBP(initialCellValue)}`)
             : `Sync placeholder to £${fmtGBP(initialCellValue)}`;
           return (
-            <div style={{ marginBottom: "14px", padding: "10px 14px", background: "#fffbeb", borderRadius: "8px", border: "1px solid #f59e0b", fontSize: "12px", color: "#92400e" }}>
+            <div style={{ marginBottom: "14px", padding: "10px 14px", background: "#fffbeb", borderRadius: "8px", border: "1px solid #f59e0b", fontSize: "var(--pma-text-sm, 12px)", color: "#92400e" }}>
               <div style={{ fontWeight: 700, marginBottom: "4px" }}>
                 {isAdmin
                   ? `Amount mismatch: Outgoings cell value is £${fmtGBP(initialCellValue)} while itemised entries total £${fmtGBP(blocksTotal)}.`
@@ -731,7 +731,7 @@ export default function OutgoingsEditModal({ editCellData, outgoingsData, client
                     color: "#ffffff",
                     border: "none",
                     borderRadius: "5px",
-                    fontSize: "11.5px",
+                    fontSize: "var(--pma-text-xs, 11.5px)",
                     fontWeight: 600,
                     cursor: saving ? "default" : "pointer",
                   }}
@@ -784,7 +784,7 @@ export default function OutgoingsEditModal({ editCellData, outgoingsData, client
                       color: "#92400e",
                       border: "1px solid #d97706",
                       borderRadius: "5px",
-                      fontSize: "11.5px",
+                      fontSize: "var(--pma-text-xs, 11.5px)",
                       fontWeight: 600,
                       cursor: saving ? "default" : "pointer",
                     }}
@@ -823,7 +823,7 @@ export default function OutgoingsEditModal({ editCellData, outgoingsData, client
 
           const lockedBoxStyle = {
             padding: "7px 9px",
-            fontSize: "13px",
+            fontSize: "var(--pma-text-base, 13px)",
             color: "#0f172a",
             background: sc.bg,
             border: `1px solid ${sc.border}`,
@@ -839,12 +839,12 @@ export default function OutgoingsEditModal({ editCellData, outgoingsData, client
             <div key={i} style={{ border: `1px solid ${sc.border}`, background: sc.bg, borderRadius: "8px", padding: "14px", marginBottom: "14px" }}>
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: "8px" }}>
                 <div style={{ flex: 1, marginRight: "8px" }}>
-                  <div style={{ fontSize: "14px", fontWeight: "700", color: "#1e293b", marginBottom: "4px" }}>
+                  <div style={{ fontSize: "var(--pma-text-md, 14px)", fontWeight: "700", color: "#1e293b", marginBottom: "4px" }}>
                     {b.description || (isRealBill ? b.appId : (isPaid ? "Paid expense" : "Manual estimate"))}
                   </div>
                   <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
                     {isRealBill ? (
-                      <span style={{ fontSize: "11px", color: "#64748b", fontFamily: "monospace" }}>
+                      <span style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b", fontFamily: "monospace" }}>
                         {b.appId}
                       </span>
                     ) : isCommissionBlock ? (
@@ -858,7 +858,7 @@ export default function OutgoingsEditModal({ editCellData, outgoingsData, client
                           border: "1px solid #a5b4fc",
                           borderRadius: "12px",
                           padding: "2px 8px",
-                          fontSize: "11px",
+                          fontSize: "var(--pma-text-xs, 11px)",
                           fontWeight: 700,
                           lineHeight: 1.3,
                         }}
@@ -875,7 +875,7 @@ export default function OutgoingsEditModal({ editCellData, outgoingsData, client
                           border: "1px solid #bae6fd",
                           borderRadius: "12px",
                           padding: "2px 8px",
-                          fontSize: "11px",
+                          fontSize: "var(--pma-text-xs, 11px)",
                           fontWeight: 600,
                           lineHeight: 1.3,
                         }}
@@ -900,7 +900,7 @@ export default function OutgoingsEditModal({ editCellData, outgoingsData, client
                         border: "1px solid #93c5fd",
                         borderRadius: "5px",
                         color: "#1d4ed8",
-                        fontSize: "11.5px",
+                        fontSize: "var(--pma-text-xs, 11.5px)",
                         fontWeight: 600,
                         cursor: saving ? "default" : "pointer",
                         whiteSpace: "nowrap",
@@ -947,7 +947,7 @@ export default function OutgoingsEditModal({ editCellData, outgoingsData, client
                           setSaving(false);
                         }
                       }}
-                      style={{ background: "none", border: "none", color: "#0066cc", cursor: saving ? "default" : "pointer", fontSize: "12px", fontWeight: "500" }}
+                      style={{ background: "none", border: "none", color: "#0066cc", cursor: saving ? "default" : "pointer", fontSize: "var(--pma-text-sm, 12px)", fontWeight: "500" }}
                     >
                       ↩ Return to inbox
                     </button>
@@ -961,7 +961,7 @@ export default function OutgoingsEditModal({ editCellData, outgoingsData, client
                         border: "none",
                         color: "#e53935",
                         cursor: "pointer",
-                        fontSize: "12px",
+                        fontSize: "var(--pma-text-sm, 12px)",
                         fontWeight: "500"
                       }}
                     >
@@ -976,17 +976,17 @@ export default function OutgoingsEditModal({ editCellData, outgoingsData, client
                 <div style={{ marginBottom: "12px" }}>
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "4px" }}>
                     <div style={{ display: "flex", alignItems: "center", gap: "4px" }}>
-                      <label style={{ fontSize: "11px", fontWeight: "600", color: "#64748b" }}>Item description</label>
+                      <label style={{ fontSize: "var(--pma-text-xs, 11px)", fontWeight: "600", color: "#64748b" }}>Item description</label>
                       {isRealBill ? <SyncIcon /> : <LockIcon />}
                     </div>
                     {isRealBill && (
-                      <span style={{ fontSize: "10px", color: "#64748b", fontWeight: "500" }}>Synced from accounting</span>
+                      <span style={{ fontSize: "var(--pma-text-2xs, 10px)", color: "#64748b", fontWeight: "500" }}>Synced from accounting</span>
                     )}
                   </div>
                   <div
                     style={{
                       padding: "8px 10px",
-                      fontSize: "13px",
+                      fontSize: "var(--pma-text-base, 13px)",
                       color: "#0f172a",
                       background: sc.bg,
                       border: `1px solid ${sc.border}`,
@@ -1011,13 +1011,13 @@ export default function OutgoingsEditModal({ editCellData, outgoingsData, client
                 </div>
               ) : (
                 <div style={{ marginBottom: "12px" }}>
-                  <label style={{ fontSize: "11px", fontWeight: "600", color: "#64748b", display: "block", marginBottom: "4px" }}>Description</label>
+                  <label style={{ fontSize: "var(--pma-text-xs, 11px)", fontWeight: "600", color: "#64748b", display: "block", marginBottom: "4px" }}>Description</label>
                   <input
                     type="text"
                     value={b.description || ""}
                     placeholder="e.g. Freelance design services"
                     onChange={(e) => updateBlock(i, "description", e.target.value)}
-                    style={{ width: "100%", padding: "7px 10px", border: "1px solid #cbd5e1", borderRadius: "5px", fontSize: "13px", backgroundColor: "#ffffff", boxSizing: "border-box" }}
+                    style={{ width: "100%", padding: "7px 10px", border: "1px solid #cbd5e1", borderRadius: "5px", fontSize: "var(--pma-text-input, 13px)", backgroundColor: "#ffffff", boxSizing: "border-box" }}
                   />
                 </div>
               )}
@@ -1025,7 +1025,7 @@ export default function OutgoingsEditModal({ editCellData, outgoingsData, client
               <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr 1.2fr", gap: "10px" }}>
                 <div>
                   <div style={{ display: "flex", alignItems: "center", gap: "4px", marginBottom: "3px" }}>
-                    <label style={{ fontSize: "11px", color: "#64748b" }}>Amount</label>
+                    <label style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b" }}>Amount</label>
                     {isAmountLocked && (isRealBill ? <SyncIcon /> : <LockIcon />)}
                   </div>
                   {isAmountLocked ? (
@@ -1044,13 +1044,13 @@ export default function OutgoingsEditModal({ editCellData, outgoingsData, client
                       step="0.01"
                       value={b.amount ?? ""}
                       onChange={(e) => updateBlock(i, "amount", e.target.value)}
-                      style={{ width: "100%", padding: "7px 9px", border: "1px solid #cbd5e1", borderRadius: "5px", fontSize: "13px", backgroundColor: "#ffffff", boxSizing: "border-box" }}
+                      style={{ width: "100%", padding: "7px 9px", border: "1px solid #cbd5e1", borderRadius: "5px", fontSize: "var(--pma-text-input, 13px)", backgroundColor: "#ffffff", boxSizing: "border-box" }}
                     />
                   )}
                 </div>
                 <div>
                   <div style={{ display: "flex", alignItems: "center", gap: "4px", marginBottom: "3px" }}>
-                    <label style={{ fontSize: "11px", color: "#64748b" }}>Status</label>
+                    <label style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b" }}>Status</label>
                     {isRealBill ? <SyncIcon /> : <LockIcon />}
                   </div>
                   <div
@@ -1065,7 +1065,7 @@ export default function OutgoingsEditModal({ editCellData, outgoingsData, client
                 </div>
                 <div>
                   <div style={{ display: "flex", alignItems: "center", gap: "4px", marginBottom: "3px" }}>
-                    <label style={{ fontSize: "11px", color: "#64748b" }}>Rec date</label>
+                    <label style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b" }}>Rec date</label>
                     {!canEditRecDate && (isRealBill ? <SyncIcon /> : <LockIcon />)}
                   </div>
                   {canEditRecDate ? (
@@ -1084,7 +1084,7 @@ export default function OutgoingsEditModal({ editCellData, outgoingsData, client
                 </div>
                 <div>
                   <div style={{ display: "flex", alignItems: "center", gap: "4px", marginBottom: "3px" }}>
-                    <label style={{ fontSize: "11px", color: "#64748b" }}>Pay date</label>
+                    <label style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b" }}>Pay date</label>
                     {!canEditPayDate && (isRealBill ? <SyncIcon /> : <LockIcon />)}
                   </div>
                   {canEditPayDate ? (
@@ -1105,42 +1105,42 @@ export default function OutgoingsEditModal({ editCellData, outgoingsData, client
 
               {!isRealBill && !isPaid && (
               <div style={{ marginTop: "10px", borderTop: "1px solid rgba(0,0,0,0.06)", paddingTop: "10px" }}>
-                <div style={{ fontSize: "11px", color: "#666", marginBottom: "6px" }}>Split portion to another month:</div>
+                <div style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#666", marginBottom: "6px" }}>Split portion to another month:</div>
                 <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center" }}>
                   {[...(prevMonth ? [{ m: prevMonth, dir: "◀" }] : []), ...(nextMonth ? [{ m: nextMonth, dir: "▶" }] : [])].map(({ m, dir }) => {
                     const key = `${i}_${m.colLetter}`;
                     return (
                       <div key={m.colLetter} style={{ display: "flex", alignItems: "center", gap: "4px" }}>
-                        <span style={{ fontSize: "11px", color: "#666" }}>{dir} {fmtMonthLabel(m.isoMonth || m.label)}:</span>
+                        <span style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#666" }}>{dir} {fmtMonthLabel(m.isoMonth || m.label)}:</span>
                         <input
                           type="number"
                           step="0.01"
                           value={splitAmts[key] || ""}
                           onChange={e => setSplitAmts(prev => ({ ...prev, [key]: e.target.value }))}
                           placeholder="amt"
-                          style={{ width: "70px", padding: "4px 6px", border: "1px solid #ddd", borderRadius: "4px", fontSize: "12px", backgroundColor: "#ffffff" }}
+                          style={{ width: "70px", padding: "4px 6px", border: "1px solid #ddd", borderRadius: "4px", fontSize: "var(--pma-text-sm, 12px)", backgroundColor: "#ffffff" }}
                         />
                         <button
                           type="button"
                           onClick={() => doSplit(i, m.colLetter, splitAmts[key])}
                           disabled={!splitAmts[key] || parseFloat(splitAmts[key]) <= 0 || parseFloat(splitAmts[key]) >= curBlockAmt}
-                          style={{ padding: "4px 8px", background: "#f0f4ff", border: "1px solid #c5cff0", borderRadius: "4px", cursor: "pointer", fontSize: "11px", color: "#3a57c4" }}
+                          style={{ padding: "4px 8px", background: "#f0f4ff", border: "1px solid #c5cff0", borderRadius: "4px", cursor: "pointer", fontSize: "var(--pma-text-xs, 11px)", color: "#3a57c4" }}
                         >
                           Split
                         </button>
                       </div>
                     );
                   })}
-                  {!prevMonth && !nextMonth && <span style={{ fontSize: "11px", color: "#bbb" }}>No adjacent months visible</span>}
+                  {!prevMonth && !nextMonth && <span style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#bbb" }}>No adjacent months visible</span>}
                 </div>
               </div>
               )}
               <div style={{ marginTop: "8px", display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
-                <span style={{ fontSize: "11px", color: "#666" }}>Move to:</span>
+                <span style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#666" }}>Move to:</span>
                 <select
                   value=""
                   onChange={e => doMove(i, e.target.value)}
-                  style={{ padding: "4px 6px", border: "1px solid #ddd", borderRadius: "4px", fontSize: "11px", backgroundColor: "#ffffff" }}
+                  style={{ padding: "4px 6px", border: "1px solid #ddd", borderRadius: "4px", fontSize: "var(--pma-text-sm, 11px)", backgroundColor: "#ffffff" }}
                 >
                   <option value="">- select month -</option>
                   {(outgoingsData?.months || []).filter(m => m.colLetter !== colLetter).map(m => (
@@ -1162,7 +1162,7 @@ export default function OutgoingsEditModal({ editCellData, outgoingsData, client
             marginBottom: "16px",
           }}>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "10px" }}>
-              <span style={{ fontSize: "12px", fontWeight: "700", color: "#1e293b" }}>
+              <span style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: "700", color: "#1e293b" }}>
                 {blocks.length === 0 ? "Create new expense" : "Add another expense"}
               </span>
               {blocks.length > 0 && (
@@ -1175,7 +1175,7 @@ export default function OutgoingsEditModal({ editCellData, outgoingsData, client
                     setNewPayDate(defaultPayDate);
                     setAddError("");
                   }}
-                  style={{ background: "none", border: "none", color: "#94a3b8", cursor: "pointer", fontSize: "14px" }}
+                  style={{ background: "none", border: "none", color: "#94a3b8", cursor: "pointer", fontSize: "var(--pma-text-md, 14px)" }}
                 >
                   ✕
                 </button>
@@ -1184,7 +1184,7 @@ export default function OutgoingsEditModal({ editCellData, outgoingsData, client
 
             <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "10px", marginBottom: "10px" }}>
               <div>
-                <label style={{ fontSize: "11px", color: "#475569", display: "block", marginBottom: "3px", fontWeight: "600" }}>
+                <label style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#475569", display: "block", marginBottom: "3px", fontWeight: "600" }}>
                   Amount (£) *
                 </label>
                 <input
@@ -1202,13 +1202,13 @@ export default function OutgoingsEditModal({ editCellData, outgoingsData, client
                     padding: "7px 10px",
                     border: addError ? "1px solid #ef4444" : "1px solid #cbd5e1",
                     borderRadius: "5px",
-                    fontSize: "13px",
+                    fontSize: "var(--pma-text-input, 13px)",
                     boxSizing: "border-box"
                   }}
                 />
               </div>
               <div>
-                <label style={{ fontSize: "11px", color: "#475569", display: "block", marginBottom: "3px", fontWeight: "600" }}>
+                <label style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#475569", display: "block", marginBottom: "3px", fontWeight: "600" }}>
                   Expected pay date
                 </label>
                 <CalendarDatePicker
@@ -1220,7 +1220,7 @@ export default function OutgoingsEditModal({ editCellData, outgoingsData, client
             </div>
 
             <div style={{ marginBottom: "12px" }}>
-              <label style={{ fontSize: "11px", color: "#475569", display: "block", marginBottom: "3px", fontWeight: "600" }}>
+              <label style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#475569", display: "block", marginBottom: "3px", fontWeight: "600" }}>
                 Description
               </label>
               <input
@@ -1228,12 +1228,12 @@ export default function OutgoingsEditModal({ editCellData, outgoingsData, client
                 value={newDescription}
                 onChange={e => setNewDescription(e.target.value)}
                 placeholder={`e.g. ${contractor.name} expense`}
-                style={{ width: "100%", padding: "7px 10px", border: "1px solid #cbd5e1", borderRadius: "5px", fontSize: "13px", boxSizing: "border-box" }}
+                style={{ width: "100%", padding: "7px 10px", border: "1px solid #cbd5e1", borderRadius: "5px", fontSize: "var(--pma-text-input, 13px)", boxSizing: "border-box" }}
               />
             </div>
 
             {addError && (
-              <div style={{ fontSize: "11px", color: "#ef4444", marginBottom: "10px" }}>{addError}</div>
+              <div style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#ef4444", marginBottom: "10px" }}>{addError}</div>
             )}
 
             <div style={{ display: "flex", justifyContent: "flex-end", gap: "8px" }}>
@@ -1246,7 +1246,7 @@ export default function OutgoingsEditModal({ editCellData, outgoingsData, client
                   color: "#ffffff",
                   border: "none",
                   borderRadius: "5px",
-                  fontSize: "12px",
+                  fontSize: "var(--pma-text-sm, 12px)",
                   fontWeight: "600",
                   cursor: "pointer",
                 }}
@@ -1260,7 +1260,7 @@ export default function OutgoingsEditModal({ editCellData, outgoingsData, client
         {/* ── SECTION 2: NOTE (MOVED TO BOTTOM) ───────────────────── */}
         <div style={{ marginBottom: "16px", background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: "8px", padding: "12px" }}>
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "6px" }}>
-            <label style={{ fontSize: "12px", fontWeight: 700, color: "#334155" }}>
+            <label style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 700, color: "#334155" }}>
               Note
             </label>
           </div>
@@ -1275,7 +1275,7 @@ export default function OutgoingsEditModal({ editCellData, outgoingsData, client
             style={{
               width: "100%",
               padding: "8px 10px",
-              fontSize: "12px",
+              fontSize: "var(--pma-text-sm, 12px)",
               lineHeight: "1.4",
               borderRadius: "6px",
               border: "1px solid #cbd5e1",
@@ -1288,7 +1288,7 @@ export default function OutgoingsEditModal({ editCellData, outgoingsData, client
 
         {/* ── FOOTER ACTIONS ───────────────────────────────────────────── */}
         {editError && (
-          <div style={{ fontSize: "12px", color: "#dc2626", background: "#fef2f2", border: "1px solid #fecaca", borderRadius: "6px", padding: "8px 12px", marginTop: "8px" }}>
+          <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#dc2626", background: "#fef2f2", border: "1px solid #fecaca", borderRadius: "6px", padding: "8px 12px", marginTop: "8px" }}>
             {editError}
           </div>
         )}
@@ -1310,27 +1310,27 @@ export default function OutgoingsEditModal({ editCellData, outgoingsData, client
               <button
                 type="button"
                 onClick={() => setViewingDetailsBlock(null)}
-                style={{ padding: "8px 16px", background: "#f8fafc", border: "1px solid #cbd5e1", borderRadius: "6px", cursor: "pointer", fontSize: "13px", fontWeight: 600, color: "#334155" }}
+                style={{ padding: "8px 16px", background: "#f8fafc", border: "1px solid #cbd5e1", borderRadius: "6px", cursor: "pointer", fontSize: "var(--pma-text-base, 13px)", fontWeight: 600, color: "#334155" }}
               >
                 Back to edit
               </button>
               <button
                 type="button"
                 onClick={() => onClose()}
-                style={{ padding: "8px 18px", background: "#f1f5f9", border: "1px solid #cbd5e1", borderRadius: "6px", cursor: "pointer", fontSize: "13px", fontWeight: 600, color: "#334155" }}
+                style={{ padding: "8px 18px", background: "#f1f5f9", border: "1px solid #cbd5e1", borderRadius: "6px", cursor: "pointer", fontSize: "var(--pma-text-base, 13px)", fontWeight: 600, color: "#334155" }}
               >
                 Close
               </button>
             </>
           ) : (
             <>
-              {savedMsg && <span style={{ fontSize: "13px", color: "#2e7d32", fontWeight: "600", marginRight: "auto" }}>{savedMsg}</span>}
+              {savedMsg && <span style={{ fontSize: "var(--pma-text-base, 13px)", color: "#2e7d32", fontWeight: "600", marginRight: "auto" }}>{savedMsg}</span>}
               <button onClick={() => onClose()}
-                style={{ padding: "8px 16px", background: "#f5f5f5", border: "1px solid #ddd", borderRadius: "6px", cursor: "pointer", fontSize: "13px" }}>
+                style={{ padding: "8px 16px", background: "#f5f5f5", border: "1px solid #ddd", borderRadius: "6px", cursor: "pointer", fontSize: "var(--pma-text-base, 13px)" }}>
                 {dirtyRef.current || syncCellToEntries || newAmount.trim() ? "Cancel" : "Close"}
               </button>
               <button onClick={save} disabled={saving}
-                style={{ padding: "8px 22px", background: saving ? "#4caf50" : "#0066cc", color: "#fff", border: "none", borderRadius: "6px", cursor: saving ? "default" : "pointer", fontSize: "13px", fontWeight: "600", opacity: saving ? 0.8 : 1, display: "inline-flex", alignItems: "center", gap: "6px" }}>
+                style={{ padding: "8px 22px", background: saving ? "#4caf50" : "#0066cc", color: "#fff", border: "none", borderRadius: "6px", cursor: saving ? "default" : "pointer", fontSize: "var(--pma-text-base, 13px)", fontWeight: "600", opacity: saving ? 0.8 : 1, display: "inline-flex", alignItems: "center", gap: "6px" }}>
                 {saving ? <><Spinner size={12} color="#fff" /> Saving...</> : "Save changes"}
               </button>
             </>

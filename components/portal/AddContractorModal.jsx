@@ -177,12 +177,12 @@ export default function AddContractorModal({
                 alignItems: "center",
                 justifyContent: "center",
                 fontWeight: 700,
-                fontSize: "15px",
+                fontSize: "var(--pma-text-lg, 15px)",
               }}
             >
               +
             </div>
-            <h3 style={{ margin: 0, fontSize: "16px", fontWeight: 700, color: "#0f172a" }}>
+            <h3 style={{ margin: 0, fontSize: "var(--pma-text-lg, 16px)", fontWeight: 700, color: "#0f172a" }}>
               Add new contractor
             </h3>
           </div>
@@ -222,7 +222,7 @@ export default function AddContractorModal({
                 borderRadius: "6px",
                 padding: "8px 12px",
                 color: "#991b1b",
-                fontSize: "12.5px",
+                fontSize: "var(--pma-text-sm, 12.5px)",
                 marginBottom: "16px",
               }}
             >
@@ -253,7 +253,7 @@ export default function AddContractorModal({
                 if (suggestions.length === 0) return null;
                 return (
                   <div style={{ marginTop: "8px", display: "flex", flexWrap: "wrap", gap: "5px", alignItems: "center" }}>
-                    <span style={{ fontSize: "11px", color: "#64748b", fontWeight: 600 }}>
+                    <span style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b", fontWeight: 600 }}>
                       Reuse from other financial years{fyLabel ? ` for ${fyLabel}` : ""}:
                     </span>
                     {suggestions.map((it) => (
@@ -283,7 +283,7 @@ export default function AddContractorModal({
                         }}
                         style={{
                           padding: "2px 8px",
-                          fontSize: "11px",
+                          fontSize: "var(--pma-text-xs, 11px)",
                           fontWeight: 600,
                           borderRadius: "999px",
                           border: "1px solid #bfdbfe",
@@ -356,7 +356,7 @@ export default function AddContractorModal({
                           right: "8px",
                           top: "50%",
                           transform: "translateY(-50%)",
-                          fontSize: "12px",
+                          fontSize: "var(--pma-text-sm, 12px)",
                           fontWeight: 600,
                           color: "#64748b",
                           pointerEvents: "none",
@@ -419,7 +419,7 @@ export default function AddContractorModal({
                 color: "#475569",
                 padding: "7px 16px",
                 borderRadius: "6px",
-                fontSize: "13px",
+                fontSize: "var(--pma-text-base, 13px)",
                 fontWeight: 600,
                 cursor: isSubmitting ? "not-allowed" : "pointer",
               }}
@@ -436,7 +436,7 @@ export default function AddContractorModal({
                 color: "#ffffff",
                 padding: "7px 20px",
                 borderRadius: "6px",
-                fontSize: "13px",
+                fontSize: "var(--pma-text-base, 13px)",
                 fontWeight: 700,
                 cursor: isSubmitting || !name.trim() ? "not-allowed" : "pointer",
                 display: "flex",
@@ -463,7 +463,7 @@ export default function AddContractorModal({
 
 const labelStyle = {
   display: "block",
-  fontSize: "12px",
+  fontSize: "var(--pma-text-sm, 12px)",
   fontWeight: 600,
   color: "#334155",
   marginBottom: "5px",
@@ -475,7 +475,7 @@ const inputStyle = {
   padding: "8px 11px",
   border: "1px solid #cbd5e1",
   borderRadius: "6px",
-  fontSize: "13px",
+  fontSize: "var(--pma-text-base, 13px)",
   color: "#0f172a",
   outline: "none",
   fontFamily: "inherit",
@@ -487,7 +487,7 @@ const selectStyle = {
   padding: "8px 11px",
   border: "1px solid #cbd5e1",
   borderRadius: "6px",
-  fontSize: "13px",
+  fontSize: "var(--pma-text-base, 13px)",
   color: "#0f172a",
   background: "#ffffff",
   outline: "none",

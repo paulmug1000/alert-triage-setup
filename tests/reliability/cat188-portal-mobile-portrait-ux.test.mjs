@@ -15,11 +15,11 @@ const appRoot = fs.existsSync(path.join(process.cwd(), "components"))
   : path.join(process.cwd(), "pulse-management-system");
 const readRel = (rel) => readModuleFamilySource(appRoot, rel);
 
-test("Cat188.1: SYSTEM_VERSION bumped to >= 3.160", () => {
+test("Cat188.1: SYSTEM_VERSION bumped to >= 3.161", () => {
   assert.match(SYSTEM_VERSION, /^\d+\.\d{3}$/);
   assert.ok(
-    Number.parseFloat(SYSTEM_VERSION) >= 3.160,
-    `Expected SYSTEM_VERSION >= 3.160, got ${SYSTEM_VERSION}`
+    Number.parseFloat(SYSTEM_VERSION) >= 3.161,
+    `Expected SYSTEM_VERSION >= 3.161, got ${SYSTEM_VERSION}`
   );
 });
 
@@ -858,6 +858,80 @@ test("Cat188.14: Wave 2A Pulse Home, Shell, Breakdown views, and slide-over draw
   const rawSub11Re = /fontSize:\s*["'](?:8\.5|9|9\.5|10|10\.5)px["']/;
   const input16Re = /<(input|select|textarea|DeferredSearchInput|DateInput)\b[^>]*?(?:fontSize:\s*["']?[^"',}]*16px|font-size:\s*16px)/i;
   for (const rel of wave2aFiles) {
+    const src = readRel(rel);
+    assert.ok(src.includes("var(--pma-text-"), `${rel} must use var(--pma-text-*) typography tokens`);
+    assert.equal(rawSub11Re.test(src), false, `${rel} must not contain raw inline sub-11px fontSize literals`);
+    assert.equal(input16Re.test(src), false, `${rel} must never set 16px font-size on inputs/selects/textareas`);
+  }
+});
+
+test("Cat188.15: PMA Alerts single-row header/compact sub-tabs and Wave 2B modals typography tokens", () => {
+  const clientViewSrc = readRel("components/ClientSelectionView.jsx");
+  assert.equal(
+    clientViewSrc.includes("Select a client to review alert details"),
+    false,
+    "ClientSelectionView must remove the 'Select a client to review...' subtitle"
+  );
+  assert.equal(
+    (clientViewSrc.match(/<div style=\{headerBarStyle\}>/g) || []).length,
+    3,
+    "ClientSelectionView must keep headerBarStyle across all 3 non-skeleton states"
+  );
+  assert.equal(
+    (clientViewSrc.match(/\{headerActions\}/g) || []).length,
+    3,
+    "ClientSelectionView must keep headerActions across all 3 non-skeleton states"
+  );
+  assert.equal(
+    (clientViewSrc.match(/<h1 style=\{\{ \.\.\.styles\.title, margin: 0 \}\}>/g) || []).length,
+    3,
+    "ClientSelectionView must center the Alerts h1 on the same row as Reload and Refresh"
+  );
+
+  const tabBarSrc = readRel("components/alerts/AlertsTopTabBar.jsx");
+  assert.ok(
+    tabBarSrc.includes('className="pma-alerts-top-tabs"') &&
+      tabBarSrc.includes('className="pma-alerts-top-tab"') &&
+      tabBarSrc.includes('className="pma-alerts-top-tab-count"') &&
+      tabBarSrc.includes('className="pma-alerts-top-tabs-help"'),
+    "AlertsTopTabBar must wire mobile compact sub-tab class names"
+  );
+  for (const [label, rel] of [
+    ["components/NavShell.jsx", "components/NavShell.jsx"],
+    ["utils/styles.js", "utils/styles.js"],
+  ]) {
+    const src = readRel(rel);
+    assert.ok(
+      src.includes(".pma-alerts-top-tabs {") &&
+        src.includes(".pma-alerts-top-tab {") &&
+        src.includes("padding: 8px 6px !important;") &&
+        src.includes(".pma-alerts-top-tabs-help {"),
+      `${label} must define compact @media (max-width: 640px) styles for AlertsTopTabBar`
+    );
+  }
+
+  const wave2bReps = [
+    "components/portal/PortalJobEditModal.jsx",
+    "components/portal/PortalJobModalItemsSection.jsx",
+    "components/portal/PortalInvoiceDetailModal.jsx",
+    "components/portal/PortalDirectCostDetailModal.jsx",
+    "components/ExpenseDetailsModal.jsx",
+    "components/InvoiceDetailsModal.jsx",
+    "components/OutgoingsDetailModal.jsx",
+    "components/JobCommissionsModal.jsx",
+    "components/salaries/SalariesPayrollModals.jsx",
+    "components/salaries/OneOffBonusesModal.jsx",
+    "components/ActualTaxBillModal.jsx",
+    "components/budget/BudgetSalaryModals.jsx",
+    "components/budget/BudgetExpensesModals.jsx",
+    "components/PlaceInvoiceModal.jsx",
+    "components/ToastHost.jsx",
+    "components/HelpTooltip.jsx",
+    "components/inbox/UnassignedInboxTray.jsx",
+  ];
+  const rawSub11Re = /fontSize:\s*["'](?:8\.5|9|9\.5|10|10\.5)px["']/;
+  const input16Re = /<(input|select|textarea|DeferredSearchInput|DateInput)\b[^>]*?(?:fontSize:\s*["']?[^"',}]*16px|font-size:\s*16px)/i;
+  for (const rel of wave2bReps) {
     const src = readRel(rel);
     assert.ok(src.includes("var(--pma-text-"), `${rel} must use var(--pma-text-*) typography tokens`);
     assert.equal(rawSub11Re.test(src), false, `${rel} must not contain raw inline sub-11px fontSize literals`);

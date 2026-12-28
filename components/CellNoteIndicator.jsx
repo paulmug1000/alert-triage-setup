@@ -69,7 +69,7 @@ export default function CellNoteIndicator({
       ) : showAddOnHover && isHovered ? (
         <span
           style={{
-            fontSize: "9px",
+            fontSize: "var(--pma-text-2xs, 9px)",
             lineHeight: 1,
             color: "#94a3b8",
             padding: "1px 2px",
@@ -95,7 +95,7 @@ export default function CellNoteIndicator({
             color: "#f8fafc",
             padding: "8px 12px",
             borderRadius: "6px",
-            fontSize: "11.5px",
+            fontSize: "var(--pma-text-xs, 11.5px)",
             lineHeight: "1.45",
             whiteSpace: "pre-wrap",
             wordBreak: "break-word",
@@ -110,7 +110,7 @@ export default function CellNoteIndicator({
         >
           <div
             style={{
-              fontSize: "10px",
+              fontSize: "var(--pma-text-2xs, 10px)",
               fontWeight: 700,
               color: "#94a3b8",
               marginBottom: "3px",
@@ -125,7 +125,7 @@ export default function CellNoteIndicator({
                 marginTop: "6px",
                 paddingTop: "4px",
                 borderTop: "1px solid #334155",
-                fontSize: "10px",
+                fontSize: "var(--pma-text-2xs, 10px)",
                 color: "#60a5fa",
                 fontWeight: 600,
               }}

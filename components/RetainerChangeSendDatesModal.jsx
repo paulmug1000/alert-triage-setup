@@ -176,7 +176,7 @@ export default function RetainerChangeSendDatesModal({
           borderBottom: "1px solid #f1f5f9",
           flexShrink: 0
         }}>
-          <h3 style={{ margin: 0, fontSize: "16px", fontWeight: "700", color: "#1e293b" }}>
+          <h3 style={{ margin: 0, fontSize: "var(--pma-text-lg, 16px)", fontWeight: "700", color: "#1e293b" }}>
             Change expected send dates
           </h3>
           {!saving && (
@@ -201,20 +201,20 @@ export default function RetainerChangeSendDatesModal({
           }}
         >
 
-        <div style={{ fontSize: "12px", color: "#64748b", background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: "8px", padding: "12px", marginBottom: "18px" }}>
+        <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748b", background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: "8px", padding: "12px", marginBottom: "18px" }}>
           <div><strong>Client:</strong> {endClientName || effectiveClientName}</div>
           <div><strong>Job:</strong> {jobName}</div>
         </div>
 
         {error && (
-          <div style={{ fontSize: "12px", color: "#b91c1c", background: "#fef2f2", border: "1px solid #fecaca", borderRadius: "6px", padding: "10px", marginBottom: "16px" }}>
+          <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#b91c1c", background: "#fef2f2", border: "1px solid #fecaca", borderRadius: "6px", padding: "10px", marginBottom: "16px" }}>
             {error}
           </div>
         )}
 
         <div style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
           <div>
-            <label style={{ display: "block", fontSize: "12px", fontWeight: "600", color: "#334155", marginBottom: "6px" }}>
+            <label style={{ display: "block", fontSize: "var(--pma-text-sm, 12px)", fontWeight: "600", color: "#334155", marginBottom: "6px" }}>
               Expected invoice send day each month
             </label>
             <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: "8px", marginBottom: "8px" }}>
@@ -233,7 +233,7 @@ export default function RetainerChangeSendDatesModal({
                   style={{
                     padding: "7px 10px",
                     borderRadius: "6px",
-                    fontSize: "12px",
+                    fontSize: "var(--pma-text-sm, 12px)",
                     fontWeight: sendDay === preset.val ? "600" : "500",
                     border: sendDay === preset.val ? "2px solid #0284c7" : "1px solid #cbd5e1",
                     background: sendDay === preset.val ? "#f0f9ff" : "#ffffff",
@@ -248,7 +248,7 @@ export default function RetainerChangeSendDatesModal({
 
             {sendDay === "custom" && (
               <div style={{ marginTop: "6px" }}>
-                <label style={{ display: "block", fontSize: "11px", color: "#64748b", marginBottom: "3px" }}>
+                <label style={{ display: "block", fontSize: "var(--pma-text-xs, 11px)", color: "#64748b", marginBottom: "3px" }}>
                   Day of month (1 - 31)
                 </label>
                 <input
@@ -258,7 +258,7 @@ export default function RetainerChangeSendDatesModal({
                   value={customDay}
                   onChange={e => setCustomDay(e.target.value)}
                   placeholder="e.g. 5 or 20"
-                  style={{ width: "100%", padding: "7px 10px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "13px", boxSizing: "border-box" }}
+                  style={{ width: "100%", padding: "7px 10px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-input, 13px)", boxSizing: "border-box" }}
                   autoFocus
                 />
               </div>
@@ -266,11 +266,11 @@ export default function RetainerChangeSendDatesModal({
           </div>
 
           <div>
-            <label style={{ display: "block", fontSize: "12px", fontWeight: "600", color: "#334155", marginBottom: "6px" }}>
+            <label style={{ display: "block", fontSize: "var(--pma-text-sm, 12px)", fontWeight: "600", color: "#334155", marginBottom: "6px" }}>
               Apply to
             </label>
             <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
-              <label style={{ display: "flex", alignItems: "flex-start", gap: "8px", fontSize: "12px", color: "#334155", cursor: "pointer" }}>
+              <label style={{ display: "flex", alignItems: "flex-start", gap: "8px", fontSize: "var(--pma-text-sm, 12px)", color: "#334155", cursor: "pointer" }}>
                 <input
                   type="radio"
                   name="applyTo"
@@ -281,10 +281,10 @@ export default function RetainerChangeSendDatesModal({
                 />
                 <div>
                   <div style={{ fontWeight: "600" }}>Unsent placeholder invoices only (recommended)</div>
-                  <div style={{ fontSize: "11px", color: "#64748b" }}>Preserves actual send dates for invoices already sent or paid.</div>
+                  <div style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b" }}>Preserves actual send dates for invoices already sent or paid.</div>
                 </div>
               </label>
-              <label style={{ display: "flex", alignItems: "flex-start", gap: "8px", fontSize: "12px", color: "#334155", cursor: "pointer" }}>
+              <label style={{ display: "flex", alignItems: "flex-start", gap: "8px", fontSize: "var(--pma-text-sm, 12px)", color: "#334155", cursor: "pointer" }}>
                 <input
                   type="radio"
                   name="applyTo"
@@ -295,7 +295,7 @@ export default function RetainerChangeSendDatesModal({
                 />
                 <div>
                   <div style={{ fontWeight: "600" }}>All recurring invoices on this job</div>
-                  <div style={{ fontSize: "11px", color: "#64748b" }}>Updates every invoice slot on this retainer to the chosen day.</div>
+                  <div style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b" }}>Updates every invoice slot on this retainer to the chosen day.</div>
                 </div>
               </label>
             </div>
@@ -314,7 +314,7 @@ export default function RetainerChangeSendDatesModal({
               border: "1px solid #cbd5e1",
               background: "#ffffff",
               color: "#475569",
-              fontSize: "12px",
+              fontSize: "var(--pma-text-sm, 12px)",
               fontWeight: "600",
               cursor: saving ? "not-allowed" : "pointer"
             }}
@@ -331,7 +331,7 @@ export default function RetainerChangeSendDatesModal({
               border: "none",
               background: "#0284c7",
               color: "#ffffff",
-              fontSize: "12px",
+              fontSize: "var(--pma-text-sm, 12px)",
               fontWeight: "600",
               cursor: saving ? "not-allowed" : "pointer",
               display: "flex",

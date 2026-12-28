@@ -72,7 +72,7 @@ export default function SplitMonthCard({
           display: "flex",
           justifyContent: "space-between",
           alignItems: "center",
-          fontSize: "11px",
+          fontSize: "var(--pma-text-xs, 11px)",
           fontWeight: isLocked ? "700" : "600",
           color: isLocked ? "#0284c7" : "#64748b",
           marginBottom: "5px"
@@ -89,7 +89,7 @@ export default function SplitMonthCard({
             }}
             title="Click to unlock and return to auto-split"
             style={{
-              fontSize: "10px",
+              fontSize: "var(--pma-text-2xs, 10px)",
               padding: "1px 6px",
               borderRadius: "4px",
               background: "#e0f2fe",
@@ -103,12 +103,12 @@ export default function SplitMonthCard({
             }}
           >
             <span>Locked</span>
-            <span style={{ fontSize: "11px", opacity: 0.8 }}>✕</span>
+            <span style={{ fontSize: "var(--pma-text-xs, 11px)", opacity: 0.8 }}>✕</span>
           </button>
         ) : (
           <span
             style={{
-              fontSize: "10px",
+              fontSize: "var(--pma-text-2xs, 10px)",
               padding: "1px 5px",
               borderRadius: "4px",
               background: "#f1f5f9",
@@ -129,7 +129,7 @@ export default function SplitMonthCard({
             top: "50%",
             transform: "translateY(-50%)",
             color: isLocked ? "#0284c7" : "#94a3b8",
-            fontSize: "12px",
+            fontSize: "var(--pma-text-sm, 12px)",
             fontWeight: "600",
             pointerEvents: "none"
           }}
@@ -158,7 +158,7 @@ export default function SplitMonthCard({
             border: `1px solid ${isLocked ? "#0284c7" : isFocused ? "#94a3b8" : "#e2e8f0"}`,
             background: isLocked ? "#f0f9ff" : "#f8fafc",
             borderRadius: "5px",
-            fontSize: "12px",
+            fontSize: "var(--pma-text-sm, 12px)",
             fontWeight: isLocked ? "700" : "500",
             color: isLocked ? "#0369a1" : "#1e293b",
             boxSizing: "border-box",

@@ -262,7 +262,7 @@ export default function ToastHost() {
               color: theme.text,
               boxShadow:
                 "0 14px 32px -6px rgba(15, 23, 42, 0.22), 0 4px 12px -2px rgba(15, 23, 42, 0.1)",
-              fontSize: "12.5px",
+              fontSize: "var(--pma-text-sm, 12.5px)",
               fontWeight: 500,
               lineHeight: 1.4,
               minWidth: mobileViewport ? 0 : "240px",
@@ -296,7 +296,7 @@ export default function ToastHost() {
                   background: "#ffffff",
                   border: `1px solid ${theme.actionBorder || theme.border}`,
                   color: theme.actionText || theme.text,
-                  fontSize: "11.5px",
+                  fontSize: "var(--pma-text-xs, 11.5px)",
                   fontWeight: 600,
                   cursor: "pointer",
                   whiteSpace: "nowrap",

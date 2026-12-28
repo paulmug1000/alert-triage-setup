@@ -43,7 +43,7 @@ const inputStyle = {
   padding: "6px 8px",
   borderRadius: "6px",
   border: "1px solid #cbd5e1",
-  fontSize: "12.5px",
+  fontSize: "var(--pma-text-sm, 12.5px)",
   background: "#ffffff",
   color: "#0f172a",
   fontFamily: "inherit",
@@ -51,7 +51,7 @@ const inputStyle = {
 
 const labelStyle = {
   display: "block",
-  fontSize: "11.5px",
+  fontSize: "var(--pma-text-xs, 11.5px)",
   fontWeight: 600,
   color: "#475569",
   marginBottom: "3px",
@@ -374,11 +374,11 @@ export default function EmployeeCareerTermsModal({
           }}
         >
           <div>
-            <h3 style={{ margin: 0, fontSize: "15.5px", fontWeight: 700 }}>
+            <h3 style={{ margin: 0, fontSize: "var(--pma-text-lg, 15.5px)", fontWeight: 700 }}>
               Career and pay timeline — {empName}
             </h3>
             {empRole && (
-              <div style={{ fontSize: "12px", opacity: 0.9, marginTop: "2px" }}>
+              <div style={{ fontSize: "var(--pma-text-sm, 12px)", opacity: 0.9, marginTop: "2px" }}>
                 Current role: {empRole}
               </div>
             )}
@@ -391,7 +391,7 @@ export default function EmployeeCareerTermsModal({
               background: "none",
               border: "none",
               color: "#ffffff",
-              fontSize: "18px",
+              fontSize: "var(--pma-text-xl, 18px)",
               cursor: "pointer",
               lineHeight: 1,
             }}
@@ -409,7 +409,7 @@ export default function EmployeeCareerTermsModal({
                 border: "1px solid #fecaca",
                 color: "#b91c1c",
                 borderRadius: "6px",
-                fontSize: "12.5px",
+                fontSize: "var(--pma-text-sm, 12.5px)",
               }}
             >
               {error}
@@ -425,7 +425,7 @@ export default function EmployeeCareerTermsModal({
               padding: "12px 14px",
             }}
           >
-            <div style={{ fontSize: "13px", fontWeight: 700, color: "#0f172a", marginBottom: "8px" }}>
+            <div style={{ fontSize: "var(--pma-text-base, 13px)", fontWeight: 700, color: "#0f172a", marginBottom: "8px" }}>
               National Insurance calculation method
             </div>
             <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))", gap: "10px", alignItems: "end" }}>
@@ -468,7 +468,7 @@ export default function EmployeeCareerTermsModal({
                       border: "none",
                       background: "#0047AB",
                       color: "#ffffff",
-                      fontSize: "12.5px",
+                      fontSize: "var(--pma-text-sm, 12.5px)",
                       fontWeight: 600,
                       cursor: savingNi ? "wait" : "pointer",
                     }}
@@ -478,22 +478,22 @@ export default function EmployeeCareerTermsModal({
                 </div>
               )}
             </div>
-            <div style={{ marginTop: "6px", fontSize: "11.5px", color: "#64748b" }}>
+            <div style={{ marginTop: "6px", fontSize: "var(--pma-text-xs, 11.5px)", color: "#64748b" }}>
               {selectedNiOption.help}
             </div>
           </div>
 
           {/* Career timeline list */}
           <div>
-            <div style={{ fontSize: "13px", fontWeight: 700, color: "#0f172a", marginBottom: "8px" }}>
+            <div style={{ fontSize: "var(--pma-text-base, 13px)", fontWeight: 700, color: "#0f172a", marginBottom: "8px" }}>
               Recorded terms history
             </div>
             {loading && sortedTerms.length === 0 ? (
-              <div style={{ fontSize: "12.5px", color: "#64748b", padding: "8px 0" }}>Loading terms history...</div>
+              <div style={{ fontSize: "var(--pma-text-sm, 12.5px)", color: "#64748b", padding: "8px 0" }}>Loading terms history...</div>
             ) : sortedTerms.length === 0 ? (
               <div
                 style={{
-                  fontSize: "12.5px",
+                  fontSize: "var(--pma-text-sm, 12.5px)",
                   color: "#64748b",
                   padding: "10px 12px",
                   background: "#f8fafc",
@@ -526,7 +526,7 @@ export default function EmployeeCareerTermsModal({
                     >
                       <div style={{ minWidth: 0, flex: "1 1 320px" }}>
                         <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-                          <span style={{ fontSize: "12.5px", fontWeight: 700, color: "#0f172a" }}>
+                          <span style={{ fontSize: "var(--pma-text-sm, 12.5px)", fontWeight: 700, color: "#0f172a" }}>
                             {t.effective_from_date}
                             {t.effective_to_date
                               ? ` to ${t.effective_to_date}`
@@ -536,7 +536,7 @@ export default function EmployeeCareerTermsModal({
                           </span>
                           <span
                             style={{
-                              fontSize: "11px",
+                              fontSize: "var(--pma-text-xs, 11px)",
                               fontWeight: 600,
                               padding: "1px 7px",
                               borderRadius: "999px",
@@ -547,12 +547,12 @@ export default function EmployeeCareerTermsModal({
                             {CHANGE_TYPE_LABELS[t.change_type] || t.change_type}
                           </span>
                         </div>
-                        <div style={{ fontSize: "12px", color: "#334155", marginTop: "4px" }}>
+                        <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#334155", marginTop: "4px" }}>
                           {t.role_title ? `${t.role_title} · ` : ""}
                           FTE salary {fmtMoney(t.fte_salary, currencySymbol)} · FTE {Number(t.fte || 1)} (actual {fmtMoney(annualActual, currencySymbol)}/yr) · {delPctDisp}% delivery · Pension: {t.pension_pct || "Yes"} · Student loan: {t.student_loan_plan || "No"}
                         </div>
                         {t.note && (
-                          <div style={{ fontSize: "11.5px", color: "#64748b", marginTop: "2px" }}>
+                          <div style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#64748b", marginTop: "2px" }}>
                             {t.note}
                           </div>
                         )}
@@ -564,7 +564,7 @@ export default function EmployeeCareerTermsModal({
                             onClick={() => handleEditTerm(t)}
                             style={{
                               padding: "4px 9px",
-                              fontSize: "12px",
+                              fontSize: "var(--pma-text-sm, 12px)",
                               fontWeight: 600,
                               borderRadius: "5px",
                               border: "1px solid #cbd5e1",
@@ -582,7 +582,7 @@ export default function EmployeeCareerTermsModal({
                               onClick={() => handleDeleteTerm(t.id)}
                               style={{
                                 padding: "4px 9px",
-                                fontSize: "12px",
+                                fontSize: "var(--pma-text-sm, 12px)",
                                 fontWeight: 600,
                                 borderRadius: "5px",
                                 border: "1px solid #fecaca",
@@ -618,7 +618,7 @@ export default function EmployeeCareerTermsModal({
               }}
             >
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                <span style={{ fontSize: "13px", fontWeight: 700, color: "#0f172a" }}>
+                <span style={{ fontSize: "var(--pma-text-base, 13px)", fontWeight: 700, color: "#0f172a" }}>
                   {editingTermId ? "Edit recorded term" : "Record promotion or term change"}
                 </span>
                 {editingTermId && (
@@ -629,7 +629,7 @@ export default function EmployeeCareerTermsModal({
                       background: "none",
                       border: "none",
                       color: "#0047AB",
-                      fontSize: "12px",
+                      fontSize: "var(--pma-text-sm, 12px)",
                       fontWeight: 600,
                       cursor: "pointer",
                     }}
@@ -752,7 +752,7 @@ export default function EmployeeCareerTermsModal({
               </div>
 
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "10px", marginTop: "4px" }}>
-                <label style={{ display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "12px", color: "#334155", cursor: "pointer" }}>
+                <label style={{ display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "var(--pma-text-sm, 12px)", color: "#334155", cursor: "pointer" }}>
                   <input
                     type="checkbox"
                     checked={alsoSyncBudget}
@@ -769,7 +769,7 @@ export default function EmployeeCareerTermsModal({
                     border: "none",
                     background: "#0047AB",
                     color: "#ffffff",
-                    fontSize: "12.5px",
+                    fontSize: "var(--pma-text-sm, 12.5px)",
                     fontWeight: 600,
                     cursor: saving ? "wait" : "pointer",
                   }}

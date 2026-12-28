@@ -257,11 +257,11 @@ export default function DeleteExpenseFromPulseModal({
       >
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: "16px" }}>
           <div>
-            <h3 style={{ margin: 0, fontSize: "16px", fontWeight: "700", color: "#0f172a" }}>
+            <h3 style={{ margin: 0, fontSize: "var(--pma-text-lg, 16px)", fontWeight: "700", color: "#0f172a" }}>
               {isAlreadyGone ? "Resolve alert (already removed)" : "Delete expense from Pulse"}
             </h3>
             {expRef && (
-              <div style={{ fontSize: "12px", color: "#64748b", marginTop: "2px" }}>
+              <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748b", marginTop: "2px" }}>
                 Expense reference: <strong>{expRef}</strong>
               </div>
             )}
@@ -294,7 +294,7 @@ export default function DeleteExpenseFromPulseModal({
               borderRadius: "8px",
               padding: "10px 14px",
               marginBottom: "14px",
-              fontSize: "12px",
+              fontSize: "var(--pma-text-sm, 12px)",
               color: "#64748b",
               display: "flex",
               alignItems: "center",
@@ -312,7 +312,7 @@ export default function DeleteExpenseFromPulseModal({
               borderRadius: "8px",
               padding: "12px 14px",
               marginBottom: "14px",
-              fontSize: "12px",
+              fontSize: "var(--pma-text-sm, 12px)",
               color: "#1e40af",
               lineHeight: "1.45",
             }}
@@ -327,7 +327,7 @@ export default function DeleteExpenseFromPulseModal({
               borderRadius: "8px",
               padding: "10px 14px",
               marginBottom: "14px",
-              fontSize: "12px",
+              fontSize: "var(--pma-text-sm, 12px)",
               color: "#166534",
               lineHeight: "1.4",
             }}
@@ -349,7 +349,7 @@ export default function DeleteExpenseFromPulseModal({
               borderRadius: "8px",
               padding: "12px 14px",
               marginBottom: "16px",
-              fontSize: "12px",
+              fontSize: "var(--pma-text-sm, 12px)",
               color: "#991b1b",
               lineHeight: "1.45",
             }}
@@ -365,7 +365,7 @@ export default function DeleteExpenseFromPulseModal({
             borderRadius: "8px",
             padding: "12px 14px",
             marginBottom: "16px",
-            fontSize: "12px",
+            fontSize: "var(--pma-text-sm, 12px)",
             color: "#334155",
             display: "flex",
             flexDirection: "column",
@@ -425,7 +425,7 @@ export default function DeleteExpenseFromPulseModal({
         {error && (
           <div
             style={{
-              fontSize: "12px",
+              fontSize: "var(--pma-text-sm, 12px)",
               color: "#b91c1c",
               background: "#fef2f2",
               border: "1px solid #fecaca",
@@ -449,7 +449,7 @@ export default function DeleteExpenseFromPulseModal({
               border: "1px solid #cbd5e1",
               borderRadius: "6px",
               cursor: deleting ? "default" : "pointer",
-              fontSize: "13px",
+              fontSize: "var(--pma-text-base, 13px)",
               color: "#334155",
               fontWeight: "500",
               opacity: deleting ? 0.6 : 1,
@@ -468,7 +468,7 @@ export default function DeleteExpenseFromPulseModal({
               border: "none",
               borderRadius: "6px",
               cursor: deleting || verifying ? "default" : "pointer",
-              fontSize: "13px",
+              fontSize: "var(--pma-text-base, 13px)",
               fontWeight: "600",
               display: "flex",
               alignItems: "center",

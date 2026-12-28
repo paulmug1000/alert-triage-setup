@@ -344,8 +344,8 @@ export default function InvoicesNewJobModal({
     }
   };
 
-  const inputStyle = { width: "100%", padding: "7px 9px", border: "1px solid #ddd", borderRadius: "5px", fontSize: "13px", boxSizing: "border-box" };
-  const labelStyle = { display: "block", fontSize: "11px", fontWeight: "600", color: "#666", marginBottom: "3px" };
+  const inputStyle = { width: "100%", padding: "7px 9px", border: "1px solid #ddd", borderRadius: "5px", fontSize: "var(--pma-text-base, 13px)", boxSizing: "border-box" };
+  const labelStyle = { display: "block", fontSize: "var(--pma-text-xs, 11px)", fontWeight: "600", color: "#666", marginBottom: "3px" };
 
   const modalContent = (
     <div
@@ -387,7 +387,7 @@ export default function InvoicesNewJobModal({
           borderBottom: "1px solid #f1f5f9",
           flexShrink: 0,
         }}>
-          <h3 style={{ margin: 0, fontSize: "15px", fontWeight: "700" }}>Create new job</h3>
+          <h3 style={{ margin: 0, fontSize: "var(--pma-text-lg, 15px)", fontWeight: "700" }}>Create new job</h3>
           <button onClick={close} style={{ background: "none", border: "none", fontSize: "22px", cursor: "pointer", color: "#999" }}>×</button>
         </div>
         <div
@@ -401,10 +401,10 @@ export default function InvoicesNewJobModal({
             overscrollBehavior: "contain",
           }}
         >
-        <div style={{ fontSize: "12px", color: isCreditNote ? "#9f1239" : "#888", background: isCreditNote ? "#fff1f2" : "#f8f8f8", borderRadius: "6px", padding: "10px", marginBottom: "16px", border: isCreditNote ? "1px solid #fecdd3" : "none" }}>
+        <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: isCreditNote ? "#9f1239" : "#888", background: isCreditNote ? "#fff1f2" : "#f8f8f8", borderRadius: "6px", padding: "10px", marginBottom: "16px", border: isCreditNote ? "1px solid #fecdd3" : "none" }}>
           <strong>{isCreditNote ? "Credit note to place:" : "Invoice to place:"}</strong> {String(inv.invoiceNo || "").replace(/^#/, "")} - {invAmountNum < -0.004 ? `-${currencySymbol}${Math.abs(invAmountNum).toFixed(2)}` : `${currencySymbol}${invAmountNum.toFixed(2)}`}
           {isCreditNote && (
-            <span style={{ marginLeft: "6px", fontSize: "10px", fontWeight: "700", padding: "1px 5px", borderRadius: "4px", background: "#fee2e2", color: "#991b1b" }}>
+            <span style={{ marginLeft: "6px", fontSize: "var(--pma-text-2xs, 10px)", fontWeight: "700", padding: "1px 5px", borderRadius: "4px", background: "#fee2e2", color: "#991b1b" }}>
               Credit note
             </span>
           )}
@@ -444,7 +444,7 @@ export default function InvoicesNewJobModal({
                   if (s !== "" && !isNaN(parseFloat(s))) setRevenue(parseFloat(s).toFixed(2));
                 }}
               />
-              <div style={{ fontSize: "11px", color: "#64748b", marginTop: "3px" }}>
+              <div style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b", marginTop: "3px" }}>
                 For retainers, enter the monthly amount
               </div>
             </div>
@@ -501,7 +501,7 @@ export default function InvoicesNewJobModal({
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "3px" }}>
                 <label style={{ ...labelStyle, marginBottom: 0 }}>End date{isAdmin ? " (col AM)" : ""}</label>
                 {projectType === "Retainer" && (
-                  <label style={{ display: "inline-flex", alignItems: "center", gap: "4px", fontSize: "11px", fontWeight: "600", color: "#475569", cursor: "pointer", userSelect: "none" }}>
+                  <label style={{ display: "inline-flex", alignItems: "center", gap: "4px", fontSize: "var(--pma-text-xs, 11px)", fontWeight: "600", color: "#475569", cursor: "pointer", userSelect: "none" }}>
                     <input
                       type="checkbox"
                       checked={noEndDate}
@@ -536,12 +536,12 @@ export default function InvoicesNewJobModal({
               onChange={e => setDaysToPay(e.target.value)}
             />
             {calculatePaymentDate(inv.sentDate, daysToPay) && (
-              <div style={{ fontSize: "11px", color: "#64748b", marginTop: "4px" }}>
+              <div style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b", marginTop: "4px" }}>
                 Payment date: <strong style={{ color: "#0f172a", fontWeight: "600" }}>{calculatePaymentDate(inv.sentDate, daysToPay)}</strong>
               </div>
             )}
             {customerPayStat && customerPayStat.sampleCount >= 2 && (
-              <div style={{ fontSize: "11px", color: "#64748b", marginTop: "3px", display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+              <div style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b", marginTop: "3px", display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
                 <span>
                   Typical payment: {customerPayStat.medianDaysToPay} days (75th pct {customerPayStat.p75DaysToPay}d · {customerPayStat.sampleCount} paid invoices)
                 </span>
@@ -554,7 +554,7 @@ export default function InvoicesNewJobModal({
                       border: "1px solid #cbd5e1",
                       borderRadius: "4px",
                       padding: "1px 6px",
-                      fontSize: "10.5px",
+                      fontSize: "var(--pma-text-2xs, 10.5px)",
                       fontWeight: 600,
                       color: "#0047AB",
                       cursor: "pointer",
@@ -570,7 +570,7 @@ export default function InvoicesNewJobModal({
 
         {/* Recharged expenses option */}
         <div style={{ marginTop: "12px", padding: "10px 12px", background: "#f8fafc", border: "1px solid #cbd5e1", borderRadius: "6px" }}>
-          <label style={{ display: "inline-flex", alignItems: "center", gap: "8px", fontSize: "12px", fontWeight: "600", color: "#0f172a", cursor: "pointer" }}>
+          <label style={{ display: "inline-flex", alignItems: "center", gap: "8px", fontSize: "var(--pma-text-sm, 12px)", fontWeight: "600", color: "#0f172a", cursor: "pointer" }}>
             <input
               type="checkbox"
               checked={hasRechargedExpenses}
@@ -629,8 +629,8 @@ export default function InvoicesNewJobModal({
           )}
         </div>
 
-        {error && <div style={{ fontSize: "12px", color: "#d32f2f", background: "#fff5f5", padding: "8px", borderRadius: "4px", marginTop: "12px" }}>{error}</div>}
-        <p style={{ fontSize: "11px", color: "#999", margin: "12px 0 0" }}>
+        {error && <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#d32f2f", background: "#fff5f5", padding: "8px", borderRadius: "4px", marginTop: "12px" }}>{error}</div>}
+        <p style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#999", margin: "12px 0 0" }}>
           {stageOnly
             ? "This new job will be created and attached when you apply your invoice allocations."
             : isAdmin
@@ -648,9 +648,9 @@ export default function InvoicesNewJobModal({
           flexShrink: 0,
         }}>
           <button onClick={close} disabled={saving}
-            style={{ padding: "8px 16px", background: "#f5f5f5", border: "1px solid #ddd", borderRadius: "6px", cursor: "pointer", fontSize: "13px" }}>Cancel</button>
+            style={{ padding: "8px 16px", background: "#f5f5f5", border: "1px solid #ddd", borderRadius: "6px", cursor: "pointer", fontSize: "var(--pma-text-base, 13px)" }}>Cancel</button>
           <button onClick={save} disabled={saving || !jobName.trim()}
-            style={{ padding: "8px 22px", background: saving ? "#4caf50" : "#0066cc", color: "#fff", border: "none", borderRadius: "6px", cursor: saving ? "default" : "pointer", fontSize: "13px", fontWeight: "600", opacity: saving ? 0.8 : 1, display: "inline-flex", alignItems: "center", gap: "6px" }}>
+            style={{ padding: "8px 22px", background: saving ? "#4caf50" : "#0066cc", color: "#fff", border: "none", borderRadius: "6px", cursor: saving ? "default" : "pointer", fontSize: "var(--pma-text-base, 13px)", fontWeight: "600", opacity: saving ? 0.8 : 1, display: "inline-flex", alignItems: "center", gap: "6px" }}>
             {saving
               ? <><Spinner size={12} color="#fff" /> Creating...</>
               : stageOnly

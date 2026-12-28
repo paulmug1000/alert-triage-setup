@@ -85,7 +85,7 @@ export default function PlaceholderPill({
       <span>{label}</span>
       {!disabled && onToggle && (
         <span
-          style={{ fontSize: "10px", opacity: 0.7, marginLeft: "1px" }}
+          style={{ fontSize: "var(--pma-text-2xs, 10px)", opacity: 0.7, marginLeft: "1px" }}
           aria-hidden="true"
         >
           ⇄

@@ -854,12 +854,12 @@ export default function PlaceInvoiceModal({
       >
         {showTopSummary && (
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", marginBottom: "8px", flexWrap: "wrap" }}>
-            <div style={{ fontSize: "12.5px", color: "#0f172a" }}>
+            <div style={{ fontSize: "var(--pma-text-sm, 12.5px)", color: "#0f172a" }}>
               <strong>#{inv.invoiceNo || "N/A"}</strong>
               {inv.sentDate && <span style={{ color: "#64748b", marginLeft: "6px" }}>· {inv.sentDate}</span>}
               {inv.status && <span style={{ color: "#64748b", marginLeft: "6px" }}>· {inv.status}</span>}
             </div>
-            <strong style={{ fontSize: "13px", color: "#16a34a" }}>{fmtGBP(invAmt)}</strong>
+            <strong style={{ fontSize: "var(--pma-text-base, 13px)", color: "#16a34a" }}>{fmtGBP(invAmt)}</strong>
           </div>
         )}
 
@@ -867,12 +867,12 @@ export default function PlaceInvoiceModal({
         {invLineItems.length > 0 && (
           <div style={{ background: "#f8fafc", border: "1px solid #cbd5e1", borderRadius: "8px", padding: "10px 12px", marginBottom: showTopSummary ? "8px" : "14px" }}>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "8px", gap: "8px" }}>
-              <span style={{ fontSize: "12px", fontWeight: "700", color: "#0f172a" }}>
+              <span style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: "700", color: "#0f172a" }}>
                 {st.hasRechargedExpenses
                   ? "Invoice line items (tick any recharged expenses)"
                   : "Invoice line items"}
               </span>
-              <span style={{ fontSize: "11px", color: "#64748b", whiteSpace: "nowrap" }}>
+              <span style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b", whiteSpace: "nowrap" }}>
                 {invLineItems.length} {invLineItems.length === 1 ? "line" : "lines"}
               </span>
             </div>
@@ -902,17 +902,17 @@ export default function PlaceInvoiceModal({
                         </div>
                         <div style={{ display: "flex", flexWrap: "wrap", gap: "6px", marginTop: "2px", alignItems: "center" }}>
                           {(li.accountName || li.accountCode) && (
-                            <span style={{ fontSize: "11px", color: "#64748b" }}>
+                            <span style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b" }}>
                               {li.accountCode ? `${li.accountCode} · ` : ""}{li.accountName}
                             </span>
                           )}
                           {st.hasRechargedExpenses && li.isRecharged && (
-                            <span style={{ fontSize: "10px", fontWeight: "600", background: "#dbeafe", color: "#1d4ed8", padding: "1px 6px", borderRadius: "10px" }}>
+                            <span style={{ fontSize: "var(--pma-text-2xs, 10px)", fontWeight: "600", background: "#dbeafe", color: "#1d4ed8", padding: "1px 6px", borderRadius: "10px" }}>
                               Auto-detected
                             </span>
                           )}
                           {matchesExcess && (
-                            <span style={{ fontSize: "10px", fontWeight: "600", background: "#fef3c7", color: "#92400e", padding: "1px 6px", borderRadius: "10px" }}>
+                            <span style={{ fontSize: "var(--pma-text-2xs, 10px)", fontWeight: "600", background: "#fef3c7", color: "#92400e", padding: "1px 6px", borderRadius: "10px" }}>
                               Matches excess
                             </span>
                           )}
@@ -934,7 +934,7 @@ export default function PlaceInvoiceModal({
                   borderRadius: "6px",
                   background: isChecked ? "#eff6ff" : "#ffffff",
                   border: `1px solid ${isChecked ? "#93c5fd" : matchesExcess ? "#fcd34d" : "#e2e8f0"}`,
-                  fontSize: "12px",
+                  fontSize: "var(--pma-text-sm, 12px)",
                 };
 
                 if (!st.hasRechargedExpenses) {
@@ -958,7 +958,7 @@ export default function PlaceInvoiceModal({
         {/* Recharged expenses toggle & amount */}
         <div style={{ background: "#f8fafc", border: "1px solid #cbd5e1", borderRadius: "8px", padding: "10px 12px", marginBottom: showTopSummary ? 0 : "14px" }}>
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px" }}>
-            <label style={{ display: "inline-flex", alignItems: "center", gap: "8px", fontSize: "12.5px", fontWeight: "600", color: "#0f172a", cursor: "pointer" }}>
+            <label style={{ display: "inline-flex", alignItems: "center", gap: "8px", fontSize: "var(--pma-text-sm, 12.5px)", fontWeight: "600", color: "#0f172a", cursor: "pointer" }}>
               <input
                 type="checkbox"
                 checked={st.hasRechargedExpenses}
@@ -1005,7 +1005,7 @@ export default function PlaceInvoiceModal({
                   setValidationError("");
                 }}
                 style={{
-                  fontSize: "11px",
+                  fontSize: "var(--pma-text-xs, 11px)",
                   fontWeight: "600",
                   padding: "3px 8px",
                   borderRadius: "6px",
@@ -1023,7 +1023,7 @@ export default function PlaceInvoiceModal({
           {st.hasRechargedExpenses && (
             <div style={{ marginTop: "10px", display: "flex", flexDirection: "column", gap: "8px" }}>
               <div>
-                <label style={{ display: "block", fontSize: "11.5px", fontWeight: "600", color: "#475569", marginBottom: "4px" }}>
+                <label style={{ display: "block", fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: "600", color: "#475569", marginBottom: "4px" }}>
                   Of which recharged (excl. VAT{isAdmin ? ", col R & invoice" : ""})
                 </label>
                 <input
@@ -1043,7 +1043,7 @@ export default function PlaceInvoiceModal({
                     padding: "7px 10px",
                     border: "1px solid #cbd5e1",
                     borderRadius: "6px",
-                    fontSize: "13px",
+                    fontSize: "var(--pma-text-input, 13px)",
                     boxSizing: "border-box",
                     backgroundColor: "#ffffff",
                   }}
@@ -1136,10 +1136,10 @@ export default function PlaceInvoiceModal({
         {/* Header */}
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", padding: mobileViewport ? "14px 16px 12px" : "20px 24px 14px", borderBottom: "1px solid #f1f5f9", flexShrink: 0 }}>
           <div>
-            <h3 style={{ margin: 0, fontSize: "17px", fontWeight: "700", color: "#0f172a" }}>
+            <h3 style={{ margin: 0, fontSize: "var(--pma-text-xl, 17px)", fontWeight: "700", color: "#0f172a" }}>
               {isMulti ? `Place ${invoiceList.length} invoices on job` : "Place invoice on job"}
             </h3>
-            <p style={{ margin: "4px 0 0", fontSize: "13px", color: "#64748b" }}>
+            <p style={{ margin: "4px 0 0", fontSize: "var(--pma-text-base, 13px)", color: "#64748b" }}>
               Confirm placement details and any revenue or recharged expense updates.
             </p>
           </div>
@@ -1174,7 +1174,7 @@ export default function PlaceInvoiceModal({
             borderRadius: "8px",
             padding: "11px 14px",
             marginBottom: "14px",
-            fontSize: "12.5px",
+            fontSize: "var(--pma-text-sm, 12.5px)",
             color: pipelinePromotion.blockedByCrmPermissions ? "#991b1b" : "#92400e",
           }}>
             <div style={{ fontWeight: "700", marginBottom: "4px" }}>
@@ -1216,7 +1216,7 @@ export default function PlaceInvoiceModal({
                       padding: "7px 10px",
                       border: "1px solid #fcd34d",
                       borderRadius: "6px",
-                      fontSize: "12.5px",
+                      fontSize: "var(--pma-text-sm, 12.5px)",
                       boxSizing: "border-box",
                       backgroundColor: "#ffffff",
                     }}
@@ -1227,7 +1227,7 @@ export default function PlaceInvoiceModal({
           </div>
         )}
 
-        <div style={{ background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: "8px", padding: "12px 14px", marginBottom: "14px", fontSize: "13px" }}>
+        <div style={{ background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: "8px", padding: "12px 14px", marginBottom: "14px", fontSize: "var(--pma-text-base, 13px)" }}>
           <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
             <div>
               <span style={{ color: "#64748b" }}>Target job: </span>
@@ -1238,14 +1238,14 @@ export default function PlaceInvoiceModal({
             {displayTargetMonth && (
               <div>
                 <span style={{ color: "#64748b" }}>Target month: </span>
-                <span style={{ display: "inline-block", background: "#f0fdf4", border: "1px solid #86efac", padding: "1px 8px", borderRadius: "4px", fontWeight: "600", color: "#166534", fontSize: "12px" }}>
+                <span style={{ display: "inline-block", background: "#f0fdf4", border: "1px solid #86efac", padding: "1px 8px", borderRadius: "4px", fontWeight: "600", color: "#166534", fontSize: "var(--pma-text-sm, 12px)" }}>
                   {displayTargetMonth}
                 </span>
               </div>
             )}
 
             {isReplacingRealSlot && (
-              <div style={{ padding: "6px 10px", background: "#fffbeb", border: "1px solid #fde68a", borderRadius: "6px", fontSize: "12px", color: "#92400e" }}>
+              <div style={{ padding: "6px 10px", background: "#fffbeb", border: "1px solid #fde68a", borderRadius: "6px", fontSize: "var(--pma-text-sm, 12px)", color: "#92400e" }}>
                 <strong>Notice:</strong>{" "}
                 {isBlankStatusForecastRef
                   ? `This invoice entry currently holds "${slot.ref}" with blank status (${fmtGBP(parseMoney(slot.amount))}). Confirming will replace it with ${isMulti ? `#${primaryInv.invoiceNo || "the first invoice"}` : "this invoice"}.`
@@ -1258,30 +1258,30 @@ export default function PlaceInvoiceModal({
             {!isMulti ? (
               <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "8px" }}>
                 <div>
-                  <span style={{ color: "#64748b", fontSize: "12px" }}>{isCreditNote ? "Credit note number" : "Invoice number"}</span>
+                  <span style={{ color: "#64748b", fontSize: "var(--pma-text-sm, 12px)" }}>{isCreditNote ? "Credit note number" : "Invoice number"}</span>
                   <div style={{ fontWeight: "700", color: "#0f172a", display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
                     <span>#{primaryInv.invoiceNo || "N/A"}</span>
                     {isCreditNote && (
-                      <span style={{ fontSize: "10px", fontWeight: "700", padding: "1px 6px", borderRadius: "4px", background: "#fee2e2", color: "#991b1b", border: "1px solid #fecaca" }}>
+                      <span style={{ fontSize: "var(--pma-text-2xs, 10px)", fontWeight: "700", padding: "1px 6px", borderRadius: "4px", background: "#fee2e2", color: "#991b1b", border: "1px solid #fecaca" }}>
                         Credit note
                       </span>
                     )}
                   </div>
                 </div>
                 <div>
-                  <span style={{ color: "#64748b", fontSize: "12px" }}>Amount (excl. VAT)</span>
+                  <span style={{ color: "#64748b", fontSize: "var(--pma-text-sm, 12px)" }}>Amount (excl. VAT)</span>
                   <div style={{ fontWeight: "700", color: invoiceAmount < -0.005 ? "#dc2626" : "#16a34a" }}>{fmtGBP(invoiceAmount)}</div>
                 </div>
                 <div>
-                  <span style={{ color: "#64748b", fontSize: "12px" }}>{isCreditNote ? "Issue date" : "Sent date"}</span>
+                  <span style={{ color: "#64748b", fontSize: "var(--pma-text-sm, 12px)" }}>{isCreditNote ? "Issue date" : "Sent date"}</span>
                   <div style={{ fontWeight: "500", color: "#334155" }}>{primaryInv.sentDate || "Not recorded"}</div>
                 </div>
                 <div>
-                  <span style={{ color: "#64748b", fontSize: "12px" }}>Status</span>
+                  <span style={{ color: "#64748b", fontSize: "var(--pma-text-sm, 12px)" }}>Status</span>
                   <div style={{ fontWeight: "500", color: "#334155" }}>{primaryInv.status || "Sent"}</div>
                 </div>
                 {isCreditNote && Array.isArray(primaryInv.allocatedInvoiceNumbers) && primaryInv.allocatedInvoiceNumbers.length > 0 && (
-                  <div style={{ gridColumn: "1 / -1", fontSize: "12px", color: "#475569" }}>
+                  <div style={{ gridColumn: "1 / -1", fontSize: "var(--pma-text-sm, 12px)", color: "#475569" }}>
                     Allocated to invoice(s):{" "}
                     <strong>{primaryInv.allocatedInvoiceNumbers.map((n) => `#${n}`).join(", ")}</strong>
                   </div>
@@ -1290,11 +1290,11 @@ export default function PlaceInvoiceModal({
             ) : (
               <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "8px" }}>
                 <div>
-                  <span style={{ color: "#64748b", fontSize: "12px" }}>Selected items</span>
+                  <span style={{ color: "#64748b", fontSize: "var(--pma-text-sm, 12px)" }}>Selected items</span>
                   <div style={{ fontWeight: "700", color: "#0f172a" }}>{invoiceList.length} invoices</div>
                 </div>
                 <div>
-                  <span style={{ color: "#64748b", fontSize: "12px" }}>Total (excl. VAT)</span>
+                  <span style={{ color: "#64748b", fontSize: "var(--pma-text-sm, 12px)" }}>Total (excl. VAT)</span>
                   <div style={{ fontWeight: "700", color: invoiceAmount < -0.005 ? "#dc2626" : "#16a34a" }}>{fmtGBP(invoiceAmount)}</div>
                 </div>
               </div>
@@ -1304,7 +1304,7 @@ export default function PlaceInvoiceModal({
 
         {/* Date mismatch warning */}
         {dateMismatch && (
-          <div style={{ background: "#fffbeb", border: "1px solid #f59e0b", borderRadius: "8px", padding: "11px 14px", marginBottom: "14px", fontSize: "12.5px", color: "#92400e" }}>
+          <div style={{ background: "#fffbeb", border: "1px solid #f59e0b", borderRadius: "8px", padding: "11px 14px", marginBottom: "14px", fontSize: "var(--pma-text-sm, 12.5px)", color: "#92400e" }}>
             <div style={{ fontWeight: "700", marginBottom: "4px", color: "#78350f" }}>
               Date mismatch warning
             </div>
@@ -1330,7 +1330,7 @@ export default function PlaceInvoiceModal({
 
         {/* Client / job name mismatch */}
         {hasClientMismatch && (
-          <div style={{ background: "#eff6ff", border: "1px solid #bfdbfe", borderRadius: "8px", padding: "10px 12px", marginBottom: "14px", fontSize: "12.5px", color: "#1e3a8a" }}>
+          <div style={{ background: "#eff6ff", border: "1px solid #bfdbfe", borderRadius: "8px", padding: "10px 12px", marginBottom: "14px", fontSize: "var(--pma-text-sm, 12.5px)", color: "#1e3a8a" }}>
             <div style={{ fontWeight: "600", marginBottom: "6px" }}>
               Client name differs ({sheetClientName} vs {invoiceClientName})
             </div>
@@ -1369,7 +1369,7 @@ export default function PlaceInvoiceModal({
                       padding: "7px 10px",
                       border: "1px solid #93c5fd",
                       borderRadius: "6px",
-                      fontSize: "13px",
+                      fontSize: "var(--pma-text-input, 13px)",
                       boxSizing: "border-box",
                       backgroundColor: "#ffffff",
                     }}
@@ -1391,7 +1391,7 @@ export default function PlaceInvoiceModal({
 
         {/* Variable retainer revenue update alert */}
         {showVarRetRevenuePrompt && (
-          <div style={{ background: hasExtRevLink ? "#fffbeb" : "#eff6ff", border: `1px solid ${hasExtRevLink ? "#fcd34d" : "#bfdbfe"}`, borderRadius: "8px", padding: "12px 14px", marginBottom: "14px", fontSize: "12.5px" }}>
+          <div style={{ background: hasExtRevLink ? "#fffbeb" : "#eff6ff", border: `1px solid ${hasExtRevLink ? "#fcd34d" : "#bfdbfe"}`, borderRadius: "8px", padding: "12px 14px", marginBottom: "14px", fontSize: "var(--pma-text-sm, 12.5px)" }}>
             <div style={{ fontWeight: "700", color: hasExtRevLink ? "#92400e" : "#1e3a8a", marginBottom: "6px" }}>
               Update variable retainer revenue?
             </div>
@@ -1407,7 +1407,7 @@ export default function PlaceInvoiceModal({
             </div>
 
             {hasExtRevLink && (
-              <div style={{ marginBottom: "10px", padding: "7px 10px", borderRadius: "6px", background: "#fef3c7", border: "1px solid #fde68a", color: "#92400e", fontSize: "12px", lineHeight: 1.45 }}>
+              <div style={{ marginBottom: "10px", padding: "7px 10px", borderRadius: "6px", background: "#fef3c7", border: "1px solid #fde68a", color: "#92400e", fontSize: "var(--pma-text-sm, 12px)", lineHeight: 1.45 }}>
                 {isAdmin
                   ? `This month's revenue is currently synced from an external Google Sheet${extRevLink?.sheetName && extRevLink?.cellRef ? ` (${extRevLink.sheetName}!${extRevLink.cellRef})` : ""}.`
                   : "This month's revenue is currently synced from a linked external data source."}{" "}
@@ -1464,7 +1464,7 @@ export default function PlaceInvoiceModal({
 
         {/* Fixed retainer period fee difference prompt */}
         {showFixedRetRevenuePrompt && fixedTargetPeriod && (
-          <div style={{ background: "#eff6ff", border: "1px solid #bfdbfe", borderRadius: "8px", padding: "12px 14px", marginBottom: "14px", fontSize: "12.5px" }}>
+          <div style={{ background: "#eff6ff", border: "1px solid #bfdbfe", borderRadius: "8px", padding: "12px 14px", marginBottom: "14px", fontSize: "var(--pma-text-sm, 12.5px)" }}>
             <div style={{ fontWeight: "700", color: "#1e3a8a", marginBottom: "6px" }}>
               {`Retainer fee differs from ${fixedTargetPeriod.periodLabel} expected amount`}
             </div>
@@ -1547,7 +1547,7 @@ export default function PlaceInvoiceModal({
 
         {/* Scenario A: Exceeds job billable budget and no recharged amount specified yet */}
         {hasInitialExcessWithoutRecharged && (
-          <div style={{ background: "#eff6ff", border: "1px solid #bfdbfe", borderRadius: "8px", padding: "12px 14px", marginBottom: "14px", fontSize: "12.5px" }}>
+          <div style={{ background: "#eff6ff", border: "1px solid #bfdbfe", borderRadius: "8px", padding: "12px 14px", marginBottom: "14px", fontSize: "var(--pma-text-sm, 12.5px)" }}>
             <div style={{ fontWeight: "700", color: "#1e3a8a", marginBottom: "6px" }}>
               Total invoiced exceeds job {jobRecharged > 0 ? "billable budget" : "revenue"}
             </div>
@@ -1608,7 +1608,7 @@ export default function PlaceInvoiceModal({
 
         {/* Scenario B: Recharged amount entered — job recharged / remaining revenue updates */}
         {ofWhichNum > 0.005 && (rechargedNeedsIncrease || hasRemainingExcessWithRecharged) && (
-          <div style={{ background: "#eff6ff", border: "1px solid #bfdbfe", borderRadius: "8px", padding: "12px 14px", marginBottom: "14px", fontSize: "12.5px" }}>
+          <div style={{ background: "#eff6ff", border: "1px solid #bfdbfe", borderRadius: "8px", padding: "12px 14px", marginBottom: "14px", fontSize: "var(--pma-text-sm, 12.5px)" }}>
             {rechargedNeedsIncrease && (
               <div style={{ marginBottom: hasRemainingExcessWithRecharged ? "10px" : 0 }}>
                 <div style={{ fontWeight: "700", color: "#1e3a8a", marginBottom: "6px" }}>
@@ -1695,7 +1695,7 @@ export default function PlaceInvoiceModal({
         )}
 
         {showFixedRetCreditPrompt && fixedTargetPeriod && (
-          <div style={{ background: "#fff1f2", border: "1px solid #fecdd3", borderRadius: "8px", padding: "11px 14px", marginBottom: "14px", fontSize: "12.5px" }}>
+          <div style={{ background: "#fff1f2", border: "1px solid #fecdd3", borderRadius: "8px", padding: "11px 14px", marginBottom: "14px", fontSize: "var(--pma-text-sm, 12.5px)" }}>
             <div style={{ fontWeight: "700", color: "#9f1239", marginBottom: "6px" }}>
               {`How should this credit note affect ${fixedTargetPeriod.periodLabel} retainer fee?`}
             </div>
@@ -1746,7 +1746,7 @@ export default function PlaceInvoiceModal({
         )}
 
         {isCreditNote && invoiceAmount < -0.005 && !showVarRetRevenuePrompt && !showFixedRetCreditPrompt && (
-          <div style={{ background: "#fff1f2", border: "1px solid #fecdd3", borderRadius: "8px", padding: "11px 14px", marginBottom: "14px", fontSize: "12.5px" }}>
+          <div style={{ background: "#fff1f2", border: "1px solid #fecdd3", borderRadius: "8px", padding: "11px 14px", marginBottom: "14px", fontSize: "var(--pma-text-sm, 12.5px)" }}>
             <div style={{ fontWeight: "700", color: "#9f1239", marginBottom: "6px" }}>
               How should this credit note affect job revenue?
             </div>
@@ -1784,7 +1784,7 @@ export default function PlaceInvoiceModal({
         )}
 
         {displayedError && (
-          <div style={{ marginBottom: "12px", padding: "8px 12px", background: "#fef2f2", border: "1px solid #fecaca", borderRadius: "6px", color: "#dc2626", fontSize: "12.5px" }}>
+          <div style={{ marginBottom: "12px", padding: "8px 12px", background: "#fef2f2", border: "1px solid #fecaca", borderRadius: "6px", color: "#dc2626", fontSize: "var(--pma-text-sm, 12.5px)" }}>
             {displayedError}
           </div>
         )}
@@ -1802,7 +1802,7 @@ export default function PlaceInvoiceModal({
               border: "1px solid #cbd5e1",
               background: "#ffffff",
               color: "#475569",
-              fontSize: "13px",
+              fontSize: "var(--pma-text-base, 13px)",
               fontWeight: "600",
               cursor: isSaving ? "default" : "pointer",
             }}
@@ -1824,7 +1824,7 @@ export default function PlaceInvoiceModal({
               border: "1px solid #15803d",
               background: "#16a34a",
               color: "#ffffff",
-              fontSize: "13px",
+              fontSize: "var(--pma-text-base, 13px)",
               fontWeight: "600",
               cursor: (
                 isSaving ||

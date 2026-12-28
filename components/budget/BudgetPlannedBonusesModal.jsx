@@ -301,10 +301,10 @@ export default function BudgetPlannedBonusesModal({
           }}
         >
           <div>
-            <h3 style={{ margin: 0, fontSize: "15.5px", fontWeight: 700 }}>
+            <h3 style={{ margin: 0, fontSize: "var(--pma-text-lg, 15.5px)", fontWeight: 700 }}>
               Planned one-off bonuses · {fyLabel || fyStartYm}
             </h3>
-            <div style={{ fontSize: "11.5px", color: "#ccfbf1", marginTop: "2px" }}>
+            <div style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#ccfbf1", marginTop: "2px" }}>
               Bonuses compose pensionably onto employee forecast salaries with marginal employer NIC & pension.
             </div>
           </div>
@@ -312,7 +312,7 @@ export default function BudgetPlannedBonusesModal({
             type="button"
             disabled={saving}
             onClick={onClose}
-            style={{ background: "none", border: "none", color: "#ffffff", fontSize: "18px", cursor: "pointer" }}
+            style={{ background: "none", border: "none", color: "#ffffff", fontSize: "var(--pma-text-xl, 18px)", cursor: "pointer" }}
           >
             ✕
           </button>
@@ -323,7 +323,7 @@ export default function BudgetPlannedBonusesModal({
           style={{ padding: "14px 18px", overflowY: "auto", overscrollBehavior: "contain", display: "flex", flexDirection: "column", gap: "12px" }}
         >
           {error && (
-            <div style={{ padding: "8px 10px", borderRadius: "6px", background: "#fef2f2", border: "1px solid #fecaca", color: "#b91c1c", fontSize: "12px" }}>
+            <div style={{ padding: "8px 10px", borderRadius: "6px", background: "#fef2f2", border: "1px solid #fecaca", color: "#b91c1c", fontSize: "var(--pma-text-sm, 12px)" }}>
               {error}
             </div>
           )}
@@ -343,12 +343,12 @@ export default function BudgetPlannedBonusesModal({
               alignItems: "end",
             }}
           >
-            <label style={{ display: "flex", flexDirection: "column", gap: "3px", fontSize: "11.5px", color: "#334155" }}>
+            <label style={{ display: "flex", flexDirection: "column", gap: "3px", fontSize: "var(--pma-text-xs, 11.5px)", color: "#334155" }}>
               <span>Employee</span>
               <select
                 value={selectedEmpKey}
                 onChange={(e) => setSelectedEmpKey(e.target.value)}
-                style={{ padding: "5px 6px", borderRadius: "4px", border: "1px solid #cbd5e1", fontSize: "12.5px", background: "#ffffff" }}
+                style={{ padding: "5px 6px", borderRadius: "4px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-sm, 12.5px)", background: "#ffffff" }}
               >
                 {employeeOptions.map((o) => (
                   <option key={o.key} value={o.key}>
@@ -358,12 +358,12 @@ export default function BudgetPlannedBonusesModal({
               </select>
             </label>
 
-            <label style={{ display: "flex", flexDirection: "column", gap: "3px", fontSize: "11.5px", color: "#334155" }}>
+            <label style={{ display: "flex", flexDirection: "column", gap: "3px", fontSize: "var(--pma-text-xs, 11.5px)", color: "#334155" }}>
               <span>Month</span>
               <select
                 value={periodYm}
                 onChange={(e) => setPeriodYm(e.target.value)}
-                style={{ padding: "5px 6px", borderRadius: "4px", border: "1px solid #cbd5e1", fontSize: "12.5px", background: "#ffffff" }}
+                style={{ padding: "5px 6px", borderRadius: "4px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-sm, 12.5px)", background: "#ffffff" }}
               >
                 {(monthYms || []).map((ym, idx) => (
                   <option key={ym} value={ym}>
@@ -373,7 +373,7 @@ export default function BudgetPlannedBonusesModal({
               </select>
             </label>
 
-            <label style={{ display: "flex", flexDirection: "column", gap: "3px", fontSize: "11.5px", color: "#334155" }}>
+            <label style={{ display: "flex", flexDirection: "column", gap: "3px", fontSize: "var(--pma-text-xs, 11.5px)", color: "#334155" }}>
               <span>Gross amount</span>
               <input
                 type="number"
@@ -382,11 +382,11 @@ export default function BudgetPlannedBonusesModal({
                 placeholder="e.g. 2500"
                 value={amountInput}
                 onChange={(e) => setAmountInput(e.target.value)}
-                style={{ padding: "5px 7px", borderRadius: "4px", border: "1px solid #cbd5e1", fontSize: "12.5px" }}
+                style={{ padding: "5px 7px", borderRadius: "4px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-sm, 12.5px)" }}
               />
             </label>
 
-            <label style={{ display: "flex", flexDirection: "column", gap: "3px", fontSize: "11.5px", color: "#334155" }}>
+            <label style={{ display: "flex", flexDirection: "column", gap: "3px", fontSize: "var(--pma-text-xs, 11.5px)", color: "#334155" }}>
               <span>Label (optional)</span>
               <input
                 type="text"
@@ -394,7 +394,7 @@ export default function BudgetPlannedBonusesModal({
                 placeholder="Annual bonus"
                 value={labelInput}
                 onChange={(e) => setLabelInput(e.target.value)}
-                style={{ padding: "5px 7px", borderRadius: "4px", border: "1px solid #cbd5e1", fontSize: "12.5px" }}
+                style={{ padding: "5px 7px", borderRadius: "4px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-sm, 12.5px)" }}
               />
             </label>
 
@@ -406,7 +406,7 @@ export default function BudgetPlannedBonusesModal({
                 border: "none",
                 background: "#0f766e",
                 color: "#ffffff",
-                fontSize: "12px",
+                fontSize: "var(--pma-text-sm, 12px)",
                 fontWeight: 600,
                 cursor: "pointer",
                 height: "30px",
@@ -427,7 +427,7 @@ export default function BudgetPlannedBonusesModal({
                 border: "1px solid #99f6e4",
                 background: "#f0fdfa",
                 color: "#0f766e",
-                fontSize: "12px",
+                fontSize: "var(--pma-text-sm, 12px)",
                 fontWeight: 600,
                 cursor: pullingLive ? "wait" : "pointer",
                 display: "inline-flex",
@@ -439,19 +439,19 @@ export default function BudgetPlannedBonusesModal({
               <span>Pull live forecast bonuses</span>
             </button>
 
-            <span style={{ fontSize: "12px", color: "#475569" }}>
+            <span style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#475569" }}>
               {draftBonuses.length} planned · Gross {formatMoney2(totals.gross)} · Est. employer cost before EA{" "}
               <strong>{formatMoney2(totals.employerCost)}</strong>
             </span>
           </div>
 
           {draftBonuses.length === 0 ? (
-            <div style={{ padding: "20px", textAlign: "center", color: "#64748b", fontSize: "12.5px", border: "1px dashed #cbd5e1", borderRadius: "6px" }}>
+            <div style={{ padding: "20px", textAlign: "center", color: "#64748b", fontSize: "var(--pma-text-sm, 12.5px)", border: "1px dashed #cbd5e1", borderRadius: "6px" }}>
               No planned one-off bonuses added for {fyLabel || fyStartYm}.
             </div>
           ) : (
             <div style={{ border: "1px solid #e2e8f0", borderRadius: "6px", overflowX: "auto" }}>
-              <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12px" }}>
+              <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "var(--pma-text-xs, 12px)" }}>
                 <thead>
                   <tr style={{ background: "#f1f5f9", color: "#334155", textAlign: "left" }}>
                     <th style={{ padding: "7px 10px" }}>Employee</th>
@@ -501,7 +501,7 @@ export default function BudgetPlannedBonusesModal({
         </div>
 
         <div style={{ padding: "12px 18px", borderTop: "1px solid #e2e8f0", background: "#f8fafc", display: "flex", justifyContent: "space-between", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
-          <label style={{ display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "12.5px", color: readOnly ? "#94a3b8" : "#334155", cursor: readOnly ? "not-allowed" : "pointer" }}>
+          <label style={{ display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "var(--pma-text-sm, 12.5px)", color: readOnly ? "#94a3b8" : "#334155", cursor: readOnly ? "not-allowed" : "pointer" }}>
             <input
               type="checkbox"
               checked={alsoApplyToLive}
@@ -521,7 +521,7 @@ export default function BudgetPlannedBonusesModal({
               border: "1px solid #cbd5e1",
               background: "#ffffff",
               color: "#334155",
-              fontSize: "12.5px",
+              fontSize: "var(--pma-text-sm, 12.5px)",
               fontWeight: 600,
               cursor: "pointer",
             }}
@@ -538,7 +538,7 @@ export default function BudgetPlannedBonusesModal({
               border: "none",
               background: readOnly ? "#94a3b8" : "#0f766e",
               color: "#ffffff",
-              fontSize: "12.5px",
+              fontSize: "var(--pma-text-sm, 12.5px)",
               fontWeight: 600,
               cursor: saving ? "wait" : readOnly ? "not-allowed" : "pointer",
               display: "inline-flex",

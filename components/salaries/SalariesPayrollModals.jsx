@@ -709,10 +709,10 @@ export default function SalariesPayrollModals({
             >
               <div style={{ padding: "16px 20px", borderBottom: "1px solid #e2e8f0", background: "#f8fafc", display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "12px" }}>
                 <div>
-                  <h3 id="edit-actuals-modal-title" style={{ margin: 0, fontSize: "16px", fontWeight: 700, color: "#0f172a" }}>
+                  <h3 id="edit-actuals-modal-title" style={{ margin: 0, fontSize: "var(--pma-text-lg, 16px)", fontWeight: 700, color: "#0f172a" }}>
                     Edit actuals — {draftActuals.monthLabel}
                   </h3>
-                  <div style={{ marginTop: "3px", fontSize: "12px", color: "#475569" }}>
+                  <div style={{ marginTop: "3px", fontSize: "var(--pma-text-sm, 12px)", color: "#475569" }}>
                     Enter actual payroll figures for each employee. Net payment and totals update automatically. Only modified employees are saved.
                   </div>
                 </div>
@@ -728,7 +728,7 @@ export default function SalariesPayrollModals({
                             prev ? { ...prev, rows: prev.rows.map((r) => (r.wasActual ? { ...r, isCleared: true } : r)) } : prev
                           );
                         }}
-                        style={{ padding: "5px 10px", fontSize: "12px", fontWeight: 600, borderRadius: "6px", border: "1px solid #fca5a5", background: "#fef2f2", color: "#b91c1c", cursor: savingActuals ? "default" : "pointer" }}
+                        style={{ padding: "5px 10px", fontSize: "var(--pma-text-sm, 12px)", fontWeight: 600, borderRadius: "6px", border: "1px solid #fca5a5", background: "#fef2f2", color: "#b91c1c", cursor: savingActuals ? "default" : "pointer" }}
                       >
                         Clear all
                       </button>
@@ -742,7 +742,7 @@ export default function SalariesPayrollModals({
                             prev ? { ...prev, rows: prev.rows.map((r) => (r.wasActual ? { ...r, isCleared: false } : r)) } : prev
                           );
                         }}
-                        style={{ padding: "5px 10px", fontSize: "12px", fontWeight: 600, borderRadius: "6px", border: "1px solid #cbd5e1", background: "#ffffff", color: "#334155", cursor: savingActuals ? "default" : "pointer" }}
+                        style={{ padding: "5px 10px", fontSize: "var(--pma-text-sm, 12px)", fontWeight: 600, borderRadius: "6px", border: "1px solid #cbd5e1", background: "#ffffff", color: "#334155", cursor: savingActuals ? "default" : "pointer" }}
                       >
                         Undo clear all
                       </button>
@@ -753,7 +753,7 @@ export default function SalariesPayrollModals({
                     disabled={savingActuals}
                     onClick={() => onCloseActuals?.()}
                     aria-label="Close modal"
-                    style={{ background: "none", border: "none", fontSize: "18px", color: "#64748b", cursor: savingActuals ? "default" : "pointer", lineHeight: 1, padding: "2px 4px" }}
+                    style={{ background: "none", border: "none", fontSize: "var(--pma-text-xl, 18px)", color: "#64748b", cursor: savingActuals ? "default" : "pointer", lineHeight: 1, padding: "2px 4px" }}
                   >
                     ✕
                   </button>
@@ -761,19 +761,19 @@ export default function SalariesPayrollModals({
               </div>
 
               {draftActuals.isFutureMonth && (
-                <div style={{ padding: "8px 20px", background: "#fffbeb", borderBottom: "1px solid #fde68a", fontSize: "12px", color: "#92400e" }}>
+                <div style={{ padding: "8px 20px", background: "#fffbeb", borderBottom: "1px solid #fde68a", fontSize: "var(--pma-text-sm, 12px)", color: "#92400e" }}>
                   {draftActuals.monthLabel} is a future month. Saving actuals here will override the salary forecast until cleared.
                 </div>
               )}
               {actualsError && (
-                <div style={{ padding: "8px 20px", background: "#fef2f2", borderBottom: "1px solid #fecaca", fontSize: "12.5px", color: "#b91c1c", fontWeight: 600, display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                <div style={{ padding: "8px 20px", background: "#fef2f2", borderBottom: "1px solid #fecaca", fontSize: "var(--pma-text-sm, 12.5px)", color: "#b91c1c", fontWeight: 600, display: "flex", justifyContent: "space-between", alignItems: "center" }}>
                   <span>{actualsError}</span>
-                  <button type="button" onClick={() => setActualsError("")} style={{ background: "none", border: "none", color: "#b91c1c", cursor: "pointer", fontSize: "13px" }}>✕</button>
+                  <button type="button" onClick={() => setActualsError("")} style={{ background: "none", border: "none", color: "#b91c1c", cursor: "pointer", fontSize: "var(--pma-text-base, 13px)" }}>✕</button>
                 </div>
               )}
 
               <div style={{ overflow: "auto", flex: 1 }}>
-                <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12px", textAlign: "right" }}>
+                <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "var(--pma-text-xs, 12px)", textAlign: "right" }}>
                   <thead>
                     <tr style={{ background: "#f1f5f9", position: "sticky", top: 0, zIndex: 10, borderBottom: "1px solid #cbd5e1" }}>
                       <th style={{ padding: "8px 12px", textAlign: "left", fontWeight: 700, color: "#475569", minWidth: "140px" }}>Employee</th>
@@ -812,7 +812,7 @@ export default function SalariesPayrollModals({
                               {row.name}
                             </td>
                             {row.isCleared ? (
-                              <td colSpan={7} style={{ padding: "7px 10px", textAlign: "center", color: "#92400e", fontStyle: "italic", fontSize: "11.5px" }}>
+                              <td colSpan={7} style={{ padding: "7px 10px", textAlign: "center", color: "#92400e", fontStyle: "italic", fontSize: "var(--pma-text-xs, 11.5px)" }}>
                                 Will revert to default forecast on save
                               </td>
                             ) : (
@@ -850,7 +850,7 @@ export default function SalariesPayrollModals({
                                         });
                                       }}
                                       aria-label={`${row.name} ${ACTUAL_FIELD_LABELS[fIdx]}`}
-                                      style={{ width: "100%", minWidth: "72px", padding: "4px 6px", fontSize: "12px", fontWeight: fIdx === 0 ? 700 : 500, textAlign: "right", borderRadius: "4px", border: isInvalid ? "1.5px solid #dc2626" : "1px solid #cbd5e1", background: isInvalid ? "#fef2f2" : "#ffffff", color: "#0f172a", boxSizing: "border-box", outline: "none" }}
+                                      style={{ width: "100%", minWidth: "72px", padding: "4px 6px", fontSize: "var(--pma-text-sm, 12px)", fontWeight: fIdx === 0 ? 700 : 500, textAlign: "right", borderRadius: "4px", border: isInvalid ? "1.5px solid #dc2626" : "1px solid #cbd5e1", background: isInvalid ? "#fef2f2" : "#ffffff", color: "#0f172a", boxSizing: "border-box", outline: "none" }}
                                       title={isInvalid ? parsedItem.error : undefined}
                                     />
                                   </td>
@@ -861,37 +861,37 @@ export default function SalariesPayrollModals({
                               {row.isCleared ? "—" : formatSignedCurrency(rowNet, currencySymbol)}
                             </td>
                             <td style={{ padding: "6px 8px", textAlign: "center", whiteSpace: "nowrap" }}>
-                              <span style={{ display: "inline-block", padding: "2px 7px", borderRadius: "10px", fontSize: "10px", fontWeight: 700, background: statusPalette.bg, color: statusPalette.color }}>{statusLabel}</span>
+                              <span style={{ display: "inline-block", padding: "2px 7px", borderRadius: "10px", fontSize: "var(--pma-text-2xs, 10px)", fontWeight: 700, background: statusPalette.bg, color: statusPalette.color }}>{statusLabel}</span>
                             </td>
                             <td style={{ padding: "6px 10px", textAlign: "center", whiteSpace: "nowrap" }}>
                               <div style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}>
                                 {row.isCleared ? (
-                                  <button type="button" disabled={savingActuals} onClick={() => updateActualRowInDraft(row.rowKey, (cur) => ({ ...cur, isCleared: false }))} style={{ padding: "2px 7px", fontSize: "11px", fontWeight: 600, borderRadius: "4px", border: "1px solid #cbd5e1", background: "#ffffff", color: "#334155", cursor: savingActuals ? "default" : "pointer" }}>
+                                  <button type="button" disabled={savingActuals} onClick={() => updateActualRowInDraft(row.rowKey, (cur) => ({ ...cur, isCleared: false }))} style={{ padding: "2px 7px", fontSize: "var(--pma-text-xs, 11px)", fontWeight: 600, borderRadius: "4px", border: "1px solid #cbd5e1", background: "#ffffff", color: "#334155", cursor: savingActuals ? "default" : "pointer" }}>
                                     Undo
                                   </button>
                                 ) : (
                                   <>
                                     {!row.wasActual && !row.wasAdded && !row.isDirty && (
-                                      <button type="button" disabled={savingActuals} onClick={() => updateActualRowInDraft(row.rowKey, (cur) => ({ ...cur, isDirty: true }))} style={{ padding: "2px 7px", fontSize: "11px", fontWeight: 600, borderRadius: "4px", border: "1px solid #93c5fd", background: "#eff6ff", color: "#0047AB", cursor: savingActuals ? "default" : "pointer" }}>
+                                      <button type="button" disabled={savingActuals} onClick={() => updateActualRowInDraft(row.rowKey, (cur) => ({ ...cur, isDirty: true }))} style={{ padding: "2px 7px", fontSize: "var(--pma-text-xs, 11px)", fontWeight: 600, borderRadius: "4px", border: "1px solid #93c5fd", background: "#eff6ff", color: "#0047AB", cursor: savingActuals ? "default" : "pointer" }}>
                                         Use forecast
                                       </button>
                                     )}
-                                    <button type="button" disabled={savingActuals} onClick={() => updateActualRowInDraft(row.rowKey, (cur) => ({ ...cur, values: ["0", "0", "0", "0", "0", "0", "0"], isDirty: true, isCleared: false }))} style={{ padding: "2px 7px", fontSize: "11px", fontWeight: 600, borderRadius: "4px", border: "1px solid #cbd5e1", background: "#f8fafc", color: "#334155", cursor: savingActuals ? "default" : "pointer" }}>
+                                    <button type="button" disabled={savingActuals} onClick={() => updateActualRowInDraft(row.rowKey, (cur) => ({ ...cur, values: ["0", "0", "0", "0", "0", "0", "0"], isDirty: true, isCleared: false }))} style={{ padding: "2px 7px", fontSize: "var(--pma-text-xs, 11px)", fontWeight: 600, borderRadius: "4px", border: "1px solid #cbd5e1", background: "#f8fafc", color: "#334155", cursor: savingActuals ? "default" : "pointer" }}>
                                       Zero
                                     </button>
                                     {row.wasAdded ? (
-                                      <button type="button" disabled={savingActuals} onClick={() => setDraftActuals((prev) => (prev ? { ...prev, rows: prev.rows.filter((x) => x.rowKey !== row.rowKey) } : prev))} style={{ padding: "2px 7px", fontSize: "11px", fontWeight: 600, borderRadius: "4px", border: "1px solid #fca5a5", background: "#fef2f2", color: "#b91c1c", cursor: savingActuals ? "default" : "pointer" }}>
+                                      <button type="button" disabled={savingActuals} onClick={() => setDraftActuals((prev) => (prev ? { ...prev, rows: prev.rows.filter((x) => x.rowKey !== row.rowKey) } : prev))} style={{ padding: "2px 7px", fontSize: "var(--pma-text-xs, 11px)", fontWeight: 600, borderRadius: "4px", border: "1px solid #fca5a5", background: "#fef2f2", color: "#b91c1c", cursor: savingActuals ? "default" : "pointer" }}>
                                         Remove
                                       </button>
                                     ) : (
                                       <>
                                         {row.isDirty && (
-                                          <button type="button" disabled={savingActuals} onClick={() => updateActualRowInDraft(row.rowKey, (cur) => ({ ...cur, values: [...cur.initialValues], isDirty: false }))} style={{ padding: "2px 7px", fontSize: "11px", fontWeight: 600, borderRadius: "4px", border: "1px solid #cbd5e1", background: "#ffffff", color: "#475569", cursor: savingActuals ? "default" : "pointer" }}>
+                                          <button type="button" disabled={savingActuals} onClick={() => updateActualRowInDraft(row.rowKey, (cur) => ({ ...cur, values: [...cur.initialValues], isDirty: false }))} style={{ padding: "2px 7px", fontSize: "var(--pma-text-xs, 11px)", fontWeight: 600, borderRadius: "4px", border: "1px solid #cbd5e1", background: "#ffffff", color: "#475569", cursor: savingActuals ? "default" : "pointer" }}>
                                             Reset
                                           </button>
                                         )}
                                         {row.wasActual && (
-                                          <button type="button" disabled={savingActuals} onClick={() => updateActualRowInDraft(row.rowKey, (cur) => ({ ...cur, isCleared: true }))} style={{ padding: "2px 7px", fontSize: "11px", fontWeight: 600, borderRadius: "4px", border: "1px solid #fca5a5", background: "#fef2f2", color: "#b91c1c", cursor: savingActuals ? "default" : "pointer" }}>
+                                          <button type="button" disabled={savingActuals} onClick={() => updateActualRowInDraft(row.rowKey, (cur) => ({ ...cur, isCleared: true }))} style={{ padding: "2px 7px", fontSize: "var(--pma-text-xs, 11px)", fontWeight: 600, borderRadius: "4px", border: "1px solid #fca5a5", background: "#fef2f2", color: "#b91c1c", cursor: savingActuals ? "default" : "pointer" }}>
                                             Clear
                                           </button>
                                         )}
@@ -913,7 +913,7 @@ export default function SalariesPayrollModals({
                         <td key={idx} style={{ padding: "8px 6px", whiteSpace: "nowrap" }}>{formatSignedCurrency(sum, currencySymbol)}</td>
                       ))}
                       <td style={{ padding: "8px 10px", borderLeft: "1px solid #e2e8f0", whiteSpace: "nowrap" }}>{formatSignedCurrency(totalNetPay, currencySymbol)}</td>
-                      <td colSpan={2} style={{ padding: "8px 10px", textAlign: "center", fontSize: "11px", color: "#475569", fontWeight: 600 }}>
+                      <td colSpan={2} style={{ padding: "8px 10px", textAlign: "center", fontSize: "var(--pma-text-xs, 11px)", color: "#475569", fontWeight: 600 }}>
                         Employer cost: {formatSignedCurrency(employerCost, currencySymbol)} · Due to HMRC: {formatSignedCurrency(dueToHmrc, currencySymbol)} · Total pension: {formatSignedCurrency(totalPension, currencySymbol)} · Net payroll: {formatSignedCurrency(totalNetPay, currencySymbol)}
                       </td>
                     </tr>
@@ -929,7 +929,7 @@ export default function SalariesPayrollModals({
                         value={draftActuals.addEmployeeKey}
                         disabled={savingActuals}
                         onChange={(e) => setDraftActuals((prev) => (prev ? { ...prev, addEmployeeKey: e.target.value } : prev))}
-                        style={{ padding: "6px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "12px", color: "#334155", background: "#fff", maxWidth: "220px" }}
+                        style={{ padding: "6px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-sm, 12px)", color: "#334155", background: "#fff", maxWidth: "220px" }}
                       >
                         <option value="">Add employee...</option>
                         {availableToAdd.map((ea) => {
@@ -972,7 +972,7 @@ export default function SalariesPayrollModals({
                               : prev
                           );
                         }}
-                        style={{ padding: "6px 10px", borderRadius: "6px", border: "1px solid #cbd5e1", background: "#f8fafc", fontSize: "12px", fontWeight: 600, color: !draftActuals.addEmployeeKey || savingActuals ? "#94a3b8" : "#0047AB", cursor: !draftActuals.addEmployeeKey || savingActuals ? "default" : "pointer" }}
+                        style={{ padding: "6px 10px", borderRadius: "6px", border: "1px solid #cbd5e1", background: "#f8fafc", fontSize: "var(--pma-text-sm, 12px)", fontWeight: 600, color: !draftActuals.addEmployeeKey || savingActuals ? "#94a3b8" : "#0047AB", cursor: !draftActuals.addEmployeeKey || savingActuals ? "default" : "pointer" }}
                       >
                         Add
                       </button>
@@ -982,20 +982,20 @@ export default function SalariesPayrollModals({
 
                 <div style={{ display: "flex", alignItems: "center", gap: "10px", marginLeft: "auto" }}>
                   {totalDirtyCount > 0 && (
-                    <span style={{ fontSize: "12px", color: "#475569" }}>
+                    <span style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#475569" }}>
                       {dirtyUpdateCount > 0 && `${dirtyUpdateCount} to update`}
                       {dirtyUpdateCount > 0 && dirtyClearCount > 0 && " · "}
                       {dirtyClearCount > 0 && `${dirtyClearCount} to clear`}
                     </span>
                   )}
-                  <button type="button" disabled={savingActuals} onClick={() => onCloseActuals?.()} style={{ padding: "7px 14px", borderRadius: "6px", border: "1px solid #cbd5e1", background: "#f8fafc", fontSize: "12.5px", fontWeight: 600, color: "#475569", cursor: savingActuals ? "default" : "pointer" }}>
+                  <button type="button" disabled={savingActuals} onClick={() => onCloseActuals?.()} style={{ padding: "7px 14px", borderRadius: "6px", border: "1px solid #cbd5e1", background: "#f8fafc", fontSize: "var(--pma-text-sm, 12.5px)", fontWeight: 600, color: "#475569", cursor: savingActuals ? "default" : "pointer" }}>
                     Cancel
                   </button>
                   <button
                     type="button"
                     disabled={savingActuals || totalDirtyCount === 0 || hasInvalidInputs}
                     onClick={() => handleSaveActualsBatch(false)}
-                    style={{ padding: "7px 16px", borderRadius: "6px", border: "none", background: savingActuals || totalDirtyCount === 0 || hasInvalidInputs ? "#94a3b8" : "#0047AB", color: "#ffffff", fontSize: "12.5px", fontWeight: 600, cursor: savingActuals || totalDirtyCount === 0 || hasInvalidInputs ? "not-allowed" : "pointer", display: "inline-flex", alignItems: "center", gap: "6px" }}
+                    style={{ padding: "7px 16px", borderRadius: "6px", border: "none", background: savingActuals || totalDirtyCount === 0 || hasInvalidInputs ? "#94a3b8" : "#0047AB", color: "#ffffff", fontSize: "var(--pma-text-sm, 12.5px)", fontWeight: 600, cursor: savingActuals || totalDirtyCount === 0 || hasInvalidInputs ? "not-allowed" : "pointer", display: "inline-flex", alignItems: "center", gap: "6px" }}
                   >
                     {savingActuals ? <><Spinner size={12} color="#fff" /> Saving...</> : "Save actuals"}
                   </button>
@@ -1024,15 +1024,15 @@ export default function SalariesPayrollModals({
           >
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: "14px" }}>
               <div>
-                <h3 style={{ margin: 0, fontSize: "16px", fontWeight: 700, color: "#1e293b" }}>Edit salary forecast</h3>
-                <div style={{ fontSize: "13px", fontWeight: 600, color: "#0047AB", marginTop: "3px" }}>
+                <h3 style={{ margin: 0, fontSize: "var(--pma-text-lg, 16px)", fontWeight: 700, color: "#1e293b" }}>Edit salary forecast</h3>
+                <div style={{ fontSize: "var(--pma-text-base, 13px)", fontWeight: 600, color: "#0047AB", marginTop: "3px" }}>
                   {forecastDraft.employee.name} · {forecastDraft.monthLabel}
                 </div>
-                <div style={{ fontSize: "11.5px", color: "#64748b", marginTop: "2px" }}>
+                <div style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#64748b", marginTop: "2px" }}>
                   Default forecast: {forecastDraft.employee.defaultForecastSalary || formatSignedCurrency(0, currencySymbol)}
                 </div>
               </div>
-              <button type="button" disabled={savingForecast} onClick={() => onCloseForecast?.()} style={{ background: "none", border: "none", fontSize: "18px", color: "#64748b", cursor: "pointer" }}>
+              <button type="button" disabled={savingForecast} onClick={() => onCloseForecast?.()} style={{ background: "none", border: "none", fontSize: "var(--pma-text-xl, 18px)", color: "#64748b", cursor: "pointer" }}>
                 ✕
               </button>
             </div>
@@ -1044,7 +1044,7 @@ export default function SalariesPayrollModals({
               }}
             >
               {forecastDraft.employee?.hasTemporaryAdjustment && (
-                <div style={{ marginBottom: "12px", padding: "9px 11px", borderRadius: "6px", background: "#fffbeb", border: "1px solid #fcd34d", color: "#92400e", fontSize: "12px", lineHeight: 1.45, display: "flex", flexDirection: "column", gap: "6px" }}>
+                <div style={{ marginBottom: "12px", padding: "9px 11px", borderRadius: "6px", background: "#fffbeb", border: "1px solid #fcd34d", color: "#92400e", fontSize: "var(--pma-text-sm, 12px)", lineHeight: 1.45, display: "flex", flexDirection: "column", gap: "6px" }}>
                   <span>
                     Temporary adjustment active: <strong>{forecastDraft.employee.temporaryAdjustmentSummary || "Statutory or temporary adjustment"}</strong>. Saving a manual forecast override here will supersede the modelled adjustment for the selected month(s).
                   </span>
@@ -1057,7 +1057,7 @@ export default function SalariesPayrollModals({
                           onCloseForecast?.();
                           onOpenTempAdjustments({ initialTab: "list", initialEmployeeId: empId });
                         }}
-                        style={{ padding: "3px 9px", borderRadius: "5px", border: "1px solid #f59e0b", background: "#ffffff", color: "#92400e", fontSize: "11.5px", fontWeight: 600, cursor: "pointer" }}
+                        style={{ padding: "3px 9px", borderRadius: "5px", border: "1px solid #f59e0b", background: "#ffffff", color: "#92400e", fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: 600, cursor: "pointer" }}
                       >
                         Manage temporary adjustments
                       </button>
@@ -1067,7 +1067,7 @@ export default function SalariesPayrollModals({
               )}
 
               {forecastDraft.employee?.hasOneOffBonus && (
-                <div style={{ marginBottom: "12px", padding: "9px 11px", borderRadius: "6px", background: "#ecfdf5", border: "1px solid #a7f3d0", color: "#065f46", fontSize: "12px", lineHeight: 1.45, display: "flex", flexDirection: "column", gap: "6px" }}>
+                <div style={{ marginBottom: "12px", padding: "9px 11px", borderRadius: "6px", background: "#ecfdf5", border: "1px solid #a7f3d0", color: "#065f46", fontSize: "var(--pma-text-sm, 12px)", lineHeight: 1.45, display: "flex", flexDirection: "column", gap: "6px" }}>
                   <span>
                     This month includes <strong>{forecastDraft.employee.bonusFormatted}</strong> in one-off bonuses. Changes here update the base forecast; one-off bonuses stay added on top.
                   </span>
@@ -1080,7 +1080,7 @@ export default function SalariesPayrollModals({
                           onCloseForecast?.();
                           onOpenOneOffBonuses({ initialTab: "existing", initialMonthKey: ym });
                         }}
-                        style={{ padding: "3px 9px", borderRadius: "5px", border: "1px solid #6ee7b7", background: "#ffffff", color: "#065f46", fontSize: "11.5px", fontWeight: 600, cursor: "pointer" }}
+                        style={{ padding: "3px 9px", borderRadius: "5px", border: "1px solid #6ee7b7", background: "#ffffff", color: "#065f46", fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: 600, cursor: "pointer" }}
                       >
                         Manage bonuses
                       </button>
@@ -1090,7 +1090,7 @@ export default function SalariesPayrollModals({
               )}
 
               <div style={{ marginBottom: "14px" }}>
-                <label style={{ display: "block", fontSize: "12px", fontWeight: 600, color: "#475569", marginBottom: "4px" }}>
+                <label style={{ display: "block", fontSize: "var(--pma-text-sm, 12px)", fontWeight: 600, color: "#475569", marginBottom: "4px" }}>
                   Monthly salary ({currencySymbol})
                 </label>
                 <input
@@ -1105,10 +1105,10 @@ export default function SalariesPayrollModals({
               </div>
 
               <div style={{ marginBottom: "12px" }}>
-                <label style={{ display: "block", fontSize: "12px", fontWeight: 600, color: "#475569", marginBottom: "6px" }}>
+                <label style={{ display: "block", fontSize: "var(--pma-text-sm, 12px)", fontWeight: 600, color: "#475569", marginBottom: "6px" }}>
                   Apply to
                 </label>
-                <div style={{ display: "flex", flexDirection: "column", gap: "6px", fontSize: "12.5px", color: "#334155" }}>
+                <div style={{ display: "flex", flexDirection: "column", gap: "6px", fontSize: "var(--pma-text-sm, 12.5px)", color: "#334155" }}>
                   <label style={{ display: "flex", alignItems: "center", gap: "8px", cursor: "pointer" }}>
                     <input type="radio" name="forecastApplyScope" checked={forecastDraft.applyScope === "single"} onChange={() => setForecastDraft({ ...forecastDraft, applyScope: "single" })} />
                     <span>This month only ({forecastDraft.monthLabel})</span>
@@ -1130,11 +1130,11 @@ export default function SalariesPayrollModals({
                   </label>
                   {forecastDraft.applyScope === "range" && (
                     <div style={{ marginLeft: "22px", display: "flex", alignItems: "center", gap: "8px" }}>
-                      <span style={{ fontSize: "12px", color: "#64748b" }}>Through month:</span>
+                      <span style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748b" }}>Through month:</span>
                       <select
                         value={forecastDraft.endMonthIndex}
                         onChange={(e) => setForecastDraft({ ...forecastDraft, endMonthIndex: parseInt(e.target.value, 10) })}
-                        style={{ padding: "4px 8px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "12px", fontWeight: 600, color: "#0f172a", background: "#fff" }}
+                        style={{ padding: "4px 8px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-sm, 12px)", fontWeight: 600, color: "#0f172a", background: "#fff" }}
                       >
                         {allMonths.slice(forecastDraft.monthIndex).map((m, offset) => {
                           const idx = forecastDraft.monthIndex + offset;
@@ -1150,29 +1150,29 @@ export default function SalariesPayrollModals({
                 </div>
               </div>
 
-              <div style={{ background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: "6px", padding: "8px 10px", fontSize: "11.5px", color: "#475569", lineHeight: 1.45, marginBottom: "14px" }}>
+              <div style={{ background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: "6px", padding: "8px 10px", fontSize: "var(--pma-text-xs, 11.5px)", color: "#475569", lineHeight: 1.45, marginBottom: "14px" }}>
                 Employee NIC, employer NIC, student loan, pension, and PAYE recalculate automatically. Any months with actuals or where the employee is inactive are skipped. Imported payroll actuals will replace this forecast automatically.
               </div>
 
               {forecastError && (
-                <div style={{ marginBottom: "12px", padding: "8px 10px", background: "#fef2f2", border: "1px solid #fecaca", color: "#b91c1c", borderRadius: "6px", fontSize: "12px" }}>
+                <div style={{ marginBottom: "12px", padding: "8px 10px", background: "#fef2f2", border: "1px solid #fecaca", color: "#b91c1c", borderRadius: "6px", fontSize: "var(--pma-text-sm, 12px)" }}>
                   {forecastError}
                 </div>
               )}
 
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px" }}>
                 {forecastDraft.employee.isForecastOverride || forecastDraft.applyScope !== "single" ? (
-                  <button type="button" disabled={savingForecast} onClick={() => handleSaveForecastOverride({ clear: true })} style={{ padding: "7px 11px", borderRadius: "6px", border: "1px solid #c7d2fe", background: "#eef2ff", color: "#3730a3", fontSize: "12px", fontWeight: 600, cursor: savingForecast ? "default" : "pointer" }}>
+                  <button type="button" disabled={savingForecast} onClick={() => handleSaveForecastOverride({ clear: true })} style={{ padding: "7px 11px", borderRadius: "6px", border: "1px solid #c7d2fe", background: "#eef2ff", color: "#3730a3", fontSize: "var(--pma-text-sm, 12px)", fontWeight: 600, cursor: savingForecast ? "default" : "pointer" }}>
                     Reset to default
                   </button>
                 ) : (
                   <span />
                 )}
                 <div style={{ display: "flex", gap: "8px" }}>
-                  <button type="button" disabled={savingForecast} onClick={() => onCloseForecast?.()} style={{ padding: "7px 12px", borderRadius: "6px", border: "1px solid #cbd5e1", background: "#f8fafc", fontSize: "12.5px", fontWeight: 600, color: "#475569", cursor: "pointer" }}>
+                  <button type="button" disabled={savingForecast} onClick={() => onCloseForecast?.()} style={{ padding: "7px 12px", borderRadius: "6px", border: "1px solid #cbd5e1", background: "#f8fafc", fontSize: "var(--pma-text-sm, 12.5px)", fontWeight: 600, color: "#475569", cursor: "pointer" }}>
                     Cancel
                   </button>
-                  <button type="submit" disabled={savingForecast} style={{ padding: "7px 14px", borderRadius: "6px", border: "none", background: "#0047AB", color: "#fff", fontSize: "12.5px", fontWeight: 600, cursor: savingForecast ? "default" : "pointer", display: "inline-flex", alignItems: "center", gap: "6px" }}>
+                  <button type="submit" disabled={savingForecast} style={{ padding: "7px 14px", borderRadius: "6px", border: "none", background: "#0047AB", color: "#fff", fontSize: "var(--pma-text-sm, 12.5px)", fontWeight: 600, cursor: savingForecast ? "default" : "pointer", display: "inline-flex", alignItems: "center", gap: "6px" }}>
                     {savingForecast ? <><Spinner size={12} color="#fff" /> Saving...</> : "Save forecast"}
                   </button>
                 </div>
@@ -1206,20 +1206,20 @@ export default function SalariesPayrollModals({
             <div onClick={(e) => e.stopPropagation()} style={{ background: "#ffffff", borderRadius: "10px", boxShadow: "0 20px 40px rgba(0, 0, 0, 0.22)", width: "100%", maxWidth: "520px", overflow: "hidden", border: "1px solid #cbd5e1" }}>
               <div style={{ padding: "14px 20px", background: "#0047AB", color: "#ffffff", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
                 <div>
-                  <h3 style={{ margin: 0, fontSize: "16px", fontWeight: 700 }}>Copy salary data to another month</h3>
-                  <div style={{ fontSize: "12px", color: "#dbeafe", marginTop: "2px" }}>
+                  <h3 style={{ margin: 0, fontSize: "var(--pma-text-lg, 16px)", fontWeight: 700 }}>Copy salary data to another month</h3>
+                  <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#dbeafe", marginTop: "2px" }}>
                     Copies Gross salary, NICs, pensions, student loan, and PAYE actuals across all matching staff.
                   </div>
                 </div>
-                <button type="button" disabled={copyingMonth} onClick={() => onCloseCopyMonth?.()} style={{ background: "none", border: "none", color: "#ffffff", fontSize: "18px", cursor: "pointer" }}>
+                <button type="button" disabled={copyingMonth} onClick={() => onCloseCopyMonth?.()} style={{ background: "none", border: "none", color: "#ffffff", fontSize: "var(--pma-text-xl, 18px)", cursor: "pointer" }}>
                   ✕
                 </button>
               </div>
 
-              <div style={{ padding: "18px 20px", display: "flex", flexDirection: "column", gap: "14px", fontSize: "13px" }}>
+              <div style={{ padding: "18px 20px", display: "flex", flexDirection: "column", gap: "14px", fontSize: "var(--pma-text-base, 13px)" }}>
                 <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "12px" }}>
                   <div>
-                    <label style={{ display: "block", fontSize: "12px", fontWeight: 600, color: "#334155", marginBottom: "5px" }}>Copy from month</label>
+                    <label style={{ display: "block", fontSize: "var(--pma-text-sm, 12px)", fontWeight: 600, color: "#334155", marginBottom: "5px" }}>Copy from month</label>
                     <select
                       value={copyDraft.sourceMonthKey}
                       onChange={(e) => {
@@ -1227,7 +1227,7 @@ export default function SalariesPayrollModals({
                         setCopyDraft((prev) => (prev ? { ...prev, sourceMonthKey: e.target.value } : prev));
                       }}
                       disabled={copyingMonth}
-                      style={{ width: "100%", padding: "7px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "13px", background: "#fff" }}
+                      style={{ width: "100%", padding: "7px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-input, 13px)", background: "#fff" }}
                     >
                       {selectableMonths.map((m) => {
                         const cnt = (m.employeeAmounts || []).filter((ea) => ea.isActual).length;
@@ -1236,7 +1236,7 @@ export default function SalariesPayrollModals({
                     </select>
                   </div>
                   <div>
-                    <label style={{ display: "block", fontSize: "12px", fontWeight: 600, color: "#334155", marginBottom: "5px" }}>Paste onto month</label>
+                    <label style={{ display: "block", fontSize: "var(--pma-text-sm, 12px)", fontWeight: 600, color: "#334155", marginBottom: "5px" }}>Paste onto month</label>
                     <select
                       value={copyDraft.targetMonthKey}
                       onChange={(e) => {
@@ -1244,7 +1244,7 @@ export default function SalariesPayrollModals({
                         setCopyDraft((prev) => (prev ? { ...prev, targetMonthKey: e.target.value } : prev));
                       }}
                       disabled={copyingMonth}
-                      style={{ width: "100%", padding: "7px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "13px", background: "#fff" }}
+                      style={{ width: "100%", padding: "7px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-input, 13px)", background: "#fff" }}
                     >
                       {selectableMonths.map((m) => {
                         const cnt = (m.employeeAmounts || []).filter((ea) => ea.isActual).length;
@@ -1254,13 +1254,13 @@ export default function SalariesPayrollModals({
                   </div>
                 </div>
 
-                <div style={{ padding: "10px 12px", borderRadius: "8px", background: "#f8fafc", border: "1px solid #e2e8f0", color: "#334155", fontSize: "12.5px" }}>
+                <div style={{ padding: "10px 12px", borderRadius: "8px", background: "#f8fafc", border: "1px solid #e2e8f0", color: "#334155", fontSize: "var(--pma-text-sm, 12.5px)" }}>
                   {srcActuals.length === 0 ? (
                     <span style={{ color: "#b91c1c", fontWeight: 600 }}>No actual salary entries found in {srcObj?.label || "source month"}. Choose a month with entered actuals.</span>
                   ) : (
                     <>
                       <div>Ready to copy actual figures for <strong>{srcActuals.length}</strong> employee{srcActuals.length === 1 ? "" : "s"} from <strong>{srcObj?.label}</strong> into <strong>{tgtObj?.label}</strong>.</div>
-                      <div onFocusCapture={(e) => scrollFieldIntoViewOnMobile(e.target, e.currentTarget)} style={{ marginTop: "6px", fontSize: "11.5px", color: "#64748b", maxHeight: "70px", overflowY: "auto" }}>
+                      <div onFocusCapture={(e) => scrollFieldIntoViewOnMobile(e.target, e.currentTarget)} style={{ marginTop: "6px", fontSize: "var(--pma-text-xs, 11.5px)", color: "#64748b", maxHeight: "70px", overflowY: "auto" }}>
                         Staff: {srcActuals.map((ea) => ea.name).filter(Boolean).join(", ")}
                       </div>
                     </>
@@ -1268,40 +1268,40 @@ export default function SalariesPayrollModals({
                 </div>
 
                 {tgtActuals.length > 0 && copyDraft.sourceMonthKey !== copyDraft.targetMonthKey && (
-                  <div style={{ padding: "9px 12px", borderRadius: "6px", background: "#fffbeb", border: "1px solid #fde68a", color: "#92400e", fontSize: "12px" }}>
+                  <div style={{ padding: "9px 12px", borderRadius: "6px", background: "#fffbeb", border: "1px solid #fde68a", color: "#92400e", fontSize: "var(--pma-text-sm, 12px)" }}>
                     <strong>{tgtObj?.label}</strong> already has actual figures for {tgtActuals.length} employee{tgtActuals.length === 1 ? "" : "s"}. Matching employees will be overwritten.
                   </div>
                 )}
 
                 {isTargetFuture && (
-                  <div style={{ padding: "9px 12px", borderRadius: "6px", background: "#eff6ff", border: "1px solid #bfdbfe", color: "#1e40af", fontSize: "12px" }}>
+                  <div style={{ padding: "9px 12px", borderRadius: "6px", background: "#eff6ff", border: "1px solid #bfdbfe", color: "#1e40af", fontSize: "var(--pma-text-sm, 12px)" }}>
                     <strong>{tgtObj?.label}</strong> is a future forecast month. Copying actuals here will override its forecast until cleared.
                   </div>
                 )}
 
                 {targetOnlyActuals.length > 0 && (
-                  <label style={{ display: "flex", alignItems: "flex-start", gap: "8px", fontSize: "12.5px", color: "#334155", cursor: "pointer" }}>
+                  <label style={{ display: "flex", alignItems: "flex-start", gap: "8px", fontSize: "var(--pma-text-sm, 12.5px)", color: "#334155", cursor: "pointer" }}>
                     <input type="checkbox" checked={Boolean(copyDraft.clearTargetOnlyEmployees)} onChange={(e) => setCopyDraft((prev) => (prev ? { ...prev, clearTargetOnlyEmployees: e.target.checked } : prev))} style={{ marginTop: "2px" }} />
                     <span>Clear existing actuals for {targetOnlyActuals.length} employee{targetOnlyActuals.length === 1 ? "" : "s"} only present in {tgtObj?.label} ({targetOnlyActuals.map((e) => e.name).join(", ")})</span>
                   </label>
                 )}
 
                 {copyError && (
-                  <div style={{ padding: "8px 10px", background: "#fef2f2", border: "1px solid #fecaca", color: "#b91c1c", borderRadius: "6px", fontSize: "12px" }}>
+                  <div style={{ padding: "8px 10px", background: "#fef2f2", border: "1px solid #fecaca", color: "#b91c1c", borderRadius: "6px", fontSize: "var(--pma-text-sm, 12px)" }}>
                     {copyError}
                   </div>
                 )}
               </div>
 
               <div style={{ padding: "12px 20px", borderTop: "1px solid #e2e8f0", background: "#f8fafc", display: "flex", justifyContent: "flex-end", gap: "10px" }}>
-                <button type="button" disabled={copyingMonth} onClick={() => onCloseCopyMonth?.()} style={{ padding: "7px 14px", borderRadius: "6px", border: "1px solid #cbd5e1", background: "#ffffff", color: "#475569", fontSize: "12.5px", fontWeight: 600, cursor: "pointer" }}>
+                <button type="button" disabled={copyingMonth} onClick={() => onCloseCopyMonth?.()} style={{ padding: "7px 14px", borderRadius: "6px", border: "1px solid #cbd5e1", background: "#ffffff", color: "#475569", fontSize: "var(--pma-text-sm, 12.5px)", fontWeight: 600, cursor: "pointer" }}>
                   Cancel
                 </button>
                 <button
                   type="button"
                   disabled={!canSubmit}
                   onClick={() => handleCopyMonthSubmit(false)}
-                  style={{ padding: "7px 16px", borderRadius: "6px", border: "none", background: canSubmit ? "#0047AB" : "#94a3b8", color: "#ffffff", fontSize: "12.5px", fontWeight: 600, cursor: canSubmit ? "pointer" : "not-allowed", display: "inline-flex", alignItems: "center", gap: "6px" }}
+                  style={{ padding: "7px 16px", borderRadius: "6px", border: "none", background: canSubmit ? "#0047AB" : "#94a3b8", color: "#ffffff", fontSize: "var(--pma-text-sm, 12.5px)", fontWeight: 600, cursor: canSubmit ? "pointer" : "not-allowed", display: "inline-flex", alignItems: "center", gap: "6px" }}
                 >
                   {copyingMonth && <Spinner size={13} color="#ffffff" />}
                   <span>Copy {srcActuals.length} {srcActuals.length === 1 ? "employee" : "employees"} to {tgtObj?.label || "target"}</span>
@@ -1338,10 +1338,10 @@ export default function SalariesPayrollModals({
             >
               <div style={{ padding: "14px 18px", background: "#f8fafc", borderBottom: "1px solid #e2e8f0", display: "flex", justifyContent: "space-between", alignItems: "center", gap: "12px" }}>
                 <div>
-                  <h3 style={{ margin: 0, fontSize: "16px", fontWeight: 700, color: "#0f172a" }}>
+                  <h3 style={{ margin: 0, fontSize: "var(--pma-text-lg, 16px)", fontWeight: 700, color: "#0f172a" }}>
                     Payroll &amp; bank outflow summary — {m.label}
                   </h3>
-                  <div style={{ fontSize: "12px", color: "#64748b", marginTop: 2 }}>
+                  <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748b", marginTop: 2 }}>
                     {m.isActualMonth ? "Actual payroll month" : "Forecast month"}
                   </div>
                 </div>
@@ -1354,7 +1354,7 @@ export default function SalariesPayrollModals({
                           onCloseMonthSummary?.();
                           onOpenActualsFromSummary?.(m);
                         }}
-                        style={{ padding: "5px 10px", borderRadius: "6px", border: "1px solid #0047AB", background: "#0047AB", color: "#ffffff", fontSize: "12px", fontWeight: 600, cursor: "pointer" }}
+                        style={{ padding: "5px 10px", borderRadius: "6px", border: "1px solid #0047AB", background: "#0047AB", color: "#ffffff", fontSize: "var(--pma-text-sm, 12px)", fontWeight: 600, cursor: "pointer" }}
                       >
                         Edit actuals
                       </button>
@@ -1364,13 +1364,13 @@ export default function SalariesPayrollModals({
                           onCloseMonthSummary?.();
                           onOpenCopyMonthFromSummary?.();
                         }}
-                        style={{ padding: "5px 10px", borderRadius: "6px", border: "1px solid #cbd5e1", background: "#ffffff", color: "#1e293b", fontSize: "12px", fontWeight: 600, cursor: "pointer" }}
+                        style={{ padding: "5px 10px", borderRadius: "6px", border: "1px solid #cbd5e1", background: "#ffffff", color: "#1e293b", fontSize: "var(--pma-text-sm, 12px)", fontWeight: 600, cursor: "pointer" }}
                       >
                         Copy month
                       </button>
                     </>
                   )}
-                  <button type="button" onClick={() => onCloseMonthSummary?.()} aria-label="Close" style={{ background: "none", border: "none", color: "#64748b", fontSize: "18px", cursor: "pointer" }}>
+                  <button type="button" onClick={() => onCloseMonthSummary?.()} aria-label="Close" style={{ background: "none", border: "none", color: "#64748b", fontSize: "var(--pma-text-xl, 18px)", cursor: "pointer" }}>
                     ×
                   </button>
                 </div>
@@ -1378,20 +1378,20 @@ export default function SalariesPayrollModals({
 
               <div style={{ padding: "16px 18px", display: "flex", flexDirection: "column", gap: "12px" }}>
                 {summaryError && (
-                  <div style={{ padding: "8px 10px", background: "#fef2f2", border: "1px solid #fecaca", color: "#b91c1c", borderRadius: "6px", fontSize: "12px" }}>
+                  <div style={{ padding: "8px 10px", background: "#fef2f2", border: "1px solid #fecaca", color: "#b91c1c", borderRadius: "6px", fontSize: "var(--pma-text-sm, 12px)" }}>
                     {summaryError}
                   </div>
                 )}
 
                 <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(195px, 1fr))", gap: "10px" }}>
                   <div style={{ background: "#f8fafc", padding: "9px 12px", borderRadius: "6px", border: "1px solid #e2e8f0" }}>
-                    <div style={{ fontSize: "11px", color: "#64748b" }}>Total cost (before Employment Allowance)</div>
-                    <div style={{ fontSize: "14px", fontWeight: 700, color: "#0f172a" }}>{sum.totalCostBeforeEA}</div>
+                    <div style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b" }}>Total cost (before Employment Allowance)</div>
+                    <div style={{ fontSize: "var(--pma-text-md, 14px)", fontWeight: 700, color: "#0f172a" }}>{sum.totalCostBeforeEA}</div>
                   </div>
 
                   <div style={{ background: "#f8fafc", padding: "9px 12px", borderRadius: "6px", border: "1px solid #e2e8f0" }}>
                     <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "6px" }}>
-                      <span style={{ fontSize: "11px", color: "#64748b" }}>Employment Allowance b/f</span>
+                      <span style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b" }}>Employment Allowance b/f</span>
                       {canManagePayroll && eaConfig?.eligible && !eaOpeningEditorOpen && (
                         <button
                           type="button"
@@ -1403,26 +1403,26 @@ export default function SalariesPayrollModals({
                             );
                             setEaOpeningEditorOpen(true);
                           }}
-                          style={{ fontSize: "11px", fontWeight: 600, color: "#2563eb", background: "none", border: "none", padding: 0, cursor: "pointer" }}
+                          style={{ fontSize: "var(--pma-text-xs, 11px)", fontWeight: 600, color: "#2563eb", background: "none", border: "none", padding: 0, cursor: "pointer" }}
                         >
                           Opening
                         </button>
                       )}
                     </div>
-                    <div style={{ fontSize: "14px", fontWeight: 600, color: "#334155" }}>{sum.employmentAllowanceBf}</div>
+                    <div style={{ fontSize: "var(--pma-text-md, 14px)", fontWeight: 600, color: "#334155" }}>{sum.employmentAllowanceBf}</div>
                     {canManagePayroll && eaOpeningEditorOpen && (
                       <div style={{ marginTop: "6px", display: "flex", alignItems: "center", gap: "4px", flexWrap: "wrap" }}>
-                        <input type="number" step="0.01" min="0" value={eaOpeningInput} onChange={(e) => setEaOpeningInput(e.target.value)} style={{ width: "80px", padding: "3px 5px", border: "1px solid #cbd5e1", borderRadius: "4px", fontSize: "12px" }} />
-                        <button type="button" disabled={eaSaving} onClick={() => submitEaOpeningBalance({ clear: false })} style={{ padding: "3px 7px", fontSize: "11px", fontWeight: 600, background: "#2563eb", color: "#fff", border: "none", borderRadius: "4px", cursor: "pointer" }}>Save</button>
-                        <button type="button" disabled={eaSaving} onClick={() => submitEaOpeningBalance({ clear: true })} style={{ padding: "3px 6px", fontSize: "11px", color: "#475569", background: "#fff", border: "1px solid #cbd5e1", borderRadius: "4px", cursor: "pointer" }}>Clear</button>
-                        <button type="button" onClick={() => setEaOpeningEditorOpen(false)} style={{ padding: "3px 5px", fontSize: "11px", color: "#64748b", background: "none", border: "none", cursor: "pointer" }}>Cancel</button>
+                        <input type="number" step="0.01" min="0" value={eaOpeningInput} onChange={(e) => setEaOpeningInput(e.target.value)} style={{ width: "80px", padding: "3px 5px", border: "1px solid #cbd5e1", borderRadius: "4px", fontSize: "var(--pma-text-sm, 12px)" }} />
+                        <button type="button" disabled={eaSaving} onClick={() => submitEaOpeningBalance({ clear: false })} style={{ padding: "3px 7px", fontSize: "var(--pma-text-xs, 11px)", fontWeight: 600, background: "#2563eb", color: "#fff", border: "none", borderRadius: "4px", cursor: "pointer" }}>Save</button>
+                        <button type="button" disabled={eaSaving} onClick={() => submitEaOpeningBalance({ clear: true })} style={{ padding: "3px 6px", fontSize: "var(--pma-text-xs, 11px)", color: "#475569", background: "#fff", border: "1px solid #cbd5e1", borderRadius: "4px", cursor: "pointer" }}>Clear</button>
+                        <button type="button" onClick={() => setEaOpeningEditorOpen(false)} style={{ padding: "3px 5px", fontSize: "var(--pma-text-xs, 11px)", color: "#64748b", background: "none", border: "none", cursor: "pointer" }}>Cancel</button>
                       </div>
                     )}
                   </div>
 
                   <div style={{ background: "#f8fafc", padding: "9px 12px", borderRadius: "6px", border: "1px solid #e2e8f0" }}>
                     <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "6px" }}>
-                      <span style={{ fontSize: "11px", color: "#64748b" }}>
+                      <span style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b" }}>
                         Employment Allowance usage ({m.eaActualMeta?.isActual ? "Actual" : "Modelled"})
                       </span>
                       {canManagePayroll && m.isoMonth && !eaEditorOpen && (
@@ -1433,21 +1433,21 @@ export default function SalariesPayrollModals({
                             setEaInput(Number.isFinite(seed) ? seed.toFixed(2) : "0.00");
                             setEaEditorOpen(true);
                           }}
-                          style={{ fontSize: "11px", fontWeight: 600, color: "#2563eb", background: "none", border: "none", padding: 0, cursor: "pointer" }}
+                          style={{ fontSize: "var(--pma-text-xs, 11px)", fontWeight: 600, color: "#2563eb", background: "none", border: "none", padding: 0, cursor: "pointer" }}
                         >
                           Edit
                         </button>
                       )}
                     </div>
-                    <div style={{ fontSize: "14px", fontWeight: 600, color: "#166534" }}>{sum.employmentAllowanceUsage}</div>
+                    <div style={{ fontSize: "var(--pma-text-md, 14px)", fontWeight: 600, color: "#166534" }}>{sum.employmentAllowanceUsage}</div>
                     {canManagePayroll && eaEditorOpen && (
                       <div style={{ marginTop: "6px", display: "flex", alignItems: "center", gap: "4px", flexWrap: "wrap" }}>
-                        <input type="number" step="0.01" min="0" value={eaInput} onChange={(e) => setEaInput(e.target.value)} style={{ width: "80px", padding: "3px 5px", border: "1px solid #cbd5e1", borderRadius: "4px", fontSize: "12px" }} />
-                        <button type="button" disabled={eaSaving} onClick={() => submitEaActual({ clear: false })} style={{ padding: "3px 7px", fontSize: "11px", fontWeight: 600, background: "#2563eb", color: "#fff", border: "none", borderRadius: "4px", cursor: "pointer" }}>Save</button>
+                        <input type="number" step="0.01" min="0" value={eaInput} onChange={(e) => setEaInput(e.target.value)} style={{ width: "80px", padding: "3px 5px", border: "1px solid #cbd5e1", borderRadius: "4px", fontSize: "var(--pma-text-sm, 12px)" }} />
+                        <button type="button" disabled={eaSaving} onClick={() => submitEaActual({ clear: false })} style={{ padding: "3px 7px", fontSize: "var(--pma-text-xs, 11px)", fontWeight: 600, background: "#2563eb", color: "#fff", border: "none", borderRadius: "4px", cursor: "pointer" }}>Save</button>
                         {m.eaActualMeta?.isActual && (
-                          <button type="button" disabled={eaSaving} onClick={() => submitEaActual({ clear: true })} style={{ padding: "3px 6px", fontSize: "11px", color: "#475569", background: "#fff", border: "1px solid #cbd5e1", borderRadius: "4px", cursor: "pointer" }}>Revert to modelled</button>
+                          <button type="button" disabled={eaSaving} onClick={() => submitEaActual({ clear: true })} style={{ padding: "3px 6px", fontSize: "var(--pma-text-xs, 11px)", color: "#475569", background: "#fff", border: "1px solid #cbd5e1", borderRadius: "4px", cursor: "pointer" }}>Revert to modelled</button>
                         )}
-                        <button type="button" onClick={() => setEaEditorOpen(false)} style={{ padding: "3px 5px", fontSize: "11px", color: "#64748b", background: "none", border: "none", cursor: "pointer" }}>Cancel</button>
+                        <button type="button" onClick={() => setEaEditorOpen(false)} style={{ padding: "3px 5px", fontSize: "var(--pma-text-xs, 11px)", color: "#64748b", background: "none", border: "none", cursor: "pointer" }}>Cancel</button>
                       </div>
                     )}
                   </div>
@@ -1455,7 +1455,7 @@ export default function SalariesPayrollModals({
                   {(parseSalaryNum(sum.statutoryRecovery) > 0.005 || m.statutoryRecoveryMeta?.isActual || (salariesData?.temporaryAdjustmentsActiveCount || 0) > 0) && (
                     <div style={{ background: "#f8fafc", padding: "9px 12px", borderRadius: "6px", border: "1px solid #e2e8f0" }}>
                       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "6px" }}>
-                        <span style={{ fontSize: "11px", color: "#64748b" }}>
+                        <span style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b" }}>
                           Statutory pay recovery ({m.statutoryRecoveryMeta?.isActual ? "Actual" : "Modelled"})
                         </span>
                         {canManagePayroll && m.isoMonth && !statRecovEditorOpen && (
@@ -1466,75 +1466,75 @@ export default function SalariesPayrollModals({
                               setStatRecovInput(Number.isFinite(seed) ? seed.toFixed(2) : "0.00");
                               setStatRecovEditorOpen(true);
                             }}
-                            style={{ fontSize: "11px", fontWeight: 600, color: "#2563eb", background: "none", border: "none", padding: 0, cursor: "pointer" }}
+                            style={{ fontSize: "var(--pma-text-xs, 11px)", fontWeight: 600, color: "#2563eb", background: "none", border: "none", padding: 0, cursor: "pointer" }}
                           >
                             Edit
                           </button>
                         )}
                       </div>
-                      <div style={{ fontSize: "14px", fontWeight: 600, color: "#0f766e" }}>{sum.statutoryRecovery || formatSignedCurrency(0, currencySymbol)}</div>
+                      <div style={{ fontSize: "var(--pma-text-md, 14px)", fontWeight: 600, color: "#0f766e" }}>{sum.statutoryRecovery || formatSignedCurrency(0, currencySymbol)}</div>
                       {canManagePayroll && statRecovEditorOpen && (
                         <div style={{ marginTop: "6px", display: "flex", alignItems: "center", gap: "4px", flexWrap: "wrap" }}>
-                          <input type="number" step="0.01" min="0" value={statRecovInput} onChange={(e) => setStatRecovInput(e.target.value)} style={{ width: "80px", padding: "3px 5px", border: "1px solid #cbd5e1", borderRadius: "4px", fontSize: "12px" }} />
-                          <button type="button" disabled={statRecovSaving} onClick={() => submitStatRecovActual({ clear: false })} style={{ padding: "3px 7px", fontSize: "11px", fontWeight: 600, background: "#2563eb", color: "#fff", border: "none", borderRadius: "4px", cursor: "pointer" }}>Save</button>
+                          <input type="number" step="0.01" min="0" value={statRecovInput} onChange={(e) => setStatRecovInput(e.target.value)} style={{ width: "80px", padding: "3px 5px", border: "1px solid #cbd5e1", borderRadius: "4px", fontSize: "var(--pma-text-sm, 12px)" }} />
+                          <button type="button" disabled={statRecovSaving} onClick={() => submitStatRecovActual({ clear: false })} style={{ padding: "3px 7px", fontSize: "var(--pma-text-xs, 11px)", fontWeight: 600, background: "#2563eb", color: "#fff", border: "none", borderRadius: "4px", cursor: "pointer" }}>Save</button>
                           {m.statutoryRecoveryMeta?.isActual && (
-                            <button type="button" disabled={statRecovSaving} onClick={() => submitStatRecovActual({ clear: true })} style={{ padding: "3px 6px", fontSize: "11px", color: "#475569", background: "#fff", border: "1px solid #cbd5e1", borderRadius: "4px", cursor: "pointer" }}>Revert to modelled</button>
+                            <button type="button" disabled={statRecovSaving} onClick={() => submitStatRecovActual({ clear: true })} style={{ padding: "3px 6px", fontSize: "var(--pma-text-xs, 11px)", color: "#475569", background: "#fff", border: "1px solid #cbd5e1", borderRadius: "4px", cursor: "pointer" }}>Revert to modelled</button>
                           )}
-                          <button type="button" onClick={() => setStatRecovEditorOpen(false)} style={{ padding: "3px 5px", fontSize: "11px", color: "#64748b", background: "none", border: "none", cursor: "pointer" }}>Cancel</button>
+                          <button type="button" onClick={() => setStatRecovEditorOpen(false)} style={{ padding: "3px 5px", fontSize: "var(--pma-text-xs, 11px)", color: "#64748b", background: "none", border: "none", cursor: "pointer" }}>Cancel</button>
                         </div>
                       )}
                     </div>
                   )}
 
                   <div style={{ background: "#f8fafc", padding: "9px 12px", borderRadius: "6px", border: "1px solid #e2e8f0" }}>
-                    <div style={{ fontSize: "11px", color: "#64748b" }}>Adjusted Er NICs for month</div>
-                    <div style={{ fontSize: "14px", fontWeight: 600, color: "#334155" }}>{sum.adjustedErNic}</div>
+                    <div style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b" }}>Adjusted Er NICs for month</div>
+                    <div style={{ fontSize: "var(--pma-text-md, 14px)", fontWeight: 600, color: "#334155" }}>{sum.adjustedErNic}</div>
                   </div>
                   <div style={{ background: "#f8fafc", padding: "9px 12px", borderRadius: "6px", border: "1px solid #e2e8f0" }}>
-                    <div style={{ fontSize: "11px", color: "#64748b" }}>Delivery staff cost (post-EA)</div>
-                    <div style={{ fontSize: "14px", fontWeight: 700, color: "#166534" }}>{sum.totalDeliveryStaffCostPostEA}</div>
+                    <div style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b" }}>Delivery staff cost (post-EA)</div>
+                    <div style={{ fontSize: "var(--pma-text-md, 14px)", fontWeight: 700, color: "#166534" }}>{sum.totalDeliveryStaffCostPostEA}</div>
                   </div>
                   <div style={{ background: "#f8fafc", padding: "9px 12px", borderRadius: "6px", border: "1px solid #e2e8f0" }}>
-                    <div style={{ fontSize: "11px", color: "#64748b" }}>Non-delivery staff cost (post-EA)</div>
-                    <div style={{ fontSize: "14px", fontWeight: 600, color: "#475569" }}>{sum.totalNonDeliveryStaffCostPostEA}</div>
+                    <div style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b" }}>Non-delivery staff cost (post-EA)</div>
+                    <div style={{ fontSize: "var(--pma-text-md, 14px)", fontWeight: 600, color: "#475569" }}>{sum.totalNonDeliveryStaffCostPostEA}</div>
                   </div>
                   <div style={{ background: "#eff6ff", padding: "9px 12px", borderRadius: "6px", border: "1px solid #bfdbfe" }}>
-                    <div style={{ fontSize: "11px", color: "#1e40af" }}>Total due to HMRC for month</div>
-                    <div style={{ fontSize: "14px", fontWeight: 700, color: "#1d4ed8" }}>{sum.totalDueHmrc}</div>
+                    <div style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#1e40af" }}>Total due to HMRC for month</div>
+                    <div style={{ fontSize: "var(--pma-text-md, 14px)", fontWeight: 700, color: "#1d4ed8" }}>{sum.totalDueHmrc}</div>
                   </div>
                   <div style={{ background: "#fdf4ff", padding: "9px 12px", borderRadius: "6px", border: "1px solid #f0abfc" }}>
-                    <div style={{ fontSize: "11px", color: "#86198f" }}>Bank outflow: payroll</div>
-                    <div style={{ fontSize: "14px", fontWeight: 700, color: "#a21caf" }}>{sum.totalLeavingBankPayroll}</div>
+                    <div style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#86198f" }}>Bank outflow: payroll</div>
+                    <div style={{ fontSize: "var(--pma-text-md, 14px)", fontWeight: 700, color: "#a21caf" }}>{sum.totalLeavingBankPayroll}</div>
                   </div>
                   <div style={{ background: "#f8fafc", padding: "9px 12px", borderRadius: "6px", border: "1px solid #e2e8f0" }}>
-                    <div style={{ fontSize: "11px", color: "#64748b" }}>Bank outflow: HMRC (prev period)</div>
-                    <div style={{ fontSize: "14px", fontWeight: 600, color: "#334155" }}>{sum.totalLeavingBankHmrc}</div>
+                    <div style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b" }}>Bank outflow: HMRC (prev period)</div>
+                    <div style={{ fontSize: "var(--pma-text-md, 14px)", fontWeight: 600, color: "#334155" }}>{sum.totalLeavingBankHmrc}</div>
                   </div>
                   <div style={{ background: "#f8fafc", padding: "9px 12px", borderRadius: "6px", border: "1px solid #e2e8f0" }}>
-                    <div style={{ fontSize: "11px", color: "#64748b" }}>Bank outflow: pension</div>
-                    <div style={{ fontSize: "14px", fontWeight: 600, color: "#334155" }}>{sum.totalLeavingBankPension}</div>
+                    <div style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b" }}>Bank outflow: pension</div>
+                    <div style={{ fontSize: "var(--pma-text-md, 14px)", fontWeight: 600, color: "#334155" }}>{sum.totalLeavingBankPension}</div>
                   </div>
                   <div style={{ background: "#f0fdf4", padding: "9px 12px", borderRadius: "6px", border: "1px solid #bbf7d0" }}>
-                    <div style={{ fontSize: "11px", color: "#166534", fontWeight: 600 }}>Total leaving bank account this month</div>
-                    <div style={{ fontSize: "15px", fontWeight: 800, color: "#15803d" }}>{sum.totalLeavingBankMonth}</div>
+                    <div style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#166534", fontWeight: 600 }}>Total leaving bank account this month</div>
+                    <div style={{ fontSize: "var(--pma-text-lg, 15px)", fontWeight: 800, color: "#15803d" }}>{sum.totalLeavingBankMonth}</div>
                   </div>
                 </div>
 
                 {showPsPanel && (
                   <div style={{ background: (monthPs?.releasedInMonth || 0) > 0 ? "#f0fdf4" : "#eef2ff", border: `1px solid ${(monthPs?.releasedInMonth || 0) > 0 ? "#bbf7d0" : "#c7d2fe"}`, borderRadius: "8px", padding: "11px 14px", display: "flex", flexDirection: "column", gap: "8px" }}>
                     <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: "8px" }}>
-                      <span style={{ fontSize: "12.5px", fontWeight: 700, color: "#0f172a" }}>Profit share accrual release</span>
+                      <span style={{ fontSize: "var(--pma-text-sm, 12.5px)", fontWeight: 700, color: "#0f172a" }}>Profit share accrual release</span>
                       {monthPs?.sourceFyLabel && (monthPs?.priorFyAccruedTotal || 0) > 0 && (
-                        <span style={{ fontSize: "11.5px", color: "#334155" }}>
+                        <span style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#334155" }}>
                           {monthPs.sourceFyLabel} accrued: <strong>{formatSignedCurrency(monthPs.priorFyAccruedTotal, currencySymbol)}</strong>
                         </span>
                       )}
                     </div>
-                    <div style={{ fontSize: "11.5px", color: "#475569" }}>
+                    <div style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#475569" }}>
                       Released in {m.label}: <strong>{formatSignedCurrency(monthPs?.releasedInMonth || 0, currencySymbol)}</strong>
                     </div>
                     {(monthPs?.releasedInMonth || 0) > 0 && (
-                      <div style={{ fontSize: "11.5px", color: "#166534" }}>
+                      <div style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#166534" }}>
                         Net staff cost (after profit share release):{" "}
                         <strong>
                           {formatSignedCurrency(
@@ -1548,12 +1548,12 @@ export default function SalariesPayrollModals({
                     )}
                     {canManagePayroll && (
                       <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-                        <input type="number" step="0.01" min="0" value={psInput} onChange={(e) => setPsInput(e.target.value)} style={{ width: "120px", padding: "5px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "12px", fontWeight: 600 }} placeholder="0.00" />
-                        <button type="button" disabled={psSaving} onClick={() => submitPsRelease({ clear: false })} style={{ padding: "5px 12px", background: "#2563eb", color: "#fff", border: "none", borderRadius: "6px", fontSize: "12px", fontWeight: 600, cursor: psSaving ? "wait" : "pointer" }}>
+                        <input type="number" step="0.01" min="0" value={psInput} onChange={(e) => setPsInput(e.target.value)} style={{ width: "120px", padding: "5px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-sm, 12px)", fontWeight: 600 }} placeholder="0.00" />
+                        <button type="button" disabled={psSaving} onClick={() => submitPsRelease({ clear: false })} style={{ padding: "5px 12px", background: "#2563eb", color: "#fff", border: "none", borderRadius: "6px", fontSize: "var(--pma-text-sm, 12px)", fontWeight: 600, cursor: psSaving ? "wait" : "pointer" }}>
                           {psSaving ? "Saving..." : (monthPs?.releasedInMonth || 0) > 0 ? "Update release" : "Save release"}
                         </button>
                         {(monthPs?.releasedInMonth || 0) > 0 && (
-                          <button type="button" disabled={psSaving} onClick={() => submitPsRelease({ clear: true })} style={{ padding: "5px 10px", background: "#fff", color: "#b91c1c", border: "1px solid #fca5a5", borderRadius: "6px", fontSize: "12px", fontWeight: 600, cursor: psSaving ? "wait" : "pointer" }}>
+                          <button type="button" disabled={psSaving} onClick={() => submitPsRelease({ clear: true })} style={{ padding: "5px 10px", background: "#fff", color: "#b91c1c", border: "1px solid #fca5a5", borderRadius: "6px", fontSize: "var(--pma-text-sm, 12px)", fontWeight: 600, cursor: psSaving ? "wait" : "pointer" }}>
                             Clear
                           </button>
                         )}

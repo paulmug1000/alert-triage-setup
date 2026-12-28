@@ -293,27 +293,27 @@ export default function UnevenSplitModal({ editSplit, client, tabName, allowEnab
       onClick={e => { if (e.target === e.currentTarget) onClose(); }}>
       <div style={{ background: "#fff", borderRadius: "12px", padding: "24px", width: "min(92vw, 600px)", boxShadow: "0 20px 60px rgba(0,0,0,0.3)" }}>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "16px" }}>
-          <h3 style={{ margin: 0, fontSize: "16px", fontWeight: "700" }}>Uneven revenue split</h3>
+          <h3 style={{ margin: 0, fontSize: "var(--pma-text-lg, 16px)", fontWeight: "700" }}>Uneven revenue split</h3>
           <button onClick={onClose} style={{ background: "none", border: "none", fontSize: "22px", cursor: "pointer", color: "#999" }}>×</button>
         </div>
 
-        <div style={{ marginBottom: "16px", fontSize: "13px", color: "#555" }}>
+        <div style={{ marginBottom: "16px", fontSize: "var(--pma-text-base, 13px)", color: "#555" }}>
           <strong>Job:</strong> {jobRow.jobName} <br />
           <strong>Revenue:</strong> £{totalRev.toFixed(2)} | <strong>Dates:</strong> {formatToSheet(jobRow.startDate) || "?"} to {formatJobEndDateDisplay(formatToSheet(jobRow.endDate), "?")}
           {jobRow.hasDraftDates && (
-            <span style={{ marginLeft: "8px", fontSize: "11px", color: "#b45309", background: "#fef3c7", border: "1px solid #fde68a", padding: "2px 7px", borderRadius: "4px", fontWeight: "600" }}>
+            <span style={{ marginLeft: "8px", fontSize: "var(--pma-text-xs, 11px)", color: "#b45309", background: "#fef3c7", border: "1px solid #fde68a", padding: "2px 7px", borderRadius: "4px", fontWeight: "600" }}>
               Using adjusted dates
             </span>
           )}
         </div>
 
         {!canEnableSplit && (
-          <div style={{ marginBottom: "14px", padding: "10px 12px", background: "#fffbeb", border: "1px solid #fde68a", borderRadius: "6px", fontSize: "12px", color: "#92400e" }}>
+          <div style={{ marginBottom: "14px", padding: "10px 12px", background: "#fffbeb", border: "1px solid #fde68a", borderRadius: "6px", fontSize: "var(--pma-text-sm, 12px)", color: "#92400e" }}>
             Uneven revenue splits are disabled for this client. {isActive ? "Uncheck and save to clear this split." : ""}
           </div>
         )}
 
-        <label style={{ display: "flex", alignItems: "center", gap: "8px", fontWeight: "600", fontSize: "14px", marginBottom: "16px", cursor: (!canEnableSplit && !isActive) ? "not-allowed" : "pointer" }}>
+        <label style={{ display: "flex", alignItems: "center", gap: "8px", fontWeight: "600", fontSize: "var(--pma-text-md, 14px)", marginBottom: "16px", cursor: (!canEnableSplit && !isActive) ? "not-allowed" : "pointer" }}>
           <input
             type="checkbox"
             checked={isActive}
@@ -340,9 +340,9 @@ export default function UnevenSplitModal({ editSplit, client, tabName, allowEnab
         {isActive && (
           <div style={{ padding: "16px", background: "#f8fafc", border: `1px solid ${validationError ? '#ef4444' : '#e2e8f0'}`, borderRadius: "8px" }}>
             {validationError ? (
-              <div style={{ color: "#ef4444", fontSize: "13px", fontWeight: "600", marginBottom: "12px" }}>{validationError}</div>
+              <div style={{ color: "#ef4444", fontSize: "var(--pma-text-base, 13px)", fontWeight: "600", marginBottom: "12px" }}>{validationError}</div>
             ) : (
-              <div style={{ color: "#0f172a", fontSize: "13px", marginBottom: "12px" }}>
+              <div style={{ color: "#0f172a", fontSize: "var(--pma-text-base, 13px)", marginBottom: "12px" }}>
                 Remaining £{remaining.toFixed(2)} auto-distributed across {unlockedCount} unlocked months (£{evenSplit.toFixed(2)}/mo).
               </div>
             )}
@@ -378,21 +378,21 @@ export default function UnevenSplitModal({ editSplit, client, tabName, allowEnab
                 );
               })}
             </div>
-            <div style={{ marginTop: "10px", fontSize: "11px", color: "#64748b", textAlign: "right", fontStyle: "italic" }}>
+            <div style={{ marginTop: "10px", fontSize: "var(--pma-text-xs, 11px)", color: "#64748b", textAlign: "right", fontStyle: "italic" }}>
               Click Locked to unlock, or delete an amount to return that month to automatic allocation.
             </div>
           </div>
         )}
 
         {serverError && (
-          <div style={{ marginTop: "12px", padding: "10px 12px", background: "#fef2f2", border: "1px solid #fecaca", borderRadius: "6px", color: "#b91c1c", fontSize: "13px", fontWeight: "600" }}>
+          <div style={{ marginTop: "12px", padding: "10px 12px", background: "#fef2f2", border: "1px solid #fecaca", borderRadius: "6px", color: "#b91c1c", fontSize: "var(--pma-text-base, 13px)", fontWeight: "600" }}>
             {serverError}
           </div>
         )}
 
         <div style={{ display: "flex", gap: "8px", marginTop: "20px", justifyContent: "flex-end" }}>
-          <button onClick={onClose} disabled={saving} style={{ padding: "8px 16px", background: "#f5f5f5", border: "1px solid #ddd", borderRadius: "6px", cursor: saving ? "not-allowed" : "pointer", fontSize: "13px" }}>Cancel</button>
-          <button onClick={() => handleSave(false)} disabled={saving || (isActive && !!validationError)} style={{ padding: "8px 22px", background: (saving || (isActive && !!validationError)) ? "#ccc" : "#0066cc", color: "#fff", border: "none", borderRadius: "6px", cursor: (saving || (isActive && !!validationError)) ? "not-allowed" : "pointer", fontSize: "13px", fontWeight: "600" }}>
+          <button onClick={onClose} disabled={saving} style={{ padding: "8px 16px", background: "#f5f5f5", border: "1px solid #ddd", borderRadius: "6px", cursor: saving ? "not-allowed" : "pointer", fontSize: "var(--pma-text-base, 13px)" }}>Cancel</button>
+          <button onClick={() => handleSave(false)} disabled={saving || (isActive && !!validationError)} style={{ padding: "8px 22px", background: (saving || (isActive && !!validationError)) ? "#ccc" : "#0066cc", color: "#fff", border: "none", borderRadius: "6px", cursor: (saving || (isActive && !!validationError)) ? "not-allowed" : "pointer", fontSize: "var(--pma-text-base, 13px)", fontWeight: "600" }}>
             {saving ? "Saving..." : "Save changes"}
           </button>
         </div>

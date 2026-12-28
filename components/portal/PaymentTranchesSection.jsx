@@ -379,10 +379,10 @@ export default function PaymentTranchesSection({
         }}
       >
         <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-          <span style={{ fontSize: "12px", fontWeight: 600, color: "#0f172a" }}>{heading}</span>
+          <span style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 600, color: "#0f172a" }}>{heading}</span>
           <span
             style={{
-              fontSize: "11px",
+              fontSize: "var(--pma-text-xs, 11px)",
               fontWeight: 600,
               padding: "2px 8px",
               borderRadius: "999px",
@@ -393,7 +393,7 @@ export default function PaymentTranchesSection({
             {loading ? "Loading..." : summaryText}
           </span>
           {paidNet > 0.01 && (
-            <span style={{ fontSize: "11.5px", color: "#475569" }}>
+            <span style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#475569" }}>
               Paid {fmtMoney(paidNet, currencySymbol)} · Remaining {fmtMoney(ROUND2(effectiveTotalNet - paidNet), currencySymbol)}
             </span>
           )}
@@ -407,7 +407,7 @@ export default function PaymentTranchesSection({
             border: "1px solid #cbd5e1",
             background: "#ffffff",
             color: "#334155",
-            fontSize: "12px",
+            fontSize: "var(--pma-text-sm, 12px)",
             fontWeight: 600,
             cursor: "pointer",
           }}
@@ -417,7 +417,7 @@ export default function PaymentTranchesSection({
       </div>
 
       {!schemaReady && (
-        <div style={{ marginTop: "6px", fontSize: "11.5px", color: "#92400e" }}>
+        <div style={{ marginTop: "6px", fontSize: "var(--pma-text-xs, 11.5px)", color: "#92400e" }}>
           Saving schedules in compatibility mode while database updates finish.
         </div>
       )}
@@ -425,7 +425,7 @@ export default function PaymentTranchesSection({
       {expanded && (
         <div style={{ marginTop: "10px" }}>
           {isFullyPaidParent && (
-            <div style={{ marginBottom: "8px", fontSize: "11.5px", color: "#475569" }}>
+            <div style={{ marginBottom: "8px", fontSize: "var(--pma-text-xs, 11.5px)", color: "#475569" }}>
               Settled in full. Payment schedule is shown read-only.
             </div>
           )}
@@ -443,7 +443,7 @@ export default function PaymentTranchesSection({
                     border: "1px solid #cbd5e1",
                     background: "#ffffff",
                     color: "#0f172a",
-                    fontSize: "11.5px",
+                    fontSize: "var(--pma-text-xs, 11.5px)",
                     fontWeight: 500,
                     cursor: "pointer",
                   }}
@@ -461,7 +461,7 @@ export default function PaymentTranchesSection({
                   border: "1px solid #cbd5e1",
                   background: "#ffffff",
                   color: "#0047AB",
-                  fontSize: "11.5px",
+                  fontSize: "var(--pma-text-xs, 11.5px)",
                   fontWeight: 600,
                   cursor: "pointer",
                 }}
@@ -472,7 +472,7 @@ export default function PaymentTranchesSection({
           )}
 
           {draftTranches.length === 0 ? (
-            <div style={{ fontSize: "12px", color: "#64748b", padding: "6px 0" }}>
+            <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748b", padding: "6px 0" }}>
               No split schedule configured yet. Use quick split above or add an instalment to track part-paid {noun}s.
             </div>
           ) : (
@@ -500,7 +500,7 @@ export default function PaymentTranchesSection({
                     aria-label="Instalment net amount"
                     style={{
                       width: "100%",
-                      fontSize: "12px",
+                      fontSize: "var(--pma-text-sm, 12px)",
                       padding: "4px 6px",
                       borderRadius: "5px",
                       border: "1px solid #cbd5e1",
@@ -515,7 +515,7 @@ export default function PaymentTranchesSection({
                     aria-label="Instalment date"
                     style={{
                       width: "100%",
-                      fontSize: "12px",
+                      fontSize: "var(--pma-text-sm, 12px)",
                       padding: "4px 6px",
                       borderRadius: "5px",
                       border: "1px solid #cbd5e1",
@@ -531,7 +531,7 @@ export default function PaymentTranchesSection({
                     aria-label="Instalment note"
                     style={{
                       width: "100%",
-                      fontSize: "12px",
+                      fontSize: "var(--pma-text-sm, 12px)",
                       padding: "4px 6px",
                       borderRadius: "5px",
                       border: "1px solid #cbd5e1",
@@ -541,7 +541,7 @@ export default function PaymentTranchesSection({
                   <div style={{ display: "flex", alignItems: "center", gap: "4px" }}>
                     <span
                       style={{
-                        fontSize: "11px",
+                        fontSize: "var(--pma-text-xs, 11px)",
                         fontWeight: 600,
                         padding: "2px 6px",
                         borderRadius: "999px",
@@ -564,7 +564,7 @@ export default function PaymentTranchesSection({
                           border: "1px solid #cbd5e1",
                           background: "#ffffff",
                           color: "#64748b",
-                          fontSize: "11.5px",
+                          fontSize: "var(--pma-text-xs, 11.5px)",
                           cursor: "pointer",
                         }}
                       >
@@ -590,7 +590,7 @@ export default function PaymentTranchesSection({
             >
               <div
                 style={{
-                  fontSize: "12px",
+                  fontSize: "var(--pma-text-sm, 12px)",
                   fontWeight: 600,
                   color: Math.abs(remainingToAllocate) <= 0.02 ? "#166534" : "#b91c1c",
                 }}
@@ -610,7 +610,7 @@ export default function PaymentTranchesSection({
                         border: "1px solid #cbd5e1",
                         background: "#ffffff",
                         color: "#334155",
-                        fontSize: "12px",
+                        fontSize: "var(--pma-text-sm, 12px)",
                         fontWeight: 600,
                         cursor: "pointer",
                       }}
@@ -628,7 +628,7 @@ export default function PaymentTranchesSection({
                       border: "none",
                       background: Math.abs(remainingToAllocate) <= 0.02 ? "#0047AB" : "#94a3b8",
                       color: "#ffffff",
-                      fontSize: "12px",
+                      fontSize: "var(--pma-text-sm, 12px)",
                       fontWeight: 600,
                       cursor: saving || Math.abs(remainingToAllocate) > 0.02 ? "not-allowed" : "pointer",
                     }}
@@ -641,10 +641,10 @@ export default function PaymentTranchesSection({
           )}
 
           {error && (
-            <div style={{ marginTop: "6px", fontSize: "12px", color: "#b91c1c" }}>{error}</div>
+            <div style={{ marginTop: "6px", fontSize: "var(--pma-text-sm, 12px)", color: "#b91c1c" }}>{error}</div>
           )}
           {notice && (
-            <div style={{ marginTop: "6px", fontSize: "12px", color: "#166534" }}>{notice}</div>
+            <div style={{ marginTop: "6px", fontSize: "var(--pma-text-sm, 12px)", color: "#166534" }}>{notice}</div>
           )}
         </div>
       )}

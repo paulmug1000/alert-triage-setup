@@ -548,7 +548,7 @@ test("Cat188.10: Portal and PMA align mobile portrait brand/bars with unified 16
       navSrc.includes(".pma-navbar > .nav-more-btn") &&
       navSrc.includes(".pma-nbtofind-page-container") &&
       navSrc.includes(".pma-compact1400-skeleton") &&
-      navSrc.includes("padding: 12px 16px 88px !important;"),
+      navSrc.includes("padding: 12px 16px calc(88px + env(safe-area-inset-bottom, 0px)) !important;"),
     "NavShell must align PMA topbar, navbar, subbars, managed banner, and all page containers/skeletons at 16px on mobile portrait"
   );
   assert.equal(

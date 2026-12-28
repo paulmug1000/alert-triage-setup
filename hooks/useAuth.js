@@ -118,6 +118,17 @@ export function useAuth(initialUser = null) {
     return () => window.removeEventListener("pulse:mobile-auth-complete", onMobileAuthComplete);
   }, []);
 
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    try {
+      window.dispatchEvent(
+        new CustomEvent("pulse:session-state-changed", {
+          detail: { authenticated: isAuthenticated, checking: authChecking, user },
+        })
+      );
+    } catch {}
+  }, [isAuthenticated, authChecking, user]);
+
   /**
    * Send 6-digit OTP to user email
    */

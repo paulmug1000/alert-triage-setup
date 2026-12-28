@@ -58,10 +58,15 @@ export default function MobileNativeRuntime() {
   const [isNative, setIsNative] = useState(false);
   const [isOffline, setIsOffline] = useState(false);
   const [isLocked, setIsLocked] = useState(false);
+  const [unlockFailed, setUnlockFailed] = useState(false);
+  const [unlockStage, setUnlockStage] = useState("idle"); // "idle" | "prompting" | "verifying"
+  const [sessionState, setSessionState] = useState({ authenticated: false, checking: true });
   const [signingIn, setSigningIn] = useState(false);
   const [unlocking, setUnlocking] = useState(false);
   const backgroundedAtRef = useRef(0);
   const handlingTicketRef = useRef("");
+  const unlockInFlightRef = useRef(false);
+  const autoPromptedForLockRef = useRef(false);
 
   // Register lightweight offline service worker (strictly caches static assets & /offline.html)
   useEffect(() => {
@@ -75,85 +80,165 @@ export default function MobileNativeRuntime() {
 
   useEffect(() => {
     if (!isNativeCapacitorApp()) return;
+    const hasHydratedUser =
+      typeof window !== "undefined" && Boolean(window.__PULSE_SESSION_USER__);
+    setSessionState({ authenticated: hasHydratedUser, checking: !hasHydratedUser });
     setIsNative(true);
 
     const SplashScreen = getCapacitorPlugin("SplashScreen");
-    if (SplashScreen && typeof SplashScreen.hide === "function") {
-      callCapacitorMethod(SplashScreen, "hide").catch(() => { });
-    }
+    const hideSplash = () => {
+      if (SplashScreen && typeof SplashScreen.hide === "function") {
+        callCapacitorMethod(SplashScreen, "hide").catch(() => { });
+      }
+    };
 
     if (isBiometricLockEnabled()) {
+      autoPromptedForLockRef.current = false;
+      setUnlockFailed(false);
       setIsLocked(true);
+      if (typeof window !== "undefined" && typeof window.requestAnimationFrame === "function") {
+        window.requestAnimationFrame(() => hideSplash());
+      } else {
+        hideSplash();
+      }
+    } else {
+      hideSplash();
     }
   }, []);
 
-  // Sync native status bar color with active area (PMA sage #A2C4C9 vs Pulse blue #0047AB)
-  useEffect(() => {
+  const syncBarForCurrentView = useCallback(() => {
     if (!isNative) return;
-    const isPma =
-      String(router.pathname || "").toLowerCase().startsWith("/pma") ||
-      String(router.pathname || "") === "/triage" ||
-      String(router.pathname || "") === "/alerts";
-    const isSignedIn =
-      typeof window !== "undefined" && Boolean(window.__PULSE_SESSION_USER__);
-    syncNativeStatusBar({ isPma: isPma && isSignedIn }).catch(() => { });
-  }, [isNative, router.pathname]);
+    const path = String(router.pathname || "").toLowerCase();
+    const isPmaRoute =
+      path.startsWith("/pma") || path === "/triage" || path === "/alerts";
+    const hasSessionUser =
+      sessionState.authenticated ||
+      (typeof window !== "undefined" && Boolean(window.__PULSE_SESSION_USER__));
+    let mode = "pulse";
+    if (isLocked || signingIn) {
+      mode = "pulse";
+    } else if (isPmaRoute && hasSessionUser) {
+      mode = "pma";
+    } else if (!sessionState.checking && !hasSessionUser) {
+      mode = "auth";
+    }
+    syncNativeStatusBar({ mode }).catch(() => { });
+  }, [isNative, router.pathname, isLocked, signingIn, sessionState.authenticated, sessionState.checking]);
+
+  // Sync native status bar color with active area (PMA sage #A2C4C9, auth white #FFFFFF, Pulse blue #0047AB)
+  useEffect(() => {
+    syncBarForCurrentView();
+  }, [syncBarForCurrentView]);
 
   const handleBiometricUnlock = useCallback(async () => {
-    if (unlocking) return;
+    if (unlockInFlightRef.current) return;
+    unlockInFlightRef.current = true;
     setUnlocking(true);
+    setUnlockFailed(false);
+    setUnlockStage("prompting");
     try {
       const ok = await verifyBiometricIdentity("Unlock Pulse");
-      if (!ok) return;
+      if (!ok) {
+        setUnlockFailed(true);
+        return;
+      }
 
+      setUnlockStage("verifying");
       // Refresh expired session transparently via hardware-Keychain device token
       const sessionRes = await fetch("/api/auth/session").catch(() => null);
       const sessionJson = sessionRes?.ok ? await sessionRes.json().catch(() => null) : null;
-      if (!sessionJson?.authenticated) {
-        const stored = await readKeychainDeviceToken();
-        if (stored?.deviceToken) {
-          let refreshRes = null;
-          try {
-            refreshRes = await fetch("/api/auth/mobile-session", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({
-                action: "refresh_session",
-                deviceToken: stored.deviceToken,
-              }),
-            });
-          } catch {
-            toast.error("Unable to verify session right now. Please check your connection and try again.");
-            return;
-          }
-          const refreshData = await refreshRes.json().catch(() => null);
-          if (refreshRes.ok && refreshData?.success && refreshData?.deviceToken) {
-            await saveKeychainDeviceToken(refreshData.user?.email || stored.email, refreshData.deviceToken);
-            if (typeof window !== "undefined" && refreshData.user) {
-              window.__PULSE_SESSION_USER__ = refreshData.user;
-            }
-            setIsLocked(false);
-            window.location.reload();
-            return;
-          }
-          if (refreshRes.status === 401) {
-            await cleanupMobileSessionOnLogout().catch(() => {});
-            await clearKeychainDeviceToken();
-            setBiometricLockEnabled(false);
-            setIsLocked(false);
-            toast.error("Your device session expired. Please sign in again.");
-            window.location.href = "/pma";
-            return;
-          }
-          toast.error(refreshData?.error || "Could not refresh your session right now. Please try again.");
-          return;
+      if (sessionJson?.authenticated) {
+        if (sessionJson.user && typeof window !== "undefined") {
+          window.__PULSE_SESSION_USER__ = sessionJson.user;
+          window.dispatchEvent(
+            new CustomEvent("pulse:mobile-auth-complete", { detail: { user: sessionJson.user } })
+          );
         }
+        setIsLocked(false);
+        setUnlockFailed(false);
+        return;
       }
-      setIsLocked(false);
+
+      const stored = await readKeychainDeviceToken();
+      if (!stored?.deviceToken) {
+        setBiometricLockEnabled(false);
+        setIsLocked(false);
+        setUnlockFailed(false);
+        return;
+      }
+
+      let refreshRes = null;
+      try {
+        refreshRes = await fetch("/api/auth/mobile-session", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "refresh_session",
+            deviceToken: stored.deviceToken,
+          }),
+        });
+      } catch {
+        toast.error("Unable to verify session right now. Please check your connection and try again.");
+        setUnlockFailed(true);
+        return;
+      }
+      const refreshData = await refreshRes.json().catch(() => null);
+      if (refreshRes.ok && refreshData?.success && refreshData?.deviceToken) {
+        await saveKeychainDeviceToken(refreshData.user?.email || stored.email, refreshData.deviceToken);
+        if (typeof window !== "undefined" && refreshData.user) {
+          window.__PULSE_SESSION_USER__ = refreshData.user;
+          window.dispatchEvent(
+            new CustomEvent("pulse:mobile-auth-complete", { detail: { user: refreshData.user } })
+          );
+        }
+        const u = refreshData.user;
+        const canPma = Boolean(
+          u && !u.isReadOnly && (u.isAdmin || u.role === "Admin" || u.role === "ClientManager")
+        );
+        const currentPath = String(
+          (typeof window !== "undefined" ? window.location.pathname : router.pathname) || ""
+        ).toLowerCase();
+        const onPmaPath =
+          currentPath.startsWith("/pma") || currentPath === "/triage" || currentPath === "/alerts";
+        if (onPmaPath && !canPma) {
+          await Promise.resolve(router.replace("/pulse")).catch(() => {
+            window.location.href = "/pulse";
+          });
+        }
+        setTimeout(() => {
+          setIsLocked(false);
+          setUnlockFailed(false);
+        }, 180);
+        return;
+      }
+      if (refreshRes.status === 401) {
+        await cleanupMobileSessionOnLogout().catch(() => {});
+        await clearKeychainDeviceToken();
+        setBiometricLockEnabled(false);
+        setIsLocked(false);
+        setUnlockFailed(false);
+        toast.error("Your device session expired. Please sign in again.");
+        window.location.href = "/pma";
+        return;
+      }
+      toast.error(refreshData?.error || "Could not refresh your session right now. Please try again.");
+      setUnlockFailed(true);
     } finally {
+      unlockInFlightRef.current = false;
       setUnlocking(false);
+      setUnlockStage("idle");
     }
-  }, [unlocking]);
+  }, [router]);
+
+  // Trigger Face ID / biometrics automatically once per lock event without looping on cancel
+  useEffect(() => {
+    if (!isNative || !isLocked || signingIn || autoPromptedForLockRef.current) return;
+    autoPromptedForLockRef.current = true;
+    const timer = setTimeout(() => {
+      handleBiometricUnlock();
+    }, 220);
+    return () => clearTimeout(timer);
+  }, [isNative, isLocked, signingIn, handleBiometricUnlock]);
 
   useEffect(() => {
     if (!isNative) return;
@@ -291,12 +376,22 @@ export default function MobileNativeRuntime() {
       if (!url) return;
       handleIncomingUrl(url).catch(() => { });
     };
+    const onSessionStateChanged = (event) => {
+      const detail = event?.detail;
+      if (!detail || typeof detail !== "object") return;
+      setSessionState({
+        authenticated: Boolean(detail.authenticated),
+        checking: Boolean(detail.checking),
+      });
+    };
     window.addEventListener("pulse:native-auth-start", onNativeAuthStart);
     window.addEventListener("pulse:native-auth-reset", onNativeAuthReset);
     window.addEventListener("pulse:native-auth-callback", onNativeAuthEvent);
+    window.addEventListener("pulse:session-state-changed", onSessionStateChanged);
     cleanups.push(() => window.removeEventListener("pulse:native-auth-start", onNativeAuthStart));
     cleanups.push(() => window.removeEventListener("pulse:native-auth-reset", onNativeAuthReset));
     cleanups.push(() => window.removeEventListener("pulse:native-auth-callback", onNativeAuthEvent));
+    cleanups.push(() => window.removeEventListener("pulse:session-state-changed", onSessionStateChanged));
 
     if (App) {
       cleanups.push(
@@ -304,12 +399,17 @@ export default function MobileNativeRuntime() {
           const isActive = Boolean(state?.isActive);
           if (!isActive) {
             backgroundedAtRef.current = Date.now();
-          } else if (
-            isBiometricLockEnabled() &&
-            backgroundedAtRef.current > 0 &&
-            Date.now() - backgroundedAtRef.current > BACKGROUND_LOCK_AFTER_MS
-          ) {
-            setIsLocked(true);
+          } else {
+            syncBarForCurrentView();
+            if (
+              isBiometricLockEnabled() &&
+              backgroundedAtRef.current > 0 &&
+              Date.now() - backgroundedAtRef.current > BACKGROUND_LOCK_AFTER_MS
+            ) {
+              autoPromptedForLockRef.current = false;
+              setUnlockFailed(false);
+              setIsLocked(true);
+            }
           }
         })
       );
@@ -369,7 +469,7 @@ export default function MobileNativeRuntime() {
         try { fn(); } catch { }
       }
     };
-  }, [isNative, router]);
+  }, [isNative, router, syncBarForCurrentView]);
 
   if (!isNative) return null;
 
@@ -471,6 +571,8 @@ export default function MobileNativeRuntime() {
 
       {isLocked && (
         <div
+          role="status"
+          aria-live="polite"
           style={{
             position: "fixed",
             inset: 0,
@@ -502,66 +604,89 @@ export default function MobileNativeRuntime() {
               height: "auto",
             }}
           />
-          <h1 style={{ fontSize: "1.35rem", fontWeight: 600, margin: "0 0 0.5rem 0" }}>
-            Pulse is locked
-          </h1>
-          <p style={{ fontSize: "0.95rem", opacity: 0.9, margin: "0 0 1.75rem 0", maxWidth: "280px" }}>
-            Use biometrics or your device passcode to unlock your dashboard.
-          </p>
-          <button
-            type="button"
-            disabled={unlocking}
-            onClick={handleBiometricUnlock}
-            style={{
-              width: "100%",
-              maxWidth: "280px",
-              padding: "0.9rem 1.25rem",
-              borderRadius: "8px",
-              border: "none",
-              background: "#ffffff",
-              color: "#0047AB",
-              fontSize: "0.95rem",
-              fontWeight: 700,
-              cursor: unlocking ? "wait" : "pointer",
-              marginBottom: "0.75rem",
-            }}
-          >
-            {unlocking ? "Checking identity..." : "Unlock with biometrics"}
-          </button>
-          <button
-            type="button"
-            onClick={async () => {
-              await cleanupMobileSessionOnLogout();
-              try {
-                ["pma_managed_client", "pulse_cached_all_clients", "pulse_portal_clients_cache"].forEach((k) => {
-                  localStorage.removeItem(k);
-                  sessionStorage.removeItem(k);
-                });
-                [localStorage, sessionStorage].forEach((store) => {
-                  for (let i = store.length - 1; i >= 0; i--) {
-                    const key = store.key(i);
-                    if (key && (key.startsWith("pulse_cached_") || key.startsWith("pulse_portal_"))) {
-                      store.removeItem(key);
-                    }
-                  }
-                });
-              } catch { }
-              await fetch("/api/auth/logout", { method: "POST" }).catch(() => { });
-              setIsLocked(false);
-              window.location.href = "/pma";
-            }}
-            style={{
-              background: "none",
-              border: "none",
-              color: "rgba(255, 255, 255, 0.85)",
-              textDecoration: "underline",
-              fontSize: "0.875rem",
-              cursor: "pointer",
-              padding: "0.5rem",
-            }}
-          >
-            Sign out
-          </button>
+          {!unlockFailed ? (
+            <>
+              <div
+                aria-hidden="true"
+                style={{
+                  width: "26px",
+                  height: "26px",
+                  borderRadius: "999px",
+                  border: "3px solid rgba(255, 255, 255, 0.28)",
+                  borderTopColor: "#ffffff",
+                  animation: "pulse-spin 0.8s linear infinite",
+                  marginBottom: "1rem",
+                }}
+              />
+              <div style={{ fontSize: "1rem", fontWeight: 500, opacity: 0.95 }}>
+                {unlockStage === "verifying" ? "Signing you in..." : "Unlocking Pulse..."}
+              </div>
+            </>
+          ) : (
+            <>
+              <h1 style={{ fontSize: "1.35rem", fontWeight: 600, margin: "0 0 0.5rem 0" }}>
+                Pulse is locked
+              </h1>
+              <p style={{ fontSize: "0.95rem", opacity: 0.9, margin: "0 0 1.75rem 0", maxWidth: "280px" }}>
+                Use biometrics or your device passcode to unlock your dashboard.
+              </p>
+              <button
+                type="button"
+                disabled={unlocking}
+                onClick={handleBiometricUnlock}
+                style={{
+                  width: "100%",
+                  maxWidth: "280px",
+                  padding: "0.9rem 1.25rem",
+                  borderRadius: "8px",
+                  border: "none",
+                  background: "#ffffff",
+                  color: "#0047AB",
+                  fontSize: "0.95rem",
+                  fontWeight: 700,
+                  cursor: unlocking ? "wait" : "pointer",
+                  marginBottom: "0.75rem",
+                }}
+              >
+                {unlocking ? "Checking identity..." : "Unlock with biometrics"}
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  await cleanupMobileSessionOnLogout();
+                  try {
+                    ["pma_managed_client", "pulse_cached_all_clients", "pulse_portal_clients_cache"].forEach((k) => {
+                      localStorage.removeItem(k);
+                      sessionStorage.removeItem(k);
+                    });
+                    [localStorage, sessionStorage].forEach((store) => {
+                      for (let i = store.length - 1; i >= 0; i--) {
+                        const key = store.key(i);
+                        if (key && (key.startsWith("pulse_cached_") || key.startsWith("pulse_portal_"))) {
+                          store.removeItem(key);
+                        }
+                      }
+                    });
+                  } catch { }
+                  await fetch("/api/auth/logout", { method: "POST" }).catch(() => { });
+                  setIsLocked(false);
+                  setUnlockFailed(false);
+                  window.location.href = "/pma";
+                }}
+                style={{
+                  background: "none",
+                  border: "none",
+                  color: "rgba(255, 255, 255, 0.85)",
+                  textDecoration: "underline",
+                  fontSize: "0.875rem",
+                  cursor: "pointer",
+                  padding: "0.5rem",
+                }}
+              >
+                Sign out
+              </button>
+            </>
+          )}
         </div>
       )}
     </>

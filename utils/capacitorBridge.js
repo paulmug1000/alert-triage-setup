@@ -459,17 +459,50 @@ export async function requestAndRegisterNativePush({ onToken = undefined, onErro
   return { supported: true, granted: true };
 }
 
-export async function syncNativeStatusBar({ isPma = false } = {}) {
+export async function syncNativeStatusBar({ isPma = false, mode = undefined } = {}) {
+  const effectiveMode =
+    mode === "pma" || mode === "pulse" || mode === "auth"
+      ? mode
+      : isPma
+        ? "pma"
+        : "pulse";
+  const bg =
+    effectiveMode === "pma"
+      ? "#A2C4C9"
+      : effectiveMode === "auth"
+        ? "#FFFFFF"
+        : "#0047AB";
+  const style = effectiveMode === "pulse" ? "DARK" : "LIGHT";
+
+  if (isNativeCapacitorApp() && typeof document !== "undefined") {
+    try {
+      if (document.documentElement && document.documentElement.style) {
+        document.documentElement.style.backgroundColor = bg;
+      }
+      const themeMeta =
+        typeof document.querySelector === "function"
+          ? document.querySelector('meta[name="theme-color"]')
+          : null;
+      if (themeMeta && typeof themeMeta.setAttribute === "function") {
+        themeMeta.setAttribute("content", bg);
+      }
+    } catch { }
+  }
+
   const StatusBar = getCapacitorPlugin("StatusBar");
   if (!StatusBar) return;
   try {
-    const bg = isPma ? "#A2C4C9" : "#0047AB";
-    const style = isPma ? "LIGHT" : "DARK";
     if (typeof StatusBar.setBackgroundColor === "function") {
       await callCapacitorMethod(StatusBar, "setBackgroundColor", { color: bg }).catch(() => { });
     }
     if (typeof StatusBar.setStyle === "function") {
       await callCapacitorMethod(StatusBar, "setStyle", { style }).catch(() => { });
+    }
+    if (
+      getCapacitorPlatform() === "ios" &&
+      typeof StatusBar.setOverlaysWebView === "function"
+    ) {
+      await callCapacitorMethod(StatusBar, "setOverlaysWebView", { overlay: false }).catch(() => { });
     }
   } catch { }
 }

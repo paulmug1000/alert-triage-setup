@@ -23,6 +23,7 @@ import {
   callCapacitorMethod,
   requestAndRegisterNativePush,
   startNativeSystemOAuth,
+  syncNativeStatusBar,
 } from "../../utils/capacitorBridge.js";
 import appleAasaHandler from "../../pages/api/well-known/apple-app-site-association.js";
 import assetLinksHandler from "../../pages/api/well-known/assetlinks.js";
@@ -622,4 +623,116 @@ test("Cat173.11: Native OS PulseAuth flow (direct=1, AuthTabIntent, ASWebAuthent
   assert.ok(mobilePadIdx !== -1 && nativePadIdx > mobilePadIdx, "Native tabs padding rule must appear after @media (max-width: 768px) wrapper padding");
   assert.ok(portalShellSrc.includes("calc(6.75rem + env(safe-area-inset-bottom, 0px)) !important;"));
   assert.ok(portalShellSrc.includes("@media (orientation: landscape) and (max-height: 520px)"));
+});
+
+test("Cat173.12: iOS Dynamic Island status bar syncing and zero-tap automatic biometric unlock", async () => {
+  const savedWindow = globalThis.window;
+  const savedDocument = globalThis.document;
+  try {
+    let metaContent = "";
+    const statusCalls = [];
+    const makeMockDoc = () => ({
+      documentElement: { style: { backgroundColor: "" } },
+      querySelector(sel) {
+        if (sel === 'meta[name="theme-color"]') {
+          return {
+            setAttribute(name, value) {
+              if (name === "content") metaContent = value;
+            },
+          };
+        }
+        return null;
+      },
+    });
+    const makeMockStatusBar = () => ({
+      setBackgroundColor: async (opts) => statusCalls.push(["setBackgroundColor", opts]),
+      setStyle: async (opts) => statusCalls.push(["setStyle", opts]),
+      setOverlaysWebView: async (opts) => statusCalls.push(["setOverlaysWebView", opts]),
+    });
+
+    // 1. iOS mode: pulse (default), pma, and auth
+    globalThis.document = makeMockDoc();
+    globalThis.window = {
+      Capacitor: {
+        isNativePlatform: () => true,
+        getPlatform: () => "ios",
+        Plugins: { StatusBar: makeMockStatusBar() },
+      },
+    };
+
+    await syncNativeStatusBar();
+    assert.deepEqual(statusCalls, [
+      ["setBackgroundColor", { color: "#0047AB" }],
+      ["setStyle", { style: "DARK" }],
+      ["setOverlaysWebView", { overlay: false }],
+    ]);
+    assert.equal(globalThis.document.documentElement.style.backgroundColor, "#0047AB");
+    assert.equal(metaContent, "#0047AB");
+
+    statusCalls.length = 0;
+    await syncNativeStatusBar({ isPma: true });
+    assert.deepEqual(statusCalls, [
+      ["setBackgroundColor", { color: "#A2C4C9" }],
+      ["setStyle", { style: "LIGHT" }],
+      ["setOverlaysWebView", { overlay: false }],
+    ]);
+    assert.equal(globalThis.document.documentElement.style.backgroundColor, "#A2C4C9");
+    assert.equal(metaContent, "#A2C4C9");
+
+    statusCalls.length = 0;
+    await syncNativeStatusBar({ mode: "auth" });
+    assert.deepEqual(statusCalls, [
+      ["setBackgroundColor", { color: "#FFFFFF" }],
+      ["setStyle", { style: "LIGHT" }],
+      ["setOverlaysWebView", { overlay: false }],
+    ]);
+    assert.equal(globalThis.document.documentElement.style.backgroundColor, "#FFFFFF");
+    assert.equal(metaContent, "#FFFFFF");
+
+    // 2. Android must NOT call setOverlaysWebView
+    statusCalls.length = 0;
+    globalThis.window.Capacitor.getPlatform = () => "android";
+    await syncNativeStatusBar({ mode: "pulse" });
+    assert.deepEqual(statusCalls, [
+      ["setBackgroundColor", { color: "#0047AB" }],
+      ["setStyle", { style: "DARK" }],
+    ]);
+    assert.equal(globalThis.document.documentElement.style.backgroundColor, "#0047AB");
+    assert.equal(metaContent, "#0047AB");
+  } finally {
+    if (savedWindow === undefined) delete globalThis.window;
+    else globalThis.window = savedWindow;
+    if (savedDocument === undefined) delete globalThis.document;
+    else globalThis.document = savedDocument;
+  }
+
+  // 3. Static assertions for automatic biometric unlock & live session state syncing
+  const runtimeSrc = readAppFile("components/mobile/MobileNativeRuntime.jsx");
+  assert.ok(runtimeSrc.includes("autoPromptedForLockRef"), "MobileNativeRuntime must guard auto-prompt with autoPromptedForLockRef");
+  assert.ok(runtimeSrc.includes("unlockInFlightRef"), "MobileNativeRuntime must guard concurrent unlock calls with unlockInFlightRef");
+  assert.ok(runtimeSrc.includes("unlockFailed"), "MobileNativeRuntime must track unlockFailed state");
+  assert.ok(runtimeSrc.includes("Unlocking Pulse..."), "MobileNativeRuntime must show calm auto-unlock message");
+  assert.ok(runtimeSrc.includes("!unlockFailed ?"), "Fallback unlock button must be gated behind unlockFailed");
+  assert.ok(runtimeSrc.includes("pulse:session-state-changed"), "MobileNativeRuntime must listen for pulse:session-state-changed");
+  assert.ok(
+    runtimeSrc.includes('new CustomEvent("pulse:mobile-auth-complete"'),
+    "Biometric session refresh must complete in-place via pulse:mobile-auth-complete"
+  );
+  assert.equal(
+    runtimeSrc.includes("window.location.reload()"),
+    true,
+    "Offline retry button may keep reload, check refresh path separately"
+  );
+  const unlockFnStart = runtimeSrc.indexOf("const handleBiometricUnlock = useCallback");
+  const unlockFnEnd = runtimeSrc.indexOf("}, [router]);", unlockFnStart);
+  assert.ok(unlockFnStart !== -1 && unlockFnEnd > unlockFnStart);
+  const unlockFnSlice = runtimeSrc.slice(unlockFnStart, unlockFnEnd);
+  assert.equal(
+    unlockFnSlice.includes("window.location.reload()"),
+    false,
+    "Biometric unlock must not call window.location.reload()"
+  );
+
+  const useAuthSrc = readAppFile("hooks/useAuth.js");
+  assert.ok(useAuthSrc.includes("pulse:session-state-changed"), "useAuth.js must dispatch pulse:session-state-changed");
 });

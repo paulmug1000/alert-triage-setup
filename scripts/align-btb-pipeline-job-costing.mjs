@@ -122,7 +122,7 @@ async function run() {
       sb
         .from("pulse_job_expenses")
         .select("id, client_id, job_id, amount, is_placeholder, raw_cells")
-        .eq("client_id", BTB_CLIENT_ID)
+        .eq("client_id", BTB_CLIENT_ID).order("id", { ascending: true })
     ),
   ]);
 

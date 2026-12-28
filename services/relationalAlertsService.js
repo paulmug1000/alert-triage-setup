@@ -3830,20 +3830,38 @@ export async function compactPulseAlerts({
       const { error } = await sb.from("pulse_alerts").delete().in("id", toDeleteIds.slice(i, i + 200));
       if (error) throw new Error(`compactPulseAlerts delete failed: ${error.message}`);
     }
+    const plainClearIds = [];
+    const payloadClearUpdates = [];
     for (const r of toClearOpts) {
-      const patch = {};
-      if (schema.cachedOptionsReady) {
-        patch.cached_options_json = "";
-      }
-      if (r.payload && typeof r.payload === "object" && Object.prototype.hasOwnProperty.call(r.payload, "_cachedOptionsJson")) {
+      const hasPayloadKey =
+        r.payload &&
+        typeof r.payload === "object" &&
+        Object.prototype.hasOwnProperty.call(r.payload, "_cachedOptionsJson");
+      if (hasPayloadKey) {
+        const patch = {};
+        if (schema.cachedOptionsReady) patch.cached_options_json = "";
         const cleanPayload = { ...r.payload };
         delete cleanPayload._cachedOptionsJson;
         patch.payload = cleanPayload;
+        payloadClearUpdates.push({ id: r.id, patch });
+      } else if (schema.cachedOptionsReady) {
+        plainClearIds.push(r.id);
       }
-      if (Object.keys(patch).length > 0) {
-        const { error } = await sb.from("pulse_alerts").update(patch).eq("id", r.id);
-        if (error) throw new Error(`compactPulseAlerts clear-options failed: ${error.message}`);
-      }
+    }
+    for (let i = 0; i < plainClearIds.length; i += 200) {
+      const { error } = await sb
+        .from("pulse_alerts")
+        .update({ cached_options_json: "" })
+        .in("id", plainClearIds.slice(i, i + 200));
+      if (error) throw new Error(`compactPulseAlerts clear-options batch failed: ${error.message}`);
+    }
+    for (let i = 0; i < payloadClearUpdates.length; i += 25) {
+      await Promise.all(
+        payloadClearUpdates.slice(i, i + 25).map(async (u) => {
+          const { error } = await sb.from("pulse_alerts").update(u.patch).eq("id", u.id);
+          if (error) throw new Error(`compactPulseAlerts clear-options failed: ${error.message}`);
+        })
+      );
     }
   }
 

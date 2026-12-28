@@ -1090,6 +1090,11 @@ export async function updateVariableRetainerBaseDirect({
   }
 
   let updatedCount = 0;
+  const slotUpdates = [];
+  const slotInserts = [];
+  const jobPatchTasks = [];
+  const rebalanceTasks = [];
+
   for (const m of keptMonths) {
     const isEffective = effMonthVal === null || m.mMonthVal >= effMonthVal;
     const fRow = m.formRow || [];
@@ -1132,18 +1137,16 @@ export async function updateVariableRetainerBaseDirect({
           );
           const slot1 = (m.invoices || []).find((inv) => Number(inv.row_offset) === 0 && Number(inv.slot_index) === 0);
           if (slot1?.id) {
-            const { error: uSlotErr } = await supabase
-              .from("pulse_job_invoices")
-              .update({
+            slotUpdates.push({
+              id: slot1.id,
+              patch: {
                 amount: newBaseRev,
                 send_date: sendDateStr,
                 raw_cells: [newBaseRev, slot1.invoice_ref || "", sendDateStr, slot1.days_to_pay ?? defaultDaysToPay, slot1.status || "", slot1.of_which_recharged || "", slot1.cost_month || ""],
-              })
-              .eq("id", slot1.id)
-              .eq("client_id", sbCtx.clientId);
-            if (uSlotErr) throw new Error(`Failed updating variable retainer base invoice: ${uSlotErr.message}`);
+              },
+            });
           } else {
-            const { error: iSlotErr } = await supabase.from("pulse_job_invoices").insert({
+            slotInserts.push({
               job_id: m.job.id,
               client_id: sbCtx.clientId,
               client_name: sbCtx.clientName,
@@ -1165,7 +1168,6 @@ export async function updateVariableRetainerBaseDirect({
               cell_notes: {},
               field_notes: {},
             });
-            if (iSlotErr) throw new Error(`Failed inserting variable retainer base invoice: ${iSlotErr.message}`);
           }
         }
       }
@@ -1205,24 +1207,60 @@ export async function updateVariableRetainerBaseDirect({
     jobUpdates.field_formulas = spJob.fieldFormulas;
     jobUpdates.field_notes = spJob.fieldNotes;
 
-    const { error: jobUpdErr } = await supabase
-      .from("pulse_jobs")
-      .update(jobUpdates)
-      .eq("id", m.job.id)
-      .eq("client_id", sbCtx.clientId);
-    if (jobUpdErr) throw new Error(`Failed updating variable retainer month ${m.job.id}: ${jobUpdErr.message}`);
+    jobPatchTasks.push({ jobId: m.job.id, jobUpdates });
     if (jobUpdates.direct_costs !== undefined) {
-      await rebalanceVariableRetainerAutoPlaceholderExpense_(supabase, sbCtx, {
+      rebalanceTasks.push({
         job: { ...m.job, ...jobUpdates },
         monthStart: m.mStart,
         targetDC: jobUpdates.direct_costs,
         existingExps: m.expenses || [],
-        expDay,
-        defaultDaysToPay,
-        vatClean: targetSeries.vat || "Yes",
-        defaultDirectCostVat: tolerance?.defaultDirectCostVat,
       });
     }
+  }
+
+  for (let i = 0; i < slotInserts.length; i += 200) {
+    const { error: iSlotErr } = await supabase.from("pulse_job_invoices").insert(slotInserts.slice(i, i + 200));
+    if (iSlotErr) throw new Error(`Failed inserting variable retainer base invoice: ${iSlotErr.message}`);
+  }
+  for (let i = 0; i < slotUpdates.length; i += 25) {
+    await Promise.all(
+      slotUpdates.slice(i, i + 25).map(async (u) => {
+        const { error: uSlotErr } = await supabase
+          .from("pulse_job_invoices")
+          .update(u.patch)
+          .eq("id", u.id)
+          .eq("client_id", sbCtx.clientId);
+        if (uSlotErr) throw new Error(`Failed updating variable retainer base invoice: ${uSlotErr.message}`);
+      })
+    );
+  }
+  for (let i = 0; i < jobPatchTasks.length; i += 25) {
+    await Promise.all(
+      jobPatchTasks.slice(i, i + 25).map(async (j) => {
+        const { error: jobUpdErr } = await supabase
+          .from("pulse_jobs")
+          .update(j.jobUpdates)
+          .eq("id", j.jobId)
+          .eq("client_id", sbCtx.clientId);
+        if (jobUpdErr) throw new Error(`Failed updating variable retainer month ${j.jobId}: ${jobUpdErr.message}`);
+      })
+    );
+  }
+  for (let i = 0; i < rebalanceTasks.length; i += 10) {
+    await Promise.all(
+      rebalanceTasks.slice(i, i + 10).map((t) =>
+        rebalanceVariableRetainerAutoPlaceholderExpense_(supabase, sbCtx, {
+          job: t.job,
+          monthStart: t.monthStart,
+          targetDC: t.targetDC,
+          existingExps: t.existingExps,
+          expDay,
+          defaultDaysToPay,
+          vatClean: targetSeries.vat || "Yes",
+          defaultDirectCostVat: tolerance?.defaultDirectCostVat,
+        })
+      )
+    );
   }
 
   // Delete trimmed tail months (including child invoices, expenses, periods, notes, bridge map)

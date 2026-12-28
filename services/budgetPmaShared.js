@@ -348,7 +348,7 @@ export async function loadClientBudgetCommissionSuggestions(
               .from("pulse_job_commissions")
               .select("id, job_id, retainer_series_id, tab_type, payee_type, calc_basis, rate_pct, fixed_amount")
               .eq("client_id", clientId)
-              .eq("tab_type", "confirmed")
+              .eq("tab_type", "confirmed").order("id", { ascending: true })
           ).then((r) => r?.data || [], () => [])
         : Promise.resolve([]),
       commSchema?.schemaReady
@@ -357,7 +357,7 @@ export async function loadClientBudgetCommissionSuggestions(
               .from("pulse_job_commission_instalments")
               .select("id, commission_id, job_id, status, scheduled_ym, effective_amount, unweighted_amount")
               .eq("client_id", clientId)
-              .neq("status", "cancelled")
+              .neq("status", "cancelled").order("id", { ascending: true })
           ).then((r) => r?.data || [], () => [])
         : Promise.resolve([]),
     ];

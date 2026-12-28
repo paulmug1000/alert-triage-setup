@@ -787,30 +787,29 @@ export async function listPmaNotes({
   }
 
   const allowSalaries = canViewSalariesAndDividends(sessionUser);
+  const effectiveLimit = Math.min(Math.max(Number(limit) || 200, 1), 500);
+  const cleanNoteId = String(noteId || "").trim();
 
-  const buildPmaQuery = (selectCols) => {
+  const { data: rawRows, error } = await fetchAllPagedRows((from, to) => {
     let q = sb
       .from("pulse_notes")
-      .select(selectCols)
+      .select("id, client_id, job_id, employee_id, outgoing_item_id, contractor_entry_id, client_name, scope_type, entity_type, entity_key, parent_entity_key, entity_label, context_meta, body, status, visibility_scope, notify_manager, notified_at, notified_emails, client_unread_reply, author_email, author_name, author_role, resolved_at, resolved_by_email, resolved_by_name, created_at, updated_at, deleted_at")
       .is("deleted_at", null)
       .order("created_at", { ascending: false })
-      .limit(Math.min(Math.max(Number(limit) || 200, 1), 500));
+      .order("id", { ascending: false })
+      .range(from, to);
 
     if (clientName) {
       q = q.ilike("client_name", escapeIlikeExact(clientName));
+    }
+    if (cleanNoteId) {
+      q = q.eq("id", cleanNoteId);
     }
     if (!allowSalaries) {
       q = q.eq("visibility_scope", "standard");
     }
     return q;
-  };
-
-  let usedFallback = false;
-  let { data: rawRows, error } = await buildPmaQuery("*, pulse_note_replies(*)");
-  if (error && isEmbeddedRelationError(error)) {
-    usedFallback = true;
-    ({ data: rawRows, error } = await buildPmaQuery("*"));
-  }
+  });
   if (error) {
     if (isMissingTableError(error)) {
       return {
@@ -822,7 +821,7 @@ export async function listPmaNotes({
     throw error;
   }
 
-  // Enforce strict user-to-client authorization
+  // Enforce strict user-to-client authorization BEFORE applying result limit
   const authorizedRows = (rawRows || []).filter((r) =>
     isUserAuthorizedForClient(sessionUser, r.client_name)
   );
@@ -836,8 +835,8 @@ export async function listPmaNotes({
   }
 
   let filtered = authorizedRows;
-  if (noteId) {
-    filtered = authorizedRows.filter((r) => r.id === noteId);
+  if (cleanNoteId) {
+    filtered = authorizedRows.filter((r) => r.id === cleanNoteId);
   } else if (statusFilter === "open") {
     filtered = authorizedRows.filter((r) => r.notify_manager && r.status === "open");
   } else if (statusFilter === "replied") {
@@ -856,9 +855,8 @@ export async function listPmaNotes({
     });
   }
 
-  const notes = usedFallback
-    ? await attachRepliesToNotes(sb, filtered)
-    : filtered.map(mapNoteRowWithEmbeddedReplies);
+  const sliced = filtered.slice(0, effectiveLimit);
+  const notes = await attachRepliesToNotes(sb, sliced);
   return { notes, counts };
 }
 

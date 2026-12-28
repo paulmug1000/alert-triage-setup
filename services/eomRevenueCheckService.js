@@ -4,6 +4,7 @@ import {
   getSupabaseAdmin,
   isSupabaseControlPlaneActive,
 } from "./supabaseClient.js";
+import { patchSystemConfigJsonb } from "./systemConfigAtomicService.js";
 import { logPmaActivity } from "./pmaLogger.js";
 import { getSessionUser } from "./authService.js";
 import { invokeClaude, wrapUntrustedData } from "./aiGateway.js";
@@ -960,7 +961,7 @@ async function saveRevenueCheckToStore_(sheets, automationCommanderSheetId, clie
   const sb = getSupabaseAdmin();
   if (sb) {
     try {
-      const state = await getOrSeedEomRevenueChecksState_(sheets, automationCommanderSheetId);
+      await getOrSeedEomRevenueChecksState_(sheets, automationCommanderSheetId);
       const record = {
         clientName,
         monthKey,
@@ -975,22 +976,17 @@ async function saveRevenueCheckToStore_(sheets, automationCommanderSheetId, clie
         updatedBy: userEmail || "System",
         targetMonthLabel: resultPayload.targetMonthLabel || "",
       };
-      state.checks[makeRevCheckKey_(clientName, monthKey)] = record;
-      const { error: saveErr } = await sb.from("system_config").upsert(
-        {
-          key: EOM_REVENUE_CHECKS_STATE_KEY,
-          value: {
-            checks: state.checks,
-            seededAt: state.seededAt || nowIso,
-            updatedAt: nowIso,
-          },
-          description: "EOM revenue comparison checks migrated from EomRevenueChecks tab",
-          updated_by: userEmail || "System (EOM)",
-        },
-        { onConflict: "key" }
-      );
-      if (saveErr) {
-        throw new Error(`Failed saving revenue check to Supabase system_config: ${saveErr.message}`);
+      const patchRes = await patchSystemConfigJsonb({
+        supabase: sb,
+        key: EOM_REVENUE_CHECKS_STATE_KEY,
+        topPatch: { updatedAt: nowIso },
+        nestedPatches: { checks: { [makeRevCheckKey_(clientName, monthKey)]: record } },
+        preserveSubNotes: true,
+        description: "EOM revenue comparison checks migrated from EomRevenueChecks tab",
+        updatedBy: userEmail || "System (EOM)",
+      });
+      if (!patchRes.ok) {
+        throw new Error(`Failed saving revenue check to Supabase system_config: ${patchRes.error?.message || "unknown error"}`);
       }
     } catch (sbErr) {
       console.error("Failed to persist revenue check to Supabase system_config:", sbErr.message);

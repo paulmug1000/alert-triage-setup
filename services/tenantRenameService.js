@@ -508,12 +508,29 @@ async function renameKeyedTenantTables_({
       throw new Error(`Pagination stalled while renaming alert_memory for ${oldClientName} (id=${firstId})`);
     }
     prevAlertFirstId = firstId;
+    const nameOnlyAlertIds = [];
+    const patchedAlertUpdates = [];
     for (const aRow of alertRows) {
       const snapRes = replaceSnapshotClientName_(aRow.data_snapshot, oldClientName, newClientName);
-      const patch = { client_name: newClientName };
-      if (snapRes.changed) patch.data_snapshot = snapRes.value;
-      const { error } = await sb.from("alert_memory").update(patch).eq("id", aRow.id);
-      if (error) throw new Error(`Failed to update alert_memory (${aRow.id}): ${error.message}`);
+      if (snapRes.changed) {
+        patchedAlertUpdates.push({ id: aRow.id, patch: { client_name: newClientName, data_snapshot: snapRes.value } });
+      } else {
+        nameOnlyAlertIds.push(aRow.id);
+      }
+    }
+    for (let i = 0; i < nameOnlyAlertIds.length; i += 200) {
+      const chunkIds = nameOnlyAlertIds.slice(i, i + 200);
+      const { error } = await sb.from("alert_memory").update({ client_name: newClientName }).in("id", chunkIds);
+      if (error) throw new Error(`Failed to update alert_memory batch: ${error.message}`);
+    }
+    for (let i = 0; i < patchedAlertUpdates.length; i += 25) {
+      const slice = patchedAlertUpdates.slice(i, i + 25);
+      await Promise.all(
+        slice.map(async (u) => {
+          const { error } = await sb.from("alert_memory").update(u.patch).eq("id", u.id);
+          if (error) throw new Error(`Failed to update alert_memory (${u.id}): ${error.message}`);
+        })
+      );
     }
     alertUpdated += alertRows.length;
     if (alertRows.length < 1000) break;
@@ -539,15 +556,33 @@ async function renameKeyedTenantTables_({
       throw new Error(`Pagination stalled while renaming pma_tasks for ${oldClientName} (id=${firstId})`);
     }
     prevTaskFirstId = firstId;
+    const nameOnlyTaskIds = [];
+    const patchedTaskUpdates = [];
     for (const tRow of taskRows) {
       const snapRes = replaceSnapshotClientName_(tRow.data_snapshot, oldClientName, newClientName);
-      const patch = { client_name: newClientName };
-      if (snapRes.changed) patch.data_snapshot = snapRes.value;
-      if (typeof tRow.task_key === "string" && tRow.task_key.toLowerCase().startsWith(oldTaskPrefixLower)) {
-        patch.task_key = `${newClientName}${tRow.task_key.slice(oldClientName.length)}`;
+      const hasPrefix = typeof tRow.task_key === "string" && tRow.task_key.toLowerCase().startsWith(oldTaskPrefixLower);
+      if (snapRes.changed || hasPrefix) {
+        const patch = { client_name: newClientName };
+        if (snapRes.changed) patch.data_snapshot = snapRes.value;
+        if (hasPrefix) patch.task_key = `${newClientName}${tRow.task_key.slice(oldClientName.length)}`;
+        patchedTaskUpdates.push({ id: tRow.id, patch });
+      } else {
+        nameOnlyTaskIds.push(tRow.id);
       }
-      const { error } = await sb.from("pma_tasks").update(patch).eq("id", tRow.id);
-      if (error) throw new Error(`Failed to update pma_tasks (${tRow.id}): ${error.message}`);
+    }
+    for (let i = 0; i < nameOnlyTaskIds.length; i += 200) {
+      const chunkIds = nameOnlyTaskIds.slice(i, i + 200);
+      const { error } = await sb.from("pma_tasks").update({ client_name: newClientName }).in("id", chunkIds);
+      if (error) throw new Error(`Failed to update pma_tasks batch: ${error.message}`);
+    }
+    for (let i = 0; i < patchedTaskUpdates.length; i += 25) {
+      const slice = patchedTaskUpdates.slice(i, i + 25);
+      await Promise.all(
+        slice.map(async (u) => {
+          const { error } = await sb.from("pma_tasks").update(u.patch).eq("id", u.id);
+          if (error) throw new Error(`Failed to update pma_tasks (${u.id}): ${error.message}`);
+        })
+      );
     }
     tasksUpdated += taskRows.length;
     if (taskRows.length < 1000) break;
@@ -555,34 +590,57 @@ async function renameKeyedTenantTables_({
   summary.pmaTasksRowsUpdated = tasksUpdated;
   summary.tablesUpdated.push("pma_tasks");
 
-  // eom_cycles_and_tasks: rename client_name and patch JSONB payloads
-  let prevEomFirstId = null;
+  // eom_cycles_and_tasks: keyset cursor pagination (.gt("id", lastEomId)) so a single row warning never stalls or skips later rows
+  let lastEomId = null;
   for (;;) {
-    const { data: eomRows, error: eomReadErr } = await sb
+    let eomQuery = sb
       .from("eom_cycles_and_tasks")
       .select("id, tasks_payload, narrative_payload")
       .eq("client_name", oldClientName)
       .order("id", { ascending: true })
       .range(0, 999);
+    if (lastEomId !== null) {
+      eomQuery = eomQuery.gt("id", lastEomId);
+    }
+    const { data: eomRows, error: eomReadErr } = await eomQuery;
     if (eomReadErr) {
       summary.warnings.push(`eom_cycles_and_tasks lookup warning: ${eomReadErr.message}`);
       break;
     }
     if (!Array.isArray(eomRows) || eomRows.length === 0) break;
-    const firstId = eomRows[0]?.id ?? null;
-    if (firstId !== null && firstId === prevEomFirstId) {
-      summary.warnings.push(`eom_cycles_and_tasks rename pagination stopped early at id=${firstId}`);
+    const pageLastId = eomRows[eomRows.length - 1]?.id ?? null;
+    if (pageLastId !== null && pageLastId === lastEomId) {
+      summary.warnings.push(`eom_cycles_and_tasks rename pagination stopped early at id=${pageLastId}`);
       break;
     }
-    prevEomFirstId = firstId;
+    lastEomId = pageLastId;
+    const nameOnlyEomIds = [];
+    const patchedEomUpdates = [];
     for (const eRow of eomRows) {
-      const patch = { client_name: newClientName };
       const tRes = renameClientReferencesRecursive_(eRow.tasks_payload, oldClientName, newClientName);
-      if (tRes.changed) patch.tasks_payload = tRes.value;
       const nRes = renameClientReferencesRecursive_(eRow.narrative_payload, oldClientName, newClientName);
-      if (nRes.changed) patch.narrative_payload = nRes.value;
-      const { error: eUpdErr } = await sb.from("eom_cycles_and_tasks").update(patch).eq("id", eRow.id);
-      if (eUpdErr) summary.warnings.push(`eom_cycles_and_tasks (${eRow.id}) update warning: ${eUpdErr.message}`);
+      if (tRes.changed || nRes.changed) {
+        const patch = { client_name: newClientName };
+        if (tRes.changed) patch.tasks_payload = tRes.value;
+        if (nRes.changed) patch.narrative_payload = nRes.value;
+        patchedEomUpdates.push({ id: eRow.id, patch });
+      } else {
+        nameOnlyEomIds.push(eRow.id);
+      }
+    }
+    for (let i = 0; i < nameOnlyEomIds.length; i += 200) {
+      const chunkIds = nameOnlyEomIds.slice(i, i + 200);
+      const { error: eBatchErr } = await sb.from("eom_cycles_and_tasks").update({ client_name: newClientName }).in("id", chunkIds);
+      if (eBatchErr) summary.warnings.push(`eom_cycles_and_tasks batch update warning: ${eBatchErr.message}`);
+    }
+    for (let i = 0; i < patchedEomUpdates.length; i += 25) {
+      const slice = patchedEomUpdates.slice(i, i + 25);
+      await Promise.all(
+        slice.map(async (u) => {
+          const { error: eUpdErr } = await sb.from("eom_cycles_and_tasks").update(u.patch).eq("id", u.id);
+          if (eUpdErr) summary.warnings.push(`eom_cycles_and_tasks (${u.id}) update warning: ${eUpdErr.message}`);
+        })
+      );
     }
     if (eomRows.length < 1000) break;
   }

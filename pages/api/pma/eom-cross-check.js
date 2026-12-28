@@ -32,6 +32,7 @@ function scheduleEomLogPma_(promise) {
   return safe;
 }
 import { installSheetIdBoundary } from "../../../services/sheetTokenService.js";
+import { patchSystemConfigJsonb } from "../../../services/systemConfigAtomicService.js";
 import { isReadOnlySession, isUserAuthorizedForClient, matchesClientName } from "../../../services/userPermissions.js";
 import { resolveSupabaseSheetContext } from "../../../services/masterEngineService.js";
 import { getSupabaseAdmin } from "../../../services/supabaseClient.js";
@@ -78,19 +79,9 @@ async function persistCustomerComparisonSnapshot(clientName, monthKey, customerC
   const sb = getSupabaseAdmin();
   if (!sb) return;
   try {
-    const { data: existing } = await sb
-      .from("system_config")
-      .select("value")
-      .eq("key", EOM_REVENUE_CHECKS_STATE_KEY)
-      .maybeSingle();
-    const prevChecks =
-      existing?.value && typeof existing.value === "object" && existing.value.checks && typeof existing.value.checks === "object"
-        ? { ...existing.value.checks }
-        : {};
-    const revKey = `${clientName}::${monthKey}`;
-    const prevNotes = prevChecks[revKey]?.notes && typeof prevChecks[revKey].notes === "object" ? prevChecks[revKey].notes : {};
     const nowIso = new Date().toISOString();
-    prevChecks[revKey] = {
+    const revKey = `${clientName}::${monthKey}`;
+    const entry = {
       clientName,
       monthKey,
       comparedAt: nowIso,
@@ -100,25 +91,21 @@ async function persistCustomerComparisonSnapshot(clientName, monthKey, customerC
       matchedCount: customerComparison.matchedCount || 0,
       discrepancyCount: customerComparison.discrepancyCount || 0,
       comparisonData: customerComparison.comparisonData || {},
-      notes: { ...prevNotes, ...(customerComparison.notes || {}) },
+      notes: customerComparison.notes || {},
       updatedBy: userEmail || "User",
       targetMonthLabel: customerComparison.targetMonthLabel || "",
     };
-    const { error: eomRevErr } = await sb.from("system_config").upsert(
-      {
-        key: EOM_REVENUE_CHECKS_STATE_KEY,
-        value: {
-          checks: prevChecks,
-          seededAt: existing?.value?.seededAt || nowIso,
-          updatedAt: nowIso,
-        },
-        description: "EOM revenue comparison checks migrated from EomRevenueChecks tab",
-        updated_by: userEmail || "System (EOM Cross Check)",
-      },
-      { onConflict: "key" }
-    );
-    if (eomRevErr) {
-      console.warn("[eom-cross-check] Snapshot persist warning:", eomRevErr.message);
+    const patchRes = await patchSystemConfigJsonb({
+      supabase: sb,
+      key: EOM_REVENUE_CHECKS_STATE_KEY,
+      topPatch: { updatedAt: nowIso },
+      nestedPatches: { checks: { [revKey]: entry } },
+      preserveSubNotes: true,
+      description: "EOM revenue comparison checks migrated from EomRevenueChecks tab",
+      updatedBy: userEmail || "System (EOM Cross Check)",
+    });
+    if (!patchRes.ok) {
+      console.warn("[eom-cross-check] Snapshot persist warning:", patchRes.error?.message || "unknown error");
     }
   } catch (err) {
     console.warn("[eom-cross-check] Snapshot persist warning:", err?.message || err);

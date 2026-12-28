@@ -4226,6 +4226,17 @@ export async function saveTableDataDirect({
       }
     }
 
+    const coalescedUpdates = new Map();
+    const queueCoalescedUpdate_ = (table, id, patch, errorLabel, scopeClientId = false) => {
+      const key = `${table}:${id}`;
+      const existing = coalescedUpdates.get(key);
+      if (existing) {
+        existing.patch = { ...existing.patch, ...patch };
+      } else {
+        coalescedUpdates.set(key, { table, id, patch: { ...patch }, errorLabel, scopeClientId });
+      }
+    };
+
     for (const { kind, ew, rec } of preloadedEntities) {
       if (kind === "employee") {
         const emp = rec;
@@ -4281,8 +4292,7 @@ export async function saveTableDataDirect({
           patch.field_formulas = split.fieldFormulas;
           patch.field_notes = split.fieldNotes;
         }
-        const { error } = await supabase.from("pulse_employees").update(patch).eq("id", emp.id).eq("client_id", sbCtx.clientId);
-        if (error) throw new Error(`Failed semantic employee write: ${error.message}`);
+        queueCoalescedUpdate_("pulse_employees", emp.id, patch, "Failed semantic employee write", true);
         Object.assign(emp, patch);
         entityWriteCount++;
         affectedTabs.push("Salaries");
@@ -4345,8 +4355,7 @@ export async function saveTableDataDirect({
           patch.field_formulas = split.fieldFormulas;
           patch.field_notes = split.fieldNotes;
         }
-        const { error } = await supabase.from("pulse_outgoing_items").update(patch).eq("id", og.id).eq("client_id", sbCtx.clientId);
-        if (error) throw new Error(`Failed semantic outgoings write: ${error.message}`);
+        queueCoalescedUpdate_("pulse_outgoing_items", og.id, patch, "Failed semantic outgoings write", true);
         Object.assign(og, patch);
         entityWriteCount++;
         affectedTabs.push("Outgoings");
@@ -4416,15 +4425,22 @@ export async function saveTableDataDirect({
           field_formulas: split.fieldFormulas,
           field_notes: split.fieldNotes,
         };
-        const { error } = await supabase
-          .from("pulse_nb_to_find")
-          .update(nbPatch)
-          .eq("id", nbRec.id);
-        if (error) throw new Error(`Failed semantic NBtoFind write: ${error.message}`);
+        queueCoalescedUpdate_("pulse_nb_to_find", nbRec.id, nbPatch, "Failed semantic NBtoFind write", true);
         Object.assign(nbRec, nbPatch);
         entityWriteCount++;
         affectedTabs.push("NBtoFind");
       }
+    }
+    const pendingDbUpdates = [...coalescedUpdates.values()];
+    for (let i = 0; i < pendingDbUpdates.length; i += 25) {
+      await Promise.all(
+        pendingDbUpdates.slice(i, i + 25).map(async (u) => {
+          let q = supabase.from(u.table).update(u.patch).eq("id", u.id);
+          if (u.scopeClientId) q = q.eq("client_id", sbCtx.clientId);
+          const { error } = await q;
+          if (error) throw new Error(`${u.errorLabel}: ${error.message}`);
+        })
+      );
     }
     for (const { tabName, overridesToRecord } of pendingEntityOverrides) {
       await recordNonJobFormulaOverrides_(supabase, sbCtx.clientId, tabName, overridesToRecord);

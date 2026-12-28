@@ -1311,33 +1311,43 @@ export async function reorderBudgetSalaryRows({
     // Also remap sheet_row_num on any Budget temporary adjustments
     const adjStatus = await checkEmployeeAdjustmentsSchemaStatus(supabase).catch(() => ({ schemaReady: false }));
     if (adjStatus.schemaReady) {
-      const { data: budAdjs } = await Promise.resolve(
+      const { data: budAdjs } = await fetchAllPagedRows((from, to) =>
         supabase
           .from("pulse_employee_adjustments")
           .select("id, budget_item_id, sheet_row_num")
           .eq("client_id", sbCtx.clientId)
           .eq("scope", "budget")
-          .range(0, 999)
+          .order("id", { ascending: true })
+          .range(from, to)
       ).catch(() => ({ data: [] }));
+      const adjUpdates = [];
       for (const adj of budAdjs || []) {
         const newRow =
           (adj?.budget_item_id && idToNewRow.get(String(adj.budget_item_id))) ??
           (Number.isInteger(Number(adj?.sheet_row_num)) && rowMoveMap.get(Number(adj.sheet_row_num))) ??
           null;
         if (newRow !== null && newRow !== adj.sheet_row_num) {
-          try {
-            const { error: adjUpdErr } = await supabase
-              .from("pulse_employee_adjustments")
-              .update({ sheet_row_num: newRow })
-              .eq("id", adj.id)
-              .eq("client_id", sbCtx.clientId);
-            if (adjUpdErr) {
-              console.warn("[budgetPmaService] pulse_employee_adjustments row remap warning:", adjUpdErr.message || adjUpdErr);
-            }
-          } catch (err) {
-            console.warn("[budgetPmaService] pulse_employee_adjustments row remap warning:", err?.message || err);
-          }
+          adjUpdates.push({ id: adj.id, sheet_row_num: newRow });
         }
+      }
+      for (let i = 0; i < adjUpdates.length; i += 25) {
+        const slice = adjUpdates.slice(i, i + 25);
+        await Promise.all(
+          slice.map(async (u) => {
+            try {
+              const { error: adjUpdErr } = await supabase
+                .from("pulse_employee_adjustments")
+                .update({ sheet_row_num: u.sheet_row_num })
+                .eq("id", u.id)
+                .eq("client_id", sbCtx.clientId);
+              if (adjUpdErr) {
+                console.warn("[budgetPmaService] pulse_employee_adjustments row remap warning:", adjUpdErr.message || adjUpdErr);
+              }
+            } catch (err) {
+              console.warn("[budgetPmaService] pulse_employee_adjustments row remap warning:", err?.message || err);
+            }
+          })
+        );
       }
     }
 

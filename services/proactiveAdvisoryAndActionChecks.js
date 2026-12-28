@@ -1959,7 +1959,7 @@ export async function checkUnlinkedCommissionPayees_(
             sb
               .from("pulse_jobs")
               .select("id, customer_name, job_name, project_code, tab_type")
-              .eq("client_id", resolvedClientId)
+              .eq("client_id", resolvedClientId).order("id", { ascending: true })
           )
         : Promise.resolve({ data: [] }),
       hasSeries
@@ -1974,7 +1974,7 @@ export async function checkUnlinkedCommissionPayees_(
               .from("pulse_job_commission_instalments")
               .select("commission_id, unweighted_amount, effective_amount, status")
               .eq("client_id", resolvedClientId)
-              .in("commission_id", commIds)
+              .in("commission_id", commIds).order("id", { ascending: true })
           )
         : Promise.resolve({ data: [] }),
       sb.from("pulse_employees").select("id, employee_name, end_date, raw_scalars").eq("client_id", resolvedClientId),
@@ -1997,7 +1997,7 @@ export async function checkUnlinkedCommissionPayees_(
             sb
               .from("accounting_direct_costs")
               .select("supplier_name, vat_amount, bill_details")
-              .eq("client_id", resolvedClientId)
+              .eq("client_id", resolvedClientId).order("id", { ascending: true })
           );
         } catch {
           return { data: [] };
@@ -2217,7 +2217,7 @@ export async function checkPayableCommissionsOnClientPayment_(
         )
         .eq("client_id", resolvedClientId)
         .eq("status", "payable")
-        .in("commission_id", commIds)
+        .in("commission_id", commIds).order("id", { ascending: true })
     );
 
     if (instErr) {
@@ -2253,7 +2253,7 @@ export async function checkPayableCommissionsOnClientPayment_(
             sb
               .from("pulse_jobs")
               .select("id, customer_name, job_name, project_code, tab_type, retainer_series_id")
-              .eq("client_id", resolvedClientId)
+              .eq("client_id", resolvedClientId).order("id", { ascending: true })
           )
         : Promise.resolve({ data: [] }),
       hasSeries
@@ -2267,7 +2267,7 @@ export async function checkPayableCommissionsOnClientPayment_(
             sb
               .from("pulse_retainer_periods")
               .select("id, retainer_series_id, job_id, period_ym, customer_name, job_name, project_code")
-              .eq("client_id", resolvedClientId)
+              .eq("client_id", resolvedClientId).order("id", { ascending: true })
           )
         : Promise.resolve({ data: [] }),
       hasInvoices
@@ -2275,7 +2275,7 @@ export async function checkPayableCommissionsOnClientPayment_(
             sb
               .from("pulse_job_invoices")
               .select("id, job_id, amount, of_which_recharged, invoice_ref, send_date, status")
-              .eq("client_id", resolvedClientId)
+              .eq("client_id", resolvedClientId).order("id", { ascending: true })
           )
         : Promise.resolve({ data: [] }),
       hasEmployees

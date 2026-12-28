@@ -5,6 +5,7 @@
 
 import { redisClient, ensureRedisConnected, withRedisTimeout } from "./redisClient.js";
 import { getSupabaseAdmin, isSupabaseConfigured } from "./supabaseClient.js";
+import { patchSystemConfigJsonb } from "./systemConfigAtomicService.js";
 
 const MAX_L1_REVOKED_JTIS = 5000;
 const MAX_L1_USER_REVOKED_AT = 2000;
@@ -86,27 +87,17 @@ export async function recordUserRevokedAt(email, revokedAtSec = Math.floor(Date.
     try {
       const sb = getSupabaseAdmin();
       if (sb) {
-        const { data: existingRow } = await sb
-          .from("system_config")
-          .select("value")
-          .eq("key", SYSTEM_CONFIG_REVOCATIONS_KEY)
-          .maybeSingle();
         const cutoff = ts - REVOKED_USER_MAX_AGE_SECS;
-        const nextMap = {};
-        const prevMap = existingRow?.value && typeof existingRow.value === "object" ? existingRow.value : {};
-        for (const [k, v] of Object.entries(prevMap)) {
-          if (k === "__proto__" || k === "constructor" || k === "prototype") continue;
-          const num = Number(v);
-          if (Number.isFinite(num) && num >= cutoff) nextMap[k] = num;
-        }
-        nextMap[norm] = ts;
-        const { error: upRevErr } = await sb
-          .from("system_config")
-          .upsert({ key: SYSTEM_CONFIG_REVOCATIONS_KEY, value: nextMap }, { onConflict: "key" });
-        if (upRevErr) {
-          console.warn("[sessionRevocationStore] Failed persisting revocation map:", upRevErr.message);
-        } else {
-          _dbRevocationsCache = nextMap;
+        const patchRes = await patchSystemConfigJsonb({
+          supabase: sb,
+          key: SYSTEM_CONFIG_REVOCATIONS_KEY,
+          topPatch: { [norm]: ts },
+          minNumericCutoff: cutoff,
+        });
+        if (!patchRes.ok) {
+          console.warn("[sessionRevocationStore] Failed persisting revocation map:", patchRes.error?.message || "unknown error");
+        } else if (patchRes.value && typeof patchRes.value === "object") {
+          _dbRevocationsCache = patchRes.value;
           _dbRevocationsCachedAt = Date.now();
         }
       }

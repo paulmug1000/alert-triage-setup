@@ -1669,6 +1669,7 @@ export async function restoreClientSnapshot({
 
       // Restore surviving FK links on pre-v2.350 live notes after parent deletes/inserts
       if (!hasNotesInSnapshot && preservedNotesFks.length > 0) {
+        const noteRelinks = [];
         for (const note of preservedNotesFks) {
           const nextJobId = note.job_id && restoredParentIds.pulse_jobs.has(note.job_id) ? note.job_id : null;
           const nextEmpId = note.employee_id && restoredParentIds.pulse_employees.has(note.employee_id) ? note.employee_id : null;
@@ -1681,41 +1682,50 @@ export async function restoreClientSnapshot({
             nextConId !== note.contractor_entry_id ||
             nextJobId || nextEmpId || nextOutId || nextConId
           ) {
-            const { error: noteFkErr } = await sb
-              .from("pulse_notes")
-              .update({
+            noteRelinks.push({
+              id: note.id,
+              patch: {
                 job_id: nextJobId,
                 employee_id: nextEmpId,
                 outgoing_item_id: nextOutId,
                 contractor_entry_id: nextConId,
-              })
-              .eq("id", note.id);
-            if (noteFkErr) throw new Error(`Format v2 restore failed relinking pulse_notes (${note.id}): ${noteFkErr.message}`);
+              },
+            });
           }
+        }
+        for (let i = 0; i < noteRelinks.length; i += 25) {
+          await Promise.all(
+            noteRelinks.slice(i, i + 25).map(async (item) => {
+              const { error: noteFkErr } = await sb.from("pulse_notes").update(item.patch).eq("id", item.id);
+              if (noteFkErr) throw new Error(`Format v2 restore failed relinking pulse_notes (${item.id}): ${noteFkErr.message}`);
+            })
+          );
         }
       }
     }
 
     // Re-link surviving cross-domain child FKs after partial-scope restore when restored parent IDs match
+    const runChunkedFkUpdates_ = async (table, updates) => {
+      for (let i = 0; i < updates.length; i += 25) {
+        await Promise.all(
+          updates.slice(i, i + 25).map(async (item) => {
+            const { error: fkErr } = await sb.from(table).update(item.patch).eq("id", item.id);
+            if (fkErr) throw new Error(`Format v2 restore failed relinking ${table} (${item.id}): ${fkErr.message}`);
+          })
+        );
+      }
+    };
     if (allowedDomains.has("client") && !allowedDomains.has("master")) {
-      for (const row of preservedCrmDealsJobFks) {
-        if (restoredParentIds.pulse_jobs.has(row.matched_job_id)) {
-          const { error: fkErr } = await sb.from("crm_deals_raw").update({ matched_job_id: row.matched_job_id }).eq("id", row.id);
-          if (fkErr) throw new Error(`Format v2 restore failed relinking crm_deals_raw (${row.id}): ${fkErr.message}`);
-        }
-      }
-      for (const row of preservedCrmOverridesJobFks) {
-        if (restoredParentIds.pulse_jobs.has(row.job_id)) {
-          const { error: fkErr } = await sb.from("pulse_crm_overrides").update({ job_id: row.job_id }).eq("id", row.id);
-          if (fkErr) throw new Error(`Format v2 restore failed relinking pulse_crm_overrides (${row.id}): ${fkErr.message}`);
-        }
-      }
-      for (const row of preservedTimeEntriesEmpFks) {
-        if (restoredParentIds.pulse_employees.has(row.employee_id)) {
-          const { error: fkErr } = await sb.from("time_entries_raw").update({ employee_id: row.employee_id }).eq("id", row.id);
-          if (fkErr) throw new Error(`Format v2 restore failed relinking time_entries_raw (${row.id}): ${fkErr.message}`);
-        }
-      }
+      const crmDealRelinks = preservedCrmDealsJobFks
+        .filter((row) => restoredParentIds.pulse_jobs.has(row.matched_job_id))
+        .map((row) => ({ id: row.id, patch: { matched_job_id: row.matched_job_id } }));
+      const crmOvRelinks = preservedCrmOverridesJobFks
+        .filter((row) => restoredParentIds.pulse_jobs.has(row.job_id))
+        .map((row) => ({ id: row.id, patch: { job_id: row.job_id } }));
+      const timeEmpRelinks = preservedTimeEntriesEmpFks
+        .filter((row) => restoredParentIds.pulse_employees.has(row.employee_id))
+        .map((row) => ({ id: row.id, patch: { employee_id: row.employee_id } }));
+      const discRelinks = [];
       for (const row of preservedDiscrepanciesClientFks) {
         const patch = {};
         if (row.job_id && restoredParentIds.pulse_jobs.has(row.job_id)) patch.job_id = row.job_id;
@@ -1724,31 +1734,26 @@ export async function restoreClientSnapshot({
         if (row.job_expense_id && restoredParentIds.pulse_job_expenses.has(row.job_expense_id)) patch.job_expense_id = row.job_expense_id;
         if (row.outgoing_item_id && restoredParentIds.pulse_outgoing_items.has(row.outgoing_item_id)) patch.outgoing_item_id = row.outgoing_item_id;
         if (row.contractor_entry_id && restoredParentIds.pulse_contractor_entries.has(row.contractor_entry_id)) patch.contractor_entry_id = row.contractor_entry_id;
-        if (Object.keys(patch).length > 0) {
-          const { error: fkErr } = await sb.from("pulse_discrepancies").update(patch).eq("id", row.id);
-          if (fkErr) throw new Error(`Format v2 restore failed relinking pulse_discrepancies (${row.id}): ${fkErr.message}`);
-        }
+        if (Object.keys(patch).length > 0) discRelinks.push({ id: row.id, patch });
       }
+      await runChunkedFkUpdates_("crm_deals_raw", crmDealRelinks);
+      await runChunkedFkUpdates_("pulse_crm_overrides", crmOvRelinks);
+      await runChunkedFkUpdates_("time_entries_raw", timeEmpRelinks);
+      await runChunkedFkUpdates_("pulse_discrepancies", discRelinks);
     }
     if (allowedDomains.has("master") && !allowedDomains.has("client")) {
-      for (const row of preservedJobInvAccFks) {
-        if (restoredParentIds.accounting_invoices.has(row.accounting_invoice_id)) {
-          const { error: fkErr } = await sb.from("pulse_job_invoices").update({ accounting_invoice_id: row.accounting_invoice_id }).eq("id", row.id);
-          if (fkErr) throw new Error(`Format v2 restore failed relinking pulse_job_invoices (${row.id}): ${fkErr.message}`);
-        }
-      }
-      for (const row of preservedJobExpDcFks) {
-        if (restoredParentIds.accounting_direct_costs.has(row.accounting_direct_cost_id)) {
-          const { error: fkErr } = await sb.from("pulse_job_expenses").update({ accounting_direct_cost_id: row.accounting_direct_cost_id }).eq("id", row.id);
-          if (fkErr) throw new Error(`Format v2 restore failed relinking pulse_job_expenses (${row.id}): ${fkErr.message}`);
-        }
-      }
-      for (const row of preservedContractorDcFks) {
-        if (restoredParentIds.accounting_direct_costs.has(row.accounting_direct_cost_id)) {
-          const { error: fkErr } = await sb.from("pulse_contractor_entries").update({ accounting_direct_cost_id: row.accounting_direct_cost_id }).eq("id", row.id);
-          if (fkErr) throw new Error(`Format v2 restore failed relinking pulse_contractor_entries (${row.id}): ${fkErr.message}`);
-        }
-      }
+      const invRelinks = preservedJobInvAccFks
+        .filter((row) => restoredParentIds.accounting_invoices.has(row.accounting_invoice_id))
+        .map((row) => ({ id: row.id, patch: { accounting_invoice_id: row.accounting_invoice_id } }));
+      const expRelinks = preservedJobExpDcFks
+        .filter((row) => restoredParentIds.accounting_direct_costs.has(row.accounting_direct_cost_id))
+        .map((row) => ({ id: row.id, patch: { accounting_direct_cost_id: row.accounting_direct_cost_id } }));
+      const conRelinks = preservedContractorDcFks
+        .filter((row) => restoredParentIds.accounting_direct_costs.has(row.accounting_direct_cost_id))
+        .map((row) => ({ id: row.id, patch: { accounting_direct_cost_id: row.accounting_direct_cost_id } }));
+      await runChunkedFkUpdates_("pulse_job_invoices", invRelinks);
+      await runChunkedFkUpdates_("pulse_job_expenses", expRelinks);
+      await runChunkedFkUpdates_("pulse_contractor_entries", conRelinks);
     }
 
     const keyInfoPayloadV2 = payload.config?.keyInfo || (payload.config && !payload.config.master_mode ? payload.config : null);

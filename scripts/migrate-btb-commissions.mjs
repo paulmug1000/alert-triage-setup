@@ -1008,16 +1008,16 @@ async function run() {
     periodTxnsRes,
     vatRes,
   ] = await Promise.all([
-    fetchAllPagedRows(() => liveSb.from("pulse_jobs").select("*").eq("client_id", BTB_CLIENT_ID)),
-    fetchAllPagedRows(() => liveSb.from("pulse_job_expenses").select("*").eq("client_id", BTB_CLIENT_ID)),
-    fetchAllPagedRows(() => liveSb.from("pulse_job_invoices").select("*").eq("client_id", BTB_CLIENT_ID)),
-    fetchAllPagedRows(() => liveSb.from("accounting_direct_costs").select("*").eq("client_id", BTB_CLIENT_ID)),
-    fetchAllPagedRows(() => liveSb.from("pulse_outgoing_items").select("*").eq("client_id", BTB_CLIENT_ID)),
-    fetchAllPagedRows(() => liveSb.from("pulse_job_commissions").select("*").eq("client_id", BTB_CLIENT_ID)),
-    fetchAllPagedRows(() => liveSb.from("pulse_job_commission_instalments").select("*").eq("client_id", BTB_CLIENT_ID)),
+    fetchAllPagedRows(() => liveSb.from("pulse_jobs").select("*").eq("client_id", BTB_CLIENT_ID).order("id", { ascending: true })),
+    fetchAllPagedRows(() => liveSb.from("pulse_job_expenses").select("*").eq("client_id", BTB_CLIENT_ID).order("id", { ascending: true })),
+    fetchAllPagedRows(() => liveSb.from("pulse_job_invoices").select("*").eq("client_id", BTB_CLIENT_ID).order("id", { ascending: true })),
+    fetchAllPagedRows(() => liveSb.from("accounting_direct_costs").select("*").eq("client_id", BTB_CLIENT_ID).order("id", { ascending: true })),
+    fetchAllPagedRows(() => liveSb.from("pulse_outgoing_items").select("*").eq("client_id", BTB_CLIENT_ID).order("id", { ascending: true })),
+    fetchAllPagedRows(() => liveSb.from("pulse_job_commissions").select("*").eq("client_id", BTB_CLIENT_ID).order("id", { ascending: true })),
+    fetchAllPagedRows(() => liveSb.from("pulse_job_commission_instalments").select("*").eq("client_id", BTB_CLIENT_ID).order("id", { ascending: true })),
     liveSb.from("pulse_commission_payee_aliases").select("*").eq("client_id", BTB_CLIENT_ID),
     liveSb.from("pulse_employees").select("*").eq("client_id", BTB_CLIENT_ID),
-    fetchAllPagedRows(() => liveSb.from("pulse_outgoing_period_transactions").select("*").eq("client_id", BTB_CLIENT_ID)),
+    fetchAllPagedRows(() => liveSb.from("pulse_outgoing_period_transactions").select("*").eq("client_id", BTB_CLIENT_ID).order("id", { ascending: true })),
     liveSb.from("pulse_vat_period_actuals").select("*").eq("client_id", BTB_CLIENT_ID),
   ]);
 
@@ -1456,10 +1456,10 @@ async function run() {
     ).length;
 
     const { data: postAgrs } = await fetchAllPagedRows(() =>
-      sb.from("pulse_job_commissions").select("*").eq("client_id", BTB_CLIENT_ID)
+      sb.from("pulse_job_commissions").select("*").eq("client_id", BTB_CLIENT_ID).order("id", { ascending: true })
     );
     const { data: postInsts } = await fetchAllPagedRows(() =>
-      sb.from("pulse_job_commission_instalments").select("*").eq("client_id", BTB_CLIENT_ID)
+      sb.from("pulse_job_commission_instalments").select("*").eq("client_id", BTB_CLIENT_ID).order("id", { ascending: true })
     );
     const byStatus = {};
     for (const inst of postInsts || []) {
@@ -1563,8 +1563,8 @@ async function run() {
 
   // 10. Post-apply live verification
   const [postExpsRes, postJobsRes, postRow153Res, postPayload, postCrossCheck] = await Promise.all([
-    fetchAllPagedRows(() => liveSb.from("pulse_job_expenses").select("*").eq("client_id", BTB_CLIENT_ID)),
-    fetchAllPagedRows(() => liveSb.from("pulse_jobs").select("id, tab_type, jc_prop_succ_fee_pct, direct_costs").eq("client_id", BTB_CLIENT_ID)),
+    fetchAllPagedRows(() => liveSb.from("pulse_job_expenses").select("*").eq("client_id", BTB_CLIENT_ID).order("id", { ascending: true })),
+    fetchAllPagedRows(() => liveSb.from("pulse_jobs").select("id, tab_type, jc_prop_succ_fee_pct, direct_costs").eq("client_id", BTB_CLIENT_ID).order("id", { ascending: true })),
     liveSb.from("pulse_outgoing_items").select("sheet_row_num, name, monthly_ym_amounts, fy_totals").eq("client_id", BTB_CLIENT_ID).eq("id", BTB_OUTGOING_PROPOSAL_ID).single(),
     loadClientCommissionsPayload({ clientId: BTB_CLIENT_ID, supabase: liveSb }),
     evaluateClientAccountingCrossCheck({ clientId: BTB_CLIENT_ID, sb: liveSb }),

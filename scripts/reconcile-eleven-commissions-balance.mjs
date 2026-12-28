@@ -241,7 +241,7 @@ async function main() {
         supabase
           .from("pulse_job_commission_instalments")
           .select("id, status, unweighted_amount, effective_amount")
-          .eq("client_id", ELEVEN_CLIENT_ID)
+          .eq("client_id", ELEVEN_CLIENT_ID).order("id", { ascending: true })
       ),
     ]);
 

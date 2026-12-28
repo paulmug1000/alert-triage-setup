@@ -79,8 +79,8 @@ async function main() {
 
   const [{ data: clients, error: cliErr }, empRes, agrRes] = await Promise.all([
     supabase.from("clients").select("id, client_name, status, client_sheet_id, master_sheet_id").in("status", ["live", "active"]),
-    fetchAllPagedRows(() => supabase.from("pulse_employees").select("id, client_id, client_name, employee_name, delivery_pct, student_loan_plan, pension_pct, monthly_ym_overrides, raw_scalars")),
-    fetchAllPagedRows(() => supabase.from("pulse_job_commissions").select("id, client_id, payee_type")),
+    fetchAllPagedRows(() => supabase.from("pulse_employees").select("id, client_id, client_name, employee_name, delivery_pct, student_loan_plan, pension_pct, monthly_ym_overrides, raw_scalars").order("id", { ascending: true })),
+    fetchAllPagedRows(() => supabase.from("pulse_job_commissions").select("id, client_id, payee_type").order("id", { ascending: true })),
   ]);
   if (cliErr) throw new Error(`Failed loading clients: ${cliErr.message}`);
 

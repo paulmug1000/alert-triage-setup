@@ -2842,7 +2842,7 @@ async function syncCommissionCashAdjustments_({
         .from("pulse_cash_adjustments")
         .select(selectCols)
         .eq("client_id", clientId)
-        .in("sheet_row_num", [8, 9, 16, 17])
+        .in("sheet_row_num", [8, 9, 16, 17]).order("id", { ascending: true })
     );
     if (cashRes.error) {
       const msg = String(cashRes.error.message || "").toLowerCase();
@@ -3594,7 +3594,7 @@ export async function syncClientCommissionsBeforeRecalc(supabase, clientId, { cl
           .from("pulse_cash_adjustments")
           .select("id, sheet_row_num, cell_note")
           .eq("client_id", clientId)
-          .in("sheet_row_num", [9, 17])
+          .in("sheet_row_num", [9, 17]).order("id", { ascending: true })
       );
       hasPrevCashAdj = (cashFastRes.data || []).some((r) => AUTO_COMM_CASH_NOTE_RE.test(String(r?.cell_note || "")));
     } catch {
@@ -3672,7 +3672,7 @@ export async function syncClientCommissionsBeforeRecalc(supabase, clientId, { cl
     (async () => {
       try {
         return await fetchAllPagedRows(() =>
-          supabase.from("pulse_outgoing_period_transactions").select("period_ym").eq("client_id", clientId)
+          supabase.from("pulse_outgoing_period_transactions").select("period_ym").eq("client_id", clientId).order("id", { ascending: true })
         );
       } catch {
         return { data: [] };

@@ -126,7 +126,7 @@ export async function buildPortalScenarioCommissionsModel({
           .select(
             "id, tab_type, job_type, customer_name, job_name, retainer_series_id, start_date, end_date, likelihood_pct, copied_to_confirmed, uneven_split"
           )
-          .eq("client_id", clientId)
+          .eq("client_id", clientId).order("id", { ascending: true })
       )
     ).data ||
     [];
@@ -241,7 +241,7 @@ export async function buildPortalScenarioCommissionsModel({
     series?.inputs?.outgoingPeriodTransactions || relInputsBundle?.outgoingPeriodTransactions
       ? Promise.resolve(series?.inputs?.outgoingPeriodTransactions || relInputsBundle?.outgoingPeriodTransactions)
       : fetchAllPagedRows(() =>
-          sb.from("pulse_outgoing_period_transactions").select("period_ym").eq("client_id", clientId)
+          sb.from("pulse_outgoing_period_transactions").select("period_ym").eq("client_id", clientId).order("id", { ascending: true })
         ).then((r) => r.data || [], () => []),
     relBundle?.relLookup?.seriesById instanceof Map
       ? Promise.resolve([...relBundle.relLookup.seriesById.values()])
@@ -260,7 +260,7 @@ export async function buildPortalScenarioCommissionsModel({
           sb
             .from("pulse_retainer_periods")
             .select("id, retainer_series_id, job_id, period_index, period_ym, start_date")
-            .eq("client_id", clientId)
+            .eq("client_id", clientId).order("id", { ascending: true })
         ).then((r) => r.data || []),
   ]);
 
@@ -964,7 +964,7 @@ export async function buildPortalCommissionExpenseBreakdown({
             .select(
               "id, tab_type, job_type, customer_name, job_name, project_code, retainer_series_id, start_date, end_date, no_end_date, likelihood_pct, copied_to_confirmed, uneven_split"
             )
-            .eq("client_id", clientId)
+            .eq("client_id", clientId).order("id", { ascending: true })
         ).then((r) => r.data || []),
     relBundle?.relLookup?.seriesById instanceof Map
       ? Promise.resolve([...relBundle.relLookup.seriesById.values()])
@@ -983,7 +983,7 @@ export async function buildPortalCommissionExpenseBreakdown({
           sb
             .from("pulse_retainer_periods")
             .select("id, retainer_series_id, job_id, period_index, period_ym, start_date")
-            .eq("client_id", clientId)
+            .eq("client_id", clientId).order("id", { ascending: true })
         ).then((r) => r.data || []),
     preloadedOut
       ? Promise.resolve(preloadedOut)
@@ -1014,12 +1014,12 @@ export async function buildPortalCommissionExpenseBreakdown({
     series?.inputs?.outgoingPeriodTransactions || relInputsBundle?.outgoingPeriodTransactions
       ? Promise.resolve(series?.inputs?.outgoingPeriodTransactions || relInputsBundle?.outgoingPeriodTransactions)
       : fetchAllPagedRows(() =>
-          sb.from("pulse_outgoing_period_transactions").select("period_ym").eq("client_id", clientId)
+          sb.from("pulse_outgoing_period_transactions").select("period_ym").eq("client_id", clientId).order("id", { ascending: true })
         ).then((r) => r.data || [], () => []),
     (async () => {
       try {
         return await fetchAllPagedRows(() =>
-          sb.from("accounting_direct_costs").select("id, txn_date").eq("client_id", clientId)
+          sb.from("accounting_direct_costs").select("id, txn_date").eq("client_id", clientId).order("id", { ascending: true })
         );
       } catch {
         return { data: [] };

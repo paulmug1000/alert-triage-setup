@@ -156,7 +156,7 @@ async function run() {
         .from("accounting_pl_lines")
         .select("id, source_tab, sheet_row_num, account_name, monthly_amounts")
         .eq("client_id", BTB_CLIENT_ID)
-        .eq("source_tab", "PLFromApp")
+        .eq("source_tab", "PLFromApp").order("id", { ascending: true })
     ),
     fetchAllPagedRows(() =>
       liveSb
@@ -164,19 +164,19 @@ async function run() {
         .select(
           "id, tab_type, sheet_row_num, customer_name, job_name, revenue, jc_job_revenue, direct_costs, jc_contractor_costs, jc_external_costs, jc_prop_succ_fee_pct, raw_scalars, custom_formulas, field_formulas, semantic_formulas, extra_fields"
         )
-        .eq("client_id", BTB_CLIENT_ID)
+        .eq("client_id", BTB_CLIENT_ID).order("id", { ascending: true })
     ),
     fetchAllPagedRows(() =>
       liveSb
         .from("pulse_job_expenses")
         .select("id, job_id, amount, is_placeholder, raw_cells")
-        .eq("client_id", BTB_CLIENT_ID)
+        .eq("client_id", BTB_CLIENT_ID).order("id", { ascending: true })
     ),
     fetchAllPagedRows(() =>
       liveSb
         .from("pulse_job_commissions")
         .select("id, client_id, job_id, tab_type, payee_display_name, rate_pct, source, crm_locked")
-        .eq("client_id", BTB_CLIENT_ID)
+        .eq("client_id", BTB_CLIENT_ID).order("id", { ascending: true })
     ),
     liveSb.from("pulse_outgoing_items").select("*").eq("client_id", BTB_CLIENT_ID).eq("id", BTB_OUTGOING_PROPOSAL_ID).single(),
     rawSheets.spreadsheets.values.get({
@@ -618,7 +618,7 @@ async function run() {
         .from("pulse_job_commission_instalments")
         .select("id")
         .eq("client_id", BTB_CLIENT_ID)
-        .in("commission_id", dupIds)
+        .in("commission_id", dupIds).order("id", { ascending: true })
     );
     const dupInstIds = (dupInsts || []).map((i) => i.id).filter(Boolean);
     if (dupInstIds.length > 0) {
@@ -654,7 +654,7 @@ async function run() {
       .from("pulse_jobs")
       .select("id, sheet_row_num, extra_fields")
       .eq("client_id", BTB_CLIENT_ID)
-      .eq("tab_type", "confirmed")
+      .eq("tab_type", "confirmed").order("id", { ascending: true })
   );
   let stampedSkipCount = 0;
   for (const fj of freshJobs || []) {
@@ -804,7 +804,7 @@ async function run() {
       liveSb
         .from("pulse_job_commissions")
         .select("id, tab_type")
-        .eq("client_id", BTB_CLIENT_ID)
+        .eq("client_id", BTB_CLIENT_ID).order("id", { ascending: true })
     ),
     rawSheets.spreadsheets.values.get({
       spreadsheetId: BTB_CLIENT_SHEET_ID,

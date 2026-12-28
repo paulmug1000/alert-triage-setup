@@ -543,6 +543,27 @@ function computeMetricSeriesScopeDigests_(desiredSeries, scopeList = []) {
   return { hashes, counts };
 }
 
+const MAX_ATOMIC_RECALC_RPC_ROWS = 25000;
+
+async function fetchPaginatedJobRecognitions_(supabase, clientId, scenarioId, selectCols) {
+  const out = [];
+  for (let from = 0; ; from += 1000) {
+    const { data, error } = await supabase
+      .from("pulse_job_period_recognitions")
+      .select(selectCols)
+      .eq("client_id", clientId)
+      .eq("scenario_id", scenarioId)
+      .order("job_id", { ascending: true })
+      .order("period_ym", { ascending: true })
+      .range(from, from + 999);
+    if (error) throw new Error(`pulse_job_period_recognitions query failed: ${error.message}`);
+    if (!Array.isArray(data) || data.length === 0) break;
+    out.push(...data);
+    if (data.length < 1000) break;
+  }
+  return out;
+}
+
 async function persistStage5ContinuousArtifacts_({
   supabase,
   clientId,
@@ -559,7 +580,21 @@ async function persistStage5ContinuousArtifacts_({
   dagWasStale = false,
   effectiveDirtyDomains = null,
   forceRefreshHeaders = false,
+  preparedRawArtifacts = null,
 }) {
+  let seriesUpserts;
+  let staleSeriesIds;
+  let jobRecUpserts;
+  let staleJobRecIds;
+  let dagPayload;
+
+  if (preparedRawArtifacts) {
+    seriesUpserts = preparedRawArtifacts.seriesUpserts || [];
+    staleSeriesIds = preparedRawArtifacts.staleSeriesIds || [];
+    jobRecUpserts = preparedRawArtifacts.jobRecUpserts || [];
+    staleJobRecIds = preparedRawArtifacts.staleJobRecIds || [];
+    dagPayload = preparedRawArtifacts.dagPayload;
+  } else {
   const scopes = new Set();
   if (closure.isFull || closure.runCalcs) scopes.add("calcs");
   if (closure.isFull || closure.runPerf) scopes.add("performance");
@@ -661,12 +696,11 @@ async function persistStage5ContinuousArtifacts_({
         })
       : Promise.resolve([]),
     needJobRecs
-      ? fetchPaginatedByClientId_(
+      ? fetchPaginatedJobRecognitions_(
           supabase,
-          "pulse_job_period_recognitions",
           clientId,
-          "id, job_id, period_ym, tab_type, product_line_key, is_retainer, recognised_revenue, recognised_net_income, recognised_direct_cost, unweighted_revenue, booked_revenue, booked_income, recharged_amount, invoiced_raised, invoiced_cash, expense_cash, output_vat_invoiced, input_vat_cost_rec, output_vat_cash_in, input_vat_cost_paid",
-          (q) => q.eq("scenario_id", scenarioId)
+          scenarioId,
+          "id, job_id, period_ym, tab_type, product_line_key, is_retainer, recognised_revenue, recognised_net_income, recognised_direct_cost, unweighted_revenue, booked_revenue, booked_income, recharged_amount, invoiced_raised, invoiced_cash, expense_cash, output_vat_invoiced, input_vat_cost_rec, output_vat_cash_in, input_vat_cost_paid"
         )
       : Promise.resolve([]),
   ]);
@@ -679,7 +713,7 @@ async function persistStage5ContinuousArtifacts_({
     );
   }
   const existingByKey = new Map();
-  const staleSeriesIds = [];
+  staleSeriesIds = [];
   for (const ex of existingSeries) {
     const k = `${ex.statement_scope}::${ex.metric_key}::${ex.product_line_key || ""}::${ex.period_ym}`;
     if (!desiredByKey.has(k)) {
@@ -688,7 +722,7 @@ async function persistStage5ContinuousArtifacts_({
       existingByKey.set(k, ex);
     }
   }
-  const seriesUpserts = [];
+  seriesUpserts = [];
   for (const [k, row] of desiredByKey.entries()) {
     const prev = existingByKey.get(k);
     if (!prev) {
@@ -711,8 +745,8 @@ async function persistStage5ContinuousArtifacts_({
     }
   }
 
-  const jobRecUpserts = [];
-  const staleJobRecIds = [];
+  jobRecUpserts = [];
+  staleJobRecIds = [];
   if (needJobRecs) {
     const existingRecMap = new Map();
     for (const ex of existingRecs) {
@@ -775,7 +809,7 @@ async function persistStage5ContinuousArtifacts_({
   };
   const domainVectors = serializeDomainVectorsForDag_({ inputs, result });
   const packedDomainVectors = packDomainVectorsForStorage_(domainVectors);
-  const dagPayload = {
+  dagPayload = {
     client_id: clientId,
     client_name: clientName,
     scenario_id: scenarioId,
@@ -805,6 +839,7 @@ async function persistStage5ContinuousArtifacts_({
         dagPayload,
       },
     };
+  }
   }
 
   const cappedWriteConcurrency = Math.min(3, Math.max(1, Number(writeConcurrency) || 3));
@@ -2478,7 +2513,7 @@ async function executeRecalculateClientPureRelational_({
 
   const { dirtySeq: latestDirtySeq, cleanSeq: latestCleanSeq } = await readCurrentRecalcSeqs_(clientId);
   const supersededByNewerRun = Boolean(
-    observedDirtySeq > 0 && (latestCleanSeq > observedDirtySeq || latestDirtySeq > observedDirtySeq)
+    observedDirtySeq >= 0 && (latestCleanSeq > observedDirtySeq || latestDirtySeq > observedDirtySeq)
   );
 
   if (supersededByNewerRun) {
@@ -2518,8 +2553,9 @@ async function executeRecalculateClientPureRelational_({
       (inputs.existingRollups || []).some((r) => Number(r.month_index) > bridgeCalcsRollups.length)
   );
 
-  // Attempt atomic core outputs commit (Migration 0081) when payload fits cleanly inside one RPC transaction
+  // Attempt atomic core outputs commit (Migration 0081/0087) when payload fits cleanly inside one RPC transaction
   let stage5Stats;
+  let prepRawS5 = null;
   let committedCoreViaRpc = false;
   let supersededInDb = false;
 
@@ -2542,6 +2578,7 @@ async function executeRecalculateClientPureRelational_({
       forceRefreshHeaders,
     });
     const rawS5 = /** @type {any} */ (prepStage5)?.rawArtifacts || null;
+    prepRawS5 = rawS5;
     const totalCoreRows =
       rollupUpserts.length +
       stmtUpserts.length +
@@ -2551,7 +2588,7 @@ async function executeRecalculateClientPureRelational_({
       (rawS5?.seriesUpserts?.length || 0) +
       (rawS5?.jobRecUpserts?.length || 0);
 
-    if (rawS5 && totalCoreRows <= 2500) {
+    if (rawS5 && totalCoreRows <= MAX_ATOMIC_RECALC_RPC_ROWS) {
       const rpcRes = await supabase.rpc("commit_recalc_core_outputs_tx", {
         p_client_id: clientId,
         p_client_name: resolvedName,
@@ -2646,6 +2683,7 @@ async function executeRecalculateClientPureRelational_({
             dagWasStale,
             effectiveDirtyDomains,
             forceRefreshHeaders,
+            preparedRawArtifacts: prepRawS5,
           })
         : Promise.resolve({
             metricSeriesUpserted: 0,
@@ -3069,7 +3107,7 @@ async function executeRecalculateClientPureRelational_({
   const finalSeqs = await readCurrentRecalcSeqs_(clientId).catch(() => ({ dirtySeq: observedDirtySeq, cleanSeq: 0 }));
   const supersededBeforeClean = Boolean(
     supersededByNewerRun ||
-    (observedDirtySeq > 0 && (Number(finalSeqs?.cleanSeq) > observedDirtySeq || Number(finalSeqs?.dirtySeq) > observedDirtySeq))
+    (observedDirtySeq >= 0 && (Number(finalSeqs?.cleanSeq) > observedDirtySeq || Number(finalSeqs?.dirtySeq) > observedDirtySeq))
   );
   const commitDagStateFn = /** @type {{ commitDagState?: () => Promise<boolean> } | null} */ (stage5Stats)?.commitDagState;
   if (!committedCoreViaRpc && !supersededBeforeClean && !hadPreSyncError && typeof commitDagStateFn === "function") {

@@ -795,7 +795,8 @@ export async function handleGetOverdueInvoices(req, res, sessionUser) {
           sb
             .from("tenant_key_info")
             .select("client_id, accounting_tool, primary_currency, currency_symbol, thousands_separator, vat_rate, fy_start_date, sheet_fy_start_date, automation_config, connector_state")
-            .in("client_id", targetClientIds),
+            .in("client_id", targetClientIds)
+            .order("client_id", { ascending: true }),
         1000
       ),
       fetchAllPagedRows(
@@ -912,7 +913,8 @@ export async function handleGetStalePipelineJobs(req, res, sessionUser) {
           sb
             .from("tenant_key_info")
             .select("client_id, primary_currency, currency_symbol, thousands_separator")
-            .in("client_id", targetClientIds),
+            .in("client_id", targetClientIds)
+            .order("client_id", { ascending: true }),
         1000
       ),
     ]);

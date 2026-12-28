@@ -1,5 +1,6 @@
 import { getSheetsClient, getDriveClient, withRetry, extractSheetIdFromUrl } from "./sheetsClient.js";
 import { getSupabaseAdmin } from "./supabaseClient.js";
+import { patchSystemConfigJsonb, mutateSystemConfigJsonbWithLock } from "./systemConfigAtomicService.js";
 import { logPmaActivity } from "./pmaLogger.js";
 import { getSessionUser } from "./authService.js";
 import { sanitizeFormulaInput, getCanonicalAcSheetId, verifyUserAuthorizedForSheet } from "./userPermissions.js";
@@ -511,7 +512,11 @@ export async function handleEomSaveReportingConfig(req, res, sheets) {
             error: "Forbidden: System Reporting Web App URL must strictly match the server-configured REPORTING_WEBAPP_URL.",
           });
         }
-        state.systemWebAppUrl = lockedUrl;
+        const patchRes = await patchSystemConfigJsonb({
+          key: EOM_REPORTING_STATE_KEY,
+          topPatch: { systemWebAppUrl: lockedUrl, updatedAt: now, seededAt: state.seededAt || now },
+        });
+        if (!patchRes.ok) throw new Error(patchRes.error?.message || "Failed saving system reporting config.");
       }
     } else {
       const cleanedWebAppUrl = webAppUrl !== undefined ? String(webAppUrl).trim() : undefined;
@@ -536,7 +541,7 @@ export async function handleEomSaveReportingConfig(req, res, sheets) {
       const prev = Object.prototype.hasOwnProperty.call(state.configsByClient, confKey)
         ? state.configsByClient[confKey] || {}
         : {};
-      state.configsByClient[confKey] = {
+      const nextConf = {
         ...prev,
         emailTo: emailTo !== undefined ? emailTo : prev.emailTo || "",
         emailSubj: emailSubj !== undefined ? emailSubj : prev.emailSubj || "",
@@ -545,9 +550,14 @@ export async function handleEomSaveReportingConfig(req, res, sheets) {
         webAppUrl: nextWebAppUrl !== undefined ? nextWebAppUrl : prev.webAppUrl || "",
         updatedAt: now,
       };
+      const patchRes = await patchSystemConfigJsonb({
+        key: EOM_REPORTING_STATE_KEY,
+        topPatch: { updatedAt: now, seededAt: state.seededAt || now },
+        nestedPatches: { configsByClient: { [confKey]: nextConf } },
+      });
+      if (!patchRes.ok) throw new Error(patchRes.error?.message || "Failed saving client reporting config.");
     }
 
-    await saveEomReportingControlState(state);
     return res.status(200).json({ success: true, clientName: cleanClientName });
   } catch (err) {
     console.error("❌ handleEomSaveReportingConfig error:", err);
@@ -581,20 +591,26 @@ export async function handleEomSaveChartRef(req, res, sheets) {
   const cleanLabel = String(label || "").trim() || cleanCode.replace(/^\[|\]$/g, "");
 
   try {
-    const state = await getEomReportingControlState(sheets);
-    const refs = Array.isArray(state.chartRefs) ? [...state.chartRefs] : [...DEFAULT_CHART_REFS];
+    await getEomReportingControlState(sheets);
     const lookupCode = originalCode || cleanCode;
-    const existingIdx = refs.findIndex((r) => String(r.code || "").trim() === lookupCode);
-
     const newItem = { code: cleanCode, range: cleanRange, label: cleanLabel };
-    if (existingIdx !== -1) {
-      refs[existingIdx] = newItem;
-    } else {
-      refs.push(newItem);
-    }
-
-    state.chartRefs = refs;
-    await saveEomReportingControlState(state);
+    const mutRes = await mutateSystemConfigJsonbWithLock({
+      key: EOM_REPORTING_STATE_KEY,
+      mutatorFn: (curState) => {
+        const refs = Array.isArray(curState.chartRefs) ? [...curState.chartRefs] : [...DEFAULT_CHART_REFS];
+        const existingIdx = refs.findIndex((r) => String(r.code || "").trim() === lookupCode);
+        if (existingIdx !== -1) refs[existingIdx] = newItem;
+        else refs.push(newItem);
+        const now = new Date().toISOString();
+        return {
+          ...curState,
+          chartRefs: refs,
+          seededAt: curState.seededAt || now,
+          updatedAt: now,
+        };
+      },
+    });
+    if (!mutRes.ok) throw new Error(mutRes.error?.message || "Failed saving chart reference.");
 
     return res.status(200).json({
       success: true,
@@ -622,15 +638,29 @@ export async function handleEomDeleteChartRef(req, res, sheets) {
   }
 
   try {
-    const state = await getEomReportingControlState(sheets);
-    const refs = Array.isArray(state.chartRefs) ? [...state.chartRefs] : [...DEFAULT_CHART_REFS];
-    const targetIdx = refs.findIndex((r) => String(r.code || "").trim() === code);
-    if (targetIdx === -1) {
+    await getEomReportingControlState(sheets);
+    const mutRes = await mutateSystemConfigJsonbWithLock({
+      key: EOM_REPORTING_STATE_KEY,
+      mutatorFn: (curState) => {
+        const refs = Array.isArray(curState.chartRefs) ? [...curState.chartRefs] : [...DEFAULT_CHART_REFS];
+        const targetIdx = refs.findIndex((r) => String(r.code || "").trim() === code);
+        if (targetIdx === -1) {
+          return { __abort: true, result: { notFound: true } };
+        }
+        refs.splice(targetIdx, 1);
+        const now = new Date().toISOString();
+        return {
+          ...curState,
+          chartRefs: refs,
+          seededAt: curState.seededAt || now,
+          updatedAt: now,
+        };
+      },
+    });
+    if (mutRes.aborted && mutRes.result?.notFound) {
       return res.status(404).json({ success: false, error: `Reference ${code} not found.` });
     }
-    refs.splice(targetIdx, 1);
-    state.chartRefs = refs;
-    await saveEomReportingControlState(state);
+    if (!mutRes.ok) throw new Error(mutRes.error?.message || "Failed deleting chart reference.");
 
     return res.status(200).json({ success: true, message: `Reference ${code} deleted successfully.` });
   } catch (err) {
@@ -790,8 +820,15 @@ async function updateReportsLogMatrix_(sheets, rcId, clientName, reportUrl, effe
       list.unshift(entry);
     }
     list.sort((a, b) => String(b.month || "").localeCompare(String(a.month || "")));
-    state.reportsLogByClient[logKey] = list;
-    await saveEomReportingControlState(state);
+    const now = new Date().toISOString();
+    const patchRes = await patchSystemConfigJsonb({
+      key: EOM_REPORTING_STATE_KEY,
+      topPatch: { updatedAt: now, seededAt: state.seededAt || now },
+      nestedPatches: { reportsLogByClient: { [logKey]: list } },
+    });
+    if (!patchRes.ok) {
+      console.warn(`[updateReportsLogMatrix_] Note for ${clientName}:`, patchRes.error?.message || "unknown error");
+    }
   } catch (err) {
     console.warn(`[updateReportsLogMatrix_] Note for ${clientName}:`, err.message);
   }
@@ -2806,14 +2843,21 @@ export async function handleEomConfirmOverheadExpenses(req, res, sheets) {
             }
           }
 
-          state.configsByClient[targetConfKey] = {
+          const nextConf = {
             ...prevConf,
             overheadFinalisedByMonth: { ...overheadFinalisedByMonth },
             overheadCheckedCategories: nextPersistedCheckedList.slice(0, 500),
             overheadSelectionsUpdatedAt: finalisedAt,
             updatedAt: finalisedAt,
           };
-          await saveEomReportingControlState(state);
+          const patchRes = await patchSystemConfigJsonb({
+            key: EOM_REPORTING_STATE_KEY,
+            topPatch: { updatedAt: finalisedAt, seededAt: state.seededAt || finalisedAt },
+            nestedPatches: { configsByClient: { [targetConfKey]: nextConf } },
+          });
+          if (!patchRes.ok) {
+            throw new Error(patchRes.error?.message || "Failed persisting overhead finalised status.");
+          }
           invalidateMgmtRepCache(resolvedClientName);
         }
       } catch (cfgErr) {

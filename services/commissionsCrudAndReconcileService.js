@@ -1252,7 +1252,7 @@ export async function deleteClientJobCommission({ clientId = undefined, clientNa
       .from("pulse_job_commission_instalments")
       .select("id")
       .eq("client_id", clientId)
-      .eq("commission_id", commissionId)
+      .eq("commission_id", commissionId).order("id", { ascending: true })
   );
   const instIds = (existingInsts || []).map((i) => i.id).filter(Boolean);
   if (instIds.length > 0) {
@@ -3130,7 +3130,7 @@ export async function loadClientPayrollCommissionsPromptForMonth({
     ),
     supabase.from("pulse_employees").select("*").eq("client_id", clientId),
     fetchAllPagedRows(() =>
-      supabase.from("pulse_jobs").select("id, customer_name, job_name, retainer_series_id").eq("client_id", clientId)
+      supabase.from("pulse_jobs").select("id, customer_name, job_name, retainer_series_id").eq("client_id", clientId).order("id", { ascending: true })
     ),
     supabase.from("pulse_retainer_series").select("id, customer_name, series_name").eq("client_id", clientId),
     loadTenantKeyInfo(clientId, { supabase }).catch(() => null),
@@ -4167,7 +4167,7 @@ export async function reconcileClientCrmCommissions({
             .from("pulse_job_commission_instalments")
             .select("id")
             .eq("client_id", clientId)
-            .in("commission_id", staleIds)
+            .in("commission_id", staleIds).order("id", { ascending: true })
         );
         const staleInstIds = (staleInsts || []).map((i) => i?.id).filter(Boolean);
         for (let i = 0; i < staleInstIds.length; i += 200) {

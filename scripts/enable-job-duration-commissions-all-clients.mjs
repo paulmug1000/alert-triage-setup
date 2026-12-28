@@ -527,13 +527,13 @@ async function run() {
         .from("pulse_jobs")
         .select("id, sheet_row_num, customer_name, job_name, tab_type")
         .eq("client_id", BTB_CLIENT_ID)
-        .eq("tab_type", "confirmed")
+        .eq("tab_type", "confirmed").order("id", { ascending: true })
     ),
     fetchAllPagedRows(() =>
-      liveSb.from("pulse_job_commissions").select("*").eq("client_id", BTB_CLIENT_ID)
+      liveSb.from("pulse_job_commissions").select("*").eq("client_id", BTB_CLIENT_ID).order("id", { ascending: true })
     ),
     fetchAllPagedRows(() =>
-      liveSb.from("pulse_job_commission_instalments").select("*").eq("client_id", BTB_CLIENT_ID)
+      liveSb.from("pulse_job_commission_instalments").select("*").eq("client_id", BTB_CLIENT_ID).order("id", { ascending: true })
     ),
     liveSb
       .from("pulse_outgoing_items")

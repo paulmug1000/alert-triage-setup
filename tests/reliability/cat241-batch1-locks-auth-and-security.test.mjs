@@ -99,8 +99,8 @@ function makeMockReqWithCookie(cookieStr, extra = {}) {
   };
 }
 
-test("Cat241.1: SYSTEM_VERSION bumped to 3.146 and cron.js enforces atomic NX + Lua token release across inflight locks", () => {
-  assert.equal(SYSTEM_VERSION, "3.146");
+test("Cat241.1: SYSTEM_VERSION >= 3.146 and cron.js enforces atomic NX + Lua token release across inflight locks", () => {
+  assert.ok(parseFloat(SYSTEM_VERSION) >= 3.146, `Expected SYSTEM_VERSION >= 3.146, got ${SYSTEM_VERSION}`);
   const cronSrc = readRel("pages/api/cron.js");
   assert.match(cronSrc, /async function acquireCronInflightLock_\(key, ttlSecs, tokenOverride = ""\)/);
   assert.match(cronSrc, /async function releaseCronInflightLock_\(key, token\)/);

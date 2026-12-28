@@ -6,6 +6,7 @@ import { logPmaActivity } from "./pmaLogger.js";
 import { getSessionUser } from "./authService.js";
 import { getAllClients, DEFAULT_AC_SHEET_ID } from "./workspaces.js";
 import { getSupabaseAdmin, fetchAllPagedRows } from "./supabaseClient.js";
+import { patchSystemConfigJsonb } from "./systemConfigAtomicService.js";
 import { resolveSupabaseSheetContext } from "./masterEngineService.js";
 import { formatCellForDisplay } from "./utils/sheetValueUtils.js";
 import { pickTypedOverRawValue } from "./utils/sheetPrimitives.js";
@@ -1266,7 +1267,7 @@ async function saveNarrativeDraftsRecord_(
     if (FORBIDDEN_PROTO_KEYS.has(String(k).toLowerCase())) continue;
     safeDrafts[k] = v;
   }
-  state.narrativeDrafts[draftKey] = {
+  const nextDraftEntry = {
     clientName,
     reportMonthKey,
     presentationId: presentationId || "",
@@ -1274,6 +1275,10 @@ async function saveNarrativeDraftsRecord_(
     draftsBySlide: { ...safeDrafts },
     totalNarrativeSlides: totalNarrativeSlides || Object.keys(safeDrafts).length,
     updatedAt: now,
+  };
+
+  const nestedPatches = {
+    narrativeDrafts: { [draftKey]: nextDraftEntry },
   };
 
   // Also update narrativeStatusByMonth in configsByClient so ReportingTab shows the status badge immediately
@@ -1297,14 +1302,23 @@ async function saveNarrativeDraftsRecord_(
       totalSlides: totalNarrativeSlides || draftedCount,
       updatedAt: now,
     };
-    state.configsByClient[confKey] = {
-      ...prevConf,
-      narrativeStatusByMonth: { ...statusByMonth },
-      updatedAt: now,
+    nestedPatches.configsByClient = {
+      [confKey]: {
+        ...prevConf,
+        narrativeStatusByMonth: { ...statusByMonth },
+        updatedAt: now,
+      },
     };
   }
 
-  await saveEomReportingControlState(state);
+  const patchRes = await patchSystemConfigJsonb({
+    key: "eom_reporting_control_state",
+    topPatch: { updatedAt: now },
+    nestedPatches,
+  });
+  if (!patchRes.ok) {
+    throw new Error(`Failed saving narrative draft state: ${patchRes.error?.message || "unknown error"}`);
+  }
   return { updatedAt: now };
 }
 

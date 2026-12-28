@@ -1645,6 +1645,7 @@ export default async function handler(req, res) {
 
             if (retLockAcquired) {
               let prunedActivityLogs = 0;
+              let prunedAutomationLogs = 0;
               let prunedAiUsageLogs = 0;
               if (sbRetention) {
                 const cutoff180d = new Date(Date.now() - 180 * 86400000).toISOString();
@@ -1656,6 +1657,20 @@ export default async function handler(req, res) {
                   console.warn("CRON: activity_logs retention prune warning:", actDelErr.message);
                 } else {
                   prunedActivityLogs = count || 0;
+                }
+
+                const { count: autoLogCount, error: autoDelErr } = await sbRetention
+                  .from("pulse_automation_logs")
+                  .delete({ count: "exact" })
+                  .lt("logged_at", cutoff180d);
+                if (autoDelErr) {
+                  const msg = String(autoDelErr.message || "");
+                  const code = String(autoDelErr.code || "");
+                  if (code !== "42P01" && code !== "PGRST205" && !/does not exist|schema cache/i.test(msg)) {
+                    console.warn("CRON: pulse_automation_logs retention prune warning:", autoDelErr.message);
+                  }
+                } else {
+                  prunedAutomationLogs = autoLogCount || 0;
                 }
 
                 const cutoff365d = new Date(Date.now() - 365 * 86400000).toISOString();
@@ -1686,6 +1701,7 @@ export default async function handler(req, res) {
                     lastRunDate: ukDateRetStr,
                     lastRunAt: new Date().toISOString(),
                     prunedActivityLogs,
+                    prunedAutomationLogs,
                     prunedAiUsageLogs,
                     alertMemoryOriginalRows: compactRes?.originalRows || 0,
                     alertMemoryKeptRows: compactRes?.keptRows || 0,
@@ -1695,14 +1711,14 @@ export default async function handler(req, res) {
                     pulseAlertsOptionsCleared: compactRes?.pulseAlertsCompact?.optionsClearedCount || 0,
                     source: triggerSource,
                   },
-                  description: "Tracks once-per-day activity_logs (180d), alert_memory, and pulse_alerts retention sweep",
+                  description: "Tracks once-per-day activity_logs (180d), pulse_automation_logs (180d), alert_memory, and pulse_alerts retention sweep",
                   updated_by: "System (Cron)",
                 });
                 if (retStateErr) console.warn("⚠️ CRON: Failed persisting daily_log_retention_state:", retStateErr.message);
               }
 
               console.log(
-                `🧹 CRON: Daily retention sweep completed (${prunedActivityLogs} activity_logs >180d pruned; alert_memory ${compactRes?.prunedRows || 0} pruned / ${compactRes?.keptRows || 0} kept; pulse_alerts ${compactRes?.pulseAlertsCompact?.prunedRows || 0} pruned / ${compactRes?.pulseAlertsCompact?.optionsClearedCount || 0} opts cleared)`
+                `🧹 CRON: Daily retention sweep completed (${prunedActivityLogs} activity_logs >180d pruned; ${prunedAutomationLogs} pulse_automation_logs >180d pruned; alert_memory ${compactRes?.prunedRows || 0} pruned / ${compactRes?.keptRows || 0} kept; pulse_alerts ${compactRes?.pulseAlertsCompact?.prunedRows || 0} pruned / ${compactRes?.pulseAlertsCompact?.optionsClearedCount || 0} opts cleared)`
               );
             }
           }

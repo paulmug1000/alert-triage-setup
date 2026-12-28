@@ -7,6 +7,7 @@ import {
   isSupabaseControlPlaneActive,
   shouldDualWriteLegacyControlPlaneSheets,
 } from "../../../services/supabaseClient.js";
+import { patchSystemConfigJsonb } from "../../../services/systemConfigAtomicService.js";
 import { redisClient } from "../../../services/redisClient.js";
 import { getAllUsers, createOrUpdateUser, deleteUserByEmail, getCanonicalAcSheetId, clearClientMappingCaches, invalidateUsersCache } from "../../../services/userPermissions.js";
 import { clearSsrClientsMemoryCache } from "../../../services/ssrSession.js";
@@ -190,6 +191,9 @@ async function syncReportsFolderToEomConfig_(sb, savedClients, actorEmail = "Adm
     const configsByClient = { ...(state.configsByClient || {}) };
     let changed = false;
 
+    const patchedConfigs = {};
+    const nowIso = new Date().toISOString();
+
     for (const c of savedClients) {
       if (!c?.client_name) continue;
       const existingKey =
@@ -200,23 +204,24 @@ async function syncReportsFolderToEomConfig_(sb, savedClients, actorEmail = "Adm
         : "";
       const prevConf = configsByClient[existingKey] || {};
       if (String(prevConf.folderUrl || "") !== targetUrl) {
-        configsByClient[existingKey] = {
+        patchedConfigs[existingKey] = {
           ...prevConf,
           folderUrl: targetUrl,
-          updatedAt: new Date().toISOString(),
+          updatedAt: nowIso,
         };
         changed = true;
       }
     }
 
     if (changed) {
-      state.configsByClient = configsByClient;
-      const { error: eomCfgErr } = await sb.from("system_config").upsert({
+      const patchRes = await patchSystemConfigJsonb({
+        supabase: sb,
         key: "eom_reporting_control_state",
-        value: state,
-        updated_by: actorEmail || "Admin",
+        topPatch: { updatedAt: nowIso },
+        nestedPatches: { configsByClient: patchedConfigs },
+        updatedBy: actorEmail || "Admin",
       });
-      if (eomCfgErr) console.warn("syncReportsFolderToEomConfig_ upsert warning:", eomCfgErr.message);
+      if (!patchRes.ok) console.warn("syncReportsFolderToEomConfig_ patch warning:", patchRes.error?.message || "unknown error");
     }
   } catch (err) {
     console.warn("syncReportsFolderToEomConfig_ warning:", err.message);
@@ -862,13 +867,22 @@ export default async function handler(req, res) {
         ]);
         const targetLower = resolvedClientName.trim().toLowerCase();
         const { data: usersWithClient } = await sb.from("users").select("id, assigned_clients");
+        const userUpdates = [];
         for (const u of usersWithClient || []) {
           if (!Array.isArray(u.assigned_clients)) continue;
           const filtered = u.assigned_clients.filter((c) => String(c || "").trim().toLowerCase() !== targetLower);
           if (filtered.length !== u.assigned_clients.length) {
-            const { error: uUpdErr } = await sb.from("users").update({ assigned_clients: filtered }).eq("id", u.id);
-            if (uUpdErr) console.warn(`users.assigned_clients delete cleanup warning (${u.id}):`, uUpdErr.message);
+            userUpdates.push({ id: u.id, assigned_clients: filtered });
           }
+        }
+        for (let i = 0; i < userUpdates.length; i += 25) {
+          const chunk = userUpdates.slice(i, i + 25);
+          await Promise.all(
+            chunk.map(async (u) => {
+              const { error: uUpdErr } = await sb.from("users").update({ assigned_clients: u.assigned_clients }).eq("id", u.id);
+              if (uUpdErr) console.warn(`users.assigned_clients delete cleanup warning (${u.id}):`, uUpdErr.message);
+            })
+          );
         }
       }
 

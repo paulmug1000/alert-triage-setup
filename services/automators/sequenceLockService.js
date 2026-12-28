@@ -301,6 +301,41 @@ async function updateSequenceLockSlot_(ctxOrClient, domain, slotVal, { supabase 
   });
 }
 
+async function releaseRedisSeqLockAtomic_(rKey, token) {
+  if (!rKey || !token || !redisClient?.isOpen) return;
+  try {
+    if (typeof redisClient.eval === "function") {
+      await redisClient.eval(
+        "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end",
+        { keys: [rKey], arguments: [token] }
+      );
+    } else {
+      const cur = await redisClient.get(rKey);
+      if (cur === token) await redisClient.del(rKey);
+    }
+  } catch { }
+}
+
+function isMissingPatchSyncScheduleRpc_(err) {
+  if (!err) return false;
+  const code = String(err.code || "");
+  const msg = String(err.message || "");
+  return (
+    code === "PGRST202" ||
+    code === "42883" ||
+    (/patch_sync_schedule_flags_tx/i.test(msg) && /could not find|does not exist|schema cache/i.test(msg))
+  );
+}
+
+function extractClientIds_(ctxOrClient) {
+  const clientId = typeof ctxOrClient === "object" ? ctxOrClient?.clientId || ctxOrClient?.id || null : null;
+  const clientName =
+    typeof ctxOrClient === "string"
+      ? ctxOrClient.trim()
+      : String(ctxOrClient?.clientName || ctxOrClient?.client_name || "").trim();
+  return { clientId, clientName };
+}
+
 export async function persistRollingExecHistory(
   ctxOrClient,
   domain,
@@ -310,11 +345,34 @@ export async function persistRollingExecHistory(
   if (!VALID_ROLLING_HISTORY_DOMAINS.includes(domain)) return { ok: false, reason: "invalid_domain" };
   const sb = supabase || getSupabaseAdmin();
   if (!sb) return { ok: false, reason: "no_supabase" };
+  const serialized = typeof historyJson === "string" ? historyJson : JSON.stringify(historyJson || {});
+  const nowIso = toIsoSafe_(nowDate);
+  const { clientId, clientName } = extractClientIds_(ctxOrClient);
+
+  if (typeof sb.rpc === "function") {
+    const rpcRes = await sb.rpc("patch_sync_schedule_flags_tx", {
+      p_client_id: clientId,
+      p_client_name: clientName,
+      p_op: "set_rolling_history",
+      p_domain: domain,
+      p_slot: null,
+      p_expected_token: "",
+      p_force: false,
+      p_stale_ms: SEQUENCE_LOCK_STALE_MS,
+      p_history_json: serialized,
+      p_now: nowIso,
+    });
+    if (!rpcRes?.error && rpcRes?.data && typeof rpcRes.data === "object") {
+      return rpcRes.data;
+    }
+    if (rpcRes?.error && !isMissingPatchSyncScheduleRpc_(rpcRes.error)) {
+      console.warn(`[sequenceLockService] rolling history rpc failed (${domain}): ${rpcRes.error.message}`);
+      return { ok: false, reason: rpcRes.error.message };
+    }
+  }
 
   return enqueueClientScheduleMutation_(ctxOrClient, async () => {
     const row = await resolveScheduleRow_(sb, ctxOrClient);
-    const nowIso = toIsoSafe_(nowDate);
-    const serialized = typeof historyJson === "string" ? historyJson : JSON.stringify(historyJson || {});
     const rowFilterCol = row?.id ? "id" : row?.client_id ? "client_id" : row?.client_name ? "client_name" : null;
     if (rowFilterCol) {
       const existingFlags = row.flags && typeof row.flags === "object" ? row.flags : {};
@@ -342,11 +400,6 @@ export async function persistRollingExecHistory(
       return { ok: true };
     }
 
-    const clientId = typeof ctxOrClient === "object" ? ctxOrClient.clientId || ctxOrClient.id || null : null;
-    const clientName =
-      typeof ctxOrClient === "string"
-        ? ctxOrClient.trim()
-        : String(ctxOrClient?.clientName || ctxOrClient?.client_name || "").trim();
     if (!clientName) return { ok: false, reason: "missing_client_name" };
 
     const { error: upErr } = await sb.from("sync_schedules").upsert(
@@ -371,8 +424,9 @@ export async function persistRollingExecHistory(
 
 export async function acquireSequenceLock(ctxOrClient, domain, nowDate = new Date(), opts = {}) {
   if (!SEQUENCE_LOCK_DOMAINS.includes(domain)) return { ok: false, reason: "invalid_domain" };
+  const nowIso = toIsoSafe_(nowDate);
   const nowMs = (() => {
-    const t = new Date(toIsoSafe_(nowDate)).getTime();
+    const t = new Date(nowIso).getTime();
     return Number.isFinite(t) ? t : Date.now();
   })();
   const sb = opts?.supabase || getSupabaseAdmin();
@@ -400,78 +454,121 @@ export async function acquireSequenceLock(ctxOrClient, domain, nowDate = new Dat
     } catch { }
   }
 
+  const slotVal = { locked: true, locked_at: nowIso, lock_token: rToken };
+  const { clientId, clientName } = extractClientIds_(ctxOrClient);
+
   try {
-    if (sb && !opts?.force) {
-      const existingRow = await resolveScheduleRow_(sb, ctxOrClient);
-      if (existingRow) {
-        const evaluated = evaluateRelationalSequenceLocks(existingRow.flags || {}, { nowMs });
-        if (evaluated?.[domain]?.locked) {
-          if (acquiredRedis && rKey && rToken && redisClient?.isOpen) {
-            try {
-              const cur = await redisClient.get(rKey);
-              if (cur === rToken) await redisClient.del(rKey);
-            } catch { }
+    let usedRpc = false;
+    let res = null;
+    if (sb && typeof sb.rpc === "function") {
+      const rpcRes = await sb.rpc("patch_sync_schedule_flags_tx", {
+        p_client_id: clientId,
+        p_client_name: clientName,
+        p_op: "acquire_lock",
+        p_domain: domain,
+        p_slot: slotVal,
+        p_expected_token: "",
+        p_force: Boolean(opts?.force),
+        p_stale_ms: SEQUENCE_LOCK_STALE_MS,
+        p_history_json: null,
+        p_now: nowIso,
+      });
+      if (!rpcRes?.error && rpcRes?.data && typeof rpcRes.data === "object") {
+        usedRpc = true;
+        res = rpcRes.data;
+        if (res.ok === false) {
+          if (acquiredRedis) await releaseRedisSeqLockAtomic_(rKey, rToken);
+          return res;
+        }
+      } else if (rpcRes?.error && !isMissingPatchSyncScheduleRpc_(rpcRes.error)) {
+        if (acquiredRedis) await releaseRedisSeqLockAtomic_(rKey, rToken);
+        return { ok: false, reason: rpcRes.error.message };
+      }
+    }
+
+    if (!usedRpc) {
+      if (sb && !opts?.force) {
+        const existingRow = await resolveScheduleRow_(sb, ctxOrClient);
+        if (existingRow) {
+          const evaluated = evaluateRelationalSequenceLocks(existingRow.flags || {}, { nowMs });
+          if (evaluated?.[domain]?.locked) {
+            if (acquiredRedis) await releaseRedisSeqLockAtomic_(rKey, rToken);
+            return {
+              ok: false,
+              alreadyLocked: true,
+              reason: "already_locked",
+              lockedAt: evaluated[domain].lockedAt || "",
+            };
           }
-          return {
-            ok: false,
-            alreadyLocked: true,
-            reason: "already_locked",
-            lockedAt: evaluated[domain].lockedAt || "",
-          };
+        }
+      }
+
+      res = await updateSequenceLockSlot_(ctxOrClient, domain, slotVal, { ...opts, nowDate });
+      if (res?.ok && sb && !opts?.force && !acquiredRedis) {
+        const verifyRow = await resolveScheduleRow_(sb, ctxOrClient);
+        const verifyToken = verifyRow?.flags?.sequence_locks?.[domain]?.lock_token || "";
+        if (verifyToken && verifyToken !== rToken) {
+          return { ok: false, alreadyLocked: true, reason: "already_locked" };
         }
       }
     }
 
-    const res = await updateSequenceLockSlot_(
-      ctxOrClient,
-      domain,
-      { locked: true, locked_at: toIsoSafe_(nowDate), lock_token: rToken },
-      { ...opts, nowDate }
-    );
-    if (res?.ok && sb && !opts?.force && !acquiredRedis) {
-      const verifyRow = await resolveScheduleRow_(sb, ctxOrClient);
-      const verifyToken = verifyRow?.flags?.sequence_locks?.[domain]?.lock_token || "";
-      if (verifyToken && verifyToken !== rToken) {
-        return { ok: false, alreadyLocked: true, reason: "already_locked" };
-      }
-    }
     if (res?.ok && rKey && rToken) {
       _activeSeqLockTokens.set(rKey, rToken);
-    } else if (!res?.ok && acquiredRedis && rKey && rToken && redisClient?.isOpen) {
-      try {
-        const cur = await redisClient.get(rKey);
-        if (cur === rToken) await redisClient.del(rKey);
-      } catch { }
+    } else if (!res?.ok && acquiredRedis) {
+      await releaseRedisSeqLockAtomic_(rKey, rToken);
     }
     return res?.ok ? { ...res, lockToken: rToken } : res;
   } catch (err) {
-    if (acquiredRedis && rKey && rToken && redisClient?.isOpen) {
-      try {
-        const cur = await redisClient.get(rKey);
-        if (cur === rToken) await redisClient.del(rKey);
-      } catch { }
-    }
+    if (acquiredRedis) await releaseRedisSeqLockAtomic_(rKey, rToken);
     throw err;
   }
 }
 
 export async function releaseSequenceLock(ctxOrClient, domain, nowDate = new Date(), opts = {}) {
+  if (!SEQUENCE_LOCK_DOMAINS.includes(domain)) return { ok: false, reason: "invalid_domain" };
   const rKey = seqLockRedisKey_(ctxOrClient, domain);
   const expectedToken = opts?.lockToken ? String(opts.lockToken) : (rKey ? _activeSeqLockTokens.get(rKey) || "" : "");
   const sb = opts?.supabase || getSupabaseAdmin();
-  if (sb && expectedToken && !opts?.force) {
-    const existingRow = await resolveScheduleRow_(sb, ctxOrClient);
-    const storedToken = existingRow?.flags?.sequence_locks?.[domain]?.lock_token || "";
-    if (storedToken && storedToken !== expectedToken) {
-      return { ok: false, reason: "not_lock_owner" };
+  const nowIso = toIsoSafe_(nowDate);
+  const slotVal = { locked: false, locked_at: "" };
+  const { clientId, clientName } = extractClientIds_(ctxOrClient);
+
+  let usedRpc = false;
+  let res = null;
+  if (sb && typeof sb.rpc === "function") {
+    const rpcRes = await sb.rpc("patch_sync_schedule_flags_tx", {
+      p_client_id: clientId,
+      p_client_name: clientName,
+      p_op: "release_lock",
+      p_domain: domain,
+      p_slot: slotVal,
+      p_expected_token: expectedToken,
+      p_force: Boolean(opts?.force),
+      p_stale_ms: SEQUENCE_LOCK_STALE_MS,
+      p_history_json: null,
+      p_now: nowIso,
+    });
+    if (!rpcRes?.error && rpcRes?.data && typeof rpcRes.data === "object") {
+      usedRpc = true;
+      res = rpcRes.data;
+      if (res.ok === false) return res;
+    } else if (rpcRes?.error && !isMissingPatchSyncScheduleRpc_(rpcRes.error)) {
+      return { ok: false, reason: rpcRes.error.message };
     }
   }
-  const res = await updateSequenceLockSlot_(
-    ctxOrClient,
-    domain,
-    { locked: false, locked_at: "" },
-    { ...opts, nowDate }
-  );
+
+  if (!usedRpc) {
+    if (sb && !opts?.force) {
+      const existingRow = await resolveScheduleRow_(sb, ctxOrClient);
+      const storedToken = existingRow?.flags?.sequence_locks?.[domain]?.lock_token || "";
+      if (storedToken && (!expectedToken || storedToken !== expectedToken)) {
+        return { ok: false, reason: "not_lock_owner" };
+      }
+    }
+    res = await updateSequenceLockSlot_(ctxOrClient, domain, slotVal, { ...opts, nowDate });
+  }
+
   if (rKey) {
     const heldToken = expectedToken || _activeSeqLockTokens.get(rKey) || null;
     if (_activeSeqLockTokens.get(rKey) === heldToken) _activeSeqLockTokens.delete(rKey);
@@ -481,8 +578,7 @@ export async function releaseSequenceLock(ctxOrClient, domain, nowDate = new Dat
       }
       if (redisClient?.isOpen) {
         if (heldToken) {
-          const cur = await redisClient.get(rKey);
-          if (cur === heldToken) await redisClient.del(rKey);
+          await releaseRedisSeqLockAtomic_(rKey, heldToken);
         } else if (opts?.force) {
           await redisClient.del(rKey);
         }

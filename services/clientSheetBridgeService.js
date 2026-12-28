@@ -4286,17 +4286,33 @@ async function acquireRedisBridgeLock_(normKey, ttlSecs = 90, { failClosed = fal
 }
 
 async function releaseRedisBridgeLock_(normKey, token) {
-  if (!redisClient?.isOpen || !token || token === "no-redis") return;
+  if (!redisClient?.isOpen || !token || token === "no-redis" || token === "inherited-context") return;
   const lockKey = `pulse:sheet_bridge_lock:${normKey}`;
   try {
-    const cur = await redisClient.get(lockKey);
-    if (cur === token) {
-      await redisClient.del(lockKey);
+    if (typeof redisClient.eval === "function") {
+      await redisClient.eval(
+        "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end",
+        { keys: [lockKey], arguments: [token] }
+      );
+    } else {
+      const cur = await redisClient.get(lockKey);
+      if (cur === token) {
+        await redisClient.del(lockKey);
+      }
     }
   } catch { }
 }
 
 const _bridgeLockAls = new AsyncLocalStorage();
+
+/**
+ * Returns true when the current async execution context already holds `clientName`'s bridge lock.
+ */
+export function isBridgeLockHeldInContext(clientName) {
+  const key = normalizeKey_(clientName);
+  if (!key) return false;
+  return Boolean(_bridgeLockAls.getStore()?.has(key));
+}
 
 /**
  * Marks `clientName`'s bridge lock as already held by the current async execution

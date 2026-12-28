@@ -709,9 +709,29 @@ export async function pushOutgoingsPureEntity(
     plCompGridOverride = null,
   } = {}
 ) {
-  const shouldLock = !dryRun && !repoOverride && Boolean(ctx?.clientId);
-  if (shouldLock) {
-    await acquireSequenceLock(ctx, "outgoings").catch(() => {});
+  let outLockHeld = false;
+  let outLockToken = "";
+  if (!dryRun && !repoOverride && Boolean(ctx?.clientId)) {
+    const lockRes = await acquireSequenceLock(ctx, "outgoings");
+    if (lockRes && lockRes.ok === false && lockRes.alreadyLocked) {
+      return {
+        success: false,
+        skippedLocked: true,
+        alreadyLocked: true,
+        message: "The outgoings automation sequence is already running for this client.",
+        error: "The outgoings automation sequence is already running for this client.",
+      };
+    }
+    if (lockRes && lockRes.ok === false) {
+      return {
+        success: false,
+        skippedLocked: true,
+        message: "Could not acquire the outgoings automation sequence lock; please retry shortly.",
+        error: `Outgoings lock unavailable (${lockRes.reason || "unavailable"}).`,
+      };
+    }
+    outLockHeld = Boolean(lockRes?.ok);
+    outLockToken = lockRes?.lockToken || "";
   }
   try {
   const repo =
@@ -808,8 +828,8 @@ export async function pushOutgoingsPureEntity(
     newRowsCount: evalRes.newRows.length,
   };
   } finally {
-    if (shouldLock) {
-      await releaseSequenceLock(ctx, "outgoings").catch(() => {});
+    if (outLockHeld) {
+      await releaseSequenceLock(ctx, "outgoings", new Date(), { lockToken: outLockToken }).catch(() => {});
     }
   }
 }
@@ -822,9 +842,29 @@ export async function pullOutgoingsNotesPureEntity(
   ctx,
   { dryRun = false, skipComparisonRecompute = false, repoOverride = null } = {}
 ) {
-  const shouldLock = !dryRun && !repoOverride && Boolean(ctx?.clientId);
-  if (shouldLock) {
-    await acquireSequenceLock(ctx, "outgoings").catch(() => {});
+  let outNotesLockHeld = false;
+  let outNotesLockToken = "";
+  if (!dryRun && !repoOverride && Boolean(ctx?.clientId)) {
+    const lockRes = await acquireSequenceLock(ctx, "outgoings");
+    if (lockRes && lockRes.ok === false && lockRes.alreadyLocked) {
+      return {
+        success: false,
+        skippedLocked: true,
+        alreadyLocked: true,
+        message: "The outgoings automation sequence is already running for this client.",
+        error: "The outgoings automation sequence is already running for this client.",
+      };
+    }
+    if (lockRes && lockRes.ok === false) {
+      return {
+        success: false,
+        skippedLocked: true,
+        message: "Could not acquire the outgoings automation sequence lock; please retry shortly.",
+        error: `Outgoings lock unavailable (${lockRes.reason || "unavailable"}).`,
+      };
+    }
+    outNotesLockHeld = Boolean(lockRes?.ok);
+    outNotesLockToken = lockRes?.lockToken || "";
   }
   try {
   const repo =
@@ -854,8 +894,8 @@ export async function pullOutgoingsNotesPureEntity(
 
   return { success: true, notesCount: nonEmptyCount };
   } finally {
-    if (shouldLock) {
-      await releaseSequenceLock(ctx, "outgoings").catch(() => {});
+    if (outNotesLockHeld) {
+      await releaseSequenceLock(ctx, "outgoings", new Date(), { lockToken: outNotesLockToken }).catch(() => {});
     }
   }
 }
@@ -884,9 +924,10 @@ export async function syncExpenseTransactionBreakdownPureEntity(
     suppressOutgoingsUpdateAutoLog = false,
   } = {}
 ) {
-  let shouldLock = !dryRun && !repoOverride && Boolean(ctx?.clientId);
-  if (shouldLock) {
-    const lockRes = await acquireSequenceLock(ctx, "outgoings", nowDate).catch(() => null);
+  let shouldLock = false;
+  let breakdownLockToken = "";
+  if (!dryRun && !repoOverride && Boolean(ctx?.clientId)) {
+    const lockRes = await acquireSequenceLock(ctx, "outgoings", nowDate);
     if (lockRes && lockRes.ok === false && lockRes.alreadyLocked) {
       return {
         success: false,
@@ -896,7 +937,16 @@ export async function syncExpenseTransactionBreakdownPureEntity(
         error: "The outgoings automation sequence is already running for this client.",
       };
     }
+    if (lockRes && lockRes.ok === false) {
+      return {
+        success: false,
+        skippedLocked: true,
+        updated: 0,
+        error: `Outgoings lock unavailable (${lockRes.reason || "unavailable"}).`,
+      };
+    }
     shouldLock = Boolean(lockRes?.ok);
+    breakdownLockToken = lockRes?.lockToken || "";
   }
   try {
   const repo =
@@ -1555,7 +1605,7 @@ export async function syncExpenseTransactionBreakdownPureEntity(
   };
   } finally {
     if (shouldLock) {
-      await releaseSequenceLock(ctx, "outgoings", nowDate).catch(() => {});
+      await releaseSequenceLock(ctx, "outgoings", nowDate, { lockToken: breakdownLockToken }).catch(() => {});
     }
   }
 }

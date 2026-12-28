@@ -459,7 +459,10 @@ export async function syncOutgoingItemNotesAndTotalsForMonths({
         .order("id", { ascending: true })
         .range(from, to)
     ),
-    loadClientYmLookups_(supabase, clientId).catch(() => null),
+    loadClientYmLookups_({ clientId }, supabase).catch((err) => {
+      console.warn("[contractorCommitmentsService] Failed loading YM lookups:", err?.message || err);
+      return null;
+    }),
     loadClientPaymentTranchesBundle(supabase, clientId).catch(() => ({ byContractorEntryId: new Map() })),
   ]);
   const tranchesByCeId = tranchesBundle?.byContractorEntryId instanceof Map ? tranchesBundle.byContractorEntryId : new Map();

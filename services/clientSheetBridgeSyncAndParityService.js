@@ -16,7 +16,7 @@ import { markMasterComparisonsFresh } from "./masterSyncEngine.js";
 import { projectRelationalTabsForBridge, compareBridgeProjectedEditableCells } from "./sheetBridge/sheetBridgeProjector.js";
 import { commitInboundBridgeMergesDirect } from "./sheetBridge/sheetBridgeInboundCommitter.js";
 import { buildOutboundSlotFormattingRequests, buildJobRowGroupSyncRequests, buildCanonicalInsertedRowFormulaRequests_, extractCanonicalJobTabFormulaTemplates_ } from "./sheetBridge/sheetBridgeFormattingSync.js";
-import { BRIDGE_ALL_SYNCED_TABS, BRIDGE_BIDIRECTIONAL_TABS, BRIDGE_BIDIRECTIONAL_TAB_SET, BRIDGE_NOTE_TABS, BRIDGE_OUTBOUND_ONLY_SET, BRIDGE_SPREADSHEET_ERROR_RE, CURRENT_NOTE_BOUNDS_VERSION, OUTBOUND_DEBOUNCE_MS, PROTOTYPE_KEYS, VALID_BRIDGE_CODEC_MODES, _clientNameByBridgeKey, _inFlightBridgeByClient, _pendingOutboundByClient, _suppressOutboundByClient, acquireRedisBridgeLock_, areBridgeCellsEquivalent, buildHumanReadableBridgeRows, buildOutboundEmployeeCommissionSalaryRowFormulaRanges, buildOutboundOutgoingsCategoryFormattingRequests, buildOutboundOutgoingsDeliveryPctFormattingRequests, buildOutgNotesMirrorUpdates, buildUpdateCellsNoteRequests_, clearConsumedAuthorizedRowReorders_, clearConsumedFormulaOverrides_, clearPendingStructuralOpsById_, cloneSafeNotes_, coalesceRowChangesToBatchRanges, computeThreeWayTabMerge, createSafeMap_, fetchDriveVersionMeta_, fetchRealSheetTabsAndNotes_, findLastActiveJobRowCount_, getLatestBridgeSourceUpdatedAtMs_, isBridgeTextOnlyCell_, isCellInEditableBridgePosition, isCoordWithinFetchedNoteBounds_, isMissingRelationErr_, loadAuthorizedRowReordersByTab_, loadBaselineRecord_, loadBridgeProjectedTabRecord_, loadExternallyLinkedCellsByTab_, loadFormulaOverridesByTab_, loadPendingStructuralOps_, markBridgeDirtyTabsInRedis_, normalizeInboundOutgoingsCopiedPlaceholders_, normalizeKey_, parseComparableNumber_, parseNoteKey_, reconcileCosmeticGroupRequestsAgainstLiveGroups, quarantineBlockedInboundRetainerEdits_, recordAndAlertInboundRetainerInvoiceEdits_, releaseRedisBridgeLock_, resolveBridgeCodecMode_, resolveDeliveredTargetCoord_, resolvePostMergeDirtyTabSyncState, rewriteStructuralRequestSheetId_, runWithBridgeLockHeldContext, saveBaselineRecord_, selectBridgeTabsToLoad, truncateBridgeLogValue_, updateClientBridgeState_ } from "./clientSheetBridgeService.js";
+import { BRIDGE_ALL_SYNCED_TABS, BRIDGE_BIDIRECTIONAL_TABS, BRIDGE_BIDIRECTIONAL_TAB_SET, BRIDGE_NOTE_TABS, BRIDGE_OUTBOUND_ONLY_SET, BRIDGE_SPREADSHEET_ERROR_RE, CURRENT_NOTE_BOUNDS_VERSION, OUTBOUND_DEBOUNCE_MS, PROTOTYPE_KEYS, VALID_BRIDGE_CODEC_MODES, _clientNameByBridgeKey, _inFlightBridgeByClient, _pendingOutboundByClient, _suppressOutboundByClient, acquireRedisBridgeLock_, areBridgeCellsEquivalent, buildHumanReadableBridgeRows, buildOutboundEmployeeCommissionSalaryRowFormulaRanges, buildOutboundOutgoingsCategoryFormattingRequests, buildOutboundOutgoingsDeliveryPctFormattingRequests, buildOutgNotesMirrorUpdates, buildUpdateCellsNoteRequests_, clearConsumedAuthorizedRowReorders_, clearConsumedFormulaOverrides_, clearPendingStructuralOpsById_, cloneSafeNotes_, coalesceRowChangesToBatchRanges, computeThreeWayTabMerge, createSafeMap_, fetchDriveVersionMeta_, fetchRealSheetTabsAndNotes_, findLastActiveJobRowCount_, getLatestBridgeSourceUpdatedAtMs_, isBridgeLockHeldInContext, isBridgeTextOnlyCell_, isCellInEditableBridgePosition, isCoordWithinFetchedNoteBounds_, isMissingRelationErr_, loadAuthorizedRowReordersByTab_, loadBaselineRecord_, loadBridgeProjectedTabRecord_, loadExternallyLinkedCellsByTab_, loadFormulaOverridesByTab_, loadPendingStructuralOps_, markBridgeDirtyTabsInRedis_, normalizeInboundOutgoingsCopiedPlaceholders_, normalizeKey_, parseComparableNumber_, parseNoteKey_, reconcileCosmeticGroupRequestsAgainstLiveGroups, quarantineBlockedInboundRetainerEdits_, recordAndAlertInboundRetainerInvoiceEdits_, releaseRedisBridgeLock_, resolveBridgeCodecMode_, resolveDeliveredTargetCoord_, resolvePostMergeDirtyTabSyncState, rewriteStructuralRequestSheetId_, runWithBridgeLockHeldContext, saveBaselineRecord_, selectBridgeTabsToLoad, truncateBridgeLogValue_, updateClientBridgeState_ } from "./clientSheetBridgeService.js";
 
 if (typeof window !== "undefined") {
   throw new Error("SECURITY VIOLATION: services/clientSheetBridgeSyncAndParityService.js must never run in browser code.");
@@ -822,7 +822,10 @@ export async function checkAndSyncClientSheetBridge(
 
   const runPromise = (async () => {
     const requireRedisLock = effectiveMode === "live" && wantsOutboundOuter;
-    let activeLockToken = await acquireRedisBridgeLock_(key, 90, { failClosed: requireRedisLock });
+    const inheritedOuterLock = isBridgeLockHeldInContext(ctx.clientName);
+    let activeLockToken = inheritedOuterLock
+      ? "inherited-context"
+      : await acquireRedisBridgeLock_(key, 90, { failClosed: requireRedisLock });
     if (!activeLockToken && !force) {
       if (requireRedisLock && !redisClient?.isOpen) {
         return {
@@ -2255,7 +2258,9 @@ export async function checkAndSyncClientSheetBridge(
       ).catch(() => { });
       throw err;
     } finally {
-      if (activeLockToken && activeLockToken !== "no-redis") await releaseRedisBridgeLock_(key, activeLockToken);
+      if (activeLockToken && activeLockToken !== "no-redis" && activeLockToken !== "inherited-context") {
+        await releaseRedisBridgeLock_(key, activeLockToken);
+      }
     }
   })();
 
@@ -2661,9 +2666,12 @@ export async function pushSupabaseClientToSheet(clientName, options = {}) {
 
   const key = normalizeKey_(ctx.clientName);
   const supabase = getSupabaseAdmin();
+  const inheritedOuterLock = isBridgeLockHeldInContext(ctx.clientName);
   const waitMs = Math.max(0, Number(options?.waitForLockMs) || 0);
   const lockDeadline = Date.now() + waitMs;
-  let lockOk = await acquireRedisBridgeLock_(key, 60, { failClosed: true });
+  let lockOk = inheritedOuterLock
+    ? "inherited-context"
+    : await acquireRedisBridgeLock_(key, 60, { failClosed: true });
   while (!lockOk && Date.now() < lockDeadline) {
     if (!redisClient?.isOpen) break;
     await new Promise((r) => setTimeout(r, 250));
@@ -3179,7 +3187,7 @@ export async function pushSupabaseClientToSheet(clientName, options = {}) {
     ).catch(() => { });
     throw err;
   } finally {
-    if (lockOk) await releaseRedisBridgeLock_(key, lockOk);
+    if (lockOk && lockOk !== "inherited-context") await releaseRedisBridgeLock_(key, lockOk);
   }
 }
 

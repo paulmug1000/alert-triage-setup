@@ -605,7 +605,14 @@ async function fetchXeroInvoicesRows_({
   sleepImpl,
 }) {
   const sleeper = typeof sleepImpl === "function" ? sleepImpl : defaultSleepMs;
-  const baseUrl = "https://api.xero.com/api.xro/2.0/Invoices?where=Type%3d%3d%22ACCREC%22&order=Date%20DESC";
+  const xeroCutoffDtExpr =
+    cutoffDate instanceof Date && !Number.isNaN(cutoffDate.getTime())
+      ? `DateTime(${cutoffDate.getFullYear()},${cutoffDate.getMonth() + 1},${cutoffDate.getDate()})`
+      : null;
+  const invWhere = xeroCutoffDtExpr
+    ? `Type=="ACCREC" AND Status!="VOIDED" AND Status!="DELETED" AND (Status=="AUTHORISED" OR Date>=${xeroCutoffDtExpr} OR FullyPaidOnDate>=${xeroCutoffDtExpr})`
+    : `Type=="ACCREC" AND Status!="VOIDED" AND Status!="DELETED"`;
+  const baseUrl = `https://api.xero.com/api.xro/2.0/Invoices?where=${encodeURIComponent(invWhere)}&order=Date%20DESC`;
   const headers = {
     Authorization: `Bearer ${accessToken}`,
     "xero-tenant-id": tenantId,
@@ -652,9 +659,7 @@ async function fetchXeroInvoicesRows_({
     const pageInvoices = Array.isArray(res.json?.Invoices) ? res.json.Invoices : [];
     if (pageInvoices.length > 0) {
       allInvoices = allInvoices.concat(pageInvoices);
-      const last = pageInvoices[pageInvoices.length - 1];
-      const lastInvDate = new Date(last.DateString || last.Date);
-      if (lastInvDate < cutoffDate || pageInvoices.length < 100) keepFetching = false;
+      if (pageInvoices.length < 100) keepFetching = false;
       else page++;
     } else {
       keepFetching = false;
@@ -3082,6 +3087,11 @@ async function fetchXeroCostTransactions_({
       } else {
         keepFetching = false;
       }
+    } else if (statusCode === 401 || statusCode === 403) {
+      console.warn(
+        `[Xero ManualJournals] Skipping ManualJournals pull (HTTP ${statusCode} - missing accounting.journals.read scope).`
+      );
+      keepFetching = false;
     } else {
       throw new Error(`Xero ManualJournals API Error (HTTP ${statusCode}) on page ${page}: ${jnlResp.text?.slice(0, 300) || ""}`);
     }

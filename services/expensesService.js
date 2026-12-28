@@ -286,12 +286,13 @@ export async function fetchExpensesData(clientName, clientSheetId, bypassCache =
       }
       if (!reconSheetId) return map;
       try {
-        const reconTitleSet = await getSheetTitles(sheets, reconSheetId);
+        const activeSheets = await ensureSheets();
+        const reconTitleSet = await getSheetTitles(activeSheets, reconSheetId);
         const reconTabs = [...(reconTitleSet || [])].filter((t) => /^\d{4}$/.test(t));
         if (reconTabs.length > 0) {
           const batchRanges = reconTabs.map((t) => `'${t}'!CR2`);
           const batchResp = await withRetry(() =>
-            sheets.spreadsheets.values.batchGet({
+            activeSheets.spreadsheets.values.batchGet({
               spreadsheetId: reconSheetId,
               ranges: batchRanges,
               valueRenderOption: "FORMATTED_VALUE",
@@ -355,17 +356,18 @@ export async function fetchExpensesData(clientName, clientSheetId, bypassCache =
     }
 
     if (!usedRelReads) {
+      const activeSheets = await ensureSheets();
       const [headerResp, gridResp, reconMap, fetchedLookup] = await Promise.all([
         withRetry(async () => {
           try {
-            return await sheets.spreadsheets.values.batchGet({
+            return await activeSheets.spreadsheets.values.batchGet({
               spreadsheetId: cleanClientId,
               ranges: ["Outgoings!A1:AZ2", "Outgoings!A300:AZ300"],
               valueRenderOption: "FORMATTED_VALUE",
             });
           } catch (batchErr) {
             if (/exceeds grid limits/i.test(String(batchErr?.message || ""))) {
-              const single = await sheets.spreadsheets.values.get({
+              const single = await activeSheets.spreadsheets.values.get({
                 spreadsheetId: cleanClientId,
                 range: "Outgoings!A1:AZ2",
                 valueRenderOption: "FORMATTED_VALUE",
@@ -376,7 +378,7 @@ export async function fetchExpensesData(clientName, clientSheetId, bypassCache =
           }
         }),
         withRetry(async () => {
-          return await sheets.spreadsheets.get({
+          return await activeSheets.spreadsheets.get({
             spreadsheetId: cleanClientId,
             ranges: ["Outgoings!A126:AZ228"],
             includeGridData: true,

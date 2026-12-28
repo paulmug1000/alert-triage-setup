@@ -3923,17 +3923,28 @@ export async function handleMapUnmappedCrmValue(req, res, sheets, sessionUserArg
         });
       }
 
-      if (targetJob && Number(targetJob.sheet_row_num) >= 2) {
+      if (targetJob) {
+        const hasPinnedRow =
+          targetJob.sheet_row_num !== null &&
+          targetJob.sheet_row_num !== undefined &&
+          targetJob.sheet_row_num !== "" &&
+          Number.isInteger(Number(targetJob.sheet_row_num)) &&
+          Number(targetJob.sheet_row_num) >= 2;
         const cellUpdates = [];
+        /** @type {Record<string, string>} */
+        const jobFields = {};
         for (const m of toUpdate) {
           const curVal = m.fieldType === "productLine"
             ? String(targetJob.product_line || "").trim()
             : String(targetJob.lead_source || "").trim();
           if (curVal.toLowerCase() !== m.mappedTo.toLowerCase()) {
-            cellUpdates.push({ cell: `${m.col}${targetJob.sheet_row_num}`, value: m.mappedTo });
+            jobFields[m.fieldType === "productLine" ? "product_line" : "lead_source"] = m.mappedTo;
+            if (hasPinnedRow) {
+              cellUpdates.push({ cell: `${m.col}${targetJob.sheet_row_num}`, value: m.mappedTo });
+            }
           }
         }
-        if (cellUpdates.length > 0) {
+        if (Object.keys(jobFields).length > 0) {
           const directRes = await applyTriageCellUpdatesDirect({
             clientSheetId: sbCtx.clientSheetId || clientSheetClaim,
             masterSheetId: sbCtx.masterSheetId || masterSheetClaim,
@@ -3941,10 +3952,19 @@ export async function handleMapUnmappedCrmValue(req, res, sheets, sessionUserArg
             option: {
               tabName,
               matchType: "existing_job",
-              jobRow: targetJob.sheet_row_num,
+              jobRow: hasPinnedRow ? Number(targetJob.sheet_row_num) : null,
               jobUuid: targetJob.id,
               jobName: targetJob.job_name,
               cellUpdates,
+              ...(!hasPinnedRow
+                ? {
+                    semanticAction: {
+                      kind: "update_job_and_child",
+                      jobId: targetJob.id,
+                      jobFields,
+                    },
+                  }
+                : {}),
             },
             alert,
             sessionUser: callerUser,

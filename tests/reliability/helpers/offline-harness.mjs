@@ -196,7 +196,26 @@ export function createInMemoryRedis({ isOpen = true } = {}) {
       const res = await client.scan(0, { MATCH: pattern });
       return res.keys;
     },
-    async eval() {
+    async eval(script, opts = {}) {
+      const keys = Array.isArray(opts?.keys) ? opts.keys : [];
+      const args = Array.isArray(opts?.arguments) ? opts.arguments : [];
+      opLog.push({ op: "eval", script: String(script || ""), keys, arguments: args, isOpen: client.isOpen });
+      if (!client.isOpen) throw new Error("Redis client is closed");
+      const src = String(script || "");
+      if (
+        /redis\.call\(\s*['"]get['"]\s*,\s*KEYS\[1\]\s*\)\s*==\s*ARGV\[1\]/i.test(src) &&
+        /redis\.call\(\s*['"]del['"]\s*,\s*KEYS\[1\]\s*\)/i.test(src)
+      ) {
+        const k = keys[0];
+        const expected = args[0] !== undefined ? String(args[0]) : "";
+        if (k && store.has(k) && store.get(k) === expected) {
+          store.delete(k);
+          sets.delete(k);
+          lists.delete(k);
+          return 1;
+        }
+        return 0;
+      }
       return 0;
     },
     __store: store,

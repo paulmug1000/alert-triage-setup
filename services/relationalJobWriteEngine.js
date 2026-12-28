@@ -1329,6 +1329,19 @@ export async function persistPureJobStateDiffDirect_({
     ...nextExps.map((e) => Math.max(0, Number(e.row_offset) || 0))
   );
 
+const VALID_JOB_RECOGNITION_MODES_ = new Set(["straight_line", "custom_schedule", "milestone_pct"]);
+const VALID_DIRECT_COST_PHASING_MODES_ = new Set(["follow_revenue", "auto_even", "custom_schedule"]);
+
+function normalizeJobRecognitionMode_(val, fallback = "straight_line") {
+  const s = String(val || "").trim();
+  return VALID_JOB_RECOGNITION_MODES_.has(s) ? s : fallback;
+}
+
+function normalizeDirectCostPhasingMode_(val, fallback = "follow_revenue") {
+  const s = String(val || "").trim();
+  return VALID_DIRECT_COST_PHASING_MODES_.has(s) ? s : fallback;
+}
+
   const jobSplit = splitEntityFormulasAndNotes({ entityType: "job", record: nextJob, tabName });
   const jobPayload = {
     sheet_child_row_count: Math.max(Number(nextJob.sheet_child_row_count) || 0, maxOffset),
@@ -1675,9 +1688,32 @@ export async function persistPureJobStateDiffDirect_({
     });
     if (recReconOnUpdate?.didPinClosedMonths) {
       jobPayload.uneven_split = recReconOnUpdate.compiledSplitTagString;
-      jobPayload.recognition_mode = recReconOnUpdate.recognitionMode;
-      jobPayload.direct_cost_phasing_mode = recReconOnUpdate.directCostPhasingMode;
+      jobPayload.recognition_mode = normalizeJobRecognitionMode_(recReconOnUpdate.recognitionMode, "straight_line");
+      jobPayload.direct_cost_phasing_mode = normalizeDirectCostPhasingMode_(
+        recReconOnUpdate.directCostPhasingMode,
+        "follow_revenue"
+      );
     }
+  }
+
+  if (jobPayload.recognition_mode === undefined && nextJob?.recognition_mode !== undefined) {
+    jobPayload.recognition_mode = normalizeJobRecognitionMode_(
+      nextJob.recognition_mode,
+      normalizeJobRecognitionMode_(existingJob?.recognition_mode, "straight_line")
+    );
+  } else if (Object.prototype.hasOwnProperty.call(jobPayload, "recognition_mode")) {
+    jobPayload.recognition_mode = normalizeJobRecognitionMode_(jobPayload.recognition_mode, "straight_line");
+  }
+  if (jobPayload.direct_cost_phasing_mode === undefined && nextJob?.direct_cost_phasing_mode !== undefined) {
+    jobPayload.direct_cost_phasing_mode = normalizeDirectCostPhasingMode_(
+      nextJob.direct_cost_phasing_mode,
+      normalizeDirectCostPhasingMode_(existingJob?.direct_cost_phasing_mode, "follow_revenue")
+    );
+  } else if (Object.prototype.hasOwnProperty.call(jobPayload, "direct_cost_phasing_mode")) {
+    jobPayload.direct_cost_phasing_mode = normalizeDirectCostPhasingMode_(
+      jobPayload.direct_cost_phasing_mode,
+      "follow_revenue"
+    );
   }
 
   const jobRowForRpc = isInsertOp
@@ -1691,6 +1727,14 @@ export async function persistPureJobStateDiffDirect_({
         retainer_period_ym: nextJob.retainer_period_ym || "",
         sort_order: nextJob.sort_order ?? 0,
         sheet_row_num: nextJob.sheet_row_num ?? null,
+        recognition_mode: normalizeJobRecognitionMode_(
+          jobPayload.recognition_mode ?? nextJob?.recognition_mode,
+          "straight_line"
+        ),
+        direct_cost_phasing_mode: normalizeDirectCostPhasingMode_(
+          jobPayload.direct_cost_phasing_mode ?? nextJob?.direct_cost_phasing_mode,
+          "follow_revenue"
+        ),
       }
     : jobPayload;
 

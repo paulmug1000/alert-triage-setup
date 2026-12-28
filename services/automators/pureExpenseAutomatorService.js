@@ -3966,6 +3966,7 @@ export async function runPureExpenseSequenceDirect(
     repoOverride = null,
     skipPull = false,
     evalOnly = false,
+    forceUnlock = false,
   } = {}
 ) {
   const progress = async (m) => {
@@ -3990,8 +3991,31 @@ export async function runPureExpenseSequenceDirect(
 
   dca.setCell("F4", "YES");
   dca.setCell("G4", nowDate);
+  let expLockHeld = false;
+  let expLockToken = "";
   if (!evalOnly && !dryRun && ctx?.clientId) {
-    await acquireSequenceLock(ctx, "expense", nowDate).catch(() => { });
+    const lockRes = await acquireSequenceLock(ctx, "expense", nowDate, { force: Boolean(forceUnlock) });
+    if (lockRes && lockRes.ok === false && lockRes.alreadyLocked) {
+      return {
+        handled: true,
+        success: false,
+        skippedLocked: true,
+        alreadyLocked: true,
+        message: "The expense automation sequence is already running for this client.",
+        logs: ["Skipped: expense sequence lock is currently held by another active run."],
+      };
+    }
+    if (lockRes && lockRes.ok === false) {
+      return {
+        handled: true,
+        success: false,
+        skippedLocked: true,
+        message: "Could not acquire the expense automation sequence lock; please retry shortly.",
+        logs: [`Skipped: expense sequence lock acquisition failed (${lockRes.reason || "unavailable"}).`],
+      };
+    }
+    expLockHeld = Boolean(lockRes?.ok);
+    expLockToken = lockRes?.lockToken || "";
   }
 
   let updateCount = 0;
@@ -4327,7 +4351,9 @@ export async function runPureExpenseSequenceDirect(
           { source: "automator" }
         ).catch(() => {});
         await persistRollingExecHistory(ctx, "expense", rolling.historyJson, { nowDate }).catch(() => {});
-        await releaseSequenceLock(ctx, "expense", nowDate).catch(() => { });
+        if (expLockHeld) {
+          await releaseSequenceLock(ctx, "expense", nowDate, { lockToken: expLockToken }).catch(() => { });
+        }
       }
     }
 

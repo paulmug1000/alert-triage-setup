@@ -60,10 +60,53 @@ import { loadTenantFinancialTabMeta, patchTenantFinancialTabMeta } from "../stag
 import { compileA1FormulaToSemantic } from "../semanticFormulaService.js";
 import { isCanonicalCashBlueprintFormula } from "../calcEngine/statementsCalc.js";
 import {
+  acquireRedisBridgeLock_,
+  releaseRedisBridgeLock_,
+  runWithBridgeLockHeldContext,
+  isBridgeLockHeldInContext,
+  normalizeKey_,
   checkAndSyncClientSheetBridge,
   pushSupabaseClientToSheet,
 } from "../clientSheetBridgeService.js";
+import { redisClient } from "../redisClient.js";
 import { logPmaActivity } from "../pmaLogger.js";
+
+async function acquireRolloverBridgeLock_(clientName, { failClosed = true, ttlSecs = 180, maxWaitMs = 30000 } = {}) {
+  const key = normalizeKey_(clientName);
+  if (!key || isBridgeLockHeldInContext(clientName)) {
+    return { token: "inherited-context", release: async () => {} };
+  }
+  const deadline = Date.now() + Math.max(0, Number(maxWaitMs) || 0);
+  let token = null;
+  while (true) {
+    token = await acquireRedisBridgeLock_(key, ttlSecs, { failClosed });
+    if (token) break;
+    if (failClosed && !redisClient?.isOpen) break;
+    if (Date.now() >= deadline) break;
+    await new Promise((r) => setTimeout(r, 200));
+  }
+  if (!token && failClosed) {
+    const busyErr = new Error(
+      !redisClient?.isOpen
+        ? `Sheet Bridge lock unavailable (Redis offline) for "${clientName}"; aborting to prevent concurrent sheet corruption.`
+        : `Sheet Bridge lock busy for "${clientName}"; please retry in a moment.`
+    );
+    /** @type {any} */ (busyErr).statusCode = 409;
+    /** @type {any} */ (busyErr).code = "BRIDGE_LOCK_BUSY";
+    throw busyErr;
+  }
+  let released = false;
+  return {
+    token,
+    release: async () => {
+      if (released) return;
+      released = true;
+      if (token && token !== "no-redis" && token !== "inherited-context") {
+        await releaseRedisBridgeLock_(key, token);
+      }
+    },
+  };
+}
 
 if (typeof window !== "undefined") {
   throw new Error(
@@ -902,158 +945,201 @@ export async function executeRollClientSheetWindow({
   const ctx = await resolveSupabaseSheetContext({ clientName });
   if (!ctx?.clientId) throw new Error(`Client "${clientName}" not found.`);
 
-  // 1. Flush pending inbound Google Sheet edits into Supabase BEFORE shifting the window
+  // 1. Hold Bridge lock continuously across inbound pre-flush, reprojection, carryover, recalc, and outbound push
   const hasLiveSheet =
     Boolean(ctx.clientSheetId && !isVirtualSupabaseSheetId(ctx.clientSheetId)) &&
     String(ctx.sheetBridgeMode || "").toLowerCase() === "live";
-  let inboundPreFlush = null;
-  if (hasLiveSheet) {
-    inboundPreFlush = await checkAndSyncClientSheetBridge(ctx.clientName, {
-      direction: "inbound",
-      force: true,
+  const rollLock = await acquireRolloverBridgeLock_(ctx.clientName, { failClosed: hasLiveSheet });
+  let deferredLockHandoff = false;
+  let rollState;
+
+  try {
+    rollState = await runWithBridgeLockHeldContext(ctx.clientName, async () => {
+      /** @type {any} */
+      let inboundPreFlush = null;
+      if (hasLiveSheet) {
+        inboundPreFlush = await checkAndSyncClientSheetBridge(ctx.clientName, {
+          direction: "inbound",
+          force: true,
+        });
+        if (inboundPreFlush?.skipped && inboundPreFlush?.lockUnavailable) {
+          throw new Error(inboundPreFlush.reason || "Sheet Bridge lock unavailable; aborting rollover.");
+        }
+      }
+
+      const tki = await loadTenantKeyInfo(ctx.clientId, { supabase, bypassCache: true });
+      if (!tki?.fy_start_date) {
+        throw new Error(`Tenant KeyInfo missing fy_start_date for "${ctx.clientName}".`);
+      }
+      const dual = computeDualFyCalendars(tki);
+      const nextOffset = dual.bridgeOffsetYears + dy;
+      if (nextOffset < 0) {
+        throw new Error("Sheet Bridge window cannot roll before the tenant's Pulse fy_start_date.");
+      }
+
+      const oldBridgeCal = dual.bridgeFyCalendar;
+      const targetSheetStartIso = addYearsToIsoDate_(dual.pulseFyCalendar.fyStartIso, nextOffset);
+      const newBridgeCal = computeFyCalendar(targetSheetStartIso, { fyCount: 3 });
+
+      // 2. Load relational inputs & compute continuous rolling model BEFORE mutating start date
+      const inputs = await loadPureRelationalInputs(supabase, ctx.clientId);
+      const rolling = await computeClientRollingHorizonModel(inputs);
+
+      const cashCarry = resolveWindowOpeningCashCarry_(rolling, tki, nextOffset);
+      const openingCashCarryValue = cashCarry.primaryValue;
+
+      const existingExtra = tki.key_info_extra && typeof tki.key_info_extra === "object" ? { ...tki.key_info_extra } : {};
+      const carryoversMap =
+        existingExtra.sheet_window_carryovers && typeof existingExtra.sheet_window_carryovers === "object"
+          ? { ...existingExtra.sheet_window_carryovers }
+          : {};
+
+      // If rolling back, restore pre-rollover cash state for the window start being exited
+      if (dy < 0 && oldBridgeCal?.months?.[0]?.ym && Array.isArray(carryoversMap[oldBridgeCal.months[0].ym])) {
+        await restoreBoundaryCashCarryovers_({
+          supabase,
+          ctx,
+          ledgerEntries: carryoversMap[oldBridgeCal.months[0].ym],
+          newBridgeCal,
+        });
+        delete carryoversMap[oldBridgeCal.months[0].ym];
+      }
+
+      // 3. Backfill YYYY-MM maps, shift monthly formulas, and re-project positional maps onto the rolled Bridge window
+      const freshInputsForReproject = await loadPureRelationalInputs(supabase, ctx.clientId);
+      const reprojected = await reprojectTenantBridgeInputsForCalendarChange({
+        supabase,
+        ctx,
+        oldBridgeCal,
+        newBridgeCal,
+        dy,
+        deltaMonths: dy * MONTHS_PER_YEAR,
+        inputs: freshInputsForReproject,
+      });
+
+      // 4. Carry forward boundary opening cash & Month-1/lag cells when offset > 0
+      const newWinStartYm = newBridgeCal.months[0]?.ym;
+      if (dy > 0 && nextOffset > 0 && newWinStartYm) {
+        const freshAfterReproj = await loadPureRelationalInputs(supabase, ctx.clientId);
+        const appliedCarry = await applyBoundaryCashCarryovers_({
+          supabase,
+          ctx,
+          rolling,
+          tki,
+          inputs: freshAfterReproj,
+          targetStartGlobalIdx: nextOffset * MONTHS_PER_YEAR,
+          newBridgeCal,
+          cashCarry,
+        });
+        if (appliedCarry?.winStartYm && Array.isArray(appliedCarry.entries)) {
+          carryoversMap[appliedCarry.winStartYm] = appliedCarry.entries;
+        }
+      }
+
+      // 5. Advance `sheet_fy_start_date` cleanly (Pulse `fy_start_date` stays unchanged)
+      await upsertTenantKeyInfo(
+        ctx,
+        {
+          ...tki,
+          sheet_fy_start_date: targetSheetStartIso,
+          fy_count: rolling.fyCount,
+          key_info_extra: {
+            ...existingExtra,
+            sheet_window_carryovers: carryoversMap,
+            _cashFormulaOrigins: reprojected?.cashFormulaOrigins || existingExtra._cashFormulaOrigins || {},
+          },
+        },
+        { supabase }
+      );
+
+      // 6. Recalculate and persist relational tables aligned to new Bridge window
+      await recalculateClientPureRelational({
+        clientId: ctx.clientId,
+        clientName: ctx.clientName,
+        persist: true,
+        rollingHorizon: true,
+        forceRefreshHeaders: true,
+      });
+      await Promise.allSettled([
+        import("../relationalWorkspaceInputsService.js").then(({ invalidateClientYmLookupsCache }) =>
+          invalidateClientYmLookupsCache(ctx.clientId)
+        ),
+        import("../masterEngineService.js").then(async ({ invalidateMasterEngineCache, markClientRecentDirectEdit }) => {
+          invalidateMasterEngineCache(ctx.clientName, "client", null, { invalidateSheetContext: false });
+          await markClientRecentDirectEdit(ctx.clientName).catch(() => {});
+        }),
+        import("../nativeMasterComparisonService.js").then(({ invalidateClientNativeMasterCompCache }) => {
+          invalidateClientNativeMasterCompCache(ctx.clientName);
+        }),
+      ]);
+
+      const shouldRefreshComp =
+        ctx.masterComputeMode === "native" ||
+        ctx.masterComputeMode === "shadow" ||
+        ctx.comparisonExecMode === "relational";
+
+      return {
+        dual,
+        oldBridgeCal,
+        newBridgeCal,
+        nextOffset,
+        openingCashCarryValue,
+        inboundPreFlush,
+        shouldRefreshComp,
+      };
     });
-    if (inboundPreFlush?.skipped && inboundPreFlush?.lockUnavailable) {
-      throw new Error(inboundPreFlush.reason || "Sheet Bridge lock unavailable; aborting rollover.");
-    }
+  } catch (err) {
+    await rollLock.release();
+    throw err;
   }
 
-  const tki = await loadTenantKeyInfo(ctx.clientId, { supabase, bypassCache: true });
-  if (!tki?.fy_start_date) {
-    throw new Error(`Tenant KeyInfo missing fy_start_date for "${ctx.clientName}".`);
-  }
-  const dual = computeDualFyCalendars(tki);
-  const nextOffset = dual.bridgeOffsetYears + dy;
-  if (nextOffset < 0) {
-    throw new Error("Sheet Bridge window cannot roll before the tenant's Pulse fy_start_date.");
-  }
-
-  const oldBridgeCal = dual.bridgeFyCalendar;
-  const targetSheetStartIso = addYearsToIsoDate_(dual.pulseFyCalendar.fyStartIso, nextOffset);
-  const newBridgeCal = computeFyCalendar(targetSheetStartIso, { fyCount: 3 });
-
-  // 2. Load relational inputs & compute continuous rolling model BEFORE mutating start date
-  const inputs = await loadPureRelationalInputs(supabase, ctx.clientId);
-  const rolling = await computeClientRollingHorizonModel(inputs);
-
-  const cashCarry = resolveWindowOpeningCashCarry_(rolling, tki, nextOffset);
-  const openingCashCarryValue = cashCarry.primaryValue;
-
-  const existingExtra = tki.key_info_extra && typeof tki.key_info_extra === "object" ? { ...tki.key_info_extra } : {};
-  const carryoversMap =
-    existingExtra.sheet_window_carryovers && typeof existingExtra.sheet_window_carryovers === "object"
-      ? { ...existingExtra.sheet_window_carryovers }
-      : {};
-
-  // If rolling back, restore pre-rollover cash state for the window start being exited
-  if (dy < 0 && oldBridgeCal?.months?.[0]?.ym && Array.isArray(carryoversMap[oldBridgeCal.months[0].ym])) {
-    await restoreBoundaryCashCarryovers_({
-      supabase,
-      ctx,
-      ledgerEntries: carryoversMap[oldBridgeCal.months[0].ym],
-      newBridgeCal,
-    });
-    delete carryoversMap[oldBridgeCal.months[0].ym];
-  }
-
-  // 3. Backfill YYYY-MM maps, shift monthly formulas, and re-project positional maps onto the rolled Bridge window
-  const freshInputsForReproject = await loadPureRelationalInputs(supabase, ctx.clientId);
-  const reprojected = await reprojectTenantBridgeInputsForCalendarChange({
-    supabase,
-    ctx,
+  const {
+    dual,
     oldBridgeCal,
     newBridgeCal,
-    dy,
-    deltaMonths: dy * MONTHS_PER_YEAR,
-    inputs: freshInputsForReproject,
-  });
-
-  // 4. Carry forward boundary opening cash & Month-1/lag cells when offset > 0
-  const newWinStartYm = newBridgeCal.months[0]?.ym;
-  if (dy > 0 && nextOffset > 0 && newWinStartYm) {
-    const freshAfterReproj = await loadPureRelationalInputs(supabase, ctx.clientId);
-    const appliedCarry = await applyBoundaryCashCarryovers_({
-      supabase,
-      ctx,
-      rolling,
-      tki,
-      inputs: freshAfterReproj,
-      targetStartGlobalIdx: nextOffset * MONTHS_PER_YEAR,
-      newBridgeCal,
-      cashCarry,
-    });
-    if (appliedCarry?.winStartYm && Array.isArray(appliedCarry.entries)) {
-      carryoversMap[appliedCarry.winStartYm] = appliedCarry.entries;
-    }
-  }
-
-  // 5. Advance `sheet_fy_start_date` cleanly (Pulse `fy_start_date` stays unchanged)
-  await upsertTenantKeyInfo(
-    ctx,
-    {
-      ...tki,
-      sheet_fy_start_date: targetSheetStartIso,
-      fy_count: rolling.fyCount,
-      key_info_extra: {
-        ...existingExtra,
-        sheet_window_carryovers: carryoversMap,
-        _cashFormulaOrigins: reprojected?.cashFormulaOrigins || existingExtra._cashFormulaOrigins || {},
-      },
-    },
-    { supabase }
-  );
-
-  // 6. Recalculate and persist relational tables aligned to new Bridge window
-  await recalculateClientPureRelational({
-    clientId: ctx.clientId,
-    clientName: ctx.clientName,
-    persist: true,
-    rollingHorizon: true,
-    forceRefreshHeaders: true,
-  });
-  await Promise.allSettled([
-    import("../relationalWorkspaceInputsService.js").then(({ invalidateClientYmLookupsCache }) =>
-      invalidateClientYmLookupsCache(ctx.clientId)
-    ),
-    import("../masterEngineService.js").then(async ({ invalidateMasterEngineCache, markClientRecentDirectEdit }) => {
-      invalidateMasterEngineCache(ctx.clientName, "client", null, { invalidateSheetContext: false });
-      await markClientRecentDirectEdit(ctx.clientName).catch(() => {});
-    }),
-    import("../nativeMasterComparisonService.js").then(({ invalidateClientNativeMasterCompCache }) => {
-      invalidateClientNativeMasterCompCache(ctx.clientName);
-    }),
-  ]);
-
-  const shouldRefreshComp =
-    ctx.masterComputeMode === "native" ||
-    ctx.masterComputeMode === "shadow" ||
-    ctx.comparisonExecMode === "relational";
+    nextOffset,
+    openingCashCarryValue,
+    inboundPreFlush,
+    shouldRefreshComp,
+  } = rollState;
   const runDeferredRolloverTasks_ = async () => {
-    if (shouldRefreshComp) {
-      await import("../nativeMasterComparisonService.js")
-        .then(({ computeAndPersistNativeMasterComparisons }) =>
-          computeAndPersistNativeMasterComparisons(ctx, { source: "db" })
-        )
-        .catch(() => {});
-    }
-    if (hasLiveSheet) {
-      return pushSupabaseClientToSheet(ctx.clientName).catch((err) => {
-        console.warn(`[sheetBridgeWindow] Background rollover push failed (${ctx.clientName}):`, err?.message || err);
+    try {
+      return await runWithBridgeLockHeldContext(ctx.clientName, async () => {
+        if (shouldRefreshComp) {
+          await import("../nativeMasterComparisonService.js")
+            .then(({ computeAndPersistNativeMasterComparisons }) =>
+              computeAndPersistNativeMasterComparisons(ctx, { source: "db" })
+            )
+            .catch(() => {});
+        }
+        if (hasLiveSheet) {
+          return pushSupabaseClientToSheet(ctx.clientName).catch((err) => {
+            console.warn(`[sheetBridgeWindow] Background rollover push failed (${ctx.clientName}):`, err?.message || err);
+            return null;
+          });
+        }
         return null;
       });
+    } finally {
+      await rollLock.release();
     }
-    return null;
   };
 
   // 7. Push new 3-FY window out to paired Client Google Sheet & update baseline
   let outboundPush = null;
   if (deferOutboundPush && typeof waitUntil === "function") {
     try {
+      deferredLockHandoff = true;
       waitUntil(runDeferredRolloverTasks_());
     } catch {
+      deferredLockHandoff = false;
       outboundPush = await runDeferredRolloverTasks_();
     }
   } else {
     outboundPush = await runDeferredRolloverTasks_();
+  }
+  if (!deferredLockHandoff) {
+    await rollLock.release();
   }
 
   await logPmaActivity({
@@ -1475,250 +1561,300 @@ export async function executeReanchorClientFinancialYear({
   const hasLiveSheet =
     Boolean(ctx.clientSheetId && !isVirtualSupabaseSheetId(ctx.clientSheetId)) &&
     String(ctx.sheetBridgeMode || "").toLowerCase() === "live";
-  let inboundPreFlush = null;
-  if (hasLiveSheet) {
-    inboundPreFlush = await checkAndSyncClientSheetBridge(ctx.clientName, {
-      direction: "inbound",
-      force: true,
+  const reanchorLock = await acquireRolloverBridgeLock_(ctx.clientName, { failClosed: hasLiveSheet });
+  let deferredReanchorLockHandoff = false;
+  let reanchorState;
+
+  try {
+    reanchorState = await runWithBridgeLockHeldContext(ctx.clientName, async () => {
+      /** @type {any} */
+      let inboundPreFlush = null;
+      if (hasLiveSheet) {
+        inboundPreFlush = await checkAndSyncClientSheetBridge(ctx.clientName, {
+          direction: "inbound",
+          force: true,
+        });
+        if (inboundPreFlush?.skipped && inboundPreFlush?.lockUnavailable) {
+          throw new Error(inboundPreFlush.reason || "Sheet Bridge lock unavailable; aborting financial year re-anchor.");
+        }
+      }
+
+      const tki = await loadTenantKeyInfo(ctx.clientId, { supabase, bypassCache: true });
+      if (!tki?.fy_start_date) {
+        throw new Error(`Tenant KeyInfo missing fy_start_date for "${ctx.clientName}".`);
+      }
+
+      const preview = await previewReanchorClientFinancialYear({
+        clientName: ctx.clientName,
+        targetFyStartDate,
+        targetSheetFyStartDate,
+        supabase,
+      });
+      if (!preview.canReanchor) {
+        throw new Error(preview.blockedReason || "Cannot re-anchor financial year with the specified dates.");
+      }
+
+      const dual = computeDualFyCalendars(tki);
+      const oldPulseCal = dual.pulseFyCalendar;
+      const oldBridgeCal = dual.bridgeFyCalendar;
+      const newPulseCal = computeFyCalendar(preview.targetPulseFyStartDate, { fyCount: oldPulseCal.fyCount });
+      const newBridgeCal = computeFyCalendar(preview.targetSheetFyStartDate, { fyCount: 3 });
+      const deltaMonths = preview.deltaMonths;
+      const pulseDeltaMonths = preview.pulseDeltaMonths;
+
+      const inputs = await loadPureRelationalInputs(supabase, ctx.clientId);
+      const rolling = await computeClientRollingHorizonModel(inputs);
+
+      const existingExtra = tki.key_info_extra && typeof tki.key_info_extra === "object" ? { ...tki.key_info_extra } : {};
+      const carryoversMap =
+        existingExtra.sheet_window_carryovers && typeof existingExtra.sheet_window_carryovers === "object"
+          ? { ...existingExtra.sheet_window_carryovers }
+          : {};
+      const originHist =
+        existingExtra.reanchor_origin_history && typeof existingExtra.reanchor_origin_history === "object"
+          ? { ...existingExtra.reanchor_origin_history }
+          : {};
+
+      // Restore any synthetic boundary carryovers attached to the old Bridge window start before re-anchoring
+      const oldWinStartYm = oldBridgeCal.months[0]?.ym;
+      if (oldWinStartYm && Array.isArray(carryoversMap[oldWinStartYm])) {
+        await restoreBoundaryCashCarryovers_({
+          supabase,
+          ctx,
+          ledgerEntries: carryoversMap[oldWinStartYm],
+          newBridgeCal,
+        });
+        delete carryoversMap[oldWinStartYm];
+      }
+
+      // Re-index Performance editable rows by YYYY-MM so Actual/Forecast & manual figures stay calendar-pinned
+      const perfHistory = await reanchorPerformanceEditableRows_({
+        supabase,
+        ctx,
+        oldPulseCal,
+        newPulseCal,
+        oldBridgeCal,
+        newBridgeCal,
+        deltaMonths,
+        inputs,
+        existingExtra,
+      });
+
+      // Re-project all operating inputs (Outgoings, Budget incl. Per-FY, Salaries, NBtoFind, OutgNotes, Cash)
+      const freshInputs = await loadPureRelationalInputs(supabase, ctx.clientId);
+      const reprojected = await reprojectTenantBridgeInputsForCalendarChange({
+        supabase,
+        ctx,
+        oldBridgeCal,
+        newBridgeCal,
+        deltaMonths,
+        pulseDeltaMonths,
+        reanchorPerFyBudget: true,
+        oldPulseCal,
+        newPulseCal,
+        inputs: freshInputs,
+      });
+
+      // Update opening cash balance & apply boundary carryovers if moving forward
+      let nextOpeningCash = tki.opening_cash_balance;
+      if (pulseDeltaMonths > 0) {
+        if (!originHist[oldPulseCal.fyStartYm]) {
+          originHist[oldPulseCal.fyStartYm] = {
+            fyStartDate: oldPulseCal.fyStartIso,
+            openingCashBalance: tki.opening_cash_balance ?? 0,
+          };
+        }
+        const targetPulseStartIdx = oldPulseCal.monthByYm.get(newPulseCal.fyStartYm)?.index ?? -1;
+        if (targetPulseStartIdx > 0) {
+          const prevIdx = targetPulseStartIdx - 1;
+          const r36 = rolling?.result?.cashResult?.rows?.R36?.[prevIdx];
+          const r34 = rolling?.result?.cashResult?.rows?.R34?.[prevIdx];
+          const hasAct = r36 !== "" && r36 !== null && r36 !== undefined && Number.isFinite(Number(r36));
+          const carried = hasAct ? Number(r36) : Number(r34);
+          if (Number.isFinite(carried)) {
+            nextOpeningCash = Math.round(carried * 100) / 100;
+          }
+        }
+      } else if (pulseDeltaMonths < 0 && originHist[newPulseCal.fyStartYm]) {
+        nextOpeningCash = originHist[newPulseCal.fyStartYm].openingCashBalance;
+        delete originHist[newPulseCal.fyStartYm];
+      }
+
+      const targetSheetIdxInOld = oldPulseCal.monthByYm.get(newBridgeCal.months[0]?.ym)?.index ?? -1;
+      if (targetSheetIdxInOld > 0) {
+        const freshAfterReproj = await loadPureRelationalInputs(supabase, ctx.clientId);
+        const prevIdx = targetSheetIdxInOld - 1;
+        const r36 = rolling?.result?.cashResult?.rows?.R36?.[prevIdx];
+        const r34 = rolling?.result?.cashResult?.rows?.R34?.[prevIdx];
+        const r76 = rolling?.result?.cashResult?.rows?.R76?.[prevIdx];
+        const hasAct = r36 !== "" && r36 !== null && r36 !== undefined && Number.isFinite(Number(r36));
+        const round2 = (v) => (typeof v === "number" && Number.isFinite(v) ? Math.round(v * 100) / 100 : nextOpeningCash || 0);
+        const cashCarry = {
+          usedActualClosing: hasAct,
+          primaryValue: hasAct ? round2(Number(r36)) : round2(r34),
+          secondaryValue: hasAct ? round2(Number(r36)) : round2(r76),
+        };
+        const appliedCarry = await applyBoundaryCashCarryovers_({
+          supabase,
+          ctx,
+          rolling,
+          tki,
+          inputs: freshAfterReproj,
+          targetStartGlobalIdx: targetSheetIdxInOld,
+          newBridgeCal,
+          cashCarry,
+        });
+        if (appliedCarry?.winStartYm && Array.isArray(appliedCarry.entries)) {
+          carryoversMap[appliedCarry.winStartYm] = appliedCarry.entries;
+        }
+      }
+
+      const derived = computeDerivedKeyInfoFields({
+        fy_start_date: newPulseCal.fyStartIso,
+        vat_quarters: tki.vat_quarters || "",
+        revenue_or_income_mode: tki.revenue_or_income_mode || "Revenue",
+        direct_costs_mode: tki.direct_costs_mode || "Contractors",
+        existingCorpTaxDeadline: tki.corp_tax_deadline || "",
+      });
+
+      await upsertTenantKeyInfo(
+        ctx,
+        {
+          ...tki,
+          fy_start_date: newPulseCal.fyStartIso,
+          sheet_fy_start_date: newBridgeCal.fyStartIso,
+          fy_count: newPulseCal.fyCount,
+          opening_cash_balance: nextOpeningCash,
+          corp_tax_deadline: derived.corp_tax_deadline,
+          vat_payment_months: derived.vat_payment_months,
+          start_month_pattern: derived.start_month_pattern,
+          key_info_extra: {
+            ...existingExtra,
+            fyStartSerial: derived.fyStartSerial,
+            sheet_fy_start_date: newBridgeCal.fyStartIso,
+            sheet_window_carryovers: carryoversMap,
+            _cashFormulaOrigins: reprojected?.cashFormulaOrigins || existingExtra._cashFormulaOrigins || {},
+            reanchor_origin_history: originHist,
+            perf_editable_ym_history: perfHistory,
+          },
+        },
+        { supabase }
+      );
+
+      // Persist updated statement_inputs into DAG state if present so next recalc preserves all historical months
+      if (inputs._dagState?.id) {
+        const prevSi = inputs._dagState.statement_inputs && typeof inputs._dagState.statement_inputs === "object"
+          ? inputs._dagState.statement_inputs
+          : {};
+        const { error: dagUpdErr } = await supabase
+          .from("pulse_calc_dag_states")
+          .update({
+            statement_inputs: {
+              ...prevSi,
+              actualMonths: { ...(prevSi.actualMonths || {}), ...(perfHistory.actualMonths || {}) },
+              perfManualByYm: { ...(prevSi.perfManualByYm || {}), ...(perfHistory.perfManualByYm || {}) },
+            },
+            fy_start_date: newPulseCal.fyStartIso,
+          })
+          .eq("id", inputs._dagState.id)
+          .eq("client_id", ctx.clientId);
+        if (dagUpdErr) throw new Error(`Failed updating DAG state during window re-anchor: ${dagUpdErr.message}`);
+      }
+
+      await recalculateClientPureRelational({
+        clientId: ctx.clientId,
+        clientName: ctx.clientName,
+        persist: true,
+        rollingHorizon: true,
+        forceRefreshHeaders: true,
+      });
+
+      await Promise.allSettled([
+        import("../relationalWorkspaceInputsService.js").then(({ invalidateClientYmLookupsCache }) =>
+          invalidateClientYmLookupsCache(ctx.clientId)
+        ),
+        import("../masterEngineService.js").then(async ({ invalidateMasterEngineCache, markClientRecentDirectEdit }) => {
+          invalidateMasterEngineCache(ctx.clientName, "client", null, { invalidateSheetContext: false });
+          await markClientRecentDirectEdit(ctx.clientName).catch(() => {});
+        }),
+        import("../nativeMasterComparisonService.js").then(({ invalidateClientNativeMasterCompCache }) => {
+          invalidateClientNativeMasterCompCache(ctx.clientName);
+        }),
+      ]);
+
+      const shouldRefreshReanchorComp =
+        ctx.masterComputeMode === "native" ||
+        ctx.masterComputeMode === "shadow" ||
+        ctx.comparisonExecMode === "relational";
+
+      return {
+        preview,
+        oldPulseCal,
+        oldBridgeCal,
+        newPulseCal,
+        newBridgeCal,
+        deltaMonths,
+        pulseDeltaMonths,
+        nextOpeningCash,
+        inboundPreFlush,
+        shouldRefreshReanchorComp,
+      };
     });
-    if (inboundPreFlush?.skipped && inboundPreFlush?.lockUnavailable) {
-      throw new Error(inboundPreFlush.reason || "Sheet Bridge lock unavailable; aborting financial year re-anchor.");
-    }
+  } catch (err) {
+    await reanchorLock.release();
+    throw err;
   }
 
-  const tki = await loadTenantKeyInfo(ctx.clientId, { supabase, bypassCache: true });
-  if (!tki?.fy_start_date) {
-    throw new Error(`Tenant KeyInfo missing fy_start_date for "${ctx.clientName}".`);
-  }
-
-  const preview = await previewReanchorClientFinancialYear({
-    clientName: ctx.clientName,
-    targetFyStartDate,
-    targetSheetFyStartDate,
-    supabase,
-  });
-  if (!preview.canReanchor) {
-    throw new Error(preview.blockedReason || "Cannot re-anchor financial year with the specified dates.");
-  }
-
-  const dual = computeDualFyCalendars(tki);
-  const oldPulseCal = dual.pulseFyCalendar;
-  const oldBridgeCal = dual.bridgeFyCalendar;
-  const newPulseCal = computeFyCalendar(preview.targetPulseFyStartDate, { fyCount: oldPulseCal.fyCount });
-  const newBridgeCal = computeFyCalendar(preview.targetSheetFyStartDate, { fyCount: 3 });
-  const deltaMonths = preview.deltaMonths;
-  const pulseDeltaMonths = preview.pulseDeltaMonths;
-
-  const inputs = await loadPureRelationalInputs(supabase, ctx.clientId);
-  const rolling = await computeClientRollingHorizonModel(inputs);
-
-  const existingExtra = tki.key_info_extra && typeof tki.key_info_extra === "object" ? { ...tki.key_info_extra } : {};
-  const carryoversMap =
-    existingExtra.sheet_window_carryovers && typeof existingExtra.sheet_window_carryovers === "object"
-      ? { ...existingExtra.sheet_window_carryovers }
-      : {};
-  const originHist =
-    existingExtra.reanchor_origin_history && typeof existingExtra.reanchor_origin_history === "object"
-      ? { ...existingExtra.reanchor_origin_history }
-      : {};
-
-  // Restore any synthetic boundary carryovers attached to the old Bridge window start before re-anchoring
-  const oldWinStartYm = oldBridgeCal.months[0]?.ym;
-  if (oldWinStartYm && Array.isArray(carryoversMap[oldWinStartYm])) {
-    await restoreBoundaryCashCarryovers_({
-      supabase,
-      ctx,
-      ledgerEntries: carryoversMap[oldWinStartYm],
-      newBridgeCal,
-    });
-    delete carryoversMap[oldWinStartYm];
-  }
-
-  // Re-index Performance editable rows by YYYY-MM so Actual/Forecast & manual figures stay calendar-pinned
-  const perfHistory = await reanchorPerformanceEditableRows_({
-    supabase,
-    ctx,
+  const {
+    preview,
     oldPulseCal,
+    oldBridgeCal,
     newPulseCal,
-    oldBridgeCal,
-    newBridgeCal,
-    deltaMonths,
-    inputs,
-    existingExtra,
-  });
-
-  // Re-project all operating inputs (Outgoings, Budget incl. Per-FY, Salaries, NBtoFind, OutgNotes, Cash)
-  const freshInputs = await loadPureRelationalInputs(supabase, ctx.clientId);
-  const reprojected = await reprojectTenantBridgeInputsForCalendarChange({
-    supabase,
-    ctx,
-    oldBridgeCal,
     newBridgeCal,
     deltaMonths,
     pulseDeltaMonths,
-    reanchorPerFyBudget: true,
-    oldPulseCal,
-    newPulseCal,
-    inputs: freshInputs,
-  });
+    nextOpeningCash,
+    inboundPreFlush,
+    shouldRefreshReanchorComp,
+  } = reanchorState;
 
-  // Update opening cash balance & apply boundary carryovers if moving forward
-  let nextOpeningCash = tki.opening_cash_balance;
-  if (pulseDeltaMonths > 0) {
-    if (!originHist[oldPulseCal.fyStartYm]) {
-      originHist[oldPulseCal.fyStartYm] = {
-        fyStartDate: oldPulseCal.fyStartIso,
-        openingCashBalance: tki.opening_cash_balance ?? 0,
-      };
-    }
-    const targetPulseStartIdx = oldPulseCal.monthByYm.get(newPulseCal.fyStartYm)?.index ?? -1;
-    if (targetPulseStartIdx > 0) {
-      const prevIdx = targetPulseStartIdx - 1;
-      const r36 = rolling?.result?.cashResult?.rows?.R36?.[prevIdx];
-      const r34 = rolling?.result?.cashResult?.rows?.R34?.[prevIdx];
-      const hasAct = r36 !== "" && r36 !== null && r36 !== undefined && Number.isFinite(Number(r36));
-      const carried = hasAct ? Number(r36) : Number(r34);
-      if (Number.isFinite(carried)) {
-        nextOpeningCash = Math.round(carried * 100) / 100;
-      }
-    }
-  } else if (pulseDeltaMonths < 0 && originHist[newPulseCal.fyStartYm]) {
-    nextOpeningCash = originHist[newPulseCal.fyStartYm].openingCashBalance;
-    delete originHist[newPulseCal.fyStartYm];
-  }
-
-  const targetSheetIdxInOld = oldPulseCal.monthByYm.get(newBridgeCal.months[0]?.ym)?.index ?? -1;
-  if (targetSheetIdxInOld > 0) {
-    const freshAfterReproj = await loadPureRelationalInputs(supabase, ctx.clientId);
-    const prevIdx = targetSheetIdxInOld - 1;
-    const r36 = rolling?.result?.cashResult?.rows?.R36?.[prevIdx];
-    const r34 = rolling?.result?.cashResult?.rows?.R34?.[prevIdx];
-    const r76 = rolling?.result?.cashResult?.rows?.R76?.[prevIdx];
-    const hasAct = r36 !== "" && r36 !== null && r36 !== undefined && Number.isFinite(Number(r36));
-    const round2 = (v) => (typeof v === "number" && Number.isFinite(v) ? Math.round(v * 100) / 100 : nextOpeningCash || 0);
-    const cashCarry = {
-      usedActualClosing: hasAct,
-      primaryValue: hasAct ? round2(Number(r36)) : round2(r34),
-      secondaryValue: hasAct ? round2(Number(r36)) : round2(r76),
-    };
-    const appliedCarry = await applyBoundaryCashCarryovers_({
-      supabase,
-      ctx,
-      rolling,
-      tki,
-      inputs: freshAfterReproj,
-      targetStartGlobalIdx: targetSheetIdxInOld,
-      newBridgeCal,
-      cashCarry,
-    });
-    if (appliedCarry?.winStartYm && Array.isArray(appliedCarry.entries)) {
-      carryoversMap[appliedCarry.winStartYm] = appliedCarry.entries;
-    }
-  }
-
-  const derived = computeDerivedKeyInfoFields({
-    fy_start_date: newPulseCal.fyStartIso,
-    vat_quarters: tki.vat_quarters || "",
-    revenue_or_income_mode: tki.revenue_or_income_mode || "Revenue",
-    direct_costs_mode: tki.direct_costs_mode || "Contractors",
-    existingCorpTaxDeadline: tki.corp_tax_deadline || "",
-  });
-
-  await upsertTenantKeyInfo(
-    ctx,
-    {
-      ...tki,
-      fy_start_date: newPulseCal.fyStartIso,
-      sheet_fy_start_date: newBridgeCal.fyStartIso,
-      fy_count: newPulseCal.fyCount,
-      opening_cash_balance: nextOpeningCash,
-      corp_tax_deadline: derived.corp_tax_deadline,
-      vat_payment_months: derived.vat_payment_months,
-      start_month_pattern: derived.start_month_pattern,
-      key_info_extra: {
-        ...existingExtra,
-        fyStartSerial: derived.fyStartSerial,
-        sheet_fy_start_date: newBridgeCal.fyStartIso,
-        sheet_window_carryovers: carryoversMap,
-        _cashFormulaOrigins: reprojected?.cashFormulaOrigins || existingExtra._cashFormulaOrigins || {},
-        reanchor_origin_history: originHist,
-        perf_editable_ym_history: perfHistory,
-      },
-    },
-    { supabase }
-  );
-
-  // Persist updated statement_inputs into DAG state if present so next recalc preserves all historical months
-  if (inputs._dagState?.id) {
-    const prevSi = inputs._dagState.statement_inputs && typeof inputs._dagState.statement_inputs === "object"
-      ? inputs._dagState.statement_inputs
-      : {};
-    const { error: dagUpdErr } = await supabase
-      .from("pulse_calc_dag_states")
-      .update({
-        statement_inputs: {
-          ...prevSi,
-          actualMonths: { ...(prevSi.actualMonths || {}), ...(perfHistory.actualMonths || {}) },
-          perfManualByYm: { ...(prevSi.perfManualByYm || {}), ...(perfHistory.perfManualByYm || {}) },
-        },
-        fy_start_date: newPulseCal.fyStartIso,
-      })
-      .eq("id", inputs._dagState.id)
-      .eq("client_id", ctx.clientId);
-    if (dagUpdErr) throw new Error(`Failed updating DAG state during window re-anchor: ${dagUpdErr.message}`);
-  }
-
-  await recalculateClientPureRelational({
-    clientId: ctx.clientId,
-    clientName: ctx.clientName,
-    persist: true,
-    rollingHorizon: true,
-    forceRefreshHeaders: true,
-  });
-
-  await Promise.allSettled([
-    import("../relationalWorkspaceInputsService.js").then(({ invalidateClientYmLookupsCache }) =>
-      invalidateClientYmLookupsCache(ctx.clientId)
-    ),
-    import("../masterEngineService.js").then(async ({ invalidateMasterEngineCache, markClientRecentDirectEdit }) => {
-      invalidateMasterEngineCache(ctx.clientName, "client", null, { invalidateSheetContext: false });
-      await markClientRecentDirectEdit(ctx.clientName).catch(() => {});
-    }),
-    import("../nativeMasterComparisonService.js").then(({ invalidateClientNativeMasterCompCache }) => {
-      invalidateClientNativeMasterCompCache(ctx.clientName);
-    }),
-  ]);
-
-  const shouldRefreshReanchorComp =
-    ctx.masterComputeMode === "native" ||
-    ctx.masterComputeMode === "shadow" ||
-    ctx.comparisonExecMode === "relational";
   const runDeferredReanchorTasks_ = async () => {
-    if (shouldRefreshReanchorComp) {
-      await import("../nativeMasterComparisonService.js")
-        .then(({ computeAndPersistNativeMasterComparisons }) =>
-          computeAndPersistNativeMasterComparisons(ctx, { source: "db" })
-        )
-        .catch(() => {});
-    }
-    if (hasLiveSheet) {
-      return pushSupabaseClientToSheet(ctx.clientName).catch((err) => {
-        console.warn(`[sheetBridgeWindow] Background FY re-anchor push failed (${ctx.clientName}):`, err?.message || err);
+    try {
+      return await runWithBridgeLockHeldContext(ctx.clientName, async () => {
+        if (shouldRefreshReanchorComp) {
+          await import("../nativeMasterComparisonService.js")
+            .then(({ computeAndPersistNativeMasterComparisons }) =>
+              computeAndPersistNativeMasterComparisons(ctx, { source: "db" })
+            )
+            .catch(() => {});
+        }
+        if (hasLiveSheet) {
+          return pushSupabaseClientToSheet(ctx.clientName).catch((err) => {
+            console.warn(`[sheetBridgeWindow] Background FY re-anchor push failed (${ctx.clientName}):`, err?.message || err);
+            return null;
+          });
+        }
         return null;
       });
+    } finally {
+      await reanchorLock.release();
     }
-    return null;
   };
 
   let outboundPush = null;
   if (deferOutboundPush && typeof waitUntil === "function") {
     try {
+      deferredReanchorLockHandoff = true;
       waitUntil(runDeferredReanchorTasks_());
     } catch {
+      deferredReanchorLockHandoff = false;
       outboundPush = await runDeferredReanchorTasks_();
     }
   } else {
     outboundPush = await runDeferredReanchorTasks_();
+  }
+  if (!deferredReanchorLockHandoff) {
+    await reanchorLock.release();
   }
 
   await logPmaActivity({

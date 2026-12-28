@@ -42,6 +42,38 @@ import { matchesClientName } from "./userPermissions.js";
 import { toSerialOrNull } from "./utils/sheetPrimitives.js";
 import { getCompilerJobColToFieldMap } from "./sheetBridge/sheetBridgeFormulaCompiler.js";
 import { colLetterToNum } from "./sheetUtils.js";
+import { buildPhase8PlacedJobsList_ } from "./relationalJobsService.js";
+
+function resolvePlacedBaseRowByJobId_(rawJobs, jobsBundle, tabName = "Confirmed") {
+  const placedRowByJobId = new Map();
+  if (!Array.isArray(rawJobs) || rawJobs.length === 0) return placedRowByJobId;
+  const hasUnpinned = rawJobs.some(
+    (j) =>
+      j?.id &&
+      !(
+        j.sheet_row_num != null &&
+        j.sheet_row_num !== "" &&
+        Number.isInteger(Number(j.sheet_row_num)) &&
+        Number(j.sheet_row_num) >= 2
+      )
+  );
+  if (!hasUnpinned) return placedRowByJobId;
+  const placed = buildPhase8PlacedJobsList_({
+    jobs: rawJobs,
+    invoicesByJobId: jobsBundle?.invoicesByJobId || null,
+    expensesByJobId: jobsBundle?.expensesByJobId || null,
+    retainerPeriodsByJobId: jobsBundle?.retainerPeriodsByJobId || null,
+    seriesById: jobsBundle?.relLookup?.seriesById || null,
+    bridgeLayoutByEntityKey: jobsBundle?.bridgeLayoutByTab?.[tabName] || null,
+    tabName,
+  });
+  for (const pj of placed) {
+    if (pj?.job?.id && Number.isInteger(Number(pj.baseRow)) && Number(pj.baseRow) >= 2) {
+      placedRowByJobId.set(pj.job.id, Number(pj.baseRow));
+    }
+  }
+  return placedRowByJobId;
+}
 
 const TRIAGE_PROTOTYPE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 
@@ -292,12 +324,19 @@ export function scanLiveConfirmedMatchesForInvoice_(invConfirmedRows, invoiceNo,
         ? jobsBundle.confirmedJobs
         : (jobsBundle.jobs || []).filter((j) => String(j?.tab_type || "confirmed").toLowerCase() === "confirmed");
     const invsByJob = jobsBundle.invoicesByJobId instanceof Map ? jobsBundle.invoicesByJobId : new Map();
+    const placedRowByJobId = resolvePlacedBaseRowByJobId_(rawJobs, jobsBundle, "Confirmed");
     const matchedJobs = [];
     for (const job of rawJobs) {
       if (!job?.id) continue;
       const jobInvs = Array.isArray(invsByJob.get(job.id)) ? invsByJob.get(job.id) : [];
       if (jobInvs.length === 0) continue;
-      const parentRowNum = job.sheet_row_num != null && Number.isInteger(Number(job.sheet_row_num)) ? Number(job.sheet_row_num) : 2;
+      const parentRowNum =
+        job.sheet_row_num != null &&
+        job.sheet_row_num !== "" &&
+        Number.isInteger(Number(job.sheet_row_num)) &&
+        Number(job.sheet_row_num) >= 2
+          ? Number(job.sheet_row_num)
+          : placedRowByJobId.get(job.id) ?? 2;
       const isJobCosting = Boolean(job.is_job_costing);
       const jobTypeLower = String(job.job_type || "").trim().toLowerCase();
       const isFixedRetainer = jobTypeLower === "retainer";
@@ -797,11 +836,18 @@ export async function scanLiveExpenseMatchesForAppId_(sheets, clientSheetId, tra
         ? jobsBundle.confirmedJobs
         : (jobsBundle.jobs || []).filter((j) => String(j?.tab_type || "confirmed").toLowerCase() === "confirmed");
     const expsByJob = jobsBundle.expensesByJobId instanceof Map ? jobsBundle.expensesByJobId : new Map();
+    const placedRowByJobId = resolvePlacedBaseRowByJobId_(rawJobs, jobsBundle, "Confirmed");
     const items = [];
     for (const job of rawJobs) {
       if (!job?.id) continue;
       const jobExps = Array.isArray(expsByJob.get(job.id)) ? expsByJob.get(job.id) : [];
-      const parentRowNum = job.sheet_row_num != null && Number.isInteger(Number(job.sheet_row_num)) ? Number(job.sheet_row_num) : 2;
+      const parentRowNum =
+        job.sheet_row_num != null &&
+        job.sheet_row_num !== "" &&
+        Number.isInteger(Number(job.sheet_row_num)) &&
+        Number(job.sheet_row_num) >= 2
+          ? Number(job.sheet_row_num)
+          : placedRowByJobId.get(job.id) ?? 2;
       for (const exp of jobExps) {
         const slotId = String(exp?.external_app_id || "").trim();
         if (!slotId) continue;
@@ -1015,7 +1061,11 @@ export function buildDeleteExtraJobAndAdjustAmountOptions_({ matchedJobs, invoic
     const extraJob = matchedJobs[i];
     const keepJob = matchedJobs[1 - i];
     if (!extraJob.isOnlyInvoiceOnJob) continue;
-    if (extraJob.parentRowNum === keepJob.parentRowNum) continue;
+    const sameJob =
+      extraJob.jobUuid && keepJob.jobUuid
+        ? extraJob.jobUuid === keepJob.jobUuid
+        : extraJob.parentRowNum === keepJob.parentRowNum;
+    if (sameJob) continue;
     if (Math.abs((Number(keepJob.slotAmtNum) || 0) - correctAmount) < 0.01) continue;
     // Only offer deleting the extra job when the kept job is a retainer or holds multiple invoices
     if (!keepJob.isRetainer && keepJob.isOnlyInvoiceOnJob) continue;
@@ -1031,16 +1081,20 @@ export function buildDeleteExtraJobAndAdjustAmountOptions_({ matchedJobs, invoic
     actionButtonText: isCn ? "Delete extra job and adjust credit note amount" : "Delete extra job and adjust invoice amount",
     matchType: "delete_and_update",
     jobRow: keepJob.rowNum,
+    ...(keepJob.jobUuid ? { jobUuid: keepJob.jobUuid } : {}),
     jobName: keepJob.jobName,
     clientName: keepJob.clientName,
     deleteExtraJob: {
       parentRowNum: extraJob.parentRowNum,
+      ...(extraJob.jobUuid ? { jobUuid: extraJob.jobUuid } : {}),
       jobName: extraJob.jobName,
       clientName: extraJob.clientName,
       projectCode: extraJob.projectCode || "",
     },
     keepInvoiceTarget: {
       rowNum: keepJob.rowNum,
+      ...(keepJob.jobUuid ? { jobUuid: keepJob.jobUuid } : {}),
+      ...(keepJob.jobInvoiceUuid ? { jobInvoiceUuid: keepJob.jobInvoiceUuid } : {}),
       slotNum: keepJob.slotNum,
       invoiceNo,
       amtCell: keepJob.slotCols.amt,
@@ -2233,6 +2287,7 @@ export async function handleAnalyzeAlert(req, res, sheets) {
               title: `Clear ${docLabel} #${invoiceNo} from "${j.jobName || 'this job'}"`,
               matchType: "existing_job",
               jobRow: j.rowNum,
+              ...(/** @type {any} */ (j).jobUuid ? { jobUuid: /** @type {any} */ (j).jobUuid } : {}),
               jobName: j.jobName,
               explanation: `Removes ${docLabel} #${invoiceNo} and its amount from "${j.jobName}". Use this if this ${docLabel} was assigned to this job in error.`,
               actionButtonText: `Clear ${docLabel} from "${j.jobName || 'this job'}"`,

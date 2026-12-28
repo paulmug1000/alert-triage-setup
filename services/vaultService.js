@@ -363,22 +363,23 @@ const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12
  */
 async function resolveExplicitSharedXeroTenant_({ record, clientKey, masterSheetId, availableTenants = [] }) {
   if (!Array.isArray(availableTenants) || availableTenants.length === 0) return null;
+  const cleanMasterId = normalizeVaultMasterSheetId_(masterSheetId);
   const directTenantId = String(record?.tenantId || "").trim();
   if (UUID_REGEX.test(directTenantId)) {
     const byId = availableTenants.find((t) => String(t.tenantId || "").trim().toLowerCase() === directTenantId.toLowerCase());
     if (byId) return byId;
   }
 
-  if (isSupabaseConfigured() && (clientKey || masterSheetId)) {
+  if (isSupabaseConfigured() && (clientKey || cleanMasterId)) {
     try {
       const sb = getSupabaseAdmin();
       if (sb) {
         let targetName = record?.clientName || clientKey || "";
-        if (!targetName && masterSheetId) {
+        if (!targetName && cleanMasterId) {
           const { data: cRow } = await sb
             .from("clients")
             .select("client_name")
-            .eq("master_sheet_id", String(masterSheetId).trim())
+            .eq("master_sheet_id", String(cleanMasterId).trim())
             .limit(1)
             .maybeSingle();
           targetName = cRow?.client_name || "";
@@ -1117,7 +1118,7 @@ export async function getIntegrationStatus({ clientKey, masterSheetId = undefine
       const matchedTenant = await resolveExplicitSharedXeroTenant_({
         record,
         clientKey,
-        masterSheetId,
+        masterSheetId: cleanMasterId,
         availableTenants: sharedGrant.availableTenants
       });
       const suggestedTenant =
@@ -1411,24 +1412,35 @@ const inFlightRefreshes = new Map();
  * Distributed concurrency mutex using Redis SET NX EX, backed by in-memory deduplication.
  * Prevents single-use refresh token collisions across multiple serverless containers and background workers.
  */
-export async function refreshWithConcurrencyLock(lockKey, refreshFn, getLatestTokenFn) {
+export async function refreshWithConcurrencyLock(lockKey, refreshFn, getLatestTokenFn, options = {}) {
   const redisLockKey = `pulse:lock:refresh:${lockKey}`;
+  const bypassLocalCoalescePredicate =
+    typeof options?.bypassLocalCoalescePredicate === "function"
+      ? options.bypassLocalCoalescePredicate
+      : null;
+  const effectiveTtlSecs = Math.max(
+    25,
+    Number(options?.lockTtlSecs) || (lockKey === "xero:shared" ? 45 : 25)
+  );
 
   // 1. Fast in-process check for local container deduplication
   if (inFlightRefreshes.has(lockKey)) {
     console.log(`⏳ Token Broker: Local refresh already in-flight for "${lockKey}". Awaiting active promise...`);
-    return await inFlightRefreshes.get(lockKey);
+    const coalesced = await inFlightRefreshes.get(lockKey);
+    if (!bypassLocalCoalescePredicate || !bypassLocalCoalescePredicate(coalesced)) {
+      return coalesced;
+    }
+    console.log(`🔄 Token Broker: Coalesced result bypassed for forced refresh on "${lockKey}". Running fresh attempt...`);
   }
 
   const promise = (async () => {
     let hasRedisLock = false;
     const lockToken = crypto.randomUUID();
-    const LOCK_TTL_SECS = 25;
     try {
       await ensureRedisConnected(500).catch(() => false);
       if (redisClient?.isOpen) {
-        // Try to acquire distributed Redis lock (valid for 25 seconds)
-        const acquired = await redisClient.set(redisLockKey, lockToken, { NX: true, EX: LOCK_TTL_SECS });
+        // Try to acquire distributed Redis lock (default 25s, 45s for xero:shared)
+        const acquired = await redisClient.set(redisLockKey, lockToken, { NX: true, EX: effectiveTtlSecs });
         if (!acquired) {
           console.log(`🔒 Token Broker: Another worker holds distributed lock for "${lockKey}". Waiting for fresh token...`);
           // Spin-wait for up to ~18 seconds for the active worker to finish and persist fresh tokens
@@ -1443,7 +1455,7 @@ export async function refreshWithConcurrencyLock(lockKey, refreshFn, getLatestTo
             }
           }
           // Try once more to claim the lock in case the prior holder exited after releasing it
-          const retryAcquired = await redisClient.set(redisLockKey, lockToken, { NX: true, EX: LOCK_TTL_SECS });
+          const retryAcquired = await redisClient.set(redisLockKey, lockToken, { NX: true, EX: effectiveTtlSecs });
           if (!retryAcquired) {
             if (getLatestTokenFn) {
               const freshFinal = await getLatestTokenFn();
@@ -1529,6 +1541,7 @@ export async function refreshStoredIntegrationToken({
     throw new Error(`No active ${cleanTool} connection found for this client.`);
   }
 
+  const initialAccessToken = String(initialRecord.tokens.accessToken || "");
   const resolvedClientKey = initialRecord.clientKey || normalizeKey(clientKey);
   const isSharedXero = Boolean(initialRecord.isSharedGrant && cleanTool === "xero");
   const lockKey = isSharedXero ? "xero:shared" : `${cleanTool}:${resolvedClientKey}`;
@@ -1583,7 +1596,17 @@ export async function refreshStoredIntegrationToken({
       },
       async () => {
         const latest = await getLatest(true);
-        return latest ? { accessToken: latest.accessToken, expiresIn: latest.expiresIn } : null;
+        if (!latest) return null;
+        if (forceRefresh && String(latest.accessToken || "") === initialAccessToken) {
+          return null;
+        }
+        return { accessToken: latest.accessToken, expiresIn: latest.expiresIn };
+      },
+      {
+        lockTtlSecs: isSharedXero ? 45 : 30,
+        bypassLocalCoalescePredicate: forceRefresh
+          ? (res) => !res?.accessToken || String(res.accessToken) === initialAccessToken
+          : null,
       }
     );
   } catch (err) {

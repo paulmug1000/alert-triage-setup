@@ -1169,11 +1169,13 @@ export async function handleUpdateOutgoingNote(req, res, sheets) {
             expenseIds: noteRemovedAppIds,
           }).catch(() => { })
           : Promise.resolve(),
-        invalidatePmaClientCache(
-          sheetIdClean,
-          req.body.masterSheetId || directOut.masterSheetId || null,
-          ["outgoings", "views", "cash"]
-        ).catch(() => { }),
+        !directOut.didInvalidateCache
+          ? invalidatePmaClientCache(
+              sheetIdClean,
+              req.body.masterSheetId || directOut.masterSheetId || null,
+              ["outgoings", "views", "cash"]
+            ).catch(() => { })
+          : Promise.resolve(),
       ]);
 
       return res.status(200).json({

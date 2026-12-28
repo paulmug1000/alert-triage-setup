@@ -36,7 +36,7 @@ const {
   readPrecomputedCache,
   invalidatePrecomputedMemoryCache,
 } = await import("../../services/triageShared.js");
-const { waitForQuietWindowBeforeParity_ } = await import("../../pages/api/cron.js");
+const { waitForQuietWindowBeforeParity_, evaluateParityDeferral_ } = await import("../../pages/api/cron.js");
 const { fetchXeroWithRetry_ } = await import("../../services/nativeConnectorUtils.js");
 const {
   memoryCache,
@@ -226,6 +226,58 @@ test("Cat243.3: waitForQuietWindowBeforeParity_ caps wait via maxWaitMs and retu
     pollIntervalMs: 40,
   });
   assert.equal(idleRes.quiet, true);
+});
+
+test("Cat243.3b: evaluateParityDeferral_ prevents indefinite starvation & isolated parity uses 90s quiet wait", async () => {
+  const cronSrc = readSrc("pages/api/cron.js");
+  assert.match(cronSrc, /PARITY_MONITOR_ISOLATED_QUIET_WAIT_MS\s*=\s*90_000/);
+  assert.match(cronSrc, /PARITY_MONITOR_INLINE_QUIET_WAIT_MS\s*=\s*20_000/);
+  assert.match(cronSrc, /maxWaitMs:\s*PARITY_MONITOR_ISOLATED_QUIET_WAIT_MS/);
+  assert.match(cronSrc, /maxWaitMs:\s*PARITY_MONITOR_INLINE_QUIET_WAIT_MS/);
+
+  // Recent parity run (< 110m): defers twice, then forces execution on 3rd consecutive busy tick
+  const recentIso = new Date(Date.now() - 30 * 60 * 1000).toISOString();
+  resetOfflineHarness({
+    redisOpen: true,
+    supabaseSeed: {
+      system_config: [{ key: "parity_monitor_telemetry", value: { lastCompletedAt: recentIso } }],
+    },
+  });
+
+  const d1 = await evaluateParityDeferral_({ quiet: false, skipWait: false });
+  assert.equal(d1.shouldDefer, true);
+  assert.equal(d1.deferCount, 1);
+
+  const d2 = await evaluateParityDeferral_({ quiet: false, skipWait: false });
+  assert.equal(d2.shouldDefer, true);
+  assert.equal(d2.deferCount, 2);
+
+  const d3 = await evaluateParityDeferral_({ quiet: false, skipWait: false });
+  assert.equal(d3.shouldDefer, false);
+  assert.equal(d3.forcedByAntiStarvation, true);
+  assert.equal(d3.reason, "max_consecutive_defers");
+  assert.equal(await redisClient.get("pulse:cron:parity_monitor_defer_count"), null);
+
+  // Quiet tick resets deferral counter cleanly
+  const dq1 = await evaluateParityDeferral_({ quiet: false, skipWait: false });
+  assert.equal(dq1.shouldDefer, true);
+  const dqReset = await evaluateParityDeferral_({ quiet: true, skipWait: false });
+  assert.equal(dqReset.shouldDefer, false);
+  assert.equal(dqReset.reason, "quiet");
+  assert.equal(await redisClient.get("pulse:cron:parity_monitor_defer_count"), null);
+
+  // Overdue telemetry (>= 110m): immediately forces execution without deferring
+  const staleIso = new Date(Date.now() - 125 * 60 * 1000).toISOString();
+  resetOfflineHarness({
+    redisOpen: true,
+    supabaseSeed: {
+      system_config: [{ key: "parity_monitor_telemetry", value: { lastCompletedAt: staleIso } }],
+    },
+  });
+  const dOverdue = await evaluateParityDeferral_({ quiet: false, skipWait: false });
+  assert.equal(dOverdue.shouldDefer, false);
+  assert.equal(dOverdue.forcedByAntiStarvation, true);
+  assert.equal(dOverdue.reason, "overdue_telemetry");
 });
 
 test("Cat243.4: runScheduledSheetBridgeSweep respects deadline cursor & resumes across ticks without skipping", async () => {

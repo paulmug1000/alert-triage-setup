@@ -3775,7 +3775,7 @@ export async function addNewJobDirect({
 
   await syncJobBridgeLayoutAfterDirectWrite(supabase, sbCtx, { tabName: effectiveTab, jobId: insertedJob.id, repackSlots: true });
   if (!skipCommit) {
-    await commitDirectRelationalProjectionToEngine_(sbCtx, [effectiveTab], { deferComparisonRecompute });
+    await commitDirectRelationalProjectionToEngine_(sbCtx, [effectiveTab], { deferComparisonRecompute, ...(isStage2Pure ? { onlyCrossJobFormulas: true, editedJobId: insertedJob.id } : {}) });
   }
 
   const totalInvoicedAmt = finalInvoicesList.reduce((sum, i) => sum + (parseFloat(i.amt) || 0), 0);

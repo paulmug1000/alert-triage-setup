@@ -1806,7 +1806,7 @@ export function OutgoingsSurfaceAndModals({ ctx }) {
         onCancel={() => setContractorReplacePrompt(null)}
         onSelectMode={(mode) => {
           if (!contractorReplacePrompt) return { success: false, error: "Placeholder prompt closed." };
-          return executePlacementWithMode({ ...contractorReplacePrompt, mode });
+          return executePlacementWithMode({ ...contractorReplacePrompt, mode, showLoadingToast: false });
         }}
       />
 

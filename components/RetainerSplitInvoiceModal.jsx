@@ -201,6 +201,7 @@ export default function RetainerSplitInvoiceModal({
     } catch (e) {
       const rawErr = e.message || "Failed to apply the split.";
       setError(isAdmin ? rawErr : sanitizeSpreadsheetTerms(rawErr));
+    } finally {
       setApplying(false);
     }
   };

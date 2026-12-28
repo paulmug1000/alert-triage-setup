@@ -2533,6 +2533,7 @@ export async function savePortalJobDirect({
       }
       await commitDirectRelationalProjectionToEngine_(sbCtx, isSheetChange ? [expectedSourceTab, "Confirmed"] : ["Confirmed"], {
         deferComparisonRecompute,
+        ...(resolveStage2WriteMode_(sbCtx) === "pure_entity" ? { onlyCrossJobFormulas: true, editedJobId: savedJobId } : {}),
       });
     } else {
       if (isSheetChange && sourceJob?.id) {
@@ -2554,6 +2555,7 @@ export async function savePortalJobDirect({
       }
       await commitDirectRelationalProjectionToEngine_(sbCtx, isSheetChange ? [expectedSourceTab, "Confirmed"] : ["Confirmed"], {
         deferComparisonRecompute,
+        ...(resolveStage2WriteMode_(sbCtx) === "pure_entity" ? { onlyCrossJobFormulas: true, editedJobId: savedJobId } : {}),
       });
     }
   } else if (willSyncPortalRetainerSchedule) {
@@ -2739,6 +2741,7 @@ export async function savePortalJobDirect({
     }
     await commitDirectRelationalProjectionToEngine_(sbCtx, isSheetChange ? [expectedSourceTab, sheetName] : [sheetName], {
       deferComparisonRecompute,
+      ...(resolveStage2WriteMode_(sbCtx) === "pure_entity" ? { onlyCrossJobFormulas: true, editedJobId: savedJobId } : {}),
     });
   }
 

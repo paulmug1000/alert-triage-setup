@@ -1104,6 +1104,7 @@ export async function moveInvoiceToJobDirect({
 
   const moveInvCommitRes = await commitDirectRelationalProjectionToEngine_(sbCtx, [effectiveTab], {
     deferComparisonRecompute: true,
+    ...(resolveStage2WriteMode_(sbCtx) === "pure_entity" ? { onlyCrossJobFormulas: true, editedJobId: tgtReconcRes.job.id } : {}),
     ...(tgtReconcRes.notesDidChange || srcReconcRes?.notesDidChange ? { notesChangedTabs: [effectiveTab], allowClearAllNotesTabs: [effectiveTab] } : {}),
   });
 
@@ -1484,6 +1485,7 @@ export async function moveExpenseToJobDirect({
 
   const moveExpCommitRes = await commitDirectRelationalProjectionToEngine_(sbCtx, [effectiveTab], {
     deferComparisonRecompute: true,
+    ...(resolveStage2WriteMode_(sbCtx) === "pure_entity" ? { onlyCrossJobFormulas: true, editedJobId: tgtReconcRes.job.id } : {}),
     ...(tgtReconcRes.notesDidChange || srcReconcRes?.notesDidChange ? { notesChangedTabs: [effectiveTab], allowClearAllNotesTabs: [effectiveTab] } : {}),
   });
 
@@ -1828,7 +1830,7 @@ export async function createJobFromInvoiceDirect({
   await syncJobBridgeLayoutAfterDirectWrite(supabase, sbCtx, { tabName: "Confirmed", jobId: insertedJob.id, repackSlots: true });
   let createFromInvCommitRes = null;
   if (!skipCommit) {
-    createFromInvCommitRes = await commitDirectRelationalProjectionToEngine_(sbCtx, ["Confirmed"], { deferComparisonRecompute });
+    createFromInvCommitRes = await commitDirectRelationalProjectionToEngine_(sbCtx, ["Confirmed"], { deferComparisonRecompute, ...(resolveStage2WriteMode_(sbCtx) === "pure_entity" ? { onlyCrossJobFormulas: true, editedJobId: insertedJob.id } : {}) });
   }
 
   return {
@@ -2439,23 +2441,17 @@ function matchCatalogTargetJobDirect_(jobsList, targetJob) {
   return null;
 }
 
-async function buildGlobalSlotPlacementsDirect_(sbCtx, supabase, itemType, { narrowColumns = false } = {}) {
+async function buildGlobalSlotPlacementsDirect_(sbCtx, supabase, itemType) {
   const tableName = itemType === "invoice" ? "pulse_job_invoices" : "pulse_job_expenses";
   const keyCol = itemType === "invoice" ? "invoice_ref" : "external_app_id";
-  let selectCols =
-    "*, pulse_jobs!inner(id, tab_type, sheet_row_num, sheet_child_row_count, customer_name, job_name, project_code, job_type)";
-  if (narrowColumns) {
-    if (itemType === "invoice") {
-      const allocStatus = await checkInvoiceLineAllocationsSchemaStatus({ supabase }).catch(() => ({
-        lineAllocationsReady: false,
-      }));
-      const lineIdCol = allocStatus?.lineAllocationsReady ? ", accounting_line_ids" : "";
-      selectCols =
-        `id, job_id, row_offset, slot_index, is_placeholder, status, amount, invoice_ref, accounting_invoice_id, field_notes, cell_notes${lineIdCol}, pulse_jobs!inner(id, tab_type, sheet_row_num, sheet_child_row_count, customer_name, job_name, project_code, job_type)`;
-    } else {
-      selectCols =
-        "id, job_id, row_offset, slot_index, is_placeholder, status, amount, description, external_app_id, accounting_direct_cost_id, pulse_jobs!inner(id, tab_type, sheet_row_num, sheet_child_row_count, customer_name, job_name, project_code, job_type)";
-    }
+  const joinCols = "pulse_jobs!inner(id, tab_type, sheet_row_num, sheet_child_row_count, customer_name, job_name, project_code, job_type)";
+  let selectCols;
+  if (itemType === "invoice") {
+    const allocStatus = await checkInvoiceLineAllocationsSchemaStatus({ supabase }).catch(() => ({ lineAllocationsReady: false }));
+    const lineIdCol = allocStatus?.lineAllocationsReady ? ", accounting_line_ids" : "";
+    selectCols = `id, job_id, row_offset, slot_index, is_placeholder, status, amount, invoice_ref, send_date, days_to_pay, of_which_recharged, cost_month, accounting_invoice_id, field_notes, cell_notes${lineIdCol}, ${joinCols}`;
+  } else {
+    selectCols = `id, job_id, row_offset, slot_index, is_placeholder, status, amount, description, vat_applicable, received_date, days_to_pay, external_app_id, accounting_direct_cost_id, ${joinCols}`;
   }
   const slotMap = new Map();
   const PAGE_SIZE = 1000;
@@ -2565,7 +2561,7 @@ export async function batchAssignOrUnassignJobItemsDirect({
 
   const [confJobs, slotMap, tolerances, catalog, outgoingsScan] = await Promise.all([
     loadConfirmedJobsForCatalog_(sbCtx, supabase, targetJobUuid),
-    buildGlobalSlotPlacementsDirect_(sbCtx, supabase, itemType, { narrowColumns: true }),
+    buildGlobalSlotPlacementsDirect_(sbCtx, supabase, itemType),
     getToleranceValues(null, sbCtx.masterSheetId || "", {
       clientName: sbCtx.clientName,
       clientId: sbCtx.clientId,
@@ -3207,6 +3203,7 @@ export async function moveAccountingItemToJobDirect({
 
     const moveJobCommitRes = await commitDirectRelationalProjectionToEngine_(sbCtx, ["Confirmed"], {
       deferComparisonRecompute: true,
+      ...(resolveStage2WriteMode_(sbCtx) === "pure_entity" ? { onlyCrossJobFormulas: true, editedJobId: tgtReconcRes.job.id } : {}),
       ...(tgtReconcRes.notesDidChange || srcReconcRes?.notesDidChange ? { notesChangedTabs: ["Confirmed"], allowClearAllNotesTabs: ["Confirmed"] } : {}),
     });
 
@@ -3279,7 +3276,7 @@ export async function moveAccountingItemToJobDirect({
 
   // Case 2: Move direct cost from Contractors (Outgoings rows 13..110) onto target Confirmed job
   if (itemType === "directCost" && outgoingsMatches.length > 0) {
-    const catalog = await loadAccountingDirectCostsDirect_(sbCtx, supabase, buildExpenseDescription_);
+    const catalog = await loadAccountingDirectCostsDirect_(sbCtx, supabase, buildExpenseDescription_, { onlyKeys: [cleanKey] });
     const authItem = catalog.byKey.get(cleanKey);
     const firstMatch = outgoingsMatches[0];
     const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
@@ -3457,6 +3454,7 @@ export async function moveAccountingItemToJobDirect({
       notesChangedTabs: ["Outgoings"],
       allowClearAllNotesTabs: ["Outgoings"],
       deferComparisonRecompute: true,
+      ...(resolveStage2WriteMode_(sbCtx) === "pure_entity" ? { onlyCrossJobFormulas: true, editedJobId: tgtReconcRes.job.id } : {}),
     });
 
     const realParent = parseValidSheetRow_(tgtReconcRes.job.sheet_row_num) ?? 2;

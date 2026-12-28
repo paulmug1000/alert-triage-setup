@@ -2627,7 +2627,7 @@ export async function syncOutgoingsContractorEntriesForCells_(supabase, sbCtx, y
 
 export async function recomputeMakingUpCosNotesForCols_(supabase, sbCtx, ymLookups, touchedColIndices = []) {
   const uniqueCols = [...new Set((touchedColIndices || []).filter((c) => OUTGOINGS_MONTHLY_COL_SET.has(c)))];
-  if (uniqueCols.length === 0) return { updatedCosCells: {}, cosNoteChanged: false };
+  if (uniqueCols.length === 0) return { updatedCosCells: {}, cosNoteChanged: false, didInvalidateCache: false };
 
   const commitRes = await commitDirectRelationalProjectionToEngine_(sbCtx, ["Outgoings", "OutgNotes"], {
     notesChangedTabs: ["Outgoings"],
@@ -2649,7 +2649,7 @@ export async function recomputeMakingUpCosNotesForCols_(supabase, sbCtx, ymLooku
     import("./workspaces.js"),
   ]);
   const bp = bpRes?.data || null;
-  if (rErr || !row111?.id) return { updatedCosCells: {}, cosNoteChanged: false };
+  if (rErr || !row111?.id) return { updatedCosCells: {}, cosNoteChanged: false, didInvalidateCache: Boolean(commitRes?.didInvalidateCache) };
 
   const commitOutValues =
     Array.isArray(commitRes?.grids?.Outgoings?.values) && commitRes.grids.Outgoings.values.length > 110
@@ -2734,7 +2734,7 @@ export async function recomputeMakingUpCosNotesForCols_(supabase, sbCtx, ymLooku
     await syncOutgoingsContractorEntriesForCells_(supabase, sbCtx, ymLookups, cellPayloads, headerRow);
   }
 
-  return { updatedCosCells, cosNoteChanged };
+  return { updatedCosCells, cosNoteChanged, didInvalidateCache: Boolean(commitRes?.didInvalidateCache) };
 }
 
 export async function getOutgoingsCellDirect({
@@ -3261,21 +3261,24 @@ export async function updateOutgoingNoteDirect({
   let updatedCosCell = null;
   let didRunCosProjection = false;
   let cosNoteChanged = false;
+  let didInvalidateCache = false;
   if (!isOutOfWindowYm && ((Number.isInteger(rowNum) && rowNum >= 13 && rowNum <= 110) || existing.section === "contractor")) {
     const cosRes = await recomputeMakingUpCosNotesForCols_(supabase, sbCtx, ymLookups, [colIdx]);
     updatedCosCell = cosRes.updatedCosCells[cleanColLetter] || null;
     didRunCosProjection = true;
     cosNoteChanged = Boolean(cosRes.cosNoteChanged);
+    didInvalidateCache = Boolean(cosRes.didInvalidateCache);
   }
 
   if (!didRunCosProjection || cosNoteChanged) {
-    await commitDirectRelationalProjectionToEngine_(sbCtx, ["Outgoings", "OutgNotes"], {
+    const noteCommitRes = await commitDirectRelationalProjectionToEngine_(sbCtx, ["Outgoings", "OutgNotes"], {
       notesChangedTabs: isOutOfWindowYm ? [] : ["Outgoings"],
       allowClearAllNotesTabs: !isOutOfWindowYm && (!noteStr || cosNoteChanged) ? ["Outgoings"] : [],
       skipPrimaryRelationalInputsSync: true,
       deferComparisonRecompute: true,
       ...(didRunCosProjection ? { skipPureRelationalRecalc: true } : {}),
     });
+    if (noteCommitRes?.didInvalidateCache) didInvalidateCache = true;
   } else {
     scheduleBackgroundClientRecompute_(sbCtx);
   }
@@ -3305,6 +3308,7 @@ export async function updateOutgoingNoteDirect({
     removedAppIds,
     clientName: sbCtx.clientName,
     masterSheetId: sbCtx.masterSheetId,
+    didInvalidateCache,
   };
 }
 

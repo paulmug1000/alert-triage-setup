@@ -52,6 +52,11 @@ const TEN_MIN_HOUSEKEEPING_KEY = "pulse:cron:ten_min_housekeeping_last";
 const PARITY_MONITOR_CRON_LAST_KEY = "pulse:cron:parity_monitor_last";
 const PARITY_MONITOR_INFLIGHT_KEY = "pulse:cron:parity_monitor_inflight";
 const PARITY_MONITOR_RETRY_COOLDOWN_KEY = "pulse:cron:parity_monitor_retry_cooldown";
+const PARITY_MONITOR_DEFER_COUNT_KEY = "pulse:cron:parity_monitor_defer_count";
+const PARITY_MONITOR_ISOLATED_QUIET_WAIT_MS = 90_000;
+const PARITY_MONITOR_INLINE_QUIET_WAIT_MS = 20_000;
+const PARITY_MONITOR_MAX_CONSECUTIVE_DEFERS = 2;
+const PARITY_MONITOR_OVERDUE_PROCEED_MS = 110 * 60 * 1000;
 const MASTER_SYNC_INFLIGHT_KEY = "pulse:cron:master_sync_inflight";
 const SHEET_BRIDGE_INFLIGHT_KEY = "pulse:cron:sheet_bridge_inflight";
 const INTEGRITY_CHECK_CRON_LAST_KEY = "pulse:cron:integrity_check_last";
@@ -177,6 +182,72 @@ export async function waitForQuietWindowBeforeParity_({
     await new Promise((resolve) => setTimeout(resolve, safePostLockSettleMs));
   }
   return { quiet: isQuiet, waitedMs: Math.max(0, Date.now() - safeStartMs) };
+}
+
+/**
+ * Decide whether to defer an active-window parity monitor run or proceed under
+ * anti-starvation safeguards (prevents indefinite deferral across busy 10-min ticks).
+ * @param {{ quiet?: boolean, skipWait?: boolean, maxConsecutiveDefers?: number, overdueProceedMs?: number }} [opts]
+ * @returns {Promise<{ shouldDefer: boolean, deferCount: number, forcedByAntiStarvation: boolean, reason: string }>}
+ */
+export async function evaluateParityDeferral_({
+  quiet = true,
+  skipWait = false,
+  maxConsecutiveDefers = PARITY_MONITOR_MAX_CONSECUTIVE_DEFERS,
+  overdueProceedMs = PARITY_MONITOR_OVERDUE_PROCEED_MS,
+} = {}) {
+  await ensureRedisConnected().catch(() => { });
+  if (skipWait || quiet) {
+    if (redisClient?.isOpen) {
+      await redisClient.del(PARITY_MONITOR_DEFER_COUNT_KEY).catch(() => { });
+    }
+    return { shouldDefer: false, deferCount: 0, forcedByAntiStarvation: false, reason: skipWait ? "skip_wait" : "quiet" };
+  }
+
+  let overdueByTelemetry = false;
+  try {
+    const sb = getSupabaseAdmin();
+    if (sb) {
+      const { data: telRow } = await sb
+        .from("system_config")
+        .select("value")
+        .eq("key", "parity_monitor_telemetry")
+        .maybeSingle();
+      const lastIso = telRow?.value?.lastCompletedAt || telRow?.value?.lastSuccessAt || null;
+      const lastMs = lastIso ? Date.parse(String(lastIso)) : NaN;
+      if (Number.isFinite(lastMs) && Date.now() - lastMs >= overdueProceedMs) {
+        overdueByTelemetry = true;
+      }
+    }
+  } catch {
+    // Non-fatal: fall through to deferral counter
+  }
+
+  if (overdueByTelemetry) {
+    if (redisClient?.isOpen) {
+      await redisClient.del(PARITY_MONITOR_DEFER_COUNT_KEY).catch(() => { });
+    }
+    return { shouldDefer: false, deferCount: 0, forcedByAntiStarvation: true, reason: "overdue_telemetry" };
+  }
+
+  let deferCount = 0;
+  if (redisClient?.isOpen) {
+    try {
+      const prevRaw = await redisClient.get(PARITY_MONITOR_DEFER_COUNT_KEY);
+      const prevCount = Math.max(0, Number.parseInt(String(prevRaw || "0"), 10) || 0);
+      deferCount = prevCount + 1;
+      if (deferCount > maxConsecutiveDefers) {
+        await redisClient.del(PARITY_MONITOR_DEFER_COUNT_KEY).catch(() => { });
+        return { shouldDefer: false, deferCount, forcedByAntiStarvation: true, reason: "max_consecutive_defers" };
+      }
+      await redisClient.set(PARITY_MONITOR_DEFER_COUNT_KEY, String(deferCount), { EX: 7200 });
+      return { shouldDefer: true, deferCount, forcedByAntiStarvation: false, reason: "busy_deferred" };
+    } catch {
+      return { shouldDefer: false, deferCount: 0, forcedByAntiStarvation: true, reason: "redis_error_proceed" };
+    }
+  }
+
+  return { shouldDefer: false, deferCount: 0, forcedByAntiStarvation: true, reason: "redis_unavailable_proceed" };
 }
 
 export default async function handler(req, res) {
@@ -415,10 +486,25 @@ export default async function handler(req, res) {
           }
           inflightLockToken = ownLock.token;
         }
-        const quietRes = await waitForQuietWindowBeforeParity_({ startMs: parityStartMs, skipWait });
-        if (!skipWait && quietRes && quietRes.quiet === false) {
-          console.log("⏭️ CRON: Deferring parity monitor to next tick (sync/bridge remained active past 20s quiet window).");
+        const quietRes = await waitForQuietWindowBeforeParity_({
+          startMs: parityStartMs,
+          skipWait,
+          maxWaitMs: PARITY_MONITOR_ISOLATED_QUIET_WAIT_MS,
+        });
+        const deferDecision = await evaluateParityDeferral_({
+          quiet: Boolean(quietRes?.quiet),
+          skipWait,
+        });
+        if (deferDecision.shouldDefer) {
+          console.log(
+            `⏭️ CRON: Deferring parity monitor to next tick (sync/bridge remained active past 90s quiet window; deferral ${deferDecision.deferCount}/${PARITY_MONITOR_MAX_CONSECUTIVE_DEFERS}).`
+          );
           return;
+        }
+        if (deferDecision.forcedByAntiStarvation) {
+          console.log(
+            `CRON (isolated): Proceeding with parity monitor despite active sync/bridge (anti-starvation: ${deferDecision.reason}).`
+          );
         }
         const parityRes = await checkAndNotifyClientParity({
           triggerSource: "cron_isolated",
@@ -1856,9 +1942,19 @@ export default async function handler(req, res) {
             }
             if (!dispatchedIsolated) {
               try {
-                const quietRes = await waitForQuietWindowBeforeParity_({ startMs: cronStartMs, skipWait: forceParityCheck });
-                if (!forceParityCheck && quietRes && quietRes.quiet === false) {
-                  console.log("⏭️ CRON: Deferring parity monitor to next tick (sync/bridge remained active past 20s quiet window).");
+                const quietRes = await waitForQuietWindowBeforeParity_({
+                  startMs: cronStartMs,
+                  skipWait: forceParityCheck,
+                  maxWaitMs: PARITY_MONITOR_INLINE_QUIET_WAIT_MS,
+                });
+                const deferDecision = await evaluateParityDeferral_({
+                  quiet: Boolean(quietRes?.quiet),
+                  skipWait: forceParityCheck,
+                });
+                if (deferDecision.shouldDefer) {
+                  console.log(
+                    `⏭️ CRON: Deferring parity monitor to next tick (sync/bridge remained active past 20s quiet window; deferral ${deferDecision.deferCount}/${PARITY_MONITOR_MAX_CONSECUTIVE_DEFERS}).`
+                  );
                   return;
                 }
                 const parityRes = await checkAndNotifyClientParity({

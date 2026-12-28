@@ -457,4 +457,61 @@ test("cat230: batchAssignOrUnassignJobItemsDirect uses targeted .in(), skips acc
     /await Promise\.all\(\[\s*invalidatePortalAndPmaCaches_\(/,
     "batchAssignOrUnassignJobItems must run invalidatePortalAndPmaCaches_ inside Promise.all"
   );
+
+  // 5. Sibling save paths: targeted direct cost lookup on moveAccountingItemToJobDirect Case 2,
+  // narrow slot columns always active, onlyCrossJobFormulas forwarded in pure_entity mode,
+  // duplicate loading toast suppressed in Outgoings placeholder modal, RetainerSplitInvoiceModal finally cleanup,
+  // and handleUpdateOutgoingNote skips duplicate invalidatePmaClientCache.
+  const catalogSvcSrc = fs.readFileSync(path.join(ROOT, "services/relationalWorkspaceCatalogService.js"), "utf8");
+  assert.match(
+    catalogSvcSrc,
+    /loadAccountingDirectCostsDirect_\(sbCtx,\s*supabase,\s*buildExpenseDescription_,\s*\{\s*onlyKeys:\s*\[cleanKey\]\s*\}\)/,
+    "moveAccountingItemToJobDirect Case 2 must use targeted onlyKeys lookup"
+  );
+  assert.equal(
+    catalogSvcSrc.includes('selectCols =\n    "*, pulse_jobs!inner'),
+    false,
+    "buildGlobalSlotPlacementsDirect_ must always use narrow columns"
+  );
+  assert.ok(
+    (catalogSvcSrc.match(/onlyCrossJobFormulas:\s*true/g) || []).length >= 5,
+    "Expected onlyCrossJobFormulas: true on all 5 single-job commits in relationalWorkspaceCatalogService.js"
+  );
+
+  const portalJobsSvcSrc = fs.readFileSync(path.join(ROOT, "services/relationalPortalJobsService.js"), "utf8");
+  assert.ok(
+    (portalJobsSvcSrc.match(/onlyCrossJobFormulas:\s*true,\s*editedJobId:\s*savedJobId/g) || []).length >= 3,
+    "savePortalJobDirect must forward onlyCrossJobFormulas: true and editedJobId: savedJobId"
+  );
+
+  const jobsCoreSrc = fs.readFileSync(path.join(ROOT, "services/relationalWorkspaceJobsCoreService.js"), "utf8");
+  assert.match(
+    jobsCoreSrc,
+    /onlyCrossJobFormulas:\s*true,\s*editedJobId:\s*insertedJob\.id/,
+    "addNewJobDirect must forward onlyCrossJobFormulas: true and editedJobId: insertedJob.id"
+  );
+
+  const outgoingsSurfaceSrc = fs.readFileSync(
+    path.join(ROOT, "components/portal/outgoings/OutgoingsSurfaceAndModals.jsx"),
+    "utf8"
+  );
+  assert.match(
+    outgoingsSurfaceSrc,
+    /executePlacementWithMode\(\{\s*\.\.\.contractorReplacePrompt,\s*mode,\s*showLoadingToast:\s*false\s*\}\)/,
+    "ContractorPlaceholderReplaceModal must pass showLoadingToast: false"
+  );
+
+  const retainerSplitSrc = fs.readFileSync(path.join(ROOT, "components/RetainerSplitInvoiceModal.jsx"), "utf8");
+  assert.match(
+    retainerSplitSrc,
+    /finally\s*\{\s*setApplying\(false\);\s*\}/,
+    "RetainerSplitInvoiceModal must reset applying state in finally"
+  );
+
+  const wsOutgSrc = fs.readFileSync(path.join(ROOT, "services/workspacesOutgoingsService.js"), "utf8");
+  assert.match(
+    wsOutgSrc,
+    /!directOut\.didInvalidateCache\s*\?\s*invalidatePmaClientCache\(/,
+    "handleUpdateOutgoingNote must skip duplicate invalidatePmaClientCache when directOut.didInvalidateCache is true"
+  );
 });

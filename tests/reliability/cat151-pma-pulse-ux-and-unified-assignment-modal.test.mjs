@@ -1233,7 +1233,7 @@ test("Cat151.16: ANRPR replace-placeholder no-op fix & explicit selection + Conf
     "UnassignedItemsModal must not prune selectedKeys while prompts or saves are active"
   );
   assert.ok(
-    portalOutSrc.includes("return executePlacementWithMode({ ...contractorReplacePrompt, mode });") &&
+    portalOutSrc.includes("return executePlacementWithMode({ ...contractorReplacePrompt, mode, showLoadingToast: false });") &&
       portalOutSrc.includes("return res;"),
     "PortalOutgoingsView must return placement result to ContractorPlaceholderReplaceModal"
   );

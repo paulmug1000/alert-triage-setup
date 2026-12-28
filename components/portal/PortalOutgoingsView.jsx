@@ -3131,7 +3131,7 @@ export default function PortalOutgoingsView({
   }, [category, outgoingsData, selectedYear, monthHeaders]);
 
   const executePlacementWithMode = useCallback(
-    async ({ contractor, periodYm, monthLabel, existingBlocks, bills, mode = "add" }) => {
+    async ({ contractor, periodYm, monthLabel, existingBlocks, bills, mode = "add", showLoadingToast = true }) => {
       if (isPlacingBill) return;
       setIsPlacingBill(true);
       try {
@@ -3147,6 +3147,7 @@ export default function PortalOutgoingsView({
           appGlobals,
           triageCtx,
           isSysAdmin,
+          showLoadingToast,
         });
         if (res?.success) {
           await Promise.all([onRefresh?.(), onRefreshDirectCosts?.()]);

@@ -3,9 +3,14 @@ import Link from "next/link";
 import { useRouter } from "next/router";
 import { SYSTEM_VERSION, getSystemCopyright } from "../config/version";
 import Spinner from "./Spinner";
+import dynamic from "next/dynamic";
 import DeferredSearchInput from "./DeferredSearchInput";
-import PortalShell from "./portal/PortalShell";
 import { MonthViewSkeleton } from "./Skeleton";
+
+const PortalShell = dynamic(() => import("./portal/PortalShell"), {
+  ssr: false,
+  loading: () => <MonthViewSkeleton />,
+});
 import { useAppGlobals } from "../hooks/useAppGlobals";
 import { useModalScrollLock } from "../hooks/useModalScrollLock";
 import { usePmaHelp } from "../contexts/PmaHelpContext";

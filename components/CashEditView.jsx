@@ -2401,7 +2401,7 @@ export default function CashEditView({
 // ─────────────────────────────────────────────────────────────────────────────
 // SUB-COMPONENT: CashRow
 // ─────────────────────────────────────────────────────────────────────────────
-function CashRow({
+const CashRow = React.memo(function CashRow({
   rowDef,
   rowKey,
   currencySymbol = "£",
@@ -2673,4 +2673,35 @@ function CashRow({
       })}
     </tr>
   );
-}
+}, function areCashRowPropsEqual(prev, next) {
+  if (
+    prev.rowDef !== next.rowDef ||
+    prev.rowKey !== next.rowKey ||
+    prev.currencySymbol !== next.currencySymbol ||
+    prev.monthCols !== next.monthCols ||
+    prev.readOnly !== next.readOnly
+  ) {
+    return false;
+  }
+  const rk = next.rowKey || next.rowDef?.rowKey || "";
+  const prevActive = prev.activeCell?.rowKey === rk ? prev.activeCell.colIdx : -1;
+  const nextActive = next.activeCell?.rowKey === rk ? next.activeCell.colIdx : -1;
+  if (prevActive !== nextActive) return false;
+
+  const prevEditing = prev.editingCell?.rowKey === rk ? `${prev.editingCell.colIdx}:${prev.editingCell.editValue}` : "";
+  const nextEditing = next.editingCell?.rowKey === rk ? `${next.editingCell.colIdx}:${next.editingCell.editValue}` : "";
+  if (prevEditing !== nextEditing) return false;
+
+  const prevDrag = prev.dragRange?.startRowKey === rk ? `${prev.dragRange.startCol}:${prev.dragRange.endCol}` : "";
+  const nextDrag = next.dragRange?.startRowKey === rk ? `${next.dragRange.startCol}:${next.dragRange.endCol}` : "";
+  if (prevDrag !== nextDrag) return false;
+
+  if (prev.matrix !== next.matrix) {
+    const cols = next.monthCols || [];
+    for (let i = 0; i < cols.length; i++) {
+      const k = `${rk}_${cols[i].colIdx}`;
+      if (prev.matrix?.[k] !== next.matrix?.[k]) return false;
+    }
+  }
+  return true;
+});

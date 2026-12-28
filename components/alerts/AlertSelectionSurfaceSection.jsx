@@ -15,7 +15,8 @@ import FixedDepreciationActualsAlertCard from "../expenses/FixedDepreciationActu
 import InvoiceDetailsModal from "../InvoiceDetailsModal";
 import Link from "next/link";
 import NonAdminAlertListView from "../NonAdminAlertListView";
-import OutgoingsDetailModal from "../OutgoingsDetailModal";
+import dynamic from "next/dynamic";
+const OutgoingsDetailModal = dynamic(() => import("../OutgoingsDetailModal"), { ssr: false });
 import OutgoingsGapQuickActions from "./OutgoingsGapQuickActions";
 import PayableCommissionAlertCard from "./PayableCommissionAlertCard";
 import PmaJobModalHost from "../jobs/PmaJobModalHost";

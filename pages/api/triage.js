@@ -1019,36 +1019,55 @@ export default async function handler(req, res) {
           }
         }
 
+        const batchAuthMemo = new Map();
+        const checkTriageClientAuthMemo_ = async (cName, cSheets) => {
+          const key = `${String(cName || "").trim().toLowerCase()}::${[...cSheets].map(String).sort().join(",")}`;
+          if (batchAuthMemo.has(key)) return batchAuthMemo.get(key);
+          const ok = await checkTriageClientAuth(sheets, sessionUser, cName, cSheets);
+          batchAuthMemo.set(key, ok);
+          return ok;
+        };
+        const batchHydrateMemo = new Map();
+        const resolveClientMetaMemo_ = async (uuidVal, nameVal) => {
+          const key = `${String(uuidVal || "").trim().toLowerCase()}::${String(nameVal || "").trim().toLowerCase()}`;
+          if (batchHydrateMemo.has(key)) return batchHydrateMemo.get(key);
+          const meta = await resolveClientMetaForHydration_(uuidVal, nameVal);
+          batchHydrateMemo.set(key, meta);
+          return meta;
+        };
+
         if (Array.isArray(b.alerts) && b.alerts.length > 0) {
           if (b.alerts.length > 500) {
             return res.status(400).json({ success: false, error: "Too many alert items in batch (max 500)." });
           }
-          for (const item of b.alerts) {
-            if (!item) continue;
-            const itemSheets = [item.clientSheetId, item.masterSheetId, item.masterId, item.reconId, item.clientId, item.pulseClientId, item.clientUuid].filter(Boolean);
-            if (!sessionUser.isAdmin || itemSheets.length > 0) {
-              const itemAllowed = await checkTriageClientAuth(
-                sheets,
-                sessionUser,
-                item.clientName || targetClientClaim,
-                itemSheets
-              );
-              if (!itemAllowed) {
-                return res.status(403).json({ success: false, error: "Forbidden: Access denied to one or more client alerts in batch." });
-              }
-            }
-            const itemUuid = String(item.pulseClientId || item.clientUuid || (isUuidString(item.clientId) ? item.clientId : "") || "").trim();
-            if (itemUuid || (item.clientName && (!item.clientSheetId || !item.masterSheetId))) {
-              const itemMeta = await resolveClientMetaForHydration_(itemUuid, item.clientName || targetClientClaim);
-              if (itemMeta) {
-                if (!item.clientName && itemMeta.clientName) item.clientName = itemMeta.clientName;
-                if (!item.clientSheetId && itemMeta.clientSheetId) item.clientSheetId = itemMeta.clientSheetId;
-                if (!item.masterSheetId && itemMeta.masterSheetId) item.masterSheetId = itemMeta.masterSheetId;
-                if (!item.masterId && itemMeta.masterSheetId) item.masterId = itemMeta.masterSheetId;
-                if (!item.reconId && itemMeta.reconSheetId) item.reconId = itemMeta.reconSheetId;
-                if (!item.pulseClientId && itemMeta.clientId && isUuidString(itemMeta.clientId)) item.pulseClientId = itemMeta.clientId;
-                if ((!item.clientId || isUuidString(item.clientId)) && itemMeta.clientSheetId) item.clientId = itemMeta.clientSheetId;
-              }
+          for (let i = 0; i < b.alerts.length; i += 10) {
+            const chunk = b.alerts.slice(i, i + 10);
+            const outcomes = await Promise.all(
+              chunk.map(async (item) => {
+                if (!item) return true;
+                const itemSheets = [item.clientSheetId, item.masterSheetId, item.masterId, item.reconId, item.clientId, item.pulseClientId, item.clientUuid].filter(Boolean);
+                if (!sessionUser.isAdmin || itemSheets.length > 0) {
+                  const itemAllowed = await checkTriageClientAuthMemo_(item.clientName || targetClientClaim, itemSheets);
+                  if (!itemAllowed) return false;
+                }
+                const itemUuid = String(item.pulseClientId || item.clientUuid || (isUuidString(item.clientId) ? item.clientId : "") || "").trim();
+                if (itemUuid || (item.clientName && (!item.clientSheetId || !item.masterSheetId))) {
+                  const itemMeta = await resolveClientMetaMemo_(itemUuid, item.clientName || targetClientClaim);
+                  if (itemMeta) {
+                    if (!item.clientName && itemMeta.clientName) item.clientName = itemMeta.clientName;
+                    if (!item.clientSheetId && itemMeta.clientSheetId) item.clientSheetId = itemMeta.clientSheetId;
+                    if (!item.masterSheetId && itemMeta.masterSheetId) item.masterSheetId = itemMeta.masterSheetId;
+                    if (!item.masterId && itemMeta.masterSheetId) item.masterId = itemMeta.masterSheetId;
+                    if (!item.reconId && itemMeta.reconSheetId) item.reconId = itemMeta.reconSheetId;
+                    if (!item.pulseClientId && itemMeta.clientId && isUuidString(itemMeta.clientId)) item.pulseClientId = itemMeta.clientId;
+                    if ((!item.clientId || isUuidString(item.clientId)) && itemMeta.clientSheetId) item.clientId = itemMeta.clientSheetId;
+                  }
+                }
+                return true;
+              })
+            );
+            if (outcomes.includes(false)) {
+              return res.status(403).json({ success: false, error: "Forbidden: Access denied to one or more client alerts in batch." });
             }
           }
         }
@@ -1063,19 +1082,20 @@ export default async function handler(req, res) {
           if (b.updates.length > 500) {
             return res.status(400).json({ success: false, error: "Too many update items in batch (max 500)." });
           }
-          for (const item of b.updates) {
-            if (!item) continue;
-            const updSheets = [item.clientSheetId, item.masterSheetId, item.masterId, item.reconId, item.clientId].filter(Boolean);
-            if (Boolean(item.clientName) || updSheets.length > 0) {
-              const updAllowed = await checkTriageClientAuth(
-                sheets,
-                sessionUser,
-                item.clientName || targetClientClaim,
-                updSheets
-              );
-              if (!updAllowed) {
-                return res.status(403).json({ success: false, error: "Forbidden: Access denied to one or more clients in batch update." });
-              }
+          for (let i = 0; i < b.updates.length; i += 10) {
+            const chunk = b.updates.slice(i, i + 10);
+            const outcomes = await Promise.all(
+              chunk.map(async (item) => {
+                if (!item) return true;
+                const updSheets = [item.clientSheetId, item.masterSheetId, item.masterId, item.reconId, item.clientId].filter(Boolean);
+                if (Boolean(item.clientName) || updSheets.length > 0) {
+                  return checkTriageClientAuthMemo_(item.clientName || targetClientClaim, updSheets);
+                }
+                return true;
+              })
+            );
+            if (outcomes.includes(false)) {
+              return res.status(403).json({ success: false, error: "Forbidden: Access denied to one or more clients in batch update." });
             }
           }
         }
@@ -1084,33 +1104,35 @@ export default async function handler(req, res) {
           if (b.clients.length > 100) {
             return res.status(400).json({ success: false, error: "Too many client items in batch (max 100)." });
           }
-          for (const item of b.clients) {
-            if (!item || typeof item !== "object") continue;
-            const cSheets = [
-              item.clientSheetId,
-              item.masterSheetId,
-              item.masterId,
-              item.reconSheetId,
-              item.reconId,
-              item.clientId,
-              item.pulseClientId,
-              item.clientUuid,
-            ].filter(Boolean);
-            if (cSheets.length > 0 || (item.clientName && !sessionUser.isAdmin)) {
-              const cAllowed = await checkTriageClientAuth(
-                sheets,
-                sessionUser,
-                item.clientName || targetClientClaim,
-                cSheets
-              );
-              if (!cAllowed) {
-                return res.status(403).json({ success: false, error: "Forbidden: Access denied to one or more clients in batch." });
-              }
-            }
-            const cUuid = String(item.pulseClientId || item.clientUuid || (isUuidString(item.clientId) ? item.clientId : "") || "").trim();
-            if (cUuid || (item.clientName && (!item.clientSheetId || !item.masterSheetId))) {
-              const cMeta = await resolveClientMetaForHydration_(cUuid, item.clientName);
-              if (cMeta) hydrateTopLevelTarget_(item, cMeta);
+          for (let i = 0; i < b.clients.length; i += 10) {
+            const chunk = b.clients.slice(i, i + 10);
+            const outcomes = await Promise.all(
+              chunk.map(async (item) => {
+                if (!item || typeof item !== "object") return true;
+                const cSheets = [
+                  item.clientSheetId,
+                  item.masterSheetId,
+                  item.masterId,
+                  item.reconSheetId,
+                  item.reconId,
+                  item.clientId,
+                  item.pulseClientId,
+                  item.clientUuid,
+                ].filter(Boolean);
+                if (cSheets.length > 0 || (item.clientName && !sessionUser.isAdmin)) {
+                  const cAllowed = await checkTriageClientAuthMemo_(item.clientName || targetClientClaim, cSheets);
+                  if (!cAllowed) return false;
+                }
+                const cUuid = String(item.pulseClientId || item.clientUuid || (isUuidString(item.clientId) ? item.clientId : "") || "").trim();
+                if (cUuid || (item.clientName && (!item.clientSheetId || !item.masterSheetId))) {
+                  const cMeta = await resolveClientMetaMemo_(cUuid, item.clientName);
+                  if (cMeta) hydrateTopLevelTarget_(item, cMeta);
+                }
+                return true;
+              })
+            );
+            if (outcomes.includes(false)) {
+              return res.status(403).json({ success: false, error: "Forbidden: Access denied to one or more clients in batch." });
             }
           }
         }

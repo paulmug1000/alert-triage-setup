@@ -162,6 +162,7 @@ export default function CashflowSurfaceSection({
   weeklyLoading,
   yTicks,
 }) {
+  const compareRenderActive = Boolean(compareApi?.isCompareMode || (compareApi?.selectedFigures?.length || 0) > 0);
   return (
     <div
       data-surface={surface}
@@ -1413,13 +1414,13 @@ export default function CashflowSurfaceSection({
                   <tr style={{ background: "#ffffff", borderBottom: "1px solid #f1f5f9", height: "60px" }}>
                     <td className="cashflow-col-first" style={{ ...stickyColStyle, background: "#ffffff", color: "#334155" }}>Opening balance</td>
                     {displayExclOpening.map((val, idx) => {
-                      const snap = buildCashCompareSnapshot({
+                      const snap = compareRenderActive ? buildCashCompareSnapshot({
                         sectionKey: "excl",
                         rowLabel: "Opening balance",
                         mIdx: idx,
                         rawVal: idx === 0 ? displayExclOpeningNums[0] ?? parseMoney(val) : exclClosingNums[idx - 1] ?? parseMoney(val),
                         displayVal: val,
-                      });
+                      }) : null;
                       const selOrder = snap ? compareApi?.getSelectionOrder(snap.id) || 0 : 0;
                       const compareStyle = getCompareCellOverlayStyle({
                         isSelected: selOrder > 0,
@@ -1497,13 +1498,13 @@ export default function CashflowSurfaceSection({
                     </td>
                     {displayExclNet.map((val, idx) => {
                       const rawV = displayExclNetNums[idx] ?? parseMoney(val);
-                      const snap = buildCashCompareSnapshot({
+                      const snap = compareRenderActive ? buildCashCompareSnapshot({
                         sectionKey: "excl",
                         rowLabel: "Net cash movement",
                         mIdx: idx,
                         rawVal: rawV,
                         displayVal: val,
-                      });
+                      }) : null;
                       const selOrder = snap ? compareApi?.getSelectionOrder(snap.id) || 0 : 0;
                       const compareStyle = getCompareCellOverlayStyle({
                         isSelected: selOrder > 0,
@@ -1585,7 +1586,7 @@ export default function CashflowSurfaceSection({
                             {detail.values.map((val, mIdx) => {
                               const isClickable = Boolean(detail.ddType && val && val !== "—" && Math.abs(parseMoney(val)) >= 0.001);
                               const rawV = detail.rawValues?.[mIdx] ?? parseMoney(val);
-                              const snap = val && val !== "—" ? buildCashCompareSnapshot({
+                              const snap = compareRenderActive && val && val !== "—" ? buildCashCompareSnapshot({
                                 sectionKey: "excl",
                                 rowLabel: detail.label,
                                 mIdx,
@@ -1756,13 +1757,13 @@ export default function CashflowSurfaceSection({
                       const isNeg = parseMoney(val) < -0.001;
                       const rawV = exclClosingNums[idx] ?? parseMoney(val);
                       const trough = formatTroughBadge(rollingMonthKeys[idx], rawV);
-                      const snap = buildCashCompareSnapshot({
+                      const snap = compareRenderActive ? buildCashCompareSnapshot({
                         sectionKey: "excl",
                         rowLabel: "Closing balance",
                         mIdx: idx,
                         rawVal: rawV,
                         displayVal: val,
-                      });
+                      }) : null;
                       const selOrder = snap ? compareApi?.getSelectionOrder(snap.id) || 0 : 0;
                       const compareStyle = getCompareCellOverlayStyle({
                         isSelected: selOrder > 0,
@@ -1868,13 +1869,13 @@ export default function CashflowSurfaceSection({
                   <tr style={{ background: "#ffffff", borderBottom: "1px solid #f1f5f9", height: "60px" }}>
                     <td className="cashflow-col-first" style={{ ...stickyColStyle, background: "#ffffff", color: "#334155" }}>Opening balance</td>
                     {displayInclOpening.map((val, idx) => {
-                      const snap = buildCashCompareSnapshot({
+                      const snap = compareRenderActive ? buildCashCompareSnapshot({
                         sectionKey: "incl",
                         rowLabel: "Opening balance",
                         mIdx: idx,
                         rawVal: idx === 0 ? displayInclOpeningNums[0] ?? parseMoney(val) : inclClosingNums[idx - 1] ?? parseMoney(val),
                         displayVal: val,
-                      });
+                      }) : null;
                       const selOrder = snap ? compareApi?.getSelectionOrder(snap.id) || 0 : 0;
                       const compareStyle = getCompareCellOverlayStyle({
                         isSelected: selOrder > 0,
@@ -1952,13 +1953,13 @@ export default function CashflowSurfaceSection({
                     </td>
                     {displayInclNet.map((val, idx) => {
                       const rawV = displayInclNetNums[idx] ?? parseMoney(val);
-                      const snap = buildCashCompareSnapshot({
+                      const snap = compareRenderActive ? buildCashCompareSnapshot({
                         sectionKey: "incl",
                         rowLabel: "Net cash movement",
                         mIdx: idx,
                         rawVal: rawV,
                         displayVal: val,
-                      });
+                      }) : null;
                       const selOrder = snap ? compareApi?.getSelectionOrder(snap.id) || 0 : 0;
                       const compareStyle = getCompareCellOverlayStyle({
                         isSelected: selOrder > 0,
@@ -2040,7 +2041,7 @@ export default function CashflowSurfaceSection({
                             {detail.values.map((val, mIdx) => {
                               const isClickable = Boolean(detail.ddType && val && val !== "—" && Math.abs(parseMoney(val)) >= 0.001);
                               const rawV = detail.rawValues?.[mIdx] ?? parseMoney(val);
-                              const snap = val && val !== "—" ? buildCashCompareSnapshot({
+                              const snap = compareRenderActive && val && val !== "—" ? buildCashCompareSnapshot({
                                 sectionKey: "incl",
                                 rowLabel: detail.label,
                                 mIdx,
@@ -2211,13 +2212,13 @@ export default function CashflowSurfaceSection({
                       const isNeg = parseMoney(val) < -0.001;
                       const rawV = inclClosingNums[idx] ?? parseMoney(val);
                       const trough = formatTroughBadge(rollingMonthKeys[idx], rawV);
-                      const snap = buildCashCompareSnapshot({
+                      const snap = compareRenderActive ? buildCashCompareSnapshot({
                         sectionKey: "incl",
                         rowLabel: "Closing balance",
                         mIdx: idx,
                         rawVal: rawV,
                         displayVal: val,
-                      });
+                      }) : null;
                       const selOrder = snap ? compareApi?.getSelectionOrder(snap.id) || 0 : 0;
                       const compareStyle = getCompareCellOverlayStyle({
                         isSelected: selOrder > 0,

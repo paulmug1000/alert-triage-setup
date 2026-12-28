@@ -1,5 +1,7 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, useRef, useMemo } from "react";
-import PulseNotesDrawer from "../components/portal/PulseNotesDrawer";
+import dynamic from "next/dynamic";
+
+const PulseNotesDrawer = dynamic(() => import("../components/portal/PulseNotesDrawer"), { ssr: false });
 
 const PulseNotesContext = createContext(null);
 
@@ -334,11 +336,20 @@ export function PulseNotesProvider({
     getJobChildNotes,
   ]);
 
+  const [hasOpenedDrawer, setHasOpenedDrawer] = useState(false);
+
+  useEffect(() => {
+    if (drawerState.isOpen && !hasOpenedDrawer) {
+      setHasOpenedDrawer(true);
+    }
+  }, [drawerState.isOpen, hasOpenedDrawer]);
+
   return (
     <PulseNotesContext.Provider value={value}>
       {children}
-      <PulseNotesDrawer
-        isOpen={drawerState.isOpen}
+      {(drawerState.isOpen || hasOpenedDrawer) && (
+        <PulseNotesDrawer
+          isOpen={drawerState.isOpen}
         mode={drawerState.mode}
         target={drawerState.target}
         initialFilter={drawerState.initialFilter}
@@ -361,7 +372,8 @@ export function PulseNotesProvider({
               }
             : null
         }
-      />
+        />
+      )}
     </PulseNotesContext.Provider>
   );
 }

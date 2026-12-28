@@ -8,7 +8,8 @@ import MatchCrmPipelineModal from "./setup/MatchCrmPipelineModal";
 import ManualCategoryTrackingPanel from "./setup/ManualCategoryTrackingPanel";
 import Year0SetupModal from "./setup/Year0SetupModal";
 import InitialInvoiceSetupModal from "./setup/InitialInvoiceSetupModal";
-import StarterPlModal from "./setup/StarterPlModal";
+import dynamic from "next/dynamic";
+const StarterPlModal = dynamic(() => import("./setup/StarterPlModal"), { ssr: false });
 import CreateBudgetModal from "./setup/CreateBudgetModal";
 import SelectBankAccountsModal from "./setup/SelectBankAccountsModal";
 import CashOpeningModal from "./setup/CashOpeningModal";
@@ -1996,18 +1997,20 @@ export default function OnboardingChecklistView({
         }}
       />
 
-      <StarterPlModal
-        clientName={clientName}
-        clientId={effectiveClientId}
-        isAdmin={isUserAdmin}
-        isOpen={showStarterPlModal}
-        onClose={() => setShowStarterPlModal(false)}
-        onCompleted={() => {
-          handleAutoCompleteTask("p3_starter_pl");
-          setFeedback({ type: "success", message: isUserAdmin ? "StarterPL setup completed." : "Opening P&L setup completed." });
-          onClientsChanged?.();
-        }}
-      />
+      {showStarterPlModal && (
+        <StarterPlModal
+          clientName={clientName}
+          clientId={effectiveClientId}
+          isAdmin={isUserAdmin}
+          isOpen={showStarterPlModal}
+          onClose={() => setShowStarterPlModal(false)}
+          onCompleted={() => {
+            handleAutoCompleteTask("p3_starter_pl");
+            setFeedback({ type: "success", message: isUserAdmin ? "StarterPL setup completed." : "Opening P&L setup completed." });
+            onClientsChanged?.();
+          }}
+        />
+      )}
 
       <CreateBudgetModal
         clientName={clientName}

@@ -2,7 +2,7 @@ import React, { useEffect, useState, useSyncExternalStore } from "react";
 import Spinner from "./Spinner";
 import { useAppGlobals } from "../hooks/useAppGlobals";
 import { useMobileVisualViewport } from "../hooks/useMobileVisualViewport";
-import { sanitizeSpreadsheetTerms } from "../utils/helpers";
+import { sanitizeSpreadsheetTerms } from "../utils/sanitizeSpreadsheetTerms";
 import {
   subscribeToasts,
   getToastSnapshot,

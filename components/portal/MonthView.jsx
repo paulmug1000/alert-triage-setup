@@ -12,7 +12,7 @@ import { usePulseNotes } from "../../contexts/PulseNotesContext";
 import { buildScreenNoteKey } from "../../utils/pulseNotesKeys";
 import { getMarginThresholdColor } from "../../utils/marginThresholds";
 import { getDeepDiveType, buildDeepDiveData, DeepDiveEngine, formatMoney, parseMoney, formatCurrencyString, isNBToFindLabel, hasNBToFindInPerformance } from "../../services/deepDiveHelper";
-import { downloadCsv } from "../../utils/helpers";
+import { downloadCsv } from "../../utils/csvDownload";
 import { readPortalSearchParams, syncPortalViewParams, parseMonthLabelToYm } from "../../utils/portalUrlState";
 import { usePortalPopstateTick } from "../../hooks/usePortalPopstateTick";
 

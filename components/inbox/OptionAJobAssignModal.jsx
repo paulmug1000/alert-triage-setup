@@ -3,7 +3,8 @@ import { createPortal } from "react-dom";
 import Spinner from "../Spinner";
 import DeferredSearchInput from "../DeferredSearchInput";
 import PlaceholderChoiceModal from "../PlaceholderChoiceModal";
-import PlaceInvoiceModal from "../PlaceInvoiceModal";
+import dynamic from "next/dynamic";
+const PlaceInvoiceModal = dynamic(() => import("../PlaceInvoiceModal"), { ssr: false });
 import RetainerSplitInvoiceModal from "../RetainerSplitInvoiceModal";
 import PmaJobModalHost from "../jobs/PmaJobModalHost";
 import PortalInvoiceDetailModal from "../portal/PortalInvoiceDetailModal";
@@ -614,12 +615,14 @@ export function JobAssignmentWorkspace({
   const isMobile = Boolean(mobileViewport);
   const isShortMobile = Boolean(mobileViewport && mobileViewport.height <= 540);
   const isLandscapeWide = Boolean(mobileViewport?.isLandscape && (mobileViewport?.width || 0) >= 680);
+  const isMobilePortrait = Boolean(isMobile && !isLandscapeWide);
   const containerRef = useRef(null);
 
   const [searchTerm, setSearchTerm] = useState("");
   const [searchPipeline, setSearchPipeline] = useState(false);
   const [showCompleted, setShowCompleted] = useState(false);
   const [showZeroRemaining, setShowZeroRemaining] = useState(false);
+  const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false);
   const [expandedKeys, setExpandedKeys] = useState(() => new Set());
   const [otherSideKeys, setOtherSideKeys] = useState(() => new Set());
   const [showAllFutureSeriesKeys, setShowAllFutureSeriesKeys] = useState(() => new Set());
@@ -647,8 +650,13 @@ export function JobAssignmentWorkspace({
       pipelineConfirmCtx ||
       retainerSplitCtx ||
       openJobTarget ||
-      itemDetailCtx
+      itemDetailCtx ||
+      mobileFiltersOpen
   );
+
+  useModalEscape(Boolean(isOpen && mobileFiltersOpen), () => setMobileFiltersOpen(false), {
+    priority: MODAL_ESCAPE_PRIORITY.CONFIRM,
+  });
 
   useEffect(() => {
     onChildModalChange?.(hasOpenChildModal);
@@ -828,7 +836,7 @@ export function JobAssignmentWorkspace({
     matchingMonthKeys,
   ]);
 
-  // Reset prompts & auto-expand top match when active item changes
+  // Reset prompts & auto-expand top match on desktop/landscape only (mobile portrait starts collapsed)
   const topMatchKeyRef = useRef(topMatchKey);
   topMatchKeyRef.current = topMatchKey;
   useEffect(() => {
@@ -839,12 +847,13 @@ export function JobAssignmentWorkspace({
     setPipelineConfirmCtx(null);
     setCrmOverrideChecked(false);
     setCrmOverrideNote("");
-    if (topMatchKeyRef.current) {
+    setMobileFiltersOpen(false);
+    if (!isMobilePortrait && topMatchKeyRef.current) {
       setExpandedKeys(new Set([topMatchKeyRef.current]));
     } else {
       setExpandedKeys(new Set());
     }
-  }, [itemsKeySignature]);
+  }, [itemsKeySignature, isMobilePortrait]);
 
   const toggleExpand = useCallback((key) => {
     setExpandedKeys((prev) => {
@@ -1428,7 +1437,6 @@ export function JobAssignmentWorkspace({
     const invTotal = resolveJobInvoicedExclDrafts(job, thousandsSeparator);
     const rechExp = parseMoney(job.rechargedExpenses, thousandsSeparator) || 0;
     const marginVal = ROUND2(metrics.revenueAmount - dcTotal);
-    const monthlyFeeVal = ROUND2(parseMoney(job.revenue, thousandsSeparator) || 0);
 
     return (
       <div
@@ -1441,13 +1449,11 @@ export function JobAssignmentWorkspace({
           gap: "10px",
         }}
       >
-        {/* Summary strip */}
+        {/* Summary strip — incremental info only (no duplicated Dates, Invoiced/Direct costs, Fee, or desktop Open job) */}
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: "8px", fontSize: "12px", maxWidth: isMobile ? "100%" : "920px", width: "100%" }}>
           <div style={{ display: "flex", alignItems: "center", gap: "12px", flexWrap: "wrap", color: "#334155" }}>
-            <span><strong>Dates:</strong> {formatJobDatesCompact(job)}</span>
             {periodRows.length > 0 ? (
               <>
-                <span><strong>Fee:</strong> {`${formatDeepMoney(monthlyFeeVal, 0, currencySymbol, thousandsSeparator)}/mo`}</span>
                 <span><strong>Invoiced to date:</strong> {`${formatDeepMoney(invTotal, 0, currencySymbol, thousandsSeparator)} (${invoicedPeriodCount}/${periodRows.length} months)`}</span>
                 <span><strong>Direct costs to date:</strong> {formatDeepMoney(dcTotal, 0, currencySymbol, thousandsSeparator)}</span>
               </>
@@ -1457,8 +1463,11 @@ export function JobAssignmentWorkspace({
                   <span><strong>Recharged:</strong> {formatDeepMoney(rechExp, 0, currencySymbol, thousandsSeparator)}</span>
                 )}
                 <span><strong>Margin:</strong> {formatDeepMoney(marginVal, 0, currencySymbol, thousandsSeparator)}</span>
-                <span><strong>Invoiced:</strong> {formatDeepMoney(invTotal, 0, currencySymbol, thousandsSeparator)}</span>
-                <span><strong>Direct costs:</strong> {formatDeepMoney(dcTotal, 0, currencySymbol, thousandsSeparator)}</span>
+                {isInvoice ? (
+                  <span><strong>Direct costs:</strong> {formatDeepMoney(dcTotal, 0, currencySymbol, thousandsSeparator)}</span>
+                ) : (
+                  <span><strong>Invoiced:</strong> {formatDeepMoney(invTotal, 0, currencySymbol, thousandsSeparator)}</span>
+                )}
               </>
             )}
             {job.productLine && <span><strong>Product:</strong> {job.productLine}</span>}
@@ -1501,22 +1510,24 @@ export function JobAssignmentWorkspace({
                 Split across months
               </button>
             )}
-            <button
-              type="button"
-              onClick={() => openJobDetailHost(job)}
-              style={{
-                padding: "4px 9px",
-                borderRadius: "6px",
-                border: "1px solid #cbd5e1",
-                background: "#ffffff",
-                color: "#334155",
-                fontSize: "11.5px",
-                fontWeight: 600,
-                cursor: "pointer",
-              }}
-            >
-              Open job
-            </button>
+            {isMobilePortrait && (
+              <button
+                type="button"
+                onClick={() => openJobDetailHost(job)}
+                style={{
+                  padding: "4px 9px",
+                  borderRadius: "6px",
+                  border: "1px solid #cbd5e1",
+                  background: "#ffffff",
+                  color: "#334155",
+                  fontSize: "11.5px",
+                  fontWeight: 600,
+                  cursor: "pointer",
+                }}
+              >
+                Open job
+              </button>
+            )}
           </div>
         </div>
 
@@ -1948,90 +1959,149 @@ export function JobAssignmentWorkspace({
       {/* Search, stage tabs & filters */}
       {!overrunPrompt && !pipelineConfirmCtx && (
         <>
-          <div
-            style={{
-              padding: isShortMobile ? "5px 12px" : isMobile ? "10px 12px" : "10px 16px",
-              borderBottom: "1px solid #e2e8f0",
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "space-between",
-              gap: "8px",
-              flexWrap: "wrap",
-              background: "#f8fafc",
-              flexShrink: 0,
-            }}
-          >
-            <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap", flex: "1 1 260px", minWidth: 0 }}>
+          {isMobilePortrait ? (
+            <div
+              style={{
+                padding: "8px 16px",
+                borderBottom: "1px solid #e2e8f0",
+                display: "flex",
+                alignItems: "center",
+                gap: "8px",
+                flexWrap: "nowrap",
+                background: "#f8fafc",
+                flexShrink: 0,
+              }}
+            >
               <DeferredSearchInput
                 value={searchTerm}
                 onChange={(e) => setSearchTerm(e.target.value)}
                 showClearButton
-                placeholder="Search client, job name or project code..."
+                placeholder="Search client, job name or code..."
                 style={{
-                  flex: "1 1 210px",
-                  minWidth: "160px",
-                  padding: isMobile ? "9px 10px" : "7px 10px",
+                  flex: "1 1 0%",
+                  minWidth: 0,
+                  padding: "8px 10px",
                   borderRadius: "6px",
                   border: "1px solid #cbd5e1",
                   fontSize: "13px",
                   background: "#ffffff",
                 }}
               />
+              {(() => {
+                const activeFilterCount =
+                  (showZeroRemaining ? 1 : 0) +
+                  (showCompleted ? 1 : 0) +
+                  (pipelineExists && searchPipeline ? 1 : 0);
+                return (
+                  <button
+                    type="button"
+                    aria-label="Filter jobs"
+                    onClick={() => setMobileFiltersOpen(true)}
+                    style={{
+                      padding: "0 11px",
+                      minHeight: "36px",
+                      borderRadius: "6px",
+                      border: activeFilterCount > 0 ? "1.5px solid #0047AB" : "1px solid #cbd5e1",
+                      background: activeFilterCount > 0 ? "#eff6ff" : "#ffffff",
+                      color: activeFilterCount > 0 ? "#0047AB" : "#334155",
+                      fontSize: "12px",
+                      fontWeight: 700,
+                      cursor: "pointer",
+                      whiteSpace: "nowrap",
+                      flexShrink: 0,
+                    }}
+                  >
+                    {activeFilterCount > 0 ? `Filters (${activeFilterCount})` : "Filters"}
+                  </button>
+                );
+              })()}
             </div>
+          ) : (
+            <div
+              style={{
+                padding: isShortMobile ? "5px 12px" : isMobile ? "10px 12px" : "10px 16px",
+                borderBottom: "1px solid #e2e8f0",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: "8px",
+                flexWrap: "wrap",
+                background: "#f8fafc",
+                flexShrink: 0,
+              }}
+            >
+              <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap", flex: "1 1 260px", minWidth: 0 }}>
+                <DeferredSearchInput
+                  value={searchTerm}
+                  onChange={(e) => setSearchTerm(e.target.value)}
+                  showClearButton
+                  placeholder="Search client, job name or project code..."
+                  style={{
+                    flex: "1 1 210px",
+                    minWidth: "160px",
+                    padding: isMobile ? "9px 10px" : "7px 10px",
+                    borderRadius: "6px",
+                    border: "1px solid #cbd5e1",
+                    fontSize: "13px",
+                    background: "#ffffff",
+                  }}
+                />
+              </div>
 
-            <div style={{ display: "flex", alignItems: "center", gap: "12px", flexWrap: "wrap" }}>
-              <label style={{ display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "12px", color: "#475569", cursor: "pointer", whiteSpace: "nowrap" }}>
-                <input
-                  type="checkbox"
-                  checked={showZeroRemaining}
-                  onChange={(e) => setShowZeroRemaining(e.target.checked)}
-                  style={{ margin: 0 }}
-                />
-                <span>{`Show jobs with ${currencySymbol}0 remaining`}</span>
-              </label>
-              <label style={{ display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "12px", color: "#475569", cursor: "pointer", whiteSpace: "nowrap" }}>
-                <input
-                  type="checkbox"
-                  checked={showCompleted}
-                  onChange={(e) => setShowCompleted(e.target.checked)}
-                  style={{ margin: 0 }}
-                />
-                <span>Show completed jobs</span>
-              </label>
-              {pipelineExists && (
+              <div style={{ display: "flex", alignItems: "center", gap: "12px", flexWrap: "wrap" }}>
                 <label style={{ display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "12px", color: "#475569", cursor: "pointer", whiteSpace: "nowrap" }}>
                   <input
                     type="checkbox"
-                    checked={searchPipeline}
-                    onChange={(e) => setSearchPipeline(e.target.checked)}
+                    checked={showZeroRemaining}
+                    onChange={(e) => setShowZeroRemaining(e.target.checked)}
                     style={{ margin: 0 }}
                   />
-                  <span>Search pipeline</span>
+                  <span>{`Show jobs with ${currencySymbol}0 remaining`}</span>
                 </label>
-              )}
-              {isInvoice && normalizedItems.length === 1 && typeof onCreateNewJob === "function" && !embedded && (
-                <button
-                  type="button"
-                  disabled={saving}
-                  onClick={() => onCreateNewJob(normalizedItems[0])}
-                  style={{
-                    padding: "6px 11px",
-                    borderRadius: "6px",
-                    border: "1px solid #0047AB",
-                    background: "#ffffff",
-                    color: "#0047AB",
-                    fontSize: "12px",
-                    fontWeight: 700,
-                    cursor: "pointer",
-                  }}
-                >
-                  + Create new job
-                </button>
-              )}
+                <label style={{ display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "12px", color: "#475569", cursor: "pointer", whiteSpace: "nowrap" }}>
+                  <input
+                    type="checkbox"
+                    checked={showCompleted}
+                    onChange={(e) => setShowCompleted(e.target.checked)}
+                    style={{ margin: 0 }}
+                  />
+                  <span>Show completed jobs</span>
+                </label>
+                {pipelineExists && (
+                  <label style={{ display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "12px", color: "#475569", cursor: "pointer", whiteSpace: "nowrap" }}>
+                    <input
+                      type="checkbox"
+                      checked={searchPipeline}
+                      onChange={(e) => setSearchPipeline(e.target.checked)}
+                      style={{ margin: 0 }}
+                    />
+                    <span>Search pipeline</span>
+                  </label>
+                )}
+                {isInvoice && normalizedItems.length === 1 && typeof onCreateNewJob === "function" && !embedded && (
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={() => onCreateNewJob(normalizedItems[0])}
+                    style={{
+                      padding: "6px 11px",
+                      borderRadius: "6px",
+                      border: "1px solid #0047AB",
+                      background: "#ffffff",
+                      color: "#0047AB",
+                      fontSize: "12px",
+                      fontWeight: 700,
+                      cursor: "pointer",
+                    }}
+                  >
+                    + Create new job
+                  </button>
+                )}
+              </div>
             </div>
-          </div>
+          )}
 
-          <div style={{ flex: "1 1 auto", overflowY: "auto", scrollbarGutter: "stable", padding: isMobile ? "10px 12px 16px" : "0 0 8px", minHeight: 0 }}>
+          <div style={{ flex: "1 1 auto", overflowY: "auto", scrollbarGutter: "stable", padding: isMobilePortrait ? "10px 16px 20px" : isMobile ? "10px 12px 16px" : "0 0 8px", minHeight: 0 }}>
             {displayEntries.length === 0 ? (
               <div style={{ padding: "36px 20px", textAlign: "center", color: "#64748b", fontSize: "13px", display: "flex", flexDirection: "column", alignItems: "center", gap: "10px" }}>
                 <span>
@@ -2063,13 +2133,33 @@ export function JobAssignmentWorkspace({
                 )}
               </div>
             ) : isMobile && !isLandscapeWide ? (
-              /* Mobile portrait job cards — zero horizontal scroll, 44px touch targets */
+              /* Mobile portrait job cards — zero horizontal scroll, all 4 columns kept for direct costs */
               <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
                 {displayEntries.map(({ entry, key, isSeries, isPipeline, score, hasMatchingMonth, isRecurringMonthly, focusMonthLabel, openPeriodRows, revenueAmount, limitAmount, committedAmount, remainingAmount }) => {
                   const typeBadge = resolveJobTypeBadge(entry);
                   const isMatch = score >= matchBadgeThreshold;
                   const isExpanded = expandedKeys.has(key) || (isSeries && (Boolean(searchTerm.trim()) || hasMatchingMonth));
                   const slots = isSeries ? [] : (isInvoice ? (entry.invoices || []) : (entry.directExpenses || []));
+                  const placeholderSummary = (() => {
+                    if (isSeries || slots.length === 0) return "";
+                    let phTotal = 0;
+                    let phCount = 0;
+                    for (const s of slots) {
+                      const isReal = isInvoice ? isInvoiceSlotReal(s) : isExpenseSlotReal(s);
+                      if (!isReal) {
+                        phCount += 1;
+                        phTotal += parseMoney(s?.amount, thousandsSeparator) || 0;
+                      }
+                    }
+                    const baseLabel = `${slots.length} existing ${isInvoice ? (slots.length === 1 ? "invoice" : "invoices") : (slots.length === 1 ? "cost" : "costs")}`;
+                    if (phCount > 0 && phTotal > 0.005) {
+                      return `${baseLabel} (incl. ${formatDeepMoney(phTotal, 0, currencySymbol, thousandsSeparator)} placeholder)`;
+                    }
+                    if (phCount > 0) {
+                      return `${baseLabel} (incl. placeholder)`;
+                    }
+                    return baseLabel;
+                  })();
                   return (
                     <div
                       key={key}
@@ -2082,16 +2172,16 @@ export function JobAssignmentWorkspace({
                     >
                       <div
                         onClick={() => toggleExpand(key)}
-                        style={{ padding: "12px", display: "flex", flexDirection: "column", gap: "6px", cursor: "pointer" }}
+                        style={{ padding: "11px 12px 9px", display: "flex", flexDirection: "column", gap: "6px", cursor: "pointer" }}
                       >
                         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "8px" }}>
                           <div style={{ minWidth: 0, flex: 1 }}>
-                            <div style={{ fontSize: "12px", fontWeight: 700, color: "#475569" }}>{entry.client || "—"}</div>
+                            <div style={{ fontSize: "11.5px", fontWeight: 700, color: "#475569" }}>{entry.client || "—"}</div>
                             <div style={{ fontSize: "14px", fontWeight: 700, color: "#0f172a", marginTop: "1px" }}>
                               {entry.displayJobName || entry.jobName || entry.seriesName || "—"}
                             </div>
                           </div>
-                          <span style={{ fontSize: "12px", fontWeight: 700, color: "#64748b", paddingTop: "2px" }}>
+                          <span style={{ fontSize: "12px", fontWeight: 700, color: "#64748b", paddingTop: "2px", flexShrink: 0 }}>
                             {isExpanded ? "▾" : "▸"}
                           </span>
                         </div>
@@ -2118,67 +2208,80 @@ export function JobAssignmentWorkspace({
                           <span style={{ fontSize: "11px", color: "#64748b" }}>{formatJobDatesCompact(entry)}</span>
                         </div>
 
-                        <div style={{ display: "grid", gridTemplateColumns: isInvoice ? "repeat(3, 1fr)" : "repeat(4, 1fr)", gap: "6px", marginTop: "2px", fontSize: "11px" }}>
+                        <div
+                          style={{
+                            display: "grid",
+                            gridTemplateColumns: isInvoice ? "repeat(3, minmax(0, 1fr))" : "repeat(4, minmax(0, 1fr))",
+                            gap: isInvoice ? "8px" : "4px",
+                            marginTop: "2px",
+                          }}
+                        >
                           {!isInvoice && (
-                            <div>
-                              <div style={{ color: "#64748b" }}>Revenue</div>
-                              <div style={{ fontWeight: 700, color: "#0f172a", fontVariantNumeric: "tabular-nums" }}>
-                                {`${formatDeepMoney(revenueAmount, 0, currencySymbol, thousandsSeparator)}${isRecurringMonthly ? "/mo" : ""}`}
+                            <div style={{ minWidth: 0 }}>
+                              <div style={{ fontSize: "10px", color: "#64748b", whiteSpace: "nowrap" }}>Revenue</div>
+                              <div style={{ fontSize: "11.5px", fontWeight: 700, color: "#0f172a", fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap" }}>
+                                {formatDeepMoney(revenueAmount, 0, currencySymbol, thousandsSeparator)}
+                                {isRecurringMonthly && <span style={{ fontSize: "9.5px", fontWeight: 500, color: "#64748b" }}>/mo</span>}
                               </div>
                             </div>
                           )}
-                          <div>
-                            <div style={{ color: "#64748b" }}>{isInvoice ? "Revenue" : "Budget"}</div>
-                            <div style={{ fontWeight: 700, color: "#334155", fontVariantNumeric: "tabular-nums" }}>
-                              {`${formatDeepMoney(limitAmount, 0, currencySymbol, thousandsSeparator)}${isRecurringMonthly ? "/mo" : ""}`}
+                          <div style={{ minWidth: 0 }}>
+                            <div style={{ fontSize: isInvoice ? "11px" : "10px", color: "#64748b", whiteSpace: "nowrap" }}>{isInvoice ? "Revenue" : "Budget"}</div>
+                            <div style={{ fontSize: isInvoice ? "12.5px" : "11.5px", fontWeight: 700, color: "#334155", fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap" }}>
+                              {formatDeepMoney(limitAmount, 0, currencySymbol, thousandsSeparator)}
+                              {isRecurringMonthly && <span style={{ fontSize: "9.5px", fontWeight: 500, color: "#64748b" }}>/mo</span>}
                             </div>
                           </div>
-                          <div>
-                            <div style={{ color: "#64748b" }}>{isInvoice ? "Invoiced" : "Assigned"}</div>
-                            <div style={{ fontWeight: 700, color: "#475569", fontVariantNumeric: "tabular-nums" }}>{formatDeepMoney(committedAmount, 0, currencySymbol, thousandsSeparator)}</div>
+                          <div style={{ minWidth: 0 }}>
+                            <div style={{ fontSize: isInvoice ? "11px" : "10px", color: "#64748b", whiteSpace: "nowrap" }}>{isInvoice ? "Invoiced" : "Assigned"}</div>
+                            <div style={{ fontSize: isInvoice ? "12.5px" : "11.5px", fontWeight: 700, color: "#475569", fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap" }}>
+                              {formatDeepMoney(committedAmount, 0, currencySymbol, thousandsSeparator)}
+                            </div>
                             {isRecurringMonthly && focusMonthLabel && (
-                              <div style={{ fontSize: "9.5px", color: "#64748b" }}>{focusMonthLabel}</div>
+                              <div style={{ fontSize: "9.5px", color: "#64748b", whiteSpace: "nowrap" }}>{focusMonthLabel}</div>
                             )}
                           </div>
-                          <div>
-                            <div style={{ color: "#64748b" }}>{isInvoice ? "Remaining" : "Unassigned"}</div>
-                            <div style={{ fontWeight: 700, color: remainingAmount > 0.005 ? "#0047AB" : "#64748b", fontVariantNumeric: "tabular-nums" }}>{formatDeepMoney(remainingAmount, 0, currencySymbol, thousandsSeparator)}</div>
+                          <div style={{ minWidth: 0 }}>
+                            <div style={{ fontSize: isInvoice ? "11px" : "10px", color: "#64748b", whiteSpace: "nowrap" }}>{isInvoice ? "Remaining" : "Unassigned"}</div>
+                            <div style={{ fontSize: isInvoice ? "12.5px" : "11.5px", fontWeight: 700, color: remainingAmount > 0.005 ? "#0047AB" : "#64748b", fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap" }}>
+                              {formatDeepMoney(remainingAmount, 0, currencySymbol, thousandsSeparator)}
+                            </div>
                             {isRecurringMonthly && focusMonthLabel && (
-                              <div style={{ fontSize: "9.5px", color: "#64748b" }}>{focusMonthLabel}</div>
+                              <div style={{ fontSize: "9.5px", color: "#64748b", whiteSpace: "nowrap" }}>{focusMonthLabel}</div>
                             )}
                           </div>
                         </div>
 
-                        {!isSeries && slots.length > 0 && (
-                          <div style={{ display: "flex", gap: "4px", flexWrap: "wrap", marginTop: "2px" }}>
-                            {slots.slice(0, 2).map((s, idx) => {
-                              const chip = buildCompactSlotChip(itemType, s, currencySymbol, thousandsSeparator);
-                              return (
-                                <span key={idx} style={{ fontSize: "10.5px", padding: "2px 6px", borderRadius: "4px", background: chip.isPh ? "#faf5ff" : "#f1f5f9", color: chip.isPh ? "#7e22ce" : "#334155", border: chip.isPh ? "1px dashed #c084fc" : "1px solid #e2e8f0" }}>
-                                  {chip.label}
-                                </span>
-                              );
-                            })}
-                            {slots.length > 2 && <span style={{ fontSize: "10.5px", color: "#64748b", padding: "2px 4px" }}>{`+${slots.length - 2} more`}</span>}
+                        {!isSeries && !isExpanded && (
+                          <div
+                            style={{
+                              display: "flex",
+                              alignItems: "center",
+                              justifyContent: "space-between",
+                              gap: "8px",
+                              fontSize: "11.5px",
+                              color: "#475569",
+                              background: "#f8fafc",
+                              border: "1px solid #f1f5f9",
+                              borderRadius: "6px",
+                              padding: "5px 8px",
+                              marginTop: "2px",
+                            }}
+                          >
+                            <span style={{ minWidth: 0 }}>{placeholderSummary || "Job details"}</span>
+                            <span style={{ color: "#64748b", fontWeight: 700, flexShrink: 0 }}>▸</span>
                           </div>
                         )}
                       </div>
 
                       {isExpanded && (isSeries ? renderVariableSeriesExpanded(entry, key) : renderExpandedJobDrawer(entry, key))}
 
-                      <div style={{ display: "flex", gap: "8px", padding: "8px 12px 10px", borderTop: "1px solid #f1f5f9", background: "#ffffff" }}>
-                        <button
-                          type="button"
-                          onClick={() => openJobDetailHost(entry)}
-                          style={{ flex: "0 0 auto", minHeight: "44px", padding: "0 12px", borderRadius: "8px", border: "1px solid #cbd5e1", background: "#ffffff", color: "#334155", fontSize: "12.5px", fontWeight: 600, cursor: "pointer" }}
-                        >
-                          Open job
-                        </button>
+                      <div style={{ padding: "8px 12px 10px", borderTop: "1px solid #f1f5f9", background: "#ffffff" }}>
                         {isSeries ? (
                           <button
                             type="button"
                             onClick={() => toggleExpand(key)}
-                            style={{ flex: "1 1 auto", minHeight: "44px", borderRadius: "8px", border: "1px solid #6b21a8", background: "#f5f3ff", color: "#6b21a8", fontSize: "13px", fontWeight: 700, cursor: "pointer" }}
+                            style={{ width: "100%", minHeight: "40px", borderRadius: "8px", border: "1px solid #6b21a8", background: "#f5f3ff", color: "#6b21a8", fontSize: "13px", fontWeight: 700, cursor: "pointer" }}
                           >
                             {isExpanded ? "Hide months" : `Choose month (${(entry.varSeriesMonths || []).length})`}
                           </button>
@@ -2196,11 +2299,25 @@ export function JobAssignmentWorkspace({
                                   handlePickJob(entry);
                                 }
                               }}
-                              style={{ flex: "1 1 auto", minHeight: "44px", borderRadius: "8px", border: "none", background: normalizedItems.length === 0 ? "#94a3b8" : "#0047AB", color: "#ffffff", fontSize: "13px", fontWeight: 700, cursor: saving || normalizedItems.length === 0 ? "not-allowed" : "pointer", display: "inline-flex", alignItems: "center", justifyContent: "center", gap: "6px" }}
+                              style={{
+                                width: "100%",
+                                minHeight: "40px",
+                                borderRadius: "8px",
+                                border: normalizedItems.length === 0 ? "none" : "1.5px solid #0047AB",
+                                background: normalizedItems.length === 0 ? "#94a3b8" : isMatch ? "#0047AB" : "#ffffff",
+                                color: normalizedItems.length === 0 || isMatch ? "#ffffff" : "#0047AB",
+                                fontSize: "13px",
+                                fontWeight: 700,
+                                cursor: saving || normalizedItems.length === 0 ? "not-allowed" : "pointer",
+                                display: "inline-flex",
+                                alignItems: "center",
+                                justifyContent: "center",
+                                gap: "6px",
+                              }}
                             >
                               {isBtnSaving ? (
                                 <>
-                                  <Spinner size={12} color="#ffffff" />
+                                  <Spinner size={12} color={isMatch ? "#ffffff" : "#0047AB"} />
                                   <span>Saving...</span>
                                 </>
                               ) : isPipeline ? (
@@ -2215,6 +2332,44 @@ export function JobAssignmentWorkspace({
                     </div>
                   );
                 })}
+                {isInvoice && normalizedItems.length === 1 && typeof onCreateNewJob === "function" && (
+                  <div
+                    style={{
+                      marginTop: "2px",
+                      padding: "12px",
+                      borderRadius: "10px",
+                      border: "1px dashed #cbd5e1",
+                      background: "#f8fafc",
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      gap: "10px",
+                    }}
+                  >
+                    <span style={{ fontSize: "12px", color: "#475569", fontWeight: 500 }}>
+                      Can&apos;t find a matching job?
+                    </span>
+                    <button
+                      type="button"
+                      disabled={saving}
+                      onClick={() => onCreateNewJob(normalizedItems[0])}
+                      style={{
+                        minHeight: "36px",
+                        padding: "0 12px",
+                        borderRadius: "7px",
+                        border: "1px solid #0047AB",
+                        background: "#ffffff",
+                        color: "#0047AB",
+                        fontSize: "12px",
+                        fontWeight: 700,
+                        cursor: "pointer",
+                        whiteSpace: "nowrap",
+                      }}
+                    >
+                      + Create new job
+                    </button>
+                  </div>
+                )}
               </div>
             ) : (
               /* Desktop expandable table */
@@ -2334,6 +2489,10 @@ export function JobAssignmentWorkspace({
                                 </span>
                               ) : slots.length === 0 ? (
                                 <span style={{ fontSize: "11px", color: "#94a3b8" }}>None</span>
+                              ) : isExpanded ? (
+                                <span style={{ fontSize: "11px", color: "#64748b", fontWeight: 600 }}>
+                                  {`${slots.length} ${isInvoice ? (slots.length === 1 ? "invoice" : "invoices") : (slots.length === 1 ? "cost" : "costs")}`}
+                                </span>
                               ) : (
                                 <div style={{ display: "flex", gap: "4px", flexWrap: "wrap", maxWidth: "240px" }}>
                                   {slots.slice(0, 2).map((s, sIdx) => {
@@ -2667,6 +2826,102 @@ export function JobAssignmentWorkspace({
         />
       )}
 
+      {mobileFiltersOpen && isMobilePortrait && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Filter jobs"
+          onClick={() => setMobileFiltersOpen(false)}
+          style={{
+            position: "fixed",
+            inset: 0,
+            background: "rgba(15, 23, 42, 0.42)",
+            zIndex: 10075,
+            display: "flex",
+            alignItems: "flex-end",
+            justifyContent: "center",
+            fontFamily: "var(--font-pulse-sans)",
+          }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              width: "100%",
+              background: "#ffffff",
+              borderRadius: "14px 14px 0 0",
+              padding: "14px 16px calc(16px + env(safe-area-inset-bottom, 0px))",
+              boxShadow: "0 -12px 32px rgba(15, 23, 42, 0.22)",
+              display: "flex",
+              flexDirection: "column",
+              gap: "8px",
+            }}
+          >
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", paddingBottom: "6px", borderBottom: "1px solid #e2e8f0" }}>
+              <span style={{ fontSize: "14px", fontWeight: 700, color: "#0f172a" }}>Job filters</span>
+              <button
+                type="button"
+                aria-label="Close filters"
+                onClick={() => setMobileFiltersOpen(false)}
+                style={{ width: "30px", height: "30px", borderRadius: "6px", border: "1px solid #cbd5e1", background: "#ffffff", color: "#475569", fontSize: "14px", cursor: "pointer" }}
+              >
+                ✕
+              </button>
+            </div>
+            <label style={{ display: "flex", alignItems: "center", gap: "10px", minHeight: "44px", fontSize: "13.5px", fontWeight: 600, color: "#1e293b", cursor: "pointer" }}>
+              <input
+                type="checkbox"
+                checked={showZeroRemaining}
+                onChange={(e) => setShowZeroRemaining(e.target.checked)}
+                style={{ width: "18px", height: "18px", margin: 0 }}
+              />
+              <span>
+                {`Show jobs with ${currencySymbol}0 remaining${!showZeroRemaining && hiddenZeroRemainingCount > 0 ? ` (${hiddenZeroRemainingCount})` : ""}`}
+              </span>
+            </label>
+            <label style={{ display: "flex", alignItems: "center", gap: "10px", minHeight: "44px", fontSize: "13.5px", fontWeight: 600, color: "#1e293b", cursor: "pointer" }}>
+              <input
+                type="checkbox"
+                checked={showCompleted}
+                onChange={(e) => setShowCompleted(e.target.checked)}
+                style={{ width: "18px", height: "18px", margin: 0 }}
+              />
+              <span>Show completed jobs</span>
+            </label>
+            {pipelineExists && (
+              <label style={{ display: "flex", alignItems: "center", gap: "10px", minHeight: "44px", fontSize: "13.5px", fontWeight: 600, color: "#1e293b", cursor: "pointer" }}>
+                <input
+                  type="checkbox"
+                  checked={searchPipeline}
+                  onChange={(e) => setSearchPipeline(e.target.checked)}
+                  style={{ width: "18px", height: "18px", margin: 0 }}
+                />
+                <span>Search pipeline</span>
+              </label>
+            )}
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "10px", paddingTop: "6px", borderTop: "1px solid #e2e8f0" }}>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowZeroRemaining(false);
+                  setShowCompleted(false);
+                  setSearchPipeline(false);
+                }}
+                style={{ minHeight: "40px", padding: "0 14px", borderRadius: "7px", border: "1px solid #cbd5e1", background: "#ffffff", color: "#475569", fontSize: "13px", fontWeight: 600, cursor: "pointer" }}
+              >
+                Reset
+              </button>
+              <button
+                type="button"
+                onClick={() => setMobileFiltersOpen(false)}
+                style={{ minHeight: "40px", padding: "0 20px", borderRadius: "7px", border: "none", background: "#0047AB", color: "#ffffff", fontSize: "13px", fontWeight: 700, cursor: "pointer" }}
+              >
+                Apply
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Keep unused ref happy if needed for close callback */}
       {!embedded && onClose && null}
     </div>
@@ -2753,7 +3008,7 @@ export default function OptionAJobAssignModal({
             padding: isShortMobile
               ? "6px 14px"
               : isMobile
-                ? "calc(12px + env(safe-area-inset-top, 0px)) 14px 12px"
+                ? "calc(12px + env(safe-area-inset-top, 0px)) 16px 10px"
                 : "14px 20px",
             background: "#0047AB",
             color: "#ffffff",
@@ -2769,13 +3024,33 @@ export default function OptionAJobAssignModal({
             <h3 style={{ margin: 0, fontSize: isMobile ? "15px" : "16px", fontWeight: 700 }}>
               {`Assign ${itemList.length} ${itemList.length === 1 ? (isInvoice ? "invoice" : "bill") : isInvoice ? "invoices" : "bills"} to a job`}
             </h3>
-            <div style={{ fontSize: "12px", opacity: 0.9, marginTop: "2px" }}>
+            <div style={{ fontSize: "12px", opacity: 0.9, marginTop: "2px", wordBreak: "break-word" }}>
               {`Total net: ${formatDeepMoney(itemsNetTotal, 2, currencySymbol, thousandsSeparator)}`}
               {itemList.length === 1 && (() => {
                 const rawDate = isInvoice ? (itemList[0]?.sendDate || itemList[0]?.sentDate) : (itemList[0]?.recDate || itemList[0]?.txnDate);
                 const dFmt = formatPulseShortDate(rawDate);
                 const party = String(isInvoice ? (itemList[0]?.client || "") : (itemList[0]?.supplier || "")).trim();
-                const desc = String(itemList[0]?.displayDescription || itemList[0]?.description || itemList[0]?.lineSummary || "").trim();
+                const descA = String(itemList[0]?.displayDescription || itemList[0]?.description || "").trim();
+                const descB = String(itemList[0]?.secondaryDescription || itemList[0]?.lineSummary || "").trim();
+                let desc = descA || descB;
+                if (descA && descB && descA.toLowerCase() !== descB.toLowerCase()) {
+                  const nA = descA.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+                  const nB = descB.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+                  if (nB.includes(nA)) desc = descB;
+                  else if (nA.includes(nB)) desc = descA;
+                  else {
+                    const tA = nA.split(" ").filter(Boolean);
+                    const tB = nB.split(" ").filter(Boolean);
+                    const [sh, lg, lgStr] = tA.length <= tB.length ? [tA, tB, descB] : [tB, tA, descA];
+                    let matched = 0;
+                    let idx = 0;
+                    for (const tok of sh) {
+                      const f = lg.indexOf(tok, idx);
+                      if (f !== -1) { matched += 1; idx = f + 1; }
+                    }
+                    desc = sh.length >= 2 && matched / sh.length >= 0.8 ? lgStr : `${descA} · ${descB}`;
+                  }
+                }
                 return [dFmt, party, desc].filter(Boolean).map((p) => ` · ${p}`).join("");
               })()}
             </div>

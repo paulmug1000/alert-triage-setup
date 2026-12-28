@@ -1,14 +1,27 @@
-import React, { createContext, useContext, useState, useCallback, useMemo } from "react";
-import HelpDrawer from "../components/help/HelpDrawer";
-import {
-  getPortalVisibleCategories,
-  getPortalVisibleArticles,
-  getPortalContextualArticles,
-  getPortalContextLabel,
-  searchPortalHelp,
-} from "../config/portalHelpContent";
+import React, { createContext, useContext, useState, useEffect, useCallback, useMemo } from "react";
+import dynamic from "next/dynamic";
+
+const HelpDrawer = dynamic(() => import("../components/help/HelpDrawer"), { ssr: false });
 
 const PortalHelpContext = createContext(null);
+
+let _portalHelpContentMod = null;
+let _portalHelpContentPromise = null;
+function loadPortalHelpContent_() {
+  if (_portalHelpContentMod) return Promise.resolve(_portalHelpContentMod);
+  if (!_portalHelpContentPromise) {
+    _portalHelpContentPromise = import("../config/portalHelpContent")
+      .then((mod) => {
+        _portalHelpContentMod = mod;
+        return mod;
+      })
+      .catch((err) => {
+        _portalHelpContentPromise = null;
+        throw err;
+      });
+  }
+  return _portalHelpContentPromise;
+}
 
 export function PortalHelpProvider({
   activeView = "month",
@@ -18,13 +31,34 @@ export function PortalHelpProvider({
   children,
 }) {
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [hasOpenedOnce, setHasOpenedOnce] = useState(false);
+  const [helpMod, setHelpMod] = useState(() => _portalHelpContentMod);
   const [initialArticleId, setInitialArticleId] = useState("");
   const [initialQuery, setInitialQuery] = useState("");
 
+  useEffect(() => {
+    if (!drawerOpen || helpMod) return undefined;
+    let active = true;
+    loadPortalHelpContent_()
+      .then((mod) => {
+        if (active) setHelpMod(mod);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [drawerOpen, helpMod]);
+
   const openHelpDrawer = useCallback(({ articleId = "", query = "" } = {}) => {
+    setHasOpenedOnce(true);
     setInitialArticleId(articleId || "");
     setInitialQuery(query || "");
     setDrawerOpen(true);
+    if (!_portalHelpContentMod) {
+      loadPortalHelpContent_()
+        .then((mod) => setHelpMod(mod))
+        .catch(() => {});
+    }
   }, []);
 
   const closeHelpDrawer = useCallback(() => {
@@ -43,15 +77,27 @@ export function PortalHelpProvider({
     [onOpenHelpCentre, onSelectView]
   );
 
-  const categories = useMemo(() => getPortalVisibleCategories(capabilities), [capabilities]);
-  const articles = useMemo(() => getPortalVisibleArticles(capabilities), [capabilities]);
-  const contextualArticles = useMemo(
-    () => getPortalContextualArticles(activeView, capabilities),
-    [activeView, capabilities]
+  const categories = useMemo(
+    () => (helpMod ? helpMod.getPortalVisibleCategories(capabilities) : []),
+    [helpMod, capabilities]
   );
-  const contextLabel = useMemo(() => getPortalContextLabel(activeView), [activeView]);
+  const articles = useMemo(
+    () => (helpMod ? helpMod.getPortalVisibleArticles(capabilities) : []),
+    [helpMod, capabilities]
+  );
+  const contextualArticles = useMemo(
+    () => (helpMod ? helpMod.getPortalContextualArticles(activeView, capabilities) : []),
+    [helpMod, activeView, capabilities]
+  );
+  const contextLabel = useMemo(
+    () => (helpMod ? helpMod.getPortalContextLabel(activeView) : ""),
+    [helpMod, activeView]
+  );
 
-  const handleSearch = useCallback((q) => searchPortalHelp(q, capabilities), [capabilities]);
+  const handleSearch = useCallback(
+    (q) => (helpMod ? helpMod.searchPortalHelp(q, capabilities) : []),
+    [helpMod, capabilities]
+  );
 
   const value = useMemo(
     () => ({
@@ -67,23 +113,25 @@ export function PortalHelpProvider({
   return (
     <PortalHelpContext.Provider value={value}>
       {children}
-      <HelpDrawer
-        isOpen={drawerOpen}
-        onClose={closeHelpDrawer}
-        scope="portal"
-        contextLabel={contextLabel}
-        contextualArticles={contextualArticles}
-        categories={categories}
-        articles={articles}
-        settingsList={[]}
-        searchFn={handleSearch}
-        initialArticleId={initialArticleId}
-        initialQuery={initialQuery}
-        isAdmin={false}
-        onOpenFullCentre={(onOpenHelpCentre || onSelectView) ? openHelpCentre : null}
-        onJumpToSetting={undefined}
-        onNavigateView={onSelectView || null}
-      />
+      {(drawerOpen || hasOpenedOnce) && (
+        <HelpDrawer
+          isOpen={drawerOpen}
+          onClose={closeHelpDrawer}
+          scope="portal"
+          contextLabel={contextLabel}
+          contextualArticles={contextualArticles}
+          categories={categories}
+          articles={articles}
+          settingsList={[]}
+          searchFn={handleSearch}
+          initialArticleId={initialArticleId}
+          initialQuery={initialQuery}
+          isAdmin={false}
+          onOpenFullCentre={(onOpenHelpCentre || onSelectView) ? openHelpCentre : null}
+          onJumpToSetting={undefined}
+          onNavigateView={onSelectView || null}
+        />
+      )}
     </PortalHelpContext.Provider>
   );
 }

@@ -1,7 +1,8 @@
 import React, { useEffect, useMemo, useState } from "react";
 import Spinner from "../Spinner";
 import ExploreJobsModal from "../ExploreJobsModal";
-import PlaceInvoiceModal from "../PlaceInvoiceModal";
+import dynamic from "next/dynamic";
+const PlaceInvoiceModal = dynamic(() => import("../PlaceInvoiceModal"), { ssr: false });
 import InvoicesNewJobModal from "../InvoicesNewJobModal";
 import {
   buildLineNewJobDefaults,

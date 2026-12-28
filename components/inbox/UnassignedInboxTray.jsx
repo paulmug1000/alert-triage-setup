@@ -42,6 +42,44 @@ export default function UnassignedInboxTray({
   const nounPlural = domain === "invoices" ? "invoices" : domain === "passthrough" ? "pass-through costs" : "contractor bills";
   const nounSingle = domain === "invoices" ? "invoice" : "bill";
 
+  const suggestionsByItemId = useMemo(() => {
+    const map = new Map();
+    if (!Array.isArray(items) || items.length === 0 || collapsed) return map;
+    const matchDomain = domain === "invoices" ? "invoice" : "directCost";
+    for (const item of items) {
+      if (!item || !item.id) continue;
+      const topJobMatch =
+        domain === "contractors" && isPassThroughMode
+          ? null
+          : findTopOptionAJobMatch(matchDomain, item, jobsById, { thousandsSeparator });
+      const fuzzyContractor =
+        domain === "contractors" && activeContractorsSubMode === "monthly"
+          ? findTopMonthlyContractorMatch(
+              monthlyContractors,
+              item.supplier || "",
+              item.displayDescription || item.description || ""
+            )?.contractor || null
+          : null;
+      const billMonthYm = String(item.recDate || "").slice(0, 7);
+      const matchedMonth =
+        fuzzyContractor && billMonthYm
+          ? (availableContractorMonths || []).find((m) => m.periodYm === billMonthYm)
+          : null;
+      map.set(item.id, { topJobMatch, fuzzyContractor, matchedMonth });
+    }
+    return map;
+  }, [
+    items,
+    collapsed,
+    domain,
+    isPassThroughMode,
+    jobsById,
+    thousandsSeparator,
+    activeContractorsSubMode,
+    monthlyContractors,
+    availableContractorMonths,
+  ]);
+
   if (items.length === 0 && !forceVisibleWhenEmpty) {
     return null;
   }
@@ -294,22 +332,10 @@ export default function UnassignedInboxTray({
               const isSelected = selectedSet.has(item.id);
               const isCredit = Boolean(item.isCreditNote);
               const netAmt = Number(item.netAmount ?? item.amount) || 0;
-              const topJobMatch =
-                domain === "contractors" && isPassThroughMode
-                  ? null
-                  : findTopOptionAJobMatch(domain === "invoices" ? "invoice" : "directCost", item, jobsById, { thousandsSeparator });
-              const fuzzyContractor =
-                domain === "contractors" && activeContractorsSubMode === "monthly"
-                  ? findTopMonthlyContractorMatch(
-                      monthlyContractors,
-                      item.supplier || "",
-                      item.displayDescription || item.description || ""
-                    )?.contractor || null
-                  : null;
-              const billMonthYm = String(item.recDate || "").slice(0, 7);
-              const matchedMonth = fuzzyContractor && billMonthYm
-                ? (availableContractorMonths || []).find((m) => m.periodYm === billMonthYm)
-                : null;
+              const cachedSuggestion = suggestionsByItemId.get(item.id) || {};
+              const topJobMatch = cachedSuggestion.topJobMatch || null;
+              const fuzzyContractor = cachedSuggestion.fuzzyContractor || null;
+              const matchedMonth = cachedSuggestion.matchedMonth || null;
 
               return (
                 <div

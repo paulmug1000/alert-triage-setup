@@ -3,7 +3,7 @@
  * Universal Math Engine & Deep Dive Aggregation matching client-GAS-scripts/WebApp.html
  */
 
-import { isNoEndDateSentinel, NO_END_DATE_DISPLAY_LABEL } from "../utils/helpers.js";
+import { isNoEndDateSentinel, NO_END_DATE_DISPLAY_LABEL } from "../utils/noEndDateHelpers.js";
 import { resolveEffectiveTrancheDateYmd } from "../utils/paymentTranchesEngine.js";
 import { resolveOutgoingMonthlyCashAndVatVectors } from "../utils/outgoingsCashScheduleHelpers.js";
 

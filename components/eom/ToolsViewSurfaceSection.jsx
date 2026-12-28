@@ -1,5 +1,5 @@
 // Split surface component from components/ToolsView.jsx — verbatim extraction (no logic changes).
-import React from "react";
+import React, { useMemo } from "react";
 import BankReconDetailModal, { BankReconStatusBadge, formatReconDate, formatReconMoney, formatReconSignedMoney } from "../BankReconDetailModal";
 import DateInput from "../DateInput";
 import FormulaOverrideConfirmModal from "../FormulaOverrideConfirmModal";
@@ -272,6 +272,33 @@ export default function ToolsViewSurfaceSection({
   toolsFileStats,
   updateToolsFile,
 }) {
+  const eomActiveTasksByClient = useMemo(() => {
+    const map = new Map();
+    for (const t of eomAllTasks || []) {
+      if (!t || !t.active || !t.clientName) continue;
+      if (!map.has(t.clientName)) map.set(t.clientName, []);
+      map.get(t.clientName).push(t);
+    }
+    for (const list of map.values()) {
+      list.sort((a, b) => (a.sortOrder || 0) - (b.sortOrder || 0));
+    }
+    return map;
+  }, [eomAllTasks]);
+
+  const eomOverridesByClient = useMemo(() => {
+    const map = new Map();
+    for (const s of eomStatusOverrides || []) {
+      if (!s || !s.clientName) continue;
+      if (!map.has(s.clientName)) {
+        map.set(s.clientName, { statusByTaskId: {}, noteletByTaskId: {} });
+      }
+      const entry = map.get(s.clientName);
+      entry.statusByTaskId[s.taskId] = s.status;
+      entry.noteletByTaskId[s.taskId] = s.notelet;
+    }
+    return map;
+  }, [eomStatusOverrides]);
+
   return (
     <div className="pma-page-container" style={{ padding: "20px 32px 60px", width: "100%", maxWidth: "100%", margin: "0 auto", boxSizing: "border-box" }}>
       {eomEditingNotelet && (() => {
@@ -669,15 +696,12 @@ export default function ToolsViewSurfaceSection({
 
             <div style={{ marginTop: "32px" }}>
               {clientRows.map((c) => {
-                const cTasks = (eomAllTasks || []).filter(t => {
-                  if (t.clientName !== c.clientName || !t.active) return false;
-                  return true;
-                }).sort((a, b) => a.sortOrder - b.sortOrder);
+                const cTasks = eomActiveTasksByClient.get(c.clientName) || [];
                 if (cTasks.length === 0) return null;
 
-                const statusByTaskId = {};
-                const noteletByTaskId = {};
-                (eomStatusOverrides || []).forEach(s => { if (s.clientName === c.clientName) { statusByTaskId[s.taskId] = s.status; noteletByTaskId[s.taskId] = s.notelet; } });
+                const clientOv = eomOverridesByClient.get(c.clientName);
+                const statusByTaskId = clientOv?.statusByTaskId || {};
+                const noteletByTaskId = clientOv?.noteletByTaskId || {};
 
                 const statePill = (taskId, current, noteletText) => {
                   const options = [["pending", "Pending", "#f59e0b"], ["done", "Done", "#16a34a"], ["not_applicable", "N/A", "#999"]];

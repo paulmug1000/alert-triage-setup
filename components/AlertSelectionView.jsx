@@ -8,7 +8,6 @@ import RetainerSplitInvoiceModal from "./RetainerSplitInvoiceModal";
 import RetainerChangeSendDatesModal from "./RetainerChangeSendDatesModal";
 import NonAdminAlertListView from "./NonAdminAlertListView";
 import PmaJobModalHost from "./jobs/PmaJobModalHost";
-import OutgoingsDetailModal from "./OutgoingsDetailModal";
 import InvoiceDetailsModal from "./InvoiceDetailsModal";
 import ExpenseDetailsModal from "./ExpenseDetailsModal";
 import DeleteInvoiceFromPulseModal from "./DeleteInvoiceFromPulseModal";
@@ -1979,31 +1978,39 @@ export default function AlertSelectionView({
       const newResolved = new Set(resolvedNoActionFlags);
       const successfulAlerts = [];
 
-      for (const na of alerts) {
-        const alertPayload = { ...na, heading: na.flagName, detail: na.flagDetail, summary: { summary: na.flagDetail } };
-        const res = await fetch("/api/triage", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            action: "create_task",
-            alert: alertPayload,
-            taskNote: infoBulkTaskNote,
-            snoozedUntil,
-            sessionId,
-            isProactive: false,
-            isInfo: true,
-          }),
-        });
-        const data = await res.json();
-        if (data.success) {
-          successCount++;
-          successfulAlerts.push(na);
-          const alertId = na.fingerprintHash || `${na.flagType}-${na.flagDetail || ""}`;
-          newResolved.add(alertId);
-          if (na.fingerprintHash) newResolved.add(na.fingerprintHash);
-          if (na.id) newResolved.add(na.id);
-          if (na.flagDetail) newResolved.add(`${na.flagType}-${na.flagDetail}`);
-          newResolved.add(na.flagType);
+      for (let i = 0; i < alerts.length; i += 5) {
+        const chunk = alerts.slice(i, i + 5);
+        const chunkResults = await Promise.all(
+          chunk.map(async (na) => {
+            const alertPayload = { ...na, heading: na.flagName, detail: na.flagDetail, summary: { summary: na.flagDetail } };
+            const res = await fetch("/api/triage", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                action: "create_task",
+                alert: alertPayload,
+                taskNote: infoBulkTaskNote,
+                snoozedUntil,
+                sessionId,
+                isProactive: false,
+                isInfo: true,
+              }),
+            });
+            const data = await res.json();
+            return { na, data };
+          })
+        );
+        for (const { na, data } of chunkResults) {
+          if (data.success) {
+            successCount++;
+            successfulAlerts.push(na);
+            const alertId = na.fingerprintHash || `${na.flagType}-${na.flagDetail || ""}`;
+            newResolved.add(alertId);
+            if (na.fingerprintHash) newResolved.add(na.fingerprintHash);
+            if (na.id) newResolved.add(na.id);
+            if (na.flagDetail) newResolved.add(`${na.flagType}-${na.flagDetail}`);
+            newResolved.add(na.flagType);
+          }
         }
       }
 
@@ -2177,39 +2184,47 @@ export default function AlertSelectionView({
       const successfulRowIndexes = new Set();
       const successfulKeys = new Set();
       const removeIdsSet = new Set();
-      for (const alert of alerts) {
-        const res = await fetch("/api/triage", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            action: "create_task",
-            alert: alert,
-            taskNote: proactiveBulkTaskNote,
-            snoozedUntil,
-            sessionId,
-            isProactive: true,
-            proactiveAlertKey: alert.alertKey,
-          }),
-        });
-        const data = await res.json();
-        if (data.success) {
-          successCount++;
-          markProactiveAlertDismissed?.(alert, alert.rowIndex);
-          if (alert.rowIndex != null) {
-            successfulRowIndexes.add(String(alert.rowIndex));
-            removeIdsSet.add(String(alert.rowIndex));
+      for (let i = 0; i < alerts.length; i += 5) {
+        const chunk = alerts.slice(i, i + 5);
+        const chunkResults = await Promise.all(
+          chunk.map(async (alert) => {
+            const res = await fetch("/api/triage", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                action: "create_task",
+                alert: alert,
+                taskNote: proactiveBulkTaskNote,
+                snoozedUntil,
+                sessionId,
+                isProactive: true,
+                proactiveAlertKey: alert.alertKey,
+              }),
+            });
+            const data = await res.json();
+            return { alert, data };
+          })
+        );
+        for (const { alert, data } of chunkResults) {
+          if (data.success) {
+            successCount++;
+            markProactiveAlertDismissed?.(alert, alert.rowIndex);
+            if (alert.rowIndex != null) {
+              successfulRowIndexes.add(String(alert.rowIndex));
+              removeIdsSet.add(String(alert.rowIndex));
+            }
+            if (alert.alertKey) {
+              successfulKeys.add(alert.alertKey);
+              removeIdsSet.add(alert.alertKey);
+            }
+            if (alert.fingerprintHash) {
+              successfulKeys.add(alert.fingerprintHash);
+              removeIdsSet.add(alert.fingerprintHash);
+            }
+            const legKey = alert.legacyAlertKey || alert.metadata?.legacyAlertKey;
+            if (legKey) removeIdsSet.add(legKey);
+            if (data.fingerprintHash) removeIdsSet.add(data.fingerprintHash);
           }
-          if (alert.alertKey) {
-            successfulKeys.add(alert.alertKey);
-            removeIdsSet.add(alert.alertKey);
-          }
-          if (alert.fingerprintHash) {
-            successfulKeys.add(alert.fingerprintHash);
-            removeIdsSet.add(alert.fingerprintHash);
-          }
-          const legKey = alert.legacyAlertKey || alert.metadata?.legacyAlertKey;
-          if (legKey) removeIdsSet.add(legKey);
-          if (data.fingerprintHash) removeIdsSet.add(data.fingerprintHash);
         }
       }
 

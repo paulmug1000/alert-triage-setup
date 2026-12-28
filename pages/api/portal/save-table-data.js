@@ -159,6 +159,43 @@ export default async function handler(req, res) {
     }
 
     // Prepare batch update data with formula injection neutralization and strict cell range validation
+    const restrictedOutgoingsRowNums = new Set();
+    if (isSenior && canonicalSheetName === "Outgoings" && auth.clientId && Array.isArray(updates) && updates.length > 0) {
+      const targetRowSet = new Set();
+      for (const u of updates) {
+        const rawCoord = String(u?.range || "").trim();
+        const coordPart = rawCoord.includes("!") ? rawCoord.split("!").pop().trim() : rawCoord;
+        const m = coordPart.toUpperCase().match(/^([A-Z]{1,2})(\d{1,4})(?::([A-Z]{1,2})(\d{1,4}))?$/);
+        if (!m) continue;
+        const sRow = parseInt(m[2], 10);
+        const eRow = m[4] ? parseInt(m[4], 10) : sRow;
+        const lo = Math.max(2, Math.min(sRow, eRow));
+        const hi = Math.min(224, Math.max(sRow, eRow));
+        for (let r = lo; r <= hi; r++) targetRowSet.add(r);
+      }
+      if (targetRowSet.size > 0) {
+        const { getSupabaseAdmin } = await import("../../../services/supabaseClient.js");
+        const sbCoord = getSupabaseAdmin();
+        if (sbCoord) {
+          const { data: coordItems } = await sbCoord
+            .from("pulse_outgoing_items")
+            .select("id, section, name, sheet_row_num")
+            .eq("client_id", auth.clientId)
+            .in("sheet_row_num", Array.from(targetRowSet));
+          for (const it of coordItems || []) {
+            if (
+              it?.section === "dividend" ||
+              it?.section === "salary" ||
+              isRestrictedPayrollOrDividendCategory(it?.name)
+            ) {
+              const rn = Number(it?.sheet_row_num);
+              if (Number.isInteger(rn) && rn > 0) restrictedOutgoingsRowNums.add(rn);
+            }
+          }
+        }
+      }
+    }
+
     const data = [];
     const directCellWrites = [];
     for (const u of updates) {
@@ -235,25 +272,9 @@ export default async function handler(req, res) {
               error: "Forbidden: Senior users cannot modify salaries or dividends.",
             });
           }
-          if (auth.clientId) {
-            const { getSupabaseAdmin } = await import("../../../services/supabaseClient.js");
-            const sbCoord = getSupabaseAdmin();
-            if (sbCoord) {
-              const targetRowsList = [];
-              for (let r = minRow; r <= maxRow; r++) targetRowsList.push(r);
-              const { data: coordItems } = await sbCoord
-                .from("pulse_outgoing_items")
-                .select("id, section, name, sheet_row_num")
-                .eq("client_id", auth.clientId)
-                .in("sheet_row_num", targetRowsList);
-              if (
-                (coordItems || []).some(
-                  (it) =>
-                    it?.section === "dividend" ||
-                    it?.section === "salary" ||
-                    isRestrictedPayrollOrDividendCategory(it?.name)
-                )
-              ) {
+          if (restrictedOutgoingsRowNums.size > 0) {
+            for (let r = minRow; r <= maxRow; r++) {
+              if (restrictedOutgoingsRowNums.has(r)) {
                 return res.status(403).json({
                   success: false,
                   error: "Forbidden: Senior users cannot modify salaries or dividends.",

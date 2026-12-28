@@ -38,6 +38,60 @@ function formatPulseShortDate(val) {
 }
 
 /**
+ * Deduplicates primary and secondary item descriptions without truncating either string.
+ * Handles exact matches, substring containment, and ordered token subsequences (e.g.
+ * "Kirsty Noon Coaching (Final Invoice)" vs "Kirsty Noon Coaching (Final invoice for 10 session package)").
+ */
+export function deduplicateContextDescriptions(primaryRaw, secondaryRaw) {
+  const a = String(primaryRaw || "").trim();
+  const b = String(secondaryRaw || "").trim();
+  if (!a) return b;
+  if (!b) return a;
+  if (a.toLowerCase() === b.toLowerCase()) {
+    return a.length >= b.length ? a : b;
+  }
+
+  const norm = (s) =>
+    String(s || "")
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, " ")
+      .trim();
+  const normA = norm(a);
+  const normB = norm(b);
+  if (!normA) return b;
+  if (!normB) return a;
+  if (normA === normB) {
+    return a.length >= b.length ? a : b;
+  }
+  if (normB.includes(normA)) return b;
+  if (normA.includes(normB)) return a;
+
+  const tokensA = normA.split(" ").filter(Boolean);
+  const tokensB = normB.split(" ").filter(Boolean);
+  const [shorterTokens, longerTokens, longerStr] =
+    tokensA.length <= tokensB.length
+      ? [tokensA, tokensB, b]
+      : [tokensB, tokensA, a];
+
+  if (shorterTokens.length >= 2) {
+    let matchedInOrder = 0;
+    let searchIdx = 0;
+    for (const tok of shorterTokens) {
+      const found = longerTokens.indexOf(tok, searchIdx);
+      if (found !== -1) {
+        matchedInOrder += 1;
+        searchIdx = found + 1;
+      }
+    }
+    if (matchedInOrder / shorterTokens.length >= 0.8) {
+      return longerStr;
+    }
+  }
+
+  return `${a} · ${b}`;
+}
+
+/**
  * Compact amber top-bar button shown for Admins & Client Managers when unassigned items exist.
  */
 export function UnassignedAssignButton({
@@ -133,6 +187,7 @@ export default function UnassignedItemsModal({
   const isMobile = Boolean(mobileViewport);
   const isShortMobile = Boolean(mobileViewport && mobileViewport.height <= 540);
   const isWideMobile = Boolean(mobileViewport && (mobileViewport.width || 0) >= 600);
+  const isMobilePortrait = Boolean(isMobile && !isWideMobile);
   const bodyScrollRef = useRef(null);
 
   const isInvoice = domain === "invoices";
@@ -158,6 +213,10 @@ export default function UnassignedItemsModal({
   const [mismatchPrompt, setMismatchPrompt] = useState(null);
   const [replacePrompt, setReplacePrompt] = useState(null);
   const [inspectBillTarget, setInspectBillTarget] = useState(null);
+  const [mobileHeaderMenuOpen, setMobileHeaderMenuOpen] = useState(false);
+  const [mobileContractorFiltersOpen, setMobileContractorFiltersOpen] = useState(false);
+  const [contractorHideZeroRows, setContractorHideZeroRows] = useState(false);
+  const [contractorForceTableOnMobile, setContractorForceTableOnMobile] = useState(false);
 
   // Permanently ignored items state
   const [activeTab, setActiveTab] = useState("unassigned"); // "unassigned" | "ignored"
@@ -193,6 +252,10 @@ export default function UnassignedItemsModal({
       setMismatchPrompt(null);
       setReplacePrompt(null);
       setInspectBillTarget(null);
+      setMobileHeaderMenuOpen(false);
+      setMobileContractorFiltersOpen(false);
+      setContractorHideZeroRows(false);
+      setContractorForceTableOnMobile(false);
       setActiveTab("unassigned");
       setIgnoredSearch("");
       setIgnoreConfirmOpen(false);
@@ -260,14 +323,32 @@ export default function UnassignedItemsModal({
     });
   }, [isOpen, items, isLoading, isPlacing, replacePrompt, mismatchPrompt]);
 
+  useEffect(() => {
+    setMobileHeaderMenuOpen(false);
+    setMobileContractorFiltersOpen(false);
+  }, [mobileStep, contractorDestMode, activeTab]);
+
   const isBusySaving = Boolean(isPlacing || jobWorkspaceSaving);
   const hasChildModal = Boolean(
-    jobWorkspaceChildOpen || addModalOpen || mismatchPrompt || replacePrompt || ignoreConfirmOpen || inspectBillTarget
+    jobWorkspaceChildOpen ||
+      addModalOpen ||
+      mismatchPrompt ||
+      replacePrompt ||
+      ignoreConfirmOpen ||
+      inspectBillTarget ||
+      mobileHeaderMenuOpen ||
+      mobileContractorFiltersOpen
   );
   useModalEscape(Boolean(isOpen && !hasChildModal), () => !isBusySaving && !ignoreSubmitting && onClose?.(), {
     priority: MODAL_ESCAPE_PRIORITY.MODAL,
   });
   useModalEscape(Boolean(isOpen && ignoreConfirmOpen), () => !ignoreSubmitting && setIgnoreConfirmOpen(false), {
+    priority: MODAL_ESCAPE_PRIORITY.CONFIRM,
+  });
+  useModalEscape(Boolean(isOpen && mobileHeaderMenuOpen), () => setMobileHeaderMenuOpen(false), {
+    priority: MODAL_ESCAPE_PRIORITY.CONFIRM,
+  });
+  useModalEscape(Boolean(isOpen && mobileContractorFiltersOpen), () => setMobileContractorFiltersOpen(false), {
     priority: MODAL_ESCAPE_PRIORITY.CONFIRM,
   });
 
@@ -656,14 +737,14 @@ export default function UnassignedItemsModal({
       {/* Compact search & controls bar */}
       <div
         style={{
-          padding: isShortMobile ? "5px 12px" : forMobileStep ? "10px 12px" : "8px 16px",
+          padding: isShortMobile ? "5px 12px" : isMobilePortrait ? "8px 16px" : forMobileStep ? "10px 12px" : "8px 16px",
           background: "#ffffff",
           borderBottom: "1px solid #e2e8f0",
           display: "flex",
           alignItems: "center",
           justifyContent: "space-between",
           gap: "8px",
-          flexWrap: "wrap",
+          flexWrap: isMobilePortrait ? "nowrap" : "wrap",
           flexShrink: 0,
         }}
       >
@@ -673,51 +754,55 @@ export default function UnassignedItemsModal({
           showClearButton
           placeholder={isInvoice ? "Search client, invoice number or description..." : "Search supplier, reference or description..."}
           style={{
-            flex: "1 1 220px",
+            flex: isMobilePortrait ? "1 1 0%" : "1 1 220px",
+            minWidth: 0,
             maxWidth: forMobileStep ? "100%" : "360px",
-            padding: forMobileStep ? "9px 10px" : "6px 10px",
+            padding: forMobileStep ? "8px 10px" : "6px 10px",
             borderRadius: "6px",
             border: "1px solid #cbd5e1",
             fontSize: "12.5px",
             background: "#ffffff",
           }}
         />
-        <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-          <button
-            type="button"
-            onClick={handleToggleAll}
-            style={{
-              padding: forMobileStep ? "7px 11px" : "5px 10px",
-              borderRadius: "6px",
-              border: "1px solid #cbd5e1",
-              background: "#f8fafc",
-              color: "#334155",
-              fontSize: "12px",
-              fontWeight: 600,
-              cursor: "pointer",
-            }}
-          >
-            {allFilteredSelected ? "Clear selection" : "Select all"}
-          </button>
-          {!forMobileStep && (
+        {(!isMobilePortrait || filteredItems.length > 1) && (
+          <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap", flexShrink: 0 }}>
             <button
               type="button"
-              onClick={() => setInboxCollapsed((v) => !v)}
+              onClick={handleToggleAll}
               style={{
-                padding: "5px 10px",
+                padding: forMobileStep ? "7px 10px" : "5px 10px",
                 borderRadius: "6px",
                 border: "1px solid #cbd5e1",
-                background: "#ffffff",
-                color: "#0047AB",
+                background: "#f8fafc",
+                color: "#334155",
                 fontSize: "12px",
                 fontWeight: 600,
                 cursor: "pointer",
+                whiteSpace: "nowrap",
               }}
             >
-              {inboxCollapsed ? "Show list" : "Hide list"}
+              {allFilteredSelected ? "Clear all" : "Select all"}
             </button>
-          )}
-        </div>
+            {!forMobileStep && (
+              <button
+                type="button"
+                onClick={() => setInboxCollapsed((v) => !v)}
+                style={{
+                  padding: "5px 10px",
+                  borderRadius: "6px",
+                  border: "1px solid #cbd5e1",
+                  background: "#ffffff",
+                  color: "#0047AB",
+                  fontSize: "12px",
+                  fontWeight: 600,
+                  cursor: "pointer",
+                }}
+              >
+                {inboxCollapsed ? "Show list" : "Hide list"}
+              </button>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Cards grid */}
@@ -726,7 +811,7 @@ export default function UnassignedItemsModal({
           style={{
             flex: "1 1 auto",
             overflowY: "auto",
-            padding: forMobileStep ? "10px 12px 18px" : "7px 16px",
+            padding: isMobilePortrait ? "10px 16px 20px" : forMobileStep ? "10px 12px 18px" : "7px 16px",
             minHeight: 0,
           }}
         >
@@ -754,13 +839,30 @@ export default function UnassignedItemsModal({
                 const refLine = isInvoice
                   ? [it.displayRef || it.invoiceNo, it.reference].filter(Boolean).join(" · ")
                   : [it.reference].filter(Boolean).join(" · ");
-                const descLine = String(it.displayDescription || it.description || it.lineSummary || "").trim();
+                const rawDescLine = String(it.displayDescription || it.description || it.lineSummary || "").trim();
+                const descLine = rawDescLine
+                  ? deduplicateContextDescriptions(
+                      !isInvoice ? String(it.reference || "").trim() : "",
+                      rawDescLine
+                    )
+                  : "";
+                const showDescLine = Boolean(
+                  descLine && (isInvoice || descLine.toLowerCase() !== String(it.reference || "").trim().toLowerCase())
+                );
                 const isCredit = Boolean(it.isCreditNote || netVal < -0.005);
+                const openCardForAssign = () => {
+                  setPendingPreselectedJob(null);
+                  setSelectedKeys(new Set([it.id]));
+                  if (isContractors) {
+                    setContractorDestMode(jobMatch && !contractorMatch ? "job" : "monthly");
+                  }
+                  setMobileStep("destination");
+                };
 
                 return (
                   <div
                     key={it.id}
-                    onClick={() => toggleItem(it.id)}
+                    onClick={() => (isMobilePortrait ? openCardForAssign() : toggleItem(it.id))}
                     style={{
                       background: isSelected ? "#eff6ff" : "#ffffff",
                       border: isSelected ? "2px solid #0047AB" : "1px solid #e2e8f0",
@@ -775,12 +877,15 @@ export default function UnassignedItemsModal({
                   >
                     <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "8px" }}>
                       <div style={{ display: "flex", alignItems: "flex-start", gap: "7px", minWidth: 0, flex: 1 }}>
-                        <input
-                          type="checkbox"
-                          checked={isSelected}
-                          onChange={() => {}}
-                          style={{ marginTop: "3px", flexShrink: 0, pointerEvents: "none" }}
-                        />
+                        {(!isMobilePortrait || items.length > 1) && (
+                          <input
+                            type="checkbox"
+                            checked={isSelected}
+                            onClick={isMobilePortrait ? (e) => { e.stopPropagation(); toggleItem(it.id); } : undefined}
+                            onChange={() => {}}
+                            style={{ marginTop: "3px", flexShrink: 0, pointerEvents: isMobilePortrait ? "auto" : "none" }}
+                          />
+                        )}
                         <div style={{ minWidth: 0 }}>
                           <div style={{ fontSize: "12.5px", fontWeight: 700, color: "#0f172a", display: "flex", alignItems: "center", gap: "5px", flexWrap: "wrap" }}>
                             <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: forMobileStep ? "normal" : "nowrap" }}>{party}</span>
@@ -800,7 +905,7 @@ export default function UnassignedItemsModal({
                         <div style={{ fontSize: "13px", fontWeight: 800, color: isCredit ? "#b91c1c" : "#0f172a", fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap" }}>
                           {formatDeepMoney(netVal, 2, currencySymbol, thousandsSeparator)}
                         </div>
-                        {typeof onOpenItemDetails === "function" && (
+                        {typeof onOpenItemDetails === "function" && !isMobilePortrait && (
                           <button
                             type="button"
                             onClick={(e) => {
@@ -815,14 +920,14 @@ export default function UnassignedItemsModal({
                       </div>
                     </div>
 
-                    {descLine && (
+                    {showDescLine && (
                       <div
                         style={{
                           fontSize: "11px",
                           color: "#475569",
-                          lineHeight: 1.25,
+                          lineHeight: 1.3,
                           ...(forMobileStep
-                            ? { maxHeight: "36px", overflow: "hidden" }
+                            ? { wordBreak: "break-word" }
                             : { whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }),
                         }}
                       >
@@ -888,32 +993,63 @@ export default function UnassignedItemsModal({
 
                     {/* Mobile card explicit actions */}
                     {forMobileStep && (
-                      <div style={{ display: "flex", gap: "6px", flexWrap: "wrap", paddingTop: "6px", borderTop: "1px solid #f1f5f9" }} onClick={(e) => e.stopPropagation()}>
-                        {isContractors && (
+                      isMobilePortrait ? (
+                        <div
+                          style={{
+                            display: "flex",
+                            justifyContent: typeof onOpenItemDetails === "function" ? "space-between" : "flex-end",
+                            alignItems: "center",
+                            gap: "8px",
+                            paddingTop: "6px",
+                            borderTop: "1px solid #f1f5f9",
+                          }}
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          {typeof onOpenItemDetails === "function" && (
+                            <button
+                              type="button"
+                              onClick={() => onOpenItemDetails(it)}
+                              style={{ background: "none", border: "none", padding: "6px 2px", color: "#475569", fontSize: "12px", fontWeight: 600, cursor: "pointer", textDecoration: "underline" }}
+                            >
+                              Details
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={openCardForAssign}
+                            style={{ minHeight: "36px", padding: "0 14px", borderRadius: "7px", border: "1px solid #0047AB", background: "#eff6ff", color: "#0047AB", fontSize: "12px", fontWeight: 700, cursor: "pointer" }}
+                          >
+                            Assign →
+                          </button>
+                        </div>
+                      ) : (
+                        <div style={{ display: "flex", gap: "6px", flexWrap: "wrap", paddingTop: "6px", borderTop: "1px solid #f1f5f9" }} onClick={(e) => e.stopPropagation()}>
+                          {isContractors && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSelectedKeys(new Set([it.id]));
+                                setContractorDestMode("monthly");
+                                setMobileStep("destination");
+                              }}
+                              style={{ flex: "1 1 140px", minHeight: "44px", borderRadius: "8px", border: "1px solid #0047AB", background: "#eff6ff", color: "#0047AB", fontSize: "12px", fontWeight: 700, cursor: "pointer" }}
+                            >
+                              Assign to monthly contractor
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() => {
                               setSelectedKeys(new Set([it.id]));
-                              setContractorDestMode("monthly");
+                              if (isContractors) setContractorDestMode("job");
                               setMobileStep("destination");
                             }}
-                            style={{ flex: "1 1 140px", minHeight: "44px", borderRadius: "8px", border: "1px solid #0047AB", background: "#eff6ff", color: "#0047AB", fontSize: "12px", fontWeight: 700, cursor: "pointer" }}
+                            style={{ flex: "1 1 120px", minHeight: "44px", borderRadius: "8px", border: "1px solid #cbd5e1", background: "#ffffff", color: "#0f172a", fontSize: "12px", fontWeight: 700, cursor: "pointer" }}
                           >
-                            Assign to monthly contractor
+                            Assign to a job
                           </button>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setSelectedKeys(new Set([it.id]));
-                            if (isContractors) setContractorDestMode("job");
-                            setMobileStep("destination");
-                          }}
-                          style={{ flex: "1 1 120px", minHeight: "44px", borderRadius: "8px", border: "1px solid #cbd5e1", background: "#ffffff", color: "#0f172a", fontSize: "12px", fontWeight: 700, cursor: "pointer" }}
-                        >
-                          Assign to a job
-                        </button>
-                      </div>
+                        </div>
+                      )
                     )}
                   </div>
                 );
@@ -938,25 +1074,158 @@ export default function UnassignedItemsModal({
       ? String(primarySelected.displayDescription || primarySelected.description || primarySelected.lineSummary || "").trim()
       : "";
     const fallbackLinesDesc = primarySelected && Array.isArray(primarySelected.lineItems)
-      ? primarySelected.lineItems
-          .map((li) => String(li?.description ?? li?.d ?? "").trim())
-          .filter(Boolean)
-          .slice(0, 3)
-          .join(" · ")
+      ? (() => {
+          const seen = new Set();
+          const out = [];
+          for (const li of primarySelected.lineItems) {
+            const d = String(li?.description ?? li?.d ?? "").trim();
+            if (!d) continue;
+            const k = d.toLowerCase();
+            if (seen.has(k)) continue;
+            seen.add(k);
+            out.push(d);
+            if (out.length >= 3) break;
+          }
+          return out.join(" · ");
+        })()
       : "";
     const rawSecondaryDesc = primarySelected
       ? String(primarySelected.secondaryDescription || primarySelected.lineSummary || fallbackLinesDesc || "").trim()
       : "";
-    const secondaryDesc =
-      rawSecondaryDesc && rawSecondaryDesc.toLowerCase() !== primaryDesc.toLowerCase()
-        ? rawSecondaryDesc
-        : "";
     const shownNonInvoiceRef = !isInvoice ? String(primarySelected?.reference || "").trim() : "";
     const effectivePrimaryDesc =
       primaryDesc && (!shownNonInvoiceRef || primaryDesc.toLowerCase() !== shownNonInvoiceRef.toLowerCase())
         ? primaryDesc
         : "";
-    const contextDescText = [effectivePrimaryDesc, secondaryDesc].filter(Boolean).join(" · ");
+    const contextDescText = deduplicateContextDescriptions(effectivePrimaryDesc, rawSecondaryDesc);
+
+    if (isMobilePortrait) {
+      return (
+        <div
+          style={{
+            padding: "8px 16px",
+            background: selectedItems.length > 0 ? "#eff6ff" : "#f1f5f9",
+            borderBottom: "1px solid #bfdbfe",
+            display: "flex",
+            flexDirection: "column",
+            gap: "5px",
+            flexShrink: 0,
+          }}
+        >
+          {selectedItems.length === 0 ? (
+            <span style={{ fontSize: "12.5px", color: "#475569", fontWeight: 600 }}>
+              {`Select ${isInvoice ? "an invoice" : domain === "passthrough" ? "a pass-through cost" : "a bill"} above to assign.`}
+            </span>
+          ) : selectedItems.length === 1 && primarySelected ? (
+            <>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: "8px", minWidth: 0 }}>
+                <div style={{ minWidth: 0, flex: 1, display: "flex", alignItems: "baseline", gap: "6px", flexWrap: "wrap" }}>
+                  <span style={{ fontSize: "13px", fontWeight: 700, color: "#0f172a" }}>{primaryParty}</span>
+                  {(primarySelected.displayRef || primarySelected.invoiceNo || primarySelected.reference) && (
+                    <span style={{ fontSize: "12px", color: "#334155", fontWeight: 600 }}>
+                      {isInvoice
+                        ? `#${String(primarySelected.displayRef || primarySelected.invoiceNo).replace(/^#/, "")}`
+                        : primarySelected.reference}
+                    </span>
+                  )}
+                </div>
+                <span style={{ fontSize: "13.5px", fontWeight: 800, color: "#0047AB", fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap", flexShrink: 0 }}>
+                  {formatDeepMoney(selectedTotalNet, 2, currencySymbol, thousandsSeparator)}
+                </span>
+              </div>
+
+              <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap", fontSize: "11.5px", color: "#475569" }}>
+                {primaryDateFmt && <span>{`${isInvoice ? "Sent" : "Rec"} ${primaryDateFmt}`}</span>}
+                {dueFmt && <span>{`Due ${dueFmt}`}</span>}
+                {paidFmt && <span style={{ color: "#166534", fontWeight: 600 }}>{`Paid ${paidFmt}`}</span>}
+                {primarySelected.status && (
+                  <span style={{ fontSize: "10.5px", fontWeight: 700, padding: "1px 6px", borderRadius: "999px", background: "#ffffff", color: "#1e3a8a", border: "1px solid #bfdbfe" }}>
+                    {primarySelected.status}
+                  </span>
+                )}
+                {typeof onOpenItemDetails === "function" && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenItemDetails(primarySelected)}
+                    style={{ marginLeft: "auto", background: "none", border: "none", padding: 0, color: "#0047AB", fontSize: "11.5px", fontWeight: 700, cursor: "pointer", textDecoration: "underline" }}
+                  >
+                    Details
+                  </button>
+                )}
+              </div>
+
+              {contextDescText && (
+                <div
+                  data-testid="unassigned-selected-description"
+                  title={contextDescText}
+                  style={{
+                    fontSize: "12px",
+                    color: "#1e3a8a",
+                    fontWeight: 500,
+                    lineHeight: 1.35,
+                    wordBreak: "break-word",
+                  }}
+                >
+                  {contextDescText}
+                </div>
+              )}
+            </>
+          ) : (
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px" }}>
+              <span style={{ fontSize: "12px", fontWeight: 700, padding: "2px 8px", borderRadius: "999px", background: "#0047AB", color: "#ffffff" }}>
+                {`${selectedItems.length} selected`}
+              </span>
+              <span style={{ fontSize: "13px", fontWeight: 800, color: "#0f172a", fontVariantNumeric: "tabular-nums" }}>
+                {`Total: ${formatDeepMoney(selectedTotalNet, 2, currencySymbol, thousandsSeparator)}`}
+              </span>
+            </div>
+          )}
+
+          {isContractors && (
+            <div style={{ display: "flex", width: "100%", background: "#dbeafe", borderRadius: "7px", padding: "2px", gap: "2px", marginTop: "2px", boxSizing: "border-box" }}>
+              <button
+                type="button"
+                onClick={() => setContractorDestMode("monthly")}
+                style={{
+                  flex: "1 1 0%",
+                  minHeight: "34px",
+                  padding: "4px 8px",
+                  borderRadius: "5px",
+                  border: "none",
+                  background: contractorDestMode === "monthly" ? "#0047AB" : "transparent",
+                  color: contractorDestMode === "monthly" ? "#ffffff" : "#1e3a8a",
+                  fontSize: "12px",
+                  fontWeight: 700,
+                  cursor: "pointer",
+                  whiteSpace: "nowrap",
+                }}
+              >
+                Monthly
+              </button>
+              <button
+                type="button"
+                onClick={() => setContractorDestMode("job")}
+                style={{
+                  flex: "1 1 0%",
+                  minHeight: "34px",
+                  padding: "4px 8px",
+                  borderRadius: "5px",
+                  border: "none",
+                  background: contractorDestMode === "job" ? "#0047AB" : "transparent",
+                  color: contractorDestMode === "job" ? "#ffffff" : "#1e3a8a",
+                  fontSize: "12px",
+                  fontWeight: 700,
+                  cursor: "pointer",
+                  whiteSpace: "nowrap",
+                }}
+              >
+                Job-based
+              </button>
+            </div>
+          )}
+        </div>
+      );
+    }
 
     return (
       <div
@@ -1030,9 +1299,6 @@ export default function UnassignedItemsModal({
                 fontWeight: 500,
                 lineHeight: 1.35,
                 wordBreak: "break-word",
-                ...(isShortMobile
-                  ? { whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }
-                  : {}),
               }}
             >
               {contextDescText}
@@ -1040,203 +1306,181 @@ export default function UnassignedItemsModal({
           )}
         </div>
 
-        <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-          {isContractors && (
-            <div style={{ display: "inline-flex", background: "#dbeafe", borderRadius: "7px", padding: "2px", gap: "2px" }}>
+        {!isMobilePortrait && (
+          <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+            {isContractors && (
+              <div style={{ display: "inline-flex", background: "#dbeafe", borderRadius: "7px", padding: "2px", gap: "2px" }}>
+                <button
+                  type="button"
+                  onClick={() => setContractorDestMode("monthly")}
+                  style={{
+                    padding: isMobile ? "7px 10px" : "4px 10px",
+                    borderRadius: "5px",
+                    border: "none",
+                    background: contractorDestMode === "monthly" ? "#0047AB" : "transparent",
+                    color: contractorDestMode === "monthly" ? "#ffffff" : "#1e3a8a",
+                    fontSize: "11.5px",
+                    fontWeight: 700,
+                    cursor: "pointer",
+                    whiteSpace: "nowrap",
+                  }}
+                >
+                  Assign to monthly contractor
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setContractorDestMode("job")}
+                  style={{
+                    padding: isMobile ? "7px 10px" : "4px 10px",
+                    borderRadius: "5px",
+                    border: "none",
+                    background: contractorDestMode === "job" ? "#0047AB" : "transparent",
+                    color: contractorDestMode === "job" ? "#ffffff" : "#1e3a8a",
+                    fontSize: "11.5px",
+                    fontWeight: 700,
+                    cursor: "pointer",
+                    whiteSpace: "nowrap",
+                  }}
+                >
+                  Assign to a job
+                </button>
+              </div>
+            )}
+
+            {isInvoice && selectedItems.length === 1 && typeof onCreateNewJob === "function" && (
               <button
                 type="button"
-                onClick={() => setContractorDestMode("monthly")}
+                onClick={() => onCreateNewJob(selectedItems[0])}
                 style={{
-                  padding: isMobile ? "7px 10px" : "4px 10px",
-                  borderRadius: "5px",
-                  border: "none",
-                  background: contractorDestMode === "monthly" ? "#0047AB" : "transparent",
-                  color: contractorDestMode === "monthly" ? "#ffffff" : "#1e3a8a",
+                  padding: "5px 10px",
+                  borderRadius: "6px",
+                  border: "1px solid #0047AB",
+                  background: "#ffffff",
+                  color: "#0047AB",
+                  fontSize: "12px",
+                  fontWeight: 700,
+                  cursor: "pointer",
+                  whiteSpace: "nowrap",
+                }}
+              >
+                + Create new job
+              </button>
+            )}
+
+            {selectedItems.length > 0 && (
+              <button
+                type="button"
+                data-testid="unassigned-permanently-ignore-btn"
+                onClick={() => {
+                  setIgnoreError("");
+                  setIgnoreReasonInput("");
+                  setIgnoreConfirmOpen(true);
+                }}
+                style={{
+                  padding: "5px 10px",
+                  borderRadius: "6px",
+                  border: "1px solid #fecaca",
+                  background: "#fef2f2",
+                  color: "#b91c1c",
                   fontSize: "11.5px",
                   fontWeight: 700,
                   cursor: "pointer",
                   whiteSpace: "nowrap",
                 }}
               >
-                Assign to monthly contractor
+                {selectedItems.length > 1 ? `Permanently ignore (${selectedItems.length})` : "Permanently ignore"}
               </button>
+            )}
+
+            {selectedItems.length > 0 && !isMobile && (
               <button
                 type="button"
-                onClick={() => setContractorDestMode("job")}
+                onClick={() => {
+                  setSelectedKeys(new Set());
+                  setPendingPreselectedJob(null);
+                }}
                 style={{
-                  padding: isMobile ? "7px 10px" : "4px 10px",
-                  borderRadius: "5px",
-                  border: "none",
-                  background: contractorDestMode === "job" ? "#0047AB" : "transparent",
-                  color: contractorDestMode === "job" ? "#ffffff" : "#1e3a8a",
+                  padding: "5px 9px",
+                  borderRadius: "6px",
+                  border: "1px solid #cbd5e1",
+                  background: "#ffffff",
+                  color: "#475569",
                   fontSize: "11.5px",
-                  fontWeight: 700,
+                  fontWeight: 600,
                   cursor: "pointer",
-                  whiteSpace: "nowrap",
                 }}
               >
-                Assign to a job
+                Clear selection
               </button>
-            </div>
-          )}
-
-          {isInvoice && selectedItems.length === 1 && typeof onCreateNewJob === "function" && (
-            <button
-              type="button"
-              onClick={() => onCreateNewJob(selectedItems[0])}
-              style={{
-                padding: "5px 10px",
-                borderRadius: "6px",
-                border: "1px solid #0047AB",
-                background: "#ffffff",
-                color: "#0047AB",
-                fontSize: "12px",
-                fontWeight: 700,
-                cursor: "pointer",
-                whiteSpace: "nowrap",
-              }}
-            >
-              + Create new job
-            </button>
-          )}
-
-          {selectedItems.length > 0 && (
-            <button
-              type="button"
-              data-testid="unassigned-permanently-ignore-btn"
-              onClick={() => {
-                setIgnoreError("");
-                setIgnoreReasonInput("");
-                setIgnoreConfirmOpen(true);
-              }}
-              style={{
-                padding: "5px 10px",
-                borderRadius: "6px",
-                border: "1px solid #fecaca",
-                background: "#fef2f2",
-                color: "#b91c1c",
-                fontSize: "11.5px",
-                fontWeight: 700,
-                cursor: "pointer",
-                whiteSpace: "nowrap",
-              }}
-            >
-              {selectedItems.length > 1 ? `Permanently ignore (${selectedItems.length})` : "Permanently ignore"}
-            </button>
-          )}
-
-          {selectedItems.length > 0 && !isMobile && (
-            <button
-              type="button"
-              onClick={() => {
-                setSelectedKeys(new Set());
-                setPendingPreselectedJob(null);
-              }}
-              style={{
-                padding: "5px 9px",
-                borderRadius: "6px",
-                border: "1px solid #cbd5e1",
-                background: "#ffffff",
-                color: "#475569",
-                fontSize: "11.5px",
-                fontWeight: 600,
-                cursor: "pointer",
-              }}
-            >
-              Clear selection
-            </button>
-          )}
-        </div>
+            )}
+          </div>
+        )}
       </div>
     );
   };
 
-  const renderMonthlyContractorsWorkspace = () => (
+  const renderMonthlyContractorsWorkspace = () => {
+    const mobileContractorFilterCount =
+      (contractorHideZeroRows ? 1 : 0) + (contractorForceTableOnMobile ? 1 : 0);
+
+    return (
     <div style={{ display: "flex", flexDirection: "column", flex: "1 1 auto", minHeight: 0, overflow: "hidden", background: "#ffffff" }}>
       {/* Month selector & grid toggle bar */}
-      <div
-        style={{
-          padding: isShortMobile ? "5px 12px" : isMobile ? "10px 12px" : "9px 16px",
-          background: "#f8fafc",
-          borderBottom: "1px solid #e2e8f0",
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "space-between",
-          flexWrap: "wrap",
-          gap: "8px",
-          flexShrink: 0,
-        }}
-      >
-        <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap", flex: "1 1 220px" }}>
+      {isMobilePortrait ? (
+        <div
+          style={{
+            padding: "8px 16px",
+            background: "#f8fafc",
+            borderBottom: "1px solid #e2e8f0",
+            display: "flex",
+            alignItems: "center",
+            gap: "6px",
+            flexWrap: "nowrap",
+            flexShrink: 0,
+          }}
+        >
           <DeferredSearchInput
             value={contractorSearch}
             onChange={(e) => setContractorSearch(e.target.value)}
             showClearButton
-            placeholder="Search monthly contractors..."
+            placeholder="Search contractors..."
             style={{
-              flex: "1 1 180px",
-              maxWidth: "280px",
-              padding: isMobile ? "8px 10px" : "5px 9px",
+              flex: "1 1 0%",
+              minWidth: 0,
+              padding: "8px 10px",
               borderRadius: "6px",
               border: "1px solid #cbd5e1",
               fontSize: "12.5px",
               background: "#ffffff",
             }}
           />
-        </div>
-
-        <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-          {!showMonthlyCostsGrid && (
-            <label style={{ display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "12px", fontWeight: 600, color: "#334155" }}>
-              <span>Target month</span>
-              <select
-                value={selectedYm}
-                onChange={(e) => setSelectedYm(e.target.value)}
-                style={{
-                  padding: isMobile ? "8px 10px" : "5px 9px",
-                  borderRadius: "6px",
-                  border: "1px solid #cbd5e1",
-                  background: "#ffffff",
-                  color: "#0f172a",
-                  fontSize: "12.5px",
-                  fontWeight: 600,
-                }}
-              >
-                {availableContractorMonths.map((m) => (
-                  <option key={m.ym} value={m.ym}>
-                    {`${m.label || m.ym}${m.isReconciled ? " (reconciled)" : ""}`}
-                  </option>
-                ))}
-              </select>
-            </label>
-          )}
           <button
             type="button"
-            data-testid="toggle-view-monthly-costs"
-            aria-expanded={showMonthlyCostsGrid}
-            onClick={() => setShowMonthlyCostsGrid((v) => !v)}
+            onClick={() => setMobileContractorFiltersOpen(true)}
+            aria-label="Filter monthly contractors"
             style={{
-              display: "inline-flex",
-              alignItems: "center",
-              gap: "6px",
-              padding: isMobile ? "7px 10px" : "5px 10px",
+              padding: "0 10px",
+              minHeight: "36px",
               borderRadius: "6px",
-              border: "1px solid #0047AB",
-              background: showMonthlyCostsGrid ? "#0047AB" : "#eff6ff",
-              color: showMonthlyCostsGrid ? "#ffffff" : "#0047AB",
+              border: mobileContractorFilterCount > 0 ? "1.5px solid #0047AB" : "1px solid #cbd5e1",
+              background: mobileContractorFilterCount > 0 ? "#eff6ff" : "#ffffff",
+              color: mobileContractorFilterCount > 0 ? "#0047AB" : "#334155",
               fontSize: "12px",
               fontWeight: 700,
               cursor: "pointer",
+              whiteSpace: "nowrap",
+              flexShrink: 0,
             }}
           >
-            <span>{showMonthlyCostsGrid ? "Hide monthly costs" : "View monthly costs"}</span>
+            {mobileContractorFilterCount > 0 ? `Filters (${mobileContractorFilterCount})` : "Filters"}
           </button>
-
           <button
             type="button"
             onClick={() => setAddModalOpen(true)}
+            title="Add new contractor"
             style={{
-              padding: isMobile ? "7px 10px" : "5px 10px",
+              padding: "0 10px",
+              minHeight: "36px",
               borderRadius: "6px",
               border: "1px solid #0047AB",
               background: "#ffffff",
@@ -1244,15 +1488,114 @@ export default function UnassignedItemsModal({
               fontSize: "12px",
               fontWeight: 700,
               cursor: "pointer",
+              whiteSpace: "nowrap",
+              flexShrink: 0,
             }}
           >
-            + Add new contractor
+            + Add
           </button>
         </div>
-      </div>
+      ) : (
+        <div
+          style={{
+            padding: isShortMobile ? "5px 12px" : isMobile ? "10px 12px" : "9px 16px",
+            background: "#f8fafc",
+            borderBottom: "1px solid #e2e8f0",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            flexWrap: "wrap",
+            gap: "8px",
+            flexShrink: 0,
+          }}
+        >
+          <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap", flex: "1 1 220px" }}>
+            <DeferredSearchInput
+              value={contractorSearch}
+              onChange={(e) => setContractorSearch(e.target.value)}
+              showClearButton
+              placeholder="Search monthly contractors..."
+              style={{
+                flex: "1 1 180px",
+                maxWidth: "280px",
+                padding: isMobile ? "8px 10px" : "5px 9px",
+                borderRadius: "6px",
+                border: "1px solid #cbd5e1",
+                fontSize: "12.5px",
+                background: "#ffffff",
+              }}
+            />
+          </div>
+
+          <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+            {!showMonthlyCostsGrid && (
+              <label style={{ display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "12px", fontWeight: 600, color: "#334155" }}>
+                <span>Target month</span>
+                <select
+                  value={selectedYm}
+                  onChange={(e) => setSelectedYm(e.target.value)}
+                  style={{
+                    padding: isMobile ? "8px 10px" : "5px 9px",
+                    borderRadius: "6px",
+                    border: "1px solid #cbd5e1",
+                    background: "#ffffff",
+                    color: "#0f172a",
+                    fontSize: "12.5px",
+                    fontWeight: 600,
+                  }}
+                >
+                  {availableContractorMonths.map((m) => (
+                    <option key={m.ym} value={m.ym}>
+                      {`${m.label || m.ym}${m.isReconciled ? " (reconciled)" : ""}`}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+            <button
+              type="button"
+              data-testid="toggle-view-monthly-costs"
+              aria-expanded={showMonthlyCostsGrid}
+              onClick={() => setShowMonthlyCostsGrid((v) => !v)}
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: "6px",
+                padding: isMobile ? "7px 10px" : "5px 10px",
+                borderRadius: "6px",
+                border: "1px solid #0047AB",
+                background: showMonthlyCostsGrid ? "#0047AB" : "#eff6ff",
+                color: showMonthlyCostsGrid ? "#ffffff" : "#0047AB",
+                fontSize: "12px",
+                fontWeight: 700,
+                cursor: "pointer",
+              }}
+            >
+              <span>{showMonthlyCostsGrid ? "Hide monthly costs" : "View monthly costs"}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setAddModalOpen(true)}
+              style={{
+                padding: isMobile ? "7px 10px" : "5px 10px",
+                borderRadius: "6px",
+                border: "1px solid #0047AB",
+                background: "#ffffff",
+                color: "#0047AB",
+                fontSize: "12px",
+                fontWeight: 700,
+                cursor: "pointer",
+              }}
+            >
+              + Add new contractor
+            </button>
+          </div>
+        </div>
+      )}
 
       {selectedMonthMeta?.isReconciled && (
-        <div style={{ margin: "8px 16px 0", padding: "7px 12px", borderRadius: "6px", background: "#fffbeb", border: "1px solid #fde68a", color: "#92400e", fontSize: "12px", fontWeight: 600, flexShrink: 0 }}>
+        <div style={{ margin: isMobilePortrait ? "8px 16px 0" : "8px 16px 0", padding: "7px 12px", borderRadius: "6px", background: "#fffbeb", border: "1px solid #fde68a", color: "#92400e", fontSize: "12px", fontWeight: 600, flexShrink: 0 }}>
           This month is already reconciled. Check before placing the bill here or choose an open month.
         </div>
       )}
@@ -1261,9 +1604,9 @@ export default function UnassignedItemsModal({
       <div
         ref={bodyScrollRef}
         onFocusCapture={(e) => scrollFieldIntoViewOnMobile(e.target, bodyScrollRef.current)}
-        style={{ flex: "1 1 auto", overflowY: "auto", padding: isShortMobile ? "8px 12px" : isMobile ? "10px 12px" : "10px 16px", minHeight: 0 }}
+        style={{ flex: "1 1 auto", overflowY: "auto", padding: isShortMobile ? "8px 12px" : isMobilePortrait ? "10px 16px" : isMobile ? "10px 12px" : "10px 16px", minHeight: 0 }}
       >
-        {showMonthlyCostsGrid ? (
+        {(showMonthlyCostsGrid || isMobilePortrait) ? (
           <MonthlyContractorCostsGrid
             monthlyContractors={mergedContractors}
             availableContractorMonths={availableContractorMonths}
@@ -1277,6 +1620,11 @@ export default function UnassignedItemsModal({
             thousandsSeparator={thousandsSeparator}
             canSelectReconciled={true}
             embedded={true}
+            hideZeroRows={isMobilePortrait ? contractorHideZeroRows : undefined}
+            onHideZeroRowsChange={isMobilePortrait ? setContractorHideZeroRows : undefined}
+            forceTableOnMobile={isMobilePortrait ? contractorForceTableOnMobile : undefined}
+            onForceTableOnMobileChange={isMobilePortrait ? setContractorForceTableOnMobile : undefined}
+            hideMobileControlsBar={isMobilePortrait}
             onSelectContractor={setSelectedContractorId}
             onSelectMonth={setSelectedYm}
             onSelectCell={(cId, ym) => {
@@ -1437,37 +1785,41 @@ export default function UnassignedItemsModal({
         style={{
           padding: isShortMobile
             ? "6px 12px"
-            : isMobile
-              ? "10px 12px calc(10px + env(safe-area-inset-bottom, 0px))"
-              : "10px 16px",
+            : isMobilePortrait
+              ? "10px 16px calc(10px + env(safe-area-inset-bottom, 0px))"
+              : isMobile
+                ? "10px 12px calc(10px + env(safe-area-inset-bottom, 0px))"
+                : "10px 16px",
           borderTop: "1px solid #e2e8f0",
           background: "#f8fafc",
           display: "flex",
           justifyContent: "space-between",
           alignItems: "center",
-          flexWrap: isShortMobile ? "nowrap" : "wrap",
+          flexWrap: isShortMobile || isMobilePortrait ? "nowrap" : "wrap",
           gap: isShortMobile ? "8px" : "10px",
           flexShrink: 0,
         }}
       >
-        <div style={{ fontSize: "12.5px", color: "#475569", minWidth: 0 }}>
-          {selectedContractor && selectedYm ? (
-            <span>
-              Selected:{" "}
-              <strong style={{ color: "#0f172a" }}>{selectedContractor.name}</strong>
-              {` · ${selectedMonthMeta.label || selectedYm}`}
-            </span>
-          ) : (
-            <span style={{ color: "#64748b" }}>Select a contractor and target month</span>
-          )}
-        </div>
+        {!isMobilePortrait && (
+          <div style={{ fontSize: "12.5px", color: "#475569", minWidth: 0 }}>
+            {selectedContractor && selectedYm ? (
+              <span>
+                Selected:{" "}
+                <strong style={{ color: "#0f172a" }}>{selectedContractor.name}</strong>
+                {` · ${selectedMonthMeta.label || selectedYm}`}
+              </span>
+            ) : (
+              <span style={{ color: "#64748b" }}>Select a contractor and target month</span>
+            )}
+          </div>
+        )}
         <button
           type="button"
           disabled={selectedItems.length === 0 || !selectedContractor || !selectedYm || isPlacing}
           onClick={handleConfirmMonthlyAssign}
           style={{
-            padding: isShortMobile ? "6px 14px" : isMobile ? "10px 18px" : "8px 18px",
-            minHeight: isShortMobile ? "34px" : isMobile ? "44px" : undefined,
+            padding: isShortMobile ? "6px 14px" : isMobile ? "10px 16px" : "8px 18px",
+            minHeight: isShortMobile ? "34px" : isMobile ? "42px" : undefined,
             width: isMobile && !isShortMobile ? "100%" : "auto",
             flexShrink: 0,
             borderRadius: "7px",
@@ -1488,13 +1840,20 @@ export default function UnassignedItemsModal({
               <Spinner size={13} color="#ffffff" />
               <span>Saving...</span>
             </>
+          ) : isMobilePortrait ? (
+            <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+              {selectedContractor && selectedYm
+                ? `Assign${selectedItems.length > 1 ? ` ${selectedItems.length} bills` : ""} to ${selectedContractor.name} · ${selectedMonthMeta.label || selectedYm} →`
+                : "Select a contractor and month above"}
+            </span>
           ) : (
             <span>{`Assign ${selectedItems.length > 0 ? selectedItems.length : ""} ${selectedItems.length === 1 ? "bill" : selectedItems.length > 1 ? "bills" : ""} to contractor`.replace(/\s+/g, " ")}</span>
           )}
         </button>
       </div>
     </div>
-  );
+    );
+  };
 
   const modalContent = (
     <>
@@ -1539,66 +1898,223 @@ export default function UnassignedItemsModal({
             style={{
               padding: isShortMobile
                 ? "5px 12px"
-                : isMobile
-                  ? "calc(10px + env(safe-area-inset-top, 0px)) 12px 10px"
-                  : "11px 18px",
+                : isMobilePortrait
+                  ? "calc(10px + env(safe-area-inset-top, 0px)) 16px 9px"
+                  : isMobile
+                    ? "calc(10px + env(safe-area-inset-top, 0px)) 12px 10px"
+                    : "11px 18px",
               background: "#ffffff",
               borderBottom: "1px solid #e2e8f0",
               display: "flex",
-              alignItems: isShortMobile ? "center" : isMobile ? "flex-start" : "center",
-              justifyContent: "space-between",
-              gap: "10px",
-              flexWrap: "nowrap",
+              flexDirection: "column",
+              gap: isMobilePortrait ? "7px" : 0,
               flexShrink: 0,
             }}
           >
-            <div style={{ flex: "1 1 0%", display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap", minWidth: 0 }}>
-              {isMobile && mobileStep === "destination" && (
+            <div
+              style={{
+                display: "flex",
+                alignItems: isShortMobile ? "center" : isMobilePortrait ? "center" : isMobile ? "flex-start" : "center",
+                justifyContent: "space-between",
+                gap: isMobilePortrait ? "8px" : "10px",
+                flexWrap: "nowrap",
+              }}
+            >
+              {isMobilePortrait ? (
+                <div style={{ flex: "1 1 0%", display: "flex", alignItems: "center", gap: "8px", minWidth: 0 }}>
+                  {mobileStep === "destination" && (
+                    <button
+                      type="button"
+                      aria-label="Back to items"
+                      title="Back to items"
+                      onClick={() => {
+                        setPendingPreselectedJob(null);
+                        setMobileStep("inbox");
+                      }}
+                      style={{
+                        width: "34px",
+                        height: "34px",
+                        borderRadius: "7px",
+                        border: "1px solid #cbd5e1",
+                        background: "#f8fafc",
+                        color: "#0047AB",
+                        fontSize: "16px",
+                        fontWeight: 700,
+                        lineHeight: 1,
+                        display: "inline-flex",
+                        alignItems: "center",
+                        justifyContent: "center",
+                        cursor: "pointer",
+                        flexShrink: 0,
+                      }}
+                    >
+                      ←
+                    </button>
+                  )}
+                  <div style={{ flex: "1 1 0%", minWidth: 0, display: "flex", flexDirection: "column", gap: "2px" }}>
+                    <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap", minWidth: 0 }}>
+                      <h2 style={{ margin: 0, fontSize: "15px", fontWeight: 700, color: "#0f172a", lineHeight: 1.2 }}>
+                        {title}
+                      </h2>
+                      {clientName && (
+                        <span style={{ fontSize: "11px", fontWeight: 600, color: "#0047AB", background: "#eff6ff", border: "1px solid #bfdbfe", borderRadius: "999px", padding: "1px 8px", lineHeight: 1.35, maxWidth: "100%", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                          {clientName}
+                        </span>
+                      )}
+                    </div>
+                    <div style={{ fontSize: "11.5px", color: "#64748b", fontWeight: 600, lineHeight: 1.25 }}>
+                      {activeTab === "ignored"
+                        ? `${domainIgnoredItems.length} ignored`
+                        : `${items.length} remaining · ${formatDeepMoney(totalUnassignedNet, 2, currencySymbol, thousandsSeparator)} excl. VAT`}
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <div style={{ flex: "1 1 0%", display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap", minWidth: 0 }}>
+                  {isMobile && mobileStep === "destination" && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPendingPreselectedJob(null);
+                        setMobileStep("inbox");
+                      }}
+                      style={{
+                        padding: "6px 10px",
+                        borderRadius: "6px",
+                        border: "1px solid #cbd5e1",
+                        background: "#f8fafc",
+                        color: "#0047AB",
+                        fontSize: "12px",
+                        fontWeight: 700,
+                        cursor: "pointer",
+                      }}
+                    >
+                      ← Back to items
+                    </button>
+                  )}
+                  <h2 style={{ margin: 0, fontSize: isMobile ? "15px" : "16.5px", fontWeight: 700, color: "#0f172a" }}>
+                    {title}
+                  </h2>
+                  {clientName && (
+                    <span style={{ fontSize: "12px", fontWeight: 600, color: "#0047AB", background: "#eff6ff", border: "1px solid #bfdbfe", borderRadius: "999px", padding: "2px 9px" }}>
+                      {clientName}
+                    </span>
+                  )}
+                  <span style={{ fontSize: "12px", color: "#64748b", fontWeight: 600 }}>
+                    {activeTab === "ignored"
+                      ? `${domainIgnoredItems.length} ignored`
+                      : `${items.length} remaining · ${formatDeepMoney(totalUnassignedNet, 2, currencySymbol, thousandsSeparator)} excl. VAT`}
+                  </span>
+                  {(domainIgnoredItems.length > 0 || activeTab === "ignored") && (
+                    <div style={{ display: "inline-flex", background: "#f1f5f9", border: "1px solid #cbd5e1", borderRadius: "7px", padding: "2px", gap: "2px" }}>
+                      <button
+                        type="button"
+                        onClick={() => setActiveTab("unassigned")}
+                        style={{
+                          padding: "3px 10px",
+                          borderRadius: "5px",
+                          border: "none",
+                          background: activeTab === "unassigned" ? "#0047AB" : "transparent",
+                          color: activeTab === "unassigned" ? "#ffffff" : "#334155",
+                          fontSize: "11.5px",
+                          fontWeight: 700,
+                          cursor: "pointer",
+                          whiteSpace: "nowrap",
+                        }}
+                      >
+                        {`Unassigned (${items.length})`}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setActiveTab("ignored")}
+                        style={{
+                          padding: "3px 10px",
+                          borderRadius: "5px",
+                          border: "none",
+                          background: activeTab === "ignored" ? "#334155" : "transparent",
+                          color: activeTab === "ignored" ? "#ffffff" : "#334155",
+                          fontSize: "11.5px",
+                          fontWeight: 700,
+                          cursor: "pointer",
+                          whiteSpace: "nowrap",
+                        }}
+                      >
+                        {`Ignored (${domainIgnoredItems.length})`}
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <div style={{ display: "flex", alignItems: "center", gap: "6px", flexShrink: 0, position: "relative" }}>
+                {isMobilePortrait && mobileStep === "destination" && selectedItems.length > 0 && activeTab === "unassigned" && (
+                  <button
+                    type="button"
+                    aria-label="More actions"
+                    aria-expanded={mobileHeaderMenuOpen}
+                    onClick={() => setMobileHeaderMenuOpen((v) => !v)}
+                    style={{
+                      width: "34px",
+                      height: "34px",
+                      borderRadius: "7px",
+                      border: mobileHeaderMenuOpen ? "1.5px solid #0047AB" : "1px solid #cbd5e1",
+                      background: mobileHeaderMenuOpen ? "#eff6ff" : "#ffffff",
+                      color: mobileHeaderMenuOpen ? "#0047AB" : "#334155",
+                      fontSize: "15px",
+                      fontWeight: 800,
+                      lineHeight: 1,
+                      display: "inline-flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      flexShrink: 0,
+                      cursor: "pointer",
+                    }}
+                  >
+                    ···
+                  </button>
+                )}
                 <button
                   type="button"
-                  onClick={() => {
-                    setPendingPreselectedJob(null);
-                    setMobileStep("inbox");
-                  }}
+                  disabled={isBusySaving}
+                  onClick={() => !isBusySaving && onClose?.()}
+                  aria-label="Close modal"
                   style={{
-                    padding: "6px 10px",
-                    borderRadius: "6px",
+                    width: isShortMobile ? "32px" : isMobilePortrait ? "34px" : isMobile ? "38px" : "30px",
+                    height: isShortMobile ? "32px" : isMobilePortrait ? "34px" : isMobile ? "38px" : "30px",
+                    borderRadius: "7px",
                     border: "1px solid #cbd5e1",
-                    background: "#f8fafc",
-                    color: "#0047AB",
-                    fontSize: "12px",
-                    fontWeight: 700,
-                    cursor: "pointer",
+                    background: "#ffffff",
+                    color: "#475569",
+                    fontSize: "16px",
+                    lineHeight: 1,
+                    display: "inline-flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    flexShrink: 0,
+                    cursor: isBusySaving ? "not-allowed" : "pointer",
+                    opacity: isBusySaving ? 0.55 : 1,
                   }}
                 >
-                  ← Back to items
+                  ✕
                 </button>
-              )}
-              <h2 style={{ margin: 0, fontSize: isMobile ? "15px" : "16.5px", fontWeight: 700, color: "#0f172a" }}>
-                {title}
-              </h2>
-              {clientName && (
-                <span style={{ fontSize: "12px", fontWeight: 600, color: "#0047AB", background: "#eff6ff", border: "1px solid #bfdbfe", borderRadius: "999px", padding: "2px 9px" }}>
-                  {clientName}
-                </span>
-              )}
-              <span style={{ fontSize: "12px", color: "#64748b", fontWeight: 600 }}>
-                {activeTab === "ignored"
-                  ? `${domainIgnoredItems.length} ignored`
-                  : `${items.length} remaining · ${formatDeepMoney(totalUnassignedNet, 2, currencySymbol, thousandsSeparator)} excl. VAT`}
-              </span>
-              {(domainIgnoredItems.length > 0 || activeTab === "ignored") && (
-                <div style={{ display: "inline-flex", background: "#f1f5f9", border: "1px solid #cbd5e1", borderRadius: "7px", padding: "2px", gap: "2px" }}>
+              </div>
+            </div>
+
+            {isMobilePortrait &&
+              (mobileStep === "inbox" || activeTab === "ignored") &&
+              (domainIgnoredItems.length > 0 || activeTab === "ignored") && (
+                <div style={{ display: "flex", background: "#f1f5f9", border: "1px solid #cbd5e1", borderRadius: "7px", padding: "2px", gap: "2px" }}>
                   <button
                     type="button"
                     onClick={() => setActiveTab("unassigned")}
                     style={{
-                      padding: "3px 10px",
+                      flex: "1 1 0%",
+                      padding: "5px 10px",
                       borderRadius: "5px",
                       border: "none",
                       background: activeTab === "unassigned" ? "#0047AB" : "transparent",
                       color: activeTab === "unassigned" ? "#ffffff" : "#334155",
-                      fontSize: "11.5px",
+                      fontSize: "12px",
                       fontWeight: 700,
                       cursor: "pointer",
                       whiteSpace: "nowrap",
@@ -1610,12 +2126,13 @@ export default function UnassignedItemsModal({
                     type="button"
                     onClick={() => setActiveTab("ignored")}
                     style={{
-                      padding: "3px 10px",
+                      flex: "1 1 0%",
+                      padding: "5px 10px",
                       borderRadius: "5px",
                       border: "none",
                       background: activeTab === "ignored" ? "#334155" : "transparent",
                       color: activeTab === "ignored" ? "#ffffff" : "#334155",
-                      fontSize: "11.5px",
+                      fontSize: "12px",
                       fontWeight: 700,
                       cursor: "pointer",
                       whiteSpace: "nowrap",
@@ -1625,32 +2142,6 @@ export default function UnassignedItemsModal({
                   </button>
                 </div>
               )}
-            </div>
-
-            <button
-              type="button"
-              disabled={isBusySaving}
-              onClick={() => !isBusySaving && onClose?.()}
-              aria-label="Close modal"
-              style={{
-                width: isShortMobile ? "32px" : isMobile ? "38px" : "30px",
-                height: isShortMobile ? "32px" : isMobile ? "38px" : "30px",
-                borderRadius: "7px",
-                border: "1px solid #cbd5e1",
-                background: "#ffffff",
-                color: "#475569",
-                fontSize: "16px",
-                lineHeight: 1,
-                display: "inline-flex",
-                alignItems: "center",
-                justifyContent: "center",
-                flexShrink: 0,
-                cursor: isBusySaving ? "not-allowed" : "pointer",
-                opacity: isBusySaving ? 0.55 : 1,
-              }}
-            >
-              ✕
-            </button>
           </div>
 
           {isBusySaving && (
@@ -1889,6 +2380,7 @@ export default function UnassignedItemsModal({
                     currencySymbol={currencySymbol}
                     thousandsSeparator={thousandsSeparator}
                     isSysAdmin={isSysAdmin}
+                    onCreateNewJob={isInvoice ? onCreateNewJob : null}
                     onChildModalChange={setJobWorkspaceChildOpen}
                     onSavingChange={setJobWorkspaceSaving}
                     onMutated={onMutated}
@@ -1939,6 +2431,207 @@ export default function UnassignedItemsModal({
           )}
         </div>
       </div>
+
+      {mobileHeaderMenuOpen && isMobilePortrait && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="More actions"
+          onClick={() => setMobileHeaderMenuOpen(false)}
+          style={{
+            position: "fixed",
+            inset: 0,
+            background: "rgba(15, 23, 42, 0.42)",
+            zIndex: 10075,
+            display: "flex",
+            alignItems: "flex-end",
+            justifyContent: "center",
+            fontFamily: "var(--font-pulse-sans)",
+          }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              width: "100%",
+              background: "#ffffff",
+              borderRadius: "14px 14px 0 0",
+              padding: "14px 16px calc(16px + env(safe-area-inset-bottom, 0px))",
+              boxShadow: "0 -12px 32px rgba(15, 23, 42, 0.22)",
+              display: "flex",
+              flexDirection: "column",
+              gap: "8px",
+            }}
+          >
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", paddingBottom: "6px", borderBottom: "1px solid #e2e8f0" }}>
+              <span style={{ fontSize: "14px", fontWeight: 700, color: "#0f172a" }}>Actions</span>
+              <button
+                type="button"
+                aria-label="Close actions menu"
+                onClick={() => setMobileHeaderMenuOpen(false)}
+                style={{ width: "30px", height: "30px", borderRadius: "6px", border: "1px solid #cbd5e1", background: "#ffffff", color: "#475569", fontSize: "14px", cursor: "pointer" }}
+              >
+                ✕
+              </button>
+            </div>
+            {isInvoice && selectedItems.length === 1 && typeof onCreateNewJob === "function" && (
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileHeaderMenuOpen(false);
+                  onCreateNewJob(selectedItems[0]);
+                }}
+                style={{
+                  width: "100%",
+                  minHeight: "44px",
+                  padding: "0 14px",
+                  borderRadius: "8px",
+                  border: "1px solid #0047AB",
+                  background: "#eff6ff",
+                  color: "#0047AB",
+                  fontSize: "13.5px",
+                  fontWeight: 700,
+                  textAlign: "left",
+                  cursor: "pointer",
+                }}
+              >
+                + Create new job
+              </button>
+            )}
+            {isContractors && showMonthlyDestination && (
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileHeaderMenuOpen(false);
+                  setAddModalOpen(true);
+                }}
+                style={{
+                  width: "100%",
+                  minHeight: "44px",
+                  padding: "0 14px",
+                  borderRadius: "8px",
+                  border: "1px solid #0047AB",
+                  background: "#eff6ff",
+                  color: "#0047AB",
+                  fontSize: "13.5px",
+                  fontWeight: 700,
+                  textAlign: "left",
+                  cursor: "pointer",
+                }}
+              >
+                + Add new contractor
+              </button>
+            )}
+            {selectedItems.length > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileHeaderMenuOpen(false);
+                  setIgnoreError("");
+                  setIgnoreReasonInput("");
+                  setIgnoreConfirmOpen(true);
+                }}
+                style={{
+                  width: "100%",
+                  minHeight: "44px",
+                  padding: "0 14px",
+                  borderRadius: "8px",
+                  border: "1px solid #fecaca",
+                  background: "#fef2f2",
+                  color: "#b91c1c",
+                  fontSize: "13.5px",
+                  fontWeight: 700,
+                  textAlign: "left",
+                  cursor: "pointer",
+                }}
+              >
+                {selectedItems.length > 1 ? `Permanently ignore (${selectedItems.length})` : "Permanently ignore"}
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {mobileContractorFiltersOpen && isMobilePortrait && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Filter monthly contractors"
+          onClick={() => setMobileContractorFiltersOpen(false)}
+          style={{
+            position: "fixed",
+            inset: 0,
+            background: "rgba(15, 23, 42, 0.42)",
+            zIndex: 10075,
+            display: "flex",
+            alignItems: "flex-end",
+            justifyContent: "center",
+            fontFamily: "var(--font-pulse-sans)",
+          }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              width: "100%",
+              background: "#ffffff",
+              borderRadius: "14px 14px 0 0",
+              padding: "14px 16px calc(16px + env(safe-area-inset-bottom, 0px))",
+              boxShadow: "0 -12px 32px rgba(15, 23, 42, 0.22)",
+              display: "flex",
+              flexDirection: "column",
+              gap: "10px",
+            }}
+          >
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", paddingBottom: "6px", borderBottom: "1px solid #e2e8f0" }}>
+              <span style={{ fontSize: "14px", fontWeight: 700, color: "#0f172a" }}>Contractor filters</span>
+              <button
+                type="button"
+                aria-label="Close filters"
+                onClick={() => setMobileContractorFiltersOpen(false)}
+                style={{ width: "30px", height: "30px", borderRadius: "6px", border: "1px solid #cbd5e1", background: "#ffffff", color: "#475569", fontSize: "14px", cursor: "pointer" }}
+              >
+                ✕
+              </button>
+            </div>
+            <label style={{ display: "flex", alignItems: "center", gap: "10px", minHeight: "44px", fontSize: "13.5px", fontWeight: 600, color: "#1e293b", cursor: "pointer" }}>
+              <input
+                type="checkbox"
+                checked={contractorHideZeroRows}
+                onChange={(e) => setContractorHideZeroRows(e.target.checked)}
+                style={{ width: "18px", height: "18px", margin: 0 }}
+              />
+              <span>{`Hide ${currencySymbol}0 rows`}</span>
+            </label>
+            <label style={{ display: "flex", alignItems: "center", gap: "10px", minHeight: "44px", fontSize: "13.5px", fontWeight: 600, color: "#1e293b", cursor: "pointer" }}>
+              <input
+                type="checkbox"
+                checked={contractorForceTableOnMobile}
+                onChange={(e) => setContractorForceTableOnMobile(e.target.checked)}
+                style={{ width: "18px", height: "18px", margin: 0 }}
+              />
+              <span>Show full year grid</span>
+            </label>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "10px", paddingTop: "6px", borderTop: "1px solid #e2e8f0" }}>
+              <button
+                type="button"
+                onClick={() => {
+                  setContractorHideZeroRows(false);
+                  setContractorForceTableOnMobile(false);
+                }}
+                style={{ minHeight: "40px", padding: "0 14px", borderRadius: "7px", border: "1px solid #cbd5e1", background: "#ffffff", color: "#475569", fontSize: "13px", fontWeight: 600, cursor: "pointer" }}
+              >
+                Reset
+              </button>
+              <button
+                type="button"
+                onClick={() => setMobileContractorFiltersOpen(false)}
+                style={{ minHeight: "40px", padding: "0 20px", borderRadius: "7px", border: "none", background: "#0047AB", color: "#ffffff", fontSize: "13px", fontWeight: 700, cursor: "pointer" }}
+              >
+                Apply
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {addModalOpen && (
         <AddContractorModal

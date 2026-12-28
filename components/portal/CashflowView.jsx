@@ -318,6 +318,21 @@ export default function CashflowView({
     isSeniorVal: null,
     timelines: {},
   });
+  const compareSnapshotCacheRef = useRef({ key: null, map: new Map() });
+  const compareSnapshotDataRef = useRef({
+    data: null,
+    keyData: null,
+    rollingMonths: null,
+    invoiceShiftsById: null,
+  });
+  const cashSeriesMemoRef = useRef({
+    key: null,
+    data: null,
+    weeklyData: null,
+    statsByCustomer: null,
+    invoiceShiftsById: null,
+    value: null,
+  });
   const latestDetailsRef = useRef({ exclDetails: [], inclDetails: [] });
 
   useEffect(() => {
@@ -1368,6 +1383,34 @@ export default function CashflowView({
     return tl;
   };
 
+  const compareCacheDepsKey = [
+    data?.clientName || "",
+    activeData?.months?.length || 0,
+    hasActualClosingForLatest ? 1 : 0,
+    isSenior ? 1 : 0,
+    currencySymbol,
+    thousandsSeparator,
+    horizonKey,
+    effectiveScenarioKey,
+    pipelineSubKey,
+    basisKey,
+    subTab,
+    habitOverlayActive ? 1 : 0,
+    sandboxOpen ? 1 : 0,
+    customPeriodKey,
+    customAmountInput,
+  ].join("|");
+  if (
+    compareSnapshotCacheRef.current.key !== compareCacheDepsKey ||
+    compareSnapshotDataRef.current.data !== data ||
+    compareSnapshotDataRef.current.keyData !== keyData ||
+    compareSnapshotDataRef.current.rollingMonths !== rollingMonths ||
+    compareSnapshotDataRef.current.invoiceShiftsById !== invoiceShiftsById
+  ) {
+    compareSnapshotCacheRef.current = { key: compareCacheDepsKey, map: new Map() };
+    compareSnapshotDataRef.current = { data, keyData, rollingMonths, invoiceShiftsById };
+  }
+
   // Deep dive cell click & comparison snapshot builder
   const buildCashCompareSnapshot = ({
     sectionKey, // "excl" | "incl"
@@ -1378,6 +1421,10 @@ export default function CashflowView({
     ddType = "",
     detail = null,
   }) => {
+    const snapCacheKey = `${sectionKey}::${rowLabel}::${mIdx}::${rawVal}::${displayVal}::${ddType}`;
+    const cachedSnap = compareSnapshotCacheRef.current.map.get(snapCacheKey);
+    if (cachedSnap) return cachedSnap;
+
     const sourceType = sectionKey === "incl" ? "cash_incl" : "cash_excl";
     const sourceBadge = sectionKey === "incl" ? "Cashflow (incl. pipeline)" : "Cashflow (excl. pipeline)";
     const monthLabel = rollingMonths[mIdx] || `Month ${mIdx + 1}`;
@@ -1414,7 +1461,7 @@ export default function CashflowView({
       });
     }
 
-    return createFigureSnapshot({
+    const builtSnap = createFigureSnapshot({
       sourceType,
       sourceBadge,
       label: rowLabel,
@@ -1439,6 +1486,8 @@ export default function CashflowView({
       targetDate: parsedTargetDate,
       rehydrateSpec: { targetDateMs: parsedTargetDate.getTime(), isCashTimeline: Boolean(cashBridgeTimeline) },
     });
+    compareSnapshotCacheRef.current.map.set(snapCacheKey, builtSnap);
+    return builtSnap;
   };
 
   const handleCashSummaryCellClick = (e, sectionKey, rowLabel, mIdx, rawVal, displayVal) => {
@@ -1593,67 +1642,6 @@ export default function CashflowView({
   const isNbSelected = effectiveScenarioKey === "incl_new_business";
   const isNbHighProbSelected = isNbSelected && pipelineSubKey === "high_prob";
 
-  const basisModel = computeCashBasisSeries({
-    slicedData: activeData,
-    basisKey,
-    pipelineBasisKey: pipelineSubKey,
-    exclOpeningNums: exclRawOpening,
-    exclNetNums: exclRawNet,
-    exclClosingNums: baseExclClosingNums,
-    inclOpeningNums: inclRawOpening,
-    inclNetNums: inclRawNet,
-    inclClosingNums: baseInclClosingNums,
-    hasActualClosingForLatest,
-    currencySymbol,
-    thousandsSeparator,
-  });
-
-  const highProbBasis = computeCashBasisSeries({
-    slicedData: activeData,
-    basisKey: "high_prob",
-    exclOpeningNums: exclRawOpening,
-    exclNetNums: exclRawNet,
-    exclClosingNums: baseExclClosingNums,
-    inclOpeningNums: inclRawOpening,
-    inclNetNums: inclRawNet,
-    inclClosingNums: baseInclClosingNums,
-    hasActualClosingForLatest,
-    currencySymbol,
-    thousandsSeparator,
-  });
-
-  const fullPlanWeightedBasis = computeCashBasisSeries({
-    slicedData: activeData,
-    basisKey: "full_plan",
-    pipelineBasisKey: "weighted",
-    exclOpeningNums: exclRawOpening,
-    exclNetNums: exclRawNet,
-    exclClosingNums: baseExclClosingNums,
-    inclOpeningNums: inclRawOpening,
-    inclNetNums: inclRawNet,
-    inclClosingNums: baseInclClosingNums,
-    hasActualClosingForLatest,
-    currencySymbol,
-    thousandsSeparator,
-  });
-
-  const fullPlanHighProbBasis = computeCashBasisSeries({
-    slicedData: activeData,
-    basisKey: "full_plan_high_prob",
-    pipelineBasisKey: "high_prob",
-    exclOpeningNums: exclRawOpening,
-    exclNetNums: exclRawNet,
-    exclClosingNums: baseExclClosingNums,
-    inclOpeningNums: inclRawOpening,
-    inclNetNums: inclRawNet,
-    inclClosingNums: baseInclClosingNums,
-    hasActualClosingForLatest,
-    currencySymbol,
-    thousandsSeparator,
-  });
-
-  const fullPlanBasis = useHighProbPipeline ? fullPlanHighProbBasis : fullPlanWeightedBasis;
-
   const weeklyBasisKey =
     effectiveScenarioKey === "excl_pipeline"
       ? "confirmed"
@@ -1671,28 +1659,255 @@ export default function CashflowView({
     hasActualClosingForLatest && rollingMonthKeys.length > 1
       ? rollingMonthKeys[1]
       : rollingMonthKeys[0] || "";
-  const sandboxCandidateInvoices = extractSandboxCandidateInvoices({
-    weeklyData: activeWeeklyModel,
-    rawWeeklyRoot: weeklyData,
-    basisKey: weeklyBasisKey,
-    statsByCustomer: paymentStatsState.statsByCustomer,
-    defaultDaysToPay: paymentStatsState.defaultDaysToPay,
-    todayYmd: weeklyData?.todayYmd || "",
-    firstOpenMonthYm,
-  });
   const savedPaymentMode =
     paymentStatsState.expectedPaymentDateMode === "terms" ? "terms" : "predicted";
   const alternatePaymentMode = savedPaymentMode === "predicted" ? "terms" : "predicted";
-  const habitSummary = buildTermsComparisonShiftsMap(sandboxCandidateInvoices, alternatePaymentMode, {
-    todayYmd: weeklyData?.todayYmd || "",
-    openFloorYmd: firstOpenMonthYm ? `${firstOpenMonthYm}-01` : "",
-  });
   const isOverlayActive = Boolean(sandboxOpen || habitOverlayActive);
-  const effectiveInvoiceShiftsById = habitOverlayActive
-    ? habitSummary.shiftsById
-    : sandboxOpen
-      ? invoiceShiftsById
-      : {};
+  const customAmtNum = Number(customAmountInput);
+  const hasCustomSandboxAmt =
+    sandboxOpen && Number.isFinite(customAmtNum) && Math.abs(customAmtNum) >= 0.01 && Boolean(customPeriodKey);
+
+  const cashSeriesMemoKey = [
+    horizonKey,
+    effectiveScenarioKey,
+    pipelineSubKey,
+    basisKey,
+    weeklyBasisKey,
+    hasActualClosingForLatest ? 1 : 0,
+    currencySymbol,
+    thousandsSeparator,
+    firstOpenMonthYm,
+    paymentStatsState.defaultDaysToPay,
+    savedPaymentMode,
+    isOverlayActive ? 1 : 0,
+    habitOverlayActive ? 1 : 0,
+    sandboxOpen ? 1 : 0,
+    customPeriodKey,
+    customAmountInput,
+    subTab,
+  ].join("|");
+
+  if (
+    cashSeriesMemoRef.current.key !== cashSeriesMemoKey ||
+    cashSeriesMemoRef.current.data !== data ||
+    cashSeriesMemoRef.current.weeklyData !== weeklyData ||
+    cashSeriesMemoRef.current.statsByCustomer !== paymentStatsState.statsByCustomer ||
+    cashSeriesMemoRef.current.invoiceShiftsById !== invoiceShiftsById ||
+    !cashSeriesMemoRef.current.value
+  ) {
+    const _basisModel = computeCashBasisSeries({
+      slicedData: activeData,
+      basisKey,
+      pipelineBasisKey: pipelineSubKey,
+      exclOpeningNums: exclRawOpening,
+      exclNetNums: exclRawNet,
+      exclClosingNums: baseExclClosingNums,
+      inclOpeningNums: inclRawOpening,
+      inclNetNums: inclRawNet,
+      inclClosingNums: baseInclClosingNums,
+      hasActualClosingForLatest,
+      currencySymbol,
+      thousandsSeparator,
+    });
+
+    const _highProbBasis = computeCashBasisSeries({
+      slicedData: activeData,
+      basisKey: "high_prob",
+      exclOpeningNums: exclRawOpening,
+      exclNetNums: exclRawNet,
+      exclClosingNums: baseExclClosingNums,
+      inclOpeningNums: inclRawOpening,
+      inclNetNums: inclRawNet,
+      inclClosingNums: baseInclClosingNums,
+      hasActualClosingForLatest,
+      currencySymbol,
+      thousandsSeparator,
+    });
+
+    const _fullPlanWeightedBasis = computeCashBasisSeries({
+      slicedData: activeData,
+      basisKey: "full_plan",
+      pipelineBasisKey: "weighted",
+      exclOpeningNums: exclRawOpening,
+      exclNetNums: exclRawNet,
+      exclClosingNums: baseExclClosingNums,
+      inclOpeningNums: inclRawOpening,
+      inclNetNums: inclRawNet,
+      inclClosingNums: baseInclClosingNums,
+      hasActualClosingForLatest,
+      currencySymbol,
+      thousandsSeparator,
+    });
+
+    const _fullPlanHighProbBasis = computeCashBasisSeries({
+      slicedData: activeData,
+      basisKey: "full_plan_high_prob",
+      pipelineBasisKey: "high_prob",
+      exclOpeningNums: exclRawOpening,
+      exclNetNums: exclRawNet,
+      exclClosingNums: baseExclClosingNums,
+      inclOpeningNums: inclRawOpening,
+      inclNetNums: inclRawNet,
+      inclClosingNums: baseInclClosingNums,
+      hasActualClosingForLatest,
+      currencySymbol,
+      thousandsSeparator,
+    });
+
+    const _fullPlanBasis = useHighProbPipeline ? _fullPlanHighProbBasis : _fullPlanWeightedBasis;
+
+    const _sandboxCandidateInvoices = extractSandboxCandidateInvoices({
+      weeklyData: activeWeeklyModel,
+      rawWeeklyRoot: weeklyData,
+      basisKey: weeklyBasisKey,
+      statsByCustomer: paymentStatsState.statsByCustomer,
+      defaultDaysToPay: paymentStatsState.defaultDaysToPay,
+      todayYmd: weeklyData?.todayYmd || "",
+      firstOpenMonthYm,
+    });
+    const _habitSummary = buildTermsComparisonShiftsMap(_sandboxCandidateInvoices, alternatePaymentMode, {
+      todayYmd: weeklyData?.todayYmd || "",
+      openFloorYmd: firstOpenMonthYm ? `${firstOpenMonthYm}-01` : "",
+    });
+    const effectiveInvoiceShiftsById = habitOverlayActive
+      ? _habitSummary.shiftsById
+      : sandboxOpen
+        ? invoiceShiftsById
+        : {};
+    const _customDeltaByYm =
+      hasCustomSandboxAmt && subTab === "monthly" ? { [customPeriodKey]: customAmtNum } : {};
+    const _customDeltaByWeekIdx =
+      hasCustomSandboxAmt && subTab === "weekly" ? { [customPeriodKey]: customAmtNum } : {};
+
+    const _sandboxExcl = isOverlayActive
+      ? applyWhatIfSandboxToMonthly({
+          baseOpeningNums: exclRawOpening,
+          baseNetNums: exclRawNet,
+          baseClosingNums: baseExclClosingNums,
+          windowMonthKeys: rollingMonthKeys,
+          hasActualClosingForLatest,
+          invoiceShiftsById: effectiveInvoiceShiftsById,
+          customDeltaByYm: _customDeltaByYm,
+          candidateInvoices: _sandboxCandidateInvoices,
+          seriesMode: "confirmed",
+        })
+      : {
+          hasActiveMutations: false,
+          sandboxNetNums: exclRawNet,
+          sandboxClosingNums: baseExclClosingNums,
+          monthlyDeltas: [],
+        };
+
+    const _sandboxIncl = isOverlayActive
+      ? applyWhatIfSandboxToMonthly({
+          baseOpeningNums: _basisModel.isSynthetic && _basisModel.showIncl ? _basisModel.openingNums : inclRawOpening,
+          baseNetNums: _basisModel.isSynthetic && _basisModel.showIncl ? _basisModel.netNums : inclRawNet,
+          baseClosingNums: _basisModel.isSynthetic && _basisModel.showIncl ? _basisModel.closingNums : baseInclClosingNums,
+          windowMonthKeys: rollingMonthKeys,
+          hasActualClosingForLatest,
+          invoiceShiftsById: effectiveInvoiceShiftsById,
+          customDeltaByYm: _customDeltaByYm,
+          candidateInvoices: _sandboxCandidateInvoices,
+          seriesMode: "weighted",
+        })
+      : {
+          hasActiveMutations: false,
+          sandboxNetNums: _basisModel.isSynthetic && _basisModel.showIncl ? _basisModel.netNums : inclRawNet,
+          sandboxClosingNums: _basisModel.isSynthetic && _basisModel.showIncl ? _basisModel.closingNums : baseInclClosingNums,
+          monthlyDeltas: [],
+        };
+
+    const _sandboxHighProb = isOverlayActive
+      ? applyWhatIfSandboxToMonthly({
+          baseOpeningNums: _highProbBasis.openingNums,
+          baseNetNums: _highProbBasis.netNums,
+          baseClosingNums: _highProbBasis.closingNums,
+          windowMonthKeys: rollingMonthKeys,
+          hasActualClosingForLatest,
+          invoiceShiftsById: effectiveInvoiceShiftsById,
+          customDeltaByYm: _customDeltaByYm,
+          candidateInvoices: _sandboxCandidateInvoices,
+          seriesMode: "high_prob",
+        })
+      : {
+          hasActiveMutations: false,
+          sandboxNetNums: _highProbBasis.netNums,
+          sandboxClosingNums: _highProbBasis.closingNums,
+          monthlyDeltas: [],
+        };
+
+    const _sandboxNb = isOverlayActive
+      ? applyWhatIfSandboxToMonthly({
+          baseOpeningNums: _fullPlanBasis.openingNums,
+          baseNetNums: _fullPlanBasis.netNums,
+          baseClosingNums: _fullPlanBasis.closingNums,
+          windowMonthKeys: rollingMonthKeys,
+          hasActualClosingForLatest,
+          invoiceShiftsById: effectiveInvoiceShiftsById,
+          customDeltaByYm: _customDeltaByYm,
+          candidateInvoices: _sandboxCandidateInvoices,
+          seriesMode: useHighProbPipeline ? "high_prob" : "weighted",
+        })
+      : {
+          hasActiveMutations: false,
+          sandboxNetNums: _fullPlanBasis.netNums,
+          sandboxClosingNums: _fullPlanBasis.closingNums,
+          monthlyDeltas: [],
+        };
+
+    const _sandboxWeekly = isOverlayActive
+      ? applyWhatIfSandboxToWeekly({
+          weeklyData: activeWeeklyModel,
+          invoiceShiftsById: effectiveInvoiceShiftsById,
+          customDeltaByWeekIdx: _customDeltaByWeekIdx,
+          candidateInvoices: _sandboxCandidateInvoices,
+        })
+      : activeWeeklyModel;
+
+    cashSeriesMemoRef.current = {
+      key: cashSeriesMemoKey,
+      data,
+      weeklyData,
+      statsByCustomer: paymentStatsState.statsByCustomer,
+      invoiceShiftsById,
+      value: {
+        basisModel: _basisModel,
+        highProbBasis: _highProbBasis,
+        fullPlanWeightedBasis: _fullPlanWeightedBasis,
+        fullPlanHighProbBasis: _fullPlanHighProbBasis,
+        fullPlanBasis: _fullPlanBasis,
+        sandboxCandidateInvoices: _sandboxCandidateInvoices,
+        habitSummary: _habitSummary,
+        effectiveInvoiceShiftsById,
+        customDeltaByYm: _customDeltaByYm,
+        customDeltaByWeekIdx: _customDeltaByWeekIdx,
+        sandboxExcl: _sandboxExcl,
+        sandboxIncl: _sandboxIncl,
+        sandboxHighProb: _sandboxHighProb,
+        sandboxNb: _sandboxNb,
+        sandboxWeekly: _sandboxWeekly,
+      },
+    };
+  }
+
+  const {
+    basisModel,
+    highProbBasis,
+    fullPlanWeightedBasis,
+    fullPlanHighProbBasis,
+    fullPlanBasis,
+    sandboxCandidateInvoices,
+    habitSummary,
+    effectiveInvoiceShiftsById,
+    customDeltaByYm,
+    customDeltaByWeekIdx,
+    sandboxExcl,
+    sandboxIncl,
+    sandboxHighProb,
+    sandboxNb,
+    sandboxWeekly,
+  } = cashSeriesMemoRef.current.value;
+
   const applyDaysToPayMode = (useHistorical) => {
     if (useHistorical) {
       if (paymentStatsState.loading || habitSummary.matchedCount === 0) return;
@@ -1703,99 +1918,6 @@ export default function CashflowView({
       setInvoiceShiftsById({});
     }
   };
-
-  const customAmtNum = Number(customAmountInput);
-  const hasCustomSandboxAmt =
-    sandboxOpen && Number.isFinite(customAmtNum) && Math.abs(customAmtNum) >= 0.01 && Boolean(customPeriodKey);
-  const customDeltaByYm =
-    hasCustomSandboxAmt && subTab === "monthly" ? { [customPeriodKey]: customAmtNum } : {};
-  const customDeltaByWeekIdx =
-    hasCustomSandboxAmt && subTab === "weekly" ? { [customPeriodKey]: customAmtNum } : {};
-
-  const sandboxExcl = isOverlayActive
-    ? applyWhatIfSandboxToMonthly({
-        baseOpeningNums: exclRawOpening,
-        baseNetNums: exclRawNet,
-        baseClosingNums: baseExclClosingNums,
-        windowMonthKeys: rollingMonthKeys,
-        hasActualClosingForLatest,
-        invoiceShiftsById: effectiveInvoiceShiftsById,
-        customDeltaByYm,
-        candidateInvoices: sandboxCandidateInvoices,
-        seriesMode: "confirmed",
-      })
-    : {
-        hasActiveMutations: false,
-        sandboxNetNums: exclRawNet,
-        sandboxClosingNums: baseExclClosingNums,
-        monthlyDeltas: [],
-      };
-
-  const sandboxIncl = isOverlayActive
-    ? applyWhatIfSandboxToMonthly({
-        baseOpeningNums: basisModel.isSynthetic && basisModel.showIncl ? basisModel.openingNums : inclRawOpening,
-        baseNetNums: basisModel.isSynthetic && basisModel.showIncl ? basisModel.netNums : inclRawNet,
-        baseClosingNums: basisModel.isSynthetic && basisModel.showIncl ? basisModel.closingNums : baseInclClosingNums,
-        windowMonthKeys: rollingMonthKeys,
-        hasActualClosingForLatest,
-        invoiceShiftsById: effectiveInvoiceShiftsById,
-        customDeltaByYm,
-        candidateInvoices: sandboxCandidateInvoices,
-        seriesMode: "weighted",
-      })
-    : {
-        hasActiveMutations: false,
-        sandboxNetNums: basisModel.isSynthetic && basisModel.showIncl ? basisModel.netNums : inclRawNet,
-        sandboxClosingNums: basisModel.isSynthetic && basisModel.showIncl ? basisModel.closingNums : baseInclClosingNums,
-        monthlyDeltas: [],
-      };
-
-  const sandboxHighProb = isOverlayActive
-    ? applyWhatIfSandboxToMonthly({
-        baseOpeningNums: highProbBasis.openingNums,
-        baseNetNums: highProbBasis.netNums,
-        baseClosingNums: highProbBasis.closingNums,
-        windowMonthKeys: rollingMonthKeys,
-        hasActualClosingForLatest,
-        invoiceShiftsById: effectiveInvoiceShiftsById,
-        customDeltaByYm,
-        candidateInvoices: sandboxCandidateInvoices,
-        seriesMode: "high_prob",
-      })
-    : {
-        hasActiveMutations: false,
-        sandboxNetNums: highProbBasis.netNums,
-        sandboxClosingNums: highProbBasis.closingNums,
-        monthlyDeltas: [],
-      };
-
-  const sandboxNb = isOverlayActive
-    ? applyWhatIfSandboxToMonthly({
-        baseOpeningNums: fullPlanBasis.openingNums,
-        baseNetNums: fullPlanBasis.netNums,
-        baseClosingNums: fullPlanBasis.closingNums,
-        windowMonthKeys: rollingMonthKeys,
-        hasActualClosingForLatest,
-        invoiceShiftsById: effectiveInvoiceShiftsById,
-        customDeltaByYm,
-        candidateInvoices: sandboxCandidateInvoices,
-        seriesMode: useHighProbPipeline ? "high_prob" : "weighted",
-      })
-    : {
-        hasActiveMutations: false,
-        sandboxNetNums: fullPlanBasis.netNums,
-        sandboxClosingNums: fullPlanBasis.closingNums,
-        monthlyDeltas: [],
-      };
-
-  const sandboxWeekly = isOverlayActive
-    ? applyWhatIfSandboxToWeekly({
-        weeklyData: activeWeeklyModel,
-        invoiceShiftsById: effectiveInvoiceShiftsById,
-        customDeltaByWeekIdx,
-        candidateInvoices: sandboxCandidateInvoices,
-      })
-    : activeWeeklyModel;
 
   const hasMonthlySandbox = Boolean(
     isOverlayActive &&

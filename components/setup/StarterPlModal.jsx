@@ -40,6 +40,38 @@ function parseNumericInput(raw) {
   return Number.isFinite(parsed) ? round2(parsed) : 0;
 }
 
+function stripStarterPlReadOnlyFields_(list) {
+  if (!Array.isArray(list)) return list;
+  return list.map((it) => {
+    if (!it || typeof it !== "object") return it;
+    if (!("historicalTransactions" in it) && !("transactions" in it)) return it;
+    const { historicalTransactions: _ht, transactions: _tx, ...editable } = it;
+    return editable;
+  });
+}
+
+function serializeStarterPlEditableState_(s) {
+  return JSON.stringify({
+    checkedMonthKeys: s.checkedMonthKeys,
+    forecastBasis: s.forecastBasis,
+    expenseItems: stripStarterPlReadOnlyFields_(s.expenseItems),
+    depreciationItem: s.depreciationItem
+      ? stripStarterPlReadOnlyFields_([s.depreciationItem])[0]
+      : s.depreciationItem,
+    depreciationTreatment: s.depreciationTreatment,
+    nonOpIncomeItems: stripStarterPlReadOnlyFields_(s.nonOpIncomeItems),
+    nonOpExpenseItems: stripStarterPlReadOnlyFields_(s.nonOpExpenseItems),
+    mappingSelections: s.mappingSelections,
+    contractors: stripStarterPlReadOnlyFields_(s.contractors),
+    contractorForecastBasis: s.contractorForecastBasis,
+    salaryEmployees: stripStarterPlReadOnlyFields_(s.salaryEmployees),
+    combineSalariesAsSingleRow: s.combineSalariesAsSingleRow,
+    divDeliveryPct: s.divDeliveryPct,
+    divMonthlyByKey: s.divMonthlyByKey,
+    divApplyFutureVal: s.divApplyFutureVal,
+  });
+}
+
 const SALARY_COL_DEFS = [
   { key: "grossSalary", label: "Salary" },
   { key: "eeNic", label: "Ee NIC" },
@@ -115,6 +147,7 @@ export default function StarterPlModal({
   const loadRequestIdRef = useRef(0);
   const abortControllerRef = useRef(null);
   const baselineRef = useRef("");
+  const baselineStateRef = useRef(null);
 
   // Salaries state
   const [salaryEmployees, setSalaryEmployees] = useState([]);
@@ -209,7 +242,7 @@ export default function StarterPlModal({
     setDivMonthlyByKey(nextDivMonthlyByKey);
     setDivApplyFutureVal(nextDivApplyFutureVal);
 
-    baselineRef.current = JSON.stringify({
+    const initSnapState = {
       checkedMonthKeys: defaultChecked,
       forecastBasis: "trailing12",
       expenseItems: nextExpenseItems,
@@ -225,7 +258,9 @@ export default function StarterPlModal({
       divDeliveryPct: nextDivDeliveryPct,
       divMonthlyByKey: nextDivMonthlyByKey,
       divApplyFutureVal: nextDivApplyFutureVal,
-    });
+    };
+    baselineStateRef.current = initSnapState;
+    baselineRef.current = serializeStarterPlEditableState_(initSnapState);
   };
 
   const loadStarterPl = async () => {
@@ -273,6 +308,7 @@ export default function StarterPlModal({
       abortControllerRef.current.abort();
     }
     baselineRef.current = "";
+    baselineStateRef.current = null;
     setData(null);
     setFeedback(null);
     setCurrentStep(1);
@@ -860,7 +896,51 @@ export default function StarterPlModal({
     }
   };
 
-  const currentSnap = JSON.stringify({
+  const hasUnsavedChanges = useMemo(() => {
+    if (!isOpen || loading || !baselineRef.current) return false;
+    const base = baselineStateRef.current;
+    if (
+      base &&
+      checkedMonthKeys === base.checkedMonthKeys &&
+      forecastBasis === base.forecastBasis &&
+      expenseItems === base.expenseItems &&
+      depreciationItem === base.depreciationItem &&
+      depreciationTreatment === base.depreciationTreatment &&
+      nonOpIncomeItems === base.nonOpIncomeItems &&
+      nonOpExpenseItems === base.nonOpExpenseItems &&
+      mappingSelections === base.mappingSelections &&
+      contractors === base.contractors &&
+      contractorForecastBasis === base.contractorForecastBasis &&
+      salaryEmployees === base.salaryEmployees &&
+      combineSalariesAsSingleRow === base.combineSalariesAsSingleRow &&
+      divDeliveryPct === base.divDeliveryPct &&
+      divMonthlyByKey === base.divMonthlyByKey &&
+      divApplyFutureVal === base.divApplyFutureVal
+    ) {
+      return false;
+    }
+    return (
+      serializeStarterPlEditableState_({
+        checkedMonthKeys,
+        forecastBasis,
+        expenseItems,
+        depreciationItem,
+        depreciationTreatment,
+        nonOpIncomeItems,
+        nonOpExpenseItems,
+        mappingSelections,
+        contractors,
+        contractorForecastBasis,
+        salaryEmployees,
+        combineSalariesAsSingleRow,
+        divDeliveryPct,
+        divMonthlyByKey,
+        divApplyFutureVal,
+      }) !== baselineRef.current
+    );
+  }, [
+    isOpen,
+    loading,
     checkedMonthKeys,
     forecastBasis,
     expenseItems,
@@ -876,11 +956,11 @@ export default function StarterPlModal({
     divDeliveryPct,
     divMonthlyByKey,
     divApplyFutureVal,
-  });
+  ]);
 
   useModalEscape(Boolean(isOpen), onClose, {
     isSaving: Boolean(saving || mappingBusyCat),
-    hasUnsavedChanges: Boolean(isOpen && !loading && baselineRef.current && currentSnap !== baselineRef.current),
+    hasUnsavedChanges,
   });
   useModalEscape(Boolean(isOpen && historyVendorId), () => setHistoryVendorId(""), {
     priority: MODAL_ESCAPE_PRIORITY.CONFIRM,

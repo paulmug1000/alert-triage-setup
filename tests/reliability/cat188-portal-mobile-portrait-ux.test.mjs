@@ -15,11 +15,11 @@ const appRoot = fs.existsSync(path.join(process.cwd(), "components"))
   : path.join(process.cwd(), "pulse-management-system");
 const readRel = (rel) => readModuleFamilySource(appRoot, rel);
 
-test("Cat188.1: SYSTEM_VERSION bumped to >= 3.071", () => {
+test("Cat188.1: SYSTEM_VERSION bumped to >= 3.150", () => {
   assert.match(SYSTEM_VERSION, /^\d+\.\d{3}$/);
   assert.ok(
-    Number.parseFloat(SYSTEM_VERSION) >= 3.071,
-    `Expected SYSTEM_VERSION >= 3.071, got ${SYSTEM_VERSION}`
+    Number.parseFloat(SYSTEM_VERSION) >= 3.150,
+    `Expected SYSTEM_VERSION >= 3.150, got ${SYSTEM_VERSION}`
   );
 });
 
@@ -572,4 +572,131 @@ test("Cat188.10: Portal and PMA align mobile portrait brand/bars with unified 16
     skelSrc.includes('className="pma-compact1400-skeleton"'),
     "Skeleton.jsx compact1400 wrapper must carry .pma-compact1400-skeleton without .pma-page-container"
   );
+});
+
+test("Cat188.11: Assign modals deduplicate descriptions & expanded job drawers, keep client pill & 4 direct-cost columns, and streamline mobile portrait UX", () => {
+  const unassignedSrc = readRel("components/inbox/UnassignedItemsModal.jsx");
+  const optionASrc = readRel("components/inbox/OptionAJobAssignModal.jsx");
+  const gridSrc = readRel("components/inbox/MonthlyContractorCostsGrid.jsx");
+
+  // 1. Behavioral test for deduplicateContextDescriptions
+  const fnMatch = unassignedSrc.match(
+    /export function deduplicateContextDescriptions\([\s\S]*?\n\}/
+  );
+  assert.ok(fnMatch, "UnassignedItemsModal must export deduplicateContextDescriptions");
+  const deduplicateContextDescriptions = new Function(
+    `${fnMatch[0].replace(/^export\s+/, "")}\nreturn deduplicateContextDescriptions;`
+  )();
+  assert.equal(
+    deduplicateContextDescriptions(
+      "Kirsty Noon Coaching (Final Invoice)",
+      "Kirsty Noon Coaching (Final invoice for 10 session package)"
+    ),
+    "Kirsty Noon Coaching (Final invoice for 10 session package)"
+  );
+  assert.equal(
+    deduplicateContextDescriptions("Monthly retainer", "monthly retainer"),
+    "Monthly retainer"
+  );
+  assert.equal(
+    deduplicateContextDescriptions("Web design", "Hosting fee"),
+    "Web design · Hosting fee"
+  );
+  assert.equal(
+    deduplicateContextDescriptions("Design sprint", "Design sprint — Phase 2 discovery and wireframes"),
+    "Design sprint — Phase 2 discovery and wireframes"
+  );
+  assert.equal(deduplicateContextDescriptions("", "Only secondary"), "Only secondary");
+  assert.equal(deduplicateContextDescriptions("Only primary", ""), "Only primary");
+
+  // 2. UnassignedItemsModal keeps client pill, never truncates selected description, uses mobile ··· menu, segmented Monthly/Job-based toggle, and 16px mobile gutters
+  const headerStart = unassignedSrc.indexOf("{/* Header */}");
+  const headerEnd = unassignedSrc.indexOf("{/* Empty / loading states */}");
+  assert.ok(headerStart !== -1 && headerEnd > headerStart);
+  const headerSlice = unassignedSrc.slice(headerStart, headerEnd);
+  assert.equal((headerSlice.match(/\{clientName\}/g) || []).length, 2, "Client name pill must remain in both mobile portrait and standard modal headers");
+  assert.ok(headerSlice.includes('aria-label="More actions"'), "Mobile portrait header must include ··· More actions button");
+
+  const descMatches = [...unassignedSrc.matchAll(/data-testid="unassigned-selected-description"[\s\S]{0,360}?\}/g)];
+  assert.ok(descMatches.length >= 2, "Both mobile portrait and desktop context bars must render unassigned-selected-description");
+  for (const m of descMatches) {
+    assert.equal(
+      /textOverflow|lineClamp|WebkitLineClamp|nowrap|maxHeight|overflow:\s*"hidden"/.test(m[0]),
+      false,
+      `unassigned-selected-description must never truncate: ${m[0]}`
+    );
+  }
+  assert.ok(
+    unassignedSrc.includes("Monthly") &&
+      unassignedSrc.includes("Job-based") &&
+      unassignedSrc.includes("Assign to monthly contractor") &&
+      unassignedSrc.includes("Assign to a job"),
+    "UnassignedItemsModal must provide compact Monthly/Job-based toggle on mobile portrait while retaining desktop labels"
+  );
+  assert.ok(
+    unassignedSrc.includes('"8px 16px"') &&
+      unassignedSrc.includes('"10px 16px 20px"') &&
+      unassignedSrc.includes("mobileContractorFiltersOpen"),
+    "UnassignedItemsModal must apply 16px mobile portrait gutters and mobile contractor filter sheet"
+  );
+
+  // 3. OptionAJobAssignModal deduplicates expanded drawer across BOTH desktop and mobile, collapses mobile portrait by default, adds mobile Filters drawer, and preserves all 4 direct-cost columns
+  const drawerStart = optionASrc.indexOf("const renderExpandedJobDrawer =");
+  const drawerEnd = optionASrc.indexOf("const renderVariableSeriesExpanded =");
+  assert.ok(drawerStart !== -1 && drawerEnd > drawerStart);
+  const drawerSlice = optionASrc.slice(drawerStart, drawerEnd);
+  assert.equal(drawerSlice.includes("<strong>Dates:</strong>"), false, "Expanded job drawer must not duplicate Dates");
+  assert.equal(drawerSlice.includes("<strong>Fee:</strong>"), false, "Expanded job drawer must not duplicate monthly Fee");
+  assert.ok(
+    drawerSlice.includes("{isInvoice ? (") &&
+      drawerSlice.includes("<span><strong>Direct costs:</strong>") &&
+      drawerSlice.includes("<span><strong>Invoiced:</strong>"),
+    "Expanded job drawer must show only the complementary metric (Direct costs for invoices, Invoiced for direct costs)"
+  );
+  assert.ok(
+    drawerSlice.includes("{isMobilePortrait && (") && drawerSlice.includes("openJobDetailHost(job)"),
+    "Expanded job drawer must show Open job on mobile portrait only (omitting duplicate button on desktop)"
+  );
+
+  assert.ok(
+    optionASrc.includes("if (!isMobilePortrait && topMatchKeyRef.current)"),
+    "Mobile portrait job cards must start collapsed by default"
+  );
+  assert.ok(
+    optionASrc.includes('aria-label="Filter jobs"') && optionASrc.includes("mobileFiltersOpen"),
+    "Mobile portrait job search must collapse filter checkboxes into a Filters drawer"
+  );
+  assert.ok(
+    optionASrc.includes('gridTemplateColumns: isInvoice ? "repeat(3, minmax(0, 1fr))" : "repeat(4, minmax(0, 1fr))"') &&
+      optionASrc.includes(">Revenue</div>") &&
+      optionASrc.includes('isInvoice ? "Revenue" : "Budget"') &&
+      optionASrc.includes('isInvoice ? "Invoiced" : "Assigned"') &&
+      optionASrc.includes('isInvoice ? "Remaining" : "Unassigned"'),
+    "Mobile portrait direct-cost cards must preserve all 4 metric columns (Revenue, Budget, Assigned, Unassigned)"
+  );
+
+  // 4. MonthlyContractorCostsGrid mobile portrait UX
+  assert.ok(
+    gridSrc.includes("const MOBILE_WINDOW = isMobilePortrait ? 4 : 5;") &&
+      gridSrc.includes("mobileEntriesOpenId") &&
+      gridSrc.includes("View entries") &&
+      gridSrc.includes("Hide entries"),
+    "MonthlyContractorCostsGrid must use 4-month mobile portrait window and progressive disclosure for entries"
+  );
+  assert.equal(gridSrc.includes("activeMonths"), false, "MonthlyContractorCostsGrid must not introduce activeMonths");
+
+  // 5. Hygiene checks
+  const emojiRegex = /[\u{1F300}-\u{1FAFF}]/u;
+  const forbiddenTokens = ["clientSheetId", "masterSheetId", "reconSheetId", "sheetRow", "colLetter"];
+  for (const [label, src] of [
+    ["UnassignedItemsModal.jsx", unassignedSrc],
+    ["OptionAJobAssignModal.jsx", optionASrc],
+    ["MonthlyContractorCostsGrid.jsx", gridSrc],
+  ]) {
+    assert.equal(/backdropFilter/.test(src), false, `${label} must not use backdropFilter`);
+    assert.equal(emojiRegex.test(src), false, `${label} must not contain decorative emojis`);
+    for (const tok of forbiddenTokens) {
+      assert.equal(src.includes(tok), false, `${label} must not contain forbidden token ${tok}`);
+    }
+  }
 });

@@ -1,6 +1,6 @@
 // Extracted verbatim from components/CashflowWorkbenchView.jsx (main JSX surface & styled-jsx).
 
-import React from "react";
+import React, { useMemo } from "react";
 import DeferredSearchInput from "../DeferredSearchInput";
 import SalariesBreakdownDrawer from "../SalariesBreakdownDrawer";
 import Spinner from "../Spinner";
@@ -150,6 +150,32 @@ export function CashflowWorkbenchSurfaceSection({ ctx }) {
     updatingTxns,
     uploadMode,
   } = ctx;
+
+  const accountGroupCounts = useMemo(() => {
+    const map = new Map();
+    if (!groupByAccount) return map;
+    for (const t of filteredTxns || []) {
+      const key = t.accountName || defaultAccount || "Unassigned account";
+      map.set(key, (map.get(key) || 0) + 1);
+    }
+    return map;
+  }, [groupByAccount, filteredTxns, defaultAccount]);
+
+  const basePlAccountOptions = useMemo(
+    () => Array.from(new Set((reconData?.plAccountOptions || []).filter((c) => c && c !== "Not an expense" && c !== "Outgoings"))),
+    [reconData?.plAccountOptions]
+  );
+  const basePlAccountSet = useMemo(() => new Set(basePlAccountOptions), [basePlAccountOptions]);
+  const getRowPlOptions = (plCategory) =>
+    plCategory && plCategory !== "Not an expense" && plCategory !== "Outgoings" && !basePlAccountSet.has(plCategory)
+      ? [...basePlAccountOptions, plCategory]
+      : basePlAccountOptions;
+
+  const visibleReconCategories = useMemo(
+    () => (canViewSalaries ? VALID_RECON_CATEGORIES : VALID_RECON_CATEGORIES.filter((c) => !["Salaries", "Dividends"].includes(c))),
+    [canViewSalaries]
+  );
+
   return (
 
     <div style={{ width: "100%", maxWidth: "100%", boxSizing: "border-box", display: "flex", flexDirection: "column", gap: "14px" }}>
@@ -423,7 +449,7 @@ export function CashflowWorkbenchSurfaceSection({ ctx }) {
                         const prevTx = idx > 0 ? filteredTxns[idx - 1] : null;
                         const prevAccount = prevTx ? (prevTx.accountName || defaultAccount) : null;
                         const showAccountHeader = groupByAccount && (idx === 0 || (rowAccount || "Unassigned account") !== (prevAccount || "Unassigned account"));
-                        const groupCount = groupByAccount ? filteredTxns.filter(t => (t.accountName || defaultAccount || "Unassigned account") === (rowAccount || "Unassigned account")).length : 0;
+                        const groupCount = groupByAccount ? (accountGroupCounts.get(rowAccount || "Unassigned account") || 0) : 0;
 
                         return (
                           <React.Fragment key={tx.rowNum || tx.id || tx.sourceId || idx}>
@@ -541,10 +567,7 @@ export function CashflowWorkbenchSurfaceSection({ ctx }) {
                                     >
                                       <option value=""></option>
                                       <option value="Not an expense">Not an expense</option>
-                                      {Array.from(new Set([
-                                        ...(reconData?.plAccountOptions || []).filter(c => c && c !== "Not an expense" && c !== "Outgoings"),
-                                        ...(tx.plCategory && tx.plCategory !== "Not an expense" && tx.plCategory !== "Outgoings" ? [tx.plCategory] : [])
-                                      ])).map(catOpt => (
+                                      {getRowPlOptions(tx.plCategory).map(catOpt => (
                                         <option key={catOpt} value={catOpt}>{catOpt}</option>
                                       ))}
                                     </select>
@@ -596,10 +619,7 @@ export function CashflowWorkbenchSurfaceSection({ ctx }) {
                                     textOverflow: "ellipsis"
                                   }}
                                 >
-                                  {(canViewSalaries
-                                    ? VALID_RECON_CATEGORIES
-                                    : VALID_RECON_CATEGORIES.filter((c) => !["Salaries", "Dividends"].includes(c))
-                                  ).map(c => (
+                                  {visibleReconCategories.map(c => (
                                     <option key={c} value={c}>{c}</option>
                                   ))}
                                   {currentCat === "[Split]" && (
@@ -743,10 +763,7 @@ export function CashflowWorkbenchSurfaceSection({ ctx }) {
                                   >
                                     <option value=""></option>
                                     <option value="Not an expense">Not an expense</option>
-                                    {Array.from(new Set([
-                                      ...(reconData?.plAccountOptions || []).filter(c => c && c !== "Not an expense" && c !== "Outgoings"),
-                                      ...(u.plCategory && u.plCategory !== "Not an expense" && u.plCategory !== "Outgoings" ? [u.plCategory] : [])
-                                    ])).map(catOpt => (
+                                    {getRowPlOptions(u.plCategory).map(catOpt => (
                                       <option key={catOpt} value={catOpt}>{catOpt}</option>
                                     ))}
                                   </select>
@@ -3380,10 +3397,7 @@ export function CashflowWorkbenchSurfaceSection({ ctx }) {
                                       >
                                         <option value=""></option>
                                         <option value="Not an expense">Not an expense</option>
-                                        {Array.from(new Set([
-                                          ...(reconData?.plAccountOptions || []).filter(c => c && c !== "Not an expense" && c !== "Outgoings"),
-                                          ...(u.plCategory && u.plCategory !== "Not an expense" && u.plCategory !== "Outgoings" ? [u.plCategory] : [])
-                                        ])).map(catOpt => (
+                                        {getRowPlOptions(u.plCategory).map(catOpt => (
                                           <option key={catOpt} value={catOpt}>{catOpt}</option>
                                         ))}
                                       </select>
@@ -3531,10 +3545,7 @@ export function CashflowWorkbenchSurfaceSection({ ctx }) {
                                           minWidth: 0
                                         }}
                                       >
-                                        {(canViewSalaries
-                                          ? VALID_RECON_CATEGORIES
-                                          : VALID_RECON_CATEGORIES.filter((c) => !["Salaries", "Dividends"].includes(c))
-                                        ).map(c => (
+                                        {visibleReconCategories.map(c => (
                                           <option key={c} value={c}>{c}</option>
                                         ))}
                                         {currentCat === "[Split]" && (
@@ -3581,10 +3592,7 @@ export function CashflowWorkbenchSurfaceSection({ ctx }) {
                                         >
                                           <option value=""></option>
                                           <option value="Not an expense">Not an expense</option>
-                                          {Array.from(new Set([
-                                            ...(reconData?.plAccountOptions || []).filter(c => c && c !== "Not an expense" && c !== "Outgoings"),
-                                            ...(t.plCategory && t.plCategory !== "Not an expense" && t.plCategory !== "Outgoings" ? [t.plCategory] : [])
-                                          ])).map(catOpt => (
+                                          {getRowPlOptions(t.plCategory).map(catOpt => (
                                             <option key={catOpt} value={catOpt}>{catOpt}</option>
                                           ))}
                                         </select>

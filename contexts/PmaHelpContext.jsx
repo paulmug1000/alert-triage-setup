@@ -1,15 +1,27 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, useMemo } from "react";
-import HelpDrawer from "../components/help/HelpDrawer";
-import {
-  getPmaVisibleCategories,
-  getPmaVisibleArticles,
-  getPmaContextualArticles,
-  getPmaContextLabel,
-  getPmaVisibleSettings,
-  searchPmaHelp,
-} from "../config/pmaHelpContent";
+import dynamic from "next/dynamic";
+
+const HelpDrawer = dynamic(() => import("../components/help/HelpDrawer"), { ssr: false });
 
 const PmaHelpContext = createContext(null);
+
+let _pmaHelpContentMod = null;
+let _pmaHelpContentPromise = null;
+function loadPmaHelpContent_() {
+  if (_pmaHelpContentMod) return Promise.resolve(_pmaHelpContentMod);
+  if (!_pmaHelpContentPromise) {
+    _pmaHelpContentPromise = import("../config/pmaHelpContent")
+      .then((mod) => {
+        _pmaHelpContentMod = mod;
+        return mod;
+      })
+      .catch((err) => {
+        _pmaHelpContentPromise = null;
+        throw err;
+      });
+  }
+  return _pmaHelpContentPromise;
+}
 
 let _cachedAdminTechNotes = null;
 let _adminTechNotesPromise = null;
@@ -23,9 +35,24 @@ export function PmaHelpProvider({
   children,
 }) {
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [hasOpenedOnce, setHasOpenedOnce] = useState(false);
+  const [helpMod, setHelpMod] = useState(() => _pmaHelpContentMod);
   const [initialArticleId, setInitialArticleId] = useState("");
   const [initialQuery, setInitialQuery] = useState("");
   const [adminTechNotes, setAdminTechNotes] = useState(() => (isAdmin && _cachedAdminTechNotes ? _cachedAdminTechNotes : {}));
+
+  useEffect(() => {
+    if (!drawerOpen || helpMod) return undefined;
+    let active = true;
+    loadPmaHelpContent_()
+      .then((mod) => {
+        if (active) setHelpMod(mod);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [drawerOpen, helpMod]);
 
   useEffect(() => {
     if (!isAdmin) {
@@ -66,9 +93,15 @@ export function PmaHelpProvider({
   }, [isAdmin]);
 
   const openHelpDrawer = useCallback(({ articleId = "", query = "" } = {}) => {
+    setHasOpenedOnce(true);
     setInitialArticleId(articleId || "");
     setInitialQuery(query || "");
     setDrawerOpen(true);
+    if (!_pmaHelpContentMod) {
+      loadPmaHelpContent_()
+        .then((mod) => setHelpMod(mod))
+        .catch(() => {});
+    }
   }, []);
 
   const closeHelpDrawer = useCallback(() => {
@@ -100,13 +133,19 @@ export function PmaHelpProvider({
     [isAdmin, adminTechNotes]
   );
 
-  const categories = useMemo(() => getPmaVisibleCategories({ isAdmin }), [isAdmin]);
-  const articles = useMemo(() => getPmaVisibleArticles({ isAdmin }), [isAdmin]);
-  const settingsList = useMemo(() => getPmaVisibleSettings({ isAdmin }), [isAdmin]);
-  const contextualArticles = useMemo(() => getPmaContextualArticles(context, { isAdmin }), [context, isAdmin]);
-  const contextLabel = useMemo(() => getPmaContextLabel(context), [context]);
+  const categories = useMemo(() => (helpMod ? helpMod.getPmaVisibleCategories({ isAdmin }) : []), [helpMod, isAdmin]);
+  const articles = useMemo(() => (helpMod ? helpMod.getPmaVisibleArticles({ isAdmin }) : []), [helpMod, isAdmin]);
+  const settingsList = useMemo(() => (helpMod ? helpMod.getPmaVisibleSettings({ isAdmin }) : []), [helpMod, isAdmin]);
+  const contextualArticles = useMemo(
+    () => (helpMod ? helpMod.getPmaContextualArticles(context, { isAdmin }) : []),
+    [helpMod, context, isAdmin]
+  );
+  const contextLabel = useMemo(() => (helpMod ? helpMod.getPmaContextLabel(context) : ""), [helpMod, context]);
 
-  const handleSearch = useCallback((q) => searchPmaHelp(q, { isAdmin }), [isAdmin]);
+  const handleSearch = useCallback(
+    (q) => (helpMod ? helpMod.searchPmaHelp(q, { isAdmin }) : []),
+    [helpMod, isAdmin]
+  );
 
   const value = useMemo(
     () => ({
@@ -124,24 +163,26 @@ export function PmaHelpProvider({
   return (
     <PmaHelpContext.Provider value={value}>
       {children}
-      <HelpDrawer
-        isOpen={drawerOpen}
-        onClose={closeHelpDrawer}
-        scope="pma"
-        contextLabel={contextLabel}
-        contextualArticles={contextualArticles}
-        categories={categories}
-        articles={articles}
-        settingsList={settingsList}
-        searchFn={handleSearch}
-        initialArticleId={initialArticleId}
-        initialQuery={initialQuery}
-        isAdmin={isAdmin}
-        getAdminTechnicalNotes={getAdminTechnicalNotes}
-        onOpenFullCentre={onOpenHelpCentre ? openHelpCentre : null}
-        onJumpToSetting={onJumpToSetting ? jumpToSetting : null}
-        onNavigateView={undefined}
-      />
+      {(drawerOpen || hasOpenedOnce) && (
+        <HelpDrawer
+          isOpen={drawerOpen}
+          onClose={closeHelpDrawer}
+          scope="pma"
+          contextLabel={contextLabel}
+          contextualArticles={contextualArticles}
+          categories={categories}
+          articles={articles}
+          settingsList={settingsList}
+          searchFn={handleSearch}
+          initialArticleId={initialArticleId}
+          initialQuery={initialQuery}
+          isAdmin={isAdmin}
+          getAdminTechnicalNotes={getAdminTechnicalNotes}
+          onOpenFullCentre={onOpenHelpCentre ? openHelpCentre : null}
+          onJumpToSetting={onJumpToSetting ? jumpToSetting : null}
+          onNavigateView={undefined}
+        />
+      )}
     </PmaHelpContext.Provider>
   );
 }

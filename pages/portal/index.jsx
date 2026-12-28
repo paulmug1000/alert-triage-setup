@@ -37,7 +37,7 @@ import {
   subscribeClientDataChanged,
   doesSyncEventMatchClient,
 } from "../../utils/clientDataSync";
-import { sanitizeSpreadsheetTerms } from "../../utils/helpers";
+import { sanitizeSpreadsheetTerms } from "../../utils/sanitizeSpreadsheetTerms";
 
 const PORTAL_FETCH_TIMEOUT_MS = process.env.NODE_ENV === "development" ? 60000 : 15000;
 const PORTAL_KEYDATA_TIMEOUT_MS = process.env.NODE_ENV === "development" ? 60000 : 20000;

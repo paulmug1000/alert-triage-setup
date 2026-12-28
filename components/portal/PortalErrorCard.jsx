@@ -1,5 +1,5 @@
 import React from "react";
-import { sanitizeSpreadsheetTerms } from "../../utils/helpers";
+import { sanitizeSpreadsheetTerms } from "../../utils/sanitizeSpreadsheetTerms";
 
 export default function PortalErrorCard({
   title = "Unable to load data",

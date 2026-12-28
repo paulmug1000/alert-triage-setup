@@ -7,12 +7,28 @@ import React, {
   useRef,
   useMemo,
 } from "react";
-import PulseCompareBar from "../components/portal/PulseCompareBar";
-import PulseCompareDrawer from "../components/portal/PulseCompareDrawer";
-import {
-  rehydrateFigureSnapshot,
-  buildQuickComparePresets,
-} from "../services/figureComparisonHelper";
+import dynamic from "next/dynamic";
+
+const PulseCompareBar = dynamic(() => import("../components/portal/PulseCompareBar"), { ssr: false });
+const PulseCompareDrawer = dynamic(() => import("../components/portal/PulseCompareDrawer"), { ssr: false });
+
+let _figCompMod = null;
+let _figCompPromise = null;
+function loadFigCompMod_() {
+  if (_figCompMod) return Promise.resolve(_figCompMod);
+  if (!_figCompPromise) {
+    _figCompPromise = import("../services/figureComparisonHelper")
+      .then((m) => {
+        _figCompMod = m;
+        return m;
+      })
+      .catch((err) => {
+        _figCompPromise = null;
+        throw err;
+      });
+  }
+  return _figCompPromise;
+}
 
 const PulseCompareContext = createContext(null);
 const MAX_PINNED_FIGURES = 12;
@@ -36,6 +52,7 @@ export function PulseCompareProvider({
   const [selectedFigures, setSelectedFigures] = useState([]);
   const [isDrawerOpen, setIsDrawerOpen] = useState(false);
   const [pendingBudgetPreset, setPendingBudgetPreset] = useState(null);
+  const [figCompMod, setFigCompMod] = useState(() => _figCompMod);
 
   const clientScopeKey = `${clientName}::${clientId}`;
   const prevClientScopeRef = useRef(clientScopeKey);
@@ -125,6 +142,7 @@ export function PulseCompareProvider({
   // Rehydrate pinned snapshots whenever keyData or budgetData arrives
   useEffect(() => {
     if (!keyData && !budgetData) return;
+    if (!figCompMod) return;
     setSelectedFigures((prev) => {
       if (prev.length === 0) return prev;
       let changed = false;
@@ -136,7 +154,7 @@ export function PulseCompareProvider({
             )
         );
         if ((snap.entities?.length || 0) > 0 && !needsTimelineHydration) return snap;
-        const updated = rehydrateFigureSnapshot(snap, { keyData, budgetData, isSenior });
+        const updated = figCompMod.rehydrateFigureSnapshot(snap, { keyData, budgetData, isSenior });
         if (
           (updated.entities?.length || 0) > (snap.entities?.length || 0) ||
           (needsTimelineHydration && updated.cashBridgeTimeline !== snap.cashBridgeTimeline)
@@ -147,14 +165,14 @@ export function PulseCompareProvider({
       });
       return changed ? next : prev;
     });
-  }, [keyData, budgetData, isSenior]);
+  }, [figCompMod, keyData, budgetData, isSenior]);
 
   // Complete lazy Budget preset once budgetData finishes loading
   useEffect(() => {
-    if (!pendingBudgetPreset || !budgetData) return;
+    if (!pendingBudgetPreset || !budgetData || !figCompMod) return;
     const { anchorSnapshot } = pendingBudgetPreset;
     setPendingBudgetPreset(null);
-    const presets = buildQuickComparePresets(anchorSnapshot, {
+    const presets = figCompMod.buildQuickComparePresets(anchorSnapshot, {
       performanceData,
       budgetData,
       cashflowData,
@@ -171,6 +189,7 @@ export function PulseCompareProvider({
       setIsDrawerOpen(true);
     }
   }, [
+    figCompMod,
     pendingBudgetPreset,
     budgetData,
     performanceData,
@@ -185,6 +204,19 @@ export function PulseCompareProvider({
   const isComparisonActive = Boolean(
     isCompareMode || selectedFigures.length > 0 || isDrawerOpen || pendingBudgetPreset
   );
+
+  useEffect(() => {
+    if (!isComparisonActive || figCompMod) return undefined;
+    let active = true;
+    loadFigCompMod_()
+      .then((m) => {
+        if (active) setFigCompMod(m);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [isComparisonActive, figCompMod]);
 
   const toggleCompareMode = useCallback(() => {
     setIsCompareMode((prev) => {
@@ -351,8 +383,18 @@ export function PulseCompareProvider({
   );
 
   const buildPresetsForSnapshot = useCallback(
-    (snapshot) =>
-      buildQuickComparePresets(snapshot, {
+    (snapshot) => {
+      if (!figCompMod) {
+        if (!_figCompMod && typeof queueMicrotask === "function") {
+          queueMicrotask(() => {
+            loadFigCompMod_()
+              .then((m) => setFigCompMod(m))
+              .catch(() => {});
+          });
+        }
+        return [];
+      }
+      return figCompMod.buildQuickComparePresets(snapshot, {
         performanceData,
         budgetData,
         cashflowData,
@@ -361,8 +403,10 @@ export function PulseCompareProvider({
         isSenior,
         currencySymbol,
         thousandsSeparator,
-      }),
+      });
+    },
     [
+      figCompMod,
       performanceData,
       budgetData,
       cashflowData,
@@ -458,7 +502,7 @@ export function PulseCompareProvider({
     <PulseCompareContext.Provider value={contextValue}>
       {children}
 
-      {!isDrawerOpen && (
+      {!isDrawerOpen && (isCompareMode || selectedFigures.length > 0 || Boolean(pendingBudgetPreset)) && (
         <PulseCompareBar
           isCompareMode={isCompareMode}
           selectedFigures={selectedFigures}
@@ -473,18 +517,20 @@ export function PulseCompareProvider({
         />
       )}
 
-      <PulseCompareDrawer
-        isOpen={isDrawerOpen}
-        selectedFigures={selectedFigures}
-        currencySymbol={currencySymbol}
-        thousandsSeparator={thousandsSeparator}
-        isSenior={isSenior}
-        onClose={closeCompareDrawer}
-        onSwapPair={swapPairOrder}
-        onRemoveFigure={removeFigure}
-        onAddMore={handleAddMoreFromDrawer}
-        onClear={clearFigures}
-      />
+      {isDrawerOpen && (
+        <PulseCompareDrawer
+          isOpen={isDrawerOpen}
+          selectedFigures={selectedFigures}
+          currencySymbol={currencySymbol}
+          thousandsSeparator={thousandsSeparator}
+          isSenior={isSenior}
+          onClose={closeCompareDrawer}
+          onSwapPair={swapPairOrder}
+          onRemoveFigure={removeFigure}
+          onAddMore={handleAddMoreFromDrawer}
+          onClear={clearFigures}
+        />
+      )}
     </PulseCompareContext.Provider>
   );
 }

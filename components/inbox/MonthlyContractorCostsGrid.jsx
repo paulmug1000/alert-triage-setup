@@ -559,6 +559,11 @@ export default function MonthlyContractorCostsGrid({
   thousandsSeparator = ",",
   canSelectReconciled = true,
   embedded = false,
+  hideZeroRows: propHideZeroRows = undefined,
+  onHideZeroRowsChange = null,
+  forceTableOnMobile: propForceTableOnMobile = undefined,
+  onForceTableOnMobileChange = null,
+  hideMobileControlsBar = false,
   onSelectContractor,
   onSelectMonth,
   onSelectCell,
@@ -568,18 +573,34 @@ export default function MonthlyContractorCostsGrid({
   const isMobile = Boolean(mobileViewport);
   const isShortMobile = Boolean(mobileViewport && mobileViewport.height <= 540);
   const isLandscapeWide = Boolean(mobileViewport?.isLandscape && (mobileViewport?.width || 0) >= 640);
+  const isMobilePortrait = Boolean(isMobile && !isLandscapeWide);
   const [selectedFyIdx, setSelectedFyIdx] = useState(() =>
     findFyIdxForYm(availableContractorMonths, selectedYm || likelyYm)
   );
-  const [hideZeroRows, setHideZeroRows] = useState(false);
-  const [forceTableOnMobile, setForceTableOnMobile] = useState(false);
+  const [internalHideZeroRows, setInternalHideZeroRows] = useState(false);
+  const [internalForceTableOnMobile, setInternalForceTableOnMobile] = useState(false);
   const [mobileMonthOffset, setMobileMonthOffset] = useState(0);
   const [collapsedContractorId, setCollapsedContractorId] = useState("");
   const [expandedRowId, setExpandedRowId] = useState("");
+  const [mobileEntriesOpenId, setMobileEntriesOpenId] = useState("");
+
+  const hideZeroRows = propHideZeroRows !== undefined ? propHideZeroRows : internalHideZeroRows;
+  const setHideZeroRows = (next) => {
+    const val = typeof next === "function" ? next(hideZeroRows) : next;
+    if (typeof onHideZeroRowsChange === "function") onHideZeroRowsChange(val);
+    else setInternalHideZeroRows(val);
+  };
+  const forceTableOnMobile = propForceTableOnMobile !== undefined ? propForceTableOnMobile : internalForceTableOnMobile;
+  const setForceTableOnMobile = (next) => {
+    const val = typeof next === "function" ? next(forceTableOnMobile) : next;
+    if (typeof onForceTableOnMobileChange === "function") onForceTableOnMobileChange(val);
+    else setInternalForceTableOnMobile(val);
+  };
 
   useEffect(() => {
     setCollapsedContractorId("");
     setExpandedRowId("");
+    setMobileEntriesOpenId("");
   }, [selectedContractorId, selectedYm]);
 
   useEffect(() => {
@@ -622,8 +643,8 @@ export default function MonthlyContractorCostsGrid({
   const canGoPrev = activeFyIdx > 0;
   const canGoNext = activeFyIdx < fyGroups.length - 1;
 
-  // Compute focused 5-month pill strip window for mobile cards
-  const MOBILE_WINDOW = 5;
+  // Compute focused month pill strip window for mobile cards (4 wide pills on portrait, 5 on landscape)
+  const MOBILE_WINDOW = isMobilePortrait ? 4 : 5;
   useEffect(() => {
     const anchorYm = selectedYm || likelyYm;
     if (!anchorYm || months.length === 0) {
@@ -633,9 +654,9 @@ export default function MonthlyContractorCostsGrid({
     const idx = months.findIndex((m) => m.ym === anchorYm);
     if (idx >= 0) {
       const maxOff = Math.max(0, months.length - MOBILE_WINDOW);
-      setMobileMonthOffset(Math.max(0, Math.min(maxOff, idx - 2)));
+      setMobileMonthOffset(Math.max(0, Math.min(maxOff, idx - Math.floor(MOBILE_WINDOW / 2))));
     }
-  }, [selectedYm, likelyYm, months]);
+  }, [selectedYm, likelyYm, months, MOBILE_WINDOW]);
 
   const maxMobileOffset = Math.max(0, months.length - MOBILE_WINDOW);
   const mobileMonthsSlice = months.slice(mobileMonthOffset, mobileMonthOffset + MOBILE_WINDOW);
@@ -666,26 +687,28 @@ export default function MonthlyContractorCostsGrid({
       style={{ display: "flex", flexDirection: "column", gap: "8px", width: "100%", minWidth: 0 }}
     >
       {/* Top context bar */}
-      <div
-        style={{
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "space-between",
-          flexWrap: "wrap",
-          gap: "8px",
-        }}
-      >
-        <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
+      {isMobilePortrait && useMobileCards ? (
+        <div
+          style={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: "6px",
+            flexWrap: "nowrap",
+            padding: "2px 0",
+          }}
+        >
           {fyGroups.length > 1 ? (
             <div
               style={{
                 display: "inline-flex",
                 alignItems: "center",
-                gap: "2px",
+                gap: "1px",
                 background: "#ffffff",
                 border: "1px solid #cbd5e1",
                 borderRadius: "7px",
                 padding: "2px",
+                flexShrink: 0,
               }}
             >
               <button
@@ -694,8 +717,8 @@ export default function MonthlyContractorCostsGrid({
                 disabled={!canGoPrev}
                 onClick={() => setSelectedFyIdx((i) => Math.max(0, i - 1))}
                 style={{
-                  width: "24px",
-                  height: "24px",
+                  width: "26px",
+                  height: "26px",
                   display: "inline-flex",
                   alignItems: "center",
                   justifyContent: "center",
@@ -711,16 +734,7 @@ export default function MonthlyContractorCostsGrid({
                   <polyline points="15 18 9 12 15 6" />
                 </svg>
               </button>
-              <span
-                style={{
-                  fontSize: "12.5px",
-                  fontWeight: 700,
-                  color: "#0047AB",
-                  padding: "0 8px",
-                  minWidth: "46px",
-                  textAlign: "center",
-                }}
-              >
+              <span style={{ fontSize: "12px", fontWeight: 700, color: "#0047AB", padding: "0 5px", textAlign: "center", whiteSpace: "nowrap" }}>
                 {activeFy.fyLabel}
               </span>
               <button
@@ -729,8 +743,8 @@ export default function MonthlyContractorCostsGrid({
                 disabled={!canGoNext}
                 onClick={() => setSelectedFyIdx((i) => Math.min(fyGroups.length - 1, i + 1))}
                 style={{
-                  width: "24px",
-                  height: "24px",
+                  width: "26px",
+                  height: "26px",
                   display: "inline-flex",
                   alignItems: "center",
                   justifyContent: "center",
@@ -748,75 +762,229 @@ export default function MonthlyContractorCostsGrid({
               </button>
             </div>
           ) : (
-            <span
-              style={{
-                fontSize: "12px",
-                fontWeight: 700,
-                color: "#0047AB",
-                background: "#eff6ff",
-                border: "1px solid #bfdbfe",
-                borderRadius: "6px",
-                padding: "3px 8px",
-              }}
-            >
+            <span style={{ fontSize: "12px", fontWeight: 700, color: "#0047AB", background: "#eff6ff", border: "1px solid #bfdbfe", borderRadius: "6px", padding: "4px 8px", flexShrink: 0, whiteSpace: "nowrap" }}>
               {activeFy.fyLabel}
             </span>
           )}
-          <span style={{ fontSize: "11.5px", color: "#64748b" }}>
-            {useMobileCards ? "Tap a month pill to select contractor and month" : "Tap or click any month entry to assign"}
-          </span>
-        </div>
 
-        <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap", fontSize: "11px", color: "#475569" }}>
-          <span style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}>
-            <span style={{ width: "10px", height: "10px", borderRadius: "2px", background: "#dbeafe", border: "1.5px solid #0047AB" }} />
-            <span>Target</span>
-          </span>
-          {anyPlaceholderVisible && (
-            <span style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}>
-              <span style={{ width: "7px", height: "7px", borderRadius: "50%", background: "#d97706" }} />
-              <span>Placeholder</span>
-            </span>
+          {months.length > MOBILE_WINDOW ? (
+            <div style={{ display: "inline-flex", alignItems: "center", gap: "3px", background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: "7px", padding: "2px", minWidth: 0 }}>
+              <button
+                type="button"
+                aria-label="Earlier months"
+                disabled={mobileMonthOffset <= 0}
+                onClick={() => setMobileMonthOffset((o) => Math.max(0, o - 2))}
+                style={{ width: "26px", height: "26px", borderRadius: "5px", border: "none", background: "transparent", color: mobileMonthOffset <= 0 ? "#cbd5e1" : "#0f172a", fontSize: "15px", fontWeight: 700, cursor: mobileMonthOffset <= 0 ? "not-allowed" : "pointer", padding: 0, flexShrink: 0 }}
+              >
+                ‹
+              </button>
+              <span style={{ fontSize: "11.5px", fontWeight: 700, color: "#334155", whiteSpace: "nowrap", padding: "0 2px" }}>
+                {mobileMonthsSlice[0]?.label || ""} – {mobileMonthsSlice[mobileMonthsSlice.length - 1]?.label || ""}
+              </span>
+              <button
+                type="button"
+                aria-label="Later months"
+                disabled={mobileMonthOffset >= maxMobileOffset}
+                onClick={() => setMobileMonthOffset((o) => Math.min(maxMobileOffset, o + 2))}
+                style={{ width: "26px", height: "26px", borderRadius: "5px", border: "none", background: "transparent", color: mobileMonthOffset >= maxMobileOffset ? "#cbd5e1" : "#0f172a", fontSize: "15px", fontWeight: 700, cursor: mobileMonthOffset >= maxMobileOffset ? "not-allowed" : "pointer", padding: 0, flexShrink: 0 }}
+              >
+                ›
+              </button>
+            </div>
+          ) : null}
+
+          {!hideMobileControlsBar && (
+            <div style={{ display: "inline-flex", alignItems: "center", gap: "4px", flexShrink: 0 }}>
+              <button
+                type="button"
+                onClick={() => setHideZeroRows((v) => !v)}
+                style={{
+                  padding: "4px 7px",
+                  borderRadius: "6px",
+                  border: hideZeroRows ? "1px solid #0047AB" : "1px solid #cbd5e1",
+                  background: hideZeroRows ? "#eff6ff" : "#ffffff",
+                  color: hideZeroRows ? "#0047AB" : "#475569",
+                  fontSize: "10.5px",
+                  fontWeight: 700,
+                  cursor: "pointer",
+                  whiteSpace: "nowrap",
+                }}
+              >
+                {hideZeroRows ? `Showing >${currencySymbol}0` : `Hide ${currencySymbol}0`}
+              </button>
+              <button
+                type="button"
+                onClick={() => setForceTableOnMobile((v) => !v)}
+                style={{
+                  padding: "4px 7px",
+                  borderRadius: "6px",
+                  border: "1px solid #cbd5e1",
+                  background: "#ffffff",
+                  color: "#0047AB",
+                  fontSize: "10.5px",
+                  fontWeight: 700,
+                  cursor: "pointer",
+                  whiteSpace: "nowrap",
+                }}
+              >
+                Grid
+              </button>
+            </div>
           )}
-          {anyPlacedBillVisible && (
-            <span style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}>
-              <span style={{ width: "7px", height: "7px", borderRadius: "50%", background: "#2563eb" }} />
-              <span>Placed bill</span>
-            </span>
-          )}
-          <span style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}>
-            <span style={{ width: "10px", height: "10px", borderRadius: "2px", background: "#f1f5f9", border: "1px solid #cbd5e1" }} />
-            <span>Reconciled</span>
-          </span>
-          {isMobile && (
-            <button
-              type="button"
-              onClick={() => setForceTableOnMobile((v) => !v)}
-              style={{
-                padding: "3px 8px",
-                borderRadius: "6px",
-                border: "1px solid #cbd5e1",
-                background: "#ffffff",
-                color: "#0047AB",
-                fontSize: "11px",
-                fontWeight: 600,
-                cursor: "pointer",
-              }}
-            >
-              {useMobileCards ? "Full year grid" : "Card view"}
-            </button>
-          )}
-          <label style={{ display: "inline-flex", alignItems: "center", gap: "5px", cursor: "pointer", fontWeight: 600, color: "#334155" }}>
-            <input
-              type="checkbox"
-              checked={hideZeroRows}
-              onChange={(e) => setHideZeroRows(e.target.checked)}
-              style={{ margin: 0, cursor: "pointer" }}
-            />
-            <span>{`Hide ${currencySymbol}0 rows`}</span>
-          </label>
         </div>
-      </div>
+      ) : (
+        <div
+          style={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            flexWrap: "wrap",
+            gap: "8px",
+          }}
+        >
+          <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
+            {fyGroups.length > 1 ? (
+              <div
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: "2px",
+                  background: "#ffffff",
+                  border: "1px solid #cbd5e1",
+                  borderRadius: "7px",
+                  padding: "2px",
+                }}
+              >
+                <button
+                  type="button"
+                  aria-label="Previous year"
+                  disabled={!canGoPrev}
+                  onClick={() => setSelectedFyIdx((i) => Math.max(0, i - 1))}
+                  style={{
+                    width: "24px",
+                    height: "24px",
+                    display: "inline-flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    border: "none",
+                    borderRadius: "5px",
+                    background: "transparent",
+                    color: canGoPrev ? "#0f172a" : "#cbd5e1",
+                    cursor: canGoPrev ? "pointer" : "not-allowed",
+                    padding: 0,
+                  }}
+                >
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <polyline points="15 18 9 12 15 6" />
+                  </svg>
+                </button>
+                <span
+                  style={{
+                    fontSize: "12.5px",
+                    fontWeight: 700,
+                    color: "#0047AB",
+                    padding: "0 8px",
+                    minWidth: "46px",
+                    textAlign: "center",
+                  }}
+                >
+                  {activeFy.fyLabel}
+                </span>
+                <button
+                  type="button"
+                  aria-label="Next year"
+                  disabled={!canGoNext}
+                  onClick={() => setSelectedFyIdx((i) => Math.min(fyGroups.length - 1, i + 1))}
+                  style={{
+                    width: "24px",
+                    height: "24px",
+                    display: "inline-flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    border: "none",
+                    borderRadius: "5px",
+                    background: "transparent",
+                    color: canGoNext ? "#0f172a" : "#cbd5e1",
+                    cursor: canGoNext ? "pointer" : "not-allowed",
+                    padding: 0,
+                  }}
+                >
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <polyline points="9 18 15 12 9 6" />
+                  </svg>
+                </button>
+              </div>
+            ) : (
+              <span
+                style={{
+                  fontSize: "12px",
+                  fontWeight: 700,
+                  color: "#0047AB",
+                  background: "#eff6ff",
+                  border: "1px solid #bfdbfe",
+                  borderRadius: "6px",
+                  padding: "3px 8px",
+                }}
+              >
+                {activeFy.fyLabel}
+              </span>
+            )}
+            <span style={{ fontSize: "11.5px", color: "#64748b" }}>
+              {useMobileCards ? "Tap a month pill to select contractor and month" : "Tap or click any month entry to assign"}
+            </span>
+          </div>
+
+          <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap", fontSize: "11px", color: "#475569" }}>
+            <span style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}>
+              <span style={{ width: "10px", height: "10px", borderRadius: "2px", background: "#dbeafe", border: "1.5px solid #0047AB" }} />
+              <span>Target</span>
+            </span>
+            {anyPlaceholderVisible && (
+              <span style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}>
+                <span style={{ width: "7px", height: "7px", borderRadius: "50%", background: "#d97706" }} />
+                <span>Placeholder</span>
+              </span>
+            )}
+            {anyPlacedBillVisible && (
+              <span style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}>
+                <span style={{ width: "7px", height: "7px", borderRadius: "50%", background: "#2563eb" }} />
+                <span>Placed bill</span>
+              </span>
+            )}
+            <span style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}>
+              <span style={{ width: "10px", height: "10px", borderRadius: "2px", background: "#f1f5f9", border: "1px solid #cbd5e1" }} />
+              <span>Reconciled</span>
+            </span>
+            {isMobile && (
+              <button
+                type="button"
+                onClick={() => setForceTableOnMobile((v) => !v)}
+                style={{
+                  padding: "3px 8px",
+                  borderRadius: "6px",
+                  border: "1px solid #cbd5e1",
+                  background: "#ffffff",
+                  color: "#0047AB",
+                  fontSize: "11px",
+                  fontWeight: 600,
+                  cursor: "pointer",
+                }}
+              >
+                {useMobileCards ? "Full year grid" : "Card view"}
+              </button>
+            )}
+            <label style={{ display: "inline-flex", alignItems: "center", gap: "5px", cursor: "pointer", fontWeight: 600, color: "#334155" }}>
+              <input
+                type="checkbox"
+                checked={hideZeroRows}
+                onChange={(e) => setHideZeroRows(e.target.checked)}
+                style={{ margin: 0, cursor: "pointer" }}
+              />
+              <span>{`Hide ${currencySymbol}0 rows`}</span>
+            </label>
+          </div>
+        </div>
+      )}
 
       {/* Mobile contractor cards with touch-friendly 5-month pill strip */}
       {months.length === 0 ? (
@@ -829,7 +997,7 @@ export default function MonthlyContractorCostsGrid({
         </div>
       ) : useMobileCards ? (
         <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
-          {months.length > MOBILE_WINDOW && (
+          {!isMobilePortrait && months.length > MOBILE_WINDOW && (
             <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: "8px", padding: "6px 10px" }}>
               <button
                 type="button"
@@ -954,19 +1122,79 @@ export default function MonthlyContractorCostsGrid({
                       })}
                     </div>
 
-                    {row.isSelected && (
-                      <div style={{ paddingTop: "8px", borderTop: "1px solid #e2e8f0" }}>
-                        <ContractorMonthEntriesPanel
-                          contractorName={row.name}
-                          contractorVat={row.vat}
-                          activeCell={resolveActiveCellForRow(row)}
-                          currencySymbol={currencySymbol}
-                          thousandsSeparator={thousandsSeparator}
-                          compact={true}
-                          onInspectBill={onInspectBill}
-                        />
-                      </div>
-                    )}
+                    {row.isSelected && (() => {
+                      const activeCell = resolveActiveCellForRow(row);
+                      if (!isMobilePortrait) {
+                        return (
+                          <div style={{ paddingTop: "8px", borderTop: "1px solid #e2e8f0" }}>
+                            <ContractorMonthEntriesPanel
+                              contractorName={row.name}
+                              contractorVat={row.vat}
+                              activeCell={activeCell}
+                              currencySymbol={currencySymbol}
+                              thousandsSeparator={thousandsSeparator}
+                              compact={true}
+                              onInspectBill={onInspectBill}
+                            />
+                          </div>
+                        );
+                      }
+                      const cellEntries = Array.isArray(activeCell?.entries) ? activeCell.entries : [];
+                      const isEntriesOpen = mobileEntriesOpenId === row.id;
+                      const summaryText = (() => {
+                        if (!activeCell) return "No month selected";
+                        if (cellEntries.length === 0) return `${activeCell.label || activeCell.ym}: no entries`;
+                        const phCount = cellEntries.filter((e) => e.isPlaceholder).length;
+                        const realCount = cellEntries.length - phCount;
+                        const parts = [];
+                        if (realCount > 0) parts.push(`${realCount} ${realCount === 1 ? "bill" : "bills"}`);
+                        if (phCount > 0) parts.push(`${phCount} placeholder${phCount === 1 ? "" : "s"}`);
+                        return `${activeCell.label || activeCell.ym}: ${parts.join(", ")} (${formatMoney(activeCell.amount || 0, 0, currencySymbol, thousandsSeparator)})`;
+                      })();
+                      return (
+                        <div style={{ paddingTop: "6px", borderTop: "1px solid #dbeafe", display: "flex", flexDirection: "column", gap: "8px" }}>
+                          <button
+                            type="button"
+                            aria-expanded={isEntriesOpen}
+                            onClick={() => setMobileEntriesOpenId((prev) => (prev === row.id ? "" : row.id))}
+                            style={{
+                              width: "100%",
+                              display: "flex",
+                              alignItems: "center",
+                              justifyContent: "space-between",
+                              gap: "8px",
+                              padding: "6px 9px",
+                              borderRadius: "6px",
+                              border: "1px solid #bfdbfe",
+                              background: "#f8fbff",
+                              color: "#1e3a8a",
+                              fontSize: "11.5px",
+                              fontWeight: 600,
+                              cursor: "pointer",
+                              textAlign: "left",
+                            }}
+                          >
+                            <span style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                              {summaryText}
+                            </span>
+                            <span style={{ color: "#0047AB", fontWeight: 700, whiteSpace: "nowrap", flexShrink: 0 }}>
+                              {isEntriesOpen ? "Hide entries ▾" : "View entries ▸"}
+                            </span>
+                          </button>
+                          {isEntriesOpen && (
+                            <ContractorMonthEntriesPanel
+                              contractorName={row.name}
+                              contractorVat={row.vat}
+                              activeCell={activeCell}
+                              currencySymbol={currencySymbol}
+                              thousandsSeparator={thousandsSeparator}
+                              compact={true}
+                              onInspectBill={onInspectBill}
+                            />
+                          )}
+                        </div>
+                      );
+                    })()}
                   </div>
                 );
               })}

@@ -250,25 +250,6 @@ export default async function handler(req, res) {
     const commDirtyDomains = actionRes?.syncRes?.dirtyDomains || actionRes?.dirtyDomains || [];
     const hasSyncRes = Boolean(actionRes?.syncRes);
     const shouldRecalc = !hasSyncRes || commDirtyDomains.length > 0;
-    if (shouldRecalc) {
-      await markClientRelationalInputsDirty(clientId).catch(() => {});
-    }
-    if (shouldRecalc) {
-      await recalculateClientPureRelational({
-        clientId,
-        clientName,
-        persist: true,
-        ...(commDirtyDomains.length > 0 ? { dirtyDomains: commDirtyDomains } : {}),
-        ...(hasSyncRes ? { skipCommissionsSync: true } : {}),
-      }).catch((err) => {
-        console.warn(`[pma/commissions] Recalc warning (${clientId}):`, err?.message || err);
-      });
-    }
-    const [payload] = await Promise.all([
-      loadClientCommissionsPayload({ clientId, clientName }),
-      clientName ? markClientRecentDirectEdit(clientName).catch(() => {}) : Promise.resolve(),
-    ]);
-
     const cacheScopes = [
       "commissions",
       "salaries",
@@ -277,6 +258,25 @@ export default async function handler(req, res) {
       "views",
       ...(action === "save_settings" ? ["jobs", "retainers"] : []),
     ];
+    if (shouldRecalc) {
+      await markClientRelationalInputsDirty(clientId);
+      try {
+        await recalculateClientPureRelational({
+          clientId,
+          clientName,
+          persist: true,
+          ...(commDirtyDomains.length > 0 ? { dirtyDomains: commDirtyDomains } : {}),
+          ...(hasSyncRes ? { skipCommissionsSync: true } : {}),
+        });
+      } finally {
+        await invalidatePmaClientCache(clientSheetId || clientId, null, cacheScopes).catch(() => {});
+      }
+    }
+    const [payload] = await Promise.all([
+      loadClientCommissionsPayload({ clientId, clientName }),
+      clientName ? markClientRecentDirectEdit(clientName).catch(() => {}) : Promise.resolve(),
+    ]);
+
     await invalidatePmaClientCache(clientSheetId || clientId, null, cacheScopes).catch(() => {});
     clearPortalFeatureFlagsMemoryCache(clientId);
     if (clientSheetId) clearPortalFeatureFlagsMemoryCache(clientSheetId);

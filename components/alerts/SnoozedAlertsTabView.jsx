@@ -335,37 +335,42 @@ export default function SnoozedAlertsTabView({
       const noteText = bulkSnoozeNote.trim();
       const itemByHash = new Map(items.map((it) => [it.fingerprintHash, it]));
 
-      for (const h of hashes) {
-        const res = await fetch("/api/triage", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            action: "snooze_task",
-            fingerprintHash: h,
-            snoozedUntil,
-          }),
-        });
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok || !data?.success) {
-          throw new Error(data?.error || "Failed to update snooze date for selected alerts.");
-        }
-        if (noteText) {
-          const item = itemByHash.get(h);
-          const noteRes = await fetch("/api/triage", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              action: "add_alert_note",
-              fingerprintHash: h,
-              clientName: item?.clientName || "",
-              noteText,
-            }),
-          });
-          const noteData = await noteRes.json().catch(() => ({}));
-          if (!noteRes.ok || !noteData?.success) {
-            throw new Error(noteData?.error || "Updated snooze date, but failed to save note.");
-          }
-        }
+      for (let i = 0; i < hashes.length; i += 5) {
+        const chunk = hashes.slice(i, i + 5);
+        await Promise.all(
+          chunk.map(async (h) => {
+            const res = await fetch("/api/triage", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                action: "snooze_task",
+                fingerprintHash: h,
+                snoozedUntil,
+              }),
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok || !data?.success) {
+              throw new Error(data?.error || "Failed to update snooze date for selected alerts.");
+            }
+            if (noteText) {
+              const item = itemByHash.get(h);
+              const noteRes = await fetch("/api/triage", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  action: "add_alert_note",
+                  fingerprintHash: h,
+                  clientName: item?.clientName || "",
+                  noteText,
+                }),
+              });
+              const noteData = await noteRes.json().catch(() => ({}));
+              if (!noteRes.ok || !noteData?.success) {
+                throw new Error(noteData?.error || "Updated snooze date, but failed to save note.");
+              }
+            }
+          })
+        );
       }
 
       recordRecentCustomSnooze(snoozedUntil, {

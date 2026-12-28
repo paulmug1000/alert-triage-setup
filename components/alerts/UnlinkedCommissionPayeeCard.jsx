@@ -10,6 +10,39 @@ function fmtMoney(amount) {
  * One-click payee alias resolution card for `unlinked_commission_payee` alerts on `/pma/alerts`.
  * Strict sentence case and zero decorative emojis (Rule 11).
  */
+const _payeeMetaCache = new Map();
+const _payeeMetaInFlight = new Map();
+const PAYEE_META_TTL_MS = 15_000;
+
+function fetchCommissionPayeeMetaCoalesced_(clientId, clientName) {
+  const key = `${clientId}::${clientName}`;
+  const cached = _payeeMetaCache.get(key);
+  if (cached && cached.expiresAt > Date.now()) {
+    return Promise.resolve(cached.data);
+  }
+  const inflight = _payeeMetaInFlight.get(key);
+  if (inflight) return inflight;
+  const p = fetch(
+    `/api/pma/commissions?clientId=${encodeURIComponent(clientId)}&clientName=${encodeURIComponent(clientName)}`
+  )
+    .then((res) => res.json().catch(() => ({})))
+    .then((d) => {
+      if (d?.success) {
+        if (_payeeMetaCache.size > 50) {
+          const oldest = _payeeMetaCache.keys().next().value;
+          if (oldest !== undefined) _payeeMetaCache.delete(oldest);
+        }
+        _payeeMetaCache.set(key, { data: d, expiresAt: Date.now() + PAYEE_META_TTL_MS });
+      }
+      return d;
+    })
+    .finally(() => {
+      if (_payeeMetaInFlight.get(key) === p) _payeeMetaInFlight.delete(key);
+    });
+  _payeeMetaInFlight.set(key, p);
+  return p;
+}
+
 export default function UnlinkedCommissionPayeeCard({
   alert,
   user = null,
@@ -65,10 +98,7 @@ export default function UnlinkedCommissionPayeeCard({
     if (!canEdit || !resolvedClientId) return;
     if (externalPayees.length > 0 || expenseCategories.length > 0 || contractors.length > 0 || employees.length > 0) return;
     let cancelled = false;
-    fetch(
-      `/api/pma/commissions?clientId=${encodeURIComponent(resolvedClientId)}&clientName=${encodeURIComponent(resolvedClientName)}`
-    )
-      .then((res) => res.json().catch(() => ({})))
+    fetchCommissionPayeeMetaCoalesced_(resolvedClientId, resolvedClientName)
       .then((d) => {
         if (cancelled || !d?.success) return;
         if (Array.isArray(d.contractors)) setContractors(d.contractors);

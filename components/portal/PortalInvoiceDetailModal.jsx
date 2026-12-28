@@ -637,7 +637,6 @@ export default function PortalInvoiceDetailModal({
     setActionBusy(true);
     setActionError("");
     setOverrunPrompt(null);
-    toast.loading("Saving invoice assignment...", { id: "inv-detail-assign" });
 
     try {
       const targetPayload = {

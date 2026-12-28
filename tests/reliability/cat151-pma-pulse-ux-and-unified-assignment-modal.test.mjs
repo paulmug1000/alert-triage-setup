@@ -997,9 +997,13 @@ test("Cat151.12: Retainer monthly assignment metrics, open-only month pills, fix
   assert.ok(unassignedSrc.slice(headerEnd).includes("Done"), "UnassignedItemsModal empty state should keep its Done button");
 });
 
-test("Cat151.14: Invoice, contractor expense, and pass-through placement modals all display immediate Saving feedback through refresh", () => {
+test("Cat151.14: Invoice, contractor expense, and pass-through placement modals display non-duplicated Saving feedback and clear saving state on unmount/finish", () => {
   const unassignedSrc = readRel("components/inbox/UnassignedItemsModal.jsx");
   assert.ok(unassignedSrc.includes('data-testid="unassigned-modal-saving-banner"'), "UnassignedItemsModal must render pinned saving banner");
+  assert.ok(
+    unassignedSrc.includes("isBusySaving && !hasChildModal && !isMobile"),
+    "UnassignedItemsModal saving banner must hide on mobile or when a child modal already shows Saving..."
+  );
   assert.ok(
     unassignedSrc.includes("Saving invoice assignment...") &&
       unassignedSrc.includes("Saving pass-through cost assignment...") &&
@@ -1007,22 +1011,61 @@ test("Cat151.14: Invoice, contractor expense, and pass-through placement modals 
     "UnassignedItemsModal saving banner must cover invoices, pass-through costs, and contractor costs"
   );
   assert.ok(unassignedSrc.includes("<span>Saving...</span>"), "UnassignedItemsModal monthly contractor confirm button must show Saving...");
+  assert.ok(
+    unassignedSrc.includes("showLoadingToast: false"),
+    "UnassignedItemsModal must suppress duplicate loading toast during monthly contractor placement"
+  );
   const runExecIdx = unassignedSrc.indexOf("const runExecuteContractor =");
-  const runExecSlice = unassignedSrc.slice(runExecIdx, runExecIdx + 900);
+  const runExecSlice = unassignedSrc.slice(runExecIdx, runExecIdx + 950);
   assert.ok(
     runExecSlice.includes("await onMutated?.()") &&
       runExecSlice.includes("finally {") &&
       runExecSlice.indexOf("await onMutated?.()") < runExecSlice.indexOf("finally {"),
     "UnassignedItemsModal must keep isPlacing active until onMutated completes"
   );
+  assert.ok(
+    unassignedSrc.includes("isJobWorkspaceMounted") &&
+      unassignedSrc.includes("if (!isJobWorkspaceMounted)"),
+    "UnassignedItemsModal must clear jobWorkspaceSaving/ChildOpen when JobAssignmentWorkspace unmounts"
+  );
+  const mobileOnAssignedIdx = unassignedSrc.indexOf('setMobileStep("inbox");', unassignedSrc.indexOf("onAssigned={async () => {"));
+  const mobileAwaitIdx = unassignedSrc.indexOf("await onMutated?.();", unassignedSrc.indexOf("onAssigned={async () => {"));
+  assert.ok(
+    mobileAwaitIdx !== -1 && mobileOnAssignedIdx !== -1 && mobileAwaitIdx < mobileOnAssignedIdx,
+    "UnassignedItemsModal mobile onAssigned must await onMutated before switching back to inbox"
+  );
+  assert.ok(
+    unassignedSrc.includes("setJobWorkspaceSaving(false);") &&
+      unassignedSrc.includes("setJobWorkspaceChildOpen(false);"),
+    "UnassignedItemsModal onAssigned must always clear jobWorkspaceSaving and jobWorkspaceChildOpen in finally"
+  );
 
   const optionASrc = readRel("components/inbox/OptionAJobAssignModal.jsx");
-  assert.ok(optionASrc.includes("toast.loading("), "OptionAJobAssignModal must show immediate toast.loading feedback");
+  const execBatchIdx = optionASrc.indexOf("const executeBatchAssign =");
+  const execBatchEnd = optionASrc.indexOf("const continueDirectCostAfterPlaceholder =");
+  const execBatchSlice = optionASrc.slice(execBatchIdx, execBatchEnd);
+  assert.equal(
+    execBatchSlice.includes("toast.loading("),
+    false,
+    "OptionAJobAssignModal executeBatchAssign must not show duplicate toast.loading alongside Save button spinner"
+  );
   assert.ok(optionASrc.includes("await onAssigned?.(json, job)"), "OptionAJobAssignModal must await onAssigned before clearing saving state");
   assert.ok(optionASrc.includes("onSavingChange?.(saving)"), "JobAssignmentWorkspace must propagate saving state to host modal");
+  assert.ok(
+    optionASrc.includes("onSavingChangeRef.current?.(false)") &&
+      optionASrc.includes("onChildModalChangeRef.current?.(false)"),
+    "JobAssignmentWorkspace must clear host saving/child flags on unmount"
+  );
+  assert.ok(
+    optionASrc.includes("saving && !embedded && !hasOpenChildModal && !isMobile"),
+    "OptionAJobAssignModal standalone saving banner must hide on mobile or when a child modal is open"
+  );
 
   const extSrc = readRel("components/outgoings/ContractorsRoleExtensions.jsx");
-  assert.ok(extSrc.includes("toast.loading("), "executeMonthlyContractorBillPlacement must fire immediate toast.loading");
+  assert.ok(
+    extSrc.includes("showLoadingToast = true") && extSrc.includes("if (showLoadingToast)"),
+    "executeMonthlyContractorBillPlacement must gate toast.loading behind showLoadingToast (default true)"
+  );
   const replaceIdx = extSrc.indexOf("export function ContractorPlaceholderReplaceModal(");
   const makingUpIdx = extSrc.indexOf("export function MakingUpCosInlineTargetEditor(");
   const replaceSlice = extSrc.slice(replaceIdx, makingUpIdx);
@@ -1035,19 +1078,17 @@ test("Cat151.14: Invoice, contractor expense, and pass-through placement modals 
   assert.ok(placeInvSrc.includes("<span>Saving...</span>"), "PlaceInvoiceModal must show Saving... while placing");
 
   const dcDetailSrc = readRel("components/portal/PortalDirectCostDetailModal.jsx");
+  assert.equal(dcDetailSrc.includes("toast.loading("), false, "PortalDirectCostDetailModal must not show duplicate toast.loading");
   assert.ok(
-    dcDetailSrc.includes("toast.loading(") &&
-      dcDetailSrc.includes("<span>Saving...</span>") &&
-      dcDetailSrc.includes("<Spinner"),
-    "PortalDirectCostDetailModal must show toast.loading and Spinner + Saving... during assignment"
+    dcDetailSrc.includes("<span>Saving...</span>") && dcDetailSrc.includes("<Spinner"),
+    "PortalDirectCostDetailModal must show inline Spinner + Saving... during assignment"
   );
 
   const invDetailSrc = readRel("components/portal/PortalInvoiceDetailModal.jsx");
+  assert.equal(invDetailSrc.includes("toast.loading("), false, "PortalInvoiceDetailModal must not show duplicate toast.loading");
   assert.ok(
-    invDetailSrc.includes("toast.loading(") &&
-      invDetailSrc.includes("<span>Saving...</span>") &&
-      invDetailSrc.includes("<Spinner"),
-    "PortalInvoiceDetailModal must show toast.loading and Spinner + Saving... during assignment"
+    invDetailSrc.includes("<span>Saving...</span>") && invDetailSrc.includes("<Spinner"),
+    "PortalInvoiceDetailModal must show inline Spinner + Saving... during assignment"
   );
 });
 

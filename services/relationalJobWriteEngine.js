@@ -240,7 +240,7 @@ export function remapNormResForResponseLocal_(normRes, realParentRowNum, virtual
   return { placeholderAdjustment, normalizedSlots };
 }
 
-function buildInvoiceNumberCandidates_(cleanRefSet) {
+export function buildInvoiceNumberCandidates_(cleanRefSet) {
   const out = new Set();
   for (const raw of cleanRefSet) {
     const base = String(raw || "").replace(/^'/, "").trim();
@@ -278,7 +278,7 @@ function buildInvoiceNumberCandidates_(cleanRefSet) {
   return [...out];
 }
 
-function buildExternalIdCandidates_(cleanExtSet) {
+export function buildExternalIdCandidates_(cleanExtSet) {
   const out = new Set();
   for (const raw of cleanExtSet) {
     const base = String(raw || "").trim();
@@ -1912,6 +1912,8 @@ function normalizeDirectCostPhasingMode_(val, fallback = "follow_revenue") {
     const { commitDirectRelationalProjectionToEngine_ } = await import("./masterEngineService.js");
     const commitRes = await commitDirectRelationalProjectionToEngine_(sbCtx, [tabName], {
       deferComparisonRecompute,
+      onlyCrossJobFormulas: true,
+      editedJobId: targetJobId,
       ...(notesDidChange ? { notesChangedTabs: [tabName], allowClearAllNotesTabs: [tabName] } : {}),
     });
     didInvalidateCache = Boolean(commitRes?.didInvalidateCache);

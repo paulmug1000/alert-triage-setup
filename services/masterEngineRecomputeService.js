@@ -1637,6 +1637,8 @@ export async function commitDirectRelationalProjectionToEngine_(
     deferBackgroundRecompute = false,
     skipPrimaryRelationalInputsSync = false,
     skipJobCustomFormulaSync = false,
+    onlyCrossJobFormulas = false,
+    editedJobId = null,
     skipComparisonRecompute = false,
     deferComparisonRecompute = false,
     skipPureRelationalRecalc = false,
@@ -1699,7 +1701,10 @@ export async function commitDirectRelationalProjectionToEngine_(
     const { syncRelationalJobCustomFormulasDirect_ } = await import("./relationalJobFormulaSyncService.js");
     const supabase = getSupabaseAdmin();
     if (supabase) {
-      await syncRelationalJobCustomFormulasDirect_(supabase, ctx, jobTabsToSync).catch((fErr) => {
+      await syncRelationalJobCustomFormulasDirect_(supabase, ctx, jobTabsToSync, {
+        onlyCrossJobFormulas,
+        editedJobId,
+      }).catch((fErr) => {
         console.warn(`[masterEngineService] Custom job formula sync warning (${ctx.clientName}):`, fErr?.message);
       });
     }

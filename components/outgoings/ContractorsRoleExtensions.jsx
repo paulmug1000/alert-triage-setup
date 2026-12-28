@@ -228,6 +228,7 @@ export async function executeMonthlyContractorBillPlacement({
   appGlobals = null,
   triageCtx = null,
   isSysAdmin = false,
+  showLoadingToast = true,
 }) {
   if ((!clientId && !clientName) || !contractor?.outgoingItemUuid || !periodYm || !Array.isArray(bills) || bills.length === 0) {
     const errMsg = "Missing contractor placement details. Please close and re-open the assignment modal.";
@@ -280,10 +281,12 @@ export async function executeMonthlyContractorBillPlacement({
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), 45000);
   try {
-    toast.loading(
-      `Saving ${bills.length === 1 ? "bill" : `${bills.length} bills`} on ${contractor.name}...`,
-      { id: "contractor-bill-place" }
-    );
+    if (showLoadingToast) {
+      toast.loading(
+        `Saving ${bills.length === 1 ? "bill" : `${bills.length} bills`} on ${contractor.name}...`,
+        { id: "contractor-bill-place" }
+      );
+    }
     const res = await fetch("/api/portal/update-outgoing-note", {
       method: "POST",
       headers: { "Content-Type": "application/json" },

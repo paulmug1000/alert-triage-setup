@@ -658,6 +658,11 @@ export function JobAssignmentWorkspace({
     priority: MODAL_ESCAPE_PRIORITY.CONFIRM,
   });
 
+  const onChildModalChangeRef = useRef(onChildModalChange);
+  onChildModalChangeRef.current = onChildModalChange;
+  const onSavingChangeRef = useRef(onSavingChange);
+  onSavingChangeRef.current = onSavingChange;
+
   useEffect(() => {
     onChildModalChange?.(hasOpenChildModal);
   }, [hasOpenChildModal, onChildModalChange]);
@@ -665,6 +670,13 @@ export function JobAssignmentWorkspace({
   useEffect(() => {
     onSavingChange?.(saving);
   }, [saving, onSavingChange]);
+
+  useEffect(() => {
+    return () => {
+      onSavingChangeRef.current?.(false);
+      onChildModalChangeRef.current?.(false);
+    };
+  }, []);
 
   const normalizedItems = useMemo(() => {
     return (Array.isArray(items) ? items : []).map((it) => ({
@@ -950,10 +962,6 @@ export function JobAssignmentWorkspace({
       setSaving(true);
       setSavingTargetKey(targetKey);
       setErrorMsg("");
-      toast.loading(
-        itemType === "invoice" ? "Saving invoice assignment..." : "Saving cost assignment...",
-        { id: toastId }
-      );
 
       const controller = new AbortController();
       const timeoutId = setTimeout(() => controller.abort(), 45000);
@@ -1718,8 +1726,8 @@ export function JobAssignmentWorkspace({
         </div>
       )}
 
-      {/* Pinned saving status banner for standalone modal */}
-      {saving && !embedded && (
+      {/* Pinned saving status banner for standalone modal (hidden on mobile or when a child modal already shows Saving...) */}
+      {saving && !embedded && !hasOpenChildModal && !isMobile && (
         <div
           role="status"
           aria-live="polite"
@@ -2952,6 +2960,13 @@ export default function OptionAJobAssignModal({
   const isShortMobile = Boolean(mobileViewport && mobileViewport.height <= 540);
   const [childOpen, setChildOpen] = useState(false);
   const [workspaceSaving, setWorkspaceSaving] = useState(false);
+
+  useEffect(() => {
+    if (!isOpen) {
+      setChildOpen(false);
+      setWorkspaceSaving(false);
+    }
+  }, [isOpen]);
 
   useModalEscape(Boolean(isOpen && !childOpen), () => !workspaceSaving && onClose?.(), {
     priority: MODAL_ESCAPE_PRIORITY.MODAL,

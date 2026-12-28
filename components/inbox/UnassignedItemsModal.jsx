@@ -526,6 +526,7 @@ export default function UnassignedItemsModal({
         const res = await executeMonthlyContractorBillPlacement({
           clientId, clientName, contractor, periodYm, existingBlocks,
           bills: targetBills, mode, thousandsSeparator, appGlobals, triageCtx, isSysAdmin,
+          showLoadingToast: false,
         });
         if (res?.success) {
           await onMutated?.();
@@ -712,12 +713,27 @@ export default function UnassignedItemsModal({
     });
   }, [domainIgnoredItems, ignoredSearch]);
 
+  const showJobDestination = !isContractors || contractorDestMode === "job";
+  const showMonthlyDestination = isContractors && contractorDestMode === "monthly";
+  const isJobWorkspaceMounted = Boolean(
+    isOpen &&
+      activeTab === "unassigned" &&
+      items.length > 0 &&
+      showJobDestination &&
+      (!isMobile || mobileStep === "destination")
+  );
+
+  useEffect(() => {
+    if (!isJobWorkspaceMounted) {
+      setJobWorkspaceSaving(false);
+      setJobWorkspaceChildOpen(false);
+    }
+  }, [isJobWorkspaceMounted]);
+
   if (!isOpen) return null;
 
   const allFilteredSelected =
     filteredItems.length > 0 && filteredItems.every((it) => selectedKeys.has(it.id));
-  const showJobDestination = !isContractors || contractorDestMode === "job";
-  const showMonthlyDestination = isContractors && contractorDestMode === "monthly";
 
   const renderInboxCardsSection = (forMobileStep = false) => (
     <div
@@ -2144,7 +2160,7 @@ export default function UnassignedItemsModal({
               )}
           </div>
 
-          {isBusySaving && (
+          {isBusySaving && !hasChildModal && !isMobile && (
             <div
               role="status"
               aria-live="polite"
@@ -2385,10 +2401,15 @@ export default function UnassignedItemsModal({
                     onSavingChange={setJobWorkspaceSaving}
                     onMutated={onMutated}
                     onAssigned={async () => {
-                      setPendingPreselectedJob(null);
-                      setSelectedKeys(new Set());
-                      setMobileStep("inbox");
-                      await onMutated?.();
+                      try {
+                        await onMutated?.();
+                        setPendingPreselectedJob(null);
+                        setSelectedKeys(new Set());
+                        setMobileStep("inbox");
+                      } finally {
+                        setJobWorkspaceSaving(false);
+                        setJobWorkspaceChildOpen(false);
+                      }
                     }}
                   />
                 )}
@@ -2421,9 +2442,14 @@ export default function UnassignedItemsModal({
                   onSavingChange={setJobWorkspaceSaving}
                   onMutated={onMutated}
                   onAssigned={async () => {
-                    setPendingPreselectedJob(null);
-                    setSelectedKeys(new Set());
-                    await onMutated?.();
+                    try {
+                      await onMutated?.();
+                      setPendingPreselectedJob(null);
+                      setSelectedKeys(new Set());
+                    } finally {
+                      setJobWorkspaceSaving(false);
+                      setJobWorkspaceChildOpen(false);
+                    }
                   }}
                 />
               ) : null}

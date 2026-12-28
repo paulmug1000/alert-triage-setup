@@ -4,6 +4,7 @@ import { colLetterToNum } from "./sheetUtils.js";
 import { sanitizeFormulaInput } from "./userPermissions.js";
 import {
   applyMovedInvoiceSlotMetadataDirect,
+  checkInvoiceLineAllocationsSchemaStatus,
   computeVarRetainerDcAutoBump,
   extractJobInvoiceLineIds,
   lookupPlacementsByInvoiceAliases,
@@ -56,7 +57,7 @@ import {
 import { loadTenantKeyInfo } from "./tenantKeyInfoService.js";
 import { loadTenantConnectorConfig } from "./stage6SchemaStatus.js";
 import { checkPhase12Stage2SchemaStatus, extractCreditNoteMetaFromInvoiceRow } from "./phase12SchemaStatus.js";
-import { syncAndEvaluatePureJobFormulas_ } from "./relationalJobWriteEngine.js";
+import { buildExternalIdCandidates_, buildInvoiceNumberCandidates_, syncAndEvaluatePureJobFormulas_ } from "./relationalJobWriteEngine.js";
 import {
   ALLOWED_JOBS_WRITE_MODES,
   NBTF_MONTHLY_COL_SET,
@@ -2085,28 +2086,55 @@ export async function markPipelineAlreadyConfirmedDirect({
 // PHASE 8C: ACCOUNTING CATALOG DIRECT WRITERS (INVENTORY + BATCH/MOVE)
 // ============================================================================
 
-async function loadAccountingInvoicesDirect_(sbCtx, supabase) {
-  const PAGE_SIZE = 1000;
-  const invRows = [];
-  for (let from = 0; ; from += PAGE_SIZE) {
-    const { data, error } = await supabase
-      .from("accounting_invoices")
-      .select("id, external_id, invoice_number, contact_name, reference, description, invoice_type, issue_date, due_date, fully_paid_date, status, sub_total, tax_total, total, currency_code, currency_rate, sent_to_contact, recharged_amount, line_items")
-      .eq("client_id", sbCtx.clientId)
-      .eq("record_kind", "invoice")
-      .order("sort_order", { ascending: true })
-      .order("id", { ascending: true })
-      .range(from, from + PAGE_SIZE - 1);
-    if (error) throw new Error(`Failed loading accounting invoices: ${error.message}`);
-    if (Array.isArray(data) && data.length > 0) invRows.push(...data);
-    if (!Array.isArray(data) || data.length < PAGE_SIZE) break;
-  }
+const CATALOG_INVOICE_SELECT_COLS = "id, external_id, invoice_number, contact_name, reference, description, invoice_type, issue_date, due_date, fully_paid_date, status, sub_total, tax_total, total, currency_code, currency_rate, sent_to_contact, recharged_amount, line_items";
+const CATALOG_DIRECT_COST_SELECT_COLS = "external_id, cost_type, source_type, supplier_name, description, account_name, txn_date, due_date, paid_date, net_amount, vat_amount, gross_amount, status, reference, currency_code, currency_rate";
 
-  const [cfg, tki] = await Promise.all([
+async function loadCatalogWithOptionalKeys_(sbCtx, supabase, { table, selectCols, keyCol, extraEq = null, candidatesFn, rowKeyFn, mapFn, emptyResult, onlyKeys = null, errLabel }) {
+  if (Array.isArray(onlyKeys) && onlyKeys.length === 0) return emptyResult;
+  const wanted = Array.isArray(onlyKeys) ? [...new Set(onlyKeys.map((k) => String(k || "").trim()).filter(Boolean))] : null;
+  const loadMeta = () => Promise.all([
     loadTenantConnectorConfig(sbCtx, { supabase }).catch(() => null),
     loadTenantKeyInfo(sbCtx.clientId, { supabase }).catch(() => null),
   ]);
+  const loadFull = async () => {
+    const { data, error } = await fetchAllPagedRows((from, to) => {
+      let q = supabase.from(table).select(selectCols).eq("client_id", sbCtx.clientId);
+      if (extraEq) q = q.eq(extraEq[0], extraEq[1]);
+      return q.order("sort_order", { ascending: true }).order("id", { ascending: true }).range(from, to);
+    });
+    if (error) throw new Error(`Failed loading ${errLabel}: ${error.message}`);
+    return data || [];
+  };
+  if (wanted && wanted.length > 0) {
+    const candidates = candidatesFn(wanted);
+    const targetedRows = [];
+    const seen = new Set();
+    const [[cfg, tki]] = await Promise.all([
+      loadMeta(),
+      (async () => {
+        for (let i = 0; i < candidates.length; i += 200) {
+          let q = supabase.from(table).select(selectCols).eq("client_id", sbCtx.clientId);
+          if (extraEq) q = q.eq(extraEq[0], extraEq[1]);
+          const { data, error } = await q.in(keyCol, candidates.slice(i, i + 200));
+          if (error) throw new Error(`Failed loading ${errLabel}: ${error.message}`);
+          for (const row of data || []) {
+            const dk = rowKeyFn(row);
+            if (dk && seen.has(dk)) continue;
+            if (dk) seen.add(dk);
+            targetedRows.push(row);
+          }
+        }
+      })(),
+    ]);
+    const mapped = mapFn(targetedRows, cfg, tki);
+    if (wanted.every((k) => mapped.byKey.has(String(k).trim().toLowerCase()))) return mapped;
+    return mapFn(await loadFull(), cfg, tki);
+  }
+  const [rows, [cfg, tki]] = await Promise.all([loadFull(), loadMeta()]);
+  return mapFn(rows, cfg, tki);
+}
 
+function mapAccountingInvoiceRowsDirect_(invRows, cfg, tki) {
   const headerRows = cfg?.inv_app_list_meta?.headerRows || [];
   const invFormatRule = String(
     tki?.automation_config?.invoiceNumberFormatting || headerRows?.[0]?.[5] || ""
@@ -2220,26 +2248,16 @@ async function loadAccountingInvoicesDirect_(sbCtx, supabase) {
   return { accountingTool, items, byKey };
 }
 
-async function loadAccountingDirectCostsDirect_(sbCtx, supabase, buildExpenseDescFn) {
-  const PAGE_SIZE = 1000;
-  const dcRows = [];
-  for (let from = 0; ; from += PAGE_SIZE) {
-    const { data, error } = await supabase
-      .from("accounting_direct_costs")
-      .select("external_id, cost_type, source_type, supplier_name, description, account_name, txn_date, due_date, paid_date, net_amount, vat_amount, gross_amount, status, reference, currency_code, currency_rate")
-      .eq("client_id", sbCtx.clientId)
-      .order("sort_order", { ascending: true })
-      .order("id", { ascending: true })
-      .range(from, from + PAGE_SIZE - 1);
-    if (error) throw new Error(`Failed loading accounting direct costs: ${error.message}`);
-    if (Array.isArray(data) && data.length > 0) dcRows.push(...data);
-    if (!Array.isArray(data) || data.length < PAGE_SIZE) break;
-  }
+async function loadAccountingInvoicesDirect_(sbCtx, supabase, { onlyKeys = null } = {}) {
+  return loadCatalogWithOptionalKeys_(sbCtx, supabase, {
+    table: "accounting_invoices", selectCols: CATALOG_INVOICE_SELECT_COLS, keyCol: "invoice_number", extraEq: ["record_kind", "invoice"],
+    candidatesFn: (keys) => [...new Set([...keys, ...buildInvoiceNumberCandidates_(keys.map((k) => k.replace(/^['#]+/, "")))])],
+    rowKeyFn: (r) => r?.id || "", mapFn: mapAccountingInvoiceRowsDirect_,
+    emptyResult: { accountingTool: "None", items: [], byKey: new Map() }, onlyKeys, errLabel: "accounting invoices",
+  });
+}
 
-  const [cfg, tki] = await Promise.all([
-    loadTenantConnectorConfig(sbCtx, { supabase }).catch(() => null),
-    loadTenantKeyInfo(sbCtx.clientId, { supabase }).catch(() => null),
-  ]);
+function mapAccountingDirectCostRowsDirect_(dcRows, cfg, tki, buildExpenseDescFn) {
   const accountingTool = String(tki?.accounting_tool ?? "None").trim();
   const f2Mode = String(cfg?.jnl_app_list_meta?.headerRows?.[1]?.[5] ?? "").trim().toLowerCase();
   const isQbDir = /quickbooks/i.test(accountingTool) && f2Mode !== "xero conv";
@@ -2302,12 +2320,20 @@ async function loadAccountingDirectCostsDirect_(sbCtx, supabase, buildExpenseDes
   return { items, byKey };
 }
 
+async function loadAccountingDirectCostsDirect_(sbCtx, supabase, buildExpenseDescFn, { onlyKeys = null } = {}) {
+  return loadCatalogWithOptionalKeys_(sbCtx, supabase, {
+    table: "accounting_direct_costs", selectCols: CATALOG_DIRECT_COST_SELECT_COLS, keyCol: "external_id",
+    candidatesFn: (keys) => [...new Set([...keys, ...buildExternalIdCandidates_(keys.map((k) => k.replace(/^'+/, ""))), ...keys.map((k) => `'${k.replace(/^'+/, "")}`)])],
+    rowKeyFn: (r) => String(r?.external_id || "").trim().toLowerCase(),
+    mapFn: (rows, cfg, tki) => mapAccountingDirectCostRowsDirect_(rows, cfg, tki, buildExpenseDescFn),
+    emptyResult: { items: [], byKey: new Map() }, onlyKeys, errLabel: "accounting direct costs",
+  });
+}
+
 async function scanOutgoingsContractorsMapDirect_(sbCtx, supabase, parseOutgNoteFn) {
   const outgoingsByAppId = new Map();
-  const PAGE_SIZE = 1000;
-  const ogRows = [];
-  for (let from = 0; ; from += PAGE_SIZE) {
-    const { data, error } = await supabase
+  const { data: ogRows, error: ogErr } = await fetchAllPagedRows((from, to) =>
+    supabase
       .from("pulse_outgoing_items")
       .select("*")
       .eq("client_id", sbCtx.clientId)
@@ -2315,11 +2341,9 @@ async function scanOutgoingsContractorsMapDirect_(sbCtx, supabase, parseOutgNote
       .order("sheet_row_num", { ascending: true, nullsFirst: false })
       .order("sort_order", { ascending: true })
       .order("id", { ascending: true })
-      .range(from, from + PAGE_SIZE - 1);
-    if (error) throw new Error(`Failed scanning Outgoings rows: ${error.message}`);
-    if (Array.isArray(data) && data.length > 0) ogRows.push(...data);
-    if (!Array.isArray(data) || data.length < PAGE_SIZE) break;
-  }
+      .range(from, to)
+  );
+  if (ogErr) throw new Error(`Failed scanning Outgoings rows: ${ogErr.message}`);
 
   const { Outgoings: ogLookup } = await loadClientYmLookups_(sbCtx, supabase);
 
@@ -2357,6 +2381,19 @@ async function scanOutgoingsContractorsMapDirect_(sbCtx, supabase, parseOutgNote
   }
 
   return { outgoingsByAppId, ogLookup };
+}
+
+async function loadConfirmedJobsForCatalog_(sbCtx, supabase, jobUuid = "") {
+  if (jobUuid) {
+    const { data, error } = await supabase.from("pulse_jobs").select("*").eq("client_id", sbCtx.clientId).eq("tab_type", "confirmed").eq("id", jobUuid).maybeSingle();
+    if (error) throw new Error(`Failed loading Confirmed job: ${error.message}`);
+    return data ? [data] : [];
+  }
+  const { data, error } = await fetchAllPagedRows((from, to) =>
+    supabase.from("pulse_jobs").select("*").eq("client_id", sbCtx.clientId).eq("tab_type", "confirmed").order("id", { ascending: true }).range(from, to)
+  );
+  if (error) throw new Error(`Failed loading Confirmed jobs: ${error.message}`);
+  return data || [];
 }
 
 function matchCatalogTargetJobDirect_(jobsList, targetJob) {
@@ -2402,16 +2439,35 @@ function matchCatalogTargetJobDirect_(jobsList, targetJob) {
   return null;
 }
 
-async function buildGlobalSlotPlacementsDirect_(sbCtx, supabase, itemType) {
+async function buildGlobalSlotPlacementsDirect_(sbCtx, supabase, itemType, { narrowColumns = false } = {}) {
   const tableName = itemType === "invoice" ? "pulse_job_invoices" : "pulse_job_expenses";
+  const keyCol = itemType === "invoice" ? "invoice_ref" : "external_app_id";
+  let selectCols =
+    "*, pulse_jobs!inner(id, tab_type, sheet_row_num, sheet_child_row_count, customer_name, job_name, project_code, job_type)";
+  if (narrowColumns) {
+    if (itemType === "invoice") {
+      const allocStatus = await checkInvoiceLineAllocationsSchemaStatus({ supabase }).catch(() => ({
+        lineAllocationsReady: false,
+      }));
+      const lineIdCol = allocStatus?.lineAllocationsReady ? ", accounting_line_ids" : "";
+      selectCols =
+        `id, job_id, row_offset, slot_index, is_placeholder, status, amount, invoice_ref, accounting_invoice_id, field_notes, cell_notes${lineIdCol}, pulse_jobs!inner(id, tab_type, sheet_row_num, sheet_child_row_count, customer_name, job_name, project_code, job_type)`;
+    } else {
+      selectCols =
+        "id, job_id, row_offset, slot_index, is_placeholder, status, amount, description, external_app_id, accounting_direct_cost_id, pulse_jobs!inner(id, tab_type, sheet_row_num, sheet_child_row_count, customer_name, job_name, project_code, job_type)";
+    }
+  }
   const slotMap = new Map();
   const PAGE_SIZE = 1000;
   for (let from = 0; ; from += PAGE_SIZE) {
     const { data, error } = await supabase
       .from(tableName)
-      .select("*, pulse_jobs!inner(id, tab_type, sheet_row_num, sheet_child_row_count, customer_name, job_name, project_code, job_type)")
+      .select(selectCols)
       .eq("client_id", sbCtx.clientId)
       .eq("pulse_jobs.tab_type", "confirmed")
+      .neq("is_placeholder", true)
+      .neq(keyCol, "")
+      .order("id", { ascending: true })
       .range(from, from + PAGE_SIZE - 1);
     if (error) throw new Error(`Failed loading job placements (${tableName}): ${error.message}`);
     for (const row of data || []) {
@@ -2479,48 +2535,16 @@ export async function batchAssignOrUnassignJobItemsDirect({
 
   const supabase = getSupabaseAdmin();
   const targetJobUuid = targetJob?.jobUuid && UUID_REGEX.test(String(targetJob.jobUuid)) ? String(targetJob.jobUuid) : "";
-  const [confJobs, slotMap, tolerances] = await Promise.all([
-    targetJobUuid
-      ? supabase
-        .from("pulse_jobs")
-        .select("*")
-        .eq("client_id", sbCtx.clientId)
-        .eq("tab_type", "confirmed")
-        .eq("id", targetJobUuid)
-        .maybeSingle()
-        .then((r) => {
-          if (r.error) throw new Error(`Failed loading Confirmed job: ${r.error.message}`);
-          return r.data ? [r.data] : [];
-        })
-      : (async () => {
-        const rows = [];
-        for (let from = 0; ; from += 1000) {
-          const { data, error } = await supabase
-            .from("pulse_jobs")
-            .select("*")
-            .eq("client_id", sbCtx.clientId)
-            .eq("tab_type", "confirmed")
-            .order("id", { ascending: true })
-            .range(from, from + 999);
-          if (error) throw new Error(`Failed loading Confirmed jobs: ${error.message}`);
-          if (Array.isArray(data) && data.length > 0) rows.push(...data);
-          if (!Array.isArray(data) || data.length < 1000) break;
-        }
-        return rows;
-      })(),
-    buildGlobalSlotPlacementsDirect_(sbCtx, supabase, itemType),
-    getToleranceValues(null, sbCtx.masterSheetId || "", {
-      clientName: sbCtx.clientName,
-      clientId: sbCtx.clientId,
-    }).catch(() => null),
-  ]);
+  const assignKeys = assignItems
+    .map((reqItem) =>
+      String(
+        typeof reqItem === "string"
+          ? reqItem
+          : reqItem?.key || reqItem?.invoiceNo || reqItem?.appId || ""
+      ).trim()
+    )
+    .filter(Boolean);
 
-  const matchedJob = matchCatalogTargetJobDirect_(confJobs || [], targetJob);
-  if (!matchedJob) {
-    throw Object.assign(new Error("Job could not be found in confirmed jobs. Please save the job first."), { statusCode: 400 });
-  }
-
-  const { parseOutgNotesTabToContractorEntries: _unused } = {};
   const [catalogMod, workspacesMod] = await Promise.all([
     import("./accountingCatalogService.js"),
     import("./workspaces.js"),
@@ -2539,14 +2563,25 @@ export async function batchAssignOrUnassignJobItemsDirect({
   } = catalogMod;
   const { parseOutgoingsNoteParts_ } = workspacesMod;
 
-  const [catalog, outgoingsScan] = await Promise.all([
+  const [confJobs, slotMap, tolerances, catalog, outgoingsScan] = await Promise.all([
+    loadConfirmedJobsForCatalog_(sbCtx, supabase, targetJobUuid),
+    buildGlobalSlotPlacementsDirect_(sbCtx, supabase, itemType, { narrowColumns: true }),
+    getToleranceValues(null, sbCtx.masterSheetId || "", {
+      clientName: sbCtx.clientName,
+      clientId: sbCtx.clientId,
+    }).catch(() => null),
     itemType === "invoice"
-      ? loadAccountingInvoicesDirect_(sbCtx, supabase)
-      : loadAccountingDirectCostsDirect_(sbCtx, supabase, buildExpenseDescription_),
+      ? loadAccountingInvoicesDirect_(sbCtx, supabase, { onlyKeys: assignKeys })
+      : loadAccountingDirectCostsDirect_(sbCtx, supabase, buildExpenseDescription_, { onlyKeys: assignKeys }),
     itemType === "directCost" && assignItems.length > 0
       ? scanOutgoingsContractorsMapDirect_(sbCtx, supabase, parseOutgoingsNoteParts_)
       : Promise.resolve({ outgoingsByAppId: new Map() }),
   ]);
+
+  const matchedJob = matchCatalogTargetJobDirect_(confJobs || [], targetJob);
+  if (!matchedJob) {
+    throw Object.assign(new Error("Job could not be found in confirmed jobs. Please save the job first."), { statusCode: 400 });
+  }
 
   let unassignedCount = 0;
   let assignedCount = 0;
@@ -2803,7 +2838,28 @@ export async function batchAssignOrUnassignJobItemsDirect({
 
   if (!reconcRes?.handled) return { handled: false };
   if (itemType === "invoice" && reconcRes.mutRes?.assignedSlotMeta?.length > 0) {
-    await applyMovedInvoiceSlotMetadataDirect(supabase, sbCtx.clientId, reconcRes.job.id, reconcRes.mutRes.assignedSlotMeta, reconcRes.normRes?.relocations || []);
+    const persistedInvsList = Array.isArray(reconcRes.persistedInvs) ? reconcRes.persistedInvs : [];
+    const normRefKey_ = (v) => String(v || "").replace(/^#/, "").trim().toLowerCase();
+    const pendingSlotMeta = reconcRes.mutRes.assignedSlotMeta.filter((meta) => {
+      if (Array.isArray(meta?.accountingLineIds) && meta.accountingLineIds.length > 0) return true;
+      const wantedRef = normRefKey_(meta?.invoiceRef);
+      const alreadyLinked = persistedInvsList.some(
+        (r) =>
+          Boolean(r?.accounting_invoice_id) &&
+          (!wantedRef || normRefKey_(r?.invoice_ref) === wantedRef) &&
+          (!meta?.accountingInvoiceId || r.accounting_invoice_id === meta.accountingInvoiceId)
+      );
+      return !alreadyLinked;
+    });
+    if (pendingSlotMeta.length > 0) {
+      await applyMovedInvoiceSlotMetadataDirect(
+        supabase,
+        sbCtx.clientId,
+        reconcRes.job.id,
+        pendingSlotMeta,
+        reconcRes.normRes?.relocations || []
+      );
+    }
   }
 
   const realParent = parseValidSheetRow_(reconcRes.job.sheet_row_num) ?? 2;
@@ -2941,34 +2997,7 @@ export async function moveAccountingItemToJobDirect({
 
   const targetMoveJobUuid = targetJob?.jobUuid && UUID_REGEX.test(String(targetJob.jobUuid)) ? String(targetJob.jobUuid) : "";
   const [confJobs, slotMap, tolerances] = await Promise.all([
-    targetMoveJobUuid
-      ? supabase
-        .from("pulse_jobs")
-        .select("*")
-        .eq("client_id", sbCtx.clientId)
-        .eq("tab_type", "confirmed")
-        .eq("id", targetMoveJobUuid)
-        .maybeSingle()
-        .then((r) => {
-          if (r.error) throw new Error(`Failed loading Confirmed job: ${r.error.message}`);
-          return r.data ? [r.data] : [];
-        })
-      : (async () => {
-        const rows = [];
-        for (let from = 0; ; from += 1000) {
-          const { data, error } = await supabase
-            .from("pulse_jobs")
-            .select("*")
-            .eq("client_id", sbCtx.clientId)
-            .eq("tab_type", "confirmed")
-            .order("id", { ascending: true })
-            .range(from, from + 999);
-          if (error) throw new Error(`Failed loading Confirmed jobs: ${error.message}`);
-          if (Array.isArray(data) && data.length > 0) rows.push(...data);
-          if (!Array.isArray(data) || data.length < 1000) break;
-        }
-        return rows;
-      })(),
+    loadConfirmedJobsForCatalog_(sbCtx, supabase, targetMoveJobUuid),
     buildGlobalSlotPlacementsDirect_(sbCtx, supabase, itemType),
     getToleranceValues(null, sbCtx.masterSheetId || "", {
       clientName: sbCtx.clientName,

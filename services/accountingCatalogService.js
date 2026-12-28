@@ -2078,15 +2078,14 @@ export async function batchAssignOrUnassignJobItems({
       (await resolveClientNameBySheetId(sheets, cleanClientSheetId, automationCommanderSheetId));
     const effectiveMasterId = cleanMasterSheetId || directBatchRes.masterSheetId || "";
 
-    await invalidatePortalAndPmaCaches_(cleanClientSheetId, effectiveMasterId, [
-      "invoices",
-      "outgoings",
-      "jobs",
-      "retainers",
-      "cash",
-    ], { skipPmaInvalidation: Boolean(directBatchRes.didInvalidateCache) });
-
     await Promise.all([
+      invalidatePortalAndPmaCaches_(cleanClientSheetId, effectiveMasterId, [
+        "invoices",
+        "outgoings",
+        "jobs",
+        "retainers",
+        "cash",
+      ], { skipPmaInvalidation: Boolean(directBatchRes.didInvalidateCache) }),
       directBatchRes.resolvedAlertKeys?.length > 0
         ? resolveAssignedAlertsInMemoryAndCache(sheets, {
           acSheetId: automationCommanderSheetId,

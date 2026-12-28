@@ -653,7 +653,6 @@ export default function PortalDirectCostDetailModal({
     setActionError("");
     setOverrunPrompt(null);
     setPlaceholderChoicePrompt(null);
-    toast.loading("Saving cost assignment...", { id: "dc-detail-assign" });
 
     try {
       const targetPayload = {
@@ -1151,7 +1150,6 @@ export default function PortalDirectCostDetailModal({
 
     setActionBusy(true);
     setActionError("");
-    toast.loading(`Saving bill on ${selectedContractor.name}...`, { id: "dc-detail-monthly" });
     try {
       const res = await fetch("/api/portal/update-outgoing-note", {
         method: "POST",

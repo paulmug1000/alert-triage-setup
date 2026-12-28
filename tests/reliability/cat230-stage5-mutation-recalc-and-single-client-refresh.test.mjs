@@ -8,8 +8,16 @@ import { SYSTEM_VERSION } from "../../config/version.js";
 import { resolveSlotFkMapsEngine_ } from "../../services/relationalJobWriteEngine.js";
 import { syncRelationalJobCustomFormulasDirect_ } from "../../services/relationalJobFormulaSyncService.js";
 import { loadPureRelationalInputs } from "../../services/calcEngine/pureRelationalCalcEngine.js";
+import { batchAssignOrUnassignJobItemsDirect } from "../../services/relationalWorkspaceCatalogService.js";
+import { invalidateSheetContextCache } from "../../services/masterEngineService.js";
+import { invalidateTenantKeyInfoCache } from "../../services/tenantKeyInfoService.js";
+import { invalidateMasterEngineCache } from "../../services/masterEngineCore.js";
 import { runSingleClientTriageAndProactiveRefresh } from "../../services/triageFlagSweepRunnerService.js";
 import { redisClient } from "../../services/redisClient.js";
+import {
+  buildPureRelationalPhase9TenantFixture,
+  makeSyntheticUuid,
+} from "./fixtures/format-v2-snapshots.mjs";
 
 const ROOT = process.cwd();
 const CLIENT_ID = "11111111-1111-4111-8111-111111111111";
@@ -204,4 +212,249 @@ test("cat230: runSingleClientTriageAndProactiveRefresh respects global pause and
   });
   assert.equal(debouncedRes.skipped, true);
   assert.equal(debouncedRes.debounced, true);
+});
+
+test("cat230: batchAssignOrUnassignJobItemsDirect uses targeted .in(), skips accounting scan on pure unassign, narrows slot select, and falls back on alias miss", async () => {
+  const mkFixture = () => {
+    const f = buildPureRelationalPhase9TenantFixture({ includeTabHeaders: true });
+    const jobId = makeSyntheticUuid(23050);
+    const invRowId = makeSyntheticUuid(23051);
+    const accInvId = makeSyntheticUuid(23052);
+    f.tables.pulse_jobs = [
+      {
+        id: jobId,
+        client_id: f.clientId,
+        client_name: f.clientName,
+        tab_type: "confirmed",
+        sheet_row_num: 2,
+        sheet_child_row_count: 0,
+        customer_name: "Acme Ltd",
+        job_name: "Alpha Build",
+        project_code: "ALP-1",
+        job_type: "Project",
+        revenue: 2000,
+        direct_costs: 0,
+        recharged_expenses: 0,
+        start_date: "2026-04-01",
+        end_date: "2026-04-30",
+        raw_scalars: {},
+        custom_formulas: {},
+        field_formulas: {},
+        semantic_formulas: {},
+        extra_fields: {},
+        cell_notes: {},
+        field_notes: {},
+      },
+    ];
+    f.tables.pulse_job_invoices = [
+      {
+        id: invRowId,
+        client_id: f.clientId,
+        client_name: f.clientName,
+        job_id: jobId,
+        row_offset: 0,
+        slot_index: 0,
+        slot_order: 0,
+        amount: 2000,
+        invoice_ref: "PLACE-INV-1",
+        send_date: "2026-04-30",
+        days_to_pay: 30,
+        status: "Placeholder",
+        of_which_recharged: 0,
+        cost_month: "",
+        description: "",
+        is_placeholder: true,
+        raw_cells: [],
+        custom_formulas: {},
+        field_formulas: {},
+        semantic_formulas: {},
+        cell_notes: {},
+        field_notes: {},
+      },
+    ];
+    f.tables.accounting_invoices = [
+      {
+        id: accInvId,
+        client_id: f.clientId,
+        client_name: f.clientName,
+        record_kind: "invoice",
+        sort_order: 0,
+        external_id: "ext-inv-42",
+        invoice_number: "INV-0042",
+        contact_name: "Acme Ltd",
+        reference: "Alpha Build",
+        description: "Phase 1",
+        invoice_type: "ACCREC",
+        issue_date: "2026-04-10",
+        due_date: "2026-05-10",
+        fully_paid_date: "",
+        status: "AUTHORISED",
+        sub_total: 2000,
+        tax_total: 400,
+        total: 2400,
+        currency_code: "GBP",
+        currency_rate: 1,
+        sent_to_contact: true,
+        recharged_amount: 0,
+        line_items: [],
+      },
+    ];
+    return { f, jobId, accInvId };
+  };
+
+  const spySupabase = (sb) => {
+    const queries = [];
+    const origFrom = sb.from.bind(sb);
+    sb.from = (table) => {
+      const entry = { table, selectCols: null, usedIn: false, usedRange: false, neqFilters: [] };
+      const origBuilder = origFrom(table);
+      const wrap = (b) => {
+        const origSelect = b.select.bind(b);
+        b.select = (cols, opts) => {
+          entry.selectCols = String(cols || "");
+          return wrap(origSelect(cols, opts));
+        };
+        const origIn = b.in.bind(b);
+        b.in = (col, vals) => {
+          entry.usedIn = true;
+          return wrap(origIn(col, vals));
+        };
+        const origNeq = b.neq.bind(b);
+        b.neq = (col, val) => {
+          entry.neqFilters.push([col, val]);
+          return wrap(origNeq(col, val));
+        };
+        const origRange = b.range.bind(b);
+        b.range = (from, to) => {
+          entry.usedRange = true;
+          return wrap(origRange(from, to));
+        };
+        const origThen = b.then.bind(b);
+        b.then = (onFulfilled, onRejected) => {
+          queries.push(entry);
+          return origThen(onFulfilled, onRejected);
+        };
+        return b;
+      };
+      return wrap(origBuilder);
+    };
+    return queries;
+  };
+
+  // 1. Targeted .in() for known invoice + narrow pulse_job_invoices select with is_placeholder filter
+  {
+    invalidateSheetContextCache();
+    invalidateTenantKeyInfoCache();
+    invalidateMasterEngineCache();
+    const { f, jobId } = mkFixture();
+    const { supabase } = resetOfflineHarness({
+      supabaseSeed: f.tables,
+      supabaseOptions: { strictSchema: true },
+      sheetsOptions: { emulateUserEnteredCoercion: true },
+    });
+    const queries = spySupabase(supabase);
+    const res = await batchAssignOrUnassignJobItemsDirect({
+      clientSheetId: f.clientSheetId,
+      clientName: f.clientName,
+      itemType: "invoice",
+      targetJob: { jobUuid: jobId, client: "Acme Ltd", jobName: "Alpha Build" },
+      assignItems: [{ key: "INV-0042" }],
+    });
+    assert.equal(res.handled, true);
+    assert.equal(res.assignedCount, 1);
+
+    const accQueries = queries.filter((q) => q.table === "accounting_invoices" && q.selectCols && q.selectCols.includes("line_items"));
+    assert.ok(accQueries.length >= 1, "Expected targeted accounting_invoices query");
+    assert.ok(
+      accQueries.every((q) => q.usedIn && !q.usedRange),
+      `Expected targeted .in() with zero .range() scans on accounting_invoices, saw: ${JSON.stringify(accQueries)}`
+    );
+
+    const slotScan = queries.find((q) => q.table === "pulse_job_invoices" && q.selectCols && q.selectCols.includes("pulse_jobs!inner"));
+    assert.ok(slotScan, "Expected global slot placement scan query");
+    assert.equal(slotScan.selectCols.includes("raw_cells"), false, "Narrow slot scan must omit raw_cells");
+    assert.equal(slotScan.selectCols.includes("semantic_formulas"), false, "Narrow slot scan must omit semantic_formulas");
+    assert.ok(
+      slotScan.neqFilters.some(([c, v]) => c === "is_placeholder" && v === true),
+      "Narrow slot scan must exclude is_placeholder = true"
+    );
+  }
+
+  // 2. Pure unassign skips accounting_invoices catalog scan completely
+  {
+    invalidateSheetContextCache();
+    invalidateTenantKeyInfoCache();
+    invalidateMasterEngineCache();
+    const { f, jobId, accInvId } = mkFixture();
+    f.tables.pulse_job_invoices[0] = {
+      ...f.tables.pulse_job_invoices[0],
+      accounting_invoice_id: accInvId,
+      invoice_ref: "INV-0042",
+      status: "Sent",
+      is_placeholder: false,
+    };
+    const { supabase } = resetOfflineHarness({
+      supabaseSeed: f.tables,
+      supabaseOptions: { strictSchema: true },
+      sheetsOptions: { emulateUserEnteredCoercion: true },
+    });
+    const queries = spySupabase(supabase);
+    const res = await batchAssignOrUnassignJobItemsDirect({
+      clientSheetId: f.clientSheetId,
+      clientName: f.clientName,
+      itemType: "invoice",
+      targetJob: { jobUuid: jobId, client: "Acme Ltd", jobName: "Alpha Build" },
+      assignItems: [],
+      unassignKeys: ["INV-0042"],
+    });
+    assert.equal(res.handled, true);
+    assert.equal(res.unassignedCount, 1);
+    const accCatalogQueries = queries.filter((q) => q.table === "accounting_invoices" && q.selectCols && q.selectCols.includes("line_items"));
+    assert.equal(accCatalogQueries.length, 0, "Pure unassign must skip accounting_invoices catalog load");
+  }
+
+  // 3. Exotic format-rule alias miss falls back safely to full .range() scan
+  {
+    invalidateSheetContextCache();
+    invalidateTenantKeyInfoCache();
+    invalidateMasterEngineCache();
+    const { f, jobId } = mkFixture();
+    f.tables.tenant_key_info[0].automation_config = { invoiceNumberFormatting: "0000" };
+    f.tables.accounting_invoices[0].invoice_number = "42";
+    const { supabase } = resetOfflineHarness({
+      supabaseSeed: f.tables,
+      supabaseOptions: { strictSchema: true },
+      sheetsOptions: { emulateUserEnteredCoercion: true },
+    });
+    const queries = spySupabase(supabase);
+    await assert.rejects(
+      () =>
+        batchAssignOrUnassignJobItemsDirect({
+          clientSheetId: f.clientSheetId,
+          clientName: f.clientName,
+          itemType: "invoice",
+          targetJob: { jobUuid: jobId, client: "Acme Ltd", jobName: "Alpha Build" },
+          assignItems: [{ key: "EXOTIC-MISSING" }],
+        }),
+      /not found in the accounting feed/i
+    );
+    const accQueries = queries.filter((q) => q.table === "accounting_invoices" && q.selectCols && q.selectCols.includes("line_items"));
+    assert.ok(accQueries.some((q) => q.usedIn), "Must attempt targeted .in() first");
+    assert.ok(accQueries.some((q) => q.usedRange), "Must fall back to full .range() scan when requested key is missing");
+  }
+
+  // 4. Static contract check: persistPureJobStateDiffDirect_ forwards onlyCrossJobFormulas + editedJobId
+  const writeEngineSrc = fs.readFileSync(path.join(ROOT, "services/relationalJobWriteEngine.js"), "utf8");
+  assert.match(writeEngineSrc, /onlyCrossJobFormulas:\s*true,\s*editedJobId:\s*targetJobId/);
+  const recomputeSrc = fs.readFileSync(path.join(ROOT, "services/masterEngineRecomputeService.js"), "utf8");
+  assert.match(
+    recomputeSrc,
+    /syncRelationalJobCustomFormulasDirect_\(supabase,\s*ctx,\s*jobTabsToSync,\s*\{\s*onlyCrossJobFormulas,\s*editedJobId,?\s*\}\)/
+  );
+  const acctCatalogSrc = fs.readFileSync(path.join(ROOT, "services/accountingCatalogService.js"), "utf8");
+  assert.match(
+    acctCatalogSrc,
+    /await Promise\.all\(\[\s*invalidatePortalAndPmaCaches_\(/,
+    "batchAssignOrUnassignJobItems must run invalidatePortalAndPmaCaches_ inside Promise.all"
+  );
 });

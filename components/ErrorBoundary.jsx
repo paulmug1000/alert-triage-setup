@@ -129,6 +129,10 @@ export default class ErrorBoundary extends React.Component {
       return self.props.children;
     }
 
+    if (self.props.silent) {
+      return null;
+    }
+
     const { fallbackTitle = "Something went wrong", isAdmin = false } = self.props;
     const { isChunkError } = this.state;
     const rawMsg = this.state.errorMessage || "Please try again or reload the page.";

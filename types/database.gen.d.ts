@@ -533,6 +533,37 @@ export interface PulseBankReconRulesRow {
   updated_at: string;
 }
 
+export interface PulseBookingAdjustmentsRow {
+  adjustment_kind: string;
+  client_id: string;
+  client_name: string;
+  created_at: string;
+  created_by: string;
+  customer_name: string;
+  effective_date: string;
+  effective_ym: string;
+  id: string;
+  ignore_reason: string;
+  income_delta: number;
+  is_ignored: boolean;
+  job_id: string | null;
+  job_name: string;
+  job_type: string;
+  lead_source: string;
+  metadata: any;
+  months_delta: number;
+  notes: string;
+  original_lead_source: string;
+  reason_code: string;
+  reason_label: string;
+  retainer_series_id: string | null;
+  revenue_delta: number;
+  source_origin: string;
+  tab_type: string;
+  updated_at: string;
+  updated_by: string;
+}
+
 export interface PulseBudgetItemsRow {
   cell_notes: any;
   client_id: string;
@@ -1280,6 +1311,9 @@ export interface PulseJobRecognitionSchedulesRow {
 }
 
 export interface PulseJobsRow {
+  bookings_baseline_income: number | null;
+  bookings_baseline_months: number | null;
+  bookings_baseline_revenue: number | null;
   cell_notes: any;
   client_id: string;
   client_name: string;
@@ -1291,6 +1325,8 @@ export interface PulseJobsRow {
   direct_cost_phasing_mode: string;
   direct_costs: number;
   end_date: string;
+  exclude_from_bookings: boolean;
+  exclude_from_bookings_reason: string;
   extra_fields: any;
   field_formulas: any;
   field_notes: any;
@@ -2002,6 +2038,7 @@ export interface DatabaseTables {
   "pulse_bank_recon_breakdowns": PulseBankReconBreakdownsRow;
   "pulse_bank_recon_item_splits": PulseBankReconItemSplitsRow;
   "pulse_bank_recon_rules": PulseBankReconRulesRow;
+  "pulse_booking_adjustments": PulseBookingAdjustmentsRow;
   "pulse_budget_items": PulseBudgetItemsRow;
   "pulse_calc_dag_states": PulseCalcDagStatesRow;
   "pulse_cash_adjustment_items": PulseCashAdjustmentItemsRow;

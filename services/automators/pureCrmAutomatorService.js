@@ -3789,6 +3789,10 @@ export async function runPureCrmSequenceDirect(
       // Atomic commit of entity changes (unless circuit breaker aborted)
       if (!dryRun && !circuitBreakerAborted) {
         const hadPriorErrors = hasCrmErrors;
+        const { preloadClientRelationalJobsBundle } = await import("../relationalJobsService.js");
+        const beforeCrmBookingBundle = !repoOverride && ctx?.clientId
+          ? await preloadClientRelationalJobsBundle(ctx, { includeConfirmed: true, includePipeline: false }).catch(() => null)
+          : null;
         try {
           const commitRes = await repo.commit({
             dryRun: false,
@@ -3796,6 +3800,25 @@ export async function runPureCrmSequenceDirect(
           });
           crmDirtyJobTabs = Array.isArray(commitRes?.dirtyJobTabs) ? commitRes.dirtyJobTabs : [];
           entityWriteSucceeded = true;
+          if (beforeCrmBookingBundle && crmDirtyJobTabs.includes("Confirmed")) {
+            try {
+              const afterCrmBookingBundle = await preloadClientRelationalJobsBundle(ctx, {
+                includeConfirmed: true,
+                includePipeline: false,
+              }).catch(() => null);
+              if (afterCrmBookingBundle) {
+                const { reconcileCrmConfirmedBookings } = await import("../bookingAdjustmentsService.js");
+                const { getSupabaseAdmin } = await import("../supabaseClient.js");
+                await reconcileCrmConfirmedBookings(getSupabaseAdmin(), ctx, {
+                  beforeBundle: beforeCrmBookingBundle,
+                  afterBundle: afterCrmBookingBundle,
+                  tenantKeyInfo: repo.tenantKeyInfo || tki || {},
+                });
+              }
+            } catch (bkErr) {
+              console.warn("[pureCrmAutomatorService] booking delta reconcile warning:", bkErr?.message || bkErr);
+            }
+          }
           if (!repoOverride && repo.clientId) {
             await persistReconciledCrmOverrides({
               clientId: repo.clientId,

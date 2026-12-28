@@ -1411,6 +1411,8 @@ export async function handleEomRunReportingAction(req, res, sheets) {
           sourceMonthKey: presInfo.sourceYm || "",
           mode: mode === "GENERATE" && isFirstBatch ? "GENERATE" : "UPDATE",
           skipChartRefresh,
+          bookingReductionsByWindow: computed?.mgmtRepEntities?.bookingReductionsByWindow || null,
+          currencySymbol: computed?.mgmtRepEntities?.currencySymbol || "£",
         });
 
         if (step === "SLIDES_BATCH" && presInfo.reportUrl) {

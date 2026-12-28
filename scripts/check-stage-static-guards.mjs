@@ -62,6 +62,8 @@ const SERVER_ONLY_IMPORTS = [
   "relationalJobFormulaSyncService",
   "tenantKeyInfoService",
   "leadSourceAnalysisService",
+  "bookingAdjustmentsSchemaStatus",
+  "bookingAdjustmentsService",
   "pureRelationalCalcEngine",
   "calcEngine/year0Calc",
   "relationalAccountingInvariantsService",

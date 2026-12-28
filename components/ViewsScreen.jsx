@@ -1104,6 +1104,10 @@ export default function ViewsScreen({
                     key={cid || "leadSourceAnalysis"}
                     clientName={selectedClient.clientName || "Client"}
                     data={leadSourceData}
+                    workspaceCtx={{
+                      clientId: selectedClient.clientId || cid || "",
+                      clientName: selectedClient.clientName || "",
+                    }}
                     currencySymbol={currencySymbol}
                     thousandsSeparator={thousandsSeparator}
                     isLoading={loadingLeadSource || isRefreshing}

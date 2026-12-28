@@ -501,6 +501,8 @@ export async function updateGoogleSlidesPresentationNative({
   sourceMonthKey = "",
   mode = "UPDATE",
   skipChartRefresh = false,
+  bookingReductionsByWindow = null,
+  currencySymbol = "£",
 }) {
   const cleanPresId = String(presentationId || "").trim();
   if (!/^[A-Za-z0-9_-]{10,128}$/.test(cleanPresId)) {
@@ -545,7 +547,10 @@ export async function updateGoogleSlidesPresentationNative({
     styledTableByCode.set(String(st.code || "").trim().toLowerCase(), st);
   }
 
-  const chartIdMap = buildMgmtRepChartIdMapFromGrid(mgmtGrid);
+  const chartIdMap = buildMgmtRepChartIdMapFromGrid(mgmtGrid, {
+    bookingReductionsByWindow,
+    currencySymbol,
+  });
 
   const opGroups = [];
   let chartsUpdated = 0;

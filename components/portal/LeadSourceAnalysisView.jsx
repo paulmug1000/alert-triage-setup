@@ -12,13 +12,9 @@ import {
 } from "../../services/deepDiveHelper";
 import { downloadCsv } from "../../utils/helpers";
 import {
-  NO_LEAD_SOURCE_KEY,
-  NO_LEAD_SOURCE_LABEL,
-  NO_PRODUCT_LINE_KEY,
-  PERIOD_OPTIONS,
-  TREND_WEEKS_OPTIONS,
   buildAvailableEndMonths,
   buildLeadSourceWindowView,
+  buildReductionsWindowView,
   buildPipelineTrendsWindowView,
   classifyLikelihoodBandKey,
   computePie3DLayout,
@@ -26,7 +22,16 @@ import {
   getLondonLastCompletedYm,
   isLightHexColor,
   normalizeLeadSourceLabel,
+  NO_LEAD_SOURCE_KEY,
+  NO_LEAD_SOURCE_LABEL,
+  NO_PRODUCT_LINE_KEY,
+  PERIOD_OPTIONS,
+  TREND_WEEKS_OPTIONS,
 } from "../../utils/leadSourceAnalysisMath";
+import {
+  ReductionsKpiStrip,
+  ExcludedBookingsModal,
+} from "./LeadSourceReductionsSection";
 import {
   PipelineTrendsKpiStrip,
   PipelineTrendsMainChart,
@@ -92,6 +97,8 @@ function BreakdownTablePopover({
   currencySymbol,
   thousandsSeparator,
   activeSources,
+  canManageExclusions = false,
+  onIgnoreItem,
   onShowFullMonth,
   onClose,
 }) {
@@ -100,6 +107,7 @@ function BreakdownTablePopover({
   const [sourceFilter, setSourceFilter] = useState("all");
   const [sortBy, setSortBy] = useState("date"); // 'date' | 'client' | 'amount'
   const [sortDir, setSortDir] = useState("desc"); // 'asc' | 'desc'
+  const [ignoringKey, setIgnoringKey] = useState("");
   const openWidthRef = useRef(typeof window !== "undefined" ? window.innerWidth : 0);
 
   useEffect(() => {
@@ -227,7 +235,25 @@ function BreakdownTablePopover({
   if (!mounted || !popover) return null;
 
   const fmtMoney = (v, decimals = 0) => universalFormatMoney(v, decimals, currencySymbol, thousandsSeparator);
-  const dateHeaderLabel = metric === "pipeline" ? "Date added to pipeline" : "Date confirmed";
+  const dateHeaderLabel =
+    metric === "pipeline"
+      ? "Date added to pipeline"
+      : metric === "reductions"
+        ? "Date"
+        : "Date confirmed";
+  const isReductionsMetric = metric === "reductions";
+  const itemUnitLabel = isReductionsMetric ? "reduction" : "job";
+  const itemUnitsLabel = isReductionsMetric ? "reductions" : "jobs";
+  const handleIgnoreRow = async (it) => {
+    if (typeof onIgnoreItem !== "function" || ignoringKey) return;
+    const key = it.id || it.adjustmentId || it.jobId;
+    setIgnoringKey(key);
+    try {
+      await onIgnoreItem(it);
+    } finally {
+      setIgnoringKey("");
+    }
+  };
 
   const handleSort = (col) => {
     if (sortBy === col) {
@@ -532,7 +558,12 @@ function BreakdownTablePopover({
                   </th>
                   {showLeadSourceCol && (
                     <th style={{ padding: "9px 12px", textAlign: "left", fontWeight: 700, color: "#334155" }}>
-                      Lead source
+                      {isReductionsMetric ? "Reduction type" : "Lead source"}
+                    </th>
+                  )}
+                  {isReductionsMetric && (
+                    <th style={{ padding: "9px 12px", textAlign: "left", fontWeight: 700, color: "#334155" }}>
+                      Original lead source
                     </th>
                   )}
                   <th
@@ -542,24 +573,36 @@ function BreakdownTablePopover({
                     {amountLabel}
                     {renderSortArrow("amount")}
                   </th>
-                  <th style={{ padding: "9px 12px", textAlign: "left", fontWeight: 700, color: "#334155", whiteSpace: "nowrap" }}>
-                    Start date
-                  </th>
-                  <th style={{ padding: "9px 12px", textAlign: "left", fontWeight: 700, color: "#334155", whiteSpace: "nowrap" }}>
-                    End date
-                  </th>
+                  {!isReductionsMetric && (
+                    <>
+                      <th style={{ padding: "9px 12px", textAlign: "left", fontWeight: 700, color: "#334155", whiteSpace: "nowrap" }}>
+                        Start date
+                      </th>
+                      <th style={{ padding: "9px 12px", textAlign: "left", fontWeight: 700, color: "#334155", whiteSpace: "nowrap" }}>
+                        End date
+                      </th>
+                    </>
+                  )}
+                  {canManageExclusions && (
+                    <th style={{ padding: "9px 12px", textAlign: "right", fontWeight: 700, color: "#334155", whiteSpace: "nowrap" }}>
+                      Action
+                    </th>
+                  )}
                 </tr>
               </thead>
               <tbody>
                 {filteredAndSortedItems.map((it) => {
+                  const rowKey = it.id || it.adjustmentId || it.jobId;
                   const showRetainerNote =
+                    !isReductionsMetric &&
                     it.isRetainer &&
                     it.monthlyAmount !== null &&
                     it.bookedMonths !== null &&
                     (it.bookedMonths !== 1 || it.isNoEndDate);
-                  const rowColor = sourceColorByKey.get(it.leadSourceKey);
+                  const rowColor = sourceColorByKey.get(isReductionsMetric ? (it.reasonCode || "other") : it.leadSourceKey);
+                  const canIgnoreRow = Boolean(canManageExclusions && (it.adjustmentId || it.jobId));
                   return (
-                    <tr key={it.id} style={{ borderBottom: "1px solid #f1f5f9" }}>
+                    <tr key={rowKey} style={{ borderBottom: "1px solid #f1f5f9" }}>
                       <td style={{ padding: "8px 12px", color: "#334155", whiteSpace: "nowrap", verticalAlign: "top" }}>
                         {it.dateDisplay || "—"}
                       </td>
@@ -585,12 +628,17 @@ function BreakdownTablePopover({
                             Retainer
                           </span>
                         )}
+                        {it.isAdjustment && it.sourceOriginLabel && (
+                          <span style={{ display: "inline-block", marginLeft: "6px", fontSize: "10.5px", color: "#64748b" }}>
+                            ({it.sourceOriginLabel})
+                          </span>
+                        )}
                       </td>
                       {showLeadSourceCol && (
                         <td
                           style={{ padding: "8px 12px", color: "#334155", verticalAlign: "top" }}
                           title={
-                            (it.leadSourceKey || NO_LEAD_SOURCE_KEY) === NO_LEAD_SOURCE_KEY && it.leadSourceRaw
+                            !isReductionsMetric && (it.leadSourceKey || NO_LEAD_SOURCE_KEY) === NO_LEAD_SOURCE_KEY && it.leadSourceRaw
                               ? `Unrecognised value: ${it.leadSourceRaw}`
                               : undefined
                           }
@@ -607,37 +655,69 @@ function BreakdownTablePopover({
                                 }}
                               />
                             )}
-                            <span>{it.leadSourceLabel || NO_LEAD_SOURCE_LABEL}</span>
+                            <span>{isReductionsMetric ? (it.reasonLabel || "Booking reduction") : (it.leadSourceLabel || NO_LEAD_SOURCE_LABEL)}</span>
                           </span>
                         </td>
                       )}
-                      <td style={{ padding: "8px 12px", textAlign: "right", fontWeight: 700, color: "#0f172a", whiteSpace: "nowrap", verticalAlign: "top" }}>
-                        <div>{fmtMoney(it.amount, 0)}</div>
+                      {isReductionsMetric && (
+                        <td style={{ padding: "8px 12px", color: "#475569", verticalAlign: "top" }}>
+                          {it.originalLeadSourceLabel || it.originalLeadSourceRaw || NO_LEAD_SOURCE_LABEL}
+                        </td>
+                      )}
+                      <td style={{ padding: "8px 12px", textAlign: "right", fontWeight: 700, color: isReductionsMetric ? "#dc2626" : "#0f172a", whiteSpace: "nowrap", verticalAlign: "top" }}>
+                        <div>{isReductionsMetric ? `-${fmtMoney(Math.abs(it.amount || 0), 0)}` : fmtMoney(it.amount, 0)}</div>
                         {showRetainerNote && (
                           <div style={{ fontSize: "11px", fontWeight: 500, color: "#64748b", marginTop: "1px" }}>
                             {fmtMoney(it.monthlyAmount, 0)}/mo × {it.bookedMonths}m{it.isNoEndDate ? " (ongoing)" : ""}
                           </div>
                         )}
                       </td>
-                      <td style={{ padding: "8px 12px", color: "#475569", whiteSpace: "nowrap", verticalAlign: "top" }}>
-                        {it.startDateDisplay || "—"}
-                      </td>
-                      <td style={{ padding: "8px 12px", color: "#475569", whiteSpace: "nowrap", verticalAlign: "top" }}>
-                        {it.endDateDisplay || "—"}
-                      </td>
+                      {!isReductionsMetric && (
+                        <>
+                          <td style={{ padding: "8px 12px", color: "#475569", whiteSpace: "nowrap", verticalAlign: "top" }}>
+                            {it.startDateDisplay || "—"}
+                          </td>
+                          <td style={{ padding: "8px 12px", color: "#475569", whiteSpace: "nowrap", verticalAlign: "top" }}>
+                            {it.endDateDisplay || "—"}
+                          </td>
+                        </>
+                      )}
+                      {canManageExclusions && (
+                        <td style={{ padding: "8px 12px", textAlign: "right", whiteSpace: "nowrap", verticalAlign: "top" }}>
+                          {canIgnoreRow && (
+                            <button
+                              type="button"
+                              disabled={ignoringKey === rowKey}
+                              onClick={() => handleIgnoreRow(it)}
+                              style={{
+                                padding: "2px 8px",
+                                fontSize: "11px",
+                                fontWeight: 600,
+                                borderRadius: "4px",
+                                border: "1px solid #cbd5e1",
+                                background: "#ffffff",
+                                color: "#475569",
+                                cursor: ignoringKey === rowKey ? "wait" : "pointer",
+                              }}
+                            >
+                              {ignoringKey === rowKey ? "..." : "Ignore"}
+                            </button>
+                          )}
+                        </td>
+                      )}
                     </tr>
                   );
                 })}
               </tbody>
               <tfoot>
                 <tr style={{ background: "#f8fafc", borderTop: "2px solid #cbd5e1", position: "sticky", bottom: 0 }}>
-                  <td colSpan={showLeadSourceCol ? 4 : 3} style={{ padding: "9px 12px", fontWeight: 700, color: "#0f172a" }}>
-                    Total ({filteredAndSortedItems.length} {filteredAndSortedItems.length === 1 ? "job" : "jobs"})
+                  <td colSpan={(showLeadSourceCol ? 4 : 3) + (isReductionsMetric ? 1 : 0)} style={{ padding: "9px 12px", fontWeight: 700, color: "#0f172a" }}>
+                    Total ({filteredAndSortedItems.length} {filteredAndSortedItems.length === 1 ? itemUnitLabel : itemUnitsLabel})
                   </td>
-                  <td style={{ padding: "9px 12px", textAlign: "right", fontWeight: 800, color: "#0047AB", whiteSpace: "nowrap" }}>
-                    {fmtMoney(filteredTotal, 0)}
+                  <td style={{ padding: "9px 12px", textAlign: "right", fontWeight: 800, color: isReductionsMetric ? "#dc2626" : "#0047AB", whiteSpace: "nowrap" }}>
+                    {isReductionsMetric ? `-${fmtMoney(Math.abs(filteredTotal), 0)}` : fmtMoney(filteredTotal, 0)}
                   </td>
-                  <td colSpan={2} />
+                  <td colSpan={(isReductionsMetric ? 0 : 2) + (canManageExclusions ? 1 : 0)} />
                 </tr>
               </tfoot>
             </table>
@@ -1479,6 +1559,7 @@ function SourcePieChart({
 export default function LeadSourceAnalysisView({
   clientName,
   data,
+  workspaceCtx = null,
   currencySymbol: propCurrencySymbol,
   thousandsSeparator: propThousandsSeparator,
   isLoading,
@@ -1487,7 +1568,8 @@ export default function LeadSourceAnalysisView({
   isAdmin = false,
   showKpis = true,
 }) {
-  const [metric, setMetric] = useState("bookings"); // 'bookings' | 'pipeline' | 'trends'
+  const [metric, setMetric] = useState("bookings"); // 'bookings' | 'reductions' | 'pipeline' | 'trends'
+  const [excludedModalOpen, setExcludedModalOpen] = useState(false);
   const [chartView, setChartView] = useState("both"); // 'monthly' | 'source' | 'both'
   const [hasExplicitChartChoice, setHasExplicitChartChoice] = useState(false);
   const isMobileViewport = useIsMobileViewport(640);
@@ -1508,7 +1590,19 @@ export default function LeadSourceAnalysisView({
   const currencySymbol = getCurrencySymbol(data?.currencySymbol || propCurrencySymbol);
   const thousandsSeparator = getThousandsSeparator(data?.thousandsSeparator || propThousandsSeparator);
   const amountLabel = data?.mode === "Income" ? "Income" : "Revenue";
-  const metricLabel = metric === "pipeline" ? "Pipeline additions" : "Bookings";
+  const hasAnyReductions = Boolean(Array.isArray(data?.reductions?.items) && data.reductions.items.length > 0);
+  const canManageExclusions = Boolean(data?.canManageExclusions);
+  useEffect(() => {
+    if (metric === "reductions" && !hasAnyReductions) {
+      setMetric("bookings");
+    }
+  }, [metric, hasAnyReductions]);
+  const metricLabel =
+    metric === "pipeline"
+      ? "Pipeline additions"
+      : metric === "reductions"
+        ? "Reductions"
+        : "Bookings";
 
   // Reset popover & end month override when switching clients
   const prevClientNameRef = useRef(clientName);
@@ -1531,9 +1625,9 @@ export default function LeadSourceAnalysisView({
 
   const metricDataset = useMemo(() => {
     if (!data) return { items: [], excludedItems: [] };
-    return metric === "pipeline"
-      ? (data.pipeline || { items: [], excludedItems: [] })
-      : (data.bookings || { items: [], excludedItems: [] });
+    if (metric === "pipeline") return data.pipeline || { items: [], excludedItems: [] };
+    if (metric === "reductions") return data.reductions || { items: [], excludedItems: [] };
+    return data.bookings || { items: [], excludedItems: [] };
   }, [data, metric]);
 
   const availableEndMonths = useMemo(() => {
@@ -1561,7 +1655,10 @@ export default function LeadSourceAnalysisView({
   useEffect(() => {
     if (!dataReady || urlHydratedKey === hydrateKey) return;
     const sp = readPortalSearchParams();
-    const targetMetric = matchCaseInsensitiveOption(sp.get("metric"), ["bookings", "pipeline", "trends"]) || "bookings";
+    const allowedMetrics = hasAnyReductions
+      ? ["bookings", "reductions", "pipeline", "trends"]
+      : ["bookings", "pipeline", "trends"];
+    const targetMetric = matchCaseInsensitiveOption(sp.get("metric"), allowedMetrics) || "bookings";
     const rawChartParam = sp.get("chart");
     const targetChart = matchCaseInsensitiveOption(rawChartParam, ["both", "monthly", "source"]) || "both";
     if (rawChartParam) {
@@ -1586,7 +1683,9 @@ export default function LeadSourceAnalysisView({
     const targetDataset =
       targetMetric === "pipeline"
         ? (data.pipeline || { items: [], excludedItems: [] })
-        : (data.bookings || { items: [], excludedItems: [] });
+        : targetMetric === "reductions"
+          ? (data.reductions || { items: [], excludedItems: [] })
+          : (data.bookings || { items: [], excludedItems: [] });
     const targetEndMonths = buildAvailableEndMonths({
       items: targetDataset.items,
       excludedItems: targetDataset.excludedItems,
@@ -1613,7 +1712,7 @@ export default function LeadSourceAnalysisView({
     setTrendPlFilter(targetPl);
     setTrendSourceFilter(targetSource);
     setUrlHydratedKey(hydrateKey);
-  }, [dataReady, urlHydratedKey, hydrateKey, popstateTick, data]);
+  }, [dataReady, urlHydratedKey, hydrateKey, popstateTick, data, hasAnyReductions]);
 
   useEffect(() => {
     if (!dataReady || urlHydratedKey !== hydrateKey) return;
@@ -1661,8 +1760,28 @@ export default function LeadSourceAnalysisView({
   const canGoNewer = endMonthIndex > 0;
   const canGoOlder = endMonthIndex >= 0 && endMonthIndex < availableEndMonths.length - 1;
 
+  const bookingsViewForNet = useMemo(() => {
+    if (!data || metric !== "reductions") return null;
+    return buildLeadSourceWindowView({
+      items: data.bookings?.items || [],
+      excludedItems: data.bookings?.excludedItems || [],
+      configuredSources: data.configuredSources || [],
+      endYm: resolvedEndYm,
+      periodMonths,
+    });
+  }, [data, metric, resolvedEndYm, periodMonths]);
+
   const viewData = useMemo(() => {
     if (!data || metric === "trends") return null;
+    if (metric === "reductions") {
+      return buildReductionsWindowView({
+        items: metricDataset.items,
+        excludedItems: metricDataset.excludedItems,
+        grossBookingsTotal: bookingsViewForNet?.grandTotal || 0,
+        endYm: resolvedEndYm,
+        periodMonths,
+      });
+    }
     return buildLeadSourceWindowView({
       items: metricDataset.items,
       excludedItems: metricDataset.excludedItems,
@@ -1670,7 +1789,39 @@ export default function LeadSourceAnalysisView({
       endYm: resolvedEndYm,
       periodMonths,
     });
-  }, [data, metric, metricDataset, resolvedEndYm, periodMonths]);
+  }, [data, metric, metricDataset, bookingsViewForNet?.grandTotal, resolvedEndYm, periodMonths]);
+
+  const handleToggleIgnoreItem = useCallback(
+    async (item, shouldIgnore) => {
+      const payload = item?.isAdjustment && item?.adjustmentId
+        ? {
+            action: "toggle_ignore_adjustment",
+            adjustmentId: item.adjustmentId,
+            isIgnored: Boolean(shouldIgnore),
+          }
+        : {
+            action: "set_job_exclude",
+            jobId: item?.jobId,
+            exclude: Boolean(shouldIgnore),
+          };
+      const res = await fetch("/api/portal/booking-adjustments", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          ...(workspaceCtx || {}),
+          clientName: workspaceCtx?.clientName || clientName || "",
+          ...payload,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok || !json?.success) {
+        throw new Error(json?.error || "Could not update item.");
+      }
+      setPopover(null);
+      if (typeof onRefresh === "function") onRefresh();
+    },
+    [workspaceCtx, clientName, onRefresh]
+  );
 
   const trendsView = useMemo(() => {
     if (!data?.pipelineTrends) return null;
@@ -2001,6 +2152,13 @@ export default function LeadSourceAnalysisView({
           currencySymbol={currencySymbol}
           thousandsSeparator={thousandsSeparator}
         />
+      ) : metric === "reductions" && viewData ? (
+        <ReductionsKpiStrip
+          viewData={viewData}
+          periodMonths={periodMonths}
+          currencySymbol={currencySymbol}
+          thousandsSeparator={thousandsSeparator}
+        />
       ) : viewData ? (
         <div className="portal-kpi-grid" style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))", gap: "12px" }}>
           <div className="portal-kpi-card" style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "10px", padding: "10px 14px", display: "flex", flexDirection: "column", gap: "2px", minWidth: 0 }}>
@@ -2114,6 +2272,7 @@ export default function LeadSourceAnalysisView({
           <div className="ls-ctrl-metric" style={{ display: "inline-flex", background: "#f1f5f9", borderRadius: "6px", padding: "2px" }}>
             {[
               { id: "bookings", label: "Bookings" },
+              ...(hasAnyReductions ? [{ id: "reductions", label: "Reductions" }] : []),
               { id: "pipeline", label: "Pipeline additions" },
               { id: "trends", label: "Pipeline over time" },
             ].map((opt) => (
@@ -2318,7 +2477,7 @@ export default function LeadSourceAnalysisView({
               {[
                 { id: "both", label: "Both" },
                 { id: "monthly", label: "Per month" },
-                { id: "source", label: "By source" },
+                { id: "source", label: metric === "reductions" ? "By type" : "By source" },
               ].map((opt) => (
                 <button
                   key={opt.id}
@@ -2343,6 +2502,25 @@ export default function LeadSourceAnalysisView({
                 </button>
               ))}
             </div>
+            {canManageExclusions && (viewData?.excludedCount || 0) > 0 && (
+              <button
+                type="button"
+                onClick={() => setExcludedModalOpen(true)}
+                style={{
+                  background: "transparent",
+                  border: "none",
+                  padding: "2px 6px",
+                  fontSize: "11.5px",
+                  fontWeight: 600,
+                  color: "#64748b",
+                  cursor: "pointer",
+                  textDecoration: "underline",
+                  textUnderlineOffset: "2px",
+                }}
+              >
+                {viewData.excludedCount} excluded
+              </button>
+            )}
           </div>
         )}
       </div>
@@ -2468,7 +2646,7 @@ export default function LeadSourceAnalysisView({
             <div style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "8px", padding: "12px 16px", boxShadow: "0 1px 3px rgba(0, 0, 0, 0.05)" }}>
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", marginBottom: "6px", gap: "8px", flexWrap: "wrap" }}>
                 <h3 style={{ margin: 0, fontSize: "14px", fontWeight: 700, color: "#0f172a" }}>
-                  {metricLabel} by source
+                  {metric === "reductions" ? "Reductions by type" : `${metricLabel} by source`}
                 </h3>
                 <span style={{ fontSize: "11.5px", color: "#64748b" }}>
                   Click any slice, label, or source row for jobs
@@ -2543,9 +2721,24 @@ export default function LeadSourceAnalysisView({
         currencySymbol={currencySymbol}
         thousandsSeparator={thousandsSeparator}
         activeSources={viewData?.activeSources || []}
+        canManageExclusions={canManageExclusions}
+        onIgnoreItem={(it) => handleToggleIgnoreItem(it, true)}
         onShowFullMonth={(monthYm) => openMonthPopover(monthYm, popover?.targetRect)}
         onClose={() => setPopover(null)}
       />
+
+      {canManageExclusions && (
+        <ExcludedBookingsModal
+          isOpen={excludedModalOpen}
+          title={`Excluded ${metric === "pipeline" ? "pipeline additions" : metric === "reductions" ? "reductions" : "bookings"}`}
+          items={viewData?.excludedJobsInWindow || []}
+          currencySymbol={currencySymbol}
+          thousandsSeparator={thousandsSeparator}
+          isReductions={metric === "reductions"}
+          onRestoreItem={(it) => handleToggleIgnoreItem(it, false)}
+          onClose={() => setExcludedModalOpen(false)}
+        />
+      )}
 
       <PipelineTrendsWeekPopover
         popover={trendPopover}

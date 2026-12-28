@@ -351,6 +351,9 @@ export async function changeRetainerEndDateDirect({
   retainerSeriesId = null,
   retainerPeriodId = null,
   dryRun = false,
+  skipBookingReconcile = false,
+  sessionUser = null,
+  bookingOptions = null,
 }) {
   const newEndDate = noEndDate || isNoEndDateSentinel(rawNewEndDate) ? NO_END_DATE_SHEET_VALUE : rawNewEndDate;
   if (!clientSheetId || !newEndDate) return { handled: false };
@@ -373,6 +376,9 @@ export async function changeRetainerEndDateDirect({
   if (!ctx?.job?.id) return { handled: false };
 
   const { job, headerRow, isJobCosting } = ctx;
+  const beforeEndBookingSnap = !skipBookingReconcile
+    ? await (await import("./bookingAdjustmentsService.js")).captureJobBookingSnapshot(supabase, sbCtx.clientId, job.id, { preloadedJob: job }).catch(() => null)
+    : null;
   const proj = projectSingleConfirmedRetainerGrid_(ctx, 2);
   const parentRow = proj.parentRow;
   const childRows = proj.childRows;
@@ -558,6 +564,17 @@ export async function changeRetainerEndDateDirect({
     });
     await syncJobBridgeLayoutAfterDirectWrite(supabase, sbCtx, { tabName: "Confirmed", jobId: job.id, repackSlots: false });
     await commitDirectRelationalProjectionToEngine_(sbCtx, ["Confirmed"], { deferComparisonRecompute: true });
+    if (beforeEndBookingSnap && !skipBookingReconcile) {
+      await (await import("./bookingAdjustmentsService.js")).reconcileJobBookingAfterMutation({
+        supabase,
+        sbCtx,
+        beforeSnapshot: beforeEndBookingSnap,
+        afterJobId: job.id,
+        sessionUser,
+        sourceOrigin: "portal",
+        bookingOptions,
+      }).catch(() => {});
+    }
 
     const trimmedRowNums = toTrim.map((c) => c.rowNum + rowDelta).sort((a, b) => a - b);
     return {
@@ -688,6 +705,17 @@ export async function changeRetainerEndDateDirect({
   const postDelta = postParentRow !== null ? postParentRow - 2 : 0;
 
   await commitDirectRelationalProjectionToEngine_(sbCtx, ["Confirmed"], { deferComparisonRecompute: true });
+  if (beforeEndBookingSnap && !skipBookingReconcile) {
+    await (await import("./bookingAdjustmentsService.js")).reconcileJobBookingAfterMutation({
+      supabase,
+      sbCtx,
+      beforeSnapshot: beforeEndBookingSnap,
+      afterJobId: job.id,
+      sessionUser,
+      sourceOrigin: "portal",
+      bookingOptions,
+    }).catch(() => {});
+  }
 
   const addedChildRows = (reconcRes.mutRes?.newChildInfos || []).map((ci) =>
     retMod.buildRetainerUiChildRow_({
@@ -736,6 +764,9 @@ export async function changeRetainerStartDateDirect({
   retainerSeriesId = null,
   retainerPeriodId = null,
   dryRun = false,
+  skipBookingReconcile = false,
+  sessionUser = null,
+  bookingOptions = null,
 }) {
   if (!clientSheetId || !newStartDate) return { handled: false };
 
@@ -1628,6 +1659,9 @@ export async function changeRetainerMonthlyAmountDirect({
   retainerPeriodId = null,
   allowPlacedTargetPeriod = false,
   isAdmin = false,
+  skipBookingReconcile = false,
+  sessionUser = null,
+  bookingOptions = null,
 }) {
   if (!clientSheetId || newMonthlyAmount === undefined || newMonthlyAmount === null || newMonthlyAmount === "") {
     return { handled: false };
@@ -1658,6 +1692,9 @@ export async function changeRetainerMonthlyAmountDirect({
   if (!ctx?.job?.id) return { handled: false };
 
   const { job, headerRow, isJobCosting } = ctx;
+  const beforeEndBookingSnap = !skipBookingReconcile
+    ? await (await import("./bookingAdjustmentsService.js")).captureJobBookingSnapshot(supabase, sbCtx.clientId, job.id, { preloadedJob: job }).catch(() => null)
+    : null;
   const proj = projectSingleConfirmedRetainerGrid_(ctx, 2);
   const parentRow = proj.parentRow;
   const childRows = proj.childRows;
@@ -1766,6 +1803,17 @@ export async function changeRetainerMonthlyAmountDirect({
     });
     await syncJobBridgeLayoutAfterDirectWrite(supabase, sbCtx, { tabName: "Confirmed", jobId: job.id, repackSlots: false });
     await commitDirectRelationalProjectionToEngine_(sbCtx, ["Confirmed"], { deferComparisonRecompute: true });
+    if (beforeEndBookingSnap && !skipBookingReconcile) {
+      await (await import("./bookingAdjustmentsService.js")).reconcileJobBookingAfterMutation({
+        supabase,
+        sbCtx,
+        beforeSnapshot: beforeEndBookingSnap,
+        afterJobId: job.id,
+        sessionUser,
+        sourceOrigin: "portal",
+        bookingOptions,
+      }).catch(() => {});
+    }
 
     return {
       handled: true,
@@ -2157,9 +2205,20 @@ export async function changeRetainerMonthlyAmountDirect({
     ...(Object.keys(newJobRevOverrides).length > 0 ? { _periodRevenueOverrides: newJobRevOverrides } : {}),
   };
 
+  // Bug 3 fix: prevent rolling retainer split from double-counting elapsed + N months in Bookings.
+  // Split-off segment rows get a locked zero bookings baseline; exact net delta is reconciled on parent.
+  const baStatSplit = await (await import("./bookingAdjustmentsSchemaStatus.js")).checkBookingAdjustmentsSchemaStatus({ supabase }).catch(() => ({ jobColsReady: false }));
+  const zeroBaselinePatch = (await import("./bookingAdjustmentsSchemaStatus.js")).buildJobBookingsMetaDbPatch(
+    { baselineRevenue: 0, baselineIncome: 0, baselineMonths: 0 },
+    { jobColsReady: baStatSplit.jobColsReady, existingExtraFields: newJobExtraFields }
+  );
+  const splitInsertExtra = zeroBaselinePatch.extra_fields || newJobExtraFields;
+  const { extra_fields: _ignEx, ...zeroBaselineCols } = zeroBaselinePatch;
+
   const { data: insertedNewJob, error: insNewErr } = await supabase
     .from("pulse_jobs")
     .insert({
+      ...zeroBaselineCols,
       client_id: sbCtx.clientId,
       client_name: sbCtx.clientName,
       tab_type: "confirmed",
@@ -2194,7 +2253,7 @@ export async function changeRetainerMonthlyAmountDirect({
       raw_scalars: parsedNewJob.raw_scalars || {},
       custom_formulas: parsedNewJob.custom_formulas || {},
       field_formulas: newJobSplit.fieldFormulas,
-      extra_fields: newJobExtraFields,
+      extra_fields: splitInsertExtra,
       cell_notes: parsedNewJob.cell_notes || {},
       field_notes: newJobSplit.fieldNotes,
     })
@@ -2691,8 +2750,39 @@ export async function changeRetainerMonthlyAmountDirect({
       jobUuid: insertedNewJob.id,
       retainerSeriesId: insertedNewJob.retainer_series_id || null,
       isAdmin,
+      skipBookingReconcile: true,
     });
     if (!tailSplitRes?.success) return tailSplitRes;
+  }
+
+  if (beforeEndBookingSnap && !skipBookingReconcile && !beforeEndBookingSnap.excludeFromBookings) {
+    try {
+      const baMod = await import("./bookingAdjustmentsService.js");
+      const [afterOldSnap, afterNewSnap] = await Promise.all([
+        baMod.captureJobBookingSnapshot(supabase, sbCtx.clientId, job.id).catch(() => null),
+        baMod.captureJobBookingSnapshot(supabase, sbCtx.clientId, insertedNewJob.id).catch(() => null),
+      ]);
+      if (afterOldSnap && afterNewSnap) {
+        const combinedAfter = {
+          ...afterOldSnap,
+          revenue: Math.round((afterOldSnap.revenue + afterNewSnap.revenue) * 100) / 100,
+          income: Math.round((afterOldSnap.income + afterNewSnap.income) * 100) / 100,
+          months: (afterOldSnap.months || 0) + (afterNewSnap.months || 0),
+          isNoEnd: Boolean(afterOldSnap.isNoEnd || afterNewSnap.isNoEnd),
+          endDate: afterNewSnap.endDate || afterOldSnap.endDate,
+        };
+        // Record net split delta against beforeEndBookingSnap without double-counting the new row's locked 0 baseline
+        await baMod.reconcileJobBookingAfterMutation({
+          supabase,
+          sbCtx,
+          beforeSnapshot: beforeEndBookingSnap,
+          preloadedAfterSnapshot: combinedAfter,
+          sessionUser,
+          sourceOrigin: "portal",
+          bookingOptions,
+        }).catch(() => {});
+      }
+    } catch (_) {}
   }
 
   return {

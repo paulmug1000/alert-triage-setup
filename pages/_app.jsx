@@ -336,7 +336,9 @@ export default function App({ Component, pageProps }) {
           </ErrorBoundary>
           <ModalEscapeHost />
           <ToastHost />
-          <MobileNativeRuntime />
+          <ErrorBoundary silent resetKey={router?.asPath || ""}>
+            <MobileNativeRuntime />
+          </ErrorBoundary>
         </AppGlobalsProvider>
       </div>
     </>

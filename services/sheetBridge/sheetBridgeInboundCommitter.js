@@ -698,6 +698,9 @@ export async function commitInboundBridgeMergesDirect({
   const tenantKeyInfo = await loadTenantKeyInfo(ctx.clientId, { supabase }).catch(() => ({}));
 
   if (jobTabs.length > 0) {
+    const beforeConfirmedBundleForBookings = jobTabs.includes("Confirmed")
+      ? await preloadClientRelationalJobsBundle(ctx, { includeConfirmed: true, includePipeline: false }).catch(() => null)
+      : null;
     for (const jt of jobTabs) {
       const calcsTab = jt === "Pipeline" ? "PipeCalcs" : "ConfCalcs";
       const calcsGrid = synthesizeJobCalcsGrid({
@@ -711,6 +714,24 @@ export async function commitInboundBridgeMergesDirect({
       preloadedGrids,
       fromInboundSheetBridge: true,
     });
+    if (beforeConfirmedBundleForBookings) {
+      try {
+        const afterConfirmedBundleForBookings = await preloadClientRelationalJobsBundle(ctx, {
+          includeConfirmed: true,
+          includePipeline: false,
+        }).catch(() => null);
+        if (afterConfirmedBundleForBookings) {
+          const { reconcileInboundBridgeConfirmedBookings } = await import("../bookingAdjustmentsService.js");
+          await reconcileInboundBridgeConfirmedBookings(supabase, ctx, {
+            beforeBundle: beforeConfirmedBundleForBookings,
+            afterBundle: afterConfirmedBundleForBookings,
+            tenantKeyInfo: tenantKeyInfo || {},
+          });
+        }
+      } catch (bkErr) {
+        console.warn("[sheetBridgeInboundCommitter] booking delta reconcile warning:", bkErr?.message || bkErr);
+      }
+    }
     if (jobTabs.includes("Confirmed")) {
       try {
         const confMerge = mergeResults.find((mr) => mr.tabName === "Confirmed");

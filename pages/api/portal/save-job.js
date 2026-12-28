@@ -654,6 +654,8 @@ export default async function handler(req, res) {
           resetToBase: Boolean(pResetToBase),
           isSysAdmin: isPortalAdmin,
           userEmail: sessionUser?.email || "",
+          sessionUser,
+          bookingOptions: bodyPayload?.bookingOptions || req.body?.bookingOptions || null,
         });
         if (!directRes?.handled || !directRes?.success) {
           const rawErr = directRes?.error || "Failed to update period direct cost budget.";
@@ -714,6 +716,8 @@ export default async function handler(req, res) {
           resetToBase: Boolean(pResetToBase),
           isSysAdmin: isPortalAdmin,
           userEmail: sessionUser?.email || "",
+          sessionUser,
+          bookingOptions: bodyPayload?.bookingOptions || req.body?.bookingOptions || null,
         });
         if (!directRes?.handled || !directRes?.success) {
           const rawErr = directRes?.error || "Failed to update period retainer fee.";
@@ -887,6 +891,8 @@ export default async function handler(req, res) {
       closedMonthSpreadMode,
       userEmail: sessionUser.email || "",
       userRole: sessionUser.role || (isPortalAdmin ? "Admin" : ""),
+      sessionUser,
+      bookingOptions: req.body?.bookingOptions || normalizedJob?.bookingOptions || null,
       deferComparisonRecompute: true,
     });
     if (directSaveRes?.handled) {

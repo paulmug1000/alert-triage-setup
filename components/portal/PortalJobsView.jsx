@@ -24,6 +24,7 @@ import { buildJobNoteKey, buildJobNoteLabel, matchJobChildNotes } from "../../ut
 import { computeCurrentFyBounds, computePortalJobsKpis, evaluatePortalJobCompletion, findAllTimeJobsTodayAnchorIndex, getPortalJobNestedMatchSummary, getPortalJobSearchScore, isJobRetainerRecord, matchesJobActiveInPeriod, matchesPortalJobSearch, resolveDateWindowBounds, summarizeOutsideFilterReasons } from "../../utils/portalInvoicesHelpers";
 import { computeMatchInvoicedRevenueTarget } from "../../utils/jobItemsHelpers";
 import { getRetainerKey, detectRetainerCadence, evaluateRetainerStatus, computeRetainerBillingHealth, matchRetainerRenewals, resolvePortalVariableRetainerDisplayRates } from "../../utils/retainersHelpers";
+import { resolveDefaultStretchLeadSource } from "../../utils/bookingAdjustmentsEngine";
 import { HighlightText } from "../jobsViewHelpers";
 import { CrmRowStatusPills } from "../jobs/JobsRoleExtensions";
 import PortalJobEditModal, { formInputStyle } from "./PortalJobEditModal";
@@ -225,6 +226,8 @@ export default function PortalJobsView({
   const [closedMonthChoicePrompt, setClosedMonthChoicePrompt] = useState(null);
   const [closedMonthChoiceSaving, setClosedMonthChoiceSaving] = useState(false);
   const [adminDeleteCrmOverride, setAdminDeleteCrmOverride] = useState(false);
+  const [bookingOptions, setBookingOptions] = useState({});
+  const [deleteBookingCorrection, setDeleteBookingCorrection] = useState(false);
   const [showVarRechargedCol, setShowVarRechargedCol] = useState(false);
   const editingJobBaselineRef = useRef("");
   const prevEditingJobOpenRef = useRef(false);
@@ -2653,6 +2656,7 @@ export default function PortalJobsView({
     lockedMonthsRef.current = {};
     setVarItemMonthFilter("all");
     setShowVarMonthlyForecasts(false);
+    setBookingOptions({});
     setSplitPanelOpen(false);
     setSplitScope("single_month");
     setSplitMonth("");
@@ -2705,6 +2709,7 @@ export default function PortalJobsView({
     setCrmUnlockPrompt(null);
     setFormulaOverridePrompt(null);
     setClosedMonthChoicePrompt(null);
+    setBookingOptions({});
     setDeletePromptInvoice(null);
     setMovingPromptInvoice(null);
     setDeletePromptExpense(null);
@@ -2815,6 +2820,12 @@ export default function PortalJobsView({
         dateConfirmed: toInputDateFormat(mWithConf?.dateConfirmed || ""),
         originalDateConfirmed: toInputDateFormat(mWithConf?.dateConfirmed || ""),
         _dateConfirmedManuallyEdited: false,
+        excludeFromBookings: Boolean(job?.excludeFromBookings || firstM?.excludeFromBookings),
+        excludeFromBookingsReason: String(job?.excludeFromBookingsReason || firstM?.excludeFromBookingsReason || ""),
+        originalDirectCosts: normalizeAmount(job.baseDirectCosts ?? job.directCosts),
+        originalStartDate: toInputDateFormat(firstM.startDate || job.startDate),
+        originalEndDate: noEnd ? "" : toInputDateFormat(job.endDate),
+        originalNoEndDate: noEnd,
         vat: firstM.vat || "Yes",
         productLine: (months.find((m) => String(m.productLine || "").trim() !== "") || firstM)?.productLine || "",
         leadSource: (months.find((m) => String(m.leadSource || "").trim() !== "") || firstM)?.leadSource || "",
@@ -2896,6 +2907,12 @@ export default function PortalJobsView({
       dateConfirmed: toInputDateFormat(job?.dateConfirmed),
       originalDateConfirmed: toInputDateFormat(job?.dateConfirmed),
       _dateConfirmedManuallyEdited: false,
+      excludeFromBookings: Boolean(job?.excludeFromBookings),
+      excludeFromBookingsReason: String(job?.excludeFromBookingsReason || ""),
+      originalDirectCosts: normalizeAmount(job?.directCosts),
+      originalStartDate: toInputDateFormat(job?.startDate),
+      originalEndDate: hasNoEndDate ? "" : toInputDateFormat(job?.endDate),
+      originalNoEndDate: hasNoEndDate,
       startDate: toInputDateFormat(job?.startDate),
       endDate: hasNoEndDate ? "" : toInputDateFormat(job?.endDate),
       noEndDate: hasNoEndDate,
@@ -3093,6 +3110,7 @@ export default function PortalJobsView({
   const applyDuplicateJob = (job) => {
     if (!job) return;
     setSaveError(null);
+    setBookingOptions({});
     setEnableSplit(false);
     setLockedMonths({});
     lockedMonthsRef.current = {};
@@ -3133,7 +3151,7 @@ export default function PortalJobsView({
       endDate: hasNoEndDate ? "" : toInputDateFormat(job.endDate),
       noEndDate: hasNoEndDate,
       productLine: job.productLine || "",
-      leadSource: job.leadSource || "",
+      leadSource: resolveDefaultStretchLeadSource(leadSourceOptions) || job.leadSource || "",
       vat: job.vat || "Yes",
       projectCode: "",
       dateConfirmed: getTodayLocalIsoDate(),
@@ -3149,6 +3167,7 @@ export default function PortalJobsView({
   const applyRenewalJob = (job) => {
     if (!job) return;
     setSaveError(null);
+    setBookingOptions({});
     setEnableSplit(false);
     setLockedMonths({});
     lockedMonthsRef.current = {};
@@ -3194,7 +3213,7 @@ export default function PortalJobsView({
       endDate: dates.endDateISO,
       noEndDate: false,
       productLine: job.productLine || "",
-      leadSource: job.leadSource || "",
+      leadSource: resolveDefaultStretchLeadSource(leadSourceOptions) || job.leadSource || "",
       vat: job.vat || "Yes",
       projectCode: "",
       dateConfirmed: getTodayLocalIsoDate(),
@@ -3262,6 +3281,7 @@ export default function PortalJobsView({
             ...(canManageAdvanced && isCrmModalUnlocked
               ? { crmOverride: true, ...(crmUnlockNote ? { crmOverrideNote: crmUnlockNote } : {}) }
               : {}),
+            ...(canManageAdvanced && Object.keys(bookingOptions || {}).length > 0 ? { bookingOptions } : {}),
           };
       const res = await fetch("/api/portal/save-job", {
         method: "POST",
@@ -3594,7 +3614,7 @@ export default function PortalJobsView({
     }
   };
 
-  const handleDeleteJob = async (targetJob, { bulkMoveTargetJob = null } = {}) => {
+  const handleDeleteJob = async (targetJob, { bulkMoveTargetJob = null, treatAsCorrection = false } = {}) => {
     if (isReadOnly || (!targetJob?.jobUuid && !targetJob?.rowNumber) || isDeleting) return;
     setIsDeleting(true);
     setSaveError(null);
@@ -3660,6 +3680,9 @@ export default function PortalJobsView({
           isVariableRetainerSeries: Boolean(targetJob.isVariableRetainerSeries),
           seriesName: targetJob.seriesName || targetJob.jobName || "",
           ...(isSysAdmin && adminDeleteCrmOverride ? { crmOverride: true } : {}),
+          ...(canManageAdvanced && (treatAsCorrection || deleteBookingCorrection)
+            ? { bookingOptions: { treatAsCorrection: true } }
+            : {}),
         }),
       });
       const resData = await res.json();
@@ -4042,6 +4065,8 @@ export default function PortalJobsView({
           }
         : {}),
       splitStr: splitStrResult,
+      excludeFromBookings: Boolean(editingJob.excludeFromBookings),
+      excludeFromBookingsReason: String(editingJob.excludeFromBookingsReason || ""),
       ...(editingJob._lifecycleMutated ? { preserveServerRetainerTimeline: true } : {}),
       ...(editingJob.inheritedPlaceholderDefaults ? { inheritedPlaceholderDefaults: editingJob.inheritedPlaceholderDefaults } : {}),
       ...(editingJob._creationOrigin ? { creationOrigin: editingJob._creationOrigin } : {}),
@@ -4058,6 +4083,7 @@ export default function PortalJobsView({
           ...(canManageAdvanced && isCrmModalUnlocked
             ? { crmOverride: true, ...(crmUnlockNote ? { crmOverrideNote: crmUnlockNote } : {}) }
             : {}),
+          ...(canManageAdvanced && Object.keys(bookingOptions || {}).length > 0 ? { bookingOptions } : {}),
           ...(confirmFormulaOverride ? { confirmFormulaOverride: true } : {}),
           ...(closedMonthSpreadMode ? { closedMonthSpreadMode } : {}),
         }),
@@ -4417,6 +4443,10 @@ export default function PortalJobsView({
     addExpense,
     addInvoice,
     adminDeleteCrmOverride,
+    bookingOptions,
+    setBookingOptions,
+    deleteBookingCorrection,
+    setDeleteBookingCorrection,
     applyDuplicateJob,
     applyRechargedSmartAllocation,
     applyRenewalJob,

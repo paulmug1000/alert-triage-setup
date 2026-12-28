@@ -3,6 +3,8 @@ import { useRouter } from "next/router";
 import {
   isNativeCapacitorApp,
   getCapacitorPlugin,
+  addCapacitorListener,
+  callCapacitorMethod,
   syncNativeStatusBar,
   closeNativeBrowser,
   consumePendingOAuthVerifier,
@@ -64,7 +66,9 @@ export default function MobileNativeRuntime() {
     if (typeof window === "undefined") return;
     if (!("serviceWorker" in navigator)) return;
     if (process.env.NODE_ENV !== "production" && !isNativeCapacitorApp()) return;
-    navigator.serviceWorker.register("/sw.js").catch(() => { });
+    try {
+      Promise.resolve(navigator.serviceWorker.register("/sw.js")).catch(() => { });
+    } catch { }
   }, []);
 
   useEffect(() => {
@@ -73,7 +77,7 @@ export default function MobileNativeRuntime() {
 
     const SplashScreen = getCapacitorPlugin("SplashScreen");
     if (SplashScreen && typeof SplashScreen.hide === "function") {
-      SplashScreen.hide().catch(() => { });
+      callCapacitorMethod(SplashScreen, "hide").catch(() => { });
     }
 
     if (isBiometricLockEnabled()) {
@@ -90,7 +94,7 @@ export default function MobileNativeRuntime() {
       String(router.pathname || "") === "/alerts";
     const isSignedIn =
       typeof window !== "undefined" && Boolean(window.__PULSE_SESSION_USER__);
-    syncNativeStatusBar({ isPma: isPma && isSignedIn });
+    syncNativeStatusBar({ isPma: isPma && isSignedIn }).catch(() => { });
   }, [isNative, router.pathname]);
 
   const handleBiometricUnlock = useCallback(async () => {
@@ -158,111 +162,117 @@ export default function MobileNativeRuntime() {
     const PushNotifications = getCapacitorPlugin("PushNotifications");
 
     if (Network && typeof Network.getStatus === "function") {
-      Network.getStatus()
-        .then((s) => setIsOffline(s?.connected === false))
+      callCapacitorMethod(Network, "getStatus")
+        .then((s) => {
+          if (s && typeof s === "object") {
+            setIsOffline(s.connected === false);
+          }
+        })
         .catch(() => { });
-      if (typeof Network.addListener === "function") {
-        Network.addListener("networkStatusChange", (s) => {
+      cleanups.push(
+        addCapacitorListener(Network, "networkStatusChange", (s) => {
           setIsOffline(s?.connected === false);
         })
-          .then((h) => cleanups.push(() => h?.remove?.()))
-          .catch(() => { });
-      }
+      );
     }
 
-    if (App && typeof App.addListener === "function") {
-      App.addListener("appStateChange", ({ isActive }) => {
-        if (!isActive) {
-          backgroundedAtRef.current = Date.now();
-        } else if (
-          isBiometricLockEnabled() &&
-          backgroundedAtRef.current > 0 &&
-          Date.now() - backgroundedAtRef.current > BACKGROUND_LOCK_AFTER_MS
-        ) {
-          setIsLocked(true);
-        }
-      })
-        .then((h) => cleanups.push(() => h?.remove?.()))
-        .catch(() => { });
+    if (App) {
+      cleanups.push(
+        addCapacitorListener(App, "appStateChange", (state) => {
+          const isActive = Boolean(state?.isActive);
+          if (!isActive) {
+            backgroundedAtRef.current = Date.now();
+          } else if (
+            isBiometricLockEnabled() &&
+            backgroundedAtRef.current > 0 &&
+            Date.now() - backgroundedAtRef.current > BACKGROUND_LOCK_AFTER_MS
+          ) {
+            setIsLocked(true);
+          }
+        })
+      );
 
-      App.addListener("appUrlOpen", async ({ url }) => {
-        if (!url) return;
-        const parsed = extractCallbackParams(url);
-        if (!parsed) return;
+      cleanups.push(
+        addCapacitorListener(App, "appUrlOpen", async (event) => {
+          const url = event?.url;
+          if (!url) return;
+          const parsed = extractCallbackParams(url);
+          if (!parsed) return;
 
-        if (parsed.type === "deep-link" && parsed.path) {
-          router.push(parsed.path);
-          return;
-        }
-
-        if (parsed.type === "auth-callback") {
-          await closeNativeBrowser();
-          if (parsed.authError) {
-            const q = new URLSearchParams({ auth_error: parsed.authError });
-            if (parsed.email) q.set("email", parsed.email);
-            if (parsed.provider) q.set("provider", parsed.provider);
-            window.location.href = `/pma?${q.toString()}`;
+          if (parsed.type === "deep-link" && parsed.path) {
+            Promise.resolve(router.push(parsed.path)).catch(() => { });
             return;
           }
-          if (!parsed.ticket) return;
-          const mobileVerifier = consumePendingOAuthVerifier();
-          if (!mobileVerifier) {
-            toast.error("Sign-in session could not be verified. Please try again.");
-            return;
-          }
-          try {
-            const res = await fetch("/api/auth/mobile-session", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({
-                action: "exchange_oauth_ticket",
-                ticket: parsed.ticket,
-                mobileVerifier,
-              }),
-            });
-            const data = await res.json().catch(() => null);
-            if (res.ok && data?.success) {
-              if (typeof window !== "undefined" && data.user) {
-                window.__PULSE_SESSION_USER__ = data.user;
+
+          if (parsed.type === "auth-callback") {
+            await closeNativeBrowser();
+            if (parsed.authError) {
+              const q = new URLSearchParams({ auth_error: parsed.authError });
+              if (parsed.email) q.set("email", parsed.email);
+              if (parsed.provider) q.set("provider", parsed.provider);
+              window.location.href = `/pma?${q.toString()}`;
+              return;
+            }
+            if (!parsed.ticket) return;
+            const mobileVerifier = consumePendingOAuthVerifier();
+            if (!mobileVerifier) {
+              toast.error("Sign-in session could not be verified. Please try again.");
+              return;
+            }
+            try {
+              const res = await fetch("/api/auth/mobile-session", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  action: "exchange_oauth_ticket",
+                  ticket: parsed.ticket,
+                  mobileVerifier,
+                }),
+              });
+              const data = await res.json().catch(() => null);
+              if (res.ok && data?.success) {
+                if (typeof window !== "undefined" && data.user) {
+                  window.__PULSE_SESSION_USER__ = data.user;
+                }
+                window.location.href = data.returnTo || "/pma";
+              } else {
+                toast.error(data?.error || "Unable to complete sign-in.");
               }
-              window.location.href = data.returnTo || "/pma";
-            } else {
-              toast.error(data?.error || "Unable to complete sign-in.");
+            } catch {
+              toast.error("Network error completing sign-in.");
             }
-          } catch {
-            toast.error("Network error completing sign-in.");
           }
-        }
-      })
-        .then((h) => cleanups.push(() => h?.remove?.()))
-        .catch(() => { });
+        })
+      );
     }
 
-    if (PushNotifications && typeof PushNotifications.addListener === "function") {
-      PushNotifications.addListener("pushNotificationActionPerformed", (event) => {
-        const data = event?.notification?.data || {};
-        const route = data.route === "/pulse" ? "/pulse" : "/pma";
-        const clientName = String(data.clientName || "").trim();
-        if (route === "/pulse") {
-          const url = clientName
-            ? `/pulse?client=${encodeURIComponent(clientName)}`
-            : "/pulse";
-          router.push(url).then(() => {
-            if (data.openNotes === "1") {
-              setTimeout(() => {
-                window.dispatchEvent(new CustomEvent("pulse:open-notes-drawer"));
-              }, 350);
-            }
-          });
-        } else {
-          const url = clientName
-            ? `/pma?manage=${encodeURIComponent(clientName)}`
-            : "/pma";
-          router.push(url);
-        }
-      })
-        .then((h) => cleanups.push(() => h?.remove?.()))
-        .catch(() => { });
+    if (PushNotifications) {
+      cleanups.push(
+        addCapacitorListener(PushNotifications, "pushNotificationActionPerformed", (event) => {
+          const data = event?.notification?.data || {};
+          const route = data.route === "/pulse" ? "/pulse" : "/pma";
+          const clientName = String(data.clientName || "").trim();
+          if (route === "/pulse") {
+            const url = clientName
+              ? `/pulse?client=${encodeURIComponent(clientName)}`
+              : "/pulse";
+            Promise.resolve(router.push(url))
+              .then(() => {
+                if (data.openNotes === "1") {
+                  setTimeout(() => {
+                    window.dispatchEvent(new CustomEvent("pulse:open-notes-drawer"));
+                  }, 350);
+                }
+              })
+              .catch(() => { });
+          } else {
+            const url = clientName
+              ? `/pma?manage=${encodeURIComponent(clientName)}`
+              : "/pma";
+            Promise.resolve(router.push(url)).catch(() => { });
+          }
+        })
+      );
     }
 
     // Intercept clicks on external integration OAuth links so they run in OS system browser

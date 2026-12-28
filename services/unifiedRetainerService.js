@@ -30,6 +30,11 @@ import {
   loadSignedOffClosedMonthsSet,
 } from "./jobRecognitionScheduleService.js";
 import {
+  captureJobBookingSnapshot,
+  reconcileJobBookingAfterMutation,
+  initializeConfirmedJobBookingsBaseline,
+} from "./bookingAdjustmentsService.js";
+import {
   buildFallbackSeriesRateTiersMetadata,
   buildRetainerPeriodLifecycleDbFields,
   checkRetainerLifecycleSchemaStatus,
@@ -741,6 +746,7 @@ export async function saveRetainerRateTier({
   productLine = "",
   changeReason = "",
   unlockClosedMonths = false,
+  bookingOptions = null,
 }) {
   const fromYm = String(effectiveFromYm || "").trim();
   if (!YM_RE.test(fromYm)) throw new Error("Please select a valid effective month (YYYY-MM).");
@@ -850,11 +856,45 @@ export async function saveRetainerRateTier({
     if (serCadenceErr) throw new Error(`Failed updating retainer series cadence: ${serCadenceErr.message}`);
   }
 
+  const prevActiveTier = normalizeRateTiers(state.rawTiers, state.seriesRow, state.jobRow).slice(-1)[0] || null;
+  const beforeBookingSnap = String(state.jobRow.tab_type || "").toLowerCase() === "confirmed"
+    ? await captureJobBookingSnapshot(supabase, sbCtx.clientId, state.jobRow.id, {
+        tenantKeyInfo: state.tki || {},
+        preloadedJob: state.jobRow,
+        preloadedPeriods: state.existingPeriods,
+        preloadedTiers: state.rawTiers,
+        preloadedSeries: state.seriesRow,
+      }).catch(() => null)
+    : null;
+
   const compiled = await materializeCompiledSchedule_(supabase, sbCtx, state, nextRawTiers, { forceUnifiedAnchor: true });
+  let bookingAdjustment = null;
+  if (beforeBookingSnap) {
+    const bAdj = await reconcileJobBookingAfterMutation({
+      supabase,
+      sbCtx,
+      beforeSnapshot: beforeBookingSnap,
+      afterJobId: state.jobRow.id,
+      tenantKeyInfo: state.tki || {},
+      sessionUser,
+      sourceOrigin: "retainer_lifecycle",
+      bookingOptions,
+      editContext: {
+        kind: "rate_tier",
+        tierMonthlyRevDelta: revNum - (prevActiveTier?.monthlyRevenue ?? (Number(state.jobRow.revenue) || 0)),
+        tierMonthlyIncDelta:
+          (revNum - dcNum) -
+          ((prevActiveTier?.monthlyRevenue ?? (Number(state.jobRow.revenue) || 0)) -
+            (prevActiveTier?.monthlyDirectCosts ?? (Number(state.jobRow.direct_costs) || 0))),
+      },
+    }).catch(() => null);
+    bookingAdjustment = bAdj?.adjustment || null;
+  }
   return {
     success: true,
     schemaReady: state.status.schemaReady,
     compiled,
+    bookingAdjustment,
     message: "Rate tier saved.",
   };
 }
@@ -871,6 +911,7 @@ export async function deleteRetainerRateTier({
   retainerSeriesId = "",
   tierId,
   unlockClosedMonths = false,
+  bookingOptions = null,
 }) {
   if (!tierId) throw new Error("Missing rate tier identifier.");
   const { supabase, sbCtx } = await resolveContext_(clientId, clientSheetId, clientName);
@@ -896,8 +937,32 @@ export async function deleteRetainerRateTier({
     await saveSeriesRateTiersFallback_(supabase, sbCtx.clientId, state.seriesRow, nextRawTiers);
   }
 
+  const beforeBookingSnap = String(state.jobRow.tab_type || "").toLowerCase() === "confirmed"
+    ? await captureJobBookingSnapshot(supabase, sbCtx.clientId, state.jobRow.id, {
+        tenantKeyInfo: state.tki || {},
+        preloadedJob: state.jobRow,
+        preloadedPeriods: state.existingPeriods,
+        preloadedTiers: state.rawTiers,
+        preloadedSeries: state.seriesRow,
+      }).catch(() => null)
+    : null;
   const compiled = await materializeCompiledSchedule_(supabase, sbCtx, state, nextRawTiers, { forceUnifiedAnchor: true });
-  return { success: true, schemaReady: state.status.schemaReady, compiled, message: "Rate tier removed." };
+  let bookingAdjustment = null;
+  if (beforeBookingSnap) {
+    const bAdj = await reconcileJobBookingAfterMutation({
+      supabase,
+      sbCtx,
+      beforeSnapshot: beforeBookingSnap,
+      afterJobId: state.jobRow.id,
+      tenantKeyInfo: state.tki || {},
+      sessionUser,
+      sourceOrigin: "retainer_lifecycle",
+      bookingOptions,
+      editContext: { kind: "rate_tier" },
+    }).catch(() => null);
+    bookingAdjustment = bAdj?.adjustment || null;
+  }
+  return { success: true, schemaReady: state.status.schemaReady, compiled, bookingAdjustment, message: "Rate tier removed." };
 }
 
 /**
@@ -915,6 +980,7 @@ export async function setRetainerPauseRange({
   paused = true,
   reason = "",
   unlockClosedMonths = false,
+  bookingOptions = null,
 }) {
   const sYm = String(startYm || "").trim();
   const eYm = String(endYm || startYm || "").trim();
@@ -943,14 +1009,39 @@ export async function setRetainerPauseRange({
   const pauseOverrides = new Map();
   for (const ym of yms) pauseOverrides.set(ym, { paused: Boolean(paused), reason: String(sanitizeFormulaInput(String(reason || "").trim().slice(0, 200))) });
 
+  const beforeBookingSnap = String(state.jobRow.tab_type || "").toLowerCase() === "confirmed"
+    ? await captureJobBookingSnapshot(supabase, sbCtx.clientId, state.jobRow.id, {
+        tenantKeyInfo: state.tki || {},
+        preloadedJob: state.jobRow,
+        preloadedPeriods: state.existingPeriods,
+        preloadedTiers: state.rawTiers,
+        preloadedSeries: state.seriesRow,
+      }).catch(() => null)
+    : null;
   const compiled = await materializeCompiledSchedule_(supabase, sbCtx, state, state.rawTiers, {
     pauseOverrides,
     forceUnifiedAnchor: true,
   });
+  let bookingAdjustment = null;
+  if (beforeBookingSnap) {
+    const bAdj = await reconcileJobBookingAfterMutation({
+      supabase,
+      sbCtx,
+      beforeSnapshot: beforeBookingSnap,
+      afterJobId: state.jobRow.id,
+      tenantKeyInfo: state.tki || {},
+      sessionUser,
+      sourceOrigin: "retainer_lifecycle",
+      bookingOptions,
+      editContext: { kind: "pause" },
+    }).catch(() => null);
+    bookingAdjustment = bAdj?.adjustment || null;
+  }
   return {
     success: true,
     schemaReady: state.status.schemaReady,
     compiled,
+    bookingAdjustment,
     message: paused ? "Retainer months paused." : "Retainer months resumed.",
   };
 }
@@ -971,6 +1062,7 @@ export async function setRetainerPeriodOverride({
   resetToTier = false,
   notes = "",
   unlockClosedMonths = false,
+  bookingOptions = null,
 }) {
   const ym = String(periodYm || "").trim();
   if (!YM_RE.test(ym)) throw new Error("Please select a valid month (YYYY-MM).");
@@ -996,14 +1088,39 @@ export async function setRetainerPeriodOverride({
     ],
   ]);
 
+  const beforeBookingSnap = String(state.jobRow.tab_type || "").toLowerCase() === "confirmed"
+    ? await captureJobBookingSnapshot(supabase, sbCtx.clientId, state.jobRow.id, {
+        tenantKeyInfo: state.tki || {},
+        preloadedJob: state.jobRow,
+        preloadedPeriods: state.existingPeriods,
+        preloadedTiers: state.rawTiers,
+        preloadedSeries: state.seriesRow,
+      }).catch(() => null)
+    : null;
   const compiled = await materializeCompiledSchedule_(supabase, sbCtx, state, state.rawTiers, {
     periodOverrides,
     forceUnifiedAnchor: true,
   });
+  let bookingAdjustment = null;
+  if (beforeBookingSnap) {
+    const bAdj = await reconcileJobBookingAfterMutation({
+      supabase,
+      sbCtx,
+      beforeSnapshot: beforeBookingSnap,
+      afterJobId: state.jobRow.id,
+      tenantKeyInfo: state.tki || {},
+      sessionUser,
+      sourceOrigin: "retainer_lifecycle",
+      bookingOptions,
+      editContext: { kind: "override" },
+    }).catch(() => null);
+    bookingAdjustment = bAdj?.adjustment || null;
+  }
   return {
     success: true,
     schemaReady: state.status.schemaReady,
     compiled,
+    bookingAdjustment,
     message: resetToTier ? "Month reset to contract tier." : "Month override saved.",
   };
 }
@@ -1164,7 +1281,21 @@ export async function consolidateLegacyVariableRetainerInPlace({
     }
   );
   const anchorJob = sortedSibs[0];
+  const lastSib = sortedSibs[sortedSibs.length - 1];
   const redundantIds = sortedSibs.slice(1).map((j) => j.id).filter(Boolean);
+
+  // Bug 1 fix: capture combined bookings baseline and full contract end_date/no_end_date BEFORE deleting siblings
+  const consolidatedEndDate = String(
+    seriesRow.no_end_date
+      ? NO_END_DATE_SHEET_VALUE
+      : (seriesRow.end_date || lastSib?.end_date || anchorJob.end_date || "")
+  ).trim();
+  const consolidatedNoEnd = Boolean(
+    seriesRow.no_end_date || isNoEndDateSentinel(consolidatedEndDate)
+  );
+  const combinedBookedRev = ROUND2(sortedSibs.reduce((s, r) => s + (Number(r?.revenue) || 0), 0));
+  const combinedBookedInc = ROUND2(sortedSibs.reduce((s, r) => s + ((Number(r?.revenue) || 0) - (Number(r?.direct_costs) || 0)), 0));
+  const combinedBookedMonths = sortedSibs.length;
 
   if (redundantIds.length > 0) {
     for (const tableName of ["pulse_job_invoices", "pulse_job_expenses", "pulse_job_commissions"]) {
@@ -1203,6 +1334,8 @@ export async function consolidateLegacyVariableRetainerInPlace({
     .update({
       uneven_split: "",
       retainer_series_id: seriesRow.id,
+      end_date: consolidatedEndDate || anchorJob.end_date,
+      no_end_date: consolidatedNoEnd,
       updated_at: new Date().toISOString(),
     })
     .eq("client_id", sbCtx.clientId)
@@ -1214,6 +1347,21 @@ export async function consolidateLegacyVariableRetainerInPlace({
   const compiled = await materializeCompiledSchedule_(supabase, sbCtx, freshState, freshState.rawTiers, {
     forceUnifiedAnchor: true,
   });
+
+  if (String(anchorJob.tab_type || "").toLowerCase() === "confirmed" && combinedBookedMonths > 0) {
+    await initializeConfirmedJobBookingsBaseline({
+      supabase,
+      sbCtx,
+      jobId: anchorJob.id,
+      tenantKeyInfo: freshState.tki || {},
+      forceOverwrite: true,
+      overrideBaseline: {
+        revenue: combinedBookedRev,
+        income: combinedBookedInc,
+        months: combinedBookedMonths,
+      },
+    }).catch(() => {});
+  }
 
   await markClientRelationalInputsDirty(sbCtx.clientId).catch(() => {});
 

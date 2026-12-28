@@ -31,6 +31,17 @@ import {
   toNum_,
 } from "./calcEngine/jobVectors.js";
 import { evaluateSemanticFormula } from "./semanticFormulaService.js";
+import { getSupabaseAdmin } from "./supabaseClient.js";
+import { loadClientRetainerRateTiersBundle } from "./retainerLifecycleSchemaStatus.js";
+import { loadClientBookingAdjustmentsBundle } from "./bookingAdjustmentsSchemaStatus.js";
+import {
+  computeScheduledBookedTotalsForJob,
+  extractJobBookingsMeta,
+  formatBookingDateSheet,
+  formatBookingOriginLabel,
+  getBookingReasonLabel,
+  parseBookingDateIso,
+} from "../utils/bookingAdjustmentsEngine.js";
 import {
   NO_LEAD_SOURCE_KEY,
   NO_LEAD_SOURCE_LABEL,
@@ -100,6 +111,10 @@ export function resolveConfiguredLeadSources(tenantKeyInfo = {}) {
 export function computeBookingsAndPipelineItemsFromJobs({
   confirmedJobs = [],
   pipelineJobs = [],
+  retainerPeriodsByJobId = null,
+  seriesById = null,
+  retainerRateTiersBySeriesId = null,
+  bookingAdjustments = [],
   tenantKeyInfo = /** @type {Record<string, any>} */ ({}),
   asOfDate = null,
 } = {}) {
@@ -237,11 +252,44 @@ export function computeBookingsAndPipelineItemsFromJobs({
       const esMonths = parentDates.esMonths || 0;
       const isNoEnd = amSerial === NO_END_DATE_SERIAL || Boolean(job?.no_end_date);
       const bookedMult = isNoEnd ? noEndDateRetainerMonths : esMonths;
+      const bookingsMeta = extractJobBookingsMeta(job);
 
-      const hmInc = isProject ? epInc : epInc * bookedMult;
-      const hnRev = isProject ? revenue : revenue * bookedMult;
-      const amount = isIncomeMode ? hmInc : hnRev;
-      if (!Number.isFinite(amount) || amount === 0) return;
+      const jobPeriods =
+        retainerPeriodsByJobId instanceof Map && job?.id ? retainerPeriodsByJobId.get(job.id) || [] : [];
+      const jobSeries =
+        seriesById instanceof Map && job?.retainer_series_id ? seriesById.get(job.retainer_series_id) || null : null;
+      const jobRateTiers =
+        retainerRateTiersBySeriesId instanceof Map && job?.retainer_series_id
+          ? retainerRateTiersBySeriesId.get(job.retainer_series_id) || []
+          : [];
+
+      let amount = 0;
+      let displayBookedMonths = isProject ? null : bookedMult;
+      let displayMonthlyAmt = isProject ? null : (isIncomeMode ? epInc : revenue);
+      if (!isPipeline && bookingsMeta.hasBaseline) {
+        amount = isIncomeMode
+          ? (bookingsMeta.baselineIncome ?? (epInc * bookedMult))
+          : (bookingsMeta.baselineRevenue ?? (revenue * bookedMult));
+        if (!isProject && bookingsMeta.baselineMonths !== null) {
+          displayBookedMonths = bookingsMeta.baselineMonths;
+        }
+      } else if (isPipeline && !isProject && (jobPeriods.length > 0 || jobRateTiers.length > 0)) {
+        const scheduled = computeScheduledBookedTotalsForJob({
+          job,
+          periods: jobPeriods,
+          rateTiers: jobRateTiers,
+          series: jobSeries,
+          tenantKeyInfo,
+          isPipeline: true,
+          asOfDate,
+        });
+        amount = isIncomeMode ? scheduled.income : scheduled.revenue;
+        displayBookedMonths = scheduled.months;
+      } else {
+        const hmInc = isProject ? epInc : epInc * bookedMult;
+        const hnRev = isProject ? revenue : revenue * bookedMult;
+        amount = isIncomeMode ? hmInc : hnRev;
+      }
 
       const srcRaw = String(job?.lead_source ?? "").trim();
       const srcLower = srcRaw.toLowerCase();
@@ -252,13 +300,16 @@ export function computeBookingsAndPipelineItemsFromJobs({
 
       const entry = {
         id: String(job?.id || `${prefix}-${idx}`),
+        jobId: job?.id || null,
+        itemKind: "job",
+        isAdjustment: false,
         customerName: String(job?.customer_name || "").trim(),
         jobName: String(job?.job_name || "").trim(),
         jobType,
         isRetainer: !isProject,
         isNoEndDate: isNoEnd,
-        monthlyAmount: isProject ? null : (isIncomeMode ? epInc : revenue),
-        bookedMonths: isProject ? null : bookedMult,
+        monthlyAmount: displayMonthlyAmt,
+        bookedMonths: displayBookedMonths,
         amount,
         monthYm: formatYm(dYmd.year, dYmd.month1),
         dateIso: formatSerialDateIso_(dSerial),
@@ -270,7 +321,16 @@ export function computeBookingsAndPipelineItemsFromJobs({
         leadSourceRaw: srcRaw,
         leadSourceKey: matchedSource ? matchedSource.lower : NO_LEAD_SOURCE_KEY,
         leadSourceLabel: matchedSource ? matchedSource.displayLabel : NO_LEAD_SOURCE_LABEL,
+        excludeFromBookings: bookingsMeta.excludeFromBookings,
+        excludeReason: bookingsMeta.excludeFromBookingsReason || "",
       };
+
+      if (bookingsMeta.excludeFromBookings) {
+        if (!isPipeline && job?.id) excludedConfirmedJobIds.add(job.id);
+        if (Number.isFinite(amount) && amount !== 0) excludedItems.push(entry);
+        return;
+      }
+      if (!Number.isFinite(amount) || amount === 0) return;
 
       items.push(entry);
     });
@@ -278,12 +338,89 @@ export function computeBookingsAndPipelineItemsFromJobs({
     return { items, excludedItems };
   };
 
+  const excludedConfirmedJobIds = new Set();
+  const bookings = transformTabJobs(confirmedJobs, false);
+  const pipeline = transformTabJobs(pipelineJobs, true);
+  const reductions = { items: [], excludedItems: [] };
+
+  // Merge locked-past-month ledger rows (`pulse_booking_adjustments`)
+  const matchSource_ = (raw) => {
+    const s = String(raw || "").trim();
+    const low = s.toLowerCase();
+    const matched = s && !PROTOTYPE_KEYS.has(low)
+      ? (configuredSourceByLower.get(low) || uniqueShortSourceByLower.get(low) || null)
+      : null;
+    return {
+      raw: s,
+      key: matched ? matched.lower : NO_LEAD_SOURCE_KEY,
+      label: matched ? matched.displayLabel : NO_LEAD_SOURCE_LABEL,
+    };
+  };
+
+  for (const adj of Array.isArray(bookingAdjustments) ? bookingAdjustments : []) {
+    if (!adj || typeof adj !== "object") continue;
+    const effYm = String(adj.effective_ym || "").trim();
+    if (!/^\d{4}-\d{2}$/.test(effYm)) continue;
+    const rawDelta = isIncomeMode ? Number(adj.income_delta) : Number(adj.revenue_delta);
+    if (!Number.isFinite(rawDelta) || Math.abs(rawDelta) < 0.005) continue;
+
+    const effIso = parseBookingDateIso(adj.effective_date) || `${effYm}-01`;
+    const effDisp = formatBookingDateSheet(effIso) || effIso;
+    const srcInfo = matchSource_(adj.lead_source);
+    const origSrcInfo = matchSource_(adj.original_lead_source || adj.lead_source);
+    const isReduction = adj.adjustment_kind === "reduction";
+    const reasonCode = String(adj.reason_code || "other").trim().toLowerCase();
+    const reasonLabel = String(adj.reason_label || getBookingReasonLabel(reasonCode, adj.adjustment_kind)).trim();
+
+    const adjEntry = {
+      id: `adj:${adj.id}`,
+      adjustmentId: adj.id,
+      jobId: adj.job_id || null,
+      retainerSeriesId: adj.retainer_series_id || null,
+      itemKind: "adjustment",
+      isAdjustment: true,
+      customerName: String(adj.customer_name || "").trim(),
+      jobName: String(adj.job_name || "").trim(),
+      jobType: String(adj.job_type || "Retainer").trim(),
+      isRetainer: String(adj.job_type || "").toLowerCase().includes("retainer"),
+      reasonCode,
+      reasonLabel,
+      sourceOrigin: String(adj.source_origin || "portal"),
+      sourceOriginLabel: formatBookingOriginLabel(adj.source_origin),
+      monthsDelta: Math.trunc(Number(adj.months_delta) || 0),
+      amount: Math.abs(rawDelta),
+      signedAmount: isReduction ? -Math.abs(rawDelta) : Math.abs(rawDelta),
+      monthYm: effYm,
+      dateIso: effIso,
+      dateDisplay: effDisp,
+      leadSourceRaw: srcInfo.raw,
+      leadSourceKey: srcInfo.key,
+      leadSourceLabel: srcInfo.label,
+      originalLeadSourceRaw: origSrcInfo.raw,
+      originalLeadSourceLabel: origSrcInfo.label,
+      isIgnored: Boolean(adj.is_ignored),
+      excludeReason: String(adj.ignore_reason || "").trim(),
+      isDeletedJobBaseline: Boolean(adj.metadata?.isDeletedJobBaseline),
+      notes: String(adj.notes || "").trim(),
+    };
+
+    const isJobExcluded = Boolean(adj.job_id && excludedConfirmedJobIds.has(adj.job_id));
+    if (isReduction) {
+      if (adj.is_ignored || isJobExcluded) reductions.excludedItems.push(adjEntry);
+      else reductions.items.push(adjEntry);
+    } else {
+      if (adj.is_ignored || isJobExcluded) bookings.excludedItems.push(adjEntry);
+      else bookings.items.push(adjEntry);
+    }
+  }
+
   return {
     configuredSources,
     isIncomeMode,
     noEndDateRetainerMonths,
-    bookings: transformTabJobs(confirmedJobs, false),
-    pipeline: transformTabJobs(pipelineJobs, true),
+    bookings,
+    reductions,
+    pipeline,
   };
 }
 
@@ -322,10 +459,24 @@ export async function buildLeadSourceAnalysisPayload({
 
   const confirmedJobs = jobsBundle?.jobsByTab?.Confirmed || [];
   const pipelineJobs = jobsBundle?.jobsByTab?.Pipeline || [];
+  const allJobs = [...confirmedJobs, ...pipelineJobs];
+  const sb = getSupabaseAdmin();
+  const [rateTiersBundle, bookingAdjBundle] = sb && sbCtx.clientId
+    ? await Promise.all([
+        loadClientRetainerRateTiersBundle(sb, sbCtx.clientId, {
+          retainerSeries: [...(jobsBundle?.relLookup?.seriesById?.values?.() || [])],
+        }).catch(() => ({ tiersBySeriesId: new Map() })),
+        loadClientBookingAdjustmentsBundle(sb, sbCtx.clientId, { jobs: allJobs }).catch(() => ({ adjustments: [] })),
+      ])
+    : [{ tiersBySeriesId: new Map() }, { adjustments: [] }];
 
   const computed = computeBookingsAndPipelineItemsFromJobs({
     confirmedJobs,
     pipelineJobs,
+    retainerPeriodsByJobId: jobsBundle?.retainerPeriodsByJobId || null,
+    seriesById: jobsBundle?.relLookup?.seriesById || null,
+    retainerRateTiersBySeriesId: rateTiersBundle.tiersBySeriesId || null,
+    bookingAdjustments: bookingAdjBundle.adjustments || [],
     tenantKeyInfo: tki,
   });
 
@@ -338,7 +489,7 @@ export async function buildLeadSourceAnalysisPayload({
 
   return {
     enabled: true,
-    schemaVersion: 2,
+    schemaVersion: 3,
     clientName: sbCtx.clientName || clientName || "",
     mode: computed.isIncomeMode ? "Income" : "Revenue",
     currencySymbol: String(tki?.currency_symbol || "£").trim() || "£",
@@ -348,6 +499,7 @@ export async function buildLeadSourceAnalysisPayload({
     currentYm: getLondonCurrentYm(),
     configuredSources: computed.configuredSources,
     bookings: computed.bookings,
+    reductions: computed.reductions,
     pipeline: computed.pipeline,
     pipelineTrends,
     generatedAt: new Date().toISOString(),

@@ -29,6 +29,7 @@ import { checkEmployeeAdjustmentsSchemaStatus } from "../employeeAdjustmentsSche
 import { loadClientPaymentTranchesBundle } from "../paymentTranchesSchemaStatus.js";
 import { loadClientJobRecognitionSchedulesBundle } from "../jobRecognitionSchedulesSchemaStatus.js";
 import { loadClientRetainerRateTiersBundle } from "../retainerLifecycleSchemaStatus.js";
+import { loadClientBookingAdjustmentsBundle } from "../bookingAdjustmentsSchemaStatus.js";
 import { loadClientEmployeeTermsBundle } from "../employeeTermsAndDividendsSchemaStatus.js";
 import { computeFyCalendar, computeDualFyCalendars, extractTypedKeyInfoFromGrids, loadTenantKeyInfo } from "../tenantKeyInfoService.js";
 import { computeJobVectors, computeCalcsRollups, computeRechargedExpensesByMonth, computeMonthlyClientBreakdown, parseDateToExcelSerial, monthStartSerial } from "./jobVectors.js";
@@ -1884,10 +1885,13 @@ export async function loadPureRelationalInputs(
             : Promise.resolve({ schedules: [] }),
         ]);
 
-        const [retainerRateTiersBundle, employeeTermsBundle] = await Promise.all([
+        const [retainerRateTiersBundle, bookingAdjustmentsBundle, employeeTermsBundle] = await Promise.all([
           needJobs
             ? loadClientRetainerRateTiersBundle(supabase, clientId, { retainerSeries })
             : Promise.resolve({ tiers: [] }),
+          needJobs
+            ? loadClientBookingAdjustmentsBundle(supabase, clientId, { jobs }).catch(() => ({ adjustments: [] }))
+            : Promise.resolve({ adjustments: [] }),
           needEmployees
             ? loadClientEmployeeTermsBundle(supabase, clientId, { employees })
             : Promise.resolve({ terms: [] }),
@@ -1908,6 +1912,7 @@ export async function loadPureRelationalInputs(
           retainerPeriods,
           retainerSeries,
           retainerRateTiers: retainerRateTiersBundle?.tiers || [],
+          bookingAdjustments: bookingAdjustmentsBundle?.adjustments || [],
           employeeTerms: employeeTermsBundle?.terms || [],
           employees,
           employeeAdjustments,
@@ -1991,7 +1996,7 @@ export async function loadPureRelationalInputs(
     nonOpSectionsReady: false,
   }));
   const adjStatus = await checkEmployeeAdjustmentsSchemaStatus(supabase).catch(() => ({ schemaReady: false }));
-  const [vatPeriodActuals, outgoingPeriodTransactions, employeeAdjustments, paymentTranchesBundle, jobRecSchedulesBundle, retainerRateTiersBundle, employeeTermsBundle] = await Promise.all([
+  const [vatPeriodActuals, outgoingPeriodTransactions, employeeAdjustments, paymentTranchesBundle, jobRecSchedulesBundle, retainerRateTiersBundle, bookingAdjustmentsBundle, employeeTermsBundle] = await Promise.all([
     stage3Status.periodActualsReady
       ? fetchPaginatedByClientId_(supabase, "pulse_vat_period_actuals", clientId)
       : Promise.resolve([]),
@@ -2004,6 +2009,7 @@ export async function loadPureRelationalInputs(
     loadClientPaymentTranchesBundle(supabase, clientId, { tki: tenantKeyInfoRes }).catch(() => ({ tranches: [] })),
     loadClientJobRecognitionSchedulesBundle(supabase, clientId, { jobs }).catch(() => ({ schedules: [] })),
     loadClientRetainerRateTiersBundle(supabase, clientId, { retainerSeries }).catch(() => ({ tiers: [] })),
+    loadClientBookingAdjustmentsBundle(supabase, clientId, { jobs }).catch(() => ({ adjustments: [] })),
     loadClientEmployeeTermsBundle(supabase, clientId, { employees }).catch(() => ({ terms: [] })),
   ]);
 
@@ -2054,6 +2060,7 @@ export async function loadPureRelationalInputs(
     retainerPeriods,
     retainerSeries,
     retainerRateTiers: retainerRateTiersBundle?.tiers || [],
+    bookingAdjustments: bookingAdjustmentsBundle?.adjustments || [],
     employeeTerms: employeeTermsBundle?.terms || [],
     employees,
     employeeAdjustments,
@@ -2110,6 +2117,7 @@ export function runPureRelationalCalculation(inputs, options = {}) {
     outgoingPeriodTransactions = [],
     paymentTranches = [],
     jobRecognitionSchedules = [],
+    bookingAdjustments = [],
   } = inputs || {};
 
   const {
@@ -2271,6 +2279,7 @@ export function runPureRelationalCalculation(inputs, options = {}) {
       pipelineVectors,
       tenantKeyInfo,
       fyCalendar,
+      bookingAdjustments,
     });
     monthlyClientBreakdown = computeMonthlyClientBreakdown({
       confirmedVectors,

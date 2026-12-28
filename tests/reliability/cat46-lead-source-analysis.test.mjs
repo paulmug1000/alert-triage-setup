@@ -595,7 +595,7 @@ test("Cat46: admin-only setting persistence & security boundaries", async () => 
   assert.match(portalEndpointSrc, /resolveAuthorizedApiTenant|verifyUserAuthorizedForSheet/);
   assert.match(portalEndpointSrc, /assertClientPortalLive/);
   assert.match(portalEndpointSrc, /res\.status\(403\)/);
-  assert.match(portalEndpointSrc, /schemaVersion === 2/);
+  assert.match(portalEndpointSrc, /schemaVersion === 3/);
 });
 
 test("Cat46: 3D pie layout computes angled extrusion and guarantees zero overlapping callouts on dense 15-source dataset", () => {

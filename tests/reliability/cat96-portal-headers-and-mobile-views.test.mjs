@@ -382,6 +382,7 @@ test("Cat96.9: Top Pulse KPI grids (.portal-kpi-grid and .cashflow-kpi-strip) ar
   // Confirm no unexpected component or page uses portal-kpi-grid or cashflow-kpi-strip
   const allowedPortalGridSet = new Set([
     ...expectedCounts.map(([rel]) => rel),
+    "components/portal/LeadSourceReductionsSection.jsx",
     "components/portal/outgoings/OutgoingsSurfaceAndModals.jsx",
     "components/portal/jobs/PortalJobsSurfaceSection.jsx",
     "components/taxes/VATViewSurfaceSection.jsx",

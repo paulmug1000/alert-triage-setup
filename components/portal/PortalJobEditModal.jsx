@@ -20,10 +20,24 @@ import PortalJobModalItemsSection from "./PortalJobModalItemsSection";
 import JobPhasingScheduleSection from "./jobs/JobPhasingScheduleSection";
 import RetainerLifecycleSection from "./jobs/RetainerLifecycleSection";
 import ClosedMonthDateChangeModal from "./jobs/ClosedMonthDateChangeModal";
+import {
+  JobExcludeBookingsCheckbox,
+  JobBookingsDeltaPreviewStrip,
+  JobBookingsHistorySection,
+} from "./jobs/JobBookingsAdjustmentStrip";
+import {
+  estimateModalBookingsDeltaPreview,
+  parseBookingDateYm,
+  getLondonTodayYm,
+} from "../../utils/bookingAdjustmentsEngine";
 
 export default function PortalJobEditModal({ ctx }) {
   const {
     adminDeleteCrmOverride,
+    bookingOptions,
+    setBookingOptions,
+    deleteBookingCorrection,
+    setDeleteBookingCorrection,
     applyDuplicateJob,
     applyRechargedSmartAllocation,
     applyRenewalJob,
@@ -1841,6 +1855,15 @@ export default function PortalJobEditModal({ ctx }) {
                         />
                       </div>
                     </div>
+                    {!isReadOnly && (isSysAdmin || canManageAdvanced) && (
+                      <div style={{ marginTop: "0.55rem", display: "flex", justifyContent: "flex-start" }}>
+                        <JobExcludeBookingsCheckbox
+                          isPipeline={editingJob.type === "Pipeline"}
+                          checked={Boolean(editingJob.excludeFromBookings)}
+                          onChange={(val) => setEditingJob({ ...editingJob, excludeFromBookings: val })}
+                        />
+                      </div>
+                    )}
                   </div>
 
                   {/* Variable Retainer Monthly Forecasts & Base Settings */}
@@ -2520,6 +2543,10 @@ export default function PortalJobEditModal({ ctx }) {
                         isPipeline={String(editingJob.type || "").toLowerCase() === "pipeline"}
                         currencySymbol={currencySymbol || "£"}
                         canUnlockClosedMonths={Boolean(isSysAdmin || canManageAdvanced)}
+                        canManageBookings={Boolean(!isReadOnly && (isSysAdmin || canManageAdvanced))}
+                        leadSourceOptions={leadSourceOptions}
+                        dateConfirmed={editingJob.originalDateConfirmed || editingJob.dateConfirmed || ""}
+                        excludeFromBookings={Boolean(editingJob.excludeFromBookings)}
                         isReadOnly={Boolean(isReadOnly)}
                         onLifecycleMutated={(json) => {
                           lifecycleMutatedRef.current = true;
@@ -2649,6 +2676,43 @@ export default function PortalJobEditModal({ ctx }) {
                       </div>
                     );
                   })()}
+
+                  {!isReadOnly &&
+                    (isSysAdmin || canManageAdvanced) &&
+                    isPersistedEditingJob &&
+                    String(editingJob?.type || "").toLowerCase() === "confirmed" && (() => {
+                      const revOrIncMode = data?.revenueOrIncomeMode || data?.clientInfo?.revenueOrIncomeMode || "Revenue";
+                      const noEndMonths = Number(data?.noEndDateRetainerMonths || data?.clientInfo?.noEndDateRetainerMonths) || 18;
+                      const preview = estimateModalBookingsDeltaPreview({
+                        editingJob,
+                        revenueOrIncomeMode: revOrIncMode,
+                        noEndDateRetainerMonths: noEndMonths,
+                        configuredSources: leadSourceOptions,
+                      });
+                      return (
+                        <>
+                          <JobBookingsDeltaPreviewStrip
+                            preview={preview}
+                            bookingOptions={bookingOptions}
+                            onChangeOptions={setBookingOptions}
+                            leadSourceOptions={leadSourceOptions}
+                            currencySymbol={currencySymbol}
+                            thousandsSeparator={thousandsSeparator}
+                          />
+                          <JobBookingsHistorySection
+                            jobId={editingJob.jobUuid}
+                            retainerSeriesId={editingJob.retainerSeriesId || ""}
+                            clientId={clientId || ""}
+                            clientName={clientName || ""}
+                            leadSourceOptions={leadSourceOptions}
+                            isIncomeMode={String(revOrIncMode).toLowerCase() === "income"}
+                            currencySymbol={currencySymbol}
+                            thousandsSeparator={thousandsSeparator}
+                            onMutated={onRefresh}
+                          />
+                        </>
+                      );
+                    })()}
 
                 </fieldset>
               </form>
@@ -2850,6 +2914,7 @@ export default function PortalJobEditModal({ ctx }) {
                             setBulkMoveTargetJobKey("");
                             setBulkMoveSearch("");
                             setAdminDeleteCrmOverride(false);
+                            setDeleteBookingCorrection(false);
                             setDeleteJobPrompt(editingJob);
                           }}
                           disabled={isBusy || (isEditingCrmDeal && !isSysAdmin)}
@@ -3142,6 +3207,36 @@ export default function PortalJobEditModal({ ctx }) {
                 </div>
               )}
 
+              {!isReadOnly &&
+                (isSysAdmin || canManageAdvanced) &&
+                String(deleteJobPrompt.type || "").toLowerCase() === "confirmed" &&
+                !deleteJobPrompt.excludeFromBookings &&
+                parseBookingDateYm(deleteJobPrompt.dateConfirmed) &&
+                parseBookingDateYm(deleteJobPrompt.dateConfirmed) !== getLondonTodayYm() && (
+                  <label
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      gap: "8px",
+                      padding: "8px 10px",
+                      marginBottom: "12px",
+                      borderRadius: "6px",
+                      border: "1px solid #bfdbfe",
+                      background: "#eff6ff",
+                      fontSize: "12px",
+                      color: "#1e293b",
+                      cursor: "pointer",
+                    }}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={Boolean(deleteBookingCorrection)}
+                      onChange={(e) => setDeleteBookingCorrection(e.target.checked)}
+                    />
+                    <span>This was an error — remove from original booking</span>
+                  </label>
+                )}
+
               <div style={{ fontSize: "12px", color: "#64748b", lineHeight: "1.45", marginBottom: "1.25rem" }}>
                 This job and its forecast entries will be permanently removed from Pulse. This action cannot be undone.
               </div>
@@ -3154,6 +3249,7 @@ export default function PortalJobEditModal({ ctx }) {
                     setBulkMoveTargetJobKey("");
                     setBulkMoveSearch("");
                     setAdminDeleteCrmOverride(false);
+                    setDeleteBookingCorrection(false);
                   }}
                   disabled={isDeleting}
                   style={{

@@ -175,6 +175,14 @@ export const INSPECTABLE_RELATIONAL_TABLES = Object.freeze({
     orderBy: [{ col: "effective_from_date", ascending: true }],
     searchCols: ["role_title", "change_type", "ni_calculation_method", "note"],
   }),
+  pulse_booking_adjustments: Object.freeze({
+    group: "Jobs & billing",
+    scope: "client_id",
+    label: "Booking adjustments",
+    cols: "id, client_id, job_id, retainer_series_id, tab_type, customer_name, job_name, job_type, adjustment_kind, reason_code, reason_label, effective_date, effective_ym, revenue_delta, income_delta, lead_source, original_lead_source, months_delta, source_origin, is_ignored, ignore_reason, notes, created_by, updated_by, created_at, updated_at",
+    orderBy: [{ col: "effective_ym", ascending: false }, { col: "updated_at", ascending: false }],
+    searchCols: ["customer_name", "job_name", "adjustment_kind", "reason_code", "lead_source", "source_origin"],
+  }),
   pulse_director_dividend_schedules: Object.freeze({
     group: "Operating inputs & cash",
     scope: "client_id",

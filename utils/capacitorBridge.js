@@ -41,6 +41,61 @@ export function getCapacitorPlugin(pluginName) {
   return plugins[pluginName] || null;
 }
 
+export async function callCapacitorMethod(plugin, methodName, ...args) {
+  if (!plugin || typeof plugin[methodName] !== "function") {
+    return undefined;
+  }
+  return await plugin[methodName](...args);
+}
+
+/**
+ * Registers a listener against either Capacitor's raw injected native-bridge
+ * stub (returns a synchronous `{ remove }` handle) or `@capacitor/core`'s
+ * Promise wrapper (returns `Promise<{ remove }>`). Always returns a safe
+ * synchronous cleanup function.
+ */
+export function addCapacitorListener(plugin, eventName, callback) {
+  if (!plugin || typeof plugin.addListener !== "function") {
+    return () => {};
+  }
+  let removed = false;
+  let resolvedHandle = null;
+
+  const invokeRemove = (handle) => {
+    if (!handle || typeof handle.remove !== "function") return;
+    try {
+      Promise.resolve(handle.remove()).catch(() => {});
+    } catch {}
+  };
+
+  try {
+    const maybeHandle = plugin.addListener(eventName, callback);
+    if (maybeHandle && typeof maybeHandle.then === "function") {
+      Promise.resolve(maybeHandle)
+        .then((handle) => {
+          if (removed) {
+            invokeRemove(handle);
+          } else {
+            resolvedHandle = handle;
+          }
+        })
+        .catch(() => {});
+    } else {
+      resolvedHandle = maybeHandle;
+    }
+  } catch {
+    return () => {};
+  }
+
+  return () => {
+    if (removed) return;
+    removed = true;
+    const handle = resolvedHandle;
+    resolvedHandle = null;
+    invokeRemove(handle);
+  };
+}
+
 function bytesToBase64Url(bytes) {
   let binary = "";
   for (let i = 0; i < bytes.length; i++) {
@@ -104,17 +159,13 @@ export async function startNativeSystemOAuth(baseStartUrl, { onBrowserClosed = u
   absUrl.searchParams.set("mobile", "1");
   absUrl.searchParams.set("mc", challenge);
 
-  let handle = null;
-  if (typeof Browser.addListener === "function") {
-    handle = await Browser.addListener("browserFinished", () => {
-      if (handle && typeof handle.remove === "function") {
-        handle.remove().catch(() => { });
-      }
-      if (typeof onBrowserClosed === "function") onBrowserClosed();
-    }).catch(() => null);
-  }
+  let removeFinishedListener = () => {};
+  removeFinishedListener = addCapacitorListener(Browser, "browserFinished", () => {
+    removeFinishedListener();
+    if (typeof onBrowserClosed === "function") onBrowserClosed();
+  });
 
-  await Browser.open({
+  await callCapacitorMethod(Browser, "open", {
     url: absUrl.toString(),
     presentationStyle: "popover",
   });
@@ -144,14 +195,14 @@ export async function openIntegrationInSystemBrowser(targetPath) {
   }
 
   const absUrl = new URL(data.bridgeUrl, window.location.origin).toString();
-  await Browser.open({ url: absUrl });
+  await callCapacitorMethod(Browser, "open", { url: absUrl });
   return true;
 }
 
 export async function closeNativeBrowser() {
   const Browser = getCapacitorPlugin("Browser");
   if (Browser && typeof Browser.close === "function") {
-    await Browser.close().catch(() => { });
+    await callCapacitorMethod(Browser, "close").catch(() => { });
   }
 }
 
@@ -181,7 +232,7 @@ export async function checkBiometricAvailability() {
     return { isAvailable: false };
   }
   try {
-    const res = await NativeBiometric.isAvailable();
+    const res = await callCapacitorMethod(NativeBiometric, "isAvailable");
     return { isAvailable: Boolean(res?.isAvailable), biometryType: res?.biometryType || null };
   } catch {
     return { isAvailable: false };
@@ -194,7 +245,7 @@ export async function verifyBiometricIdentity(reason = "Unlock Pulse") {
     return false;
   }
   try {
-    await NativeBiometric.verifyIdentity({
+    await callCapacitorMethod(NativeBiometric, "verifyIdentity", {
       reason,
       title: "Unlock Pulse",
       subtitle: "Confirm your identity to continue",
@@ -212,7 +263,7 @@ export async function saveKeychainDeviceToken(email, deviceToken) {
     return false;
   }
   try {
-    await NativeBiometric.setCredentials({
+    await callCapacitorMethod(NativeBiometric, "setCredentials", {
       username: String(email || "pulse-user"),
       password: String(deviceToken || ""),
       server: KEYCHAIN_SERVER,
@@ -229,7 +280,7 @@ export async function readKeychainDeviceToken() {
     return null;
   }
   try {
-    const creds = await NativeBiometric.getCredentials({ server: KEYCHAIN_SERVER });
+    const creds = await callCapacitorMethod(NativeBiometric, "getCredentials", { server: KEYCHAIN_SERVER });
     if (!creds?.password) return null;
     return { email: creds.username || "", deviceToken: creds.password };
   } catch {
@@ -243,7 +294,7 @@ export async function clearKeychainDeviceToken() {
     return false;
   }
   try {
-    await NativeBiometric.deleteCredentials({ server: KEYCHAIN_SERVER });
+    await callCapacitorMethod(NativeBiometric, "deleteCredentials", { server: KEYCHAIN_SERVER });
     return true;
   } catch {
     return false;
@@ -256,9 +307,9 @@ export async function requestAndRegisterNativePush({ onToken = undefined, onErro
     return { supported: false, granted: false };
   }
 
-  let perm = await PushNotifications.checkPermissions().catch(() => ({ receive: "prompt" }));
+  let perm = (await callCapacitorMethod(PushNotifications, "checkPermissions").catch(() => null)) || { receive: "prompt" };
   if (perm.receive !== "granted") {
-    perm = await PushNotifications.requestPermissions().catch(() => ({ receive: "denied" }));
+    perm = (await callCapacitorMethod(PushNotifications, "requestPermissions").catch(() => null)) || { receive: "denied" };
   }
   if (perm.receive !== "granted") {
     return { supported: true, granted: false };
@@ -266,25 +317,25 @@ export async function requestAndRegisterNativePush({ onToken = undefined, onErro
 
   if (typeof PushNotifications.addListener === "function") {
     let cleanedUp = false;
-    let regHandle = null;
-    let errHandle = null;
+    let removeReg = () => {};
+    let removeErr = () => {};
     const cleanup = () => {
       if (cleanedUp) return;
       cleanedUp = true;
-      if (regHandle && typeof regHandle.remove === "function") regHandle.remove().catch(() => { });
-      if (errHandle && typeof errHandle.remove === "function") errHandle.remove().catch(() => { });
+      removeReg();
+      removeErr();
     };
-    regHandle = await PushNotifications.addListener("registration", (token) => {
+    removeReg = addCapacitorListener(PushNotifications, "registration", (token) => {
       cleanup();
       if (token?.value && typeof onToken === "function") {
         onToken(String(token.value));
       }
-    }).catch(() => null);
-    errHandle = await PushNotifications.addListener("registrationError", (err) => {
+    });
+    removeErr = addCapacitorListener(PushNotifications, "registrationError", (err) => {
       cleanup();
       if (typeof onError === "function") onError(err);
-    }).catch(() => null);
-    await PushNotifications.register();
+    });
+    await callCapacitorMethod(PushNotifications, "register");
     return {
       supported: true,
       granted: true,
@@ -292,7 +343,7 @@ export async function requestAndRegisterNativePush({ onToken = undefined, onErro
     };
   }
 
-  await PushNotifications.register();
+  await callCapacitorMethod(PushNotifications, "register");
   return { supported: true, granted: true };
 }
 
@@ -303,10 +354,10 @@ export async function syncNativeStatusBar({ isPma = false } = {}) {
     const bg = isPma ? "#A2C4C9" : "#0047AB";
     const style = isPma ? "LIGHT" : "DARK";
     if (typeof StatusBar.setBackgroundColor === "function") {
-      await StatusBar.setBackgroundColor({ color: bg }).catch(() => { });
+      await callCapacitorMethod(StatusBar, "setBackgroundColor", { color: bg }).catch(() => { });
     }
     if (typeof StatusBar.setStyle === "function") {
-      await StatusBar.setStyle({ style }).catch(() => { });
+      await callCapacitorMethod(StatusBar, "setStyle", { style }).catch(() => { });
     }
   } catch { }
 }
@@ -314,7 +365,7 @@ export async function syncNativeStatusBar({ isPma = false } = {}) {
 export async function triggerLightHaptic() {
   const Haptics = getCapacitorPlugin("Haptics");
   if (Haptics && typeof Haptics.impact === "function") {
-    await Haptics.impact({ style: "LIGHT" }).catch(() => { });
+    await callCapacitorMethod(Haptics, "impact", { style: "LIGHT" }).catch(() => { });
   }
 }
 
@@ -322,7 +373,7 @@ export async function shareFileNatively({ title = "Pulse export", text = "", url
   const Share = getCapacitorPlugin("Share");
   if (!Share || typeof Share.share !== "function") return false;
   try {
-    await Share.share({ title, text, url });
+    await callCapacitorMethod(Share, "share", { title, text, url });
     return true;
   } catch {
     return false;

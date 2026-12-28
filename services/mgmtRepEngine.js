@@ -22,6 +22,9 @@ import { createBoundedMap } from "../utils/boundedLruMap.js";
 import { renderMgmtRepChartsFromGrid, buildMgmtRepChartIdMapFromGrid, normalizeReportLabel } from "./mgmtRepChartRenderer.js";
 import { isNBToFindLabel } from "./deepDiveHelper.js";
 import { hasTimeCompIncludeColumn_, isTimeCompStaffRowIncluded_ } from "./relationalMasterPlTimeService.js";
+import { loadClientBookingAdjustmentsBundle } from "./bookingAdjustmentsSchemaStatus.js";
+import { loadClientRetainerRateTiersBundle } from "./retainerLifecycleSchemaStatus.js";
+import { computeScheduledBookedTotalsForJob, extractJobBookingsMeta } from "../utils/bookingAdjustmentsEngine.js";
 
 if (typeof window !== "undefined") {
   throw new Error("mgmtRepEngine is server-only.");
@@ -902,6 +905,8 @@ export async function computeNativeMgmtRepForClient({
   let relJobsBundle = null;
   let relTki = null;
   let relSheetFyStart = "";
+  let relBookingAdjustments = [];
+  let relExcludedConfirmedJobIds = new Set();
   const outOverflowExpenseRows1 = [];
   const budOverflowExpenseRows1 = [];
   const mgmtRepEntities = {
@@ -911,6 +916,8 @@ export async function computeNativeMgmtRepForClient({
     bookingsByLeadSource: [],
     pipelineByLeadSource: [],
     staffUtilisationRows: [],
+    bookingReductionsByWindow: {},
+    currencySymbol: "£",
   };
 
   if (useRelational && ctx?.clientId) {
@@ -1299,6 +1306,22 @@ export async function computeNativeMgmtRepForClient({
     cashUnfmt = sliceAndFormatMgmtRepGrid_(rawCash, "Cash", 80, 71, { formatted: false });
 
     // Compute parent-job lead source & HK:HN booking values directly from relational job entities
+    const relCurrencyCode = String(tki?.primary_currency || tki?.key_info_extra?.currencyCode || "GBP").trim().toUpperCase();
+    mgmtRepEntities.currencySymbol = relCurrencyCode === "USD" ? "$" : relCurrencyCode === "EUR" ? "€" : "£";
+    const allRelJobs = [...(jobsBundle?.jobsByTab?.Confirmed || []), ...(jobsBundle?.jobsByTab?.Pipeline || [])];
+    const [relAdjBundle, relTiersBundle] = await Promise.all([
+      loadClientBookingAdjustmentsBundle(sb, ctx.clientId, { jobs: allRelJobs }).catch(() => ({ adjustments: [] })),
+      loadClientRetainerRateTiersBundle(sb, ctx.clientId, { retainerSeries: [] }).catch(() => ({ tiers: [] })),
+    ]);
+    relBookingAdjustments = Array.isArray(relAdjBundle?.adjustments) ? relAdjBundle.adjustments : [];
+    const relTiersBySeriesId = new Map();
+    for (const rt of Array.isArray(relTiersBundle?.tiers) ? relTiersBundle.tiers : []) {
+      const sid = rt?.retainer_series_id ?? rt?.retainerSeriesId;
+      if (!sid) continue;
+      if (!relTiersBySeriesId.has(sid)) relTiersBySeriesId.set(sid, []);
+      relTiersBySeriesId.get(sid).push(rt);
+    }
+
     const todaySerial = jobVecMod.getLondonTodaySerial_();
     const dateRules = tki?.date_adjustment_rules || {};
     const noEndDateRetainerMonths = Math.max(
@@ -1313,6 +1336,11 @@ export async function computeNativeMgmtRepForClient({
       for (const job of jobs || []) {
         const jobType = String(job?.job_type ?? "").trim();
         if (!jobType) continue;
+        const bMeta = extractJobBookingsMeta(job);
+        if (bMeta.excludeFromBookings) {
+          if (!isPipeline && job?.id) relExcludedConfirmedJobIds.add(job.id);
+          continue;
+        }
         const jtLower = jobType.toLowerCase();
         const isProject = jtLower === "project";
         const revenue = jobVecMod.toNum_(job?.revenue, 0);
@@ -1334,14 +1362,56 @@ export async function computeNativeMgmtRepForClient({
           todaySerial,
         });
         const esMonths = parentDates.esMonths || 0;
-        const bookedMult = amSerial === jobVecMod.NO_END_DATE_SERIAL ? noEndDateRetainerMonths : esMonths;
+        const bookedMult = amSerial === jobVecMod.NO_END_DATE_SERIAL || Boolean(job?.no_end_date) ? noEndDateRetainerMonths : esMonths;
+        let hmVal = isProject ? epInc : epInc * bookedMult;
+        let hnVal = isProject ? revenue : revenue * bookedMult;
+        if (!isPipeline && bMeta.hasBaseline) {
+          hmVal = bMeta.baselineIncome ?? hmVal;
+          hnVal = bMeta.baselineRevenue ?? hnVal;
+        } else if (isPipeline && !isProject) {
+          const jPeriods = job?.id ? jobsBundle?.retainerPeriodsByJobId?.get(job.id) || [] : [];
+          const jTiers = job?.retainer_series_id ? relTiersBySeriesId.get(job.retainer_series_id) || [] : [];
+          const hasOverrides = Boolean(
+            (job?.extra_fields?._periodRevenueOverrides && Object.keys(job.extra_fields._periodRevenueOverrides).length > 0) ||
+            (job?.extra_fields?._periodDirectCostOverrides && Object.keys(job.extra_fields._periodDirectCostOverrides).length > 0)
+          );
+          if (jPeriods.length > 0 || jTiers.length > 0 || hasOverrides) {
+            const sched = computeScheduledBookedTotalsForJob({
+              job,
+              periods: jPeriods,
+              rateTiers: jTiers,
+              series: job?.retainer_series_id ? jobsBundle?.relLookup?.seriesById?.get(job.retainer_series_id) || null : null,
+              tenantKeyInfo: tki || {},
+              isPipeline: true,
+            });
+            hmVal = sched.income;
+            hnVal = sched.revenue;
+          }
+        }
         leads.push([job?.lead_source ?? ""]);
         dates.push([
           dSerial !== null ? jobVecMod.monthStartSerial(dSerial) : "",
           dSerial !== null ? jobVecMod.eomonthSerial(dSerial, 0) : "",
-          isProject ? epInc : epInc * bookedMult,
-          isProject ? revenue : revenue * bookedMult,
+          hmVal,
+          hnVal,
         ]);
+      }
+      if (!isPipeline && relBookingAdjustments.length > 0) {
+        for (const adj of relBookingAdjustments) {
+          if (!adj || adj.adjustment_kind !== "addition" || adj.is_ignored) continue;
+          if (adj.job_id && relExcludedConfirmedJobIds.has(adj.job_id)) continue;
+          const effYm = String(adj.effective_ym || "").trim();
+          if (!/^\d{4}-\d{2}$/.test(effYm)) continue;
+          const effSerial = jobVecMod.parseDateToExcelSerial(`${effYm}-01`);
+          if (effSerial === null) continue;
+          leads.push([adj.lead_source || ""]);
+          dates.push([
+            jobVecMod.monthStartSerial(effSerial),
+            jobVecMod.eomonthSerial(effSerial, 0),
+            Number(adj.income_delta) || 0,
+            Number(adj.revenue_delta) || 0,
+          ]);
+        }
       }
       return { leads, dates };
     };
@@ -3290,10 +3360,11 @@ function isDefaultOverheadRowChecked_({ isTotalRow, isDelivery, actVal, budVal }
       writeSumPair(summaryRows.r6, grandTotal6);
       writeSumPair(summaryRows.r3, grandTotal3);
       writeSumPair(summaryRows.r1, grandTotal1);
+      return { grandTotal12, grandTotal6, grandTotal3, grandTotal1 };
     };
 
     // Bookings (ConfCalcs)
-    populateBookingsOrPipelineSection({
+    const bookingsWindowTotals = populateBookingsOrPipelineSection({
       leadCol: confLeadCol,
       datesVals: confDatesVals,
       rawStartRow1: 1917,
@@ -3309,6 +3380,45 @@ function isDefaultOverheadRowChecked_({ isTotalRow, isDelivery, actVal, budVal }
         summaryColRight: 11,
       },
     });
+
+    // Compute separate booking reductions summary by window (12m/6m/3m/1m) for chart footnotes
+    if (relBookingAdjustments.length > 0 && bookingsWindowTotals) {
+      const targetYmStr = `${String(targetYm.year).padStart(4, "0")}-${String(targetYm.month).padStart(2, "0")}`;
+      const fmtYm_ = (yObj) => `${String(yObj.year).padStart(4, "0")}-${String(yObj.month).padStart(2, "0")}`;
+      const grossMap = {
+        12: bookingsWindowTotals.grandTotal12,
+        6: bookingsWindowTotals.grandTotal6,
+        3: bookingsWindowTotals.grandTotal3,
+        1: bookingsWindowTotals.grandTotal1,
+      };
+      for (const w of [12, 6, 3, 1]) {
+        const startYmStr = fmtYm_(addMonths(targetYm, -(w - 1)));
+        let redTot = 0;
+        let count = 0;
+        for (const adj of relBookingAdjustments) {
+          if (!adj || adj.adjustment_kind !== "reduction" || adj.is_ignored) continue;
+          if (adj.job_id && relExcludedConfirmedJobIds.has(adj.job_id)) continue;
+          const effYm = String(adj.effective_ym || "").trim();
+          if (effYm >= startYmStr && effYm <= targetYmStr) {
+            const raw = isIncomeMode ? Number(adj.income_delta) : Number(adj.revenue_delta);
+            redTot += Math.abs(raw || 0);
+            count += 1;
+          }
+        }
+        redTot = Math.round(redTot * 100) / 100;
+        if (redTot > 0) {
+          mgmtRepEntities.bookingReductionsByWindow[w] = {
+            months: w,
+            startYm: startYmStr,
+            endYm: targetYmStr,
+            reductionsTotal: redTot,
+            count,
+            grossBookings: Math.round((Number(grossMap[w]) || 0) * 100) / 100,
+            netBookings: Math.round(((Number(grossMap[w]) || 0) - redTot) * 100) / 100,
+          };
+        }
+      }
+    }
 
     // Pipeline (PipeCalcs)
     populateBookingsOrPipelineSection({
@@ -3458,8 +3568,12 @@ function isDefaultOverheadRowChecked_({ isTotalRow, isDelivery, actVal, budVal }
     clearUtilRows_();
   }
 
-  const charts = renderMgmtRepChartsFromGrid(mgmtGrid);
-  const chartIdMap = buildMgmtRepChartIdMapFromGrid(mgmtGrid);
+  const chartRenderOptions = {
+    bookingReductionsByWindow: mgmtRepEntities.bookingReductionsByWindow,
+    currencySymbol: mgmtRepEntities.currencySymbol || "£",
+  };
+  const charts = renderMgmtRepChartsFromGrid(mgmtGrid, chartRenderOptions);
+  const chartIdMap = buildMgmtRepChartIdMapFromGrid(mgmtGrid, chartRenderOptions);
 
   const resultObj = {
     mgmtGrid,

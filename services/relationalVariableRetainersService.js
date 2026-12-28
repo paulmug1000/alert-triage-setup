@@ -989,6 +989,8 @@ export async function updateVariableRetainerBaseDirect({
   jobUuid = null,
   retainerSeriesId = null,
   isAdmin = false,
+  sessionUser = null,
+  bookingOptions = null,
 }) {
   if (!clientSheetId || (!jobUuid && !retainerSeriesId && (!client || !seriesName)) || baseRevenue === undefined) {
     return { handled: false };
@@ -1026,6 +1028,9 @@ export async function updateVariableRetainerBaseDirect({
   if (!targetSeries || targetSeries.months.length === 0) {
     return { handled: true, statusCode: 404, success: false, error: "Variable retainer series not found." };
   }
+  const beforeVarBaseSnap = targetSeries.retainerSeriesId
+    ? await (await import("./bookingAdjustmentsService.js")).captureVariableRetainerSeriesSnapshot(supabase, sbCtx.clientId, targetSeries.retainerSeriesId).catch(() => null)
+    : null;
 
   const isJobCosting = targetSeries.isJobCosting;
   const parsedEnd =
@@ -1483,6 +1488,11 @@ export async function updateVariableRetainerBaseDirect({
     });
     await commitDirectRelationalProjectionToEngine_(sbCtx, ["Confirmed"], { deferComparisonRecompute: true });
   }
+  if (beforeVarBaseSnap) {
+    await (await import("./bookingAdjustmentsService.js")).reconcileVariableRetainerSeriesAfterMutation({
+      supabase, sbCtx, beforeSeriesSnapshot: beforeVarBaseSnap, sessionUser, sourceOrigin: "portal", bookingOptions,
+    }).catch(() => {});
+  }
 
   return {
     handled: true,
@@ -1825,6 +1835,8 @@ export async function saveVariableRetainerSeriesDirect({
   masterSheetId = "",
   clientName = "",
   job = null,
+  sessionUser = null,
+  bookingOptions = null,
 }) {
   if (!clientSheetId || !job) return { handled: false };
   const sbCtx = await resolveDirectWriteContext_({ spreadsheetId: clientSheetId, clientName });
@@ -1873,6 +1885,9 @@ export async function saveVariableRetainerSeriesDirect({
   if (!targetSeries || targetSeries.months.length === 0) {
     return { handled: true, statusCode: 404, success: false, error: "Variable retainer series not found." };
   }
+  const beforeVarSaveSnap = targetSeries.retainerSeriesId
+    ? await (await import("./bookingAdjustmentsService.js")).captureVariableRetainerSeriesSnapshot(supabase, sbCtx.clientId, targetSeries.retainerSeriesId).catch(() => null)
+    : null;
 
   const isJobCosting = targetSeries.isJobCosting;
   const isNoEnd = Boolean(job.noEndDate || isNoEndDateSentinel(job.endDate));
@@ -2877,6 +2892,11 @@ export async function saveVariableRetainerSeriesDirect({
     });
     await commitDirectRelationalProjectionToEngine_(sbCtx, ["Confirmed"], { deferComparisonRecompute: true });
   }
+  if (beforeVarSaveSnap) {
+    await (await import("./bookingAdjustmentsService.js")).reconcileVariableRetainerSeriesAfterMutation({
+      supabase, sbCtx, beforeSeriesSnapshot: beforeVarSaveSnap, sessionUser, sourceOrigin: "portal", bookingOptions,
+    }).catch(() => {});
+  }
 
   return {
     handled: true,
@@ -3753,6 +3773,8 @@ export async function updateFixedRetainerPeriodDirectCostDirect({
   resetToBase = false,
   isSysAdmin = false,
   userEmail = "",
+  sessionUser = null,
+  bookingOptions = null,
 } = {}) {
   const { unwrapSheetId } = await import("./sheetTokenService.js");
   const rawSheet = extractSheetIdFromUrl(clientSheetId) || clientSheetId || "";
@@ -3967,6 +3989,8 @@ export async function updateFixedRetainerPeriodDirectCostDirect({
 
   const prevJobExtraSnap = job.extra_fields && typeof job.extra_fields === "object" ? JSON.parse(JSON.stringify(job.extra_fields)) : {};
   const prevPeriodSnap = matchedPeriodRow ? { direct_costs: matchedPeriodRow.direct_costs, metadata: matchedPeriodRow.metadata } : null;
+  const { captureJobBookingSnapshot, reconcileJobBookingAfterMutation } = await import("./bookingAdjustmentsService.js");
+  const beforePeriodBookingSnap = await captureJobBookingSnapshot(supabase, sbCtx.clientId, job.id, { preloadedJob: job, preloadedPeriods: periodRows, preloadedSeries: seriesRecord }).catch(() => null);
   const { error: updJobErr } = await supabase
     .from("pulse_jobs")
     .update({ extra_fields: nextExtra })
@@ -4090,6 +4114,18 @@ export async function updateFixedRetainerPeriodDirectCostDirect({
   await commitDirectRelationalProjectionToEngine_(sbCtx, ["Confirmed"], {
     deferComparisonRecompute: true,
   });
+  if (beforePeriodBookingSnap) {
+    await reconcileJobBookingAfterMutation({
+      supabase,
+      sbCtx,
+      beforeSnapshot: beforePeriodBookingSnap,
+      afterJobId: job.id,
+      sessionUser: sessionUser || (userEmail ? { email: userEmail, isAdmin: isSysAdmin } : null),
+      sourceOrigin: "portal",
+      bookingOptions,
+      editContext: { kind: "override" },
+    }).catch(() => {});
+  }
 
   const [{ invalidatePmaClientCache }, { invalidateClientActivityCache }] = await Promise.all([
     import("./cacheService.js"),
@@ -4150,6 +4186,8 @@ export async function updateFixedRetainerPeriodRevenueDirect({
   allowPlacedPeriod = false,
   isSysAdmin = false,
   userEmail = "",
+  sessionUser = null,
+  bookingOptions = null,
 } = {}) {
   const { unwrapSheetId } = await import("./sheetTokenService.js");
   const rawSheet = extractSheetIdFromUrl(clientSheetId) || clientSheetId || "";
@@ -4482,6 +4520,8 @@ export async function updateFixedRetainerPeriodRevenueDirect({
 
   const prevJobExtraRevSnap = job.extra_fields && typeof job.extra_fields === "object" ? JSON.parse(JSON.stringify(job.extra_fields)) : {};
   const prevPeriodRevSnap = matchedPeriodRow?.id ? { revenue: matchedPeriodRow.revenue, metadata: matchedPeriodRow.metadata } : null;
+  const { captureJobBookingSnapshot, reconcileJobBookingAfterMutation } = await import("./bookingAdjustmentsService.js");
+  const beforePeriodBookingSnap = await captureJobBookingSnapshot(supabase, sbCtx.clientId, job.id, { preloadedJob: job, preloadedPeriods: periodRows, preloadedSeries: seriesRecord }).catch(() => null);
   const { error: updJobErr } = await supabase
     .from("pulse_jobs")
     .update({ extra_fields: nextExtra })
@@ -4597,6 +4637,18 @@ export async function updateFixedRetainerPeriodRevenueDirect({
   await commitDirectRelationalProjectionToEngine_(sbCtx, ["Confirmed"], {
     deferComparisonRecompute: true,
   });
+  if (beforePeriodBookingSnap) {
+    await reconcileJobBookingAfterMutation({
+      supabase,
+      sbCtx,
+      beforeSnapshot: beforePeriodBookingSnap,
+      afterJobId: job.id,
+      sessionUser: sessionUser || (userEmail ? { email: userEmail, isAdmin: isSysAdmin } : null),
+      sourceOrigin: "portal",
+      bookingOptions,
+      editContext: { kind: "override" },
+    }).catch(() => {});
+  }
 
   const [{ invalidatePmaClientCache }, { invalidateClientActivityCache }] = await Promise.all([
     import("./cacheService.js"),

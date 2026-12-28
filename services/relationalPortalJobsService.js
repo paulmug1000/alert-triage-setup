@@ -892,6 +892,8 @@ export async function savePortalJobDirect({
   closedMonthSpreadMode = "",
   userEmail = "",
   userRole = "",
+  sessionUser = null,
+  bookingOptions = null,
   skipRecordStageOverride = false,
   skipRecordFieldOverride = false,
   deferComparisonRecompute = true,
@@ -2368,6 +2370,25 @@ export async function savePortalJobDirect({
     delete preservedExtraForSave._pendingClosedMonthDateAlert;
   }
 
+  // Capture pre-mutation Confirmed job booking snapshot & apply Admin/CM exclusion flag
+  const {
+    captureJobBookingSnapshot,
+    initializeConfirmedJobBookingsBaseline,
+    reconcileJobBookingAfterMutation,
+    isAdminOrClientManager,
+  } = await import("./bookingAdjustmentsService.js");
+  const { checkBookingAdjustmentsSchemaStatus, buildJobBookingsMetaDbPatch } = await import("./bookingAdjustmentsSchemaStatus.js");
+  const effSessionUser = sessionUser || (userEmail ? { email: userEmail, role: userRole, isAdmin: Boolean(isAdmin) } : null);
+  const canManageBookingExclusions = isAdminOrClientManager(effSessionUser);
+  const beforeBookingSnap =
+    !isNewJobFlag && !isSheetChange && sourceJob?.id && String(sourceJob.tab_type || "").toLowerCase() === "confirmed"
+      ? await captureJobBookingSnapshot(supabase, sbCtx.clientId, sourceJob.id, {
+          tenantKeyInfo: tkiDirect || {},
+          preloadedJob: sourceJob,
+          preloadedPeriods: sourcePeriods,
+        }).catch(() => null)
+      : null;
+
   const persistRes = await persistSingleIsolatedJobGridDirect_({
     supabase,
     sbCtx,
@@ -2575,6 +2596,7 @@ export async function savePortalJobDirect({
         isAdmin: Boolean(isAdmin),
         jobUuid: savedJobId,
         retainerSeriesId: persistRes.savedJob.retainer_series_id || null,
+        skipBookingReconcile: true,
       });
     } else if (didPortalRetainerEndChange) {
       portalScheduleRes = await changeRetainerEndDateDirect({
@@ -2590,6 +2612,7 @@ export async function savePortalJobDirect({
         isAdmin: Boolean(isAdmin),
         jobUuid: savedJobId,
         retainerSeriesId: persistRes.savedJob.retainer_series_id || null,
+        skipBookingReconcile: true,
       });
     }
     if (portalScheduleRes && !portalScheduleRes.success) {
@@ -2755,6 +2778,52 @@ export async function savePortalJobDirect({
   if (postJobRow?.sheet_row_num) {
     finalParentRow = Number(postJobRow.sheet_row_num);
     actualChildRows = Array.from({ length: Math.max(0, Number(postJobRow.sheet_child_row_count) || 0) }, (_, idx) => finalParentRow + 1 + idx);
+  }
+
+  // Persist exclude_from_bookings (Admin/CM only) & initialize/reconcile Bookings ledger
+  if (canManageBookingExclusions && (job.excludeFromBookings !== undefined || job.excludeFromBookingsReason !== undefined)) {
+    const baStatus = await checkBookingAdjustmentsSchemaStatus({ supabase }).catch(() => ({ jobColsReady: false }));
+    const { data: exJobRow } = await supabase
+      .from("pulse_jobs")
+      .select("extra_fields")
+      .eq("client_id", sbCtx.clientId)
+      .eq("id", savedJobId)
+      .maybeSingle();
+    const exPatch = buildJobBookingsMetaDbPatch(
+      {
+        ...(job.excludeFromBookings !== undefined ? { excludeFromBookings: Boolean(job.excludeFromBookings) } : {}),
+        ...(job.excludeFromBookingsReason !== undefined ? { excludeFromBookingsReason: String(job.excludeFromBookingsReason || "") } : {}),
+      },
+      { jobColsReady: baStatus.jobColsReady, existingExtraFields: exJobRow?.extra_fields || null }
+    );
+    const { error: exErr } = await supabase
+      .from("pulse_jobs")
+      .update(exPatch)
+      .eq("client_id", sbCtx.clientId)
+      .eq("id", savedJobId);
+    if (exErr) console.warn("[relationalPortalJobsService] exclude_from_bookings update warning:", exErr.message);
+  }
+  if (isTargetConfirmed) {
+    const bTki = tkiDirect || (await loadTenantKeyInfo(sbCtx.clientId, { supabase }).catch(() => ({})));
+    if (isEffectiveNewTarget || isSheetChange || !beforeBookingSnap) {
+      await initializeConfirmedJobBookingsBaseline({
+        supabase,
+        sbCtx,
+        jobId: savedJobId,
+        tenantKeyInfo: bTki || {},
+      }).catch((bErr) => console.warn("[relationalPortalJobsService] booking baseline init warning:", bErr?.message || bErr));
+    } else {
+      await reconcileJobBookingAfterMutation({
+        supabase,
+        sbCtx,
+        beforeSnapshot: beforeBookingSnap,
+        afterJobId: savedJobId,
+        tenantKeyInfo: bTki || {},
+        sessionUser: effSessionUser,
+        sourceOrigin: "portal",
+        bookingOptions,
+      }).catch((bErr) => console.warn("[relationalPortalJobsService] booking delta reconcile warning:", bErr?.message || bErr));
+    }
   }
 
   // Relink Pulse notes asynchronously (matching save-job.js)
@@ -3446,6 +3515,14 @@ export async function confirmPortalJobDirect({
         sessionUser: userEmail ? { email: userEmail, role: userRole, isAdmin } : null,
       });
     }
+    const { initializeConfirmedJobBookingsBaseline: initPromoBaseline } = await import("./bookingAdjustmentsService.js");
+    const promoTki = tkiDirect || (await loadTenantKeyInfo(sbCtx.clientId, { supabase }).catch(() => ({})));
+    await initPromoBaseline({
+      supabase,
+      sbCtx,
+      jobId: persistConf.savedJob.id,
+      tenantKeyInfo: promoTki || {},
+    }).catch(() => {});
 
     await markPipelineCopiedHelper_();
     await relinkPulseNotesJobIdDirect_(supabase, sbCtx, pipeJob.id, persistConf.savedJob.id);

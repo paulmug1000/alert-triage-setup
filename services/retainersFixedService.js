@@ -2300,6 +2300,8 @@ export async function handleChangeRetainerMonthlyAmount(req, res, sheets) {
       retainerSeriesId: retainerSeriesId || null,
       retainerPeriodId: retainerPeriodId || null,
       isAdmin,
+      sessionUser: callerSession || null,
+      bookingOptions: req.body?.bookingOptions || null,
     });
     if (directAmt?.handled) {
       if (!directAmt.success) {

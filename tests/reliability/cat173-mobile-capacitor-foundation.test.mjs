@@ -18,6 +18,11 @@ import {
   _resetMobileAuthMemoryForTest,
 } from "../../services/mobileAuthService.js";
 import { isAppStoreReviewerAccount } from "../../services/authService.js";
+import {
+  addCapacitorListener,
+  callCapacitorMethod,
+  requestAndRegisterNativePush,
+} from "../../utils/capacitorBridge.js";
 import appleAasaHandler from "../../pages/api/well-known/apple-app-site-association.js";
 import assetLinksHandler from "../../pages/api/well-known/assetlinks.js";
 
@@ -321,4 +326,115 @@ test("Cat173.9: Brand store assets are opaque 24-bit RGB, iOS is iPhone-only, an
   const supportPage = readAppFile("pages/support.jsx");
   assert.ok(supportPage.includes("support@pulsedashboard.co.uk"), "Support page must list support@pulsedashboard.co.uk");
   assert.ok(!/[\u{1F300}-\u{1FAFF}]/u.test(supportPage), "Support page must contain zero emojis");
+});
+
+test("Cat173.10: Capacitor bridge handles sync native-bridge handles and async Promise handles safely", async () => {
+  // 1. Synchronous plain { remove } handle (real Capacitor 9 native-bridge.js shape, no .then/.catch)
+  let syncRemoved = 0;
+  let syncReceived = null;
+  let syncCallback = null;
+  const syncPlugin = {
+    addListener(eventName, cb) {
+      assert.equal(eventName, "networkStatusChange");
+      syncCallback = cb;
+      return {
+        remove: async () => {
+          syncRemoved += 1;
+        },
+      };
+    },
+  };
+  const syncCleanup = addCapacitorListener(syncPlugin, "networkStatusChange", (data) => {
+    syncReceived = data;
+  });
+  syncCallback({ connected: false });
+  assert.deepEqual(syncReceived, { connected: false });
+  syncCleanup();
+  syncCleanup(); // idempotent
+  assert.equal(syncRemoved, 1);
+
+  // 2. Async Promise<{ remove }> handle cleaned up BEFORE resolution
+  let asyncRemoved = 0;
+  let resolveHandle;
+  const asyncPlugin = {
+    addListener() {
+      return new Promise((resolve) => {
+        resolveHandle = resolve;
+      });
+    },
+  };
+  const asyncCleanup = addCapacitorListener(asyncPlugin, "appStateChange", () => {});
+  asyncCleanup();
+  resolveHandle({
+    remove: async () => {
+      asyncRemoved += 1;
+    },
+  });
+  await new Promise((r) => setImmediate(r));
+  assert.equal(asyncRemoved, 1);
+
+  // 3. callCapacitorMethod handles non-Promise (RETURN_NONE callbackId), Promise, and sync throw
+  const mixedPlugin = {
+    fireAndForget: () => "-1",
+    asyncOk: async () => ({ connected: true }),
+    syncBoom: () => {
+      throw new Error("boom");
+    },
+  };
+  assert.equal(await callCapacitorMethod(mixedPlugin, "fireAndForget"), "-1");
+  assert.deepEqual(await callCapacitorMethod(mixedPlugin, "asyncOk"), { connected: true });
+  await assert.rejects(() => callCapacitorMethod(mixedPlugin, "syncBoom"), /boom/);
+  assert.equal(await callCapacitorMethod(mixedPlugin, "missingMethod"), undefined);
+
+  // 4. requestAndRegisterNativePush against real native-bridge.js synchronous addListener shape
+  const savedWindow = globalThis.window;
+  let pushRemoved = 0;
+  const pushCallbacks = new Map();
+  let gotToken = "";
+  try {
+    globalThis.window = {
+      Capacitor: {
+        isNativePlatform: () => true,
+        getPlatform: () => "android",
+        Plugins: {
+          PushNotifications: {
+            checkPermissions: async () => ({ receive: "granted" }),
+            requestPermissions: async () => ({ receive: "granted" }),
+            addListener(eventName, cb) {
+              pushCallbacks.set(eventName, cb);
+              return {
+                remove: async () => {
+                  pushRemoved += 1;
+                },
+              };
+            },
+            register: () => "42",
+          },
+        },
+      },
+    };
+    const res = await requestAndRegisterNativePush({
+      onToken: (tok) => {
+        gotToken = tok;
+      },
+    });
+    assert.equal(res.supported, true);
+    assert.equal(res.granted, true);
+    pushCallbacks.get("registration")({ value: "fcm_test_token_123" });
+    assert.equal(gotToken, "fcm_test_token_123");
+    assert.equal(pushRemoved, 2);
+  } finally {
+    if (savedWindow === undefined) delete globalThis.window;
+    else globalThis.window = savedWindow;
+  }
+
+  // 5. Static guard: no direct .addListener(...).then / .catch chaining & silent ErrorBoundary wrapper
+  const runtimeSrc = readAppFile("components/mobile/MobileNativeRuntime.jsx");
+  const bridgeSrc = readAppFile("utils/capacitorBridge.js");
+  const appSrc = readAppFile("pages/_app.jsx");
+  const badChainRe = /\.addListener\s*\((?:[^)(]|\((?:[^)(]|\([^)(]*\))*\))*\)\s*\.(?:then|catch)\s*\(/;
+  assert.equal(badChainRe.test(runtimeSrc), false, "MobileNativeRuntime.jsx must not chain .then/.catch onto addListener()");
+  assert.equal(badChainRe.test(bridgeSrc), false, "capacitorBridge.js must not chain .then/.catch onto addListener()");
+  assert.ok(runtimeSrc.includes("addCapacitorListener("), "MobileNativeRuntime.jsx must use addCapacitorListener()");
+  assert.ok(appSrc.includes("<ErrorBoundary silent"), "pages/_app.jsx must isolate MobileNativeRuntime in silent ErrorBoundary");
 });

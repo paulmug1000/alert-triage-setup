@@ -1,6 +1,13 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { sanitizeSpreadsheetTerms } from "../../../utils/helpers";
 import { formatYmShortLabel } from "../../../utils/retainerLifecycleEngine";
+import {
+  DEFAULT_STRETCH_LEAD_SOURCE,
+  getLondonTodayYm,
+  getLondonTodayYmd,
+  parseBookingDateYm,
+  resolveDefaultStretchLeadSource,
+} from "../../../utils/bookingAdjustmentsEngine";
 
 function fmtMoney(val, symbol = "£") {
   const n = Number(val) || 0;
@@ -41,6 +48,10 @@ export default function RetainerLifecycleSection({
   isPipeline = false,
   currencySymbol = "£",
   canUnlockClosedMonths = false,
+  canManageBookings = false,
+  leadSourceOptions = [],
+  dateConfirmed = "",
+  excludeFromBookings = false,
   isReadOnly = false,
   onLifecycleMutated = null,
   onPromoted = null,
@@ -76,6 +87,7 @@ export default function RetainerLifecycleSection({
   const [editingYm, setEditingYm] = useState("");
   const [editRev, setEditRev] = useState("");
   const [editDc, setEditDc] = useState("");
+  const [bookingOptions, setBookingOptions] = useState({});
 
   const hydratedKeyRef = useRef("");
   const hasId = Boolean((clientId || clientName) && (jobUuid || retainerSeriesId));
@@ -148,6 +160,7 @@ export default function RetainerLifecycleSection({
           jobId: jobUuid,
           retainerSeriesId,
           unlockClosedMonths,
+          ...(canManageBookings && !isPipeline && Object.keys(bookingOptions).length > 0 ? { bookingOptions } : {}),
           ...payload,
         }),
       });
@@ -161,6 +174,7 @@ export default function RetainerLifecycleSection({
         setIsLegacyVar(Boolean(json.isLegacyVariableRetainer));
       }
       setNotice(sanitizeSpreadsheetTerms(String(json?.message || "Saved.")));
+      if (canManageBookings && !isPipeline) setBookingOptions({});
       if (payload?.action === "promote_pipeline_retainer" && typeof onPromoted === "function") {
         await onPromoted(json);
       } else if (typeof onLifecycleMutated === "function") {
@@ -306,6 +320,95 @@ export default function RetainerLifecycleSection({
 
       {expanded && (
         <div style={{ padding: "10px 12px", borderTop: "1px solid #e2e8f0", background: "#ffffff" }}>
+          {canManageBookings &&
+            !isPipeline &&
+            !excludeFromBookings &&
+            parseBookingDateYm(dateConfirmed) &&
+            parseBookingDateYm(dateConfirmed) !== getLondonTodayYm() && (
+              <div
+                style={{
+                  marginBottom: "10px",
+                  padding: "7px 10px",
+                  borderRadius: "6px",
+                  border: "1px solid #bfdbfe",
+                  background: "#eff6ff",
+                  fontSize: "11.5px",
+                  color: "#1e293b",
+                  display: "flex",
+                  flexWrap: "wrap",
+                  alignItems: "center",
+                  gap: "8px 12px",
+                }}
+              >
+                <span style={{ fontWeight: 700, color: "#1e40af" }}>Bookings update:</span>
+                {!bookingOptions.treatAsCorrection && !bookingOptions.ignoreAdjustment && (
+                  <>
+                    <label style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}>
+                      <span>Date</span>
+                      <input
+                        type="date"
+                        value={bookingOptions.effectiveDate || getLondonTodayYmd()}
+                        onChange={(e) => setBookingOptions((prev) => ({ ...prev, effectiveDate: e.target.value }))}
+                        style={{ ...inputStyle, fontSize: "11px", padding: "2px 6px" }}
+                      />
+                    </label>
+                    <label style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}>
+                      <span>Lead source (additions)</span>
+                      <select
+                        value={
+                          bookingOptions.leadSource ||
+                          resolveDefaultStretchLeadSource(leadSourceOptions) ||
+                          DEFAULT_STRETCH_LEAD_SOURCE
+                        }
+                        onChange={(e) => setBookingOptions((prev) => ({ ...prev, leadSource: e.target.value }))}
+                        style={{ ...inputStyle, fontSize: "11px", padding: "2px 6px", maxWidth: "200px" }}
+                      >
+                        {Array.from(
+                          new Set(
+                            [
+                              resolveDefaultStretchLeadSource(leadSourceOptions) || DEFAULT_STRETCH_LEAD_SOURCE,
+                              ...(leadSourceOptions || []),
+                            ].filter(Boolean)
+                          )
+                        ).map((src) => (
+                          <option key={src} value={src}>
+                            {src}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  </>
+                )}
+                <label style={{ display: "inline-flex", alignItems: "center", gap: "4px", cursor: "pointer" }}>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(bookingOptions.treatAsCorrection)}
+                    onChange={(e) =>
+                      setBookingOptions((prev) => ({
+                        ...prev,
+                        treatAsCorrection: e.target.checked,
+                        ignoreAdjustment: e.target.checked ? false : prev.ignoreAdjustment,
+                      }))
+                    }
+                  />
+                  <span>This is a correction</span>
+                </label>
+                <label style={{ display: "inline-flex", alignItems: "center", gap: "4px", cursor: "pointer" }}>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(bookingOptions.ignoreAdjustment)}
+                    onChange={(e) =>
+                      setBookingOptions((prev) => ({
+                        ...prev,
+                        ignoreAdjustment: e.target.checked,
+                        treatAsCorrection: e.target.checked ? false : prev.treatAsCorrection,
+                      }))
+                    }
+                  />
+                  <span>Ignore this change</span>
+                </label>
+              </div>
+            )}
           {!schemaReady && (
             <div style={{ marginBottom: "8px", padding: "6px 8px", borderRadius: "6px", background: "#fefce8", border: "1px solid #fde047", fontSize: "11.5px", color: "#854d0e" }}>
               Compatibility mode is active until the latest database update is applied.

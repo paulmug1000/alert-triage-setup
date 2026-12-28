@@ -2445,6 +2445,8 @@ export async function handleUpdateVariableRetainerBase(req, res, sheets) {
       jobUuid: jobUuid || null,
       retainerSeriesId: retainerSeriesId || null,
       isAdmin: callerIsAdmin,
+      sessionUser: callerSession || null,
+      bookingOptions: req.body?.bookingOptions || null,
     });
     if (directBase?.handled) {
       if (!directBase.success) {
@@ -3048,6 +3050,8 @@ export async function handleSaveVariableRetainerSeries_(req, res, sheets, { veri
       masterSheetId: masterSheetId || "",
       clientName: verifiedClientName || clientName || "",
       job,
+      sessionUser: sessionUser || null,
+      bookingOptions: req.body?.bookingOptions || job?.bookingOptions || null,
     });
     if (directSave?.handled) {
       if (!directSave.success) {

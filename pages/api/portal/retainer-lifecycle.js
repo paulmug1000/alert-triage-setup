@@ -136,6 +136,7 @@ export default async function handler(req, res) {
         productLine: body.productLine || "",
         changeReason: body.changeReason || "",
         unlockClosedMonths: Boolean(body.unlockClosedMonths),
+        bookingOptions: body.bookingOptions || null,
       });
       return res.status(200).json(result);
     }
@@ -150,6 +151,7 @@ export default async function handler(req, res) {
         retainerSeriesId: String(retainerSeriesId || "").trim(),
         tierId: body.tierId,
         unlockClosedMonths: Boolean(body.unlockClosedMonths),
+        bookingOptions: body.bookingOptions || null,
       });
       return res.status(200).json(result);
     }
@@ -167,6 +169,7 @@ export default async function handler(req, res) {
         paused: body.paused !== false,
         reason: body.reason || "",
         unlockClosedMonths: Boolean(body.unlockClosedMonths),
+        bookingOptions: body.bookingOptions || null,
       });
       return res.status(200).json(result);
     }
@@ -185,6 +188,7 @@ export default async function handler(req, res) {
         resetToTier: Boolean(body.resetToTier),
         notes: body.notes || "",
         unlockClosedMonths: Boolean(body.unlockClosedMonths),
+        bookingOptions: body.bookingOptions || null,
       });
       return res.status(200).json(result);
     }

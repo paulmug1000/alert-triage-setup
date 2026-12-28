@@ -26,6 +26,10 @@ import {
   readRetainerPeriodLifecycle,
   resolveEffectiveTierForYm,
 } from "../../utils/retainerLifecycleEngine.js";
+import {
+  extractJobBookingsMeta,
+  computeScheduledBookedTotalsForJob,
+} from "../../utils/bookingAdjustmentsEngine.js";
 
 if (typeof window !== "undefined") {
   throw new Error("calcEngine/jobVectors.js is server-only and must not be imported in client code.");
@@ -872,14 +876,6 @@ export function computeJobVectors({
       }
     }
 
-    // Bookings (`HK..HN`): Verbatim to ConfCalcs/PipeCalcs cols 220..221 (`=IF(AJ2="Project", EO2, EO2*IF(AM2=DATE(2050,12,31), D18, ES2))`)
-    const hkBookStart = dateConfSerial !== null ? monthStartSerial(dateConfSerial) : null;
-    const hlBookEnd = dateConfSerial !== null ? eomonthSerial(dateConfSerial, 0) : null;
-    const isNoEnd = amSerial === NO_END_DATE_SERIAL || Boolean(job.no_end_date);
-    const bookedMonths = isNoEnd ? noEndDateRetainerMonths : esMonths;
-    const hnRevBooked = isProject ? revenue : revenue * bookedMonths;
-    const hmIncBooked = isProject ? income : income * bookedMonths;
-
     // Group job's invoices and expenses cleanly between parent and Fixed-Retainer child periods
     const hasExplicitSlotOrder_ = (v) =>
       v !== null && v !== undefined && v !== "" && Number.isInteger(Number(v));
@@ -913,6 +909,44 @@ export function computeJobVectors({
     const normalizedSeriesTiers = isFixedScheduleRetainer && (rawSeriesTiers.length > 0 || linkedSeries)
       ? normalizeRateTiers(rawSeriesTiers, linkedSeries, job)
       : [];
+
+    // Bookings (`HK..HN`): Verbatim legacy baseline + Migration 0088 locked baseline, exclusions & scheduled pipeline totals
+    const hkBookStart = dateConfSerial !== null ? monthStartSerial(dateConfSerial) : null;
+    const hlBookEnd = dateConfSerial !== null ? eomonthSerial(dateConfSerial, 0) : null;
+    const isNoEnd = amSerial === NO_END_DATE_SERIAL || Boolean(job.no_end_date);
+    const bookedMonths = isNoEnd ? noEndDateRetainerMonths : esMonths;
+    const bookingsMeta = extractJobBookingsMeta(job);
+    const hasPipelineCustomSchedule =
+      isPipeline &&
+      isRetainer &&
+      (jobPeriods.length > 0 ||
+        normalizedSeriesTiers.length > 0 ||
+        Boolean(job.extra_fields?._periodRevenueOverrides && Object.keys(job.extra_fields._periodRevenueOverrides).length > 0) ||
+        Boolean(job.extra_fields?._periodDirectCostOverrides && Object.keys(job.extra_fields._periodDirectCostOverrides).length > 0));
+    let hmIncBooked = 0;
+    let hnRevBooked = 0;
+    if (bookingsMeta.excludeFromBookings) {
+      hmIncBooked = 0;
+      hnRevBooked = 0;
+    } else if (!isPipeline && bookingsMeta.hasBaseline) {
+      hmIncBooked = bookingsMeta.baselineIncome ?? (income * bookedMonths);
+      hnRevBooked = bookingsMeta.baselineRevenue ?? (revenue * bookedMonths);
+    } else if (hasPipelineCustomSchedule) {
+      const scheduledBooked = computeScheduledBookedTotalsForJob({
+        job,
+        periods: jobPeriods,
+        rateTiers: normalizedSeriesTiers,
+        series: linkedSeries,
+        tenantKeyInfo,
+        isPipeline: true,
+        asOfDate,
+      });
+      hmIncBooked = scheduledBooked.income;
+      hnRevBooked = scheduledBooked.revenue;
+    } else {
+      hnRevBooked = isProject ? revenue : revenue * bookedMonths;
+      hmIncBooked = isProject ? income : income * bookedMonths;
+    }
     const useUnifiedPeriodAnchor =
       isFixedScheduleRetainer &&
       (rawSeriesTiers.length > 1 ||
@@ -1229,6 +1263,7 @@ export function computeJobVectors({
       hlBookEnd,
       hmIncBooked,
       hnRevBooked,
+      excludeFromBookings: bookingsMeta.excludeFromBookings,
       // Pipeline @% columns
       flRevPmPct: etRevPm * probMult,
       fmIncPmPct: euIncPm * probMult,
@@ -1854,12 +1889,26 @@ export function computeCalcsRollups({
   pipelineVectors = [],
   tenantKeyInfo = /** @type {Record<string, any>} */ ({}),
   fyCalendar = undefined,
+  bookingAdjustments = [],
 } = {}) {
   const months = fyCalendar?.months || [];
   const unevenSplitEnabled = String(tenantKeyInfo.uneven_split || "Yes").trim().toLowerCase() === "yes";
   const spreadMethodKey = normalizeSpreadMethodKey_(tenantKeyInfo);
   const leadSources = Array.isArray(tenantKeyInfo.lead_sources) ? tenantKeyInfo.lead_sources : [];
   const leadSourceSet = new Set(leadSources.map((s) => String(s || "").trim()).filter(Boolean));
+  const excludedConfirmedJobIds = new Set();
+  for (const r of confirmedVectors) {
+    if (!r.isChildRow && r.excludeFromBookings && r.jobId) excludedConfirmedJobIds.add(r.jobId);
+  }
+  const additionsByYm = new Map();
+  for (const adj of Array.isArray(bookingAdjustments) ? bookingAdjustments : []) {
+    if (!adj || adj.adjustment_kind !== "addition" || adj.is_ignored) continue;
+    if (adj.job_id && excludedConfirmedJobIds.has(adj.job_id)) continue;
+    const effYm = String(adj.effective_ym || "").trim();
+    if (!/^\d{4}-\d{2}$/.test(effYm)) continue;
+    if (!additionsByYm.has(effYm)) additionsByYm.set(effYm, []);
+    additionsByYm.get(effYm).push(adj);
+  }
 
   return months.map((mInfo) => {
     const mStart = mInfo.startSerial;
@@ -1962,13 +2011,27 @@ export function computeCalcsRollups({
     }
 
     for (const r of confirmedVectors) {
-      if (r.isChildRow) continue;
+      if (r.isChildRow || r.excludeFromBookings) continue;
       if (r.hkBookStart !== null && r.hlBookEnd !== null && r.hlBookEnd >= mStart && r.hkBookStart <= mEnd) {
         confIncBooked += r.hmIncBooked;
         confRevBooked += r.hnRevBooked;
         if (r.leadSource && !PROTOTYPE_KEYS.has(r.leadSource)) {
           confIncBookedByLeadSource[r.leadSource] = (confIncBookedByLeadSource[r.leadSource] || 0) + r.hmIncBooked;
           confRevBookedByLeadSource[r.leadSource] = (confRevBookedByLeadSource[r.leadSource] || 0) + r.hnRevBooked;
+        }
+      }
+    }
+    const monthAdditions = mInfo.ym ? additionsByYm.get(mInfo.ym) : null;
+    if (monthAdditions) {
+      for (const adj of monthAdditions) {
+        const incD = Number(adj.income_delta) || 0;
+        const revD = Number(adj.revenue_delta) || 0;
+        confIncBooked += incD;
+        confRevBooked += revD;
+        const src = String(adj.lead_source || "").trim();
+        if (src && !PROTOTYPE_KEYS.has(src)) {
+          confIncBookedByLeadSource[src] = (confIncBookedByLeadSource[src] || 0) + incD;
+          confRevBookedByLeadSource[src] = (confRevBookedByLeadSource[src] || 0) + revD;
         }
       }
     }

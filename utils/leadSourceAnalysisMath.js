@@ -4,6 +4,12 @@
  * (`mgmtRepChartRenderer.js`) verbatim.
  */
 
+import {
+  REDUCTION_REASON_LABELS,
+  REDUCTION_REASON_ORDER,
+  REDUCTION_CHART_PALETTE,
+} from "./bookingAdjustmentsEngine.js";
+
 export const LEAD_SOURCE_CHART_PALETTE = Object.freeze([
   "#4472c4", // Royal blue
   "#ed7d31", // Orange
@@ -396,6 +402,179 @@ export function buildLeadSourceWindowView({
     jobsByMonthAndSource,
     excludedJobsInWindow,
     excludedTotalInWindow,
+    excludedCount: excludedJobsInWindow.length,
+  };
+}
+
+/**
+ * Builds the window matrix, chart series, pie items, KPIs, and drill-down maps
+ * for the separate Booking Reductions stream grouped by reduction type.
+ */
+export function buildReductionsWindowView({
+  items = [],
+  excludedItems = [],
+  grossBookingsTotal = 0,
+  endYm = undefined,
+  periodMonths = 12,
+} = {}) {
+  const safePeriod = PERIOD_OPTIONS.includes(Number(periodMonths)) ? Number(periodMonths) : 12;
+  const resolvedEndYm = parseYm(endYm) ? endYm : getLondonLastCompletedYm();
+
+  const months = [];
+  const monthIdxByYm = new Map();
+  for (let i = 0; i < safePeriod; i++) {
+    const ym = addMonthsYm(resolvedEndYm, i - (safePeriod - 1));
+    monthIdxByYm.set(ym, i);
+    months.push({
+      ym,
+      index: i,
+      label: formatLongMonthYm(ym),
+      shortLabel: formatShortMonthYm(ym),
+      total: 0,
+      jobCount: 0,
+      segments: [],
+    });
+  }
+
+  const orderedReasons = [];
+  const reasonByKey = new Map();
+  for (const code of REDUCTION_REASON_ORDER) {
+    const label = REDUCTION_REASON_LABELS[code] || "Booking reduction";
+    const entry = {
+      key: code,
+      fullSrc: label,
+      shortLabel: label,
+      displayLabel: label,
+      values: new Array(safePeriod).fill(0),
+      counts: new Array(safePeriod).fill(0),
+      total: 0,
+      jobCount: 0,
+      jobs: [],
+    };
+    reasonByKey.set(code, entry);
+    orderedReasons.push(entry);
+  }
+
+  const jobsByMonth = Object.create(null);
+  const jobsByMonthAndSource = Object.create(null);
+  for (const m of months) jobsByMonth[m.ym] = [];
+
+  for (const item of items || []) {
+    if (!item || typeof item !== "object") continue;
+    const mIdx = monthIdxByYm.get(item.monthYm);
+    if (mIdx === undefined) continue;
+    const rawCode = String(item.reasonCode || "other").trim().toLowerCase();
+    const resolvedKey = reasonByKey.has(rawCode) ? rawCode : "other";
+    const bucket = reasonByKey.get(resolvedKey);
+    const amt = Math.abs(Number(item.amount) || 0);
+    if (!bucket || !Number.isFinite(amt) || amt <= 0) continue;
+
+    bucket.values[mIdx] += amt;
+    bucket.counts[mIdx] += 1;
+    bucket.total += amt;
+    bucket.jobCount += 1;
+    bucket.jobs.push(item);
+
+    jobsByMonth[item.monthYm].push(item);
+    const pairKey = `${item.monthYm}::${resolvedKey}`;
+    if (!jobsByMonthAndSource[pairKey]) jobsByMonthAndSource[pairKey] = [];
+    jobsByMonthAndSource[pairKey].push(item);
+  }
+
+  const activeSources = [];
+  orderedReasons.forEach((rb, idx) => {
+    if (rb.total <= 0) return;
+    activeSources.push({
+      key: rb.key,
+      fullSrc: rb.fullSrc,
+      shortLabel: rb.shortLabel,
+      displayLabel: rb.displayLabel,
+      color: REDUCTION_CHART_PALETTE[idx % REDUCTION_CHART_PALETTE.length],
+      values: rb.values,
+      counts: rb.counts,
+      total: rb.total,
+      jobCount: rb.jobCount,
+      sharePct: 0,
+    });
+  });
+
+  const grandTotal = activeSources.reduce((acc, s) => acc + s.total, 0);
+  const totalJobCount = activeSources.reduce((acc, s) => acc + s.jobCount, 0);
+  for (const s of activeSources) {
+    s.sharePct = grandTotal > 0 ? (s.total / grandTotal) * 100 : 0;
+  }
+
+  for (let mIdx = 0; mIdx < months.length; mIdx++) {
+    const m = months[mIdx];
+    let mTotal = 0;
+    let mCount = 0;
+    const segs = [];
+    for (const s of activeSources) {
+      const val = s.values[mIdx] || 0;
+      const cnt = s.counts[mIdx] || 0;
+      if (val > 0) {
+        segs.push({
+          sourceKey: s.key,
+          label: s.displayLabel,
+          shortLabel: s.shortLabel,
+          color: s.color,
+          value: val,
+          jobCount: cnt,
+        });
+        mTotal += val;
+        mCount += cnt;
+      }
+    }
+    m.total = mTotal;
+    m.jobCount = mCount;
+    m.segments = segs;
+  }
+
+  const jobsBySource = Object.create(null);
+  for (const s of activeSources) {
+    jobsBySource[s.key] = [...(reasonByKey.get(s.key)?.jobs || [])].sort(compareBreakdownItems_);
+  }
+  for (const ym of Object.keys(jobsByMonth)) jobsByMonth[ym].sort(compareBreakdownItems_);
+  for (const pk of Object.keys(jobsByMonthAndSource)) jobsByMonthAndSource[pk].sort(compareBreakdownItems_);
+
+  const excludedJobsInWindow = (excludedItems || [])
+    .filter((it) => monthIdxByYm.has(it?.monthYm))
+    .sort(compareBreakdownItems_);
+  const excludedTotalInWindow = excludedJobsInWindow.reduce((sum, it) => sum + Math.abs(Number(it.amount) || 0), 0);
+
+  const pieItems = activeSources.map((s) => ({
+    key: s.key,
+    label: s.displayLabel,
+    shortLabel: s.shortLabel,
+    value: s.total,
+    sharePct: s.sharePct,
+    jobCount: s.jobCount,
+    color: s.color,
+  }));
+
+  const topSource = activeSources.length > 0
+    ? activeSources.reduce((best, cur) => (cur.total > best.total ? cur : best), activeSources[0])
+    : null;
+  const safeGross = Number.isFinite(Number(grossBookingsTotal)) ? Number(grossBookingsTotal) : 0;
+
+  return {
+    periodMonths: safePeriod,
+    endYm: resolvedEndYm,
+    months,
+    activeSources,
+    pieItems,
+    grandTotal,
+    totalJobCount,
+    monthlyAverage: safePeriod > 0 ? grandTotal / safePeriod : 0,
+    topSource,
+    grossBookingsTotal: safeGross,
+    netBookings: safeGross - grandTotal,
+    jobsByMonth,
+    jobsBySource,
+    jobsByMonthAndSource,
+    excludedJobsInWindow,
+    excludedTotalInWindow,
+    excludedCount: excludedJobsInWindow.length,
   };
 }
 

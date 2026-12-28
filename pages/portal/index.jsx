@@ -4324,6 +4324,10 @@ export default function PortalPage({
                   key={selectedClient?.clientId || "leadSourceAnalysis"}
                   clientName={selectedClient?.clientName || "Client"}
                   data={leadSourceData}
+                  workspaceCtx={selectedClient ? {
+                    clientId: selectedClient.clientId || "",
+                    clientName: selectedClient.clientName || "",
+                  } : null}
                   currencySymbol={currencySymbol}
                   thousandsSeparator={thousandsSeparator}
                   isLoading={loadingLeadSource}

@@ -42,6 +42,7 @@ import { preloadClientRelationalMasterBundle, synthesizeAccountingInvoiceRow } f
 import { evaluateRelationalDomainPayload } from "./relationalComparisonEngine.js";
 import { loadTenantKeyInfo, patchMasterGridsFromTenantKeyInfo } from "./tenantKeyInfoService.js";
 import { buildJobDeliveryMonthsList, compileJobRecognitionSchedule } from "../utils/jobRecognitionScheduleEngine.js";
+import { extractJobBookingsMeta } from "../utils/bookingAdjustmentsEngine.js";
 import { sanitizeExternalLinksForPortal } from "./externalSheetLinksService.js";
 import { serializeCrmOverridesForClient } from "./crmOverridesService.js";
 import { extractCrmFieldMappingsFromTki, resolveCrmFieldLocksForClient } from "../utils/crmSyncPermissions.js";
@@ -1262,6 +1263,15 @@ export function buildPortalJobsDirectFromBundle(
       vat: getByH(cells, ["vat?", "vat"]),
       projectCode: getByH(cells, ["project code"]),
       dateConfirmed: formatDateYmd_(getByH(cells, ["date conf", "date originally added to pipeline", "date added", "date confirmed"])),
+      ...(() => {
+        const bm = extractJobBookingsMeta(relJob);
+        return bm.excludeFromBookings
+          ? {
+              excludeFromBookings: true,
+              excludeFromBookingsReason: bm.excludeFromBookingsReason || "",
+            }
+          : {};
+      })(),
       invoices,
       directExpenses,
       childRowNumbers: childRows.map((cr) => cr.rowNum),

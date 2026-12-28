@@ -11,6 +11,7 @@ import { resolveSupabaseSheetContext } from "./masterEngineService.js";
 import { formatCellForDisplay } from "./utils/sheetValueUtils.js";
 import { pickTypedOverRawValue } from "./utils/sheetPrimitives.js";
 import { loadTenantKeyInfo, computeDualFyCalendars } from "./tenantKeyInfoService.js";
+import { loadClientBookingReductionsSummaryForMonth } from "./bookingAdjustmentsService.js";
 import { stripChartSpeakerNoteCodes } from "../config/mgmtRepChartCodes.js";
 import {
   ensureEomReportingTabs_,
@@ -1566,8 +1567,8 @@ export async function handleEomGetNarrativeWorkbench(req, res, sheets) {
     const effectiveMonthKey = resolved.effectiveMonthKey;
     const masterSheetId = incomingMasterId || resolved.masterSheetId;
 
-    // Download current deck + prior decks + saved drafts + Recon overhead transactions in parallel
-    const [targetPptxBuf, priorBuffers, savedRecord, overheadTxContext] = await Promise.all([
+    // Download current deck + prior decks + saved drafts + Recon overhead transactions + booking reductions summary in parallel
+    const [targetPptxBuf, priorBuffers, savedRecord, overheadTxContext, bookingReductionsContext] = await Promise.all([
       exportPresentationAsPptxBuffer_(drive, resolved.targetDeck.presentationId),
       Promise.all(
         resolved.priorDecks.map(async d => {
@@ -1587,7 +1588,25 @@ export async function handleEomGetNarrativeWorkbench(req, res, sheets) {
         clientSheetId: resolved.clientSheetId,
         masterSheetId,
         reportMonthKey: effectiveMonthKey
-      })
+      }),
+      (async () => {
+        try {
+          const sbCtx = await resolveSupabaseSheetContext({
+            clientName,
+            clientSheetId: resolved.clientSheetId,
+            masterSheetId,
+          });
+          if (!sbCtx?.clientId) return null;
+          const tki = await loadTenantKeyInfo(sbCtx.clientId).catch(() => ({}));
+          return await loadClientBookingReductionsSummaryForMonth({
+            clientId: sbCtx.clientId,
+            targetYm: effectiveMonthKey,
+            tenantKeyInfo: tki || {},
+          });
+        } catch {
+          return null;
+        }
+      })()
     ]);
 
     const validPriorDecks = priorBuffers.filter(Boolean);
@@ -1726,6 +1745,7 @@ export async function handleEomGetNarrativeWorkbench(req, res, sheets) {
           };
         }
 
+        const isBookingsSlide = family === "bookings" || /booking/i.test(slide.slideTitle);
         return {
           slideNumber: slide.slideNumber,
           pageId: slide.pageId || "",
@@ -1750,7 +1770,8 @@ export async function handleEomGetNarrativeWorkbench(req, res, sheets) {
           status: slideStatus,
           isUneditedClone,
           previousNarratives,
-          slideTransactions
+          slideTransactions,
+          bookingReductionsContext: isBookingsSlide && bookingReductionsContext?.hasAnyReductions ? bookingReductionsContext : null
         };
       });
 
@@ -1946,6 +1967,17 @@ function buildSlidePromptText_(slide, {
   if (slide.isOverheadsSlide && overheadMismatchWarning) {
     parts.push(`\n--- DATA CONSISTENCY NOTE ---`);
     parts.push(overheadMismatchWarning.message);
+  }
+
+  if (slide.bookingReductionsContext?.hasAnyReductions) {
+    parts.push(`\n--- BOOKING REDUCTIONS CONTEXT (SEPARATE FROM GROSS BOOKINGS) ---`);
+    parts.push(`The Bookings chart shows gross positive additions only. Separate booking reductions (cancellations, early ends, paused months, downward revisions) recorded during the reporting windows:`);
+    for (const w of [12, 6, 3, 1]) {
+      const wd = slide.bookingReductionsContext.windows?.[w];
+      if (!wd || !(wd.reductionsTotal > 0)) continue;
+      parts.push(`- ${w}m ending ${wd.endYm}: reductions -£${Math.round(wd.reductionsTotal).toLocaleString("en-GB")} across ${wd.count} adjustment(s)`);
+    }
+    parts.push(`Mention reductions concisely ONLY if commercially material to the period narrative.`);
   }
 
   if (slide.slideTransactions) {

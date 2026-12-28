@@ -7,6 +7,7 @@ import { resolvePortalCache } from "../../../services/cacheService.js";
 import { isSupabaseControlPlaneActive } from "../../../services/supabaseClient.js";
 import { assertTrustedOrigin, sanitizeSpreadsheetTerms } from "../../../utils/helpers.js";
 import { buildLeadSourceAnalysisPayload } from "../../../services/leadSourceAnalysisService.js";
+import { isAdminOrClientManager } from "../../../services/bookingAdjustmentsService.js";
 
 const LEAD_SOURCE_L1_TTL_SECS = 60;
 const LEAD_SOURCE_REDIS_TTL_SECS = 86400;
@@ -77,7 +78,7 @@ export default async function handler(req, res) {
       isReadOnly: Boolean(sessionUser.isReadOnly),
       l1TtlSecs: LEAD_SOURCE_L1_TTL_SECS,
       redisTtlSecs: LEAD_SOURCE_REDIS_TTL_SECS,
-      isValidPayload: (p) => Boolean(p && p.enabled === true && p.schemaVersion === 2 && p.bookings && p.pipeline && p.pipelineTrends),
+      isValidPayload: (p) => Boolean(p && p.enabled === true && p.schemaVersion === 3 && p.bookings && p.reductions && p.pipeline && p.pipelineTrends),
       fetchFreshFn: async () =>
         buildLeadSourceAnalysisPayload({
           clientSheetId: cleanClientId,
@@ -93,13 +94,31 @@ export default async function handler(req, res) {
       });
     }
 
+    // Cache-safe role redaction: clone before stripping excludedItems / gating exclusion controls
+    const canManageExclusions = isAdminOrClientManager(sessionUser);
+    const clonedData = JSON.parse(JSON.stringify(result.data));
+    clonedData.canManageExclusions = canManageExclusions;
+    if (!canManageExclusions) {
+      if (clonedData.bookings) clonedData.bookings.excludedItems = [];
+      if (clonedData.reductions) clonedData.reductions.excludedItems = [];
+      if (clonedData.pipeline) clonedData.pipeline.excludedItems = [];
+      const stripOrigin_ = (list) => {
+        for (const it of Array.isArray(list) ? list : []) {
+          if (it?.sourceOriginLabel) it.sourceOriginLabel = sanitizeSpreadsheetTerms(it.sourceOriginLabel);
+        }
+      };
+      stripOrigin_(clonedData.bookings?.items);
+      stripOrigin_(clonedData.reductions?.items);
+      stripOrigin_(clonedData.pipeline?.items);
+    }
+
     return res.status(200).json({
       success: true,
       fromCache: result.fromCache,
       fromMemory: result.fromMemory,
       fromRedis: result.fromRedis,
       staleRevalidating: result.staleRevalidating,
-      data: result.data,
+      data: clonedData,
       cachedAt: result.cachedAt,
     });
   } catch (err) {

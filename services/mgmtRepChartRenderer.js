@@ -285,6 +285,23 @@ export function renderSparklineSvg({ values = [], width = 256, height = 100, col
   </svg>`;
 }
 
+export function formatBookingReductionsFootnote_(winData, currencySymbol = "£") {
+  if (!winData || !(Number(winData.reductionsTotal) > 0)) return "";
+  const sym = String(currencySymbol || "£");
+  const fmtCompact = (val) => {
+    const abs = Math.abs(Number(val) || 0);
+    if (abs >= 1_000_000) return `${sym}${(abs / 1_000_000).toFixed(1).replace(/\.0$/, "")}m`;
+    if (abs >= 1_000) return `${sym}${(abs / 1_000).toFixed(abs >= 10_000 ? 0 : 1).replace(/\.0$/, "")}k`;
+    return `${sym}${Math.round(abs).toLocaleString("en-GB")}`;
+  };
+  const parts = [`Booking reductions in period: -${fmtCompact(winData.reductionsTotal)}`];
+  if (winData.netBookings !== null && winData.netBookings !== undefined && Number.isFinite(Number(winData.netBookings))) {
+    const net = Number(winData.netBookings);
+    parts.push(`Net bookings: ${net < 0 ? "-" : ""}${fmtCompact(net)}`);
+  }
+  return parts.join(" · ");
+}
+
 /**
  * 2. 3D TILTED PIE CHART WITH LEADER CALLOUTS & SLICE VALUES
  */
@@ -293,6 +310,7 @@ export function renderPie3DSvg({
   width = 880,
   height = 540,
   labelColor = "#0b5394",
+  footnote = "",
 }) {
   width = safeSvgDim(width, 880);
   height = safeSvgDim(height, 540);
@@ -423,7 +441,7 @@ export function renderPie3DSvg({
   const leftMarginX = marginX;
   const rightMarginX = width - marginX;
   const topCanvasPad = 10;
-  const bottomCanvasPad = 8;
+  const bottomCanvasPad = footnote ? 24 : 8;
   const calloutGap = 3;
   const singleTopExtent = 16;
   const singleBottomExtent = 14.5;
@@ -661,12 +679,17 @@ export function renderPie3DSvg({
   finalLeft.forEach((c) => renderCalloutItem(c, false));
   finalRight.forEach((c) => renderCalloutItem(c, true));
 
+  const footnoteEl = footnote
+    ? `<text x="${(width / 2).toFixed(1)}" y="${(height - 7).toFixed(1)}" text-anchor="middle" font-family="Roboto, Arial, sans-serif" font-size="11" fill="#64748b">${escapeXml(footnote)}</text>`
+    : "";
+
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" width="${width}" height="${height}">
     <rect width="${width}" height="${height}" fill="#ffffff"/>
     ${sidePaths.join("\n    ")}
     ${topPaths.join("\n    ")}
     ${valueLabels.join("\n    ")}
     ${calloutEls.join("\n    ")}
+    ${footnoteEl}
   </svg>`;
 }
 
@@ -680,6 +703,7 @@ export function renderStackedColumnSvg({
   height = 543,
   showAxisCurrency = true,
   showZeroBarTotals = false,
+  footnote = "",
 }) {
   width = safeSvgDim(width, 1048);
   height = safeSvgDim(height, 543);
@@ -702,7 +726,7 @@ export function renderStackedColumnSvg({
   const padLeft = showAxisCurrency ? 82 : 44;
   const padRight = 275;
   const padTop = 36;
-  const padBottom = 56;
+  const padBottom = footnote ? 72 : 56;
   const plotW = Math.max(100, width - padLeft - padRight);
   const plotH = Math.max(80, height - padTop - padBottom);
 
@@ -810,11 +834,16 @@ export function renderStackedColumnSvg({
     legendY += lines.length > 1 ? 35 : 24;
   }
 
+  const stackedFootnoteEl = footnote
+    ? `<text x="${(width / 2).toFixed(1)}" y="${(height - 9).toFixed(1)}" text-anchor="middle" font-family="Roboto, Arial, sans-serif" font-size="11" fill="#64748b">${escapeXml(footnote)}</text>`
+    : "";
+
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" width="${width}" height="${height}">
     <rect width="${width}" height="${height}" fill="#ffffff"/>
     ${gridEls.join("\n    ")}
     ${barEls.join("\n    ")}
     ${legendEls.join("\n    ")}
+    ${stackedFootnoteEl}
   </svg>`;
 }
 
@@ -1132,7 +1161,10 @@ export function renderCashflowLineSvg({
 /**
  * Extracts all standard Management Report chart definitions & renders SVGs from a 2D MgmtRep display grid.
  */
-export function renderMgmtRepChartsFromGrid(mgmtGrid = []) {
+export function renderMgmtRepChartsFromGrid(mgmtGrid = [], options = {}) {
+  const bookingReductionsByWindow = options?.bookingReductionsByWindow || null;
+  const currencySymbol = options?.currencySymbol || "£";
+  const bookings12Footnote = formatBookingReductionsFootnote_(bookingReductionsByWindow?.[12], currencySymbol);
   const cell = (r1, c1) => mgmtGrid[r1 - 1]?.[c1 - 1] ?? "";
   const rowSlice = (r1, cStart1, cEnd1) => {
     const out = [];
@@ -1292,10 +1324,12 @@ export function renderMgmtRepChartsFromGrid(mgmtGrid = []) {
     series: bookingsSeries,
     showAxisCurrency: false,
     showZeroBarTotals: true,
+    footnote: bookings12Footnote,
   });
   const chartBookingsBySource = renderPie3DSvg({
     items: bookingsPieItems,
     labelColor: "#0b5394",
+    footnote: bookings12Footnote,
   });
 
   // 9. Slide 16 & 17: Pipeline additions per month & by source (12m: A2269:N2310)
@@ -1425,7 +1459,9 @@ export function renderMgmtRepChartsFromGrid(mgmtGrid = []) {
  * (including Quarter Snapshot sparklines, 6m/3m/1m Bookings & Pipeline variants, and Retainer/Product line variants)
  * for direct replacement on any client's Google Slides presentation.
  */
-export function buildMgmtRepChartIdMapFromGrid(mgmtGrid = []) {
+export function buildMgmtRepChartIdMapFromGrid(mgmtGrid = [], options = {}) {
+  const bookingReductionsByWindow = options?.bookingReductionsByWindow || null;
+  const currencySymbol = options?.currencySymbol || "£";
   const map = new Map();
   const cell = (r1, c1) => mgmtGrid[r1 - 1]?.[c1 - 1] ?? "";
   const rowSlice = (r1, cStart1, cEnd1) => {
@@ -1435,7 +1471,7 @@ export function buildMgmtRepChartIdMapFromGrid(mgmtGrid = []) {
   };
 
   // 1. Populate all primary charts & month sparklines
-  const mainCharts = renderMgmtRepChartsFromGrid(mgmtGrid);
+  const mainCharts = renderMgmtRepChartsFromGrid(mgmtGrid, options);
   for (const ch of mainCharts) {
     if (Array.isArray(ch.subSparklines) && ch.subSparklines.length > 0) {
       for (const sp of ch.subSparklines) {
@@ -1483,7 +1519,7 @@ export function buildMgmtRepChartIdMapFromGrid(mgmtGrid = []) {
   }
 
   // 3. Helper for Bookings & Pipeline 6m / 3m / 1m sub-tables (rows 2057..2098 & 2363..2404)
-  const buildSourceSubBlockCharts = ({ headerRow1, startRow1, endRow1, labelCol1, monthStartCol1, monthEndCol1, totalCol1 }) => {
+  const buildSourceSubBlockCharts = ({ headerRow1, startRow1, endRow1, labelCol1, monthStartCol1, monthEndCol1, totalCol1, footnote = "" }) => {
     const months = [];
     const monthColIndices = [];
     for (let c = monthStartCol1; c <= monthEndCol1; c++) {
@@ -1505,21 +1541,21 @@ export function buildMgmtRepChartIdMapFromGrid(mgmtGrid = []) {
       if (tot > 0) pieItems.push({ label: name, value: tot, color });
     }
     return {
-      pieSvg: renderPie3DSvg({ items: pieItems, labelColor: "#0b5394" }),
-      colSvg: renderStackedColumnSvg({ categories: months, series, showAxisCurrency: false, showZeroBarTotals: true }),
+      pieSvg: renderPie3DSvg({ items: pieItems, labelColor: "#0b5394", footnote }),
+      colSvg: renderStackedColumnSvg({ categories: months, series, showAxisCurrency: false, showZeroBarTotals: true, footnote }),
     };
   };
 
   // Bookings 6m (A2057:H2098), 3m (J2057:N2098), 1m (P2057:R2098)
-  const b6 = buildSourceSubBlockCharts({ headerRow1: 2057, startRow1: 2058, endRow1: 2098, labelCol1: 1, monthStartCol1: 2, monthEndCol1: 7, totalCol1: 8 });
+  const b6 = buildSourceSubBlockCharts({ headerRow1: 2057, startRow1: 2058, endRow1: 2098, labelCol1: 1, monthStartCol1: 2, monthEndCol1: 7, totalCol1: 8, footnote: formatBookingReductionsFootnote_(bookingReductionsByWindow?.[6], currencySymbol) });
   for (const cid of [1757937705, 1082681895]) map.set(cid, { chartId: cid, id: "bookings_by_source_6m", title: "Bookings by source (6m)", svg: b6.pieSvg });
   for (const cid of [661522736, 488277794]) map.set(cid, { chartId: cid, id: "bookings_per_month_6m", title: "Bookings per month (6m)", svg: b6.colSvg });
 
-  const b3 = buildSourceSubBlockCharts({ headerRow1: 2057, startRow1: 2058, endRow1: 2098, labelCol1: 10, monthStartCol1: 11, monthEndCol1: 13, totalCol1: 14 });
+  const b3 = buildSourceSubBlockCharts({ headerRow1: 2057, startRow1: 2058, endRow1: 2098, labelCol1: 10, monthStartCol1: 11, monthEndCol1: 13, totalCol1: 14, footnote: formatBookingReductionsFootnote_(bookingReductionsByWindow?.[3], currencySymbol) });
   for (const cid of [905909944, 81087259]) map.set(cid, { chartId: cid, id: "bookings_by_source_3m", title: "Bookings by source (3m)", svg: b3.pieSvg });
   for (const cid of [757133711, 1765203311]) map.set(cid, { chartId: cid, id: "bookings_per_month_3m", title: "Bookings per month (3m)", svg: b3.colSvg });
 
-  const b1 = buildSourceSubBlockCharts({ headerRow1: 2057, startRow1: 2058, endRow1: 2098, labelCol1: 16, monthStartCol1: 17, monthEndCol1: 17, totalCol1: 18 });
+  const b1 = buildSourceSubBlockCharts({ headerRow1: 2057, startRow1: 2058, endRow1: 2098, labelCol1: 16, monthStartCol1: 17, monthEndCol1: 17, totalCol1: 18, footnote: formatBookingReductionsFootnote_(bookingReductionsByWindow?.[1], currencySymbol) });
   for (const cid of [1102489229, 1041696950]) map.set(cid, { chartId: cid, id: "bookings_by_source_1m", title: "Bookings by source (1m)", svg: b1.pieSvg });
   for (const cid of [1748368202, 1954004281]) map.set(cid, { chartId: cid, id: "bookings_per_month_1m", title: "Bookings per month (1m)", svg: b1.colSvg });
 

@@ -22,6 +22,9 @@ import { flushImmediateAndScheduleBackgroundClientRecomputes, resolveSupabaseShe
 import { resolveAuthoritativeJobAnchor } from "../../../services/relationalJobsService.js";
 import { deleteJobDirect, deleteVariableRetainerSeriesDirect } from "../../../services/relationalWorkspaceService.js";
 import { reopenUnassignedAlertsInMemory } from "../../../services/alertState.js";
+import { captureJobBookingSnapshot, reconcileJobBookingOnDelete } from "../../../services/bookingAdjustmentsService.js";
+import { getSupabaseAdmin } from "../../../services/supabaseClient.js";
+import { loadTenantKeyInfo } from "../../../services/tenantKeyInfoService.js";
 
 function normalizeNameKey(val) {
   return String(val ?? "").trim().toLowerCase();
@@ -63,6 +66,7 @@ export default async function handler(req, res) {
     isVariableRetainerSeries,
     seriesName,
     crmOverride = false,
+    bookingOptions = null,
   } = req.body || {};
 
   const parsedRow = parseInt(rowNumber, 10);
@@ -101,6 +105,14 @@ export default async function handler(req, res) {
     if (!liveGate.allowed) return;
 
     const expectedTabCanonical = requestedTab === "confirmed" ? "Confirmed" : "Pipeline";
+    const delSb = getSupabaseAdmin();
+    const delTki = auth?.clientId && expectedTabCanonical === "Confirmed"
+      ? await loadTenantKeyInfo(auth.clientId, { supabase: delSb }).catch(() => ({}))
+      : {};
+    const beforeDelBookingSnap =
+      delSb && auth?.clientId && expectedTabCanonical === "Confirmed" && jobUuid
+        ? await captureJobBookingSnapshot(delSb, auth.clientId, jobUuid, { tenantKeyInfo: delTki || {} }).catch(() => null)
+        : null;
     if (!Boolean(isVariableRetainerSeries)) {
       const directDel = await deleteJobDirect({
         clientSheetId,
@@ -128,6 +140,17 @@ export default async function handler(req, res) {
       }
       if (directDel?.handled) {
         directHandled = true;
+        if (beforeDelBookingSnap && delSb && auth?.clientId) {
+          await reconcileJobBookingOnDelete({
+            supabase: delSb,
+            sbCtx: { clientId: auth.clientId, clientName: verifiedClientName, clientSheetId, masterSheetId: directDel.masterSheetId || "" },
+            beforeSnapshot: beforeDelBookingSnap,
+            tenantKeyInfo: delTki || {},
+            sessionUser,
+            sourceOrigin: "portal",
+            bookingOptions,
+          }).catch(() => {});
+        }
         const delCacheKey = `deleted_job_rows:${clientSheetId}:${expectedTabCanonical.toLowerCase()}`;
         const prevDel = memoryCache.get(delCacheKey) || [];
         const newSigs = (directDel.rowsToClear || []).map(
@@ -201,6 +224,17 @@ export default async function handler(req, res) {
           }
           if (directVarDel.notFound) {
             return res.status(404).json({ success: false, error: "Variable retainer job not found." });
+          }
+          if (beforeDelBookingSnap && delSb && auth?.clientId) {
+            await reconcileJobBookingOnDelete({
+              supabase: delSb,
+              sbCtx: { clientId: auth.clientId, clientName: verifiedClientName, clientSheetId, masterSheetId: directVarDel.masterSheetId || "" },
+              beforeSnapshot: beforeDelBookingSnap,
+              tenantKeyInfo: delTki || {},
+              sessionUser,
+              sourceOrigin: "portal",
+              bookingOptions,
+            }).catch(() => {});
           }
           const delCacheKey = `deleted_job_rows:${clientSheetId}:${expectedTabCanonical.toLowerCase()}`;
           const prevDel = memoryCache.get(delCacheKey) || [];

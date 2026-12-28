@@ -85,34 +85,34 @@ export function WeeklyKpiStrip({
   return (
     <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: "10px", width: "100%", maxWidth: "100%", minWidth: 0, boxSizing: "border-box" }}>
       <div className="portal-kpi-card" style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "10px", padding: "10px 14px", minWidth: 0 }}>
-        <div style={{ fontSize: "12px", fontWeight: 700, color: "#475569" }}>Opening balance</div>
+        <div style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 700, color: "#475569" }}>Opening balance</div>
         <div className="portal-kpi-value" style={{ fontSize: "1.25rem", fontWeight: 800, color: (summary.openingBalance || 0) < 0 ? "#dc2626" : "#0047AB", fontVariantNumeric: "tabular-nums" }}>
           {fmt(summary.openingBalance || 0)}
         </div>
-        <div style={{ fontSize: "11.5px", color: "#64748b" }}>From {formatPulseDateDmy(weeklyData?.todayYmd)}</div>
+        <div style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#64748b" }}>From {formatPulseDateDmy(weeklyData?.todayYmd)}</div>
       </div>
       <div className="portal-kpi-card" style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "10px", padding: "10px 14px", minWidth: 0 }}>
-        <div style={{ fontSize: "12px", fontWeight: 700, color: "#475569" }}>13-week net movement</div>
+        <div style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 700, color: "#475569" }}>13-week net movement</div>
         <div className="portal-kpi-value" style={{ fontSize: "1.25rem", fontWeight: 800, color: (summary.net13WeekMovement || 0) < 0 ? "#dc2626" : "#15803d", fontVariantNumeric: "tabular-nums" }}>
           {fmtSigned(summary.net13WeekMovement || 0)}
         </div>
-        <div style={{ fontSize: "11.5px", color: "#64748b" }}>91-day rolling window</div>
+        <div style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#64748b" }}>91-day rolling window</div>
       </div>
       <div className="portal-kpi-card" style={{ background: "#ffffff", border: `1px solid ${isLowNegative ? "#fecaca" : isLowReserveBreach ? "#bae6fd" : "#e2e8f0"}`, borderRadius: "10px", padding: "10px 14px", minWidth: 0 }}>
-        <div style={{ fontSize: "12px", fontWeight: 700, color: "#475569" }}>Lowest intra-week balance</div>
+        <div style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 700, color: "#475569" }}>Lowest intra-week balance</div>
         <div className="portal-kpi-value" style={{ fontSize: "1.25rem", fontWeight: 800, color: isLowNegative ? "#dc2626" : isLowReserveBreach ? "#0369a1" : "#0f172a", fontVariantNumeric: "tabular-nums" }}>
           {fmt(summary.lowestDailyBalance || 0)}
         </div>
-        <div style={{ fontSize: "11.5px", color: (summary.lowestDailyBalance || 0) < 0 ? "#b91c1c" : "#64748b" }}>
+        <div style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: (summary.lowestDailyBalance || 0) < 0 ? "#b91c1c" : "#64748b" }}>
           On {formatPulseDateDmy(summary.lowestDailyDate)}
         </div>
       </div>
       <div className="portal-kpi-card" style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "10px", padding: "10px 14px", minWidth: 0 }}>
-        <div style={{ fontSize: "12px", fontWeight: 700, color: "#475569" }}>Week 13 closing balance</div>
+        <div style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 700, color: "#475569" }}>Week 13 closing balance</div>
         <div className="portal-kpi-value" style={{ fontSize: "1.25rem", fontWeight: 800, color: (summary.endOf13WeekBalance || 0) < 0 ? "#dc2626" : "#15803d", fontVariantNumeric: "tabular-nums" }}>
           {fmt(summary.endOf13WeekBalance || 0)}
         </div>
-        <div style={{ fontSize: "11.5px", color: "#64748b" }}>
+        <div style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#64748b" }}>
           {summary.learnedOverheadDayCount > 0
             ? `${summary.learnedOverheadDayCount} learned debit day(s)`
             : "Estimated weekly spread"}
@@ -405,7 +405,7 @@ export default function WeeklyCashflowView({
 
   if (error && !weeklyData) {
     return (
-      <div style={{ padding: "16px", background: "#fef2f2", border: "1px solid #fecaca", borderRadius: "8px", color: "#991b1b", fontSize: "13px", display: "flex", justifyContent: "space-between", alignItems: "center", gap: "12px" }}>
+      <div style={{ padding: "16px", background: "#fef2f2", border: "1px solid #fecaca", borderRadius: "8px", color: "#991b1b", fontSize: "var(--pma-text-base, 13px)", display: "flex", justifyContent: "space-between", alignItems: "center", gap: "12px" }}>
         <span>{error}</span>
         {onRetry && (
           <button
@@ -422,7 +422,7 @@ export default function WeeklyCashflowView({
 
   if (weeks.length === 0) {
     return (
-      <div style={{ padding: "32px", textAlign: "center", background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "10px", color: "#64748b", fontSize: "13px" }}>
+      <div style={{ padding: "32px", textAlign: "center", background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "10px", color: "#64748b", fontSize: "var(--pma-text-base, 13px)" }}>
         No weekly cashflow data available yet for this workspace.
       </div>
     );
@@ -515,7 +515,7 @@ export default function WeeklyCashflowView({
       {/* 13-week Balance & Trough Chart */}
       <div style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "10px", padding: isMobileChart ? "12px 10px" : "14px 18px", width: "100%", maxWidth: "100%", minWidth: 0, boxSizing: "border-box" }}>
         <div style={{ display: "flex", justifyContent: "flex-end", alignItems: "center", marginBottom: "6px", flexWrap: "wrap", gap: "8px" }}>
-          <div style={{ display: "flex", alignItems: "center", gap: "14px", fontSize: "11.5px", color: "#475569", flexWrap: "wrap" }}>
+          <div style={{ display: "flex", alignItems: "center", gap: "14px", fontSize: "var(--pma-text-xs, 11.5px)", color: "#475569", flexWrap: "wrap" }}>
             <span>
               <span style={{ display: "inline-block", width: "12px", height: "3px", background: activeCurveColor, marginRight: "5px", verticalAlign: "middle", borderRadius: "2px" }} />
               {curveLegendLabel}
@@ -541,7 +541,7 @@ export default function WeeklyCashflowView({
                       color: "#ffffff",
                       padding: "6px 10px",
                       borderRadius: "6px",
-                      fontSize: "11px",
+                      fontSize: "var(--pma-text-xs, 11px)",
                       boxShadow: "0 4px 12px rgba(15, 23, 42, 0.22)",
                       maxWidth: "calc(100vw - 32px)",
                       whiteSpace: isMobileChart ? "normal" : "nowrap",
@@ -741,7 +741,7 @@ export default function WeeklyCashflowView({
                   color: "#ffffff",
                   padding: "6px 10px",
                   borderRadius: "6px",
-                  fontSize: "11px",
+                  fontSize: "var(--pma-text-xs, 11px)",
                   pointerEvents: "none",
                   boxShadow: "0 4px 12px rgba(15, 23, 42, 0.22)",
                   border: "1px solid rgba(255, 255, 255, 0.12)",
@@ -848,7 +848,7 @@ export default function WeeklyCashflowView({
       {/* 13-week Cashflow Table */}
       <div style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "10px", overflow: "hidden", width: "100%", maxWidth: "100%", minWidth: 0, boxSizing: "border-box" }}>
         <div className="weekly-cf-desktop-table" style={{ overflowX: "auto" }}>
-          <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12.5px" }}>
+          <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "var(--pma-text-sm, 12.5px)" }}>
             <thead>
               <tr style={{ background: "#0047AB", color: "#ffffff" }}>
                 <th style={{ padding: "10px 12px", textAlign: "left" }}>Week</th>
@@ -878,7 +878,7 @@ export default function WeeklyCashflowView({
                       <td style={{ padding: "9px 12px", fontWeight: 600, color: "#0f172a", whiteSpace: "nowrap" }}>
                         {isOpen ? "▾ " : "▸ "}{formatPulseDateDmy(w.startYmd)} – {formatPulseDateDmy(w.endYmd)}
                         {w.items?.length > 0 && (
-                          <span style={{ marginLeft: "6px", fontSize: "10.5px", color: "#64748b", fontWeight: 500 }}>
+                          <span style={{ marginLeft: "6px", fontSize: "var(--pma-text-2xs, 10.5px)", color: "#64748b", fontWeight: 500 }}>
                             ({w.items.length})
                           </span>
                         )}
@@ -963,7 +963,7 @@ export default function WeeklyCashflowView({
                         marginLeft: "8px",
                         padding: "1px 6px",
                         borderRadius: "9999px",
-                        fontSize: "10.5px",
+                        fontSize: "var(--pma-text-2xs, 10.5px)",
                         fontWeight: 700,
                         lineHeight: "1.4",
                         verticalAlign: "middle",
@@ -985,11 +985,11 @@ export default function WeeklyCashflowView({
                         <tr style={{ background: "#f8fafc", borderBottom: "1px solid #e2e8f0" }}>
                           <td colSpan={8} style={{ padding: "10px 20px" }}>
                             {breakdown.rows.length === 0 ? (
-                              <div style={{ fontSize: "12px", color: "#64748b" }}>No dated movements scheduled in this week.</div>
+                              <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748b" }}>No dated movements scheduled in this week.</div>
                             ) : (
-                              <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12px" }}>
+                              <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "var(--pma-text-xs, 12px)" }}>
                                 <thead>
-                                  <tr style={{ color: "#475569", borderBottom: "1px solid #cbd5e1", fontSize: "11px", fontWeight: 700 }}>
+                                  <tr style={{ color: "#475569", borderBottom: "1px solid #cbd5e1", fontSize: "var(--pma-text-xs, 11px)", fontWeight: 700 }}>
                                     <th style={{ padding: "4px 8px 6px 10px", textAlign: "left", whiteSpace: "nowrap", width: "96px" }}>Date</th>
                                     <th style={{ padding: "4px 8px 6px", textAlign: "left" }}>Transaction</th>
                                     <th style={{ padding: "4px 10px 6px", textAlign: "right", whiteSpace: "nowrap", width: "110px" }}>Amount</th>
@@ -1167,7 +1167,7 @@ export default function WeeklyCashflowView({
 
         {/* Mobile portrait zero-scroll 4-column table (<= 640px) */}
         <div className="weekly-cf-mobile-table">
-          <table style={{ width: "100%", tableLayout: "fixed", borderCollapse: "collapse", fontSize: "11px" }}>
+          <table style={{ width: "100%", tableLayout: "fixed", borderCollapse: "collapse", fontSize: "var(--pma-text-xs, 11px)" }}>
             <colgroup>
               <col style={{ width: "28%" }} />
               <col style={{ width: "24%" }} />
@@ -1200,10 +1200,10 @@ export default function WeeklyCashflowView({
                       }}
                     >
                       <td style={{ padding: "8px 4px 8px 8px", verticalAlign: "top" }}>
-                        <div style={{ fontSize: "11px", fontWeight: 700, color: "#0f172a", lineHeight: 1.25, whiteSpace: "nowrap" }}>
+                        <div style={{ fontSize: "var(--pma-text-xs, 11px)", fontWeight: 700, color: "#0f172a", lineHeight: 1.25, whiteSpace: "nowrap" }}>
                           {isOpen ? "▾ " : "▸ "}{formatPulseDateDmy(w.startYmd)}
                         </div>
-                        <div style={{ fontSize: "10px", color: "#64748b", paddingLeft: "10px", lineHeight: 1.25, whiteSpace: "nowrap" }}>
+                        <div style={{ fontSize: "var(--pma-text-2xs, 10px)", color: "#64748b", paddingLeft: "10px", lineHeight: 1.25, whiteSpace: "nowrap" }}>
                           to {formatPulseDateDmy(w.endYmd).replace(/-\d{2}$/, "")}
                           {w.items?.length > 0 ? ` (${w.items.length})` : ""}
                         </div>
@@ -1212,7 +1212,7 @@ export default function WeeklyCashflowView({
                         <div
                           onClick={Math.abs(Number(w.inflows) || 0) >= 0.01 ? (e) => openSummaryPopover(e, "inflows", w) : undefined}
                           style={{
-                            fontSize: "11px",
+                            fontSize: "var(--pma-text-xs, 11px)",
                             fontWeight: 600,
                             color: w.inflows > 0 ? "#15803d" : "#94a3b8",
                             lineHeight: 1.25,
@@ -1225,7 +1225,7 @@ export default function WeeklyCashflowView({
                         <div
                           onClick={Math.abs(combinedOut) >= 0.01 ? (e) => openSummaryPopover(e, "outflows", w) : undefined}
                           style={{
-                            fontSize: "10.5px",
+                            fontSize: "var(--pma-text-2xs, 10.5px)",
                             color: combinedOut < 0 ? "#b91c1c" : "#94a3b8",
                             lineHeight: 1.25,
                             whiteSpace: "nowrap",
@@ -1237,7 +1237,7 @@ export default function WeeklyCashflowView({
                         {hasAdj && (
                           <div
                             onClick={(e) => openSummaryPopover(e, "adjustments", w)}
-                            style={{ fontSize: "10px", color: "#475569", lineHeight: 1.25, whiteSpace: "nowrap", ...weeklyPopoverTriggerStyle }}
+                            style={{ fontSize: "var(--pma-text-2xs, 10px)", color: "#475569", lineHeight: 1.25, whiteSpace: "nowrap", ...weeklyPopoverTriggerStyle }}
                           >
                             Adj {fmtSigned(w.adjustmentsNet)}
                           </div>
@@ -1246,13 +1246,13 @@ export default function WeeklyCashflowView({
                       <td style={{ padding: "8px 5px", textAlign: "right", verticalAlign: "top", fontVariantNumeric: "tabular-nums" }}>
                         <div
                           onClick={(e) => openSummaryPopover(e, "closing", w)}
-                          style={{ fontSize: "11px", fontWeight: 700, color: w.closingBalance < 0 ? "#dc2626" : "#0047AB", lineHeight: 1.25, whiteSpace: "nowrap", ...weeklyPopoverTriggerStyle }}
+                          style={{ fontSize: "var(--pma-text-xs, 11px)", fontWeight: 700, color: w.closingBalance < 0 ? "#dc2626" : "#0047AB", lineHeight: 1.25, whiteSpace: "nowrap", ...weeklyPopoverTriggerStyle }}
                         >
                           {fmt(w.closingBalance)}
                         </div>
                         <div
                           onClick={(e) => openSummaryPopover(e, "opening", w)}
-                          style={{ fontSize: "10px", color: "#64748b", lineHeight: 1.25, whiteSpace: "nowrap", ...weeklyPopoverTriggerStyle }}
+                          style={{ fontSize: "var(--pma-text-2xs, 10px)", color: "#64748b", lineHeight: 1.25, whiteSpace: "nowrap", ...weeklyPopoverTriggerStyle }}
                         >
                           Op {fmtShort(w.openingBalance)}
                         </div>
@@ -1260,12 +1260,12 @@ export default function WeeklyCashflowView({
                       <td style={{ padding: "8px 8px 8px 4px", textAlign: "right", verticalAlign: "top", fontVariantNumeric: "tabular-nums" }}>
                         <div
                           onClick={(e) => openSummaryPopover(e, "low", w)}
-                          style={{ fontSize: "11px", fontWeight: lowBreach ? 700 : 500, color: w.lowestDailyBalance < 0 ? "#dc2626" : lowBreach ? "#0369a1" : "#475569", lineHeight: 1.25, whiteSpace: "nowrap", ...weeklyPopoverTriggerStyle }}
+                          style={{ fontSize: "var(--pma-text-xs, 11px)", fontWeight: lowBreach ? 700 : 500, color: w.lowestDailyBalance < 0 ? "#dc2626" : lowBreach ? "#0369a1" : "#475569", lineHeight: 1.25, whiteSpace: "nowrap", ...weeklyPopoverTriggerStyle }}
                         >
                           {fmt(w.lowestDailyBalance)}
                         </div>
                         {hasDip && w.lowestDailyDate && (
-                          <div style={{ fontSize: "10px", color: "#64748b", lineHeight: 1.25, whiteSpace: "nowrap" }}>
+                          <div style={{ fontSize: "var(--pma-text-2xs, 10px)", color: "#64748b", lineHeight: 1.25, whiteSpace: "nowrap" }}>
                             {formatPulseDateDmy(w.lowestDailyDate).replace(/-\d{2}$/, "")}
                           </div>
                         )}
@@ -1278,7 +1278,7 @@ export default function WeeklyCashflowView({
                         marginLeft: "4px",
                         padding: "0px 5px",
                         borderRadius: "9999px",
-                        fontSize: "9.5px",
+                        fontSize: "var(--pma-text-2xs, 9.5px)",
                         fontWeight: 700,
                         lineHeight: "1.45",
                         verticalAlign: "middle",
@@ -1309,7 +1309,7 @@ export default function WeeklyCashflowView({
                                 background: "#ffffff",
                                 border: "1px solid #e2e8f0",
                                 borderRadius: "6px",
-                                fontSize: "11px",
+                                fontSize: "var(--pma-text-xs, 11px)",
                               }}
                             >
                               <div style={{ display: "flex", justifyContent: "space-between", gap: "4px", minWidth: 0 }}>
@@ -1392,16 +1392,16 @@ export default function WeeklyCashflowView({
                             </div>
 
                             {breakdown.rows.length === 0 ? (
-                              <div style={{ fontSize: "11px", color: "#64748b" }}>No dated movements scheduled in this week.</div>
+                              <div style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b" }}>No dated movements scheduled in this week.</div>
                             ) : (
-                              <table style={{ width: "100%", tableLayout: "fixed", borderCollapse: "collapse", fontSize: "10.5px" }}>
+                              <table style={{ width: "100%", tableLayout: "fixed", borderCollapse: "collapse", fontSize: "var(--pma-text-2xs, 10.5px)" }}>
                                 <colgroup>
                                   <col style={{ width: "52%" }} />
                                   <col style={{ width: "24%" }} />
                                   <col style={{ width: "24%" }} />
                                 </colgroup>
                                 <thead>
-                                  <tr style={{ color: "#475569", borderBottom: "1px solid #cbd5e1", fontSize: "10px", fontWeight: 700 }}>
+                                  <tr style={{ color: "#475569", borderBottom: "1px solid #cbd5e1", fontSize: "var(--pma-text-2xs, 10px)", fontWeight: 700 }}>
                                     <th style={{ padding: "4px 4px 5px 6px", textAlign: "left" }}>Transaction</th>
                                     <th style={{ padding: "4px 4px 5px", textAlign: "right" }}>Amount</th>
                                     <th style={{ padding: "4px 6px 5px 2px", textAlign: "right" }}>Balance</th>
@@ -1426,7 +1426,7 @@ export default function WeeklyCashflowView({
                                         Opening balance
                                         {breakdown.openingIsBelowZero && <span style={redPill}>Below zero</span>}
                                       </div>
-                                      <div style={{ fontSize: "9.5px", fontWeight: 400, color: "#64748b" }}>{formatPulseDateDmy(w.startYmd)}</div>
+                                      <div style={{ fontSize: "var(--pma-text-2xs, 9.5px)", fontWeight: 400, color: "#64748b" }}>{formatPulseDateDmy(w.startYmd)}</div>
                                     </td>
                                     <td style={{ padding: "5px 4px", textAlign: "right", color: "#94a3b8", verticalAlign: "top" }}>—</td>
                                     <td
@@ -1480,7 +1480,7 @@ export default function WeeklyCashflowView({
                                             {renderItemTransactionLabel(it, w)}
                                             {badge}
                                           </div>
-                                          <div style={{ fontSize: "9.5px", color: "#64748b", marginTop: "1px" }}>
+                                          <div style={{ fontSize: "var(--pma-text-2xs, 9.5px)", color: "#64748b", marginTop: "1px" }}>
                                             {formatPulseDateDmy(it.dateYmd)}
                                             {it.subLabel && !hideDupCustomerSub ? ` · ${it.subLabel}` : ""}
                                           </div>
@@ -1528,7 +1528,7 @@ export default function WeeklyCashflowView({
                                       }}
                                     >
                                       <div>Closing balance</div>
-                                      <div style={{ fontSize: "9.5px", fontWeight: 400, color: "#64748b" }}>{formatPulseDateDmy(w.endYmd)}</div>
+                                      <div style={{ fontSize: "var(--pma-text-2xs, 9.5px)", fontWeight: 400, color: "#64748b" }}>{formatPulseDateDmy(w.endYmd)}</div>
                                     </td>
                                     <td
                                       onClick={(e) => openSummaryPopover(e, "net", w)}
@@ -1600,7 +1600,7 @@ export default function WeeklyCashflowView({
                   border: "none",
                   background: "#0047AB",
                   color: "#ffffff",
-                  fontSize: "12px",
+                  fontSize: "var(--pma-text-sm, 12px)",
                   fontWeight: 600,
                   cursor: "pointer",
                 }}

@@ -572,12 +572,12 @@ const CashRoleExtensions = forwardRef(function CashRoleExtensions(
               boxShadow: "0 18px 40px rgba(15, 23, 42, 0.22)",
             }}
           >
-            <h3 style={{ margin: "0 0 12px", fontSize: "16px", fontWeight: 700, color: "#0f172a" }}>
+            <h3 style={{ margin: "0 0 12px", fontSize: "var(--pma-text-lg, 16px)", fontWeight: 700, color: "#0f172a" }}>
               Minimum cash reserve target
             </h3>
             <form onSubmit={handleSaveReserveSettings} style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
               <div>
-                <label style={{ display: "block", fontSize: "12px", fontWeight: 700, color: "#334155", marginBottom: "4px" }}>
+                <label style={{ display: "block", fontSize: "var(--pma-text-sm, 12px)", fontWeight: 700, color: "#334155", marginBottom: "4px" }}>
                   Reserve rule
                 </label>
                 <select
@@ -586,7 +586,7 @@ const CashRoleExtensions = forwardRef(function CashRoleExtensions(
                   style={{
                     width: "100%",
                     padding: "7px 10px",
-                    fontSize: "13px",
+                    fontSize: "var(--pma-text-input, 13px)",
                     borderRadius: "6px",
                     border: "1px solid #cbd5e1",
                     background: "#ffffff",
@@ -599,7 +599,7 @@ const CashRoleExtensions = forwardRef(function CashRoleExtensions(
               </div>
               {reserveModeDraft !== "none" && (
                 <div>
-                  <label style={{ display: "block", fontSize: "12px", fontWeight: 700, color: "#334155", marginBottom: "4px" }}>
+                  <label style={{ display: "block", fontSize: "var(--pma-text-sm, 12px)", fontWeight: 700, color: "#334155", marginBottom: "4px" }}>
                     {reserveModeDraft === "fixed" ? `Minimum buffer (${currencySymbol})` : "Multiple of monthly outgoings (months)"}
                   </label>
                   <input
@@ -613,7 +613,7 @@ const CashRoleExtensions = forwardRef(function CashRoleExtensions(
                       width: "100%",
                       boxSizing: "border-box",
                       padding: "7px 10px",
-                      fontSize: "13px",
+                      fontSize: "var(--pma-text-input, 13px)",
                       borderRadius: "6px",
                       border: "1px solid #cbd5e1",
                     }}
@@ -621,7 +621,7 @@ const CashRoleExtensions = forwardRef(function CashRoleExtensions(
                 </div>
               )}
               {reserveError && (
-                <div style={{ padding: "8px 10px", borderRadius: "6px", background: "#fef2f2", border: "1px solid #fecaca", color: "#b91c1c", fontSize: "12px" }}>
+                <div style={{ padding: "8px 10px", borderRadius: "6px", background: "#fef2f2", border: "1px solid #fecaca", color: "#b91c1c", fontSize: "var(--pma-text-sm, 12px)" }}>
                   {reserveError}
                 </div>
               )}
@@ -636,7 +636,7 @@ const CashRoleExtensions = forwardRef(function CashRoleExtensions(
                     border: "1px solid #cbd5e1",
                     background: "#f8fafc",
                     color: "#334155",
-                    fontSize: "12.5px",
+                    fontSize: "var(--pma-text-sm, 12.5px)",
                     fontWeight: 600,
                     cursor: "pointer",
                   }}
@@ -652,7 +652,7 @@ const CashRoleExtensions = forwardRef(function CashRoleExtensions(
                     border: "none",
                     background: reserveSaving ? "#94a3b8" : "#0047AB",
                     color: "#ffffff",
-                    fontSize: "12.5px",
+                    fontSize: "var(--pma-text-sm, 12.5px)",
                     fontWeight: 600,
                     cursor: "pointer",
                   }}

@@ -40,7 +40,7 @@ export function ExpensesPowerToolbarButtons({
           color: "#1e293b",
           padding: "5px 11px",
           borderRadius: "6px",
-          fontSize: "12.5px",
+          fontSize: "var(--pma-text-sm, 12.5px)",
           fontWeight: 600,
           cursor: isSaving ? "not-allowed" : "pointer",
           whiteSpace: "nowrap",
@@ -61,7 +61,7 @@ export function ExpensesPowerToolbarButtons({
           color: "#1e293b",
           padding: "5px 11px",
           borderRadius: "6px",
-          fontSize: "12.5px",
+          fontSize: "var(--pma-text-sm, 12.5px)",
           fontWeight: 600,
           cursor: isSaving ? "not-allowed" : "pointer",
           whiteSpace: "nowrap",
@@ -223,10 +223,10 @@ export function ExpensesEmptyFyQuickBanner({
       }}
     >
       <div style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
-        <span style={{ fontSize: "13px", fontWeight: 700 }}>
+        <span style={{ fontSize: "var(--pma-text-base, 13px)", fontWeight: 700 }}>
           {currentFy.label} has no expenses entered yet.
         </span>
-        <span style={{ fontSize: "12px", color: "#3b82f6" }}>
+        <span style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#3b82f6" }}>
           Populate a starting point (amounts only, notes are not copied):
         </span>
       </div>
@@ -243,7 +243,7 @@ export function ExpensesEmptyFyQuickBanner({
               color: "#1e40af",
               border: "1px solid #93c5fd",
               borderRadius: "6px",
-              fontSize: "12px",
+              fontSize: "var(--pma-text-sm, 12px)",
               fontWeight: 600,
               cursor: togglingVisKey ? "wait" : "pointer",
             }}
@@ -298,7 +298,7 @@ export function ExpensesEmptyFyQuickBanner({
               color: "#ffffff",
               border: "none",
               borderRadius: "6px",
-              fontSize: "12px",
+              fontSize: "var(--pma-text-sm, 12px)",
               fontWeight: 600,
               cursor: saving ? "wait" : "pointer",
             }}
@@ -350,7 +350,7 @@ export function ExpensesEmptyFyQuickBanner({
               color: "#1e40af",
               border: "1px solid #93c5fd",
               borderRadius: "6px",
-              fontSize: "12px",
+              fontSize: "var(--pma-text-sm, 12px)",
               fontWeight: 600,
               cursor: saving ? "wait" : "pointer",
             }}
@@ -385,7 +385,7 @@ export function ExpensesEmptyFyQuickBanner({
               color: "#1e40af",
               border: "1px solid #93c5fd",
               borderRadius: "6px",
-              fontSize: "12px",
+              fontSize: "var(--pma-text-sm, 12px)",
               fontWeight: 600,
               cursor: saving ? "wait" : "pointer",
             }}
@@ -404,7 +404,7 @@ export function ExpensesEmptyFyQuickBanner({
             color: "#1e40af",
             border: "1px solid #93c5fd",
             borderRadius: "6px",
-            fontSize: "12px",
+            fontSize: "var(--pma-text-sm, 12px)",
             fontWeight: 600,
             cursor: "pointer",
           }}
@@ -420,7 +420,7 @@ export function ExpensesEmptyFyQuickBanner({
             background: "none",
             border: "none",
             color: "#64748b",
-            fontSize: "12px",
+            fontSize: "var(--pma-text-sm, 12px)",
             fontWeight: 600,
             cursor: "pointer",
           }}
@@ -676,11 +676,11 @@ export function CopyExpensesModal({
         }}
       >
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: "14px" }}>
-          <h3 style={{ margin: 0, fontSize: "17px", fontWeight: 700, color: "#1e293b" }}>Copy expenses</h3>
+          <h3 style={{ margin: 0, fontSize: "var(--pma-text-xl, 17px)", fontWeight: 700, color: "#1e293b" }}>Copy expenses</h3>
           <button
             type="button"
             onClick={() => onClose?.()}
-            style={{ background: "none", border: "none", color: "#64748b", cursor: "pointer", fontSize: "18px", lineHeight: 1 }}
+            style={{ background: "none", border: "none", color: "#64748b", cursor: "pointer", fontSize: "var(--pma-text-xl, 18px)", lineHeight: 1 }}
             aria-label="Close"
           >
             ×
@@ -689,7 +689,7 @@ export function CopyExpensesModal({
 
         {/* 1. Source selection */}
         <div style={{ marginBottom: "16px" }}>
-          <label style={{ display: "block", fontSize: "12px", fontWeight: 700, color: "#334155", marginBottom: "6px" }}>
+          <label style={{ display: "block", fontSize: "var(--pma-text-sm, 12px)", fontWeight: 700, color: "#334155", marginBottom: "6px" }}>
             Copy from
           </label>
           <div style={{ display: "inline-flex", background: "#e2e8f0", padding: "3px", borderRadius: "6px", gap: "3px", marginBottom: "10px" }}>
@@ -715,7 +715,7 @@ export function CopyExpensesModal({
                   padding: "5px 12px",
                   borderRadius: "4px",
                   border: "none",
-                  fontSize: "12px",
+                  fontSize: "var(--pma-text-sm, 12px)",
                   fontWeight: copyState.sourceMode === opt.id ? 700 : 500,
                   background: copyState.sourceMode === opt.id ? "#ffffff" : "transparent",
                   color: copyState.sourceMode === opt.id ? "#0047AB" : "#475569",
@@ -742,7 +742,7 @@ export function CopyExpensesModal({
               style={{
                 width: "100%",
                 padding: "8px 10px",
-                fontSize: "13px",
+                fontSize: "var(--pma-text-input, 13px)",
                 borderRadius: "6px",
                 border: "1px solid #cbd5e1",
                 background: "#ffffff",
@@ -778,7 +778,7 @@ export function CopyExpensesModal({
                 style={{
                   width: "100%",
                   padding: "8px 10px",
-                  fontSize: "13px",
+                  fontSize: "var(--pma-text-input, 13px)",
                   borderRadius: "6px",
                   border: "1px solid #cbd5e1",
                   background: "#ffffff",
@@ -792,7 +792,7 @@ export function CopyExpensesModal({
                   </option>
                 ))}
               </select>
-              <p style={{ margin: "6px 0 0", fontSize: "11.5px", color: "#64748b" }}>
+              <p style={{ margin: "6px 0 0", fontSize: "var(--pma-text-xs, 11.5px)", color: "#64748b" }}>
                 Copies month 1 to month 1, month 2 to month 2, and so on across the selected target months.
               </p>
             </div>
@@ -801,12 +801,12 @@ export function CopyExpensesModal({
           {copyState.sourceMode === "budget" && (
             <div style={{ padding: "10px 12px", borderRadius: "6px", background: "#f8fafc", border: "1px solid #e2e8f0" }}>
               {budgetLoading ? (
-                <div style={{ display: "flex", alignItems: "center", gap: "8px", fontSize: "12.5px", color: "#475569" }}>
+                <div style={{ display: "flex", alignItems: "center", gap: "8px", fontSize: "var(--pma-text-sm, 12.5px)", color: "#475569" }}>
                   <Spinner size={14} color="#0047AB" />
                   <span>Loading budget expense figures...</span>
                 </div>
               ) : budgetError ? (
-                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px", fontSize: "12.5px", color: "#b91c1c" }}>
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px", fontSize: "var(--pma-text-sm, 12.5px)", color: "#b91c1c" }}>
                   <span>{budgetError}</span>
                   <button
                     type="button"
@@ -816,7 +816,7 @@ export function CopyExpensesModal({
                       background: "#ffffff",
                       border: "1px solid #fca5a5",
                       borderRadius: "4px",
-                      fontSize: "11.5px",
+                      fontSize: "var(--pma-text-xs, 11.5px)",
                       cursor: "pointer",
                       color: "#b91c1c",
                     }}
@@ -825,9 +825,9 @@ export function CopyExpensesModal({
                   </button>
                 </div>
               ) : !budgetExpensesData?.hasBudget ? (
-                <div style={{ fontSize: "12.5px", color: "#64748b" }}>No budget expense figures found for this client.</div>
+                <div style={{ fontSize: "var(--pma-text-sm, 12.5px)", color: "#64748b" }}>No budget expense figures found for this client.</div>
               ) : (
-                <div style={{ fontSize: "12.5px", color: "#334155" }}>
+                <div style={{ fontSize: "var(--pma-text-sm, 12.5px)", color: "#334155" }}>
                   <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px", flexWrap: "wrap" }}>
                     <span>
                       <strong>{copyModalPlan?.matchedCategoryCount || 0}</strong> of{" "}
@@ -837,7 +837,7 @@ export function CopyExpensesModal({
                       <button
                         type="button"
                         onClick={() => setCopyState((prev) => ({ ...prev, showUnmatchedDetails: !prev.showUnmatchedDetails }))}
-                        style={{ background: "none", border: "none", color: "#0047AB", fontSize: "12px", fontWeight: 600, cursor: "pointer", padding: 0 }}
+                        style={{ background: "none", border: "none", color: "#0047AB", fontSize: "var(--pma-text-sm, 12px)", fontWeight: 600, cursor: "pointer", padding: 0 }}
                       >
                         {copyState.showUnmatchedDetails ? "Hide details" : "View unmatched"}
                       </button>
@@ -860,13 +860,13 @@ export function CopyExpensesModal({
                       diffReasons.push("existing non-zero amounts kept");
                     }
                     return (
-                      <div style={{ marginTop: "6px", fontSize: "12px", color: "#475569", display: "flex", flexDirection: "column", gap: "2px" }}>
+                      <div style={{ marginTop: "6px", fontSize: "var(--pma-text-sm, 12px)", color: "#475569", display: "flex", flexDirection: "column", gap: "2px" }}>
                         <div>
                           Selected {copyState.targetMonthIndices.length === 1 ? "month" : "months"} total:{" "}
                           <strong>{formatMoneyRounded(copyModalPlan.selectedCurrentTotal, currencySymbol)}</strong> current →{" "}
                           <strong>{formatMoneyRounded(copyModalPlan.selectedSourceTotal, currencySymbol)}</strong> after copy
                         </div>
-                        <div style={{ color: Math.abs(totalDiff) >= 1 ? "#b45309" : "#15803d", fontSize: "11.5px" }}>
+                        <div style={{ color: Math.abs(totalDiff) >= 1 ? "#b45309" : "#15803d", fontSize: "var(--pma-text-xs, 11.5px)" }}>
                           Full budget total: <strong>{formatMoneyRounded(copyModalPlan.budgetFullSelectedTotal, currencySymbol)}</strong>{" "}
                           {Math.abs(totalDiff) >= 1
                             ? `(${formatMoneyRounded(Math.abs(totalDiff), currencySymbol)} difference${diffReasons.length > 0 ? `: ${diffReasons.join(", ")}` : ""})`
@@ -885,7 +885,7 @@ export function CopyExpensesModal({
                         background: copyState.createMissingCategories ? "#eff6ff" : "#fffbeb",
                         border: copyState.createMissingCategories ? "1px solid #bfdbfe" : "1px solid #fde68a",
                         color: copyState.createMissingCategories ? "#1e3a8a" : "#92400e",
-                        fontSize: "12px",
+                        fontSize: "var(--pma-text-sm, 12px)",
                       }}
                     >
                       <label style={{ display: "flex", alignItems: "flex-start", gap: "7px", cursor: "pointer", fontWeight: 600 }}>
@@ -909,7 +909,7 @@ export function CopyExpensesModal({
 
                       {copyState.createMissingCategories ? (
                         <div style={{ marginTop: "6px", paddingLeft: "21px" }}>
-                          <div style={{ fontSize: "11.5px", color: "#3b82f6", marginBottom: "6px" }}>
+                          <div style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#3b82f6", marginBottom: "6px" }}>
                             These categories have budgeted amounts in the selected months but are not in your expenses list yet.
                           </div>
                           <div style={{ maxHeight: "145px", overflowY: "auto", display: "flex", flexDirection: "column", gap: "4px" }}>
@@ -925,7 +925,7 @@ export function CopyExpensesModal({
                                   background: "#ffffff",
                                   border: "1px solid #dbeafe",
                                   borderRadius: "4px",
-                                  fontSize: "11.5px",
+                                  fontSize: "var(--pma-text-xs, 11.5px)",
                                   color: "#1e293b",
                                 }}
                               >
@@ -935,7 +935,7 @@ export function CopyExpensesModal({
                                   </span>
                                   <span
                                     style={{
-                                      fontSize: "10px",
+                                      fontSize: "var(--pma-text-2xs, 10px)",
                                       fontWeight: 600,
                                       padding: "1px 5px",
                                       borderRadius: "4px",
@@ -951,7 +951,7 @@ export function CopyExpensesModal({
                                   <span style={{ fontWeight: 600, color: "#0f172a" }}>
                                     {formatMoneyRounded(item.total, currencySymbol)}
                                   </span>
-                                  <label style={{ display: "inline-flex", alignItems: "center", gap: "4px", fontSize: "11px", color: "#475569" }}>
+                                  <label style={{ display: "inline-flex", alignItems: "center", gap: "4px", fontSize: "var(--pma-text-xs, 11px)", color: "#475569" }}>
                                     <span>VAT</span>
                                     <select
                                       value={item.vat}
@@ -965,7 +965,7 @@ export function CopyExpensesModal({
                                           },
                                         }));
                                       }}
-                                      style={{ padding: "1px 4px", fontSize: "11px", borderRadius: "4px", border: "1px solid #cbd5e1", background: "#ffffff", color: "#0f172a" }}
+                                      style={{ padding: "1px 4px", fontSize: "var(--pma-text-sm, 11px)", borderRadius: "4px", border: "1px solid #cbd5e1", background: "#ffffff", color: "#0f172a" }}
                                     >
                                       <option value="No">No</option>
                                       <option value="Yes">Yes</option>
@@ -976,7 +976,7 @@ export function CopyExpensesModal({
                             ))}
                           </div>
                           {copyModalPlan.missingSlotsShortfall > 0 && (
-                            <div style={{ marginTop: "6px", fontSize: "11.5px", color: "#b45309", fontWeight: 600 }}>
+                            <div style={{ marginTop: "6px", fontSize: "var(--pma-text-xs, 11.5px)", color: "#b45309", fontWeight: 600 }}>
                               Only {copyModalPlan.availableEmptySlots} empty expense{" "}
                               {copyModalPlan.availableEmptySlots === 1 ? "slot" : "slots"} available. The remaining{" "}
                               {copyModalPlan.missingSlotsShortfall}{" "}
@@ -986,7 +986,7 @@ export function CopyExpensesModal({
                           )}
                         </div>
                       ) : (
-                        <div style={{ marginTop: "4px", paddingLeft: "21px", fontSize: "11.5px" }}>
+                        <div style={{ marginTop: "4px", paddingLeft: "21px", fontSize: "var(--pma-text-xs, 11.5px)" }}>
                           {copyModalPlan.budgetOnlyItems.length} budget-only{" "}
                           {copyModalPlan.budgetOnlyItems.length === 1 ? "category" : "categories"} totalling{" "}
                           <strong>{formatMoneyRounded(copyModalPlan.budgetOnlyTotal, currencySymbol)}</strong> will be skipped because{" "}
@@ -1006,7 +1006,7 @@ export function CopyExpensesModal({
                         background: "#fffbeb",
                         border: "1px solid #fde68a",
                         color: "#92400e",
-                        fontSize: "12px",
+                        fontSize: "var(--pma-text-sm, 12px)",
                       }}
                     >
                       <strong>{copyModalPlan.unnamedBudgetRowCount}</strong> unnamed budget expense{" "}
@@ -1022,7 +1022,7 @@ export function CopyExpensesModal({
                   )}
 
                   {copyState.showUnmatchedDetails && (
-                    <div style={{ marginTop: "8px", paddingTop: "8px", borderTop: "1px solid #e2e8f0", fontSize: "11.5px", color: "#475569" }}>
+                    <div style={{ marginTop: "8px", paddingTop: "8px", borderTop: "1px solid #e2e8f0", fontSize: "var(--pma-text-xs, 11.5px)", color: "#475569" }}>
                       {copyModalPlan?.unmatchedExpenseNames?.length > 0 && (
                         <div style={{ marginBottom: "4px" }}>
                           <strong>Not in budget (left unchanged):</strong>{" "}
@@ -1046,12 +1046,12 @@ export function CopyExpensesModal({
         {/* 2. Target FY & Month selection */}
         <div style={{ marginBottom: "16px" }}>
           <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: "6px", flexWrap: "wrap", gap: "8px" }}>
-            <label style={{ fontSize: "12px", fontWeight: 700, color: "#334155" }}>Copy to</label>
+            <label style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 700, color: "#334155" }}>Copy to</label>
             <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
               <button
                 type="button"
                 onClick={() => setCopyState((prev) => ({ ...prev, targetMonthIndices: unlockedIndices }))}
-                style={{ background: "none", border: "none", color: "#0047AB", fontSize: "11.5px", fontWeight: 600, cursor: "pointer", padding: "2px 4px" }}
+                style={{ background: "none", border: "none", color: "#0047AB", fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: 600, cursor: "pointer", padding: "2px 4px" }}
               >
                 All unlocked
               </button>
@@ -1059,7 +1059,7 @@ export function CopyExpensesModal({
               <button
                 type="button"
                 onClick={() => setCopyState((prev) => ({ ...prev, targetMonthIndices: zeroMonthIndices }))}
-                style={{ background: "none", border: "none", color: "#0047AB", fontSize: "11.5px", fontWeight: 600, cursor: "pointer", padding: "2px 4px" }}
+                style={{ background: "none", border: "none", color: "#0047AB", fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: 600, cursor: "pointer", padding: "2px 4px" }}
               >
                 Empty ({currencySymbol}0) months
               </button>
@@ -1067,7 +1067,7 @@ export function CopyExpensesModal({
               <button
                 type="button"
                 onClick={() => setCopyState((prev) => ({ ...prev, targetMonthIndices: [] }))}
-                style={{ background: "none", border: "none", color: "#64748b", fontSize: "11.5px", fontWeight: 600, cursor: "pointer", padding: "2px 4px" }}
+                style={{ background: "none", border: "none", color: "#64748b", fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: 600, cursor: "pointer", padding: "2px 4px" }}
               >
                 Clear
               </button>
@@ -1091,7 +1091,7 @@ export function CopyExpensesModal({
             style={{
               width: "100%",
               padding: "8px 10px",
-              fontSize: "13px",
+              fontSize: "var(--pma-text-input, 13px)",
               fontWeight: 600,
               borderRadius: "6px",
               border: "1px solid #cbd5e1",
@@ -1132,7 +1132,7 @@ export function CopyExpensesModal({
                   style={{
                     padding: "6px 8px",
                     borderRadius: "6px",
-                    fontSize: "12px",
+                    fontSize: "var(--pma-text-sm, 12px)",
                     fontWeight: isSelected ? 700 : 500,
                     border: isSelected ? "1px solid #0047AB" : "1px solid #cbd5e1",
                     background: isLocked ? "#f8fafc" : isSelected ? "#eff6ff" : "#ffffff",
@@ -1161,7 +1161,7 @@ export function CopyExpensesModal({
         {/* 3. Options */}
         <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "12px", marginBottom: "14px" }}>
           <div>
-            <label style={{ display: "block", fontSize: "12px", fontWeight: 700, color: "#334155", marginBottom: "6px" }}>
+            <label style={{ display: "block", fontSize: "var(--pma-text-sm, 12px)", fontWeight: 700, color: "#334155", marginBottom: "6px" }}>
               Categories
             </label>
             <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
@@ -1170,7 +1170,7 @@ export function CopyExpensesModal({
                 { id: "delivery", label: "Delivery only" },
                 { id: "non-delivery", label: "Non-delivery only" },
               ].map((opt) => (
-                <label key={opt.id} style={{ display: "flex", alignItems: "center", gap: "6px", fontSize: "12.5px", color: "#334155", cursor: "pointer" }}>
+                <label key={opt.id} style={{ display: "flex", alignItems: "center", gap: "6px", fontSize: "var(--pma-text-sm, 12.5px)", color: "#334155", cursor: "pointer" }}>
                   <input
                     type="radio"
                     name="expCopyScope"
@@ -1184,7 +1184,7 @@ export function CopyExpensesModal({
           </div>
 
           <div>
-            <label style={{ display: "block", fontSize: "12px", fontWeight: 700, color: "#334155", marginBottom: "6px" }}>
+            <label style={{ display: "block", fontSize: "var(--pma-text-sm, 12px)", fontWeight: 700, color: "#334155", marginBottom: "6px" }}>
               Existing values
             </label>
             <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
@@ -1192,7 +1192,7 @@ export function CopyExpensesModal({
                 { id: "overwrite", label: "Overwrite existing values" },
                 { id: "zero-only", label: `Only fill ${currencySymbol}0 amounts` },
               ].map((opt) => (
-                <label key={opt.id} style={{ display: "flex", alignItems: "center", gap: "6px", fontSize: "12.5px", color: "#334155", cursor: "pointer" }}>
+                <label key={opt.id} style={{ display: "flex", alignItems: "center", gap: "6px", fontSize: "var(--pma-text-sm, 12.5px)", color: "#334155", cursor: "pointer" }}>
                   <input
                     type="radio"
                     name="expCopyOverwrite"
@@ -1206,7 +1206,7 @@ export function CopyExpensesModal({
           </div>
         </div>
 
-        <p style={{ margin: "0 0 14px", fontSize: "11.5px", color: "#64748b" }}>
+        <p style={{ margin: "0 0 14px", fontSize: "var(--pma-text-xs, 11.5px)", color: "#64748b" }}>
           Amounts only — notes are not copied. Reconciled months and auto-calculated items are skipped.
         </p>
 
@@ -1225,14 +1225,14 @@ export function CopyExpensesModal({
                 background: copyState.deductRecharged ? "#f0fdfa" : "#fffbeb",
                 border: copyState.deductRecharged ? "1px solid #99f6e4" : "1px solid #fde68a",
                 color: copyState.deductRecharged ? "#115e59" : "#92400e",
-                fontSize: "12px",
+                fontSize: "var(--pma-text-sm, 12px)",
                 marginBottom: "14px",
                 display: "flex",
                 flexDirection: "column",
                 gap: "6px",
               }}
             >
-              <div style={{ fontWeight: 700, fontSize: "12.5px" }}>
+              <div style={{ fontWeight: 700, fontSize: "var(--pma-text-sm, 12.5px)" }}>
                 Recharged expenses recovery in {ri.sourceLabel}
               </div>
               <div>
@@ -1263,11 +1263,11 @@ export function CopyExpensesModal({
               </label>
               {copyState.deductRecharged ? (
                 eligCats.length === 0 ? (
-                  <div style={{ fontSize: "11.5px", color: "#92400e", paddingLeft: "20px" }}>
+                  <div style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#92400e", paddingLeft: "20px" }}>
                     No {sLbl} categories have positive spend to offset.
                   </div>
                 ) : eligCats.length === 1 && targetCatObj ? (
-                  <div style={{ fontSize: "11.5px", color: "#0f766e", paddingLeft: "20px" }}>
+                  <div style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#0f766e", paddingLeft: "20px" }}>
                     Deducting from <strong>{targetCatObj.category}</strong> (
                     {formatMoneyRounded(targetCatObj.grossTotal, currencySymbol)} →{" "}
                     <strong>
@@ -1276,7 +1276,7 @@ export function CopyExpensesModal({
                     ).
                   </div>
                 ) : (
-                  <div style={{ display: "flex", flexDirection: "column", gap: "6px", paddingLeft: "20px", fontSize: "11.5px" }}>
+                  <div style={{ display: "flex", flexDirection: "column", gap: "6px", paddingLeft: "20px", fontSize: "var(--pma-text-xs, 11.5px)" }}>
                     <div style={{ display: "flex", flexWrap: "wrap", gap: "12px" }}>
                       <label style={{ display: "inline-flex", alignItems: "center", gap: "5px", cursor: "pointer" }}>
                         <input
@@ -1313,7 +1313,7 @@ export function CopyExpensesModal({
                           border: "1px solid #99f6e4",
                           background: "#ffffff",
                           color: "#0f172a",
-                          fontSize: "12px",
+                          fontSize: "var(--pma-text-sm, 12px)",
                           width: "100%",
                         }}
                       >
@@ -1327,18 +1327,18 @@ export function CopyExpensesModal({
                   </div>
                 )
               ) : (
-                <div style={{ fontSize: "11.5px", color: "#92400e", paddingLeft: "20px" }}>
+                <div style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#92400e", paddingLeft: "20px" }}>
                   Gross amounts will be copied without deducting recharged recovery.
                 </div>
               )}
               {copyState.deductRecharged && eligCats.length > 0 && ri.unallocatedTotal > 0.5 && (
-                <div style={{ fontSize: "11.5px", color: "#92400e", paddingLeft: "20px" }}>
+                <div style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#92400e", paddingLeft: "20px" }}>
                   {formatMoneyRounded(ri.unallocatedTotal, currencySymbol)} of recovery exceeds the selected{" "}
                   {ri.effectiveMode === "single" ? "category" : `${sLbl} categories`} and was capped at {currencySymbol}0.
                 </div>
               )}
               {copyState.deductRecharged && ri.usedTimingLagCarryover && (
-                <div style={{ fontSize: "11.5px", color: "#0f766e", paddingLeft: "20px" }}>
+                <div style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#0f766e", paddingLeft: "20px" }}>
                   Includes cross-month timing adjustment where recharged invoices fell in a different month from supplier costs.
                 </div>
               )}
@@ -1353,7 +1353,7 @@ export function CopyExpensesModal({
             borderRadius: "6px",
             background: copyModalPlan?.overwrittenNonZeroCount > 0 ? "#fffbeb" : "#f0fdf4",
             border: copyModalPlan?.overwrittenNonZeroCount > 0 ? "1px solid #fde68a" : "1px solid #bbf7d0",
-            fontSize: "12.5px",
+            fontSize: "var(--pma-text-sm, 12.5px)",
             color: copyModalPlan?.overwrittenNonZeroCount > 0 ? "#92400e" : "#166534",
             marginBottom: "18px",
           }}
@@ -1396,13 +1396,13 @@ export function CopyExpensesModal({
                 )}
               </div>
               {copyModalPlan.overwrittenNonZeroCount > 0 && (
-                <div style={{ marginTop: "4px", fontSize: "12px" }}>
+                <div style={{ marginTop: "4px", fontSize: "var(--pma-text-sm, 12px)" }}>
                   {copyModalPlan.overwrittenNonZeroCount} existing non-zero{" "}
                   {copyModalPlan.overwrittenNonZeroCount === 1 ? "amount" : "amounts"} will be overwritten.
                 </div>
               )}
               {copyModalPlan.skippedBudgetOnlyItems?.length > 0 && (
-                <div style={{ marginTop: "4px", fontSize: "12px", color: "#92400e" }}>
+                <div style={{ marginTop: "4px", fontSize: "var(--pma-text-sm, 12px)", color: "#92400e" }}>
                   Note: {copyModalPlan.skippedBudgetOnlyItems.length} budget-only{" "}
                   {copyModalPlan.skippedBudgetOnlyItems.length === 1 ? "category" : "categories"} (
                   {formatMoneyRounded(copyModalPlan.skippedBudgetOnlyTotal, currencySymbol)}) will not be copied.
@@ -1425,7 +1425,7 @@ export function CopyExpensesModal({
               background: "#f1f5f9",
               border: "1px solid #cbd5e1",
               borderRadius: "6px",
-              fontSize: "12.5px",
+              fontSize: "var(--pma-text-sm, 12.5px)",
               fontWeight: 600,
               color: "#334155",
               cursor: saving ? "not-allowed" : "pointer",
@@ -1443,7 +1443,7 @@ export function CopyExpensesModal({
               color: "#ffffff",
               border: "none",
               borderRadius: "6px",
-              fontSize: "12.5px",
+              fontSize: "var(--pma-text-sm, 12.5px)",
               fontWeight: 600,
               cursor: canApply ? "pointer" : "not-allowed",
               display: "inline-flex",
@@ -1643,7 +1643,7 @@ export function EditExpenseCategoryModal({
         }}
       >
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: "14px" }}>
-          <h3 style={{ margin: 0, fontSize: "16px", fontWeight: 700, color: "#0f172a" }}>
+          <h3 style={{ margin: 0, fontSize: "var(--pma-text-lg, 16px)", fontWeight: 700, color: "#0f172a" }}>
             Edit expense category
           </h3>
           <button
@@ -1651,7 +1651,7 @@ export function EditExpenseCategoryModal({
             disabled={saving}
             onClick={() => onClose?.()}
             aria-label="Close"
-            style={{ background: "none", border: "none", color: "#64748b", fontSize: "18px", cursor: "pointer" }}
+            style={{ background: "none", border: "none", color: "#64748b", fontSize: "var(--pma-text-xl, 18px)", cursor: "pointer" }}
           >
             ×
           </button>
@@ -1659,7 +1659,7 @@ export function EditExpenseCategoryModal({
 
         <form onSubmit={handleSubmit} style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
           <div>
-            <label style={{ display: "block", fontSize: "12px", fontWeight: 700, color: "#334155", marginBottom: "4px" }}>
+            <label style={{ display: "block", fontSize: "var(--pma-text-sm, 12px)", fontWeight: 700, color: "#334155", marginBottom: "4px" }}>
               Category name
             </label>
             <input
@@ -1673,7 +1673,7 @@ export function EditExpenseCategoryModal({
                 width: "100%",
                 boxSizing: "border-box",
                 padding: "8px 10px",
-                fontSize: "13px",
+                fontSize: "var(--pma-text-input, 13px)",
                 borderRadius: "6px",
                 border: "1px solid #cbd5e1",
                 outline: "none",
@@ -1683,7 +1683,7 @@ export function EditExpenseCategoryModal({
 
           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "10px" }}>
             <div>
-              <label style={{ display: "block", fontSize: "12px", fontWeight: 700, color: "#334155", marginBottom: "4px" }}>
+              <label style={{ display: "block", fontSize: "var(--pma-text-sm, 12px)", fontWeight: 700, color: "#334155", marginBottom: "4px" }}>
                 VAT applicable
               </label>
               <select
@@ -1692,7 +1692,7 @@ export function EditExpenseCategoryModal({
                 style={{
                   width: "100%",
                   padding: "8px 10px",
-                  fontSize: "13px",
+                  fontSize: "var(--pma-text-input, 13px)",
                   borderRadius: "6px",
                   border: "1px solid #cbd5e1",
                   background: "#ffffff",
@@ -1704,7 +1704,7 @@ export function EditExpenseCategoryModal({
             </div>
 
             <div>
-              <label style={{ display: "block", fontSize: "12px", fontWeight: 700, color: "#334155", marginBottom: "4px" }}>
+              <label style={{ display: "block", fontSize: "var(--pma-text-sm, 12px)", fontWeight: 700, color: "#334155", marginBottom: "4px" }}>
                 Delivery %
               </label>
               <input
@@ -1718,7 +1718,7 @@ export function EditExpenseCategoryModal({
                   width: "100%",
                   boxSizing: "border-box",
                   padding: "8px 10px",
-                  fontSize: "13px",
+                  fontSize: "var(--pma-text-input, 13px)",
                   borderRadius: "6px",
                   border: "1px solid #cbd5e1",
                   outline: "none",
@@ -1727,7 +1727,7 @@ export function EditExpenseCategoryModal({
             </div>
           </div>
 
-          <p style={{ margin: 0, fontSize: "11.5px", color: "#64748b" }}>
+          <p style={{ margin: 0, fontSize: "var(--pma-text-xs, 11.5px)", color: "#64748b" }}>
             Categories with 0% appear under non-delivery overheads; above 0% counts toward delivery costs.
           </p>
 
@@ -1743,7 +1743,7 @@ export function EditExpenseCategoryModal({
           />
 
           {error && (
-            <div style={{ padding: "8px 10px", borderRadius: "6px", background: "#fef2f2", border: "1px solid #fecaca", color: "#b91c1c", fontSize: "12px" }}>
+            <div style={{ padding: "8px 10px", borderRadius: "6px", background: "#fef2f2", border: "1px solid #fecaca", color: "#b91c1c", fontSize: "var(--pma-text-sm, 12px)" }}>
               {error}
             </div>
           )}
@@ -1758,7 +1758,7 @@ export function EditExpenseCategoryModal({
                 background: "#f1f5f9",
                 border: "1px solid #cbd5e1",
                 borderRadius: "6px",
-                fontSize: "12.5px",
+                fontSize: "var(--pma-text-sm, 12.5px)",
                 fontWeight: 600,
                 color: "#334155",
                 cursor: saving ? "not-allowed" : "pointer",
@@ -1774,7 +1774,7 @@ export function EditExpenseCategoryModal({
                 background: saving ? "#94a3b8" : "#0047AB",
                 border: "none",
                 borderRadius: "6px",
-                fontSize: "12.5px",
+                fontSize: "var(--pma-text-sm, 12.5px)",
                 fontWeight: 600,
                 color: "#ffffff",
                 cursor: saving ? "wait" : "pointer",

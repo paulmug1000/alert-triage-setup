@@ -86,13 +86,13 @@ export function PipelineTrendsKpiStrip({
     <div className="portal-kpi-grid" style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))", gap: "12px" }}>
       {/* Card 1: Current open pipeline */}
       <div className="portal-kpi-card" style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "10px", padding: "10px 14px", display: "flex", flexDirection: "column", gap: "2px", minWidth: 0 }}>
-        <div style={{ fontSize: "12px", fontWeight: 700, color: "#475569", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+        <div style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 700, color: "#475569", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
           Current open pipeline (weighted)
         </div>
         <div className="portal-kpi-value" style={{ fontSize: "1.3rem", fontWeight: 800, color: "#0047AB", lineHeight: 1.15, fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
           {fmtMoney(cur?.weightedTotal || 0)}
         </div>
-        <div style={{ fontSize: "12px", color: "#64748b", lineHeight: "16px", fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+        <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748b", lineHeight: "16px", fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
           Unweighted: {fmtMoney(cur?.unweightedTotal || 0)} · {cur?.dealCount || 0} {(cur?.dealCount || 0) === 1 ? "deal" : "deals"}
           {cur && cur.unweightedTotal > 0 ? ` (${cur.avgLikelihoodPct.toFixed(0)}% avg)` : ""}
         </div>
@@ -100,7 +100,7 @@ export function PipelineTrendsKpiStrip({
 
       {/* Card 2: Change vs last week */}
       <div className="portal-kpi-card" style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "10px", padding: "10px 14px", display: "flex", flexDirection: "column", gap: "2px", minWidth: 0 }}>
-        <div style={{ fontSize: "12px", fontWeight: 700, color: "#475569", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+        <div style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 700, color: "#475569", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
           Change vs last snapshot
         </div>
         {vsLast ? (
@@ -113,7 +113,7 @@ export function PipelineTrendsKpiStrip({
                 </span>
               ) : null}
             </div>
-            <div style={{ fontSize: "12px", color: "#64748b", lineHeight: "16px", fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+            <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748b", lineHeight: "16px", fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
               Unweighted: {formatSignedMoney_(vsLast.unweightedDelta, fmtMoney)} · vs {vsLast.baseLabel}
             </div>
           </>
@@ -122,7 +122,7 @@ export function PipelineTrendsKpiStrip({
             <div className="portal-kpi-value" style={{ fontSize: "1.3rem", fontWeight: 800, color: "#0f172a", lineHeight: 1.15, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
               Baseline ready
             </div>
-            <div style={{ fontSize: "12px", color: "#64748b", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+            <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748b", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
               Weekly snapshots run Mondays 2am–4am
             </div>
           </>
@@ -131,7 +131,7 @@ export function PipelineTrendsKpiStrip({
 
       {/* Card 3: Change over period */}
       <div className="portal-kpi-card" style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "10px", padding: "10px 14px", display: "flex", flexDirection: "column", gap: "2px", minWidth: 0 }}>
-        <div style={{ fontSize: "12px", fontWeight: 700, color: "#475569", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+        <div style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 700, color: "#475569", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
           Change over period
         </div>
         {vsWin ? (
@@ -144,7 +144,7 @@ export function PipelineTrendsKpiStrip({
                 </span>
               ) : null}
             </div>
-            <div style={{ fontSize: "12px", color: "#64748b", lineHeight: "16px", fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+            <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748b", lineHeight: "16px", fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
               Unweighted: {formatSignedMoney_(vsWin.unweightedDelta, fmtMoney)} · since {vsWin.baseLabel}
             </div>
           </>
@@ -153,7 +153,7 @@ export function PipelineTrendsKpiStrip({
             <div className="portal-kpi-value" style={{ fontSize: "1.3rem", fontWeight: 800, color: "#0f172a", lineHeight: 1.15, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
               —
             </div>
-            <div style={{ fontSize: "12px", color: "#64748b", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+            <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748b", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
               Trend builds as weekly snapshots accrue
             </div>
           </>
@@ -163,7 +163,7 @@ export function PipelineTrendsKpiStrip({
       {/* Card 4: New business to find coverage (or Top lead source if NB not used) */}
       {hasNb ? (
         <div className="portal-kpi-card" style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "10px", padding: "10px 14px", display: "flex", flexDirection: "column", gap: "2px", minWidth: 0 }}>
-          <div style={{ fontSize: "12px", fontWeight: 700, color: "#475569", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+          <div style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 700, color: "#475569", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
             New business to find ({nb.fyLabel || "Current FY"})
           </div>
           <div className="portal-kpi-value" style={{ fontSize: "1.3rem", fontWeight: 800, color: "#0f172a", lineHeight: 1.15, fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
@@ -172,14 +172,14 @@ export function PipelineTrendsKpiStrip({
               remaining
             </span>
           </div>
-          <div style={{ fontSize: "12px", color: "#64748b", lineHeight: "16px", fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+          <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748b", lineHeight: "16px", fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
             {nb.coveredPct !== null ? `${nb.coveredPct.toFixed(0)}% of ${fmtMoney(nb.unconfirmedFyTotal)} gap covered` : "FY pipeline coverage"}
             {isFiltered ? ` (client-wide ${nb.fyLabel})` : ""}
           </div>
         </div>
       ) : (
         <div className="portal-kpi-card" style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "10px", padding: "10px 14px", display: "flex", flexDirection: "column", gap: "2px", minWidth: 0 }}>
-          <div style={{ fontSize: "12px", fontWeight: 700, color: "#475569", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+          <div style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 700, color: "#475569", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
             Top lead source
           </div>
           <div
@@ -197,7 +197,7 @@ export function PipelineTrendsKpiStrip({
           >
             {topSource ? topSource.label : "—"}
           </div>
-          <div style={{ fontSize: "12px", color: "#64748b", lineHeight: "16px", fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+          <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748b", lineHeight: "16px", fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
             {topSource
               ? `${fmtMoney(topSource.value)} (${topSource.sharePct.toFixed(1)}%) · ${topSource.dealCount} ${topSource.dealCount === 1 ? "deal" : "deals"}`
               : "No open pipeline deals"}
@@ -586,7 +586,7 @@ export function PipelineTrendsMainChart({
 
       {/* Legend */}
       {breakdown === "total" ? (
-        <div style={{ display: "flex", flexWrap: "wrap", gap: "14px", paddingTop: "6px", borderTop: "1px solid #f1f5f9", fontSize: "12px", color: "#475569" }}>
+        <div style={{ display: "flex", flexWrap: "wrap", gap: "14px", paddingTop: "6px", borderTop: "1px solid #f1f5f9", fontSize: "var(--pma-text-sm, 12px)", color: "#475569" }}>
           <span style={{ display: "inline-flex", alignItems: "center", gap: "6px", fontWeight: 600 }}>
             <span style={{ width: "12px", height: "12px", borderRadius: "2px", background: "#0047AB", display: "inline-block" }} />
             <span>Weighted {amountLabel.toLowerCase()}</span>
@@ -623,7 +623,7 @@ export function PipelineTrendsMainChart({
                   border: `1px solid ${isActive ? cat.color : "#e2e8f0"}`,
                   background: isActive ? "#f8fafc" : "#ffffff",
                   color: "#334155",
-                  fontSize: "11px",
+                  fontSize: "var(--pma-text-xs, 11px)",
                   fontWeight: 600,
                   cursor: "pointer",
                 }}
@@ -664,17 +664,17 @@ export function PipelineTrendsBreakdownTable({
   return (
     <div style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "8px", padding: "12px 16px", boxShadow: "0 1px 3px rgba(0, 0, 0, 0.05)" }}>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", marginBottom: "8px", gap: "8px", flexWrap: "wrap" }}>
-        <h3 style={{ margin: 0, fontSize: "14px", fontWeight: 700, color: "#0f172a" }}>
+        <h3 style={{ margin: 0, fontSize: "var(--pma-text-md, 14px)", fontWeight: 700, color: "#0f172a" }}>
           Current open pipeline by {dimLabel.toLowerCase()}
         </h3>
-        <span style={{ fontSize: "11.5px", color: "#64748b" }}>
+        <span style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#64748b" }}>
           Click any row to view open deals
         </span>
       </div>
       <div style={{ width: "100%", overflowX: "auto", WebkitOverflowScrolling: "touch" }}>
-        <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12.5px", minWidth: "560px" }}>
+        <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "var(--pma-text-sm, 12.5px)", minWidth: "560px" }}>
           <thead>
-            <tr style={{ borderBottom: "1px solid #e2e8f0", color: "#64748b", fontSize: "11.5px", textAlign: "left" }}>
+            <tr style={{ borderBottom: "1px solid #e2e8f0", color: "#64748b", fontSize: "var(--pma-text-xs, 11.5px)", textAlign: "left" }}>
               <th style={{ padding: "6px 8px" }}>{dimLabel}</th>
               <th style={{ padding: "6px 8px", textAlign: "right" }}>Weighted</th>
               <th style={{ padding: "6px 8px", textAlign: "right" }}>Unweighted</th>
@@ -1038,19 +1038,19 @@ export function PipelineTrendsWeekPopover({
               {popover.color && (
                 <span style={{ width: "10px", height: "10px", borderRadius: "3px", background: popover.color, flexShrink: 0 }} />
               )}
-              <span style={{ fontSize: "15px", fontWeight: 700, color: "#0f172a" }}>{popover.title}</span>
-              <span style={{ fontSize: "11.5px", fontWeight: 600, color: "#475569", background: "#e2e8f0", padding: "2px 8px", borderRadius: "999px" }}>
+              <span style={{ fontSize: "var(--pma-text-lg, 15px)", fontWeight: 700, color: "#0f172a" }}>{popover.title}</span>
+              <span style={{ fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: 600, color: "#475569", background: "#e2e8f0", padding: "2px 8px", borderRadius: "999px" }}>
                 {filteredItems.length} {filteredItems.length === 1 ? "deal" : "deals"}
               </span>
-              <span style={{ fontSize: "12px", fontWeight: 700, color: "#0047AB", background: "#eff6ff", border: "1px solid #bfdbfe", padding: "2px 9px", borderRadius: "999px" }}>
+              <span style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 700, color: "#0047AB", background: "#eff6ff", border: "1px solid #bfdbfe", padding: "2px 9px", borderRadius: "999px" }}>
                 {fmtMoney(weightedSum)} weighted
               </span>
-              <span style={{ fontSize: "12px", fontWeight: 600, color: "#334155", background: "#f1f5f9", border: "1px solid #cbd5e1", padding: "2px 9px", borderRadius: "999px" }}>
+              <span style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 600, color: "#334155", background: "#f1f5f9", border: "1px solid #cbd5e1", padding: "2px 9px", borderRadius: "999px" }}>
                 {fmtMoney(unweightedSum)} unweighted
               </span>
             </div>
             {popover.subtitle && (
-              <div style={{ fontSize: "12px", color: "#64748b", marginTop: "3px" }}>{popover.subtitle}</div>
+              <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748b", marginTop: "3px" }}>{popover.subtitle}</div>
             )}
           </div>
 
@@ -1060,7 +1060,7 @@ export function PipelineTrendsWeekPopover({
               onClick={handleExportPopoverCsv}
               style={{
                 padding: "5px 10px",
-                fontSize: "12px",
+                fontSize: "var(--pma-text-sm, 12px)",
                 fontWeight: 600,
                 color: "#334155",
                 background: "#ffffff",
@@ -1083,7 +1083,7 @@ export function PipelineTrendsWeekPopover({
                 background: "#ffffff",
                 color: "#475569",
                 cursor: "pointer",
-                fontSize: "14px",
+                fontSize: "var(--pma-text-md, 14px)",
                 fontWeight: 700,
                 display: "inline-flex",
                 alignItems: "center",
@@ -1115,7 +1115,7 @@ export function PipelineTrendsWeekPopover({
               onClick={() => setActiveTab("deals")}
               style={{
                 padding: "4px 10px",
-                fontSize: "12px",
+                fontSize: "var(--pma-text-sm, 12px)",
                 fontWeight: 600,
                 border: "none",
                 borderRadius: "4px",
@@ -1132,7 +1132,7 @@ export function PipelineTrendsWeekPopover({
                 onClick={() => setActiveTab("movement")}
                 style={{
                   padding: "4px 10px",
-                  fontSize: "12px",
+                  fontSize: "var(--pma-text-sm, 12px)",
                   fontWeight: 600,
                   border: "none",
                   borderRadius: "4px",
@@ -1155,7 +1155,7 @@ export function PipelineTrendsWeekPopover({
               padding: "5px 10px",
               borderRadius: "6px",
               border: "1px solid #cbd5e1",
-              fontSize: "12px",
+              fontSize: "var(--pma-text-sm, 12px)",
               minWidth: "180px",
               outline: "none",
             }}
@@ -1181,7 +1181,7 @@ export function PipelineTrendsWeekPopover({
                     onClick={() => setMoveFilter(pill.id)}
                     style={{
                       padding: "4px 9px",
-                      fontSize: "11.5px",
+                      fontSize: "var(--pma-text-xs, 11.5px)",
                       fontWeight: 600,
                       borderRadius: "6px",
                       border: `1px solid ${moveFilter === pill.id ? "#0047AB" : "#cbd5e1"}`,
@@ -1196,11 +1196,11 @@ export function PipelineTrendsWeekPopover({
               </div>
 
               {filteredMovements.length === 0 ? (
-                <div style={{ padding: "2rem", textAlign: "center", color: "#64748b", fontSize: "13px" }}>
+                <div style={{ padding: "2rem", textAlign: "center", color: "#64748b", fontSize: "var(--pma-text-base, 13px)" }}>
                   No deal changes recorded between {movementData.priorLabel} and {movementData.currentLabel}.
                 </div>
               ) : (
-                <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12px", minWidth: "700px" }}>
+                <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "var(--pma-text-xs, 12px)", minWidth: "700px" }}>
                   <thead>
                     <tr style={{ background: "#f8fafc", borderBottom: "1px solid #e2e8f0", color: "#475569", textAlign: "left" }}>
                       <th style={{ padding: "8px 12px" }}>Status</th>
@@ -1229,7 +1229,7 @@ export function PipelineTrendsWeekPopover({
                       return (
                         <tr key={`${it.id || it.dealFingerprint || mIdx}-${m.status}`} style={{ borderBottom: "1px solid #f1f5f9" }}>
                           <td style={{ padding: "7px 12px" }}>
-                            <span style={{ padding: "2px 7px", borderRadius: "999px", fontSize: "11px", fontWeight: 700, background: st.bg, color: st.color, border: `1px solid ${st.border}`, whiteSpace: "nowrap" }}>
+                            <span style={{ padding: "2px 7px", borderRadius: "999px", fontSize: "var(--pma-text-xs, 11px)", fontWeight: 700, background: st.bg, color: st.color, border: `1px solid ${st.border}`, whiteSpace: "nowrap" }}>
                               {m.statusLabel}
                             </span>
                           </td>
@@ -1251,11 +1251,11 @@ export function PipelineTrendsWeekPopover({
               )}
             </div>
           ) : filteredItems.length === 0 ? (
-            <div style={{ padding: "2rem", textAlign: "center", color: "#64748b", fontSize: "13px" }}>
+            <div style={{ padding: "2rem", textAlign: "center", color: "#64748b", fontSize: "var(--pma-text-base, 13px)" }}>
               No matching open pipeline deals in this snapshot.
             </div>
           ) : (
-            <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12px", minWidth: "740px" }}>
+            <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "var(--pma-text-xs, 12px)", minWidth: "740px" }}>
               <thead>
                 <tr style={{ background: "#f8fafc", borderBottom: "1px solid #e2e8f0", color: "#475569", textAlign: "left" }}>
                   <th style={{ padding: "8px 12px", cursor: "pointer" }} onClick={() => handleSort("client")}>

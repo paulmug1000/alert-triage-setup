@@ -4257,19 +4257,19 @@ export default function PortalJobsView({
             }}
           >
             <h4 style={{ margin: "0 0 6px 0", fontWeight: 700, color: "#991b1b" }}>Unable to load job details</h4>
-            <p style={{ margin: "0 0 14px 0", fontSize: "13px", color: "#475569" }}>{error}</p>
+            <p style={{ margin: "0 0 14px 0", fontSize: "var(--pma-text-base, 13px)", color: "#475569" }}>{error}</p>
             <div style={{ display: "flex", gap: "8px", justifyContent: "flex-end" }}>
               <button
                 type="button"
                 onClick={() => onRefresh?.()}
-                style={{ padding: "6px 12px", borderRadius: "6px", border: "1px solid #cbd5e1", background: "#ffffff", color: "#1e293b", fontSize: "12.5px", fontWeight: 600, cursor: "pointer" }}
+                style={{ padding: "6px 12px", borderRadius: "6px", border: "1px solid #cbd5e1", background: "#ffffff", color: "#1e293b", fontSize: "var(--pma-text-sm, 12.5px)", fontWeight: 600, cursor: "pointer" }}
               >
                 Try again
               </button>
               <button
                 type="button"
                 onClick={() => onCloseExternalJobModalRef.current?.()}
-                style={{ padding: "6px 12px", borderRadius: "6px", border: "none", background: "#0047AB", color: "#ffffff", fontSize: "12.5px", fontWeight: 600, cursor: "pointer" }}
+                style={{ padding: "6px 12px", borderRadius: "6px", border: "none", background: "#0047AB", color: "#ffffff", fontSize: "var(--pma-text-sm, 12.5px)", fontWeight: 600, cursor: "pointer" }}
               >
                 Close
               </button>
@@ -4291,7 +4291,7 @@ export default function PortalJobsView({
         }}
       >
         <h4 style={{ margin: "0 0 6px 0", fontWeight: 700 }}>Unable to load jobs data</h4>
-        <p style={{ margin: "0 0 12px 0", fontSize: "14px" }}>{error}</p>
+        <p style={{ margin: "0 0 12px 0", fontSize: "var(--pma-text-md, 14px)" }}>{error}</p>
         <button
           onClick={onRefresh}
           style={{
@@ -4336,7 +4336,7 @@ export default function PortalJobsView({
               alignItems: "center",
               gap: "10px",
               boxShadow: "0 20px 40px rgba(15, 23, 42, 0.25)",
-              fontSize: "13.5px",
+              fontSize: "var(--pma-text-base, 13.5px)",
               fontWeight: 600,
               color: "#334155",
             }}
@@ -4755,7 +4755,7 @@ const pageBtnStyle = {
   borderRadius: "4px",
   border: "1px solid #cbd5e1",
   background: "#ffffff",
-  fontSize: "11px",
+  fontSize: "var(--pma-text-xs, 11px)",
   fontWeight: 600,
   color: "#0047AB",
   cursor: "pointer",

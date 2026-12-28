@@ -4312,17 +4312,17 @@ export default function BudgetView({
             width: "100%",
             justifyContent: "center",
             padding: "9px 12px",
-            fontSize: "13px",
+            fontSize: "var(--pma-text-base, 13px)",
           }
         : {
             padding: "6px 12px",
-            fontSize: "12.5px",
+            fontSize: "var(--pma-text-sm, 12.5px)",
           };
       return (
         <>
           {mobileStacked && budgetData && (
             <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px", padding: "6px 2px", flexWrap: "wrap" }}>
-              <span style={{ fontSize: "12.5px", fontWeight: 600, color: "#475569" }}>
+              <span style={{ fontSize: "var(--pma-text-sm, 12.5px)", fontWeight: 600, color: "#475569" }}>
                 Client portal visibility
               </span>
               {budgetData?.showBudgetInPortal === false ? (
@@ -4344,7 +4344,7 @@ export default function BudgetView({
                   }}
                 />
               ) : (
-                <span style={{ fontSize: "12px", fontWeight: 600, color: "#065f46", background: "#ecfdf5", border: "1px solid #a7f3d0", borderRadius: "999px", padding: "2px 9px" }}>
+                <span style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 600, color: "#065f46", background: "#ecfdf5", border: "1px solid #a7f3d0", borderRadius: "999px", padding: "2px 9px" }}>
                   Visible in Pulse
                 </span>
               )}
@@ -4472,7 +4472,7 @@ export default function BudgetView({
                 background: "#fef9c3",
                 border: "1px solid #fde047",
                 color: "#854d0e",
-                fontSize: "12px",
+                fontSize: "var(--pma-text-sm, 12px)",
                 fontWeight: 600,
                 whiteSpace: "nowrap",
               }}
@@ -4492,7 +4492,7 @@ export default function BudgetView({
                 background: "#f0fdf4",
                 border: "1px solid #bbf7d0",
                 color: "#15803d",
-                fontSize: "12px",
+                fontSize: "var(--pma-text-sm, 12px)",
                 fontWeight: 600,
                 whiteSpace: "nowrap",
               }}
@@ -4512,7 +4512,7 @@ export default function BudgetView({
                 background: "#fef2f2",
                 border: "1px solid #fecaca",
                 color: "#b91c1c",
-                fontSize: "12px",
+                fontSize: "var(--pma-text-sm, 12px)",
                 fontWeight: 600,
                 whiteSpace: "nowrap",
               }}
@@ -4527,7 +4527,7 @@ export default function BudgetView({
                   border: "1px solid #fca5a5",
                   background: "#ffffff",
                   color: "#b91c1c",
-                  fontSize: "11px",
+                  fontSize: "var(--pma-text-xs, 11px)",
                   fontWeight: 700,
                   cursor: "pointer",
                 }}

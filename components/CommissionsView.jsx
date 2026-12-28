@@ -151,7 +151,7 @@ export default function CommissionsView({
                 borderRadius: "6px",
                 cursor: "pointer",
                 padding: "6px 12px",
-                fontSize: "16px",
+                fontSize: "var(--pma-text-lg, 16px)",
                 color: "#475569",
                 lineHeight: 1,
                 boxShadow: "0 1px 2px rgba(0,0,0,0.04)",
@@ -162,11 +162,11 @@ export default function CommissionsView({
             </button>
           )}
           <div>
-            <h1 style={{ margin: 0, fontSize: "20px", fontWeight: 700, color: "#1e293b", display: "flex", alignItems: "center", gap: "8px" }}>
+            <h1 style={{ margin: 0, fontSize: "var(--pma-text-title, 20px)", fontWeight: 700, color: "#1e293b", display: "flex", alignItems: "center", gap: "8px" }}>
               <span>Commissions</span>
             </h1>
             {selectedClient && (
-              <div style={{ margin: "3px 0 0", fontSize: "14px", fontWeight: 600, color: "#0047AB" }}>
+              <div style={{ margin: "3px 0 0", fontSize: "var(--pma-text-md, 14px)", fontWeight: 600, color: "#0047AB" }}>
                 {selectedClient.clientName}
               </div>
             )}

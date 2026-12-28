@@ -235,7 +235,7 @@ export function OutgoingsSurfaceAndModals({ ctx }) {
             {!isReadOnly && showMonthlyContractorsSection && pendingDirectSavesCount > 0 && (
               <span
                 style={{
-                  fontSize: "11.5px",
+                  fontSize: "var(--pma-text-xs, 11.5px)",
                   fontWeight: 600,
                   color: "#0047AB",
                   background: "#eff6ff",
@@ -268,7 +268,7 @@ export function OutgoingsSurfaceAndModals({ ctx }) {
                     color: (isEditing ? editUndoStack.length === 0 : undoStack.length === 0) ? "#94a3b8" : "#334155",
                     padding: "4px 8px",
                     borderRadius: "6px",
-                    fontSize: "12px",
+                    fontSize: "var(--pma-text-sm, 12px)",
                     fontWeight: 600,
                     cursor: (isEditing ? editUndoStack.length === 0 : undoStack.length === 0) ? "default" : "pointer",
                     display: "inline-flex",
@@ -294,7 +294,7 @@ export function OutgoingsSurfaceAndModals({ ctx }) {
                     color: (isEditing ? editRedoStack.length === 0 : redoStack.length === 0) ? "#94a3b8" : "#334155",
                     padding: "4px 8px",
                     borderRadius: "6px",
-                    fontSize: "12px",
+                    fontSize: "var(--pma-text-sm, 12px)",
                     fontWeight: 600,
                     cursor: (isEditing ? editRedoStack.length === 0 : redoStack.length === 0) ? "default" : "pointer",
                     display: "inline-flex",
@@ -322,7 +322,7 @@ export function OutgoingsSurfaceAndModals({ ctx }) {
                     color: "#475569",
                     padding: "5px 12px",
                     borderRadius: "6px",
-                    fontSize: "12.5px",
+                    fontSize: "var(--pma-text-sm, 12.5px)",
                     fontWeight: 600,
                     cursor: "pointer",
                   }}
@@ -340,7 +340,7 @@ export function OutgoingsSurfaceAndModals({ ctx }) {
                     color: "#ffffff",
                     padding: "5px 16px",
                     borderRadius: "6px",
-                    fontSize: "12.5px",
+                    fontSize: "var(--pma-text-sm, 12.5px)",
                     fontWeight: 700,
                     cursor: isSaving ? "wait" : "pointer",
                     display: "flex",
@@ -487,7 +487,7 @@ export function OutgoingsSurfaceAndModals({ ctx }) {
                   color: "#475569",
                   padding: "4px 10px",
                   borderRadius: "6px",
-                  fontSize: "12px",
+                  fontSize: "var(--pma-text-sm, 12px)",
                   fontWeight: 600,
                   cursor: "pointer",
                   display: "inline-flex",
@@ -497,7 +497,7 @@ export function OutgoingsSurfaceAndModals({ ctx }) {
                 }}
               >
                 <span>Hide</span>
-                <span aria-hidden="true" style={{ fontSize: "10px" }}>▴</span>
+                <span aria-hidden="true" style={{ fontSize: "var(--pma-text-2xs, 10px)" }}>▴</span>
               </button>
             )}
           </div>
@@ -554,7 +554,7 @@ export function OutgoingsSurfaceAndModals({ ctx }) {
                   >
                     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><polyline points="15 18 9 12 15 6" /></svg>
                   </button>
-                  <span style={{ fontSize: "12px", fontWeight: 700, color: "#0047AB", padding: "0 6px", whiteSpace: "nowrap" }}>
+                  <span style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 700, color: "#0047AB", padding: "0 6px", whiteSpace: "nowrap" }}>
                     {fyLabels[selectedYear]}
                   </span>
                   <button
@@ -627,20 +627,20 @@ export function OutgoingsSurfaceAndModals({ ctx }) {
                     }}
                   >
                     <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", lineHeight: "16px" }}>
-                      <span style={{ fontSize: "12px", fontWeight: 700, color: "#475569", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                      <span style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 700, color: "#475569", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
                         Overheads this month
                       </span>
-                      <span style={{ fontSize: "11px", color: "#64748b", fontWeight: 600, whiteSpace: "nowrap" }}>
+                      <span style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b", fontWeight: 600, whiteSpace: "nowrap" }}>
                         {expensesKpis.thisMonth.label || "Current month"}
                       </span>
                     </div>
                     <div className="portal-kpi-value" style={{ fontSize: "1.3rem", fontWeight: 800, color: "#0047AB", lineHeight: 1.15, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
                       {formatGBP(expensesKpis.thisMonth.netAmount)}
-                      <span style={{ fontSize: "11.5px", fontWeight: 600, color: "#64748b", marginLeft: "6px" }}>
+                      <span style={{ fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: 600, color: "#64748b", marginLeft: "6px" }}>
                         excl. VAT
                       </span>
                     </div>
-                    <div style={{ fontSize: "12px", color: "#64748b", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                    <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748b", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
                       {expensesKpis.thisMonth.inWindow ? (
                         <>
                           {expensesKpis.thisMonth.activeCount}{" "}
@@ -670,20 +670,20 @@ export function OutgoingsSurfaceAndModals({ ctx }) {
                     }}
                   >
                     <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", lineHeight: "16px" }}>
-                      <span style={{ fontSize: "12px", fontWeight: 700, color: "#475569", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                      <span style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 700, color: "#475569", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
                         Next month overheads
                       </span>
-                      <span style={{ fontSize: "11px", color: "#64748b", fontWeight: 600, whiteSpace: "nowrap" }}>
+                      <span style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b", fontWeight: 600, whiteSpace: "nowrap" }}>
                         {expensesKpis.nextMonth.label || "Next month"}
                       </span>
                     </div>
                     <div className="portal-kpi-value" style={{ fontSize: "1.3rem", fontWeight: 800, color: "#0f172a", lineHeight: 1.15, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
                       {formatGBP(expensesKpis.nextMonth.netAmount)}
-                      <span style={{ fontSize: "11.5px", fontWeight: 600, color: "#64748b", marginLeft: "6px" }}>
+                      <span style={{ fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: 600, color: "#64748b", marginLeft: "6px" }}>
                         excl. VAT
                       </span>
                     </div>
-                    <div style={{ fontSize: "12px", color: "#64748b", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                    <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748b", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
                       {expensesKpis.nextMonth.inWindow ? (
                         <>
                           {expensesKpis.nextMonth.activeCount}{" "}
@@ -713,22 +713,22 @@ export function OutgoingsSurfaceAndModals({ ctx }) {
                     }}
                   >
                     <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", lineHeight: "16px" }}>
-                      <span style={{ fontSize: "12px", fontWeight: 700, color: "#475569", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                      <span style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 700, color: "#475569", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
                         Selected FY overheads
                       </span>
-                      <span style={{ fontSize: "11px", color: "#0369a1", fontWeight: 600, whiteSpace: "nowrap" }}>
+                      <span style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#0369a1", fontWeight: 600, whiteSpace: "nowrap" }}>
                         {expensesKpis.selectedFy.fyLabel}
                       </span>
                     </div>
                     <div className="portal-kpi-value" style={{ fontSize: "1.3rem", fontWeight: 800, color: "#0f172a", lineHeight: 1.15, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
                       {formatGBP(expensesKpis.selectedFy.netAmount)}
-                      <span style={{ fontSize: "11.5px", fontWeight: 600, color: "#64748b", marginLeft: "6px" }}>
+                      <span style={{ fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: 600, color: "#64748b", marginLeft: "6px" }}>
                         excl. VAT
                       </span>
                     </div>
                     <div
                       title={`${formatGBP(expensesKpis.selectedFy.actualsNet)} actuals · ${formatGBP(expensesKpis.selectedFy.forecastNet)} forecast remaining`}
-                      style={{ fontSize: "12px", color: "#64748b", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}
+                      style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748b", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}
                     >
                       Avg {formatGBP(expensesKpis.selectedFy.avgMonthlyNet)} / month ·{" "}
                       {formatGBP(expensesKpis.selectedFy.grossAmount)} incl. VAT
@@ -752,17 +752,17 @@ export function OutgoingsSurfaceAndModals({ ctx }) {
                     }}
                   >
                     <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", lineHeight: "16px" }}>
-                      <span style={{ fontSize: "12px", fontWeight: 700, color: "#475569", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                      <span style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 700, color: "#475569", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
                         Largest overhead category
                       </span>
-                      <span style={{ fontSize: "11px", color: "#64748b", fontWeight: 600, whiteSpace: "nowrap" }}>
+                      <span style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b", fontWeight: 600, whiteSpace: "nowrap" }}>
                         {expensesKpis.largestCategory.fyLabel}
                       </span>
                     </div>
                     <div className="portal-kpi-value" style={{ fontSize: "1.3rem", fontWeight: 800, color: "#0369a1", lineHeight: 1.15, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
                       {formatGBP(expensesKpis.largestCategory.netAmount)}
                       {expensesKpis.largestCategory.hasData && (
-                        <span style={{ fontSize: "11.5px", fontWeight: 600, color: "#64748b", marginLeft: "6px" }}>
+                        <span style={{ fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: 600, color: "#64748b", marginLeft: "6px" }}>
                           {expensesKpis.largestCategory.sharePct}% of overheads
                         </span>
                       )}
@@ -774,7 +774,7 @@ export function OutgoingsSurfaceAndModals({ ctx }) {
                           : undefined
                       }
                       style={{
-                        fontSize: "12px",
+                        fontSize: "var(--pma-text-sm, 12px)",
                         fontWeight: 600,
                         color: expensesKpis.largestCategory.hasData ? "#0f172a" : "#64748b",
                         lineHeight: "16px",
@@ -834,14 +834,14 @@ export function OutgoingsSurfaceAndModals({ ctx }) {
                             color: "#0047AB",
                             padding: "5px 12px",
                             borderRadius: "6px",
-                            fontSize: "12.5px",
+                            fontSize: "var(--pma-text-sm, 12.5px)",
                             fontWeight: 600,
                             cursor: isSaving ? "not-allowed" : "pointer",
                             boxShadow: "0 1px 2px rgba(0, 71, 171, 0.08)",
                             whiteSpace: "nowrap",
                           }}
                         >
-                          <span style={{ fontSize: "15px", lineHeight: "1", fontWeight: 700 }}>+</span>
+                          <span style={{ fontSize: "var(--pma-text-lg, 15px)", lineHeight: "1", fontWeight: 700 }}>+</span>
                           <span>Add new expense category</span>
                         </button>
                       </div>
@@ -863,7 +863,7 @@ export function OutgoingsSurfaceAndModals({ ctx }) {
                               color: "#334155",
                               padding: "5px 11px",
                               borderRadius: "6px",
-                              fontSize: "12px",
+                              fontSize: "var(--pma-text-sm, 12px)",
                               fontWeight: 600,
                               cursor: "pointer",
                               whiteSpace: "nowrap",
@@ -885,7 +885,7 @@ export function OutgoingsSurfaceAndModals({ ctx }) {
                               color: "#ffffff",
                               padding: "5px 11px",
                               borderRadius: "6px",
-                              fontSize: "12px",
+                              fontSize: "var(--pma-text-sm, 12px)",
                               fontWeight: 700,
                               cursor: "pointer",
                               whiteSpace: "nowrap",
@@ -941,7 +941,7 @@ export function OutgoingsSurfaceAndModals({ ctx }) {
                       gap: "10px",
                     }}
                   >
-                    <div style={{ fontSize: "13px", fontWeight: 600, color: "#1e3a8a" }}>
+                    <div style={{ fontSize: "var(--pma-text-base, 13px)", fontWeight: 600, color: "#1e3a8a" }}>
                       No active expenses in {fyLabels[selectedYear] || "this financial year"} yet.
                     </div>
                     <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
@@ -956,7 +956,7 @@ export function OutgoingsSurfaceAndModals({ ctx }) {
                             color: "#ffffff",
                             border: "none",
                             borderRadius: "6px",
-                            fontSize: "12px",
+                            fontSize: "var(--pma-text-sm, 12px)",
                             fontWeight: 600,
                             cursor: togglingVisKey ? "wait" : "pointer",
                           }}
@@ -973,7 +973,7 @@ export function OutgoingsSurfaceAndModals({ ctx }) {
                           color: "#334155",
                           border: "1px solid #cbd5e1",
                           borderRadius: "6px",
-                          fontSize: "12px",
+                          fontSize: "var(--pma-text-sm, 12px)",
                           fontWeight: 600,
                           cursor: "pointer",
                         }}
@@ -990,7 +990,7 @@ export function OutgoingsSurfaceAndModals({ ctx }) {
                             color: "#0047AB",
                             border: "1px solid #93c5fd",
                             borderRadius: "6px",
-                            fontSize: "12px",
+                            fontSize: "var(--pma-text-sm, 12px)",
                             fontWeight: 600,
                             cursor: "pointer",
                           }}
@@ -1138,16 +1138,16 @@ export function OutgoingsSurfaceAndModals({ ctx }) {
                       }}
                     >
                       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", lineHeight: "16px" }}>
-                        <span style={{ fontSize: "12px", fontWeight: 700, color: "#475569", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                        <span style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 700, color: "#475569", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
                           Costs this month
                         </span>
-                        <span style={{ fontSize: "11px", color: "#64748b", fontWeight: 600, whiteSpace: "nowrap" }}>
+                        <span style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b", fontWeight: 600, whiteSpace: "nowrap" }}>
                           {monthlyKpis.thisMonth.label || "Current month"}
                         </span>
                       </div>
                       <div className="portal-kpi-value" style={{ fontSize: "1.3rem", fontWeight: 800, color: "#0047AB", lineHeight: 1.15, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
                         {formatGBP(monthlyKpis.thisMonth.netAmount)}
-                        <span style={{ fontSize: "11.5px", fontWeight: 600, color: "#64748b", marginLeft: "6px" }}>
+                        <span style={{ fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: 600, color: "#64748b", marginLeft: "6px" }}>
                           excl. VAT
                         </span>
                       </div>
@@ -1157,7 +1157,7 @@ export function OutgoingsSurfaceAndModals({ ctx }) {
                             ? `${formatGBP(monthlyKpis.thisMonth.billedNet)} billed · ${formatGBP(monthlyKpis.thisMonth.placeholderNet)} placeholder · ${formatGBP(monthlyKpis.thisMonth.grossAmount)} incl. VAT`
                             : undefined
                         }
-                        style={{ fontSize: "12px", color: "#64748b", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}
+                        style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748b", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}
                       >
                         {monthlyKpis.thisMonth.inWindow ? (
                           <>
@@ -1188,20 +1188,20 @@ export function OutgoingsSurfaceAndModals({ ctx }) {
                       }}
                     >
                       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", lineHeight: "16px" }}>
-                        <span style={{ fontSize: "12px", fontWeight: 700, color: "#475569", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                        <span style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 700, color: "#475569", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
                           Next month forecast
                         </span>
-                        <span style={{ fontSize: "11px", color: "#64748b", fontWeight: 600, whiteSpace: "nowrap" }}>
+                        <span style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b", fontWeight: 600, whiteSpace: "nowrap" }}>
                           {monthlyKpis.nextMonth.label || "Next month"}
                         </span>
                       </div>
                       <div className="portal-kpi-value" style={{ fontSize: "1.3rem", fontWeight: 800, color: "#0f172a", lineHeight: 1.15, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
                         {formatGBP(monthlyKpis.nextMonth.netAmount)}
-                        <span style={{ fontSize: "11.5px", fontWeight: 600, color: "#64748b", marginLeft: "6px" }}>
+                        <span style={{ fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: 600, color: "#64748b", marginLeft: "6px" }}>
                           excl. VAT
                         </span>
                       </div>
-                      <div style={{ fontSize: "12px", color: "#64748b", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                      <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748b", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
                         {monthlyKpis.nextMonth.inWindow ? (
                           <>
                             {monthlyKpis.nextMonth.activeCount}{" "}
@@ -1231,22 +1231,22 @@ export function OutgoingsSurfaceAndModals({ ctx }) {
                       }}
                     >
                       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", lineHeight: "16px" }}>
-                        <span style={{ fontSize: "12px", fontWeight: 700, color: "#475569", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                        <span style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 700, color: "#475569", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
                           Selected FY total
                         </span>
-                        <span style={{ fontSize: "11px", color: "#0369a1", fontWeight: 600, whiteSpace: "nowrap" }}>
+                        <span style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#0369a1", fontWeight: 600, whiteSpace: "nowrap" }}>
                           {monthlyKpis.selectedFy.fyLabel}
                         </span>
                       </div>
                       <div className="portal-kpi-value" style={{ fontSize: "1.3rem", fontWeight: 800, color: "#0f172a", lineHeight: 1.15, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
                         {formatGBP(monthlyKpis.selectedFy.netAmount)}
-                        <span style={{ fontSize: "11.5px", fontWeight: 600, color: "#64748b", marginLeft: "6px" }}>
+                        <span style={{ fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: 600, color: "#64748b", marginLeft: "6px" }}>
                           excl. VAT
                         </span>
                       </div>
                       <div
                         title={`${formatGBP(monthlyKpis.selectedFy.actualsNet)} actuals · ${formatGBP(monthlyKpis.selectedFy.forecastNet)} forecast remaining`}
-                        style={{ fontSize: "12px", color: "#64748b", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}
+                        style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748b", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}
                       >
                         Avg {formatGBP(monthlyKpis.selectedFy.avgMonthlyNet)} / month ·{" "}
                         {formatGBP(monthlyKpis.selectedFy.grossAmount)} incl. VAT
@@ -1270,22 +1270,22 @@ export function OutgoingsSurfaceAndModals({ ctx }) {
                       }}
                     >
                       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", lineHeight: "16px" }}>
-                        <span style={{ fontSize: "12px", fontWeight: 700, color: "#475569", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                        <span style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 700, color: "#475569", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
                           Delivery vs non-delivery
                         </span>
-                        <span style={{ fontSize: "11px", color: "#64748b", fontWeight: 600, whiteSpace: "nowrap" }}>
+                        <span style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b", fontWeight: 600, whiteSpace: "nowrap" }}>
                           {monthlyKpis.deliverySplit.fyLabel}
                         </span>
                       </div>
                       <div className="portal-kpi-value" style={{ fontSize: "1.3rem", fontWeight: 800, color: "#0369a1", lineHeight: 1.15, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
                         {formatGBP(monthlyKpis.deliverySplit.deliveryNet)}
-                        <span style={{ fontSize: "11.5px", fontWeight: 600, color: "#64748b", marginLeft: "6px" }}>
+                        <span style={{ fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: 600, color: "#64748b", marginLeft: "6px" }}>
                           delivery ({monthlyKpis.deliverySplit.deliverySharePct}%)
                         </span>
                       </div>
                       <div
                         title={`${monthlyKpis.deliverySplit.deliveryCount} delivery · ${monthlyKpis.deliverySplit.nonDeliveryCount} non-delivery`}
-                        style={{ fontSize: "12px", color: "#64748b", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}
+                        style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748b", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}
                       >
                         {formatGBP(monthlyKpis.deliverySplit.nonDeliveryNet)} non-delivery
                       </div>
@@ -1333,7 +1333,7 @@ export function OutgoingsSurfaceAndModals({ ctx }) {
                               color: "#334155",
                               padding: "5px 12px",
                               borderRadius: "6px",
-                              fontSize: "12.5px",
+                              fontSize: "var(--pma-text-sm, 12.5px)",
                               fontWeight: 600,
                               cursor: "pointer",
                               boxShadow: "0 1px 2px rgba(15, 23, 42, 0.05)",
@@ -1359,7 +1359,7 @@ export function OutgoingsSurfaceAndModals({ ctx }) {
                             color: "#475569",
                             padding: "5px 10px",
                             borderRadius: "6px",
-                            fontSize: "12px",
+                            fontSize: "var(--pma-text-sm, 12px)",
                             fontWeight: 600,
                             cursor: "pointer",
                             whiteSpace: "nowrap",
@@ -1382,7 +1382,7 @@ export function OutgoingsSurfaceAndModals({ ctx }) {
                               color: "#334155",
                               padding: "5px 11px",
                               borderRadius: "6px",
-                              fontSize: "12px",
+                              fontSize: "var(--pma-text-sm, 12px)",
                               fontWeight: 600,
                               cursor: "pointer",
                               whiteSpace: "nowrap",
@@ -1437,7 +1437,7 @@ export function OutgoingsSurfaceAndModals({ ctx }) {
                         gap: "10px",
                       }}
                     >
-                      <div style={{ fontSize: "13px", fontWeight: 600, color: "#1e3a8a" }}>
+                      <div style={{ fontSize: "var(--pma-text-base, 13px)", fontWeight: 600, color: "#1e3a8a" }}>
                         No active contractors in {fyLabels[selectedYear] || "this financial year"} yet.
                       </div>
                       <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
@@ -1452,7 +1452,7 @@ export function OutgoingsSurfaceAndModals({ ctx }) {
                               color: "#ffffff",
                               border: "none",
                               borderRadius: "6px",
-                              fontSize: "12px",
+                              fontSize: "var(--pma-text-sm, 12px)",
                               fontWeight: 600,
                               cursor: togglingVisKey ? "wait" : "pointer",
                             }}
@@ -1469,7 +1469,7 @@ export function OutgoingsSurfaceAndModals({ ctx }) {
                             color: "#334155",
                             border: "1px solid #cbd5e1",
                             borderRadius: "6px",
-                            fontSize: "12px",
+                            fontSize: "var(--pma-text-sm, 12px)",
                             fontWeight: 600,
                             cursor: "pointer",
                           }}
@@ -1489,7 +1489,7 @@ export function OutgoingsSurfaceAndModals({ ctx }) {
                               color: "#0047AB",
                               border: "1px solid #93c5fd",
                               borderRadius: "6px",
-                              fontSize: "12px",
+                              fontSize: "var(--pma-text-sm, 12px)",
                               fontWeight: 600,
                               cursor: "pointer",
                             }}
@@ -1545,7 +1545,7 @@ export function OutgoingsSurfaceAndModals({ ctx }) {
                   gap: "12px",
                 }}
               >
-                <div style={{ fontSize: "14px", fontWeight: 600, color: "#334155" }}>
+                <div style={{ fontSize: "var(--pma-text-md, 14px)", fontWeight: 600, color: "#334155" }}>
                   No contractors recorded yet.
                 </div>
                 {!isReadOnly && (
@@ -1564,7 +1564,7 @@ export function OutgoingsSurfaceAndModals({ ctx }) {
                       color: "#ffffff",
                       padding: "7px 14px",
                       borderRadius: "6px",
-                      fontSize: "13px",
+                      fontSize: "var(--pma-text-base, 13px)",
                       fontWeight: 600,
                       cursor: "pointer",
                     }}
@@ -1979,7 +1979,7 @@ export function OutgoingsSurfaceAndModals({ ctx }) {
               border: "none",
               background: "#0047AB",
               color: "#ffffff",
-              fontSize: "13px",
+              fontSize: "var(--pma-text-base, 13px)",
               fontWeight: 700,
               cursor: "pointer",
             }}
@@ -2004,7 +2004,7 @@ export function OutgoingsSurfaceAndModals({ ctx }) {
                   border: "1px solid #0047AB",
                   background: "#eff6ff",
                   color: "#0047AB",
-                  fontSize: "13.5px",
+                  fontSize: "var(--pma-text-base, 13.5px)",
                   fontWeight: 700,
                   textAlign: "left",
                   cursor: "pointer",
@@ -2028,7 +2028,7 @@ export function OutgoingsSurfaceAndModals({ ctx }) {
                     border: "1px solid #cbd5e1",
                     background: "#ffffff",
                     color: "#334155",
-                    fontSize: "13.5px",
+                    fontSize: "var(--pma-text-base, 13.5px)",
                     fontWeight: 600,
                     textAlign: "left",
                     cursor: "pointer",
@@ -2050,7 +2050,7 @@ export function OutgoingsSurfaceAndModals({ ctx }) {
                     border: "1px solid #cbd5e1",
                     background: "#ffffff",
                     color: "#334155",
-                    fontSize: "13.5px",
+                    fontSize: "var(--pma-text-base, 13.5px)",
                     fontWeight: 600,
                     textAlign: "left",
                     cursor: "pointer",
@@ -2075,7 +2075,7 @@ export function OutgoingsSurfaceAndModals({ ctx }) {
                   border: "1px solid #cbd5e1",
                   background: "#f8fafc",
                   color: "#334155",
-                  fontSize: "13.5px",
+                  fontSize: "var(--pma-text-base, 13.5px)",
                   fontWeight: 600,
                   textAlign: "left",
                   cursor: "pointer",
@@ -2087,7 +2087,7 @@ export function OutgoingsSurfaceAndModals({ ctx }) {
               >
                 <span>{mi.label}</span>
                 {mi.badge ? (
-                  <span style={{ fontSize: "10.5px", fontWeight: 700, padding: "1px 7px", borderRadius: "999px", background: mi.badgeBg || "#e2e8f0", color: mi.badgeColor || "#334155" }}>
+                  <span style={{ fontSize: "var(--pma-text-2xs, 10.5px)", fontWeight: 700, padding: "1px 7px", borderRadius: "999px", background: mi.badgeBg || "#e2e8f0", color: mi.badgeColor || "#334155" }}>
                     {mi.badge}
                   </span>
                 ) : null}
@@ -2112,7 +2112,7 @@ export function OutgoingsSurfaceAndModals({ ctx }) {
                     border: "1px solid #0047AB",
                     background: "#eff6ff",
                     color: "#0047AB",
-                    fontSize: "13.5px",
+                    fontSize: "var(--pma-text-base, 13.5px)",
                     fontWeight: 700,
                     textAlign: "left",
                     cursor: "pointer",
@@ -2133,7 +2133,7 @@ export function OutgoingsSurfaceAndModals({ ctx }) {
                     border: "1px solid #cbd5e1",
                     background: "#ffffff",
                     color: "#334155",
-                    fontSize: "13.5px",
+                    fontSize: "var(--pma-text-base, 13.5px)",
                     fontWeight: 600,
                     textAlign: "left",
                     cursor: "pointer",
@@ -2157,7 +2157,7 @@ export function OutgoingsSurfaceAndModals({ ctx }) {
                   border: "1px solid #cbd5e1",
                   background: "#f8fafc",
                   color: "#334155",
-                  fontSize: "13.5px",
+                  fontSize: "var(--pma-text-base, 13.5px)",
                   fontWeight: 600,
                   textAlign: "left",
                   cursor: "pointer",
@@ -2181,7 +2181,7 @@ export function OutgoingsSurfaceAndModals({ ctx }) {
                   border: "1px solid #cbd5e1",
                   background: "#f8fafc",
                   color: "#334155",
-                  fontSize: "13.5px",
+                  fontSize: "var(--pma-text-base, 13.5px)",
                   fontWeight: 600,
                   textAlign: "left",
                   cursor: "pointer",

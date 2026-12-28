@@ -51,7 +51,7 @@ export const inlineInputStyle = {
   padding: "2px 4px",
   borderRadius: "4px",
   border: "1px solid #94a3b8",
-  fontSize: "11px",
+  fontSize: "var(--pma-text-xs, 11px)",
   textAlign: "right",
   background: "#ffffff",
   color: "#0f172a",

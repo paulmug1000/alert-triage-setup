@@ -1452,7 +1452,7 @@ export default function PortalNBToFindView({
             style={{
               width: "100%",
               padding: "4px 6px",
-              fontSize: "12px",
+              fontSize: "var(--pma-text-sm, 12px)",
               fontWeight: 600,
               textAlign: "right",
               border: "1.5px solid #0047AB",
@@ -1629,8 +1629,8 @@ export default function PortalNBToFindView({
             }}
           >
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", lineHeight: "16px" }}>
-              <span style={{ fontSize: "12px", fontWeight: 700, color: "#475569", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>Total to find</span>
-              <span style={{ fontSize: "11px", color: "#64748b", fontWeight: 600, whiteSpace: "nowrap" }}>{nbKpis.totalToFind.fyLabel}</span>
+              <span style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 700, color: "#475569", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>Total to find</span>
+              <span style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b", fontWeight: 600, whiteSpace: "nowrap" }}>{nbKpis.totalToFind.fyLabel}</span>
             </div>
             <div className="portal-kpi-value" style={{ fontSize: "1.3rem", fontWeight: 800, color: "#0047AB", lineHeight: 1.15, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
               {formatGBP(nbKpis.totalToFind.amount)}
@@ -1641,7 +1641,7 @@ export default function PortalNBToFindView({
                   ? `${formatGBP(nbKpis.totalToFind.netContribution)} net after ${dcTerm} · Avg ${formatGBP(nbKpis.totalToFind.avgMonthly)} / mo`
                   : `${nbKpis.totalToFind.activeMonthCount} active months · Avg ${formatGBP(nbKpis.totalToFind.avgMonthly)} / month across FY`
               }
-              style={{ fontSize: "12px", color: "#64748b", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}
+              style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748b", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}
             >
               {nbKpis.totalToFind.activeMonthCount > 0
                 ? nbKpis.totalToFind.isRevenueMode && nbKpis.totalToFind.directCosts > 0
@@ -1668,8 +1668,8 @@ export default function PortalNBToFindView({
             }}
           >
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", lineHeight: "16px" }}>
-              <span style={{ fontSize: "12px", fontWeight: 700, color: "#475569", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>Remaining to find</span>
-              <span style={{ fontSize: "11px", color: "#0369a1", fontWeight: 600, whiteSpace: "nowrap" }}>{nbKpis.remaining.windowBadge}</span>
+              <span style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 700, color: "#475569", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>Remaining to find</span>
+              <span style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#0369a1", fontWeight: 600, whiteSpace: "nowrap" }}>{nbKpis.remaining.windowBadge}</span>
             </div>
             <div className="portal-kpi-value" style={{ fontSize: "1.3rem", fontWeight: 800, color: "#0f172a", lineHeight: 1.15, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
               {formatGBP(nbKpis.remaining.amount)}
@@ -1680,7 +1680,7 @@ export default function PortalNBToFindView({
                   ? `${nbKpis.remaining.remainingMonthCount} ${nbKpis.remaining.remainingMonthCount === 1 ? "month" : "months"} remaining`
                   : "Financial year closed"
               }
-              style={{ fontSize: "12px", color: "#64748b", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}
+              style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748b", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}
             >
               {nbKpis.remaining.isCurrentFy
                 ? `This mo: ${formatGBP(nbKpis.remaining.thisMonthAmount)} · Next: ${formatGBP(nbKpis.remaining.nextMonthAmount)}`
@@ -1707,13 +1707,13 @@ export default function PortalNBToFindView({
             }}
           >
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", lineHeight: "16px" }}>
-              <span style={{ fontSize: "12px", fontWeight: 700, color: "#475569", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>Share of FY plan</span>
-              <span style={{ fontSize: "11px", color: "#64748b", fontWeight: 600, whiteSpace: "nowrap" }}>{nbKpis.shareOfPlan.fyLabel}</span>
+              <span style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 700, color: "#475569", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>Share of FY plan</span>
+              <span style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b", fontWeight: 600, whiteSpace: "nowrap" }}>{nbKpis.shareOfPlan.fyLabel}</span>
             </div>
             <div className="portal-kpi-value" style={{ fontSize: "1.3rem", fontWeight: 800, color: "#0369a1", lineHeight: 1.15, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
               {nbKpis.shareOfPlan.hasPlanData ? `${nbKpis.shareOfPlan.sharePct}%` : "—"}
               {nbKpis.shareOfPlan.hasPlanData && (
-                <span style={{ fontSize: "11.5px", fontWeight: 600, color: "#64748b", marginLeft: "6px" }}>
+                <span style={{ fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: 600, color: "#64748b", marginLeft: "6px" }}>
                   of FY {modeTermLower}
                 </span>
               )}
@@ -1724,7 +1724,7 @@ export default function PortalNBToFindView({
                   ? `${formatGBP(nbKpis.shareOfPlan.securedAndPipeline)} confirmed & weighted pipeline of ${formatGBP(nbKpis.shareOfPlan.totalPlanRevenue)} total FY ${modeTermLower}`
                   : undefined
               }
-              style={{ fontSize: "12px", color: "#64748b", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}
+              style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748b", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}
             >
               {nbKpis.shareOfPlan.hasPlanData
                 ? `${formatGBP(nbKpis.shareOfPlan.securedAndPipeline)} of ${formatGBP(nbKpis.shareOfPlan.totalPlanRevenue)} FY ${modeTermLower}`
@@ -1749,8 +1749,8 @@ export default function PortalNBToFindView({
             }}
           >
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", lineHeight: "16px" }}>
-              <span style={{ fontSize: "12px", fontWeight: 700, color: "#475569", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>Peak month gap</span>
-              <span style={{ fontSize: "11px", color: "#64748b", fontWeight: 600, whiteSpace: "nowrap" }}>
+              <span style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 700, color: "#475569", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>Peak month gap</span>
+              <span style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b", fontWeight: 600, whiteSpace: "nowrap" }}>
                 {nbKpis.peakMonth.monthLabel || nbKpis.totalToFind.fyLabel}
               </span>
             </div>
@@ -1759,7 +1759,7 @@ export default function PortalNBToFindView({
             </div>
             <div
               title={`Monthly avg: ${formatGBP(nbKpis.peakMonth.avgMonthly)}`}
-              style={{ fontSize: "12px", color: "#64748b", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}
+              style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748b", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}
             >
               {nbKpis.remaining.isCurrentFy
                 ? `Next 3 mo: ${formatGBP(nbKpis.peakMonth.next3MonthsTotal)} · Avg ${formatGBP(nbKpis.peakMonth.avgMonthly)} / mo`
@@ -1796,7 +1796,7 @@ export default function PortalNBToFindView({
               >
                 <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><polyline points="15 18 9 12 15 6" /></svg>
               </button>
-              <span style={{ fontSize: "12px", fontWeight: 700, color: "#0047AB", padding: "0 6px", whiteSpace: "nowrap" }}>
+              <span style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 700, color: "#0047AB", padding: "0 6px", whiteSpace: "nowrap" }}>
                 {fyLabels[selectedYear]}
               </span>
               <button
@@ -1841,7 +1841,7 @@ export default function PortalNBToFindView({
                         onClick={() => handleSelectMode(opt.id)}
                         style={{
                           padding: "5px 10px",
-                          fontSize: "12px",
+                          fontSize: "var(--pma-text-sm, 12px)",
                           fontWeight: active ? 700 : 600,
                           borderRadius: "5px",
                           border: "none",
@@ -1860,7 +1860,7 @@ export default function PortalNBToFindView({
               ) : (
                 <span
                   style={{
-                    fontSize: "12px",
+                    fontSize: "var(--pma-text-sm, 12px)",
                     fontWeight: 600,
                     color: "#334155",
                     background: "#f8fafc",
@@ -1876,7 +1876,7 @@ export default function PortalNBToFindView({
             )}
 
             {saving && (
-              <span style={{ display: "inline-flex", alignItems: "center", gap: "5px", fontSize: "12px", color: "#0047AB", fontWeight: 600 }}>
+              <span style={{ display: "inline-flex", alignItems: "center", gap: "5px", fontSize: "var(--pma-text-sm, 12px)", color: "#0047AB", fontWeight: 600 }}>
                 <Spinner size={12} color="#0047AB" /> Saving...
               </span>
             )}
@@ -1915,7 +1915,7 @@ export default function PortalNBToFindView({
                   minWidth: "900px",
                   borderCollapse: "separate",
                   borderSpacing: 0,
-                  fontSize: "12px",
+                  fontSize: "var(--pma-text-xs, 12px)",
                   tableLayout: "fixed",
                 }}
               >
@@ -1943,7 +1943,7 @@ export default function PortalNBToFindView({
                             padding: "6px 4px",
                             textAlign: "right",
                             fontWeight: 700,
-                            fontSize: "11px",
+                            fontSize: "var(--pma-text-xs, 11px)",
                             width: "5.85%",
                             background: isClosed ? "#00398a" : "#0047AB",
                             color: isClosed ? "#cbd5e1" : "#ffffff",
@@ -1959,7 +1959,7 @@ export default function PortalNBToFindView({
                                   onClick={() => handleToggleMonthActive(getNbMonthKey(flagObj, idx), idx)}
                                   title="Month closed — click to reopen"
                                   style={{
-                                    fontSize: "9.5px",
+                                    fontSize: "var(--pma-text-2xs, 9.5px)",
                                     fontWeight: 700,
                                     padding: "1px 4px",
                                     borderRadius: "3px",
@@ -1975,7 +1975,7 @@ export default function PortalNBToFindView({
                               ) : (
                                 <span
                                   style={{
-                                    fontSize: "9.5px",
+                                    fontSize: "var(--pma-text-2xs, 9.5px)",
                                     fontWeight: 700,
                                     padding: "1px 4px",
                                     borderRadius: "3px",
@@ -2019,7 +2019,7 @@ export default function PortalNBToFindView({
                           style={{
                             padding: "6px 10px",
                             fontWeight: 600,
-                            fontSize: "11.5px",
+                            fontSize: "var(--pma-text-xs, 11.5px)",
                             color: "#334155",
                             position: "sticky",
                             left: 0,
@@ -2040,7 +2040,7 @@ export default function PortalNBToFindView({
                             minWidth: "36px",
                             padding: "2px 7px",
                             borderRadius: "999px",
-                            fontSize: "10.5px",
+                            fontSize: "var(--pma-text-2xs, 10.5px)",
                             fontWeight: 700,
                             lineHeight: 1.25,
                             background: isIncluded ? "#dcfce7" : "#f1f5f9",
@@ -2090,7 +2090,7 @@ export default function PortalNBToFindView({
                             padding: "6px 10px",
                             textAlign: "right",
                             fontWeight: 600,
-                            fontSize: "11.5px",
+                            fontSize: "var(--pma-text-xs, 11.5px)",
                             color: "#475569",
                             background: "#f8fafc",
                             whiteSpace: "nowrap",
@@ -2126,7 +2126,7 @@ export default function PortalNBToFindView({
                           <span>
                             Monthly target
                             {activeMode === "budget" && (
-                              <span style={{ display: "block", fontSize: "10.5px", fontWeight: 500, color: "#64748b" }}>
+                              <span style={{ display: "block", fontSize: "var(--pma-text-2xs, 10.5px)", fontWeight: 500, color: "#64748b" }}>
                                 From budget
                               </span>
                             )}
@@ -2146,7 +2146,7 @@ export default function PortalNBToFindView({
                                 })
                               }
                               style={{
-                                fontSize: "10.5px",
+                                fontSize: "var(--pma-text-2xs, 10.5px)",
                                 fontWeight: 700,
                                 padding: "2px 6px",
                                 borderRadius: "4px",
@@ -2178,7 +2178,7 @@ export default function PortalNBToFindView({
                           textAlign: "right",
                           fontWeight: 700,
                           color: "#1e293b",
-                          fontSize: "12px",
+                          fontSize: "var(--pma-text-xs, 12px)",
                           background: "#ffffff",
                         }}
                       >
@@ -2218,7 +2218,7 @@ export default function PortalNBToFindView({
                           textAlign: "right",
                           fontWeight: 700,
                           color: "#475569",
-                          fontSize: "12px",
+                          fontSize: "var(--pma-text-xs, 12px)",
                           background: "#f8fafc",
                         }}
                       >
@@ -2270,7 +2270,7 @@ export default function PortalNBToFindView({
                               })
                             }
                             style={{
-                              fontSize: "10.5px",
+                              fontSize: "var(--pma-text-2xs, 10.5px)",
                               fontWeight: 700,
                               padding: "2px 6px",
                               borderRadius: "4px",
@@ -2314,7 +2314,7 @@ export default function PortalNBToFindView({
                         textAlign: "right",
                         fontWeight: 800,
                         color: "#0047AB",
-                        fontSize: "12.5px",
+                        fontSize: "var(--pma-text-sm, 12.5px)",
                         background: "#eff6ff",
                       }}
                     >
@@ -2351,7 +2351,7 @@ export default function PortalNBToFindView({
                                   type="button"
                                   onClick={() => setDcPctModalOpen(true)}
                                   style={{
-                                    fontSize: "10.5px",
+                                    fontSize: "var(--pma-text-2xs, 10.5px)",
                                     fontWeight: 700,
                                     padding: "2px 7px",
                                     borderRadius: "999px",
@@ -2366,7 +2366,7 @@ export default function PortalNBToFindView({
                               ) : (
                                 <span
                                   style={{
-                                    fontSize: "10.5px",
+                                    fontSize: "var(--pma-text-2xs, 10.5px)",
                                     fontWeight: 600,
                                     padding: "1px 6px",
                                     borderRadius: "999px",
@@ -2393,7 +2393,7 @@ export default function PortalNBToFindView({
                                     })
                                   }
                                   style={{
-                                    fontSize: "10.5px",
+                                    fontSize: "var(--pma-text-2xs, 10.5px)",
                                     fontWeight: 700,
                                     padding: "2px 6px",
                                     borderRadius: "4px",
@@ -2436,7 +2436,7 @@ export default function PortalNBToFindView({
                           textAlign: "right",
                           fontWeight: 800,
                           color: "#991b1b",
-                          fontSize: "12px",
+                          fontSize: "var(--pma-text-xs, 12px)",
                           background: "#fff8f8",
                         }}
                       >

@@ -1065,7 +1065,7 @@ export default function PerformanceYTDView({
               >
                 <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><polyline points="15 18 9 12 15 6" /></svg>
               </button>
-              <span style={{ fontSize: "12px", fontWeight: 700, color: "#0047AB", padding: "0 6px", whiteSpace: "nowrap" }}>
+              <span style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 700, color: "#0047AB", padding: "0 6px", whiteSpace: "nowrap" }}>
                 {activeYear.fyLabel || activeYear.displayTitle}
               </span>
               <button
@@ -1084,7 +1084,7 @@ export default function PerformanceYTDView({
               style={{
                 padding: "2px 8px",
                 borderRadius: "4px",
-                fontSize: "11px",
+                fontSize: "var(--pma-text-xs, 11px)",
                 fontWeight: 700,
                 background: "rgba(0, 71, 171, 0.08)",
                 color: "#0047AB",
@@ -1098,7 +1098,7 @@ export default function PerformanceYTDView({
             style={{
               padding: "2px 8px",
               borderRadius: "10px",
-              fontSize: "11px",
+              fontSize: "var(--pma-text-xs, 11px)",
               fontWeight: 700,
               background: "rgba(0, 71, 171, 0.08)",
               color: "#0047AB",
@@ -1109,7 +1109,7 @@ export default function PerformanceYTDView({
 
           {/* Month Cutoff selector */}
           <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
-            <span style={{ fontSize: "12px", fontWeight: 600, color: "#64748b" }}>Through to:</span>
+            <span style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 600, color: "#64748b" }}>Through to:</span>
             <select
               value={endMonthIdx}
               onChange={(e) => setUserEndMonthIdx(parseInt(e.target.value, 10))}
@@ -1152,7 +1152,7 @@ export default function PerformanceYTDView({
             tableLayout: "fixed",
             borderCollapse: "separate",
             borderSpacing: 0,
-            fontSize: "12px",
+            fontSize: "var(--pma-text-xs, 12px)",
             fontFamily: "var(--font-pulse-sans)",
           }}
         >
@@ -1172,7 +1172,7 @@ export default function PerformanceYTDView({
                   padding: "6px 8px",
                   textAlign: "left",
                   fontWeight: 700,
-                  fontSize: "12px",
+                  fontSize: "var(--pma-text-xs, 12px)",
                   position: "sticky",
                   left: 0,
                   background: "#0047AB",
@@ -1191,7 +1191,7 @@ export default function PerformanceYTDView({
                     padding: "6px 4px",
                     textAlign: "right",
                     fontWeight: 700,
-                    fontSize: "11px",
+                    fontSize: "var(--pma-text-xs, 11px)",
                     width: "82px",
                     minWidth: "82px",
                   }}
@@ -1205,7 +1205,7 @@ export default function PerformanceYTDView({
                   padding: "6px 10px",
                   textAlign: "right",
                   fontWeight: 800,
-                  fontSize: "12px",
+                  fontSize: "var(--pma-text-xs, 12px)",
                   background: "#0047AB",
                   width: "96px",
                   minWidth: "96px",
@@ -1217,7 +1217,7 @@ export default function PerformanceYTDView({
             </tr>
 
             {/* Status row: Actual / Forecast markers */}
-            <tr style={{ background: "#ffffff", borderBottom: "1px solid #cbd5e1", fontSize: "10.5px" }}>
+            <tr style={{ background: "#ffffff", borderBottom: "1px solid #cbd5e1", fontSize: "var(--pma-text-2xs, 10.5px)" }}>
               <td
                 className="ytd-col-first"
                 style={{
@@ -1455,7 +1455,7 @@ export default function PerformanceYTDView({
                             padding: "4.5px 4px",
                             textAlign: "right",
                             color: "#ffffff",
-                            fontSize: "13px",
+                            fontSize: "var(--pma-text-sm, 13px)",
                             fontWeight: 700,
                             background: "transparent",
                             cursor: isClickable || canCompareCell ? "pointer" : "default",
@@ -1509,7 +1509,7 @@ export default function PerformanceYTDView({
                               color: mBadge ? mBadge.color : "#0047AB",
                               border: mBadge ? `1.5px solid ${colBg}` : "none",
                               fontStyle: "italic",
-                              fontSize: "11px",
+                              fontSize: "var(--pma-text-xs, 11px)",
                               fontWeight: mBadge ? 700 : 400,
                               fontVariantNumeric: "tabular-nums",
                               boxSizing: "border-box",
@@ -1540,7 +1540,7 @@ export default function PerformanceYTDView({
                           padding: "4.5px 4px",
                           textAlign: "right",
                           color: rowStyle.color,
-                          fontSize: "11.5px",
+                          fontSize: "var(--pma-text-xs, 11.5px)",
                           fontWeight: rowStyle.bold ? 700 : 400,
                           background: colBg,
                           cursor: isClickable || canCompareCell ? "pointer" : "default",
@@ -1607,7 +1607,7 @@ export default function PerformanceYTDView({
                             padding: "4.5px 10px",
                             textAlign: "right",
                             color: "#ffffff",
-                            fontSize: "13px",
+                            fontSize: "var(--pma-text-sm, 13px)",
                             fontWeight: 800,
                             background: "transparent",
                             borderLeft: "1px solid #cbd5e1",
@@ -1661,7 +1661,7 @@ export default function PerformanceYTDView({
                               color: ytdBadge ? ytdBadge.color : "#0047AB",
                               border: ytdBadge ? `1.5px solid ${totalColBg}` : "none",
                               fontStyle: "italic",
-                              fontSize: "11px",
+                              fontSize: "var(--pma-text-xs, 11px)",
                               fontWeight: 700,
                               fontVariantNumeric: "tabular-nums",
                               boxSizing: "border-box",
@@ -1690,7 +1690,7 @@ export default function PerformanceYTDView({
                           padding: "4.5px 10px",
                           textAlign: "right",
                           color: "#0047AB",
-                          fontSize: "11.5px",
+                          fontSize: "var(--pma-text-xs, 11.5px)",
                           fontWeight: rowStyle.bold ? 700 : 600,
                           background: totalColBg,
                           borderLeft: "1px solid #cbd5e1",
@@ -2057,7 +2057,7 @@ const selectStyle = {
   border: "1px solid #cbd5e1",
   borderRadius: "6px",
   padding: "4px 8px",
-  fontSize: "12px",
+  fontSize: "var(--pma-text-sm, 12px)",
   fontWeight: 600,
   color: "#0f172a",
   background: "#ffffff",

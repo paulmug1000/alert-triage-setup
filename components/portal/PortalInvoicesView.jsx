@@ -700,7 +700,7 @@ export default function PortalInvoicesView({
         }}
       >
         <h4 style={{ margin: "0 0 6px 0", fontWeight: 700 }}>Unable to load invoices data</h4>
-        <p style={{ margin: "0 0 12px 0", fontSize: "14px" }}>{sanitizeSpreadsheetTerms(error)}</p>
+        <p style={{ margin: "0 0 12px 0", fontSize: "var(--pma-text-md, 14px)" }}>{sanitizeSpreadsheetTerms(error)}</p>
         <button
           type="button"
           onClick={onRefresh}
@@ -888,16 +888,16 @@ export default function PortalInvoicesView({
           }}
         >
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", lineHeight: "16px" }}>
-            <span style={{ fontSize: "12px", fontWeight: 700, color: "#475569", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+            <span style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 700, color: "#475569", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
               {kpis.invoicedPeriod.title}
             </span>
-            <span style={{ fontSize: "11px", color: "#64748b", fontWeight: 600, whiteSpace: "nowrap" }}>
+            <span style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b", fontWeight: 600, whiteSpace: "nowrap" }}>
               {kpis.invoicedPeriod.subtitle}
             </span>
           </div>
           <div className="portal-kpi-value" style={{ fontSize: "1.3rem", fontWeight: 800, color: "#0047AB", lineHeight: 1.15, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
             {fmtMoney(kpis.invoicedPeriod.netAmount, currencySymbol, thousandsSeparator, 0)}
-            <span style={{ fontSize: "11.5px", fontWeight: 600, color: "#64748b", marginLeft: "6px" }}>
+            <span style={{ fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: 600, color: "#64748b", marginLeft: "6px" }}>
               excl. VAT
             </span>
           </div>
@@ -907,7 +907,7 @@ export default function PortalInvoicesView({
                 ? `+ ${fmtMoney(kpis.invoicedPeriod.scheduledNet, currencySymbol, thousandsSeparator, 0)} placeholder / draft (${kpis.invoicedPeriod.scheduledCount})`
                 : undefined
             }
-            style={{ fontSize: "12px", color: "#64748b", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}
+            style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748b", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}
           >
             {kpis.invoicedPeriod.count} {kpis.invoicedPeriod.count === 1 ? "invoice" : "invoices"} ·{" "}
             {fmtMoney(kpis.invoicedPeriod.grossAmount, currencySymbol, thousandsSeparator, 0)} incl. VAT
@@ -940,20 +940,20 @@ export default function PortalInvoicesView({
           }}
         >
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", lineHeight: "16px" }}>
-            <span style={{ fontSize: "12px", fontWeight: 700, color: "#475569", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+            <span style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 700, color: "#475569", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
               Awaiting payment
             </span>
-            <span style={{ fontSize: "11px", color: "#0369a1", fontWeight: 600, whiteSpace: "nowrap" }}>
+            <span style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#0369a1", fontWeight: 600, whiteSpace: "nowrap" }}>
               All time
             </span>
           </div>
           <div className="portal-kpi-value" style={{ fontSize: "1.3rem", fontWeight: 800, color: "#0f172a", lineHeight: 1.15, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
             {fmtMoney(kpis.awaitingPayment.netAmount, currencySymbol, thousandsSeparator, 0)}
-            <span style={{ fontSize: "11.5px", fontWeight: 600, color: "#64748b", marginLeft: "6px" }}>
+            <span style={{ fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: 600, color: "#64748b", marginLeft: "6px" }}>
               excl. VAT
             </span>
           </div>
-          <div style={{ fontSize: "12px", color: "#64748b", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+          <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748b", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
             {kpis.awaitingPayment.count} unpaid {kpis.awaitingPayment.count === 1 ? "invoice" : "invoices"} ·{" "}
             {fmtMoney(kpis.awaitingPayment.grossAmount, currencySymbol, thousandsSeparator, 0)} incl. VAT
           </div>
@@ -988,10 +988,10 @@ export default function PortalInvoicesView({
           }}
         >
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", lineHeight: "16px" }}>
-            <span style={{ fontSize: "12px", fontWeight: 700, color: kpis.overdue.count > 0 ? "#991b1b" : "#475569", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+            <span style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 700, color: kpis.overdue.count > 0 ? "#991b1b" : "#475569", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
               Overdue
             </span>
-            <span style={{ fontSize: "11px", color: kpis.overdue.count > 0 ? "#b91c1c" : "#64748b", fontWeight: 600, whiteSpace: "nowrap" }}>
+            <span style={{ fontSize: "var(--pma-text-xs, 11px)", color: kpis.overdue.count > 0 ? "#b91c1c" : "#64748b", fontWeight: 600, whiteSpace: "nowrap" }}>
               All time
             </span>
           </div>
@@ -1008,11 +1008,11 @@ export default function PortalInvoicesView({
             }}
           >
             {fmtMoney(kpis.overdue.netAmount, currencySymbol, thousandsSeparator, 0)}
-            <span style={{ fontSize: "11.5px", fontWeight: 600, color: "#64748b", marginLeft: "6px" }}>
+            <span style={{ fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: 600, color: "#64748b", marginLeft: "6px" }}>
               excl. VAT
             </span>
           </div>
-          <div style={{ fontSize: "12px", color: "#64748b", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+          <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748b", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
             {kpis.overdue.count === 0
               ? "No overdue invoices"
               : `${kpis.overdue.count} overdue · ${fmtMoney(kpis.overdue.grossAmount, currencySymbol, thousandsSeparator, 0)} incl. VAT`}
@@ -1048,10 +1048,10 @@ export default function PortalInvoicesView({
           }}
         >
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", lineHeight: "16px" }}>
-            <span style={{ fontSize: "12px", fontWeight: 700, color: kpis.needsAttention.overdueToSendCount > 0 ? "#92400e" : "#475569", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+            <span style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 700, color: kpis.needsAttention.overdueToSendCount > 0 ? "#92400e" : "#475569", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
               Needs attention
             </span>
-            <span style={{ fontSize: "11px", color: "#64748b", fontWeight: 600, whiteSpace: "nowrap" }}>
+            <span style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b", fontWeight: 600, whiteSpace: "nowrap" }}>
               All time
             </span>
           </div>
@@ -1068,11 +1068,11 @@ export default function PortalInvoicesView({
             }}
           >
             {fmtMoney(kpis.needsAttention.overdueToSendNet, currencySymbol, thousandsSeparator, 0)}
-            <span style={{ fontSize: "11.5px", fontWeight: 600, color: "#64748b", marginLeft: "6px" }}>
+            <span style={{ fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: 600, color: "#64748b", marginLeft: "6px" }}>
               excl. VAT
             </span>
           </div>
-          <div style={{ fontSize: "12px", color: "#64748b", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+          <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748b", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
             {kpis.needsAttention.overdueToSendCount > 0
               ? `${kpis.needsAttention.overdueToSendCount} overdue to send`
               : "No overdue placeholders"}
@@ -1186,9 +1186,9 @@ export default function PortalInvoicesView({
                     setCurrentPage(1);
                   }}
                   aria-label="From date"
-                  style={{ padding: "5px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "13.5px" }}
+                  style={{ padding: "5px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-input, 13.5px)" }}
                 />
-                <span style={{ fontSize: "13.5px", color: "#64748b", fontWeight: 600 }}>to</span>
+                <span style={{ fontSize: "var(--pma-text-base, 13.5px)", color: "#64748b", fontWeight: 600 }}>to</span>
                 <DateInput
                   value={customTo}
                   outputFormat="iso"
@@ -1197,7 +1197,7 @@ export default function PortalInvoicesView({
                     setCurrentPage(1);
                   }}
                   aria-label="To date"
-                  style={{ padding: "5px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "13.5px" }}
+                  style={{ padding: "5px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-input, 13.5px)" }}
                 />
               </div>
             )}
@@ -1207,7 +1207,7 @@ export default function PortalInvoicesView({
                 style={{
                   padding: "4px 9px",
                   borderRadius: "6px",
-                  fontSize: "12.5px",
+                  fontSize: "var(--pma-text-sm, 12.5px)",
                   fontWeight: 600,
                   background: "#eff6ff",
                   color: "#1d4ed8",
@@ -1225,7 +1225,7 @@ export default function PortalInvoicesView({
                 display: "inline-flex",
                 alignItems: "center",
                 gap: "6px",
-                fontSize: "12px",
+                fontSize: "var(--pma-text-sm, 12px)",
                 fontWeight: 500,
                 color: showPrePulse ? "#0047AB" : "#475569",
                 cursor: "pointer",
@@ -1291,7 +1291,7 @@ export default function PortalInvoicesView({
                 border: "1px solid #cbd5e1",
                 background: "#f8fafc",
                 color: "#475569",
-                fontSize: "12px",
+                fontSize: "var(--pma-text-sm, 12px)",
                 fontWeight: 600,
                 cursor: "pointer",
                 whiteSpace: "nowrap",
@@ -1316,7 +1316,7 @@ export default function PortalInvoicesView({
                 border: "1px solid #cbd5e1",
                 background: "#ffffff",
                 color: exportInvoices.length === 0 ? "#94a3b8" : "#0047AB",
-                fontSize: "12.5px",
+                fontSize: "var(--pma-text-sm, 12.5px)",
                 fontWeight: 600,
                 cursor: exportInvoices.length === 0 ? "not-allowed" : "pointer",
               }}
@@ -1386,7 +1386,7 @@ export default function PortalInvoicesView({
                 style={{
                   padding: "3px 10px",
                   borderRadius: "14px",
-                  fontSize: "12px",
+                  fontSize: "var(--pma-text-sm, 12px)",
                   fontWeight: 600,
                   cursor: "pointer",
                   border: active ? "1px solid #0047AB" : (isHiddenPaidPill ? "1px dashed #cbd5e1" : "1px solid #e2e8f0"),
@@ -1411,7 +1411,7 @@ export default function PortalInvoicesView({
             style={{
               padding: "3px 10px",
               borderRadius: "14px",
-              fontSize: "12px",
+              fontSize: "var(--pma-text-sm, 12px)",
               fontWeight: 700,
               cursor: "pointer",
               border: filterType === "overdue" ? "1px solid #b91c1c" : "1px solid #fecaca",
@@ -1431,7 +1431,7 @@ export default function PortalInvoicesView({
             style={{
               padding: "3px 10px",
               borderRadius: "14px",
-              fontSize: "12px",
+              fontSize: "var(--pma-text-sm, 12px)",
               fontWeight: 700,
               cursor: "pointer",
               border: filterType === "overdueToSend" ? "1px solid #d97706" : "1px solid #fde68a",
@@ -1485,7 +1485,7 @@ export default function PortalInvoicesView({
                 padding: "6px 10px",
                 borderRadius: "6px",
                 border: "1px solid #cbd5e1",
-                fontSize: "13px",
+                fontSize: "var(--pma-text-input, 13px)",
                 width: "100%",
                 maxWidth: "360px",
               }}
@@ -1506,7 +1506,7 @@ export default function PortalInvoicesView({
                     border: activeMobileFilterCount > 0 ? "1px solid #0047AB" : "1px solid #cbd5e1",
                     background: activeMobileFilterCount > 0 ? "#eff6ff" : "#ffffff",
                     color: activeMobileFilterCount > 0 ? "#0047AB" : "#334155",
-                    fontSize: "12.5px",
+                    fontSize: "var(--pma-text-sm, 12.5px)",
                     fontWeight: 600,
                     whiteSpace: "nowrap",
                     cursor: "pointer",
@@ -1527,7 +1527,7 @@ export default function PortalInvoicesView({
                         borderRadius: "999px",
                         background: "#0047AB",
                         color: "#ffffff",
-                        fontSize: "10.5px",
+                        fontSize: "var(--pma-text-2xs, 10.5px)",
                         fontWeight: 700,
                         display: "inline-flex",
                         alignItems: "center",
@@ -1555,7 +1555,7 @@ export default function PortalInvoicesView({
                       border: "1px solid #fdba74",
                       background: "#fff7ed",
                       color: "#c2410c",
-                      fontSize: "12px",
+                      fontSize: "var(--pma-text-sm, 12px)",
                       fontWeight: 700,
                       whiteSpace: "nowrap",
                       cursor: "pointer",
@@ -1571,7 +1571,7 @@ export default function PortalInvoicesView({
           <div className="portal-mobile-sort-row">
             <label
               htmlFor="portal-invoices-mobile-sort"
-              style={{ fontSize: "12px", fontWeight: 700, color: "#475569", whiteSpace: "nowrap" }}
+              style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 700, color: "#475569", whiteSpace: "nowrap" }}
             >
               Sort by
             </label>
@@ -1590,7 +1590,7 @@ export default function PortalInvoicesView({
                 border: "1px solid #cbd5e1",
                 background: "#f8fafc",
                 color: "#0f172a",
-                fontSize: "12.5px",
+                fontSize: "var(--pma-text-sm, 12.5px)",
                 fontWeight: 600,
                 fontFamily: "inherit",
               }}
@@ -1616,7 +1616,7 @@ export default function PortalInvoicesView({
                 display: "inline-flex",
                 alignItems: "center",
                 gap: "6px",
-                fontSize: "12px",
+                fontSize: "var(--pma-text-sm, 12px)",
                 fontWeight: showPaidInvoices ? 600 : 500,
                 color: showPaidInvoices ? "#0047AB" : "#475569",
                 cursor: "pointer",
@@ -1688,7 +1688,7 @@ export default function PortalInvoicesView({
               borderCollapse: "separate",
               borderSpacing: 0,
               background: "#ffffff",
-              fontSize: "13.5px",
+              fontSize: "var(--pma-text-base, 13.5px)",
               tableLayout: "fixed",
             }}
           >
@@ -1720,7 +1720,7 @@ export default function PortalInvoicesView({
                         textAlign: col.align,
                         fontWeight: 700,
                         width: col.width,
-                        fontSize: "12.8px",
+                        fontSize: "var(--pma-text-sm, 12.8px)",
                         background: "#0047AB",
                         position: "sticky",
                         top: 0,
@@ -1740,7 +1740,7 @@ export default function PortalInvoicesView({
                         }}
                       >
                         <span>{col.label}</span>
-                        <span style={{ fontSize: "10px", opacity: isActive ? 1 : 0.45 }}>{indicator}</span>
+                        <span style={{ fontSize: "var(--pma-text-2xs, 10px)", opacity: isActive ? 1 : 0.45 }}>{indicator}</span>
                       </span>
                     </th>
                   );
@@ -1769,7 +1769,7 @@ export default function PortalInvoicesView({
                               border: "1px solid #cbd5e1",
                               background: "#f8fafc",
                               color: "#0047AB",
-                              fontSize: "12.5px",
+                              fontSize: "var(--pma-text-sm, 12.5px)",
                               fontWeight: 600,
                               cursor: "pointer",
                             }}
@@ -1795,7 +1795,7 @@ export default function PortalInvoicesView({
                               border: "1px solid #cbd5e1",
                               background: "#f8fafc",
                               color: "#0047AB",
-                              fontSize: "12.5px",
+                              fontSize: "var(--pma-text-sm, 12.5px)",
                               fontWeight: 600,
                               cursor: "pointer",
                             }}
@@ -1828,7 +1828,7 @@ export default function PortalInvoicesView({
                           colSpan={9}
                           style={{
                             padding: "6px 12px",
-                            fontSize: "11.5px",
+                            fontSize: "var(--pma-text-xs, 11.5px)",
                             fontWeight: 600,
                             color: "#475569",
                           }}
@@ -1924,7 +1924,7 @@ export default function PortalInvoicesView({
                                 alignItems: "center",
                                 padding: "2px 8px",
                                 borderRadius: "12px",
-                                fontSize: "11px",
+                                fontSize: "var(--pma-text-xs, 11px)",
                                 fontWeight: 600,
                                 background: "#f5f3ff",
                                 color: "#6b21a8",
@@ -1939,7 +1939,7 @@ export default function PortalInvoicesView({
                             <span
                               style={{
                                 fontWeight: 700,
-                                fontSize: "13px",
+                                fontSize: "var(--pma-text-base, 13px)",
                                 color: "#0047AB",
                               }}
                               title={
@@ -1957,7 +1957,7 @@ export default function PortalInvoicesView({
                               style={{
                                 padding: "1px 6px",
                                 borderRadius: "10px",
-                                fontSize: "10px",
+                                fontSize: "var(--pma-text-2xs, 10px)",
                                 fontWeight: 700,
                                 background: "#f3e8ff",
                                 color: "#7e22ce",
@@ -1972,7 +1972,7 @@ export default function PortalInvoicesView({
                               style={{
                                 padding: "1px 6px",
                                 borderRadius: "10px",
-                                fontSize: "10px",
+                                fontSize: "var(--pma-text-2xs, 10px)",
                                 fontWeight: 700,
                                 background: "#eff6ff",
                                 color: "#1d4ed8",
@@ -1987,7 +1987,7 @@ export default function PortalInvoicesView({
 
                       {/* 2. Client */}
                       <td style={{ padding: "10px 10px", verticalAlign: "middle", wordBreak: "normal", overflowWrap: "break-word" }}>
-                        <div style={{ fontWeight: 700, color: "#0f172a", fontSize: "13px", lineHeight: 1.35 }}>
+                        <div style={{ fontWeight: 700, color: "#0f172a", fontSize: "var(--pma-text-base, 13px)", lineHeight: 1.35 }}>
                           {inv.client || "—"}
                         </div>
                       </td>
@@ -1996,17 +1996,17 @@ export default function PortalInvoicesView({
                       <td style={{ padding: "10px 10px", verticalAlign: "middle", wordBreak: "normal", overflowWrap: "break-word" }}>
                         {inv.displayDescription ? (
                           <div style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
-                            <div style={{ fontSize: "12.5px", color: "#334155", fontWeight: 500, lineHeight: 1.35 }}>
+                            <div style={{ fontSize: "var(--pma-text-sm, 12.5px)", color: "#334155", fontWeight: 500, lineHeight: 1.35 }}>
                               {inv.displayDescription}
                             </div>
                             {inv.secondaryDescription && (
-                              <div style={{ fontSize: "11px", color: "#64748b", lineHeight: 1.3 }}>
+                              <div style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b", lineHeight: 1.3 }}>
                                 {inv.secondaryDescription}
                               </div>
                             )}
                           </div>
                         ) : (
-                          <span style={{ color: "#94a3b8", fontSize: "12.5px" }}>—</span>
+                          <span style={{ color: "#94a3b8", fontSize: "var(--pma-text-sm, 12.5px)" }}>—</span>
                         )}
                       </td>
 
@@ -2019,7 +2019,7 @@ export default function PortalInvoicesView({
                                 style={{
                                   padding: "2px 8px",
                                   borderRadius: "10px",
-                                  fontSize: "11px",
+                                  fontSize: "var(--pma-text-xs, 11px)",
                                   fontWeight: 700,
                                   background: inv.isPrePulse ? "#f1f5f9" : "#fff7ed",
                                   color: inv.isPrePulse ? "#475569" : "#c2410c",
@@ -2046,7 +2046,7 @@ export default function PortalInvoicesView({
                                     border: "1px solid #bfdbfe",
                                     background: "#eff6ff",
                                     color: "#0047AB",
-                                    fontSize: "11px",
+                                    fontSize: "var(--pma-text-xs, 11px)",
                                     fontWeight: 700,
                                     cursor: "pointer",
                                   }}
@@ -2079,7 +2079,7 @@ export default function PortalInvoicesView({
                                     <div
                                       style={{
                                         width: "100%",
-                                        fontSize: "13px",
+                                        fontSize: "var(--pma-text-base, 13px)",
                                         fontWeight: 600,
                                         color: "#1e293b",
                                         lineHeight: 1.35,
@@ -2097,7 +2097,7 @@ export default function PortalInvoicesView({
                                             style={{
                                               padding: "1px 7px",
                                               borderRadius: "8px",
-                                              fontSize: "10.5px",
+                                              fontSize: "var(--pma-text-2xs, 10.5px)",
                                               fontWeight: 600,
                                               background: "#f1f5f9",
                                               color: "#475569",
@@ -2113,7 +2113,7 @@ export default function PortalInvoicesView({
                                             style={{
                                               padding: "1px 6px",
                                               borderRadius: "8px",
-                                              fontSize: "10px",
+                                              fontSize: "var(--pma-text-2xs, 10px)",
                                               fontWeight: 700,
                                               background: "#e0f2fe",
                                               color: "#0369a1",
@@ -2176,24 +2176,24 @@ export default function PortalInvoicesView({
 
                       {/* 5. Amount (Excl. VAT primary + Incl. VAT & details sublines) */}
                       <td style={{ padding: "10px 10px", textAlign: "right", verticalAlign: "middle" }}>
-                        <div style={{ fontWeight: 700, color: inv.isCreditNote ? "#7e22ce" : "#0047AB", fontSize: "13.5px" }}>
+                        <div style={{ fontWeight: 700, color: inv.isCreditNote ? "#7e22ce" : "#0047AB", fontSize: "var(--pma-text-base, 13.5px)" }}>
                           {fmtMoney(inv.netAmount, currencySymbol, thousandsSeparator)}
                         </div>
-                        <div style={{ fontSize: "11px", color: "#64748b", marginTop: "2px" }}>
+                        <div style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b", marginTop: "2px" }}>
                           {fmtMoney(inv.grossAmount, currencySymbol, thousandsSeparator)} incl. VAT
                         </div>
                         {inv.status === "Part-paid" && inv.balanceNetAmount > 0.01 && (
-                          <div style={{ fontSize: "10.5px", fontWeight: 600, color: "#b45309", marginTop: "1px" }}>
+                          <div style={{ fontSize: "var(--pma-text-2xs, 10.5px)", fontWeight: 600, color: "#b45309", marginTop: "1px" }}>
                             {fmtMoney(inv.balanceNetAmount, currencySymbol, thousandsSeparator)} due
                           </div>
                         )}
                         {inv.rechargedAmount > 0 && (
-                          <div style={{ fontSize: "10.5px", fontWeight: 600, color: "#1d4ed8", marginTop: "1px" }}>
+                          <div style={{ fontSize: "var(--pma-text-2xs, 10.5px)", fontWeight: 600, color: "#1d4ed8", marginTop: "1px" }}>
                             + {fmtMoney(inv.rechargedAmount, currencySymbol, thousandsSeparator)} rechgd
                           </div>
                         )}
                         {inv.isForeignCurrency && (
-                          <div style={{ fontSize: "10.5px", color: "#4338ca", marginTop: "1px" }}>
+                          <div style={{ fontSize: "var(--pma-text-2xs, 10.5px)", color: "#4338ca", marginTop: "1px" }}>
                             {fmtMoney(inv.nativeNetAmount, nativeSym, thousandsSeparator)} {inv.currencyCode}
                           </div>
                         )}
@@ -2207,7 +2207,7 @@ export default function PortalInvoicesView({
                               ...statusPill,
                               padding: "2px 8px",
                               borderRadius: "10px",
-                              fontSize: "11.5px",
+                              fontSize: "var(--pma-text-xs, 11.5px)",
                               fontWeight: 700,
                               whiteSpace: "nowrap",
                             }}
@@ -2224,7 +2224,7 @@ export default function PortalInvoicesView({
                               style={{
                                 padding: "1px 6px",
                                 borderRadius: "8px",
-                                fontSize: "10px",
+                                fontSize: "var(--pma-text-2xs, 10px)",
                                 fontWeight: 700,
                                 background: "#fee2e2",
                                 color: "#991b1b",
@@ -2243,7 +2243,7 @@ export default function PortalInvoicesView({
                               style={{
                                 padding: "1px 6px",
                                 borderRadius: "8px",
-                                fontSize: "10px",
+                                fontSize: "var(--pma-text-2xs, 10px)",
                                 fontWeight: 700,
                                 background: "#fef3c7",
                                 color: "#92400e",
@@ -2259,7 +2259,7 @@ export default function PortalInvoicesView({
                               style={{
                                 padding: "1px 6px",
                                 borderRadius: "8px",
-                                fontSize: "10px",
+                                fontSize: "var(--pma-text-2xs, 10px)",
                                 fontWeight: 700,
                                 background: "#fffbeb",
                                 color: "#92400e",
@@ -2276,7 +2276,7 @@ export default function PortalInvoicesView({
                               style={{
                                 padding: "1px 6px",
                                 borderRadius: "8px",
-                                fontSize: "10px",
+                                fontSize: "var(--pma-text-2xs, 10px)",
                                 fontWeight: 600,
                                 background: "#f1f5f9",
                                 color: "#475569",
@@ -2291,12 +2291,12 @@ export default function PortalInvoicesView({
                       </td>
 
                       {/* 7. Send date */}
-                      <td style={{ padding: "10px 6px", textAlign: "center", color: "#475569", fontSize: "12.5px", whiteSpace: "nowrap" }}>
+                      <td style={{ padding: "10px 6px", textAlign: "center", color: "#475569", fontSize: "var(--pma-text-sm, 12.5px)", whiteSpace: "nowrap" }}>
                         {formatInvoiceDateDdMmmYy(inv.sendDate)}
                       </td>
 
                       {/* 8. Days to pay */}
-                      <td style={{ padding: "10px 6px", textAlign: "center", color: "#475569", fontSize: "12.5px", whiteSpace: "nowrap" }}>
+                      <td style={{ padding: "10px 6px", textAlign: "center", color: "#475569", fontSize: "var(--pma-text-sm, 12.5px)", whiteSpace: "nowrap" }}>
                         {inv.sendDate ? `${inv.daysToPay}d` : "—"}
                       </td>
 
@@ -2307,7 +2307,7 @@ export default function PortalInvoicesView({
                       >
                         <div
                           style={{
-                            fontSize: "12.5px",
+                            fontSize: "var(--pma-text-sm, 12.5px)",
                             fontWeight: inv.paymentDateKind === "actual" || inv.hasActiveOverride || inv.hasLapsedOverride ? 700 : 500,
                             color:
                               inv.paymentDateKind === "actual"
@@ -2326,7 +2326,7 @@ export default function PortalInvoicesView({
                         {paymentSourceLabel && (
                           <div
                             style={{
-                              fontSize: "10px",
+                              fontSize: "var(--pma-text-2xs, 10px)",
                               fontWeight: inv.hasActiveOverride || inv.hasLapsedOverride ? 600 : 400,
                               color: inv.hasLapsedOverride
                                 ? "#b45309"
@@ -2349,7 +2349,7 @@ export default function PortalInvoicesView({
           {/* Dedicated Mobile Card View (<= 768px) */}
           <div className="portal-mobile-card-list">
             {filteredInvoices.length === 0 && outsideFilterInvoices.length === 0 ? (
-              <div style={{ padding: "2.25rem 1rem", textAlign: "center", color: "#64748b", fontSize: "13.5px" }}>
+              <div style={{ padding: "2.25rem 1rem", textAlign: "center", color: "#64748b", fontSize: "var(--pma-text-base, 13.5px)" }}>
                 <div>No invoices match your search or filter criteria.</div>
                 {((!showPaidInvoices && filterCounts.paid > 0) || (!allDatesActive && periodPreset !== "all")) && (
                   <div style={{ marginTop: "8px", display: "flex", flexWrap: "wrap", gap: "8px", justifyContent: "center" }}>
@@ -2367,7 +2367,7 @@ export default function PortalInvoicesView({
                           border: "1px solid #cbd5e1",
                           background: "#f8fafc",
                           color: "#0047AB",
-                          fontSize: "12.5px",
+                          fontSize: "var(--pma-text-sm, 12.5px)",
                           fontWeight: 600,
                           cursor: "pointer",
                         }}
@@ -2393,7 +2393,7 @@ export default function PortalInvoicesView({
                           border: "1px solid #cbd5e1",
                           background: "#f8fafc",
                           color: "#0047AB",
-                          fontSize: "12.5px",
+                          fontSize: "var(--pma-text-sm, 12.5px)",
                           fontWeight: 600,
                           cursor: "pointer",
                         }}
@@ -2420,7 +2420,7 @@ export default function PortalInvoicesView({
                         background: "#f1f5f9",
                         borderTop: filteredInvoices.length > 0 ? "2px solid #cbd5e1" : "none",
                         borderBottom: "1px solid #cbd5e1",
-                        fontSize: "11.5px",
+                        fontSize: "var(--pma-text-xs, 11.5px)",
                         fontWeight: 600,
                         color: "#475569",
                       }}
@@ -2476,16 +2476,16 @@ export default function PortalInvoicesView({
                   >
                     {/* Row 1: Client | Net amount */}
                     <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: "10px" }}>
-                      <div style={{ fontWeight: 700, color: "#0f172a", fontSize: "13.5px", lineHeight: 1.25, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                      <div style={{ fontWeight: 700, color: "#0f172a", fontSize: "var(--pma-text-base, 13.5px)", lineHeight: 1.25, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                         {inv.client || "—"}
                       </div>
-                      <div style={{ fontWeight: 700, color: inv.isCreditNote ? "#7e22ce" : "#0047AB", fontSize: "14px", fontVariantNumeric: "tabular-nums", flexShrink: 0 }}>
+                      <div style={{ fontWeight: 700, color: inv.isCreditNote ? "#7e22ce" : "#0047AB", fontSize: "var(--pma-text-md, 14px)", fontVariantNumeric: "tabular-nums", flexShrink: 0 }}>
                         {fmtMoney(inv.netAmount, currencySymbol, thousandsSeparator)}
                       </div>
                     </div>
 
                     {/* Row 2: Ref & Job | Incl. VAT / balance */}
-                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: "8px", fontSize: "12px" }}>
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: "8px", fontSize: "var(--pma-text-sm, 12px)" }}>
                       <div style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", color: "#475569" }}>
                         {inv.isPlaceholder ? (
                           <span
@@ -2494,7 +2494,7 @@ export default function PortalInvoicesView({
                               alignItems: "center",
                               padding: "1px 6px",
                               borderRadius: "10px",
-                              fontSize: "10.5px",
+                              fontSize: "var(--pma-text-2xs, 10.5px)",
                               fontWeight: 600,
                               background: "#f5f3ff",
                               color: "#6b21a8",
@@ -2518,12 +2518,12 @@ export default function PortalInvoicesView({
                           </span>
                         )}
                         {inv.isCreditNote && (
-                          <span style={{ marginLeft: "4px", padding: "0 5px", borderRadius: "8px", fontSize: "10px", fontWeight: 700, background: "#f3e8ff", color: "#7e22ce" }}>
+                          <span style={{ marginLeft: "4px", padding: "0 5px", borderRadius: "8px", fontSize: "var(--pma-text-2xs, 10px)", fontWeight: 700, background: "#f3e8ff", color: "#7e22ce" }}>
                             Credit note
                           </span>
                         )}
                         {inv.isMultiJobSplit && (
-                          <span style={{ marginLeft: "4px", padding: "0 5px", borderRadius: "8px", fontSize: "10px", fontWeight: 700, background: "#eff6ff", color: "#1d4ed8" }}>
+                          <span style={{ marginLeft: "4px", padding: "0 5px", borderRadius: "8px", fontSize: "var(--pma-text-2xs, 10px)", fontWeight: 700, background: "#eff6ff", color: "#1d4ed8" }}>
                             Split ({inv.attachedJobs.length})
                           </span>
                         )}
@@ -2533,7 +2533,7 @@ export default function PortalInvoicesView({
                           <span> · {inv.displayDescription}</span>
                         ) : null}
                       </div>
-                      <div style={{ fontSize: "11px", color: inv.status === "Part-paid" && inv.balanceNetAmount > 0.01 ? "#b45309" : "#64748b", fontWeight: inv.status === "Part-paid" && inv.balanceNetAmount > 0.01 ? 600 : 400, whiteSpace: "nowrap", flexShrink: 0 }}>
+                      <div style={{ fontSize: "var(--pma-text-xs, 11px)", color: inv.status === "Part-paid" && inv.balanceNetAmount > 0.01 ? "#b45309" : "#64748b", fontWeight: inv.status === "Part-paid" && inv.balanceNetAmount > 0.01 ? 600 : 400, whiteSpace: "nowrap", flexShrink: 0 }}>
                         {inv.status === "Part-paid" && inv.balanceNetAmount > 0.01
                           ? `${fmtMoney(inv.balanceNetAmount, currencySymbol, thousandsSeparator)} due`
                           : inv.isForeignCurrency
@@ -2549,7 +2549,7 @@ export default function PortalInvoicesView({
                             display: "inline-block",
                             padding: "1px 7px",
                             borderRadius: "10px",
-                            fontSize: "10.5px",
+                            fontSize: "var(--pma-text-2xs, 10.5px)",
                             fontWeight: 700,
                             background: inv.isPrePulse ? "#f1f5f9" : "#fff7ed",
                             color: inv.isPrePulse ? "#475569" : "#c2410c",
@@ -2571,7 +2571,7 @@ export default function PortalInvoicesView({
                               border: "1px solid #bfdbfe",
                               background: "#eff6ff",
                               color: "#0047AB",
-                              fontSize: "11px",
+                              fontSize: "var(--pma-text-xs, 11px)",
                               fontWeight: 700,
                               cursor: "pointer",
                             }}
@@ -2583,14 +2583,14 @@ export default function PortalInvoicesView({
                     )}
 
                     {/* Row 3: Status + dates + active note trigger */}
-                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", paddingTop: "3px", fontSize: "11.5px", color: "#64748b" }}>
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", paddingTop: "3px", fontSize: "var(--pma-text-xs, 11.5px)", color: "#64748b" }}>
                       <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap", minWidth: 0 }}>
                         <span
                           style={{
                             ...statusPill,
                             padding: "1px 7px",
                             borderRadius: "10px",
-                            fontSize: "10.5px",
+                            fontSize: "var(--pma-text-2xs, 10.5px)",
                             fontWeight: 700,
                             whiteSpace: "nowrap",
                           }}
@@ -2598,22 +2598,22 @@ export default function PortalInvoicesView({
                           {inv.status}
                         </span>
                         {inv.isOverdue && (
-                          <span style={{ fontSize: "10.5px", fontWeight: 700, color: "#b91c1c", whiteSpace: "nowrap" }}>
+                          <span style={{ fontSize: "var(--pma-text-2xs, 10.5px)", fontWeight: 700, color: "#b91c1c", whiteSpace: "nowrap" }}>
                             {inv.overdueDays}d overdue
                           </span>
                         )}
                         {inv.hasLapsedOverride && inv.overridePaymentDate && (
-                          <span style={{ fontSize: "10.5px", fontWeight: 700, color: "#b45309", whiteSpace: "nowrap" }}>
+                          <span style={{ fontSize: "var(--pma-text-2xs, 10.5px)", fontWeight: 700, color: "#b45309", whiteSpace: "nowrap" }}>
                             Missed {formatInvoiceDateDdMmmYy(inv.overridePaymentDate).slice(0, 6)}
                           </span>
                         )}
                         {inv.isOverdueToSend && (
-                          <span style={{ fontSize: "10.5px", fontWeight: 700, color: "#b45309", whiteSpace: "nowrap" }}>
+                          <span style={{ fontSize: "var(--pma-text-2xs, 10.5px)", fontWeight: 700, color: "#b45309", whiteSpace: "nowrap" }}>
                             {inv.overdueToSendDays}d to send
                           </span>
                         )}
                         {extraReasons.map((reason) => (
-                          <span key={reason} style={{ fontSize: "10px", fontWeight: 600, color: "#475569", whiteSpace: "nowrap" }}>
+                          <span key={reason} style={{ fontSize: "var(--pma-text-2xs, 10px)", fontWeight: 600, color: "#475569", whiteSpace: "nowrap" }}>
                             {reason}
                           </span>
                         ))}
@@ -2692,7 +2692,7 @@ export default function PortalInvoicesView({
               gap: "8px",
             }}
           >
-            <div style={{ fontSize: "12.5px", color: "#64748b" }}>
+            <div style={{ fontSize: "var(--pma-text-sm, 12.5px)", color: "#64748b" }}>
               Page <strong>{safePage}</strong> of <strong>{totalPages}</strong> ({filteredInvoices.length} total)
             </div>
             <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
@@ -2706,7 +2706,7 @@ export default function PortalInvoicesView({
                   border: "1px solid #cbd5e1",
                   background: safePage <= 1 ? "#f1f5f9" : "#ffffff",
                   color: safePage <= 1 ? "#94a3b8" : "#0f172a",
-                  fontSize: "12px",
+                  fontSize: "var(--pma-text-sm, 12px)",
                   fontWeight: 600,
                   cursor: safePage <= 1 ? "not-allowed" : "pointer",
                 }}
@@ -2723,7 +2723,7 @@ export default function PortalInvoicesView({
                   border: "1px solid #cbd5e1",
                   background: safePage >= totalPages ? "#f1f5f9" : "#ffffff",
                   color: safePage >= totalPages ? "#94a3b8" : "#0f172a",
-                  fontSize: "12px",
+                  fontSize: "var(--pma-text-sm, 12px)",
                   fontWeight: 600,
                   cursor: safePage >= totalPages ? "not-allowed" : "pointer",
                 }}
@@ -2852,7 +2852,7 @@ export default function PortalInvoicesView({
                 border: "1px solid #cbd5e1",
                 background: "#ffffff",
                 color: "#334155",
-                fontSize: "13px",
+                fontSize: "var(--pma-text-base, 13px)",
                 fontWeight: 600,
                 cursor: "pointer",
               }}
@@ -2868,7 +2868,7 @@ export default function PortalInvoicesView({
                 border: "none",
                 background: "#0047AB",
                 color: "#ffffff",
-                fontSize: "13px",
+                fontSize: "var(--pma-text-base, 13px)",
                 fontWeight: 700,
                 cursor: "pointer",
               }}
@@ -2879,7 +2879,7 @@ export default function PortalInvoicesView({
         }
       >
         <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
-          <label htmlFor="portal-invoices-drawer-period" style={{ fontSize: "12.5px", fontWeight: 700, color: "#334155" }}>
+          <label htmlFor="portal-invoices-drawer-period" style={{ fontSize: "var(--pma-text-sm, 12.5px)", fontWeight: 700, color: "#334155" }}>
             Time period
           </label>
           <select
@@ -2901,7 +2901,7 @@ export default function PortalInvoicesView({
               border: "1px solid #cbd5e1",
               background: allDatesActive ? "#f1f5f9" : "#ffffff",
               color: allDatesActive ? "#64748b" : "#0f172a",
-              fontSize: "13.5px",
+              fontSize: "var(--pma-text-input, 13.5px)",
               fontWeight: 600,
             }}
           >
@@ -2912,7 +2912,7 @@ export default function PortalInvoicesView({
             ))}
           </select>
           {allDatesActive && (
-            <span style={{ fontSize: "11.5px", color: "#1d4ed8", fontWeight: 600 }}>
+            <span style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#1d4ed8", fontWeight: 600 }}>
               Showing all time for this filter
             </span>
           )}
@@ -2926,7 +2926,7 @@ export default function PortalInvoicesView({
                   setCurrentPage(1);
                 }}
                 aria-label="From date"
-                style={{ width: "100%", padding: "8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "13px" }}
+                style={{ width: "100%", padding: "8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-input, 13px)" }}
               />
               <DateInput
                 value={customTo}
@@ -2936,14 +2936,14 @@ export default function PortalInvoicesView({
                   setCurrentPage(1);
                 }}
                 aria-label="To date"
-                style={{ width: "100%", padding: "8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "13px" }}
+                style={{ width: "100%", padding: "8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-input, 13px)" }}
               />
             </div>
           )}
         </div>
 
         <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
-          <label htmlFor="portal-invoices-drawer-sort" style={{ fontSize: "12.5px", fontWeight: 700, color: "#334155" }}>
+          <label htmlFor="portal-invoices-drawer-sort" style={{ fontSize: "var(--pma-text-sm, 12.5px)", fontWeight: 700, color: "#334155" }}>
             Sort by
           </label>
           <select
@@ -2960,7 +2960,7 @@ export default function PortalInvoicesView({
               border: "1px solid #cbd5e1",
               background: "#ffffff",
               color: "#0f172a",
-              fontSize: "13.5px",
+              fontSize: "var(--pma-text-input, 13.5px)",
               fontWeight: 600,
             }}
           >
@@ -2980,7 +2980,7 @@ export default function PortalInvoicesView({
         </div>
 
         <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
-          <div style={{ fontSize: "12.5px", fontWeight: 700, color: "#334155" }}>Display options</div>
+          <div style={{ fontSize: "var(--pma-text-sm, 12.5px)", fontWeight: 700, color: "#334155" }}>Display options</div>
           <label
             style={{
               display: "flex",
@@ -2990,7 +2990,7 @@ export default function PortalInvoicesView({
               borderRadius: "8px",
               border: `1px solid ${showPaidInvoices ? "#93c5fd" : "#e2e8f0"}`,
               background: showPaidInvoices ? "#eff6ff" : "#f8fafc",
-              fontSize: "13.5px",
+              fontSize: "var(--pma-text-base, 13.5px)",
               fontWeight: 600,
               color: showPaidInvoices ? "#0047AB" : "#334155",
               cursor: "pointer",
@@ -3026,7 +3026,7 @@ export default function PortalInvoicesView({
                 borderRadius: "8px",
                 border: `1px solid ${showPrePulse ? "#93c5fd" : "#e2e8f0"}`,
                 background: showPrePulse ? "#eff6ff" : "#f8fafc",
-                fontSize: "13.5px",
+                fontSize: "var(--pma-text-base, 13.5px)",
                 fontWeight: 600,
                 color: showPrePulse ? "#0047AB" : "#334155",
                 cursor: "pointer",
@@ -3048,7 +3048,7 @@ export default function PortalInvoicesView({
 
         {canAssignInvoices && (unassignedInboxItems.length > 0 || ignoredInvoices.length > 0) && (
           <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
-            <div style={{ fontSize: "12.5px", fontWeight: 700, color: "#334155" }}>Assignment inbox</div>
+            <div style={{ fontSize: "var(--pma-text-sm, 12.5px)", fontWeight: 700, color: "#334155" }}>Assignment inbox</div>
             {unassignedInboxItems.length > 0 && (
               <button
                 type="button"
@@ -3064,7 +3064,7 @@ export default function PortalInvoicesView({
                   border: "1px solid #fdba74",
                   background: "#fff7ed",
                   color: "#c2410c",
-                  fontSize: "13.5px",
+                  fontSize: "var(--pma-text-base, 13.5px)",
                   fontWeight: 700,
                   textAlign: "left",
                   cursor: "pointer",
@@ -3088,7 +3088,7 @@ export default function PortalInvoicesView({
                   border: "1px solid #cbd5e1",
                   background: "#f8fafc",
                   color: "#334155",
-                  fontSize: "13.5px",
+                  fontSize: "var(--pma-text-base, 13.5px)",
                   fontWeight: 600,
                   textAlign: "left",
                   cursor: "pointer",

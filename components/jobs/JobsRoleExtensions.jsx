@@ -62,7 +62,7 @@ export function CrmRowStatusPills({
       title={titleParts.join(" • ")}
       style={{
         ...style,
-        fontSize: "10px",
+        fontSize: "var(--pma-text-2xs, 10px)",
         fontWeight: "600",
         padding: "1px 6px",
         borderRadius: "4px",
@@ -139,7 +139,7 @@ export function CrmModalOverrideBanner({
           border: `1px solid ${isUnlocked ? "#fde68a" : "#e2e8f0"}`,
           borderRadius: "8px",
           padding: "8px 12px",
-          fontSize: "12px",
+          fontSize: "var(--pma-text-sm, 12px)",
           color: isUnlocked ? "#92400e" : "#475569",
           display: "flex",
           alignItems: "center",
@@ -163,7 +163,7 @@ export function CrmModalOverrideBanner({
               border: "1px solid #d97706",
               background: "#ffffff",
               color: "#92400e",
-              fontSize: "11.5px",
+              fontSize: "var(--pma-text-xs, 11.5px)",
               fontWeight: "600",
               cursor: "pointer",
             }}
@@ -180,7 +180,7 @@ export function CrmModalOverrideBanner({
               border: "1px solid #f59e0b",
               background: "#fffbeb",
               color: "#b45309",
-              fontSize: "11.5px",
+              fontSize: "var(--pma-text-xs, 11.5px)",
               fontWeight: "600",
               cursor: "pointer",
             }}
@@ -197,7 +197,7 @@ export function CrmModalOverrideBanner({
             border: `1px solid ${conflict?.kind ? "#fecaca" : "#fde68a"}`,
             borderRadius: "8px",
             padding: "9px 12px",
-            fontSize: "12px",
+            fontSize: "var(--pma-text-sm, 12px)",
             color: conflict?.kind ? "#991b1b" : "#92400e",
             display: "flex",
             flexDirection: "column",
@@ -224,7 +224,7 @@ export function CrmModalOverrideBanner({
                     border: "1px solid #d97706",
                     background: "#ffffff",
                     color: "#b45309",
-                    fontSize: "11px",
+                    fontSize: "var(--pma-text-xs, 11px)",
                     fontWeight: "600",
                     cursor: resolving ? "wait" : "pointer",
                   }}
@@ -250,7 +250,7 @@ export function CrmModalOverrideBanner({
                     border: "1px solid #fecaca",
                     background: "#ffffff",
                     color: "#b91c1c",
-                    fontSize: "11px",
+                    fontSize: "var(--pma-text-xs, 11px)",
                     fontWeight: "600",
                     cursor: resolving ? "wait" : "pointer",
                   }}
@@ -324,7 +324,7 @@ export function ExternalSheetFieldTrigger({
         borderRadius: "5px",
         background: compact ? "transparent" : status === "error" ? "#fef2f2" : isLinked ? "#f0f9ff" : "#ffffff",
         color: status === "error" ? "#dc2626" : isLinked ? "#0369a1" : "#475569",
-        fontSize: "10.5px",
+        fontSize: "var(--pma-text-2xs, 10.5px)",
         fontWeight: "600",
         cursor: "pointer",
         flexShrink: 0,
@@ -359,7 +359,7 @@ export function ExternalSheetModalToggle({
           border: "1px solid #cbd5e1",
           background: "#f8fafc",
           color: "#475569",
-          fontSize: "11px",
+          fontSize: "var(--pma-text-xs, 11px)",
           fontWeight: "600",
           cursor: "pointer",
           display: "inline-flex",
@@ -383,7 +383,7 @@ export function ExternalSheetModalToggle({
         border: `1px solid ${hasError ? "#fca5a5" : "#7dd3fc"}`,
         background: hasError ? "#fef2f2" : "#e0f2fe",
         color: hasError ? "#b91c1c" : "#0369a1",
-        fontSize: "11px",
+        fontSize: "var(--pma-text-xs, 11px)",
         fontWeight: "600",
         cursor: "pointer",
         display: "inline-flex",
@@ -491,7 +491,7 @@ export function MarkPipelineAlreadyConfirmedButton({
           border: "1px solid #cbd5e1",
           background: "#ffffff",
           color: "#334155",
-          fontSize: "12.5px",
+          fontSize: "var(--pma-text-sm, 12.5px)",
           fontWeight: "600",
           cursor: disabled || busy ? "not-allowed" : "pointer",
           whiteSpace: "nowrap",
@@ -529,10 +529,10 @@ export function MarkPipelineAlreadyConfirmedButton({
               border: "1px solid #e2e8f0",
             }}
           >
-            <h3 id="mark-already-confirmed-title" style={{ margin: "0 0 8px", fontSize: "15.5px", fontWeight: "700", color: "#0f172a" }}>
+            <h3 id="mark-already-confirmed-title" style={{ margin: "0 0 8px", fontSize: "var(--pma-text-lg, 15.5px)", fontWeight: "700", color: "#0f172a" }}>
               Mark as already confirmed?
             </h3>
-            <p style={{ margin: "0 0 18px", fontSize: "13px", color: "#475569", lineHeight: "1.5" }}>
+            <p style={{ margin: "0 0 18px", fontSize: "var(--pma-text-base, 13px)", color: "#475569", lineHeight: "1.5" }}>
               This marks <strong>{job.client ? `${job.client} - ` : ""}{job.jobName || "this deal"}</strong> as already confirmed (100% likelihood) and hides it from the pipeline without creating a new confirmed entry.
             </p>
             <div style={{ display: "flex", justifyContent: "flex-end", gap: "8px" }}>
@@ -546,7 +546,7 @@ export function MarkPipelineAlreadyConfirmedButton({
                   border: "1px solid #cbd5e1",
                   background: "#ffffff",
                   color: "#334155",
-                  fontSize: "13px",
+                  fontSize: "var(--pma-text-base, 13px)",
                   fontWeight: "600",
                   cursor: busy ? "not-allowed" : "pointer",
                 }}
@@ -563,7 +563,7 @@ export function MarkPipelineAlreadyConfirmedButton({
                   border: "none",
                   background: "#0284c7",
                   color: "#ffffff",
-                  fontSize: "13px",
+                  fontSize: "var(--pma-text-base, 13px)",
                   fontWeight: "600",
                   cursor: busy ? "wait" : "pointer",
                   display: "inline-flex",
@@ -596,7 +596,7 @@ export function AdminDeleteJobDiagnostics({ isSysAdmin = false, rowNumber = null
         borderRadius: "6px",
         background: "#f8fafc",
         border: "1px solid #e2e8f0",
-        fontSize: "11px",
+        fontSize: "var(--pma-text-xs, 11px)",
         color: "#475569",
       }}
     >
@@ -628,7 +628,7 @@ export function AdminCrmDeleteOverrideCheckbox({
         borderRadius: "7px",
         background: "#fef2f2",
         border: "1px solid #fecaca",
-        fontSize: "12px",
+        fontSize: "var(--pma-text-sm, 12px)",
         color: "#991b1b",
         cursor: "pointer",
       }}

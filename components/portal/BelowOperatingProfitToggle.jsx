@@ -51,7 +51,7 @@ export default function BelowOperatingProfitToggle({
           border: "1px solid #e2e8f0",
           background: expanded ? "#eff6ff" : "#f8fafc",
           color: expanded ? "#0047AB" : "#94a3b8",
-          fontSize: "13px",
+          fontSize: "var(--pma-text-base, 13px)",
           fontWeight: 700,
           lineHeight: 1,
           display: "inline-flex",

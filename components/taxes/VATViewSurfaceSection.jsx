@@ -153,7 +153,7 @@ export default function VATViewSurfaceSection({
                   borderRadius: "6px",
                   cursor: "pointer",
                   padding: "6px 12px",
-                  fontSize: "16px",
+                  fontSize: "var(--pma-text-lg, 16px)",
                   color: "#475569",
                   lineHeight: 1,
                   boxShadow: "0 1px 2px rgba(0,0,0,0.04)",
@@ -164,7 +164,7 @@ export default function VATViewSurfaceSection({
               </button>
             )}
             <div>
-              <h1 style={{ margin: 0, fontSize: "20px", fontWeight: 700, color: "#1e293b", display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+              <h1 style={{ margin: 0, fontSize: "var(--pma-text-title, 20px)", fontWeight: 700, color: "#1e293b", display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
                 <span>Taxes</span>
                 {effectiveClient && vatData && (
                   <PmaPortalVisibilityPill
@@ -190,7 +190,7 @@ export default function VATViewSurfaceSection({
                 )}
               </h1>
               {effectiveClient && (
-                <div style={{ margin: "3px 0 0", fontSize: "14px", fontWeight: 600, color: "#0047AB" }}>
+                <div style={{ margin: "3px 0 0", fontSize: "var(--pma-text-md, 14px)", fontWeight: 600, color: "#0047AB" }}>
                   {effectiveClient.clientName}
                 </div>
               )}
@@ -239,7 +239,7 @@ export default function VATViewSurfaceSection({
             color: "#b91c1c",
             padding: "10px 14px",
             borderRadius: "6px",
-            fontSize: "13px",
+            fontSize: "var(--pma-text-base, 13px)",
             marginBottom: "16px",
             display: "flex",
             justifyContent: "space-between",
@@ -250,7 +250,7 @@ export default function VATViewSurfaceSection({
           <button
             type="button"
             onClick={() => setError(null)}
-            style={{ background: "none", border: "none", color: "#b91c1c", cursor: "pointer", fontSize: "14px" }}
+            style={{ background: "none", border: "none", color: "#b91c1c", cursor: "pointer", fontSize: "var(--pma-text-md, 14px)" }}
             aria-label="Dismiss error"
           >
             ✕
@@ -333,7 +333,7 @@ export default function VATViewSurfaceSection({
                       borderRadius: "4px",
                       border: "none",
                       background: "transparent",
-                      fontSize: "12.5px",
+                      fontSize: "var(--pma-text-sm, 12.5px)",
                       fontWeight: 700,
                       color: "#0047AB",
                       cursor: "pointer",
@@ -371,7 +371,7 @@ export default function VATViewSurfaceSection({
                   </button>
                 </div>
                 {fyDateRangeLabel && (
-                  <span style={{ fontSize: "12.5px", fontWeight: 600, color: "#64748b" }}>
+                  <span style={{ fontSize: "var(--pma-text-sm, 12.5px)", fontWeight: 600, color: "#64748b" }}>
                     {fyDateRangeLabel}
                   </span>
                 )}
@@ -381,7 +381,7 @@ export default function VATViewSurfaceSection({
                 {vatData.vatScheme && (
                   <span
                     style={{
-                      fontSize: "11.5px",
+                      fontSize: "var(--pma-text-xs, 11.5px)",
                       fontWeight: 700,
                       padding: "3px 10px",
                       borderRadius: "999px",
@@ -397,7 +397,7 @@ export default function VATViewSurfaceSection({
                 {vatData.vatQuarters && (
                   <span
                     style={{
-                      fontSize: "11.5px",
+                      fontSize: "var(--pma-text-xs, 11.5px)",
                       fontWeight: 600,
                       padding: "3px 10px",
                       borderRadius: "999px",
@@ -413,7 +413,7 @@ export default function VATViewSurfaceSection({
                 {vatData.isTransfersMode && (
                   <span
                     style={{
-                      fontSize: "11.5px",
+                      fontSize: "var(--pma-text-xs, 11.5px)",
                       fontWeight: 700,
                       padding: "3px 10px",
                       borderRadius: "999px",
@@ -454,7 +454,7 @@ export default function VATViewSurfaceSection({
                     display: "inline-flex",
                     alignItems: "center",
                     gap: "7px",
-                    fontSize: "12.5px",
+                    fontSize: "var(--pma-text-sm, 12.5px)",
                     fontWeight: 600,
                     color: "#334155",
                     cursor: "pointer",
@@ -486,12 +486,12 @@ export default function VATViewSurfaceSection({
             {canManageTaxes && showOtherVatScheme && Array.isArray(vatData.otherSections) && vatData.otherSections.length > 0 && (
               <div style={{ marginTop: "24px" }}>
                 <div style={{ display: "flex", alignItems: "center", gap: "8px", marginBottom: "12px" }}>
-                  <h3 style={{ margin: 0, fontSize: "14px", fontWeight: 700, color: "#334155" }}>
+                  <h3 style={{ margin: 0, fontSize: "var(--pma-text-md, 14px)", fontWeight: 700, color: "#334155" }}>
                     VAT calculations — {vatData.otherScheme} scheme
                   </h3>
                   <span
                     style={{
-                      fontSize: "11px",
+                      fontSize: "var(--pma-text-xs, 11px)",
                       background: vatData.otherScheme === "Cash" ? "#f0fdf4" : "#eff6ff",
                       color: vatData.otherScheme === "Cash" ? "#166534" : "#1d4ed8",
                       padding: "2px 8px",
@@ -772,15 +772,15 @@ export default function VATViewSurfaceSection({
                     style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "10px", padding: "12px 14px", cursor: "help" }}
                   >
                     <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "6px", marginBottom: "4px" }}>
-                      <span style={{ fontSize: "12px", fontWeight: 700, color: "#475569" }}>
+                      <span style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 700, color: "#475569" }}>
                         Set aside in tax accounts
                       </span>
-                      <span style={{ fontSize: "11px", color: "#94a3b8", lineHeight: 1 }} aria-hidden="true">ⓘ</span>
+                      <span style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#94a3b8", lineHeight: 1 }} aria-hidden="true">ⓘ</span>
                     </div>
                     <div style={{ fontSize: "1.25rem", fontWeight: 800, color: hasEffectiveReserve ? "#0f172a" : "#94a3b8", fontVariantNumeric: "tabular-nums" }}>
                       {hasEffectiveReserve ? formatMoney(taxReserveCash) : "Not yet recorded"}
                     </div>
-                    <div style={{ fontSize: "11.5px", color: "#64748b", marginTop: "3px" }}>
+                    <div style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#64748b", marginTop: "3px" }}>
                       {postAsOfTransfersTotal > 0.005 || paidAfterAsOfOutflow > 0.005
                         ? [
                           pot?.asOfLabel ? `${pot.asOfLabel} closing ${formatMoney(closingReserveCash)}` : `Closing ${formatMoney(closingReserveCash)}`,
@@ -799,15 +799,15 @@ export default function VATViewSurfaceSection({
                     style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "10px", padding: "12px 14px", cursor: "help" }}
                   >
                     <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "6px", marginBottom: "4px" }}>
-                      <span style={{ fontSize: "12px", fontWeight: 700, color: "#475569" }}>
+                      <span style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 700, color: "#475569" }}>
                         Accrued unpaid tax liability
                       </span>
-                      <span style={{ fontSize: "11px", color: "#94a3b8", lineHeight: 1 }} aria-hidden="true">ⓘ</span>
+                      <span style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#94a3b8", lineHeight: 1 }} aria-hidden="true">ⓘ</span>
                     </div>
                     <div style={{ fontSize: "1.25rem", fontWeight: 800, color: "#0047AB", fontVariantNumeric: "tabular-nums" }}>
                       {adequacy ? formatMoney(accruedTotal) : "—"}
                     </div>
-                    <div style={{ fontSize: "11.5px", color: "#64748b", marginTop: "3px" }}>
+                    <div style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#64748b", marginTop: "3px" }}>
                       VAT {formatMoney(accruedVat)} · Corporation tax {formatMoney(accruedCt)}
                     </div>
                   </div>
@@ -817,10 +817,10 @@ export default function VATViewSurfaceSection({
                     style={{ background: statusBg, border: `1px solid ${statusBorder}`, borderRadius: "10px", padding: "12px 14px", cursor: "help" }}
                   >
                     <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "6px", marginBottom: "4px" }}>
-                      <span style={{ fontSize: "12px", fontWeight: 700, color: statusText }}>
+                      <span style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 700, color: statusText }}>
                         Funding status
                       </span>
-                      <span style={{ fontSize: "11px", color: statusText, opacity: 0.7, lineHeight: 1 }} aria-hidden="true">ⓘ</span>
+                      <span style={{ fontSize: "var(--pma-text-xs, 11px)", color: statusText, opacity: 0.7, lineHeight: 1 }} aria-hidden="true">ⓘ</span>
                     </div>
                     <div style={{ fontSize: "1.25rem", fontWeight: 800, color: statusText, fontVariantNumeric: "tabular-nums" }}>
                       {status === "awaiting"
@@ -829,7 +829,7 @@ export default function VATViewSurfaceSection({
                           ? "100% funded"
                           : `${coverPct}% funded`}
                     </div>
-                    <div style={{ fontSize: "11.5px", color: status === "awaiting" ? "#64748b" : statusText, marginTop: "3px", fontVariantNumeric: "tabular-nums" }}>
+                    <div style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: status === "awaiting" ? "#64748b" : statusText, marginTop: "3px", fontVariantNumeric: "tabular-nums" }}>
                       {status === "awaiting"
                         ? (canManageTaxes
                           ? "Save a month-end balance in EoM Cash balances or Cash → Bank balances"
@@ -855,14 +855,14 @@ export default function VATViewSurfaceSection({
                     }}
                   >
                     <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "6px", flexWrap: "wrap", marginBottom: "4px" }}>
-                      <span style={{ fontSize: "12px", fontWeight: 700, color: "#1e3a8a" }}>
+                      <span style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 700, color: "#1e3a8a" }}>
                         Next month&apos;s forecast transfer
                       </span>
                       <span style={{ display: "inline-flex", alignItems: "center", gap: "5px" }}>
                         {nextTransfer?.targetMonthLabel && (
                           <span
                             style={{
-                              fontSize: "10.5px",
+                              fontSize: "var(--pma-text-2xs, 10.5px)",
                               fontWeight: 700,
                               padding: "1px 7px",
                               borderRadius: "999px",
@@ -877,7 +877,7 @@ export default function VATViewSurfaceSection({
                         )}
                         <span
                           style={{
-                            fontSize: "10.5px",
+                            fontSize: "var(--pma-text-2xs, 10.5px)",
                             fontWeight: 600,
                             padding: "1px 7px",
                             borderRadius: "999px",
@@ -890,14 +890,14 @@ export default function VATViewSurfaceSection({
                           Forecast
                         </span>
                         {nextTransferPopoverCfg && (
-                          <span style={{ fontSize: "11px", color: "#64748b", lineHeight: 1 }} aria-hidden="true">ⓘ</span>
+                          <span style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b", lineHeight: 1 }} aria-hidden="true">ⓘ</span>
                         )}
                       </span>
                     </div>
                     <div style={{ fontSize: "1.25rem", fontWeight: 800, color: "#0047AB", fontVariantNumeric: "tabular-nums" }}>
                       {nextTransfer?.hasData ? formatMoney(nextTransfer.totalAmount) : "—"}
                     </div>
-                    <div style={{ fontSize: "11.5px", color: "#64748b", marginTop: "3px", fontVariantNumeric: "tabular-nums" }}>
+                    <div style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#64748b", marginTop: "3px", fontVariantNumeric: "tabular-nums" }}>
                       {nextTransfer?.hasData
                         ? `VAT ${formatMoney(nextTransfer.vatAmount)} · Corp tax ${formatMoney(nextTransfer.corpTaxAmount)}${
                           Math.abs(Number(nextTransfer.rebalanceAmount) || 0) >= 0.005
@@ -925,7 +925,7 @@ export default function VATViewSurfaceSection({
                         flexWrap: "wrap",
                       }}
                     >
-                      <span style={{ fontSize: "13px", fontWeight: 700, color: "#0f172a" }}>
+                      <span style={{ fontSize: "var(--pma-text-base, 13px)", fontWeight: 700, color: "#0f172a" }}>
                         Tax reserve accounts
                       </span>
                       {canManageTaxes && (
@@ -938,7 +938,7 @@ export default function VATViewSurfaceSection({
                             border: "1px solid #0047AB",
                             background: showTransferForm ? "#0047AB" : "#eff6ff",
                             color: showTransferForm ? "#ffffff" : "#0047AB",
-                            fontSize: "11.5px",
+                            fontSize: "var(--pma-text-xs, 11.5px)",
                             fontWeight: 700,
                             cursor: "pointer",
                           }}
@@ -949,7 +949,7 @@ export default function VATViewSurfaceSection({
                     </div>
 
                     {isSysAdmin && transfersInfo && transfersInfo.schemaReady === false && (
-                      <div style={{ padding: "8px 14px", background: "#fffbeb", borderBottom: "1px solid #fde68a", fontSize: "11.5px", color: "#92400e" }}>
+                      <div style={{ padding: "8px 14px", background: "#fffbeb", borderBottom: "1px solid #fde68a", fontSize: "var(--pma-text-xs, 11.5px)", color: "#92400e" }}>
                         Migration 0066 (`pulse_tax_transfers`) is not yet applied. Run it in Supabase to enable manual transfer recording; accounting auto-detection remains active.
                       </div>
                     )}
@@ -966,11 +966,11 @@ export default function VATViewSurfaceSection({
                           gap: "8px",
                         }}
                       >
-                        <div style={{ fontSize: "11.5px", fontWeight: 700, color: "#0047AB" }}>
+                        <div style={{ fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: 700, color: "#0047AB" }}>
                           Record mid-month transfer into tax savings
                         </div>
                         <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(125px, 1fr))", gap: "8px" }}>
-                          <label style={{ display: "flex", flexDirection: "column", gap: "3px", fontSize: "11px", fontWeight: 600, color: "#475569" }}>
+                          <label style={{ display: "flex", flexDirection: "column", gap: "3px", fontSize: "var(--pma-text-xs, 11px)", fontWeight: 600, color: "#475569" }}>
                             <span>Amount ({currencySymbol})</span>
                             <input
                               type="number"
@@ -980,26 +980,26 @@ export default function VATViewSurfaceSection({
                               value={transferAmountDraft}
                               onChange={(e) => setTransferAmountDraft(e.target.value)}
                               placeholder="18050.00"
-                              style={{ padding: "5px 8px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "12px", color: "#0f172a", background: "#ffffff" }}
+                              style={{ padding: "5px 8px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-sm, 12px)", color: "#0f172a", background: "#ffffff" }}
                             />
                           </label>
-                          <label style={{ display: "flex", flexDirection: "column", gap: "3px", fontSize: "11px", fontWeight: 600, color: "#475569" }}>
+                          <label style={{ display: "flex", flexDirection: "column", gap: "3px", fontSize: "var(--pma-text-xs, 11px)", fontWeight: 600, color: "#475569" }}>
                             <span>Transfer date</span>
                             <input
                               type="date"
                               required
                               value={transferDateDraft}
                               onChange={(e) => setTransferDateDraft(e.target.value)}
-                              style={{ padding: "5px 8px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "12px", color: "#0f172a", background: "#ffffff" }}
+                              style={{ padding: "5px 8px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-sm, 12px)", color: "#0f172a", background: "#ffffff" }}
                             />
                           </label>
-                          <label style={{ display: "flex", flexDirection: "column", gap: "3px", fontSize: "11px", fontWeight: 600, color: "#475569" }}>
+                          <label style={{ display: "flex", flexDirection: "column", gap: "3px", fontSize: "var(--pma-text-xs, 11px)", fontWeight: 600, color: "#475569" }}>
                             <span>Account</span>
                             {accounts.length > 0 ? (
                               <select
                                 value={transferAccountDraft}
                                 onChange={(e) => setTransferAccountDraft(e.target.value)}
-                                style={{ padding: "5px 8px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "12px", color: "#0f172a", background: "#ffffff" }}
+                                style={{ padding: "5px 8px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-sm, 12px)", color: "#0f172a", background: "#ffffff" }}
                               >
                                 {accounts.map((acc, idx) => (
                                   <option key={`opt_${acc.id || acc.name}_${idx}`} value={acc.name}>
@@ -1013,18 +1013,18 @@ export default function VATViewSurfaceSection({
                                 value={transferAccountDraft}
                                 onChange={(e) => setTransferAccountDraft(e.target.value)}
                                 placeholder="Tax reserve"
-                                style={{ padding: "5px 8px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "12px", color: "#0f172a", background: "#ffffff" }}
+                                style={{ padding: "5px 8px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-sm, 12px)", color: "#0f172a", background: "#ffffff" }}
                               />
                             )}
                           </label>
-                          <label style={{ display: "flex", flexDirection: "column", gap: "3px", fontSize: "11px", fontWeight: 600, color: "#475569" }}>
+                          <label style={{ display: "flex", flexDirection: "column", gap: "3px", fontSize: "var(--pma-text-xs, 11px)", fontWeight: 600, color: "#475569" }}>
                             <span>Reference (optional)</span>
                             <input
                               type="text"
                               value={transferRefDraft}
                               onChange={(e) => setTransferRefDraft(e.target.value)}
                               placeholder="Monthly tax transfer"
-                              style={{ padding: "5px 8px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "12px", color: "#0f172a", background: "#ffffff" }}
+                              style={{ padding: "5px 8px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-sm, 12px)", color: "#0f172a", background: "#ffffff" }}
                             />
                           </label>
                         </div>
@@ -1032,14 +1032,14 @@ export default function VATViewSurfaceSection({
                           <button
                             type="button"
                             onClick={() => setShowTransferForm(false)}
-                            style={{ padding: "5px 10px", borderRadius: "5px", border: "1px solid #cbd5e1", background: "#ffffff", color: "#334155", fontSize: "11.5px", fontWeight: 600, cursor: "pointer" }}
+                            style={{ padding: "5px 10px", borderRadius: "5px", border: "1px solid #cbd5e1", background: "#ffffff", color: "#334155", fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: 600, cursor: "pointer" }}
                           >
                             Cancel
                           </button>
                           <button
                             type="submit"
                             disabled={savingTransfer}
-                            style={{ padding: "5px 12px", borderRadius: "5px", border: "1px solid #0047AB", background: "#0047AB", color: "#ffffff", fontSize: "11.5px", fontWeight: 700, cursor: savingTransfer ? "not-allowed" : "pointer" }}
+                            style={{ padding: "5px 12px", borderRadius: "5px", border: "1px solid #0047AB", background: "#0047AB", color: "#ffffff", fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: 700, cursor: savingTransfer ? "not-allowed" : "pointer" }}
                           >
                             {savingTransfer ? "Saving..." : "Save transfer"}
                           </button>
@@ -1048,7 +1048,7 @@ export default function VATViewSurfaceSection({
                     )}
 
                     {accounts.length === 0 && transferItems.length === 0 ? (
-                      <div style={{ padding: "16px 14px", fontSize: "12.5px", color: "#64748b" }}>
+                      <div style={{ padding: "16px 14px", fontSize: "var(--pma-text-sm, 12.5px)", color: "#64748b" }}>
                         {canManageTaxes
                           ? "No tax reserve accounts are configured yet. Add dedicated tax savings accounts in Client settings → Accounting → Bank accounts."
                           : "No tax reserve accounts are configured yet."}
@@ -1056,7 +1056,7 @@ export default function VATViewSurfaceSection({
                     ) : (
                       <>
                         <div className="portal-desktop-table">
-                          <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12px" }}>
+                          <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "var(--pma-text-xs, 12px)" }}>
                             <thead>
                               <tr style={{ background: "#f8fafc", borderBottom: "1px solid #e2e8f0", color: "#475569" }}>
                                 <th style={{ padding: "7px 14px", textAlign: "left", fontWeight: 700 }}>Account</th>
@@ -1087,7 +1087,7 @@ export default function VATViewSurfaceSection({
                               {transferItems.length > 0 && (
                                 <>
                                   <tr style={{ background: "#f0f7ff", borderTop: "1px solid #dbeafe" }}>
-                                    <td colSpan={2} style={{ padding: "5px 14px", fontSize: "11px", fontWeight: 700, color: "#0047AB" }}>
+                                    <td colSpan={2} style={{ padding: "5px 14px", fontSize: "var(--pma-text-xs, 11px)", fontWeight: 700, color: "#0047AB" }}>
                                       {pot?.asOfLabel ? `Transfers since ${pot.asOfLabel}` : "Mid-month transfers"}
                                     </td>
                                   </tr>
@@ -1112,7 +1112,7 @@ export default function VATViewSurfaceSection({
                                             )}
                                             <span
                                               style={{
-                                                fontSize: "10px",
+                                                fontSize: "var(--pma-text-2xs, 10px)",
                                                 fontWeight: 700,
                                                 padding: "1px 7px",
                                                 borderRadius: "999px",
@@ -1132,7 +1132,7 @@ export default function VATViewSurfaceSection({
                                                   border: "none",
                                                   background: "transparent",
                                                   color: "#0047AB",
-                                                  fontSize: "10.5px",
+                                                  fontSize: "var(--pma-text-2xs, 10.5px)",
                                                   fontWeight: 600,
                                                   cursor: "pointer",
                                                   textDecoration: "underline",
@@ -1151,7 +1151,7 @@ export default function VATViewSurfaceSection({
                                                   border: "none",
                                                   background: "transparent",
                                                   color: "#b91c1c",
-                                                  fontSize: "10.5px",
+                                                  fontSize: "var(--pma-text-2xs, 10.5px)",
                                                   fontWeight: 600,
                                                   cursor: deletingTransferId === it.id ? "not-allowed" : "pointer",
                                                   textDecoration: "underline",
@@ -1162,7 +1162,7 @@ export default function VATViewSurfaceSection({
                                             )}
                                           </div>
                                           {detailParts.length > 0 && (
-                                            <div style={{ fontSize: "10.5px", color: "#64748b", marginTop: "1px" }}>
+                                            <div style={{ fontSize: "var(--pma-text-2xs, 10.5px)", color: "#64748b", marginTop: "1px" }}>
                                               {detailParts.join(" · ")}
                                             </div>
                                           )}
@@ -1209,7 +1209,7 @@ export default function VATViewSurfaceSection({
                                 borderRadius: "8px",
                                 border: "1px solid #e2e8f0",
                                 background: "#ffffff",
-                                fontSize: "12.5px",
+                                fontSize: "var(--pma-text-sm, 12.5px)",
                               }}
                             >
                               <span style={{ fontWeight: 600, color: "#0f172a" }}>{acc.name}</span>
@@ -1240,7 +1240,7 @@ export default function VATViewSurfaceSection({
                                   borderRadius: "8px",
                                   border: isPending ? "1px solid #fdba74" : "1px solid #dbeafe",
                                   background: isPending ? "#fffaf5" : "#f8fbff",
-                                  fontSize: "12px",
+                                  fontSize: "var(--pma-text-sm, 12px)",
                                 }}
                               >
                                 <div>
@@ -1250,12 +1250,12 @@ export default function VATViewSurfaceSection({
                                         {it.transferDate ? formatUkFullDate(it.transferDate) : it.transferYm}
                                       </span>
                                     )}
-                                    <span style={{ fontSize: "10px", fontWeight: 700, padding: "1px 7px", borderRadius: "999px", background: badge.bg, color: badge.color, border: badge.border }}>
+                                    <span style={{ fontSize: "var(--pma-text-2xs, 10px)", fontWeight: 700, padding: "1px 7px", borderRadius: "999px", background: badge.bg, color: badge.color, border: badge.border }}>
                                       {sourceBadgeLabel_(it)}
                                     </span>
                                   </div>
                                   {detailParts.length > 0 && (
-                                    <div style={{ fontSize: "10.5px", color: "#64748b", marginTop: "2px" }}>
+                                    <div style={{ fontSize: "var(--pma-text-2xs, 10.5px)", color: "#64748b", marginTop: "2px" }}>
                                       {detailParts.join(" · ")}
                                     </div>
                                   )}
@@ -1269,7 +1269,7 @@ export default function VATViewSurfaceSection({
                                         border: "none",
                                         background: "transparent",
                                         color: "#0047AB",
-                                        fontSize: "10.5px",
+                                        fontSize: "var(--pma-text-2xs, 10.5px)",
                                         fontWeight: 600,
                                         cursor: "pointer",
                                         textDecoration: "underline",
@@ -1289,7 +1289,7 @@ export default function VATViewSurfaceSection({
                                         border: "none",
                                         background: "transparent",
                                         color: "#b91c1c",
-                                        fontSize: "10.5px",
+                                        fontSize: "var(--pma-text-2xs, 10.5px)",
                                         fontWeight: 600,
                                         cursor: deletingTransferId === it.id ? "not-allowed" : "pointer",
                                         textDecoration: "underline",
@@ -1316,7 +1316,7 @@ export default function VATViewSurfaceSection({
                                 borderRadius: "8px",
                                 border: "1px solid #fecaca",
                                 background: "#fef2f2",
-                                fontSize: "12px",
+                                fontSize: "var(--pma-text-sm, 12px)",
                               }}
                             >
                               <span style={{ fontWeight: 600, color: "#475569" }}>
@@ -1337,7 +1337,7 @@ export default function VATViewSurfaceSection({
                               borderRadius: "8px",
                               background: "#f8fafc",
                               border: "1px solid #cbd5e1",
-                              fontSize: "12.5px",
+                              fontSize: "var(--pma-text-sm, 12.5px)",
                               fontWeight: 700,
                             }}
                           >
@@ -1365,23 +1365,23 @@ export default function VATViewSurfaceSection({
                         flexWrap: "wrap",
                       }}
                     >
-                      <span style={{ fontSize: "13px", fontWeight: 700, color: "#0f172a" }}>
+                      <span style={{ fontSize: "var(--pma-text-base, 13px)", fontWeight: 700, color: "#0f172a" }}>
                         Accrued unpaid tax breakdown
                       </span>
                       {accruedItems.length > 0 && (
-                        <span style={{ fontSize: "11px", color: "#64748b" }}>
+                        <span style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b" }}>
                           Hover or click amounts for breakdown
                         </span>
                       )}
                     </div>
                     {accruedItems.length === 0 ? (
-                      <div style={{ padding: "16px 14px", fontSize: "12.5px", color: "#64748b" }}>
+                      <div style={{ padding: "16px 14px", fontSize: "var(--pma-text-sm, 12.5px)", color: "#64748b" }}>
                         {`No unpaid VAT or Corporation tax accrued${pot?.asOfLabel ? ` as of ${pot.asOfLabel}` : ""}.`}
                       </div>
                     ) : (
                       <>
                         <div className="portal-desktop-table" style={{ overflowX: "auto" }}>
-                          <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12px" }}>
+                          <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "var(--pma-text-xs, 12px)" }}>
                             <thead>
                               <tr style={{ background: "#f8fafc", borderBottom: "1px solid #e2e8f0", color: "#475569" }}>
                                 <th style={{ padding: "7px 10px", textAlign: "left", fontWeight: 700 }}>Tax</th>
@@ -1397,7 +1397,7 @@ export default function VATViewSurfaceSection({
                                   <td style={{ padding: "7px 10px", whiteSpace: "nowrap" }}>
                                     <span
                                       style={{
-                                        fontSize: "10.5px",
+                                        fontSize: "var(--pma-text-2xs, 10.5px)",
                                         fontWeight: 700,
                                         padding: "2px 6px",
                                         borderRadius: "4px",
@@ -1463,14 +1463,14 @@ export default function VATViewSurfaceSection({
                                 borderRadius: "8px",
                                 border: "1px solid #e2e8f0",
                                 background: "#ffffff",
-                                fontSize: "12px",
+                                fontSize: "var(--pma-text-sm, 12px)",
                               }}
                             >
                               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px" }}>
                                 <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
                                   <span
                                     style={{
-                                      fontSize: "10.5px",
+                                      fontSize: "var(--pma-text-2xs, 10.5px)",
                                       fontWeight: 700,
                                       padding: "2px 6px",
                                       borderRadius: "4px",
@@ -1495,7 +1495,7 @@ export default function VATViewSurfaceSection({
                                   {formatMoney(it.accruedAmount)}
                                 </span>
                               </div>
-                              <div style={{ fontSize: "11px", color: "#64748b" }}>
+                              <div style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b" }}>
                                 {it.dueLabel ? `Due ${it.dueLabel}` : "Due —"}{it.basisLabel ? ` · ${it.basisLabel}` : ""}
                               </div>
                             </div>
@@ -1510,7 +1510,7 @@ export default function VATViewSurfaceSection({
                               borderRadius: "8px",
                               background: "#f8fafc",
                               border: "1px solid #cbd5e1",
-                              fontSize: "12.5px",
+                              fontSize: "var(--pma-text-sm, 12.5px)",
                               fontWeight: 700,
                             }}
                           >
@@ -1602,11 +1602,11 @@ export default function VATViewSurfaceSection({
                 }}
               >
                 <div>
-                  <div style={{ fontSize: "12px", fontWeight: 700, color: "#0f172a" }}>
+                  <div style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 700, color: "#0f172a" }}>
                     {taxHoverPopover.title}
                   </div>
                   {taxHoverPopover.subtitle && (
-                    <div style={{ fontSize: "11px", color: "#64748b", marginTop: "1px" }}>
+                    <div style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b", marginTop: "1px" }}>
                       {taxHoverPopover.subtitle}
                     </div>
                   )}
@@ -1621,7 +1621,7 @@ export default function VATViewSurfaceSection({
                       border: "none",
                       color: "#64748b",
                       cursor: "pointer",
-                      fontSize: "14px",
+                      fontSize: "var(--pma-text-md, 14px)",
                       lineHeight: 1,
                       padding: "0 2px",
                     }}
@@ -1648,7 +1648,7 @@ export default function VATViewSurfaceSection({
                         gap: "12px",
                         padding: "4px 0",
                         borderBottom: idx < (taxHoverPopover.lines || []).length - 1 ? "1px solid #f1f5f9" : "none",
-                        fontSize: "11.5px",
+                        fontSize: "var(--pma-text-xs, 11.5px)",
                       }}
                     >
                       <span style={{ color: line.isInfo ? "#64748b" : "#334155", fontStyle: line.isInfo ? "italic" : "normal" }}>
@@ -1668,7 +1668,7 @@ export default function VATViewSurfaceSection({
                   );
                 })}
                 {taxHoverPopover.note && (
-                  <div style={{ fontSize: "10.5px", color: "#64748b", paddingTop: "6px", lineHeight: 1.35 }}>
+                  <div style={{ fontSize: "var(--pma-text-2xs, 10.5px)", color: "#64748b", paddingTop: "6px", lineHeight: 1.35 }}>
                     {taxHoverPopover.note}
                   </div>
                 )}
@@ -1684,7 +1684,7 @@ export default function VATViewSurfaceSection({
                     justifyContent: "space-between",
                     alignItems: "center",
                     gap: "10px",
-                    fontSize: "12px",
+                    fontSize: "var(--pma-text-sm, 12px)",
                     fontWeight: 700,
                   }}
                 >

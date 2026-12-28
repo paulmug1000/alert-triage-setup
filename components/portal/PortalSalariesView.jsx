@@ -2140,7 +2140,7 @@ export default function PortalSalariesView({
       {!isReadOnly && salariesViewMode === "roster" && pendingDirectSavesCount > 0 && (
         <span
           style={{
-            fontSize: "11.5px",
+            fontSize: "var(--pma-text-xs, 11.5px)",
             fontWeight: 600,
             color: "#0047AB",
             background: "#eff6ff",
@@ -2173,7 +2173,7 @@ export default function PortalSalariesView({
               color: (isEditing ? editUndoStack.length === 0 : undoStack.length === 0) ? "#94a3b8" : "#334155",
               padding: "4px 8px",
               borderRadius: "6px",
-              fontSize: "12px",
+              fontSize: "var(--pma-text-sm, 12px)",
               fontWeight: 600,
               cursor: (isEditing ? editUndoStack.length === 0 : undoStack.length === 0) ? "default" : "pointer",
               display: "inline-flex",
@@ -2199,7 +2199,7 @@ export default function PortalSalariesView({
               color: (isEditing ? editRedoStack.length === 0 : redoStack.length === 0) ? "#94a3b8" : "#334155",
               padding: "4px 8px",
               borderRadius: "6px",
-              fontSize: "12px",
+              fontSize: "var(--pma-text-sm, 12px)",
               fontWeight: 600,
               cursor: (isEditing ? editRedoStack.length === 0 : redoStack.length === 0) ? "default" : "pointer",
               display: "inline-flex",
@@ -2227,7 +2227,7 @@ export default function PortalSalariesView({
               color: "#475569",
               padding: "5px 12px",
               borderRadius: "6px",
-              fontSize: "12.5px",
+              fontSize: "var(--pma-text-sm, 12.5px)",
               fontWeight: 600,
               cursor: "pointer",
             }}
@@ -2245,7 +2245,7 @@ export default function PortalSalariesView({
               color: "#ffffff",
               padding: "5px 16px",
               borderRadius: "6px",
-              fontSize: "12.5px",
+              fontSize: "var(--pma-text-sm, 12.5px)",
               fontWeight: 700,
               cursor: isSaving ? "wait" : "pointer",
               display: "flex",
@@ -2407,17 +2407,17 @@ export default function PortalSalariesView({
             }}
           >
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", lineHeight: "16px" }}>
-              <span style={{ fontSize: "12px", fontWeight: 700, color: "#475569", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+              <span style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 700, color: "#475569", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
                 Active team
               </span>
-              <span style={{ fontSize: "11px", color: "#64748b", fontWeight: 600, whiteSpace: "nowrap" }}>
+              <span style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b", fontWeight: 600, whiteSpace: "nowrap" }}>
                 Current
               </span>
             </div>
             <div className="portal-kpi-value" style={{ fontSize: "1.3rem", fontWeight: 800, color: "#0047AB", lineHeight: 1.15, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
               {salariesKpis.activeTeam.activeCount}{" "}
               {salariesKpis.activeTeam.activeCount === 1 ? "employee" : "employees"}
-              <span style={{ fontSize: "11.5px", fontWeight: 600, color: "#64748b", marginLeft: "6px" }}>
+              <span style={{ fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: 600, color: "#64748b", marginLeft: "6px" }}>
                 {salariesKpis.activeTeam.totalFte} FTE
               </span>
             </div>
@@ -2427,7 +2427,7 @@ export default function PortalSalariesView({
                   ? `${salariesKpis.activeTeam.formerCount} former ${salariesKpis.activeTeam.formerCount === 1 ? "employee" : "employees"}`
                   : undefined
               }
-              style={{ fontSize: "12px", color: "#64748b", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}
+              style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748b", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}
             >
               {salariesKpis.activeTeam.deliveryCount} delivery ·{" "}
               {salariesKpis.activeTeam.nonDeliveryCount} non-delivery
@@ -2456,10 +2456,10 @@ export default function PortalSalariesView({
             }}
           >
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", lineHeight: "16px" }}>
-              <span style={{ fontSize: "12px", fontWeight: 700, color: "#475569", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+              <span style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 700, color: "#475569", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
                 This month&apos;s people cost
               </span>
-              <span style={{ fontSize: "11px", color: "#64748b", fontWeight: 600, whiteSpace: "nowrap" }}>
+              <span style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b", fontWeight: 600, whiteSpace: "nowrap" }}>
                 {salariesKpis.thisMonth.label || "Current month"}
               </span>
             </div>
@@ -2472,7 +2472,7 @@ export default function PortalSalariesView({
                   ? `Next month: ${formatMoney0(salariesKpis.thisMonth.nextMonthTotal)}`
                   : undefined
               }
-              style={{ fontSize: "12px", color: "#64748b", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}
+              style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748b", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}
             >
               {!salariesKpis.thisMonth.inWindow
                 ? "Outside schedule window"
@@ -2501,10 +2501,10 @@ export default function PortalSalariesView({
             }}
           >
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", lineHeight: "16px" }}>
-              <span style={{ fontSize: "12px", fontWeight: 700, color: "#475569", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+              <span style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 700, color: "#475569", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
                 Current FY people cost
               </span>
-              <span style={{ fontSize: "11px", color: "#0369a1", fontWeight: 600, whiteSpace: "nowrap" }}>
+              <span style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#0369a1", fontWeight: 600, whiteSpace: "nowrap" }}>
                 {salariesKpis.selectedFy.fyLabel}
               </span>
             </div>
@@ -2513,7 +2513,7 @@ export default function PortalSalariesView({
             </div>
             <div
               title={`Base annual roll: ${formatMoney0(salariesKpis.selectedFy.annualBasePayroll)}`}
-              style={{ fontSize: "12px", color: "#64748b", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}
+              style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748b", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}
             >
               {Math.abs(salariesKpis.selectedFy.dividendsTotal) >= 0.005
                 ? `${formatMoney0(salariesKpis.selectedFy.salariesTotal)} salaries · ${formatMoney0(salariesKpis.selectedFy.dividendsTotal)} dividends`
@@ -2538,22 +2538,22 @@ export default function PortalSalariesView({
             }}
           >
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", lineHeight: "16px" }}>
-              <span style={{ fontSize: "12px", fontWeight: 700, color: "#475569", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+              <span style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 700, color: "#475569", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
                 Delivery vs non-delivery
               </span>
-              <span style={{ fontSize: "11px", color: "#64748b", fontWeight: 600, whiteSpace: "nowrap" }}>
+              <span style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b", fontWeight: 600, whiteSpace: "nowrap" }}>
                 {salariesKpis.deliverySplit.fyLabel}
               </span>
             </div>
             <div className="portal-kpi-value" style={{ fontSize: "1.3rem", fontWeight: 800, color: "#0369a1", lineHeight: 1.15, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
               {formatMoney0(salariesKpis.deliverySplit.deliveryTotal)}
-              <span style={{ fontSize: "11.5px", fontWeight: 600, color: "#64748b", marginLeft: "6px" }}>
+              <span style={{ fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: 600, color: "#64748b", marginLeft: "6px" }}>
                 delivery ({salariesKpis.deliverySplit.deliverySharePct}%)
               </span>
             </div>
             <div
               title={`${salariesKpis.deliverySplit.deliveryFte} delivery FTE · ${salariesKpis.deliverySplit.nonDeliveryFte} non-delivery FTE`}
-              style={{ fontSize: "12px", color: "#64748b", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}
+              style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748b", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}
             >
               {formatMoney0(salariesKpis.deliverySplit.nonDeliveryTotal)} non-delivery ({salariesKpis.deliverySplit.nonDeliverySharePct}%)
             </div>
@@ -2618,7 +2618,7 @@ export default function PortalSalariesView({
                       border: "none",
                       borderRadius: "6px",
                       padding: "5px 12px",
-                      fontSize: "12.5px",
+                      fontSize: "var(--pma-text-sm, 12.5px)",
                       fontWeight: active ? 700 : 600,
                       background: active ? "#ffffff" : "transparent",
                       color: active ? "#0047AB" : "#475569",
@@ -2646,7 +2646,7 @@ export default function PortalSalariesView({
                 padding: "6px 10px",
                 borderRadius: "6px",
                 border: "1px solid #cbd5e1",
-                fontSize: "13px",
+                fontSize: "var(--pma-text-input, 13px)",
                 flex: "1 1 200px",
                 minWidth: "160px",
                 maxWidth: "280px",
@@ -2664,7 +2664,7 @@ export default function PortalSalariesView({
                 padding: "6px 10px",
                 borderRadius: "6px",
                 border: "1px solid #cbd5e1",
-                fontSize: "13px",
+                fontSize: "var(--pma-text-input, 13px)",
                 background: "#ffffff",
                 color: "#334155",
                 cursor: "pointer",
@@ -2684,7 +2684,7 @@ export default function PortalSalariesView({
                 display: "inline-flex",
                 alignItems: "center",
                 gap: "7px",
-                fontSize: "12px",
+                fontSize: "var(--pma-text-sm, 12px)",
                 fontWeight: 500,
                 color: showFormer ? "#0047AB" : "#64748b",
                 cursor: "pointer",
@@ -2709,7 +2709,7 @@ export default function PortalSalariesView({
               {formerCount > 0 && (
                 <span
                   style={{
-                    fontSize: "10px",
+                    fontSize: "var(--pma-text-2xs, 10px)",
                     fontWeight: 700,
                     background: showFormer ? "#0047AB" : "#94a3b8",
                     color: "#ffffff",
@@ -2735,7 +2735,7 @@ export default function PortalSalariesView({
                     border: `1px solid ${activeMobileFilterCount > 0 ? "#0047AB" : "#cbd5e1"}`,
                     background: activeMobileFilterCount > 0 ? "#eff6ff" : "#ffffff",
                     color: activeMobileFilterCount > 0 ? "#0047AB" : "#334155",
-                    fontSize: "12.5px",
+                    fontSize: "var(--pma-text-sm, 12.5px)",
                     fontWeight: 600,
                     cursor: "pointer",
                     whiteSpace: "nowrap",
@@ -2749,7 +2749,7 @@ export default function PortalSalariesView({
                   </svg>
                   <span>Filters</span>
                   {activeMobileFilterCount > 0 && (
-                    <span style={{ fontSize: "10.5px", fontWeight: 700, background: "#0047AB", color: "#ffffff", borderRadius: "999px", padding: "0 5px", lineHeight: "16px" }}>
+                    <span style={{ fontSize: "var(--pma-text-2xs, 10.5px)", fontWeight: 700, background: "#0047AB", color: "#ffffff", borderRadius: "999px", padding: "0 5px", lineHeight: "16px" }}>
                       {activeMobileFilterCount}
                     </span>
                   )}
@@ -2767,7 +2767,7 @@ export default function PortalSalariesView({
                       border: "1px solid #0047AB",
                       background: "#0047AB",
                       color: "#ffffff",
-                      fontSize: "12.5px",
+                      fontSize: "var(--pma-text-sm, 12.5px)",
                       fontWeight: 600,
                       cursor: "pointer",
                       whiteSpace: "nowrap",
@@ -2784,7 +2784,7 @@ export default function PortalSalariesView({
 
             {hasActiveFilter && (
               <div style={{ display: "inline-flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-                <span style={{ fontSize: "12px", color: "#64748b", whiteSpace: "nowrap" }}>
+                <span style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748b", whiteSpace: "nowrap" }}>
                   Showing {displayedEmployees.length} of {totalScopeCount}
                 </span>
                 <button
@@ -2797,7 +2797,7 @@ export default function PortalSalariesView({
                     background: "transparent",
                     border: "none",
                     color: "#0047AB",
-                    fontSize: "12px",
+                    fontSize: "var(--pma-text-sm, 12px)",
                     fontWeight: 600,
                     cursor: "pointer",
                     padding: "2px 4px",
@@ -2832,7 +2832,7 @@ export default function PortalSalariesView({
                   color: "#ffffff",
                   padding: "6px 12px",
                   borderRadius: "6px",
-                  fontSize: "12.5px",
+                  fontSize: "var(--pma-text-sm, 12.5px)",
                   fontWeight: 600,
                   cursor: "pointer",
                   display: "inline-flex",
@@ -2853,7 +2853,7 @@ export default function PortalSalariesView({
                   color: activeSalaryIncreaseRuleCount > 0 ? "#ffffff" : "#312e81",
                   padding: "6px 12px",
                   borderRadius: "6px",
-                  fontSize: "12.5px",
+                  fontSize: "var(--pma-text-sm, 12.5px)",
                   fontWeight: 600,
                   cursor: "pointer",
                   display: "inline-flex",
@@ -2871,7 +2871,7 @@ export default function PortalSalariesView({
                       color: "#1e1b4b",
                       borderRadius: "10px",
                       padding: "0 6px",
-                      fontSize: "10.5px",
+                      fontSize: "var(--pma-text-2xs, 10.5px)",
                       fontWeight: 700,
                     }}
                   >
@@ -2888,7 +2888,7 @@ export default function PortalSalariesView({
                   color: activeTempAdjustmentCount > 0 ? "#ffffff" : "#92400e",
                   padding: "6px 12px",
                   borderRadius: "6px",
-                  fontSize: "12.5px",
+                  fontSize: "var(--pma-text-sm, 12.5px)",
                   fontWeight: 600,
                   cursor: "pointer",
                   display: "inline-flex",
@@ -2906,7 +2906,7 @@ export default function PortalSalariesView({
                       color: "#78350f",
                       borderRadius: "10px",
                       padding: "0 6px",
-                      fontSize: "10.5px",
+                      fontSize: "var(--pma-text-2xs, 10.5px)",
                       fontWeight: 700,
                     }}
                   >
@@ -2924,7 +2924,7 @@ export default function PortalSalariesView({
                     color: activeOneOffBonusCount > 0 ? "#ffffff" : "#0f766e",
                     padding: "6px 12px",
                     borderRadius: "6px",
-                    fontSize: "12.5px",
+                    fontSize: "var(--pma-text-sm, 12.5px)",
                     fontWeight: 600,
                     cursor: "pointer",
                     display: "inline-flex",
@@ -2942,7 +2942,7 @@ export default function PortalSalariesView({
                         color: "#115e59",
                         borderRadius: "10px",
                         padding: "0 6px",
-                        fontSize: "10.5px",
+                        fontSize: "var(--pma-text-2xs, 10.5px)",
                         fontWeight: 700,
                       }}
                     >
@@ -3050,7 +3050,7 @@ export default function PortalSalariesView({
               minWidth: "780px",
               borderCollapse: "separate",
               borderSpacing: 0,
-              fontSize: "12px",
+              fontSize: "var(--pma-text-xs, 12px)",
               tableLayout: "fixed",
             }}
           >
@@ -3072,7 +3072,7 @@ export default function PortalSalariesView({
                         padding: "7px 8px",
                         textAlign: isCenter ? "center" : isRight ? "right" : "left",
                         fontWeight: 700,
-                        fontSize: "11.5px",
+                        fontSize: "var(--pma-text-xs, 11.5px)",
                         width: colWidths[idx] || "10%",
                         position: isFirstCol ? "sticky" : "static",
                         left: isFirstCol ? 0 : "auto",
@@ -3085,7 +3085,7 @@ export default function PortalSalariesView({
                     >
                       <span style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}>
                         <span>{h}</span>
-                        {sortArrow && <span style={{ fontSize: "9px", opacity: 0.9 }}>{sortArrow}</span>}
+                        {sortArrow && <span style={{ fontSize: "var(--pma-text-2xs, 9px)", opacity: 0.9 }}>{sortArrow}</span>}
                       </span>
                     </th>
                   );
@@ -3112,7 +3112,7 @@ export default function PortalSalariesView({
                       <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: "8px" }}>
                         <span>No employees match your current search or filter.</span>
                         {hiddenFormerMatchCount > 0 && (
-                          <span style={{ fontSize: "12px" }}>
+                          <span style={{ fontSize: "var(--pma-text-sm, 12px)" }}>
                             {hiddenFormerMatchCount} former {hiddenFormerMatchCount === 1 ? "employee matches" : "employees match"}.{" "}
                             <button
                               type="button"
@@ -3124,7 +3124,7 @@ export default function PortalSalariesView({
                                 fontWeight: 600,
                                 cursor: "pointer",
                                 padding: 0,
-                                fontSize: "12px",
+                                fontSize: "var(--pma-text-sm, 12px)",
                                 textDecoration: "underline",
                               }}
                             >
@@ -3144,7 +3144,7 @@ export default function PortalSalariesView({
                             color: "#0047AB",
                             borderRadius: "6px",
                             padding: "5px 12px",
-                            fontSize: "12px",
+                            fontSize: "var(--pma-text-sm, 12px)",
                             fontWeight: 600,
                             cursor: "pointer",
                           }}
@@ -3254,7 +3254,7 @@ export default function PortalSalariesView({
                               textAlign: isCenter ? "center" : isRight ? "right" : "left",
                               color: isDragTarget ? "#1d4ed8" : isFirstCol ? "#0f172a" : "#334155",
                               fontWeight: isDragTarget ? 700 : isFirstCol ? 600 : 400,
-                              fontSize: "12px",
+                              fontSize: "var(--pma-text-sm, 12px)",
                               background: isDragTarget
                                 ? "#dbeafe"
                                 : isActiveBox
@@ -3312,7 +3312,7 @@ export default function PortalSalariesView({
                                     style={{
                                       ...inlineInputStyle,
                                       padding: "2px 3px",
-                                      fontSize: "11px",
+                                      fontSize: "var(--pma-text-xs, 11px)",
                                       cursor: "pointer",
                                       textAlign: "center",
                                     }}
@@ -3435,7 +3435,7 @@ export default function PortalSalariesView({
                                   style={{
                                     ...inlineInputStyle,
                                     padding: "2px 3px",
-                                    fontSize: "11px",
+                                    fontSize: "var(--pma-text-xs, 11px)",
                                     cursor: "pointer",
                                     textAlign: "center",
                                     border: "1.5px solid #0047AB",
@@ -3584,7 +3584,7 @@ export default function PortalSalariesView({
                                 {isFirstCol && isFormer && (
                                   <span
                                     style={{
-                                      fontSize: "10px",
+                                      fontSize: "var(--pma-text-2xs, 10px)",
                                       fontWeight: 600,
                                       padding: "1px 5px",
                                       borderRadius: "4px",
@@ -3607,7 +3607,7 @@ export default function PortalSalariesView({
                                     }}
                                     title="Active temporary salary or leave adjustment — click to view"
                                     style={{
-                                      fontSize: "10px",
+                                      fontSize: "var(--pma-text-2xs, 10px)",
                                       fontWeight: 600,
                                       padding: "1px 5px",
                                       borderRadius: "4px",
@@ -3629,7 +3629,7 @@ export default function PortalSalariesView({
                                     <span
                                       title={`${commInfo.count} active job commission agreement${commInfo.count === 1 ? "" : "s"}`}
                                       style={{
-                                        fontSize: "10px",
+                                        fontSize: "var(--pma-text-2xs, 10px)",
                                         fontWeight: 600,
                                         padding: "1px 5px",
                                         borderRadius: "4px",
@@ -3728,7 +3728,7 @@ export default function PortalSalariesView({
                                   cursor: "pointer",
                                   padding: "3px 5px",
                                   borderRadius: "4px",
-                                  fontSize: "11px",
+                                  fontSize: "var(--pma-text-xs, 11px)",
                                   fontWeight: 600,
                                   lineHeight: 1,
                                 }}
@@ -3755,7 +3755,7 @@ export default function PortalSalariesView({
                                   cursor: "pointer",
                                   padding: "3px 5px",
                                   borderRadius: "4px",
-                                  fontSize: "11px",
+                                  fontSize: "var(--pma-text-xs, 11px)",
                                   fontWeight: 600,
                                   lineHeight: 1,
                                 }}
@@ -3782,7 +3782,7 @@ export default function PortalSalariesView({
                                   cursor: "pointer",
                                   padding: "3px 5px",
                                   borderRadius: "4px",
-                                  fontSize: "12px",
+                                  fontSize: "var(--pma-text-sm, 12px)",
                                   lineHeight: 1,
                                 }}
                                 onMouseEnter={(e) => {
@@ -3842,7 +3842,7 @@ export default function PortalSalariesView({
                 </h3>
                 <span
                   style={{
-                    fontSize: "11.5px",
+                    fontSize: "var(--pma-text-xs, 11.5px)",
                     fontWeight: 600,
                     color: "#64748b",
                     background: "#f8fafc",
@@ -3865,7 +3865,7 @@ export default function PortalSalariesView({
                   color: "#0047AB",
                   borderRadius: "6px",
                   padding: "5px 12px",
-                  fontSize: "12.5px",
+                  fontSize: "var(--pma-text-sm, 12.5px)",
                   fontWeight: 600,
                   cursor: "pointer",
                   display: "inline-flex",
@@ -3875,7 +3875,7 @@ export default function PortalSalariesView({
                 }}
               >
                 <span>Show dividends</span>
-                <span aria-hidden="true" style={{ fontSize: "10px" }}>▾</span>
+                <span aria-hidden="true" style={{ fontSize: "var(--pma-text-2xs, 10px)" }}>▾</span>
               </button>
             </div>
           ) : (
@@ -3903,7 +3903,7 @@ export default function PortalSalariesView({
                   borderRadius: "6px",
                   background: "#f8fafc",
                   border: "1px solid #cbd5e1",
-                  fontSize: "12px",
+                  fontSize: "var(--pma-text-sm, 12px)",
                   color: "#475569",
                 }}
               >
@@ -3994,27 +3994,27 @@ export default function PortalSalariesView({
                 alignItems: "center",
               }}
             >
-              <h3 style={{ margin: 0, fontSize: "16px", fontWeight: 700 }}>
+              <h3 style={{ margin: 0, fontSize: "var(--pma-text-lg, 16px)", fontWeight: 700 }}>
                 Add employee
               </h3>
               <button
                 type="button"
                 disabled={addingEmployee}
                 onClick={() => setAddEmployeeOpen(false)}
-                style={{ background: "none", border: "none", color: "#ffffff", fontSize: "18px", cursor: "pointer" }}
+                style={{ background: "none", border: "none", color: "#ffffff", fontSize: "var(--pma-text-xl, 18px)", cursor: "pointer" }}
               >
                 ✕
               </button>
             </div>
             <form onSubmit={handleAddEmployeeSubmit} style={{ padding: "18px 20px" }}>
               {addEmployeeError && (
-                <div style={{ marginBottom: "12px", padding: "9px 12px", background: "#fef2f2", border: "1px solid #fecaca", color: "#b91c1c", borderRadius: "6px", fontSize: "12.5px" }}>
+                <div style={{ marginBottom: "12px", padding: "9px 12px", background: "#fef2f2", border: "1px solid #fecaca", color: "#b91c1c", borderRadius: "6px", fontSize: "var(--pma-text-sm, 12.5px)" }}>
                   {addEmployeeError}
                 </div>
               )}
               <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "12px" }}>
                 <div style={{ gridColumn: "span 2" }}>
-                  <label style={{ display: "block", fontSize: "12px", fontWeight: 600, color: "#334155", marginBottom: "4px" }}>
+                  <label style={{ display: "block", fontSize: "var(--pma-text-sm, 12px)", fontWeight: 600, color: "#334155", marginBottom: "4px" }}>
                     Name *
                   </label>
                   <input
@@ -4029,7 +4029,7 @@ export default function PortalSalariesView({
                   />
                 </div>
                 <div style={{ gridColumn: "span 2" }}>
-                  <label style={{ display: "block", fontSize: "12px", fontWeight: 600, color: "#334155", marginBottom: "4px" }}>
+                  <label style={{ display: "block", fontSize: "var(--pma-text-sm, 12px)", fontWeight: 600, color: "#334155", marginBottom: "4px" }}>
                     Role
                   </label>
                   <input
@@ -4041,7 +4041,7 @@ export default function PortalSalariesView({
                   />
                 </div>
                 <div>
-                  <label style={{ display: "block", fontSize: "12px", fontWeight: 600, color: "#334155", marginBottom: "4px" }}>
+                  <label style={{ display: "block", fontSize: "var(--pma-text-sm, 12px)", fontWeight: 600, color: "#334155", marginBottom: "4px" }}>
                     FTE salary ({currencySymbol})
                   </label>
                   <input
@@ -4053,7 +4053,7 @@ export default function PortalSalariesView({
                   />
                 </div>
                 <div>
-                  <label style={{ display: "block", fontSize: "12px", fontWeight: 600, color: "#334155", marginBottom: "4px" }}>
+                  <label style={{ display: "block", fontSize: "var(--pma-text-sm, 12px)", fontWeight: 600, color: "#334155", marginBottom: "4px" }}>
                     FTE
                   </label>
                   <input
@@ -4065,7 +4065,7 @@ export default function PortalSalariesView({
                   />
                 </div>
                 <div>
-                  <label style={{ display: "block", fontSize: "12px", fontWeight: 600, color: "#334155", marginBottom: "4px" }}>
+                  <label style={{ display: "block", fontSize: "var(--pma-text-sm, 12px)", fontWeight: 600, color: "#334155", marginBottom: "4px" }}>
                     Start date
                   </label>
                   <DateInput
@@ -4076,7 +4076,7 @@ export default function PortalSalariesView({
                   />
                 </div>
                 <div>
-                  <label style={{ display: "block", fontSize: "12px", fontWeight: 600, color: "#334155", marginBottom: "4px" }}>
+                  <label style={{ display: "block", fontSize: "var(--pma-text-sm, 12px)", fontWeight: 600, color: "#334155", marginBottom: "4px" }}>
                     End date
                   </label>
                   <DateInput
@@ -4087,7 +4087,7 @@ export default function PortalSalariesView({
                   />
                 </div>
                 <div>
-                  <label style={{ display: "block", fontSize: "12px", fontWeight: 600, color: "#334155", marginBottom: "4px" }}>
+                  <label style={{ display: "block", fontSize: "var(--pma-text-sm, 12px)", fontWeight: 600, color: "#334155", marginBottom: "4px" }}>
                     Delivery %
                   </label>
                   <input
@@ -4099,7 +4099,7 @@ export default function PortalSalariesView({
                   />
                 </div>
                 <div style={{ display: "flex", gap: "14px", alignItems: "center", paddingTop: "18px" }}>
-                  <label style={{ display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "12px", fontWeight: 600, color: "#334155", cursor: "pointer" }}>
+                  <label style={{ display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "var(--pma-text-sm, 12px)", fontWeight: 600, color: "#334155", cursor: "pointer" }}>
                     <input
                       type="checkbox"
                       checked={newEmpDraft.studentLoan === "Yes"}
@@ -4107,7 +4107,7 @@ export default function PortalSalariesView({
                     />
                     <span>Student loan</span>
                   </label>
-                  <label style={{ display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "12px", fontWeight: 600, color: "#334155", cursor: "pointer" }}>
+                  <label style={{ display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "var(--pma-text-sm, 12px)", fontWeight: 600, color: "#334155", cursor: "pointer" }}>
                     <input
                       type="checkbox"
                       checked={newEmpDraft.pension === "Yes"}
@@ -4128,7 +4128,7 @@ export default function PortalSalariesView({
                     border: "1px solid #cbd5e1",
                     background: "#ffffff",
                     color: "#334155",
-                    fontSize: "13px",
+                    fontSize: "var(--pma-text-base, 13px)",
                     fontWeight: 600,
                     cursor: "pointer",
                   }}
@@ -4144,7 +4144,7 @@ export default function PortalSalariesView({
                     border: "none",
                     background: "#0047AB",
                     color: "#ffffff",
-                    fontSize: "13px",
+                    fontSize: "var(--pma-text-base, 13px)",
                     fontWeight: 600,
                     cursor: addingEmployee ? "wait" : "pointer",
                     display: "inline-flex",
@@ -4191,26 +4191,26 @@ export default function PortalSalariesView({
             }}
           >
             <div style={{ padding: "14px 18px", background: "#b91c1c", color: "#ffffff", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-              <h3 style={{ margin: 0, fontSize: "15px", fontWeight: 700 }}>Remove employee</h3>
+              <h3 style={{ margin: 0, fontSize: "var(--pma-text-lg, 15px)", fontWeight: 700 }}>Remove employee</h3>
               <button
                 type="button"
                 disabled={deletingEmployee}
                 onClick={() => setDeleteEmployeeTarget(null)}
-                style={{ background: "none", border: "none", color: "#ffffff", fontSize: "17px", cursor: "pointer" }}
+                style={{ background: "none", border: "none", color: "#ffffff", fontSize: "var(--pma-text-xl, 17px)", cursor: "pointer" }}
               >
                 ✕
               </button>
             </div>
             <div style={{ padding: "16px 18px" }}>
               {deleteEmployeeError && (
-                <div style={{ marginBottom: "10px", padding: "8px 10px", background: "#fef2f2", border: "1px solid #fecaca", color: "#b91c1c", borderRadius: "6px", fontSize: "12.5px" }}>
+                <div style={{ marginBottom: "10px", padding: "8px 10px", background: "#fef2f2", border: "1px solid #fecaca", color: "#b91c1c", borderRadius: "6px", fontSize: "var(--pma-text-sm, 12.5px)" }}>
                   {deleteEmployeeError}
                 </div>
               )}
-              <p style={{ margin: "0 0 8px", fontSize: "13px", color: "#1e293b" }}>
+              <p style={{ margin: "0 0 8px", fontSize: "var(--pma-text-base, 13px)", color: "#1e293b" }}>
                 Are you sure you want to remove <strong>{deleteEmployeeTarget.name}</strong> from the salaries list?
               </p>
-              <p style={{ margin: 0, fontSize: "12px", color: "#64748b" }}>
+              <p style={{ margin: 0, fontSize: "var(--pma-text-sm, 12px)", color: "#64748b" }}>
                 If this person has left the company and has historical payroll figures, consider setting an end date instead so historical records remain intact.
               </p>
               <div style={{ display: "flex", justifyContent: "flex-end", gap: "10px", marginTop: "16px" }}>
@@ -4224,7 +4224,7 @@ export default function PortalSalariesView({
                     border: "1px solid #cbd5e1",
                     background: "#ffffff",
                     color: "#334155",
-                    fontSize: "13px",
+                    fontSize: "var(--pma-text-base, 13px)",
                     fontWeight: 600,
                     cursor: "pointer",
                   }}
@@ -4241,7 +4241,7 @@ export default function PortalSalariesView({
                     border: "none",
                     background: "#dc2626",
                     color: "#ffffff",
-                    fontSize: "13px",
+                    fontSize: "var(--pma-text-base, 13px)",
                     fontWeight: 600,
                     cursor: deletingEmployee ? "wait" : "pointer",
                     display: "inline-flex",
@@ -4411,7 +4411,7 @@ export default function PortalSalariesView({
                   color: "#475569",
                   borderRadius: "7px",
                   padding: "7px 14px",
-                  fontSize: "13px",
+                  fontSize: "var(--pma-text-base, 13px)",
                   fontWeight: 600,
                   cursor: "pointer",
                   fontFamily: "inherit",
@@ -4428,7 +4428,7 @@ export default function PortalSalariesView({
                   color: "#ffffff",
                   borderRadius: "7px",
                   padding: "7px 18px",
-                  fontSize: "13px",
+                  fontSize: "var(--pma-text-base, 13px)",
                   fontWeight: 700,
                   cursor: "pointer",
                   fontFamily: "inherit",
@@ -4440,7 +4440,7 @@ export default function PortalSalariesView({
           }
         >
           <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
-            <label htmlFor="portal-salaries-mobile-delivery" style={{ fontSize: "12.5px", fontWeight: 700, color: "#334155" }}>
+            <label htmlFor="portal-salaries-mobile-delivery" style={{ fontSize: "var(--pma-text-sm, 12.5px)", fontWeight: 700, color: "#334155" }}>
               Staff allocation
             </label>
             <select
@@ -4470,7 +4470,7 @@ export default function PortalSalariesView({
               display: "inline-flex",
               alignItems: "center",
               gap: "8px",
-              fontSize: "13.5px",
+              fontSize: "var(--pma-text-base, 13.5px)",
               fontWeight: 600,
               color: showFormer ? "#0047AB" : "#334155",
               cursor: "pointer",
@@ -4493,7 +4493,7 @@ export default function PortalSalariesView({
             {formerCount > 0 && (
               <span
                 style={{
-                  fontSize: "11px",
+                  fontSize: "var(--pma-text-xs, 11px)",
                   fontWeight: 700,
                   background: showFormer ? "#0047AB" : "#94a3b8",
                   color: "#ffffff",
@@ -4531,7 +4531,7 @@ export default function PortalSalariesView({
                 border: "1px solid #0047AB",
                 background: "#0047AB",
                 color: "#ffffff",
-                fontSize: "13.5px",
+                fontSize: "var(--pma-text-base, 13.5px)",
                 fontWeight: 700,
                 cursor: "pointer",
                 fontFamily: "inherit",
@@ -4555,7 +4555,7 @@ export default function PortalSalariesView({
                 border: "1px solid #cbd5e1",
                 background: "#ffffff",
                 color: "#0f172a",
-                fontSize: "13.5px",
+                fontSize: "var(--pma-text-base, 13.5px)",
                 fontWeight: 600,
                 cursor: "pointer",
                 fontFamily: "inherit",
@@ -4563,7 +4563,7 @@ export default function PortalSalariesView({
             >
               <span>Salary increases</span>
               {activeSalaryIncreaseRuleCount > 0 && (
-                <span style={{ fontSize: "11px", fontWeight: 700, background: "#eef2ff", color: "#3730a3", borderRadius: "999px", padding: "1px 7px" }}>
+                <span style={{ fontSize: "var(--pma-text-xs, 11px)", fontWeight: 700, background: "#eef2ff", color: "#3730a3", borderRadius: "999px", padding: "1px 7px" }}>
                   {activeSalaryIncreaseRuleCount}
                 </span>
               )}
@@ -4584,7 +4584,7 @@ export default function PortalSalariesView({
                 border: "1px solid #cbd5e1",
                 background: "#ffffff",
                 color: "#0f172a",
-                fontSize: "13.5px",
+                fontSize: "var(--pma-text-base, 13.5px)",
                 fontWeight: 600,
                 cursor: "pointer",
                 fontFamily: "inherit",
@@ -4592,7 +4592,7 @@ export default function PortalSalariesView({
             >
               <span>Temporary adjustments</span>
               {activeTempAdjustmentCount > 0 && (
-                <span style={{ fontSize: "11px", fontWeight: 700, background: "#fef3c7", color: "#92400e", borderRadius: "999px", padding: "1px 7px" }}>
+                <span style={{ fontSize: "var(--pma-text-xs, 11px)", fontWeight: 700, background: "#fef3c7", color: "#92400e", borderRadius: "999px", padding: "1px 7px" }}>
                   {activeTempAdjustmentCount}
                 </span>
               )}
@@ -4614,7 +4614,7 @@ export default function PortalSalariesView({
                   border: "1px solid #cbd5e1",
                   background: "#ffffff",
                   color: "#0f172a",
-                  fontSize: "13.5px",
+                  fontSize: "var(--pma-text-base, 13.5px)",
                   fontWeight: 600,
                   cursor: "pointer",
                   fontFamily: "inherit",
@@ -4622,7 +4622,7 @@ export default function PortalSalariesView({
               >
                 <span>Bonuses</span>
                 {activeOneOffBonusCount > 0 && (
-                  <span style={{ fontSize: "11px", fontWeight: 700, background: "#ccfbf1", color: "#115e59", borderRadius: "999px", padding: "1px 7px" }}>
+                  <span style={{ fontSize: "var(--pma-text-xs, 11px)", fontWeight: 700, background: "#ccfbf1", color: "#115e59", borderRadius: "999px", padding: "1px 7px" }}>
                     {activeOneOffBonusCount}
                   </span>
                 )}
@@ -4651,7 +4651,7 @@ export default function PortalSalariesView({
                     border: "1px solid #cbd5e1",
                     background: "#ffffff",
                     color: "#0f172a",
-                    fontSize: "13.5px",
+                    fontSize: "var(--pma-text-base, 13.5px)",
                     fontWeight: 600,
                     cursor: "pointer",
                     fontFamily: "inherit",
@@ -4674,7 +4674,7 @@ export default function PortalSalariesView({
                     border: "1px solid #cbd5e1",
                     background: "#ffffff",
                     color: "#0f172a",
-                    fontSize: "13.5px",
+                    fontSize: "var(--pma-text-base, 13.5px)",
                     fontWeight: 600,
                     cursor: "pointer",
                     fontFamily: "inherit",
@@ -4792,7 +4792,7 @@ const inlineInputStyle = {
   padding: "4px 6px",
   borderRadius: "4px",
   border: "1px solid #94a3b8",
-  fontSize: "11.5px",
+  fontSize: "var(--pma-text-xs, 11.5px)",
   background: "#ffffff",
   color: "#0f172a",
   fontFamily: "inherit",

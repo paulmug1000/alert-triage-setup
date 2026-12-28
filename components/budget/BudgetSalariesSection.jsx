@@ -112,12 +112,12 @@ export function BudgetSalariesSection({ ctx }) {
               }}
             >
               <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
-                <h3 style={{ margin: 0, fontSize: "16px", fontWeight: 700, color: "#1e293b" }}>
+                <h3 style={{ margin: 0, fontSize: "var(--pma-text-lg, 16px)", fontWeight: 700, color: "#1e293b" }}>
                   Salaries & staff costs
                 </h3>
                 <span
                   style={{
-                    fontSize: "12px",
+                    fontSize: "var(--pma-text-sm, 12px)",
                     background: "#e0e7ff",
                     color: "#3730a3",
                     padding: "2px 8px",
@@ -131,7 +131,7 @@ export function BudgetSalariesSection({ ctx }) {
                   <span style={{ display: "inline-flex", alignItems: "center", gap: "6px" }}>
                     <span
                       style={{
-                        fontSize: "11px",
+                        fontSize: "var(--pma-text-xs, 11px)",
                         background: "#f1f5f9",
                         color: "#475569",
                         padding: "2px 8px",
@@ -151,7 +151,7 @@ export function BudgetSalariesSection({ ctx }) {
                         border: "1px solid #cbd5e1",
                         background: "#ffffff",
                         color: "#312e81",
-                        fontSize: "11px",
+                        fontSize: "var(--pma-text-xs, 11px)",
                         fontWeight: 600,
                         cursor: "pointer",
                       }}
@@ -180,7 +180,7 @@ export function BudgetSalariesSection({ ctx }) {
                       border: `1px solid ${isActiveFySalarySynced ? "#0f766e" : "#cbd5e1"}`,
                       background: isActiveFySalarySynced ? "#f0fdfa" : "#ffffff",
                       color: isActiveFySalarySynced ? "#0f766e" : "#334155",
-                      fontSize: "12px",
+                      fontSize: "var(--pma-text-sm, 12px)",
                       fontWeight: 600,
                       cursor: isActiveFyLocked || salarySyncBusy ? "not-allowed" : "pointer",
                       opacity: isActiveFyLocked ? 0.65 : 1,
@@ -199,7 +199,7 @@ export function BudgetSalariesSection({ ctx }) {
                 {canViewSalaries && isActiveFySalarySynced && (
                   <span
                     style={{
-                      fontSize: "11.5px",
+                      fontSize: "var(--pma-text-xs, 11.5px)",
                       padding: "3px 8px",
                       borderRadius: "999px",
                       background: "#ccfbf1",
@@ -222,7 +222,7 @@ export function BudgetSalariesSection({ ctx }) {
                           border: "1px solid #4f46e5",
                           background: "#eef2ff",
                           color: "#312e81",
-                          fontSize: "12px",
+                          fontSize: "var(--pma-text-sm, 12px)",
                           fontWeight: 600,
                           cursor: "pointer",
                         }}
@@ -240,7 +240,7 @@ export function BudgetSalariesSection({ ctx }) {
                           border: "1px solid #cbd5e1",
                           background: "#ffffff",
                           color: "#334155",
-                          fontSize: "12px",
+                          fontSize: "var(--pma-text-sm, 12px)",
                           fontWeight: 600,
                           cursor: "pointer",
                         }}
@@ -259,7 +259,7 @@ export function BudgetSalariesSection({ ctx }) {
                         border: "1px solid #4338ca",
                         background: activeSalaryIncreaseRuleCount > 0 ? "#312e81" : "#ffffff",
                         color: activeSalaryIncreaseRuleCount > 0 ? "#ffffff" : "#312e81",
-                        fontSize: "12px",
+                        fontSize: "var(--pma-text-sm, 12px)",
                         fontWeight: 600,
                         cursor: "pointer",
                         display: "inline-flex",
@@ -275,7 +275,7 @@ export function BudgetSalariesSection({ ctx }) {
                             color: "#1e1b4b",
                             borderRadius: "10px",
                             padding: "0 6px",
-                            fontSize: "11px",
+                            fontSize: "var(--pma-text-xs, 11px)",
                             fontWeight: 700,
                           }}
                         >
@@ -294,7 +294,7 @@ export function BudgetSalariesSection({ ctx }) {
                         border: "1px solid #d97706",
                         background: activeBudgetTempAdjCount > 0 ? "#92400e" : "#ffffff",
                         color: activeBudgetTempAdjCount > 0 ? "#ffffff" : "#92400e",
-                        fontSize: "12px",
+                        fontSize: "var(--pma-text-sm, 12px)",
                         fontWeight: 600,
                         cursor: canEditSalaries ? "pointer" : "not-allowed",
                         opacity: canEditSalaries ? 1 : 0.55,
@@ -311,7 +311,7 @@ export function BudgetSalariesSection({ ctx }) {
                             color: "#78350f",
                             borderRadius: "10px",
                             padding: "0 6px",
-                            fontSize: "11px",
+                            fontSize: "var(--pma-text-xs, 11px)",
                             fontWeight: 700,
                           }}
                         >
@@ -328,7 +328,7 @@ export function BudgetSalariesSection({ ctx }) {
                         border: "1px solid #0f766e",
                         background: activePlannedBonusCount > 0 ? "#0f766e" : "#ffffff",
                         color: activePlannedBonusCount > 0 ? "#ffffff" : "#0f766e",
-                        fontSize: "12px",
+                        fontSize: "var(--pma-text-sm, 12px)",
                         fontWeight: 600,
                         cursor: "pointer",
                         display: "inline-flex",
@@ -344,7 +344,7 @@ export function BudgetSalariesSection({ ctx }) {
                             color: "#115e59",
                             borderRadius: "10px",
                             padding: "0 6px",
-                            fontSize: "11px",
+                            fontSize: "var(--pma-text-xs, 11px)",
                             fontWeight: 700,
                           }}
                         >
@@ -368,7 +368,7 @@ export function BudgetSalariesSection({ ctx }) {
                       border: "1px solid #cbd5e1",
                       background: "#ffffff",
                       color: "#312e81",
-                      fontSize: "12px",
+                      fontSize: "var(--pma-text-sm, 12px)",
                       fontWeight: 600,
                       cursor: "pointer",
                     }}
@@ -381,7 +381,7 @@ export function BudgetSalariesSection({ ctx }) {
                           borderRadius: "999px",
                           background: "#e0e7ff",
                           color: "#312e81",
-                          fontSize: "10.5px",
+                          fontSize: "var(--pma-text-2xs, 10.5px)",
                           fontWeight: 700,
                         }}
                       >
@@ -403,7 +403,7 @@ export function BudgetSalariesSection({ ctx }) {
                     padding: "4px 8px",
                     borderRadius: "4px",
                     border: "1px solid #cbd5e1",
-                    fontSize: "12px",
+                    fontSize: "var(--pma-text-sm, 12px)",
                     outline: "none",
                     width: "160px",
                   }}
@@ -413,7 +413,7 @@ export function BudgetSalariesSection({ ctx }) {
 
             {/* Content Table */}
             {!canViewSalaries && (
-              <div style={{ padding: "16px 18px", fontSize: "13px", color: "#64748b", background: "#f8fafc" }}>
+              <div style={{ padding: "16px 18px", fontSize: "var(--pma-text-base, 13px)", color: "#64748b", background: "#f8fafc" }}>
                 Salary and dividend figures are restricted for your role.
               </div>
             )}
@@ -437,7 +437,7 @@ export function BudgetSalariesSection({ ctx }) {
                         const renderSortArrow = (key) => {
                           if (salarySort.key !== key) return null;
                           return (
-                            <span style={{ fontSize: "8px", marginLeft: "2px", opacity: 0.9 }}>
+                            <span style={{ fontSize: "var(--pma-text-2xs, 8px)", marginLeft: "2px", opacity: 0.9 }}>
                               {salarySort.dir === "asc" ? "▲" : "▼"}
                             </span>
                           );
@@ -663,7 +663,7 @@ export function BudgetSalariesSection({ ctx }) {
                         <tr>
                           <td
                             colSpan={isAdmin ? (isSalaryParityFy ? 22 : 20) : (isSalaryParityFy ? 20 : 18)}
-                            style={{ padding: "14px 12px", textAlign: "center", color: "#64748b", fontSize: "12.5px" }}
+                            style={{ padding: "14px 12px", textAlign: "center", color: "#64748b", fontSize: "var(--pma-text-sm, 12.5px)" }}
                           >
                             <span>
                               No employees listed for {activeFyLabel}.
@@ -681,7 +681,7 @@ export function BudgetSalariesSection({ ctx }) {
                                   fontWeight: 700,
                                   textDecoration: "underline",
                                   cursor: "pointer",
-                                  fontSize: "12.5px",
+                                  fontSize: "var(--pma-text-sm, 12.5px)",
                                 }}
                               >
                                 copy from {formatCleanFyLabel(fyConfigs[selectedFyIdx - 1]?.label, `FY${selectedFyIdx}`)}
@@ -1168,7 +1168,7 @@ export function BudgetSalariesSection({ ctx }) {
                                     cursor: "pointer",
                                     padding: "2px 3px",
                                     borderRadius: "4px",
-                                    fontSize: "11px",
+                                    fontSize: "var(--pma-text-xs, 11px)",
                                     lineHeight: 1,
                                   }}
                                   onMouseEnter={(e) => {
@@ -1212,7 +1212,7 @@ export function BudgetSalariesSection({ ctx }) {
                               <span>{matrix[118][0]?.v || "Div in lieu of salary"}</span>
                               <span
                                 style={{
-                                  fontSize: "8.5px",
+                                  fontSize: "var(--pma-text-2xs, 8.5px)",
                                   background: "#fef08a",
                                   color: "#854d0e",
                                   padding: "1px 4px",
@@ -1736,7 +1736,7 @@ export function BudgetSalariesSection({ ctx }) {
                       borderTop: "1px solid #e2e8f0",
                     }}
                   >
-                    <span style={{ fontSize: "12px", fontWeight: 700, color: "#312e81" }}>
+                    <span style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 700, color: "#312e81" }}>
                       Add employee:
                     </span>
                     <input
@@ -1749,12 +1749,12 @@ export function BudgetSalariesSection({ ctx }) {
                         padding: "5px 9px",
                         borderRadius: "5px",
                         border: "1px solid #cbd5e1",
-                        fontSize: "12.5px",
+                        fontSize: "var(--pma-text-sm, 12.5px)",
                         minWidth: "180px",
                         background: "#ffffff",
                       }}
                     />
-                    <label style={{ display: "inline-flex", alignItems: "center", gap: "5px", fontSize: "12px", color: "#475569" }}>
+                    <label style={{ display: "inline-flex", alignItems: "center", gap: "5px", fontSize: "var(--pma-text-sm, 12px)", color: "#475569" }}>
                       <span>{isSalaryParityFy ? `FTE salary (${currencySymbol}):` : `Equiv salary (${currencySymbol}):`}</span>
                       <input
                         type="number"
@@ -1768,7 +1768,7 @@ export function BudgetSalariesSection({ ctx }) {
                           padding: "5px 6px",
                           borderRadius: "5px",
                           border: "1px solid #cbd5e1",
-                          fontSize: "12.5px",
+                          fontSize: "var(--pma-text-sm, 12.5px)",
                           textAlign: "right",
                           background: "#ffffff",
                         }}
@@ -1776,7 +1776,7 @@ export function BudgetSalariesSection({ ctx }) {
                     </label>
                     {isSalaryParityFy && (
                       <>
-                        <label style={{ display: "inline-flex", alignItems: "center", gap: "5px", fontSize: "12px", color: "#475569" }}>
+                        <label style={{ display: "inline-flex", alignItems: "center", gap: "5px", fontSize: "var(--pma-text-sm, 12px)", color: "#475569" }}>
                           <span>FTE:</span>
                           <input
                             type="number"
@@ -1790,13 +1790,13 @@ export function BudgetSalariesSection({ ctx }) {
                               padding: "5px 6px",
                               borderRadius: "5px",
                               border: "1px solid #cbd5e1",
-                              fontSize: "12.5px",
+                              fontSize: "var(--pma-text-sm, 12.5px)",
                               textAlign: "right",
                               background: "#ffffff",
                             }}
                           />
                         </label>
-                        <label style={{ display: "inline-flex", alignItems: "center", gap: "5px", fontSize: "12px", color: "#475569" }}>
+                        <label style={{ display: "inline-flex", alignItems: "center", gap: "5px", fontSize: "var(--pma-text-sm, 12px)", color: "#475569" }}>
                           <span>Pension:</span>
                           <select
                             value={newEmpPension ? "yes" : "no"}
@@ -1805,7 +1805,7 @@ export function BudgetSalariesSection({ ctx }) {
                               padding: "5px 6px",
                               borderRadius: "5px",
                               border: "1px solid #cbd5e1",
-                              fontSize: "12.5px",
+                              fontSize: "var(--pma-text-sm, 12.5px)",
                               background: "#ffffff",
                             }}
                           >
@@ -1815,7 +1815,7 @@ export function BudgetSalariesSection({ ctx }) {
                         </label>
                       </>
                     )}
-                    <label style={{ display: "inline-flex", alignItems: "center", gap: "5px", fontSize: "12px", color: "#475569" }}>
+                    <label style={{ display: "inline-flex", alignItems: "center", gap: "5px", fontSize: "var(--pma-text-sm, 12px)", color: "#475569" }}>
                       <span>Start:</span>
                       <BudgetDateCell
                         value={newEmpStartDate}
@@ -1824,7 +1824,7 @@ export function BudgetSalariesSection({ ctx }) {
                         onCommit={(val) => setNewEmpStartDate(val)}
                       />
                     </label>
-                    <label style={{ display: "inline-flex", alignItems: "center", gap: "5px", fontSize: "12px", color: "#475569" }}>
+                    <label style={{ display: "inline-flex", alignItems: "center", gap: "5px", fontSize: "var(--pma-text-sm, 12px)", color: "#475569" }}>
                       <span>End:</span>
                       <BudgetDateCell
                         value={newEmpEndDate}
@@ -1833,7 +1833,7 @@ export function BudgetSalariesSection({ ctx }) {
                         onCommit={(val) => setNewEmpEndDate(val)}
                       />
                     </label>
-                    <label style={{ display: "inline-flex", alignItems: "center", gap: "5px", fontSize: "12px", color: "#475569" }}>
+                    <label style={{ display: "inline-flex", alignItems: "center", gap: "5px", fontSize: "var(--pma-text-sm, 12px)", color: "#475569" }}>
                       <span>Delivery %:</span>
                       <input
                         type="number"
@@ -1846,7 +1846,7 @@ export function BudgetSalariesSection({ ctx }) {
                           padding: "5px 6px",
                           borderRadius: "5px",
                           border: "1px solid #cbd5e1",
-                          fontSize: "12.5px",
+                          fontSize: "var(--pma-text-sm, 12.5px)",
                           textAlign: "right",
                           background: "#ffffff",
                         }}
@@ -1861,7 +1861,7 @@ export function BudgetSalariesSection({ ctx }) {
                         border: "none",
                         background: newEmpName.trim() ? "#312e81" : "#94a3b8",
                         color: "#ffffff",
-                        fontSize: "12px",
+                        fontSize: "var(--pma-text-sm, 12px)",
                         fontWeight: 600,
                         cursor: newEmpName.trim() && !addingEmp ? "pointer" : "not-allowed",
                         display: "inline-flex",

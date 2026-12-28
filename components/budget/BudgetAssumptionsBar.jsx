@@ -244,12 +244,12 @@ export default function BudgetAssumptionsBar({
           >
             <div style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
               <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-                <span style={{ fontSize: "13px", fontWeight: 700, color: "#1e293b" }}>
+                <span style={{ fontSize: "var(--pma-text-base, 13px)", fontWeight: 700, color: "#1e293b" }}>
                   Assumed direct costs
                 </span>
                 <span
                   style={{
-                    fontSize: "11px",
+                    fontSize: "var(--pma-text-xs, 11px)",
                     fontWeight: 600,
                     padding: "1px 7px",
                     borderRadius: "10px",
@@ -262,7 +262,7 @@ export default function BudgetAssumptionsBar({
                     : "Manual"}
                 </span>
               </div>
-              <span style={{ fontSize: "11.5px", color: "#64748b" }}>
+              <span style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#64748b" }}>
                 {assumedDirectCostsConfig?.enabled
                   ? `${activeFyLabel} modelled direct costs: ${formatMoney(computedAssumedDcTotal)} (${isIncomeMode ? "deducted to calculate income" : "linked to budgeted revenue"})`
                   : `Auto-calculate direct costs as a % of ${activeFyLabel} budgeted revenue instead of entering fixed monthly numbers.`}
@@ -279,7 +279,7 @@ export default function BudgetAssumptionsBar({
                   border: "1px solid #bfdbfe",
                   background: "#ffffff",
                   color: "#1d4ed8",
-                  fontSize: "12px",
+                  fontSize: "var(--pma-text-sm, 12px)",
                   fontWeight: 600,
                   cursor: "pointer",
                 }}
@@ -296,13 +296,13 @@ export default function BudgetAssumptionsBar({
               style={{ padding: "12px 14px", display: "flex", flexDirection: "column", gap: "10px" }}
             >
               {dcError && (
-                <div style={{ padding: "7px 10px", borderRadius: "5px", background: "#fef2f2", border: "1px solid #fecaca", color: "#b91c1c", fontSize: "12px" }}>
+                <div style={{ padding: "7px 10px", borderRadius: "5px", background: "#fef2f2", border: "1px solid #fecaca", color: "#b91c1c", fontSize: "var(--pma-text-sm, 12px)" }}>
                   {dcError}
                 </div>
               )}
 
               <div style={{ display: "flex", alignItems: "center", gap: "14px", flexWrap: "wrap" }}>
-                <label style={{ display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "12.5px", fontWeight: 600, color: "#1e293b", cursor: "pointer" }}>
+                <label style={{ display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "var(--pma-text-sm, 12.5px)", fontWeight: 600, color: "#1e293b", cursor: "pointer" }}>
                   <input
                     type="checkbox"
                     checked={dcEnabled}
@@ -311,7 +311,7 @@ export default function BudgetAssumptionsBar({
                   <span>Assume direct costs as % of revenue in {activeFyLabel}</span>
                 </label>
 
-                <label style={{ display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "12px", color: "#334155" }}>
+                <label style={{ display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "var(--pma-text-sm, 12px)", color: "#334155" }}>
                   <span>Default % of revenue</span>
                   <input
                     type="number"
@@ -326,7 +326,7 @@ export default function BudgetAssumptionsBar({
                       padding: "4px 6px",
                       borderRadius: "4px",
                       border: "1px solid #cbd5e1",
-                      fontSize: "12.5px",
+                      fontSize: "var(--pma-text-sm, 12.5px)",
                       textAlign: "right",
                     }}
                   />
@@ -341,7 +341,7 @@ export default function BudgetAssumptionsBar({
                     background: "none",
                     border: "none",
                     color: dcEnabled ? "#1d4ed8" : "#94a3b8",
-                    fontSize: "12px",
+                    fontSize: "var(--pma-text-sm, 12px)",
                     fontWeight: 600,
                     textDecoration: "underline",
                     cursor: dcEnabled ? "pointer" : "default",
@@ -353,7 +353,7 @@ export default function BudgetAssumptionsBar({
 
               {dcShowMonthly && dcEnabled && (
                 <div style={{ background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: "6px", padding: "8px 10px" }}>
-                  <div style={{ fontSize: "11px", color: "#64748b", marginBottom: "6px" }}>
+                  <div style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b", marginBottom: "6px" }}>
                     Leave blank to use default ({dcPct || 0}%). Enter a percentage to override a specific month:
                   </div>
                   <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(74px, 1fr))", gap: "6px" }}>
@@ -361,7 +361,7 @@ export default function BudgetAssumptionsBar({
                       const val = dcMonthlyOv?.[String(mIdx)] ?? "";
                       return (
                         <div key={mIdx} style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
-                          <span style={{ fontSize: "10.5px", color: "#475569", fontWeight: 600 }}>
+                          <span style={{ fontSize: "var(--pma-text-2xs, 10.5px)", color: "#475569", fontWeight: 600 }}>
                             {monthHeaders[mIdx] || `M${mIdx + 1}`}
                           </span>
                           <input
@@ -382,7 +382,7 @@ export default function BudgetAssumptionsBar({
                               padding: "3px 5px",
                               borderRadius: "4px",
                               border: "1px solid #cbd5e1",
-                              fontSize: "12px",
+                              fontSize: "var(--pma-text-sm, 12px)",
                               textAlign: "right",
                             }}
                           />
@@ -404,7 +404,7 @@ export default function BudgetAssumptionsBar({
                     border: "1px solid #cbd5e1",
                     background: "#ffffff",
                     color: "#334155",
-                    fontSize: "12px",
+                    fontSize: "var(--pma-text-sm, 12px)",
                     fontWeight: 600,
                     cursor: "pointer",
                   }}
@@ -420,7 +420,7 @@ export default function BudgetAssumptionsBar({
                     border: "none",
                     background: "#0047AB",
                     color: "#ffffff",
-                    fontSize: "12px",
+                    fontSize: "var(--pma-text-sm, 12px)",
                     fontWeight: 600,
                     cursor: dcSaving ? "wait" : "pointer",
                     display: "inline-flex",
@@ -461,12 +461,12 @@ export default function BudgetAssumptionsBar({
             >
               <div style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
                 <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-                  <span style={{ fontSize: "13px", fontWeight: 700, color: "#1e293b" }}>
+                  <span style={{ fontSize: "var(--pma-text-base, 13px)", fontWeight: 700, color: "#1e293b" }}>
                     Assumed commissions
                   </span>
                   <span
                     style={{
-                      fontSize: "11px",
+                      fontSize: "var(--pma-text-xs, 11px)",
                       fontWeight: 600,
                       padding: "1px 7px",
                       borderRadius: "10px",
@@ -479,7 +479,7 @@ export default function BudgetAssumptionsBar({
                       : "Off"}
                   </span>
                 </div>
-                <span style={{ fontSize: "11.5px", color: "#64748b" }}>
+                <span style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#64748b" }}>
                   {commissionsConfig?.enabled && computedCommSummary
                     ? `${activeFyLabel} total in other expenses: ${formatMoney(computedCommSummary.totalExpense)} (base ${formatMoney(computedCommSummary.baseCommission)} + employer on-costs ${formatMoney(computedCommSummary.netEmployerOnCosts)})`
                     : commissionSuggestion?.hasCommissionActuals
@@ -498,7 +498,7 @@ export default function BudgetAssumptionsBar({
                     border: "1px solid #a7f3d0",
                     background: "#ffffff",
                     color: "#065f46",
-                    fontSize: "12px",
+                    fontSize: "var(--pma-text-sm, 12px)",
                     fontWeight: 600,
                     cursor: "pointer",
                   }}
@@ -516,7 +516,7 @@ export default function BudgetAssumptionsBar({
                   borderTop: "1px solid #fde68a",
                   borderBottom: commOpen ? "1px solid #fde68a" : "none",
                   color: "#92400e",
-                  fontSize: "11.5px",
+                  fontSize: "var(--pma-text-xs, 11.5px)",
                   lineHeight: 1.45,
                 }}
               >
@@ -534,12 +534,12 @@ export default function BudgetAssumptionsBar({
                 style={{ padding: "12px 14px", display: "flex", flexDirection: "column", gap: "10px" }}
               >
                 {commError && (
-                  <div style={{ padding: "7px 10px", borderRadius: "5px", background: "#fef2f2", border: "1px solid #fecaca", color: "#b91c1c", fontSize: "12px" }}>
+                  <div style={{ padding: "7px 10px", borderRadius: "5px", background: "#fef2f2", border: "1px solid #fecaca", color: "#b91c1c", fontSize: "var(--pma-text-sm, 12px)" }}>
                     {commError}
                   </div>
                 )}
 
-                <label style={{ display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "12.5px", fontWeight: 600, color: "#1e293b", cursor: "pointer" }}>
+                <label style={{ display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "var(--pma-text-sm, 12.5px)", fontWeight: 600, color: "#1e293b", cursor: "pointer" }}>
                   <input
                     type="checkbox"
                     checked={commEnabled}
@@ -562,7 +562,7 @@ export default function BudgetAssumptionsBar({
                       borderRadius: "6px",
                     }}
                   >
-                    <div style={{ fontSize: "11.5px", color: "#166534", lineHeight: 1.45, flex: "1 1 260px" }}>
+                    <div style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#166534", lineHeight: 1.45, flex: "1 1 260px" }}>
                       <strong>Suggested from {commissionSuggestion.sourceLabel}:</strong>{" "}
                       {formatMoney(commissionSuggestion.totalBaseCommission)} base commissions across{" "}
                       {formatMoney(commissionSuggestion.actualRevenueTotal)} {isIncomeMode ? "income" : "revenue"} (
@@ -588,7 +588,7 @@ export default function BudgetAssumptionsBar({
                         border: "1px solid #86efac",
                         background: "#ffffff",
                         color: "#15803d",
-                        fontSize: "12px",
+                        fontSize: "var(--pma-text-sm, 12px)",
                         fontWeight: 600,
                         cursor: "pointer",
                         whiteSpace: "nowrap",
@@ -598,13 +598,13 @@ export default function BudgetAssumptionsBar({
                     </button>
                   </div>
                 ) : commissionSuggestion && commissionSuggestion.actualMonthsCount > 0 ? (
-                  <div style={{ fontSize: "11.5px", color: "#64748b" }}>
+                  <div style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#64748b" }}>
                     No commissions recorded in {commissionSuggestion.sourceLabel}.
                   </div>
                 ) : null}
 
                 <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: "10px" }}>
-                  <label style={{ display: "flex", flexDirection: "column", gap: "3px", fontSize: "11.5px", color: "#334155" }}>
+                  <label style={{ display: "flex", flexDirection: "column", gap: "3px", fontSize: "var(--pma-text-xs, 11.5px)", color: "#334155" }}>
                     <span>Revenue with commission (%)</span>
                     <input
                       type="number"
@@ -614,11 +614,11 @@ export default function BudgetAssumptionsBar({
                       disabled={!commEnabled}
                       value={commRevPct}
                       onChange={(e) => setCommRevPct(e.target.value)}
-                      style={{ padding: "5px 7px", borderRadius: "4px", border: "1px solid #cbd5e1", fontSize: "12.5px" }}
+                      style={{ padding: "5px 7px", borderRadius: "4px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-sm, 12.5px)" }}
                     />
                   </label>
 
-                  <label style={{ display: "flex", flexDirection: "column", gap: "3px", fontSize: "11.5px", color: "#334155" }}>
+                  <label style={{ display: "flex", flexDirection: "column", gap: "3px", fontSize: "var(--pma-text-xs, 11.5px)", color: "#334155" }}>
                     <span>Assumed commission rate (%)</span>
                     <input
                       type="number"
@@ -628,11 +628,11 @@ export default function BudgetAssumptionsBar({
                       disabled={!commEnabled}
                       value={commRatePct}
                       onChange={(e) => setCommRatePct(e.target.value)}
-                      style={{ padding: "5px 7px", borderRadius: "4px", border: "1px solid #cbd5e1", fontSize: "12.5px" }}
+                      style={{ padding: "5px 7px", borderRadius: "4px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-sm, 12.5px)" }}
                     />
                   </label>
 
-                  <label style={{ display: "flex", flexDirection: "column", gap: "3px", fontSize: "11.5px", color: "#334155" }}>
+                  <label style={{ display: "flex", flexDirection: "column", gap: "3px", fontSize: "var(--pma-text-xs, 11.5px)", color: "#334155" }}>
                     <span>Employee share (%)</span>
                     <input
                       type="number"
@@ -642,15 +642,15 @@ export default function BudgetAssumptionsBar({
                       disabled={!commEnabled}
                       value={commEmpSharePct}
                       onChange={(e) => setCommEmpSharePct(e.target.value)}
-                      style={{ padding: "5px 7px", borderRadius: "4px", border: "1px solid #cbd5e1", fontSize: "12.5px" }}
+                      style={{ padding: "5px 7px", borderRadius: "4px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-sm, 12.5px)" }}
                     />
-                    <span style={{ fontSize: "10.5px", color: "#64748b" }}>
+                    <span style={{ fontSize: "var(--pma-text-2xs, 10.5px)", color: "#64748b" }}>
                       External payee share: {extSharePreviewPct}%
                     </span>
                   </label>
 
                   {useGpMethod && (
-                    <label style={{ display: "flex", flexDirection: "column", gap: "3px", fontSize: "11.5px", color: "#334155" }}>
+                    <label style={{ display: "flex", flexDirection: "column", gap: "3px", fontSize: "var(--pma-text-xs, 11.5px)", color: "#334155" }}>
                       <span>Delivery allocation (%)</span>
                       <input
                         type="number"
@@ -660,14 +660,14 @@ export default function BudgetAssumptionsBar({
                         disabled={!commEnabled}
                         value={commDelPct}
                         onChange={(e) => setCommDelPct(e.target.value)}
-                        style={{ padding: "5px 7px", borderRadius: "4px", border: "1px solid #cbd5e1", fontSize: "12.5px" }}
+                        style={{ padding: "5px 7px", borderRadius: "4px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-sm, 12.5px)" }}
                       />
                     </label>
                   )}
                 </div>
 
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px" }}>
-                  <label style={{ display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "12px", color: "#334155", cursor: "pointer" }}>
+                  <label style={{ display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "var(--pma-text-sm, 12px)", color: "#334155", cursor: "pointer" }}>
                     <input
                       type="checkbox"
                       disabled={!commEnabled}
@@ -685,7 +685,7 @@ export default function BudgetAssumptionsBar({
                       background: "none",
                       border: "none",
                       color: commEnabled ? "#065f46" : "#94a3b8",
-                      fontSize: "12px",
+                      fontSize: "var(--pma-text-sm, 12px)",
                       fontWeight: 600,
                       textDecoration: "underline",
                       cursor: commEnabled ? "pointer" : "default",
@@ -697,7 +697,7 @@ export default function BudgetAssumptionsBar({
 
                 {commShowMonthly && commEnabled && (
                   <div style={{ background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: "6px", padding: "8px 10px" }}>
-                    <div style={{ fontSize: "11px", color: "#64748b", marginBottom: "6px" }}>
+                    <div style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b", marginBottom: "6px" }}>
                       Optional monthly overrides (top: % revenue with commission, bottom: commission rate %):
                     </div>
                     <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(84px, 1fr))", gap: "6px" }}>
@@ -705,7 +705,7 @@ export default function BudgetAssumptionsBar({
                         const mObj = commMonthlyOv?.[String(mIdx)] || {};
                         return (
                           <div key={mIdx} style={{ display: "flex", flexDirection: "column", gap: "3px" }}>
-                            <span style={{ fontSize: "10.5px", color: "#475569", fontWeight: 600 }}>
+                            <span style={{ fontSize: "var(--pma-text-2xs, 10.5px)", color: "#475569", fontWeight: 600 }}>
                               {monthHeaders[mIdx] || `M${mIdx + 1}`}
                             </span>
                             <input
@@ -724,7 +724,7 @@ export default function BudgetAssumptionsBar({
                                   },
                                 }))
                               }
-                              style={{ padding: "3px 4px", borderRadius: "4px", border: "1px solid #cbd5e1", fontSize: "11.5px", textAlign: "right" }}
+                              style={{ padding: "3px 4px", borderRadius: "4px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-sm, 11.5px)", textAlign: "right" }}
                             />
                             <input
                               type="number"
@@ -742,7 +742,7 @@ export default function BudgetAssumptionsBar({
                                   },
                                 }))
                               }
-                              style={{ padding: "3px 4px", borderRadius: "4px", border: "1px solid #cbd5e1", fontSize: "11.5px", textAlign: "right" }}
+                              style={{ padding: "3px 4px", borderRadius: "4px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-sm, 11.5px)", textAlign: "right" }}
                             />
                           </div>
                         );
@@ -762,7 +762,7 @@ export default function BudgetAssumptionsBar({
                       border: "1px solid #cbd5e1",
                       background: "#ffffff",
                       color: "#334155",
-                      fontSize: "12px",
+                      fontSize: "var(--pma-text-sm, 12px)",
                       fontWeight: 600,
                       cursor: "pointer",
                     }}
@@ -778,7 +778,7 @@ export default function BudgetAssumptionsBar({
                       border: "none",
                       background: "#047857",
                       color: "#ffffff",
-                      fontSize: "12px",
+                      fontSize: "var(--pma-text-sm, 12px)",
                       fontWeight: 600,
                       cursor: commSaving ? "wait" : "pointer",
                       display: "inline-flex",

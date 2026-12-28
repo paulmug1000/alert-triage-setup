@@ -152,11 +152,11 @@ export default function ContractorCommitmentsPanel({
   return (
     <div style={{ marginTop: "10px", border: "1px solid #e2e8f0", borderRadius: "8px", padding: "10px 12px", background: "#f8fafc" }}>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px" }}>
-        <span style={{ fontSize: "12px", fontWeight: 600, color: "#0f172a" }}>Recurring commitments</span>
+        <span style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 600, color: "#0f172a" }}>Recurring commitments</span>
         <button
           type="button"
           onClick={() => setOpen((p) => !p)}
-          style={{ border: "1px solid #cbd5e1", background: "#ffffff", color: "#0f172a", borderRadius: "6px", padding: "3px 9px", fontSize: "12px", cursor: "pointer" }}
+          style={{ border: "1px solid #cbd5e1", background: "#ffffff", color: "#0f172a", borderRadius: "6px", padding: "3px 9px", fontSize: "var(--pma-text-sm, 12px)", cursor: "pointer" }}
         >
           {open ? "Hide" : "Manage"}
         </button>
@@ -165,11 +165,11 @@ export default function ContractorCommitmentsPanel({
       {open && (
         <div style={{ marginTop: "10px", display: "flex", flexDirection: "column", gap: "8px" }}>
           {loading ? (
-            <div style={{ fontSize: "12px", color: "#64748b", display: "flex", alignItems: "center", gap: "6px" }}>
+            <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748b", display: "flex", alignItems: "center", gap: "6px" }}>
               <Spinner size={12} /> Loading commitments...
             </div>
           ) : commitments.length === 0 ? (
-            <div style={{ fontSize: "12px", color: "#64748b" }}>No recurring commitments set yet.</div>
+            <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748b" }}>No recurring commitments set yet.</div>
           ) : (
             commitments.map((c) => (
               <div
@@ -184,12 +184,12 @@ export default function ContractorCommitmentsPanel({
                   justifyContent: "space-between",
                   alignItems: "center",
                   gap: "6px",
-                  fontSize: "12px",
+                  fontSize: "var(--pma-text-sm, 12px)",
                 }}
               >
                 <div>
                   <div style={{ fontWeight: 600, color: "#0f172a" }}>{c.title}</div>
-                  <div style={{ fontSize: "11.5px", color: "#64748b" }}>
+                  <div style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#64748b" }}>
                     {c.commitmentType === "day_rate"
                       ? `${currencySymbol}${Number(c.dayRate).toFixed(2)}/day × ${c.daysPerMonth} days = ${currencySymbol}${Number(c.monthlyAmount).toFixed(2)}/m`
                       : `${currencySymbol}${Number(c.monthlyAmount).toFixed(2)}/m`}
@@ -216,7 +216,7 @@ export default function ContractorCommitmentsPanel({
                           invoiceTiming: c.invoiceTiming || "Curr",
                         });
                       }}
-                      style={{ border: "1px solid #cbd5e1", background: "#fff", color: "#334155", borderRadius: "5px", padding: "2px 8px", fontSize: "11.5px", cursor: "pointer" }}
+                      style={{ border: "1px solid #cbd5e1", background: "#fff", color: "#334155", borderRadius: "5px", padding: "2px 8px", fontSize: "var(--pma-text-xs, 11.5px)", cursor: "pointer" }}
                     >
                       Edit
                     </button>
@@ -224,7 +224,7 @@ export default function ContractorCommitmentsPanel({
                       type="button"
                       disabled={saving}
                       onClick={() => handleDelete(c.id)}
-                      style={{ border: "1px solid #fecaca", background: "#fef2f2", color: "#b91c1c", borderRadius: "5px", padding: "2px 8px", fontSize: "11.5px", cursor: "pointer" }}
+                      style={{ border: "1px solid #fecaca", background: "#fef2f2", color: "#b91c1c", borderRadius: "5px", padding: "2px 8px", fontSize: "var(--pma-text-xs, 11.5px)", cursor: "pointer" }}
                     >
                       Delete
                     </button>
@@ -236,7 +236,7 @@ export default function ContractorCommitmentsPanel({
 
           {canManage && !isReadOnly && (
             <div style={{ borderTop: "1px solid #e2e8f0", paddingTop: "8px", display: "flex", flexDirection: "column", gap: "6px" }}>
-              <div style={{ fontSize: "11.5px", fontWeight: 600, color: "#334155" }}>
+              <div style={{ fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: 600, color: "#334155" }}>
                 {editingId ? "Edit commitment" : "Add commitment"}
               </div>
               <div style={{ display: "flex", flexWrap: "wrap", gap: "6px" }}>
@@ -245,12 +245,12 @@ export default function ContractorCommitmentsPanel({
                   value={form.title}
                   onChange={(e) => setForm((p) => ({ ...p, title: e.target.value }))}
                   placeholder="Title (e.g. Monthly retainer)"
-                  style={{ flex: "1 1 150px", fontSize: "12px", padding: "4px 6px", borderRadius: "5px", border: "1px solid #cbd5e1" }}
+                  style={{ flex: "1 1 150px", fontSize: "var(--pma-text-sm, 12px)", padding: "4px 6px", borderRadius: "5px", border: "1px solid #cbd5e1" }}
                 />
                 <select
                   value={form.commitmentType}
                   onChange={(e) => setForm((p) => ({ ...p, commitmentType: e.target.value }))}
-                  style={{ fontSize: "12px", padding: "4px 6px", borderRadius: "5px", border: "1px solid #cbd5e1", background: "#fff" }}
+                  style={{ fontSize: "var(--pma-text-sm, 12px)", padding: "4px 6px", borderRadius: "5px", border: "1px solid #cbd5e1", background: "#fff" }}
                 >
                   <option value="fixed_monthly">Fixed monthly</option>
                   <option value="day_rate">Day rate</option>
@@ -262,7 +262,7 @@ export default function ContractorCommitmentsPanel({
                     value={form.monthlyAmount}
                     onChange={(e) => setForm((p) => ({ ...p, monthlyAmount: e.target.value }))}
                     placeholder="Monthly amount"
-                    style={{ width: "110px", fontSize: "12px", padding: "4px 6px", borderRadius: "5px", border: "1px solid #cbd5e1" }}
+                    style={{ width: "110px", fontSize: "var(--pma-text-sm, 12px)", padding: "4px 6px", borderRadius: "5px", border: "1px solid #cbd5e1" }}
                   />
                 ) : (
                   <>
@@ -272,7 +272,7 @@ export default function ContractorCommitmentsPanel({
                       value={form.dayRate}
                       onChange={(e) => setForm((p) => ({ ...p, dayRate: e.target.value }))}
                       placeholder="Day rate"
-                      style={{ width: "90px", fontSize: "12px", padding: "4px 6px", borderRadius: "5px", border: "1px solid #cbd5e1" }}
+                      style={{ width: "90px", fontSize: "var(--pma-text-sm, 12px)", padding: "4px 6px", borderRadius: "5px", border: "1px solid #cbd5e1" }}
                     />
                     <input
                       type="number"
@@ -280,7 +280,7 @@ export default function ContractorCommitmentsPanel({
                       value={form.daysPerMonth}
                       onChange={(e) => setForm((p) => ({ ...p, daysPerMonth: e.target.value }))}
                       placeholder="Days/m"
-                      style={{ width: "75px", fontSize: "12px", padding: "4px 6px", borderRadius: "5px", border: "1px solid #cbd5e1" }}
+                      style={{ width: "75px", fontSize: "var(--pma-text-sm, 12px)", padding: "4px 6px", borderRadius: "5px", border: "1px solid #cbd5e1" }}
                     />
                   </>
                 )}
@@ -290,14 +290,14 @@ export default function ContractorCommitmentsPanel({
                   type="month"
                   value={form.startYm}
                   onChange={(e) => setForm((p) => ({ ...p, startYm: e.target.value }))}
-                  style={{ fontSize: "12px", padding: "4px 6px", borderRadius: "5px", border: "1px solid #cbd5e1" }}
+                  style={{ fontSize: "var(--pma-text-sm, 12px)", padding: "4px 6px", borderRadius: "5px", border: "1px solid #cbd5e1" }}
                 />
                 <input
                   type="month"
                   value={form.endYm}
                   onChange={(e) => setForm((p) => ({ ...p, endYm: e.target.value }))}
                   placeholder="End month"
-                  style={{ fontSize: "12px", padding: "4px 6px", borderRadius: "5px", border: "1px solid #cbd5e1" }}
+                  style={{ fontSize: "var(--pma-text-sm, 12px)", padding: "4px 6px", borderRadius: "5px", border: "1px solid #cbd5e1" }}
                 />
                 <input
                   type="number"
@@ -306,7 +306,7 @@ export default function ContractorCommitmentsPanel({
                   value={form.paymentLagDays}
                   onChange={(e) => setForm((p) => ({ ...p, paymentLagDays: e.target.value }))}
                   placeholder="Lag days"
-                  style={{ width: "75px", fontSize: "12px", padding: "4px 6px", borderRadius: "5px", border: "1px solid #cbd5e1" }}
+                  style={{ width: "75px", fontSize: "var(--pma-text-sm, 12px)", padding: "4px 6px", borderRadius: "5px", border: "1px solid #cbd5e1" }}
                 />
                 <button
                   type="button"
@@ -318,7 +318,7 @@ export default function ContractorCommitmentsPanel({
                     color: "#fff",
                     borderRadius: "6px",
                     padding: "4px 10px",
-                    fontSize: "12px",
+                    fontSize: "var(--pma-text-sm, 12px)",
                     fontWeight: 600,
                     cursor: saving ? "not-allowed" : "pointer",
                   }}
@@ -329,7 +329,7 @@ export default function ContractorCommitmentsPanel({
                   <button
                     type="button"
                     onClick={resetForm}
-                    style={{ border: "1px solid #cbd5e1", background: "#fff", color: "#475569", borderRadius: "6px", padding: "4px 8px", fontSize: "12px", cursor: "pointer" }}
+                    style={{ border: "1px solid #cbd5e1", background: "#fff", color: "#475569", borderRadius: "6px", padding: "4px 8px", fontSize: "var(--pma-text-sm, 12px)", cursor: "pointer" }}
                   >
                     Cancel
                   </button>
@@ -338,7 +338,7 @@ export default function ContractorCommitmentsPanel({
             </div>
           )}
 
-          {errorMsg && <div style={{ fontSize: "12px", color: "#b91c1c" }}>{errorMsg}</div>}
+          {errorMsg && <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#b91c1c" }}>{errorMsg}</div>}
         </div>
       )}
     </div>

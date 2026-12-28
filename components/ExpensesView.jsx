@@ -366,7 +366,7 @@ export default function ExpensesView({
                 borderRadius: "6px",
                 cursor: "pointer",
                 padding: "6px 12px",
-                fontSize: "16px",
+                fontSize: "var(--pma-text-lg, 16px)",
                 color: "#475569",
                 lineHeight: 1,
                 boxShadow: "0 1px 2px rgba(0,0,0,0.04)",
@@ -377,11 +377,11 @@ export default function ExpensesView({
             </button>
           )}
           <div>
-            <h1 style={{ margin: 0, fontSize: "20px", fontWeight: 700, color: "#1e293b", display: "flex", alignItems: "center", gap: "8px" }}>
+            <h1 style={{ margin: 0, fontSize: "var(--pma-text-title, 20px)", fontWeight: 700, color: "#1e293b", display: "flex", alignItems: "center", gap: "8px" }}>
               <span>Expenses</span>
             </h1>
             {selectedClient && (
-              <div style={{ margin: "3px 0 0", fontSize: "14px", fontWeight: 600, color: "#0047AB" }}>
+              <div style={{ margin: "3px 0 0", fontSize: "var(--pma-text-md, 14px)", fontWeight: 600, color: "#0047AB" }}>
                 {selectedClient.clientName}
               </div>
             )}
@@ -415,7 +415,7 @@ export default function ExpensesView({
                   border: yeJournalSummary.pendingCount > 0 ? "1px solid #F59E0B" : "1px solid #cbd5e1",
                   background: yeJournalSummary.pendingCount > 0 ? "#FFFBEB" : "#ffffff",
                   color: yeJournalSummary.pendingCount > 0 ? "#92400E" : "#334155",
-                  fontSize: "12px",
+                  fontSize: "var(--pma-text-sm, 12px)",
                   fontWeight: 600,
                   cursor: "pointer",
                   whiteSpace: "nowrap",
@@ -427,7 +427,7 @@ export default function ExpensesView({
                     style={{
                       padding: "1px 6px",
                       borderRadius: "999px",
-                      fontSize: "10px",
+                      fontSize: "var(--pma-text-2xs, 10px)",
                       fontWeight: 700,
                       background: yeJournalSummary.pendingCount > 0 ? "#F59E0B" : "#E2E8F0",
                       color: yeJournalSummary.pendingCount > 0 ? "#FFFFFF" : "#334155",
@@ -454,7 +454,7 @@ export default function ExpensesView({
                   border: "1px solid #cbd5e1",
                   background: "#ffffff",
                   color: "#334155",
-                  fontSize: "12px",
+                  fontSize: "var(--pma-text-sm, 12px)",
                   fontWeight: 600,
                   cursor: "pointer",
                   whiteSpace: "nowrap",
@@ -487,7 +487,7 @@ export default function ExpensesView({
             flexWrap: "wrap",
           }}
         >
-          <div style={{ fontSize: "13px", color: "#92400E" }}>
+          <div style={{ fontSize: "var(--pma-text-base, 13px)", color: "#92400E" }}>
             <strong>{yeJournalSummary.pendingCount} year-end or opening manual journal line{yeJournalSummary.pendingCount === 1 ? "" : "s"}</strong>{" "}
             {yeJournalSummary.pendingCount === 1 ? "is" : "are"} currently held out of expenses pending review.
           </div>
@@ -503,7 +503,7 @@ export default function ExpensesView({
               border: "1px solid #D97706",
               background: "#D97706",
               color: "#FFFFFF",
-              fontSize: "12px",
+              fontSize: "var(--pma-text-sm, 12px)",
               fontWeight: 600,
               cursor: "pointer",
               whiteSpace: "nowrap",

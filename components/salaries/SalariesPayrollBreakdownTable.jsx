@@ -43,7 +43,7 @@ function renderStatusBadge(status) {
     <span
       style={{
         display: "inline-block",
-        fontSize: "10.5px",
+        fontSize: "var(--pma-text-2xs, 10.5px)",
         fontWeight: 700,
         padding: "2px 8px",
         borderRadius: "999px",
@@ -445,7 +445,7 @@ export default function SalariesPayrollBreakdownTable({
 
   if (!salariesData || allMonths.length === 0) {
     return (
-      <div style={{ padding: "2rem", background: "#ffffff", borderRadius: "10px", border: "1px solid #e2e8f0", textAlign: "center", color: "#64748b", fontSize: "13px" }}>
+      <div style={{ padding: "2rem", background: "#ffffff", borderRadius: "10px", border: "1px solid #e2e8f0", textAlign: "center", color: "#64748b", fontSize: "var(--pma-text-base, 13px)" }}>
         No monthly payroll schedule is available for this client yet.
       </div>
     );
@@ -515,7 +515,7 @@ export default function SalariesPayrollBreakdownTable({
                 border: "none",
                 background: "transparent",
                 color: "#0f172a",
-                fontSize: "12.5px",
+                fontSize: "var(--pma-text-sm, 12.5px)",
                 fontWeight: 700,
                 padding: "3px 6px",
                 cursor: "pointer",
@@ -587,7 +587,7 @@ export default function SalariesPayrollBreakdownTable({
           {model.isFyTotal ? (
             <span
               style={{
-                fontSize: "12px",
+                fontSize: "var(--pma-text-sm, 12px)",
                 fontWeight: 600,
                 color: "#475569",
                 background: "#f8fafc",
@@ -613,7 +613,7 @@ export default function SalariesPayrollBreakdownTable({
                 color: "#ffffff",
                 padding: "6px 12px",
                 borderRadius: "6px",
-                fontSize: "12.5px",
+                fontSize: "var(--pma-text-sm, 12.5px)",
                 fontWeight: 600,
                 cursor: "pointer",
                 whiteSpace: "nowrap",
@@ -644,7 +644,7 @@ export default function SalariesPayrollBreakdownTable({
               minWidth: "980px",
               borderCollapse: "separate",
               borderSpacing: 0,
-              fontSize: "12px",
+              fontSize: "var(--pma-text-xs, 12px)",
             }}
           >
             <thead>
@@ -654,7 +654,7 @@ export default function SalariesPayrollBreakdownTable({
                     padding: "8px 10px",
                     textAlign: "left",
                     fontWeight: 700,
-                    fontSize: "11.5px",
+                    fontSize: "var(--pma-text-xs, 11.5px)",
                     position: "sticky",
                     left: 0,
                     background: "#0047AB",
@@ -665,22 +665,22 @@ export default function SalariesPayrollBreakdownTable({
                 >
                   Employee
                 </th>
-                <th style={{ ...numColStyle, fontWeight: 700, fontSize: "11.5px" }}>Gross salary</th>
-                <th style={{ ...numColStyle, fontWeight: 700, fontSize: "11.5px" }}>Ee NICs</th>
-                <th style={{ ...numColStyle, fontWeight: 700, fontSize: "11.5px" }}>Er NICs</th>
-                <th style={{ ...numColStyle, fontWeight: 700, fontSize: "11.5px" }}>Student loan</th>
-                <th style={{ ...numColStyle, fontWeight: 700, fontSize: "11.5px" }}>Ee pension</th>
-                <th style={{ ...numColStyle, fontWeight: 700, fontSize: "11.5px" }}>Er pension</th>
-                <th style={{ ...numColStyle, fontWeight: 700, fontSize: "11.5px" }}>PAYE</th>
-                <th style={{ ...numColStyle, fontWeight: 700, fontSize: "11.5px" }}>Net payment</th>
-                <th style={{ ...numColStyle, fontWeight: 700, fontSize: "11.5px" }}>Employer cost</th>
-                <th style={{ padding: "8px 10px", textAlign: "center", fontWeight: 700, fontSize: "11.5px", whiteSpace: "nowrap" }}>Status</th>
+                <th style={{ ...numColStyle, fontWeight: 700, fontSize: "var(--pma-text-xs, 11.5px)" }}>Gross salary</th>
+                <th style={{ ...numColStyle, fontWeight: 700, fontSize: "var(--pma-text-xs, 11.5px)" }}>Ee NICs</th>
+                <th style={{ ...numColStyle, fontWeight: 700, fontSize: "var(--pma-text-xs, 11.5px)" }}>Er NICs</th>
+                <th style={{ ...numColStyle, fontWeight: 700, fontSize: "var(--pma-text-xs, 11.5px)" }}>Student loan</th>
+                <th style={{ ...numColStyle, fontWeight: 700, fontSize: "var(--pma-text-xs, 11.5px)" }}>Ee pension</th>
+                <th style={{ ...numColStyle, fontWeight: 700, fontSize: "var(--pma-text-xs, 11.5px)" }}>Er pension</th>
+                <th style={{ ...numColStyle, fontWeight: 700, fontSize: "var(--pma-text-xs, 11.5px)" }}>PAYE</th>
+                <th style={{ ...numColStyle, fontWeight: 700, fontSize: "var(--pma-text-xs, 11.5px)" }}>Net payment</th>
+                <th style={{ ...numColStyle, fontWeight: 700, fontSize: "var(--pma-text-xs, 11.5px)" }}>Employer cost</th>
+                <th style={{ padding: "8px 10px", textAlign: "center", fontWeight: 700, fontSize: "var(--pma-text-xs, 11.5px)", whiteSpace: "nowrap" }}>Status</th>
               </tr>
             </thead>
             <tbody>
               {model.rows.length === 0 ? (
                 <tr>
-                  <td colSpan={11} style={{ padding: "2.5rem", textAlign: "center", color: "#64748b", fontSize: "13px" }}>
+                  <td colSpan={11} style={{ padding: "2.5rem", textAlign: "center", color: "#64748b", fontSize: "var(--pma-text-sm, 13px)" }}>
                     No payroll entries match the current filters for this period.
                   </td>
                 </tr>
@@ -719,7 +719,7 @@ export default function SalariesPayrollBreakdownTable({
                         }}
                       >
                         <div style={{ fontWeight: 600, color: "#0f172a" }}>{row.name}</div>
-                        <div style={{ fontSize: "10.5px", color: "#64748b", marginTop: "1px" }}>
+                        <div style={{ fontSize: "var(--pma-text-2xs, 10.5px)", color: "#64748b", marginTop: "1px" }}>
                           {row.role ? `${row.role} · ` : ""}
                           {`Del ${String(row.deliveryPct || "0%").trim()}`}
                         </div>
@@ -784,7 +784,7 @@ export default function SalariesPayrollBreakdownTable({
               padding: "9px 14px",
               background: "#f8fafc",
               borderTop: "1px solid #e2e8f0",
-              fontSize: "12px",
+              fontSize: "var(--pma-text-sm, 12px)",
               color: "#334155",
             }}
           >

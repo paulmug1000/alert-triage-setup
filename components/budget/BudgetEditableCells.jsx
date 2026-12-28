@@ -201,7 +201,7 @@ export function EditableBudgetCell({
           position: "relative",
           padding: "4px 4px",
           textAlign: align,
-          fontSize: "11.5px",
+          fontSize: "var(--pma-text-xs, 11.5px)",
           fontVariantNumeric: "tabular-nums",
         }}
       >
@@ -264,7 +264,7 @@ export function EditableBudgetCell({
           }}
           style={{
             width: "100%",
-            fontSize: "11.5px",
+            fontSize: "var(--pma-text-sm, 11.5px)",
             padding: "2px 4px",
             border: "1px solid #3b82f6",
             borderRadius: "3px",
@@ -291,7 +291,7 @@ export function EditableBudgetCell({
         position: "relative",
         padding: "3px 4px",
         textAlign: align,
-        fontSize: "11.5px",
+        fontSize: "var(--pma-text-xs, 11.5px)",
         cursor: "pointer",
         whiteSpace: "nowrap",
         fontVariantNumeric: "tabular-nums",
@@ -682,7 +682,7 @@ export function BudgetDateCell({ value = "", emptyLabel = "No end date", onCommi
                 color: "#94a3b8",
                 cursor: "pointer",
                 padding: "0 1px",
-                fontSize: "11px",
+                fontSize: "var(--pma-text-xs, 11px)",
                 lineHeight: 1,
               }}
             >
@@ -756,7 +756,7 @@ export function BudgetDateCell({ value = "", emptyLabel = "No end date", onCommi
               style={{
                 width: "112px",
                 padding: "2px 4px",
-                fontSize: "11px",
+                fontSize: "var(--pma-text-sm, 11px)",
                 border: "1px solid #cbd5e1",
                 borderRadius: "4px",
                 background: "#ffffff",
@@ -775,7 +775,7 @@ export function BudgetDateCell({ value = "", emptyLabel = "No end date", onCommi
                 color: "#1d4ed8",
                 borderRadius: "3px",
                 padding: "2px 5px",
-                fontSize: "10.5px",
+                fontSize: "var(--pma-text-2xs, 10.5px)",
                 fontWeight: 700,
                 lineHeight: 1.1,
                 cursor: "pointer",
@@ -810,7 +810,7 @@ export function BudgetDateCell({ value = "", emptyLabel = "No end date", onCommi
           style={{
             width: "104px",
             padding: "3px 5px",
-            fontSize: "11.5px",
+            fontSize: "var(--pma-text-sm, 11.5px)",
             border: "1px solid #cbd5e1",
             borderRadius: "4px",
             background: "#ffffff",
@@ -832,7 +832,7 @@ export function BudgetDateCell({ value = "", emptyLabel = "No end date", onCommi
               color: "#94a3b8",
               cursor: "pointer",
               padding: "0 2px",
-              fontSize: "12px",
+              fontSize: "var(--pma-text-sm, 12px)",
               lineHeight: 1,
             }}
           >
@@ -857,7 +857,7 @@ export function BudgetDateCell({ value = "", emptyLabel = "No end date", onCommi
         border: "1px dashed #cbd5e1",
         background: "#f8fafc",
         color: "#94a3b8",
-        fontSize: "11.5px",
+        fontSize: "var(--pma-text-xs, 11.5px)",
         cursor: "pointer",
         minWidth: "92px",
       }}

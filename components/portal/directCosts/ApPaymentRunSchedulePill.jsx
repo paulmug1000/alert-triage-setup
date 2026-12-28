@@ -128,7 +128,7 @@ export default function ApPaymentRunSchedulePill({
         style={{
           padding: "2px 8px",
           borderRadius: "10px",
-          fontSize: "11.5px",
+          fontSize: "var(--pma-text-xs, 11.5px)",
           fontWeight: 600,
           background: normalized.mode === "terms" ? "#f8fafc" : "#eff6ff",
           color: normalized.mode === "terms" ? "#334155" : "#1d4ed8",
@@ -158,10 +158,10 @@ export default function ApPaymentRunSchedulePill({
             gap: "10px",
           }}
         >
-          <div style={{ fontSize: "12.5px", fontWeight: 700, color: "#0f172a" }}>
+          <div style={{ fontSize: "var(--pma-text-sm, 12.5px)", fontWeight: 700, color: "#0f172a" }}>
             Supplier payment schedule
           </div>
-          <label style={{ display: "flex", flexDirection: "column", gap: "4px", fontSize: "12px", color: "#475569" }}>
+          <label style={{ display: "flex", flexDirection: "column", gap: "4px", fontSize: "var(--pma-text-sm, 12px)", color: "#475569" }}>
             Schedule mode
             <select
               value={mode}
@@ -170,7 +170,7 @@ export default function ApPaymentRunSchedulePill({
                 padding: "6px 8px",
                 borderRadius: "6px",
                 border: "1px solid #cbd5e1",
-                fontSize: "12.5px",
+                fontSize: "var(--pma-text-sm, 12.5px)",
                 color: "#0f172a",
                 background: "#f8fafc",
                 fontFamily: "inherit",
@@ -183,7 +183,7 @@ export default function ApPaymentRunSchedulePill({
           </label>
 
           {mode === "weekly_weekday" && (
-            <label style={{ display: "flex", flexDirection: "column", gap: "4px", fontSize: "12px", color: "#475569" }}>
+            <label style={{ display: "flex", flexDirection: "column", gap: "4px", fontSize: "var(--pma-text-sm, 12px)", color: "#475569" }}>
               Payment run weekday
               <select
                 value={weekday}
@@ -192,7 +192,7 @@ export default function ApPaymentRunSchedulePill({
                   padding: "6px 8px",
                   borderRadius: "6px",
                   border: "1px solid #cbd5e1",
-                  fontSize: "12.5px",
+                  fontSize: "var(--pma-text-sm, 12.5px)",
                   color: "#0f172a",
                   background: "#f8fafc",
                   fontFamily: "inherit",
@@ -208,7 +208,7 @@ export default function ApPaymentRunSchedulePill({
           )}
 
           {mode === "monthly_days" && (
-            <label style={{ display: "flex", flexDirection: "column", gap: "4px", fontSize: "12px", color: "#475569" }}>
+            <label style={{ display: "flex", flexDirection: "column", gap: "4px", fontSize: "var(--pma-text-sm, 12px)", color: "#475569" }}>
               Days of month (e.g. 15, 31)
               <input
                 type="text"
@@ -219,7 +219,7 @@ export default function ApPaymentRunSchedulePill({
                   padding: "6px 8px",
                   borderRadius: "6px",
                   border: "1px solid #cbd5e1",
-                  fontSize: "12.5px",
+                  fontSize: "var(--pma-text-sm, 12.5px)",
                   color: "#0f172a",
                   background: "#f8fafc",
                   fontFamily: "inherit",
@@ -229,7 +229,7 @@ export default function ApPaymentRunSchedulePill({
           )}
 
           {errorMsg && (
-            <div style={{ fontSize: "12px", color: "#b91c1c" }}>{errorMsg}</div>
+            <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#b91c1c" }}>{errorMsg}</div>
           )}
 
           <div style={{ display: "flex", justifyContent: "flex-end", gap: "6px" }}>
@@ -243,7 +243,7 @@ export default function ApPaymentRunSchedulePill({
                 border: "1px solid #cbd5e1",
                 background: "#ffffff",
                 color: "#334155",
-                fontSize: "12px",
+                fontSize: "var(--pma-text-sm, 12px)",
                 fontWeight: 600,
                 cursor: "pointer",
                 fontFamily: "inherit",
@@ -261,7 +261,7 @@ export default function ApPaymentRunSchedulePill({
                 border: "none",
                 background: "#0047AB",
                 color: "#ffffff",
-                fontSize: "12px",
+                fontSize: "var(--pma-text-sm, 12px)",
                 fontWeight: 600,
                 cursor: busy ? "not-allowed" : "pointer",
                 display: "inline-flex",

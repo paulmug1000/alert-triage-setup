@@ -69,7 +69,7 @@ export function InlineRowTooltipBadge({ tooltip }) {
                 color: "#ffffff",
                 padding: "6px 10px",
                 borderRadius: "6px",
-                fontSize: "11.5px",
+                fontSize: "var(--pma-text-xs, 11.5px)",
                 fontStyle: "normal",
                 fontWeight: 500,
                 lineHeight: 1.35,
@@ -222,7 +222,7 @@ export function PerformanceExpandedRows({
             left: 0,
             background: "#f8fafc",
             zIndex: 2,
-            fontSize: "11px",
+            fontSize: "var(--pma-text-xs, 11px)",
             color: "#0047AB",
             opacity: 0.78,
             fontStyle: "italic",
@@ -278,7 +278,7 @@ export function PerformanceExpandedRows({
             left: 0,
             background: "#fafcff",
             zIndex: 2,
-            fontSize: "11px",
+            fontSize: "var(--pma-text-xs, 11px)",
             color: "#0047AB",
             opacity: 0.7,
             fontStyle: "italic",
@@ -405,7 +405,7 @@ export function PerformanceExpandedRows({
                 <span
                   style={{
                     marginLeft: "5px",
-                    fontSize: "9.5px",
+                    fontSize: "var(--pma-text-2xs, 9.5px)",
                     color: "rgba(0, 71, 171, 0.68)",
                     fontWeight: 400,
                   }}
@@ -608,7 +608,7 @@ export function VarianceExpandedRows({
             left: 0,
             background: "#f8fafc",
             zIndex: 2,
-            fontSize: "10.5px",
+            fontSize: "var(--pma-text-2xs, 10.5px)",
             color: "#0047AB",
             opacity: 0.78,
             fontStyle: "italic",
@@ -762,7 +762,7 @@ export function VarianceExpandedRows({
               )}
               {node.tooltip && <InlineRowTooltipBadge tooltip={node.tooltip} />}
               {node.subLabel && (
-                <span style={{ marginLeft: "5px", fontSize: "9.5px", color: "rgba(0, 71, 171, 0.68)" }}>
+                <span style={{ marginLeft: "5px", fontSize: "var(--pma-text-2xs, 9.5px)", color: "rgba(0, 71, 171, 0.68)" }}>
                   {node.subLabel}
                 </span>
               )}

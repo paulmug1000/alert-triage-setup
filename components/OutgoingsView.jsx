@@ -574,7 +574,7 @@ export default function OutgoingsView({
                     borderRadius: "6px",
                     cursor: "pointer",
                     padding: "6px 12px",
-                    fontSize: "16px",
+                    fontSize: "var(--pma-text-lg, 16px)",
                     color: "#475569",
                     lineHeight: 1,
                     boxShadow: "0 1px 2px rgba(0,0,0,0.04)",
@@ -585,12 +585,12 @@ export default function OutgoingsView({
                 </button>
               )}
               <div>
-                <h1 style={{ margin: 0, fontSize: "20px", fontWeight: 700, color: "#1e293b", display: "flex", alignItems: "center", gap: "8px" }}>
+                <h1 style={{ margin: 0, fontSize: "var(--pma-text-title, 20px)", fontWeight: 700, color: "#1e293b", display: "flex", alignItems: "center", gap: "8px" }}>
                   <span>{pageTitle}</span>
                   {selectedClient && <PmaClientNoteBadge clientName={selectedClient.clientName} entityType="outgoings" user={auth?.user} />}
                 </h1>
                 {selectedClient && (
-                  <div style={{ margin: "3px 0 0", fontSize: "14px", fontWeight: 600, color: "#0047AB" }}>
+                  <div style={{ margin: "3px 0 0", fontSize: "var(--pma-text-md, 14px)", fontWeight: 600, color: "#0047AB" }}>
                     {selectedClient.clientName}
                   </div>
                 )}
@@ -631,7 +631,7 @@ export default function OutgoingsView({
               );
               if (!hasFlag) return null;
               return (
-                <span style={{ fontSize: "11px", background: "#f59e0b", color: "#fff", borderRadius: "10px", padding: "1px 7px", fontWeight: 600 }}>
+                <span style={{ fontSize: "var(--pma-text-xs, 11px)", background: "#f59e0b", color: "#fff", borderRadius: "10px", padding: "1px 7px", fontWeight: 600 }}>
                   {isPassThroughScreen ? "Costs to assign" : "Bills to assign"}
                 </span>
               );

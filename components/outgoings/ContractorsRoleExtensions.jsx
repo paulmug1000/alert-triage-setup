@@ -406,14 +406,14 @@ export function VendorMismatchConfirmModal({ prompt, saving = false, onCancel, o
         }}
         onClick={(e) => e.stopPropagation()}
       >
-        <h3 style={{ margin: "0 0 8px", fontSize: "16px", fontWeight: 700, color: "#92400e" }}>
+        <h3 style={{ margin: "0 0 8px", fontSize: "var(--pma-text-lg, 16px)", fontWeight: 700, color: "#92400e" }}>
           Supplier name mismatch
         </h3>
-        <p style={{ margin: "0 0 12px", fontSize: "13px", color: "#475569", lineHeight: 1.45 }}>
+        <p style={{ margin: "0 0 12px", fontSize: "var(--pma-text-base, 13px)", color: "#475569", lineHeight: 1.45 }}>
           You are placing {prompt.bills.length === 1 ? "a bill" : `${prompt.bills.length} bills`} onto{" "}
           <strong>{prompt.contractor?.name}</strong> ({prompt.monthLabel}), which may be a different supplier:
         </p>
-        <ul style={{ margin: "0 0 16px", paddingLeft: "18px", fontSize: "12px", color: "#334155" }}>
+        <ul style={{ margin: "0 0 16px", paddingLeft: "18px", fontSize: "var(--pma-text-sm, 12px)", color: "#334155" }}>
           {prompt.mismatchedBills.slice(0, 4).map((b) => (
             <li key={b.id}>{b.supplier || b.displayDescription}</li>
           ))}
@@ -423,7 +423,7 @@ export function VendorMismatchConfirmModal({ prompt, saving = false, onCancel, o
             type="button"
             disabled={saving}
             onClick={() => onCancel?.()}
-            style={{ padding: "7px 14px", borderRadius: "6px", border: "1px solid #cbd5e1", background: "#ffffff", color: "#475569", fontSize: "12.5px", fontWeight: 600, cursor: "pointer" }}
+            style={{ padding: "7px 14px", borderRadius: "6px", border: "1px solid #cbd5e1", background: "#ffffff", color: "#475569", fontSize: "var(--pma-text-sm, 12.5px)", fontWeight: 600, cursor: "pointer" }}
           >
             Cancel
           </button>
@@ -437,7 +437,7 @@ export function VendorMismatchConfirmModal({ prompt, saving = false, onCancel, o
               border: "none",
               background: "#b45309",
               color: "#ffffff",
-              fontSize: "12.5px",
+              fontSize: "var(--pma-text-sm, 12.5px)",
               fontWeight: 700,
               cursor: saving ? "wait" : "pointer",
               display: "inline-flex",
@@ -599,10 +599,10 @@ export function ContractorPlaceholderReplaceModal({
         }}
         onClick={(e) => e.stopPropagation()}
       >
-        <h3 style={{ margin: "0 0 6px", fontSize: "16px", fontWeight: 700, color: "#0f172a" }}>
+        <h3 style={{ margin: "0 0 6px", fontSize: "var(--pma-text-lg, 16px)", fontWeight: 700, color: "#0f172a" }}>
           Existing forecast placeholder ({fmt(placeholderTotal)})
         </h3>
-        <p style={{ margin: "0 0 14px", fontSize: "13px", color: "#475569", lineHeight: 1.45 }}>
+        <p style={{ margin: "0 0 14px", fontSize: "var(--pma-text-base, 13px)", color: "#475569", lineHeight: 1.45 }}>
           <strong>{prompt.contractor?.name}</strong> ({prompt.monthLabel}) already has a forecast placeholder of{" "}
           <strong>{fmt(placeholderTotal)}</strong>. The full{" "}
           <strong>{fmt(placedTotal)}</strong> bill will always be recorded — choose how to handle the forecast:
@@ -622,7 +622,7 @@ export function ContractorPlaceholderReplaceModal({
               background: "#eff6ff",
               border: "1px solid #bfdbfe",
               color: "#0047AB",
-              fontSize: "13px",
+              fontSize: "var(--pma-text-base, 13px)",
               fontWeight: 700,
             }}
           >
@@ -641,7 +641,7 @@ export function ContractorPlaceholderReplaceModal({
               background: "#fef2f2",
               border: "1px solid #fecaca",
               color: "#b91c1c",
-              fontSize: "12.5px",
+              fontSize: "var(--pma-text-sm, 12.5px)",
               fontWeight: 600,
               lineHeight: 1.4,
             }}
@@ -714,7 +714,7 @@ export function ContractorPlaceholderReplaceModal({
                 </span>
                 <div style={{ flex: 1, minWidth: 0 }}>
                   <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px" }}>
-                    <span style={{ fontSize: "13px", fontWeight: 700, color: opt.titleColor }}>
+                    <span style={{ fontSize: "var(--pma-text-base, 13px)", fontWeight: 700, color: opt.titleColor }}>
                       {opt.title}
                     </span>
                     {isSelected && (
@@ -722,7 +722,7 @@ export function ContractorPlaceholderReplaceModal({
                         style={{
                           background: "#0f172a",
                           color: "#ffffff",
-                          fontSize: "10.5px",
+                          fontSize: "var(--pma-text-2xs, 10.5px)",
                           fontWeight: 700,
                           padding: "2px 7px",
                           borderRadius: "999px",
@@ -734,7 +734,7 @@ export function ContractorPlaceholderReplaceModal({
                       </span>
                     )}
                   </div>
-                  <div style={{ fontSize: "11.5px", color: "#334155", marginTop: "3px", lineHeight: 1.35 }}>
+                  <div style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#334155", marginTop: "3px", lineHeight: 1.35 }}>
                     {opt.description}
                   </div>
                 </div>
@@ -755,7 +755,7 @@ export function ContractorPlaceholderReplaceModal({
               border: "1px solid #cbd5e1",
               background: "#ffffff",
               color: "#475569",
-              fontSize: "12.5px",
+              fontSize: "var(--pma-text-sm, 12.5px)",
               fontWeight: 600,
               cursor: saving ? "not-allowed" : "pointer",
             }}
@@ -774,7 +774,7 @@ export function ContractorPlaceholderReplaceModal({
               border: "none",
               background: !selectedMode ? "#94a3b8" : "#0047AB",
               color: "#ffffff",
-              fontSize: "12.5px",
+              fontSize: "var(--pma-text-sm, 12.5px)",
               fontWeight: 700,
               cursor: !selectedMode ? "not-allowed" : saving ? "wait" : "pointer",
               display: "inline-flex",
@@ -860,14 +860,14 @@ export function MakingUpCosInlineTargetEditor({
             if (e.key === "Enter") handleSaveTarget();
             if (e.key === "Escape") setEditingPct(false);
           }}
-          style={{ width: "44px", padding: "1px 4px", border: "1px solid #94a3b8", borderRadius: "4px", fontSize: "10.5px" }}
+          style={{ width: "44px", padding: "1px 4px", border: "1px solid #94a3b8", borderRadius: "4px", fontSize: "var(--pma-text-xs, 10.5px)" }}
         />
-        <span style={{ fontSize: "10.5px", color: "#475569" }}>%</span>
+        <span style={{ fontSize: "var(--pma-text-2xs, 10.5px)", color: "#475569" }}>%</span>
         <button
           type="button"
           disabled={saving}
           onClick={handleSaveTarget}
-          style={{ padding: "1px 5px", borderRadius: "4px", border: "none", background: "#0047AB", color: "#ffffff", fontSize: "10px", fontWeight: 700, cursor: "pointer" }}
+          style={{ padding: "1px 5px", borderRadius: "4px", border: "none", background: "#0047AB", color: "#ffffff", fontSize: "var(--pma-text-2xs, 10px)", fontWeight: 700, cursor: "pointer" }}
         >
           {saving ? <Spinner size={9} color="#ffffff" /> : "Save"}
         </button>
@@ -875,7 +875,7 @@ export function MakingUpCosInlineTargetEditor({
           type="button"
           disabled={saving}
           onClick={() => setEditingPct(false)}
-          style={{ padding: "1px 4px", borderRadius: "4px", border: "1px solid #cbd5e1", background: "#ffffff", color: "#475569", fontSize: "10px", fontWeight: 600, cursor: "pointer" }}
+          style={{ padding: "1px 4px", borderRadius: "4px", border: "1px solid #cbd5e1", background: "#ffffff", color: "#475569", fontSize: "var(--pma-text-2xs, 10px)", fontWeight: 600, cursor: "pointer" }}
         >
           Cancel
         </button>
@@ -894,7 +894,7 @@ export function MakingUpCosInlineTargetEditor({
           border: "1px solid #bfdbfe",
           borderRadius: "4px",
           padding: "0px 5px",
-          fontSize: "10.5px",
+          fontSize: "var(--pma-text-2xs, 10.5px)",
           fontWeight: 700,
           color: "#1d4ed8",
           lineHeight: 1.4,
@@ -911,7 +911,7 @@ export function MakingUpCosInlineTargetEditor({
             border: "none",
             padding: "0 2px",
             color: "#0047AB",
-            fontSize: "10.5px",
+            fontSize: "var(--pma-text-2xs, 10.5px)",
             fontWeight: 600,
             cursor: "pointer",
             textDecoration: "underline",
@@ -981,7 +981,7 @@ export function MakingUpCosZeroMonthsTableRow({
           background: "#f8fafc",
           zIndex: 5,
           borderRight: "1px solid #e2e8f0",
-          fontSize: "10.5px",
+          fontSize: "var(--pma-text-2xs, 10.5px)",
           fontWeight: 600,
           color: "#64748b",
           whiteSpace: "nowrap",
@@ -1039,7 +1039,7 @@ export function MakingUpCosZeroMonthsTableRow({
                   : m.isReconciled
                     ? "#94a3b8"
                     : "#475569",
-                fontSize: "10px",
+                fontSize: "var(--pma-text-2xs, 10px)",
                 fontWeight: isZeroed ? 700 : 500,
                 cursor: disabled ? "not-allowed" : "pointer",
                 opacity: m.isReconciled ? 0.65 : 1,
@@ -1060,7 +1060,7 @@ export function MakingUpCosZeroMonthsTableRow({
         style={{
           padding: "5px 8px",
           textAlign: "right",
-          fontSize: "10.5px",
+          fontSize: "var(--pma-text-2xs, 10.5px)",
           fontWeight: 600,
           color: zeroedCount > 0 ? "#991b1b" : "#94a3b8",
           background: "#f8fafc",
@@ -1128,7 +1128,7 @@ export function MakingUpCosAdminBar({
         background: "#f8fafc",
         border: "1px solid #cbd5e1",
         borderRadius: "8px",
-        fontSize: "12px",
+        fontSize: "var(--pma-text-sm, 12px)",
       }}
     >
       <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
@@ -1145,14 +1145,14 @@ export function MakingUpCosAdminBar({
                 if (e.key === "Enter") handleSaveTarget();
                 if (e.key === "Escape") setEditingPct(false);
               }}
-              style={{ width: "62px", padding: "3px 6px", border: "1px solid #94a3b8", borderRadius: "4px", fontSize: "12px" }}
+              style={{ width: "62px", padding: "3px 6px", border: "1px solid #94a3b8", borderRadius: "4px", fontSize: "var(--pma-text-sm, 12px)" }}
             />
             <span>%</span>
             <button
               type="button"
               disabled={saving}
               onClick={handleSaveTarget}
-              style={{ padding: "3px 8px", borderRadius: "4px", border: "none", background: "#0047AB", color: "#ffffff", fontSize: "11.5px", fontWeight: 700, cursor: "pointer" }}
+              style={{ padding: "3px 8px", borderRadius: "4px", border: "none", background: "#0047AB", color: "#ffffff", fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: 700, cursor: "pointer" }}
             >
               {saving ? <Spinner size={10} color="#ffffff" /> : "Save"}
             </button>
@@ -1160,7 +1160,7 @@ export function MakingUpCosAdminBar({
               type="button"
               disabled={saving}
               onClick={() => setEditingPct(false)}
-              style={{ padding: "3px 8px", borderRadius: "4px", border: "1px solid #cbd5e1", background: "#ffffff", color: "#475569", fontSize: "11.5px", fontWeight: 600, cursor: "pointer" }}
+              style={{ padding: "3px 8px", borderRadius: "4px", border: "1px solid #cbd5e1", background: "#ffffff", color: "#475569", fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: 600, cursor: "pointer" }}
             >
               Cancel
             </button>
@@ -1175,7 +1175,7 @@ export function MakingUpCosAdminBar({
               border: "1px solid #bfdbfe",
               background: "#eff6ff",
               color: "#0047AB",
-              fontSize: "12px",
+              fontSize: "var(--pma-text-sm, 12px)",
               fontWeight: 700,
               cursor: "pointer",
             }}

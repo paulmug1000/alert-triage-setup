@@ -364,20 +364,20 @@ export function PortalJobsSurfaceSection({ ctx }) {
           }}
         >
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", lineHeight: "16px" }}>
-            <span style={{ fontSize: "12px", fontWeight: 700, color: "#475569", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+            <span style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 700, color: "#475569", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
               {jobsKpis.activeConfirmed.title}
             </span>
-            <span style={{ fontSize: "11px", color: "#64748b", fontWeight: 600, whiteSpace: "nowrap" }}>
+            <span style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b", fontWeight: 600, whiteSpace: "nowrap" }}>
               {jobsKpis.activeConfirmed.subtitle}
             </span>
           </div>
           <div className="portal-kpi-value" style={{ fontSize: "1.3rem", fontWeight: 800, color: "#0047AB", lineHeight: 1.15, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
             {formatKpiMoney(jobsKpis.activeConfirmed.revenue)}
-            <span style={{ fontSize: "11.5px", fontWeight: 600, color: "#64748b", marginLeft: "6px" }}>
+            <span style={{ fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: 600, color: "#64748b", marginLeft: "6px" }}>
               excl. VAT
             </span>
           </div>
-          <div style={{ fontSize: "12px", color: "#64748b", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+          <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748b", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
             {jobsKpis.activeConfirmed.count} {jobsKpis.activeConfirmed.count === 1 ? "job" : "jobs"} ·{" "}
             {jobsKpis.activeConfirmed.projectCount} {jobsKpis.activeConfirmed.projectCount === 1 ? "project" : "projects"},{" "}
             {jobsKpis.activeConfirmed.retainerCount} {jobsKpis.activeConfirmed.retainerCount === 1 ? "retainer" : "retainers"}
@@ -401,20 +401,20 @@ export function PortalJobsSurfaceSection({ ctx }) {
           }}
         >
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", lineHeight: "16px" }}>
-            <span style={{ fontSize: "12px", fontWeight: 700, color: "#475569", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+            <span style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 700, color: "#475569", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
               {jobsKpis.startingPeriod.title}
             </span>
-            <span style={{ fontSize: "11px", color: "#64748b", fontWeight: 600, whiteSpace: "nowrap" }}>
+            <span style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b", fontWeight: 600, whiteSpace: "nowrap" }}>
               {jobsKpis.startingPeriod.subtitle}
             </span>
           </div>
           <div className="portal-kpi-value" style={{ fontSize: "1.3rem", fontWeight: 800, color: "#0f172a", lineHeight: 1.15, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
             {formatKpiMoney(jobsKpis.startingPeriod.confirmedRevenue)}
-            <span style={{ fontSize: "11.5px", fontWeight: 600, color: "#64748b", marginLeft: "6px" }}>
+            <span style={{ fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: 600, color: "#64748b", marginLeft: "6px" }}>
               excl. VAT
             </span>
           </div>
-          <div style={{ fontSize: "12px", color: "#64748b", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+          <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748b", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
             {jobsKpis.startingPeriod.confirmedCount} confirmed {jobsKpis.startingPeriod.confirmedCount === 1 ? "job" : "jobs"}
             {jobsKpis.startingPeriod.pipelineCount > 0 && (
               <>
@@ -454,20 +454,20 @@ export function PortalJobsSurfaceSection({ ctx }) {
           }}
         >
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", lineHeight: "16px" }}>
-            <span style={{ fontSize: "12px", fontWeight: 700, color: "#475569", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+            <span style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 700, color: "#475569", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
               {jobsKpis.openPipeline.title}
             </span>
-            <span style={{ fontSize: "11px", color: "#0369a1", fontWeight: 600, whiteSpace: "nowrap" }}>
+            <span style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#0369a1", fontWeight: 600, whiteSpace: "nowrap" }}>
               {jobsKpis.openPipeline.subtitle}
             </span>
           </div>
           <div className="portal-kpi-value" style={{ fontSize: "1.3rem", fontWeight: 800, color: "#0369a1", lineHeight: 1.15, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
             {formatKpiMoney(jobsKpis.openPipeline.weightedRevenue)}
-            <span style={{ fontSize: "11.5px", fontWeight: 600, color: "#64748b", marginLeft: "6px" }}>
+            <span style={{ fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: 600, color: "#64748b", marginLeft: "6px" }}>
               excl. VAT
             </span>
           </div>
-          <div style={{ fontSize: "12px", color: "#64748b", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+          <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748b", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
             {jobsKpis.openPipeline.count} {jobsKpis.openPipeline.count === 1 ? "deal" : "deals"} ·{" "}
             {formatKpiMoney(jobsKpis.openPipeline.unweightedRevenue)} unweighted
           </div>
@@ -508,20 +508,20 @@ export function PortalJobsSurfaceSection({ ctx }) {
           }}
         >
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", width: "100%", lineHeight: "16px" }}>
-            <span style={{ fontSize: "12px", fontWeight: 700, color: "#475569", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+            <span style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 700, color: "#475569", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
               {jobsKpis.leftToInvoice.title}
             </span>
-            <span style={{ fontSize: "11px", color: onlyLeftToInvoice ? "#b45309" : "#64748b", fontWeight: 600, whiteSpace: "nowrap" }}>
+            <span style={{ fontSize: "var(--pma-text-xs, 11px)", color: onlyLeftToInvoice ? "#b45309" : "#64748b", fontWeight: 600, whiteSpace: "nowrap" }}>
               {onlyLeftToInvoice ? "Filtered" : jobsKpis.leftToInvoice.subtitle}
             </span>
           </div>
           <div className="portal-kpi-value" style={{ fontSize: "1.3rem", fontWeight: 800, color: "#0f172a", lineHeight: 1.15, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
             {formatKpiMoney(jobsKpis.leftToInvoice.amount)}
-            <span style={{ fontSize: "11.5px", fontWeight: 600, color: "#64748b", marginLeft: "6px" }}>
+            <span style={{ fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: 600, color: "#64748b", marginLeft: "6px" }}>
               excl. VAT
             </span>
           </div>
-          <div style={{ fontSize: "12px", color: "#64748b", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+          <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748b", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
             {jobsKpis.leftToInvoice.endedToInvoiceCount + jobsKpis.leftToInvoice.endedAwaitingPaymentCount > 0
               ? `${jobsKpis.leftToInvoice.endedToInvoiceCount} ended to invoice · ${jobsKpis.leftToInvoice.endedAwaitingPaymentCount} awaiting payment`
               : `${jobsKpis.leftToInvoice.unbilledJobCount} ${jobsKpis.leftToInvoice.unbilledJobCount === 1 ? "job" : "jobs"} remaining`}
@@ -605,9 +605,9 @@ export function PortalJobsSurfaceSection({ ctx }) {
                   setCurrentPage(1);
                 }}
                 aria-label="From date"
-                style={{ padding: "5px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "13.5px" }}
+                style={{ padding: "5px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-input, 13.5px)" }}
               />
-              <span style={{ fontSize: "13.5px", color: "#64748b", fontWeight: 600 }}>to</span>
+              <span style={{ fontSize: "var(--pma-text-base, 13.5px)", color: "#64748b", fontWeight: 600 }}>to</span>
               <DateInput
                 value={customTo}
                 outputFormat="iso"
@@ -616,7 +616,7 @@ export function PortalJobsSurfaceSection({ ctx }) {
                   setCurrentPage(1);
                 }}
                 aria-label="To date"
-                style={{ padding: "5px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "13.5px" }}
+                style={{ padding: "5px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-input, 13.5px)" }}
               />
             </div>
           )}
@@ -645,7 +645,7 @@ export function PortalJobsSurfaceSection({ ctx }) {
           <div style={{ display: "flex", alignItems: "center", gap: "12px", flexWrap: "wrap" }}>
           {/* Status filter group */}
           <div className="portal-filter-group" style={{ display: "inline-flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
-            <span style={{ fontSize: "12px", fontWeight: 700, color: "#64748b", marginRight: "2px" }}>
+            <span style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 700, color: "#64748b", marginRight: "2px" }}>
               Status:
             </span>
             {[
@@ -669,7 +669,7 @@ export function PortalJobsSurfaceSection({ ctx }) {
                 style={{
                   padding: "3px 10px",
                   borderRadius: "14px",
-                  fontSize: "12px",
+                  fontSize: "var(--pma-text-sm, 12px)",
                   fontWeight: 600,
                   cursor: "pointer",
                   border:
@@ -695,7 +695,7 @@ export function PortalJobsSurfaceSection({ ctx }) {
 
           {/* Job type filter group */}
           <div className="portal-filter-group portal-jobs-type-group" style={{ display: "inline-flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
-            <span style={{ fontSize: "12px", fontWeight: 700, color: "#64748b", marginRight: "2px" }}>
+            <span style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 700, color: "#64748b", marginRight: "2px" }}>
               Type:
             </span>
             {[
@@ -714,7 +714,7 @@ export function PortalJobsSurfaceSection({ ctx }) {
                 style={{
                   padding: "3px 10px",
                   borderRadius: "14px",
-                  fontSize: "12px",
+                  fontSize: "var(--pma-text-sm, 12px)",
                   fontWeight: 600,
                   cursor: "pointer",
                   border: jobTypeFilter === tab.id ? "1px solid #0047AB" : "1px solid #e2e8f0",
@@ -743,7 +743,7 @@ export function PortalJobsSurfaceSection({ ctx }) {
                     color: "#1e40af",
                     borderRadius: "6px",
                     padding: "6px 12px",
-                    fontSize: "12px",
+                    fontSize: "var(--pma-text-sm, 12px)",
                     fontWeight: 600,
                   }}
                 >
@@ -776,7 +776,7 @@ export function PortalJobsSurfaceSection({ ctx }) {
                       border: showCrmSyncSuccess ? "1px solid #86efac" : "1px solid #cbd5e1",
                       borderRadius: "6px",
                       padding: "6px 12px",
-                      fontSize: "12.5px",
+                      fontSize: "var(--pma-text-sm, 12.5px)",
                       fontWeight: 700,
                       cursor: showCrmSyncSuccess ? "default" : "pointer",
                       transition: "background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease",
@@ -822,7 +822,7 @@ export function PortalJobsSurfaceSection({ ctx }) {
                     border: "none",
                     borderRadius: "6px",
                     padding: "6px 14px",
-                    fontSize: "12.5px",
+                    fontSize: "var(--pma-text-sm, 12.5px)",
                     fontWeight: 700,
                     cursor: "pointer",
                   }}
@@ -848,7 +848,7 @@ export function PortalJobsSurfaceSection({ ctx }) {
               borderTop: "1px solid #f1f5f9",
             }}
           >
-            <span style={{ fontSize: "12px", fontWeight: 700, color: "#64748b", marginRight: "2px" }}>
+            <span style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 700, color: "#64748b", marginRight: "2px" }}>
               Retainers:
             </span>
             {[
@@ -873,7 +873,7 @@ export function PortalJobsSurfaceSection({ ctx }) {
                   style={{
                     padding: "2px 9px",
                     borderRadius: "14px",
-                    fontSize: "11.5px",
+                    fontSize: "var(--pma-text-xs, 11.5px)",
                     fontWeight: 600,
                     cursor: "pointer",
                     border: isActive
@@ -906,7 +906,7 @@ export function PortalJobsSurfaceSection({ ctx }) {
             gap: "12px",
             padding: "8px 12px",
             borderRadius: "6px",
-            fontSize: "12.5px",
+            fontSize: "var(--pma-text-sm, 12.5px)",
             fontWeight: 600,
             background: "#fef2f2",
             border: "1px solid #fecaca",
@@ -923,7 +923,7 @@ export function PortalJobsSurfaceSection({ ctx }) {
               border: "none",
               color: "inherit",
               cursor: "pointer",
-              fontSize: "15px",
+              fontSize: "var(--pma-text-lg, 15px)",
               lineHeight: 1,
               padding: "0 4px",
               opacity: 0.75,
@@ -975,7 +975,7 @@ export function PortalJobsSurfaceSection({ ctx }) {
                 padding: "6px 10px",
                 borderRadius: "6px",
                 border: "1px solid #cbd5e1",
-                fontSize: "13px",
+                fontSize: "var(--pma-text-input, 13px)",
                 width: "100%",
                 maxWidth: "460px",
               }}
@@ -994,7 +994,7 @@ export function PortalJobsSurfaceSection({ ctx }) {
                     border: `1px solid ${activeMobileJobsFilterCount > 0 ? "#0047AB" : "#cbd5e1"}`,
                     background: activeMobileJobsFilterCount > 0 ? "#eff6ff" : "#ffffff",
                     color: activeMobileJobsFilterCount > 0 ? "#0047AB" : "#334155",
-                    fontSize: "12.5px",
+                    fontSize: "var(--pma-text-sm, 12.5px)",
                     fontWeight: 600,
                     cursor: "pointer",
                     whiteSpace: "nowrap",
@@ -1008,7 +1008,7 @@ export function PortalJobsSurfaceSection({ ctx }) {
                   </svg>
                   <span>Filters</span>
                   {activeMobileJobsFilterCount > 0 && (
-                    <span style={{ fontSize: "10.5px", fontWeight: 700, background: "#0047AB", color: "#ffffff", borderRadius: "999px", padding: "0 5px", lineHeight: "16px" }}>
+                    <span style={{ fontSize: "var(--pma-text-2xs, 10.5px)", fontWeight: 700, background: "#0047AB", color: "#ffffff", borderRadius: "999px", padding: "0 5px", lineHeight: "16px" }}>
                       {activeMobileJobsFilterCount}
                     </span>
                   )}
@@ -1026,7 +1026,7 @@ export function PortalJobsSurfaceSection({ ctx }) {
                       border: "none",
                       background: "#0047AB",
                       color: "#ffffff",
-                      fontSize: "12.5px",
+                      fontSize: "var(--pma-text-sm, 12.5px)",
                       fontWeight: 700,
                       cursor: "pointer",
                       whiteSpace: "nowrap",
@@ -1052,7 +1052,7 @@ export function PortalJobsSurfaceSection({ ctx }) {
                   border: `1px solid ${sortByRelevance ? "#93c5fd" : "#cbd5e1"}`,
                   background: sortByRelevance ? "#eff6ff" : "#ffffff",
                   color: sortByRelevance ? "#0047AB" : "#475569",
-                  fontSize: "12px",
+                  fontSize: "var(--pma-text-sm, 12px)",
                   fontWeight: 600,
                   cursor: "pointer",
                   whiteSpace: "nowrap",
@@ -1066,7 +1066,7 @@ export function PortalJobsSurfaceSection({ ctx }) {
           <div className="portal-mobile-sort-row">
             <label
               htmlFor="portal-jobs-mobile-sort"
-              style={{ fontSize: "12px", fontWeight: 700, color: "#475569", whiteSpace: "nowrap" }}
+              style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 700, color: "#475569", whiteSpace: "nowrap" }}
             >
               Sort by
             </label>
@@ -1085,7 +1085,7 @@ export function PortalJobsSurfaceSection({ ctx }) {
                 border: "1px solid #cbd5e1",
                 background: "#f8fafc",
                 color: "#0f172a",
-                fontSize: "12.5px",
+                fontSize: "var(--pma-text-sm, 12.5px)",
                 fontWeight: 600,
                 fontFamily: "inherit",
               }}
@@ -1111,7 +1111,7 @@ export function PortalJobsSurfaceSection({ ctx }) {
                 display: "inline-flex",
                 alignItems: "center",
                 gap: "6px",
-                fontSize: "12px",
+                fontSize: "var(--pma-text-sm, 12px)",
                 fontWeight: showCompletedJobs ? 600 : 500,
                 color: showCompletedJobs ? "#0047AB" : "#475569",
                 cursor: "pointer",
@@ -1154,7 +1154,7 @@ export function PortalJobsSurfaceSection({ ctx }) {
                 display: "inline-flex",
                 alignItems: "center",
                 gap: "6px",
-                fontSize: "12px",
+                fontSize: "var(--pma-text-sm, 12px)",
                 fontWeight: onlyLeftToInvoice ? 600 : 500,
                 color: onlyLeftToInvoice ? "#92400e" : "#475569",
                 cursor: "pointer",
@@ -1195,7 +1195,7 @@ export function PortalJobsSurfaceSection({ ctx }) {
                 display: "inline-flex",
                 alignItems: "center",
                 gap: "6px",
-                fontSize: "12px",
+                fontSize: "var(--pma-text-sm, 12px)",
                 fontWeight: showZeroPercentJobs ? 600 : 500,
                 color: showZeroPercentJobs ? "#0047AB" : "#475569",
                 cursor: "pointer",
@@ -1258,7 +1258,7 @@ export function PortalJobsSurfaceSection({ ctx }) {
               borderCollapse: "separate",
               borderSpacing: 0,
               background: "#ffffff",
-              fontSize: "13.5px",
+              fontSize: "var(--pma-text-base, 13.5px)",
               tableLayout: "fixed",
             }}
           >
@@ -1300,7 +1300,7 @@ export function PortalJobsSurfaceSection({ ctx }) {
                         textAlign: col.align,
                         fontWeight: 700,
                         width: col.width,
-                        fontSize: "12.8px",
+                        fontSize: "var(--pma-text-sm, 12.8px)",
                         background: "#0047AB",
                         position: "sticky",
                         top: 0,
@@ -1320,7 +1320,7 @@ export function PortalJobsSurfaceSection({ ctx }) {
                         }}
                       >
                         <span>{col.label}</span>
-                        <span style={{ fontSize: "10px", opacity: isActive ? 1 : 0.45 }}>{indicator}</span>
+                        <span style={{ fontSize: "var(--pma-text-2xs, 10px)", opacity: isActive ? 1 : 0.45 }}>{indicator}</span>
                       </span>
                     </th>
                   );
@@ -1350,7 +1350,7 @@ export function PortalJobsSurfaceSection({ ctx }) {
                               border: "1px solid #cbd5e1",
                               background: "#f8fafc",
                               color: "#0047AB",
-                              fontSize: "12.5px",
+                              fontSize: "var(--pma-text-sm, 12.5px)",
                               fontWeight: 600,
                               cursor: "pointer",
                             }}
@@ -1371,7 +1371,7 @@ export function PortalJobsSurfaceSection({ ctx }) {
                               border: "1px solid #cbd5e1",
                               background: "#f8fafc",
                               color: "#0047AB",
-                              fontSize: "12.5px",
+                              fontSize: "var(--pma-text-sm, 12.5px)",
                               fontWeight: 600,
                               cursor: "pointer",
                             }}
@@ -1395,7 +1395,7 @@ export function PortalJobsSurfaceSection({ ctx }) {
                               border: "1px solid #cbd5e1",
                               background: "#f8fafc",
                               color: "#0047AB",
-                              fontSize: "12.5px",
+                              fontSize: "var(--pma-text-sm, 12.5px)",
                               fontWeight: 600,
                               cursor: "pointer",
                             }}
@@ -1428,7 +1428,7 @@ export function PortalJobsSurfaceSection({ ctx }) {
                           colSpan={10}
                           style={{
                             padding: "6px 14px",
-                            fontSize: "11.5px",
+                            fontSize: "var(--pma-text-xs, 11.5px)",
                             fontWeight: 600,
                             color: "#475569",
                           }}
@@ -1497,7 +1497,7 @@ export function PortalJobsSurfaceSection({ ctx }) {
                               style={{
                                 padding: "2px 7px",
                                 borderRadius: "10px",
-                                fontSize: "11.5px",
+                                fontSize: "var(--pma-text-xs, 11.5px)",
                                 fontWeight: 700,
                                 background: isConfirmed ? "#dcfce7" : "#e0f2fe",
                                 color: isConfirmed ? "#166534" : "#0369a1",
@@ -1520,7 +1520,7 @@ export function PortalJobsSurfaceSection({ ctx }) {
                                   style={{
                                     padding: "1px 6px",
                                     borderRadius: "10px",
-                                    fontSize: "10px",
+                                    fontSize: "var(--pma-text-2xs, 10px)",
                                     fontWeight: 600,
                                     background: "#fffbeb",
                                     color: "#b45309",
@@ -1565,7 +1565,7 @@ export function PortalJobsSurfaceSection({ ctx }) {
                                   display: "inline-block",
                                   padding: "1px 5px",
                                   borderRadius: "8px",
-                                  fontSize: "9.5px",
+                                  fontSize: "var(--pma-text-2xs, 9.5px)",
                                   fontWeight: 700,
                                   letterSpacing: "0.02em",
                                   background: "#eef2ff",
@@ -1578,7 +1578,7 @@ export function PortalJobsSurfaceSection({ ctx }) {
                                 New
                               </span>
                               {addedBadgeInfo.sourceLabel && (
-                                <span style={{ fontSize: "10px", color: "#64748b", fontWeight: 500, lineHeight: "1.2", whiteSpace: "nowrap" }}>
+                                <span style={{ fontSize: "var(--pma-text-2xs, 10px)", color: "#64748b", fontWeight: 500, lineHeight: "1.2", whiteSpace: "nowrap" }}>
                                   {addedBadgeInfo.sourceLabel}
                                 </span>
                               )}
@@ -1590,7 +1590,7 @@ export function PortalJobsSurfaceSection({ ctx }) {
                                 display: "inline-block",
                                 padding: "1px 6px",
                                 borderRadius: "8px",
-                                fontSize: "10px",
+                                fontSize: "var(--pma-text-2xs, 10px)",
                                 fontWeight: 600,
                                 background: "#f1f5f9",
                                 color: "#475569",
@@ -1609,7 +1609,7 @@ export function PortalJobsSurfaceSection({ ctx }) {
                                 display: "inline-block",
                                 padding: "1px 6px",
                                 borderRadius: "8px",
-                                fontSize: "10px",
+                                fontSize: "var(--pma-text-2xs, 10px)",
                                 fontWeight: 600,
                                 background: "#fffbeb",
                                 color: "#b45309",
@@ -1628,7 +1628,7 @@ export function PortalJobsSurfaceSection({ ctx }) {
                                 display: "inline-block",
                                 padding: "1px 6px",
                                 borderRadius: "8px",
-                                fontSize: "10px",
+                                fontSize: "var(--pma-text-2xs, 10px)",
                                 fontWeight: 600,
                                 background: "#eff6ff",
                                 color: "#1d4ed8",
@@ -1648,7 +1648,7 @@ export function PortalJobsSurfaceSection({ ctx }) {
                                 display: "inline-block",
                                 padding: "1px 6px",
                                 borderRadius: "8px",
-                                fontSize: "10px",
+                                fontSize: "var(--pma-text-2xs, 10px)",
                                 fontWeight: 600,
                                 background: "#f1f5f9",
                                 color: "#64748b",
@@ -1665,7 +1665,7 @@ export function PortalJobsSurfaceSection({ ctx }) {
 
                       {/* Client */}
                       <td style={{ padding: "10px 10px", verticalAlign: "middle", wordBreak: "normal", overflowWrap: "break-word", whiteSpace: "normal" }}>
-                        <div style={{ fontWeight: 700, color: "#0f172a", fontSize: "13px", lineHeight: "1.35", wordBreak: "normal", overflowWrap: "break-word", whiteSpace: "normal" }}>
+                        <div style={{ fontWeight: 700, color: "#0f172a", fontSize: "var(--pma-text-base, 13px)", lineHeight: "1.35", wordBreak: "normal", overflowWrap: "break-word", whiteSpace: "normal" }}>
                           <HighlightText text={job.client} query={trimmedSearchQuery} />
                         </div>
                       </td>
@@ -1673,7 +1673,7 @@ export function PortalJobsSurfaceSection({ ctx }) {
                       {/* Job name */}
                       <td style={{ padding: "10px 10px", verticalAlign: "middle", position: "relative", wordBreak: "normal", overflowWrap: "break-word", whiteSpace: "normal" }}>
                         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "6px", width: "100%" }}>
-                          <div style={{ flex: "1 1 auto", minWidth: 0, color: "#334155", fontWeight: 500, fontSize: "13px", lineHeight: "1.35", wordBreak: "normal", overflowWrap: "break-word", whiteSpace: "normal" }}>
+                          <div style={{ flex: "1 1 auto", minWidth: 0, color: "#334155", fontWeight: 500, fontSize: "var(--pma-text-base, 13px)", lineHeight: "1.35", wordBreak: "normal", overflowWrap: "break-word", whiteSpace: "normal" }}>
                             <div>
                               <HighlightText text={job.jobName} query={trimmedSearchQuery} />
                             </div>
@@ -1687,7 +1687,7 @@ export function PortalJobsSurfaceSection({ ctx }) {
                                       display: "inline-flex",
                                       alignItems: "center",
                                       gap: "3px",
-                                      fontSize: "10.5px",
+                                      fontSize: "var(--pma-text-2xs, 10.5px)",
                                       lineHeight: 1.25,
                                       padding: "1px 6px",
                                       borderRadius: "4px",
@@ -1707,7 +1707,7 @@ export function PortalJobsSurfaceSection({ ctx }) {
                                 {nestedMatchSummary.totalCount > nestedMatchSummary.items.length && (
                                   <span
                                     style={{
-                                      fontSize: "10px",
+                                      fontSize: "var(--pma-text-2xs, 10px)",
                                       fontWeight: 600,
                                       color: "#854d0e",
                                       background: "#fef9c3",
@@ -1790,7 +1790,7 @@ export function PortalJobsSurfaceSection({ ctx }) {
                               style={{
                                 padding: "2px 7px",
                                 borderRadius: "4px",
-                                fontSize: "11.5px",
+                                fontSize: "var(--pma-text-xs, 11.5px)",
                                 fontWeight: 600,
                                 background: "#f0f9ff",
                                 color: "#0369a1",
@@ -1806,7 +1806,7 @@ export function PortalJobsSurfaceSection({ ctx }) {
                               style={{
                                 padding: "2px 7px",
                                 borderRadius: "4px",
-                                fontSize: "11.5px",
+                                fontSize: "var(--pma-text-xs, 11.5px)",
                                 fontWeight: 600,
                                 background: "#f1f5f9",
                                 color: "#475569",
@@ -1826,7 +1826,7 @@ export function PortalJobsSurfaceSection({ ctx }) {
                                 style={{
                                   padding: "1px 6px",
                                   borderRadius: "4px",
-                                  fontSize: "10.5px",
+                                  fontSize: "var(--pma-text-2xs, 10.5px)",
                                   fontWeight: 600,
                                   background: "#f0f9ff",
                                   color: "#0369a1",
@@ -1845,7 +1845,7 @@ export function PortalJobsSurfaceSection({ ctx }) {
                               style={{
                                 padding: "1px 6px",
                                 borderRadius: "4px",
-                                fontSize: "10.5px",
+                                fontSize: "var(--pma-text-2xs, 10.5px)",
                                 fontWeight: 700,
                                 background: "#eff6ff",
                                 color: "#1d4ed8",
@@ -1882,26 +1882,26 @@ export function PortalJobsSurfaceSection({ ctx }) {
                           <td
                             data-sum-value={displayRevNum}
                             data-sum-currency={currencySymbol}
-                            style={{ padding: "10px 8px", textAlign: "right", fontWeight: 700, color: "#0047AB", fontSize: "13.5px", overflow: "hidden", verticalAlign: "middle" }}
+                            style={{ padding: "10px 8px", textAlign: "right", fontWeight: 700, color: "#0047AB", fontSize: "var(--pma-text-base, 13.5px)", overflow: "hidden", verticalAlign: "middle" }}
                           >
                             <div>
                               {formatGBP(displayRevNum)}
                               {isRet && (
-                                <span style={{ fontSize: "11px", fontWeight: 600, color: "#64748b", marginLeft: "2px" }}>
+                                <span style={{ fontSize: "var(--pma-text-xs, 11px)", fontWeight: 600, color: "#64748b", marginLeft: "2px" }}>
                                   /mo
                                 </span>
                               )}
                             </div>
                             {varRates?.isCurrentMonthOverride && Math.abs(varRates.displayRevenue - varRates.baseRevenue) > 0.005 && (
                               <div
-                                style={{ fontSize: "10.5px", fontWeight: 500, color: "#64748b", marginTop: "1px" }}
+                                style={{ fontSize: "var(--pma-text-2xs, 10.5px)", fontWeight: 500, color: "#64748b", marginTop: "1px" }}
                                 title={varRates.monthLabel ? `Override for ${varRates.monthLabel}` : "Current month override"}
                               >
                                 Base: {formatGBP(varRates.baseRevenue)}/mo
                               </div>
                             )}
                             {isConfirmed && (parseMoney(job.rechargedExpenses, thousandsSeparator) || 0) > 0 && (
-                              <div style={{ fontSize: "11px", fontWeight: 600, color: "#64748b", marginTop: "2px" }}>
+                              <div style={{ fontSize: "var(--pma-text-xs, 11px)", fontWeight: 600, color: "#64748b", marginTop: "2px" }}>
                                 + {formatGBP(job.rechargedExpenses)} recharged
                               </div>
                             )}
@@ -1912,7 +1912,7 @@ export function PortalJobsSurfaceSection({ ctx }) {
                                     style={{
                                       padding: "1px 6px",
                                       borderRadius: "6px",
-                                      fontSize: "10px",
+                                      fontSize: "var(--pma-text-2xs, 10px)",
                                       fontWeight: 600,
                                       background: "#fef2f2",
                                       color: "#b91c1c",
@@ -1928,7 +1928,7 @@ export function PortalJobsSurfaceSection({ ctx }) {
                                     style={{
                                       padding: "1px 6px",
                                       borderRadius: "6px",
-                                      fontSize: "10px",
+                                      fontSize: "var(--pma-text-2xs, 10px)",
                                       fontWeight: 600,
                                       background: "#fef3c7",
                                       color: "#92400e",
@@ -1944,7 +1944,7 @@ export function PortalJobsSurfaceSection({ ctx }) {
                                     style={{
                                       padding: "1px 6px",
                                       borderRadius: "6px",
-                                      fontSize: "10px",
+                                      fontSize: "var(--pma-text-2xs, 10px)",
                                       fontWeight: 600,
                                       background: "#dcfce7",
                                       color: "#166534",
@@ -1962,7 +1962,7 @@ export function PortalJobsSurfaceSection({ ctx }) {
                                   style={{
                                     padding: "1px 6px",
                                     borderRadius: "6px",
-                                    fontSize: "10px",
+                                    fontSize: "var(--pma-text-2xs, 10px)",
                                     fontWeight: 600,
                                     background: "#fef3c7",
                                     color: "#92400e",
@@ -1983,7 +1983,7 @@ export function PortalJobsSurfaceSection({ ctx }) {
                                   style={{
                                     padding: "1px 6px",
                                     borderRadius: "6px",
-                                    fontSize: "10px",
+                                    fontSize: "var(--pma-text-2xs, 10px)",
                                     fontWeight: 600,
                                     background: "#dcfce7",
                                     color: "#166534",
@@ -2013,7 +2013,7 @@ export function PortalJobsSurfaceSection({ ctx }) {
                                       border: "1px solid #c7d2fe",
                                       background: "#eef2ff",
                                       color: "#3730a3",
-                                      fontSize: "10.5px",
+                                      fontSize: "var(--pma-text-2xs, 10.5px)",
                                       fontWeight: 600,
                                       cursor: "pointer",
                                       whiteSpace: "nowrap",
@@ -2032,7 +2032,7 @@ export function PortalJobsSurfaceSection({ ctx }) {
                                       border: "1px solid #c7d2fe",
                                       background: "#eef2ff",
                                       color: "#3730a3",
-                                      fontSize: "10.5px",
+                                      fontSize: "var(--pma-text-2xs, 10.5px)",
                                       fontWeight: 600,
                                       whiteSpace: "nowrap",
                                       maxWidth: "100%",
@@ -2065,19 +2065,19 @@ export function PortalJobsSurfaceSection({ ctx }) {
                           <td
                             data-sum-value={displayDcNum}
                             data-sum-currency={currencySymbol}
-                            style={{ padding: "10px 8px", textAlign: "right", color: "#64748b", fontSize: "13.5px", overflow: "hidden", verticalAlign: "middle", whiteSpace: "nowrap" }}
+                            style={{ padding: "10px 8px", textAlign: "right", color: "#64748b", fontSize: "var(--pma-text-base, 13.5px)", overflow: "hidden", verticalAlign: "middle", whiteSpace: "nowrap" }}
                           >
                             <div>
                               {formatGBP(displayDcNum)}
                               {isRetDc && (
-                                <span style={{ fontSize: "11px", fontWeight: 500, color: "#94a3b8", marginLeft: "2px" }}>
+                                <span style={{ fontSize: "var(--pma-text-xs, 11px)", fontWeight: 500, color: "#94a3b8", marginLeft: "2px" }}>
                                   /mo
                                 </span>
                               )}
                             </div>
                             {varRatesDc?.isCurrentMonthOverride && Math.abs(varRatesDc.displayDirectCosts - varRatesDc.baseDirectCosts) > 0.005 && (
                               <div
-                                style={{ fontSize: "10.5px", fontWeight: 500, color: "#94a3b8", marginTop: "1px" }}
+                                style={{ fontSize: "var(--pma-text-2xs, 10.5px)", fontWeight: 500, color: "#94a3b8", marginTop: "1px" }}
                                 title={varRatesDc.monthLabel ? `Override for ${varRatesDc.monthLabel}` : "Current month override"}
                               >
                                 Base: {formatGBP(varRatesDc.baseDirectCosts)}/mo
@@ -2089,7 +2089,7 @@ export function PortalJobsSurfaceSection({ ctx }) {
                                   style={{
                                     padding: "1px 6px",
                                     borderRadius: "6px",
-                                    fontSize: "10px",
+                                    fontSize: "var(--pma-text-2xs, 10px)",
                                     fontWeight: 600,
                                     background: "#fef3c7",
                                     color: "#92400e",
@@ -2107,7 +2107,7 @@ export function PortalJobsSurfaceSection({ ctx }) {
                                   style={{
                                     padding: "1px 6px",
                                     borderRadius: "6px",
-                                    fontSize: "10px",
+                                    fontSize: "var(--pma-text-2xs, 10px)",
                                     fontWeight: 600,
                                     background: "#dcfce7",
                                     color: "#166534",
@@ -2125,12 +2125,12 @@ export function PortalJobsSurfaceSection({ ctx }) {
                       })()}
 
                       {/* Start Date */}
-                      <td style={{ padding: "10px 6px", textAlign: "center", color: "#64748b", fontSize: "12px", whiteSpace: "nowrap", overflow: "hidden", verticalAlign: "middle" }}>
+                      <td style={{ padding: "10px 6px", textAlign: "center", color: "#64748b", fontSize: "var(--pma-text-xs, 12px)", whiteSpace: "nowrap", overflow: "hidden", verticalAlign: "middle" }}>
                         {formatDateDMmmYy(job.startDate)}
                       </td>
 
                       {/* End Date */}
-                      <td style={{ padding: "10px 6px", textAlign: "center", color: "#64748b", fontSize: "12px", whiteSpace: "nowrap", overflow: "hidden", verticalAlign: "middle" }}>
+                      <td style={{ padding: "10px 6px", textAlign: "center", color: "#64748b", fontSize: "var(--pma-text-xs, 12px)", whiteSpace: "nowrap", overflow: "hidden", verticalAlign: "middle" }}>
                         <div>{formatDateDMmmYy(job.endDate)}</div>
                         {(() => {
                           if (!isJobRetainerRecord(job)) return null;
@@ -2146,7 +2146,7 @@ export function PortalJobsSurfaceSection({ ctx }) {
                                   style={{
                                     padding: "1px 6px",
                                     borderRadius: "6px",
-                                    fontSize: "10px",
+                                    fontSize: "var(--pma-text-2xs, 10px)",
                                     fontWeight: 600,
                                     background: "#fef3c7",
                                     color: "#92400e",
@@ -2168,7 +2168,7 @@ export function PortalJobsSurfaceSection({ ctx }) {
                                   style={{
                                     padding: "1px 6px",
                                     borderRadius: "6px",
-                                    fontSize: "10px",
+                                    fontSize: "var(--pma-text-2xs, 10px)",
                                     fontWeight: 600,
                                     background: "#dcfce7",
                                     color: "#166534",
@@ -2191,7 +2191,7 @@ export function PortalJobsSurfaceSection({ ctx }) {
                                   style={{
                                     padding: "1px 6px",
                                     borderRadius: "6px",
-                                    fontSize: "10px",
+                                    fontSize: "var(--pma-text-2xs, 10px)",
                                     fontWeight: 600,
                                     background: "#eff6ff",
                                     color: "#1d4ed8",
@@ -2209,7 +2209,7 @@ export function PortalJobsSurfaceSection({ ctx }) {
                                     style={{
                                       padding: "1px 6px",
                                       borderRadius: "6px",
-                                      fontSize: "10px",
+                                      fontSize: "var(--pma-text-2xs, 10px)",
                                       fontWeight: 600,
                                       background: "#f1f5f9",
                                       color: "#475569",
@@ -2229,7 +2229,7 @@ export function PortalJobsSurfaceSection({ ctx }) {
                                       style={{
                                         padding: "1px 5px",
                                         borderRadius: "6px",
-                                        fontSize: "10px",
+                                        fontSize: "var(--pma-text-2xs, 10px)",
                                         fontWeight: 600,
                                         background: "#ffffff",
                                         color: "#0047AB",
@@ -2254,7 +2254,7 @@ export function PortalJobsSurfaceSection({ ctx }) {
                           style={{
                             padding: "2px 7px",
                             borderRadius: "10px",
-                            fontSize: "12px",
+                            fontSize: "var(--pma-text-sm, 12px)",
                             fontWeight: 700,
                             background: isConfirmed ? "#f0fdf4" : "#fef3c7",
                             color: isConfirmed ? "#166534" : "#b45309",
@@ -2277,7 +2277,7 @@ export function PortalJobsSurfaceSection({ ctx }) {
                       >
                         <span
                           style={{
-                            fontSize: "11px",
+                            fontSize: "var(--pma-text-xs, 11px)",
                             fontStyle: "italic",
                             color: job.dateConfirmed ? "#64748b" : "#94a3b8",
                           }}
@@ -2295,7 +2295,7 @@ export function PortalJobsSurfaceSection({ ctx }) {
           {/* Dedicated Mobile Card View (<= 768px) */}
           <div className="portal-mobile-card-list">
             {combinedRenderItems.length === 0 ? (
-              <div style={{ padding: "2.25rem 1rem", textAlign: "center", color: "#64748b", fontSize: "13.5px" }}>
+              <div style={{ padding: "2.25rem 1rem", textAlign: "center", color: "#64748b", fontSize: "var(--pma-text-base, 13.5px)" }}>
                 <div>No jobs match your search or filter criteria.</div>
                 {((!showCompletedJobs && hiddenCompletedCount > 0) || periodPreset !== "all" || onlyLeftToInvoice || filterType !== "all" || jobTypeFilter !== "all") && (
                   <div style={{ marginTop: "10px", display: "inline-flex", gap: "8px", flexWrap: "wrap", justifyContent: "center" }}>
@@ -2314,7 +2314,7 @@ export function PortalJobsSurfaceSection({ ctx }) {
                           border: "1px solid #cbd5e1",
                           background: "#f8fafc",
                           color: "#0047AB",
-                          fontSize: "12.5px",
+                          fontSize: "var(--pma-text-sm, 12.5px)",
                           fontWeight: 600,
                           cursor: "pointer",
                         }}
@@ -2335,7 +2335,7 @@ export function PortalJobsSurfaceSection({ ctx }) {
                           border: "1px solid #cbd5e1",
                           background: "#f8fafc",
                           color: "#0047AB",
-                          fontSize: "12.5px",
+                          fontSize: "var(--pma-text-sm, 12.5px)",
                           fontWeight: 600,
                           cursor: "pointer",
                         }}
@@ -2359,7 +2359,7 @@ export function PortalJobsSurfaceSection({ ctx }) {
                           border: "1px solid #cbd5e1",
                           background: "#f8fafc",
                           color: "#0047AB",
-                          fontSize: "12.5px",
+                          fontSize: "var(--pma-text-sm, 12.5px)",
                           fontWeight: 600,
                           cursor: "pointer",
                         }}
@@ -2386,7 +2386,7 @@ export function PortalJobsSurfaceSection({ ctx }) {
                         background: "#f1f5f9",
                         borderTop: filteredJobs.length > 0 ? "2px solid #cbd5e1" : "none",
                         borderBottom: "1px solid #cbd5e1",
-                        fontSize: "11.5px",
+                        fontSize: "var(--pma-text-xs, 11.5px)",
                         fontWeight: 600,
                         color: "#475569",
                       }}
@@ -2464,7 +2464,7 @@ export function PortalJobsSurfaceSection({ ctx }) {
                                 style={{
                                   padding: "2px 8px",
                                   borderRadius: "10px",
-                                  fontSize: "11px",
+                                  fontSize: "var(--pma-text-xs, 11px)",
                                   fontWeight: 700,
                                   background: "#e0f2fe",
                                   color: "#0369a1",
@@ -2481,7 +2481,7 @@ export function PortalJobsSurfaceSection({ ctx }) {
                                 style={{
                                   padding: "2px 8px",
                                   borderRadius: "10px",
-                                  fontSize: "11px",
+                                  fontSize: "var(--pma-text-xs, 11px)",
                                   fontWeight: 700,
                                   background: "#dcfce7",
                                   color: "#166534",
@@ -2504,7 +2504,7 @@ export function PortalJobsSurfaceSection({ ctx }) {
                               style={{
                                 padding: "1px 6px",
                                 borderRadius: "10px",
-                                fontSize: "10px",
+                                fontSize: "var(--pma-text-2xs, 10px)",
                                 fontWeight: 600,
                                 background: "#fffbeb",
                                 color: "#b45309",
@@ -2541,7 +2541,7 @@ export function PortalJobsSurfaceSection({ ctx }) {
                               style={{
                                 padding: "1px 5px",
                                 borderRadius: "8px",
-                                fontSize: "9.5px",
+                                fontSize: "var(--pma-text-2xs, 9.5px)",
                                 fontWeight: 700,
                                 background: "#eef2ff",
                                 color: "#4338ca",
@@ -2551,7 +2551,7 @@ export function PortalJobsSurfaceSection({ ctx }) {
                               New
                             </span>
                             {addedBadgeInfo.sourceLabel && (
-                              <span style={{ fontSize: "10px", color: "#64748b", fontWeight: 500, whiteSpace: "nowrap" }}>
+                              <span style={{ fontSize: "var(--pma-text-2xs, 10px)", color: "#64748b", fontWeight: 500, whiteSpace: "nowrap" }}>
                                 {addedBadgeInfo.sourceLabel}
                               </span>
                             )}
@@ -2562,7 +2562,7 @@ export function PortalJobsSurfaceSection({ ctx }) {
                             style={{
                               padding: "1px 6px",
                               borderRadius: "8px",
-                              fontSize: "10px",
+                              fontSize: "var(--pma-text-2xs, 10px)",
                               fontWeight: 600,
                               background: "#f1f5f9",
                               color: "#475569",
@@ -2577,7 +2577,7 @@ export function PortalJobsSurfaceSection({ ctx }) {
                             style={{
                               padding: "1px 6px",
                               borderRadius: "8px",
-                              fontSize: "10px",
+                              fontSize: "var(--pma-text-2xs, 10px)",
                               fontWeight: 600,
                               background: "#fffbeb",
                               color: "#b45309",
@@ -2592,7 +2592,7 @@ export function PortalJobsSurfaceSection({ ctx }) {
                             style={{
                               padding: "1px 6px",
                               borderRadius: "8px",
-                              fontSize: "10px",
+                              fontSize: "var(--pma-text-2xs, 10px)",
                               fontWeight: 600,
                               background: "#eff6ff",
                               color: "#1d4ed8",
@@ -2608,7 +2608,7 @@ export function PortalJobsSurfaceSection({ ctx }) {
                             style={{
                               padding: "1px 6px",
                               borderRadius: "8px",
-                              fontSize: "10px",
+                              fontSize: "var(--pma-text-2xs, 10px)",
                               fontWeight: 600,
                               background: "#f1f5f9",
                               color: "#64748b",
@@ -2638,38 +2638,38 @@ export function PortalJobsSurfaceSection({ ctx }) {
                         const mFullyInvoiced = Boolean(isConfirmed && !mIsRet && jobComp && jobComp.billableTotal > 0.01 && mLeftToInv <= 0.01);
                         return (
                           <div style={{ textAlign: "right", flexShrink: 0 }}>
-                            <div style={{ fontWeight: 700, color: "#0047AB", fontSize: "14px", fontVariantNumeric: "tabular-nums" }}>
+                            <div style={{ fontWeight: 700, color: "#0047AB", fontSize: "var(--pma-text-md, 14px)", fontVariantNumeric: "tabular-nums" }}>
                               {formatGBP(mDisplayRevNum)}
                               {mIsRet && (
-                                <span style={{ fontSize: "11px", fontWeight: 600, color: "#64748b", marginLeft: "2px" }}>
+                                <span style={{ fontSize: "var(--pma-text-xs, 11px)", fontWeight: 600, color: "#64748b", marginLeft: "2px" }}>
                                   /mo
                                 </span>
                               )}
                             </div>
                             {mVarRates?.isCurrentMonthOverride && Math.abs(mVarRates.displayRevenue - mVarRates.baseRevenue) > 0.005 && (
-                              <div style={{ fontSize: "10px", fontWeight: 500, color: "#64748b" }}>
+                              <div style={{ fontSize: "var(--pma-text-2xs, 10px)", fontWeight: 500, color: "#64748b" }}>
                                 Base: {formatGBP(mVarRates.baseRevenue)}/mo
                               </div>
                             )}
                             {isConfirmed && (parseMoney(job.rechargedExpenses, thousandsSeparator) || 0) > 0 && (
-                              <div style={{ fontSize: "10.5px", fontWeight: 600, color: "#64748b" }}>
+                              <div style={{ fontSize: "var(--pma-text-2xs, 10.5px)", fontWeight: 600, color: "#64748b" }}>
                                 + {formatGBP(job.rechargedExpenses)} recharged
                               </div>
                             )}
                             {mBilling ? (
                               <div style={{ marginTop: "3px", display: "flex", justifyContent: "flex-end", gap: "4px", flexWrap: "wrap" }}>
                                 {mBilling.overdueCount > 0 && (
-                                  <span style={{ padding: "1px 6px", borderRadius: "6px", fontSize: "10px", fontWeight: 600, background: "#fef2f2", color: "#b91c1c", border: "1px solid #fecaca", whiteSpace: "nowrap" }}>
+                                  <span style={{ padding: "1px 6px", borderRadius: "6px", fontSize: "var(--pma-text-2xs, 10px)", fontWeight: 600, background: "#fef2f2", color: "#b91c1c", border: "1px solid #fecaca", whiteSpace: "nowrap" }}>
                                     {mBilling.overdueCount} overdue
                                   </span>
                                 )}
                                 {mBilling.overdueToSendCount > 0 && (
-                                  <span style={{ padding: "1px 6px", borderRadius: "6px", fontSize: "10px", fontWeight: 600, background: "#fef3c7", color: "#92400e", border: "1px solid #fde68a", whiteSpace: "nowrap" }}>
+                                  <span style={{ padding: "1px 6px", borderRadius: "6px", fontSize: "var(--pma-text-2xs, 10px)", fontWeight: 600, background: "#fef3c7", color: "#92400e", border: "1px solid #fde68a", whiteSpace: "nowrap" }}>
                                     {mBilling.overdueToSendCount} due to send
                                   </span>
                                 )}
                                 {!mBilling.needsAttention && (mBilling.realCount > 0 || mBilling.placeholderCount > 0) && (
-                                  <span style={{ padding: "1px 6px", borderRadius: "6px", fontSize: "10px", fontWeight: 600, background: "#dcfce7", color: "#166534", border: "1px solid #bbf7d0", whiteSpace: "nowrap" }}>
+                                  <span style={{ padding: "1px 6px", borderRadius: "6px", fontSize: "var(--pma-text-2xs, 10px)", fontWeight: 600, background: "#dcfce7", color: "#166534", border: "1px solid #bbf7d0", whiteSpace: "nowrap" }}>
                                     Up to date
                                   </span>
                                 )}
@@ -2678,7 +2678,7 @@ export function PortalJobsSurfaceSection({ ctx }) {
                               <div
                                 style={{
                                   marginTop: "2px",
-                                  fontSize: "11px",
+                                  fontSize: "var(--pma-text-xs, 11px)",
                                   fontWeight: 600,
                                   color: "#b45309",
                                   fontVariantNumeric: "tabular-nums",
@@ -2692,7 +2692,7 @@ export function PortalJobsSurfaceSection({ ctx }) {
                               <div
                                 style={{
                                   marginTop: "2px",
-                                  fontSize: "11px",
+                                  fontSize: "var(--pma-text-xs, 11px)",
                                   fontWeight: 600,
                                   color: "#15803d",
                                   whiteSpace: "nowrap",
@@ -2718,7 +2718,7 @@ export function PortalJobsSurfaceSection({ ctx }) {
                                       border: "1px solid #c7d2fe",
                                       background: "#eef2ff",
                                       color: "#3730a3",
-                                      fontSize: "10.5px",
+                                      fontSize: "var(--pma-text-2xs, 10.5px)",
                                       fontWeight: 600,
                                       cursor: "pointer",
                                       whiteSpace: "nowrap",
@@ -2734,7 +2734,7 @@ export function PortalJobsSurfaceSection({ ctx }) {
                                       border: "1px solid #c7d2fe",
                                       background: "#eef2ff",
                                       color: "#3730a3",
-                                      fontSize: "10.5px",
+                                      fontSize: "var(--pma-text-2xs, 10.5px)",
                                       fontWeight: 600,
                                       whiteSpace: "nowrap",
                                     }}
@@ -2751,10 +2751,10 @@ export function PortalJobsSurfaceSection({ ctx }) {
 
                     {/* Client & Job name */}
                     <div>
-                      <div style={{ fontWeight: 700, color: "#0f172a", fontSize: "13.5px", lineHeight: 1.3 }}>
+                      <div style={{ fontWeight: 700, color: "#0f172a", fontSize: "var(--pma-text-base, 13.5px)", lineHeight: 1.3 }}>
                         <HighlightText text={job.client} query={mSearchQuery} />
                       </div>
-                      <div style={{ color: "#334155", fontWeight: 500, fontSize: "13px", lineHeight: 1.35, marginTop: "1px" }}>
+                      <div style={{ color: "#334155", fontWeight: 500, fontSize: "var(--pma-text-base, 13px)", lineHeight: 1.35, marginTop: "1px" }}>
                         <HighlightText text={job.jobName} query={mSearchQuery} />
                       </div>
                       {mNestedMatchSummary && !mNestedMatchSummary.collapseToSummary && mNestedMatchSummary.items.length > 0 && (
@@ -2767,7 +2767,7 @@ export function PortalJobsSurfaceSection({ ctx }) {
                                 display: "inline-flex",
                                 alignItems: "center",
                                 gap: "3px",
-                                fontSize: "10.5px",
+                                fontSize: "var(--pma-text-2xs, 10.5px)",
                                 lineHeight: 1.25,
                                 padding: "1px 6px",
                                 borderRadius: "4px",
@@ -2797,7 +2797,7 @@ export function PortalJobsSurfaceSection({ ctx }) {
                             style={{
                               padding: "2px 7px",
                               borderRadius: "4px",
-                              fontSize: "11px",
+                              fontSize: "var(--pma-text-xs, 11px)",
                               fontWeight: 600,
                               background: "#f0f9ff",
                               color: "#0369a1",
@@ -2812,7 +2812,7 @@ export function PortalJobsSurfaceSection({ ctx }) {
                             style={{
                               padding: "2px 7px",
                               borderRadius: "4px",
-                              fontSize: "11px",
+                              fontSize: "var(--pma-text-xs, 11px)",
                               fontWeight: 600,
                               background: "#f1f5f9",
                               color: "#475569",
@@ -2830,7 +2830,7 @@ export function PortalJobsSurfaceSection({ ctx }) {
                               style={{
                                 padding: "1px 6px",
                                 borderRadius: "4px",
-                                fontSize: "10px",
+                                fontSize: "var(--pma-text-2xs, 10px)",
                                 fontWeight: 600,
                                 background: "#f0f9ff",
                                 color: "#0369a1",
@@ -2847,7 +2847,7 @@ export function PortalJobsSurfaceSection({ ctx }) {
                             style={{
                               padding: "1px 6px",
                               borderRadius: "4px",
-                              fontSize: "10.5px",
+                              fontSize: "var(--pma-text-2xs, 10.5px)",
                               fontWeight: 700,
                               background: "#eff6ff",
                               color: "#1d4ed8",
@@ -2862,7 +2862,7 @@ export function PortalJobsSurfaceSection({ ctx }) {
                             style={{
                               padding: "2px 7px",
                               borderRadius: "10px",
-                              fontSize: "11px",
+                              fontSize: "var(--pma-text-xs, 11px)",
                               fontWeight: 600,
                               background: "#f8fafc",
                               color: "#475569",
@@ -2873,7 +2873,7 @@ export function PortalJobsSurfaceSection({ ctx }) {
                         )}
                       </div>
 
-                      <div style={{ fontSize: "11.5px", color: "#64748b", fontVariantNumeric: "tabular-nums", textAlign: "right" }}>
+                      <div style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#64748b", fontVariantNumeric: "tabular-nums", textAlign: "right" }}>
                         {(() => {
                           const mIsRetDc = isJobRetainerRecord(job);
                           const mIsVarDc = Boolean(job.isVariableRetainer || job.isVariableRetainerSeries);
@@ -2889,7 +2889,7 @@ export function PortalJobsSurfaceSection({ ctx }) {
                                 Direct costs: <strong style={{ color: "#334155" }}>{formatGBP(mDisplayDcNum)}{mIsRetDc ? "/mo" : ""}</strong>
                               </div>
                               {mVarRatesDc?.isCurrentMonthOverride && Math.abs(mVarRatesDc.displayDirectCosts - mVarRatesDc.baseDirectCosts) > 0.005 && (
-                                <div style={{ fontSize: "10px", color: "#94a3b8" }}>
+                                <div style={{ fontSize: "var(--pma-text-2xs, 10px)", color: "#94a3b8" }}>
                                   Base: {formatGBP(mVarRatesDc.baseDirectCosts)}/mo
                                 </div>
                               )}
@@ -2903,14 +2903,14 @@ export function PortalJobsSurfaceSection({ ctx }) {
                           const mFullyRec = Boolean(isConfirmed && !mIsRetDc && jobComp?.isCostsFullyReceived && mDcBudget > 0.01);
                           if (mLeftToRec > 0.01) {
                             return (
-                              <div style={{ marginTop: "1px", fontSize: "11px", fontWeight: 600, color: "#b45309", whiteSpace: "nowrap" }}>
+                              <div style={{ marginTop: "1px", fontSize: "var(--pma-text-xs, 11px)", fontWeight: 600, color: "#b45309", whiteSpace: "nowrap" }}>
                                 Left to rec: {formatGBP(mLeftToRec)}
                               </div>
                             );
                           }
                           if (mFullyRec) {
                             return (
-                              <div style={{ marginTop: "1px", fontSize: "11px", fontWeight: 600, color: "#15803d", whiteSpace: "nowrap" }}>
+                              <div style={{ marginTop: "1px", fontSize: "var(--pma-text-xs, 11px)", fontWeight: 600, color: "#15803d", whiteSpace: "nowrap" }}>
                                 Costs received
                               </div>
                             );
@@ -2921,7 +2921,7 @@ export function PortalJobsSurfaceSection({ ctx }) {
                     </div>
 
                     {/* Footer meta row + Touch-friendly Note trigger */}
-                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", paddingTop: "4px", borderTop: "1px solid #f1f5f9", fontSize: "11.5px", color: "#64748b" }}>
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", paddingTop: "4px", borderTop: "1px solid #f1f5f9", fontSize: "var(--pma-text-xs, 11.5px)", color: "#64748b" }}>
                       <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
                         <span>
                           {formatDateDMmmYy(job.startDate)} – {formatDateDMmmYy(job.endDate)}
@@ -2943,7 +2943,7 @@ export function PortalJobsSurfaceSection({ ctx }) {
                           return (
                             <>
                               {mEndingSoon && (
-                                <span style={{ padding: "1px 6px", borderRadius: "6px", fontSize: "10px", fontWeight: 600, background: "#fef3c7", color: "#92400e", border: "1px solid #fde68a", whiteSpace: "nowrap" }}>
+                                <span style={{ padding: "1px 6px", borderRadius: "6px", fontSize: "var(--pma-text-2xs, 10px)", fontWeight: 600, background: "#fef3c7", color: "#92400e", border: "1px solid #fde68a", whiteSpace: "nowrap" }}>
                                   Ending soon ({mMeta.statusInfo.daysUntilEnd}d)
                                 </span>
                               )}
@@ -2954,7 +2954,7 @@ export function PortalJobsSurfaceSection({ ctx }) {
                                     e.stopPropagation();
                                     handleOpenEditJob(mRenewal.matchedJob);
                                   }}
-                                  style={{ padding: "1px 6px", borderRadius: "6px", fontSize: "10px", fontWeight: 600, background: "#dcfce7", color: "#166534", border: "1px solid #bbf7d0", cursor: "pointer", whiteSpace: "nowrap" }}
+                                  style={{ padding: "1px 6px", borderRadius: "6px", fontSize: "var(--pma-text-2xs, 10px)", fontWeight: 600, background: "#dcfce7", color: "#166534", border: "1px solid #bbf7d0", cursor: "pointer", whiteSpace: "nowrap" }}
                                 >
                                   Renewed
                                 </button>
@@ -2966,7 +2966,7 @@ export function PortalJobsSurfaceSection({ ctx }) {
                                     e.stopPropagation();
                                     handleOpenEditJob(mRenewal.matchedJob);
                                   }}
-                                  style={{ padding: "1px 6px", borderRadius: "6px", fontSize: "10px", fontWeight: 600, background: "#eff6ff", color: "#1d4ed8", border: "1px solid #bfdbfe", cursor: "pointer", whiteSpace: "nowrap" }}
+                                  style={{ padding: "1px 6px", borderRadius: "6px", fontSize: "var(--pma-text-2xs, 10px)", fontWeight: 600, background: "#eff6ff", color: "#1d4ed8", border: "1px solid #bfdbfe", cursor: "pointer", whiteSpace: "nowrap" }}
                                 >
                                   In pipeline ({formatLikelihood(mRenewal.matchedJob.likelihood) || "50%"})
                                 </button>
@@ -2978,7 +2978,7 @@ export function PortalJobsSurfaceSection({ ctx }) {
                                     e.stopPropagation();
                                     applyRenewalJob(job);
                                   }}
-                                  style={{ padding: "1px 5px", borderRadius: "6px", fontSize: "10px", fontWeight: 600, background: "#ffffff", color: "#0047AB", border: "1px solid #bfdbfe", cursor: "pointer", whiteSpace: "nowrap" }}
+                                  style={{ padding: "1px 5px", borderRadius: "6px", fontSize: "var(--pma-text-2xs, 10px)", fontWeight: 600, background: "#ffffff", color: "#0047AB", border: "1px solid #bfdbfe", cursor: "pointer", whiteSpace: "nowrap" }}
                                 >
                                   + Add renewal
                                 </button>
@@ -3033,7 +3033,7 @@ export function PortalJobsSurfaceSection({ ctx }) {
               alignItems: "center",
               flexWrap: "wrap",
               gap: "8px",
-              fontSize: "12px",
+              fontSize: "var(--pma-text-sm, 12px)",
               borderRadius: "0 0 7px 7px",
             }}
           >
@@ -3050,7 +3050,7 @@ export function PortalJobsSurfaceSection({ ctx }) {
                   border: "1px solid #cbd5e1",
                   background: "#ffffff",
                   color: "#0047AB",
-                  fontSize: "12px",
+                  fontSize: "var(--pma-text-sm, 12px)",
                   fontWeight: 600,
                   cursor: "pointer",
                 }}
@@ -3066,7 +3066,7 @@ export function PortalJobsSurfaceSection({ ctx }) {
                   border: "1px solid #93c5fd",
                   background: "#eff6ff",
                   color: "#0047AB",
-                  fontSize: "12px",
+                  fontSize: "var(--pma-text-sm, 12px)",
                   fontWeight: 600,
                   cursor: "pointer",
                 }}
@@ -3087,7 +3087,7 @@ export function PortalJobsSurfaceSection({ ctx }) {
               display: "flex",
               justifyContent: "space-between",
               alignItems: "center",
-              fontSize: "12px",
+              fontSize: "var(--pma-text-sm, 12px)",
             }}
           >
             <span style={{ color: "#64748b" }}>
@@ -3353,7 +3353,7 @@ export function PortalJobsSurfaceSection({ ctx }) {
                   color: "#475569",
                   borderRadius: "7px",
                   padding: "7px 14px",
-                  fontSize: "13px",
+                  fontSize: "var(--pma-text-base, 13px)",
                   fontWeight: 600,
                   cursor: "pointer",
                   fontFamily: "inherit",
@@ -3370,7 +3370,7 @@ export function PortalJobsSurfaceSection({ ctx }) {
                   color: "#ffffff",
                   borderRadius: "7px",
                   padding: "7px 18px",
-                  fontSize: "13px",
+                  fontSize: "var(--pma-text-base, 13px)",
                   fontWeight: 700,
                   cursor: "pointer",
                   fontFamily: "inherit",
@@ -3382,7 +3382,7 @@ export function PortalJobsSurfaceSection({ ctx }) {
           }
         >
           <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
-            <label htmlFor="portal-jobs-mobile-period" style={{ fontSize: "12.5px", fontWeight: 700, color: "#334155" }}>
+            <label htmlFor="portal-jobs-mobile-period" style={{ fontSize: "var(--pma-text-sm, 12.5px)", fontWeight: 700, color: "#334155" }}>
               Time period
             </label>
             <select
@@ -3419,7 +3419,7 @@ export function PortalJobsSurfaceSection({ ctx }) {
                     setCurrentPage(1);
                   }}
                   aria-label="From date"
-                  style={{ padding: "7px 9px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "13px", width: "100%" }}
+                  style={{ padding: "7px 9px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-input, 13px)", width: "100%" }}
                 />
                 <DateInput
                   value={customTo}
@@ -3429,14 +3429,14 @@ export function PortalJobsSurfaceSection({ ctx }) {
                     setCurrentPage(1);
                   }}
                   aria-label="To date"
-                  style={{ padding: "7px 9px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "13px", width: "100%" }}
+                  style={{ padding: "7px 9px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-input, 13px)", width: "100%" }}
                 />
               </div>
             )}
           </div>
 
           <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
-            <span style={{ fontSize: "12.5px", fontWeight: 700, color: "#334155" }}>Job type</span>
+            <span style={{ fontSize: "var(--pma-text-sm, 12.5px)", fontWeight: 700, color: "#334155" }}>Job type</span>
             <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
               {[
                 { id: "all", label: `All (${visibleJobCounts.typeAll})` },
@@ -3456,7 +3456,7 @@ export function PortalJobsSurfaceSection({ ctx }) {
                     style={{
                       padding: "6px 12px",
                       borderRadius: "999px",
-                      fontSize: "12.5px",
+                      fontSize: "var(--pma-text-sm, 12.5px)",
                       fontWeight: 600,
                       cursor: "pointer",
                       border: active ? "1px solid #0047AB" : "1px solid #cbd5e1",
@@ -3493,7 +3493,7 @@ export function PortalJobsSurfaceSection({ ctx }) {
                       style={{
                         padding: "4px 10px",
                         borderRadius: "999px",
-                        fontSize: "11.5px",
+                        fontSize: "var(--pma-text-xs, 11.5px)",
                         fontWeight: 600,
                         cursor: "pointer",
                         border: active ? "1px solid #0047AB" : "1px solid #e2e8f0",
@@ -3511,7 +3511,7 @@ export function PortalJobsSurfaceSection({ ctx }) {
           </div>
 
           <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
-            <label htmlFor="portal-jobs-drawer-sort" style={{ fontSize: "12.5px", fontWeight: 700, color: "#334155" }}>
+            <label htmlFor="portal-jobs-drawer-sort" style={{ fontSize: "var(--pma-text-sm, 12.5px)", fontWeight: 700, color: "#334155" }}>
               Sort by
             </label>
             <select
@@ -3548,8 +3548,8 @@ export function PortalJobsSurfaceSection({ ctx }) {
           </div>
 
           <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
-            <span style={{ fontSize: "12.5px", fontWeight: 700, color: "#334155" }}>Display options</span>
-            <label style={{ display: "inline-flex", alignItems: "center", gap: "8px", fontSize: "13.5px", color: "#0f172a", cursor: "pointer" }}>
+            <span style={{ fontSize: "var(--pma-text-sm, 12.5px)", fontWeight: 700, color: "#334155" }}>Display options</span>
+            <label style={{ display: "inline-flex", alignItems: "center", gap: "8px", fontSize: "var(--pma-text-base, 13.5px)", color: "#0f172a", cursor: "pointer" }}>
               <input
                 type="checkbox"
                 checked={showCompletedJobs}
@@ -3564,7 +3564,7 @@ export function PortalJobsSurfaceSection({ ctx }) {
               />
               <span>Show completed jobs</span>
             </label>
-            <label style={{ display: "inline-flex", alignItems: "center", gap: "8px", fontSize: "13.5px", color: "#0f172a", cursor: "pointer" }}>
+            <label style={{ display: "inline-flex", alignItems: "center", gap: "8px", fontSize: "var(--pma-text-base, 13.5px)", color: "#0f172a", cursor: "pointer" }}>
               <input
                 type="checkbox"
                 checked={onlyLeftToInvoice}
@@ -3578,7 +3578,7 @@ export function PortalJobsSurfaceSection({ ctx }) {
               />
               <span>Show left to invoice only ({visibleJobCounts.leftToInvoice})</span>
             </label>
-            <label style={{ display: "inline-flex", alignItems: "center", gap: "8px", fontSize: "13.5px", color: "#0f172a", cursor: "pointer" }}>
+            <label style={{ display: "inline-flex", alignItems: "center", gap: "8px", fontSize: "var(--pma-text-base, 13.5px)", color: "#0f172a", cursor: "pointer" }}>
               <input
                 type="checkbox"
                 checked={showZeroPercentJobs}
@@ -3612,7 +3612,7 @@ export function PortalJobsSurfaceSection({ ctx }) {
                   border: "1px solid #cbd5e1",
                   background: "#ffffff",
                   color: "#0047AB",
-                  fontSize: "13.5px",
+                  fontSize: "var(--pma-text-base, 13.5px)",
                   fontWeight: 700,
                   cursor: crmSyncState.running ? "wait" : "pointer",
                   fontFamily: "inherit",
@@ -3804,7 +3804,7 @@ const pageBtnStyle = {
   borderRadius: "4px",
   border: "1px solid #cbd5e1",
   background: "#ffffff",
-  fontSize: "11px",
+  fontSize: "var(--pma-text-xs, 11px)",
   fontWeight: 600,
   color: "#0047AB",
   cursor: "pointer",

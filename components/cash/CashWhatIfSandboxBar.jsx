@@ -65,12 +65,12 @@ export default function CashWhatIfSandboxBar({
         }}
       >
         <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-          <span style={{ fontSize: "13px", fontWeight: 700, color: "#0f172a" }}>
+          <span style={{ fontSize: "var(--pma-text-base, 13px)", fontWeight: 700, color: "#0f172a" }}>
             What-if timing planner
           </span>
           <span
             style={{
-              fontSize: "11px",
+              fontSize: "var(--pma-text-xs, 11px)",
               fontWeight: 600,
               color: "#475569",
               background: "#e2e8f0",
@@ -83,7 +83,7 @@ export default function CashWhatIfSandboxBar({
           {lowestBalanceDelta !== null && Math.abs(lowestBalanceDelta) >= 1 && (
             <span
               style={{
-                fontSize: "11.5px",
+                fontSize: "var(--pma-text-xs, 11.5px)",
                 fontWeight: 700,
                 color: lowestBalanceDelta < 0 ? "#b91c1c" : "#15803d",
               }}
@@ -101,7 +101,7 @@ export default function CashWhatIfSandboxBar({
               onClick={onReset}
               style={{
                 padding: "4px 10px",
-                fontSize: "12px",
+                fontSize: "var(--pma-text-sm, 12px)",
                 fontWeight: 600,
                 borderRadius: "6px",
                 border: "1px solid #cbd5e1",
@@ -119,7 +119,7 @@ export default function CashWhatIfSandboxBar({
               onClick={onApplyAsAdjustment}
               style={{
                 padding: "4px 10px",
-                fontSize: "12px",
+                fontSize: "var(--pma-text-sm, 12px)",
                 fontWeight: 600,
                 borderRadius: "6px",
                 border: "none",
@@ -136,7 +136,7 @@ export default function CashWhatIfSandboxBar({
             onClick={onExit}
             style={{
               padding: "4px 10px",
-              fontSize: "12px",
+              fontSize: "var(--pma-text-sm, 12px)",
               fontWeight: 600,
               borderRadius: "6px",
               border: "1px solid #cbd5e1",
@@ -171,14 +171,14 @@ export default function CashWhatIfSandboxBar({
                 background: "none",
                 border: "none",
                 padding: 0,
-                fontSize: "11.5px",
+                fontSize: "var(--pma-text-xs, 11.5px)",
                 fontWeight: 700,
                 color: "#334155",
                 cursor: "pointer",
                 textAlign: "left",
               }}
             >
-              <span aria-hidden="true" style={{ display: "inline-block", width: "10px", fontSize: "10px", color: "#64748b" }}>
+              <span aria-hidden="true" style={{ display: "inline-block", width: "10px", fontSize: "var(--pma-text-2xs, 10px)", color: "#64748b" }}>
                 {invoicesExpanded ? "▾" : "▸"}
               </span>
               <span>Test delaying upcoming invoices</span>
@@ -196,7 +196,7 @@ export default function CashWhatIfSandboxBar({
                 onClick={onTogglePaymentHabits}
                 style={{
                   padding: "3px 9px",
-                  fontSize: "11px",
+                  fontSize: "var(--pma-text-xs, 11px)",
                   fontWeight: 600,
                   borderRadius: "9999px",
                   border: habitOverlayActive ? "1px solid #0047AB" : "1px solid #cbd5e1",
@@ -218,7 +218,7 @@ export default function CashWhatIfSandboxBar({
             style={{
               height: "18px",
               lineHeight: "18px",
-              fontSize: "11px",
+              fontSize: "var(--pma-text-xs, 11px)",
               color: "#475569",
               marginBottom: invoicesExpanded ? "6px" : "0px",
               overflow: "hidden",
@@ -234,7 +234,7 @@ export default function CashWhatIfSandboxBar({
           </div>
           {invoicesExpanded && (
             candidateInvoices.length === 0 ? (
-              <div style={{ fontSize: "11.5px", color: "#64748b" }}>
+              <div style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#64748b" }}>
                 No upcoming unpaid invoices in the active forecast window.
               </div>
             ) : (
@@ -264,7 +264,7 @@ export default function CashWhatIfSandboxBar({
                         border: `1px solid ${curShift !== 0 ? "#93c5fd" : "#e2e8f0"}`,
                         borderRadius: "6px",
                         padding: "5px 8px",
-                        fontSize: "11.5px",
+                        fontSize: "var(--pma-text-xs, 11.5px)",
                       }}
                     >
                       <div style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
@@ -277,7 +277,7 @@ export default function CashWhatIfSandboxBar({
                             title={`Based on ${hs.sampleCount} paid invoice(s) in the last 18 months`}
                             style={{
                               marginLeft: "6px",
-                              fontSize: "10px",
+                              fontSize: "var(--pma-text-2xs, 10px)",
                               fontWeight: 600,
                               color: hs.recommendedShiftDays > 0 ? "#b45309" : hs.recommendedShiftDays < 0 ? "#15803d" : "#64748b",
                               background: hs.recommendedShiftDays > 0 ? "#fef3c7" : hs.recommendedShiftDays < 0 ? "#dcfce7" : "#f1f5f9",
@@ -295,7 +295,7 @@ export default function CashWhatIfSandboxBar({
                         onChange={(e) => onShiftInvoice?.(inv.id, parseInt(e.target.value, 10) || 0)}
                         style={{
                           padding: "2px 6px",
-                          fontSize: "11.5px",
+                          fontSize: "var(--pma-text-sm, 11.5px)",
                           borderRadius: "4px",
                           border: "1px solid #cbd5e1",
                           background: curShift !== 0 ? "#eff6ff" : "#f8fafc",
@@ -323,7 +323,7 @@ export default function CashWhatIfSandboxBar({
         </div>
 
         <div>
-          <div style={{ fontSize: "11.5px", fontWeight: 700, color: "#334155", marginBottom: "6px" }}>
+          <div style={{ fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: 700, color: "#334155", marginBottom: "6px" }}>
             Test provisional one-off cash change
           </div>
           <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center" }}>
@@ -334,7 +334,7 @@ export default function CashWhatIfSandboxBar({
               style={{
                 flex: "1 1 130px",
                 padding: "6px 8px",
-                fontSize: "12px",
+                fontSize: "var(--pma-text-sm, 12px)",
                 borderRadius: "6px",
                 border: "1px solid #cbd5e1",
                 background: "#ffffff",
@@ -355,14 +355,14 @@ export default function CashWhatIfSandboxBar({
               style={{
                 flex: "1 1 110px",
                 padding: "6px 8px",
-                fontSize: "12px",
+                fontSize: "var(--pma-text-sm, 12px)",
                 borderRadius: "6px",
                 border: "1px solid #cbd5e1",
                 background: "#ffffff",
               }}
             />
           </div>
-          <div style={{ fontSize: "11px", color: "#64748b", marginTop: "4px" }}>
+          <div style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b", marginTop: "4px" }}>
             Use negative amounts for extra outflows or positive for extra inflows.
           </div>
         </div>

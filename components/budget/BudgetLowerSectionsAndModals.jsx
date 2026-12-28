@@ -150,12 +150,12 @@ export function BudgetLowerSections({ ctx }) {
               }}
             >
               <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
-                <h3 style={{ margin: 0, fontSize: "16px", fontWeight: 700, color: "#1e293b" }}>
+                <h3 style={{ margin: 0, fontSize: "var(--pma-text-lg, 16px)", fontWeight: 700, color: "#1e293b" }}>
                   Contractors & subcontractors
                 </h3>
                 <span
                   style={{
-                    fontSize: "12px",
+                    fontSize: "var(--pma-text-sm, 12px)",
                     background: "#e0e7ff",
                     color: "#3730a3",
                     padding: "2px 8px",
@@ -176,7 +176,7 @@ export function BudgetLowerSections({ ctx }) {
                     border: "1px solid #e9d5ff",
                     padding: "3px 10px",
                     borderRadius: "6px",
-                    fontSize: "12px",
+                    fontSize: "var(--pma-text-sm, 12px)",
                     marginLeft: "8px",
                   }}
                 >
@@ -226,18 +226,18 @@ export function BudgetLowerSections({ ctx }) {
                           style={{
                             width: "56px",
                             padding: "2px 4px",
-                            fontSize: "12px",
+                            fontSize: "var(--pma-text-sm, 12px)",
                             border: "none",
                             textAlign: "right",
                             outline: "none",
                           }}
                         />
-                        <span style={{ padding: "2px 5px", background: "#f3e8ff", color: "#6b21a8", fontWeight: 700, fontSize: "11.5px", borderLeft: "1px solid #e9d5ff" }}>
+                        <span style={{ padding: "2px 5px", background: "#f3e8ff", color: "#6b21a8", fontWeight: 700, fontSize: "var(--pma-text-xs, 11.5px)", borderLeft: "1px solid #e9d5ff" }}>
                           %
                         </span>
                       </div>
                       {cosTargetError && (
-                        <span style={{ fontSize: "11px", color: "#dc2626", fontWeight: 600 }}>{cosTargetError}</span>
+                        <span style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#dc2626", fontWeight: 600 }}>{cosTargetError}</span>
                       )}
                     </div>
                   ) : isAdmin ? (
@@ -254,7 +254,7 @@ export function BudgetLowerSections({ ctx }) {
                         border: "1px solid #d8b4fe",
                         color: "#6b21a8",
                         fontWeight: 700,
-                        fontSize: "12px",
+                        fontSize: "var(--pma-text-sm, 12px)",
                         padding: "1px 8px",
                         borderRadius: "4px",
                         cursor: "pointer",
@@ -270,7 +270,7 @@ export function BudgetLowerSections({ ctx }) {
                         border: "1px solid #d8b4fe",
                         color: "#6b21a8",
                         fontWeight: 700,
-                        fontSize: "12px",
+                        fontSize: "var(--pma-text-sm, 12px)",
                         padding: "1px 8px",
                         borderRadius: "4px",
                       }}
@@ -292,7 +292,7 @@ export function BudgetLowerSections({ ctx }) {
                       border: "1px solid #cbd5e1",
                       background: "#ffffff",
                       color: "#164e63",
-                      fontSize: "12px",
+                      fontSize: "var(--pma-text-sm, 12px)",
                       fontWeight: 600,
                       cursor: "pointer",
                     }}
@@ -315,7 +315,7 @@ export function BudgetLowerSections({ ctx }) {
                     padding: "4px 8px",
                     borderRadius: "4px",
                     border: "1px solid #cbd5e1",
-                    fontSize: "12px",
+                    fontSize: "var(--pma-text-sm, 12px)",
                     outline: "none",
                     width: "160px",
                   }}
@@ -332,7 +332,7 @@ export function BudgetLowerSections({ ctx }) {
                 style={{
                   width: "100%",
                   borderCollapse: "collapse",
-                  fontSize: "12px",
+                  fontSize: "var(--pma-text-xs, 12px)",
                   fontFamily: "var(--font-pulse-sans)",
                 }}
               >
@@ -380,7 +380,7 @@ export function BudgetLowerSections({ ctx }) {
                 <tbody>
                   {filteredContractorRows.length === 0 && (
                     <tr>
-                      <td colSpan={isAdmin ? 16 : 15} style={{ padding: "14px 12px", textAlign: "center", color: "#64748b", fontSize: "12.5px" }}>
+                      <td colSpan={isAdmin ? 16 : 15} style={{ padding: "14px 12px", textAlign: "center", color: "#64748b", fontSize: "var(--pma-text-sm, 12.5px)" }}>
                         <span>
                           No contractors listed for {activeFyLabel}.
                           {isAdmin && " Use Add contractor below"}
@@ -398,7 +398,7 @@ export function BudgetLowerSections({ ctx }) {
                                 fontWeight: 700,
                                 textDecoration: "underline",
                                 cursor: "pointer",
-                                fontSize: "12.5px",
+                                fontSize: "var(--pma-text-sm, 12.5px)",
                               }}
                             >
                               copy from {formatCleanFyLabel(fyConfigs[selectedFyIdx - 1]?.label, `FY${selectedFyIdx}`)}
@@ -591,7 +591,7 @@ export function BudgetLowerSections({ ctx }) {
                                   border: "none",
                                   color: "#94a3b8",
                                   cursor: "pointer",
-                                  fontSize: "13px",
+                                  fontSize: "var(--pma-text-base, 13px)",
                                   padding: "3px 6px",
                                   borderRadius: "4px",
                                   fontWeight: 700,
@@ -620,7 +620,7 @@ export function BudgetLowerSections({ ctx }) {
                           <span>{matrix[141][0]?.v || "Making up CoS"}</span>
                           <span
                             style={{
-                              fontSize: "10px",
+                              fontSize: "var(--pma-text-2xs, 10px)",
                               background: "#e9d5ff",
                               color: "#6b21a8",
                               padding: "1px 6px",
@@ -743,7 +743,7 @@ export function BudgetLowerSections({ ctx }) {
                     borderTop: "1px solid #e2e8f0",
                   }}
                 >
-                  <span style={{ fontSize: "12px", fontWeight: 700, color: "#0e7490" }}>
+                  <span style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 700, color: "#0e7490" }}>
                     Add contractor:
                   </span>
                   <input
@@ -756,12 +756,12 @@ export function BudgetLowerSections({ ctx }) {
                       padding: "5px 9px",
                       borderRadius: "5px",
                       border: "1px solid #cbd5e1",
-                      fontSize: "12.5px",
+                      fontSize: "var(--pma-text-sm, 12.5px)",
                       minWidth: "200px",
                       background: "#ffffff",
                     }}
                   />
-                  <label style={{ display: "inline-flex", alignItems: "center", gap: "5px", fontSize: "12px", color: "#475569" }}>
+                  <label style={{ display: "inline-flex", alignItems: "center", gap: "5px", fontSize: "var(--pma-text-sm, 12px)", color: "#475569" }}>
                     <span>Delivery %:</span>
                     <input
                       type="number"
@@ -774,7 +774,7 @@ export function BudgetLowerSections({ ctx }) {
                         padding: "5px 6px",
                         borderRadius: "5px",
                         border: "1px solid #cbd5e1",
-                        fontSize: "12.5px",
+                        fontSize: "var(--pma-text-sm, 12.5px)",
                         textAlign: "right",
                         background: "#ffffff",
                       }}
@@ -789,7 +789,7 @@ export function BudgetLowerSections({ ctx }) {
                       border: "none",
                       background: newContractorName.trim() ? "#0e7490" : "#94a3b8",
                       color: "#ffffff",
-                      fontSize: "12px",
+                      fontSize: "var(--pma-text-sm, 12px)",
                       fontWeight: 600,
                       cursor: newContractorName.trim() && !addingContractor ? "pointer" : "not-allowed",
                       display: "inline-flex",
@@ -830,12 +830,12 @@ export function BudgetLowerSections({ ctx }) {
               }}
             >
               <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
-                <h3 style={{ margin: 0, fontSize: "16px", fontWeight: 700, color: "#1e293b" }}>
+                <h3 style={{ margin: 0, fontSize: "var(--pma-text-lg, 16px)", fontWeight: 700, color: "#1e293b" }}>
                   Other expenses
                 </h3>
                 <span
                   style={{
-                    fontSize: "12px",
+                    fontSize: "var(--pma-text-sm, 12px)",
                     background: "#e0e7ff",
                     color: "#3730a3",
                     padding: "2px 8px",
@@ -863,7 +863,7 @@ export function BudgetLowerSections({ ctx }) {
                         padding: "3px 9px",
                         borderRadius: "4px",
                         border: "none",
-                        fontSize: "11.5px",
+                        fontSize: "var(--pma-text-xs, 11.5px)",
                         fontWeight: expensesFilter === tab.id ? 700 : 500,
                         background: expensesFilter === tab.id ? "#ffffff" : "transparent",
                         color: expensesFilter === tab.id ? "#0047AB" : "#475569",
@@ -894,7 +894,7 @@ export function BudgetLowerSections({ ctx }) {
                           border: "1px solid #cbd5e1",
                           background: "#ffffff",
                           color: expHistory.undoStack.length > 0 ? "#1e293b" : "#94a3b8",
-                          fontSize: "11.5px",
+                          fontSize: "var(--pma-text-xs, 11.5px)",
                           fontWeight: 600,
                           cursor: expHistory.undoStack.length > 0 ? "pointer" : "not-allowed",
                         }}
@@ -916,7 +916,7 @@ export function BudgetLowerSections({ ctx }) {
                           border: "1px solid #cbd5e1",
                           background: "#ffffff",
                           color: expHistory.redoStack.length > 0 ? "#1e293b" : "#94a3b8",
-                          fontSize: "11.5px",
+                          fontSize: "var(--pma-text-xs, 11.5px)",
                           fontWeight: 600,
                           cursor: expHistory.redoStack.length > 0 ? "pointer" : "not-allowed",
                         }}
@@ -937,7 +937,7 @@ export function BudgetLowerSections({ ctx }) {
                         border: "1px solid #93c5fd",
                         background: "#eff6ff",
                         color: "#1d4ed8",
-                        fontSize: "12px",
+                        fontSize: "var(--pma-text-sm, 12px)",
                         fontWeight: 600,
                         cursor: "pointer",
                       }}
@@ -954,7 +954,7 @@ export function BudgetLowerSections({ ctx }) {
                         border: "1px solid #0f766e",
                         background: "#f0fdfa",
                         color: "#115e59",
-                        fontSize: "12px",
+                        fontSize: "var(--pma-text-sm, 12px)",
                         fontWeight: 600,
                         cursor: "pointer",
                       }}
@@ -972,7 +972,7 @@ export function BudgetLowerSections({ ctx }) {
                           border: "1px solid #cbd5e1",
                           background: "#ffffff",
                           color: "#334155",
-                          fontSize: "12px",
+                          fontSize: "var(--pma-text-sm, 12px)",
                           fontWeight: 600,
                           cursor: "pointer",
                         }}
@@ -993,7 +993,7 @@ export function BudgetLowerSections({ ctx }) {
                         border: "1px solid #cbd5e1",
                         background: "#ffffff",
                         color: "#1e293b",
-                        fontSize: "12px",
+                        fontSize: "var(--pma-text-sm, 12px)",
                         fontWeight: 600,
                         cursor: "pointer",
                         alignItems: "center",
@@ -1018,7 +1018,7 @@ export function BudgetLowerSections({ ctx }) {
                     padding: "4px 8px",
                     borderRadius: "4px",
                     border: "1px solid #cbd5e1",
-                    fontSize: "12px",
+                    fontSize: "var(--pma-text-sm, 12px)",
                     outline: "none",
                     width: "150px",
                   }}
@@ -1035,7 +1035,7 @@ export function BudgetLowerSections({ ctx }) {
                   display: "flex",
                   justifyContent: "space-between",
                   alignItems: "center",
-                  fontSize: "12px",
+                  fontSize: "var(--pma-text-sm, 12px)",
                   color: "#1d4ed8",
                 }}
               >
@@ -1132,7 +1132,7 @@ export function BudgetLowerSections({ ctx }) {
                             >
                               <span style={{ display: "inline-flex", alignItems: "center", gap: "2px" }}>
                                 <span>{mLbl}</span>
-                                {isAdmin && <span style={{ fontSize: "8.5px", opacity: 0.75 }}>▾</span>}
+                                {isAdmin && <span style={{ fontSize: "var(--pma-text-2xs, 8.5px)", opacity: 0.75 }}>▾</span>}
                               </span>
                             </th>
                           );
@@ -1166,7 +1166,7 @@ export function BudgetLowerSections({ ctx }) {
                     <tbody>
                       {filteredExpenseRows.length === 0 && (
                         <tr>
-                          <td colSpan={isAdmin ? 17 : 15} style={{ padding: "14px 12px", textAlign: "center", color: "#64748b", fontSize: "12.5px" }}>
+                          <td colSpan={isAdmin ? 17 : 15} style={{ padding: "14px 12px", textAlign: "center", color: "#64748b", fontSize: "var(--pma-text-sm, 12.5px)" }}>
                             <span>
                               No expense categories listed for {activeFyLabel}.
                               {isAdmin && " Use Add expense category below"}
@@ -1184,7 +1184,7 @@ export function BudgetLowerSections({ ctx }) {
                                     fontWeight: 700,
                                     textDecoration: "underline",
                                     cursor: "pointer",
-                                    fontSize: "12.5px",
+                                    fontSize: "var(--pma-text-sm, 12.5px)",
                                   }}
                                 >
                                   copy from {formatCleanFyLabel(fyConfigs[selectedFyIdx - 1]?.label, `FY${selectedFyIdx}`)}
@@ -1503,7 +1503,7 @@ export function BudgetLowerSections({ ctx }) {
                                     border: "none",
                                     color: "#94a3b8",
                                     cursor: "pointer",
-                                    fontSize: "11px",
+                                    fontSize: "var(--pma-text-xs, 11px)",
                                     lineHeight: 1,
                                     padding: "2px 3px",
                                     borderRadius: "4px",
@@ -1543,7 +1543,7 @@ export function BudgetLowerSections({ ctx }) {
                               {isAdmin && <td style={{ padding: "5px 2px" }} />}
                               <td style={{ padding: "6px 8px", fontWeight: 600, fontSize: "var(--exp-font-size, 11.5px)" }}>
                                 Assumed commissions{" "}
-                                <span style={{ fontSize: "10px", fontWeight: 600, background: "#d1fae5", color: "#047857", padding: "1px 5px", borderRadius: "4px" }}>
+                                <span style={{ fontSize: "var(--pma-text-2xs, 10px)", fontWeight: 600, background: "#d1fae5", color: "#047857", padding: "1px 5px", borderRadius: "4px" }}>
                                   Modelled
                                 </span>
                               </td>
@@ -1727,7 +1727,7 @@ export function BudgetLowerSections({ ctx }) {
                       borderTop: "1px solid #e2e8f0",
                     }}
                   >
-                    <span style={{ fontSize: "12px", fontWeight: 700, color: "#334155" }}>
+                    <span style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 700, color: "#334155" }}>
                       Add expense category:
                     </span>
                     <input
@@ -1740,12 +1740,12 @@ export function BudgetLowerSections({ ctx }) {
                         padding: "5px 9px",
                         borderRadius: "5px",
                         border: "1px solid #cbd5e1",
-                        fontSize: "12.5px",
+                        fontSize: "var(--pma-text-sm, 12.5px)",
                         minWidth: "220px",
                         background: "#ffffff",
                       }}
                     />
-                    <label style={{ display: "inline-flex", alignItems: "center", gap: "5px", fontSize: "12px", color: "#475569" }}>
+                    <label style={{ display: "inline-flex", alignItems: "center", gap: "5px", fontSize: "var(--pma-text-sm, 12px)", color: "#475569" }}>
                       <span>Delivery %:</span>
                       <input
                         type="number"
@@ -1758,7 +1758,7 @@ export function BudgetLowerSections({ ctx }) {
                           padding: "5px 6px",
                           borderRadius: "5px",
                           border: "1px solid #cbd5e1",
-                          fontSize: "12.5px",
+                          fontSize: "var(--pma-text-sm, 12.5px)",
                           textAlign: "right",
                           background: "#ffffff",
                         }}
@@ -1773,7 +1773,7 @@ export function BudgetLowerSections({ ctx }) {
                         border: "none",
                         background: newExpCatName.trim() ? "#334155" : "#94a3b8",
                         color: "#ffffff",
-                        fontSize: "12px",
+                        fontSize: "var(--pma-text-sm, 12px)",
                         fontWeight: 600,
                         cursor: newExpCatName.trim() && !addingExpCat ? "pointer" : "not-allowed",
                         display: "inline-flex",
@@ -1829,12 +1829,12 @@ export function BudgetLowerSections({ ctx }) {
               }}
             >
               <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
-                <h3 style={{ margin: 0, fontSize: "16px", fontWeight: 700, color: "#1e293b" }}>
+                <h3 style={{ margin: 0, fontSize: "var(--pma-text-lg, 16px)", fontWeight: 700, color: "#1e293b" }}>
                   Targets
                 </h3>
                 <span
                   style={{
-                    fontSize: "12px",
+                    fontSize: "var(--pma-text-sm, 12px)",
                     background: "#ede9fe",
                     color: "#5b21b6",
                     padding: "2px 8px",
@@ -1844,7 +1844,7 @@ export function BudgetLowerSections({ ctx }) {
                 >
                   {activeFyLabel}
                 </span>
-                <span style={{ fontSize: "12px", color: "#64748b" }}>
+                <span style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748b" }}>
                   Used in management reporting and new business to find
                 </span>
               </div>
@@ -1856,7 +1856,7 @@ export function BudgetLowerSections({ ctx }) {
                       display: "inline-flex",
                       alignItems: "center",
                       gap: "7px",
-                      fontSize: "12.5px",
+                      fontSize: "var(--pma-text-sm, 12.5px)",
                       fontWeight: 600,
                       color: "#1e293b",
                       cursor: savingTargets || !activeFyStartYm ? "not-allowed" : "pointer",
@@ -1879,7 +1879,7 @@ export function BudgetLowerSections({ ctx }) {
                 ) : (
                   <span
                     style={{
-                      fontSize: "12px",
+                      fontSize: "var(--pma-text-sm, 12px)",
                       fontWeight: 600,
                       color: useBudgetTargetsForFy ? "#1d4ed8" : "#475569",
                       background: useBudgetTargetsForFy ? "#eff6ff" : "#f1f5f9",
@@ -1915,7 +1915,7 @@ export function BudgetLowerSections({ ctx }) {
                       border: "1px solid #bfdbfe",
                       background: "#eff6ff",
                       color: "#1d4ed8",
-                      fontSize: "12px",
+                      fontSize: "var(--pma-text-sm, 12px)",
                       fontWeight: 600,
                       cursor: savingTargets || !activeFyStartYm ? "not-allowed" : "pointer",
                     }}
@@ -1926,7 +1926,7 @@ export function BudgetLowerSections({ ctx }) {
                 )}
 
                 {savingTargets && (
-                  <span style={{ display: "inline-flex", alignItems: "center", gap: "5px", fontSize: "12px", color: "#1d4ed8", fontWeight: 600 }}>
+                  <span style={{ display: "inline-flex", alignItems: "center", gap: "5px", fontSize: "var(--pma-text-sm, 12px)", color: "#1d4ed8", fontWeight: 600 }}>
                     <Spinner size={12} color="#1d4ed8" />
                     <span>Saving targets...</span>
                   </span>
@@ -1935,7 +1935,7 @@ export function BudgetLowerSections({ ctx }) {
             </div>
 
             <div style={{ overflowX: "auto", WebkitOverflowScrolling: "touch" }}>
-              <table className="budget-targets-table" style={{ width: "100%", borderCollapse: "collapse", fontSize: "12px" }}>
+              <table className="budget-targets-table" style={{ width: "100%", borderCollapse: "collapse", fontSize: "var(--pma-text-xs, 12px)" }}>
                 <thead>
                   <tr style={{ background: "#f8fafc", borderBottom: "1px solid #e2e8f0" }}>
                     <th style={{ padding: "8px 12px", textAlign: "left", color: "#475569", fontWeight: 700, minWidth: "210px" }}>
@@ -1979,7 +1979,7 @@ export function BudgetLowerSections({ ctx }) {
                         {useBudgetTargetsForFy ? (
                           <span
                             style={{
-                              fontSize: "10.5px",
+                              fontSize: "var(--pma-text-2xs, 10.5px)",
                               fontWeight: 600,
                               background: "#eff6ff",
                               color: "#1d4ed8",
@@ -1993,7 +1993,7 @@ export function BudgetLowerSections({ ctx }) {
                           isAdmin && (
                             <span
                               style={{
-                                fontSize: "10.5px",
+                                fontSize: "var(--pma-text-2xs, 10.5px)",
                                 fontWeight: 600,
                                 background: "#dbeafe",
                                 color: "#1e40af",
@@ -2162,7 +2162,7 @@ export function BudgetLowerSections({ ctx }) {
 
                   {/* Quarterly Target Summary Row */}
                   <tr className="budget-targets-desktop-qtr-row" style={{ background: "#f8fafc", color: "#475569" }}>
-                    <td style={{ padding: "7px 12px", fontWeight: 600, fontSize: "11.5px", textAlign: "left" }}>
+                    <td style={{ padding: "7px 12px", fontWeight: 600, fontSize: "var(--pma-text-xs, 11.5px)", textAlign: "left" }}>
                       Quarterly targets
                     </td>
                     {activeQuarterlyTargets.map((qSum, qIdx) => (
@@ -2174,7 +2174,7 @@ export function BudgetLowerSections({ ctx }) {
                         style={{
                           padding: "7px 10px",
                           textAlign: "right",
-                          fontSize: "11.5px",
+                          fontSize: "var(--pma-text-xs, 11.5px)",
                           fontWeight: 600,
                           borderLeft: "1px solid #e2e8f0",
                           fontVariantNumeric: "tabular-nums",
@@ -2190,7 +2190,7 @@ export function BudgetLowerSections({ ctx }) {
                         padding: "7px 10px",
                         textAlign: "right",
                         fontWeight: 700,
-                        fontSize: "11.5px",
+                        fontSize: "var(--pma-text-xs, 11.5px)",
                         background: "#f1f5f9",
                         borderLeft: "1px solid #cbd5e1",
                         fontVariantNumeric: "tabular-nums",
@@ -2215,7 +2215,7 @@ export function BudgetLowerSections({ ctx }) {
                     display: "flex",
                     justifyContent: "space-between",
                     alignItems: "center",
-                    fontSize: "12px",
+                    fontSize: "var(--pma-text-sm, 12px)",
                   }}
                 >
                   <span style={{ color: "#64748b", fontWeight: 600 }}>Q{qIdx + 1}</span>
@@ -2246,7 +2246,7 @@ export function BudgetLowerSections({ ctx }) {
                     border: "1px solid #93c5fd",
                     background: "#eff6ff",
                     color: "#1d4ed8",
-                    fontSize: "13px",
+                    fontSize: "var(--pma-text-base, 13px)",
                     fontWeight: 600,
                     cursor: "pointer",
                   }}
@@ -2266,7 +2266,7 @@ export function BudgetLowerSections({ ctx }) {
                     border: "1px solid #0f766e",
                     background: "#f0fdfa",
                     color: "#115e59",
-                    fontSize: "13px",
+                    fontSize: "var(--pma-text-base, 13px)",
                     fontWeight: 600,
                     cursor: "pointer",
                   }}
@@ -2287,7 +2287,7 @@ export function BudgetLowerSections({ ctx }) {
                       border: "1px solid #cbd5e1",
                       background: "#ffffff",
                       color: "#334155",
-                      fontSize: "13px",
+                      fontSize: "var(--pma-text-base, 13px)",
                       fontWeight: 600,
                       cursor: "pointer",
                     }}
@@ -2311,7 +2311,7 @@ export function BudgetLowerSections({ ctx }) {
                       border: "1px solid #cbd5e1",
                       background: "#ffffff",
                       color: expHistory.undoStack.length > 0 ? "#1e293b" : "#94a3b8",
-                      fontSize: "12.5px",
+                      fontSize: "var(--pma-text-sm, 12.5px)",
                       fontWeight: 600,
                       cursor: expHistory.undoStack.length > 0 ? "pointer" : "not-allowed",
                     }}
@@ -2331,7 +2331,7 @@ export function BudgetLowerSections({ ctx }) {
                       border: "1px solid #cbd5e1",
                       background: "#ffffff",
                       color: expHistory.redoStack.length > 0 ? "#1e293b" : "#94a3b8",
-                      fontSize: "12.5px",
+                      fontSize: "var(--pma-text-sm, 12.5px)",
                       fontWeight: 600,
                       cursor: expHistory.redoStack.length > 0 ? "pointer" : "not-allowed",
                     }}
@@ -2652,7 +2652,7 @@ export function BudgetModalsAndMenus({ ctx }) {
                 alignItems: "center",
               }}
             >
-              <h3 style={{ margin: 0, fontSize: "16px", fontWeight: 700 }}>
+              <h3 style={{ margin: 0, fontSize: "var(--pma-text-lg, 16px)", fontWeight: 700 }}>
                 Spread {spreadModal.label?.toLowerCase()}
               </h3>
               <button
@@ -2673,7 +2673,7 @@ export function BudgetModalsAndMenus({ ctx }) {
                   background: "none",
                   border: "none",
                   color: "#ffffff",
-                  fontSize: "18px",
+                  fontSize: "var(--pma-text-xl, 18px)",
                   cursor: "pointer",
                 }}
               >
@@ -2718,7 +2718,7 @@ export function BudgetModalsAndMenus({ ctx }) {
                         padding: "5px 12px",
                         borderRadius: "4px",
                         border: "none",
-                        fontSize: "12.5px",
+                        fontSize: "var(--pma-text-sm, 12.5px)",
                         fontWeight: spreadModal.spreadType === opt.id ? 700 : 500,
                         background: spreadModal.spreadType === opt.id ? "#ffffff" : "transparent",
                         color: spreadModal.spreadType === opt.id ? "#0047AB" : "#475569",
@@ -2731,7 +2731,7 @@ export function BudgetModalsAndMenus({ ctx }) {
                 </div>
               )}
 
-              <p style={{ margin: "0 0 14px 0", fontSize: "13px", color: "#475569" }}>
+              <p style={{ margin: "0 0 14px 0", fontSize: "var(--pma-text-base, 13px)", color: "#475569" }}>
                 {spreadModal.spreadType === "stepped" ? (
                   <>
                     Enter the full-year target and starting month for <strong>{activeFyLabel}</strong>. Monthly amounts will step steadily from month 1 to reach the annual total.
@@ -2746,7 +2746,7 @@ export function BudgetModalsAndMenus({ ctx }) {
               <label
                 style={{
                   display: "block",
-                  fontSize: "13px",
+                  fontSize: "var(--pma-text-base, 13px)",
                   fontWeight: 600,
                   color: "#1e293b",
                   marginBottom: "6px",
@@ -2780,7 +2780,7 @@ export function BudgetModalsAndMenus({ ctx }) {
                   <label
                     style={{
                       display: "block",
-                      fontSize: "13px",
+                      fontSize: "var(--pma-text-base, 13px)",
                       fontWeight: 600,
                       color: "#1e293b",
                       marginBottom: "6px",
@@ -2811,7 +2811,7 @@ export function BudgetModalsAndMenus({ ctx }) {
                   {/* Previous-FY Suggestions */}
                   {prevFySpreadSuggestions.length > 0 ? (
                     <div style={{ marginBottom: "14px" }}>
-                      <div style={{ fontSize: "11.5px", fontWeight: 600, color: "#475569", marginBottom: "6px" }}>
+                      <div style={{ fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: 600, color: "#475569", marginBottom: "6px" }}>
                         Suggestions from previous financial year
                       </div>
                       <div style={{ display: "flex", flexWrap: "wrap", gap: "6px" }}>
@@ -2834,7 +2834,7 @@ export function BudgetModalsAndMenus({ ctx }) {
                                 border: isChosen ? "1.5px solid #0047AB" : "1px solid #cbd5e1",
                                 background: isChosen ? "#eff6ff" : "#f8fafc",
                                 color: "#1e293b",
-                                fontSize: "11.5px",
+                                fontSize: "var(--pma-text-xs, 11.5px)",
                                 cursor: "pointer",
                                 textAlign: "left",
                               }}
@@ -2842,14 +2842,14 @@ export function BudgetModalsAndMenus({ ctx }) {
                               <span style={{ fontWeight: 700, color: isChosen ? "#0047AB" : "#334155" }}>
                                 {s.label}: {formatMoney(s.amount)}
                               </span>
-                              <span style={{ fontSize: "10.5px", color: "#64748b" }}>{s.detail}</span>
+                              <span style={{ fontSize: "var(--pma-text-2xs, 10.5px)", color: "#64748b" }}>{s.detail}</span>
                             </button>
                           );
                         })}
                       </div>
                     </div>
                   ) : (
-                    <div style={{ fontSize: "11.5px", color: "#64748b", marginBottom: "12px" }}>
+                    <div style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#64748b", marginBottom: "12px" }}>
                       No previous financial year figures available for automatic suggestions.
                     </div>
                   )}
@@ -2862,7 +2862,7 @@ export function BudgetModalsAndMenus({ ctx }) {
                         background: "#fef2f2",
                         border: "1px solid #fecaca",
                         color: "#b91c1c",
-                        fontSize: "12px",
+                        fontSize: "var(--pma-text-sm, 12px)",
                         marginBottom: "14px",
                       }}
                     >
@@ -2880,7 +2880,7 @@ export function BudgetModalsAndMenus({ ctx }) {
                         marginBottom: "18px",
                       }}
                     >
-                      <div style={{ display: "flex", justifyContent: "space-between", flexWrap: "wrap", gap: "6px", fontSize: "12px", color: "#334155", marginBottom: "8px" }}>
+                      <div style={{ display: "flex", justifyContent: "space-between", flexWrap: "wrap", gap: "6px", fontSize: "var(--pma-text-sm, 12px)", color: "#334155", marginBottom: "8px" }}>
                         <span>
                           <strong>{formatMoney(steppedSpreadPreview.firstMonth)}</strong> →{" "}
                           <strong>{formatMoney(steppedSpreadPreview.lastMonth)}</strong>
@@ -2902,7 +2902,7 @@ export function BudgetModalsAndMenus({ ctx }) {
                               background: "#ffffff",
                               border: "1px solid #e2e8f0",
                               borderRadius: "4px",
-                              fontSize: "11.5px",
+                              fontSize: "var(--pma-text-xs, 11.5px)",
                               display: "flex",
                               justifyContent: "space-between",
                               gap: "4px",
@@ -2929,12 +2929,12 @@ export function BudgetModalsAndMenus({ ctx }) {
                     marginBottom: "20px",
                   }}
                 >
-                  <div style={{ fontSize: "12px", color: "#64748b", marginBottom: "4px" }}>
+                  <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748b", marginBottom: "4px" }}>
                     Calculated monthly amount:
                   </div>
-                  <div style={{ fontSize: "18px", fontWeight: 700, color: "#0047AB" }}>
+                  <div style={{ fontSize: "var(--pma-text-xl, 18px)", fontWeight: 700, color: "#0047AB" }}>
                     {formatMoney(Math.round(parseNum(spreadModal.annualTotal) / 12))}
-                    <span style={{ fontSize: "12px", fontWeight: 500, color: "#64748b", marginLeft: "6px" }}>
+                    <span style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 500, color: "#64748b", marginLeft: "6px" }}>
                       / month (12 months)
                     </span>
                   </div>
@@ -2969,7 +2969,7 @@ export function BudgetModalsAndMenus({ ctx }) {
                         border: "1px solid #cbd5e1",
                         background: "#ffffff",
                         color: "#475569",
-                        fontSize: "13px",
+                        fontSize: "var(--pma-text-base, 13px)",
                         fontWeight: 600,
                         cursor: "pointer",
                       }}
@@ -2996,7 +2996,7 @@ export function BudgetModalsAndMenus({ ctx }) {
                         border: "none",
                         background: applyDisabled ? "#94a3b8" : "#0047AB",
                         color: "#ffffff",
-                        fontSize: "13px",
+                        fontSize: "var(--pma-text-base, 13px)",
                         fontWeight: 700,
                         cursor: savingSpread ? "wait" : applyDisabled ? "not-allowed" : "pointer",
                         display: "inline-flex",
@@ -3059,10 +3059,10 @@ export function BudgetModalsAndMenus({ ctx }) {
             zIndex: 9998,
             minWidth: "220px",
             padding: "5px 0",
-            fontSize: "12.5px",
+            fontSize: "var(--pma-text-sm, 12.5px)",
           }}
         >
-          <div style={{ padding: "5px 12px", fontSize: "11px", fontWeight: 700, color: "#64748b", borderBottom: "1px solid #f1f5f9" }}>
+          <div style={{ padding: "5px 12px", fontSize: "var(--pma-text-xs, 11px)", fontWeight: 700, color: "#64748b", borderBottom: "1px solid #f1f5f9" }}>
             {expColMenu.label} ({activeFyLabel})
           </div>
           <button
@@ -3211,10 +3211,10 @@ export function BudgetModalsAndMenus({ ctx }) {
             zIndex: 9998,
             minWidth: "220px",
             padding: "5px 0",
-            fontSize: "12.5px",
+            fontSize: "var(--pma-text-sm, 12.5px)",
           }}
         >
-          <div style={{ padding: "5px 12px", fontSize: "11px", fontWeight: 700, color: "#64748b", borderBottom: "1px solid #f1f5f9" }}>
+          <div style={{ padding: "5px 12px", fontSize: "var(--pma-text-xs, 11px)", fontWeight: 700, color: "#64748b", borderBottom: "1px solid #f1f5f9" }}>
             {expCellCtxMenu.name} · {monthHeaders[expCellCtxMenu.mIdx] || `M${expCellCtxMenu.mIdx + 1}`}
           </div>
           <button
@@ -3472,19 +3472,19 @@ export function BudgetModalsAndMenus({ ctx }) {
                 }}
               >
                 <div style={{ padding: "14px 20px", background: "#065f46", color: "#ffffff", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                  <h3 style={{ margin: 0, fontSize: "15.5px", fontWeight: 700 }}>
+                  <h3 style={{ margin: 0, fontSize: "var(--pma-text-lg, 15.5px)", fontWeight: 700 }}>
                     Unlock {activeFyLabel} budget
                   </h3>
                   <button
                     type="button"
                     disabled={lockActionBusy}
                     onClick={() => setUnlockModalOpen(false)}
-                    style={{ background: "none", border: "none", color: "#ffffff", fontSize: "18px", cursor: "pointer" }}
+                    style={{ background: "none", border: "none", color: "#ffffff", fontSize: "var(--pma-text-xl, 18px)", cursor: "pointer" }}
                   >
                     ✕
                   </button>
                 </div>
-                <div style={{ padding: "18px 20px", fontSize: "13px", color: "#334155", lineHeight: 1.5, display: "flex", flexDirection: "column", gap: "12px" }}>
+                <div style={{ padding: "18px 20px", fontSize: "var(--pma-text-base, 13px)", color: "#334155", lineHeight: 1.5, display: "flex", flexDirection: "column", gap: "12px" }}>
                   <p style={{ margin: 0 }}>
                     Choose how you would like to unlock the approved budget for <strong>{activeFyLabel}</strong>:
                   </p>
@@ -3504,10 +3504,10 @@ export function BudgetModalsAndMenus({ ctx }) {
                       gap: "4px",
                     }}
                   >
-                    <span style={{ fontWeight: 700, color: "#0f172a", fontSize: "13.5px" }}>
+                    <span style={{ fontWeight: 700, color: "#0f172a", fontSize: "var(--pma-text-base, 13.5px)" }}>
                       Unlock and keep current figures
                     </span>
-                    <span style={{ fontSize: "12px", color: "#475569" }}>
+                    <span style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#475569" }}>
                       Keeps all current salary, bonus, dividend, and expense values intact so you can make targeted edits.
                     </span>
                   </button>
@@ -3528,15 +3528,15 @@ export function BudgetModalsAndMenus({ ctx }) {
                         gap: "4px",
                       }}
                     >
-                      <span style={{ fontWeight: 700, color: "#0f766e", fontSize: "13.5px" }}>
+                      <span style={{ fontWeight: 700, color: "#0f766e", fontSize: "var(--pma-text-base, 13.5px)" }}>
                         Unlock and update salaries from live
                       </span>
-                      <span style={{ fontSize: "12px", color: "#115e59" }}>
+                      <span style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#115e59" }}>
                         Unlocks this financial year and refreshes employees, dividends, salary increases, bonuses, and temporary adjustments from Live Salaries.
                       </span>
                     </button>
                   )}
-                  <p style={{ margin: 0, fontSize: "11.5px", color: "#64748b" }}>
+                  <p style={{ margin: 0, fontSize: "var(--pma-text-xs, 11.5px)", color: "#64748b" }}>
                     The last locked snapshot will remain saved so you can revert back if needed.
                   </p>
                 </div>
@@ -3551,7 +3551,7 @@ export function BudgetModalsAndMenus({ ctx }) {
                       border: "1px solid #cbd5e1",
                       background: "#ffffff",
                       color: "#334155",
-                      fontSize: "13px",
+                      fontSize: "var(--pma-text-base, 13px)",
                       fontWeight: 600,
                       cursor: "pointer",
                     }}
@@ -3597,19 +3597,19 @@ export function BudgetModalsAndMenus({ ctx }) {
                 }}
               >
                 <div style={{ padding: "14px 20px", background: "#991b1b", color: "#ffffff", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                  <h3 style={{ margin: 0, fontSize: "15.5px", fontWeight: 700 }}>
+                  <h3 style={{ margin: 0, fontSize: "var(--pma-text-lg, 15.5px)", fontWeight: 700 }}>
                     Remove employee from budget
                   </h3>
                   <button
                     type="button"
                     disabled={deletingEmp}
                     onClick={() => setDeleteEmpPrompt(null)}
-                    style={{ background: "none", border: "none", color: "#ffffff", fontSize: "18px", cursor: "pointer" }}
+                    style={{ background: "none", border: "none", color: "#ffffff", fontSize: "var(--pma-text-xl, 18px)", cursor: "pointer" }}
                   >
                     ✕
                   </button>
                 </div>
-                <div style={{ padding: "18px 20px", fontSize: "13px", color: "#334155", lineHeight: 1.5 }}>
+                <div style={{ padding: "18px 20px", fontSize: "var(--pma-text-base, 13px)", color: "#334155", lineHeight: 1.5 }}>
                   Are you sure you want to remove <strong>{deleteEmpPrompt.name}</strong> from the budget? This will recalculate staff costs, profit, and any linked salary increase rules.
                 </div>
                 <div style={{ padding: "12px 20px", borderTop: "1px solid #e2e8f0", background: "#f8fafc", display: "flex", justifyContent: "flex-end", gap: "10px" }}>
@@ -3623,7 +3623,7 @@ export function BudgetModalsAndMenus({ ctx }) {
                       border: "1px solid #cbd5e1",
                       background: "#ffffff",
                       color: "#334155",
-                      fontSize: "13px",
+                      fontSize: "var(--pma-text-base, 13px)",
                       fontWeight: 600,
                       cursor: "pointer",
                     }}
@@ -3640,7 +3640,7 @@ export function BudgetModalsAndMenus({ ctx }) {
                       border: "none",
                       background: "#dc2626",
                       color: "#ffffff",
-                      fontSize: "13px",
+                      fontSize: "var(--pma-text-base, 13px)",
                       fontWeight: 600,
                       cursor: deletingEmp ? "wait" : "pointer",
                       display: "inline-flex",
@@ -3770,19 +3770,19 @@ export function BudgetModalsAndMenus({ ctx }) {
             }}
           >
             <div style={{ padding: "14px 20px", background: "#991b1b", color: "#ffffff", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-              <h3 style={{ margin: 0, fontSize: "15.5px", fontWeight: 700 }}>
+              <h3 style={{ margin: 0, fontSize: "var(--pma-text-lg, 15.5px)", fontWeight: 700 }}>
                 {deleteBudgetRowPrompt.kind === "contractor" ? "Delete contractor from budget" : "Delete expense category from budget"}
               </h3>
               <button
                 type="button"
                 disabled={deletingBudgetRow}
                 onClick={() => setDeleteBudgetRowPrompt(null)}
-                style={{ background: "none", border: "none", color: "#ffffff", fontSize: "18px", cursor: "pointer" }}
+                style={{ background: "none", border: "none", color: "#ffffff", fontSize: "var(--pma-text-xl, 18px)", cursor: "pointer" }}
               >
                 ✕
               </button>
             </div>
-            <div style={{ padding: "18px 20px", fontSize: "13px", color: "#334155", lineHeight: 1.5 }}>
+            <div style={{ padding: "18px 20px", fontSize: "var(--pma-text-base, 13px)", color: "#334155", lineHeight: 1.5 }}>
               Are you sure you want to remove <strong>{deleteBudgetRowPrompt.name}</strong>
               {deleteBudgetRowPrompt.otherFyActive
                 ? `? This ${deleteBudgetRowPrompt.kind} also has values in other financial years.`
@@ -3799,7 +3799,7 @@ export function BudgetModalsAndMenus({ ctx }) {
                   border: "1px solid #cbd5e1",
                   background: "#ffffff",
                   color: "#334155",
-                  fontSize: "12.5px",
+                  fontSize: "var(--pma-text-sm, 12.5px)",
                   fontWeight: 600,
                   cursor: "pointer",
                 }}
@@ -3817,7 +3817,7 @@ export function BudgetModalsAndMenus({ ctx }) {
                     border: "1px solid #d97706",
                     background: "#fffbeb",
                     color: "#92400e",
-                    fontSize: "12.5px",
+                    fontSize: "var(--pma-text-sm, 12.5px)",
                     fontWeight: 600,
                     cursor: deletingBudgetRow ? "wait" : "pointer",
                   }}
@@ -3835,7 +3835,7 @@ export function BudgetModalsAndMenus({ ctx }) {
                   border: "none",
                   background: "#dc2626",
                   color: "#ffffff",
-                  fontSize: "12.5px",
+                  fontSize: "var(--pma-text-sm, 12.5px)",
                   fontWeight: 600,
                   cursor: deletingBudgetRow ? "wait" : "pointer",
                   display: "inline-flex",

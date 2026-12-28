@@ -260,7 +260,7 @@ export function BudgetOverviewAndHeaderSection({ ctx }) {
                       borderRadius: "4px",
                       border: "none",
                       background: "transparent",
-                      fontSize: "12.5px",
+                      fontSize: "var(--pma-text-sm, 12.5px)",
                       fontWeight: 700,
                       color: "#0047AB",
                       cursor: "pointer",
@@ -274,7 +274,7 @@ export function BudgetOverviewAndHeaderSection({ ctx }) {
                     ))}
                   </select>
                 ) : (
-                  <span style={{ fontSize: "12px", fontWeight: 700, color: "#0047AB", padding: "0 6px", whiteSpace: "nowrap" }}>
+                  <span style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 700, color: "#0047AB", padding: "0 6px", whiteSpace: "nowrap" }}>
                     {effectiveFyLabel}
                   </span>
                 )}
@@ -302,7 +302,7 @@ export function BudgetOverviewAndHeaderSection({ ctx }) {
                     background: "#ecfdf5",
                     border: "1px solid #a7f3d0",
                     color: "#065f46",
-                    fontSize: "11.5px",
+                    fontSize: "var(--pma-text-xs, 11.5px)",
                     fontWeight: 600,
                   }}
                 >
@@ -315,7 +315,7 @@ export function BudgetOverviewAndHeaderSection({ ctx }) {
                   <span
                     className="pma-desktop-only-header-btn"
                     style={{
-                      fontSize: "12px",
+                      fontSize: "var(--pma-text-sm, 12px)",
                       background: "#eff6ff",
                       color: "#1d4ed8",
                       padding: "3px 9px",
@@ -338,7 +338,7 @@ export function BudgetOverviewAndHeaderSection({ ctx }) {
                         background: "#d1fae5",
                         border: "1px solid #6ee7b7",
                         color: "#065f46",
-                        fontSize: "11.5px",
+                        fontSize: "var(--pma-text-xs, 11.5px)",
                         fontWeight: 700,
                         display: "inline-flex",
                         alignItems: "center",
@@ -369,7 +369,7 @@ export function BudgetOverviewAndHeaderSection({ ctx }) {
                     border: "1px solid #cbd5e1",
                     background: "#ffffff",
                     color: "#0f172a",
-                    fontSize: "12.5px",
+                    fontSize: "var(--pma-text-sm, 12.5px)",
                     fontWeight: 600,
                     cursor: "pointer",
                   }}
@@ -411,7 +411,7 @@ export function BudgetOverviewAndHeaderSection({ ctx }) {
                   borderRadius: "6px",
                   cursor: "pointer",
                   padding: "6px 12px",
-                  fontSize: "16px",
+                  fontSize: "var(--pma-text-lg, 16px)",
                   color: "#475569",
                   lineHeight: 1,
                   display: "inline-flex",
@@ -429,7 +429,7 @@ export function BudgetOverviewAndHeaderSection({ ctx }) {
               <h1
                 style={{
                   margin: 0,
-                  fontSize: "20px",
+                  fontSize: "var(--pma-text-title, 20px)",
                   fontWeight: 700,
                   color: "#1e293b",
                   display: "flex",
@@ -443,7 +443,7 @@ export function BudgetOverviewAndHeaderSection({ ctx }) {
                   <>
                     <span
                       style={{
-                        fontSize: "12px",
+                        fontSize: "var(--pma-text-sm, 12px)",
                         fontWeight: 700,
                         color: "#0047AB",
                         background: "rgba(0, 71, 171, 0.08)",
@@ -456,7 +456,7 @@ export function BudgetOverviewAndHeaderSection({ ctx }) {
                     <span
                       className="pma-desktop-only-header-btn"
                       style={{
-                        fontSize: "12px",
+                        fontSize: "var(--pma-text-sm, 12px)",
                         background: "#eff6ff",
                         color: "#1d4ed8",
                         padding: "2px 8px",
@@ -488,7 +488,7 @@ export function BudgetOverviewAndHeaderSection({ ctx }) {
                 )}
               </h1>
               {selectedClient && (
-                <div style={{ margin: "3px 0 0", fontSize: "14px", fontWeight: 600, color: "#0047AB" }}>
+                <div style={{ margin: "3px 0 0", fontSize: "var(--pma-text-md, 14px)", fontWeight: 600, color: "#0047AB" }}>
                   {selectedClient.clientName}
                 </div>
               )}
@@ -519,7 +519,7 @@ export function BudgetOverviewAndHeaderSection({ ctx }) {
                       borderRadius: "4px",
                       border: "none",
                       background: "transparent",
-                      fontSize: "12.5px",
+                      fontSize: "var(--pma-text-sm, 12.5px)",
                       fontWeight: 700,
                       color: "#0047AB",
                       cursor: "pointer",
@@ -559,7 +559,7 @@ export function BudgetOverviewAndHeaderSection({ ctx }) {
                       background: "#d1fae5",
                       border: "1px solid #6ee7b7",
                       color: "#065f46",
-                      fontSize: "12px",
+                      fontSize: "var(--pma-text-sm, 12px)",
                       fontWeight: 700,
                       display: "inline-flex",
                       alignItems: "center",
@@ -584,7 +584,7 @@ export function BudgetOverviewAndHeaderSection({ ctx }) {
                     border: "1px solid #cbd5e1",
                     background: "#ffffff",
                     color: "#0f172a",
-                    fontSize: "12.5px",
+                    fontSize: "var(--pma-text-sm, 12.5px)",
                     fontWeight: 600,
                     cursor: "pointer",
                   }}
@@ -692,7 +692,7 @@ export function BudgetOverviewAndHeaderSection({ ctx }) {
             color: "#b91c1c",
             padding: "10px 14px",
             borderRadius: "6px",
-            fontSize: "13px",
+            fontSize: "var(--pma-text-base, 13px)",
             marginBottom: "16px",
             display: "flex",
             justifyContent: "space-between",
@@ -712,7 +712,7 @@ export function BudgetOverviewAndHeaderSection({ ctx }) {
             type="button"
             onClick={() => setError(null)}
             aria-label="Dismiss error"
-            style={{ background: "none", border: "none", color: "#b91c1c", cursor: "pointer", fontSize: "14px" }}
+            style={{ background: "none", border: "none", color: "#b91c1c", cursor: "pointer", fontSize: "var(--pma-text-md, 14px)" }}
           >
             ×
           </button>
@@ -736,7 +736,7 @@ export function BudgetOverviewAndHeaderSection({ ctx }) {
             background: "#ecfdf5",
             border: "1px solid #a7f3d0",
             color: "#065f46",
-            fontSize: "12.5px",
+            fontSize: "var(--pma-text-sm, 12.5px)",
             fontWeight: 500,
             display: "flex",
             alignItems: "center",
@@ -758,7 +758,7 @@ export function BudgetOverviewAndHeaderSection({ ctx }) {
               border: "1px solid #6ee7b7",
               background: "#ffffff",
               color: "#065f46",
-              fontSize: "12px",
+              fontSize: "var(--pma-text-sm, 12px)",
               fontWeight: 600,
               cursor: "pointer",
             }}
@@ -796,10 +796,10 @@ export function BudgetOverviewAndHeaderSection({ ctx }) {
                 }}
               >
                 <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-                  <span style={{ fontSize: "13px", fontWeight: 700, color: "#1e293b" }}>
+                  <span style={{ fontSize: "var(--pma-text-base, 13px)", fontWeight: 700, color: "#1e293b" }}>
                     Full-year budget overview
                   </span>
-                  <span className="budget-overview-edit-hint" style={{ fontSize: "12px", color: "#64748b" }}>
+                  <span className="budget-overview-edit-hint" style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748b" }}>
                     · Showing {effectiveFyLabel} (months sync with all sections below)
                   </span>
                   {budgetData?.profitShareNone === false && Number(budgetData?.profitSharePct) > 0 && canViewSalaries && computedModel && (
@@ -810,7 +810,7 @@ export function BudgetOverviewAndHeaderSection({ ctx }) {
                         color: "#7e22ce",
                         padding: "2px 8px",
                         borderRadius: "12px",
-                        fontSize: "11.5px",
+                        fontSize: "var(--pma-text-xs, 11.5px)",
                         fontWeight: 600,
                       }}
                     >
@@ -818,7 +818,7 @@ export function BudgetOverviewAndHeaderSection({ ctx }) {
                     </span>
                   )}
                 </div>
-                <div className="budget-overview-edit-hint" style={{ display: "flex", alignItems: "center", gap: "10px", fontSize: "12px", color: "#475569" }}>
+                <div className="budget-overview-edit-hint" style={{ display: "flex", alignItems: "center", gap: "10px", fontSize: "var(--pma-text-sm, 12px)", color: "#475569" }}>
                   <span
                     style={{
                       background: "#eff6ff",
@@ -857,7 +857,7 @@ export function BudgetOverviewAndHeaderSection({ ctx }) {
                   tableLayout: "fixed",
                   borderCollapse: "separate",
                   borderSpacing: 0,
-                  fontSize: "11.5px",
+                  fontSize: "var(--pma-text-xs, 11.5px)",
                   fontFamily: "var(--font-pulse-sans)",
                 }}
               >
@@ -874,7 +874,7 @@ export function BudgetOverviewAndHeaderSection({ ctx }) {
                         left: 0,
                         background: "#0047AB",
                         zIndex: 3,
-                        fontSize: "12px",
+                        fontSize: "var(--pma-text-xs, 12px)",
                       }}
                     />
                     {effectiveMonthHeaders.map((mLabel, idx) => (
@@ -885,7 +885,7 @@ export function BudgetOverviewAndHeaderSection({ ctx }) {
                           padding: "6px 4px",
                           textAlign: "right",
                           fontWeight: 700,
-                          fontSize: "11.5px",
+                          fontSize: "var(--pma-text-xs, 11.5px)",
                           width: canManageBudget ? "6.0%" : "6.1%",
                           background: "#0047AB",
                         }}
@@ -899,7 +899,7 @@ export function BudgetOverviewAndHeaderSection({ ctx }) {
                         padding: "6px 10px",
                         textAlign: "right",
                         fontWeight: 800,
-                        fontSize: "12px",
+                        fontSize: "var(--pma-text-xs, 12px)",
                         width: canManageBudget ? "8.0%" : "7.8%",
                         background: "#0047AB",
                         borderLeft: "1px solid #cbd5e1",
@@ -948,7 +948,7 @@ export function BudgetOverviewAndHeaderSection({ ctx }) {
                               padding: "5px 10px",
                               textAlign: "left",
                               fontWeight: 700,
-                              fontSize: "11px",
+                              fontSize: "var(--pma-text-xs, 11px)",
                               textTransform: "uppercase",
                               letterSpacing: "0.6px",
                               color: "#0047AB",
@@ -1052,7 +1052,7 @@ export function BudgetOverviewAndHeaderSection({ ctx }) {
                                   <span
                                     className="budget-editable-pill"
                                     style={{
-                                      fontSize: "10px",
+                                      fontSize: "var(--pma-text-2xs, 10px)",
                                       fontWeight: 700,
                                       background: "#dbeafe",
                                       color: "#1e40af",
@@ -1081,7 +1081,7 @@ export function BudgetOverviewAndHeaderSection({ ctx }) {
                                       });
                                     }}
                                     style={{
-                                      fontSize: "11px",
+                                      fontSize: "var(--pma-text-xs, 11px)",
                                       fontWeight: 600,
                                       color: "#1d4ed8",
                                       background: "#eff6ff",
@@ -1147,7 +1147,7 @@ export function BudgetOverviewAndHeaderSection({ ctx }) {
                                     padding: "4.5px 4px",
                                     textAlign: "right",
                                     color: "#ffffff",
-                                    fontSize: "13px",
+                                    fontSize: "var(--pma-text-sm, 13px)",
                                     fontWeight: 700,
                                     whiteSpace: "nowrap",
                                     fontVariantNumeric: "tabular-nums",
@@ -1173,7 +1173,7 @@ export function BudgetOverviewAndHeaderSection({ ctx }) {
                                       background: "#ffffff",
                                       textAlign: "right",
                                       color: "#94a3b8",
-                                      fontSize: "11px",
+                                      fontSize: "var(--pma-text-xs, 11px)",
                                       height: "21px",
                                     }}
                                   >
@@ -1221,7 +1221,7 @@ export function BudgetOverviewAndHeaderSection({ ctx }) {
                                       color: "#0047AB",
                                       border: threshBg ? "1.5px solid #ffffff" : "none",
                                       fontStyle: "italic",
-                                      fontSize: "11px",
+                                      fontSize: "var(--pma-text-xs, 11px)",
                                       fontWeight: 700,
                                       fontVariantNumeric: "tabular-nums",
                                       boxSizing: "border-box",
@@ -1322,7 +1322,7 @@ export function BudgetOverviewAndHeaderSection({ ctx }) {
                                   padding: "4.5px 4px",
                                   textAlign: "right",
                                   color: rowColor,
-                                  fontSize: "11.5px",
+                                  fontSize: "var(--pma-text-xs, 11.5px)",
                                   cursor: isClickable || canCompare ? "pointer" : "default",
                                   textDecoration: isClickable && !isCompareActive ? "underline dashed #94a3b8 1px" : "none",
                                   textUnderlineOffset: "2px",
@@ -1379,7 +1379,7 @@ export function BudgetOverviewAndHeaderSection({ ctx }) {
                                       borderLeft: "1px solid #cbd5e1",
                                       textAlign: "right",
                                       color: "#94a3b8",
-                                      fontSize: "11px",
+                                      fontSize: "var(--pma-text-xs, 11px)",
                                       height: "21px",
                                     }}
                                   >
@@ -1427,7 +1427,7 @@ export function BudgetOverviewAndHeaderSection({ ctx }) {
                                       color: "#0047AB",
                                       border: threshBg ? `1.5px solid ${totalColBg}` : "none",
                                       fontStyle: "italic",
-                                      fontSize: "11px",
+                                      fontSize: "var(--pma-text-xs, 11px)",
                                       fontWeight: 700,
                                       fontVariantNumeric: "tabular-nums",
                                       boxSizing: "border-box",

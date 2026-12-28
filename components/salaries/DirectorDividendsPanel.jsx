@@ -9,7 +9,7 @@ const inputStyle = {
   padding: "6px 8px",
   borderRadius: "6px",
   border: "1px solid #cbd5e1",
-  fontSize: "12.5px",
+  fontSize: "var(--pma-text-sm, 12.5px)",
   background: "#ffffff",
   color: "#0f172a",
   fontFamily: "inherit",
@@ -17,7 +17,7 @@ const inputStyle = {
 
 const labelStyle = {
   display: "block",
-  fontSize: "11.5px",
+  fontSize: "var(--pma-text-xs, 11.5px)",
   fontWeight: 600,
   color: "#475569",
   marginBottom: "3px",
@@ -316,7 +316,7 @@ export default function DirectorDividendsPanel({
         }}
       >
         <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-          <span style={{ fontSize: "14px", fontWeight: 700, color: "#0047AB" }}>
+          <span style={{ fontSize: "var(--pma-text-md, 14px)", fontWeight: 700, color: "#0047AB" }}>
             Director dividends
           </span>
           <div style={{ display: "inline-flex", borderRadius: "6px", border: "1px solid #cbd5e1", overflow: "hidden" }}>
@@ -325,7 +325,7 @@ export default function DirectorDividendsPanel({
               onClick={() => setViewMode("schedules")}
               style={{
                 padding: "4px 10px",
-                fontSize: "12px",
+                fontSize: "var(--pma-text-sm, 12px)",
                 fontWeight: 600,
                 border: "none",
                 cursor: "pointer",
@@ -340,7 +340,7 @@ export default function DirectorDividendsPanel({
               onClick={() => setViewMode("grid")}
               style={{
                 padding: "4px 10px",
-                fontSize: "12px",
+                fontSize: "var(--pma-text-sm, 12px)",
                 fontWeight: 600,
                 border: "none",
                 cursor: "pointer",
@@ -364,7 +364,7 @@ export default function DirectorDividendsPanel({
                     onClick={() => onSelectYear(yrNum)}
                     style={{
                       padding: "4px 8px",
-                      fontSize: "11.5px",
+                      fontSize: "var(--pma-text-xs, 11.5px)",
                       fontWeight: 600,
                       borderRadius: "5px",
                       border: "1px solid #cbd5e1",
@@ -389,7 +389,7 @@ export default function DirectorDividendsPanel({
                 border: "none",
                 background: "#0047AB",
                 color: "#ffffff",
-                fontSize: "12px",
+                fontSize: "var(--pma-text-sm, 12px)",
                 fontWeight: 600,
                 cursor: "pointer",
               }}
@@ -411,16 +411,16 @@ export default function DirectorDividendsPanel({
           }}
         >
           {error && (
-            <div style={{ marginBottom: "10px", padding: "8px 10px", background: "#fef2f2", border: "1px solid #fecaca", color: "#b91c1c", borderRadius: "6px", fontSize: "12px" }}>
+            <div style={{ marginBottom: "10px", padding: "8px 10px", background: "#fef2f2", border: "1px solid #fecaca", color: "#b91c1c", borderRadius: "6px", fontSize: "var(--pma-text-sm, 12px)" }}>
               {error}
             </div>
           )}
           {schedules.length === 0 ? (
-            <div style={{ fontSize: "12.5px", color: "#64748b", padding: "12px 0" }}>
+            <div style={{ fontSize: "var(--pma-text-sm, 12.5px)", color: "#64748b", padding: "12px 0" }}>
               No named director schedules created yet. Use &ldquo;Add director schedule&rdquo; to track dividends per director with independent delivery % splits, or edit directly in the compiled monthly grid.
             </div>
           ) : (
-            <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12px", minWidth: "780px" }}>
+            <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "var(--pma-text-xs, 12px)", minWidth: "780px" }}>
               <thead>
                 <tr style={{ background: "#f8fafc", borderBottom: "1px solid #cbd5e1", color: "#334155" }}>
                   <th style={{ textAlign: "left", padding: "7px 8px", fontWeight: 700, minWidth: "160px" }}>Director</th>
@@ -443,7 +443,7 @@ export default function DirectorDividendsPanel({
                     <tr key={s.id} style={{ borderBottom: "1px solid #f1f5f9" }}>
                       <td style={{ padding: "6px 8px", fontWeight: 600, color: "#0f172a" }}>
                         <div>{s.director_name}</div>
-                        <div style={{ fontSize: "11px", color: "#64748b", fontWeight: 400 }}>
+                        <div style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b", fontWeight: 400 }}>
                           {s.frequency || "monthly"}
                           {Number(s.default_amount) > 0 ? ` · ${fmtMoney(s.default_amount, currencySymbol)}` : ""}
                         </div>
@@ -481,7 +481,7 @@ export default function DirectorDividendsPanel({
                                   if (e.key === "Enter") handleCommitCell(s.id, ym, editingCell.value);
                                   if (e.key === "Escape") setEditingCell(null);
                                 }}
-                                style={{ ...inputStyle, padding: "2px 4px", textAlign: "right", fontSize: "11.5px", width: "68px" }}
+                                style={{ ...inputStyle, padding: "2px 4px", textAlign: "right", fontSize: "var(--pma-text-sm, 11.5px)", width: "68px" }}
                               />
                             ) : (
                               <span>{val > 0 ? fmtMoney(val, currencySymbol) : "—"}</span>
@@ -497,7 +497,7 @@ export default function DirectorDividendsPanel({
                           <button
                             type="button"
                             onClick={() => openEditScheduleModal(s)}
-                            style={{ background: "none", border: "none", color: "#0047AB", fontSize: "11.5px", fontWeight: 600, cursor: "pointer", marginRight: "6px" }}
+                            style={{ background: "none", border: "none", color: "#0047AB", fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: 600, cursor: "pointer", marginRight: "6px" }}
                           >
                             Edit
                           </button>
@@ -505,7 +505,7 @@ export default function DirectorDividendsPanel({
                             type="button"
                             disabled={saving}
                             onClick={() => handleDeleteSchedule(s.id)}
-                            style={{ background: "none", border: "none", color: "#dc2626", fontSize: "11.5px", fontWeight: 600, cursor: "pointer" }}
+                            style={{ background: "none", border: "none", color: "#dc2626", fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: 600, cursor: "pointer" }}
                           >
                             Remove
                           </button>
@@ -525,7 +525,7 @@ export default function DirectorDividendsPanel({
                   <td style={{ textAlign: "right", padding: "6px 8px" }}>{fmtMoney(totals.totalFy, currencySymbol)}</td>
                   {!isReadOnly && <td />}
                 </tr>
-                <tr style={{ background: "#f8fafc", fontSize: "11.5px", color: "#475569" }}>
+                <tr style={{ background: "#f8fafc", fontSize: "var(--pma-text-xs, 11.5px)", color: "#475569" }}>
                   <td style={{ padding: "4px 8px" }}>Delivery dividends</td>
                   <td />
                   {activeFyYms.map((ym) => (
@@ -536,7 +536,7 @@ export default function DirectorDividendsPanel({
                   <td style={{ textAlign: "right", padding: "4px 8px", fontWeight: 600 }}>{fmtMoney(totals.delFy, currencySymbol)}</td>
                   {!isReadOnly && <td />}
                 </tr>
-                <tr style={{ background: "#f8fafc", fontSize: "11.5px", color: "#475569" }}>
+                <tr style={{ background: "#f8fafc", fontSize: "var(--pma-text-xs, 11.5px)", color: "#475569" }}>
                   <td style={{ padding: "4px 8px" }}>Non-delivery dividends</td>
                   <td />
                   {activeFyYms.map((ym) => (
@@ -554,7 +554,7 @@ export default function DirectorDividendsPanel({
       ) : (
         <div>
           {schedules.length >= 2 && (
-            <div style={{ marginBottom: "8px", padding: "8px 12px", background: "#eff6ff", border: "1px solid #bfdbfe", color: "#1e40af", borderRadius: "6px", fontSize: "12px" }}>
+            <div style={{ marginBottom: "8px", padding: "8px 12px", background: "#eff6ff", border: "1px solid #bfdbfe", color: "#1e40af", borderRadius: "6px", fontSize: "var(--pma-text-sm, 12px)" }}>
               Compiled automatically from {schedules.length} active director schedules. Edit individual directors in the Director schedules view.
             </div>
           )}
@@ -591,16 +591,16 @@ export default function DirectorDividendsPanel({
             }}
           >
             <div style={{ padding: "12px 18px", background: "#0047AB", color: "#ffffff", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-              <h3 style={{ margin: 0, fontSize: "15px", fontWeight: 700 }}>
+              <h3 style={{ margin: 0, fontSize: "var(--pma-text-lg, 15px)", fontWeight: 700 }}>
                 {editingSchedId ? "Edit director dividend schedule" : "Add director dividend schedule"}
               </h3>
-              <button type="button" onClick={() => setModalOpen(false)} style={{ background: "none", border: "none", color: "#ffffff", fontSize: "18px", cursor: "pointer" }}>
+              <button type="button" onClick={() => setModalOpen(false)} style={{ background: "none", border: "none", color: "#ffffff", fontSize: "var(--pma-text-xl, 18px)", cursor: "pointer" }}>
                 ✕
               </button>
             </div>
             <form onSubmit={handleSaveSchedule} style={{ padding: "16px 18px", display: "flex", flexDirection: "column", gap: "10px" }}>
               {error && (
-                <div style={{ padding: "8px 10px", background: "#fef2f2", border: "1px solid #fecaca", color: "#b91c1c", borderRadius: "6px", fontSize: "12px" }}>
+                <div style={{ padding: "8px 10px", background: "#fef2f2", border: "1px solid #fecaca", color: "#b91c1c", borderRadius: "6px", fontSize: "var(--pma-text-sm, 12px)" }}>
                   {error}
                 </div>
               )}
@@ -691,7 +691,7 @@ export default function DirectorDividendsPanel({
                   />
                 </div>
               </div>
-              <label style={{ display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "12px", color: "#334155", cursor: "pointer" }}>
+              <label style={{ display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "var(--pma-text-sm, 12px)", color: "#334155", cursor: "pointer" }}>
                 <input
                   type="checkbox"
                   checked={draft.generateSchedule}
@@ -704,14 +704,14 @@ export default function DirectorDividendsPanel({
                   type="button"
                   disabled={saving}
                   onClick={() => setModalOpen(false)}
-                  style={{ padding: "7px 14px", borderRadius: "6px", border: "1px solid #cbd5e1", background: "#ffffff", color: "#334155", fontSize: "12.5px", fontWeight: 600, cursor: "pointer" }}
+                  style={{ padding: "7px 14px", borderRadius: "6px", border: "1px solid #cbd5e1", background: "#ffffff", color: "#334155", fontSize: "var(--pma-text-sm, 12.5px)", fontWeight: 600, cursor: "pointer" }}
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
                   disabled={saving}
-                  style={{ padding: "7px 16px", borderRadius: "6px", border: "none", background: "#0047AB", color: "#ffffff", fontSize: "12.5px", fontWeight: 600, cursor: saving ? "wait" : "pointer" }}
+                  style={{ padding: "7px 16px", borderRadius: "6px", border: "none", background: "#0047AB", color: "#ffffff", fontSize: "var(--pma-text-sm, 12.5px)", fontWeight: 600, cursor: saving ? "wait" : "pointer" }}
                 >
                   {saving ? "Saving..." : "Save schedule"}
                 </button>

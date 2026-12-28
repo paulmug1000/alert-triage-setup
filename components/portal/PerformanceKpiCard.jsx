@@ -30,7 +30,7 @@ export default function PerformanceKpiCard({ card }) {
       >
         <span
           style={{
-            fontSize: "12px",
+            fontSize: "var(--pma-text-sm, 12px)",
             fontWeight: 700,
             color: "#475569",
             whiteSpace: "nowrap",
@@ -43,7 +43,7 @@ export default function PerformanceKpiCard({ card }) {
         {card.periodBadge ? (
           <span
             style={{
-              fontSize: "11px",
+              fontSize: "var(--pma-text-xs, 11px)",
               color: "#64748b",
               fontWeight: 600,
               whiteSpace: "nowrap",
@@ -83,7 +83,7 @@ export default function PerformanceKpiCard({ card }) {
         {card.inlinePill ? (
           <span
             style={{
-              fontSize: "11px",
+              fontSize: "var(--pma-text-xs, 11px)",
               fontWeight: 700,
               padding: "1px 6px",
               borderRadius: "4px",
@@ -100,7 +100,7 @@ export default function PerformanceKpiCard({ card }) {
         {card.inlineSuffix ? (
           <span
             style={{
-              fontSize: "11.5px",
+              fontSize: "var(--pma-text-xs, 11.5px)",
               fontWeight: 600,
               color: "#64748b",
               whiteSpace: "nowrap",
@@ -116,7 +116,7 @@ export default function PerformanceKpiCard({ card }) {
       <div
         title={card.subtitleTitle || card.subtitle || ""}
         style={{
-          fontSize: "12px",
+          fontSize: "var(--pma-text-sm, 12px)",
           color: "#64748b",
           lineHeight: "16px",
           whiteSpace: "nowrap",

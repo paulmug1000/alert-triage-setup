@@ -379,12 +379,12 @@ function BreakdownTablePopover({
                   }}
                 />
               )}
-              <span style={{ fontSize: "15px", fontWeight: 700, color: "#0f172a" }}>
+              <span style={{ fontSize: "var(--pma-text-lg, 15px)", fontWeight: 700, color: "#0f172a" }}>
                 {popover.title}
               </span>
               <span
                 style={{
-                  fontSize: "11.5px",
+                  fontSize: "var(--pma-text-xs, 11.5px)",
                   fontWeight: 600,
                   color: "#475569",
                   background: "#e2e8f0",
@@ -396,7 +396,7 @@ function BreakdownTablePopover({
               </span>
               <span
                 style={{
-                  fontSize: "12.5px",
+                  fontSize: "var(--pma-text-sm, 12.5px)",
                   fontWeight: 700,
                   color: "#0047AB",
                   background: "#eff6ff",
@@ -409,7 +409,7 @@ function BreakdownTablePopover({
               </span>
             </div>
             {popover.subtitle && (
-              <div style={{ fontSize: "12px", color: "#64748b", marginTop: "3px" }}>
+              <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748b", marginTop: "3px" }}>
                 {popover.subtitle}
               </div>
             )}
@@ -422,7 +422,7 @@ function BreakdownTablePopover({
                 onClick={() => onShowFullMonth(popover.monthYm)}
                 style={{
                   padding: "5px 10px",
-                  fontSize: "12px",
+                  fontSize: "var(--pma-text-sm, 12px)",
                   fontWeight: 600,
                   color: "#0047AB",
                   background: "#ffffff",
@@ -439,7 +439,7 @@ function BreakdownTablePopover({
               onClick={handleExportBreakdownCsv}
               style={{
                 padding: "5px 10px",
-                fontSize: "12px",
+                fontSize: "var(--pma-text-sm, 12px)",
                 fontWeight: 600,
                 color: "#334155",
                 background: "#ffffff",
@@ -462,7 +462,7 @@ function BreakdownTablePopover({
                 background: "#ffffff",
                 color: "#475569",
                 cursor: "pointer",
-                fontSize: "14px",
+                fontSize: "var(--pma-text-md, 14px)",
                 fontWeight: 700,
                 display: "inline-flex",
                 alignItems: "center",
@@ -499,7 +499,7 @@ function BreakdownTablePopover({
                   padding: "6px 10px",
                   borderRadius: "6px",
                   border: "1px solid #cbd5e1",
-                  fontSize: "12.5px",
+                  fontSize: "var(--pma-text-sm, 12.5px)",
                   color: "#0f172a",
                   outline: "none",
                 }}
@@ -513,7 +513,7 @@ function BreakdownTablePopover({
                   padding: "6px 10px",
                   borderRadius: "6px",
                   border: "1px solid #cbd5e1",
-                  fontSize: "12.5px",
+                  fontSize: "var(--pma-text-sm, 12.5px)",
                   color: "#0f172a",
                   background: "#ffffff",
                 }}
@@ -532,11 +532,11 @@ function BreakdownTablePopover({
         {/* Table Content */}
         <div style={{ overflow: "auto", flex: 1 }}>
           {filteredAndSortedItems.length === 0 ? (
-            <div style={{ padding: "28px 16px", textAlign: "center", color: "#64748b", fontSize: "13px" }}>
+            <div style={{ padding: "28px 16px", textAlign: "center", color: "#64748b", fontSize: "var(--pma-text-base, 13px)" }}>
               No matching jobs found.
             </div>
           ) : (
-            <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12.5px" }}>
+            <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "var(--pma-text-sm, 12.5px)" }}>
               <thead>
                 <tr style={{ background: "#f8fafc", borderBottom: "1px solid #cbd5e1", position: "sticky", top: 0, zIndex: 2 }}>
                   <th
@@ -617,7 +617,7 @@ function BreakdownTablePopover({
                               display: "inline-block",
                               marginLeft: "6px",
                               padding: "1px 6px",
-                              fontSize: "10.5px",
+                              fontSize: "var(--pma-text-2xs, 10.5px)",
                               fontWeight: 600,
                               color: "#475569",
                               background: "#f1f5f9",
@@ -629,7 +629,7 @@ function BreakdownTablePopover({
                           </span>
                         )}
                         {it.isAdjustment && it.sourceOriginLabel && (
-                          <span style={{ display: "inline-block", marginLeft: "6px", fontSize: "10.5px", color: "#64748b" }}>
+                          <span style={{ display: "inline-block", marginLeft: "6px", fontSize: "var(--pma-text-2xs, 10.5px)", color: "#64748b" }}>
                             ({it.sourceOriginLabel})
                           </span>
                         )}
@@ -667,7 +667,7 @@ function BreakdownTablePopover({
                       <td style={{ padding: "8px 12px", textAlign: "right", fontWeight: 700, color: isReductionsMetric ? "#dc2626" : "#0f172a", whiteSpace: "nowrap", verticalAlign: "top" }}>
                         <div>{isReductionsMetric ? `-${fmtMoney(Math.abs(it.amount || 0), 0)}` : fmtMoney(it.amount, 0)}</div>
                         {showRetainerNote && (
-                          <div style={{ fontSize: "11px", fontWeight: 500, color: "#64748b", marginTop: "1px" }}>
+                          <div style={{ fontSize: "var(--pma-text-xs, 11px)", fontWeight: 500, color: "#64748b", marginTop: "1px" }}>
                             {fmtMoney(it.monthlyAmount, 0)}/mo × {it.bookedMonths}m{it.isNoEndDate ? " (ongoing)" : ""}
                           </div>
                         )}
@@ -691,7 +691,7 @@ function BreakdownTablePopover({
                               onClick={() => handleIgnoreRow(it)}
                               style={{
                                 padding: "2px 8px",
-                                fontSize: "11px",
+                                fontSize: "var(--pma-text-xs, 11px)",
                                 fontWeight: 600,
                                 borderRadius: "4px",
                                 border: "1px solid #cbd5e1",
@@ -1099,11 +1099,11 @@ function StackedMonthlyChart({
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", width: "100%" }}>
                   <span style={{ display: "inline-flex", alignItems: "center", gap: "7px", minWidth: 0, flex: "1 1 0%" }}>
                     <span style={{ width: "10px", height: "10px", borderRadius: "2px", background: s.color, flexShrink: 0 }} />
-                    <span style={{ fontSize: "12px", fontWeight: 700, color: "#1e293b", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                    <span style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 700, color: "#1e293b", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                       {s.displayLabel}
                     </span>
                   </span>
-                  <span style={{ fontSize: "12px", fontWeight: 600, color: "#334155", fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap", flexShrink: 0 }}>
+                  <span style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 600, color: "#334155", fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap", flexShrink: 0 }}>
                     {`${fmtMoney(s.total)} · ${s.sharePct.toFixed(0)}%`}
                   </span>
                 </div>
@@ -1130,7 +1130,7 @@ function StackedMonthlyChart({
                   border: "1px solid #cbd5e1",
                   borderRadius: "6px",
                   padding: "5px 10px",
-                  fontSize: "12px",
+                  fontSize: "var(--pma-text-sm, 12px)",
                   fontWeight: 600,
                   color: "#0047AB",
                   cursor: "pointer",
@@ -1192,7 +1192,7 @@ function StackedMonthlyChart({
                   border: `1px solid ${isActive ? s.color : "#e2e8f0"}`,
                   background: isActive ? "#f8fafc" : "#ffffff",
                   color: "#334155",
-                  fontSize: "11px",
+                  fontSize: "var(--pma-text-xs, 11px)",
                   fontWeight: 600,
                   cursor: "pointer",
                 }}
@@ -1532,7 +1532,7 @@ function SourcePieChart({
                   <span style={{ width: "8px", height: "8px", borderRadius: "2px", background: s.color, flexShrink: 0 }} />
                   <span
                     style={{
-                      fontSize: "11.5px",
+                      fontSize: "var(--pma-text-xs, 11.5px)",
                       fontWeight: 600,
                       color: "#1e293b",
                       overflow: "hidden",
@@ -1543,7 +1543,7 @@ function SourcePieChart({
                     {s.label}
                   </span>
                 </span>
-                <span style={{ fontSize: "11.5px", fontWeight: 700, color: "#0f172a", whiteSpace: "nowrap", fontVariantNumeric: "tabular-nums" }}>
+                <span style={{ fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: 700, color: "#0f172a", whiteSpace: "nowrap", fontVariantNumeric: "tabular-nums" }}>
                   {fmtMoney(s.value)}{" "}
                   <span style={{ fontWeight: 500, color: "#64748b" }}>({s.sharePct.toFixed(1)}%)</span>
                 </span>
@@ -2038,7 +2038,7 @@ export default function LeadSourceAnalysisView({
     padding: "5px 10px",
     borderRadius: "6px",
     border: "1px solid #cbd5e1",
-    fontSize: "12.5px",
+    fontSize: "var(--pma-text-sm, 12.5px)",
     color: "#1e293b",
     background: "#ffffff",
     cursor: "pointer",
@@ -2162,31 +2162,31 @@ export default function LeadSourceAnalysisView({
       ) : viewData ? (
         <div className="portal-kpi-grid" style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))", gap: "12px" }}>
           <div className="portal-kpi-card" style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "10px", padding: "10px 14px", display: "flex", flexDirection: "column", gap: "2px", minWidth: 0 }}>
-            <div style={{ fontSize: "12px", fontWeight: 700, color: "#475569", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+            <div style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 700, color: "#475569", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
               Total {metric === "pipeline" ? "pipeline additions" : "bookings"}
             </div>
             <div className="portal-kpi-value" style={{ fontSize: "1.3rem", fontWeight: 800, color: "#0047AB", lineHeight: 1.15, fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
               {fmtMoney(viewData.grandTotal)}
             </div>
-            <div style={{ fontSize: "12px", color: "#64748b", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+            <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748b", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
               {viewData.totalJobCount} {viewData.totalJobCount === 1 ? "job" : "jobs"}
             </div>
           </div>
 
           <div className="portal-kpi-card" style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "10px", padding: "10px 14px", display: "flex", flexDirection: "column", gap: "2px", minWidth: 0 }}>
-            <div style={{ fontSize: "12px", fontWeight: 700, color: "#475569", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+            <div style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 700, color: "#475569", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
               Monthly average
             </div>
             <div className="portal-kpi-value" style={{ fontSize: "1.3rem", fontWeight: 800, color: "#0f172a", lineHeight: 1.15, fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
               {fmtMoney(viewData.monthlyAverage)}
             </div>
-            <div style={{ fontSize: "12px", color: "#64748b", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+            <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748b", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
               Across {periodMonths} {periodMonths === 1 ? "month" : "months"}
             </div>
           </div>
 
           <div className="portal-kpi-card" style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "10px", padding: "10px 14px", display: "flex", flexDirection: "column", gap: "2px", minWidth: 0 }}>
-            <div style={{ fontSize: "12px", fontWeight: 700, color: "#475569", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+            <div style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 700, color: "#475569", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
               Top lead source
             </div>
             <div
@@ -2204,7 +2204,7 @@ export default function LeadSourceAnalysisView({
             >
               {viewData.topSource ? viewData.topSource.displayLabel : "—"}
             </div>
-            <div style={{ fontSize: "12px", color: "#64748b", lineHeight: "16px", fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+            <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748b", lineHeight: "16px", fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
               {viewData.topSource
                 ? `${fmtMoney(viewData.topSource.total)} (${viewData.topSource.sharePct.toFixed(1)}%)`
                 : "No activity in period"}
@@ -2212,13 +2212,13 @@ export default function LeadSourceAnalysisView({
           </div>
 
           <div className="portal-kpi-card" style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "10px", padding: "10px 14px", display: "flex", flexDirection: "column", gap: "2px", minWidth: 0 }}>
-            <div style={{ fontSize: "12px", fontWeight: 700, color: "#475569", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+            <div style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 700, color: "#475569", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
               Active lead sources
             </div>
             <div className="portal-kpi-value" style={{ fontSize: "1.3rem", fontWeight: 800, color: "#0f172a", lineHeight: 1.15, fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
               {viewData.activeSources.length}
             </div>
-            <div style={{ fontSize: "12px", color: "#64748b", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+            <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748b", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
               Click any bar, slice, or label for breakdown
             </div>
           </div>
@@ -2282,7 +2282,7 @@ export default function LeadSourceAnalysisView({
                 onClick={() => setMetric(opt.id)}
                 style={{
                   padding: "4px 10px",
-                  fontSize: "12px",
+                  fontSize: "var(--pma-text-sm, 12px)",
                   fontWeight: 600,
                   border: "none",
                   borderRadius: "4px",
@@ -2313,7 +2313,7 @@ export default function LeadSourceAnalysisView({
                     onClick={() => setTrendBreakdown(opt.id)}
                     style={{
                       padding: "4px 10px",
-                      fontSize: "12px",
+                      fontSize: "var(--pma-text-sm, 12px)",
                       fontWeight: 600,
                       border: "none",
                       borderRadius: "4px",
@@ -2340,7 +2340,7 @@ export default function LeadSourceAnalysisView({
                       onClick={() => setTrendWeighting(opt.id)}
                       style={{
                         padding: "4px 10px",
-                        fontSize: "12px",
+                        fontSize: "var(--pma-text-sm, 12px)",
                         fontWeight: 600,
                         border: "none",
                         borderRadius: "4px",
@@ -2396,7 +2396,7 @@ export default function LeadSourceAnalysisView({
             <div className="ls-ctrl-upto" style={{ display: "inline-flex", alignItems: "center", gap: "6px" }}>
               <label
                 htmlFor="ls-end-month-select"
-                style={{ fontSize: "12px", fontWeight: 600, color: "#475569", whiteSpace: "nowrap" }}
+                style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 600, color: "#475569", whiteSpace: "nowrap" }}
               >
                 Up to:
               </label>
@@ -2432,7 +2432,7 @@ export default function LeadSourceAnalysisView({
                   style={{
                     border: "none",
                     background: "transparent",
-                    fontSize: "12px",
+                    fontSize: "var(--pma-text-sm, 12px)",
                     fontWeight: 700,
                     color: "#0047AB",
                     padding: "2px 4px",
@@ -2488,7 +2488,7 @@ export default function LeadSourceAnalysisView({
                   }}
                   style={{
                     padding: "4px 10px",
-                    fontSize: "12px",
+                    fontSize: "var(--pma-text-sm, 12px)",
                     fontWeight: 600,
                     border: "none",
                     borderRadius: "4px",
@@ -2510,7 +2510,7 @@ export default function LeadSourceAnalysisView({
                   background: "transparent",
                   border: "none",
                   padding: "2px 6px",
-                  fontSize: "11.5px",
+                  fontSize: "var(--pma-text-xs, 11.5px)",
                   fontWeight: 600,
                   color: "#64748b",
                   cursor: "pointer",
@@ -2539,10 +2539,10 @@ export default function LeadSourceAnalysisView({
                 boxShadow: "0 1px 3px rgba(0, 0, 0, 0.05)",
               }}
             >
-              <div style={{ fontSize: "15px", fontWeight: 700, color: "#1e293b", marginBottom: "6px" }}>
+              <div style={{ fontSize: "var(--pma-text-lg, 15px)", fontWeight: 700, color: "#1e293b", marginBottom: "6px" }}>
                 No open pipeline deals recorded
               </div>
-              <div style={{ fontSize: "13px" }}>
+              <div style={{ fontSize: "var(--pma-text-base, 13px)" }}>
                 Add open pipeline deals or adjust the active filters to see weekly trends.
               </div>
             </div>
@@ -2550,12 +2550,12 @@ export default function LeadSourceAnalysisView({
             <>
               <div style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "8px", padding: "12px 16px", boxShadow: "0 1px 3px rgba(0, 0, 0, 0.05)" }}>
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", marginBottom: "6px", gap: "8px", flexWrap: "wrap" }}>
-                  <h3 style={{ margin: 0, fontSize: "14px", fontWeight: 700, color: "#0f172a" }}>
+                  <h3 style={{ margin: 0, fontSize: "var(--pma-text-md, 14px)", fontWeight: 700, color: "#0f172a" }}>
                     {trendBreakdown === "total"
                       ? `Open pipeline over time (weighted vs unweighted ${amountLabel.toLowerCase()})`
                       : `Open pipeline over time (${trendWeighting})`}
                   </h3>
-                  <span style={{ fontSize: "11.5px", color: "#64748b" }}>
+                  <span style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#64748b" }}>
                     Click any week or segment to inspect deals and week-on-week movement
                   </span>
                 </div>
@@ -2599,10 +2599,10 @@ export default function LeadSourceAnalysisView({
             boxShadow: "0 1px 3px rgba(0, 0, 0, 0.05)",
           }}
         >
-          <div style={{ fontSize: "15px", fontWeight: 700, color: "#1e293b", marginBottom: "6px" }}>
+          <div style={{ fontSize: "var(--pma-text-lg, 15px)", fontWeight: 700, color: "#1e293b", marginBottom: "6px" }}>
             No {metric === "pipeline" ? "pipeline additions" : "bookings"} recorded for this period
           </div>
-          <div style={{ fontSize: "13px" }}>
+          <div style={{ fontSize: "var(--pma-text-base, 13px)" }}>
             Try selecting a wider period or a different ending month.
           </div>
         </div>
@@ -2618,10 +2618,10 @@ export default function LeadSourceAnalysisView({
           {showMonthly && (
             <div style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "8px", padding: "12px 16px", boxShadow: "0 1px 3px rgba(0, 0, 0, 0.05)" }}>
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", marginBottom: "6px", gap: "8px", flexWrap: "wrap" }}>
-                <h3 style={{ margin: 0, fontSize: "14px", fontWeight: 700, color: "#0f172a" }}>
+                <h3 style={{ margin: 0, fontSize: "var(--pma-text-md, 14px)", fontWeight: 700, color: "#0f172a" }}>
                   {metricLabel} per month
                 </h3>
-                <span style={{ fontSize: "11.5px", color: "#64748b" }}>
+                <span style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#64748b" }}>
                   Click a bar segment for source detail, or a month total for all jobs
                 </span>
               </div>
@@ -2645,10 +2645,10 @@ export default function LeadSourceAnalysisView({
           {showBySource && (
             <div style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "8px", padding: "12px 16px", boxShadow: "0 1px 3px rgba(0, 0, 0, 0.05)" }}>
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", marginBottom: "6px", gap: "8px", flexWrap: "wrap" }}>
-                <h3 style={{ margin: 0, fontSize: "14px", fontWeight: 700, color: "#0f172a" }}>
+                <h3 style={{ margin: 0, fontSize: "var(--pma-text-md, 14px)", fontWeight: 700, color: "#0f172a" }}>
                   {metric === "reductions" ? "Reductions by type" : `${metricLabel} by source`}
                 </h3>
-                <span style={{ fontSize: "11.5px", color: "#64748b" }}>
+                <span style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#64748b" }}>
                   Click any slice, label, or source row for jobs
                 </span>
               </div>
@@ -2694,18 +2694,18 @@ export default function LeadSourceAnalysisView({
             {hoverTooltip.color && (
               <span style={{ width: "8px", height: "8px", borderRadius: "2px", background: hoverTooltip.color, flexShrink: 0 }} />
             )}
-            <span style={{ fontSize: "12px", fontWeight: 700 }}>{hoverTooltip.title}</span>
+            <span style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 700 }}>{hoverTooltip.title}</span>
           </div>
           <div style={{ display: "flex", flexDirection: "column", gap: "3px" }}>
             {(hoverTooltip.rows || []).map((r, i) => (
-              <div key={i} style={{ display: "flex", justifyContent: "space-between", gap: "12px", fontSize: "11.5px" }}>
+              <div key={i} style={{ display: "flex", justifyContent: "space-between", gap: "12px", fontSize: "var(--pma-text-xs, 11.5px)" }}>
                 <span style={{ color: "#cbd5e1", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{r.label}</span>
                 <span style={{ fontWeight: 700, whiteSpace: "nowrap" }}>{r.value}</span>
               </div>
             ))}
           </div>
           {hoverTooltip.hint && (
-            <div style={{ marginTop: "6px", paddingTop: "5px", borderTop: "1px solid rgba(255,255,255,0.14)", fontSize: "10.5px", color: "#93c5fd" }}>
+            <div style={{ marginTop: "6px", paddingTop: "5px", borderTop: "1px solid rgba(255,255,255,0.14)", fontSize: "var(--pma-text-2xs, 10.5px)", color: "#93c5fd" }}>
               {hoverTooltip.hint}
             </div>
           )}

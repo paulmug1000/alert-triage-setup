@@ -328,7 +328,7 @@ export default function SalariesMonthlyMatrix({
 
   if (!salariesData || allMonths.length === 0) {
     return (
-      <div style={{ padding: "2rem", background: "#ffffff", borderRadius: "10px", border: "1px solid #e2e8f0", textAlign: "center", color: "#64748b", fontSize: "13px" }}>
+      <div style={{ padding: "2rem", background: "#ffffff", borderRadius: "10px", border: "1px solid #e2e8f0", textAlign: "center", color: "#64748b", fontSize: "var(--pma-text-base, 13px)" }}>
         No monthly payroll schedule is available for this client yet.
       </div>
     );
@@ -372,7 +372,7 @@ export default function SalariesMonthlyMatrix({
                   <polyline points="15 18 9 12 15 6" />
                 </svg>
               </button>
-              <span style={{ fontSize: "12px", fontWeight: 700, color: "#0047AB", padding: "0 6px", whiteSpace: "nowrap" }}>
+              <span style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 700, color: "#0047AB", padding: "0 6px", whiteSpace: "nowrap" }}>
                 {String(currentFy?.label || `FY${selectedFyIdx + 1}`).replace(/\s+total$/i, "").trim()}
               </span>
               <button
@@ -429,7 +429,7 @@ export default function SalariesMonthlyMatrix({
                     border: "none",
                     borderRadius: "6px",
                     padding: "4px 11px",
-                    fontSize: "12px",
+                    fontSize: "var(--pma-text-sm, 12px)",
                     fontWeight: active ? 700 : 600,
                     background: active ? "#ffffff" : "transparent",
                     color: active ? "#0047AB" : "#475569",
@@ -459,7 +459,7 @@ export default function SalariesMonthlyMatrix({
                 border: "1px solid #0047AB",
                 background: "#ffffff",
                 color: "#0047AB",
-                fontSize: "12px",
+                fontSize: "var(--pma-text-sm, 12px)",
                 fontWeight: 600,
                 cursor: "pointer",
               }}
@@ -475,7 +475,7 @@ export default function SalariesMonthlyMatrix({
                 border: "1px solid #cbd5e1",
                 background: "#ffffff",
                 color: "#1e293b",
-                fontSize: "12px",
+                fontSize: "var(--pma-text-sm, 12px)",
                 fontWeight: 600,
                 cursor: "pointer",
               }}
@@ -495,7 +495,7 @@ export default function SalariesMonthlyMatrix({
             background: "#fffbeb",
             border: "1px solid #fde68a",
             color: "#92400e",
-            fontSize: "12px",
+            fontSize: "var(--pma-text-sm, 12px)",
             display: "flex",
             alignItems: "center",
             justifyContent: "space-between",
@@ -517,7 +517,7 @@ export default function SalariesMonthlyMatrix({
                 border: "1px solid #f59e0b",
                 background: "#ffffff",
                 color: "#92400e",
-                fontSize: "11.5px",
+                fontSize: "var(--pma-text-xs, 11.5px)",
                 fontWeight: 600,
                 cursor: "pointer",
               }}
@@ -546,7 +546,7 @@ export default function SalariesMonthlyMatrix({
               minWidth: "960px",
               borderCollapse: "separate",
               borderSpacing: 0,
-              fontSize: "11.5px",
+              fontSize: "var(--pma-text-xs, 11.5px)",
               fontVariantNumeric: "tabular-nums",
             }}
           >
@@ -558,7 +558,7 @@ export default function SalariesMonthlyMatrix({
                     padding: "8px 10px",
                     textAlign: "left",
                     fontWeight: 700,
-                    fontSize: "11.5px",
+                    fontSize: "var(--pma-text-xs, 11.5px)",
                     minWidth: "175px",
                     position: "sticky",
                     left: 0,
@@ -580,7 +580,7 @@ export default function SalariesMonthlyMatrix({
                         padding: "6px 5px",
                         textAlign: "right",
                         fontWeight: 700,
-                        fontSize: "11px",
+                        fontSize: "var(--pma-text-xs, 11px)",
                         minWidth: "70px",
                         cursor: "pointer",
                         whiteSpace: "nowrap",
@@ -592,7 +592,7 @@ export default function SalariesMonthlyMatrix({
                         </span>
                         <span
                           style={{
-                            fontSize: "9px",
+                            fontSize: "var(--pma-text-2xs, 9px)",
                             fontWeight: 700,
                             padding: "0 4px",
                             borderRadius: "4px",
@@ -611,7 +611,7 @@ export default function SalariesMonthlyMatrix({
                     padding: "8px 10px",
                     textAlign: "right",
                     fontWeight: 800,
-                    fontSize: "11.5px",
+                    fontSize: "var(--pma-text-xs, 11.5px)",
                     minWidth: "86px",
                     background: "#003d94",
                     borderLeft: "1px solid rgba(255,255,255,0.18)",
@@ -671,7 +671,7 @@ export default function SalariesMonthlyMatrix({
                                     border: "none",
                                     padding: 0,
                                     fontWeight: 600,
-                                    fontSize: "12px",
+                                    fontSize: "var(--pma-text-sm, 12px)",
                                     color: row.isFormer ? "#64748b" : "#0f172a",
                                     cursor: "pointer",
                                     textDecoration: "underline dotted #94a3b8",
@@ -683,22 +683,22 @@ export default function SalariesMonthlyMatrix({
                                   {row.name}
                                 </button>
                               ) : (
-                                <span style={{ fontWeight: 600, fontSize: "12px", color: row.isFormer ? "#64748b" : "#0f172a" }}>
+                                <span style={{ fontWeight: 600, fontSize: "var(--pma-text-sm, 12px)", color: row.isFormer ? "#64748b" : "#0f172a" }}>
                                   {row.name}
                                 </span>
                               )}
                               {row.isSystemCommissionRow && (
-                                <span style={{ fontSize: "9px", fontWeight: 700, background: "#eef2ff", color: "#3730a3", border: "1px solid #c7d2fe", borderRadius: "4px", padding: "0 4px" }}>
+                                <span style={{ fontSize: "var(--pma-text-2xs, 9px)", fontWeight: 700, background: "#eef2ff", color: "#3730a3", border: "1px solid #c7d2fe", borderRadius: "4px", padding: "0 4px" }}>
                                   Auto
                                 </span>
                               )}
                               {row.isFormer && (
-                                <span style={{ fontSize: "9px", fontWeight: 700, background: "#f1f5f9", color: "#64748b", border: "1px solid #e2e8f0", borderRadius: "4px", padding: "0 4px" }}>
+                                <span style={{ fontSize: "var(--pma-text-2xs, 9px)", fontWeight: 700, background: "#f1f5f9", color: "#64748b", border: "1px solid #e2e8f0", borderRadius: "4px", padding: "0 4px" }}>
                                   Former
                                 </span>
                               )}
                             </div>
-                            <div style={{ fontSize: "10.5px", color: "#64748b", lineHeight: 1.25, marginTop: 1, whiteSpace: "normal" }}>
+                            <div style={{ fontSize: "var(--pma-text-2xs, 10.5px)", color: "#64748b", lineHeight: 1.25, marginTop: 1, whiteSpace: "normal" }}>
                               {`${row.role ? `${row.role} · ` : ""}${delPctNum > 0 ? `${Math.round(delPctNum)}% del` : "Overhead"}`}
                             </div>
                           </div>

@@ -1351,7 +1351,7 @@ export default function PerformanceFYView({
                   borderCollapse: "separate",
                   borderSpacing: 0,
                   tableLayout: "fixed",
-                  fontSize: "12px",
+                  fontSize: "var(--pma-text-xs, 12px)",
                   fontFamily: "var(--font-pulse-sans)",
                   background: "#ffffff",
                 }}
@@ -1370,7 +1370,7 @@ export default function PerformanceFYView({
                         padding: "8px 10px",
                         textAlign: "left",
                         fontWeight: 700,
-                        fontSize: "12px",
+                        fontSize: "var(--pma-text-xs, 12px)",
                         position: "sticky",
                         left: 0,
                         background: "#0047AB",
@@ -1387,7 +1387,7 @@ export default function PerformanceFYView({
                           padding: "8px 10px",
                           textAlign: "center",
                           fontWeight: 700,
-                          fontSize: "11.5px",
+                          fontSize: "var(--pma-text-xs, 11.5px)",
                           borderLeft: "1px solid rgba(255, 255, 255, 0.18)",
                           whiteSpace: "nowrap",
                           "--period-span": p.span,
@@ -1399,7 +1399,7 @@ export default function PerformanceFYView({
                             className="fy-period-range-lbl"
                             style={{
                               marginLeft: "5px",
-                              fontSize: "10.5px",
+                              fontSize: "var(--pma-text-2xs, 10.5px)",
                               fontWeight: 500,
                               color: "rgba(255, 255, 255, 0.82)",
                             }}
@@ -1411,7 +1411,7 @@ export default function PerformanceFYView({
                     ))}
                   </tr>
 
-                  <tr style={{ background: "#ffffff", borderBottom: "1px solid #e2e8f0", fontSize: "10.5px" }}>
+                  <tr style={{ background: "#ffffff", borderBottom: "1px solid #e2e8f0", fontSize: "var(--pma-text-2xs, 10.5px)" }}>
                     <td
                       className="fy-col-first"
                       style={{
@@ -1573,7 +1573,7 @@ export default function PerformanceFYView({
                                   padding: "6px 10px",
                                   textAlign: "center",
                                   color: "#ffffff",
-                                  fontSize: "13px",
+                                  fontSize: "var(--pma-text-sm, 13px)",
                                   fontWeight: 700,
                                   background: "transparent",
                                   borderLeft: "1px solid rgba(255, 255, 255, 0.2)",
@@ -1624,7 +1624,7 @@ export default function PerformanceFYView({
                                     background: cell.badge ? cell.badge.bg : "transparent",
                                     color: cell.badge ? cell.badge.color : "#0047AB",
                                     fontStyle: "italic",
-                                    fontSize: "11px",
+                                    fontSize: "var(--pma-text-xs, 11px)",
                                     fontWeight: cell.badge ? 700 : 400,
                                     fontVariantNumeric: "tabular-nums",
                                     boxSizing: "border-box",
@@ -1659,7 +1659,7 @@ export default function PerformanceFYView({
                                 padding: "6px 10px",
                                 textAlign: "center",
                                 color: rowStyle.color,
-                                fontSize: "11.5px",
+                                fontSize: "var(--pma-text-xs, 11.5px)",
                                 fontWeight: 600,
                                 background: colBg,
                                 borderLeft: "1px solid #e2e8f0",
@@ -1900,7 +1900,7 @@ export default function PerformanceFYView({
             <div
               className="perf-kpi-context-note"
               style={{
-                fontSize: "12px",
+                fontSize: "var(--pma-text-sm, 12px)",
                 fontWeight: 500,
                 color: "#64748b",
                 lineHeight: "16px",
@@ -1949,7 +1949,7 @@ export default function PerformanceFYView({
               >
                 <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><polyline points="15 18 9 12 15 6" /></svg>
               </button>
-              <span style={{ fontSize: "12px", fontWeight: 700, color: "#0047AB", padding: "0 6px", whiteSpace: "nowrap" }}>
+              <span style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 700, color: "#0047AB", padding: "0 6px", whiteSpace: "nowrap" }}>
                 {activeYear?.fyLabel || activeYear?.displayTitle}
               </span>
               <button
@@ -1966,7 +1966,7 @@ export default function PerformanceFYView({
           ) : (
             <span
               style={{
-                fontSize: "11px",
+                fontSize: "var(--pma-text-xs, 11px)",
                 fontWeight: 700,
                 color: "#0047AB",
                 background: "rgba(0, 71, 171, 0.08)",
@@ -2008,7 +2008,7 @@ export default function PerformanceFYView({
               borderCollapse: "separate",
               borderSpacing: 0,
               tableLayout: "fixed",
-              fontSize: "12px",
+              fontSize: "var(--pma-text-xs, 12px)",
               fontFamily: "var(--font-pulse-sans)",
               background: "#ffffff",
             }}
@@ -2029,7 +2029,7 @@ export default function PerformanceFYView({
                     padding: "7px 10px",
                     textAlign: "left",
                     fontWeight: 700,
-                    fontSize: "12px",
+                    fontSize: "var(--pma-text-xs, 12px)",
                     position: "sticky",
                     left: 0,
                     background: "#0047AB",
@@ -2047,7 +2047,7 @@ export default function PerformanceFYView({
                       padding: "7px 4px",
                       textAlign: "right",
                       fontWeight: 700,
-                      fontSize: "11.5px",
+                      fontSize: "var(--pma-text-xs, 11.5px)",
                       width: "6.1%",
                     }}
                   >
@@ -2060,7 +2060,7 @@ export default function PerformanceFYView({
                     padding: "7px 10px",
                     textAlign: "right",
                     fontWeight: 800,
-                    fontSize: "12px",
+                    fontSize: "var(--pma-text-xs, 12px)",
                     background: "#0047AB",
                     width: "7.8%",
                     borderLeft: "1px solid #cbd5e1",
@@ -2071,7 +2071,7 @@ export default function PerformanceFYView({
               </tr>
 
               {/* Row 2: Status row (Actual vs Forecast) - Distinct Shading for Actuals vs Forecast */}
-              <tr style={{ background: "#ffffff", borderBottom: "1px solid #e2e8f0", fontSize: "10.5px" }}>
+              <tr style={{ background: "#ffffff", borderBottom: "1px solid #e2e8f0", fontSize: "var(--pma-text-2xs, 10.5px)" }}>
                 <td
                   className="fy-col-first"
                   style={{
@@ -2314,7 +2314,7 @@ export default function PerformanceFYView({
                               padding: "4.5px 4px",
                               textAlign: "right",
                               color: "#ffffff",
-                              fontSize: "13px",
+                              fontSize: "var(--pma-text-sm, 13px)",
                               fontWeight: 700,
                               background: "transparent",
                               cursor: isClickable || canCompareCell ? "pointer" : "default",
@@ -2368,7 +2368,7 @@ export default function PerformanceFYView({
                                 color: mBadge ? mBadge.color : "#0047AB",
                                 border: mBadge ? `1.5px solid ${colBg}` : "none",
                                 fontStyle: "italic",
-                                fontSize: "11px",
+                                fontSize: "var(--pma-text-xs, 11px)",
                                 fontWeight: mBadge ? 700 : 400,
                                 fontVariantNumeric: "tabular-nums",
                                 boxSizing: "border-box",
@@ -2400,7 +2400,7 @@ export default function PerformanceFYView({
                             padding: "4.5px 4px",
                             textAlign: "right",
                             color: rowStyle.color,
-                            fontSize: "11.5px",
+                            fontSize: "var(--pma-text-xs, 11.5px)",
                             fontWeight: rowStyle.bold ? 700 : 400,
                             background: colBg,
                             cursor: isClickable || canCompareCell ? "pointer" : "default",
@@ -2467,7 +2467,7 @@ export default function PerformanceFYView({
                               padding: "4.5px 10px",
                               textAlign: "right",
                               color: "#ffffff",
-                              fontSize: "13px",
+                              fontSize: "var(--pma-text-sm, 13px)",
                               fontWeight: 800,
                               background: "transparent",
                               borderLeft: "1px solid #cbd5e1",
@@ -2521,7 +2521,7 @@ export default function PerformanceFYView({
                                 color: totalBadge ? totalBadge.color : "#0047AB",
                                 border: totalBadge ? `1.5px solid ${totalColBg}` : "none",
                                 fontStyle: "italic",
-                                fontSize: "11px",
+                                fontSize: "var(--pma-text-xs, 11px)",
                                 fontWeight: 700,
                                 fontVariantNumeric: "tabular-nums",
                                 boxSizing: "border-box",
@@ -2552,7 +2552,7 @@ export default function PerformanceFYView({
                             textAlign: "right",
                             color: "#0047AB",
                             fontStyle: isPercentageRow ? "italic" : "normal",
-                            fontSize: "11.5px",
+                            fontSize: "var(--pma-text-xs, 11.5px)",
                             fontWeight: 700,
                             background: totalColBg,
                             borderLeft: "1px solid #cbd5e1",

@@ -1071,13 +1071,13 @@ export default function VATView({
             >
               <polyline points="9 18 15 12 9 6" />
             </svg>
-            <h3 style={{ margin: 0, fontSize: "13px", fontWeight: 700, color: "#0f172a" }}>
+            <h3 style={{ margin: 0, fontSize: "var(--pma-text-base, 13px)", fontWeight: 700, color: "#0f172a" }}>
               {embedded ? "HMRC payment schedule (next 18 months)" : "Upcoming HMRC payments"}
             </h3>
             {isTransfers && (
               <span
                 style={{
-                  fontSize: "10.5px",
+                  fontSize: "var(--pma-text-2xs, 10.5px)",
                   fontWeight: 600,
                   padding: "2px 8px",
                   borderRadius: "999px",
@@ -1091,14 +1091,14 @@ export default function VATView({
             )}
           </div>
           <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-            <span style={{ fontSize: "11.5px", color: "#64748b", fontWeight: 500, fontVariantNumeric: "tabular-nums" }}>
+            <span style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#64748b", fontWeight: 500, fontVariantNumeric: "tabular-nums" }}>
               {schedule.length === 0
                 ? "No upcoming payments"
                 : `${schedule.length} ${schedule.length === 1 ? "payment" : "payments"} due${!isExpanded ? ` · ${formatMoney(totalNumeric)}${hasTbc ? " + TBC" : ""}` : ""}`}
             </span>
             <span
               style={{
-                fontSize: "11px",
+                fontSize: "var(--pma-text-xs, 11px)",
                 fontWeight: 600,
                 padding: "2px 9px",
                 borderRadius: "999px",
@@ -1113,13 +1113,13 @@ export default function VATView({
         </div>
 
         {isExpanded && (schedule.length === 0 ? (
-          <div style={{ padding: "16px 14px", fontSize: "12.5px", color: "#64748b" }}>
+          <div style={{ padding: "16px 14px", fontSize: "var(--pma-text-sm, 12.5px)", color: "#64748b" }}>
             No upcoming VAT or corporation tax payments due in the next 18 months.
           </div>
         ) : (
           <>
             <div className="portal-desktop-table" style={{ overflowX: "auto" }}>
-              <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12px" }}>
+              <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "var(--pma-text-xs, 12px)" }}>
                 <thead>
                   <tr style={{ background: "#f8fafc", borderBottom: "1px solid #e2e8f0", color: "#475569" }}>
                     <th style={{ padding: "8px 14px", textAlign: "left", fontWeight: 700 }}>Due date</th>
@@ -1150,7 +1150,7 @@ export default function VATView({
                         <td style={{ padding: "8px 10px", whiteSpace: "nowrap" }}>
                           <span
                             style={{
-                              fontSize: "10.5px",
+                              fontSize: "var(--pma-text-2xs, 10.5px)",
                               fontWeight: 700,
                               padding: "2px 6px",
                               borderRadius: "4px",
@@ -1168,7 +1168,7 @@ export default function VATView({
                           <div style={{ display: "inline-flex", alignItems: "center", gap: "5px", flexWrap: "wrap" }}>
                             <span
                               style={{
-                                fontSize: "10.5px",
+                                fontSize: "var(--pma-text-2xs, 10.5px)",
                                 fontWeight: 700,
                                 padding: "2px 7px",
                                 borderRadius: "999px",
@@ -1179,14 +1179,14 @@ export default function VATView({
                               {statusLabel}
                             </span>
                             {row.instalmentCount > 1 && (
-                              <span style={{ fontSize: "10.5px", fontWeight: 600, color: "#475569" }}>
+                              <span style={{ fontSize: "var(--pma-text-2xs, 10.5px)", fontWeight: 600, color: "#475569" }}>
                                 Instalment {row.instalmentIndex}/{row.instalmentCount}
                               </span>
                             )}
                             {row.isMoved && (
                               <span
                                 style={{
-                                  fontSize: "10.5px",
+                                  fontSize: "var(--pma-text-2xs, 10.5px)",
                                   fontWeight: 600,
                                   padding: "2px 6px",
                                   borderRadius: "999px",
@@ -1258,14 +1258,14 @@ export default function VATView({
                       borderRadius: "8px",
                       border: "1px solid #e2e8f0",
                       background: "#ffffff",
-                      fontSize: "12px",
+                      fontSize: "var(--pma-text-sm, 12px)",
                     }}
                   >
                     <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px" }}>
                       <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
                         <span
                           style={{
-                            fontSize: "10.5px",
+                            fontSize: "var(--pma-text-2xs, 10.5px)",
                             fontWeight: 700,
                             padding: "2px 6px",
                             borderRadius: "4px",
@@ -1287,7 +1287,7 @@ export default function VATView({
                         {row.amount === null ? "TBC" : formatMoney(row.amount)}
                       </span>
                     </div>
-                    <div style={{ fontSize: "11px", color: "#64748b" }}>
+                    <div style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b" }}>
                       {row.periodLabel} · {statusLabel}
                       {row.instalmentCount > 1 ? ` · Instalment ${row.instalmentIndex}/${row.instalmentCount}` : ""}
                       {row.isMoved ? " · Moved" : ""}
@@ -1305,7 +1305,7 @@ export default function VATView({
                   borderRadius: "8px",
                   background: "#f8fafc",
                   border: "1px solid #cbd5e1",
-                  fontSize: "12.5px",
+                  fontSize: "var(--pma-text-sm, 12.5px)",
                   fontWeight: 700,
                 }}
               >
@@ -1332,7 +1332,7 @@ export default function VATView({
           </h2>
           <span
             style={{
-              fontSize: "11px",
+              fontSize: "var(--pma-text-xs, 11px)",
               fontWeight: 600,
               padding: "2px 9px",
               borderRadius: "999px",
@@ -1420,12 +1420,12 @@ export default function VATView({
             >
               <polyline points="9 18 15 12 9 6" />
             </svg>
-            <h3 style={{ margin: 0, fontSize: "14px", fontWeight: 700, color: "#0f172a" }}>
+            <h3 style={{ margin: 0, fontSize: "var(--pma-text-md, 14px)", fontWeight: 700, color: "#0f172a" }}>
               {isVat ? "VAT bills & payment schedule" : "Corporation tax bills & payment schedule"}
             </h3>
             <span
               style={{
-                fontSize: "11px",
+                fontSize: "var(--pma-text-xs, 11px)",
                 fontWeight: 700,
                 padding: "2px 8px",
                 borderRadius: "12px",
@@ -1438,7 +1438,7 @@ export default function VATView({
             {!isExpanded && unconfirmedInitialBills.length > 0 && !isTransfers && (
               <span
                 style={{
-                  fontSize: "11px",
+                  fontSize: "var(--pma-text-xs, 11px)",
                   fontWeight: 700,
                   padding: "2px 8px",
                   borderRadius: "12px",
@@ -1452,7 +1452,7 @@ export default function VATView({
             {!isExpanded && outOfSyncBills.length > 0 && (
               <span
                 style={{
-                  fontSize: "11px",
+                  fontSize: "var(--pma-text-xs, 11px)",
                   fontWeight: 700,
                   padding: "2px 8px",
                   borderRadius: "12px",
@@ -1467,7 +1467,7 @@ export default function VATView({
               <span
                 className="taxes-bills-transfers-pill"
                 style={{
-                  fontSize: "11px",
+                  fontSize: "var(--pma-text-xs, 11px)",
                   fontWeight: 600,
                   padding: "2px 8px",
                   borderRadius: "12px",
@@ -1495,7 +1495,7 @@ export default function VATView({
                   border: unconfirmedInitialBills.length > 0 ? "1px solid #d97706" : "1px solid #cbd5e1",
                   background: unconfirmedInitialBills.length > 0 ? "#fef3c7" : "#ffffff",
                   color: unconfirmedInitialBills.length > 0 ? "#92400e" : "#334155",
-                  fontSize: "11.5px",
+                  fontSize: "var(--pma-text-xs, 11.5px)",
                   fontWeight: 600,
                   cursor: "pointer",
                 }}
@@ -1517,7 +1517,7 @@ export default function VATView({
                   border: "1px solid #f59e0b",
                   background: "#fffbeb",
                   color: "#92400e",
-                  fontSize: "11.5px",
+                  fontSize: "var(--pma-text-xs, 11.5px)",
                   fontWeight: 700,
                   cursor: reapplyingType === taxType ? "not-allowed" : "pointer",
                 }}
@@ -1538,7 +1538,7 @@ export default function VATView({
                   border: "1px solid #cbd5e1",
                   background: "#ffffff",
                   color: "#334155",
-                  fontSize: "11.5px",
+                  fontSize: "var(--pma-text-xs, 11.5px)",
                   fontWeight: 600,
                   cursor: "pointer",
                 }}
@@ -1548,7 +1548,7 @@ export default function VATView({
             )}
             <span
               style={{
-                fontSize: "11px",
+                fontSize: "var(--pma-text-xs, 11px)",
                 fontWeight: 600,
                 padding: "2px 9px",
                 borderRadius: "999px",
@@ -1565,13 +1565,13 @@ export default function VATView({
         {isExpanded && (
           <>
         {!schemaReady && isSysAdmin && (
-          <div style={{ padding: "10px 16px", background: "#fffbeb", borderBottom: "1px solid #fde68a", fontSize: "12px", color: "#92400e" }}>
+          <div style={{ padding: "10px 16px", background: "#fffbeb", borderBottom: "1px solid #fde68a", fontSize: "var(--pma-text-sm, 12px)", color: "#92400e" }}>
             Migration 0044 (`pulse_tax_bills`) is not yet applied in the database. Apply migration 0044 before saving actual bills.
           </div>
         )}
 
         {unconfirmedInitialBills.length > 0 && !isTransfers && (
-          <div style={{ padding: "8px 16px", background: "#fffbeb", borderBottom: "1px solid #fde68a", fontSize: "12px", color: "#92400e", display: "flex", alignItems: "center", justifyContent: "space-between", gap: "10px", flexWrap: "wrap" }}>
+          <div style={{ padding: "8px 16px", background: "#fffbeb", borderBottom: "1px solid #fde68a", fontSize: "var(--pma-text-sm, 12px)", color: "#92400e", display: "flex", alignItems: "center", justifyContent: "space-between", gap: "10px", flexWrap: "wrap" }}>
             <span>
               {unconfirmedInitialBills.length} initial {isVat ? "VAT" : "corporation tax"} period{unconfirmedInitialBills.length > 1 ? "s need" : " needs"} confirmation with an actual bill or best estimate.
             </span>
@@ -1585,7 +1585,7 @@ export default function VATView({
                   border: "1px solid #d97706",
                   background: "#ffffff",
                   color: "#92400e",
-                  fontSize: "11.5px",
+                  fontSize: "var(--pma-text-xs, 11.5px)",
                   fontWeight: 600,
                   cursor: "pointer",
                 }}
@@ -1597,13 +1597,13 @@ export default function VATView({
         )}
 
         {overriddenBills.length > 0 && (
-          <div style={{ padding: "8px 16px", background: "#fffbeb", borderBottom: "1px solid #fde68a", fontSize: "12px", color: "#92400e" }}>
+          <div style={{ padding: "8px 16px", background: "#fffbeb", borderBottom: "1px solid #fde68a", fontSize: "var(--pma-text-sm, 12px)", color: "#92400e" }}>
             One or more months have manual or reconciled cashflow overrides that take precedence. Use Re-apply to cash if you want the confirmed bill schedule to overwrite them.
           </div>
         )}
 
         <div className={isPortal ? "portal-desktop-table" : undefined} style={{ overflowX: "auto" }}>
-          <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12px" }}>
+          <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "var(--pma-text-xs, 12px)" }}>
             <thead>
               <tr style={{ background: "#f8fafc", borderBottom: "1px solid #e2e8f0", color: "#475569" }}>
                 <th style={{ padding: "8px 12px", textAlign: "left", fontWeight: 700 }}>Period</th>
@@ -1655,7 +1655,7 @@ export default function VATView({
                       <td style={{ padding: "8px 12px", fontWeight: 600, color: "#0f172a" }}>
                         <div>{b.periodLabel}</div>
                         {ex?.reference && (
-                          <div style={{ fontSize: "10.5px", color: "#64748b", fontWeight: 500 }}>
+                          <div style={{ fontSize: "var(--pma-text-2xs, 10.5px)", color: "#64748b", fontWeight: 500 }}>
                             Ref: {ex.reference}
                           </div>
                         )}
@@ -1663,21 +1663,21 @@ export default function VATView({
                       <td style={{ padding: "8px 10px", color: "#334155" }}>
                         <div>{schedSummary}</div>
                         {ex?.cashflowMode === "transfers_rebalance" && Array.isArray(ex.rebalanceSchedule) && ex.rebalanceSchedule.length > 0 && (
-                          <div style={{ fontSize: "10.5px", color: "#1d4ed8" }}>
+                          <div style={{ fontSize: "var(--pma-text-2xs, 10.5px)", color: "#1d4ed8" }}>
                             Rebalance: {ex.rebalanceSchedule.map((r) => `${r.payment_ym}: ${formatMoney(r.amount)}`).join(", ")}
                           </div>
                         )}
                       </td>
                       <td style={{ padding: "8px 10px", textAlign: "right", fontVariantNumeric: "tabular-nums", color: "#334155" }}>
                         {b.isPlaceholder && (b.modelledAmount === null || b.modelledAmount === undefined) ? (
-                          <span style={{ fontSize: "11px", padding: "2px 6px", borderRadius: "4px", background: "#fef3c7", color: "#92400e", fontWeight: 600 }}>
+                          <span style={{ fontSize: "var(--pma-text-xs, 11px)", padding: "2px 6px", borderRadius: "4px", background: "#fef3c7", color: "#92400e", fontWeight: 600 }}>
                             Not confirmed
                           </span>
                         ) : b.modelledAmount !== null && b.modelledAmount !== undefined ? (
                           <div style={{ display: "inline-flex", flexDirection: "column", alignItems: "flex-end", gap: "2px" }}>
                             <span>{formatMoney(b.modelledAmount)}</span>
                             {b.needsInitialConfirmation && (
-                              <span style={{ fontSize: "10px", color: "#92400e", fontWeight: 600 }}>
+                              <span style={{ fontSize: "var(--pma-text-2xs, 10px)", color: "#92400e", fontWeight: 600 }}>
                                 {b.initialTaxStatus === "estimated" ? "Auto-estimate" : "Unconfirmed"}
                               </span>
                             )}
@@ -1703,7 +1703,7 @@ export default function VATView({
                             {b.variance > 0 ? "+" : ""}
                             {formatMoney(b.variance)}
                             {b.variancePct !== null && (
-                              <span style={{ fontSize: "10.5px", marginLeft: "4px", opacity: 0.85 }}>
+                              <span style={{ fontSize: "var(--pma-text-2xs, 10.5px)", marginLeft: "4px", opacity: 0.85 }}>
                                 ({b.variancePct > 0 ? "+" : ""}{b.variancePct.toFixed(1)}%)
                               </span>
                             )}
@@ -1730,7 +1730,7 @@ export default function VATView({
                         <div style={{ display: "inline-flex", alignItems: "center", gap: "5px", flexWrap: "wrap" }}>
                           <span
                             style={{
-                              fontSize: "11px",
+                              fontSize: "var(--pma-text-xs, 11px)",
                               fontWeight: 700,
                               padding: "2px 8px",
                               borderRadius: "10px",
@@ -1757,7 +1757,7 @@ export default function VATView({
                           {b.syncStatus === "reconciled_override" && (
                             <span
                               style={{
-                                fontSize: "10.5px",
+                                fontSize: "var(--pma-text-2xs, 10.5px)",
                                 fontWeight: 600,
                                 padding: "2px 6px",
                                 borderRadius: "6px",
@@ -1771,7 +1771,7 @@ export default function VATView({
                           {b.syncStatus === "out_of_sync" && (
                             <span
                               style={{
-                                fontSize: "10.5px",
+                                fontSize: "var(--pma-text-2xs, 10.5px)",
                                 fontWeight: 600,
                                 padding: "2px 6px",
                                 borderRadius: "6px",
@@ -1796,7 +1796,7 @@ export default function VATView({
                               border: `1px solid ${ex ? "#cbd5e1" : "#0047AB"}`,
                               background: ex ? "#ffffff" : "#eff6ff",
                               color: ex ? "#0f172a" : "#0047AB",
-                              fontSize: "11.5px",
+                              fontSize: "var(--pma-text-xs, 11.5px)",
                               fontWeight: 600,
                               cursor: schemaReady ? "pointer" : "not-allowed",
                             }}
@@ -1816,7 +1816,7 @@ export default function VATView({
         {isPortal && (
           <div className="portal-mobile-card-list" style={{ padding: "10px 12px", flexDirection: "column", gap: "8px" }}>
             {visibleBills.length === 0 ? (
-              <div style={{ padding: "12px 6px", textAlign: "center", color: "#64748b", fontSize: "12.5px" }}>
+              <div style={{ padding: "12px 6px", textAlign: "center", color: "#64748b", fontSize: "var(--pma-text-sm, 12.5px)" }}>
                 No tax periods available for this selection.
               </div>
             ) : (
@@ -1843,21 +1843,21 @@ export default function VATView({
                       borderRadius: "8px",
                       border: ex ? "1px solid #bfdbfe" : "1px solid #e2e8f0",
                       background: ex ? "#f8fbff" : "#ffffff",
-                      fontSize: "12px",
+                      fontSize: "var(--pma-text-sm, 12px)",
                     }}
                   >
                     <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px" }}>
                       <div style={{ fontWeight: 700, color: "#0f172a" }}>
                         {b.periodLabel}
                         {ex?.reference && (
-                          <span style={{ fontSize: "11px", color: "#64748b", fontWeight: 500, marginLeft: "6px" }}>
+                          <span style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b", fontWeight: 500, marginLeft: "6px" }}>
                             Ref: {ex.reference}
                           </span>
                         )}
                       </div>
                       <span
                         style={{
-                          fontSize: "10.5px",
+                          fontSize: "var(--pma-text-2xs, 10.5px)",
                           fontWeight: 700,
                           padding: "2px 7px",
                           borderRadius: "10px",
@@ -1891,7 +1891,7 @@ export default function VATView({
                         Actual: {ex ? formatMoney(ex.actualAmount) : "—"}
                       </span>
                     </div>
-                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", fontSize: "11px", color: "#64748b" }}>
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", fontSize: "var(--pma-text-xs, 11px)", color: "#64748b" }}>
                       <div style={{ minWidth: 0 }}>
                         <span>Due: {schedSummary}</span>
                         {ex && b.variance !== null && (
@@ -1911,7 +1911,7 @@ export default function VATView({
                             border: `1px solid ${ex ? "#cbd5e1" : "#0047AB"}`,
                             background: ex ? "#ffffff" : "#eff6ff",
                             color: ex ? "#0f172a" : "#0047AB",
-                            fontSize: "11px",
+                            fontSize: "var(--pma-text-xs, 11px)",
                             fontWeight: 600,
                             cursor: schemaReady ? "pointer" : "not-allowed",
                             whiteSpace: "nowrap",
@@ -2000,7 +2000,7 @@ export default function VATView({
               style={{
                 padding: "4px 12px",
                 textAlign: "left",
-                fontSize: "10.5px",
+                fontSize: "var(--pma-text-2xs, 10.5px)",
                 fontWeight: 600,
                 color: "#64748b",
                 position: "sticky",
@@ -2017,7 +2017,7 @@ export default function VATView({
                   key={`st_${m.colIdx ?? mIdx}`}
                   style={{
                     padding: "4px 4px",
-                    fontSize: "10.5px",
+                    fontSize: "var(--pma-text-2xs, 10.5px)",
                     fontWeight: isAct ? 600 : 400,
                     fontStyle: isAct ? "normal" : "italic",
                     color: isAct ? "#0047AB" : "#64748b",
@@ -2032,7 +2032,7 @@ export default function VATView({
             <th
               style={{
                 padding: "4px 10px",
-                fontSize: "10.5px",
+                fontSize: "var(--pma-text-2xs, 10.5px)",
                 fontWeight: 600,
                 color: "#64748b",
                 background: "rgba(0, 71, 171, 0.04)",
@@ -2116,20 +2116,20 @@ export default function VATView({
                 <polyline points="9 18 15 12 9 6" />
               </svg>
             )}
-            <h3 style={{ margin: 0, fontSize: "13.5px", fontWeight: 700, color: "#0f172a" }}>
+            <h3 style={{ margin: 0, fontSize: "var(--pma-text-base, 13.5px)", fontWeight: 700, color: "#0f172a" }}>
               {sectionTitle}
             </h3>
           </div>
           {isCollapsible && (
             <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
               {!isExpanded && Number.isFinite(Number(collapsedFyTotal)) && (
-                <span style={{ fontSize: "11.5px", color: "#64748b", fontWeight: 600, fontVariantNumeric: "tabular-nums" }}>
+                <span style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#64748b", fontWeight: 600, fontVariantNumeric: "tabular-nums" }}>
                   {currentFy.label} total: {formatMoney(Number(collapsedFyTotal))}
                 </span>
               )}
               <span
                 style={{
-                  fontSize: "11px",
+                  fontSize: "var(--pma-text-xs, 11px)",
                   fontWeight: 600,
                   padding: "2px 9px",
                   borderRadius: "999px",
@@ -2152,7 +2152,7 @@ export default function VATView({
             data-sum-currency={currencySymbol}
             data-sum-thousands={thousandsSeparator}
             data-sum-decimals="2"
-            style={{ width: "100%", minWidth: "1040px", tableLayout: "fixed", borderCollapse: "collapse", fontSize: "11.5px", textAlign: "right" }}
+            style={{ width: "100%", minWidth: "1040px", tableLayout: "fixed", borderCollapse: "collapse", fontSize: "var(--pma-text-xs, 11.5px)", textAlign: "right" }}
           >
             {renderTableColGroup()}
             {renderMatrixHeader()}
@@ -2204,7 +2204,7 @@ export default function VATView({
                           data-sum-value={!m.isError ? m.value : undefined}
                           style={{
                             padding: "8px 4px",
-                            fontSize: "11px",
+                            fontSize: "var(--pma-text-xs, 11px)",
                             fontWeight: isTotal ? 700 : 500,
                             background: isTotal ? undefined : (isAct ? "#f4f7fa" : undefined),
                             color: m.isError
@@ -2228,7 +2228,7 @@ export default function VATView({
                       data-sum-value={!fyRow.isError ? fyRow.total : undefined}
                       style={{
                         padding: "8px 10px",
-                        fontSize: "11.5px",
+                        fontSize: "var(--pma-text-xs, 11.5px)",
                         fontWeight: isTotal ? 800 : 700,
                         background: isTotal ? "rgba(0, 71, 171, 0.08)" : "rgba(0, 71, 171, 0.04)",
                         color: fyRow.isError
@@ -2271,7 +2271,7 @@ export default function VATView({
                   }}
                 >
                   <div>VAT return totals</div>
-                  <div style={{ fontSize: "10.5px", fontWeight: 500, color: "#475569", marginTop: "1px" }}>
+                  <div style={{ fontSize: "var(--pma-text-2xs, 10.5px)", fontWeight: 500, color: "#475569", marginTop: "1px" }}>
                     3-month VAT periods
                   </div>
                 </td>
@@ -2310,7 +2310,7 @@ export default function VATView({
                     >
                       <div
                         style={{
-                          fontSize: "10.5px",
+                          fontSize: "var(--pma-text-2xs, 10.5px)",
                           fontWeight: 600,
                           color: "#475569",
                           marginBottom: "2px",
@@ -2326,7 +2326,7 @@ export default function VATView({
                       </div>
                       <div
                         style={{
-                          fontSize: "12.5px",
+                          fontSize: "var(--pma-text-sm, 12.5px)",
                           fontWeight: 800,
                           color: isNeg ? "#15803d" : isZero ? "#64748b" : "#0047AB",
                           fontVariantNumeric: "tabular-nums",
@@ -2347,7 +2347,7 @@ export default function VATView({
                               border: "1px solid #93c5fd",
                               background: "#dbeafe",
                               color: "#1d4ed8",
-                              fontSize: "10px",
+                              fontSize: "var(--pma-text-2xs, 10px)",
                               fontWeight: 700,
                               cursor: "pointer",
                               whiteSpace: "nowrap",
@@ -2371,7 +2371,7 @@ export default function VATView({
                   }
                   style={{
                     padding: "9px 10px",
-                    fontSize: "12px",
+                    fontSize: "var(--pma-text-xs, 12px)",
                     fontWeight: 800,
                     color:
                       returnTotals.fyReturnSum !== null && returnTotals.fyReturnSum < -0.005
@@ -2542,12 +2542,12 @@ export default function VATView({
           }}
         >
           <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
-            <h3 style={{ margin: 0, fontSize: "13.5px", fontWeight: 700, color: "#0f172a" }}>
+            <h3 style={{ margin: 0, fontSize: "var(--pma-text-base, 13.5px)", fontWeight: 700, color: "#0f172a" }}>
               Corporation tax liability ({currentFy.label})
             </h3>
             <span
               style={{
-                fontSize: "11px",
+                fontSize: "var(--pma-text-xs, 11px)",
                 fontWeight: 700,
                 padding: "2px 8px",
                 borderRadius: "12px",
@@ -2574,7 +2574,7 @@ export default function VATView({
                     border: "1px solid #cbd5e1",
                     background: ctMobileSettingsOpen ? "#eff6ff" : "#ffffff",
                     color: ctMobileSettingsOpen ? "#0047AB" : "#334155",
-                    fontSize: "11.5px",
+                    fontSize: "var(--pma-text-xs, 11.5px)",
                     fontWeight: 600,
                     cursor: "pointer",
                   }}
@@ -2586,7 +2586,7 @@ export default function VATView({
                 className={isPortal ? (ctMobileSettingsOpen ? "taxes-ct-settings-controls is-open" : "taxes-ct-settings-controls") : undefined}
                 style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}
               >
-              <label style={{ fontSize: "12px", fontWeight: 600, color: "#475569", display: "inline-flex", alignItems: "center", gap: "6px" }}>
+              <label style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 600, color: "#475569", display: "inline-flex", alignItems: "center", gap: "6px" }}>
                 <span>Tax mode:</span>
                 <select
                   value={ctRateModeDraft}
@@ -2598,7 +2598,7 @@ export default function VATView({
                     borderRadius: "5px",
                     border: "1px solid #cbd5e1",
                     background: "#ffffff",
-                    fontSize: "12px",
+                    fontSize: "var(--pma-text-sm, 12px)",
                     fontWeight: 600,
                     color: "#0f172a",
                   }}
@@ -2624,7 +2624,7 @@ export default function VATView({
                       padding: "4px 22px 4px 8px",
                       borderRadius: "5px",
                       border: "1px solid #cbd5e1",
-                      fontSize: "12.5px",
+                      fontSize: "var(--pma-text-sm, 12.5px)",
                       fontWeight: 700,
                       color: "#0f172a",
                       textAlign: "right",
@@ -2636,7 +2636,7 @@ export default function VATView({
                     style={{
                       position: "absolute",
                       right: "7px",
-                      fontSize: "11.5px",
+                      fontSize: "var(--pma-text-xs, 11.5px)",
                       fontWeight: 600,
                       color: "#64748b",
                       pointerEvents: "none",
@@ -2649,7 +2649,7 @@ export default function VATView({
 
               <label
                 style={{
-                  fontSize: "12px",
+                  fontSize: "var(--pma-text-sm, 12px)",
                   fontWeight: 600,
                   color: "#475569",
                   display: "inline-flex",
@@ -2673,7 +2673,7 @@ export default function VATView({
                     padding: "4px 6px",
                     borderRadius: "5px",
                     border: "1px solid #cbd5e1",
-                    fontSize: "12.5px",
+                    fontSize: "var(--pma-text-sm, 12.5px)",
                     fontWeight: 700,
                     color: "#0f172a",
                     textAlign: "right",
@@ -2694,7 +2694,7 @@ export default function VATView({
                   borderColor: isDirty && !savingCtConfig ? "#0047AB" : "#cbd5e1",
                   background: isDirty && !savingCtConfig ? "#0047AB" : "#f1f5f9",
                   color: isDirty && !savingCtConfig ? "#ffffff" : "#94a3b8",
-                  fontSize: "12px",
+                  fontSize: "var(--pma-text-sm, 12px)",
                   fontWeight: 700,
                   cursor: isDirty && !savingCtConfig ? "pointer" : "not-allowed",
                   display: "inline-flex",
@@ -2709,7 +2709,7 @@ export default function VATView({
               {ctConfigFeedback && (
                 <span
                   style={{
-                    fontSize: "12px",
+                    fontSize: "var(--pma-text-sm, 12px)",
                     fontWeight: 600,
                     color: ctConfigFeedback.type === "error" ? "#b91c1c" : "#15803d",
                   }}
@@ -2728,7 +2728,7 @@ export default function VATView({
             data-sum-currency={currencySymbol}
             data-sum-thousands={thousandsSeparator}
             data-sum-decimals="2"
-            style={{ width: "100%", minWidth: "1040px", tableLayout: "fixed", borderCollapse: "collapse", fontSize: "11.5px", textAlign: "right" }}
+            style={{ width: "100%", minWidth: "1040px", tableLayout: "fixed", borderCollapse: "collapse", fontSize: "var(--pma-text-xs, 11.5px)", textAlign: "right" }}
           >
             {renderTableColGroup()}
             {renderMatrixHeader()}
@@ -2798,7 +2798,7 @@ export default function VATView({
                           }
                           style={{
                             padding: "8px 4px",
-                            fontSize: "11px",
+                            fontSize: "var(--pma-text-xs, 11px)",
                             fontWeight: isHighlight ? 700 : 500,
                             fontStyle: isPercent ? "italic" : "normal",
                             background: isHighlight ? undefined : (isAct ? "#f4f7fa" : undefined),
@@ -2841,7 +2841,7 @@ export default function VATView({
                       }
                       style={{
                         padding: "8px 10px",
-                        fontSize: "11.5px",
+                        fontSize: "var(--pma-text-xs, 11.5px)",
                         fontWeight: isHighlight ? 800 : 700,
                         fontStyle: isPercent ? "italic" : "normal",
                         background: isHighlight ? "rgba(0, 71, 171, 0.08)" : "rgba(0, 71, 171, 0.04)",
@@ -2910,7 +2910,7 @@ export default function VATView({
           }}
         >
           <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
-            <h3 style={{ margin: 0, fontSize: "13.5px", fontWeight: 700, color: "#0f172a" }}>
+            <h3 style={{ margin: 0, fontSize: "var(--pma-text-base, 13.5px)", fontWeight: 700, color: "#0f172a" }}>
               {customTitle || section.title}
             </h3>
           </div>
@@ -2931,7 +2931,7 @@ export default function VATView({
                   border: "1px solid #bfdbfe",
                   background: "#eff6ff",
                   color: "#1d4ed8",
-                  fontSize: "11.5px",
+                  fontSize: "var(--pma-text-xs, 11.5px)",
                   fontWeight: 600,
                   cursor: "pointer",
                 }}
@@ -2939,7 +2939,7 @@ export default function VATView({
                 Match modelled rate ({Number(unified.effectiveRatePct || 0).toFixed(1)}%)
               </button>
             )}
-            <span style={{ fontSize: "12.5px", fontWeight: 600, color: "#475569" }}>
+            <span style={{ fontSize: "var(--pma-text-sm, 12.5px)", fontWeight: 600, color: "#475569" }}>
               {section.key === "cashflow" && vatData?.isTransfersMode ? `Transfer set-aside (${currentFy.label}):` : `Rate (${currentFy.label}):`}
             </span>
 
@@ -2976,7 +2976,7 @@ export default function VATView({
                       padding: "4px 22px 4px 8px",
                       borderRadius: "5px",
                       border: "1px solid #cbd5e1",
-                      fontSize: "13px",
+                      fontSize: "var(--pma-text-input, 13px)",
                       fontWeight: 700,
                       color: "#0f172a",
                       textAlign: "right",
@@ -2989,7 +2989,7 @@ export default function VATView({
                     style={{
                       position: "absolute",
                       right: "7px",
-                      fontSize: "12px",
+                      fontSize: "var(--pma-text-sm, 12px)",
                       fontWeight: 600,
                       color: "#64748b",
                       pointerEvents: "none",
@@ -3010,7 +3010,7 @@ export default function VATView({
                     borderColor: isDirty && !isSaving ? "#0047AB" : "#cbd5e1",
                     background: isDirty && !isSaving ? "#0047AB" : "#f1f5f9",
                     color: isDirty && !isSaving ? "#ffffff" : "#94a3b8",
-                    fontSize: "12px",
+                    fontSize: "var(--pma-text-sm, 12px)",
                     fontWeight: 700,
                     cursor: isDirty && !isSaving ? "pointer" : "not-allowed",
                     display: "inline-flex",
@@ -3023,7 +3023,7 @@ export default function VATView({
                 </button>
               </>
             ) : (
-              <span style={{ fontSize: "13px", fontWeight: 700, color: "#0f172a" }}>
+              <span style={{ fontSize: "var(--pma-text-base, 13px)", fontWeight: 700, color: "#0f172a" }}>
                 {rateInfo.isError
                   ? "Error"
                   : savedPct !== null
@@ -3035,7 +3035,7 @@ export default function VATView({
             {feedback && (
               <span
                 style={{
-                  fontSize: "12px",
+                  fontSize: "var(--pma-text-sm, 12px)",
                   fontWeight: 600,
                   color: feedback.type === "error" ? "#b91c1c" : "#15803d",
                 }}
@@ -3053,7 +3053,7 @@ export default function VATView({
             data-sum-currency={currencySymbol}
             data-sum-thousands={thousandsSeparator}
             data-sum-decimals="2"
-            style={{ width: "100%", minWidth: "1040px", tableLayout: "fixed", borderCollapse: "collapse", fontSize: "11.5px", textAlign: "right" }}
+            style={{ width: "100%", minWidth: "1040px", tableLayout: "fixed", borderCollapse: "collapse", fontSize: "var(--pma-text-xs, 11.5px)", textAlign: "right" }}
           >
             {renderTableColGroup()}
             {renderMatrixHeader()}
@@ -3129,7 +3129,7 @@ export default function VATView({
                             key={m.colIdx ?? mIdx}
                             style={{
                               padding: "8px 4px",
-                              fontSize: "11px",
+                              fontSize: "var(--pma-text-xs, 11px)",
                               color: "#cbd5e1",
                               whiteSpace: "nowrap",
                             }}
@@ -3150,7 +3150,7 @@ export default function VATView({
                           data-sum-decimals={!m.isError && isPercent ? "1" : undefined}
                           style={{
                             padding: "8px 4px",
-                            fontSize: "11px",
+                            fontSize: "var(--pma-text-xs, 11px)",
                             fontWeight: isHighlight ? 700 : 500,
                             fontStyle: isPercent ? "italic" : "normal",
                             background: isHighlight || isFyTotalOnly ? undefined : (isAct ? "#f4f7fa" : undefined),
@@ -3183,7 +3183,7 @@ export default function VATView({
                       data-sum-decimals={!fyRow.isError && isPercent ? "1" : undefined}
                       style={{
                         padding: "8px 10px",
-                        fontSize: "11.5px",
+                        fontSize: "var(--pma-text-xs, 11.5px)",
                         fontWeight: isHighlight || row.isDifferenceRow ? 800 : 700,
                         fontStyle: isPercent ? "italic" : "normal",
                         background: isHighlight || isFyTotalOnly ? "rgba(0, 71, 171, 0.08)" : "rgba(0, 71, 171, 0.04)",

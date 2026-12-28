@@ -523,7 +523,7 @@ export default function PerformanceTrajectoryChartRow({
                         background: "#f8fafc",
                         border: "1px solid #e2e8f0",
                         color: "#64748b",
-                        fontSize: "9px",
+                        fontSize: "var(--pma-text-2xs, 9px)",
                         fontWeight: 700,
                         letterSpacing: "0.4px",
                         lineHeight: "12px",
@@ -544,7 +544,7 @@ export default function PerformanceTrajectoryChartRow({
                         background: "rgba(0, 71, 171, 0.08)",
                         border: "1px solid rgba(0, 71, 171, 0.2)",
                         color: "#0047AB",
-                        fontSize: "9px",
+                        fontSize: "var(--pma-text-2xs, 9px)",
                         fontWeight: 700,
                         letterSpacing: "0.4px",
                         lineHeight: "12px",
@@ -667,7 +667,7 @@ export default function PerformanceTrajectoryChartRow({
                         key={`x-hlbl-${i}`}
                         style={{
                           textAlign: "center",
-                          fontSize: "10px",
+                          fontSize: "var(--pma-text-2xs, 10px)",
                           lineHeight: "14px",
                           fontWeight: isAct ? 600 : 500,
                           color: isAct ? "#1e293b" : "#64748b",
@@ -710,7 +710,7 @@ export default function PerformanceTrajectoryChartRow({
                       pointerEvents: "none",
                       zIndex: 10,
                       whiteSpace: "nowrap",
-                      fontSize: "11px",
+                      fontSize: "var(--pma-text-xs, 11px)",
                       fontFamily: "var(--font-pulse-sans)",
                       minWidth: "160px",
                     }}
@@ -726,12 +726,12 @@ export default function PerformanceTrajectoryChartRow({
                         marginBottom: "6px",
                       }}
                     >
-                      <span style={{ fontWeight: 700, color: "#0f172a", fontSize: "12px" }}>
+                      <span style={{ fontWeight: 700, color: "#0f172a", fontSize: "var(--pma-text-sm, 12px)" }}>
                         {hoveredMonth}
                       </span>
                       <span
                         style={{
-                          fontSize: "9.5px",
+                          fontSize: "var(--pma-text-2xs, 9.5px)",
                           fontWeight: 700,
                           padding: "1px 6px",
                           borderRadius: "4px",
@@ -808,7 +808,7 @@ export default function PerformanceTrajectoryChartRow({
           justifyContent: "center",
           gap: "20px",
           padding: "12px 14px 14px 14px",
-          fontSize: "11px",
+          fontSize: "var(--pma-text-xs, 11px)",
           fontFamily: "var(--font-pulse-sans)",
           flexWrap: "wrap",
           width: "100%",
@@ -854,7 +854,7 @@ export default function PerformanceTrajectoryChartRow({
           <span style={{ color: "#334155", fontWeight: 600 }}>Operating profit</span>
         </div>
         <span className="perf-traj-legend-sep" style={{ width: "1px", height: "12px", background: "#cbd5e1" }} />
-        <div style={{ display: "flex", alignItems: "center", gap: "6px", color: "#64748b", fontSize: "10.5px" }}>
+        <div style={{ display: "flex", alignItems: "center", gap: "6px", color: "#64748b", fontSize: "var(--pma-text-2xs, 10.5px)" }}>
           <span
             style={{
               width: "16px",
@@ -866,7 +866,7 @@ export default function PerformanceTrajectoryChartRow({
           />
           <span>Solid = Actual</span>
         </div>
-        <div style={{ display: "flex", alignItems: "center", gap: "6px", color: "#64748b", fontSize: "10.5px" }}>
+        <div style={{ display: "flex", alignItems: "center", gap: "6px", color: "#64748b", fontSize: "var(--pma-text-2xs, 10.5px)" }}>
           <span
             style={{
               width: "16px",

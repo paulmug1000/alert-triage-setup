@@ -97,10 +97,10 @@ export default function DepreciationTreatmentPanel({
     >
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "12px", flexWrap: "wrap" }}>
         <div>
-          <div style={{ fontSize: compact ? "13px" : "14px", fontWeight: 700, color: "#0F172A" }}>
+          <div style={{ fontSize: compact ? "var(--pma-text-base, 13px)" : "var(--pma-text-md, 14px)", fontWeight: 700, color: "#0F172A" }}>
             Depreciation treatment
           </div>
-          <div style={{ fontSize: "12px", color: "#64748B", marginTop: "2px" }}>
+          <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748B", marginTop: "2px" }}>
             Choose whether expenses follow the accounting P&amp;L depreciation figures as posted, or use a fixed monthly estimate.
           </div>
         </div>
@@ -121,7 +121,7 @@ export default function DepreciationTreatmentPanel({
               border: "1px solid #93C5FD",
               background: "#EFF6FF",
               color: "#1D4ED8",
-              fontSize: "12px",
+              fontSize: "var(--pma-text-sm, 12px)",
               fontWeight: 600,
               cursor: disabled ? "not-allowed" : "pointer",
               whiteSpace: "nowrap",
@@ -159,7 +159,7 @@ export default function DepreciationTreatmentPanel({
                   border: "none",
                   background: active ? "#023f98" : "transparent",
                   color: active ? "#FFFFFF" : "#334155",
-                  fontSize: "12px",
+                  fontSize: "var(--pma-text-sm, 12px)",
                   fontWeight: 600,
                   cursor: disabled ? "not-allowed" : "pointer",
                 }}
@@ -172,11 +172,11 @@ export default function DepreciationTreatmentPanel({
 
         {cfg.defaultMode === "fixed_per_month" && (
           <div style={{ display: "inline-flex", alignItems: "center", gap: "6px" }}>
-            <span style={{ fontSize: "12px", fontWeight: 600, color: "#475569" }}>
+            <span style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 600, color: "#475569" }}>
               Monthly amount:
             </span>
             <div style={{ position: "relative", display: "inline-flex", alignItems: "center" }}>
-              <span style={{ position: "absolute", left: "8px", fontSize: "12px", color: "#64748B", fontWeight: 600 }}>
+              <span style={{ position: "absolute", left: "8px", fontSize: "var(--pma-text-sm, 12px)", color: "#64748B", fontWeight: 600 }}>
                 {currencySymbol}
               </span>
               <input
@@ -192,20 +192,20 @@ export default function DepreciationTreatmentPanel({
                   padding: "5px 8px 5px 22px",
                   borderRadius: "6px",
                   border: "1px solid #CBD5E1",
-                  fontSize: "12px",
+                  fontSize: "var(--pma-text-sm, 12px)",
                   fontWeight: 600,
                   color: "#0F172A",
                   background: "#FFFFFF",
                 }}
               />
             </div>
-            <span style={{ fontSize: "12px", color: "#64748B" }}>/ month</span>
+            <span style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748B" }}>/ month</span>
           </div>
         )}
       </div>
 
       {suggestedSourceLabel && (
-        <div style={{ fontSize: "11px", color: "#64748B" }}>
+        <div style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748B" }}>
           {suggestedSourceLabel}
         </div>
       )}
@@ -221,7 +221,7 @@ export default function DepreciationTreatmentPanel({
               background: "transparent",
               padding: 0,
               color: "#023f98",
-              fontSize: "12px",
+              fontSize: "var(--pma-text-sm, 12px)",
               fontWeight: 600,
               cursor: "pointer",
               display: "inline-flex",
@@ -237,7 +237,7 @@ export default function DepreciationTreatmentPanel({
                   borderRadius: "999px",
                   background: "#DBEAFE",
                   color: "#1E40AF",
-                  fontSize: "11px",
+                  fontSize: "var(--pma-text-xs, 11px)",
                   fontWeight: 700,
                 }}
               >
@@ -266,7 +266,7 @@ export default function DepreciationTreatmentPanel({
                       border: `1px solid ${ov ? "#BFDBFE" : "#E2E8F0"}`,
                     }}
                   >
-                    <div style={{ fontSize: "12px", color: "#1E293B" }}>
+                    <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#1E293B" }}>
                       <strong>{fy.fyLabel}</strong>{" "}
                       <span style={{ color: "#64748B" }}>({fy.rangeLabel})</span>
                     </div>
@@ -279,7 +279,7 @@ export default function DepreciationTreatmentPanel({
                           padding: "4px 8px",
                           borderRadius: "6px",
                           border: "1px solid #CBD5E1",
-                          fontSize: "12px",
+                          fontSize: "var(--pma-text-sm, 12px)",
                           background: "#FFFFFF",
                           color: "#0F172A",
                         }}
@@ -291,7 +291,7 @@ export default function DepreciationTreatmentPanel({
 
                       {mode === "fixed_per_month" && (
                         <div style={{ position: "relative", display: "inline-flex", alignItems: "center" }}>
-                          <span style={{ position: "absolute", left: "7px", fontSize: "12px", color: "#64748B", fontWeight: 600 }}>
+                          <span style={{ position: "absolute", left: "7px", fontSize: "var(--pma-text-sm, 12px)", color: "#64748B", fontWeight: 600 }}>
                             {currencySymbol}
                           </span>
                           <input
@@ -307,7 +307,7 @@ export default function DepreciationTreatmentPanel({
                               padding: "4px 8px 4px 20px",
                               borderRadius: "6px",
                               border: "1px solid #CBD5E1",
-                              fontSize: "12px",
+                              fontSize: "var(--pma-text-sm, 12px)",
                               fontWeight: 600,
                               background: "#FFFFFF",
                               color: "#0F172A",
@@ -327,7 +327,7 @@ export default function DepreciationTreatmentPanel({
                             border: "1px solid #93C5FD",
                             background: "#FFFFFF",
                             color: "#1D4ED8",
-                            fontSize: "11px",
+                            fontSize: "var(--pma-text-xs, 11px)",
                             fontWeight: 600,
                             cursor: disabled ? "not-allowed" : "pointer",
                           }}

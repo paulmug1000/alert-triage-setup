@@ -146,7 +146,7 @@ export function renderOutgoingsTableSection(ctx, tableItems, topLeftLabel = "", 
               minWidth: "860px",
               borderCollapse: "separate",
               borderSpacing: 0,
-              fontSize: "12px",
+              fontSize: "var(--pma-text-xs, 12px)",
               tableLayout: "fixed",
               userSelect: "none",
             }}
@@ -164,7 +164,7 @@ export function renderOutgoingsTableSection(ctx, tableItems, topLeftLabel = "", 
                     left: 0,
                     background: "#0047AB",
                     zIndex: 6,
-                    fontSize: "11.5px",
+                    fontSize: "var(--pma-text-xs, 11.5px)",
                   }}
                 >
                   {topLeftLabel}
@@ -178,7 +178,7 @@ export function renderOutgoingsTableSection(ctx, tableItems, topLeftLabel = "", 
                       textAlign: "center",
                       fontWeight: 700,
                       width: "7.0%",
-                      fontSize: "11px",
+                      fontSize: "var(--pma-text-xs, 11px)",
                     }}
                   >
                     Delivery %
@@ -198,7 +198,7 @@ export function renderOutgoingsTableSection(ctx, tableItems, topLeftLabel = "", 
                         padding: "6px 4px",
                         textAlign: "right",
                         fontWeight: 700,
-                        fontSize: "11px",
+                        fontSize: "var(--pma-text-xs, 11px)",
                         width: showDeliveryPct ? "5.85%" : "6.1%",
                         background: isMonthReconciled ? "#003b8e" : "#0047AB",
                         color: isMonthReconciled ? "#e2e8f0" : "#ffffff",
@@ -236,7 +236,7 @@ export function renderOutgoingsTableSection(ctx, tableItems, topLeftLabel = "", 
                     fontWeight: 800,
                     width: "8.0%",
                     background: "#0047AB",
-                    fontSize: "11px",
+                    fontSize: "var(--pma-text-xs, 11px)",
                   }}
                 >
                   Total
@@ -439,7 +439,7 @@ export function renderOutgoingsTableSection(ctx, tableItems, topLeftLabel = "", 
                                 border: "none",
                                 cursor: "pointer",
                                 color: "#0047AB",
-                                fontSize: "11px",
+                                fontSize: "var(--pma-text-xs, 11px)",
                                 padding: "2px 4px",
                                 lineHeight: 1,
                                 display: "inline-flex",
@@ -499,7 +499,7 @@ export function renderOutgoingsTableSection(ctx, tableItems, topLeftLabel = "", 
                                 onClick={!isReadOnly && !item.isSystemRow ? () => setEditingExpenseCategory(item) : undefined}
                                 title="Custom cashflow payment timing or effective VAT rate"
                                 style={{
-                                  fontSize: "9.5px",
+                                  fontSize: "var(--pma-text-2xs, 9.5px)",
                                   fontWeight: 600,
                                   color: "#0369a1",
                                   background: "#f0f9ff",
@@ -522,7 +522,7 @@ export function renderOutgoingsTableSection(ctx, tableItems, topLeftLabel = "", 
                                   : "Net phased recognition from Commissions — expand row or click a cell to inspect breakdown"
                               }
                               style={{
-                                fontSize: "9.5px",
+                                fontSize: "var(--pma-text-2xs, 9.5px)",
                                 fontWeight: 700,
                                 color: "#3730a3",
                                 background: "#eef2ff",
@@ -539,7 +539,7 @@ export function renderOutgoingsTableSection(ctx, tableItems, topLeftLabel = "", 
                             <span
                               title="Editing unphased forecast amounts — commission phasing updates automatically"
                               style={{
-                                fontSize: "9.5px",
+                                fontSize: "var(--pma-text-2xs, 9.5px)",
                                 fontWeight: 600,
                                 color: "#475569",
                                 background: "#f1f5f9",
@@ -581,7 +581,7 @@ export function renderOutgoingsTableSection(ctx, tableItems, topLeftLabel = "", 
                           {(category === "contractors" || category === "expenses") && isUnusedRow && (
                             <span
                               style={{
-                                fontSize: "10px",
+                                fontSize: "var(--pma-text-2xs, 10px)",
                                 fontWeight: 600,
                                 color: "#64748b",
                                 background: "#f1f5f9",
@@ -605,7 +605,7 @@ export function renderOutgoingsTableSection(ctx, tableItems, topLeftLabel = "", 
                                 border: "1px solid #bfdbfe",
                                 color: "#1d4ed8",
                                 borderRadius: "4px",
-                                fontSize: "10px",
+                                fontSize: "var(--pma-text-2xs, 10px)",
                                 fontWeight: 600,
                                 padding: "1px 6px",
                                 cursor: togglingVisKey ? "wait" : "pointer",
@@ -626,7 +626,7 @@ export function renderOutgoingsTableSection(ctx, tableItems, topLeftLabel = "", 
                                 border: "1px solid #cbd5e1",
                                 color: "#475569",
                                 borderRadius: "4px",
-                                fontSize: "10px",
+                                fontSize: "var(--pma-text-2xs, 10px)",
                                 fontWeight: 600,
                                 padding: "1px 6px",
                                 cursor: togglingVisKey ? "wait" : "pointer",
@@ -642,7 +642,7 @@ export function renderOutgoingsTableSection(ctx, tableItems, topLeftLabel = "", 
                           const pillBaseStyle = {
                             display: "inline-flex",
                             alignItems: "center",
-                            fontSize: "10px",
+                            fontSize: "var(--pma-text-2xs, 10px)",
                             fontWeight: 600,
                             lineHeight: 1.3,
                             padding: "1px 6px",
@@ -756,7 +756,7 @@ export function renderOutgoingsTableSection(ctx, tableItems, topLeftLabel = "", 
                               position: "relative",
                               padding: "4px 6px",
                               textAlign: "center",
-                              fontSize: "11px",
+                              fontSize: "var(--pma-text-xs, 11px)",
                               fontWeight: isDelDragTarget ? 700 : 500,
                               color: isDelDragTarget ? "#1d4ed8" : "#334155",
                               background: isDelDragTarget ? "#dbeafe" : isDelActive ? "#eff6ff" : "transparent",
@@ -978,7 +978,7 @@ export function renderOutgoingsTableSection(ctx, tableItems, topLeftLabel = "", 
                                 padding: "6px 4px",
                                 verticalAlign: "top",
                                 textAlign: "right",
-                                fontSize: "11px",
+                                fontSize: "var(--pma-text-xs, 11px)",
                                 background: hasPendingSelectedBills ? "#eff6ff" : isCellLocked ? "#f8fafc" : "#ffffff",
                                 borderRight: "1px solid #f1f5f9",
                                 cursor: hasPendingSelectedBills ? "copy" : undefined,
@@ -1003,7 +1003,7 @@ export function renderOutgoingsTableSection(ctx, tableItems, topLeftLabel = "", 
                                 }
                               />
                               {/* Breakdown Total at top */}
-                              <div style={{ fontWeight: 700, fontSize: "11px", color: "#0047AB", marginBottom: "4px" }}>
+                              <div style={{ fontWeight: 700, fontSize: "var(--pma-text-xs, 11px)", color: "#0047AB", marginBottom: "4px" }}>
                                 {formatGBP(val)}
                               </div>
 
@@ -1050,7 +1050,7 @@ export function renderOutgoingsTableSection(ctx, tableItems, topLeftLabel = "", 
                                         background: statusStyle.background,
                                         color: statusStyle.color,
                                         border: statusStyle.border,
-                                        fontSize: "10px",
+                                        fontSize: "var(--pma-text-2xs, 10px)",
                                         cursor: "pointer",
                                         display: "flex",
                                         alignItems: "center",
@@ -1077,7 +1077,7 @@ export function renderOutgoingsTableSection(ctx, tableItems, topLeftLabel = "", 
                                         )}
                                         {formatGBP(b.amount)}
                                       </span>
-                                      <span style={{ fontSize: "9px", opacity: 0.9 }}>{statusDisplay}</span>
+                                      <span style={{ fontSize: "var(--pma-text-2xs, 9px)", opacity: 0.9 }}>{statusDisplay}</span>
                                     </div>
                                   );
                                 })}
@@ -1106,7 +1106,7 @@ export function renderOutgoingsTableSection(ctx, tableItems, topLeftLabel = "", 
                                       border: "1px dashed #cbd5e1",
                                       borderRadius: "4px",
                                       color: "#0047AB",
-                                      fontSize: "10px",
+                                      fontSize: "var(--pma-text-2xs, 10px)",
                                       fontWeight: 700,
                                       cursor: "pointer",
                                       display: "flex",
@@ -1175,7 +1175,7 @@ export function renderOutgoingsTableSection(ctx, tableItems, topLeftLabel = "", 
                                 position: "relative",
                                 padding: "4px 4px",
                                 textAlign: "right",
-                                fontSize: "11px",
+                                fontSize: "var(--pma-text-xs, 11px)",
                                 fontWeight: isDragTarget ? 700 : 400,
                                 background: isDragTarget
                                   ? "#dbeafe"
@@ -1344,7 +1344,7 @@ export function renderOutgoingsTableSection(ctx, tableItems, topLeftLabel = "", 
                                         marginLeft: "4px",
                                         padding: "0 4px",
                                         borderRadius: "4px",
-                                        fontSize: "9px",
+                                        fontSize: "var(--pma-text-2xs, 9px)",
                                         fontWeight: 700,
                                         background: "#eef2ff",
                                         color: "#3730a3",
@@ -1491,7 +1491,7 @@ export function renderOutgoingsTableSection(ctx, tableItems, topLeftLabel = "", 
                               position: "relative",
                               padding: "4px 4px",
                               textAlign: "right",
-                              fontSize: "11px",
+                              fontSize: "var(--pma-text-xs, 11px)",
                               fontWeight: isDragTarget ? 700 : 400,
                               background: isDragTarget
                                 ? "#dbeafe"
@@ -1687,7 +1687,7 @@ export function renderOutgoingsTableSection(ctx, tableItems, topLeftLabel = "", 
                           textAlign: "right",
                           fontWeight: 700,
                           color: "#0047AB",
-                          fontSize: "11.5px",
+                          fontSize: "var(--pma-text-xs, 11.5px)",
                           background: idx % 2 === 0 ? "#ffffff" : "#fbfcfe",
                           verticalAlign: "top",
                         }}
@@ -1716,7 +1716,7 @@ export function renderOutgoingsTableSection(ctx, tableItems, topLeftLabel = "", 
                                 background: subBg,
                                 zIndex: 5,
                                 borderRight: "1px solid #e2e8f0",
-                                fontSize: "11px",
+                                fontSize: "var(--pma-text-xs, 11px)",
                                 color: "#0047AB",
                                 fontStyle: sub.isAdjustment ? "italic" : "normal",
                                 fontWeight: sub.isAdjustment ? 400 : 500,
@@ -1777,7 +1777,7 @@ export function renderOutgoingsTableSection(ctx, tableItems, topLeftLabel = "", 
                                   style={{
                                     padding: "4px 4px",
                                     textAlign: "right",
-                                    fontSize: "10.5px",
+                                    fontSize: "var(--pma-text-2xs, 10.5px)",
                                     fontStyle: sub.isAdjustment ? "italic" : "normal",
                                     color: isZeroSub ? "rgba(0, 71, 171, 0.45)" : "#0047AB",
                                     cursor: canClickSub ? "pointer" : "default",
@@ -1836,7 +1836,7 @@ export function renderOutgoingsTableSection(ctx, tableItems, topLeftLabel = "", 
                                   style={{
                                     padding: "4px 8px",
                                     textAlign: "right",
-                                    fontSize: "10.5px",
+                                    fontSize: "var(--pma-text-2xs, 10.5px)",
                                     fontWeight: 600,
                                     fontStyle: sub.isAdjustment ? "italic" : "normal",
                                     color: "#0047AB",
@@ -2020,7 +2020,7 @@ export function renderOutgoingsTableSection(ctx, tableItems, topLeftLabel = "", 
                               borderRight: "1px solid #dbeafe",
                               color: "#1e3a8a",
                               fontWeight: 700,
-                              fontSize: "12px",
+                              fontSize: "var(--pma-text-xs, 12px)",
                               boxShadow: catDropBoxShadow,
                               transition: "background-color 0.35s ease",
                             }}
@@ -2065,13 +2065,13 @@ export function renderOutgoingsTableSection(ctx, tableItems, topLeftLabel = "", 
                                     cursor: "pointer",
                                     color: "#1e3a8a",
                                     fontWeight: 700,
-                                    fontSize: "12px",
+                                    fontSize: "var(--pma-text-sm, 12px)",
                                     textAlign: "left",
                                     minWidth: 0,
                                   }}
                                   title={isCollapsed ? "Expand category" : "Collapse category"}
                                 >
-                                  <span style={{ fontSize: "10px", lineHeight: 1 }}>{isCollapsed ? "▶" : "▼"}</span>
+                                  <span style={{ fontSize: "var(--pma-text-2xs, 10px)", lineHeight: 1 }}>{isCollapsed ? "▶" : "▼"}</span>
                                   <span className="contractor-cat-title" style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{grp.name}</span>
                                   <span
                                     style={{
@@ -2079,7 +2079,7 @@ export function renderOutgoingsTableSection(ctx, tableItems, topLeftLabel = "", 
                                       color: "#1e40af",
                                       borderRadius: "999px",
                                       padding: "1px 6px",
-                                      fontSize: "10px",
+                                      fontSize: "var(--pma-text-2xs, 10px)",
                                       fontWeight: 700,
                                       flexShrink: 0,
                                     }}
@@ -2102,7 +2102,7 @@ export function renderOutgoingsTableSection(ctx, tableItems, topLeftLabel = "", 
                                     color: "#1d4ed8",
                                     borderRadius: "4px",
                                     padding: "1px 6px",
-                                    fontSize: "10.5px",
+                                    fontSize: "var(--pma-text-2xs, 10.5px)",
                                     fontWeight: 600,
                                     cursor: "pointer",
                                     flexShrink: 0,
@@ -2130,7 +2130,7 @@ export function renderOutgoingsTableSection(ctx, tableItems, topLeftLabel = "", 
                                   textAlign: "right",
                                   color: "#1e3a8a",
                                   fontWeight: 700,
-                                  fontSize: "11px",
+                                  fontSize: "var(--pma-text-xs, 11px)",
                                 }}
                               >
                                 {formatGBP(subVal)}
@@ -2148,7 +2148,7 @@ export function renderOutgoingsTableSection(ctx, tableItems, topLeftLabel = "", 
                               textAlign: "right",
                               color: "#1e3a8a",
                               fontWeight: 800,
-                              fontSize: "11.5px",
+                              fontSize: "var(--pma-text-xs, 11.5px)",
                               background: catBg,
                             }}
                           >
@@ -2197,7 +2197,7 @@ export function renderOutgoingsTableSection(ctx, tableItems, topLeftLabel = "", 
                               style={{
                                 padding: "8px 24px",
                                 color: isContractorOverEmptyCat ? "#1d4ed8" : "#64748b",
-                                fontSize: "11.5px",
+                                fontSize: "var(--pma-text-xs, 11.5px)",
                                 fontStyle: "italic",
                               }}
                             >
@@ -2259,14 +2259,14 @@ export function renderOutgoingsTableSection(ctx, tableItems, topLeftLabel = "", 
                           style={{
                             fontWeight: 700,
                             color: "#1e293b",
-                            fontSize: "11.5px",
+                            fontSize: "var(--pma-text-xs, 11.5px)",
                             lineHeight: 1.25,
                           }}
                         >
                           Making up CoS
                         </span>
                         <div style={{ display: "flex", alignItems: "center", gap: "4px" }}>
-                          <span style={{ fontSize: "10.5px", color: "#64748b", fontWeight: 500 }}>
+                          <span style={{ fontSize: "var(--pma-text-2xs, 10.5px)", color: "#64748b", fontWeight: 500 }}>
                             Target:
                           </span>
                           {canManageContractors ? (
@@ -2288,7 +2288,7 @@ export function renderOutgoingsTableSection(ctx, tableItems, topLeftLabel = "", 
                                 border: "1px solid #bfdbfe",
                                 borderRadius: "4px",
                                 padding: "0px 5px",
-                                fontSize: "10.5px",
+                                fontSize: "var(--pma-text-2xs, 10.5px)",
                                 fontWeight: 700,
                                 color: "#1d4ed8",
                                 lineHeight: 1.4,
@@ -2320,7 +2320,7 @@ export function renderOutgoingsTableSection(ctx, tableItems, topLeftLabel = "", 
                           style={{
                             padding: "7px 4px",
                             textAlign: "right",
-                            fontSize: "11px",
+                            fontSize: "var(--pma-text-xs, 11px)",
                             fontWeight: isZeroAmt ? 500 : 600,
                             color: isHardZero || isZeroAmt ? "#94a3b8" : "#334155",
                             fontVariantNumeric: "tabular-nums",
@@ -2342,7 +2342,7 @@ export function renderOutgoingsTableSection(ctx, tableItems, topLeftLabel = "", 
                         padding: "7px 8px",
                         textAlign: "right",
                         fontWeight: 700,
-                        fontSize: "11px",
+                        fontSize: "var(--pma-text-xs, 11px)",
                         color: Math.abs(makingUpCosRow.fyTotal) < 0.005 ? "#94a3b8" : "#1e293b",
                         background: "#f8fafc",
                         fontVariantNumeric: "tabular-nums",
@@ -2397,7 +2397,7 @@ export function renderOutgoingsTableSection(ctx, tableItems, topLeftLabel = "", 
                         style={{
                           fontWeight: 600,
                           color: "#334155",
-                          fontSize: "11.5px",
+                          fontSize: "var(--pma-text-xs, 11.5px)",
                           fontStyle: sr.isAdjustment ? "italic" : "normal",
                         }}
                       >
@@ -2406,7 +2406,7 @@ export function renderOutgoingsTableSection(ctx, tableItems, topLeftLabel = "", 
                       {sr.tooltip && <InlineRowTooltipBadge tooltip={sr.tooltip} />}
                       <span
                         style={{
-                          fontSize: "9.5px",
+                          fontSize: "var(--pma-text-2xs, 9.5px)",
                           fontWeight: 600,
                           color: "#3730a3",
                           background: "#eef2ff",
@@ -2434,7 +2434,7 @@ export function renderOutgoingsTableSection(ctx, tableItems, topLeftLabel = "", 
                         style={{
                           padding: "6px 4px",
                           textAlign: "right",
-                          fontSize: "11px",
+                          fontSize: "var(--pma-text-xs, 11px)",
                           fontWeight: isZeroAmt ? 400 : 600,
                           fontStyle: sr.isAdjustment ? "italic" : "normal",
                           color: isZeroAmt ? "#94a3b8" : "#334155",
@@ -2455,7 +2455,7 @@ export function renderOutgoingsTableSection(ctx, tableItems, topLeftLabel = "", 
                       padding: "6px 8px",
                       textAlign: "right",
                       fontWeight: 700,
-                      fontSize: "11px",
+                      fontSize: "var(--pma-text-xs, 11px)",
                       fontStyle: sr.isAdjustment ? "italic" : "normal",
                       color: Math.abs(sr.total || 0) < 0.005 ? "#94a3b8" : "#1e293b",
                       background: "#f8fafc",
@@ -2486,7 +2486,7 @@ export function renderOutgoingsTableSection(ctx, tableItems, topLeftLabel = "", 
                       borderRight: "1px solid #e2e8f0",
                       color: "#0047AB",
                       fontWeight: 800,
-                      fontSize: "11.5px",
+                      fontSize: "var(--pma-text-xs, 11.5px)",
                     }}
                   >
                     Total
@@ -2566,7 +2566,7 @@ export function renderOutgoingsTableSection(ctx, tableItems, topLeftLabel = "", 
                           textAlign: "right",
                           color: "#0047AB",
                           fontWeight: 700,
-                          fontSize: "11px",
+                          fontSize: "var(--pma-text-xs, 11px)",
                           cursor: isSectionTotalClickable ? "pointer" : "default",
                           textDecoration: isSectionTotalClickable ? "underline dashed #94a3b8 1px" : "none",
                           textUnderlineOffset: "2px",
@@ -2588,7 +2588,7 @@ export function renderOutgoingsTableSection(ctx, tableItems, topLeftLabel = "", 
                       textAlign: "right",
                       color: "#0047AB",
                       fontWeight: 800,
-                      fontSize: "11.5px",
+                      fontSize: "var(--pma-text-xs, 11.5px)",
                       background: "#f8fafc",
                     }}
                   >

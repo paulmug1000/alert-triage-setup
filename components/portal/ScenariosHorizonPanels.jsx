@@ -16,7 +16,7 @@ const INPUT_STYLE = {
   padding: "6px 10px",
   borderRadius: "6px",
   border: "1px solid #cbd5e1",
-  fontSize: "12.5px",
+  fontSize: "var(--pma-text-sm, 12.5px)",
   color: "#0f172a",
   background: "#ffffff",
 };
@@ -84,7 +84,7 @@ export function ScenariosSavedToolbar({
             className="scenarios-saved-select-group"
             style={{ display: "flex", alignItems: "center", justifyContent: "flex-end", gap: "8px", flexWrap: "wrap" }}
           >
-            <label htmlFor="saved-scenario-select" className="scen-saved-label" style={{ fontSize: "12px", fontWeight: 700, color: "#475569", whiteSpace: "nowrap" }}>
+            <label htmlFor="saved-scenario-select" className="scen-saved-label" style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 700, color: "#475569", whiteSpace: "nowrap" }}>
               Saved scenario
             </label>
             <select
@@ -116,7 +116,7 @@ export function ScenariosSavedToolbar({
                   border: "1px solid #0047AB",
                   background: showSaveForm ? "#eff6ff" : "#0047AB",
                   color: showSaveForm ? "#0047AB" : "#ffffff",
-                  fontSize: "12px",
+                  fontSize: "var(--pma-text-sm, 12px)",
                   fontWeight: 600,
                   display: "inline-flex",
                   alignItems: "center",
@@ -146,7 +146,7 @@ export function ScenariosSavedToolbar({
                   border: "1px solid #cbd5e1",
                   background: "#ffffff",
                   color: "#475569",
-                  fontSize: "12px",
+                  fontSize: "var(--pma-text-sm, 12px)",
                   fontWeight: 600,
                   display: "inline-flex",
                   alignItems: "center",
@@ -174,7 +174,7 @@ export function ScenariosSavedToolbar({
                   border: "1px solid #fecaca",
                   background: "#fef2f2",
                   color: "#b91c1c",
-                  fontSize: "12px",
+                  fontSize: "var(--pma-text-sm, 12px)",
                   fontWeight: 600,
                   display: "inline-flex",
                   alignItems: "center",
@@ -204,7 +204,7 @@ export function ScenariosSavedToolbar({
           }}
         >
           <div style={{ flex: "1 1 200px", display: "flex", flexDirection: "column", gap: "4px" }}>
-            <label style={{ fontSize: "11.5px", fontWeight: 600, color: "#334155" }}>Scenario name</label>
+            <label style={{ fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: 600, color: "#334155" }}>Scenario name</label>
             <input
               type="text"
               value={scenarioName}
@@ -214,7 +214,7 @@ export function ScenariosSavedToolbar({
             />
           </div>
           <div style={{ flex: "1 1 240px", display: "flex", flexDirection: "column", gap: "4px" }}>
-            <label style={{ fontSize: "11.5px", fontWeight: 600, color: "#334155" }}>Notes (optional)</label>
+            <label style={{ fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: 600, color: "#334155" }}>Notes (optional)</label>
             <input
               type="text"
               value={scenarioDesc}
@@ -224,7 +224,7 @@ export function ScenariosSavedToolbar({
             />
           </div>
           <div style={{ display: "flex", alignItems: "center", gap: "14px", paddingBottom: "6px", flexWrap: "wrap" }}>
-            <label style={{ display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "12px", color: "#334155", cursor: "pointer" }}>
+            <label style={{ display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "var(--pma-text-sm, 12px)", color: "#334155", cursor: "pointer" }}>
               <input
                 type="checkbox"
                 checked={isPinnedScenario}
@@ -234,7 +234,7 @@ export function ScenariosSavedToolbar({
               Pin scenario
             </label>
             {canManagePrivacy && (
-              <label style={{ display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "12px", color: "#334155", cursor: "pointer" }}>
+              <label style={{ display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "var(--pma-text-sm, 12px)", color: "#334155", cursor: "pointer" }}>
                 <input
                   type="checkbox"
                   checked={isPrivateScenario}
@@ -260,7 +260,7 @@ export function ScenariosSavedToolbar({
                   border: "none",
                   background: "#0047AB",
                   color: "#ffffff",
-                  fontSize: "12px",
+                  fontSize: "var(--pma-text-sm, 12px)",
                   fontWeight: 600,
                   cursor: savingScenario ? "default" : "pointer",
                 }}
@@ -281,7 +281,7 @@ export function ScenariosSavedToolbar({
                 border: activeScenarioId ? "1px solid #0047AB" : "none",
                 background: activeScenarioId ? "#ffffff" : "#0047AB",
                 color: activeScenarioId ? "#0047AB" : "#ffffff",
-                fontSize: "12px",
+                fontSize: "var(--pma-text-sm, 12px)",
                 fontWeight: 600,
                 cursor: savingScenario ? "default" : "pointer",
               }}
@@ -297,7 +297,7 @@ export function ScenariosSavedToolbar({
                 border: "1px solid #cbd5e1",
                 background: "#ffffff",
                 color: "#475569",
-                fontSize: "12px",
+                fontSize: "var(--pma-text-sm, 12px)",
                 fontWeight: 600,
                 cursor: "pointer",
               }}
@@ -314,7 +314,7 @@ export function ScenariosSavedToolbar({
           style={{
             padding: "8px 12px",
             borderRadius: "6px",
-            fontSize: "12px",
+            fontSize: "var(--pma-text-sm, 12px)",
             background: "#fef2f2",
             border: "1px solid #fecaca",
             color: "#b91c1c",
@@ -466,12 +466,12 @@ export function ScenariosMultiYearPlanners({
                 gap: "8px",
                 color: "#0047AB",
                 fontWeight: 700,
-                fontSize: "14px",
+                fontSize: "var(--pma-text-md, 14px)",
               }}
             >
               <span>{openHires ? "▾" : "▸"}</span>
               <span>Role and hire planner</span>
-              <span style={{ fontSize: "11.5px", fontWeight: 600, color: "#64748b" }}>
+              <span style={{ fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: 600, color: "#64748b" }}>
                 ({roleHires.length} {roleHires.length === 1 ? "role" : "roles"})
               </span>
             </button>
@@ -485,7 +485,7 @@ export function ScenariosMultiYearPlanners({
                 border: "1px solid #0047AB",
                 background: "#ffffff",
                 color: "#0047AB",
-                fontSize: "12px",
+                fontSize: "var(--pma-text-sm, 12px)",
                 fontWeight: 600,
                 cursor: isReadOnly || isYear0 || !isScenarioDataReady ? "not-allowed" : "pointer",
                 opacity: isReadOnly || isYear0 || !isScenarioDataReady ? 0.5 : 1,
@@ -498,13 +498,13 @@ export function ScenariosMultiYearPlanners({
           {openHires && (
             <div style={{ marginTop: "12px" }}>
               {roleHires.length === 0 ? (
-                <div style={{ fontSize: "12.5px", color: "#64748b", padding: "8px 0" }}>
+                <div style={{ fontSize: "var(--pma-text-sm, 12.5px)", color: "#64748b", padding: "8px 0" }}>
                   No planned roles yet. Add a role to model multi-year salary, employer NIC (13.8%), and pension (3%) costs across P&L and cashflow.
                 </div>
               ) : (
                 <>
                   <div className="scen-planner-desktop-table" style={{ overflowX: "auto", WebkitOverflowScrolling: "touch" }}>
-                    <table style={{ width: "100%", minWidth: "820px", borderCollapse: "collapse", fontSize: "12px" }}>
+                    <table style={{ width: "100%", minWidth: "820px", borderCollapse: "collapse", fontSize: "var(--pma-text-xs, 12px)" }}>
                       <thead>
                         <tr style={{ background: "#f8fafc", borderBottom: "1px solid #cbd5e1", color: "#475569", textAlign: "left" }}>
                           <th style={{ padding: "8px" }}>Role title</th>
@@ -613,7 +613,7 @@ export function ScenariosMultiYearPlanners({
                                     border: "none",
                                     background: "transparent",
                                     color: "#b91c1c",
-                                    fontSize: "12px",
+                                    fontSize: "var(--pma-text-sm, 12px)",
                                     fontWeight: 600,
                                     cursor: "pointer",
                                   }}
@@ -652,11 +652,11 @@ export function ScenariosMultiYearPlanners({
                               aria-label="Role title"
                               style={{ ...INPUT_STYLE, flex: 1, minWidth: 0, fontWeight: 600 }}
                             />
-                            <span style={{ fontSize: "12.5px", fontWeight: 700, color: "#0047AB", whiteSpace: "nowrap" }}>
+                            <span style={{ fontSize: "var(--pma-text-sm, 12.5px)", fontWeight: 700, color: "#0047AB", whiteSpace: "nowrap" }}>
                               {fmtMoney(computeRoleHireMonthlyCost(h))}/m
                             </span>
                           </div>
-                          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "8px", fontSize: "11.5px", color: "#475569" }}>
+                          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "8px", fontSize: "var(--pma-text-xs, 11.5px)", color: "#475569" }}>
                             <label style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
                               <span>Team</span>
                               <select value={h.category} onChange={(e) => upd({ category: e.target.value })} style={{ ...INPUT_STYLE, width: "100%" }}>
@@ -701,7 +701,7 @@ export function ScenariosMultiYearPlanners({
                             <button
                               type="button"
                               onClick={() => setRoleHires((prev) => prev.filter((x) => x.id !== h.id))}
-                              style={{ border: "none", background: "transparent", color: "#b91c1c", fontSize: "12px", fontWeight: 600, cursor: "pointer", padding: 0 }}
+                              style={{ border: "none", background: "transparent", color: "#b91c1c", fontSize: "var(--pma-text-sm, 12px)", fontWeight: 600, cursor: "pointer", padding: 0 }}
                             >
                               Remove
                             </button>
@@ -733,12 +733,12 @@ export function ScenariosMultiYearPlanners({
               gap: "8px",
               color: "#0047AB",
               fontWeight: 700,
-              fontSize: "14px",
+              fontSize: "var(--pma-text-md, 14px)",
             }}
           >
             <span>{openRec ? "▾" : "▸"}</span>
             <span>Recurring adjustments</span>
-            <span style={{ fontSize: "11.5px", fontWeight: 600, color: "#64748b" }}>
+            <span style={{ fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: 600, color: "#64748b" }}>
               ({recurringAdjustments.length} {recurringAdjustments.length === 1 ? "item" : "items"})
             </span>
           </button>
@@ -752,7 +752,7 @@ export function ScenariosMultiYearPlanners({
               border: "1px solid #0047AB",
               background: "#ffffff",
               color: "#0047AB",
-              fontSize: "12px",
+              fontSize: "var(--pma-text-sm, 12px)",
               fontWeight: 600,
               cursor: isReadOnly || isYear0 || !isScenarioDataReady ? "not-allowed" : "pointer",
               opacity: isReadOnly || isYear0 || !isScenarioDataReady ? 0.5 : 1,
@@ -765,13 +765,13 @@ export function ScenariosMultiYearPlanners({
         {openRec && (
           <div style={{ marginTop: "12px" }}>
             {recurringAdjustments.length === 0 ? (
-              <div style={{ fontSize: "12.5px", color: "#64748b", padding: "8px 0" }}>
+              <div style={{ fontSize: "var(--pma-text-sm, 12.5px)", color: "#64748b", padding: "8px 0" }}>
                 No recurring items yet. Add recurring revenue or expense changes spanning multiple months or financial years.
               </div>
             ) : (
               <>
                 <div className="scen-planner-desktop-table" style={{ overflowX: "auto", WebkitOverflowScrolling: "touch" }}>
-                  <table style={{ width: "100%", minWidth: "700px", borderCollapse: "collapse", fontSize: "12px" }}>
+                  <table style={{ width: "100%", minWidth: "700px", borderCollapse: "collapse", fontSize: "var(--pma-text-xs, 12px)" }}>
                     <thead>
                       <tr style={{ background: "#f8fafc", borderBottom: "1px solid #cbd5e1", color: "#475569", textAlign: "left" }}>
                         <th style={{ padding: "8px" }}>Description</th>
@@ -850,7 +850,7 @@ export function ScenariosMultiYearPlanners({
                                     border: "none",
                                     background: "transparent",
                                     color: "#b91c1c",
-                                    fontSize: "12px",
+                                    fontSize: "var(--pma-text-sm, 12px)",
                                     fontWeight: 600,
                                     cursor: "pointer",
                                   }}
@@ -890,7 +890,7 @@ export function ScenariosMultiYearPlanners({
                             aria-label="Adjustment description"
                             style={{ ...INPUT_STYLE, width: "100%", fontWeight: 600 }}
                           />
-                          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "8px", fontSize: "11.5px", color: "#475569" }}>
+                          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "8px", fontSize: "var(--pma-text-xs, 11.5px)", color: "#475569" }}>
                             <label style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
                               <span>Category</span>
                               <select value={r.category} onChange={(e) => upd({ category: e.target.value })} style={{ ...INPUT_STYLE, width: "100%" }}>
@@ -927,7 +927,7 @@ export function ScenariosMultiYearPlanners({
                             <button
                               type="button"
                               onClick={() => setRecurringAdjustments((prev) => prev.filter((x) => x.id !== r.id))}
-                              style={{ border: "none", background: "transparent", color: "#b91c1c", fontSize: "12px", fontWeight: 600, cursor: "pointer", padding: 0 }}
+                              style={{ border: "none", background: "transparent", color: "#b91c1c", fontSize: "var(--pma-text-sm, 12px)", fontWeight: 600, cursor: "pointer", padding: 0 }}
                             >
                               Remove
                             </button>
@@ -1110,15 +1110,15 @@ export function ScenariosCashRunwayPanel({
       <div className="scenarios-runway-card" style={CARD_STYLE}>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "12px", marginBottom: "14px" }}>
           <div>
-            <h3 style={{ margin: 0, fontSize: "15px", fontWeight: 700, color: "#0047AB" }}>
+            <h3 style={{ margin: 0, fontSize: "var(--pma-text-lg, 15px)", fontWeight: 700, color: "#0047AB" }}>
               Cashflow forecast
             </h3>
-            <p className="scen-runway-desc" style={{ margin: "3px 0 0", fontSize: "12px", color: "#64748b" }}>
+            <p className="scen-runway-desc" style={{ margin: "3px 0 0", fontSize: "var(--pma-text-sm, 12px)", color: "#64748b" }}>
               Baseline cash reflects the cashflow forecast (excluding NB to find). Scenario deltas include collection lag on revenue, payroll, supplier and direct costs (+VAT), quarterly VAT settlements, and corporation tax.
             </p>
           </div>
           <div style={{ display: "flex", alignItems: "center", gap: "12px", flexWrap: "wrap" }}>
-            <label style={{ display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "12px", color: "#334155", fontWeight: 600 }}>
+            <label style={{ display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "var(--pma-text-sm, 12px)", color: "#334155", fontWeight: 600 }}>
               Revenue cash lag
               <select
                 value={revCashLagMonths}
@@ -1131,7 +1131,7 @@ export function ScenariosCashRunwayPanel({
                 <option value={3}>+3 months</option>
               </select>
             </label>
-            <label style={{ display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "12px", color: "#334155", cursor: "pointer" }}>
+            <label style={{ display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "var(--pma-text-sm, 12px)", color: "#334155", cursor: "pointer" }}>
               <input
                 type="checkbox"
                 checked={includePipelineInCash}
@@ -1142,7 +1142,7 @@ export function ScenariosCashRunwayPanel({
             </label>
             {showNBToFind && typeof setIncludeNbInCash === "function" && (
               <label
-                style={{ display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "12px", color: "#334155", cursor: "pointer" }}
+                style={{ display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "var(--pma-text-sm, 12px)", color: "#334155", cursor: "pointer" }}
                 title="Add checked NB to find months (net of direct costs, VAT, and corporation tax) into scenario cash. Baseline cash never includes NB to find."
               >
                 <input
@@ -1158,7 +1158,7 @@ export function ScenariosCashRunwayPanel({
         </div>
 
         {loadingCash && (
-          <div style={{ fontSize: "12px", color: "#64748b", marginBottom: "10px" }}>
+          <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748b", marginBottom: "10px" }}>
             Loading baseline cash schedule...
           </div>
         )}
@@ -1168,39 +1168,39 @@ export function ScenariosCashRunwayPanel({
           style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(190px, 1fr))", gap: "10px", marginBottom: "14px" }}
         >
           <div style={{ padding: "7px 11px", borderRadius: "8px", border: "1px solid #e2e8f0", background: "#f8fafc" }}>
-            <div style={{ fontSize: "11px", fontWeight: 600, color: "#64748b" }}>Ending scenario cash</div>
-            <div style={{ fontSize: "15px", fontWeight: 800, color: summary.endScenarioCash < 0 ? "#b91c1c" : "#0f172a", marginTop: "1px", lineHeight: 1.2 }}>
+            <div style={{ fontSize: "var(--pma-text-xs, 11px)", fontWeight: 600, color: "#64748b" }}>Ending scenario cash</div>
+            <div style={{ fontSize: "var(--pma-text-lg, 15px)", fontWeight: 800, color: summary.endScenarioCash < 0 ? "#b91c1c" : "#0f172a", marginTop: "1px", lineHeight: 1.2 }}>
               {fmtMoney(summary.endScenarioCash || 0)}
             </div>
-            <div style={{ fontSize: "11px", fontWeight: 600, color: (summary.deltaEndCash || 0) >= 0 ? "#047857" : "#b91c1c" }}>
+            <div style={{ fontSize: "var(--pma-text-xs, 11px)", fontWeight: 600, color: (summary.deltaEndCash || 0) >= 0 ? "#047857" : "#b91c1c" }}>
               {(summary.deltaEndCash || 0) >= 0 ? "+" : ""}{fmtMoney(summary.deltaEndCash || 0)} vs baseline
             </div>
           </div>
 
           <div style={{ padding: "7px 11px", borderRadius: "8px", border: "1px solid #e2e8f0", background: "#f8fafc" }}>
-            <div style={{ fontSize: "11px", fontWeight: 600, color: "#64748b" }}>Lowest cash point</div>
-            <div style={{ fontSize: "15px", fontWeight: 800, color: summary.minScenarioCash < 0 ? "#b91c1c" : "#0f172a", marginTop: "1px", lineHeight: 1.2 }}>
+            <div style={{ fontSize: "var(--pma-text-xs, 11px)", fontWeight: 600, color: "#64748b" }}>Lowest cash point</div>
+            <div style={{ fontSize: "var(--pma-text-lg, 15px)", fontWeight: 800, color: summary.minScenarioCash < 0 ? "#b91c1c" : "#0f172a", marginTop: "1px", lineHeight: 1.2 }}>
               {fmtMoney(summary.minScenarioCash || 0)}
             </div>
-            <div style={{ fontSize: "11px", color: "#475569" }}>{summary.minCashMonth || "—"}</div>
+            <div style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#475569" }}>{summary.minCashMonth || "—"}</div>
           </div>
 
           <div style={{ padding: "7px 11px", borderRadius: "8px", border: "1px solid #e2e8f0", background: "#f8fafc" }}>
-            <div style={{ fontSize: "11px", fontWeight: 600, color: "#64748b" }}>Cash runway</div>
-            <div style={{ fontSize: "15px", fontWeight: 800, color: summary.zeroCashMonth ? "#b91c1c" : "#047857", marginTop: "1px", lineHeight: 1.2 }}>
+            <div style={{ fontSize: "var(--pma-text-xs, 11px)", fontWeight: 600, color: "#64748b" }}>Cash runway</div>
+            <div style={{ fontSize: "var(--pma-text-lg, 15px)", fontWeight: 800, color: summary.zeroCashMonth ? "#b91c1c" : "#047857", marginTop: "1px", lineHeight: 1.2 }}>
               {summary.zeroCashMonth ? `${summary.runwayMonths} months` : `Full horizon (${summary.horizonMonths || 0}m)`}
             </div>
-            <div style={{ fontSize: "11px", color: "#475569" }}>
+            <div style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#475569" }}>
               {summary.zeroCashMonth ? `Goes negative in ${summary.zeroCashMonth}` : "Remains positive throughout"}
             </div>
           </div>
 
           <div style={{ padding: "7px 11px", borderRadius: "8px", border: "1px solid #e2e8f0", background: "#f8fafc" }}>
-            <div style={{ fontSize: "11px", fontWeight: 600, color: "#64748b" }}>Baseline ending cash</div>
-            <div style={{ fontSize: "15px", fontWeight: 800, color: "#0f172a", marginTop: "1px", lineHeight: 1.2 }}>
+            <div style={{ fontSize: "var(--pma-text-xs, 11px)", fontWeight: 600, color: "#64748b" }}>Baseline ending cash</div>
+            <div style={{ fontSize: "var(--pma-text-lg, 15px)", fontWeight: 800, color: "#0f172a", marginTop: "1px", lineHeight: 1.2 }}>
               {fmtMoney(summary.endBaselineCash || 0)}
             </div>
-            <div style={{ fontSize: "11px", color: "#475569" }}>Unadjusted forecast closing</div>
+            <div style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#475569" }}>Unadjusted forecast closing</div>
           </div>
         </div>
 
@@ -1227,7 +1227,7 @@ export function ScenariosCashRunwayPanel({
             </svg>
             <div
               className="scenarios-runway-legend"
-              style={{ display: "flex", flexWrap: "wrap", gap: "6px 14px", fontSize: "11.5px", color: "#475569", justifyContent: "center", marginTop: "4px" }}
+              style={{ display: "flex", flexWrap: "wrap", gap: "6px 14px", fontSize: "var(--pma-text-xs, 11.5px)", color: "#475569", justifyContent: "center", marginTop: "4px" }}
             >
               <span>— <strong style={{ color: "#0047AB" }}>Scenario closing balance</strong></span>
               <span>- - <strong style={{ color: "#64748b" }}>Baseline closing balance</strong></span>
@@ -1239,14 +1239,14 @@ export function ScenariosCashRunwayPanel({
 
       {/* Adjusted Cashflow Forecast Table */}
       <div className="scenarios-runway-card" style={CARD_STYLE}>
-        <h4 style={{ margin: "0 0 10px", fontSize: "13.5px", fontWeight: 700, color: "#0f172a" }}>
+        <h4 style={{ margin: "0 0 10px", fontSize: "var(--pma-text-base, 13.5px)", fontWeight: 700, color: "#0f172a" }}>
           Adjusted cashflow forecast
         </h4>
         <div
           className="scenarios-runway-scroll"
           style={{ overflowX: "auto", maxHeight: "420px", WebkitOverflowScrolling: "touch" }}
         >
-          <table style={{ width: "100%", minWidth: "740px", borderCollapse: "collapse", fontSize: "12px" }}>
+          <table style={{ width: "100%", minWidth: "740px", borderCollapse: "collapse", fontSize: "var(--pma-text-xs, 12px)" }}>
             <thead>
               <tr style={{ background: "#0047AB", color: "#ffffff", position: "sticky", top: 0, zIndex: 3 }}>
                 <th style={{ padding: "8px 10px", textAlign: "left", position: "sticky", left: 0, zIndex: 4, background: "#0047AB", borderRight: "1px solid rgba(255,255,255,0.2)" }}>Month</th>

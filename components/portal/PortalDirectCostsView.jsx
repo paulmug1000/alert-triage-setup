@@ -552,7 +552,7 @@ export default function PortalDirectCostsView({
         <h4 style={{ margin: "0 0 6px 0", fontWeight: 700 }}>
           Unable to load {isContractorsSection ? "job-based contractors" : "pass-through costs"}
         </h4>
-        <p style={{ margin: "0 0 12px 0", fontSize: "14px" }}>{sanitizeSpreadsheetTerms(error)}</p>
+        <p style={{ margin: "0 0 12px 0", fontSize: "var(--pma-text-md, 14px)" }}>{sanitizeSpreadsheetTerms(error)}</p>
         {onRefresh && (
           <button
             type="button"
@@ -746,7 +746,7 @@ export default function PortalDirectCostsView({
               {sectionTitle}
             </h2>
             {isContractorsSection && (
-              <span style={{ fontSize: "12.5px", color: "#64748b" }}>
+              <span style={{ fontSize: "var(--pma-text-sm, 12.5px)", color: "#64748b" }}>
                 Contractor costs allocated to specific jobs
               </span>
             )}
@@ -813,22 +813,22 @@ export default function PortalDirectCostsView({
           }}
         >
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", lineHeight: "16px" }}>
-            <span style={{ fontSize: "12px", fontWeight: 700, color: "#475569", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+            <span style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 700, color: "#475569", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
               {kpis.periodSpend.title}
             </span>
-            <span style={{ fontSize: "11px", color: "#64748b", fontWeight: 600, whiteSpace: "nowrap" }}>
+            <span style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b", fontWeight: 600, whiteSpace: "nowrap" }}>
               {kpis.periodSpend.subtitle}
             </span>
           </div>
           <div className="portal-kpi-value" style={{ fontSize: "1.3rem", fontWeight: 800, color: "#0047AB", lineHeight: 1.15, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
             {fmtMoney(kpis.periodSpend.netAmount, currencySymbol, thousandsSeparator, 0)}
-            <span style={{ fontSize: "11.5px", fontWeight: 600, color: "#64748b", marginLeft: "6px" }}>
+            <span style={{ fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: 600, color: "#64748b", marginLeft: "6px" }}>
               excl. VAT
             </span>
           </div>
           <div
             title={`${kpis.periodSpend.totalCount} ${kpis.periodSpend.totalCount === 1 ? "entry" : "entries"} · ${fmtMoney(kpis.periodSpend.grossAmount, currencySymbol, thousandsSeparator, 0)} incl. VAT`}
-            style={{ fontSize: "12px", color: "#64748b", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}
+            style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748b", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}
           >
             {kpis.periodSpend.totalCount} {kpis.periodSpend.totalCount === 1 ? "entry" : "entries"} ·{" "}
             {fmtMoney(kpis.periodSpend.billedNet, currencySymbol, thousandsSeparator, 0)} billed ·{" "}
@@ -861,20 +861,20 @@ export default function PortalDirectCostsView({
           }}
         >
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", lineHeight: "16px" }}>
-            <span style={{ fontSize: "12px", fontWeight: 700, color: "#475569", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+            <span style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 700, color: "#475569", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
               Awaiting payment
             </span>
-            <span style={{ fontSize: "11px", color: "#0369a1", fontWeight: 600, whiteSpace: "nowrap" }}>
+            <span style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#0369a1", fontWeight: 600, whiteSpace: "nowrap" }}>
               All time
             </span>
           </div>
           <div className="portal-kpi-value" style={{ fontSize: "1.3rem", fontWeight: 800, color: "#0f172a", lineHeight: 1.15, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
             {fmtMoney(kpis.awaitingPayment.netAmount, currencySymbol, thousandsSeparator, 0)}
-            <span style={{ fontSize: "11.5px", fontWeight: 600, color: "#64748b", marginLeft: "6px" }}>
+            <span style={{ fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: 600, color: "#64748b", marginLeft: "6px" }}>
               excl. VAT
             </span>
           </div>
-          <div style={{ fontSize: "12px", color: "#64748b", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+          <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748b", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
             {kpis.awaitingPayment.count} unpaid {kpis.awaitingPayment.count === 1 ? "bill" : "bills"} ·{" "}
             {fmtMoney(kpis.awaitingPayment.grossAmount, currencySymbol, thousandsSeparator, 0)} incl. VAT
           </div>
@@ -909,10 +909,10 @@ export default function PortalDirectCostsView({
           }}
         >
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", lineHeight: "16px" }}>
-            <span style={{ fontSize: "12px", fontWeight: 700, color: kpis.overdue.count > 0 ? "#991b1b" : "#475569", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+            <span style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 700, color: kpis.overdue.count > 0 ? "#991b1b" : "#475569", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
               Overdue
             </span>
-            <span style={{ fontSize: "11px", color: kpis.overdue.count > 0 ? "#b91c1c" : "#64748b", fontWeight: 600, whiteSpace: "nowrap" }}>
+            <span style={{ fontSize: "var(--pma-text-xs, 11px)", color: kpis.overdue.count > 0 ? "#b91c1c" : "#64748b", fontWeight: 600, whiteSpace: "nowrap" }}>
               All time
             </span>
           </div>
@@ -929,11 +929,11 @@ export default function PortalDirectCostsView({
             }}
           >
             {fmtMoney(kpis.overdue.netAmount, currencySymbol, thousandsSeparator, 0)}
-            <span style={{ fontSize: "11.5px", fontWeight: 600, color: "#64748b", marginLeft: "6px" }}>
+            <span style={{ fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: 600, color: "#64748b", marginLeft: "6px" }}>
               excl. VAT
             </span>
           </div>
-          <div style={{ fontSize: "12px", color: "#64748b", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+          <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748b", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
             {kpis.overdue.count === 0
               ? "No overdue bills"
               : `${kpis.overdue.count} overdue · ${fmtMoney(kpis.overdue.grossAmount, currencySymbol, thousandsSeparator, 0)} incl. VAT`}
@@ -969,10 +969,10 @@ export default function PortalDirectCostsView({
           }}
         >
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", lineHeight: "16px" }}>
-            <span style={{ fontSize: "12px", fontWeight: 700, color: kpis.needsAttention.overdueToReceiveCount > 0 ? "#92400e" : "#475569", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+            <span style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 700, color: kpis.needsAttention.overdueToReceiveCount > 0 ? "#92400e" : "#475569", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
               Needs attention
             </span>
-            <span style={{ fontSize: "11px", color: "#64748b", fontWeight: 600, whiteSpace: "nowrap" }}>
+            <span style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b", fontWeight: 600, whiteSpace: "nowrap" }}>
               All time
             </span>
           </div>
@@ -989,11 +989,11 @@ export default function PortalDirectCostsView({
             }}
           >
             {fmtMoney(kpis.needsAttention.overdueToReceiveNet, currencySymbol, thousandsSeparator, 0)}
-            <span style={{ fontSize: "11.5px", fontWeight: 600, color: "#64748b", marginLeft: "6px" }}>
+            <span style={{ fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: 600, color: "#64748b", marginLeft: "6px" }}>
               excl. VAT
             </span>
           </div>
-          <div style={{ fontSize: "12px", color: "#64748b", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+          <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748b", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
             {kpis.needsAttention.overdueToReceiveCount > 0
               ? `${kpis.needsAttention.overdueToReceiveCount} overdue to receive`
               : "No overdue placeholders"}
@@ -1093,9 +1093,9 @@ export default function PortalDirectCostsView({
                     setCurrentPage(1);
                   }}
                   aria-label="From date"
-                  style={{ padding: "5px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "13.5px" }}
+                  style={{ padding: "5px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-input, 13.5px)" }}
                 />
-                <span style={{ fontSize: "13.5px", color: "#64748b", fontWeight: 600 }}>to</span>
+                <span style={{ fontSize: "var(--pma-text-base, 13.5px)", color: "#64748b", fontWeight: 600 }}>to</span>
                 <DateInput
                   value={customTo}
                   outputFormat="iso"
@@ -1104,7 +1104,7 @@ export default function PortalDirectCostsView({
                     setCurrentPage(1);
                   }}
                   aria-label="To date"
-                  style={{ padding: "5px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "13.5px" }}
+                  style={{ padding: "5px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-input, 13.5px)" }}
                 />
               </div>
             )}
@@ -1114,7 +1114,7 @@ export default function PortalDirectCostsView({
                 style={{
                   padding: "4px 9px",
                   borderRadius: "6px",
-                  fontSize: "12.5px",
+                  fontSize: "var(--pma-text-sm, 12.5px)",
                   fontWeight: 600,
                   background: "#eff6ff",
                   color: "#1d4ed8",
@@ -1132,7 +1132,7 @@ export default function PortalDirectCostsView({
                 display: "inline-flex",
                 alignItems: "center",
                 gap: "6px",
-                fontSize: "12px",
+                fontSize: "var(--pma-text-sm, 12px)",
                 fontWeight: 500,
                 color: showPrePulse ? "#0047AB" : "#475569",
                 cursor: "pointer",
@@ -1197,7 +1197,7 @@ export default function PortalDirectCostsView({
                 border: "1px solid #cbd5e1",
                 background: "#f8fafc",
                 color: "#475569",
-                fontSize: "12px",
+                fontSize: "var(--pma-text-sm, 12px)",
                 fontWeight: 600,
                 cursor: "pointer",
                 whiteSpace: "nowrap",
@@ -1225,7 +1225,7 @@ export default function PortalDirectCostsView({
                   gap: "5px",
                   color: filteredItems.length === 0 ? "#94a3b8" : "#0047AB",
                   borderRadius: "6px",
-                  fontSize: "12px",
+                  fontSize: "var(--pma-text-sm, 12px)",
                   fontWeight: 600,
                 }}
               >
@@ -1276,7 +1276,7 @@ export default function PortalDirectCostsView({
                 style={{
                   padding: "3px 10px",
                   borderRadius: "14px",
-                  fontSize: "12px",
+                  fontSize: "var(--pma-text-sm, 12px)",
                   fontWeight: 600,
                   cursor: "pointer",
                   border: active ? "1px solid #0047AB" : "1px solid #e2e8f0",
@@ -1300,7 +1300,7 @@ export default function PortalDirectCostsView({
             style={{
               padding: "3px 10px",
               borderRadius: "14px",
-              fontSize: "12px",
+              fontSize: "var(--pma-text-sm, 12px)",
               fontWeight: 700,
               cursor: "pointer",
               border: filterType === "overdue" ? "1px solid #b91c1c" : "1px solid #fecaca",
@@ -1320,7 +1320,7 @@ export default function PortalDirectCostsView({
             style={{
               padding: "3px 10px",
               borderRadius: "14px",
-              fontSize: "12px",
+              fontSize: "var(--pma-text-sm, 12px)",
               fontWeight: 700,
               cursor: "pointer",
               border: filterType === "overdueToReceive" ? "1px solid #d97706" : "1px solid #fde68a",
@@ -1374,7 +1374,7 @@ export default function PortalDirectCostsView({
                 padding: "6px 10px",
                 borderRadius: "6px",
                 border: "1px solid #cbd5e1",
-                fontSize: "13px",
+                fontSize: "var(--pma-text-input, 13px)",
                 width: "100%",
                 maxWidth: "360px",
               }}
@@ -1395,7 +1395,7 @@ export default function PortalDirectCostsView({
                     border: activeMobileFilterCount > 0 ? "1px solid #0047AB" : "1px solid #cbd5e1",
                     background: activeMobileFilterCount > 0 ? "#eff6ff" : "#ffffff",
                     color: activeMobileFilterCount > 0 ? "#0047AB" : "#334155",
-                    fontSize: "12.5px",
+                    fontSize: "var(--pma-text-sm, 12.5px)",
                     fontWeight: 600,
                     whiteSpace: "nowrap",
                     cursor: "pointer",
@@ -1416,7 +1416,7 @@ export default function PortalDirectCostsView({
                         borderRadius: "999px",
                         background: "#0047AB",
                         color: "#ffffff",
-                        fontSize: "10.5px",
+                        fontSize: "var(--pma-text-2xs, 10.5px)",
                         fontWeight: 700,
                         display: "inline-flex",
                         alignItems: "center",
@@ -1441,7 +1441,7 @@ export default function PortalDirectCostsView({
                       border: "1px solid #fdba74",
                       background: "#fff7ed",
                       color: "#c2410c",
-                      fontSize: "12px",
+                      fontSize: "var(--pma-text-sm, 12px)",
                       fontWeight: 700,
                       whiteSpace: "nowrap",
                       cursor: "pointer",
@@ -1464,7 +1464,7 @@ export default function PortalDirectCostsView({
                       border: "none",
                       background: "#0047AB",
                       color: "#ffffff",
-                      fontSize: "12.5px",
+                      fontSize: "var(--pma-text-sm, 12.5px)",
                       fontWeight: 700,
                       whiteSpace: "nowrap",
                       cursor: "pointer",
@@ -1480,7 +1480,7 @@ export default function PortalDirectCostsView({
           <div className="portal-mobile-sort-row">
             <label
               htmlFor={`portal-dc-mobile-sort-${viewSlug}`}
-              style={{ fontSize: "12px", fontWeight: 700, color: "#475569", whiteSpace: "nowrap" }}
+              style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 700, color: "#475569", whiteSpace: "nowrap" }}
             >
               Sort by
             </label>
@@ -1499,7 +1499,7 @@ export default function PortalDirectCostsView({
                 border: "1px solid #cbd5e1",
                 background: "#f8fafc",
                 color: "#0f172a",
-                fontSize: "12.5px",
+                fontSize: "var(--pma-text-sm, 12.5px)",
                 fontWeight: 600,
                 fontFamily: "inherit",
               }}
@@ -1518,7 +1518,7 @@ export default function PortalDirectCostsView({
             </select>
           </div>
 
-          <div className="portal-dc-inline-summary" style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap", fontSize: "12.5px", color: "#475569" }}>
+          <div className="portal-dc-inline-summary" style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap", fontSize: "var(--pma-text-sm, 12.5px)", color: "#475569" }}>
             <span>
               <strong>{filteredSummary.count}</strong> {filteredSummary.count === 1 ? "cost" : "costs"}
               {" · "}
@@ -1536,7 +1536,7 @@ export default function PortalDirectCostsView({
                 style={{
                   padding: "2px 8px",
                   borderRadius: "10px",
-                  fontSize: "11.5px",
+                  fontSize: "var(--pma-text-xs, 11.5px)",
                   fontWeight: 600,
                   background: "#f0fdf4",
                   color: "#166534",
@@ -1580,7 +1580,7 @@ export default function PortalDirectCostsView({
               borderCollapse: "separate",
               borderSpacing: 0,
               background: "#ffffff",
-              fontSize: "13.5px",
+              fontSize: "var(--pma-text-base, 13.5px)",
               tableLayout: "fixed",
             }}
           >
@@ -1611,7 +1611,7 @@ export default function PortalDirectCostsView({
                         textAlign: col.align,
                         fontWeight: 700,
                         width: col.width,
-                        fontSize: "12.8px",
+                        fontSize: "var(--pma-text-sm, 12.8px)",
                         background: "#0047AB",
                         position: "sticky",
                         top: 0,
@@ -1631,7 +1631,7 @@ export default function PortalDirectCostsView({
                         }}
                       >
                         <span>{col.label}</span>
-                        <span style={{ fontSize: "10px", opacity: isActive ? 1 : 0.45 }}>{indicator}</span>
+                        <span style={{ fontSize: "var(--pma-text-2xs, 10px)", opacity: isActive ? 1 : 0.45 }}>{indicator}</span>
                       </span>
                     </th>
                   );
@@ -1663,7 +1663,7 @@ export default function PortalDirectCostsView({
                             border: "1px solid #cbd5e1",
                             background: "#f8fafc",
                             color: "#0047AB",
-                            fontSize: "12.5px",
+                            fontSize: "var(--pma-text-sm, 12.5px)",
                             fontWeight: 600,
                             cursor: "pointer",
                           }}
@@ -1723,7 +1723,7 @@ export default function PortalDirectCostsView({
                                 alignItems: "center",
                                 padding: "2px 8px",
                                 borderRadius: "12px",
-                                fontSize: "11px",
+                                fontSize: "var(--pma-text-xs, 11px)",
                                 fontWeight: 600,
                                 background: "#f5f3ff",
                                 color: "#6b21a8",
@@ -1735,7 +1735,7 @@ export default function PortalDirectCostsView({
                               Placeholder
                             </span>
                           ) : (
-                            <span style={{ fontWeight: 700, color: "#0f172a", fontSize: "13px", lineHeight: 1.35 }}>
+                            <span style={{ fontWeight: 700, color: "#0f172a", fontSize: "var(--pma-text-base, 13px)", lineHeight: 1.35 }}>
                               {it.supplier || "—"}
                             </span>
                           )}
@@ -1744,7 +1744,7 @@ export default function PortalDirectCostsView({
                               style={{
                                 padding: "1px 6px",
                                 borderRadius: "10px",
-                                fontSize: "10px",
+                                fontSize: "var(--pma-text-2xs, 10px)",
                                 fontWeight: 700,
                                 background: "#f3e8ff",
                                 color: "#7e22ce",
@@ -1765,7 +1765,7 @@ export default function PortalDirectCostsView({
                                 style={{
                                   padding: "1px 6px",
                                   borderRadius: "10px",
-                                  fontSize: "10px",
+                                  fontSize: "var(--pma-text-2xs, 10px)",
                                   fontWeight: 700,
                                   background: "#fef3c7",
                                   color: "#92400e",
@@ -1782,7 +1782,7 @@ export default function PortalDirectCostsView({
                               style={{
                                 padding: "1px 6px",
                                 borderRadius: "10px",
-                                fontSize: "10px",
+                                fontSize: "var(--pma-text-2xs, 10px)",
                                 fontWeight: 700,
                                 background: "#eff6ff",
                                 color: "#1d4ed8",
@@ -1799,17 +1799,17 @@ export default function PortalDirectCostsView({
                       <td style={{ padding: "10px 10px", verticalAlign: "middle", wordBreak: "normal", overflowWrap: "break-word" }}>
                         {it.displayDescription ? (
                           <div style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
-                            <div style={{ fontSize: "12.5px", color: "#334155", fontWeight: 500, lineHeight: 1.35 }}>
+                            <div style={{ fontSize: "var(--pma-text-sm, 12.5px)", color: "#334155", fontWeight: 500, lineHeight: 1.35 }}>
                               {it.displayDescription}
                             </div>
                             {it.secondaryDescription && (
-                              <div style={{ fontSize: "11px", color: "#64748b", lineHeight: 1.3 }}>
+                              <div style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b", lineHeight: 1.3 }}>
                                 {it.secondaryDescription}
                               </div>
                             )}
                           </div>
                         ) : (
-                          <span style={{ color: "#94a3b8", fontSize: "12.5px" }}>—</span>
+                          <span style={{ color: "#94a3b8", fontSize: "var(--pma-text-sm, 12.5px)" }}>—</span>
                         )}
                       </td>
 
@@ -1822,7 +1822,7 @@ export default function PortalDirectCostsView({
                                 style={{
                                   padding: "2px 8px",
                                   borderRadius: "10px",
-                                  fontSize: "11px",
+                                  fontSize: "var(--pma-text-xs, 11px)",
                                   fontWeight: 700,
                                   background: it.isPrePulse ? "#f1f5f9" : "#fff7ed",
                                   color: it.isPrePulse ? "#475569" : "#c2410c",
@@ -1849,7 +1849,7 @@ export default function PortalDirectCostsView({
                                     border: "1px solid #93c5fd",
                                     background: "#eff6ff",
                                     color: "#0047AB",
-                                    fontSize: "11px",
+                                    fontSize: "var(--pma-text-xs, 11px)",
                                     fontWeight: 700,
                                     cursor: "pointer",
                                   }}
@@ -1882,7 +1882,7 @@ export default function PortalDirectCostsView({
                                     <div
                                       style={{
                                         width: "100%",
-                                        fontSize: "13px",
+                                        fontSize: "var(--pma-text-base, 13px)",
                                         fontWeight: 600,
                                         color: "#1e293b",
                                         lineHeight: 1.35,
@@ -1900,7 +1900,7 @@ export default function PortalDirectCostsView({
                                             style={{
                                               padding: "1px 7px",
                                               borderRadius: "8px",
-                                              fontSize: "10.5px",
+                                              fontSize: "var(--pma-text-2xs, 10.5px)",
                                               fontWeight: 600,
                                               background: "#f1f5f9",
                                               color: "#475569",
@@ -1916,7 +1916,7 @@ export default function PortalDirectCostsView({
                                             style={{
                                               padding: "1px 6px",
                                               borderRadius: "8px",
-                                              fontSize: "10px",
+                                              fontSize: "var(--pma-text-2xs, 10px)",
                                               fontWeight: 700,
                                               background: "#e0f2fe",
                                               color: "#0369a1",
@@ -1980,19 +1980,19 @@ export default function PortalDirectCostsView({
 
                       {/* 4. Amount */}
                       <td style={{ padding: "10px 10px", textAlign: "right", verticalAlign: "middle" }}>
-                        <div style={{ fontWeight: 700, color: it.isCreditNote ? "#7e22ce" : "#0047AB", fontSize: "13.5px" }}>
+                        <div style={{ fontWeight: 700, color: it.isCreditNote ? "#7e22ce" : "#0047AB", fontSize: "var(--pma-text-base, 13.5px)" }}>
                           {fmtMoney(it.netAmount, currencySymbol, thousandsSeparator)}
                         </div>
-                        <div style={{ fontSize: "11px", color: "#64748b", marginTop: "2px" }}>
+                        <div style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b", marginTop: "2px" }}>
                           {fmtMoney(it.grossAmount, currencySymbol, thousandsSeparator)} incl. VAT
                         </div>
                         {it.status === "Part-paid" && it.balanceNetAmount > 0.01 && (
-                          <div style={{ fontSize: "10.5px", fontWeight: 600, color: "#b45309", marginTop: "1px" }}>
+                          <div style={{ fontSize: "var(--pma-text-2xs, 10.5px)", fontWeight: 600, color: "#b45309", marginTop: "1px" }}>
                             {fmtMoney(it.balanceNetAmount, currencySymbol, thousandsSeparator)} due
                           </div>
                         )}
                         {it.isForeignCurrency && (
-                          <div style={{ fontSize: "10.5px", color: "#4338ca", marginTop: "1px" }}>
+                          <div style={{ fontSize: "var(--pma-text-2xs, 10.5px)", color: "#4338ca", marginTop: "1px" }}>
                             {fmtMoney(it.nativeNetAmount, nativeSym, thousandsSeparator)} {it.currencyCode}
                           </div>
                         )}
@@ -2006,7 +2006,7 @@ export default function PortalDirectCostsView({
                               ...statusPill,
                               padding: "2px 8px",
                               borderRadius: "10px",
-                              fontSize: "11.5px",
+                              fontSize: "var(--pma-text-xs, 11.5px)",
                               fontWeight: 700,
                               whiteSpace: "nowrap",
                             }}
@@ -2018,7 +2018,7 @@ export default function PortalDirectCostsView({
                               style={{
                                 padding: "1px 6px",
                                 borderRadius: "8px",
-                                fontSize: "10px",
+                                fontSize: "var(--pma-text-2xs, 10px)",
                                 fontWeight: 700,
                                 background: "#fee2e2",
                                 color: "#991b1b",
@@ -2034,7 +2034,7 @@ export default function PortalDirectCostsView({
                               style={{
                                 padding: "1px 6px",
                                 borderRadius: "8px",
-                                fontSize: "10px",
+                                fontSize: "var(--pma-text-2xs, 10px)",
                                 fontWeight: 700,
                                 background: "#fffbeb",
                                 color: "#92400e",
@@ -2049,15 +2049,15 @@ export default function PortalDirectCostsView({
                       </td>
 
                       {/* 6. Received date */}
-                      <td style={{ padding: "10px 6px", textAlign: "center", color: "#475569", fontSize: "12.5px", whiteSpace: "nowrap" }}>
+                      <td style={{ padding: "10px 6px", textAlign: "center", color: "#475569", fontSize: "var(--pma-text-sm, 12.5px)", whiteSpace: "nowrap" }}>
                         <div>{formatInvoiceDateDdMmmYy(it.recDate)}</div>
                         {it.recDate && it.status === "None" && (
-                          <div style={{ fontSize: "10px", color: "#94a3b8" }}>Expected</div>
+                          <div style={{ fontSize: "var(--pma-text-2xs, 10px)", color: "#94a3b8" }}>Expected</div>
                         )}
                       </td>
 
                       {/* 7. Days to pay */}
-                      <td style={{ padding: "10px 6px", textAlign: "center", color: "#475569", fontSize: "12.5px", whiteSpace: "nowrap" }}>
+                      <td style={{ padding: "10px 6px", textAlign: "center", color: "#475569", fontSize: "var(--pma-text-sm, 12.5px)", whiteSpace: "nowrap" }}>
                         {it.recDate ? `${it.daysToPay}d` : "—"}
                       </td>
 
@@ -2065,7 +2065,7 @@ export default function PortalDirectCostsView({
                       <td style={{ padding: "10px 6px", textAlign: "center", whiteSpace: "nowrap" }}>
                         <div
                           style={{
-                            fontSize: "12.5px",
+                            fontSize: "var(--pma-text-sm, 12.5px)",
                             fontWeight: it.paymentDateKind === "actual" || it.isOverdue ? 700 : 500,
                             color: it.paymentDateKind === "actual" ? "#15803d" : it.isOverdue ? "#b91c1c" : "#475569",
                           }}
@@ -2073,7 +2073,7 @@ export default function PortalDirectCostsView({
                           {formatInvoiceDateDdMmmYy(it.paymentDate)}
                         </div>
                         {it.paymentDate && it.paymentDateKind === "due" && (
-                          <div style={{ fontSize: "10px", color: it.hasLapsedOverride || it.isOverdue ? "#b91c1c" : it.hasActiveOverride ? "#1d4ed8" : "#94a3b8" }}>
+                          <div style={{ fontSize: "var(--pma-text-2xs, 10px)", color: it.hasLapsedOverride || it.isOverdue ? "#b91c1c" : it.hasActiveOverride ? "#1d4ed8" : "#94a3b8" }}>
                             {formatExpensePaymentDateSourceShortLabel(it.paymentDateSource) || "Expected"}
                           </div>
                         )}
@@ -2088,7 +2088,7 @@ export default function PortalDirectCostsView({
           {/* Dedicated Mobile Card View (<= 768px) */}
           <div className="portal-mobile-card-list">
             {paginatedItems.length === 0 ? (
-              <div style={{ padding: "2.25rem 1rem", textAlign: "center", color: "#64748b", fontSize: "13.5px" }}>
+              <div style={{ padding: "2.25rem 1rem", textAlign: "center", color: "#64748b", fontSize: "var(--pma-text-base, 13.5px)" }}>
                 <div>
                   No {isContractorsSection ? "job-based contractor costs" : "pass-through costs"} match your search or filter criteria.
                 </div>
@@ -2109,7 +2109,7 @@ export default function PortalDirectCostsView({
                         border: "1px solid #cbd5e1",
                         background: "#f8fafc",
                         color: "#0047AB",
-                        fontSize: "12.5px",
+                        fontSize: "var(--pma-text-sm, 12.5px)",
                         fontWeight: 600,
                         cursor: "pointer",
                       }}
@@ -2168,7 +2168,7 @@ export default function PortalDirectCostsView({
                               alignItems: "center",
                               padding: "1px 6px",
                               borderRadius: "10px",
-                              fontSize: "10.5px",
+                              fontSize: "var(--pma-text-2xs, 10.5px)",
                               fontWeight: 600,
                               background: "#f5f3ff",
                               color: "#6b21a8",
@@ -2179,33 +2179,33 @@ export default function PortalDirectCostsView({
                             Placeholder
                           </span>
                         ) : (
-                          <span style={{ fontWeight: 700, color: "#0f172a", fontSize: "13.5px", lineHeight: 1.25, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                          <span style={{ fontWeight: 700, color: "#0f172a", fontSize: "var(--pma-text-base, 13.5px)", lineHeight: 1.25, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                             {it.supplier || "—"}
                           </span>
                         )}
                         {it.isCreditNote && (
-                          <span style={{ padding: "0 5px", borderRadius: "8px", fontSize: "10px", fontWeight: 700, background: "#f3e8ff", color: "#7e22ce", flexShrink: 0 }}>
+                          <span style={{ padding: "0 5px", borderRadius: "8px", fontSize: "var(--pma-text-2xs, 10px)", fontWeight: 700, background: "#f3e8ff", color: "#7e22ce", flexShrink: 0 }}>
                             Credit note
                           </span>
                         )}
                         {nonBillInfo?.isNonBill && (
-                          <span style={{ padding: "0 5px", borderRadius: "8px", fontSize: "10px", fontWeight: 700, background: "#fef3c7", color: "#92400e", flexShrink: 0 }}>
+                          <span style={{ padding: "0 5px", borderRadius: "8px", fontSize: "var(--pma-text-2xs, 10px)", fontWeight: 700, background: "#fef3c7", color: "#92400e", flexShrink: 0 }}>
                             {nonBillInfo.badgeLabel}
                           </span>
                         )}
                         {it.isMultiJobSplit && (
-                          <span style={{ padding: "0 5px", borderRadius: "8px", fontSize: "10px", fontWeight: 700, background: "#eff6ff", color: "#1d4ed8", flexShrink: 0 }}>
+                          <span style={{ padding: "0 5px", borderRadius: "8px", fontSize: "var(--pma-text-2xs, 10px)", fontWeight: 700, background: "#eff6ff", color: "#1d4ed8", flexShrink: 0 }}>
                             Split ({it.attachedJobs.length})
                           </span>
                         )}
                       </div>
-                      <div style={{ fontWeight: 700, color: it.isCreditNote ? "#7e22ce" : "#0047AB", fontSize: "14px", fontVariantNumeric: "tabular-nums", flexShrink: 0 }}>
+                      <div style={{ fontWeight: 700, color: it.isCreditNote ? "#7e22ce" : "#0047AB", fontSize: "var(--pma-text-md, 14px)", fontVariantNumeric: "tabular-nums", flexShrink: 0 }}>
                         {fmtMoney(it.netAmount, currencySymbol, thousandsSeparator)}
                       </div>
                     </div>
 
                     {/* Row 2: Description / Job | Incl. VAT or balance */}
-                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: "8px", fontSize: "12px" }}>
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: "8px", fontSize: "var(--pma-text-sm, 12px)" }}>
                       <div style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", color: "#475569" }}>
                         {!it.isUnassigned && primaryAttJob ? (
                           <span>
@@ -2219,7 +2219,7 @@ export default function PortalDirectCostsView({
                           <span style={{ color: "#64748b" }}> · {it.displayDescription}</span>
                         )}
                       </div>
-                      <div style={{ fontSize: "11px", color: it.status === "Part-paid" && it.balanceNetAmount > 0.01 ? "#b45309" : "#64748b", fontWeight: it.status === "Part-paid" && it.balanceNetAmount > 0.01 ? 600 : 400, whiteSpace: "nowrap", flexShrink: 0 }}>
+                      <div style={{ fontSize: "var(--pma-text-xs, 11px)", color: it.status === "Part-paid" && it.balanceNetAmount > 0.01 ? "#b45309" : "#64748b", fontWeight: it.status === "Part-paid" && it.balanceNetAmount > 0.01 ? 600 : 400, whiteSpace: "nowrap", flexShrink: 0 }}>
                         {it.status === "Part-paid" && it.balanceNetAmount > 0.01
                           ? `${fmtMoney(it.balanceNetAmount, currencySymbol, thousandsSeparator)} due`
                           : it.isForeignCurrency
@@ -2235,7 +2235,7 @@ export default function PortalDirectCostsView({
                             display: "inline-block",
                             padding: "1px 7px",
                             borderRadius: "10px",
-                            fontSize: "10.5px",
+                            fontSize: "var(--pma-text-2xs, 10.5px)",
                             fontWeight: 700,
                             background: it.isPrePulse ? "#f1f5f9" : "#fff7ed",
                             color: it.isPrePulse ? "#475569" : "#c2410c",
@@ -2257,7 +2257,7 @@ export default function PortalDirectCostsView({
                               border: "1px solid #93c5fd",
                               background: "#eff6ff",
                               color: "#0047AB",
-                              fontSize: "11px",
+                              fontSize: "var(--pma-text-xs, 11px)",
                               fontWeight: 700,
                               cursor: "pointer",
                             }}
@@ -2269,14 +2269,14 @@ export default function PortalDirectCostsView({
                     )}
 
                     {/* Row 3: Status + dates + active note trigger */}
-                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", paddingTop: "3px", fontSize: "11.5px", color: "#64748b" }}>
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", paddingTop: "3px", fontSize: "var(--pma-text-xs, 11.5px)", color: "#64748b" }}>
                       <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap", minWidth: 0 }}>
                         <span
                           style={{
                             ...statusPill,
                             padding: "1px 7px",
                             borderRadius: "10px",
-                            fontSize: "10.5px",
+                            fontSize: "var(--pma-text-2xs, 10.5px)",
                             fontWeight: 700,
                             whiteSpace: "nowrap",
                           }}
@@ -2284,12 +2284,12 @@ export default function PortalDirectCostsView({
                           {it.status}
                         </span>
                         {it.isOverdue && (
-                          <span style={{ fontSize: "10.5px", fontWeight: 700, color: "#b91c1c", whiteSpace: "nowrap" }}>
+                          <span style={{ fontSize: "var(--pma-text-2xs, 10.5px)", fontWeight: 700, color: "#b91c1c", whiteSpace: "nowrap" }}>
                             {it.overdueDays}d overdue
                           </span>
                         )}
                         {it.isOverdueToReceive && (
-                          <span style={{ fontSize: "10.5px", fontWeight: 700, color: "#b45309", whiteSpace: "nowrap" }}>
+                          <span style={{ fontSize: "var(--pma-text-2xs, 10.5px)", fontWeight: 700, color: "#b45309", whiteSpace: "nowrap" }}>
                             {it.overdueToReceiveDays}d to receive
                           </span>
                         )}
@@ -2361,7 +2361,7 @@ export default function PortalDirectCostsView({
               gap: "8px",
             }}
           >
-            <div style={{ fontSize: "12.5px", color: "#64748b" }}>
+            <div style={{ fontSize: "var(--pma-text-sm, 12.5px)", color: "#64748b" }}>
               Page <strong>{safePage}</strong> of <strong>{totalPages}</strong> ({filteredItems.length} total)
             </div>
             <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
@@ -2375,7 +2375,7 @@ export default function PortalDirectCostsView({
                   border: "1px solid #cbd5e1",
                   background: safePage <= 1 ? "#f1f5f9" : "#ffffff",
                   color: safePage <= 1 ? "#94a3b8" : "#0f172a",
-                  fontSize: "12px",
+                  fontSize: "var(--pma-text-sm, 12px)",
                   fontWeight: 600,
                   cursor: safePage <= 1 ? "not-allowed" : "pointer",
                 }}
@@ -2392,7 +2392,7 @@ export default function PortalDirectCostsView({
                   border: "1px solid #cbd5e1",
                   background: safePage >= totalPages ? "#f1f5f9" : "#ffffff",
                   color: safePage >= totalPages ? "#94a3b8" : "#0f172a",
-                  fontSize: "12px",
+                  fontSize: "var(--pma-text-sm, 12px)",
                   fontWeight: 600,
                   cursor: safePage >= totalPages ? "not-allowed" : "pointer",
                 }}
@@ -2491,7 +2491,7 @@ export default function PortalDirectCostsView({
                 border: "1px solid #cbd5e1",
                 background: "#ffffff",
                 color: "#334155",
-                fontSize: "13px",
+                fontSize: "var(--pma-text-base, 13px)",
                 fontWeight: 600,
                 cursor: "pointer",
               }}
@@ -2507,7 +2507,7 @@ export default function PortalDirectCostsView({
                 border: "none",
                 background: "#0047AB",
                 color: "#ffffff",
-                fontSize: "13px",
+                fontSize: "var(--pma-text-base, 13px)",
                 fontWeight: 700,
                 cursor: "pointer",
               }}
@@ -2523,7 +2523,7 @@ export default function PortalDirectCostsView({
             borderRadius: "8px",
             background: "#f8fafc",
             border: "1px solid #e2e8f0",
-            fontSize: "12.5px",
+            fontSize: "var(--pma-text-sm, 12.5px)",
             color: "#475569",
           }}
         >
@@ -2538,7 +2538,7 @@ export default function PortalDirectCostsView({
         </div>
 
         <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
-          <label htmlFor={`portal-dc-drawer-period-${viewSlug}`} style={{ fontSize: "12.5px", fontWeight: 700, color: "#334155" }}>
+          <label htmlFor={`portal-dc-drawer-period-${viewSlug}`} style={{ fontSize: "var(--pma-text-sm, 12.5px)", fontWeight: 700, color: "#334155" }}>
             Time period
           </label>
           <select
@@ -2558,7 +2558,7 @@ export default function PortalDirectCostsView({
               border: "1px solid #cbd5e1",
               background: allDatesActive ? "#f1f5f9" : "#ffffff",
               color: allDatesActive ? "#64748b" : "#0f172a",
-              fontSize: "13.5px",
+              fontSize: "var(--pma-text-input, 13.5px)",
               fontWeight: 600,
             }}
           >
@@ -2569,7 +2569,7 @@ export default function PortalDirectCostsView({
             ))}
           </select>
           {allDatesActive && (
-            <span style={{ fontSize: "11.5px", color: "#1d4ed8", fontWeight: 600 }}>
+            <span style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#1d4ed8", fontWeight: 600 }}>
               Showing all time for this filter
             </span>
           )}
@@ -2583,7 +2583,7 @@ export default function PortalDirectCostsView({
                   setCurrentPage(1);
                 }}
                 aria-label="From date"
-                style={{ width: "100%", padding: "8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "13px" }}
+                style={{ width: "100%", padding: "8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-input, 13px)" }}
               />
               <DateInput
                 value={customTo}
@@ -2593,14 +2593,14 @@ export default function PortalDirectCostsView({
                   setCurrentPage(1);
                 }}
                 aria-label="To date"
-                style={{ width: "100%", padding: "8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "13px" }}
+                style={{ width: "100%", padding: "8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-input, 13px)" }}
               />
             </div>
           )}
         </div>
 
         <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
-          <label htmlFor={`portal-dc-drawer-sort-${viewSlug}`} style={{ fontSize: "12.5px", fontWeight: 700, color: "#334155" }}>
+          <label htmlFor={`portal-dc-drawer-sort-${viewSlug}`} style={{ fontSize: "var(--pma-text-sm, 12.5px)", fontWeight: 700, color: "#334155" }}>
             Sort by
           </label>
           <select
@@ -2617,7 +2617,7 @@ export default function PortalDirectCostsView({
               border: "1px solid #cbd5e1",
               background: "#ffffff",
               color: "#0f172a",
-              fontSize: "13.5px",
+              fontSize: "var(--pma-text-input, 13.5px)",
               fontWeight: 600,
             }}
           >
@@ -2637,7 +2637,7 @@ export default function PortalDirectCostsView({
 
         {showPrePulseToggle && (
           <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
-            <div style={{ fontSize: "12.5px", fontWeight: 700, color: "#334155" }}>Display options</div>
+            <div style={{ fontSize: "var(--pma-text-sm, 12.5px)", fontWeight: 700, color: "#334155" }}>Display options</div>
             <label
               style={{
                 display: "flex",
@@ -2647,7 +2647,7 @@ export default function PortalDirectCostsView({
                 borderRadius: "8px",
                 border: `1px solid ${showPrePulse ? "#93c5fd" : "#e2e8f0"}`,
                 background: showPrePulse ? "#eff6ff" : "#f8fafc",
-                fontSize: "13.5px",
+                fontSize: "var(--pma-text-base, 13.5px)",
                 fontWeight: 600,
                 color: showPrePulse ? "#0047AB" : "#334155",
                 cursor: "pointer",
@@ -2669,7 +2669,7 @@ export default function PortalDirectCostsView({
 
         {(mobileUnassignedCount > 0 || mobileIgnoredCount > 0) && (
           <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
-            <div style={{ fontSize: "12.5px", fontWeight: 700, color: "#334155" }}>Assignment inbox</div>
+            <div style={{ fontSize: "var(--pma-text-sm, 12.5px)", fontWeight: 700, color: "#334155" }}>Assignment inbox</div>
             {mobileUnassignedCount > 0 && (
               <button
                 type="button"
@@ -2684,7 +2684,7 @@ export default function PortalDirectCostsView({
                   border: "1px solid #fdba74",
                   background: "#fff7ed",
                   color: "#c2410c",
-                  fontSize: "13.5px",
+                  fontSize: "var(--pma-text-base, 13.5px)",
                   fontWeight: 700,
                   textAlign: "left",
                   cursor: "pointer",
@@ -2704,7 +2704,7 @@ export default function PortalDirectCostsView({
                   border: "1px solid #cbd5e1",
                   background: "#f8fafc",
                   color: "#334155",
-                  fontSize: "13.5px",
+                  fontSize: "var(--pma-text-base, 13.5px)",
                   fontWeight: 600,
                   textAlign: "left",
                   cursor: "pointer",

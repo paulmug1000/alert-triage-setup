@@ -60,7 +60,7 @@ function buildFyMonthYms(fyStartYm) {
 
 const fieldLabelStyle = {
   display: "block",
-  fontSize: "11.5px",
+  fontSize: "var(--pma-text-xs, 11.5px)",
   fontWeight: 700,
   color: "#334155",
   marginBottom: "4px",
@@ -70,7 +70,7 @@ const fieldInputStyle = {
   width: "100%",
   boxSizing: "border-box",
   padding: "6px 9px",
-  fontSize: "12.5px",
+  fontSize: "var(--pma-text-sm, 12.5px)",
   borderRadius: "6px",
   border: "1px solid #cbd5e1",
   background: "#ffffff",
@@ -150,7 +150,7 @@ export default function CashTimingVatSection({
           background: "transparent",
           border: "none",
           cursor: "pointer",
-          fontSize: "12px",
+          fontSize: "var(--pma-text-sm, 12px)",
           fontWeight: 700,
           color: "#334155",
           fontFamily: "inherit",
@@ -166,7 +166,7 @@ export default function CashTimingVatSection({
                 borderRadius: "9999px",
                 background: "#dbeafe",
                 color: "#1d4ed8",
-                fontSize: "10.5px",
+                fontSize: "var(--pma-text-2xs, 10.5px)",
                 fontWeight: 600,
               }}
             >
@@ -174,7 +174,7 @@ export default function CashTimingVatSection({
             </span>
           )}
         </span>
-        <span style={{ fontSize: "11px", color: "#64748b", fontWeight: 600 }}>
+        <span style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b", fontWeight: 600 }}>
           {expanded ? "Hide" : "Configure"}
         </span>
       </button>
@@ -244,7 +244,7 @@ export default function CashTimingVatSection({
                   display: "inline-flex",
                   alignItems: "center",
                   gap: "6px",
-                  fontSize: "12px",
+                  fontSize: "var(--pma-text-sm, 12px)",
                   color: "#475569",
                   cursor: "pointer",
                 }}
@@ -289,7 +289,7 @@ export default function CashTimingVatSection({
                   display: "inline-flex",
                   alignItems: "center",
                   gap: "6px",
-                  fontSize: "12px",
+                  fontSize: "var(--pma-text-sm, 12px)",
                   color: "#475569",
                   cursor: "pointer",
                 }}
@@ -325,7 +325,7 @@ export default function CashTimingVatSection({
                 >
                   {fyMonths.map((fm) => (
                     <div key={fm.ym}>
-                      <div style={{ fontSize: "10.5px", color: "#64748b", marginBottom: "2px" }}>
+                      <div style={{ fontSize: "var(--pma-text-2xs, 10.5px)", color: "#64748b", marginBottom: "2px" }}>
                         {fm.label}
                       </div>
                       <input
@@ -340,13 +340,13 @@ export default function CashTimingVatSection({
                           else next[fm.ym] = val;
                           onChangeConfig?.({ ...cfg, amountsByYm: next });
                         }}
-                        style={{ ...fieldInputStyle, padding: "4px 6px", fontSize: "12px" }}
+                        style={{ ...fieldInputStyle, padding: "4px 6px", fontSize: "var(--pma-text-sm, 12px)" }}
                       />
                     </div>
                   ))}
                 </div>
               ) : (
-                <div style={{ fontSize: "11.5px", color: "#64748b" }}>
+                <div style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#64748b" }}>
                   Select a financial year to enter monthly cash payment amounts.
                 </div>
               )}
@@ -377,7 +377,7 @@ export default function CashTimingVatSection({
                 </option>
               ))}
             </select>
-            <div style={{ fontSize: "11px", color: "#64748b", marginTop: "3px", lineHeight: 1.4 }}>
+            <div style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b", marginTop: "3px", lineHeight: 1.4 }}>
               Auto places recurring bills on their typical paid day from the last 12 months and spreads multi-supplier categories by historical week-of-month weight. Cross-month payment lags stay manual.
             </div>
           </div>
@@ -395,13 +395,13 @@ export default function CashTimingVatSection({
                 onChange={(e) => onChangeEffectiveVatPct?.(e.target.value)}
                 style={fieldInputStyle}
               />
-              <div style={{ fontSize: "11px", color: "#64748b", marginTop: "3px" }}>
+              <div style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b", marginTop: "3px" }}>
                 Leave blank to use the standard VAT rate, or enter a blended rate (e.g. 8) for mixed-VAT categories.
               </div>
             </div>
           )}
 
-          <p style={{ margin: 0, fontSize: "11px", color: "#64748b", lineHeight: 1.4 }}>
+          <p style={{ margin: 0, fontSize: "var(--pma-text-xs, 11px)", color: "#64748b", lineHeight: 1.4 }}>
             Only affects cashflow and forecast VAT timing; monthly P&amp;L accruals stay unchanged.
           </p>
         </div>

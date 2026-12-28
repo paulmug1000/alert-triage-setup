@@ -4037,7 +4037,7 @@ export default function PortalOutgoingsView({
               border: "1px solid #cbd5e1",
               background: "#f8fafc",
               color: "#475569",
-              fontSize: "12px",
+              fontSize: "var(--pma-text-sm, 12px)",
               fontWeight: 600,
               cursor: "pointer",
               whiteSpace: "nowrap",
@@ -4087,7 +4087,7 @@ export default function PortalOutgoingsView({
                   border: "1px solid #cbd5e1",
                   background: "#f8fafc",
                   color: "#475569",
-                  fontSize: "12px",
+                  fontSize: "var(--pma-text-sm, 12px)",
                   fontWeight: 600,
                   cursor: "pointer",
                   whiteSpace: "nowrap",
@@ -4119,7 +4119,7 @@ export default function PortalOutgoingsView({
       >
         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><polyline points="15 18 9 12 15 6" /></svg>
       </button>
-      <span style={{ fontSize: "12px", fontWeight: 700, color: "#0047AB", padding: "0 6px", whiteSpace: "nowrap" }}>
+      <span style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 700, color: "#0047AB", padding: "0 6px", whiteSpace: "nowrap" }}>
         {fyLabels[selectedYear]}
       </span>
       <button
@@ -4157,7 +4157,7 @@ export default function PortalOutgoingsView({
           color: showUnusedItems ? "#1d4ed8" : "#475569",
           borderRadius: "999px",
           padding: "4px 11px",
-          fontSize: "12px",
+          fontSize: "var(--pma-text-sm, 12px)",
           fontWeight: 600,
           cursor: "pointer",
           whiteSpace: "nowrap",
@@ -4186,14 +4186,14 @@ export default function PortalOutgoingsView({
         color: "#0047AB",
         padding: "5px 12px",
         borderRadius: "6px",
-        fontSize: "12.5px",
+        fontSize: "var(--pma-text-sm, 12.5px)",
         fontWeight: 600,
         cursor: "pointer",
         boxShadow: "0 1px 2px rgba(0, 71, 171, 0.08)",
         whiteSpace: "nowrap",
       }}
     >
-      <span style={{ fontSize: "15px", lineHeight: "1", fontWeight: 700 }}>+</span>
+      <span style={{ fontSize: "var(--pma-text-lg, 15px)", lineHeight: "1", fontWeight: 700 }}>+</span>
       <span>Add new contractor</span>
     </button>
   );
@@ -4418,7 +4418,7 @@ const inlineInputStyle = {
   padding: "2px 4px",
   borderRadius: "4px",
   border: "1px solid #94a3b8",
-  fontSize: "11px",
+  fontSize: "var(--pma-text-xs, 11px)",
   textAlign: "right",
   background: "#ffffff",
   color: "#0f172a",

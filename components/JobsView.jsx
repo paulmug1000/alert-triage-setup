@@ -242,7 +242,7 @@ export default function JobsView({
                 borderRadius: "6px",
                 cursor: "pointer",
                 padding: "6px 12px",
-                fontSize: "16px",
+                fontSize: "var(--pma-text-lg, 16px)",
                 color: "#475569",
                 lineHeight: 1,
                 display: "inline-flex",
@@ -267,11 +267,11 @@ export default function JobsView({
             </button>
           )}
           <div>
-            <h1 style={{ margin: 0, fontSize: "20px", fontWeight: 700, color: "#1e293b", display: "flex", alignItems: "center", gap: "8px" }}>
+            <h1 style={{ margin: 0, fontSize: "var(--pma-text-title, 20px)", fontWeight: 700, color: "#1e293b", display: "flex", alignItems: "center", gap: "8px" }}>
               <span>Jobs</span>
             </h1>
             {jobsClient && (
-              <div style={{ margin: "3px 0 0", fontSize: "14px", fontWeight: 600, color: "#0047AB" }}>
+              <div style={{ margin: "3px 0 0", fontSize: "var(--pma-text-md, 14px)", fontWeight: 600, color: "#0047AB" }}>
                 {jobsClient.clientName}
               </div>
             )}
@@ -288,7 +288,7 @@ export default function JobsView({
           }}
         >
           {jobsClient && jobsLastUpdatedAt && (
-            <span className="pma-desktop-only-header-btn" style={{ fontSize: "12px", color: "#64748b", whiteSpace: "nowrap" }}>
+            <span className="pma-desktop-only-header-btn" style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748b", whiteSpace: "nowrap" }}>
               Updated {new Date(jobsLastUpdatedAt).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" })}
             </span>
           )}

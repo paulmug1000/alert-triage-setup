@@ -1662,7 +1662,7 @@ export default function ScenariosView({
                   >
                     <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><polyline points="15 18 9 12 15 6" /></svg>
                   </button>
-                  <span style={{ fontSize: "12px", fontWeight: 700, color: "#0047AB", padding: "0 6px", whiteSpace: "nowrap" }}>
+                  <span style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 700, color: "#0047AB", padding: "0 6px", whiteSpace: "nowrap" }}>
                     {activeYear?.fyLabel || activeYear?.displayTitle}
                   </span>
                   <button
@@ -1682,7 +1682,7 @@ export default function ScenariosView({
                     style={{
                       padding: "2px 8px",
                       borderRadius: "10px",
-                      fontSize: "11px",
+                      fontSize: "var(--pma-text-xs, 11px)",
                       fontWeight: 700,
                       background: "rgba(0, 71, 171, 0.08)",
                       color: "#0047AB",
@@ -1758,7 +1758,7 @@ export default function ScenariosView({
                     border: "none",
                     background: active ? "#ffffff" : "transparent",
                     color: active ? "#0047AB" : "#475569",
-                    fontSize: "12px",
+                    fontSize: "var(--pma-text-sm, 12px)",
                     fontWeight: active ? 700 : 600,
                     display: "inline-flex",
                     alignItems: "center",
@@ -1822,7 +1822,7 @@ export default function ScenariosView({
                 minWidth: "1180px",
                 borderCollapse: "separate",
                 borderSpacing: 0,
-                fontSize: "12px",
+                fontSize: "var(--pma-text-xs, 12px)",
                 tableLayout: "fixed",
               }}
             >
@@ -1852,7 +1852,7 @@ export default function ScenariosView({
                         padding: "6px 4px",
                         textAlign: "right",
                         fontWeight: 700,
-                        fontSize: "11px",
+                        fontSize: "var(--pma-text-xs, 11px)",
                         width: "7.0%",
                         minWidth: "72px",
                       }}
@@ -1876,7 +1876,7 @@ export default function ScenariosView({
                 </tr>
 
                 {/* Row 2: Status row (Actual vs Forecast) with NO column header */}
-                <tr style={{ background: "#ffffff", borderBottom: "1px solid #cbd5e1", fontSize: "10.5px" }}>
+                <tr style={{ background: "#ffffff", borderBottom: "1px solid #cbd5e1", fontSize: "var(--pma-text-2xs, 10.5px)" }}>
                   <td
                     className="scenario-col-first"
                     style={{
@@ -2120,7 +2120,7 @@ export default function ScenariosView({
                                 padding: "4.5px 4px",
                                 textAlign: "right",
                                 color: "#ffffff",
-                                fontSize: "13px",
+                                fontSize: "var(--pma-text-sm, 13px)",
                                 fontWeight: 700,
                                 background: "transparent",
                                 cursor: isClickable || canCompareCell ? "pointer" : "default",
@@ -2174,7 +2174,7 @@ export default function ScenariosView({
                                   color: mBadge ? mBadge.color : "#0047AB",
                                   border: mBadge ? `1.5px solid ${colBg}` : "none",
                                   fontStyle: "italic",
-                                  fontSize: "11px",
+                                  fontSize: "var(--pma-text-xs, 11px)",
                                   fontWeight: mBadge ? 700 : 400,
                                   fontVariantNumeric: "tabular-nums",
                                   boxSizing: "border-box",
@@ -2205,7 +2205,7 @@ export default function ScenariosView({
                               padding: "4.5px 4px",
                               textAlign: "right",
                               color: rowStyle.color,
-                              fontSize: "11.5px",
+                              fontSize: "var(--pma-text-xs, 11.5px)",
                               fontWeight: rowStyle.bold ? 700 : 400,
                               background: colBg,
                               cursor: isClickable || canCompareCell ? "pointer" : "default",
@@ -2270,7 +2270,7 @@ export default function ScenariosView({
                                 padding: "4.5px 10px",
                                 textAlign: "right",
                                 color: "#ffffff",
-                                fontSize: "13px",
+                                fontSize: "var(--pma-text-sm, 13px)",
                                 fontWeight: 800,
                                 background: "transparent",
                                 borderLeft: "1px solid #cbd5e1",
@@ -2324,7 +2324,7 @@ export default function ScenariosView({
                                   color: totalBadge ? totalBadge.color : "#0047AB",
                                   border: totalBadge ? `1.5px solid ${totalColBg}` : "none",
                                   fontStyle: "italic",
-                                  fontSize: "11px",
+                                  fontSize: "var(--pma-text-xs, 11px)",
                                   fontWeight: 700,
                                   fontVariantNumeric: "tabular-nums",
                                   boxSizing: "border-box",
@@ -2353,7 +2353,7 @@ export default function ScenariosView({
                               padding: "4.5px 10px",
                               textAlign: "right",
                               color: "#0047AB",
-                              fontSize: "11.5px",
+                              fontSize: "var(--pma-text-xs, 11.5px)",
                               fontWeight: rowStyle.bold ? 700 : 600,
                               background: totalColBg,
                               borderLeft: "1px solid #cbd5e1",
@@ -2628,7 +2628,7 @@ export default function ScenariosView({
                       width: "240px",
                       minWidth: "240px",
                       maxWidth: "240px",
-                      fontSize: "13px",
+                      fontSize: "var(--pma-text-sm, 13px)",
                       fontWeight: 700,
                       color: "#0047AB",
                       whiteSpace: "nowrap",
@@ -2640,7 +2640,7 @@ export default function ScenariosView({
                     colSpan={headerMonths.length}
                     style={{
                       padding: "8px 12px",
-                      fontSize: "11px",
+                      fontSize: "var(--pma-text-xs, 11px)",
                       color: !isScenarioDataReady && error ? "#b91c1c" : "#64748b",
                       background: "#f8fafc",
                     }}
@@ -2656,7 +2656,7 @@ export default function ScenariosView({
                             onClick={onRefresh}
                             style={{
                               padding: "2px 8px",
-                              fontSize: "11px",
+                              fontSize: "var(--pma-text-xs, 11px)",
                               fontWeight: 600,
                               color: "#ffffff",
                               background: "#dc2626",
@@ -2738,7 +2738,7 @@ export default function ScenariosView({
                             </td>
                           );
                         })}
-                        <td style={{ padding: "6px 10px", textAlign: "right", fontSize: "11px", color: "#64748b", background: "rgba(0, 71, 171, 0.04)", borderLeft: "1px solid #cbd5e1" }}>
+                        <td style={{ padding: "6px 10px", textAlign: "right", fontSize: "var(--pma-text-xs, 11px)", color: "#64748b", background: "rgba(0, 71, 171, 0.04)", borderLeft: "1px solid #cbd5e1" }}>
                           {adjs.nbChecked.filter(Boolean).length}/12 months
                         </td>
                       </tr>
@@ -2869,11 +2869,11 @@ export default function ScenariosView({
           }}
         >
           <div style={{ display: "flex", alignItems: "center", gap: "14px", flexWrap: "wrap" }}>
-            <h3 style={{ margin: 0, color: "#1e293b", fontSize: "16px", fontWeight: 700 }}>
+            <h3 style={{ margin: 0, color: "#1e293b", fontSize: "var(--pma-text-lg, 16px)", fontWeight: 700 }}>
               Pipeline
             </h3>
             <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
-              <label htmlFor="scenario-sort-select" style={{ fontSize: "12px", fontWeight: 500, color: "#64748b" }}>
+              <label htmlFor="scenario-sort-select" style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 500, color: "#64748b" }}>
                 Sort by:
               </label>
               <select
@@ -2886,7 +2886,7 @@ export default function ScenariosView({
                   border: "1px solid #cbd5e1",
                   background: "#ffffff",
                   color: "#1e293b",
-                  fontSize: "12px",
+                  fontSize: "var(--pma-text-sm, 12px)",
                   fontWeight: 500,
                   cursor: "pointer",
                 }}
@@ -2909,7 +2909,7 @@ export default function ScenariosView({
               borderCollapse: "collapse",
               background: "#ffffff",
               textAlign: "left",
-              fontSize: "13px",
+              fontSize: "var(--pma-text-sm, 13px)",
             }}
           >
             <thead style={{ background: "#f1f5f9", color: "#475569" }}>
@@ -2934,7 +2934,7 @@ export default function ScenariosView({
                       }}
                       title="Include all in pipeline"
                     />
-                    <span style={{ fontSize: "11px", fontWeight: 600 }}>Include</span>
+                    <span style={{ fontSize: "var(--pma-text-xs, 11px)", fontWeight: 600 }}>Include</span>
                   </div>
                 </th>
 
@@ -2958,7 +2958,7 @@ export default function ScenariosView({
                       }}
                       title="Assume all confirmed"
                     />
-                    <span style={{ fontSize: "11px", fontWeight: 600, whiteSpace: "nowrap" }}>Assume conf</span>
+                    <span style={{ fontSize: "var(--pma-text-xs, 11px)", fontWeight: 600, whiteSpace: "nowrap" }}>Assume conf</span>
                   </div>
                 </th>
 
@@ -3065,7 +3065,7 @@ export default function ScenariosView({
                               border: "none",
                               borderRadius: "6px",
                               cursor: "pointer",
-                              fontSize: "12px",
+                              fontSize: "var(--pma-text-sm, 12px)",
                               fontWeight: 600,
                             }}
                           >
@@ -3160,7 +3160,7 @@ export default function ScenariosView({
                             color: typeColor,
                             padding: "3px 8px",
                             borderRadius: "999px",
-                            fontSize: "11px",
+                            fontSize: "var(--pma-text-xs, 11px)",
                             fontWeight: 700,
                             whiteSpace: "nowrap",
                           }}
@@ -3198,7 +3198,7 @@ export default function ScenariosView({
                                 border: "1px solid #c7d2fe",
                                 padding: "1px 6px",
                                 borderRadius: "6px",
-                                fontSize: "10.5px",
+                                fontSize: "var(--pma-text-2xs, 10.5px)",
                                 fontWeight: 600,
                                 whiteSpace: "nowrap",
                               }}
@@ -3233,7 +3233,7 @@ export default function ScenariosView({
                 padding: "8px 12px",
                 background: "#f1f5f9",
                 borderBottom: "1px solid #e2e8f0",
-                fontSize: "12px",
+                fontSize: "var(--pma-text-sm, 12px)",
                 fontWeight: 600,
                 color: "#334155",
               }}
@@ -3262,7 +3262,7 @@ export default function ScenariosView({
           )}
 
           {sortedPipelineJobs.length === 0 ? (
-            <div style={{ padding: "1.5rem 1rem", textAlign: "center", color: "#64748b", fontSize: "13px" }}>
+            <div style={{ padding: "1.5rem 1rem", textAlign: "center", color: "#64748b", fontSize: "var(--pma-text-base, 13px)" }}>
               {isJobsLoading ? "Loading pipeline deals..." : !keyData && error ? "Unable to load pipeline data." : "No pipeline deals found."}
             </div>
           ) : (
@@ -3295,25 +3295,25 @@ export default function ScenariosView({
                 >
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: "10px" }}>
                     <div style={{ minWidth: 0, overflow: "hidden" }}>
-                      <div style={{ fontWeight: 700, fontSize: "13px", color: isConf ? "#64748b" : "#0f172a", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                      <div style={{ fontWeight: 700, fontSize: "var(--pma-text-base, 13px)", color: isConf ? "#64748b" : "#0f172a", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                         {job.client}
                       </div>
-                      <div style={{ fontSize: "12px", color: "#475569", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                      <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#475569", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                         {job.jobName}
                       </div>
                     </div>
                     <div style={{ textAlign: "right", flexShrink: 0 }}>
-                      <div style={{ fontWeight: 700, fontSize: "13.5px", color: "#0047AB", fontVariantNumeric: "tabular-nums" }}>
+                      <div style={{ fontWeight: 700, fontSize: "var(--pma-text-base, 13.5px)", color: "#0047AB", fontVariantNumeric: "tabular-nums" }}>
                         {formatMoney(job.revenue || job.revNum, 0)}
                       </div>
-                      <div style={{ fontSize: "11px", fontWeight: 600, color: "#475569" }}>
+                      <div style={{ fontSize: "var(--pma-text-xs, 11px)", fontWeight: 600, color: "#475569" }}>
                         {likelihoodDisp}
                       </div>
                     </div>
                   </div>
-                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap", fontSize: "11px", color: "#64748b" }}>
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap", fontSize: "var(--pma-text-xs, 11px)", color: "#64748b" }}>
                     <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
-                      <span style={{ background: typeBg, color: typeColor, padding: "1px 6px", borderRadius: "999px", fontSize: "10px", fontWeight: 700 }}>
+                      <span style={{ background: typeBg, color: typeColor, padding: "1px 6px", borderRadius: "999px", fontSize: "var(--pma-text-2xs, 10px)", fontWeight: 700 }}>
                         {job.projectRetainer || (isRetainer ? "Retainer" : "Project")}
                       </span>
                       <span>
@@ -3324,7 +3324,7 @@ export default function ScenariosView({
                       )}
                     </div>
                     <div style={{ display: "inline-flex", alignItems: "center", gap: "10px" }}>
-                      <label style={{ display: "inline-flex", alignItems: "center", gap: "4px", fontSize: "11.5px", fontWeight: 600, color: isConf ? "#94a3b8" : "#334155", cursor: isYear0 || isConf ? "not-allowed" : "pointer" }}>
+                      <label style={{ display: "inline-flex", alignItems: "center", gap: "4px", fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: 600, color: isConf ? "#94a3b8" : "#334155", cursor: isYear0 || isConf ? "not-allowed" : "pointer" }}>
                         <input
                           type="checkbox"
                           checked={isIncluded}
@@ -3334,7 +3334,7 @@ export default function ScenariosView({
                         />
                         <span>Include</span>
                       </label>
-                      <label style={{ display: "inline-flex", alignItems: "center", gap: "4px", fontSize: "11.5px", fontWeight: 600, color: "#334155", cursor: isYear0 ? "not-allowed" : "pointer" }}>
+                      <label style={{ display: "inline-flex", alignItems: "center", gap: "4px", fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: 600, color: "#334155", cursor: isYear0 ? "not-allowed" : "pointer" }}>
                         <input
                           type="checkbox"
                           checked={isConf}
@@ -3414,7 +3414,7 @@ export default function ScenariosView({
               >
                 <h3
                   id="scenarios-reset-confirm-title"
-                  style={{ margin: 0, fontSize: "15px", fontWeight: 700, color: "#0f172a" }}
+                  style={{ margin: 0, fontSize: "var(--pma-text-lg, 15px)", fontWeight: 700, color: "#0f172a" }}
                 >
                   Reset scenario
                 </h3>
@@ -3426,7 +3426,7 @@ export default function ScenariosView({
                     background: "none",
                     border: "none",
                     color: "#64748b",
-                    fontSize: "18px",
+                    fontSize: "var(--pma-text-xl, 18px)",
                     lineHeight: 1,
                     cursor: "pointer",
                     padding: "2px 4px",
@@ -3436,10 +3436,10 @@ export default function ScenariosView({
                 </button>
               </div>
               <div style={{ padding: "16px 18px" }}>
-                <p style={{ margin: "0 0 8px", fontSize: "13px", fontWeight: 600, color: "#1e293b" }}>
+                <p style={{ margin: "0 0 8px", fontSize: "var(--pma-text-base, 13px)", fontWeight: 600, color: "#1e293b" }}>
                   Are you sure you want to reset this scenario?
                 </p>
-                <p style={{ margin: 0, fontSize: "12.5px", color: "#64748b", lineHeight: 1.45 }}>
+                <p style={{ margin: 0, fontSize: "var(--pma-text-sm, 12.5px)", color: "#64748b", lineHeight: 1.45 }}>
                   {activeScenarioId
                     ? "All unsaved changes and adjustments will be cleared, returning to the baseline forecast. Your saved scenario will not be deleted."
                     : "All adjustments, pipeline selections, role hires, and recurring adjustments will be cleared, returning to the baseline forecast."}
@@ -3454,7 +3454,7 @@ export default function ScenariosView({
                       border: "1px solid #cbd5e1",
                       background: "#ffffff",
                       color: "#334155",
-                      fontSize: "13px",
+                      fontSize: "var(--pma-text-base, 13px)",
                       fontWeight: 600,
                       cursor: "pointer",
                     }}
@@ -3473,7 +3473,7 @@ export default function ScenariosView({
                       border: "none",
                       background: "#dc2626",
                       color: "#ffffff",
-                      fontSize: "13px",
+                      fontSize: "var(--pma-text-base, 13px)",
                       fontWeight: 600,
                       cursor: "pointer",
                     }}
@@ -3590,7 +3590,7 @@ const gridInputStyle = {
   padding: "3px 4px",
   borderRadius: "4px",
   border: "1px solid #cbd5e1",
-  fontSize: "11px",
+  fontSize: "var(--pma-text-xs, 11px)",
   textAlign: "right",
   background: "#f8fafc",
   color: "#0047AB",

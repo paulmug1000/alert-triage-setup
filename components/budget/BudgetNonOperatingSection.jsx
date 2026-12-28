@@ -180,13 +180,13 @@ export default function BudgetNonOperatingSection({
         }}
       >
         <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
-          <h3 style={{ margin: 0, fontSize: "14px", fontWeight: 700, color: "#1e293b" }}>
+          <h3 style={{ margin: 0, fontSize: "var(--pma-text-md, 14px)", fontWeight: 700, color: "#1e293b" }}>
             Non-operating income & expenses
           </h3>
           {hasSavedActive ? (
             <span
               style={{
-                fontSize: "11.5px",
+                fontSize: "var(--pma-text-xs, 11.5px)",
                 fontWeight: 600,
                 padding: "2px 8px",
                 borderRadius: "12px",
@@ -198,7 +198,7 @@ export default function BudgetNonOperatingSection({
               Net {formatMoney ? formatMoney(netTotal) : netTotal}
             </span>
           ) : (
-            <span style={{ fontSize: "12px", color: "#64748b" }}>
+            <span style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748b" }}>
               Optional (interest, non-operating items)
             </span>
           )}
@@ -219,7 +219,7 @@ export default function BudgetNonOperatingSection({
             border: "1px solid #cbd5e1",
             background: expanded ? "#eff6ff" : "#ffffff",
             color: expanded ? "#0047AB" : "#64748b",
-            fontSize: "14px",
+            fontSize: "var(--pma-text-md, 14px)",
             fontWeight: 700,
             lineHeight: 1,
             display: "inline-flex",
@@ -249,7 +249,7 @@ export default function BudgetNonOperatingSection({
                 display: "inline-flex",
                 alignItems: "center",
                 gap: "8px",
-                fontSize: "12.5px",
+                fontSize: "var(--pma-text-sm, 12.5px)",
                 fontWeight: 600,
                 color: "#0f172a",
                 cursor: isAdmin ? "pointer" : "default",
@@ -278,7 +278,7 @@ export default function BudgetNonOperatingSection({
                       border: "1px solid #cbd5e1",
                       background: "#ffffff",
                       color: "#334155",
-                      fontSize: "12px",
+                      fontSize: "var(--pma-text-sm, 12px)",
                       fontWeight: 600,
                       cursor: saving ? "not-allowed" : "pointer",
                     }}
@@ -296,7 +296,7 @@ export default function BudgetNonOperatingSection({
                     border: "1px solid #0047AB",
                     background: "#0047AB",
                     color: "#ffffff",
-                    fontSize: "12px",
+                    fontSize: "var(--pma-text-sm, 12px)",
                     fontWeight: 700,
                     cursor: saving ? "not-allowed" : "pointer",
                   }}
@@ -316,7 +316,7 @@ export default function BudgetNonOperatingSection({
                 background: "#fef2f2",
                 border: "1px solid #fecaca",
                 color: "#b91c1c",
-                fontSize: "12px",
+                fontSize: "var(--pma-text-sm, 12px)",
                 fontWeight: 600,
               }}
             >
@@ -331,7 +331,7 @@ export default function BudgetNonOperatingSection({
                 flexWrap: "wrap",
                 gap: "12px",
                 marginBottom: "12px",
-                fontSize: "12px",
+                fontSize: "var(--pma-text-sm, 12px)",
                 color: "#475569",
               }}
             >
@@ -349,7 +349,7 @@ export default function BudgetNonOperatingSection({
                     padding: "3px 6px",
                     borderRadius: "4px",
                     border: "1px solid #cbd5e1",
-                    fontSize: "12px",
+                    fontSize: "var(--pma-text-sm, 12px)",
                     textAlign: "right",
                   }}
                 />
@@ -363,7 +363,7 @@ export default function BudgetNonOperatingSection({
                     border: "1px solid #cbd5e1",
                     background: "#f8fafc",
                     color: "#334155",
-                    fontSize: "11.5px",
+                    fontSize: "var(--pma-text-xs, 11.5px)",
                     fontWeight: 600,
                     cursor: "pointer",
                   }}
@@ -386,7 +386,7 @@ export default function BudgetNonOperatingSection({
                     padding: "3px 6px",
                     borderRadius: "4px",
                     border: "1px solid #cbd5e1",
-                    fontSize: "12px",
+                    fontSize: "var(--pma-text-sm, 12px)",
                     textAlign: "right",
                   }}
                 />
@@ -400,7 +400,7 @@ export default function BudgetNonOperatingSection({
                     border: "1px solid #cbd5e1",
                     background: "#f8fafc",
                     color: "#334155",
-                    fontSize: "11.5px",
+                    fontSize: "var(--pma-text-xs, 11.5px)",
                     fontWeight: 600,
                     cursor: "pointer",
                   }}
@@ -412,7 +412,7 @@ export default function BudgetNonOperatingSection({
           )}
 
           <div className="budget-nonop-scroll" style={{ overflowX: "auto", WebkitOverflowScrolling: "touch" }}>
-            <table className="budget-nonop-table" style={{ width: "100%", minWidth: "960px", tableLayout: "fixed", borderCollapse: "collapse", fontSize: "12px" }}>
+            <table className="budget-nonop-table" style={{ width: "100%", minWidth: "960px", tableLayout: "fixed", borderCollapse: "collapse", fontSize: "var(--pma-text-xs, 12px)" }}>
               <thead>
                 <tr style={{ background: "#f1f5f9", borderBottom: "1px solid #cbd5e1" }}>
                   <th style={{ width: "18%", padding: "7px 10px", textAlign: "left", color: "#475569", fontWeight: 700 }}>
@@ -450,7 +450,7 @@ export default function BudgetNonOperatingSection({
                           padding: "3px 4px",
                           borderRadius: "4px",
                           border: "1px solid #e2e8f0",
-                          fontSize: "12px",
+                          fontSize: "var(--pma-text-sm, 12px)",
                           textAlign: "right",
                           fontVariantNumeric: "tabular-nums",
                           background: isAdmin ? "#ffffff" : "#f8fafc",
@@ -484,7 +484,7 @@ export default function BudgetNonOperatingSection({
                           padding: "3px 4px",
                           borderRadius: "4px",
                           border: "1px solid #e2e8f0",
-                          fontSize: "12px",
+                          fontSize: "var(--pma-text-sm, 12px)",
                           textAlign: "right",
                           fontVariantNumeric: "tabular-nums",
                           background: isAdmin ? "#ffffff" : "#f8fafc",

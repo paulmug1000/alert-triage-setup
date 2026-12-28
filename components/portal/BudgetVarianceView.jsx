@@ -967,7 +967,7 @@ export default function BudgetVarianceView({
     padding: "5px 12px",
     borderRadius: "6px",
     border: "1px solid #cbd5e1",
-    fontSize: "13px",
+    fontSize: "var(--pma-text-base, 13px)",
     color: "#1e293b",
     background: "#ffffff",
     cursor: "pointer",
@@ -1407,7 +1407,7 @@ export default function BudgetVarianceView({
             >
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><polyline points="15 18 9 12 15 6" /></svg>
             </button>
-            <span style={{ fontSize: "12px", fontWeight: 700, color: "#0047AB", padding: "0 6px", whiteSpace: "nowrap" }}>
+            <span style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 700, color: "#0047AB", padding: "0 6px", whiteSpace: "nowrap" }}>
               {viewMode === "month" ? `${formatShortMonth(months[selectedMonthIdx])} · ${activeFyLabel}` : activeFyLabel}
             </span>
             <button
@@ -1433,7 +1433,7 @@ export default function BudgetVarianceView({
                 background: "#ecfdf5",
                 border: "1px solid #a7f3d0",
                 color: "#065f46",
-                fontSize: "11.5px",
+                fontSize: "var(--pma-text-xs, 11.5px)",
                 fontWeight: 600,
               }}
             >
@@ -1450,7 +1450,7 @@ export default function BudgetVarianceView({
                 onClick={() => setViewMode(m)}
                 style={{
                   padding: "4px 12px",
-                  fontSize: "12px",
+                  fontSize: "var(--pma-text-sm, 12px)",
                   fontWeight: 600,
                   border: "none",
                   borderRadius: "4px",
@@ -1468,7 +1468,7 @@ export default function BudgetVarianceView({
           {/* Month selector for 'month' or 'ytd' */}
           {viewMode !== "fy" && (
             <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
-              <span style={{ fontSize: "12px", fontWeight: 600, color: "#64748b" }}>
+              <span style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 600, color: "#64748b" }}>
                 {viewMode === "ytd" ? "Through to:" : "Month:"}
               </span>
               <select
@@ -1492,7 +1492,7 @@ export default function BudgetVarianceView({
               onClick={() => setMobileShowMonthlyBreakdown((prev) => !prev)}
               style={{
                 padding: "4px 10px",
-                fontSize: "12px",
+                fontSize: "var(--pma-text-sm, 12px)",
                 fontWeight: 600,
                 borderRadius: "6px",
                 border: `1px solid ${mobileShowMonthlyBreakdown || showMonthVariances ? "#0047AB" : "#cbd5e1"}`,
@@ -1523,7 +1523,7 @@ export default function BudgetVarianceView({
                   alignItems: "center",
                   gap: "6px",
                   cursor: "pointer",
-                  fontSize: "12.5px",
+                  fontSize: "var(--pma-text-sm, 12.5px)",
                   fontWeight: 600,
                   color: "#0047AB",
                   userSelect: "none",
@@ -1573,7 +1573,7 @@ export default function BudgetVarianceView({
                       title={opt.title}
                       style={{
                         padding: "3px 9px",
-                        fontSize: "11.5px",
+                        fontSize: "var(--pma-text-xs, 11.5px)",
                         fontWeight: 600,
                         border: "none",
                         borderRadius: "4px",
@@ -1647,7 +1647,7 @@ export default function BudgetVarianceView({
                           left: 0,
                           background: "#0047AB",
                           zIndex: 3,
-                          fontSize: "12px",
+                          fontSize: "var(--pma-text-xs, 12px)",
                           whiteSpace: "nowrap",
                         }}
                       />
@@ -1659,7 +1659,7 @@ export default function BudgetVarianceView({
                             padding: "5px 4px",
                             textAlign: "center",
                             fontWeight: 700,
-                            fontSize: "11.5px",
+                            fontSize: "var(--pma-text-xs, 11.5px)",
                             background: "#0047AB",
                             borderLeft: "1.5px solid rgba(255,255,255,0.28)",
                             whiteSpace: "nowrap",
@@ -1675,7 +1675,7 @@ export default function BudgetVarianceView({
                           padding: "5px 6px",
                           textAlign: "center",
                           fontWeight: 700,
-                          fontSize: "11.5px",
+                          fontSize: "var(--pma-text-xs, 11.5px)",
                           background: "#0047AB",
                           borderLeft: "2px solid rgba(255,255,255,0.4)",
                           whiteSpace: "nowrap",
@@ -1706,7 +1706,7 @@ export default function BudgetVarianceView({
                                 textAlign: "right",
                                 color: "#475569",
                                 fontWeight: 700,
-                                fontSize: "10.5px",
+                                fontSize: "var(--pma-text-2xs, 10.5px)",
                                 background: isAct ? "#f4f7fa" : "#f8fafc",
                                 borderLeft: "1.5px solid #cbd5e1",
                                 borderBottom: "1px solid #cbd5e1",
@@ -1723,7 +1723,7 @@ export default function BudgetVarianceView({
                                 color: "#475569",
                                 fontWeight: 700,
                                 fontStyle: "italic",
-                                fontSize: "10.5px",
+                                fontSize: "var(--pma-text-2xs, 10.5px)",
                                 background: "#f8fafc",
                                 borderBottom: "1px solid #cbd5e1",
                                 whiteSpace: "nowrap",
@@ -1739,7 +1739,7 @@ export default function BudgetVarianceView({
                                 color: "#475569",
                                 fontWeight: 700,
                                 fontStyle: "italic",
-                                fontSize: "10.5px",
+                                fontSize: "var(--pma-text-2xs, 10.5px)",
                                 background: "#f8fafc",
                                 borderBottom: "1px solid #cbd5e1",
                                 whiteSpace: "nowrap",
@@ -1755,7 +1755,7 @@ export default function BudgetVarianceView({
                                 color: "#475569",
                                 fontWeight: 700,
                                 fontStyle: "italic",
-                                fontSize: "10.5px",
+                                fontSize: "var(--pma-text-2xs, 10.5px)",
                                 background: "#f8fafc",
                                 borderBottom: "1px solid #cbd5e1",
                                 whiteSpace: "nowrap",
@@ -1774,7 +1774,7 @@ export default function BudgetVarianceView({
                           textAlign: "right",
                           color: "#475569",
                           fontWeight: 700,
-                          fontSize: "10.5px",
+                          fontSize: "var(--pma-text-2xs, 10.5px)",
                           background: "#f4f7fa",
                           borderLeft: "2px solid #cbd5e1",
                           borderBottom: "1px solid #cbd5e1",
@@ -1792,7 +1792,7 @@ export default function BudgetVarianceView({
                           color: "#475569",
                           fontWeight: 700,
                           fontStyle: "italic",
-                          fontSize: "10.5px",
+                          fontSize: "var(--pma-text-2xs, 10.5px)",
                           background: "#f8fafc",
                           borderBottom: "1px solid #cbd5e1",
                           whiteSpace: "nowrap",
@@ -1809,7 +1809,7 @@ export default function BudgetVarianceView({
                           color: "#475569",
                           fontWeight: 700,
                           fontStyle: "italic",
-                          fontSize: "10.5px",
+                          fontSize: "var(--pma-text-2xs, 10.5px)",
                           background: "#f8fafc",
                           borderBottom: "1px solid #cbd5e1",
                           whiteSpace: "nowrap",
@@ -1825,7 +1825,7 @@ export default function BudgetVarianceView({
                           color: "#475569",
                           fontWeight: 700,
                           fontStyle: "italic",
-                          fontSize: "10.5px",
+                          fontSize: "var(--pma-text-2xs, 10.5px)",
                           background: "#f8fafc",
                           borderBottom: "1px solid #cbd5e1",
                           whiteSpace: "nowrap",
@@ -1925,7 +1925,7 @@ export default function BudgetVarianceView({
                             color: "#64748b",
                             fontStyle: "italic",
                             background: isAct ? "#f4f7fa" : "#ffffff",
-                            fontSize: "10px",
+                            fontSize: "var(--pma-text-2xs, 10px)",
                             border: "none",
                           }}
                         >
@@ -2031,7 +2031,7 @@ export default function BudgetVarianceView({
                             padding: viewMode === "fy" ? "4px 6px" : "5px 10px",
                             textAlign: "left",
                             fontWeight: 700,
-                            fontSize: "11px",
+                            fontSize: "var(--pma-text-xs, 11px)",
                             letterSpacing: "0.6px",
                             textTransform: "uppercase",
                             color: "#0047AB",
@@ -2543,7 +2543,7 @@ export default function BudgetVarianceView({
                                       color: "#0047AB",
                                       border: cellBg ? `1.5px solid ${colBg}` : "none",
                                       fontStyle: "italic",
-                                      fontSize: "11px",
+                                      fontSize: "var(--pma-text-xs, 11px)",
                                       fontWeight: 700,
                                       fontVariantNumeric: "tabular-nums",
                                       boxSizing: "border-box",
@@ -2796,7 +2796,7 @@ export default function BudgetVarianceView({
                                   color: "#0047AB",
                                   border: cellBg ? `1.5px solid ${colBg}` : "none",
                                   fontStyle: "italic",
-                                  fontSize: "11px",
+                                  fontSize: "var(--pma-text-xs, 11px)",
                                   fontWeight: 700,
                                   fontVariantNumeric: "tabular-nums",
                                   boxSizing: "border-box",
@@ -2894,7 +2894,7 @@ export default function BudgetVarianceView({
                               color: "#0047AB",
                               border: actTotalBg ? "1.5px solid #f4f7fa" : "none",
                               fontStyle: "italic",
-                              fontSize: "11px",
+                              fontSize: "var(--pma-text-xs, 11px)",
                               fontWeight: 700,
                               fontVariantNumeric: "tabular-nums",
                               boxSizing: "border-box",

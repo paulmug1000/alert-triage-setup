@@ -90,7 +90,7 @@ function renderDealTypeBadge(isRet) {
     <span
       style={{
         display: "inline-block",
-        fontSize: "11px",
+        fontSize: "var(--pma-text-xs, 11px)",
         fontWeight: 600,
         padding: "1px 7px",
         borderRadius: "999px",
@@ -459,7 +459,7 @@ export default function PortalCommissionsView({
 
   if (isSeniorRestricted) {
     return (
-      <div style={{ padding: "24px", background: "#ffffff", borderRadius: "10px", border: "1px solid #e2e8f0", color: "#475569", fontSize: "14px" }}>
+      <div style={{ padding: "24px", background: "#ffffff", borderRadius: "10px", border: "1px solid #e2e8f0", color: "#475569", fontSize: "var(--pma-text-md, 14px)" }}>
         Detailed commissions tracking is unavailable for your permission level. Aggregate commission totals remain visible on each job summary.
       </div>
     );
@@ -531,7 +531,7 @@ export default function PortalCommissionsView({
             border: "none",
             borderRadius: "7px",
             padding: "5px 10px",
-            fontSize: "12.5px",
+            fontSize: "var(--pma-text-sm, 12.5px)",
             fontWeight: 700,
             cursor: "pointer",
             fontFamily: "inherit",
@@ -568,7 +568,7 @@ export default function PortalCommissionsView({
       )}
 
       {error && (
-        <div style={{ padding: "12px 16px", borderRadius: "8px", background: "#fef2f2", border: "1px solid #fecaca", color: "#991b1b", fontSize: "13px" }}>
+        <div style={{ padding: "12px 16px", borderRadius: "8px", background: "#fef2f2", border: "1px solid #fecaca", color: "#991b1b", fontSize: "var(--pma-text-base, 13px)" }}>
           {effectiveIsSysAdmin ? String(error) : sanitizeSpreadsheetTerms(error)}
         </div>
       )}
@@ -576,7 +576,7 @@ export default function PortalCommissionsView({
       {loading && !data ? (
         <PortalTableSkeleton title="Commissions" columns={6} embedded={embedded || surface === "pma"} />
       ) : data && data.schemaReady === false ? (
-        <div style={{ padding: "16px 20px", borderRadius: "10px", background: "#fffbeb", border: "1px solid #fde68a", color: "#92400e", fontSize: "13.5px" }}>
+        <div style={{ padding: "16px 20px", borderRadius: "10px", background: "#fffbeb", border: "1px solid #fde68a", color: "#92400e", fontSize: "var(--pma-text-base, 13.5px)" }}>
           {effectiveIsSysAdmin
             ? "Commissions database tables are not enabled yet. Apply migration 0050 to enable per-job commission tracking."
             : "Commissions tracking is not enabled yet for this workspace."}
@@ -600,11 +600,11 @@ export default function PortalCommissionsView({
                   fontFamily: "inherit",
                 }}
               >
-                <div style={{ fontSize: "12px", fontWeight: 700, color: "#92400e", marginBottom: "2px", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>Payable now</div>
+                <div style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 700, color: "#92400e", marginBottom: "2px", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>Payable now</div>
                 <div className="portal-kpi-value" style={{ fontSize: "1.3rem", fontWeight: 800, color: "#78350f", lineHeight: 1.15, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
                   {fmtMoney(summary.totalPayable, currencySymbol, thousandsSeparator)}
                 </div>
-                <div style={{ fontSize: "12px", color: "#64748b", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>Ready for payout</div>
+                <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748b", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>Ready for payout</div>
               </button>
 
               <button
@@ -621,11 +621,11 @@ export default function PortalCommissionsView({
                   fontFamily: "inherit",
                 }}
               >
-                <div style={{ fontSize: "12px", fontWeight: 700, color: "#475569", marginBottom: "2px", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>Scheduled confirmed</div>
+                <div style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 700, color: "#475569", marginBottom: "2px", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>Scheduled confirmed</div>
                 <div className="portal-kpi-value" style={{ fontSize: "1.3rem", fontWeight: 800, color: "#1e293b", lineHeight: 1.15, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
                   {fmtMoney(summary.totalScheduled, currencySymbol, thousandsSeparator)}
                 </div>
-                <div style={{ fontSize: "12px", color: "#64748b", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>Confirmed forecast instalments</div>
+                <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748b", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>Confirmed forecast instalments</div>
               </button>
 
               <button
@@ -642,11 +642,11 @@ export default function PortalCommissionsView({
                   fontFamily: "inherit",
                 }}
               >
-                <div style={{ fontSize: "12px", fontWeight: 700, color: "#0369a1", marginBottom: "2px", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>Pipeline weighted</div>
+                <div style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 700, color: "#0369a1", marginBottom: "2px", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>Pipeline weighted</div>
                 <div className="portal-kpi-value" style={{ fontSize: "1.3rem", fontWeight: 800, color: "#0c4a6e", lineHeight: 1.15, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
                   {fmtMoney(summary.totalPipelineWeighted, currencySymbol, thousandsSeparator)}
                 </div>
-                <div style={{ fontSize: "12px", color: "#64748b", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>Weighted by deal likelihood</div>
+                <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748b", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>Weighted by deal likelihood</div>
               </button>
 
               <button
@@ -663,11 +663,11 @@ export default function PortalCommissionsView({
                   fontFamily: "inherit",
                 }}
               >
-                <div style={{ fontSize: "12px", fontWeight: 700, color: "#166534", marginBottom: "2px", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>Paid & bill received</div>
+                <div style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 700, color: "#166534", marginBottom: "2px", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>Paid & bill received</div>
                 <div className="portal-kpi-value" style={{ fontSize: "1.3rem", fontWeight: 800, color: "#14532d", lineHeight: 1.15, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
                   {fmtMoney(summary.totalPaid, currencySymbol, thousandsSeparator)}
                 </div>
-                <div style={{ fontSize: "12px", color: "#64748b", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>Settled or recorded in accounts</div>
+                <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748b", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>Settled or recorded in accounts</div>
               </button>
 
               {canManageConfig && (
@@ -685,11 +685,11 @@ export default function PortalCommissionsView({
                     fontFamily: "inherit",
                   }}
                 >
-                  <div style={{ fontSize: "12px", fontWeight: 700, color: summary.unlinkedCount > 0 ? "#b91c1c" : "#475569", marginBottom: "2px", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>Unlinked payees</div>
+                  <div style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 700, color: summary.unlinkedCount > 0 ? "#b91c1c" : "#475569", marginBottom: "2px", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>Unlinked payees</div>
                   <div className="portal-kpi-value" style={{ fontSize: "1.3rem", fontWeight: 800, color: summary.unlinkedCount > 0 ? "#991b1b" : "#1e293b", lineHeight: 1.15, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
                     {summary.unlinkedCount || 0}
                   </div>
-                  <div style={{ fontSize: "12px", color: "#64748b", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>Map CRM aliases in Defaults &amp; aliases</div>
+                  <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748b", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>Map CRM aliases in Defaults &amp; aliases</div>
                 </button>
               )}
             </div>
@@ -714,7 +714,7 @@ export default function PortalCommissionsView({
                     style={{
                       padding: "6px 13px",
                       borderRadius: "7px",
-                      fontSize: "13px",
+                      fontSize: "var(--pma-text-base, 13px)",
                       fontWeight: 600,
                       border: active ? "1px solid #0047AB" : "1px solid #cbd5e1",
                       background: active ? "#0047AB" : "#ffffff",
@@ -733,7 +733,7 @@ export default function PortalCommissionsView({
                     {item.badge > 0 && (
                       <span
                         style={{
-                          fontSize: "10.5px",
+                          fontSize: "var(--pma-text-2xs, 10.5px)",
                           fontWeight: 700,
                           padding: "1px 6px",
                           borderRadius: "999px",
@@ -814,13 +814,13 @@ export default function PortalCommissionsView({
                 onChange={(e) => setSearchTerm(e.target.value)}
                 showClearButton
                 placeholder="Search payee, job, customer..."
-                style={{ padding: "6px 10px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "13px", flex: "1 1 200px", minWidth: 0, maxWidth: "280px", boxSizing: "border-box" }}
+                style={{ padding: "6px 10px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-input, 13px)", flex: "1 1 200px", minWidth: 0, maxWidth: "280px", boxSizing: "border-box" }}
               />
               <select
                 value={payeeFilter}
                 onChange={(e) => setPayeeFilter(e.target.value)}
                 aria-label="Filter by payee"
-                style={{ padding: "6px 10px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "13px", background: "#ffffff", flex: "0 1 180px", minWidth: 0, maxWidth: "100%" }}
+                style={{ padding: "6px 10px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-input, 13px)", background: "#ffffff", flex: "0 1 180px", minWidth: 0, maxWidth: "100%" }}
               >
                 <option value="all">All payees</option>
                 {distinctPayees.map((p) => (
@@ -833,7 +833,7 @@ export default function PortalCommissionsView({
                     value={statusFilter}
                     onChange={(e) => setStatusFilter(e.target.value)}
                     aria-label="Filter by status"
-                    style={{ padding: "6px 10px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "13px", background: "#ffffff", flex: "0 1 160px", minWidth: 0, maxWidth: "100%" }}
+                    style={{ padding: "6px 10px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-input, 13px)", background: "#ffffff", flex: "0 1 160px", minWidth: 0, maxWidth: "100%" }}
                   >
                     <option value="all">All statuses</option>
                     <option value="payable">Payable now</option>
@@ -846,7 +846,7 @@ export default function PortalCommissionsView({
                     value={monthFilter}
                     onChange={(e) => setMonthFilter(e.target.value)}
                     aria-label="Filter by month"
-                    style={{ padding: "6px 10px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "13px", background: "#ffffff", flex: "0 1 150px", minWidth: 0, maxWidth: "100%" }}
+                    style={{ padding: "6px 10px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-input, 13px)", background: "#ffffff", flex: "0 1 150px", minWidth: 0, maxWidth: "100%" }}
                   >
                     <option value="all">All months</option>
                     {distinctMonths.map((ym) => (
@@ -871,7 +871,7 @@ export default function PortalCommissionsView({
                   border: "none",
                   borderRadius: "7px",
                   padding: "7px 14px",
-                  fontSize: "13px",
+                  fontSize: "var(--pma-text-base, 13px)",
                   fontWeight: 600,
                   cursor: "pointer",
                   fontFamily: "inherit",
@@ -888,14 +888,14 @@ export default function PortalCommissionsView({
           {/* Mobile Sort Bar */}
           {section === "schedule" && (
             <div className="portal-mobile-sort-bar">
-              <label htmlFor="portal-commissions-mobile-sort" style={{ fontSize: "12.5px", fontWeight: 600, color: "#475569" }}>
+              <label htmlFor="portal-commissions-mobile-sort" style={{ fontSize: "var(--pma-text-sm, 12.5px)", fontWeight: 600, color: "#475569" }}>
                 Sort by
               </label>
               <select
                 id="portal-commissions-mobile-sort"
                 value={sortBy}
                 onChange={(e) => setSortBy(e.target.value)}
-                style={{ flex: 1, padding: "6px 10px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "13px", background: "#ffffff" }}
+                style={{ flex: 1, padding: "6px 10px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-input, 13px)", background: "#ffffff" }}
               >
                 <option value="monthAsc">Month (earliest first)</option>
                 <option value="monthDesc">Month (latest first)</option>
@@ -911,12 +911,12 @@ export default function PortalCommissionsView({
           {/* Desktop Table: Instalment schedule */}
           {section === "schedule" && (
             <div className="portal-desktop-table" style={{ background: "#ffffff", borderRadius: "10px", border: "1px solid #e2e8f0", overflow: "hidden" }}>
-              <div style={{ padding: "9px 14px", background: "#f8fafc", borderBottom: "1px solid #e2e8f0", display: "flex", justifyContent: "space-between", fontSize: "12.5px", color: "#475569" }}>
+              <div style={{ padding: "9px 14px", background: "#f8fafc", borderBottom: "1px solid #e2e8f0", display: "flex", justifyContent: "space-between", fontSize: "var(--pma-text-sm, 12.5px)", color: "#475569" }}>
                 <span>Showing <strong>{filteredInstalments.length}</strong> {filteredInstalments.length === 1 ? "instalment" : "instalments"}</span>
                 <span>Filtered total: <strong style={{ color: "#1e293b" }}>{fmtMoney(filteredTotal, currencySymbol, thousandsSeparator)}</strong></span>
               </div>
               <div className="portal-table-scroll" style={{ maxHeight: maxHeightStyle, overflowY: "auto", overflowX: "auto" }}>
-                <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "13px" }}>
+                <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "var(--pma-text-sm, 13px)" }}>
                   <thead style={{ position: "sticky", top: 0, zIndex: 2, background: "#f1f5f9" }}>
                     <tr style={{ textAlign: "left", color: "#334155", borderBottom: "1px solid #e2e8f0" }}>
                       <th style={{ padding: "10px 12px", cursor: "pointer" }} onClick={() => setSortBy((p) => (p === "monthAsc" ? "monthDesc" : "monthAsc"))}>
@@ -957,13 +957,13 @@ export default function PortalCommissionsView({
                           <tr key={inst.id} style={{ borderBottom: "1px solid #f1f5f9" }}>
                             <td style={{ padding: "10px 12px", whiteSpace: "nowrap" }}>
                               <div style={{ fontWeight: 600, color: "#1e293b" }}>{fmtYm(inst.scheduledYm)}</div>
-                              {inst.paymentDate && <div style={{ fontSize: "11px", color: "#64748b" }}>{fmtPulseDate(inst.paymentDate)}</div>}
+                              {inst.paymentDate && <div style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b" }}>{fmtPulseDate(inst.paymentDate)}</div>}
                             </td>
                             <td style={{ padding: "10px 12px", fontWeight: 600, color: inst.payeeType === "unlinked" ? "#b91c1c" : "#1e293b" }}>
                               {inst.payeeDisplayName || "Unlinked payee"}
                             </td>
                             <td style={{ padding: "10px 12px" }}>
-                              <span style={{ fontSize: "11.5px", padding: "2px 8px", borderRadius: "999px", background: inst.payeeType === "employee" ? "#f5f3ff" : inst.payeeType === "contractor" ? "#ecfdf5" : "#fef2f2", color: inst.payeeType === "employee" ? "#6d28d9" : inst.payeeType === "contractor" ? "#047857" : "#b91c1c", fontWeight: 600 }}>
+                              <span style={{ fontSize: "var(--pma-text-xs, 11.5px)", padding: "2px 8px", borderRadius: "999px", background: inst.payeeType === "employee" ? "#f5f3ff" : inst.payeeType === "contractor" ? "#ecfdf5" : "#fef2f2", color: inst.payeeType === "employee" ? "#6d28d9" : inst.payeeType === "contractor" ? "#047857" : "#b91c1c", fontWeight: 600 }}>
                                 {formatPayeeType(inst.payeeType)}
                               </span>
                             </td>
@@ -981,14 +981,14 @@ export default function PortalCommissionsView({
                                       stage: inst.tabType || agr?.tabType || "confirmed",
                                     })
                                   }
-                                  style={{ background: "none", border: "none", padding: 0, textAlign: "left", color: "#0047AB", fontWeight: 600, cursor: "pointer", fontSize: "13px", fontFamily: "inherit", textDecoration: "underline", textDecorationColor: "rgba(0,71,171,0.3)", textUnderlineOffset: "2px" }}
+                                  style={{ background: "none", border: "none", padding: 0, textAlign: "left", color: "#0047AB", fontWeight: 600, cursor: "pointer", fontSize: "var(--pma-text-base, 13px)", fontFamily: "inherit", textDecoration: "underline", textDecorationColor: "rgba(0,71,171,0.3)", textUnderlineOffset: "2px" }}
                                 >
                                   {inst.jobName || "View job"}
                                 </button>
                               ) : (
                                 <div style={{ fontWeight: 600, color: "#1e293b" }}>{inst.jobName || "Untitled job"}</div>
                               )}
-                              <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: "5px", marginTop: "2px", fontSize: "11.5px", color: "#64748b" }}>
+                              <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: "5px", marginTop: "2px", fontSize: "var(--pma-text-xs, 11.5px)", color: "#64748b" }}>
                                 {inst.customerName ? <span>{inst.customerName}</span> : null}
                                 {instJobRev !== null && instJobRev !== undefined ? (
                                   <span>
@@ -999,23 +999,23 @@ export default function PortalCommissionsView({
                                 {renderDealTypeBadge(isRet)}
                               </div>
                             </td>
-                            <td style={{ padding: "10px 12px", fontSize: "12px", color: "#475569" }}>
+                            <td style={{ padding: "10px 12px", fontSize: "var(--pma-text-xs, 12px)", color: "#475569" }}>
                               <div>{agr ? formatRuleText(agr, currencySymbol, thousandsSeparator, isJobCostingClient) : "-"}</div>
-                              <div style={{ fontSize: "11px", color: "#64748b" }}>{agr ? TRIGGER_LABELS[agr.paymentTrigger] || agr.paymentTrigger : inst.description}</div>
+                              <div style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b" }}>{agr ? TRIGGER_LABELS[agr.paymentTrigger] || agr.paymentTrigger : inst.description}</div>
                             </td>
                             <td style={{ padding: "10px 12px", textAlign: "right", fontWeight: 700, color: "#1e293b", whiteSpace: "nowrap" }}>
                               {fmtMoney(inst.effectiveAmount, currencySymbol, thousandsSeparator)}
                               {inst.status === "pipeline" && Number(inst.likelihoodPct) < 1 && (
-                                <div style={{ fontSize: "11px", fontWeight: 500, color: "#0369a1" }}>
+                                <div style={{ fontSize: "var(--pma-text-xs, 11px)", fontWeight: 500, color: "#0369a1" }}>
                                   {Math.round(Number(inst.likelihoodPct) * 100)}% of {fmtMoney(inst.unweightedAmount, currencySymbol, thousandsSeparator)}
                                 </div>
                               )}
                               {inst.isManualOverride && (
-                                <div style={{ fontSize: "10.5px", fontWeight: 600, color: "#6d28d9" }}>Override</div>
+                                <div style={{ fontSize: "var(--pma-text-2xs, 10.5px)", fontWeight: 600, color: "#6d28d9" }}>Override</div>
                               )}
                             </td>
                             <td style={{ padding: "10px 12px", whiteSpace: "nowrap" }}>
-                              <span style={{ display: "inline-block", fontSize: "11.5px", fontWeight: 600, padding: "3px 8px", borderRadius: "999px", background: stBadge.bg, color: stBadge.color, border: `1px solid ${stBadge.border}` }}>
+                              <span style={{ display: "inline-block", fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: 600, padding: "3px 8px", borderRadius: "999px", background: stBadge.bg, color: stBadge.color, border: `1px solid ${stBadge.border}` }}>
                                 {stBadge.label}
                               </span>
                             </td>
@@ -1026,7 +1026,7 @@ export default function PortalCommissionsView({
                                     type="button"
                                     disabled={busyInstId === inst.id}
                                     onClick={() => handleMarkPaid(inst)}
-                                    style={{ padding: "4px 9px", borderRadius: "5px", border: "1px solid #16a34a", background: "#f0fdf4", color: "#15803d", fontSize: "11.5px", fontWeight: 600, cursor: "pointer" }}
+                                    style={{ padding: "4px 9px", borderRadius: "5px", border: "1px solid #16a34a", background: "#f0fdf4", color: "#15803d", fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: 600, cursor: "pointer" }}
                                   >
                                     {busyInstId === inst.id ? "Saving..." : "Mark paid"}
                                   </button>
@@ -1034,7 +1034,7 @@ export default function PortalCommissionsView({
                                 <button
                                   type="button"
                                   onClick={() => openModalForAgreement(agr)}
-                                  style={{ padding: "4px 9px", borderRadius: "5px", border: "1px solid #cbd5e1", background: "#ffffff", color: "#334155", fontSize: "11.5px", fontWeight: 600, cursor: "pointer" }}
+                                  style={{ padding: "4px 9px", borderRadius: "5px", border: "1px solid #cbd5e1", background: "#ffffff", color: "#334155", fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: 600, cursor: "pointer" }}
                                 >
                                   {isReadOnly ? "View" : "Manage"}
                                 </button>
@@ -1054,7 +1054,7 @@ export default function PortalCommissionsView({
           {section === "agreements" && (
             <div className="portal-desktop-table" style={{ background: "#ffffff", borderRadius: "10px", border: "1px solid #e2e8f0", overflow: "hidden" }}>
               <div className="portal-table-scroll" style={{ maxHeight: maxHeightStyle, overflowY: "auto", overflowX: "auto" }}>
-                <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "13px" }}>
+                <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "var(--pma-text-sm, 13px)" }}>
                   <thead style={{ position: "sticky", top: 0, zIndex: 2, background: "#f1f5f9" }}>
                     <tr style={{ textAlign: "left", color: "#334155", borderBottom: "1px solid #e2e8f0" }}>
                       <th style={{ padding: "10px 12px" }}>Job & customer</th>
@@ -1097,14 +1097,14 @@ export default function PortalCommissionsView({
                                     stage: agr.tabType || "confirmed",
                                   })
                                 }
-                                style={{ background: "none", border: "none", padding: 0, textAlign: "left", color: "#0047AB", fontWeight: 600, cursor: "pointer", fontSize: "13px", fontFamily: "inherit", textDecoration: "underline", textDecorationColor: "rgba(0,71,171,0.3)", textUnderlineOffset: "2px" }}
+                                style={{ background: "none", border: "none", padding: 0, textAlign: "left", color: "#0047AB", fontWeight: 600, cursor: "pointer", fontSize: "var(--pma-text-base, 13px)", fontFamily: "inherit", textDecoration: "underline", textDecorationColor: "rgba(0,71,171,0.3)", textUnderlineOffset: "2px" }}
                               >
                                 {agr.jobName || "Untitled job"}
                               </button>
                             ) : (
                               <div style={{ fontWeight: 600, color: "#1e293b" }}>{agr.jobName || "Untitled job"}</div>
                             )}
-                            <div style={{ fontSize: "11.5px", color: "#64748b" }}>
+                            <div style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#64748b" }}>
                               {agr.customerName || ""}{agr.projectCode ? ` · ${agr.projectCode}` : ""}
                             </div>
                           </td>
@@ -1125,35 +1125,35 @@ export default function PortalCommissionsView({
                             {agr.jobNoEndDate ? "No end date" : fmtPulseDate(agr.jobEndDate)}
                           </td>
                           <td style={{ padding: "10px 12px" }}>
-                            <span style={{ fontSize: "11.5px", fontWeight: 600, padding: "2px 8px", borderRadius: "999px", background: agr.tabType === "pipeline" ? "#e0f2fe" : "#dcfce7", color: agr.tabType === "pipeline" ? "#0369a1" : "#166534" }}>
+                            <span style={{ fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: 600, padding: "2px 8px", borderRadius: "999px", background: agr.tabType === "pipeline" ? "#e0f2fe" : "#dcfce7", color: agr.tabType === "pipeline" ? "#0369a1" : "#166534" }}>
                               {agr.tabType === "pipeline" ? "Pipeline" : "Confirmed"}
                             </span>
                           </td>
                           <td style={{ padding: "10px 12px" }}>
                             <div style={{ fontWeight: 600, color: agr.payeeType === "unlinked" ? "#b91c1c" : "#1e293b" }}>{agr.payeeDisplayName}</div>
-                            <div style={{ fontSize: "11.5px", color: "#64748b" }}>
+                            <div style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#64748b" }}>
                               {formatPayeeType(agr.payeeType)} · {agr.source === "crm" ? "From CRM" : agr.source === "lead_source_rule" ? "Lead-source rule" : "Manual"}
                               {agr.crmLocked ? " · Locked" : ""}
                             </div>
                           </td>
                           <td style={{ padding: "10px 12px" }}>
                             <div style={{ fontWeight: 600, color: "#1e293b" }}>{formatRuleText(agr, currencySymbol, thousandsSeparator, isJobCostingClient)}</div>
-                            <div style={{ fontSize: "11.5px", color: "#64748b" }}>{getBasisLabel(agr.calcBasis, agr.isJobCosting ?? isJobCostingClient)}</div>
+                            <div style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#64748b" }}>{getBasisLabel(agr.calcBasis, agr.isJobCosting ?? isJobCostingClient)}</div>
                           </td>
-                          <td style={{ padding: "10px 12px", fontSize: "12px", color: "#475569", whiteSpace: "nowrap" }}>
+                          <td style={{ padding: "10px 12px", fontSize: "var(--pma-text-xs, 12px)", color: "#475569", whiteSpace: "nowrap" }}>
                             {isRet
                               ? (agr.retainerDurationMode === "first_x_months"
                                   ? `First ${agr.retainerDurationMonths || 12} months`
                                   : RETAINER_MODE_LABELS[agr.retainerDurationMode] || "Ongoing")
                               : "-"}
                           </td>
-                          <td style={{ padding: "10px 12px", fontSize: "12.5px", color: "#334155" }}>
+                          <td style={{ padding: "10px 12px", fontSize: "var(--pma-text-sm, 12.5px)", color: "#334155" }}>
                             {TRIGGER_LABELS[agr.paymentTrigger] || agr.paymentTrigger}
                             {agr.paymentTrigger === "monthly_spread" ? ` (${agr.spreadMonths}m)` : ""}
                           </td>
                           <td style={{ padding: "10px 12px", textAlign: "right", fontWeight: 700, color: "#1e293b", whiteSpace: "nowrap" }}>
                             <div>{fmtMoney(agr.calculatedTotal, currencySymbol, thousandsSeparator)}</div>
-                            <div style={{ fontSize: "11px", fontWeight: 500, color: "#64748b" }}>
+                            <div style={{ fontSize: "var(--pma-text-xs, 11px)", fontWeight: 500, color: "#64748b" }}>
                               {instCount} {instCount === 1 ? "instalment" : "instalments"}
                             </div>
                           </td>
@@ -1162,7 +1162,7 @@ export default function PortalCommissionsView({
                               <button
                                 type="button"
                                 onClick={() => openModalForAgreement(agr)}
-                                style={{ padding: "4px 10px", borderRadius: "5px", border: "1px solid #cbd5e1", background: "#ffffff", color: "#1e293b", fontSize: "12px", fontWeight: 600, cursor: "pointer" }}
+                                style={{ padding: "4px 10px", borderRadius: "5px", border: "1px solid #cbd5e1", background: "#ffffff", color: "#1e293b", fontSize: "var(--pma-text-sm, 12px)", fontWeight: 600, cursor: "pointer" }}
                               >
                                 {isReadOnly ? "View" : "Edit"}
                               </button>
@@ -1173,14 +1173,14 @@ export default function PortalCommissionsView({
                                       type="button"
                                       disabled={deletingAgrId === agr.id}
                                       onClick={() => handleDeleteAgreement(agr.id)}
-                                      style={{ padding: "4px 9px", borderRadius: "5px", border: "none", background: "#dc2626", color: "#ffffff", fontSize: "11.5px", fontWeight: 600, cursor: "pointer" }}
+                                      style={{ padding: "4px 9px", borderRadius: "5px", border: "none", background: "#dc2626", color: "#ffffff", fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: 600, cursor: "pointer" }}
                                     >
                                       {deletingAgrId === agr.id ? "Deleting..." : "Confirm"}
                                     </button>
                                     <button
                                       type="button"
                                       onClick={() => setConfirmDeleteAgrId(null)}
-                                      style={{ padding: "4px 8px", borderRadius: "5px", border: "1px solid #cbd5e1", background: "#ffffff", color: "#475569", fontSize: "11.5px", cursor: "pointer" }}
+                                      style={{ padding: "4px 8px", borderRadius: "5px", border: "1px solid #cbd5e1", background: "#ffffff", color: "#475569", fontSize: "var(--pma-text-xs, 11.5px)", cursor: "pointer" }}
                                     >
                                       Cancel
                                     </button>
@@ -1189,7 +1189,7 @@ export default function PortalCommissionsView({
                                   <button
                                     type="button"
                                     onClick={() => setConfirmDeleteAgrId(agr.id)}
-                                    style={{ padding: "4px 9px", borderRadius: "5px", border: "1px solid #fecaca", background: "#fef2f2", color: "#b91c1c", fontSize: "11.5px", fontWeight: 600, cursor: "pointer" }}
+                                    style={{ padding: "4px 9px", borderRadius: "5px", border: "1px solid #fecaca", background: "#fef2f2", color: "#b91c1c", fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: 600, cursor: "pointer" }}
                                   >
                                     Delete
                                   </button>
@@ -1220,8 +1220,8 @@ export default function PortalCommissionsView({
                     <div key={inst.id} className="portal-mobile-card" style={{ background: "#ffffff", borderRadius: "10px", border: "1px solid #e2e8f0", padding: "12px 14px", display: "flex", flexDirection: "column", gap: "8px" }}>
                       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "8px" }}>
                         <div>
-                          <div style={{ fontWeight: 700, fontSize: "14px", color: "#1e293b" }}>{inst.payeeDisplayName || "Unlinked payee"}</div>
-                          <div style={{ fontSize: "12px", color: "#64748b", display: "flex", alignItems: "center", flexWrap: "wrap", gap: "5px", marginTop: "2px" }}>
+                          <div style={{ fontWeight: 700, fontSize: "var(--pma-text-md, 14px)", color: "#1e293b" }}>{inst.payeeDisplayName || "Unlinked payee"}</div>
+                          <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748b", display: "flex", alignItems: "center", flexWrap: "wrap", gap: "5px", marginTop: "2px" }}>
                             {onNavigateToJob && (inst.jobId || inst.retainerSeriesId || agr?.jobId || agr?.retainerSeriesId || inst.jobName) ? (
                               <button
                                 type="button"
@@ -1235,7 +1235,7 @@ export default function PortalCommissionsView({
                                     stage: inst.tabType || agr?.tabType || "confirmed",
                                   })
                                 }
-                                style={{ background: "none", border: "none", padding: 0, textAlign: "left", color: "#0047AB", fontWeight: 600, cursor: "pointer", fontSize: "12px", fontFamily: "inherit", textDecoration: "underline", textDecorationColor: "rgba(0,71,171,0.3)" }}
+                                style={{ background: "none", border: "none", padding: 0, textAlign: "left", color: "#0047AB", fontWeight: 600, cursor: "pointer", fontSize: "var(--pma-text-sm, 12px)", fontFamily: "inherit", textDecoration: "underline", textDecorationColor: "rgba(0,71,171,0.3)" }}
                               >
                                 {inst.jobName || "View job"}
                               </button>
@@ -1249,11 +1249,11 @@ export default function PortalCommissionsView({
                             {renderDealTypeBadge(isRet)}
                           </div>
                         </div>
-                        <span style={{ fontSize: "11px", fontWeight: 600, padding: "2px 8px", borderRadius: "999px", background: stBadge.bg, color: stBadge.color, border: `1px solid ${stBadge.border}` }}>
+                        <span style={{ fontSize: "var(--pma-text-xs, 11px)", fontWeight: 600, padding: "2px 8px", borderRadius: "999px", background: stBadge.bg, color: stBadge.color, border: `1px solid ${stBadge.border}` }}>
                           {stBadge.label}
                         </span>
                       </div>
-                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: "13px" }}>
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: "var(--pma-text-base, 13px)" }}>
                         <span style={{ color: "#475569" }}>
                           {fmtYm(inst.scheduledYm)}
                           {inst.paymentDate ? ` (${fmtPulseDate(inst.paymentDate)})` : ""} · {formatPayeeType(inst.payeeType)}
@@ -1266,7 +1266,7 @@ export default function PortalCommissionsView({
                             type="button"
                             disabled={busyInstId === inst.id}
                             onClick={() => handleMarkPaid(inst)}
-                            style={{ padding: "5px 10px", borderRadius: "6px", border: "1px solid #16a34a", background: "#f0fdf4", color: "#15803d", fontSize: "12px", fontWeight: 600 }}
+                            style={{ padding: "5px 10px", borderRadius: "6px", border: "1px solid #16a34a", background: "#f0fdf4", color: "#15803d", fontSize: "var(--pma-text-sm, 12px)", fontWeight: 600 }}
                           >
                             Mark paid
                           </button>
@@ -1274,7 +1274,7 @@ export default function PortalCommissionsView({
                         <button
                           type="button"
                           onClick={() => openModalForAgreement(agr)}
-                          style={{ padding: "5px 10px", borderRadius: "6px", border: "1px solid #cbd5e1", background: "#ffffff", color: "#334155", fontSize: "12px", fontWeight: 600 }}
+                          style={{ padding: "5px 10px", borderRadius: "6px", border: "1px solid #cbd5e1", background: "#ffffff", color: "#334155", fontSize: "var(--pma-text-sm, 12px)", fontWeight: 600 }}
                         >
                           {isReadOnly ? "View" : "Manage"}
                         </button>
@@ -1313,19 +1313,19 @@ export default function PortalCommissionsView({
                                 stage: agr.tabType || "confirmed",
                               });
                             }}
-                            style={{ background: "none", border: "none", padding: 0, textAlign: "left", fontWeight: 700, fontSize: "14px", color: "#0047AB", cursor: "pointer", fontFamily: "inherit", textDecoration: "underline", textDecorationColor: "rgba(0,71,171,0.3)" }}
+                            style={{ background: "none", border: "none", padding: 0, textAlign: "left", fontWeight: 700, fontSize: "var(--pma-text-md, 14px)", color: "#0047AB", cursor: "pointer", fontFamily: "inherit", textDecoration: "underline", textDecorationColor: "rgba(0,71,171,0.3)" }}
                           >
                             {agr.jobName || "Untitled job"}
                           </button>
                         ) : (
-                          <div style={{ fontWeight: 700, fontSize: "14px", color: "#1e293b" }}>{agr.jobName || "Untitled job"}</div>
+                          <div style={{ fontWeight: 700, fontSize: "var(--pma-text-md, 14px)", color: "#1e293b" }}>{agr.jobName || "Untitled job"}</div>
                         )}
-                        <div style={{ fontSize: "12px", color: "#64748b", marginTop: "1px" }}>{agr.payeeDisplayName} ({formatPayeeType(agr.payeeType)})</div>
+                        <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748b", marginTop: "1px" }}>{agr.payeeDisplayName} ({formatPayeeType(agr.payeeType)})</div>
                       </div>
                       <div style={{ display: "flex", alignItems: "flex-start", gap: "6px", flexShrink: 0 }}>
                         <div style={{ textAlign: "right" }}>
-                          <strong style={{ fontSize: "14px", color: "#1e293b", fontVariantNumeric: "tabular-nums" }}>{fmtMoney(agr.calculatedTotal, currencySymbol, thousandsSeparator)}</strong>
-                          <div style={{ fontSize: "11px", color: "#64748b" }}>{instCount} {instCount === 1 ? "instalment" : "instalments"}</div>
+                          <strong style={{ fontSize: "var(--pma-text-md, 14px)", color: "#1e293b", fontVariantNumeric: "tabular-nums" }}>{fmtMoney(agr.calculatedTotal, currencySymbol, thousandsSeparator)}</strong>
+                          <div style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b" }}>{instCount} {instCount === 1 ? "instalment" : "instalments"}</div>
                         </div>
                         <button
                           type="button"
@@ -1356,7 +1356,7 @@ export default function PortalCommissionsView({
                         </button>
                       </div>
                     </div>
-                    <div style={{ fontSize: "12px", color: "#475569", display: "flex", alignItems: "center", flexWrap: "wrap", gap: "5px" }}>
+                    <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#475569", display: "flex", alignItems: "center", flexWrap: "wrap", gap: "5px" }}>
                       {agr.jobRevenue !== undefined && agr.jobRevenue !== null ? (
                         <span>
                           {`Rev: ${fmtMoney(agr.jobRevenue, currencySymbol, thousandsSeparator)}${agr.isVariableRetainer ? "/mo" : ""}`}
@@ -1366,7 +1366,7 @@ export default function PortalCommissionsView({
                       {agr.jobStartDate ? <span>{`· ${fmtPulseDate(agr.jobStartDate)}`}</span> : null}
                       {agr.jobNoEndDate || agr.jobEndDate ? <span>{`– ${agr.jobNoEndDate ? "No end date" : fmtPulseDate(agr.jobEndDate)}`}</span> : null}
                     </div>
-                    <div style={{ fontSize: "12px", color: "#64748b" }}>
+                    <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748b" }}>
                       {formatRuleText(agr, currencySymbol, thousandsSeparator, isJobCostingClient)} · {TRIGGER_LABELS[agr.paymentTrigger] || agr.paymentTrigger}
                     </div>
                     {(menuOpen || confirmDeleteAgrId === agr.id) && (
@@ -1376,12 +1376,12 @@ export default function PortalCommissionsView({
                       >
                         {confirmDeleteAgrId === agr.id ? (
                           <>
-                            <span style={{ fontSize: "12px", color: "#b91c1c", fontWeight: 600, marginRight: "auto", alignSelf: "center" }}>Delete agreement?</span>
+                            <span style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#b91c1c", fontWeight: 600, marginRight: "auto", alignSelf: "center" }}>Delete agreement?</span>
                             <button
                               type="button"
                               disabled={deletingAgrId === agr.id}
                               onClick={() => handleDeleteAgreement(agr.id)}
-                              style={{ padding: "5px 10px", borderRadius: "6px", border: "none", background: "#dc2626", color: "#ffffff", fontSize: "12px", fontWeight: 600, cursor: "pointer" }}
+                              style={{ padding: "5px 10px", borderRadius: "6px", border: "none", background: "#dc2626", color: "#ffffff", fontSize: "var(--pma-text-sm, 12px)", fontWeight: 600, cursor: "pointer" }}
                             >
                               {deletingAgrId === agr.id ? "Deleting..." : "Confirm"}
                             </button>
@@ -1391,7 +1391,7 @@ export default function PortalCommissionsView({
                                 setConfirmDeleteAgrId(null);
                                 setOpenMobileMenuAgrId(null);
                               }}
-                              style={{ padding: "5px 10px", borderRadius: "6px", border: "1px solid #cbd5e1", background: "#ffffff", color: "#475569", fontSize: "12px", cursor: "pointer" }}
+                              style={{ padding: "5px 10px", borderRadius: "6px", border: "1px solid #cbd5e1", background: "#ffffff", color: "#475569", fontSize: "var(--pma-text-sm, 12px)", cursor: "pointer" }}
                             >
                               Cancel
                             </button>
@@ -1404,7 +1404,7 @@ export default function PortalCommissionsView({
                                 setOpenMobileMenuAgrId(null);
                                 openModalForAgreement(agr);
                               }}
-                              style={{ padding: "5px 10px", borderRadius: "6px", border: "1px solid #cbd5e1", background: "#ffffff", color: "#334155", fontSize: "12px", fontWeight: 600, cursor: "pointer" }}
+                              style={{ padding: "5px 10px", borderRadius: "6px", border: "1px solid #cbd5e1", background: "#ffffff", color: "#334155", fontSize: "var(--pma-text-sm, 12px)", fontWeight: 600, cursor: "pointer" }}
                             >
                               {isReadOnly ? "View" : "Edit"}
                             </button>
@@ -1412,7 +1412,7 @@ export default function PortalCommissionsView({
                               <button
                                 type="button"
                                 onClick={() => setConfirmDeleteAgrId(agr.id)}
-                                style={{ padding: "5px 10px", borderRadius: "6px", border: "1px solid #fecaca", background: "#fef2f2", color: "#b91c1c", fontSize: "12px", fontWeight: 600, cursor: "pointer" }}
+                                style={{ padding: "5px 10px", borderRadius: "6px", border: "1px solid #fecaca", background: "#fef2f2", color: "#b91c1c", fontSize: "var(--pma-text-sm, 12px)", fontWeight: 600, cursor: "pointer" }}
                               >
                                 Delete
                               </button>

@@ -15,11 +15,11 @@ const appRoot = fs.existsSync(path.join(process.cwd(), "components"))
   : path.join(process.cwd(), "pulse-management-system");
 const readRel = (rel) => readModuleFamilySource(appRoot, rel);
 
-test("Cat188.1: SYSTEM_VERSION bumped to >= 3.154", () => {
+test("Cat188.1: SYSTEM_VERSION bumped to >= 3.159", () => {
   assert.match(SYSTEM_VERSION, /^\d+\.\d{3}$/);
   assert.ok(
-    Number.parseFloat(SYSTEM_VERSION) >= 3.154,
-    `Expected SYSTEM_VERSION >= 3.154, got ${SYSTEM_VERSION}`
+    Number.parseFloat(SYSTEM_VERSION) >= 3.159,
+    `Expected SYSTEM_VERSION >= 3.159, got ${SYSTEM_VERSION}`
   );
 });
 
@@ -769,4 +769,57 @@ test("Cat188.12: Tier 1 PMA mobile portrait typography tokens, proportional Puls
     assert.equal(rawSub11Re.test(src), false, `${rel} must not contain raw inline sub-11px fontSize literals`);
     assert.equal(input16Re.test(src), false, `${rel} must never set 16px font-size on inputs/selects/textareas`);
   }
+});
+
+test("Cat188.13: Tier 2 shared Portal/PMA views apply --pma-text-* tokens without 16px inputs or breaking mobile matrix calibration", () => {
+  const allTier2Representatives = [
+    "components/portal/jobs/PortalJobsSurfaceSection.jsx",
+    "components/portal/PortalInvoicesView.jsx",
+    "components/portal/PortalDirectCostsView.jsx",
+    "components/portal/outgoings/OutgoingsSurfaceAndModals.jsx",
+    "components/portal/outgoings/OutgoingsTableSection.jsx",
+    "components/portal/PortalSalariesView.jsx",
+    "components/portal/PortalCommissionsView.jsx",
+    "components/VATView.jsx",
+    "components/taxes/VATViewSurfaceSection.jsx",
+    "components/portal/PortalNBToFindView.jsx",
+    "components/budget/BudgetOverviewAndHeaderSection.jsx",
+    "components/budget/BudgetAssumptionsBar.jsx",
+    "components/portal/PerformanceFYView.jsx",
+    "components/portal/PerformanceYTDView.jsx",
+    "components/portal/cashflow/CashflowSurfaceSection.jsx",
+    "components/cash/WeeklyCashflowView.jsx",
+    "components/portal/ScenariosView.jsx",
+    "components/portal/LeadSourceAnalysisView.jsx",
+    "components/portal/BudgetVarianceView.jsx",
+  ];
+  const cardBasedTier2 = [
+    "components/portal/jobs/PortalJobsSurfaceSection.jsx",
+    "components/portal/PortalInvoicesView.jsx",
+    "components/portal/PortalDirectCostsView.jsx",
+    "components/portal/outgoings/OutgoingsTableSection.jsx",
+    "components/portal/PortalSalariesView.jsx",
+    "components/portal/PortalCommissionsView.jsx",
+    "components/VATView.jsx",
+    "components/taxes/VATViewSurfaceSection.jsx",
+    "components/portal/ScenariosView.jsx",
+    "components/portal/LeadSourceAnalysisView.jsx",
+  ];
+  const rawSub11Re = /fontSize:\s*["'](?:8\.5|9|9\.5|10|10\.5)px["']/;
+  const input16Re = /<(input|select|textarea|DeferredSearchInput|DateInput)\b[^>]*?(?:fontSize:\s*["']?[^"',}]*16px|font-size:\s*16px)/i;
+
+  for (const rel of allTier2Representatives) {
+    const src = readRel(rel);
+    assert.ok(src.includes("var(--pma-text-"), `${rel} must use var(--pma-text-*) typography tokens`);
+    assert.equal(input16Re.test(src), false, `${rel} must never set 16px font-size on inputs/selects/textareas`);
+  }
+  for (const rel of cardBasedTier2) {
+    const src = readRel(rel);
+    assert.equal(rawSub11Re.test(src), false, `${rel} must not contain raw inline sub-11px fontSize literals`);
+  }
+
+  const fySrc = readRel("components/portal/PerformanceFYView.jsx");
+  assert.ok(fySrc.includes(".fy-period-range-lbl"), "PerformanceFYView must retain mobile quarter CSS calibration");
+  const trajSrc = readRel("components/portal/PerformanceTrajectoryChartRow.jsx");
+  assert.ok(trajSrc.includes(".traj-x-labels span"), "PerformanceTrajectoryChartRow must retain mobile chart axis calibration");
 });

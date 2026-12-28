@@ -204,7 +204,7 @@ export default function CashflowSurfaceSection({
                         <div
                           key={it.id}
                           style={{
-                            fontSize: "11px",
+                            fontSize: "var(--pma-text-xs, 11px)",
                             color: "#92400e",
                             background: "#fffbeb",
                             border: "1px solid #fde68a",
@@ -234,7 +234,7 @@ export default function CashflowSurfaceSection({
                         border: "none",
                         background: "#0047AB",
                         color: "#fff",
-                        fontSize: "11.5px",
+                        fontSize: "var(--pma-text-xs, 11.5px)",
                         fontWeight: 600,
                         cursor: "pointer",
                       }}
@@ -254,7 +254,7 @@ export default function CashflowSurfaceSection({
                           border: "1px solid #bfdbfe",
                           background: "#eff6ff",
                           color: "#1d4ed8",
-                          fontSize: "11.5px",
+                          fontSize: "var(--pma-text-xs, 11.5px)",
                           fontWeight: 600,
                           cursor: "pointer",
                         }}
@@ -276,7 +276,7 @@ export default function CashflowSurfaceSection({
                             border: "1px solid #bfdbfe",
                             background: "#eff6ff",
                             color: "#1d4ed8",
-                            fontSize: "11.5px",
+                            fontSize: "var(--pma-text-xs, 11.5px)",
                             fontWeight: 600,
                             cursor: "pointer",
                           }}
@@ -295,7 +295,7 @@ export default function CashflowSurfaceSection({
                             border: "1px solid #bfdbfe",
                             background: "#eff6ff",
                             color: "#1d4ed8",
-                            fontSize: "11.5px",
+                            fontSize: "var(--pma-text-xs, 11.5px)",
                             fontWeight: 600,
                             cursor: "pointer",
                           }}
@@ -316,7 +316,7 @@ export default function CashflowSurfaceSection({
                         border: "1px solid #cbd5e1",
                         background: "#fff",
                         color: "#334155",
-                        fontSize: "11.5px",
+                        fontSize: "var(--pma-text-xs, 11.5px)",
                         fontWeight: 600,
                         cursor: "pointer",
                       }}
@@ -343,7 +343,7 @@ export default function CashflowSurfaceSection({
                     border: "none",
                     background: "#0047AB",
                     color: "#fff",
-                    fontSize: "11.5px",
+                    fontSize: "var(--pma-text-xs, 11.5px)",
                     fontWeight: 600,
                     cursor: "pointer",
                   }}
@@ -363,7 +363,7 @@ export default function CashflowSurfaceSection({
                   border: "1px solid #cbd5e1",
                   background: "#fff",
                   color: "#334155",
-                  fontSize: "11.5px",
+                  fontSize: "var(--pma-text-xs, 11.5px)",
                   fontWeight: 600,
                   cursor: "pointer",
                 }}
@@ -402,7 +402,7 @@ export default function CashflowSurfaceSection({
               border: "1px solid #fde68a",
               background: "#fffbeb",
               color: "#92400e",
-              fontSize: "12.5px",
+              fontSize: "var(--pma-text-sm, 12.5px)",
               marginBottom: "0.65rem",
               overflow: "hidden",
             }}
@@ -429,7 +429,7 @@ export default function CashflowSurfaceSection({
                     border: "1px solid #f59e0b",
                     borderRadius: "6px",
                     color: "#92400e",
-                    fontSize: "11.5px",
+                    fontSize: "var(--pma-text-xs, 11.5px)",
                     fontWeight: 600,
                     padding: "2px 8px",
                     cursor: "pointer",
@@ -457,7 +457,7 @@ export default function CashflowSurfaceSection({
                       display: "flex",
                       justifyContent: "space-between",
                       gap: "10px",
-                      fontSize: "12px",
+                      fontSize: "var(--pma-text-sm, 12px)",
                       color: "#334155",
                       flexWrap: "wrap",
                     }}
@@ -475,7 +475,7 @@ export default function CashflowSurfaceSection({
                   </div>
                 ))}
                 {uw.totalCount > uw.sampleJobs.length && (
-                  <div style={{ fontSize: "11px", color: "#64748b", marginTop: "2px" }}>
+                  <div style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b", marginTop: "2px" }}>
                     Showing first {uw.sampleJobs.length} of {uw.totalCount} affected {jobWord}.
                   </div>
                 )}
@@ -560,19 +560,19 @@ export default function CashflowSurfaceSection({
         return (
           <div className="cashflow-kpi-strip" style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))", gap: "12px" }}>
             <div className="portal-kpi-card" style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "10px", padding: "10px 14px", display: "flex", flexDirection: "column", gap: "2px", minWidth: 0 }}>
-              <div style={{ fontSize: "12px", fontWeight: 700, color: "#475569", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+              <div style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 700, color: "#475569", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
                 {hasActualClosingForLatest ? "Latest closing" : "Latest closing (forecast)"}
               </div>
               <div className="portal-kpi-value" style={{ fontSize: "1.3rem", fontWeight: 800, color: currVal < 0 ? "#dc2626" : "#0047AB", lineHeight: 1.15, fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
                 {formatMoney(currVal)}
               </div>
-              <div style={{ fontSize: "12px", color: "#64748b", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+              <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748b", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
                 {cashKpis.latestClosing.monthLabel}
               </div>
             </div>
 
             <div className="portal-kpi-card" style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "10px", padding: "10px 14px", display: "flex", flexDirection: "column", gap: "2px", minWidth: 0 }}>
-              <div style={{ fontSize: "12px", fontWeight: 700, color: "#475569", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+              <div style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 700, color: "#475569", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
                 {"This month's net movement"}
               </div>
               <div className="portal-kpi-value" style={{ fontSize: "1.3rem", fontWeight: 800, color: netColor, lineHeight: 1.15, fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
@@ -584,7 +584,7 @@ export default function CashflowSurfaceSection({
                     ? `${cashKpis.thisMonthNet.monthLabel} (${cashKpis.basisLabel}) · ${formatMoney(cashKpis.thisMonthNet.inflows)} in · ${formatMoney(cashKpis.thisMonthNet.outflows)} out`
                     : `${cashKpis.thisMonthNet.monthLabel} (${cashKpis.basisLabel})`
                 }
-                style={{ fontSize: "12px", color: "#64748b", lineHeight: "16px", fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}
+                style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748b", lineHeight: "16px", fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}
               >
                 {cashKpis.thisMonthNet.hasInflowOutflow
                   ? `${cashKpis.thisMonthNet.monthLabel} · ${formatMoney(cashKpis.thisMonthNet.inflows)} in · ${formatMoney(cashKpis.thisMonthNet.outflows)} out`
@@ -593,17 +593,17 @@ export default function CashflowSurfaceSection({
             </div>
 
             <div className="portal-kpi-card" style={{ background: "#ffffff", border: minBalance < 0 ? "1px solid #fecaca" : reserveInfo?.isBreached ? "1px solid #fcd34d" : "1px solid #e2e8f0", borderRadius: "10px", padding: "10px 14px", display: "flex", flexDirection: "column", gap: "2px", minWidth: 0 }}>
-              <div style={{ fontSize: "12px", fontWeight: 700, color: "#475569", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+              <div style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 700, color: "#475569", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
                 Lowest projected balance
               </div>
               <div className="portal-kpi-value" style={{ fontSize: "1.3rem", fontWeight: 800, color: minBalance < 0 ? "#dc2626" : reserveInfo?.isBreached ? "#b45309" : "#0f172a", lineHeight: 1.15, fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
                 {formatMoney(minBalance)}
               </div>
-              <div style={{ fontSize: "12px", color: minBalance < 0 ? "#b91c1c" : "#64748b", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+              <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: minBalance < 0 ? "#b91c1c" : "#64748b", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
                 {cashKpis.lowestProjected.monthLabel} ({cashKpis.basisLabel})
               </div>
               {reserveInfo && (
-                <div style={{ fontSize: "11px", fontWeight: 600, color: reserveInfo.isBreached ? "#b45309" : "#15803d", lineHeight: "15px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                <div style={{ fontSize: "var(--pma-text-xs, 11px)", fontWeight: 600, color: reserveInfo.isBreached ? "#b45309" : "#15803d", lineHeight: "15px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
                   {reserveInfo.isBreached
                     ? `Below ${formatShortMoney(reserveInfo.threshold)} reserve${reserveInfo.firstBreachMonthLabel ? ` (${reserveInfo.firstBreachMonthLabel})` : ""}`
                     : `${formatSignedMoney(reserveInfo.headroom)} above ${formatShortMoney(reserveInfo.threshold)} reserve`}
@@ -612,13 +612,13 @@ export default function CashflowSurfaceSection({
             </div>
 
             <div className="portal-kpi-card" style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "10px", padding: "10px 14px", display: "flex", flexDirection: "column", gap: "2px", minWidth: 0 }}>
-              <div style={{ fontSize: "12px", fontWeight: 700, color: "#475569", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+              <div style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 700, color: "#475569", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
                 Peak projected balance
               </div>
               <div className="portal-kpi-value" style={{ fontSize: "1.3rem", fontWeight: 800, color: maxBalance < 0 ? "#dc2626" : "#15803d", lineHeight: 1.15, fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
                 {formatMoney(maxBalance)}
               </div>
-              <div style={{ fontSize: "12px", color: "#64748b", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+              <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748b", lineHeight: "16px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
                 {cashKpis.peakProjected.monthLabel} ({cashKpis.basisLabel})
               </div>
             </div>
@@ -668,7 +668,7 @@ export default function CashflowSurfaceSection({
                 border: "1px solid #cbd5e1",
                 background: "#fff",
                 color: "#0f172a",
-                fontSize: "12.5px",
+                fontSize: "var(--pma-text-sm, 12.5px)",
                 fontWeight: 600,
                 cursor: "pointer",
                 whiteSpace: "nowrap",
@@ -704,7 +704,7 @@ export default function CashflowSurfaceSection({
                 border: "1px solid #cbd5e1",
                 background: "#fff",
                 color: "#334155",
-                fontSize: "12.5px",
+                fontSize: "var(--pma-text-sm, 12.5px)",
                 fontWeight: 600,
                 cursor: "pointer",
                 whiteSpace: "nowrap",
@@ -740,7 +740,7 @@ export default function CashflowSurfaceSection({
                 border: "1px solid #cbd5e1",
                 background: "#fff",
                 color: "#334155",
-                fontSize: "12.5px",
+                fontSize: "var(--pma-text-sm, 12.5px)",
                 fontWeight: 600,
                 cursor: "pointer",
                 whiteSpace: "nowrap",
@@ -776,7 +776,7 @@ export default function CashflowSurfaceSection({
                 border: sandboxOpen ? "1px solid #0047AB" : "1px solid #cbd5e1",
                 background: sandboxOpen ? "#eff6ff" : "#fff",
                 color: sandboxOpen ? "#0047AB" : "#334155",
-                fontSize: "12.5px",
+                fontSize: "var(--pma-text-sm, 12.5px)",
                 fontWeight: 600,
                 cursor: "pointer",
                 whiteSpace: "nowrap",
@@ -812,7 +812,7 @@ export default function CashflowSurfaceSection({
                 border: "none",
                 background: "#0047AB",
                 color: "#fff",
-                fontSize: "12.5px",
+                fontSize: "var(--pma-text-sm, 12.5px)",
                 fontWeight: 600,
                 cursor: "pointer",
                 whiteSpace: "nowrap",
@@ -882,7 +882,7 @@ export default function CashflowSurfaceSection({
                     border: "none",
                     background: active ? "#ffffff" : "transparent",
                     color: active ? "#0047AB" : "#475569",
-                    fontSize: "12.5px",
+                    fontSize: "var(--pma-text-sm, 12.5px)",
                     fontWeight: active ? 700 : 600,
                     cursor: "pointer",
                     boxShadow: active ? "0 1px 2px rgba(15, 23, 42, 0.08)" : "none",
@@ -934,7 +934,7 @@ export default function CashflowSurfaceSection({
                     border: "none",
                     background: active ? "#ffffff" : "transparent",
                     color: active ? activeColor : "#475569",
-                    fontSize: "12px",
+                    fontSize: "var(--pma-text-sm, 12px)",
                     fontWeight: active ? 700 : 600,
                     cursor: "pointer",
                     boxShadow: active ? "0 1px 2px rgba(15, 23, 42, 0.08)" : "none",
@@ -981,7 +981,7 @@ export default function CashflowSurfaceSection({
                       border: "none",
                       background: active ? "#d97706" : "transparent",
                       color: active ? "#ffffff" : "#92400e",
-                      fontSize: "12px",
+                      fontSize: "var(--pma-text-sm, 12px)",
                       fontWeight: active ? 700 : 600,
                       cursor: "pointer",
                       whiteSpace: "nowrap",
@@ -1077,7 +1077,7 @@ export default function CashflowSurfaceSection({
                     border: "none",
                     background: opt.active ? "#ffffff" : "transparent",
                     color: opt.disabled ? "#94a3b8" : opt.active ? "#0047AB" : "#475569",
-                    fontSize: "12px",
+                    fontSize: "var(--pma-text-sm, 12px)",
                     fontWeight: opt.active ? 700 : 600,
                     cursor: opt.disabled ? "not-allowed" : "pointer",
                     boxShadow: opt.active ? "0 1px 2px rgba(15, 23, 42, 0.08)" : "none",
@@ -1104,7 +1104,7 @@ export default function CashflowSurfaceSection({
                 border: `1px solid ${habitOverlayActive || horizonKey !== CASH_HORIZON_DEFAULT || sandboxOpen ? "#0047AB" : "#cbd5e1"}`,
                 background: habitOverlayActive || horizonKey !== CASH_HORIZON_DEFAULT || sandboxOpen ? "#eff6ff" : "#ffffff",
                 color: habitOverlayActive || horizonKey !== CASH_HORIZON_DEFAULT || sandboxOpen ? "#0047AB" : "#334155",
-                fontSize: "12px",
+                fontSize: "var(--pma-text-sm, 12px)",
                 fontWeight: 600,
                 cursor: "pointer",
                 whiteSpace: "nowrap",
@@ -1129,7 +1129,7 @@ export default function CashflowSurfaceSection({
                   border: "1px solid #0047AB",
                   background: "#0047AB",
                   color: "#ffffff",
-                  fontSize: "12px",
+                  fontSize: "var(--pma-text-sm, 12px)",
                   fontWeight: 600,
                   cursor: "pointer",
                   whiteSpace: "nowrap",
@@ -1175,7 +1175,7 @@ export default function CashflowSurfaceSection({
                   border: sandboxOpen ? "1px solid #0047AB" : "1px solid #cbd5e1",
                   background: sandboxOpen ? "#eff6ff" : "#fff",
                   color: sandboxOpen ? "#0047AB" : "#334155",
-                  fontSize: "12px",
+                  fontSize: "var(--pma-text-sm, 12px)",
                   fontWeight: 600,
                   cursor: "pointer",
                   whiteSpace: "nowrap",
@@ -1218,7 +1218,7 @@ export default function CashflowSurfaceSection({
                         border: "none",
                         background: active ? "#0047AB" : "transparent",
                         color: active ? "#ffffff" : "#475569",
-                        fontSize: "12px",
+                        fontSize: "var(--pma-text-sm, 12px)",
                         fontWeight: 600,
                         cursor: "pointer",
                         whiteSpace: "nowrap",
@@ -1338,7 +1338,7 @@ export default function CashflowSurfaceSection({
                   tableLayout: "fixed",
                   borderCollapse: "separate",
                   borderSpacing: 0,
-                  fontSize: "13px",
+                  fontSize: "var(--pma-text-sm, 13px)",
                   fontFamily: "var(--font-pulse-sans)",
                 }}
               >
@@ -1396,7 +1396,7 @@ export default function CashflowSurfaceSection({
                           lineHeight: "18px",
                           textAlign: "right",
                           fontWeight: 700,
-                          fontSize: "12px",
+                          fontSize: "var(--pma-text-xs, 12px)",
                           whiteSpace: "nowrap",
                           borderBottom: "1px solid #0047AB",
                           width: "var(--cf-month-col-w, 88px)",
@@ -1427,7 +1427,7 @@ export default function CashflowSurfaceSection({
                         boxSizing: "border-box",
                         borderTop: "1px solid #cbd5e1",
                         borderBottom: "1px solid #cbd5e1",
-                        fontSize: "11px",
+                        fontSize: "var(--pma-text-xs, 11px)",
                         letterSpacing: "0.8px",
                         textTransform: "uppercase",
                         fontFamily: "var(--font-pulse-sans)",
@@ -1613,7 +1613,7 @@ export default function CashflowSurfaceSection({
                                 paddingBottom: "12px",
                                 lineHeight: "18px",
                                 color: "#475569",
-                                fontSize: "12px",
+                                fontSize: "var(--pma-text-xs, 12px)",
                                 fontWeight: 400,
                                 cursor: canExpand ? "pointer" : "default",
                               }}
@@ -1675,7 +1675,7 @@ export default function CashflowSurfaceSection({
                                     lineHeight: "18px",
                                     background: "inherit",
                                     color: isClickable ? "#0047AB" : "#475569",
-                                    fontSize: "12px",
+                                    fontSize: "var(--pma-text-sm, 12px)",
                                     cursor: isClickable || canCompare ? "pointer" : "default",
                                     textDecoration: isClickable && !compareApi?.isCompareMode ? "underline dashed #0047AB 1px" : "none",
                                     textUnderlineOffset: isClickable ? "2px" : "initial",
@@ -1754,7 +1754,7 @@ export default function CashflowSurfaceSection({
                             paddingBottom: "12px",
                             lineHeight: "18px",
                             color: "#6b21a8",
-                            fontSize: "12px",
+                            fontSize: "var(--pma-text-xs, 12px)",
                             fontWeight: 500,
                           }}
                         >
@@ -1770,7 +1770,7 @@ export default function CashflowSurfaceSection({
                               lineHeight: "18px",
                               background: "#faf5ff",
                               color: "#6b21a8",
-                              fontSize: "12px",
+                              fontSize: "var(--pma-text-xs, 12px)",
                               fontWeight: 500,
                             }}
                           >
@@ -1789,7 +1789,7 @@ export default function CashflowSurfaceSection({
                         background: "#f5f8fc",
                         fontWeight: 800,
                         color: "#0047AB",
-                        fontSize: "13.5px",
+                        fontSize: "var(--pma-text-base, 13.5px)",
                         borderTop: "2px solid #cbd5e1",
                         borderBottom: "2px solid #cbd5e1",
                         padding: "16px 14px",
@@ -1830,7 +1830,7 @@ export default function CashflowSurfaceSection({
                             ...dataCellStyle,
                             fontWeight: 800,
                             color: isNeg ? "#dc2626" : "#0047AB",
-                            fontSize: "13.5px",
+                            fontSize: "var(--pma-text-base, 13.5px)",
                             background: isNeg ? "rgba(220, 38, 38, 0.05)" : "rgba(0, 71, 171, 0.04)",
                             borderTop: "2px solid #cbd5e1",
                             borderBottom: "2px solid #cbd5e1",
@@ -1857,7 +1857,7 @@ export default function CashflowSurfaceSection({
                                 border: trough.dipsZero ? "1px solid #fca5a5" : "1px solid #fcd34d",
                                 background: trough.dipsZero ? "#fef2f2" : "#fffbeb",
                                 color: trough.dipsZero ? "#b91c1c" : "#92400e",
-                                fontSize: "9.5px",
+                                fontSize: "var(--pma-text-2xs, 9.5px)",
                                 fontWeight: 700,
                                 cursor: "pointer",
                                 lineHeight: 1.25,
@@ -1895,7 +1895,7 @@ export default function CashflowSurfaceSection({
                         boxSizing: "border-box",
                         borderTop: "1px solid #cbd5e1",
                         borderBottom: "1px solid #cbd5e1",
-                        fontSize: "11px",
+                        fontSize: "var(--pma-text-xs, 11px)",
                         letterSpacing: "0.8px",
                         textTransform: "uppercase",
                         fontFamily: "var(--font-pulse-sans)",
@@ -2068,7 +2068,7 @@ export default function CashflowSurfaceSection({
                                 paddingBottom: "12px",
                                 lineHeight: "18px",
                                 color: "#334155",
-                                fontSize: "12px",
+                                fontSize: "var(--pma-text-xs, 12px)",
                                 fontWeight: 400,
                                 cursor: canExpand ? "pointer" : "default",
                               }}
@@ -2130,7 +2130,7 @@ export default function CashflowSurfaceSection({
                                     lineHeight: "18px",
                                     background: "inherit",
                                     color: isClickable ? "#0047AB" : "#475569",
-                                    fontSize: "12px",
+                                    fontSize: "var(--pma-text-sm, 12px)",
                                     cursor: isClickable || canCompare ? "pointer" : "default",
                                     textDecoration: isClickable && !compareApi?.isCompareMode ? "underline dashed #0047AB 1px" : "none",
                                     textUnderlineOffset: isClickable ? "2px" : "initial",
@@ -2209,7 +2209,7 @@ export default function CashflowSurfaceSection({
                             paddingBottom: "12px",
                             lineHeight: "18px",
                             color: "#92400e",
-                            fontSize: "12px",
+                            fontSize: "var(--pma-text-xs, 12px)",
                             fontWeight: 500,
                           }}
                         >
@@ -2225,7 +2225,7 @@ export default function CashflowSurfaceSection({
                               lineHeight: "18px",
                               background: "#fffbeb",
                               color: "#92400e",
-                              fontSize: "12px",
+                              fontSize: "var(--pma-text-xs, 12px)",
                               fontWeight: 500,
                             }}
                           >
@@ -2244,7 +2244,7 @@ export default function CashflowSurfaceSection({
                         background: "#f5f8fc",
                         fontWeight: 800,
                         color: "#0047AB",
-                        fontSize: "13.5px",
+                        fontSize: "var(--pma-text-base, 13.5px)",
                         borderTop: "2px solid #cbd5e1",
                         borderBottom: "2px solid #cbd5e1",
                         padding: "16px 14px",
@@ -2285,7 +2285,7 @@ export default function CashflowSurfaceSection({
                             ...dataCellStyle,
                             fontWeight: 800,
                             color: isNeg ? "#dc2626" : "#0047AB",
-                            fontSize: "13.5px",
+                            fontSize: "var(--pma-text-base, 13.5px)",
                             background: isNeg ? "rgba(220, 38, 38, 0.05)" : "rgba(0, 71, 171, 0.04)",
                             borderTop: "2px solid #cbd5e1",
                             borderBottom: "2px solid #cbd5e1",
@@ -2312,7 +2312,7 @@ export default function CashflowSurfaceSection({
                                 border: trough.dipsZero ? "1px solid #fca5a5" : "1px solid #fcd34d",
                                 background: trough.dipsZero ? "#fef2f2" : "#fffbeb",
                                 color: trough.dipsZero ? "#b91c1c" : "#92400e",
-                                fontSize: "9.5px",
+                                fontSize: "var(--pma-text-2xs, 9.5px)",
                                 fontWeight: 700,
                                 cursor: "pointer",
                                 lineHeight: 1.25,
@@ -2363,7 +2363,7 @@ export default function CashflowSurfaceSection({
               >
                 <div
                   style={{
-                    fontSize: "12px",
+                    fontSize: "var(--pma-text-sm, 12px)",
                     fontWeight: 700,
                     letterSpacing: "0.8px",
                     textTransform: "uppercase",
@@ -2375,7 +2375,7 @@ export default function CashflowSurfaceSection({
                 </div>
 
                 {/* Legend — all 3 scenarios always shown */}
-                <div style={{ display: "flex", alignItems: "center", gap: "14px", fontSize: "11px", flexWrap: "wrap", fontFamily: "var(--font-pulse-sans)" }}>
+                <div style={{ display: "flex", alignItems: "center", gap: "14px", fontSize: "var(--pma-text-xs, 11px)", flexWrap: "wrap", fontFamily: "var(--font-pulse-sans)" }}>
                   <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
                     <span
                       style={{
@@ -2458,7 +2458,7 @@ export default function CashflowSurfaceSection({
                             color: "#ffffff",
                             padding: "6px 10px",
                             borderRadius: "6px",
-                            fontSize: "11px",
+                            fontSize: "var(--pma-text-xs, 11px)",
                             boxShadow: "0 4px 12px rgba(15, 23, 42, 0.22)",
                             border: "1px solid rgba(255, 255, 255, 0.12)",
                             whiteSpace: "nowrap",
@@ -2778,7 +2778,7 @@ export default function CashflowSurfaceSection({
                       color: "#ffffff",
                       padding: "6px 10px",
                       borderRadius: "6px",
-                      fontSize: "11px",
+                      fontSize: "var(--pma-text-xs, 11px)",
                       pointerEvents: "none",
                       boxShadow: "0 4px 12px rgba(15, 23, 42, 0.22)",
                       border: "1px solid rgba(255, 255, 255, 0.12)",
@@ -2812,7 +2812,7 @@ export default function CashflowSurfaceSection({
                       color: "#ffffff",
                       padding: "8px 12px",
                       borderRadius: "6px",
-                      fontSize: "11px",
+                      fontSize: "var(--pma-text-xs, 11px)",
                       pointerEvents: "none",
                       boxShadow: "0 4px 12px rgba(0, 0, 0, 0.2)",
                       border: "1px solid rgba(255, 255, 255, 0.1)",
@@ -2842,7 +2842,7 @@ export default function CashflowSurfaceSection({
                     </div>
                     )}
                     {hoveredPoint.idx === 0 && bankPotSummary?.hasRoleSplit && (
-                      <div style={{ fontSize: "10px", color: "#cbd5e1", borderTop: "1px solid rgba(255, 255, 255, 0.12)", paddingTop: "3px" }}>
+                      <div style={{ fontSize: "var(--pma-text-2xs, 10px)", color: "#cbd5e1", borderTop: "1px solid rgba(255, 255, 255, 0.12)", paddingTop: "3px" }}>
                         Op: {formatMoney(bankPotSummary.operatingCash)} · Tax pot: {formatMoney(bankPotSummary.taxReserveCash)}
                       </div>
                     )}
@@ -2870,7 +2870,7 @@ export default function CashflowSurfaceSection({
             color: "#ffffff",
             padding: "7px 10px",
             borderRadius: "7px",
-            fontSize: "11.5px",
+            fontSize: "var(--pma-text-xs, 11.5px)",
             lineHeight: 1.4,
             boxShadow: "0 6px 16px rgba(15, 23, 42, 0.25)",
             border: "1px solid rgba(255, 255, 255, 0.12)",
@@ -2904,7 +2904,7 @@ export default function CashflowSurfaceSection({
                 color: "#ffffff",
                 borderRadius: "7px",
                 padding: "7px 18px",
-                fontSize: "13px",
+                fontSize: "var(--pma-text-base, 13px)",
                 fontWeight: 700,
                 cursor: "pointer",
                 fontFamily: "inherit",
@@ -2916,7 +2916,7 @@ export default function CashflowSurfaceSection({
         >
           {subTab === "monthly" && (
             <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
-              <span style={{ fontSize: "12.5px", fontWeight: 700, color: "#334155" }}>Time period</span>
+              <span style={{ fontSize: "var(--pma-text-sm, 12.5px)", fontWeight: 700, color: "#334155" }}>Time period</span>
               <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
                 {availableHorizons.map((h) => {
                   const active = horizonKey === h.key;
@@ -2931,7 +2931,7 @@ export default function CashflowSurfaceSection({
                         border: active ? "1px solid #0047AB" : "1px solid #cbd5e1",
                         background: active ? "#0047AB" : "#f8fafc",
                         color: active ? "#ffffff" : "#334155",
-                        fontSize: "13px",
+                        fontSize: "var(--pma-text-base, 13px)",
                         fontWeight: 600,
                         cursor: "pointer",
                         fontFamily: "inherit",
@@ -2946,7 +2946,7 @@ export default function CashflowSurfaceSection({
           )}
 
           <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
-            <span style={{ fontSize: "12.5px", fontWeight: 700, color: "#334155" }}>Payment terms</span>
+            <span style={{ fontSize: "var(--pma-text-sm, 12.5px)", fontWeight: 700, color: "#334155" }}>Payment terms</span>
             <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "8px" }}>
               <button
                 type="button"
@@ -2957,7 +2957,7 @@ export default function CashflowSurfaceSection({
                   border: !habitOverlayActive ? "1px solid #0047AB" : "1px solid #cbd5e1",
                   background: !habitOverlayActive ? "#eff6ff" : "#f8fafc",
                   color: !habitOverlayActive ? "#0047AB" : "#334155",
-                  fontSize: "13px",
+                  fontSize: "var(--pma-text-base, 13px)",
                   fontWeight: 600,
                   cursor: "pointer",
                   fontFamily: "inherit",
@@ -2975,7 +2975,7 @@ export default function CashflowSurfaceSection({
                   border: habitOverlayActive ? "1px solid #0047AB" : "1px solid #cbd5e1",
                   background: habitOverlayActive ? "#eff6ff" : "#f8fafc",
                   color: paymentStatsState.loading || habitSummary.matchedCount === 0 ? "#94a3b8" : habitOverlayActive ? "#0047AB" : "#334155",
-                  fontSize: "13px",
+                  fontSize: "var(--pma-text-base, 13px)",
                   fontWeight: 600,
                   cursor: paymentStatsState.loading || habitSummary.matchedCount === 0 ? "not-allowed" : "pointer",
                   fontFamily: "inherit",
@@ -3000,7 +3000,7 @@ export default function CashflowSurfaceSection({
                   border: sandboxOpen ? "1px solid #0047AB" : "1px solid #cbd5e1",
                   background: sandboxOpen ? "#eff6ff" : "#ffffff",
                   color: sandboxOpen ? "#0047AB" : "#0f172a",
-                  fontSize: "13.5px",
+                  fontSize: "var(--pma-text-base, 13.5px)",
                   fontWeight: 600,
                   cursor: "pointer",
                   textAlign: "left",
@@ -3032,7 +3032,7 @@ export default function CashflowSurfaceSection({
                 border: "none",
                 background: "#0047AB",
                 color: "#ffffff",
-                fontSize: "13.5px",
+                fontSize: "var(--pma-text-base, 13.5px)",
                 fontWeight: 700,
                 cursor: "pointer",
                 textAlign: "left",
@@ -3056,7 +3056,7 @@ export default function CashflowSurfaceSection({
                 border: "1px solid #cbd5e1",
                 background: "#ffffff",
                 color: "#0f172a",
-                fontSize: "13.5px",
+                fontSize: "var(--pma-text-base, 13.5px)",
                 fontWeight: 600,
                 cursor: "pointer",
                 fontFamily: "inherit",
@@ -3064,7 +3064,7 @@ export default function CashflowSurfaceSection({
             >
               <span>Adjustments</span>
               {activeAdjCount > 0 && (
-                <span style={{ fontSize: "11px", fontWeight: 700, background: "#eff6ff", color: "#0047AB", borderRadius: "999px", padding: "1px 7px" }}>
+                <span style={{ fontSize: "var(--pma-text-xs, 11px)", fontWeight: 700, background: "#eff6ff", color: "#0047AB", borderRadius: "999px", padding: "1px 7px" }}>
                   {activeAdjCount}
                 </span>
               )}
@@ -3081,7 +3081,7 @@ export default function CashflowSurfaceSection({
                 border: "1px solid #cbd5e1",
                 background: "#ffffff",
                 color: "#0f172a",
-                fontSize: "13.5px",
+                fontSize: "var(--pma-text-base, 13.5px)",
                 fontWeight: 600,
                 cursor: "pointer",
                 textAlign: "left",
@@ -3102,7 +3102,7 @@ export default function CashflowSurfaceSection({
                 border: "1px solid #cbd5e1",
                 background: "#ffffff",
                 color: "#0f172a",
-                fontSize: "13.5px",
+                fontSize: "var(--pma-text-base, 13.5px)",
                 fontWeight: 600,
                 cursor: "pointer",
                 textAlign: "left",
@@ -3123,7 +3123,7 @@ export default function CashflowSurfaceSection({
                 border: sandboxOpen ? "1px solid #0047AB" : "1px solid #cbd5e1",
                 background: sandboxOpen ? "#eff6ff" : "#ffffff",
                 color: sandboxOpen ? "#0047AB" : "#0f172a",
-                fontSize: "13.5px",
+                fontSize: "var(--pma-text-base, 13.5px)",
                 fontWeight: 600,
                 cursor: "pointer",
                 textAlign: "left",

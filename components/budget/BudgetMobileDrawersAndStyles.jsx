@@ -69,7 +69,7 @@ export function BudgetMobileDrawersAndStyles({ ctx }) {
                   border: `1px solid ${isActiveFySalarySynced ? "#0f766e" : "#cbd5e1"}`,
                   background: isActiveFySalarySynced ? "#f0fdfa" : "#f8fafc",
                   color: isActiveFySalarySynced ? "#0f766e" : "#334155",
-                  fontSize: "13px",
+                  fontSize: "var(--pma-text-base, 13px)",
                   fontWeight: 600,
                 }}
               >
@@ -96,7 +96,7 @@ export function BudgetMobileDrawersAndStyles({ ctx }) {
                   border: "1px solid #4f46e5",
                   background: "#eef2ff",
                   color: "#312e81",
-                  fontSize: "13px",
+                  fontSize: "var(--pma-text-base, 13px)",
                   fontWeight: 600,
                   cursor: "pointer",
                 }}
@@ -118,7 +118,7 @@ export function BudgetMobileDrawersAndStyles({ ctx }) {
                   border: "1px solid #cbd5e1",
                   background: "#ffffff",
                   color: "#334155",
-                  fontSize: "13px",
+                  fontSize: "var(--pma-text-base, 13px)",
                   fontWeight: 600,
                   cursor: "pointer",
                 }}
@@ -143,7 +143,7 @@ export function BudgetMobileDrawersAndStyles({ ctx }) {
                     border: "1px solid #4338ca",
                     background: activeSalaryIncreaseRuleCount > 0 ? "#312e81" : "#ffffff",
                     color: activeSalaryIncreaseRuleCount > 0 ? "#ffffff" : "#312e81",
-                    fontSize: "13px",
+                    fontSize: "var(--pma-text-base, 13px)",
                     fontWeight: 600,
                     cursor: "pointer",
                   }}
@@ -165,7 +165,7 @@ export function BudgetMobileDrawersAndStyles({ ctx }) {
                     border: "1px solid #d97706",
                     background: activeBudgetTempAdjCount > 0 ? "#92400e" : "#ffffff",
                     color: activeBudgetTempAdjCount > 0 ? "#ffffff" : "#92400e",
-                    fontSize: "13px",
+                    fontSize: "var(--pma-text-base, 13px)",
                     fontWeight: 600,
                     cursor: canEditSalaries ? "pointer" : "not-allowed",
                     opacity: canEditSalaries ? 1 : 0.55,
@@ -186,7 +186,7 @@ export function BudgetMobileDrawersAndStyles({ ctx }) {
                     border: "1px solid #0f766e",
                     background: activePlannedBonusCount > 0 ? "#0f766e" : "#ffffff",
                     color: activePlannedBonusCount > 0 ? "#ffffff" : "#0f766e",
-                    fontSize: "13px",
+                    fontSize: "var(--pma-text-base, 13px)",
                     fontWeight: 600,
                     cursor: "pointer",
                   }}

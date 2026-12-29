@@ -10,6 +10,7 @@ import {
 import {
   assertValidZohoAccountsServer,
   assertValidZohoApiDomain,
+  resolveZohoAccountsServerFromRegion,
   buildZohoAuthUrl,
   exchangeZohoCodeForTokens,
   refreshZohoTokens,
@@ -51,7 +52,7 @@ import {
   listCrmSourcesForClient,
 } from "../../services/crmSourcePickerService.js";
 import { getCrmToolType } from "../../utils/integrationsBadge.js";
-import { getCrmDisplayName, formatConnectionToolLabel } from "../../utils/helpers.js";
+import { getCrmDisplayName, formatConnectionToolLabel, inferZohoRegionCode } from "../../utils/helpers.js";
 import { isOAuthTool, normalizeIntegrationToolKey } from "../../services/setupService.js";
 import { isSpreadsheetOrBoardCrmTool } from "../../utils/automationPresets.js";
 
@@ -961,4 +962,44 @@ test("Cat251: Asana OAuth includes granular read scopes, Zoho Multi-DC accepts a
   assert.equal(forcedRes.overrideUsed, true);
   assert.equal(forcedRes.rowsCount, 2);
   assert.equal(forcedRes.nextGrid[1][0], "new-1");
+});
+
+test("Cat251: Zoho region selector resolves all data centres, rejects invalid input, and overrides default auth URL", () => {
+  assert.equal(resolveZohoAccountsServerFromRegion("uk"), "https://accounts.zoho.uk");
+  assert.equal(resolveZohoAccountsServerFromRegion("EU"), "https://accounts.zoho.eu");
+  assert.equal(resolveZohoAccountsServerFromRegion("us"), "https://accounts.zoho.com");
+  assert.equal(resolveZohoAccountsServerFromRegion("ca"), "https://accounts.zohocloud.ca");
+  assert.equal(resolveZohoAccountsServerFromRegion("au"), "https://accounts.zoho.com.au");
+  assert.equal(resolveZohoAccountsServerFromRegion("ae"), "https://accounts.zoho.ae");
+  assert.equal(resolveZohoAccountsServerFromRegion("sg"), "https://accounts.zoho.sg");
+  assert.equal(resolveZohoAccountsServerFromRegion("https://accounts.zoho.eu"), "https://accounts.zoho.eu");
+  assert.throws(() => resolveZohoAccountsServerFromRegion("evil.example"));
+  assert.throws(() => resolveZohoAccountsServerFromRegion("__proto__"));
+
+  const prev = process.env.ZOHO_ACCOUNTS_URL;
+  try {
+    process.env.ZOHO_ACCOUNTS_URL = "https://accounts.zoho.com";
+    const ukUrl = buildZohoAuthUrl({
+      redirectUri: "https://app.pulsedashboard.co.uk/api/integrations/zoho/callback",
+      state: "st-uk",
+      dc: "uk",
+      customClientId: "zoho-id-123",
+    });
+    assert.ok(ukUrl.startsWith("https://accounts.zoho.uk/oauth/v2/auth?"));
+    const savedEuUrl = buildZohoAuthUrl({
+      redirectUri: "https://app.pulsedashboard.co.uk/api/integrations/zoho/callback",
+      state: "st-eu",
+      accountsServer: "https://accounts.zoho.eu",
+      customClientId: "zoho-id-123",
+    });
+    assert.ok(savedEuUrl.startsWith("https://accounts.zoho.eu/oauth/v2/auth?"));
+  } finally {
+    if (prev === undefined) delete process.env.ZOHO_ACCOUNTS_URL;
+    else process.env.ZOHO_ACCOUNTS_URL = prev;
+  }
+
+  assert.equal(inferZohoRegionCode("https://accounts.zoho.uk"), "uk");
+  assert.equal(inferZohoRegionCode("https://accounts.zohocloud.ca"), "ca");
+  assert.equal(inferZohoRegionCode("https://accounts.zoho.com"), "us");
+  assert.equal(inferZohoRegionCode(""), "uk");
 });

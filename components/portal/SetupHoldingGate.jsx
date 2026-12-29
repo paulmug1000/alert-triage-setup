@@ -5,6 +5,7 @@ import { SYSTEM_VERSION, getSystemCopyright } from "../../config/version";
 import GoogleSheetLinkModal from "../integrations/GoogleSheetLinkModal";
 import ExcelLinkModal from "../integrations/ExcelLinkModal";
 import CrmSourcePickerModal from "../integrations/CrmSourcePickerModal";
+import { ZOHO_REGION_OPTIONS } from "../../utils/helpers";
 
 const CRM_PICKER_TOOL_SET = new Set([
   "monday", "clickup", "asana", "airtable", "notion",
@@ -38,6 +39,7 @@ export default function SetupHoldingGate({
   const [excelModalOpen, setExcelModalOpen] = useState(false);
   const [crmPickerModalTool, setCrmPickerModalTool] = useState("");
   const [crmPickerAccount, setCrmPickerAccount] = useState("");
+  const [zohoDc, setZohoDc] = useState("uk");
   const [liveSetupStatus, setLiveSetupStatus] = useState(setupStatus);
   const [localFeedback, setLocalFeedback] = useState(oauthFeedback || null);
 
@@ -302,6 +304,7 @@ export default function SetupHoldingGate({
       redirectBack: computeRedirectBack()
     });
     if (clientId) q.set("clientId", clientId);
+    if (provider === "zoho" && zohoDc) q.set("dc", zohoDc);
     window.location.href = `/api/integrations/${encodeURIComponent(provider)}/connect?${q.toString()}`;
   };
 
@@ -1045,28 +1048,50 @@ export default function SetupHoldingGate({
                               Ask workspace owner to connect
                             </span>
                           ) : (
-                            <button
-                              type="button"
-                              onClick={() => handleConnect(t.tool)}
-                              style={{
-                                padding: "9px 18px",
-                                borderRadius: "6px",
-                                background: colors.bg,
-                                color: "#FFFFFF",
-                                fontSize: "var(--pma-text-base, 13.5px)",
-                                fontWeight: 600,
-                                border: "none",
-                                cursor: "pointer",
-                                transition: "all 0.15s ease",
-                                boxShadow: "0 2px 4px rgba(0, 0, 0, 0.1)"
-                              }}
-                              onMouseEnter={(e) => { e.currentTarget.style.background = colors.hover; }}
-                              onMouseLeave={(e) => { e.currentTarget.style.background = colors.bg; }}
-                            >
-                              {CRM_PICKER_TOOL_SET.has(String(t.tool).toLowerCase()) && t.oauthAuthorized && !t.connected
-                                ? `Select ${getToolDisplayName(t.tool)} pipeline →`
-                                : `Connect ${getToolDisplayName(t.tool)} →`}
-                            </button>
+                            <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap", justifyContent: "flex-end" }}>
+                              {String(t.tool).toLowerCase() === "zoho" && !(t.oauthAuthorized && !t.connected) && (
+                                <select
+                                  aria-label="Zoho data centre"
+                                  value={zohoDc}
+                                  onChange={(e) => setZohoDc(e.target.value)}
+                                  style={{
+                                    padding: "8px 10px",
+                                    borderRadius: "6px",
+                                    border: "1px solid #CBD5E1",
+                                    background: "#FFFFFF",
+                                    color: "#0F172A",
+                                    fontSize: "12.5px",
+                                    boxSizing: "border-box"
+                                  }}
+                                >
+                                  {ZOHO_REGION_OPTIONS.map((opt) => (
+                                    <option key={opt.code} value={opt.code}>{opt.label}</option>
+                                  ))}
+                                </select>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => handleConnect(t.tool)}
+                                style={{
+                                  padding: "9px 18px",
+                                  borderRadius: "6px",
+                                  background: colors.bg,
+                                  color: "#FFFFFF",
+                                  fontSize: "var(--pma-text-base, 13.5px)",
+                                  fontWeight: 600,
+                                  border: "none",
+                                  cursor: "pointer",
+                                  transition: "all 0.15s ease",
+                                  boxShadow: "0 2px 4px rgba(0, 0, 0, 0.1)"
+                                }}
+                                onMouseEnter={(e) => { e.currentTarget.style.background = colors.hover; }}
+                                onMouseLeave={(e) => { e.currentTarget.style.background = colors.bg; }}
+                              >
+                                {CRM_PICKER_TOOL_SET.has(String(t.tool).toLowerCase()) && t.oauthAuthorized && !t.connected
+                                  ? `Select ${getToolDisplayName(t.tool)} pipeline →`
+                                  : `Connect ${getToolDisplayName(t.tool)} →`}
+                              </button>
+                            </div>
                           )}
                         </div>
                       </div>

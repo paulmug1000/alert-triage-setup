@@ -11,7 +11,7 @@ const CRM_PICKER_TOOL_SET = new Set([
   "monday", "clickup", "asana", "airtable", "notion",
   "attio", "hubspot", "pipedrive", "close", "capsule", "zoho",
 ]);
-import { formatAccountingToolDisplay, sanitizeSpreadsheetTerms } from "../utils/helpers";
+import { formatAccountingToolDisplay, sanitizeSpreadsheetTerms, ZOHO_REGION_OPTIONS, inferZohoRegionCode } from "../utils/helpers";
 import { SAGE_ACCOUNTING_UI_ENABLED } from "../utils/accountingProviderRegistry";
 import { useModalEscape, MODAL_ESCAPE_PRIORITY } from "../hooks/useModalEscape";
 import { toast, dismissToast } from "../utils/toastManager";
@@ -757,7 +757,7 @@ export default function IntegrationsView({
   // --------------------------------------------------------------------------
   // CRM TOOLS ACTIONS
   // --------------------------------------------------------------------------
-  const handleConnectCrm = (client, toolKey) => {
+  const handleConnectCrm = (client, toolKey, extraParams = {}) => {
     if (toolKey === "googlesheet") {
       setGoogleSheetModalClient(client);
       return;
@@ -773,6 +773,9 @@ export default function IntegrationsView({
       clientName: client.clientName,
       redirectBack: `/pma?nav=integrations&client=${encodeURIComponent(client.clientName)}`
     });
+    if (toolKey === "zoho" && extraParams?.dc) {
+      params.set("dc", String(extraParams.dc));
+    }
     window.location.href = `/api/integrations/${toolKey}/connect?${params.toString()}`;
   };
 
@@ -1597,7 +1600,7 @@ export default function IntegrationsView({
                         client={client}
                         toolKey={crmToolType}
                         config={CRM_TOOLS_CONFIG[crmToolType]}
-                        onConnect={() => handleConnectCrm(client, crmToolType)}
+                        onConnect={(extraParams) => handleConnectCrm(client, crmToolType, extraParams)}
                         redirecting={redirectingKey === `${client.clientName}_${crmToolType}`}
                         onConfigure={() => handleConfigureCrm(client, crmToolType)}
                         onDisconnect={() => handleDisconnectCrm(client, crmToolType)}
@@ -3013,6 +3016,12 @@ function CrmCard({
   const toolData = client.integrations?.[toolKey] || {};
   const isConnected = Boolean(toolData.connected);
   const metadata = toolData.metadata || {};
+  const [zohoDc, setZohoDc] = useState(() => inferZohoRegionCode(metadata?.accountsServer));
+  useEffect(() => {
+    if (metadata?.accountsServer) {
+      setZohoDc(inferZohoRegionCode(metadata.accountsServer));
+    }
+  }, [metadata?.accountsServer]);
 
   const accountValue = config.getAccountValue ? config.getAccountValue(metadata) || toolData.accountName || toolData.tenantName : null;
   const idValue = config.getIdValue ? config.getIdValue(metadata) : null;
@@ -3102,6 +3111,14 @@ function CrmCard({
                 </span>
               </div>
             )}
+            {toolKey === "zoho" && metadata?.accountsServer && (
+              <div style={{ display: "flex", justifyContent: "space-between", gap: "8px", marginBottom: "5px" }}>
+                <span style={{ color: "#64748b", flexShrink: 0 }}>Data centre:</span>
+                <span style={{ fontFamily: "monospace", color: "#334155", textAlign: "right" }}>
+                  {String(metadata.accountsServer).replace(/^https?:\/\//i, "")}
+                </span>
+              </div>
+            )}
             <div style={{ display: "flex", justifyContent: "space-between", marginBottom: "5px" }}>
               <span style={{ color: "#64748b" }}>Token status:</span>
               <span style={{ fontWeight: "600", color: toolData.reconnectRequired ? "#dc2626" : "#15803d" }}>
@@ -3179,8 +3196,33 @@ function CrmCard({
             </>
           ) : toolData.reconnectRequired ? (
             <div style={{ width: "100%", display: "flex", flexDirection: "column", gap: "6px" }}>
+              {toolKey === "zoho" && (
+                <div style={{ marginBottom: "2px" }}>
+                  <label style={{ display: "block", fontSize: "var(--pma-text-xs, 11px)", fontWeight: 600, color: "#475569", marginBottom: "4px" }}>
+                    Zoho data centre
+                  </label>
+                  <select
+                    value={zohoDc}
+                    onChange={(e) => setZohoDc(e.target.value)}
+                    style={{
+                      width: "100%",
+                      padding: "6px 8px",
+                      borderRadius: "6px",
+                      border: "1px solid #cbd5e1",
+                      background: "#ffffff",
+                      color: "#0f172a",
+                      fontSize: "var(--pma-text-sm, 12px)",
+                      boxSizing: "border-box"
+                    }}
+                  >
+                    {ZOHO_REGION_OPTIONS.map((opt) => (
+                      <option key={opt.code} value={opt.code}>{opt.label}</option>
+                    ))}
+                  </select>
+                </div>
+              )}
               <button
-                onClick={onConnect}
+                onClick={() => onConnect(toolKey === "zoho" ? { dc: zohoDc } : undefined)}
                 disabled={redirecting}
                 style={{
                   width: "100%",
@@ -3240,34 +3282,61 @@ function CrmCard({
               </div>
             </div>
           ) : (
-            <button
-              onClick={onConnect}
-              disabled={redirecting}
-              style={{
-                width: "100%",
-                padding: "9px 14px",
-                borderRadius: "7px",
-                border: "none",
-                background: toolData.reconnectRequired ? "#dc2626" : config.color,
-                color: "#ffffff",
-                fontSize: "var(--pma-text-sm, 12.5px)",
-                fontWeight: "600",
-                cursor: redirecting ? "wait" : "pointer",
-                boxShadow: "0 1px 2px rgba(0,0,0,0.08)",
-                display: "inline-flex",
-                alignItems: "center",
-                justifyContent: "center",
-                gap: "6px"
-              }}
-            >
-              {redirecting ? (
-                <><Spinner size={12} color="#fff" /> Redirecting...</>
-              ) : toolData.reconnectRequired ? (
-                `Re-connect ${config.name} for ${client.clientName}`
-              ) : (
-                `Connect ${config.name} for ${client.clientName}`
+            <div style={{ width: "100%", display: "flex", flexDirection: "column", gap: "8px" }}>
+              {toolKey === "zoho" && (
+                <div>
+                  <label style={{ display: "block", fontSize: "var(--pma-text-xs, 11px)", fontWeight: 600, color: "#475569", marginBottom: "4px" }}>
+                    Zoho data centre
+                  </label>
+                  <select
+                    value={zohoDc}
+                    onChange={(e) => setZohoDc(e.target.value)}
+                    style={{
+                      width: "100%",
+                      padding: "6px 8px",
+                      borderRadius: "6px",
+                      border: "1px solid #cbd5e1",
+                      background: "#ffffff",
+                      color: "#0f172a",
+                      fontSize: "var(--pma-text-sm, 12px)",
+                      boxSizing: "border-box"
+                    }}
+                  >
+                    {ZOHO_REGION_OPTIONS.map((opt) => (
+                      <option key={opt.code} value={opt.code}>{opt.label}</option>
+                    ))}
+                  </select>
+                </div>
               )}
-            </button>
+              <button
+                onClick={() => onConnect(toolKey === "zoho" ? { dc: zohoDc } : undefined)}
+                disabled={redirecting}
+                style={{
+                  width: "100%",
+                  padding: "9px 14px",
+                  borderRadius: "7px",
+                  border: "none",
+                  background: toolData.reconnectRequired ? "#dc2626" : config.color,
+                  color: "#ffffff",
+                  fontSize: "var(--pma-text-sm, 12.5px)",
+                  fontWeight: "600",
+                  cursor: redirecting ? "wait" : "pointer",
+                  boxShadow: "0 1px 2px rgba(0,0,0,0.08)",
+                  display: "inline-flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  gap: "6px"
+                }}
+              >
+                {redirecting ? (
+                  <><Spinner size={12} color="#fff" /> Redirecting...</>
+                ) : toolData.reconnectRequired ? (
+                  `Re-connect ${config.name} for ${client.clientName}`
+                ) : (
+                  `Connect ${config.name} for ${client.clientName}`
+                )}
+              </button>
+            </div>
           )}
         </div>
 

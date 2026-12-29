@@ -4,7 +4,7 @@ import Spinner from "./Spinner";
 import DeferredSearchInput from "./DeferredSearchInput";
 import EditClientSelector from "./EditClientSelector";
 import HelpTooltip from "./HelpTooltip";
-import { AUTOMATION_FREQUENCY_OPTIONS, sanitizeSpreadsheetTerms, toSheetDateFormat } from "../utils/helpers";
+import { AUTOMATION_FREQUENCY_OPTIONS, getCrmDisplayName, sanitizeSpreadsheetTerms, toSheetDateFormat } from "../utils/helpers";
 import { useOptionalAppGlobals } from "../hooks/useAppGlobals";
 import { useModalEscape, MODAL_ESCAPE_PRIORITY } from "../hooks/useModalEscape";
 import InvoiceNumberFormattingControl from "./setup/InvoiceNumberFormattingControl";
@@ -1977,9 +1977,15 @@ export default function ClientSettingsView({
       const data = await res.json();
       if (!data.success) {
         if (data.blocked && Boolean(user?.isAdmin || user?.role === "Admin") && !isForce) {
-          const incomingLabel = data.blockInfo?.incomingCount ?? "new";
+          const incomingCount = data.blockInfo?.incomingCount;
+          const incomingPhrase =
+            typeof incomingCount === "number"
+              ? `${incomingCount} incoming ${incomingCount === 1 ? "row" : "rows"}`
+              : "incoming rows";
+          const cleanErr = String(data.error || "CRM pull paused by safety guard").trim().replace(/[.?!]+$/, "");
+          const toolLabel = getCrmDisplayName(data.crmTool) || data.crmTool || "this CRM";
           const ok = window.confirm(
-            `${data.error}\n\nForce overwrite existing CRM data with the ${incomingLabel} incoming rows from ${data.crmTool || "this CRM"}?`
+            `${cleanErr}.\n\nForce overwrite existing CRM data with the ${incomingPhrase} from ${toolLabel}?`
           );
           if (ok) {
             return await handlePullCrmData(true);

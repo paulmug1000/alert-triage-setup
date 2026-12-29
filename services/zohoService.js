@@ -14,6 +14,38 @@ const ZOHO_API_HOST_RE = /^https:\/\/(?:www\.)?(?:zohoapis\.(?:com|eu|in|com\.au
 const ZOHO_OAUTH_SCOPES =
   "ZohoCRM.modules.deals.READ,ZohoCRM.modules.accounts.READ,ZohoCRM.settings.fields.READ,ZohoCRM.settings.layouts.READ,ZohoCRM.settings.pipeline.READ,ZohoCRM.org.READ,ZohoCRM.users.READ";
 
+export const ZOHO_DATACENTER_SERVERS = Object.freeze({
+  uk: "https://accounts.zoho.uk",
+  eu: "https://accounts.zoho.eu",
+  us: "https://accounts.zoho.com",
+  com: "https://accounts.zoho.com",
+  au: "https://accounts.zoho.com.au",
+  ca: "https://accounts.zohocloud.ca",
+  in: "https://accounts.zoho.in",
+  ae: "https://accounts.zoho.ae",
+  sg: "https://accounts.zoho.sg",
+  jp: "https://accounts.zoho.jp",
+  sa: "https://accounts.zoho.sa",
+  cn: "https://accounts.zoho.com.cn",
+});
+
+const ZOHO_PROTO_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
+export function resolveZohoAccountsServerFromRegion(dcOrUrl = "") {
+  const raw = String(dcOrUrl || "").trim();
+  if (!raw) {
+    return assertValidZohoAccountsServer("");
+  }
+  const key = raw.toLowerCase();
+  if (ZOHO_PROTO_KEYS.has(key)) {
+    throw new Error("Invalid Zoho region.");
+  }
+  if (Object.prototype.hasOwnProperty.call(ZOHO_DATACENTER_SERVERS, key)) {
+    return ZOHO_DATACENTER_SERVERS[key];
+  }
+  return assertValidZohoAccountsServer(raw);
+}
+
 export function assertValidZohoAccountsServer(url = "") {
   const clean = String(url || "").trim().replace(/\/+$/, "");
   if (!clean) {
@@ -48,13 +80,13 @@ export function getZohoCredentials(customClientId, customClientSecret) {
   return { clientId: clientId || "", clientSecret: clientSecret || "" };
 }
 
-export function buildZohoAuthUrl({ redirectUri, state, customClientId = undefined }) {
+export function buildZohoAuthUrl({ redirectUri, state, dc = "", accountsServer = "", customClientId = undefined }) {
   const { clientId } = getZohoCredentials(customClientId);
   if (!clientId) {
     throw new Error("Zoho CRM OAuth client ID missing (ZOHO_CLIENT_ID not set).");
   }
 
-  const accountsBase = assertValidZohoAccountsServer(process.env.ZOHO_ACCOUNTS_URL || "");
+  const accountsBase = resolveZohoAccountsServerFromRegion(dc || accountsServer);
   const url = new URL(`${accountsBase}/oauth/v2/auth`);
   url.searchParams.set("response_type", "code");
   url.searchParams.set("client_id", clientId);

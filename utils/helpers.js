@@ -3872,3 +3872,32 @@ export {
   toSheetDateFormat,
   validateDateRange,
 } from "./helpersJobsAndAlerts.js";
+
+export const ZOHO_REGION_OPTIONS = Object.freeze([
+  Object.freeze({ code: "uk", label: "United Kingdom (zoho.uk)" }),
+  Object.freeze({ code: "eu", label: "Europe (zoho.eu)" }),
+  Object.freeze({ code: "us", label: "United States / global (zoho.com)" }),
+  Object.freeze({ code: "au", label: "Australia (zoho.com.au)" }),
+  Object.freeze({ code: "ca", label: "Canada (zohocloud.ca)" }),
+  Object.freeze({ code: "in", label: "India (zoho.in)" }),
+  Object.freeze({ code: "ae", label: "UAE (zoho.ae)" }),
+  Object.freeze({ code: "sg", label: "Singapore (zoho.sg)" }),
+  Object.freeze({ code: "jp", label: "Japan (zoho.jp)" }),
+  Object.freeze({ code: "sa", label: "Saudi Arabia (zoho.sa)" }),
+]);
+
+export function inferZohoRegionCode(accountsServer = "") {
+  const s = String(accountsServer || "").trim().toLowerCase();
+  if (!s) return "uk";
+  if (s.includes("zoho.uk")) return "uk";
+  if (s.includes("zoho.eu")) return "eu";
+  if (s.includes("zoho.com.au")) return "au";
+  if (s.includes("zohocloud.ca") || s.includes("zoho.ca")) return "ca";
+  if (s.includes("zoho.in")) return "in";
+  if (s.includes("zoho.ae")) return "ae";
+  if (s.includes("zoho.sg")) return "sg";
+  if (s.includes("zoho.jp")) return "jp";
+  if (s.includes("zoho.sa")) return "sa";
+  if (s.includes("zoho.com")) return "us";
+  return "uk";
+}

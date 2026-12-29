@@ -5,7 +5,8 @@
  */
 
 import crypto from "crypto";
-import { buildZohoAuthUrl } from "../../../../services/zohoService.js";
+import { buildZohoAuthUrl, resolveZohoAccountsServerFromRegion } from "../../../../services/zohoService.js";
+import { getIntegrationTokens } from "../../../../services/vaultService.js";
 import { resolveLiveSessionUser, createSignedOAuthState, getTrustedClientIp, checkRateLimit, appendResponseCookies } from "../../../../services/authService.js";
 import { getSheetsClient } from "../../../../services/sheetsClient.js";
 import { isUserAuthorizedForClient, isReadOnlySession, assertSetupClientSheetBinding, matchesClientName } from "../../../../services/userPermissions.js";
@@ -36,7 +37,16 @@ export default async function handler(req, res) {
     return res.status(403).json({ error: "Forbidden: Senior (Restricted) users cannot connect integrations." });
   }
 
-  const { clientId: rawClientId = "", clientKey, clientName, masterSheetId, clientSheetId, redirectBack } = req.method === "POST" ? req.body : req.query;
+  const reqObj = req.method === "POST" ? req.body : req.query;
+  const { clientId: rawClientId = "", clientKey, clientName, masterSheetId, clientSheetId, redirectBack } = reqObj;
+  const rawDc = String(reqObj?.dc || "").trim();
+  if (rawDc) {
+    try {
+      resolveZohoAccountsServerFromRegion(rawDc);
+    } catch {
+      return res.status(400).json({ error: "Invalid Zoho data centre region." });
+    }
+  }
   const reqClientId = String(rawClientId || "").trim();
 
   if (!reqClientId && !clientKey && !masterSheetId && !clientName) {
@@ -115,9 +125,27 @@ export default async function handler(req, res) {
 
     appendResponseCookies(res, `pulse_zoho_nonce=${nonce}; ${cookieOptions}`);
 
+    let fallbackSavedServer = "";
+    if (!rawDc) {
+      const existingGrant = await getIntegrationTokens({
+        clientKey: clientKey || resolvedClientName,
+        masterSheetId: resolvedMasterSheetId,
+        tool: "zoho",
+      }).catch(() => null);
+      if (existingGrant?.metadata?.accountsServer) {
+        try {
+          fallbackSavedServer = resolveZohoAccountsServerFromRegion(existingGrant.metadata.accountsServer);
+        } catch {
+          fallbackSavedServer = "";
+        }
+      }
+    }
+
     const authUrl = buildZohoAuthUrl({
       redirectUri,
       state: stateToken,
+      dc: rawDc,
+      accountsServer: fallbackSavedServer,
     });
 
     return res.redirect(authUrl);

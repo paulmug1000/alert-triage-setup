@@ -1977,62 +1977,35 @@ export async function getClientCrmPreview({ clientName, masterSheetId, bypassCac
   return { ...payload, fromCache: false };
 }
 
-async function mirrorIntegrationToolsToClientMetadataAndSetupState_({
-  sb,
-  clientId = null,
-  clientName,
-  normalizedKey = "",
-  accountingTool = undefined,
-  crmTool = undefined,
-  crmDrives = undefined,
-  nowIso = new Date().toISOString(),
-}) {
-  if (!sb || (accountingTool === undefined && crmTool === undefined && crmDrives === undefined)) {
-    return;
-  }
-  const normKey =
-    normalizedKey ||
-    String(clientName || "")
-      .trim()
-      .toLowerCase()
-      .replace(/[^a-z0-9_-]/g, "_");
+async function mirrorIntegrationToolsToClientMetadataAndSetupState_({ sb, clientId = null, clientName, normalizedKey = "", accountingTool = undefined, crmTool = undefined, crmDrives = undefined, nowIso = new Date().toISOString() }) {
+  if (!sb || (accountingTool === undefined && crmTool === undefined && crmDrives === undefined)) return;
+  const normKey = normalizedKey || String(clientName || "").trim().toLowerCase().replace(/[^a-z0-9_-]/g, "_");
   if (!normKey && !clientId) return;
+  const fields = [
+    ["accountingTool", "accounting_tool", accountingTool],
+    ["crmTool", "crm_tool", crmTool],
+    ["crmDrives", "crm_drives", crmDrives],
+  ].filter(([, , val]) => val !== undefined);
 
   let resolvedNormKey = normKey;
-  const clientQuery = clientId
-    ? sb.from("clients").select("id, normalized_key, metadata").eq("id", clientId).maybeSingle()
-    : sb.from("clients").select("id, normalized_key, metadata").eq("normalized_key", normKey).maybeSingle();
-  const { data: existingClient, error: clientReadErr } = await clientQuery;
+  const { data: existingClient, error: clientReadErr } = await sb
+    .from("clients")
+    .select("id, normalized_key, metadata")
+    .eq(clientId ? "id" : "normalized_key", clientId || normKey)
+    .maybeSingle();
   if (clientReadErr) {
     console.warn("⚠️ Failed reading clients metadata for tool mirror:", clientReadErr.message);
   } else if (existingClient?.id) {
     resolvedNormKey = existingClient.normalized_key || resolvedNormKey;
-    const prevMeta =
-      existingClient.metadata && typeof existingClient.metadata === "object"
-        ? existingClient.metadata
-        : {};
+    const prevMeta = existingClient.metadata && typeof existingClient.metadata === "object" ? existingClient.metadata : {};
     const nextMeta = { ...prevMeta };
     let metaChanged = false;
-    if (accountingTool !== undefined && prevMeta.accountingTool !== accountingTool) {
-      nextMeta.accountingTool = accountingTool;
-      metaChanged = true;
-    }
-    if (crmTool !== undefined && prevMeta.crmTool !== crmTool) {
-      nextMeta.crmTool = crmTool;
-      metaChanged = true;
-    }
-    if (crmDrives !== undefined && prevMeta.crmDrives !== crmDrives) {
-      nextMeta.crmDrives = crmDrives;
-      metaChanged = true;
+    for (const [metaKey, , val] of fields) {
+      if (prevMeta[metaKey] !== val) { nextMeta[metaKey] = val; metaChanged = true; }
     }
     if (metaChanged) {
-      const { error: clientUpdErr } = await sb
-        .from("clients")
-        .update({ metadata: nextMeta, updated_at: nowIso })
-        .eq("id", existingClient.id);
-      if (clientUpdErr) {
-        console.warn("⚠️ Failed mirroring integration tools to clients.metadata:", clientUpdErr.message);
-      }
+      const { error: clientUpdErr } = await sb.from("clients").update({ metadata: nextMeta, updated_at: nowIso }).eq("id", existingClient.id);
+      if (clientUpdErr) console.warn("⚠️ Failed mirroring integration tools to clients.metadata:", clientUpdErr.message);
     }
   }
 
@@ -2042,48 +2015,20 @@ async function mirrorIntegrationToolsToClientMetadataAndSetupState_({
     .select("normalized_key, accounting_tool, crm_tool, crm_drives, overview_data")
     .eq("normalized_key", resolvedNormKey)
     .maybeSingle();
-  if (setupReadErr) {
-    console.warn("⚠️ Failed reading client_setup_state for tool mirror:", setupReadErr.message);
-    return;
-  }
+  if (setupReadErr) { console.warn("⚠️ Failed reading client_setup_state for tool mirror:", setupReadErr.message); return; }
   if (!existingSetup) return;
 
-  const prevOverview =
-    existingSetup.overview_data && typeof existingSetup.overview_data === "object"
-      ? existingSetup.overview_data
-      : {};
-  const nextOverview = { ...prevOverview };
   const setupPatch = {};
-  let setupChanged = false;
-
-  if (accountingTool !== undefined && existingSetup.accounting_tool !== accountingTool) {
-    setupPatch.accounting_tool = accountingTool;
-    setupChanged = true;
+  for (const [, colKey, val] of fields) {
+    if (existingSetup[colKey] !== val) setupPatch[colKey] = val;
   }
-  if (crmTool !== undefined && existingSetup.crm_tool !== crmTool) {
-    setupPatch.crm_tool = crmTool;
-    setupChanged = true;
+  const prevOverview = existingSetup.overview_data && typeof existingSetup.overview_data === "object" ? existingSetup.overview_data : {};
+  if (crmDrives !== undefined && prevOverview.crmDrives !== crmDrives) {
+    setupPatch.overview_data = { ...prevOverview, crmDrives };
   }
-  if (crmDrives !== undefined) {
-    if (existingSetup.crm_drives !== crmDrives) {
-      setupPatch.crm_drives = crmDrives;
-      setupChanged = true;
-    }
-    if (prevOverview.crmDrives !== crmDrives) {
-      nextOverview.crmDrives = crmDrives;
-      setupPatch.overview_data = nextOverview;
-      setupChanged = true;
-    }
-  }
-  if (setupChanged) {
-    setupPatch.updated_at = nowIso;
-    const { error: setupUpdErr } = await sb
-      .from("client_setup_state")
-      .update(setupPatch)
-      .eq("normalized_key", resolvedNormKey);
-    if (setupUpdErr) {
-      console.warn("⚠️ Failed mirroring integration tools to client_setup_state:", setupUpdErr.message);
-    }
+  if (Object.keys(setupPatch).length > 0) {
+    const { error: setupUpdErr } = await sb.from("client_setup_state").update({ ...setupPatch, updated_at: nowIso }).eq("normalized_key", resolvedNormKey);
+    if (setupUpdErr) console.warn("⚠️ Failed mirroring integration tools to client_setup_state:", setupUpdErr.message);
   }
 }
 
@@ -3328,22 +3273,15 @@ async function saveClientSettingsRelational_({
   }
 
   if (settings.accounting?.toolInUse || settings.crm?.toolInUse || settings.crm?.crmDrives) {
-    persistOps.push((async () => {
-      try {
-        await mirrorIntegrationToolsToClientMetadataAndSetupState_({
-          sb,
-          clientId: sbCtx.clientId,
-          clientName: resolvedName,
-          normalizedKey: sbCtx.normalizedKey || tki.normalized_key || "",
-          ...(settings.accounting?.toolInUse ? { accountingTool } : {}),
-          ...(settings.crm?.toolInUse ? { crmTool } : {}),
-          ...(settings.crm?.crmDrives ? { crmDrives } : {}),
-          nowIso,
-        });
-      } catch (mirrorErr) {
-        console.warn("⚠️ Failed mirroring integration tools from saveClientSettings:", mirrorErr.message);
-      }
-    })());
+    persistOps.push(
+      mirrorIntegrationToolsToClientMetadataAndSetupState_({
+        sb, clientId: sbCtx.clientId, clientName: resolvedName, normalizedKey: sbCtx.normalizedKey || tki.normalized_key || "",
+        ...(settings.accounting?.toolInUse ? { accountingTool } : {}),
+        ...(settings.crm?.toolInUse ? { crmTool } : {}),
+        ...(settings.crm?.crmDrives ? { crmDrives } : {}),
+        nowIso,
+      }).catch((mirrorErr) => console.warn("⚠️ Failed mirroring integration tools from saveClientSettings:", mirrorErr.message))
+    );
   }
 
   if (rawAzureSecret !== null && rawAzureSecret !== undefined && rawAzureSecret !== "••••••••") {
@@ -4488,25 +4426,15 @@ export async function saveClientSettings({
   if (settings.accounting?.toolInUse || settings.crm?.toolInUse || settings.crm?.crmDrives) {
     const sbForMirror = getSupabaseAdmin();
     if (sbForMirror) {
-      postMasterOps.push((async () => {
-        try {
-          await mirrorIntegrationToolsToClientMetadataAndSetupState_({
-            sb: sbForMirror,
-            clientName,
-            ...(settings.accounting?.toolInUse
-              ? { accountingTool: String(sanitizeFormulaInput(String(settings.accounting.toolInUse))).trim() }
-              : {}),
-            ...(settings.crm?.toolInUse
-              ? { crmTool: String(sanitizeFormulaInput(String(settings.crm.toolInUse))).trim() }
-              : {}),
-            ...(settings.crm?.crmDrives
-              ? { crmDrives: String(sanitizeFormulaInput(String(settings.crm.crmDrives))).trim() }
-              : {}),
-          });
-        } catch (mirrorErr) {
-          console.warn("⚠️ Failed mirroring integration tools from legacy saveClientSettings:", mirrorErr.message);
-        }
-      })());
+      const cleanStr = (v) => String(sanitizeFormulaInput(String(v))).trim();
+      postMasterOps.push(
+        mirrorIntegrationToolsToClientMetadataAndSetupState_({
+          sb: sbForMirror, clientName,
+          ...(settings.accounting?.toolInUse ? { accountingTool: cleanStr(settings.accounting.toolInUse) } : {}),
+          ...(settings.crm?.toolInUse ? { crmTool: cleanStr(settings.crm.toolInUse) } : {}),
+          ...(settings.crm?.crmDrives ? { crmDrives: cleanStr(settings.crm.crmDrives) } : {}),
+        }).catch((mirrorErr) => console.warn("⚠️ Failed mirroring integration tools from legacy saveClientSettings:", mirrorErr.message))
+      );
     }
   }
 

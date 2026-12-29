@@ -680,12 +680,12 @@ test("cat256 Suite 5.1: Sage unreconciled items, Base64 attachment & 15 MB guard
   assert.equal(snaps[0].dla_period_movement, 300);
 });
 
-test("cat256 Suite 1.2: Sage UI feature gate keeps Sage hidden from all accounting tool selectors", () => {
-  assert.equal(SAGE_ACCOUNTING_UI_ENABLED, false);
+test("cat256 Suite 1.2: Sage UI feature gate enables Sage across all accounting tool selectors", () => {
+  assert.equal(SAGE_ACCOUNTING_UI_ENABLED, true);
   const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 
   const clientSettingsSrc = fs.readFileSync(path.join(rootDir, "components/ClientSettingsView.jsx"), "utf8");
-  assert.ok(clientSettingsSrc.includes('const ACCOUNTING_TOOL_OPTIONS = ["None", "Xero", "Quickbooks", "FreeAgent"];'));
+  assert.ok(clientSettingsSrc.includes('const ACCOUNTING_TOOL_OPTIONS = ["None", "Xero", "Quickbooks", "FreeAgent", "Sage"];'));
 
   for (const rel of [
     "components/OnboardClientModal.jsx",
@@ -693,11 +693,11 @@ test("cat256 Suite 1.2: Sage UI feature gate keeps Sage hidden from all accounti
     "components/SetupView.jsx",
   ]) {
     const src = fs.readFileSync(path.join(rootDir, rel), "utf8");
-    assert.ok(!src.includes('<option value="Sage">'), `${rel} must not expose <option value="Sage"> while SAGE_ACCOUNTING_UI_ENABLED is false`);
+    assert.ok(src.includes('<option value="Sage">Sage</option>'), `${rel} must expose <option value="Sage">Sage</option> when SAGE_ACCOUNTING_UI_ENABLED is true`);
   }
 
   const setupSrc = fs.readFileSync(path.join(rootDir, "components/SetupView.jsx"), "utf8");
-  assert.ok(setupSrc.includes('const isAccountingOAuth = ["xero", "quickbooks", "freeagent"].includes(accountingTool.toLowerCase());'));
+  assert.ok(setupSrc.includes('const isAccountingOAuth = ["xero", "quickbooks", "freeagent", "sage"].includes(accountingTool.toLowerCase());'));
 
   const intSrc = fs.readFileSync(path.join(rootDir, "components/IntegrationsView.jsx"), "utf8");
   assert.ok(intSrc.includes('SAGE_ACCOUNTING_UI_ENABLED && accToolType === "sage"'));

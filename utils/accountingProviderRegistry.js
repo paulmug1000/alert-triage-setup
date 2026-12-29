@@ -29,10 +29,10 @@ export const SUPPORTED_ACCOUNTING_TOOL_KEYS = Object.freeze([
 /**
  * Feature gate controlling whether Sage Business Cloud Accounting is exposed
  * as a selectable accounting tool in Pulse/PMA UIs and OAuth initiation.
- * Keep `false` until Sage developer app registration (`SAGE_CLIENT_ID` /
- * `SAGE_CLIENT_SECRET`) is active.
+ * Enabled now that Sage developer app registration (`SAGE_CLIENT_ID` /
+ * `SAGE_CLIENT_SECRET`) is configured.
  */
-export const SAGE_ACCOUNTING_UI_ENABLED = false;
+export const SAGE_ACCOUNTING_UI_ENABLED = true;
 
 /**
  * Normalizes any accounting tool label/enum to its canonical lowercase key.

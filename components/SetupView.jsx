@@ -377,7 +377,7 @@ export default function SetupView({
     }
   };
 
-  const isAccountingOAuth = ["xero", "quickbooks", "freeagent"].includes(accountingTool.toLowerCase());
+  const isAccountingOAuth = ["xero", "quickbooks", "freeagent", "sage"].includes(accountingTool.toLowerCase());
   const isCrmOAuth = ["clickup", "close", "capsule", "hubspot", "monday", "pipedrive", "attio", "zoho", "notion", "airtable", "asana"].includes(crmTool.toLowerCase());
 
   // ============================================================================
@@ -1143,6 +1143,7 @@ export default function SetupView({
                         <option value="Xero">Xero</option>
                         <option value="Quickbooks">QuickBooks Online</option>
                         <option value="FreeAgent">FreeAgent</option>
+                        <option value="Sage">Sage</option>
                       </select>
                     </div>
 

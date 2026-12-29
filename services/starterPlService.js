@@ -1203,7 +1203,7 @@ export async function pullAndBuildStarterPlData({ clientName, masterSheetId }) {
 
   const auth = await resolveAccountingToolAuth(resolvedName, effectiveMasterId);
   if (!auth) {
-    throw new Error("No active Xero, QuickBooks, or FreeAgent connection found for this client.");
+    throw new Error("No active Xero, QuickBooks, FreeAgent, or Sage connection found for this client.");
   }
 
   let startDate = null;

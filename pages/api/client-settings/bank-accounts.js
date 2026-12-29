@@ -246,7 +246,7 @@ export default async function handler(req, res) {
     }
 
     if (accounts === null) {
-      const rawErr = failureReason || `No active Xero, QuickBooks, or FreeAgent integration connection found for "${clientName}". Please ensure the accounting tool is connected in PMA > Integrations.`;
+      const rawErr = failureReason || `No active Xero, QuickBooks, FreeAgent, or Sage integration connection found for "${clientName}". Please ensure the accounting tool is connected in PMA > Integrations.`;
       return res.status(404).json({
         success: false,
         error: sessionUser.isAdmin ? rawErr : "Failed to load bank accounts."

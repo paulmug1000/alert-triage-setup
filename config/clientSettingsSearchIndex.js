@@ -305,7 +305,7 @@ export const CLIENT_SETTINGS_SEARCH_INDEX = [
     sectionLabel: "Main",
     group: "Integration tools",
     label: "Accounting tool in use",
-    keywords: "accounting tool xero quickbooks integration",
+    keywords: "accounting tool xero quickbooks freeagent sage integration",
     cellRef: "KeyInfo!Q4",
     adminOnly: true,
   },

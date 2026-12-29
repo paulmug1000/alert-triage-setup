@@ -410,7 +410,7 @@ export const PMA_SETTING_HELP = {
   },
   "main.accountingTool": {
     title: "Accounting tool in use",
-    summary: "Selects the client's connected accounting platform (Xero, QuickBooks, or None).",
+    summary: "Selects the client's connected accounting platform (Xero, QuickBooks, FreeAgent, Sage, or None).",
     settingId: "setting-main-accountingTool",
     section: "main",
     sectionLabel: "Main",

@@ -432,7 +432,7 @@ export async function fetchClientReconciledBankTransactions({
       success: true,
       hasTrackedAccounts: true,
       hasIntegration: false,
-      message: `No connected accounting tool found for ${resolvedClient}. Please connect Xero, QuickBooks, or FreeAgent in PMA > Integrations.`,
+      message: `No connected accounting tool found for ${resolvedClient}. Please connect Xero, QuickBooks, FreeAgent, or Sage in PMA > Integrations.`,
       trackedAccountNames,
       transactions: []
     };

@@ -3796,7 +3796,7 @@ export async function inspectAccountingNonInvoiceRevenueEntries(
   }
 
   if (!isQbTool && !isXeroTool && !isFreeAgentTool && !isSageTool) {
-    throw new Error("Client does not have a Xero, QuickBooks, or FreeAgent connection configured.");
+    throw new Error("Client does not have a Xero, QuickBooks, FreeAgent, or Sage connection configured.");
   }
 
   const toolKey = isQbTool ? "quickbooks" : isFreeAgentTool ? "freeagent" : isSageTool ? "sage" : "xero";

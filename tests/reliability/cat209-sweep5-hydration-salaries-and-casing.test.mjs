@@ -60,7 +60,7 @@ test("Cat209.2: formatAccountingToolDisplay fixes QuickBooks casing without alte
 
   // Stored enum options remain verbatim "Quickbooks"
   const settingsSrc = fs.readFileSync(path.join(ROOT, "components/ClientSettingsView.jsx"), "utf8");
-  assert.ok(settingsSrc.includes('const ACCOUNTING_TOOL_OPTIONS = ["None", "Xero", "Quickbooks", "FreeAgent"];'));
+  assert.ok(settingsSrc.includes('const ACCOUNTING_TOOL_OPTIONS = ["None", "Xero", "Quickbooks", "FreeAgent", "Sage"];'));
 
   // IntegrationsView sentence case checks
   const intSrc = fs.readFileSync(path.join(ROOT, "components/IntegrationsView.jsx"), "utf8");

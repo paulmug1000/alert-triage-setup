@@ -1331,7 +1331,7 @@ export async function refreshNativeChartOfAccountsDirect(ctx, options = {}) {
     return {
       success: false,
       categories: [],
-      lastError: `Accounting Tool (Q4) is set to "${rawToolName}". Please select Xero, QuickBooks, or FreeAgent.`,
+      lastError: `Accounting Tool (Q4) is set to "${rawToolName}". Please select Xero, QuickBooks, FreeAgent, or Sage.`,
     };
   }
 

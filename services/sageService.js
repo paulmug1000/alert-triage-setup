@@ -458,9 +458,18 @@ export async function getSageBusinessInfo(
       };
     }
 
-    const rawBizList = listRes.ok
-      ? (Array.isArray(listRes.json?.$items) ? listRes.json.$items : Array.isArray(listRes.json) ? listRes.json : [])
-      : [];
+    if (!listRes.ok) {
+      return {
+        errorStatus: listRes.status || 502,
+        errorMessage: `Sage business verification failed (HTTP ${listRes.status}).`,
+      };
+    }
+
+    const rawBizList = Array.isArray(listRes.json?.$items)
+      ? listRes.json.$items
+      : Array.isArray(listRes.json)
+        ? listRes.json
+        : [];
     const availableBusinesses = rawBizList
       .map((b) => ({
         tenantId: String(b?.id || "").trim(),
@@ -472,24 +481,29 @@ export async function getSageBusinessInfo(
     const matchedBiz = requestedBiz
       ? availableBusinesses.find((b) => b.tenantId === requestedBiz)
       : null;
+    const matchedRaw = matchedBiz
+      ? rawBizList.find((b) => String(b?.id || "").trim() === matchedBiz.tenantId)
+      : rawBizList[0] || null;
     const selectedBizId = matchedBiz?.tenantId || availableBusinesses[0]?.tenantId || requestedBiz;
 
+    // Sage API v3.1 exposes `/businesses/{id}` (or `/businesses/lead`), NOT singular `/business` (404).
+    const bizPath = selectedBizId ? `/businesses/${encodeURIComponent(selectedBizId)}` : "/businesses/lead";
     const bizRes = await fetchSageWithRetry_(
-      "/business",
+      bizPath,
       { method: "GET", headers },
       { businessId: selectedBizId, label: "Sage Business", maxRetries: 2, fetchImpl, sleepImpl }
     );
     if (bizRes.status === 401 || bizRes.status === 403) {
       return { authErrorStatus: bizRes.status };
     }
-    if (!bizRes.ok) {
+    if (!bizRes.ok && !matchedRaw) {
       return {
         errorStatus: bizRes.status || 502,
         errorMessage: `Sage business verification failed (HTTP ${bizRes.status}).`,
       };
     }
 
-    const b = bizRes.json || {};
+    const b = bizRes.ok && bizRes.json ? bizRes.json : (matchedRaw || {});
     const resolvedBizId = String(b.id || selectedBizId || "").trim();
     const finRes = await fetchSageWithRetry_(
       "/financial_settings",
@@ -507,7 +521,7 @@ export async function getSageBusinessInfo(
           ? [{ tenantId: resolvedBizId, tenantName: String(b.name || b.displayed_as || resolvedBizId).trim() }]
           : [],
       currency: String(fs.base_currency?.id || b.currency?.id || "GBP").trim().toUpperCase() || "GBP",
-      countryCode: String(b.country?.id || "").trim().toUpperCase(),
+      countryCode: String(b.country?.id || fs.country?.id || "").trim().toUpperCase(),
       yearEndDate: String(fs.year_end_date || "").trim().slice(0, 10),
       taxSchemeId: String(fs.tax_scheme?.id || "").trim().toUpperCase(),
       taxSchemeName: String(fs.tax_scheme?.displayed_as || "").trim(),

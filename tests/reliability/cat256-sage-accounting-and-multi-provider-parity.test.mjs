@@ -202,7 +202,7 @@ test("cat256 Suite 2.2: X-Business header, Retry-After 429, pagination & parsers
   const sleeps = [];
   let calls = 0;
   const res = await fetchSageWithRetry_(
-    "/business",
+    "/businesses",
     { headers: { Authorization: "Bearer tok" } },
     {
       businessId: "biz_1234",
@@ -261,8 +261,8 @@ test("cat256 Suite 2.2: X-Business header, Retry-After 429, pagination & parsers
   const biz = await getSageBusinessInfo("tok", {
     sleepImpl: async () => {},
     fetchImpl: makeFetch({
+      "/businesses/biz_1234": { id: "biz_1234", name: "Sage Co Ltd", country: { id: "GB" } },
       "/businesses": { $items: [{ id: "biz_1234", name: "Sage Co Ltd" }, { id: "biz_5678", name: "Sage Sub Ltd" }] },
-      "/business": { id: "biz_1234", name: "Sage Co Ltd", country: { id: "GB" } },
       "/financial_settings": {
         base_currency: { id: "GBP" },
         year_end_date: "2027-03-31",

@@ -29,7 +29,7 @@ import {
 } from "./quickbooksService.js";
 import { fetchQuickBooksWithRetry_ } from "./nativeConnectorUtils.js";
 import { fetchFreeAgentBankAccounts, fetchFreeAgentWithRetry_ } from "./freeagentService.js";
-import { fetchSageBankAccounts, fetchSageWithRetry_ } from "./sageService.js";
+import { extractSageTrialBalanceItems_, fetchSageBankAccounts, fetchSageWithRetry_ } from "./sageService.js";
 import { fetchClientBankReconciliationStatus } from "./bankReconciliationStatusService.js";
 import { parseYear0Date, parseYear0Number } from "./year0SetupService.js";
 import { parseHeaderMonthMeta_ } from "./salariesService.js";
@@ -490,7 +490,7 @@ export async function detectCashOpeningBalances({ clientName, masterSheetId }) {
         const tbById = new Map();
         const tbByCode = new Map();
         if (tbRes?.ok) {
-          const tbItems = Array.isArray(tbRes.json?.$items) ? tbRes.json.$items : Array.isArray(tbRes.json?.items) ? tbRes.json.items : [];
+          const tbItems = extractSageTrialBalanceItems_(tbRes.json);
           for (const ln of tbItems) {
             const closeD = Number(ln?.closing_balance?.debit ?? ln?.debit ?? 0) || 0;
             const closeC = Number(ln?.closing_balance?.credit ?? ln?.credit ?? 0) || 0;

@@ -45,7 +45,7 @@ import {
 import { fetchQuickBooksWithRetry_ } from "./nativeConnectorUtils.js";
 import { fetchFreeAgentWithRetry_, refreshFreeAgentTokens } from "./freeagentService.js";
 import { fetchFreeAgentUnexplainedBankItems_ } from "./freeagentAccountingPullService.js";
-import { fetchSageWithRetry_, refreshSageTokens, SAGE_TOKEN_BUFFER_SECONDS } from "./sageService.js";
+import { extractSageTrialBalanceItems_, fetchSageWithRetry_, refreshSageTokens, SAGE_TOKEN_BUFFER_SECONDS } from "./sageService.js";
 import { fetchSageUnreconciledBankItems_ } from "./sageAccountingPullService.js";
 import { getSupabaseAdmin, isSupabaseConfigured } from "./supabaseClient.js";
 import { resolveSupabaseSheetContext } from "./masterEngineService.js";
@@ -827,7 +827,7 @@ export async function fetchClientBankReconciliationStatus({
     const tbById = new Map();
     const tbByCode = new Map();
     if (tbRes?.ok) {
-      const tbItems = Array.isArray(tbRes.json?.$items) ? tbRes.json.$items : Array.isArray(tbRes.json?.items) ? tbRes.json.items : [];
+      const tbItems = extractSageTrialBalanceItems_(tbRes.json);
       for (const ln of tbItems) {
         const closeD = Number(ln?.closing_balance?.debit ?? ln?.debit ?? 0) || 0;
         const closeC = Number(ln?.closing_balance?.credit ?? ln?.credit ?? 0) || 0;

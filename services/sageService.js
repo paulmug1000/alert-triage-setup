@@ -617,6 +617,32 @@ export async function fetchSageLedgerAccounts(
 }
 
 /**
+ * Extracts trial balance ledger rows from Sage API v3.1 responses.
+ * Live v3.1 wraps rows under `ledger_accounts` (not `$items`).
+ * @param {any} json
+ * @returns {any[]}
+ */
+export function extractSageTrialBalanceItems_(json) {
+  if (Array.isArray(json?.ledger_accounts)) return json.ledger_accounts;
+  if (Array.isArray(json?.$items)) return json.$items;
+  if (Array.isArray(json?.items)) return json.items;
+  return [];
+}
+
+/**
+ * Maps Pulse Sage expense entity types to Sage v3.1 `attachment_context_type_id`.
+ * Sage returns HTTP 422 on `/attachments` unless both context ID and type ID are supplied.
+ * @param {any} entityType
+ * @returns {string}
+ */
+export function mapSageEntityToAttachmentContextType_(entityType) {
+  const et = String(entityType || "").trim().toUpperCase();
+  if (et === "SAGE_PCN") return "PURCHASE_CREDIT_NOTE";
+  if (et === "SAGE_BANK_SPEND" || et === "SAGE_OPAY") return "OTHER_PAYMENT";
+  return "PURCHASE_INVOICE";
+}
+
+/**
  * Fetches Sage v3.1 bank & credit card accounts (`/bank_accounts?show_balance=true`).
  */
 export async function fetchSageBankAccounts(
@@ -646,7 +672,7 @@ export async function fetchSageBankAccounts(
     const hasBal = Number.isFinite(parsedBal);
     const ledgerId = String(acc?.ledger_account?.id || acc?.ledger_account_id || "").trim();
     const ledgerDisp = String(acc?.ledger_account?.displayed_as || "").trim();
-    const nomMatch = /^(\d{3,6})\b/.exec(ledgerDisp);
+    const nomMatch = /^(\d{3,6})\b/.exec(ledgerDisp) || /\((\d{3,6})\)\s*$/.exec(ledgerDisp);
     const nominalCode = String(acc?.nominal_code || acc?.ledger_account?.nominal_code || (nomMatch ? nomMatch[1] : "")).trim();
 
     return {

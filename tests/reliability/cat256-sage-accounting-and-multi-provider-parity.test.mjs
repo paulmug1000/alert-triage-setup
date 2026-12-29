@@ -709,3 +709,137 @@ test("cat256 Suite 1.2: Sage UI feature gate enables Sage across all accounting 
   const setupSvcSrc = fs.readFileSync(path.join(rootDir, "services/setupService.js"), "utf8");
   assert.ok(setupSvcSrc.includes('...(SAGE_ACCOUNTING_UI_ENABLED ? ["sage"] : []),'));
 });
+
+test("cat256 Suite 5.2: live Sage v3.1 nuances (trial_balance ledger_accounts, attachment context type & /file binary, contact_payment.id & bank code)", async () => {
+  const { extractSageTrialBalanceItems_, mapSageEntityToAttachmentContextType_ } = await import("../../services/sageService.js");
+  assert.equal(extractSageTrialBalanceItems_({ ledger_accounts: [{ id: "1" }] }).length, 1);
+  assert.equal(extractSageTrialBalanceItems_({ $items: [{ id: "2" }] }).length, 1);
+  assert.equal(mapSageEntityToAttachmentContextType_("SAGE_BILL"), "PURCHASE_INVOICE");
+  assert.equal(mapSageEntityToAttachmentContextType_("SAGE_PCN"), "PURCHASE_CREDIT_NOTE");
+  assert.equal(mapSageEntityToAttachmentContextType_("SAGE_BANK_SPEND"), "OTHER_PAYMENT");
+
+  // Bank account trailing nominal code (1200)
+  const banks = await fetchSageBankAccounts("tok", {
+    businessId: "biz_1234",
+    sleepImpl: async () => {},
+    fetchImpl: async () => ({
+      ok: true,
+      status: 200,
+      headers: new Map(),
+      text: async () =>
+        JSON.stringify({
+          $items: [
+            {
+              id: "ba-uuid",
+              displayed_as: "Bank Account (1200)",
+              ledger_account: { id: "la-bank-uuid", displayed_as: "Bank Account (1200)" },
+              balance: "1860.00",
+            },
+          ],
+          $next: null,
+        }),
+    }),
+  });
+  assert.equal(banks[0].code, "1200");
+  assert.equal(banks[0].ledgerAccountId, "la-bank-uuid");
+
+  // Trial balance `ledger_accounts` envelope matching `laEntry.code` & `bankByLedgerId`
+  const snaps = parseSageBalanceSheetChunk({
+    ledgerAccountsData: {
+      byId: new Map([
+        ["la-bank-uuid", { id: "la-bank-uuid", code: "1200", name: "Bank Account", group: "BANK", typeId: "BANK" }],
+        ["la-ar", { id: "la-ar", code: "1100", name: "Trade Debtors", group: "ASSET", typeId: "TRADE_DEBTORS" }],
+        ["la-ap", { id: "la-ap", code: "2100", name: "Trade Creditors", group: "LIABILITY", typeId: "TRADE_CREDITORS" }],
+        ["la-vat", { id: "la-vat", code: "2200", name: "VAT on Sales", group: "LIABILITY", typeId: "CURRENT_LIABILITIES" }],
+      ]),
+      byCode: new Map(),
+    },
+    bankAccountsList: banks,
+    openTbJson: null,
+    monthlyTbJsons: [
+      {
+        from_date: "1900-01-01",
+        to_date: "2026-11-30",
+        ledger_accounts: [
+          { id: "la-bank-uuid", displayed_as: "Bank Account (1200)", closing_balance: { debit: "1860", credit: "0" } },
+          { id: "la-ar", displayed_as: "Trade Debtors (1100)", closing_balance: { debit: "1500", credit: "0" } },
+          { id: "la-ap", displayed_as: "Trade Creditors (2100)", closing_balance: { debit: "0", credit: "120" } },
+          { id: "la-vat", displayed_as: "VAT on Sales (2200)", closing_balance: { debit: "0", credit: "570" } },
+        ],
+      },
+    ],
+    monthYms: ["2026-11"],
+    tki: { tracked_bank_accounts: ["Bank Account (1200)"] },
+    accountingFyStartMonth: 1,
+  });
+  assert.equal(snaps[0].bank_total, 1860);
+  assert.equal(snaps[0].bank_accounts_json[0].accountId, "ba-uuid");
+  assert.equal(snaps[0].ar_total, 1500);
+  assert.equal(snaps[0].ap_total, 120);
+  assert.equal(snaps[0].vat_liability, 570);
+
+  // Attachment binary download via `$file_path` (`/attachments/{id}/file`) + `attachment_context.id` check
+  const chainResult = {
+    data: [
+      {
+        id: "row-s-att",
+        external_id: "SAGE-BILL-pi1-L1",
+        source_type: "SAGE_BILL",
+        source_id: "SAGE-BILL-pi1",
+        bill_details: { provider: "sage", entityType: "SAGE_BILL", parentId: "pi1" },
+      },
+    ],
+    error: null,
+  };
+  const makeChain = () => {
+    const ch = {
+      select: () => ch,
+      eq: () => ch,
+      ilike: () => ch,
+      maybeSingle: async () => ({ data: { accounting_tool: "Sage" }, error: null }),
+      limit: async () => chainResult,
+    };
+    return ch;
+  };
+  const dlFile = await fetchExpenseAttachmentBinaryForClient({
+    sheets: null,
+    clientName: "Sage Co",
+    expenseId: "SAGE-BILL-pi1-L1",
+    attachmentId: "att-bin",
+    _deps: {
+      sbCtx: { clientId: "cid-s", clientName: "Sage Co", accountingTool: "Sage", masterReadMode: "relational" },
+      supabase: { from: () => makeChain() },
+      resolveToken: async () => ({ status: 200, body: { accessToken: "sg-tok", tenantId: "biz_1234" } }),
+      fetchImpl: async (url, init) => {
+        if (String(url).endsWith("/attachments/att-bin")) {
+          return {
+            ok: true,
+            status: 200,
+            headers: new Map(),
+            text: async () =>
+              JSON.stringify({
+                id: "att-bin",
+                attachment_context: { id: "pi1" },
+                file_name: "bill.pdf",
+                mime_type: "application/pdf",
+                file_size: 8,
+                $file_path: "/attachments/att-bin/file",
+              }),
+          };
+        }
+        assert.ok(String(url).endsWith("/attachments/att-bin/file"));
+        assert.equal(init.headers["X-Business"], "biz_1234");
+        assert.equal(init.redirect, "manual");
+        return {
+          ok: true,
+          status: 200,
+          headers: new Map([["content-type", "application/pdf"]]),
+          arrayBuffer: async () => new Uint8Array(Buffer.from("%PDF-1.4")).buffer,
+        };
+      },
+    },
+  });
+  assert.equal(dlFile.ok, true);
+  assert.equal(dlFile.fileName, "bill.pdf");
+  assert.equal(dlFile.buffer.toString("utf8"), "%PDF-1.4");
+});

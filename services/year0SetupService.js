@@ -24,7 +24,7 @@ import { assertValidQBRealmId } from "./quickbooksService.js";
 import { fetchQuickBooksWithRetry_, fetchXeroWithRetry_ } from "./nativeConnectorUtils.js";
 import { fetchFreeAgentCategories, fetchFreeAgentWithRetry_ } from "./freeagentService.js";
 import { fetchFreeAgentMonthPlLines_ } from "./freeagentAccountingPullService.js";
-import { fetchSageLedgerAccounts, fetchSageWithRetry_ } from "./sageService.js";
+import { extractSageTrialBalanceItems_, fetchSageLedgerAccounts, fetchSageWithRetry_ } from "./sageService.js";
 import { fetchSageMonthPlLines_ } from "./sageAccountingPullService.js";
 import { invalidatePmaClientCache } from "./cacheService.js";
 import {
@@ -1633,7 +1633,7 @@ export async function extractSageDividendCandidates(auth, monthColumns) {
     );
   }
 
-  const getItems = (json) => (Array.isArray(json?.$items) ? json.$items : Array.isArray(json?.items) ? json.items : []);
+  const getItems = (json) => extractSageTrialBalanceItems_(json);
   const allJsons = [openRes?.ok ? openRes.json : null, ...monthRes].filter(Boolean);
   if (allJsons.length === 0) return [];
 

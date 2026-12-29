@@ -28,7 +28,7 @@ import { hasXeroAttachmentScope } from "./xeroService.js";
 import { assertValidQBRealmId, fetchQuickBooksWithRetry_, fetchXeroWithRetry_ } from "./nativeConnectorUtils.js";
 import { buildQBBillDetails_, buildXeroBillDetails_ } from "./nativeAccountingPullService.js";
 import { extractFreeAgentIdFromUrl, fetchFreeAgentWithRetry_, isAllowedFreeAgentDownloadUrl } from "./freeagentService.js";
-import { fetchSageWithRetry_ } from "./sageService.js";
+import { fetchSageWithRetry_, mapSageEntityToAttachmentContextType_ } from "./sageService.js";
 import { formatInvDetailDate_ } from "./sharedHelpers.js";
 import { escapeIlikeExact, sanitizeSpreadsheetTerms } from "../utils/helpers.js";
 import { resolveMasterSheetIdForClient_ } from "./workspacesShared.js";
@@ -1022,8 +1022,9 @@ async function fetchLiveSageBillAndAttachments_({
   if (et === "SAGE_JOURNAL") {
     return { billDetails: existingBillDetails || null, attachments: [], attachmentsState: "none", entityType: et };
   }
+  const ctxTypeId = mapSageEntityToAttachmentContextType_(et);
   const resp = await fetchSageWithRetry_(
-    `/attachments?attachment_context_id=${encodeURIComponent(cleanId)}&items_per_page=50`,
+    `/attachments?attachment_context_id=${encodeURIComponent(cleanId)}&attachment_context_type_id=${encodeURIComponent(ctxTypeId)}&items_per_page=50`,
     { method: "GET", headers: { Authorization: `Bearer ${accessToken}` } },
     { businessId: businessId || "", label: "Sage Attachments list", maxRetries: 1, fetchImpl: fetchImpl || null }
   );
@@ -1035,7 +1036,27 @@ async function fetchLiveSageBillAndAttachments_({
     : Array.isArray(resp.json?.items)
       ? resp.json.items
       : [];
-  const attachments = rawList
+
+  // Sage v3.1 `/attachments` list returns stubs `{ id, displayed_as: null, $path }`.
+  // Hydrate up to 10 items via `/attachments/{id}` to populate file_name, mime_type, and file_size.
+  const toHydrate = rawList.slice(0, 10);
+  const hydratedList = await Promise.all(
+    toHydrate.map(async (a) => {
+      const attId = String(a?.id || "").trim();
+      if (!attId || !SAGE_RESOURCE_ID_REGEX.test(attId) || a?.file_name) return a;
+      const detailResp = await fetchSageWithRetry_(
+        `/attachments/${encodeURIComponent(attId)}`,
+        { method: "GET", headers: { Authorization: `Bearer ${accessToken}` } },
+        { businessId: businessId || "", label: "Sage Attachment detail", maxRetries: 1, fetchImpl: fetchImpl || null }
+      ).catch(() => null);
+      if (detailResp?.ok && detailResp.json && typeof detailResp.json === "object") {
+        return { ...a, ...detailResp.json };
+      }
+      return a;
+    })
+  );
+
+  const attachments = [...hydratedList, ...rawList.slice(10)]
     .map((a) => {
       const attId = String(a?.id || "").trim();
       const sizeBytes = Number.isFinite(Number(a?.file_size)) ? Number(a.file_size) : null;
@@ -1442,33 +1463,65 @@ export async function fetchExpenseAttachmentBinaryForClient({
       return { ok: false, status: 502, error: "Unable to download Sage attachment." };
     }
     const att = attResp.json;
-    if (att.attachment_context_id && String(att.attachment_context_id).trim() !== parentId) {
+    const ownerId = String(att.attachment_context?.id || att.attachment_context_id || "").trim();
+    if (ownerId && ownerId !== parentId) {
       return { ok: false, status: 403, error: "Attachment does not belong to this expense." };
     }
     const declaredSize = Number(att.file_size);
     if (Number.isFinite(declaredSize) && declaredSize > MAX_ATTACHMENT_BYTES) {
       return { ok: false, status: 413, error: "Attachment exceeds the 15 MB download limit." };
     }
-    const b64 = String(att.file || "").replace(/\s+/g, "");
-    if (!b64) {
-      return { ok: false, status: 404, error: "Attachment file content is empty." };
-    }
-    const maxB64Len = Math.ceil((MAX_ATTACHMENT_BYTES * 4) / 3) + 64;
-    if (b64.length > maxB64Len) {
-      return { ok: false, status: 413, error: "Attachment exceeds the 15 MB download limit." };
-    }
-    const buffer = Buffer.from(b64, "base64");
-    if (buffer.byteLength > MAX_ATTACHMENT_BYTES) {
-      return { ok: false, status: 413, error: "Attachment exceeds the 15 MB download limit." };
-    }
     const rawMime = String(att.mime_type || "").split(";")[0].trim().toLowerCase();
     const allowInline = INLINE_SAFE_MIME_TYPES.has(rawMime);
+    const fileName = sanitizeDownloadFilename_(att.file_name || att.displayed_as || "attachment");
+
+    // Live Sage API v3.1 serves binary bytes at `$file_path` (`/attachments/{id}/file`)
+    // rather than embedding inline Base64 `file`. Support both!
+    const b64 = String(att.file || "").replace(/\s+/g, "");
+    if (b64) {
+      const maxB64Len = Math.ceil((MAX_ATTACHMENT_BYTES * 4) / 3) + 64;
+      if (b64.length > maxB64Len) {
+        return { ok: false, status: 413, error: "Attachment exceeds the 15 MB download limit." };
+      }
+      const buffer = Buffer.from(b64, "base64");
+      if (buffer.byteLength > MAX_ATTACHMENT_BYTES) {
+        return { ok: false, status: 413, error: "Attachment exceeds the 15 MB download limit." };
+      }
+      return {
+        ok: true,
+        buffer,
+        mimeType: allowInline ? rawMime : "application/octet-stream",
+        fileName,
+        allowInline,
+      };
+    }
+
+    const rawFilePath = String(att.$file_path || `/attachments/${encodeURIComponent(cleanAttId)}/file`).trim();
+    if (!/^\/attachments\/[a-zA-Z0-9_-]{1,80}\/file$/.test(rawFilePath)) {
+      return { ok: false, status: 502, error: "Invalid Sage attachment download path." };
+    }
+    const fileResp = await fetchFn(`https://api.accounting.sage.com/v3.1${rawFilePath}`, {
+      method: "GET",
+      redirect: "manual",
+      headers: {
+        Authorization: `Bearer ${tok.accessToken}`,
+        Accept: rawMime || "application/octet-stream",
+        ...(tok.tenantId ? { "X-Business": tok.tenantId } : {}),
+      },
+    });
+    if (!fileResp.ok) {
+      return { ok: false, status: 502, error: `Failed to download Sage attachment (HTTP ${fileResp.status}).` };
+    }
+    const bounded = await readBoundedResponseBuffer_(fileResp, MAX_ATTACHMENT_BYTES);
+    if (!bounded.ok) return bounded;
+    const respMime = String(att.mime_type || fileResp.headers?.get?.("content-type") || "").split(";")[0].trim().toLowerCase();
+    const safeInline = INLINE_SAFE_MIME_TYPES.has(respMime);
     return {
       ok: true,
-      buffer,
-      mimeType: allowInline ? rawMime : "application/octet-stream",
-      fileName: sanitizeDownloadFilename_(att.file_name || att.displayed_as || "attachment"),
-      allowInline,
+      buffer: bounded.buffer,
+      mimeType: safeInline ? respMime : "application/octet-stream",
+      fileName,
+      allowInline: safeInline,
     };
   }
 

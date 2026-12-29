@@ -21,7 +21,7 @@ import { resolveBrokerTokenInProcess } from "./brokerTokenService.js";
 import { assertValidQBRealmId } from "./quickbooksService.js";
 import { fetchQuickBooksWithRetry_, fetchXeroWithRetry_ } from "./nativeConnectorUtils.js";
 import { fetchFreeAgentBankAccounts, fetchFreeAgentWithRetry_, getFreeAgentCompanyInfo } from "./freeagentService.js";
-import { fetchSageBankAccounts, fetchSageLedgerAccounts, fetchSageWithRetry_, getSageBusinessInfo } from "./sageService.js";
+import { extractSageTrialBalanceItems_, fetchSageBankAccounts, fetchSageLedgerAccounts, fetchSageWithRetry_, getSageBusinessInfo } from "./sageService.js";
 import { toCanonicalForeignPerHomeRateFromSage } from "../utils/accountingProviderRegistry.js";
 import { loadTenantKeyInfo, persistMasterAccountingOrgIdDirect } from "./tenantKeyInfoService.js";
 
@@ -977,16 +977,13 @@ export function parseSageBalanceSheetChunk({
   }
 
   const extractRows = (tbJson) => {
-    const items = Array.isArray(tbJson?.$items)
-      ? tbJson.$items
-      : Array.isArray(tbJson?.items)
-        ? tbJson.items
-        : [];
+    const items = extractSageTrialBalanceItems_(tbJson);
     return items.map((ln) => {
       const id = String(ln?.id || ln?.ledger_account?.id || "").trim();
-      const code = String(ln?.nominal_code ?? "").trim();
-      const laEntry = (id && byId.get(id)) || (code && byCode.get(code)) || null;
-      const title = String(ln?.name || laEntry?.name || code || id).trim();
+      const rawCode = String(ln?.nominal_code ?? "").trim();
+      const laEntry = (id && byId.get(id)) || (rawCode && byCode.get(rawCode)) || null;
+      const code = rawCode || String(laEntry?.code || "").trim();
+      const title = String(ln?.name || laEntry?.name || ln?.displayed_as || code || id).trim();
       const closeD = parseReportNumber_(ln?.closing_balance?.debit ?? ln?.debit);
       const closeC = parseReportNumber_(ln?.closing_balance?.credit ?? ln?.credit);
       return {

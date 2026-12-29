@@ -20,6 +20,7 @@
 import { defaultSleepMs } from "./nativeConnectorUtils.js";
 import { toCanonicalForeignPerHomeRateFromSage } from "../utils/accountingProviderRegistry.js";
 import {
+  extractSageTrialBalanceItems_,
   fetchSageBankAccounts,
   fetchSageLedgerAccounts,
   fetchSagePaginated_,
@@ -142,7 +143,7 @@ function extractSagePayments_(doc, canonicalRate) {
     const amt = Math.abs(num_(a?.amount ?? a?.allocated_artefact_amount, 0));
     if (amt < 0.005) continue;
     const date = String(a?.date || a?.paid_on || doc?.last_paid || doc?.date || "").slice(0, 10);
-    const pid = String(a?.id || a?.payment?.id || "").trim();
+    const pid = String(a?.contact_payment?.id || a?.id || a?.payment?.id || "").trim();
     out.push({
       paymentId: pid ? `SAGE-PAY-${pid}` : "",
       date,
@@ -890,11 +891,7 @@ export async function fetchSageMonthPlLines_({
     );
   }
 
-  const lines = Array.isArray(tbRes.json?.$items)
-    ? tbRes.json.$items
-    : Array.isArray(tbRes.json?.items)
-      ? tbRes.json.items
-      : [];
+  const lines = extractSageTrialBalanceItems_(tbRes.json);
 
   const incomeRows = [];
   const cosRows = [];

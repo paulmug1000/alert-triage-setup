@@ -279,7 +279,7 @@ export default function SignupInvitePage({
                   {getErrorCopy(displayError, expectedEmail)}
                 </div>
 
-                {inviteError === "email_mismatch" && token && (
+                {Boolean(inviteError) && Boolean(token) && !["expired", "revoked", "accepted"].includes(inviteError) && (
                   <div style={{ display: "flex", flexDirection: "column", gap: "8px", marginBottom: "14px" }}>
                     <button
                       type="button"

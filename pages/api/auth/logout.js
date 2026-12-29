@@ -1,7 +1,7 @@
-import { clearSessionCookie, revokeRequestSessionJti, getTrustedClientIp, checkRateLimit } from "../../../services/authService";
-import { clearMfaTrustCookie } from "../../../services/passwordAuthService";
-import { assertTrustedOrigin } from "../../../utils/helpers";
-import { installApi500TelemetryHook } from "../../../services/apiErrorTelemetryService";
+import { clearSessionCookie, clearSignupTicketCookie, revokeRequestSessionJti, getTrustedClientIp, checkRateLimit } from "../../../services/authService.js";
+import { clearMfaTrustCookie } from "../../../services/passwordAuthService.js";
+import { assertTrustedOrigin } from "../../../utils/helpers.js";
+import { installApi500TelemetryHook } from "../../../services/apiErrorTelemetryService.js";
 
 export default async function handler(req, res) {
   installApi500TelemetryHook(req, res);
@@ -16,6 +16,7 @@ export default async function handler(req, res) {
   try {
     await revokeRequestSessionJti(req);
     clearSessionCookie(res);
+    clearSignupTicketCookie(res);
     clearMfaTrustCookie(res);
     return res.status(200).json({ success: true, message: "Logged out successfully" });
   } catch (error) {

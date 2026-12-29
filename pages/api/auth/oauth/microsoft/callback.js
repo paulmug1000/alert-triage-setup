@@ -65,6 +65,11 @@ export default async function handler(req, res) {
       : statePayload?.intent === "invite"
         ? "/signup/invite"
         : "/pulse";
+  const rawInviteToken =
+    !isMobileFlow && statePayload?.intent === "invite" && /^[a-f0-9]{64}$/i.test(String(statePayload?.inviteRawToken || ""))
+      ? String(statePayload.inviteRawToken)
+      : "";
+  const inviteTokenParam = rawInviteToken ? `token=${encodeURIComponent(rawInviteToken)}&` : "";
   if (
     !statePayload ||
     !statePayload.nonce ||
@@ -73,18 +78,18 @@ export default async function handler(req, res) {
     !codeVerifier
   ) {
     console.warn("⚠️ Microsoft OAuth state or PKCE verifier mismatch/missing (potential CSRF attempt)");
-    res.redirect(`${authBasePath}?auth_error=state_mismatch`);
+    res.redirect(`${authBasePath}?${inviteTokenParam}auth_error=state_mismatch`);
     return;
   }
 
   if (error) {
     console.warn("⚠️ Microsoft OAuth error:", String(error), String(error_description || ""));
-    res.redirect(`${authBasePath}?auth_error=oauth_denied`);
+    res.redirect(`${authBasePath}?${inviteTokenParam}auth_error=oauth_denied`);
     return;
   }
 
   if (!code) {
-    res.redirect(`${authBasePath}?auth_error=missing_code`);
+    res.redirect(`${authBasePath}?${inviteTokenParam}auth_error=missing_code`);
     return;
   }
 
@@ -92,7 +97,7 @@ export default async function handler(req, res) {
   const clientSecret = process.env.AZURE_CLIENT_SECRET;
   if (!clientId || !clientSecret) {
     console.error("❌ Missing AZURE_CLIENT_ID or AZURE_CLIENT_SECRET in environment");
-    res.redirect(`${authBasePath}?auth_error=server_configuration_error`);
+    res.redirect(`${authBasePath}?${inviteTokenParam}auth_error=server_configuration_error`);
     return;
   }
 
@@ -116,7 +121,7 @@ export default async function handler(req, res) {
       redirect: "manual",
     });
     if (tokenRes.status >= 300 && tokenRes.status < 400) {
-      res.redirect(`${authBasePath}?auth_error=token_exchange_failed`);
+      res.redirect(`${authBasePath}?${inviteTokenParam}auth_error=token_exchange_failed`);
       return;
     }
 
@@ -127,7 +132,7 @@ export default async function handler(req, res) {
         error: tokenData?.error,
         error_description: tokenData?.error_description
       });
-      res.redirect(`${authBasePath}?auth_error=token_exchange_failed`);
+      res.redirect(`${authBasePath}?${inviteTokenParam}auth_error=token_exchange_failed`);
       return;
     }
 
@@ -258,10 +263,11 @@ export default async function handler(req, res) {
         name: displayName,
         provider: "Microsoft",
         inviteTokenHash: String(statePayload.inviteTokenHash),
+        rawInviteToken,
         res,
         clientIp,
       });
-      res.redirect(inviteRes.redirect || "/signup/invite?invite_error=failed");
+      res.redirect(inviteRes.redirect || `/signup/invite?${inviteTokenParam}invite_error=failed`);
       return;
     }
 
@@ -340,7 +346,7 @@ export default async function handler(req, res) {
       error: err?.message || "Microsoft OAuth callback failed",
       role: "OAuthCallback",
     }).catch(() => {});
-    res.redirect(`${authBasePath}?auth_error=oauth_callback_failed`);
+    res.redirect(`${authBasePath}?${inviteTokenParam}auth_error=oauth_callback_failed`);
     return;
   }
 }

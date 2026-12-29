@@ -237,19 +237,23 @@ export async function completeOnboardingInviteOAuthCallback({
   name = "",
   provider = "OAuth",
   inviteTokenHash = "",
+  rawInviteToken = "",
   res = null,
   clientIp = "-",
 }) {
+  const tokenQs = isValidRawInviteToken(rawInviteToken)
+    ? `token=${encodeURIComponent(rawInviteToken)}&`
+    : "";
   const rl = await checkRateLimit("oauth-invite-accept", clientIp || email, 15, 900);
   if (!rl.allowed) {
-    return { ok: false, redirect: "/signup/invite?invite_error=rate_limited" };
+    return { ok: false, redirect: `/signup/invite?${tokenQs}invite_error=rate_limited` };
   }
   const cleanEmail = String(email || "").trim().toLowerCase();
   if (!cleanEmail || !inviteTokenHash || !/^[a-f0-9]{64}$/i.test(String(inviteTokenHash))) {
-    return { ok: false, redirect: "/signup/invite?invite_error=invalid_token" };
+    return { ok: false, redirect: `/signup/invite?${tokenQs}invite_error=invalid_token` };
   }
   const sb = getSupabaseAdmin();
-  if (!sb) return { ok: false, redirect: "/signup/invite?invite_error=unavailable" };
+  if (!sb) return { ok: false, redirect: `/signup/invite?${tokenQs}invite_error=unavailable` };
 
   const { data: invite, error } = await sb
     .from("workspace_onboarding_invites")
@@ -257,7 +261,7 @@ export async function completeOnboardingInviteOAuthCallback({
     .eq("token_hash", String(inviteTokenHash).toLowerCase())
     .maybeSingle();
   if (error || !invite) {
-    return { ok: false, redirect: "/signup/invite?invite_error=not_found" };
+    return { ok: false, redirect: `/signup/invite?${tokenQs}invite_error=not_found` };
   }
   if (invite.status !== "pending") {
     return { ok: false, redirect: `/signup/invite?invite_error=${encodeURIComponent(invite.status)}` };
@@ -272,7 +276,7 @@ export async function completeOnboardingInviteOAuthCallback({
   if (expectedEmail !== cleanEmail) {
     return {
       ok: false,
-      redirect: `/signup/invite?invite_error=email_mismatch&expected=${encodeURIComponent(maskEmailHint_(expectedEmail))}`,
+      redirect: `/signup/invite?${tokenQs}invite_error=email_mismatch&expected=${encodeURIComponent(maskEmailHint_(expectedEmail))}`,
     };
   }
 
@@ -282,13 +286,13 @@ export async function completeOnboardingInviteOAuthCallback({
     .eq("id", invite.client_id)
     .maybeSingle();
   if (!client) {
-    return { ok: false, redirect: "/signup/invite?invite_error=not_found" };
+    return { ok: false, redirect: `/signup/invite?${tokenQs}invite_error=not_found` };
   }
 
   const existingUsers = await getAllUsers(null, getCanonicalAcSheetId(), true).catch(() => []);
   const existing = existingUsers.find((u) => u.email === cleanEmail);
   if (existing && existing.status === "Suspended") {
-    return { ok: false, redirect: "/signup/invite?invite_error=suspended" };
+    return { ok: false, redirect: `/signup/invite?${tokenQs}invite_error=suspended` };
   }
 
   const targetRole = existing?.role || "ClientUser";
@@ -333,12 +337,17 @@ export async function completeOnboardingInviteOAuthCallback({
   }
 
   const isLive = client.metadata?.pulseLive === true && client.metadata?.setupMode !== true;
+  if (invite.scope === "connect_crm") {
+    return {
+      ok: true,
+      redirect: `/pulse/onboarding?client=${encodeURIComponent(client.client_name)}&step=crm`,
+    };
+  }
   if (isLive) {
     return { ok: true, redirect: `/pulse?client=${encodeURIComponent(client.client_name)}` };
   }
-  const step = invite.scope === "connect_crm" ? "crm" : "accounting";
   return {
     ok: true,
-    redirect: `/pulse/onboarding?client=${encodeURIComponent(client.client_name)}&step=${step}`,
+    redirect: `/pulse/onboarding?client=${encodeURIComponent(client.client_name)}&step=accounting`,
   };
 }

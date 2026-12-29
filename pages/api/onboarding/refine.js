@@ -10,6 +10,7 @@ import { invalidatePmaClientCache } from "../../../services/cacheService.js";
 import { invalidateSalariesCache } from "../../../services/salariesService.js";
 import { invalidateClientRelationalFinancialsCache } from "../../../services/relationalFinancialsService.js";
 import { getSupabaseAdmin } from "../../../services/supabaseClient.js";
+import { redisClient } from "../../../services/redisClient.js";
 import { assertTrustedOrigin, sanitizeSpreadsheetTerms } from "../../../utils/helpers.js";
 
 export default async function handler(req, res) {
@@ -122,6 +123,13 @@ export default async function handler(req, res) {
           },
         },
       });
+      await recalculateClientPureRelational({ clientId, clientName: resolvedName, persist: true });
+      invalidateClientRelationalFinancialsCache(resolvedName);
+      await invalidatePmaClientCache(
+        clientRow.client_sheet_id || clientId,
+        masterSheetId,
+        ["performance", "dashboard", "budget", "outgoings", "jobs", "views", "all"]
+      ).catch(() => { });
       nextChecklist.topLineMode = true;
     } else if (section === "categories_and_contractors") {
       const contractors = Array.isArray(payload.contractorCategories)
@@ -175,23 +183,45 @@ export default async function handler(req, res) {
         masterSheetId,
         settings: { crm: { crmDrives: safeDrives } },
       });
+      if (!access.isSandboxTest) {
+        const { error: schedErr } = await sb
+          .from("sync_schedules")
+          .update({ crm_freq: "Daily", updated_at: new Date().toISOString() })
+          .eq("client_id", clientId);
+        if (schedErr) console.warn("[onboarding/refine] enable crm sync_schedules warning:", schedErr.message);
+      }
+      await invalidatePmaClientCache(
+        clientRow.client_sheet_id || clientId,
+        masterSheetId,
+        ["jobs", "views", "all"]
+      ).catch(() => { });
       nextChecklist.crmRefinement = true;
     } else if (section === "dismiss") {
+      const { data: freshCl } = await sb.from("clients").select("metadata").eq("id", clientId).maybeSingle();
+      const latestMeta =
+        freshCl?.metadata && typeof freshCl.metadata === "object" ? freshCl.metadata : prevMeta;
       const { error: disErr } = await sb
         .from("clients")
-        .update({ metadata: { ...prevMeta, tier2Dismissed: Boolean(payload.dismissed) }, updated_at: new Date().toISOString() })
+        .update({ metadata: { ...latestMeta, tier2Dismissed: Boolean(payload.dismissed) }, updated_at: new Date().toISOString() })
         .eq("id", clientId);
       if (disErr) throw new Error(disErr.message);
+      if (redisClient?.isOpen && clientRow.normalized_key) {
+        await redisClient.del(`pulse:setup:${clientRow.normalized_key}`).catch(() => { });
+      }
       return res.status(200).json({ success: true, tier2Dismissed: Boolean(payload.dismissed) });
     } else {
       return res.status(400).json({ success: false, error: "Unknown refinement section." });
     }
 
+    const { data: freshCl } = await sb.from("clients").select("metadata").eq("id", clientId).maybeSingle();
+    const latestMeta =
+      freshCl?.metadata && typeof freshCl.metadata === "object" ? freshCl.metadata : prevMeta;
+
     const { error: metaErr } = await sb
       .from("clients")
       .update({
         metadata: {
-          ...prevMeta,
+          ...latestMeta,
           ...(section === "crm_refinement" ? { crmDrives: payload.crmDrives === "PipeAndConf" ? "PipeAndConf" : "Pipeline" } : {}),
           tier2Checklist: nextChecklist,
         },
@@ -201,6 +231,9 @@ export default async function handler(req, res) {
     if (metaErr) throw new Error(metaErr.message);
 
     invalidateTenantKeyInfoCache(resolvedName, clientId);
+    if (redisClient?.isOpen && clientRow.normalized_key) {
+      await redisClient.del(`pulse:setup:${clientRow.normalized_key}`).catch(() => { });
+    }
     return res.status(200).json({ success: true, tier2Checklist: nextChecklist });
   } catch (err) {
     return res.status(500).json({

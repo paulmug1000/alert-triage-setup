@@ -54,7 +54,7 @@ export default async function handler(req, res) {
     nonce,
     ...(returnTo ? { returnTo } : {}),
     ...(intent && !isMobile ? { intent } : {}),
-    ...(inviteTokenHash && !isMobile ? { inviteTokenHash } : {}),
+    ...(inviteTokenHash && !isMobile ? { inviteTokenHash, inviteRawToken: rawInviteToken } : {}),
     ...(isMobile && mc ? { mobile: true, mc, ...(isDirect ? { direct: true } : {}) } : {}),
   });
 

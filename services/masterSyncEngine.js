@@ -1630,6 +1630,7 @@ export async function dispatchDueNativeMasterSyncs({
     for (const c of clientRows || []) {
       const st = String(c?.metadata?.statusOverride || c?.status || "live").trim().toLowerCase();
       if (st !== "live") continue;
+      if (c?.metadata?.isSandboxTest === true) continue;
       const cNameLower = String(c.client_name || "").trim().toLowerCase();
       if (isClientRecordInSetupMode(c, setupStateByClient.get(cNameLower))) continue;
       supabaseClients.add(c.client_name);

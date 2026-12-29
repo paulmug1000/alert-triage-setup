@@ -1471,6 +1471,7 @@ export async function readAutoUpdatesClientRows_(sheets, automationCommanderShee
         for (const c of dbClients) {
           const st = String(c?.metadata?.statusOverride || c?.status || "live").trim().toLowerCase();
           if (st === "inactive" || st === "archived" || st === "suspended") continue;
+          if (c?.metadata?.isSandboxTest === true) continue;
 
           const clientName = String(c.client_name || "").trim();
           const normKey = String(

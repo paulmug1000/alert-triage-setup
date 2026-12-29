@@ -15,7 +15,7 @@ import { createInitialRetainerJobs, createInitialProjectJobs } from "./initialIn
 import { recalculateClientPureRelational } from "./calcEngine/pureRelationalCalcEngine.js";
 import { invalidateAllClientsRedisKeys, invalidatePmaClientCache } from "./cacheService.js";
 import { invalidatePortalLiveGateCache } from "./setupService.js";
-import { patchTenantConnectorConfig } from "./stage6SchemaStatus.js";
+import { loadTenantConnectorConfig, patchTenantConnectorConfig } from "./stage6SchemaStatus.js";
 import { invalidateClientRelationalMasterCache } from "./relationalMasterService.js";
 import { clearAllClientsMemoryCache } from "./workspaces.js";
 import { clearSsrClientsMemoryCache } from "./ssrSession.js";
@@ -346,7 +346,7 @@ export async function applySandboxAccountingFixtures({
   // 1. Update KeyInfo settings + contractor categories + CoA
   const derived = computeDerivedKeyInfoFields({
     fy_start_date: fx.fyStartFormatted,
-    vat_quarters: "Mar/Jun/Sep/Dec",
+    vat_quarters: fx.vatQuarters,
     revenue_or_income_mode: "Revenue",
     direct_costs_mode: "Contractors",
   });
@@ -364,6 +364,12 @@ export async function applySandboxAccountingFixtures({
       ? fx.coaLabels.filter((l) => /direct delivery|external partners/i.test(l))
       : fx.coaLabels.filter((l) => /hosting/i.test(l) && /^320/.test(l));
 
+  const existingTki = await loadTenantKeyInfo(clientId, { supabase: sb, includeConnectorState: false }).catch(() => null);
+  const existingAutoCfg =
+    existingTki?.automation_config && typeof existingTki.automation_config === "object"
+      ? existingTki.automation_config
+      : {};
+
   await upsertTenantKeyInfo(
     { clientId, clientName, normalizedKey: clientRow.normalized_key },
     {
@@ -371,7 +377,8 @@ export async function applySandboxAccountingFixtures({
       accounting_tool: clientRow.metadata?.accountingTool || "Xero",
       primary_currency: "GBP",
       currency_symbol: "£",
-      vat_quarters: "Mar/Jun/Sep/Dec",
+      vat_quarters: fx.vatQuarters,
+      vat_payment_months: derived.vat_payment_months || "Feb, May, Aug, Nov, Feb",
       vat_payment_scheme: "Accrual",
       vat_rate: 0.2,
       paye_cycle: "Monthly",
@@ -391,6 +398,10 @@ export async function applySandboxAccountingFixtures({
         nonOperatingIncome: [],
         nonOperatingExpenses: [],
         ignore: [],
+      },
+      automation_config: {
+        ...existingAutoCfg,
+        frequencies: { invoices: "", crm: "", expenses: "" },
       },
       start_month_pattern: {
         fyStartPatternA: derived.e2 ?? null,
@@ -630,21 +641,43 @@ export async function seedSandboxCrmDeals({ clientRow, crmTool = "HubSpot", boar
     const startDt = new Date(baseMonth.getFullYear(), baseMonth.getMonth() + d.offsetM, 1);
     const endDt = d.endOffsetM !== null ? new Date(baseMonth.getFullYear(), baseMonth.getMonth() + d.endOffsetM, 28) : null;
     const extId = `SBX-DEAL-${100 + idx}`;
+    const startYmd = formatYmd_(startDt);
+    const endYmd = endDt ? formatYmd_(endDt) : "";
+    const leadSource = idx % 2 === 0 ? "Referral" : "Inbound website";
+    const dateAddedYmd = formatYmd_(now);
     const rawValues = [
       d.client,
       d.job,
       extId,
       String(d.rev),
       "0",
-      formatYmd_(startDt),
-      endDt ? formatYmd_(endDt) : "",
+      startYmd,
+      endYmd,
       String(d.prob),
       d.stage,
-      idx % 2 === 0 ? "Referral" : "Inbound website",
+      leadSource,
+    ];
+    const crmListRow = [
+      d.client,
+      d.job,
+      extId,
+      d.rev,
+      0,
+      startYmd,
+      endYmd,
+      d.prob / 100,
+      d.stage,
+      "Project",
+      leadSource,
+      dateAddedYmd,
+      "",
+      "Yes",
+      "",
     ];
     return {
       client_id: clientId,
       client_name: clientName,
+      sheet_row_num: idx + 2,
       source_record_key: extId,
       external_id: extId,
       company_name: d.client,
@@ -652,14 +685,15 @@ export async function seedSandboxCrmDeals({ clientRow, crmTool = "HubSpot", boar
       project_code: extId,
       revenue: d.rev,
       direct_costs: 0,
-      start_date: formatYmd_(startDt),
-      end_date: endDt ? formatYmd_(endDt) : null,
+      start_date: startYmd,
+      end_date: endDt ? endYmd : null,
       likelihood: String(d.prob),
       status: d.stage,
-      lead_source: idx % 2 === 0 ? "Referral" : "Inbound website",
-      date_added: formatYmd_(now),
+      lead_source: leadSource,
+      date_added: dateAddedYmd,
       sort_order: idx + 1,
       raw_row: rawValues,
+      crm_list_row: crmListRow,
       raw_payload: Object.fromEntries(rawHeaders.map((h, i) => [h, rawValues[i]])),
     };
   });
@@ -667,9 +701,43 @@ export async function seedSandboxCrmDeals({ clientRow, crmTool = "HubSpot", boar
   const { error: insErr } = await sb.from("crm_deals_raw").insert(rows);
   if (insErr) throw new Error(`Failed seeding sandbox CRM deals: ${insErr.message}`);
 
+  const existingConnCfg = await loadTenantConnectorConfig({ clientId, clientName }, { supabase: sb }).catch(() => null);
+  const existingCrmListCfg =
+    existingConnCfg?.crm_list_config && typeof existingConnCfg.crm_list_config === "object"
+      ? existingConnCfg.crm_list_config
+      : { rowCount: 3, headerRows: [[], new Array(140).fill(""), new Array(140).fill("")], extraCells: [] };
+  const nextHeaderRows = Array.isArray(existingCrmListCfg.headerRows)
+    ? existingCrmListCfg.headerRows.map((r) => (Array.isArray(r) ? [...r] : []))
+    : [[], [], []];
+  while (nextHeaderRows.length < 3) nextHeaderRows.push([]);
+  while (nextHeaderRows[1].length < 140) nextHeaderRows[1].push("");
+  nextHeaderRows[1][0] = "Other";
+  nextHeaderRows[1][3] = "Actual";
+  nextHeaderRows[1][5] = "Actual";
+  nextHeaderRows[1][6] = "Actual";
+  nextHeaderRows[1][7] = "Divide by 100";
+  nextHeaderRows[1][9] = "All project";
+  nextHeaderRows[1][10] = "Actual";
+  nextHeaderRows[1][12] = "Actual";
+  const mappedHeaders13 = [
+    "Client", "Deal name", "Deal ID", "Amount", "Direct costs",
+    "Start date", "End date", "Probability", "Deal stage", "",
+    "Lead source", "", "",
+  ];
+  mappedHeaders13.forEach((h, i) => {
+    nextHeaderRows[1][27 + i] = h;
+  });
+
   await patchTenantConnectorConfig(
     { clientId, clientName },
-    { crm_raw_headers: rawHeaders },
+    {
+      crm_raw_headers: rawHeaders,
+      crm_list_config: {
+        ...existingCrmListCfg,
+        rowCount: Math.max(3, Number(existingCrmListCfg.rowCount) || 3),
+        headerRows: nextHeaderRows,
+      },
+    },
     { supabase: sb, clientName }
   );
 
@@ -679,6 +747,21 @@ export async function seedSandboxCrmDeals({ clientRow, crmTool = "HubSpot", boar
     {
       crm_tool: crmTool,
       crm_drives: "Pipeline",
+      crm_field_mappings: {
+        client: { crmField: "Client", formatRule: "Other" },
+        job: { crmField: "Deal name", formatRule: "" },
+        projectCode: { crmField: "Deal ID", formatRule: "" },
+        revenue: { crmField: "Amount", formatRule: "Actual" },
+        directCosts: { crmField: "Direct costs", formatRule: "" },
+        startDate: { crmField: "Start date", formatRule: "Actual" },
+        endDate: { crmField: "End date", formatRule: "Actual" },
+        likelihood: { crmField: "Probability", formatRule: "Divide by 100" },
+        status: { crmField: "Deal stage", formatRule: "" },
+        projectRetainer: { crmField: "", formatRule: "All project" },
+        leadSource: { crmField: "Lead source", formatRule: "Actual" },
+        dateAddedToPipeline: { crmField: "", formatRule: "" },
+        productLine: { crmField: "", formatRule: "Actual" },
+      },
       updated_at: new Date().toISOString(),
     },
     { supabase: sb }
@@ -815,7 +898,7 @@ export async function resetAndDeleteSelfServeTestWorkspace({ clientId, removeTes
       (c) => String(c || "").trim().toLowerCase() !== String(clientRow.client_name || "").trim().toLowerCase()
     );
     const isSyntheticSandbox = email.endsWith("@sandbox.pulsedashboard.local");
-    if (removeTestOwnerIfEmpty && remaining.length === 0 && (isSyntheticSandbox || clientRow.metadata?.isSandboxTest === true)) {
+    if (removeTestOwnerIfEmpty && remaining.length === 0 && isSyntheticSandbox) {
       const { error: delUserErr } = await sb.from("users").delete().eq("email", email);
       if (delUserErr) console.warn("[sandboxReset] delete user warning:", delUserErr.message);
     } else {

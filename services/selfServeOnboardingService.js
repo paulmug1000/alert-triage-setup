@@ -13,7 +13,12 @@
  */
 
 import { getSupabaseAdmin, isSupabaseConfigured } from "./supabaseClient.js";
-import { provisionNewClientSystem, updateClientSetupOverviewRow, invalidatePortalLiveGateCache } from "./setupService.js";
+import {
+  provisionNewClientSystem,
+  updateClientSetupOverviewRow,
+  invalidatePortalLiveGateCache,
+  normalizeIntegrationToolKey,
+} from "./setupService.js";
 import { upsertWorkspaceMembership, isMissingOnboardingSchemaError_ } from "./workspaceMembershipService.js";
 import {
   suggestAccountingSettings,
@@ -26,6 +31,7 @@ import { saveClientSettings } from "./clientSettingsService.js";
 import { pullYear0PL } from "./year0SetupService.js";
 import {
   importAndAnalyseInitialInvoices,
+  computeRemainingInvoices,
   createInitialRetainerJobs,
   createInitialProjectJobs,
 } from "./initialInvoicesService.js";
@@ -33,9 +39,19 @@ import { pullAndBuildStarterPlData, pushStarterPlSetup } from "./starterPlServic
 import { pullBudgetSetupData, saveBudgetSetupData } from "./budgetSetupService.js";
 import { suggestCrmMappings, applyCrmMappings } from "./crmSuggestionsService.js";
 import { recalculateClientPureRelational } from "./calcEngine/pureRelationalCalcEngine.js";
+import { invalidateClientRelationalFinancialsCache } from "./relationalFinancialsService.js";
 import { loadTenantKeyInfo, invalidateTenantKeyInfoCache } from "./tenantKeyInfoService.js";
-import { getIntegrationTokens, getIntegrationStatus } from "./vaultService.js";
-import { refreshNativeChartOfAccountsDirect } from "./nativeAccountingPullService.js";
+import { getIntegrationStatus } from "./vaultService.js";
+import {
+  refreshNativeChartOfAccountsDirect,
+  pullNativeAccountingInvoices,
+  pullNativeAccountingDirectCosts,
+} from "./nativeAccountingPullService.js";
+import {
+  listCrmSourcesForClient,
+  isCrmPickerTool,
+  hasLinkedCrmSourceConfig,
+} from "./crmSourcePickerService.js";
 import { resolveSupabaseSheetContext } from "./masterEngineService.js";
 import { pullNativeCrmDeals } from "./nativeCrmPullService.js";
 import { runNativeCrmSequenceDirect } from "./nativeCrmAutomatorService.js";
@@ -207,6 +223,23 @@ export async function createSelfServeWorkspace({
     membershipRole: "owner",
     invitedBy: cleanEmail,
   });
+
+  if (effectiveSandbox) {
+    const { error: schedErr } = await sb
+      .from("sync_schedules")
+      .update({
+        automation_enabled: false,
+        inv_freq: "",
+        crm_freq: "",
+        exp_freq: "",
+        updated_at: new Date().toISOString(),
+      })
+      .eq("client_id", clientId);
+    if (schedErr) console.warn("[selfServeOnboarding] sandbox sync_schedules warning:", schedErr.message);
+  }
+
+  await recalculateClientPureRelational({ clientId, clientName: cleanName, persist: true });
+  invalidateClientRelationalFinancialsCache(cleanName);
 
   invalidatePortalLiveGateCache(cleanName);
   await invalidateAllClientsRedisKeys().catch(() => { });
@@ -486,16 +519,15 @@ export async function runSelfServeAccountingSetup({
     const assignedNos = new Set();
     for (const r of retainersToCreate) {
       for (const mInv of r?.matchedInvoices || []) {
-        const ref = String(mInv?.formattedInvoiceNo || mInv?.invoiceNo || "").trim().toLowerCase();
-        if (ref) assignedNos.add(ref);
+        for (const candidate of [mInv?.invoiceNoKey, mInv?.formattedInvoiceNo, mInv?.invoiceNo, mInv?.rawInvoiceNo]) {
+          const ref = String(candidate || "").trim().toLowerCase();
+          if (ref) assignedNos.add(ref);
+        }
       }
     }
-    const cutoff3mIso = String(invAnalysis?.cutoff3mIso || "");
-    const projectInvs = (Array.isArray(invAnalysis?.invoices) ? invAnalysis.invoices : []).filter((inv) => {
-      if (!inv || inv.alreadyOnConfirmed) return false;
-      const ref = String(inv.invoiceNo || inv.rawInvoiceNo || "").trim().toLowerCase();
-      if (!ref || assignedNos.has(ref)) return false;
-      return !cutoff3mIso || String(inv.sendDateIso || "") >= cutoff3mIso;
+    const projectInvs = computeRemainingInvoices(invAnalysis?.invoices || [], {
+      assignedRetainerInvoiceNos: assignedNos,
+      cutoff3m: invAnalysis?.cutoff3mIso,
     });
 
     const retCreated = await createInitialRetainerJobs({
@@ -509,8 +541,11 @@ export async function runSelfServeAccountingSetup({
       invoices: projectInvs,
     });
     checkpoints.historical_pl_and_invoices = true;
-    summary.retainersCount = retCreated?.createdCount || 0;
-    summary.recentProjectsCount = projCreated?.createdCount || 0;
+    summary.retainersCount =
+      (retCreated?.createdCount || 0) +
+      (Array.isArray(invAnalysis?.existingRetainers) ? invAnalysis.existingRetainers.length : 0);
+    summary.recentProjectsCount =
+      (projCreated?.createdCount || 0) + (Number(invAnalysis?.existingProjectJobsCount) || 0);
 
     await recordStage("Analysing team costs, contractors, and creating your budget");
     const starterData = await pullAndBuildStarterPlData({ clientName, masterSheetId });
@@ -530,6 +565,10 @@ export async function runSelfServeAccountingSetup({
       dividends: starterData?.dividends || {},
     });
 
+    // Populate Dashboard & Performance financial statements before seeding FY1 budget rows
+    await recalculateClientPureRelational({ clientId, clientName, persist: true });
+    invalidateClientRelationalFinancialsCache(clientName);
+
     const budgetSeed = await pullBudgetSetupData({ clientName, masterSheetId });
     await saveBudgetSetupData({
       clientName,
@@ -546,6 +585,16 @@ export async function runSelfServeAccountingSetup({
     });
 
     await recalculateClientPureRelational({ clientId, clientName, persist: true });
+    invalidateClientRelationalFinancialsCache(clientName);
+
+    // Best-effort Day-1 native accounting catalog pulls so Portal Invoices & Contractors show line details immediately
+    const liveCtx = await resolveSupabaseSheetContext({ clientId, clientName, spreadsheetId: masterSheetId }).catch(() => null);
+    if (liveCtx) {
+      await Promise.allSettled([
+        pullNativeAccountingInvoices(liveCtx),
+        pullNativeAccountingDirectCosts(liveCtx),
+      ]);
+    }
     checkpoints.team_contractors_and_budget = true;
     summary.detectedEmployeesCount = defaultedEmployees.length;
     summary.directorExcludedFromCos = true;
@@ -578,54 +627,31 @@ export async function listCrmContainersForSelfServe({ clientRow, tool }) {
   }
   const clientName = clientRow.client_name;
   const masterSheetId = clientRow.master_sheet_id || "";
-  if (cleanTool.includes("monday")) {
-    const rec = await getIntegrationTokens({ clientKey: clientName, masterSheetId, tool: "monday" });
-    if (!rec?.tokens?.accessToken) throw new Error("Monday.com is not connected yet.");
-    const res = await fetch("https://api.monday.com/v2", {
-      method: "POST",
-      headers: {
-        Authorization: rec.tokens.accessToken,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({ query: "query { boards(limit: 50) { id name } }" }),
-      redirect: "manual",
-    });
-    const json = await res.json();
-    const boards = Array.isArray(json?.data?.boards) ? json.data.boards : [];
-    return {
-      tool: "monday",
-      items: boards.map((b) => ({ id: String(b.id), name: String(b.name || b.id) })),
-    };
+  const normTool = normalizeIntegrationToolKey(cleanTool);
+  if (!isCrmPickerTool(normTool)) {
+    return { tool: normTool || cleanTool, items: [] };
   }
-  if (cleanTool.includes("clickup")) {
-    const rec = await getIntegrationTokens({ clientKey: clientName, masterSheetId, tool: "clickup" });
-    if (!rec?.tokens?.accessToken) throw new Error("ClickUp is not connected yet.");
-    const teamsRes = await fetch("https://api.clickup.com/api/v2/team", {
-      headers: { Authorization: rec.tokens.accessToken },
-      redirect: "manual",
-    });
-    const teamsJson = await teamsRes.json();
-    const items = [];
-    for (const team of (teamsJson?.teams || []).slice(0, 3)) {
-      const spRes = await fetch(`https://api.clickup.com/api/v2/team/${encodeURIComponent(team.id)}/space?archived=false`, {
-        headers: { Authorization: rec.tokens.accessToken },
-        redirect: "manual",
-      });
-      const spJson = await spRes.json();
-      for (const space of (spJson?.spaces || []).slice(0, 6)) {
-        const vwRes = await fetch(`https://api.clickup.com/api/v2/space/${encodeURIComponent(space.id)}/view`, {
-          headers: { Authorization: rec.tokens.accessToken },
-          redirect: "manual",
-        });
-        const vwJson = await vwRes.json();
-        for (const v of vwJson?.views || []) {
-          items.push({ id: String(v.id), name: `${space.name} — ${v.name}` });
-        }
-      }
-    }
-    return { tool: "clickup", items };
+  const res = await listCrmSourcesForClient({
+    clientId: clientRow.id,
+    clientName,
+    masterSheetId,
+    tool: normTool,
+  });
+  if (!res.ok) {
+    throw new Error(
+      safeUserError_(
+        new Error(res.error || "Could not load CRM options."),
+        "Could not load available boards or lists from your CRM."
+      )
+    );
   }
-  return { tool: cleanTool, items: [] };
+  return {
+    tool: normTool,
+    items: (Array.isArray(res.items) ? res.items : []).map((it) => ({
+      id: String(it.id),
+      name: String(it.name || it.id),
+    })),
+  };
 }
 
 export async function inspectSelfServeCrm({ clientRow }) {
@@ -635,9 +661,27 @@ export async function inspectSelfServeCrm({ clientRow }) {
   const isSandbox = clientRow.metadata?.isSandboxTest === true;
 
   if (!isSandbox) {
-    const ctx = await resolveSupabaseSheetContext({ clientName }).catch(() => null);
+    const ctx = await resolveSupabaseSheetContext({ clientId: clientRow.id, clientName }).catch(() => null);
     if (ctx) {
-      await pullNativeCrmDeals(ctx, { forceOverwrite: true }).catch(() => null);
+      let pullRes;
+      try {
+        pullRes = await pullNativeCrmDeals(ctx, { forceOverwrite: true });
+      } catch (pullErr) {
+        throw new Error(
+          safeUserError_(
+            pullErr,
+            "Could not read deals from your CRM. Please check your connection and try again."
+          )
+        );
+      }
+      if (pullRes && pullRes.success === false && !pullRes.skipped) {
+        throw new Error(
+          safeUserError_(
+            new Error(pullRes.lastError || ""),
+            "Could not read deals from your CRM. Please check your connection and try again."
+          )
+        );
+      }
     }
   }
 
@@ -701,7 +745,29 @@ export async function applySelfServeCrm({
       console.warn("[selfServeOnboarding] CRM sequence warning:", seqErr?.message || seqErr);
     }
   }
+  const isAlreadyLive = clientRow.metadata?.pulseLive === true;
+  if (!isSandbox && isAlreadyLive) {
+    const existingTki = await loadTenantKeyInfo(clientId, { supabase: sb, includeConnectorState: false }).catch(() => null);
+    const prevAuto = existingTki?.automation_config && typeof existingTki.automation_config === "object" ? existingTki.automation_config : {};
+    const prevFreqs = prevAuto.frequencies && typeof prevAuto.frequencies === "object" ? prevAuto.frequencies : {};
+    const nowIso = new Date().toISOString();
+    const { error: tkiFreqErr } = await sb
+      .from("tenant_key_info")
+      .update({
+        automation_config: { ...prevAuto, frequencies: { ...prevFreqs, crm: "Daily" } },
+        updated_at: nowIso,
+      })
+      .eq("client_id", clientId);
+    if (tkiFreqErr) console.warn("[selfServeOnboarding] enable CRM tki frequency warning:", tkiFreqErr.message);
+    const { error: schedCrmErr } = await sb
+      .from("sync_schedules")
+      .update({ crm_freq: "Daily", updated_at: nowIso })
+      .eq("client_id", clientId);
+    if (schedCrmErr) console.warn("[selfServeOnboarding] enable CRM sync_schedules warning:", schedCrmErr.message);
+  }
+
   await recalculateClientPureRelational({ clientId, clientName, persist: true }).catch(() => null);
+  invalidateClientRelationalFinancialsCache(clientName);
 
   const nextMeta = {
     ...(clientRow.metadata || {}),
@@ -720,8 +786,10 @@ export async function finalizeSelfServeGoLive({ clientRow, userEmail = "SelfServ
   const clientId = clientRow.id;
   const clientName = clientRow.client_name;
   const nowIso = new Date().toISOString();
+  const isSandboxTest = clientRow.metadata?.isSandboxTest === true;
 
   await recalculateClientPureRelational({ clientId, clientName, persist: true });
+  invalidateClientRelationalFinancialsCache(clientName);
 
   const nextMeta = {
     ...(clientRow.metadata || {}),
@@ -730,6 +798,7 @@ export async function finalizeSelfServeGoLive({ clientRow, userEmail = "SelfServ
     tier1CompletedAt: nowIso,
     goLiveBy: userEmail,
   };
+  const hasCrm = Boolean(nextMeta.crmTool && nextMeta.crmTool !== "None" && nextMeta.crmDrives !== "NA");
   const { error: clientErr } = await sb
     .from("clients")
     .update({ metadata: nextMeta, updated_at: nowIso })
@@ -743,9 +812,30 @@ export async function finalizeSelfServeGoLive({ clientRow, userEmail = "SelfServ
     completedAt: nowIso,
   }).catch(() => { });
 
+  const existingTki = await loadTenantKeyInfo(clientId, { supabase: sb, includeConnectorState: false }).catch(() => null);
+  const prevAuto = existingTki?.automation_config && typeof existingTki.automation_config === "object" ? existingTki.automation_config : {};
+  const nextFreqs = isSandboxTest
+    ? { invoices: "", crm: "", expenses: "" }
+    : { invoices: "Daily", crm: hasCrm ? "Daily" : "", expenses: "Daily" };
+
+  const { error: tkiErr } = await sb
+    .from("tenant_key_info")
+    .update({
+      automation_config: { ...prevAuto, frequencies: nextFreqs },
+      updated_at: nowIso,
+    })
+    .eq("client_id", clientId);
+  if (tkiErr) console.warn("[selfServeOnboarding] update tki frequencies warning:", tkiErr.message);
+
   const { error: schedErr } = await sb
     .from("sync_schedules")
-    .update({ automation_enabled: true, updated_at: nowIso })
+    .update({
+      automation_enabled: !isSandboxTest,
+      inv_freq: nextFreqs.invoices,
+      crm_freq: nextFreqs.crm,
+      exp_freq: nextFreqs.expenses,
+      updated_at: nowIso,
+    })
     .eq("client_id", clientId);
   if (schedErr) console.warn("[selfServeOnboarding] enable sync_schedules warning:", schedErr.message);
 
@@ -789,20 +879,34 @@ export async function getSanitizedOnboardingState(clientRow, membershipRole = "o
   const clientName = clientRow.client_name;
   const masterSheetId = clientRow.master_sheet_id || `sb-master-${clientRow.normalized_key}`;
 
-  const [runsByPhase, accStatusRaw, crmStatusRaw, tki] = await Promise.all([
+  const [runsByPhase, tki] = await Promise.all([
     getLatestIngestionRuns(clientId),
-    meta.accountingTool && meta.accountingTool !== "None" && !meta.isSandboxTest
-      ? getIntegrationStatus({ clientKey: clientName, masterSheetId, tool: String(meta.accountingTool).toLowerCase() }).catch(() => ({ connected: false }))
-      : Promise.resolve({ connected: Boolean(meta.accountingBackfillCompletedAt || meta.sandboxAccountingPreset) }),
-    meta.crmTool && meta.crmTool !== "None" && !meta.isSandboxTest
-      ? getIntegrationStatus({ clientKey: clientName, masterSheetId, tool: String(meta.crmTool).toLowerCase().includes("sheet") ? "googlesheet" : String(meta.crmTool).toLowerCase() }).catch(() => ({ connected: false }))
-      : Promise.resolve({ connected: Boolean(meta.sandboxCrmConnected || meta.crmSetupCompletedAt) }),
     loadTenantKeyInfo(clientId, { includeConnectorState: false }).catch(() => null),
+  ]);
+  const accToolName = meta.accountingTool || tki?.accounting_tool || "None";
+  const crmToolName = meta.crmTool || tki?.crm_tool || "None";
+  const accKey = accToolName !== "None" ? normalizeIntegrationToolKey(accToolName) : "";
+  const crmKey = crmToolName !== "None" ? normalizeIntegrationToolKey(crmToolName) : "";
+  const [accStatusRaw, crmStatusRaw] = await Promise.all([
+    accKey && !meta.isSandboxTest
+      ? getIntegrationStatus({ clientKey: clientName, masterSheetId, tool: accKey }).catch(() => ({ connected: false }))
+      : Promise.resolve({ connected: Boolean(meta.accountingBackfillCompletedAt || meta.sandboxAccountingPreset) }),
+    crmKey && !meta.isSandboxTest
+      ? getIntegrationStatus({ clientKey: clientName, masterSheetId, tool: crmKey }).catch(() => ({ connected: false }))
+      : Promise.resolve({ connected: Boolean(meta.sandboxCrmConnected || meta.crmSetupCompletedAt) }),
   ]);
   /** @type {Record<string, any>} */
   const accStatus = accStatusRaw && typeof accStatusRaw === "object" ? accStatusRaw : {};
   /** @type {Record<string, any>} */
   const crmStatus = crmStatusRaw && typeof crmStatusRaw === "object" ? crmStatusRaw : {};
+  const crmHasLinkedSource =
+    !crmKey || meta.isSandboxTest || !isCrmPickerTool(crmKey)
+      ? true
+      : hasLinkedCrmSourceConfig({
+          toolKey: crmKey,
+          crmConn: tki?.crm_connection_config || {},
+          metadata: crmStatus?.metadata || {},
+        });
 
   const sb = getSupabaseAdmin();
   let pendingInvites = [];
@@ -826,13 +930,13 @@ export async function getSanitizedOnboardingState(clientRow, membershipRole = "o
     isSandboxTest: meta.isSandboxTest === true,
     setupMode: meta.setupMode === true,
     pulseLive: meta.pulseLive === true || meta.setupMode !== true,
-    accountingTool: meta.accountingTool || "None",
-    crmTool: meta.crmTool || "None",
+    accountingTool: accToolName,
+    crmTool: crmToolName,
     crmDrives: meta.crmDrives || "Pipeline",
     accountingConnected: Boolean(accStatus?.connected || meta.sandboxAccountingPreset),
     accountingTenantSelectionRequired: accStatus?.status === "tenant_selection_required",
     availableTenants: Array.isArray(accStatus?.availableTenants) ? accStatus.availableTenants : [],
-    crmConnected: Boolean(crmStatus?.connected || meta.sandboxCrmConnected),
+    crmConnected: Boolean((crmStatus?.connected && crmHasLinkedSource) || meta.sandboxCrmConnected),
     tier1CompletedAt: meta.tier1CompletedAt || null,
     tier2Checklist: meta.tier2Checklist || {
       topLineMode: false,

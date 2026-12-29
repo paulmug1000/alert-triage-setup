@@ -1199,6 +1199,8 @@ export default function PortalPage({
 
   // Fetch cashflow data when switching to a cash or scenarios view
   useEffect(() => {
+    const payloadAllowsCash = Boolean(payload && (payload.clientInfo?.hasCash ?? payload.hasCash) !== false);
+    if (!payloadAllowsCash) return;
     if (["cash", "cashBreakdown", "scenarios"].includes(activeView) && selectedClient?.clientId) {
       if (!clientStorageHydrated && readPendingStoredPortalClient(user, router.query, selectedClient.clientId)) {
         return;
@@ -1207,7 +1209,7 @@ export default function PortalPage({
         fetchCashflow(selectedClient, false);
       }
     }
-  }, [activeView, selectedClient, clientStorageHydrated, user, router.query, cashflowData, loadingCashflow, cashError, fetchCashflow]);
+  }, [activeView, payload, selectedClient, clientStorageHydrated, user, router.query, cashflowData, loadingCashflow, cashError, fetchCashflow]);
 
   const fetchKeyData = useCallback(async (client, bypassCache = false, isSilent = false, options = {}) => {
     if (!client || !client.clientId) return;
@@ -4335,7 +4337,7 @@ export default function PortalPage({
                     if (activeClient) {
                       fetchPerformance(activeClient, true);
                       fetchKeyData(activeClient, true);
-                      fetchCashflow(activeClient, true);
+                      if (hasCash) fetchCashflow(activeClient, true);
                       refreshLoadedSiblingDatasets(activeClient, new Set(["performance", "keyData", "cashflow"]));
                     }
                   }}

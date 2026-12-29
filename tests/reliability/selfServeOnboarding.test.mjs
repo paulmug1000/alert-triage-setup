@@ -15,6 +15,7 @@ import { applyTier1DeliveryDefaultsToEmployees } from "../../services/selfServeO
 import {
   buildSandboxAccountingFixtures,
   assertWorkspaceIsSandboxTest,
+  resetAndDeleteSelfServeTestWorkspace,
 } from "../../services/onboardingSandboxSimulatorService.js";
 import { assertPortalCashOrTaxesAllowed } from "../../services/setupService.js";
 import {
@@ -45,6 +46,7 @@ import portalClientsHandler from "../../pages/api/portal/clients.js";
 import portalPayloadHandler from "../../pages/api/portal/payload.js";
 import portalCashHandler from "../../pages/api/portal/cash.js";
 import portalTaxesHandler from "../../pages/api/portal/taxes.js";
+import logoutHandler from "../../pages/api/auth/logout.js";
 
 test.after(async () => {
   try {
@@ -476,7 +478,10 @@ test("E2E Dry Run 1: full happy-path founder lifecycle through real API routes (
   assert.equal(goLiveCall.res.body.live, true);
 
   const { data: schedLive } = await supabase.from("sync_schedules").select("*").eq("client_id", clientId).maybeSingle();
-  assert.equal(schedLive.automation_enabled, true);
+  assert.equal(schedLive.automation_enabled, false, "Sandbox test workspaces must never be enabled for live OAuth cron syncs");
+  assert.equal(schedLive.inv_freq, "");
+  assert.equal(schedLive.crm_freq, "");
+  assert.equal(schedLive.exp_freq, "");
 
   const clientsPostLive = createMockReqRes({
     method: "GET",
@@ -750,4 +755,234 @@ test("E2E Dry Run 2: collision 409, blockers, vague CoA fallback, delegated invi
     .eq("client_id", clientId)
     .eq("tab_type", "pipeline");
   assert.equal(pipeJobsAfterSkip.length, 0);
+});
+
+test("Self-serve second-sweep regressions: real user preservation, canonical VAT, sandbox cron isolation, invite redirects, logout & accounting double-submit guard", async () => {
+  const { supabase } = resetOfflineHarness({
+    strictSchema: true,
+    seed: {
+      users: [
+        {
+          id: "u-admin-s2",
+          email: ADMIN_SESSION.email,
+          name: ADMIN_SESSION.name,
+          role: "Admin",
+          status: "Active",
+          assigned_clients: ["*"],
+          daily_alerts_email: "No",
+        },
+        {
+          id: "u-real-alice",
+          email: "alice@realagency.co.uk",
+          name: "Alice Founder",
+          role: "ClientUser",
+          status: "Active",
+          assigned_clients: [],
+          daily_alerts_email: "No",
+        },
+      ],
+    },
+  });
+  await invalidateUsersCache();
+  clearAllClientsMemoryCache();
+  clearSsrClientsMemoryCache();
+  invalidatePortalLiveGateCache();
+  invalidateTenantKeyInfoCache();
+  invalidateClientRelationalMasterCache();
+  invalidateClientRelationalFinancialsCache();
+
+  // S2-6: Logout clears both pma_session and pulse_signup_ticket cookies
+  {
+    const logoutCall = createMockReqRes({
+      method: "POST",
+      sessionUser: ADMIN_SESSION,
+    });
+    await logoutHandler(logoutCall.req, logoutCall.res);
+    assert.equal(logoutCall.res.statusCode, 200);
+    const setCookies = logoutCall.res.getHeader("set-cookie");
+    const cookieList = Array.isArray(setCookies) ? setCookies : [String(setCookies || "")];
+    assert.ok(cookieList.some((c) => c.startsWith("pma_session=") && c.includes("Max-Age=0")), "logout must expire pma_session");
+    assert.ok(cookieList.some((c) => c.startsWith(`${SIGNUP_TICKET_COOKIE}=`) && c.includes("Max-Age=0")), "logout must expire pulse_signup_ticket");
+  }
+
+  // Real user creates a sandbox workspace (via Admin-assigned test setup)
+  const wsCall = createMockReqRes({
+    method: "POST",
+    body: { companyName: "Second Sweep Sandbox Ltd", isSandboxTest: true },
+    sessionUser: ADMIN_SESSION,
+  });
+  await createWorkspaceHandler(wsCall.req, wsCall.res);
+  assert.equal(wsCall.res.statusCode, 200);
+  const { clientId, clientName } = wsCall.res.body;
+
+  // S2-9: Clean UK agency fixture writes canonical vat_quarters & vat_payment_months
+  const accCall = createMockReqRes({
+    method: "POST",
+    body: { clientId, sandboxPreset: "clean_uk_agency" },
+    sessionUser: ADMIN_SESSION,
+  });
+  await accountingRunHandler(accCall.req, accCall.res);
+  assert.equal(accCall.res.statusCode, 200);
+  assert.equal(accCall.res.body.run.status, "completed");
+
+  const { data: tkiRow } = await supabase
+    .from("tenant_key_info")
+    .select("vat_quarters, vat_payment_months")
+    .eq("client_id", clientId)
+    .maybeSingle();
+  assert.equal(tkiRow?.vat_quarters, "Jan-Mar, Apr-Jun, Jul-Sep, Oct-Dec");
+  assert.equal(tkiRow?.vat_payment_months, "Feb, May, Aug, Nov, Feb");
+
+  // S2-4b: Seeded sandbox CRM deals include aligned sheet_row_num & crm_list_row
+  const simCrm = createMockReqRes({
+    method: "POST",
+    body: { action: "simulate_crm_connect", clientId, crmTool: "HubSpot" },
+    sessionUser: ADMIN_SESSION,
+  });
+  await sandboxHandler(simCrm.req, simCrm.res);
+  assert.equal(simCrm.res.statusCode, 200);
+  const { data: crmRows } = await supabase
+    .from("crm_deals_raw")
+    .select("sheet_row_num, company_name, deal_name, project_code, revenue, crm_list_row")
+    .eq("client_id", clientId)
+    .limit(5);
+  assert.ok(Array.isArray(crmRows) && crmRows.length === 5);
+  for (const r of crmRows) {
+    assert.ok(Number.isInteger(r.sheet_row_num) && r.sheet_row_num >= 2);
+    assert.ok(Array.isArray(r.crm_list_row) && r.crm_list_row.length >= 13);
+    assert.equal(r.crm_list_row[1], r.deal_name);
+    assert.equal(r.crm_list_row[2], r.project_code);
+    assert.equal(Number(r.crm_list_row[3]), Number(r.revenue));
+  }
+
+  // S2-3: Go-live on sandbox workspace keeps sync_schedules.automation_enabled === false and empty freqs
+  const goLive = createMockReqRes({
+    method: "POST",
+    body: { clientId },
+    sessionUser: ADMIN_SESSION,
+  });
+  await goLiveHandler(goLive.req, goLive.res);
+  assert.equal(goLive.res.statusCode, 200);
+  const { data: schedRow } = await supabase
+    .from("sync_schedules")
+    .select("automation_enabled, inv_freq, crm_freq, exp_freq")
+    .eq("client_id", clientId)
+    .maybeSingle();
+  assert.equal(schedRow?.automation_enabled, false);
+  assert.equal(schedRow?.inv_freq, "");
+  assert.equal(schedRow?.crm_freq, "");
+  assert.equal(schedRow?.exp_freq, "");
+
+  // S2-7 & S2-8: Post-launch connect_crm invite preserves raw token on email_mismatch & redirects to ?step=crm when accepted
+  const invCrm = createMockReqRes({
+    method: "POST",
+    body: {
+      clientId,
+      invitedEmail: "alice@realagency.co.uk",
+      invitedName: "Alice Founder",
+      scope: "connect_crm",
+    },
+    sessionUser: ADMIN_SESSION,
+  });
+  await inviteHandler(invCrm.req, invCrm.res);
+  assert.equal(invCrm.res.statusCode, 200);
+  const rawCrmToken = new URL(invCrm.res.body.sandboxAcceptUrl).searchParams.get("token");
+  const crmTokenHash = hashOnboardingInviteToken(rawCrmToken);
+
+  const mismatch = await completeOnboardingInviteOAuthCallback({
+    email: "wrong@example.co.uk",
+    name: "Wrong User",
+    provider: "Google",
+    inviteTokenHash: crmTokenHash,
+    rawInviteToken: rawCrmToken,
+    res: makeMockRes(),
+    clientIp: "127.0.0.1",
+  });
+  assert.equal(mismatch.ok, false);
+  assert.ok(mismatch.redirect.includes(`token=${rawCrmToken}`));
+  assert.ok(mismatch.redirect.includes("invite_error=email_mismatch"));
+
+  const acceptedCrm = await completeOnboardingInviteOAuthCallback({
+    email: "alice@realagency.co.uk",
+    name: "Alice Founder",
+    provider: "Google",
+    inviteTokenHash: crmTokenHash,
+    rawInviteToken: rawCrmToken,
+    res: makeMockRes(),
+    clientIp: "127.0.0.1",
+  });
+  assert.equal(acceptedCrm.ok, true);
+  assert.equal(acceptedCrm.redirect, `/pulse/onboarding?client=${encodeURIComponent(clientName)}&step=crm`);
+
+  // Attach a synthetic sandbox user too, so we verify BOTH branches of S2-1
+  const syntheticEmail = "sandbox-founder-deadbeef@sandbox.pulsedashboard.local";
+  await supabase.from("users").insert({
+    id: "u-synth-s2",
+    email: syntheticEmail,
+    name: "Sandbox Founder",
+    role: "ClientUser",
+    status: "Active",
+    assigned_clients: [clientName],
+    daily_alerts_email: "No",
+  });
+  await supabase.from("client_workspace_memberships").insert({
+    client_id: clientId,
+    user_email: syntheticEmail,
+    membership_role: "owner",
+    invited_by: ADMIN_SESSION.email,
+  });
+
+  // S2-1: Deleting the sandbox workspace removes synthetic user, but preserves real user alice@realagency.co.uk!
+  await resetAndDeleteSelfServeTestWorkspace({ clientId, removeTestOwnerIfEmpty: true });
+
+  const { data: aliceAfter } = await supabase
+    .from("users")
+    .select("email, assigned_clients")
+    .eq("email", "alice@realagency.co.uk")
+    .maybeSingle();
+  assert.ok(aliceAfter, "Real user must NEVER be deleted when deleting a sandbox workspace");
+  assert.deepEqual(aliceAfter.assigned_clients, []);
+
+  const { data: synthAfter } = await supabase
+    .from("users")
+    .select("email")
+    .eq("email", syntheticEmail)
+    .maybeSingle();
+  assert.equal(synthAfter, null, "Synthetic @sandbox.pulsedashboard.local user with no remaining clients should be deleted");
+
+  // S2-10a: Concurrent live accounting-run returns 202 alreadyRunning: true without spawning a duplicate run
+  const liveWsCall = createMockReqRes({
+    method: "POST",
+    body: { companyName: "Double Submit Live Ltd", isSandboxTest: false },
+    sessionUser: ADMIN_SESSION,
+  });
+  await createWorkspaceHandler(liveWsCall.req, liveWsCall.res);
+  assert.equal(liveWsCall.res.statusCode, 200);
+  const liveClientId = liveWsCall.res.body.clientId;
+
+  const { data: activeRun } = await supabase
+    .from("onboarding_ingestion_runs")
+    .insert({
+      client_id: liveClientId,
+      phase: "accounting_backfill",
+      status: "running",
+      current_stage: "Downloading historical P&L and invoices",
+      checkpoints_json: { preflight: true },
+      summary_json: {},
+      started_at: new Date().toISOString(),
+    })
+    .select("*")
+    .maybeSingle();
+  assert.ok(activeRun?.id);
+
+  const dupRunCall = createMockReqRes({
+    method: "POST",
+    body: { clientId: liveClientId },
+    sessionUser: ADMIN_SESSION,
+  });
+  await accountingRunHandler(dupRunCall.req, dupRunCall.res);
+  assert.equal(dupRunCall.res.statusCode, 202);
+  assert.equal(dupRunCall.res.body.started, false);
+  assert.equal(dupRunCall.res.body.alreadyRunning, true);
+  assert.equal(dupRunCall.res.body.run.id, activeRun.id);
 });

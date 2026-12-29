@@ -58,6 +58,43 @@ export default async function handler(req, res) {
     const sb = getSupabaseAdmin();
     let placeholderRun = null;
     if (sb) {
+      const { data: runningRows, error: checkRunErr } = await sb
+        .from("onboarding_ingestion_runs")
+        .select("*")
+        .eq("client_id", access.clientRow.id)
+        .eq("phase", "accounting_backfill")
+        .eq("status", "running")
+        .order("created_at", { ascending: false })
+        .limit(1);
+      if (checkRunErr) {
+        console.warn("[onboarding/accounting-run] running check warning:", checkRunErr.message);
+      }
+      const existingRunning = Array.isArray(runningRows) ? runningRows[0] : null;
+      if (existingRunning) {
+        const startedMs = Date.parse(existingRunning.started_at || existingRunning.created_at || "");
+        const ageMs = Number.isFinite(startedMs) ? Date.now() - startedMs : 0;
+        if (ageMs < 6 * 60 * 1000) {
+          return res.status(202).json({
+            success: true,
+            started: false,
+            alreadyRunning: true,
+            run: existingRunning,
+          });
+        }
+        const { error: staleErr } = await sb
+          .from("onboarding_ingestion_runs")
+          .update({
+            status: "failed",
+            error_code: "RUN_TIMEOUT",
+            error_message_safe: "Previous import timed out. Retrying now.",
+            completed_at: new Date().toISOString(),
+          })
+          .eq("id", existingRunning.id);
+        if (staleErr) {
+          console.warn("[onboarding/accounting-run] stale mark failed warning:", staleErr.message);
+        }
+      }
+
       const { data: insRun, error: insRunErr } = await sb
         .from("onboarding_ingestion_runs")
         .insert({

@@ -4,12 +4,14 @@ import { installSheetIdBoundary } from "../../../services/sheetTokenService.js";
 import { isReadOnlySession } from "../../../services/userPermissions.js";
 import { canUserManageSelfServeOnboarding } from "../../../services/workspaceMembershipService.js";
 import { getIntegrationTokens, saveIntegrationTokens } from "../../../services/vaultService.js";
-import { persistMasterAccountingOrgIdDirect } from "../../../services/tenantKeyInfoService.js";
+import { persistMasterAccountingOrgIdDirect, invalidateTenantKeyInfoCache } from "../../../services/tenantKeyInfoService.js";
 import { resolveSupabaseSheetContext } from "../../../services/masterEngineService.js";
 import { saveClientSettings } from "../../../services/clientSettingsService.js";
+import { saveCrmSourceSelection } from "../../../services/crmSourcePickerService.js";
 import { listCrmContainersForSelfServe } from "../../../services/selfServeOnboardingService.js";
 import { SANDBOX_MULTI_ORGS } from "../../../services/onboardingSandboxSimulatorService.js";
 import { getSupabaseAdmin } from "../../../services/supabaseClient.js";
+import { redisClient } from "../../../services/redisClient.js";
 import { assertTrustedOrigin, sanitizeSpreadsheetTerms } from "../../../utils/helpers.js";
 
 const XERO_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -48,6 +50,13 @@ export default async function handler(req, res) {
   const clientName = clientRow.client_name;
   const masterSheetId = clientRow.master_sheet_id || `sb-master-${clientRow.normalized_key}`;
 
+  const invalidateSetupCache_ = async () => {
+    invalidateTenantKeyInfoCache(clientName, clientId);
+    if (redisClient?.isOpen && clientRow.normalized_key) {
+      await redisClient.del(`pulse:setup:${clientRow.normalized_key}`).catch(() => { });
+    }
+  };
+
   try {
     if (req.method === "GET") {
       if (tool === "xero") {
@@ -74,7 +83,7 @@ export default async function handler(req, res) {
       return res.status(200).json({ success: true, ...containers });
     }
 
-    const { tenantId = "", tenantName = "", containerId = "" } = req.body || {};
+    const { tenantId = "", tenantName = "", containerId = "", containerName = "" } = req.body || {};
 
     if (tool === "xero") {
       const cleanTenantId = String(tenantId || "").trim();
@@ -101,6 +110,7 @@ export default async function handler(req, res) {
             .eq("id", clientId);
           if (error) throw new Error(error.message);
         }
+        await invalidateSetupCache_();
         return res.status(200).json({ success: true, tenantId: matched.tenantId, tenantName: matched.tenantName });
       }
 
@@ -131,6 +141,7 @@ export default async function handler(req, res) {
       if (sbCtx?.clientId) {
         await persistMasterAccountingOrgIdDirect(sbCtx, { xeroTenantId: cleanTenantId });
       }
+      await invalidateSetupCache_();
       return res.status(200).json({ success: true, tenantId: cleanTenantId, tenantName: match.tenantName || cleanTenantId });
     }
 
@@ -138,20 +149,31 @@ export default async function handler(req, res) {
     if (!cleanContainerId) {
       return res.status(400).json({ success: false, error: "Please select a board or view." });
     }
-    if (tool.includes("monday")) {
-      await saveClientSettings({
-        clientName,
-        masterSheetId,
-        settings: { crm: { mondayBoardId: cleanContainerId } },
-      });
-      return res.status(200).json({ success: true, containerId: cleanContainerId });
-    }
-    if (tool.includes("clickup")) {
-      await saveClientSettings({
-        clientName,
-        masterSheetId,
-        settings: { crm: { clickUpViewId: cleanContainerId } },
-      });
+    if (tool.includes("monday") || tool.includes("clickup")) {
+      const normalizedCrmTool = tool.includes("monday") ? "monday" : "clickup";
+      if (access.isSandboxTest) {
+        await saveClientSettings({
+          clientName,
+          masterSheetId,
+          settings: {
+            crm:
+              normalizedCrmTool === "monday"
+                ? { mondayBoardId: cleanContainerId }
+                : { clickUpViewId: cleanContainerId },
+          },
+        });
+      } else {
+        await saveCrmSourceSelection({
+          clientId,
+          clientName,
+          masterSheetId,
+          tool: normalizedCrmTool,
+          primaryId: cleanContainerId,
+          primaryName: String(containerName || "").trim(),
+          userEmail: sessionUser.email || "SelfServeOwner",
+        });
+      }
+      await invalidateSetupCache_();
       return res.status(200).json({ success: true, containerId: cleanContainerId });
     }
     return res.status(400).json({ success: false, error: "Unsupported tool selection." });

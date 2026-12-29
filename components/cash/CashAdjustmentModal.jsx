@@ -429,6 +429,7 @@ export default function CashAdjustmentModal({
           : SAFE_AREA_MODAL_PADDING,
         boxSizing: "border-box",
         top: mobileViewport ? `${mobileViewport.offsetTop}px` : 0,
+        bottom: mobileViewport ? "auto" : 0,
         height: mobileViewport ? `${mobileViewport.height}px` : "100%",
       }}
       onClick={(e) => {

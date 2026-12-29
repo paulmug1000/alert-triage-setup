@@ -275,6 +275,7 @@ function clearClientSettingsMemoryCache_(clientName, { includeCrmPreview = true 
 export async function invalidateClientSettingsOnlyCache(clientName, { includeCrmPreview = false } = {}) {
   if (!clientName) return;
   clearClientSettingsMemoryCache_(clientName, { includeCrmPreview });
+  await ensureRedisConnected(500).catch(() => { });
   if (redisClient?.isOpen) {
     const keys = [getSettingsRedisKey(clientName)];
     if (includeCrmPreview) keys.push(getCrmPreviewRedisKey(clientName));
@@ -2169,9 +2170,10 @@ async function saveClientSettingsRelational_({
   const outgRow112 = outgRes?.data || null;
 
   // Validate external CRM spreadsheet URL ONLY if newly set or changed
-  const candidateSheetUrl = settings.crm
-    ? sanitizeCrmGoogleSheetUrl_(settings.crm.googleSheetUrl)
-    : undefined;
+  const candidateSheetUrl =
+    settings.crm && settings.crm.googleSheetUrl !== undefined
+      ? sanitizeCrmGoogleSheetUrl_(settings.crm.googleSheetUrl)
+      : undefined;
   const prevSheetUrl = String(tki.crm_connection_config?.googleSheetUrl || "").trim();
   if (candidateSheetUrl && candidateSheetUrl !== prevSheetUrl) {
     const sheets = await getSheetsClient();
@@ -2585,35 +2587,17 @@ async function saveClientSettingsRelational_({
         hasSecret = rawAzureSecret.length > 0;
         nextExcel.hasAzureClientSecret = hasSecret;
       }
-      nextExcel.driveId = sTrim(ex.driveId);
-      nextExcel.fileId = sTrim(ex.fileId);
-      nextExcel.worksheetName = sTrim(ex.worksheetName);
-      nextExcel.range = sTrim(ex.range);
-      nextExcel.columnRow = sTrim(ex.columnRow);
-      nextExcel.keyHeaders = sTrim(ex.keyHeaders);
+      if (ex.driveId !== undefined) nextExcel.driveId = sTrim(ex.driveId);
+      if (ex.fileId !== undefined) nextExcel.fileId = sTrim(ex.fileId);
+      if (ex.worksheetName !== undefined) nextExcel.worksheetName = sTrim(ex.worksheetName);
+      if (ex.range !== undefined) nextExcel.range = sTrim(ex.range);
+      if (ex.columnRow !== undefined) nextExcel.columnRow = sTrim(ex.columnRow);
+      if (ex.keyHeaders !== undefined) nextExcel.keyHeaders = sTrim(ex.keyHeaders);
     }
 
-    crmConnectionConfig = {
-      ...(tki.crm_connection_config && typeof tki.crm_connection_config === "object" ? tki.crm_connection_config : {}),
-      googleSheetUrl: candidateSheetUrl || "",
-      googleSheetTab: sTrim(crm.googleSheetTab),
-      googleSheetKeyHeaders: sTrim(crm.googleSheetKeyHeaders),
-      googleSheetHeaderRow: sTrim(crm.googleSheetHeaderRow),
-      clickUpListId: sTrim(crm.clickUpListId),
-      clickUpViewId: sTrim(crm.clickUpViewId),
-      mondayBoardId: sTrim(crm.mondayBoardId),
-      attioListId: crm.attioListId !== undefined ? sTrim(crm.attioListId) : String(tki.crm_connection_config?.attioListId || "").trim(),
-      notionDatabaseId: crm.notionDatabaseId !== undefined ? sTrim(crm.notionDatabaseId) : String(tki.crm_connection_config?.notionDatabaseId || "").trim(),
-      airtableBaseId: crm.airtableBaseId !== undefined ? sTrim(crm.airtableBaseId) : String(tki.crm_connection_config?.airtableBaseId || "").trim(),
-      airtableTableId: crm.airtableTableId !== undefined ? sTrim(crm.airtableTableId) : String(tki.crm_connection_config?.airtableTableId || "").trim(),
-      asanaProjectGid: crm.asanaProjectGid !== undefined ? sTrim(crm.asanaProjectGid) : String(tki.crm_connection_config?.asanaProjectGid || "").trim(),
-      hubspotPipelineId: crm.hubspotPipelineId !== undefined ? sTrim(crm.hubspotPipelineId) : String(tki.crm_connection_config?.hubspotPipelineId || "").trim(),
-      pipedrivePipelineId: crm.pipedrivePipelineId !== undefined ? sTrim(crm.pipedrivePipelineId) : String(tki.crm_connection_config?.pipedrivePipelineId || "").trim(),
-      closePipelineId: crm.closePipelineId !== undefined ? sTrim(crm.closePipelineId) : String(tki.crm_connection_config?.closePipelineId || "").trim(),
-      capsulePipelineId: crm.capsulePipelineId !== undefined ? sTrim(crm.capsulePipelineId) : String(tki.crm_connection_config?.capsulePipelineId || "").trim(),
-      zohoPipelineName: crm.zohoPipelineName !== undefined ? sTrim(crm.zohoPipelineName) : String(tki.crm_connection_config?.zohoPipelineName || "").trim(),
-      excel: nextExcel,
-    };
+    const prevConn = tki.crm_connection_config && typeof tki.crm_connection_config === "object" ? tki.crm_connection_config : {};
+    const { normalizeAndMergeCrmConnectionConfig_ } = await import("./crmSourcePickerService.js");
+    crmConnectionConfig = await normalizeAndMergeCrmConnectionConfig_({ crm, prevConn, candidateSheetUrl, nextExcel });
   }
 
   // Merge Section 5: CRM STATUS MAPPING
@@ -3281,6 +3265,21 @@ async function saveClientSettingsRelational_({
         ...(settings.crm?.crmDrives ? { crmDrives } : {}),
         nowIso,
       }).catch((mirrorErr) => console.warn("⚠️ Failed mirroring integration tools from saveClientSettings:", mirrorErr.message))
+    );
+  }
+
+  if (settings.crm) {
+    persistOps.push(
+      import("./crmSourcePickerService.js")
+        .then(({ syncCrmConnectionToVaultMetadata }) =>
+          syncCrmConnectionToVaultMetadata({
+            clientName: resolvedName,
+            masterSheetId: sbCtx.masterSheetId || masterSheetId || "",
+            crmTool,
+            crmConnectionConfig,
+          })
+        )
+        .catch((err) => console.warn("clientSettingsService: CRM Vault metadata sync warning:", err?.message || err))
     );
   }
 
@@ -4235,21 +4234,28 @@ export async function saveClientSettings({
   );
   const hasCommissionMappingUpdate = hasCommMapUpdate || hasCommDefsUpdate;
   const hasTaxReserveUpdate = Array.isArray(settings.accounting?.taxReserveBankAccounts);
+  const expandedCrmKeys = ["attioListId", "notionDatabaseId", "airtableBaseId", "airtableTableId", "asanaProjectGid", "hubspotPipelineId", "pipedrivePipelineId", "closePipelineId", "capsulePipelineId", "zohoPipelineName"];
+  const hasExpandedCrmConnUpdate = Boolean(settings.crm && expandedCrmKeys.some((k) => settings.crm[k] !== undefined));
 
-  if (hasPulseFlagUpdates || hasStalePushUpdates || hasCommissionMappingUpdate || hasTaxReserveUpdate) {
+  if (hasPulseFlagUpdates || hasStalePushUpdates || hasCommissionMappingUpdate || hasTaxReserveUpdate || hasExpandedCrmConnUpdate) {
     postMasterOps.push((async () => {
       try {
         const sb = getSupabaseAdmin();
         if (sb && clientName) {
           const { data: existingTki, error: existingTkiErr } = await sb
             .from("tenant_key_info")
-            .select("client_id, portal_feature_flags, automation_config, key_info_extra, tracked_bank_accounts, bank_account_details")
+            .select("client_id, portal_feature_flags, automation_config, key_info_extra, tracked_bank_accounts, bank_account_details, crm_connection_config")
             .eq("client_name", clientName)
             .maybeSingle();
           if (existingTkiErr) {
             throw new Error(`Failed to load tenant_key_info settings for ${clientName}: ${existingTkiErr.message}`);
           }
           const tkiPatch = {};
+          if (hasExpandedCrmConnUpdate) {
+            const nextConn = { ...(existingTki?.crm_connection_config && typeof existingTki.crm_connection_config === "object" ? existingTki.crm_connection_config : {}) };
+            for (const k of expandedCrmKeys) { if (settings.crm[k] !== undefined) nextConn[k] = String(settings.crm[k] ?? "").trim(); }
+            tkiPatch.crm_connection_config = nextConn;
+          }
           if (hasPulseFlagUpdates) {
             const existingFlags = existingTki?.portal_feature_flags && typeof existingTki.portal_feature_flags === "object"
               ? existingTki.portal_feature_flags

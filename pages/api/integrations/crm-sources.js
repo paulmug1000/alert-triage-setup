@@ -100,8 +100,8 @@ export default async function handler(req, res) {
     boundClientId = bindAuth.clientId || reqClientId;
     boundClientSheetId = bindAuth.clientSheetId || "";
     resolvedMasterSheetId =
-      resolvedMasterSheetId ||
       bindAuth.masterSheetId ||
+      resolvedMasterSheetId ||
       (sheets ? await resolveMasterSheetIdByClientName(sheets, clientKey).catch(() => "") : "");
 
     const connectGate = await assertPortalClientIntegrationConnectAllowed(sessionUser, {

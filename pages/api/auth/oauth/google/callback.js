@@ -63,7 +63,7 @@ export default async function handler(req, res) {
     !codeVerifier
   ) {
     console.warn("⚠️ Google OAuth state or PKCE verifier mismatch/missing (potential CSRF attempt)");
-    res.redirect("/pulse?auth_error=state_mismatch");
+    res.redirect(`${authBasePath}?auth_error=state_mismatch`);
     return;
   }
 

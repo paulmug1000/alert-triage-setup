@@ -1256,18 +1256,35 @@ export async function getExcludedClientNamesSet({ bypassCache = false } = {}) {
   try {
     const sb = getSupabaseAdmin();
     if (!sb) return _excludedClientsMemoryCache || new Set();
-    const { data: statusRows, error } = await sb
-      .from("clients")
-      .select("client_name, status, metadata");
+    const [{ data: statusRows, error }, { data: setupRows }] = await Promise.all([
+      sb.from("clients").select("id, client_name, status, metadata"),
+      sb.from("client_setup_state").select("normalized_key, setup_status"),
+    ]);
     if (error || !Array.isArray(statusRows)) {
       console.warn("⚠️ getExcludedClientNamesSet Supabase query warning:", error?.message || "no rows returned");
       return _excludedClientsMemoryCache || new Set();
     }
+    const setupByKey = new Map();
+    for (const s of setupRows || []) {
+      const k = String(s?.normalized_key || "").trim().toLowerCase();
+      if (k) setupByKey.set(k, s);
+    }
     const excluded = new Set();
     for (const c of statusRows) {
+      const rawName = String(c?.client_name || "").trim();
+      if (!rawName) continue;
+      const lowerName = rawName.toLowerCase();
+      const normKey = lowerName.replace(/[^a-z0-9_-]/g, "_");
       const eff = String(c?.metadata?.statusOverride || c?.status || "live").trim().toLowerCase();
-      if (c.client_name && (eff === "inactive" || eff === "archived" || eff === "suspended")) {
-        excluded.add(String(c.client_name).trim().toLowerCase());
+      const isSetup = isClientRecordInSetupMode(c, setupByKey.get(normKey) || setupByKey.get(lowerName) || null);
+      if (
+        eff === "inactive" ||
+        eff === "archived" ||
+        eff === "suspended" ||
+        eff === "setup" ||
+        isSetup
+      ) {
+        excluded.add(lowerName);
       }
     }
     _excludedClientsMemoryCache = excluded;

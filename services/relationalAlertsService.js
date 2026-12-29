@@ -2174,7 +2174,7 @@ export async function reconcileClientPulseAlerts(
             }
             : existing.previous_ack_info;
 
-          const resurfacedStatus = evaluatePulseAlertAutomationStatus_(
+          let resurfacedStatus = evaluatePulseAlertAutomationStatus_(
             derived.alertType,
             derived.category,
             clientMeta,
@@ -2182,6 +2182,18 @@ export async function reconcileClientPulseAlerts(
             null,
             nowMs
           );
+          const derivedFpKey = derived.legacyFingerprintHash ? String(derived.legacyFingerprintHash).trim() : "";
+          const isLegacyCachedResurfaced = Boolean(
+            derivedFpKey && legacyCachedFingerprints instanceof Set && legacyCachedFingerprints.has(derivedFpKey)
+          );
+          const isLegacyPendingResurfaced = Boolean(
+            derivedFpKey && legacyPendingFingerprints instanceof Set && legacyPendingFingerprints.has(derivedFpKey)
+          );
+          if (resurfacedStatus === "pending_automation" && isLegacyCachedResurfaced) {
+            resurfacedStatus = "active";
+          } else if (resurfacedStatus === "active" && isLegacyPendingResurfaced && !isLegacyCachedResurfaced) {
+            resurfacedStatus = "pending_automation";
+          }
           migrateSubjectKeyIfSafe_(existing, derived.subjectKey);
           existing.status = resurfacedStatus;
           existing.ignore_reason = "";

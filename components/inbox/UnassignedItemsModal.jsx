@@ -1800,7 +1800,7 @@ export default function UnassignedItemsModal({
       <div
         style={{
           padding: isShortMobile
-            ? "6px 12px"
+            ? "6px max(12px, env(safe-area-inset-right, 0px)) calc(6px + env(safe-area-inset-bottom, 0px)) max(12px, env(safe-area-inset-left, 0px))"
             : isMobilePortrait
               ? "10px 16px calc(10px + env(safe-area-inset-bottom, 0px))"
               : isMobile
@@ -1890,7 +1890,7 @@ export default function UnassignedItemsModal({
           display: "flex",
           alignItems: isMobile ? "stretch" : "center",
           justifyContent: "center",
-          padding: isMobile ? "0" : "14px",
+          padding: isMobile ? "0" : "max(14px, env(safe-area-inset-top, 0px)) max(14px, env(safe-area-inset-right, 0px)) max(14px, env(safe-area-inset-bottom, 0px)) max(14px, env(safe-area-inset-left, 0px))",
           fontFamily: "var(--font-pulse-sans)",
           boxSizing: "border-box",
         }}
@@ -1901,7 +1901,7 @@ export default function UnassignedItemsModal({
             background: "#f8fafc",
             borderRadius: isMobile ? "0" : "14px",
             width: isMobile ? "100%" : "min(97vw, 1340px)",
-            height: isMobile ? "100%" : "min(92vh, 900px)",
+            height: isMobile ? "100%" : "min(92vh, 900px, 100%)",
             display: "flex",
             flexDirection: "column",
             overflow: "hidden",

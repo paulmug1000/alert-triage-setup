@@ -1,6 +1,7 @@
 import { useMobileVisualViewport, scrollFieldIntoViewOnMobile, getSafeAreaOverlayPadding } from "../../hooks/useMobileVisualViewport";
 import React, { useState, useRef } from "react";
 import { useModalEscape } from "../../hooks/useModalEscape";
+import { navigateToIntegrationConnect } from "../../utils/capacitorBridge";
 
 export default function ExcelLinkModal({
   isOpen,
@@ -423,7 +424,7 @@ export default function ExcelLinkModal({
       url: excelUrl.trim(),
       redirectBack
     });
-    window.location.href = `/api/integrations/excel/connect?${q.toString()}`;
+    navigateToIntegrationConnect(`/api/integrations/excel/connect?${q.toString()}`);
   };
 
   const availableHeaders = inspectionData?.headers || [];

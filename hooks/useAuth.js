@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import { cleanupMobileSessionOnLogout } from "../utils/capacitorBridge";
+import { sanitizeAuthReturnTo } from "../utils/portalUrlState";
 
 function extractInitialResetToken(propToken = "") {
   if (typeof propToken === "string" && propToken.trim()) {
@@ -101,7 +102,10 @@ export function useAuth(initialUser = null, initialResetToken = "", initialReset
 
   const finalizeAuthenticatedUser = useCallback((nextUser) => {
     if (!nextUser || typeof nextUser !== "object") return;
-    if (typeof window !== "undefined") window.__PULSE_SESSION_USER__ = nextUser;
+    if (typeof window !== "undefined") {
+      window.__PULSE_SESSION_USER__ = nextUser;
+      window.__PULSE_AUTH_STATE__ = { authenticated: true, checking: false, user: nextUser };
+    }
     try {
       localStorage.removeItem("pma_token");
       localStorage.setItem("pma_user", JSON.stringify(nextUser));
@@ -117,6 +121,26 @@ export function useAuth(initialUser = null, initialResetToken = "", initialReset
     setResetToken("");
     setPendingSessionUser(null);
     setAuthStep("login");
+
+    if (typeof window !== "undefined") {
+      const params = new URLSearchParams(window.location.search);
+      const canPma = Boolean(
+        nextUser?.isAdmin ||
+          nextUser?.role === "Admin" ||
+          nextUser?.role === "ClientManager"
+      );
+      const rawNext = params.get("next") || "";
+      const safeNext = rawNext ? sanitizeAuthReturnTo(rawNext, { allowPma: canPma }) : "";
+      const isBarePulse =
+        window.location.pathname === "/pulse" &&
+        !params.get("client") &&
+        !params.get("view");
+      if (safeNext && safeNext !== `${window.location.pathname}${window.location.search}`) {
+        window.location.assign(safeNext);
+      } else if (isBarePulse && canPma && !rawNext) {
+        window.location.assign("/pma");
+      }
+    }
   }, []);
 
   // Check active session on initial mount
@@ -186,6 +210,7 @@ export function useAuth(initialUser = null, initialResetToken = "", initialReset
 
   useEffect(() => {
     if (typeof window === "undefined") return;
+    window.__PULSE_AUTH_STATE__ = { authenticated: isAuthenticated, checking: authChecking, user };
     try {
       window.dispatchEvent(
         new CustomEvent("pulse:session-state-changed", {

@@ -216,6 +216,9 @@ export async function hashPassword(rawPassword) {
  * Constant-time verification against a stored `scrypt$...` password hash.
  */
 export async function verifyPasswordHash(rawPassword, storedHash) {
+  if (typeof rawPassword === "string" && rawPassword.length > 1024) {
+    return false;
+  }
   const normalized = normalizePasswordInput(rawPassword);
   const raw = String(storedHash || "").trim();
   const parts = raw.split("$");
@@ -304,13 +307,21 @@ function toTimestampSec(isoStr) {
   return Number.isFinite(ms) ? Math.floor(ms / 1000) : 0;
 }
 
-function mintTransientMfaToken({ email, tokenType, pwdTs = 0, expiresInSecs = MFA_CHALLENGE_TTL_SECS }) {
+function mintTransientMfaToken({
+  email,
+  tokenType,
+  pwdTs = 0,
+  expiresInSecs = MFA_CHALLENGE_TTL_SECS,
+  minIssuedAtSec = 0,
+}) {
   const jti = crypto.randomUUID();
+  const nowSec = Math.floor(Date.now() / 1000);
   const payload = {
     jti,
     tokenType,
     email: normalizeEmail(email),
     pwdTs: Math.trunc(Number(pwdTs) || 0),
+    ...(minIssuedAtSec > nowSec ? { iat: Math.trunc(minIssuedAtSec) } : {}),
   };
   return jwt.sign(payload, getJwtSecret(), {
     algorithm: "HS256",
@@ -485,18 +496,18 @@ async function clearAttemptCount(prefix, email) {
   } catch { }
 }
 
-async function checkAndSetResetCooldown(email) {
+async function checkAndSetResetCooldown(email, clientIp = "") {
   const norm = normalizeEmail(email);
-  const key = `${REDIS_RESET_COOLDOWN_PREFIX}${norm}`;
+  const ipKey = String(clientIp || "anon").trim().toLowerCase().slice(0, 64);
+  const key = `${REDIS_RESET_COOLDOWN_PREFIX}${norm}:${ipKey}`;
   try {
     await ensureRedisConnected(400).catch(() => false);
     if (redisClient?.isOpen) {
-      const existing = await redisClient.get(key);
-      if (existing) {
+      const setRes = await redisClient.set(key, "1", { NX: true, EX: RESET_COOLDOWN_SECS });
+      if (setRes !== "OK") {
         const ttl = await redisClient.ttl(key);
         return { allowed: false, waitSecs: ttl > 0 ? ttl : RESET_COOLDOWN_SECS };
       }
-      await redisClient.set(key, "1", { EX: RESET_COOLDOWN_SECS });
       return { allowed: true, waitSecs: 0 };
     }
   } catch { }
@@ -586,6 +597,12 @@ async function loadCredentialRecord(email) {
             .from("user_credentials")
             .upsert(migrated, { onConflict: "user_email" });
           if (!migErr) {
+            await patchSystemConfigJsonb({
+              supabase: sb,
+              key: SYSTEM_CONFIG_CREDENTIALS_KEY,
+              topPatch: { [norm]: null },
+              updatedBy: "passwordAuthService",
+            }).catch(() => { });
             return { record: migrated, storage: "supabase" };
           }
           return { record: migrated, storage: "system_config" };
@@ -692,6 +709,122 @@ export async function deleteUserPasswordCredentials(email) {
   }
 }
 
+async function patchCredentialColumns(email, patch) {
+  const norm = normalizeEmail(email);
+  if (!norm || !patch || typeof patch !== "object") return false;
+  if (isSupabaseConfigured()) {
+    const sb = getSupabaseAdmin();
+    if (sb) {
+      const schema = await checkPasswordAuthSchemaStatus(sb);
+      if (schema.credentialsReady) {
+        const { data, error } = await sb
+          .from("user_credentials")
+          .update(patch)
+          .eq("user_email", norm)
+          .select("user_email")
+          .maybeSingle();
+        if (!error && data) return true;
+        if (error && !isMissingPasswordAuthSchemaError(error)) {
+          throw new Error(`Failed updating credentials: ${error.message}`);
+        }
+      }
+    }
+  }
+  const existing = await loadCredentialRecord(norm);
+  if (!existing?.record) return false;
+  await saveCredentialRecord({ ...existing.record, ...patch, user_email: norm });
+  return true;
+}
+
+async function claimTotpStepAtomically_(email, matchedStep) {
+  const norm = normalizeEmail(email);
+  const step = Math.trunc(Number(matchedStep) || 0);
+  if (!norm || step <= 0) return false;
+
+  if (isSupabaseConfigured()) {
+    const sb = getSupabaseAdmin();
+    if (sb) {
+      const schema = await checkPasswordAuthSchemaStatus(sb);
+      if (schema.credentialsReady) {
+        const { data, error } = await sb
+          .from("user_credentials")
+          .update({ last_totp_step: step })
+          .eq("user_email", norm)
+          .lt("last_totp_step", step)
+          .select("user_email, last_totp_step")
+          .maybeSingle();
+        if (!error) return Boolean(data);
+        if (!isMissingPasswordAuthSchemaError(error)) {
+          throw new Error(`Failed claiming TOTP step: ${error.message}`);
+        }
+      }
+    }
+  }
+
+  const mem = _memCredentials.get(norm);
+  if (mem) {
+    if (Number(mem.last_totp_step || 0) >= step) return false;
+    _memCredentials.set(norm, { ...mem, last_totp_step: step });
+    return true;
+  }
+
+  const loaded = await loadCredentialRecord(norm);
+  if (!loaded?.record || Number(loaded.record.last_totp_step || 0) >= step) return false;
+  await saveCredentialRecord({ ...loaded.record, last_totp_step: step });
+  return true;
+}
+
+async function consumeRecoveryCodeAtomically_(email, rawCode) {
+  const norm = normalizeEmail(email);
+  if (!norm) return { matched: false, remainingHashes: [] };
+
+  if (isSupabaseConfigured()) {
+    const sb = getSupabaseAdmin();
+    if (sb) {
+      const schema = await checkPasswordAuthSchemaStatus(sb);
+      if (schema.credentialsReady) {
+        for (let attempt = 0; attempt < 3; attempt++) {
+          const { data: row, error: readErr } = await sb
+            .from("user_credentials")
+            .select("user_email, recovery_code_hashes, updated_at")
+            .eq("user_email", norm)
+            .maybeSingle();
+          if (readErr) {
+            if (isMissingPasswordAuthSchemaError(readErr)) break;
+            throw new Error(`Failed reading recovery codes: ${readErr.message}`);
+          }
+          if (!row) return { matched: false, remainingHashes: [] };
+          const recRes = verifyAndConsumeRecoveryCode(rawCode, row.recovery_code_hashes);
+          if (!recRes.matched) return { matched: false, remainingHashes: Array.isArray(row.recovery_code_hashes) ? row.recovery_code_hashes : [] };
+          let q = sb
+            .from("user_credentials")
+            .update({ recovery_code_hashes: recRes.nextRecords })
+            .eq("user_email", norm);
+          if (row.updated_at) q = q.eq("updated_at", row.updated_at);
+          const { data: updated, error: updErr } = await q.select("user_email").maybeSingle();
+          if (updErr) {
+            if (isMissingPasswordAuthSchemaError(updErr)) break;
+            throw new Error(`Failed consuming recovery code: ${updErr.message}`);
+          }
+          if (updated) return { matched: true, remainingHashes: recRes.nextRecords };
+        }
+        return { matched: false, remainingHashes: [] };
+      }
+    }
+  }
+
+  const loaded = await loadCredentialRecord(norm);
+  if (!loaded?.record) return { matched: false, remainingHashes: [] };
+  const recRes = verifyAndConsumeRecoveryCode(rawCode, loaded.record.recovery_code_hashes);
+  if (!recRes.matched) return { matched: false, remainingHashes: loaded.record.recovery_code_hashes };
+  if (loaded.storage === "memory") {
+    _memCredentials.set(norm, { ...loaded.record, recovery_code_hashes: recRes.nextRecords });
+  } else {
+    await saveCredentialRecord({ ...loaded.record, recovery_code_hashes: recRes.nextRecords });
+  }
+  return { matched: true, remainingHashes: recRes.nextRecords };
+}
+
 export async function getUsersCredentialSummaryMap(emails = []) {
   const wanted = Array.from(
     new Set((Array.isArray(emails) ? emails : []).map(normalizeEmail).filter(Boolean))
@@ -706,12 +839,14 @@ export async function getUsersCredentialSummaryMap(emails = []) {
     const sb = getSupabaseAdmin();
     if (sb) {
       const schema = await checkPasswordAuthSchemaStatus(sb);
+      let loadedFromTable = false;
       if (schema.credentialsReady) {
         const { data, error } = await sb
           .from("user_credentials")
           .select("user_email, password_hash, totp_enabled")
           .in("user_email", wanted);
         if (!error && Array.isArray(data)) {
+          loadedFromTable = true;
           for (const row of data) {
             const norm = normalizeEmail(row.user_email);
             if (!norm) continue;
@@ -722,16 +857,18 @@ export async function getUsersCredentialSummaryMap(emails = []) {
           }
         }
       }
-      const fallbackMap = await loadFallbackCredentialsMap(sb);
-      if (fallbackMap && typeof fallbackMap === "object") {
-        for (const e of wanted) {
-          const row = fallbackMap[e];
-          if (!row) continue;
-          if (!summary[e].hasPassword && row.password_hash) {
-            summary[e].hasPassword = true;
-          }
-          if (!summary[e].totpEnabled && row.totp_enabled) {
-            summary[e].totpEnabled = true;
+      if (!loadedFromTable) {
+        const fallbackMap = await loadFallbackCredentialsMap(sb);
+        if (fallbackMap && typeof fallbackMap === "object") {
+          for (const e of wanted) {
+            const row = fallbackMap[e];
+            if (!row) continue;
+            if (!summary[e].hasPassword && row.password_hash) {
+              summary[e].hasPassword = true;
+            }
+            if (!summary[e].totpEnabled && row.totp_enabled) {
+              summary[e].totpEnabled = true;
+            }
           }
         }
       }
@@ -792,11 +929,19 @@ async function storeResetTokenRecord({ email, tokenHash, purpose, ttlSecs, clien
   try {
     await ensureRedisConnected(400).catch(() => false);
     if (redisClient?.isOpen) {
-      await redisClient.set(
-        `${REDIS_RESET_TOKEN_PREFIX}${tokenHash}`,
-        JSON.stringify(record),
-        { EX: ttlSecs }
-      );
+      const emailPointerKey = `${REDIS_RESET_TOKEN_PREFIX}by_email:${norm}`;
+      const prevHash = await redisClient.get(emailPointerKey).catch(() => null);
+      if (prevHash && prevHash !== tokenHash) {
+        await redisClient.del(`${REDIS_RESET_TOKEN_PREFIX}${prevHash}`).catch(() => { });
+      }
+      await Promise.all([
+        redisClient.set(
+          `${REDIS_RESET_TOKEN_PREFIX}${tokenHash}`,
+          JSON.stringify(record),
+          { EX: ttlSecs }
+        ),
+        redisClient.set(emailPointerKey, tokenHash, { EX: ttlSecs }),
+      ]);
       return { storage: "redis" };
     }
   } catch { }
@@ -824,8 +969,8 @@ async function loadResetTokenRecord(tokenHash) {
           .select("id, user_email, token_hash, purpose, expires_at, used_at")
           .eq("token_hash", tokenHash)
           .maybeSingle();
-        if (!error) return data ? { record: data, storage: "supabase" } : null;
-        if (!isMissingPasswordAuthSchemaError(error)) {
+        if (!error && data) return { record: data, storage: "supabase" };
+        if (error && !isMissingPasswordAuthSchemaError(error)) {
           throw new Error(`Failed reading password reset token: ${error.message}`);
         }
       }
@@ -866,8 +1011,8 @@ async function consumeResetTokenRecord(tokenHash) {
           .gt("expires_at", nowIso)
           .select("id, user_email, token_hash, purpose, expires_at, used_at")
           .maybeSingle();
-        if (!error) return data || null;
-        if (!isMissingPasswordAuthSchemaError(error)) {
+        if (!error && data) return data;
+        if (error && !isMissingPasswordAuthSchemaError(error)) {
           throw new Error(`Failed consuming password reset token: ${error.message}`);
         }
       }
@@ -1009,6 +1154,9 @@ export async function loginWithPassword({ email, password, req = null, res = nul
   if (!normEmail || !rawPassword) {
     return { success: false, status: 400, message: "Email address and password are required." };
   }
+  if (rawPassword.length > 1024) {
+    return { success: false, status: 401, message: GENERIC_LOGIN_ERROR };
+  }
 
   if (clientIp && clientIp !== "-") {
     const ipRl = await checkRateLimit("pwd_login_ip", clientIp, 15, LOCKOUT_WINDOW_SECS);
@@ -1144,7 +1292,7 @@ export async function loginWithPassword({ email, password, req = null, res = nul
       pwdTs,
       expiresInSecs: MFA_SETUP_TTL_SECS,
     });
-    const mfaPrep = await preparePendingTotpEnrollment(cred, normEmail);
+    const mfaPrep = await preparePendingTotpEnrollment(cred, normEmail, { reusePending: true });
     return {
       success: true,
       step: "mfa_setup",
@@ -1158,7 +1306,10 @@ export async function loginWithPassword({ email, password, req = null, res = nul
 
   // Honor 30-day trusted-browser cookie when valid and not invalidated by password/MFA/revocation change
   if (req && (await isTrustedMfaBrowser(req, normEmail, cred))) {
-    const sessionRes = await createSessionForVerifiedEmail(normEmail, res, "Password", acId, clientIp);
+    const curRev = await getEffectiveUserRevokedAt(normEmail);
+    const sessionRes = await createSessionForVerifiedEmail(normEmail, res, "Password", acId, clientIp, {
+      minIssuedAtSec: curRev > 0 ? curRev + 1 : 0,
+    });
     if (!sessionRes.success) {
       return { success: false, status: sessionRes.transient ? 503 : 401, message: sessionRes.message };
     }
@@ -1258,17 +1409,14 @@ export async function verifyPasswordMfa({
 
   let verified = false;
   let usedRecovery = false;
-  let updatedCred = null;
+  let remainingRecoveryCount = cred.recovery_code_hashes.length;
 
   if (useRecoveryCode) {
-    const recRes = verifyAndConsumeRecoveryCode(code, cred.recovery_code_hashes);
-    if (recRes.matched) {
+    const recAtomic = await consumeRecoveryCodeAtomically_(normEmail, code);
+    if (recAtomic.matched) {
       verified = true;
       usedRecovery = true;
-      updatedCred = {
-        ...cred,
-        recovery_code_hashes: recRes.nextRecords,
-      };
+      remainingRecoveryCount = recAtomic.remainingHashes.length;
     }
   } else {
     const secret = decryptTotpSecret(cred.totp_secret_encrypted, normEmail);
@@ -1276,11 +1424,15 @@ export async function verifyPasswordMfa({
       lastUsedStep: cred.last_totp_step,
     });
     if (totpRes.valid) {
+      const claimed = await claimTotpStepAtomically_(normEmail, totpRes.matchedStep);
+      if (!claimed) {
+        return {
+          success: false,
+          status: 401,
+          message: "This code has already been used. Wait for the next 6-digit code in your authenticator app.",
+        };
+      }
       verified = true;
-      updatedCred = {
-        ...cred,
-        last_totp_step: totpRes.matchedStep,
-      };
     } else if (totpRes.replayed) {
       return {
         success: false,
@@ -1313,21 +1465,15 @@ export async function verifyPasswordMfa({
     };
   }
 
-  if (updatedCred) {
-    await saveCredentialRecord(updatedCred);
-  }
   await Promise.all([
     clearAttemptCount(REDIS_MFA_ATTEMPTS_PREFIX, normEmail),
     revokeSessionJti(tokenData.jti, tokenData.exp),
   ]);
 
-  const nowSecBeforeMint = Math.floor(Date.now() / 1000);
   const curRev = await getEffectiveUserRevokedAt(normEmail);
-  if (curRev >= nowSecBeforeMint) {
-    await recordUserRevokedAt(normEmail, Math.max(1, nowSecBeforeMint - 1));
-  }
-
-  const sessionRes = await createSessionForVerifiedEmail(normEmail, res, "Password", acId, clientIp);
+  const sessionRes = await createSessionForVerifiedEmail(normEmail, res, "Password", acId, clientIp, {
+    minIssuedAtSec: curRev > 0 ? curRev + 1 : 0,
+  });
   if (!sessionRes.success) {
     return { success: false, status: sessionRes.transient ? 503 : 401, message: sessionRes.message };
   }
@@ -1343,22 +1489,21 @@ export async function verifyPasswordMfa({
   }
 
   if (usedRecovery) {
-    const remainingCodes = updatedCred?.recovery_code_hashes?.length ?? 0;
     logPulseActivity(null, {
       clientName: user.isAdmin ? "System" : (Array.isArray(user.assignedClients) && user.assignedClients.length === 1 ? user.assignedClients[0] : "Multi-Client"),
       category: "AUTH",
       action: "RECOVERY_CODE_USED",
-      summary: `Recovery code used for ${normEmail} (${remainingCodes} remaining)`,
-      details: { email: normEmail, remainingCodes, ip: clientIp },
+      summary: `Recovery code used for ${normEmail} (${remainingRecoveryCount} remaining)`,
+      details: { email: normEmail, remainingCodes: remainingRecoveryCount, ip: clientIp },
       user: user.name || normEmail,
     }).catch(() => { });
     sendSecurityEmail({
       to: normEmail,
       subject: "Pulse security notice: A recovery code was used",
-      text: `Hello,\n\nA one-time recovery code was just used to sign in to your Pulse account (${remainingCodes} recovery codes remaining).\n\nIf this was not you, reset your password immediately and contact your administrator.`,
+      text: `Hello,\n\nA one-time recovery code was just used to sign in to your Pulse account (${remainingRecoveryCount} recovery codes remaining).\n\nIf this was not you, reset your password immediately and contact your administrator.`,
       html: buildBrandedEmailHtml({
         heading: "Recovery code used",
-        bodyHtml: `<p style="font-size: 15px; line-height: 1.6;">A one-time recovery code was just used to sign in to your Pulse account. You have <strong>${remainingCodes}</strong> recovery code${remainingCodes === 1 ? "" : "s"} remaining.</p><p style="font-size: 14px; color: #64748b;">If this was not you, reset your password immediately and contact your administrator.</p>`,
+        bodyHtml: `<p style="font-size: 15px; line-height: 1.6;">A one-time recovery code was just used to sign in to your Pulse account. You have <strong>${remainingRecoveryCount}</strong> recovery code${remainingRecoveryCount === 1 ? "" : "s"} remaining.</p><p style="font-size: 14px; color: #64748b;">If this was not you, reset your password immediately and contact your administrator.</p>`,
       }),
     }).catch(() => { });
   }
@@ -1368,9 +1513,7 @@ export async function verifyPasswordMfa({
     step: "authenticated",
     user: sessionRes.user,
     usedRecoveryCode: usedRecovery,
-    recoveryCodesRemaining: usedRecovery
-      ? updatedCred?.recovery_code_hashes?.length ?? 0
-      : cred.recovery_code_hashes.length,
+    recoveryCodesRemaining: remainingRecoveryCount,
     message: "Login successful",
   };
 }
@@ -1400,12 +1543,12 @@ export async function requestPasswordSetupOrReset({
   }
 
   if (!isAdminInvite) {
-    const cd = await checkAndSetResetCooldown(normEmail);
+    const cd = await checkAndSetResetCooldown(normEmail, clientIp);
     if (!cd.allowed) {
       return {
-        success: false,
-        status: 429,
-        message: `Please wait ${cd.waitSecs} seconds before requesting another link.`,
+        success: true,
+        status: 200,
+        message: GENERIC_RESET_MESSAGE,
       };
     }
   }
@@ -1533,6 +1676,8 @@ export async function inspectPasswordResetToken({ token, clientIp = "-" }) {
     success: true,
     status: 200,
     maskedEmail: maskEmailForUi(rec.user_email),
+    email: rec.user_email,
+    name: user?.name || "",
     totpEnabled: Boolean(credEntry?.record?.totp_enabled),
     purpose: rec.purpose || "setup_or_reset",
   };
@@ -1593,7 +1738,30 @@ export async function completePasswordReset({ token, newPassword, clientIp = "-"
     };
   }
 
-  // Atomically consume single-use reset token only AFTER password passes validation
+  // Ensure QR SVG can be generated for this account before consuming the single-use reset token
+  const existingEntry = await loadCredentialRecord(normEmail);
+  const prev = existingEntry?.record || emptyCredentialRow(normEmail);
+  const needsNewMfaQr = !(prev.totp_enabled && prev.totp_secret_encrypted);
+  let prebuiltTotpSecret = "";
+  let prebuiltQrSvg = "";
+  if (needsNewMfaQr) {
+    prebuiltTotpSecret = generateTotpSecret();
+    const labelForUri = normEmail.length > 100 ? normEmail.slice(0, 100) : normEmail;
+    try {
+      prebuiltQrSvg = generateQrCodeSvg(
+        buildTotpUri({ secret: prebuiltTotpSecret, email: labelForUri, issuer: "Pulse" }),
+        { size: 196, margin: 4 }
+      );
+    } catch {
+      return {
+        success: false,
+        status: 400,
+        message: "Unable to generate authenticator QR code for this email address. Please contact support.",
+      };
+    }
+  }
+
+  // Atomically consume single-use reset token only AFTER password & QR validation
   const consumed = await consumeResetTokenRecord(tokenHash);
   if (!consumed) {
     return {
@@ -1603,12 +1771,11 @@ export async function completePasswordReset({ token, newPassword, clientIp = "-"
     };
   }
 
-  const existingEntry = await loadCredentialRecord(normEmail);
-  const prev = existingEntry?.record || emptyCredentialRow(normEmail);
   const passwordHash = await hashPassword(newPassword);
   const prevPwdMs = toTimestampMs(prev.password_updated_at);
   const nowMs = Math.max(Date.now(), prevPwdMs + 1);
-  const nowSec = Math.floor(nowMs / 1000);
+  const prevRevAt = await getEffectiveUserRevokedAt(normEmail);
+  const revSec = Math.max(Math.floor(nowMs / 1000), prevRevAt > 0 ? prevRevAt + 1 : 0);
   const nowIso = new Date(nowMs).toISOString();
 
   // Security invariant: NEVER clear active TOTP on email reset so inbox compromise alone cannot bypass 2FA
@@ -1617,12 +1784,15 @@ export async function completePasswordReset({ token, newPassword, clientIp = "-"
     user_email: normEmail,
     password_hash: passwordHash,
     password_updated_at: nowIso,
+    ...(needsNewMfaQr && prebuiltTotpSecret
+      ? { totp_pending_secret_encrypted: encryptTotpSecret(prebuiltTotpSecret, normEmail) }
+      : {}),
   };
   await saveCredentialRecord(nextRecord);
 
   // Revoke existing web & mobile sessions and clear lockouts
   await Promise.all([
-    recordUserRevokedAt(normEmail, nowSec),
+    recordUserRevokedAt(normEmail, revSec),
     revokeAllUserMobileDeviceSessions(normEmail),
     clearAttemptCount(REDIS_PWD_ATTEMPTS_PREFIX, normEmail),
     clearAttemptCount(REDIS_MFA_ATTEMPTS_PREFIX, normEmail),
@@ -1654,6 +1824,7 @@ export async function completePasswordReset({ token, newPassword, clientIp = "-"
       tokenType: "mfa_challenge",
       pwdTs,
       expiresInSecs: MFA_CHALLENGE_TTL_SECS,
+      minIssuedAtSec: revSec,
     });
     return {
       success: true,
@@ -1669,15 +1840,15 @@ export async function completePasswordReset({ token, newPassword, clientIp = "-"
     tokenType: "mfa_setup",
     pwdTs,
     expiresInSecs: MFA_SETUP_TTL_SECS,
+    minIssuedAtSec: revSec,
   });
-  const mfaPrep = await preparePendingTotpEnrollment(nextRecord, normEmail);
   return {
     success: true,
     step: "mfa_setup",
     email: normEmail,
     setupToken,
-    qrSvg: mfaPrep.qrSvg,
-    manualKey: mfaPrep.manualKey,
+    qrSvg: prebuiltQrSvg,
+    manualKey: formatTotpManualKey(prebuiltTotpSecret),
     message: "Password saved. Now connect your authenticator app to enable 2FA.",
   };
 }
@@ -1686,15 +1857,35 @@ export async function completePasswordReset({ token, newPassword, clientIp = "-"
 // MFA ENROLLMENT (first-time setup via setupToken OR authenticated replacement)
 // ============================================================================
 
-async function preparePendingTotpEnrollment(cred, normEmail) {
-  const secret = generateTotpSecret();
-  const encryptedPending = encryptTotpSecret(secret, normEmail);
-  await saveCredentialRecord({
-    ...cred,
-    user_email: normEmail,
-    totp_pending_secret_encrypted: encryptedPending,
-  });
-  const otpauthUri = buildTotpUri({ email: normEmail, secret, issuer: "Pulse" });
+async function preparePendingTotpEnrollment(cred, normEmail, { reusePending = false } = {}) {
+  let secret = "";
+  let encryptedPending = "";
+  if (reusePending && cred?.totp_pending_secret_encrypted) {
+    try {
+      const existing = decryptTotpSecret(cred.totp_pending_secret_encrypted, normEmail);
+      if (existing) {
+        secret = existing;
+        encryptedPending = cred.totp_pending_secret_encrypted;
+      }
+    } catch {
+      secret = "";
+    }
+  }
+  if (!secret) {
+    secret = generateTotpSecret();
+    encryptedPending = encryptTotpSecret(secret, normEmail);
+    if (cred?.password_hash) {
+      await patchCredentialColumns(normEmail, { totp_pending_secret_encrypted: encryptedPending });
+    } else {
+      await saveCredentialRecord({
+        ...cred,
+        user_email: normEmail,
+        totp_pending_secret_encrypted: encryptedPending,
+      });
+    }
+  }
+  const labelForUri = normEmail.length > 100 ? normEmail.slice(0, 100) : normEmail;
+  const otpauthUri = buildTotpUri({ email: labelForUri, secret, issuer: "Pulse" });
   const qrSvg = generateQrCodeSvg(otpauthUri, { size: 196, margin: 4 });
   return {
     manualKey: formatTotpManualKey(secret),
@@ -1703,16 +1894,58 @@ async function preparePendingTotpEnrollment(cred, normEmail) {
   };
 }
 
-async function resolveEnrollmentActor({ setupToken = "", sessionUser = null, currentPassword = "" }) {
+async function resolveEnrollmentActor({
+  setupToken = "",
+  sessionUser = null,
+  currentPassword = "",
+  totpCode = "",
+  requireActiveTotp = false,
+}) {
   if (sessionUser?.email) {
     const normEmail = normalizeEmail(sessionUser.email);
+    const pwdAttempts = await getAttemptCount(REDIS_PWD_ATTEMPTS_PREFIX, normEmail);
+    if (pwdAttempts >= LOCKOUT_MAX_ATTEMPTS) {
+      return { error: "Too many failed verification attempts. Please wait 15 minutes.", status: 429 };
+    }
     const credEntry = await loadCredentialRecord(normEmail);
     const cred = credEntry?.record || emptyCredentialRow(normEmail);
     if (cred.password_hash) {
       const ok = await verifyPasswordHash(String(currentPassword || ""), cred.password_hash);
       if (!ok) {
-        return { error: "Current password is incorrect.", status: 401 };
+        const nextAttempts = await incrementAttemptCount(REDIS_PWD_ATTEMPTS_PREFIX, normEmail);
+        return {
+          error: nextAttempts >= LOCKOUT_MAX_ATTEMPTS
+            ? "Too many failed verification attempts. Please wait 15 minutes."
+            : "Current password is incorrect.",
+          status: nextAttempts >= LOCKOUT_MAX_ATTEMPTS ? 429 : 401,
+        };
       }
+      await clearAttemptCount(REDIS_PWD_ATTEMPTS_PREFIX, normEmail);
+    }
+    if (requireActiveTotp && cred.totp_enabled && cred.totp_secret_encrypted) {
+      const mfaAttempts = await getAttemptCount(REDIS_MFA_ATTEMPTS_PREFIX, normEmail);
+      if (mfaAttempts >= LOCKOUT_MAX_ATTEMPTS) {
+        return { error: "Too many failed verification attempts. Please wait 15 minutes.", status: 429 };
+      }
+      const existingSecret = decryptTotpSecret(cred.totp_secret_encrypted, normEmail);
+      const totpRes = verifyTotpCode(existingSecret, totpCode, { lastUsedStep: cred.last_totp_step });
+      if (!totpRes.valid) {
+        if (totpRes.replayed) {
+          return {
+            error: "This code was just used. Wait for the next 6-digit code in your authenticator app.",
+            status: 401,
+          };
+        }
+        const nextMfa = await incrementAttemptCount(REDIS_MFA_ATTEMPTS_PREFIX, normEmail);
+        return {
+          error: nextMfa >= LOCKOUT_MAX_ATTEMPTS
+            ? "Too many failed verification attempts. Please wait 15 minutes."
+            : "Please enter a valid 6-digit code from your current authenticator app.",
+          status: nextMfa >= LOCKOUT_MAX_ATTEMPTS ? 429 : 401,
+        };
+      }
+      await claimTotpStepAtomically_(normEmail, totpRes.matchedStep);
+      await clearAttemptCount(REDIS_MFA_ATTEMPTS_PREFIX, normEmail);
     }
     return { email: normEmail, cred, tokenData: null, isAuthenticatedSession: true };
   }
@@ -1724,6 +1957,11 @@ async function resolveEnrollmentActor({ setupToken = "", sessionUser = null, cur
       status: 401,
       expired: true,
     };
+  }
+  const acId = getCanonicalAcSheetId();
+  const liveUser = await getUserByEmail(tokenData.email, null, acId, true);
+  if (!liveUser || liveUser.status === "Suspended") {
+    return { error: "This account is no longer active.", status: 401, expired: true };
   }
   const credEntry = await loadCredentialRecord(tokenData.email);
   const cred = credEntry?.record;
@@ -1739,8 +1977,19 @@ async function resolveEnrollmentActor({ setupToken = "", sessionUser = null, cur
   return { email: tokenData.email, cred, tokenData, isAuthenticatedSession: false };
 }
 
-export async function startMfaEnrollment({ setupToken = "", sessionUser = null, currentPassword = "" }) {
-  const actor = await resolveEnrollmentActor({ setupToken, sessionUser, currentPassword });
+export async function startMfaEnrollment({
+  setupToken = "",
+  sessionUser = null,
+  currentPassword = "",
+  totpCode = "",
+}) {
+  const actor = await resolveEnrollmentActor({
+    setupToken,
+    sessionUser,
+    currentPassword,
+    totpCode,
+    requireActiveTotp: Boolean(sessionUser?.email),
+  });
   if (actor.error) {
     return { success: false, status: actor.status, expired: Boolean(actor.expired), message: actor.error };
   }
@@ -1760,6 +2009,7 @@ export async function confirmMfaEnrollment({
   sessionUser = null,
   currentPassword = "",
   code,
+  req = null,
   res = null,
   clientIp = "-",
 }) {
@@ -1774,7 +2024,12 @@ export async function confirmMfaEnrollment({
     }
   }
 
-  const actor = await resolveEnrollmentActor({ setupToken, sessionUser, currentPassword });
+  const actor = await resolveEnrollmentActor({
+    setupToken,
+    sessionUser,
+    currentPassword,
+    requireActiveTotp: false,
+  });
   if (actor.error) {
     return { success: false, status: actor.status, expired: Boolean(actor.expired), message: actor.error };
   }
@@ -1796,8 +2051,10 @@ export async function confirmMfaEnrollment({
     };
   }
 
+  const wasTotpEnabled = Boolean(actor.cred.totp_enabled && actor.cred.totp_secret_encrypted);
   const secret = decryptTotpSecret(actor.cred.totp_pending_secret_encrypted, actor.email);
-  const totpRes = verifyTotpCode(secret, code, { lastUsedStep: actor.cred.last_totp_step });
+  // Compare brand-new pending secret with lastUsedStep: 0 so replacing an active authenticator in the same 30s window succeeds
+  const totpRes = verifyTotpCode(secret, code, { lastUsedStep: 0 });
   if (!totpRes.valid) {
     const attempts = await incrementAttemptCount(REDIS_MFA_ATTEMPTS_PREFIX, actor.email);
     return {
@@ -1832,24 +2089,51 @@ export async function confirmMfaEnrollment({
     clientName: "System",
     category: "AUTH",
     action: "MFA_ENABLED",
-    summary: `Authenticator 2FA ${actor.isAuthenticatedSession ? "updated" : "enabled"} for ${actor.email}`,
+    summary: `Authenticator 2FA ${actor.isAuthenticatedSession ? (wasTotpEnabled ? "replaced" : "enabled") : "enabled"} for ${actor.email}`,
     details: { email: actor.email, ip: clientIp },
     user: actor.email,
   }).catch(() => { });
 
   let mintedUser = null;
-  if (!actor.isAuthenticatedSession && res) {
-    const nowSecBeforeMint = Math.floor(Date.now() / 1000);
-    const curRev = await getEffectiveUserRevokedAt(actor.email);
-    if (curRev >= nowSecBeforeMint) {
-      await recordUserRevokedAt(actor.email, Math.max(1, nowSecBeforeMint - 1));
+  if (actor.isAuthenticatedSession && wasTotpEnabled) {
+    const prevRevAt = await getEffectiveUserRevokedAt(actor.email);
+    const revSec = Math.max(Math.floor(Date.now() / 1000), prevRevAt);
+    await Promise.all([
+      recordUserRevokedAt(actor.email, revSec),
+      revokeAllUserMobileDeviceSessions(actor.email),
+    ]);
+    if (res) {
+      const sessionRes = await createSessionForVerifiedEmail(
+        actor.email,
+        res,
+        sessionUser?.authProvider || "Password",
+        getCanonicalAcSheetId(),
+        clientIp,
+        { minIssuedAtSec: revSec + 1 }
+      );
+      if (sessionRes.success) {
+        if (req) await revokeRequestSessionJti(req).catch(() => { });
+        mintedUser = sessionRes.user;
+      }
     }
+    sendSecurityEmail({
+      to: actor.email,
+      subject: "Pulse security notice: Your authenticator app was replaced",
+      text: "Hello,\n\nYour Pulse two-factor authenticator app was just replaced, and all other active sessions have been signed out.\n\nIf you did not make this change, contact your administrator immediately.",
+      html: buildBrandedEmailHtml({
+        heading: "Your authenticator app was replaced",
+        bodyHtml: `<p style="font-size: 15px; line-height: 1.6;">Your Pulse two-factor authenticator app was just replaced, and all other active sessions have been signed out.</p><p style="font-size: 14px; color: #64748b;">If you did not make this change, please contact your administrator immediately.</p>`,
+      }),
+    }).catch(() => { });
+  } else if (!actor.isAuthenticatedSession && res) {
+    const curRev = await getEffectiveUserRevokedAt(actor.email);
     const sessionRes = await createSessionForVerifiedEmail(
       actor.email,
       res,
       "Password",
       getCanonicalAcSheetId(),
-      clientIp
+      clientIp,
+      { minIssuedAtSec: curRev > 0 ? curRev + 1 : 0 }
     );
     if (!sessionRes.success) {
       return { success: false, status: sessionRes.transient ? 503 : 401, message: sessionRes.message };
@@ -1899,6 +2183,10 @@ export async function changeAuthenticatedPassword({
     return { success: false, status: 401, message: "Active session required." };
   }
   const normEmail = normalizeEmail(sessionUser.email);
+  const pwdAttempts = await getAttemptCount(REDIS_PWD_ATTEMPTS_PREFIX, normEmail);
+  if (pwdAttempts >= LOCKOUT_MAX_ATTEMPTS) {
+    return { success: false, status: 429, message: "Too many failed verification attempts. Please wait 15 minutes." };
+  }
   const entry = await loadCredentialRecord(normEmail);
   const cred = entry?.record || emptyCredentialRow(normEmail);
   const hadPassword = Boolean(cred.password_hash);
@@ -1906,22 +2194,45 @@ export async function changeAuthenticatedPassword({
   if (hadPassword) {
     const ok = await verifyPasswordHash(String(currentPassword || ""), cred.password_hash);
     if (!ok) {
-      return { success: false, status: 401, message: "Current password is incorrect." };
+      const nextAttempts = await incrementAttemptCount(REDIS_PWD_ATTEMPTS_PREFIX, normEmail);
+      return {
+        success: false,
+        status: nextAttempts >= LOCKOUT_MAX_ATTEMPTS ? 429 : 401,
+        message: nextAttempts >= LOCKOUT_MAX_ATTEMPTS
+          ? "Too many failed verification attempts. Please wait 15 minutes."
+          : "Current password is incorrect.",
+      };
     }
+    await clearAttemptCount(REDIS_PWD_ATTEMPTS_PREFIX, normEmail);
   }
 
-  let nextLastStep = cred.last_totp_step;
+  let claimedTotpStep = null;
   if (cred.totp_enabled && cred.totp_secret_encrypted) {
+    const mfaAttempts = await getAttemptCount(REDIS_MFA_ATTEMPTS_PREFIX, normEmail);
+    if (mfaAttempts >= LOCKOUT_MAX_ATTEMPTS) {
+      return { success: false, status: 429, message: "Too many failed verification attempts. Please wait 15 minutes." };
+    }
     const secret = decryptTotpSecret(cred.totp_secret_encrypted, normEmail);
     const totpRes = verifyTotpCode(secret, totpCode, { lastUsedStep: cred.last_totp_step });
     if (!totpRes.valid) {
+      if (totpRes.replayed) {
+        return {
+          success: false,
+          status: 401,
+          message: "This code was just used. Wait for the next 6-digit code in your authenticator app.",
+        };
+      }
+      const nextMfa = await incrementAttemptCount(REDIS_MFA_ATTEMPTS_PREFIX, normEmail);
       return {
         success: false,
-        status: 401,
-        message: "Please enter a valid 6-digit code from your authenticator app.",
+        status: nextMfa >= LOCKOUT_MAX_ATTEMPTS ? 429 : 401,
+        message: nextMfa >= LOCKOUT_MAX_ATTEMPTS
+          ? "Too many failed verification attempts. Please wait 15 minutes."
+          : "Please enter a valid 6-digit code from your authenticator app.",
       };
     }
-    nextLastStep = totpRes.matchedStep;
+    claimedTotpStep = totpRes.matchedStep;
+    await clearAttemptCount(REDIS_MFA_ATTEMPTS_PREFIX, normEmail);
   }
 
   const user = await getUserByEmail(normEmail, null, getCanonicalAcSheetId(), true);
@@ -1941,21 +2252,29 @@ export async function changeAuthenticatedPassword({
   const passwordHash = await hashPassword(newPassword);
   const prevPwdMs = toTimestampMs(cred.password_updated_at);
   const nowMs = Math.max(Date.now(), prevPwdMs + 1);
-  const nowSec = Math.floor(nowMs / 1000);
+  const prevRevAt = await getEffectiveUserRevokedAt(normEmail);
+  const revSec = Math.max(Math.floor(nowMs / 1000), prevRevAt > 0 ? prevRevAt + 1 : 0);
   const nowIso = new Date(nowMs).toISOString();
 
-  await saveCredentialRecord({
-    ...cred,
-    user_email: normEmail,
-    password_hash: passwordHash,
-    password_updated_at: nowIso,
-    last_totp_step: nextLastStep,
-  });
+  if (hadPassword) {
+    await patchCredentialColumns(normEmail, {
+      password_hash: passwordHash,
+      password_updated_at: nowIso,
+      ...(claimedTotpStep ? { last_totp_step: Math.max(Number(cred.last_totp_step || 0), claimedTotpStep) } : {}),
+    });
+  } else {
+    await saveCredentialRecord({
+      ...cred,
+      user_email: normEmail,
+      password_hash: passwordHash,
+      password_updated_at: nowIso,
+    });
+  }
 
-  // Revoke all other browsers/devices (and explicitly JTI-revoke the caller's old cookie if provided)
+  // Revoke other browsers/devices using monotonic revSec, and mint the caller's replacement session
+  // BEFORE revoking the caller's old cookie JTI so a transient directory blip never strands the user.
   await Promise.all([
-    req ? revokeRequestSessionJti(req).catch(() => { }) : Promise.resolve(),
-    recordUserRevokedAt(normEmail, Math.max(1, nowSec - 1)),
+    recordUserRevokedAt(normEmail, revSec),
     revokeAllUserMobileDeviceSessions(normEmail),
   ]);
 
@@ -1966,11 +2285,16 @@ export async function changeAuthenticatedPassword({
       res,
       sessionUser.authProvider || "Password",
       getCanonicalAcSheetId(),
-      clientIp
+      clientIp,
+      { minIssuedAtSec: revSec + 1 }
     );
-    if (sessionRes.success) {
-      nextUser = sessionRes.user;
+    if (!sessionRes.success) {
+      return { success: false, status: sessionRes.transient ? 503 : 401, message: sessionRes.message };
     }
+    nextUser = sessionRes.user;
+    if (req) await revokeRequestSessionJti(req).catch(() => { });
+  } else if (req) {
+    await revokeRequestSessionJti(req).catch(() => { });
   }
 
   logPulseActivity(null, {
@@ -2022,26 +2346,52 @@ export async function regenerateAuthenticatedRecoveryCodes({
     };
   }
 
+  const pwdAttempts = await getAttemptCount(REDIS_PWD_ATTEMPTS_PREFIX, normEmail);
+  if (pwdAttempts >= LOCKOUT_MAX_ATTEMPTS) {
+    return { success: false, status: 429, message: "Too many failed verification attempts. Please wait 15 minutes." };
+  }
   const pwdOk = await verifyPasswordHash(String(currentPassword || ""), cred.password_hash);
   if (!pwdOk) {
-    return { success: false, status: 401, message: "Current password is incorrect." };
+    const nextAttempts = await incrementAttemptCount(REDIS_PWD_ATTEMPTS_PREFIX, normEmail);
+    return {
+      success: false,
+      status: nextAttempts >= LOCKOUT_MAX_ATTEMPTS ? 429 : 401,
+      message: nextAttempts >= LOCKOUT_MAX_ATTEMPTS
+        ? "Too many failed verification attempts. Please wait 15 minutes."
+        : "Current password is incorrect.",
+    };
   }
+  await clearAttemptCount(REDIS_PWD_ATTEMPTS_PREFIX, normEmail);
 
+  const mfaAttempts = await getAttemptCount(REDIS_MFA_ATTEMPTS_PREFIX, normEmail);
+  if (mfaAttempts >= LOCKOUT_MAX_ATTEMPTS) {
+    return { success: false, status: 429, message: "Too many failed verification attempts. Please wait 15 minutes." };
+  }
   const secret = decryptTotpSecret(cred.totp_secret_encrypted, normEmail);
   const totpRes = verifyTotpCode(secret, totpCode, { lastUsedStep: cred.last_totp_step });
   if (!totpRes.valid) {
+    if (totpRes.replayed) {
+      return {
+        success: false,
+        status: 401,
+        message: "This code was just used. Wait for the next 6-digit code in your authenticator app.",
+      };
+    }
+    const nextMfa = await incrementAttemptCount(REDIS_MFA_ATTEMPTS_PREFIX, normEmail);
     return {
       success: false,
-      status: 401,
-      message: "Please enter a valid 6-digit code from your authenticator app.",
+      status: nextMfa >= LOCKOUT_MAX_ATTEMPTS ? 429 : 401,
+      message: nextMfa >= LOCKOUT_MAX_ATTEMPTS
+        ? "Too many failed verification attempts. Please wait 15 minutes."
+        : "Please enter a valid 6-digit code from your authenticator app.",
     };
   }
+  await claimTotpStepAtomically_(normEmail, totpRes.matchedStep);
+  await clearAttemptCount(REDIS_MFA_ATTEMPTS_PREFIX, normEmail);
 
   const { codes, hashes } = generateRecoveryCodes(8);
-  await saveCredentialRecord({
-    ...cred,
+  await patchCredentialColumns(normEmail, {
     recovery_code_hashes: hashes,
-    last_totp_step: totpRes.matchedStep,
   });
 
   logPulseActivity(null, {
@@ -2090,7 +2440,8 @@ export async function adminResetUserMfa({ targetEmail, actorEmail }) {
     });
   }
 
-  const nowSec = Math.floor(Date.now() / 1000);
+  const prevRevAt = await getEffectiveUserRevokedAt(normTarget);
+  const nowSec = Math.max(Math.floor(Date.now() / 1000), prevRevAt > 0 ? prevRevAt + 1 : 0);
   await Promise.all([
     recordUserRevokedAt(normTarget, nowSec),
     revokeAllUserMobileDeviceSessions(normTarget),

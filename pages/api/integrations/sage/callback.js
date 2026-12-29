@@ -15,7 +15,7 @@ import {
   getSageBusinessInfo,
   assertValidSageBusinessId,
 } from "../../../../services/sageService.js";
-import { saveIntegrationTokens } from "../../../../services/vaultService.js";
+import { getIntegrationTokens, saveIntegrationTokens } from "../../../../services/vaultService.js";
 import {
   verifySignedOAuthState,
   safeCompareSecret,
@@ -33,6 +33,7 @@ import { resolveSupabaseSheetContext } from "../../../../services/masterEngineSe
 import { persistMasterAccountingOrgIdDirect } from "../../../../services/tenantKeyInfoService.js";
 import { insertAutomationLogEntries } from "../../../../services/nativeSyncOrchestratorService.js";
 import { recordApi500Event } from "../../../../services/apiErrorTelemetryService.js";
+import { getSupabaseAdmin } from "../../../../services/supabaseClient.js";
 
 function parseCookies(cookieHeader) {
   if (!cookieHeader) return {};
@@ -122,7 +123,40 @@ export default async function handler(req, res) {
       }
     }
 
-    const bizInfo = await getSageBusinessInfo(tokens.accessToken);
+    let sbCtx = null;
+    try {
+      sbCtx = await resolveSupabaseSheetContext({
+        clientName,
+        spreadsheetId: masterSheetId,
+      }).catch(() => null);
+    } catch (_) {
+      sbCtx = null;
+    }
+
+    let existingBizId = "";
+    try {
+      const existingRec = await getIntegrationTokens({ clientKey, masterSheetId, tool: "sage" }).catch(() => null);
+      if (existingRec?.metadata?.businessId || existingRec?.tenantId) {
+        existingBizId = String(existingRec.metadata?.businessId || existingRec.tenantId).trim();
+      }
+    } catch (_) {}
+    if (!existingBizId && sbCtx?.clientId) {
+      try {
+        const sb = getSupabaseAdmin();
+        if (sb) {
+          const { data: tkiRow } = await sb
+            .from("tenant_key_info")
+            .select("key_info_extra")
+            .eq("client_id", sbCtx.clientId)
+            .maybeSingle();
+          if (tkiRow?.key_info_extra?.sageBusinessId) {
+            existingBizId = String(tkiRow.key_info_extra.sageBusinessId).trim();
+          }
+        }
+      } catch (_) {}
+    }
+
+    const bizInfo = await getSageBusinessInfo(tokens.accessToken, existingBizId ? { businessId: existingBizId } : {});
     if (!bizInfo || bizInfo.authErrorStatus || bizInfo.errorStatus || !bizInfo.businessId) {
       const separator = returnUrl.includes("?") ? "&" : "?";
       const clientParam = clientName && !returnUrl.includes("client=") ? `&client=${encodeURIComponent(clientName)}` : "";
@@ -137,8 +171,42 @@ export default async function handler(req, res) {
       );
     }
 
-    const businessId = assertValidSageBusinessId(bizInfo.businessId);
-    const effectiveCompanyName = bizInfo.companyName || clientName || businessId;
+    const availableBusinesses = Array.isArray(bizInfo.availableBusinesses) && bizInfo.availableBusinesses.length > 0
+      ? bizInfo.availableBusinesses
+      : [{ tenantId: bizInfo.businessId, tenantName: bizInfo.companyName || clientName || bizInfo.businessId }];
+    const matchedExistingBiz = existingBizId
+      ? availableBusinesses.find((b) => String(b.tenantId || "").trim() === existingBizId)
+      : null;
+
+    if (availableBusinesses.length > 1 && !matchedExistingBiz) {
+      await saveIntegrationTokens({
+        clientKey,
+        clientName,
+        masterSheetId,
+        tool: "sage",
+        tokens,
+        metadata: {
+          tenantId: "",
+          tenantName: "",
+          companyName: "",
+          businessId: "",
+          status: "tenant_selection_required",
+          awaitingTenantSelection: true,
+          availableTenants: availableBusinesses,
+          currency: bizInfo.currency || "GBP",
+          countryCode: bizInfo.countryCode || "",
+          scope: tokens.scope || "",
+        },
+      });
+      const separator = returnUrl.includes("?") ? "&" : "?";
+      const clientParam = clientName && !returnUrl.includes("client=") ? `&client=${encodeURIComponent(clientName)}` : "";
+      return res.redirect(
+        `${returnUrl}${separator}integration=sage&status=tenant_selection_required${clientParam}`
+      );
+    }
+
+    const businessId = assertValidSageBusinessId(matchedExistingBiz?.tenantId || bizInfo.businessId);
+    const effectiveCompanyName = matchedExistingBiz?.tenantName || bizInfo.companyName || clientName || businessId;
 
     await saveIntegrationTokens({
       clientKey,
@@ -151,7 +219,7 @@ export default async function handler(req, res) {
         tenantName: effectiveCompanyName,
         companyName: effectiveCompanyName,
         businessId,
-        availableTenants: bizInfo.availableBusinesses || [{ tenantId: businessId, tenantName: effectiveCompanyName }],
+        availableTenants: availableBusinesses,
         currency: bizInfo.currency || "GBP",
         countryCode: bizInfo.countryCode || "",
         scope: tokens.scope || "",
@@ -159,10 +227,6 @@ export default async function handler(req, res) {
     });
 
     try {
-      const sbCtx = await resolveSupabaseSheetContext({
-        clientName,
-        spreadsheetId: masterSheetId,
-      }).catch(() => null);
       if (sbCtx?.clientId) {
         await persistMasterAccountingOrgIdDirect(sbCtx, { sageBusinessId: businessId });
         const nowStr = new Date().toISOString().replace("T", " ").substring(0, 19);

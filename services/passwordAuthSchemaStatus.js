@@ -73,6 +73,8 @@ export async function checkPasswordAuthSchemaStatus(
 
   let credentialsReady = false;
   let resetTokensReady = false;
+  let credTransientErr = false;
+  let tokTransientErr = false;
 
   try {
     const [credRes, tokRes] = await Promise.all([
@@ -85,20 +87,34 @@ export async function checkPasswordAuthSchemaStatus(
         .select("id, user_email, token_hash, used_at")
         .limit(1),
     ]);
-    credentialsReady = !credRes?.error;
-    resetTokensReady = !tokRes?.error;
+    if (!credRes?.error) {
+      credentialsReady = true;
+    } else if (!isMissingPasswordAuthSchemaError(credRes.error)) {
+      credTransientErr = true;
+    }
+    if (!tokRes?.error) {
+      resetTokensReady = true;
+    } else if (!isMissingPasswordAuthSchemaError(tokRes.error)) {
+      tokTransientErr = true;
+    }
   } catch {
-    credentialsReady = false;
-    resetTokensReady = false;
+    credTransientErr = true;
+    tokTransientErr = true;
+  }
+
+  if ((credTransientErr || tokTransientErr) && _cachedStatus && _cachedSb === supabase) {
+    return _cachedStatus;
   }
 
   const status = {
     schemaReady: credentialsReady && resetTokensReady,
-    credentialsReady,
-    resetTokensReady,
+    credentialsReady: credTransientErr ? true : credentialsReady,
+    resetTokensReady: tokTransientErr ? true : resetTokensReady,
   };
-  _cachedStatus = status;
-  _cachedAt = now;
-  _cachedSb = supabase;
+  if (!credTransientErr && !tokTransientErr) {
+    _cachedStatus = status;
+    _cachedAt = now;
+    _cachedSb = supabase;
+  }
   return status;
 }

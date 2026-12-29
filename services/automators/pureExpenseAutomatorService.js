@@ -1954,13 +1954,55 @@ function buildJnlLookupMaps_(repo) {
       : Array.isArray(rec.bill_details?.payments)
         ? rec.bill_details.payments
         : [];
+    const paymentToHome = (p) => {
+      if (p?.amountHome !== undefined || p?.amountGbp !== undefined) {
+        return round2_(parseMoneyLocal_(p.amountHome ?? p.amountGbp));
+      }
+      const pAmt = parseMoneyLocal_(p?.amount ?? p?.Amount ?? 0);
+      const pRateRaw = parseMoneyLocal_(p?.currencyRate ?? p?.exchangeRate);
+      const pRate = pRateRaw > 0 ? pRateRaw : rate;
+      if (isQbTool) return round2_(pRate !== 1 ? pAmt * pRate : pAmt);
+      return round2_(pRate !== 1 ? pAmt / pRate : pAmt);
+    };
     const payments = rawPayments
       .map((p) => ({
         externalPaymentId: String(p?.paymentId || p?.PaymentID || p?.id || "").trim(),
         date: normalizePaymentDateYmd(p?.date || p?.Date || p?.PaymentDate || ""),
-        amount: toHome(p?.amount ?? p?.Amount ?? 0),
+        amount: paymentToHome(p),
       }))
       .filter((p) => Math.abs(p.amount) > 0.005);
+
+    // Scale parent-level payments down to this expense line's share on multi-line AP bills
+    if (payments.length > 0 && rawGross > 0.01) {
+      const bdParentGrossRaw = rec?.bill_details?.parentTotals?.total;
+      const bdParentRateRaw = parseMoneyLocal_(rec?.bill_details?.parentTotals?.currencyRate);
+      const bdParentRate = bdParentRateRaw > 0 ? bdParentRateRaw : rate;
+      const bdParentGrossHome =
+        bdParentGrossRaw !== undefined && bdParentGrossRaw !== null && bdParentGrossRaw !== ""
+          ? (isQbTool
+              ? round2_(parseMoneyLocal_(bdParentGrossRaw) * (bdParentRate !== 1 ? bdParentRate : 1))
+              : round2_(parseMoneyLocal_(bdParentGrossRaw) / (bdParentRate !== 1 ? bdParentRate : 1)))
+          : 0;
+      const paySumHome = round2_(payments.reduce((s, p) => s + p.amount, 0));
+      const scaleDenom =
+        bdParentGrossHome > rawGross + 0.05
+          ? bdParentGrossHome
+          : status === "PAID" && rawDue <= 0.01 && paySumHome > rawGross + 0.05
+            ? paySumHome
+            : 0;
+      if (scaleDenom > rawGross + 0.05) {
+        const lineShare = rawGross / scaleDenom;
+        let scaledSum = 0;
+        for (let pi = 0; pi < payments.length; pi++) {
+          if (pi === payments.length - 1 && status === "PAID" && rawDue <= 0.01 && bdParentGrossHome <= 0.01) {
+            payments[pi].amount = round2_(rawGross - scaledSum);
+          } else {
+            payments[pi].amount = round2_(payments[pi].amount * lineShare);
+            scaledSum = round2_(scaledSum + payments[pi].amount);
+          }
+        }
+      }
+    }
 
     if (rawPaid > 0.005 && rawDue > 0.005) {
       partPaidMap.set(txnId, {
@@ -2212,29 +2254,32 @@ function processPartPaidExpensesOnRepo_(repo, { keyInfoGrid = [], nowDate = new 
 
           let sumTargetAmts = 0;
           for (const idx of targetIndices) {
-            const m = rawBlocks[idx].match(/\{Amt:\s*([\d.]+)\}/);
-            if (m) sumTargetAmts += parseFloat(m[1]) || 0;
+            const m = rawBlocks[idx].match(/\{Amt:\s*(-?[\d.,]+)\}/i);
+            if (m) sumTargetAmts += parseFloat(m[1].replace(/,/g, "")) || 0;
           }
           const isClearedByCredit = targetIndices.length > 1 && sumTargetAmts > fullExp.rawNet + 0.05;
           if (isClearedByCredit) {
-            const balIdx = targetIndices.find((idx) => rawBlocks[idx].includes("Part-paid (balance)") || rawBlocks[idx].includes(`{App ID: ${txnId}-bal}`));
-            if (balIdx !== undefined) {
-              const balAmt = parseFloat(rawBlocks[balIdx].match(/\{Amt:\s*([\d.]+)\}/)?.[1] || "0") || 0;
-              rawBlocks.splice(balIdx, 1);
-              const curVal = parseMoneyLocal_(readOutgoingAmount_(repo, item, c));
-              const nextAmt = Math.max(0, round2_(curVal - balAmt));
-              rawBlocks = rawBlocks.map((blk) => {
-                if (blk.includes(`{App ID: ${txnId}}`) || blk.includes(`{App ID: ${txnId}-P1}`)) {
-                  let b = blk.replace(/\{App ID:\s*[^}]+\}/, `{App ID: ${sanitizeOutgoingsNoteField_(txnId)}}`);
-                  b = b.replace(/\{Status:\s*[^}]+\}/, "{Status: Paid}");
-                  if (payStr) b = b.replace(/\{Pay date:\s*[^}]+\}/, `{Pay date: ${sanitizeOutgoingsNoteField_(payStr)}}`);
-                  if (cleanD) b = b.replace(/\{Description:\s*[^}]+\}/, `{Description: ${sanitizeOutgoingsNoteField_(cleanD)}}`);
-                  return b;
+            const targetIdxSet = new Set(targetIndices);
+            const creditDelta = Math.max(0, round2_(sumTargetAmts - fullExp.rawNet));
+            const curVal = parseMoneyLocal_(readOutgoingAmount_(repo, item, c));
+            const nextAmt = Math.max(0, round2_(curVal - creditDelta));
+            const consolidatedBlock = `{App ID: ${sanitizeOutgoingsNoteField_(txnId)}}{Amt: ${fullExp.rawNet.toFixed(2)}}{Status: Paid}{Rec date: ${sanitizeOutgoingsNoteField_(recStr)}}{Pay date: ${sanitizeOutgoingsNoteField_(payStr)}}{Description: ${sanitizeOutgoingsNoteField_(cleanD)}}`;
+            const nextBlocks = [];
+            let insertedConsolidated = false;
+            for (let bIdx = 0; bIdx < rawBlocks.length; bIdx++) {
+              if (targetIdxSet.has(bIdx)) {
+                if (!insertedConsolidated) {
+                  nextBlocks.push(consolidatedBlock);
+                  insertedConsolidated = true;
                 }
-                return blk;
-              });
+              } else {
+                nextBlocks.push(rawBlocks[bIdx]);
+              }
+            }
+            rawBlocks = nextBlocks;
+            if (true) {
               const ts = formatNoteTsLocal_(nowDate);
-              const auditMsg = `${ts}: Part-payment balance cleared by credit note (Net £${balAmt.toFixed(2)}, Paid £${fullExp.rawNet.toFixed(2)} on ${payStr})`;
+              const auditMsg = `${ts}: Part-payment balance cleared by credit note (Net £${creditDelta.toFixed(2)}, Paid £${fullExp.rawNet.toFixed(2)} on ${payStr})`;
               const finalNote = `${topAuditText ? `${auditMsg}\n${topAuditText}` : auditMsg}\n\n${rawBlocks.join("\n\n")}`;
               writeOutgoingCell_(repo, item, c, { nextNote: finalNote, nextAmount: nextAmt });
               if (repo.paymentTranchesReady) {

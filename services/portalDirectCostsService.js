@@ -119,11 +119,15 @@ function resolveCurrencyMeta(tki) {
 
 function normalizeProviderForCost(accountingTool = "", externalId = "", billDetails = null) {
   const fromBd = String(billDetails?.provider || "").trim().toLowerCase();
-  if (fromBd === "xero" || fromBd === "quickbooks") return fromBd;
+  if (fromBd === "xero" || fromBd === "quickbooks" || fromBd === "freeagent" || fromBd === "sage") return fromBd;
   const t = String(accountingTool || "").trim().toLowerCase();
   if (t.includes("xero")) return "xero";
   if (t.includes("quickbooks") || t === "qb") return "quickbooks";
+  if (t.includes("freeagent")) return "freeagent";
+  if (t.includes("sage")) return "sage";
   const ext = String(externalId || "").replace(/^'/, "").trim();
+  if (/^FA[-_]/i.test(ext)) return "freeagent";
+  if (/^SAGE[-_]/i.test(ext)) return "sage";
   if (UUID_WITH_OPT_SUFFIX_REGEX.test(ext)) return "xero";
   if (QB_ID_WITH_OPT_SUFFIX_REGEX.test(ext)) return "quickbooks";
   return "";
@@ -219,6 +223,7 @@ function normalizeAccountingDirectCostDbRow(rec, accountingTool = "", baseCurren
     overrideNote: String(rec?.override_note || "").trim(),
     overrideStatus: String(rec?.override_status || "").trim(),
     hasAttachment: Boolean(
+      bd.hasAttachments ||
       bd.hasAttachment ||
       (Array.isArray(bd.attachments) && bd.attachments.length > 0)
     ),

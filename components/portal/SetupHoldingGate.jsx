@@ -6,6 +6,7 @@ import GoogleSheetLinkModal from "../integrations/GoogleSheetLinkModal";
 import ExcelLinkModal from "../integrations/ExcelLinkModal";
 import CrmSourcePickerModal from "../integrations/CrmSourcePickerModal";
 import { ZOHO_REGION_OPTIONS } from "../../utils/helpers";
+import { navigateToIntegrationConnect } from "../../utils/capacitorBridge";
 
 const CRM_PICKER_TOOL_SET = new Set([
   "monday", "clickup", "asana", "airtable", "notion",
@@ -305,7 +306,7 @@ export default function SetupHoldingGate({
     });
     if (clientId) q.set("clientId", clientId);
     if (provider === "zoho" && zohoDc) q.set("dc", zohoDc);
-    window.location.href = `/api/integrations/${encodeURIComponent(provider)}/connect?${q.toString()}`;
+    navigateToIntegrationConnect(`/api/integrations/${encodeURIComponent(provider)}/connect?${q.toString()}`);
   };
 
   const dropdownMenuStyle = {

@@ -155,7 +155,7 @@ export default function HelpDrawer({
             padding: isMobilePortrait
               ? "12px 16px"
               : isMobileLandscape
-                ? "calc(10px + env(safe-area-inset-top, 0px)) max(14px, env(safe-area-inset-right, 0px)) 10px 16px"
+                ? "calc(10px + env(safe-area-inset-top, 0px)) calc(14px + env(safe-area-inset-right, 0px)) 10px 16px"
                 : "calc(14px + env(safe-area-inset-top, 0px)) 18px 14px 18px",
             background: "#0047AB",
             color: "#FFFFFF",
@@ -258,7 +258,11 @@ export default function HelpDrawer({
         {/* Search */}
         <div
           style={{
-            padding: isMobilePortrait ? "10px 16px" : "12px 18px",
+            padding: isMobilePortrait
+              ? "10px 16px"
+              : isMobileLandscape
+                ? "10px calc(18px + env(safe-area-inset-right, 0px)) 10px 16px"
+                : "12px 18px",
             borderBottom: "1px solid #E2E8F0",
             background: "#F8FAFC",
             flexShrink: 0,
@@ -292,7 +296,11 @@ export default function HelpDrawer({
             overflowX: "hidden",
             WebkitOverflowScrolling: "touch",
             overscrollBehavior: "contain",
-            padding: isMobilePortrait ? "14px 16px" : "16px 18px",
+            padding: isMobilePortrait
+              ? "14px 16px"
+              : isMobileLandscape
+                ? "14px calc(18px + env(safe-area-inset-right, 0px)) 14px 16px"
+                : "16px 18px",
             display: "flex",
             flexDirection: "column",
             gap: "16px",
@@ -754,9 +762,9 @@ export default function HelpDrawer({
         <div
           style={{
             padding: isMobilePortrait
-              ? "10px 16px calc(10px + env(safe-area-inset-bottom, 0px))"
+              ? (mobileVp?.isKeyboardOpen ? "10px 16px" : "10px 16px calc(10px + env(safe-area-inset-bottom, 0px))")
               : isMobileLandscape
-                ? "9px max(14px, env(safe-area-inset-right, 0px)) calc(9px + env(safe-area-inset-bottom, 0px)) 16px"
+                ? (mobileVp?.isKeyboardOpen ? "9px calc(14px + env(safe-area-inset-right, 0px)) 9px 16px" : "9px calc(14px + env(safe-area-inset-right, 0px)) calc(9px + env(safe-area-inset-bottom, 0px)) 16px")
                 : "11px 18px calc(11px + env(safe-area-inset-bottom, 0px))",
             borderTop: "1px solid #E2E8F0",
             background: "#F8FAFC",

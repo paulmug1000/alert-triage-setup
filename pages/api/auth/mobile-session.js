@@ -138,7 +138,7 @@ export default async function handler(req, res) {
       if (sessionUser.isReadOnly || sessionUser.authProvider === "EmailOTP") {
         return res.status(403).json({
           success: false,
-          error: "External tool connections require Google or Microsoft sign-in.",
+          error: "External tool connections require Google, Microsoft, or password sign-in.",
         });
       }
       if (!isValidMobileIntegrationTarget(targetPath)) {

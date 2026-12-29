@@ -5,7 +5,7 @@
  */
 
 import { exchangeClickUpCodeForTokens, getClickUpWorkspaceInfo } from "../../../../services/clickupService.js";
-import { saveIntegrationTokens } from "../../../../services/vaultService.js";
+import { getIntegrationTokens, saveIntegrationTokens } from "../../../../services/vaultService.js";
 import { prepareCrmOAuthCallbackMetadata } from "../../../../services/crmSourcePickerService.js";
 import { verifySignedOAuthState, safeCompareSecret, verifyCallbackSessionInitiator, getTrustedClientIp, checkRateLimit } from "../../../../services/authService.js";
 import { notifyStaffOnClientConnection } from "../../../../services/connectionNotifier.js";
@@ -92,8 +92,14 @@ export default async function handler(req, res) {
     const clientName = statePayload.clientName || clientKey;
     const masterSheetId = statePayload.masterSheetId;
 
+    const existingGrant = await getIntegrationTokens({ clientKey, masterSheetId, tool: "clickup", bypassL1: true }).catch(() => null);
+    const mergedTokens = {
+      ...tokens,
+      refreshToken: tokens.refreshToken || existingGrant?.tokens?.refreshToken || "",
+    };
+
     // 2. Fetch and strictly verify workspace metadata before persisting tokens
-    const workspaceInfo = await getClickUpWorkspaceInfo(tokens.accessToken);
+    const workspaceInfo = await getClickUpWorkspaceInfo(mergedTokens.accessToken);
     if (
       !workspaceInfo ||
       (!workspaceInfo.teamId && !workspaceInfo.workspaceName && !workspaceInfo.teamName && !workspaceInfo.userEmail)
@@ -107,7 +113,7 @@ export default async function handler(req, res) {
       clientKey,
       masterSheetId,
       tool: "clickup",
-      initiatorEmail: initiatorCheck?.user?.email || statePayload?.initiatorEmail || "",
+      initiatorEmail: initiatorCheck?.user?.email || statePayload?.initiatedBy || statePayload?.initiatorEmail || "",
       newMetadata: {
         teamId: workspaceInfo?.teamId || "",
         teamName: workspaceName,
@@ -121,7 +127,7 @@ export default async function handler(req, res) {
       clientName,
       masterSheetId,
       tool: "clickup",
-      tokens,
+      tokens: mergedTokens,
       metadata: mergedMetadata
     });
 
@@ -136,8 +142,9 @@ export default async function handler(req, res) {
 
     const separator = returnUrl.includes("?") ? "&" : "?";
     const clientParam = clientName && !returnUrl.includes("client=") ? `&client=${encodeURIComponent(clientName)}` : "";
+    const clientIdParam = statePayload?.clientId && !returnUrl.includes("clientId=") ? `&clientId=${encodeURIComponent(statePayload.clientId)}` : "";
     const statusParams = openPicker ? "status=oauth_authorized&modal=picker" : "status=success";
-    return res.redirect(`${returnUrl}${separator}integration=clickup&${statusParams}&workspace=${encodeURIComponent(workspaceName)}${clientParam}`);
+    return res.redirect(`${returnUrl}${separator}integration=clickup&${statusParams}&workspace=${encodeURIComponent(workspaceName)}${clientParam}${clientIdParam}`);
 
   } catch (err) {
     console.error("ClickUp OAuth callback processing error:", err);

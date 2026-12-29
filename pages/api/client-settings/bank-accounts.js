@@ -27,6 +27,7 @@ import { fetchQuickBooksBankAccounts, refreshQBTokens } from "../../../services/
 import { fetchFreeAgentBankAccounts, refreshFreeAgentTokens } from "../../../services/freeagentService.js";
 import { fetchSageBankAccounts, refreshSageTokens, SAGE_TOKEN_BUFFER_SECONDS } from "../../../services/sageService.js";
 import { enrichAccountingBankAccounts } from "../../../services/bankAccountsEnrichmentService.js";
+import { normalizeAccountingToolKey } from "../../../utils/accountingProviderRegistry.js";
 
 export const config = {
   maxDuration: 60,
@@ -94,7 +95,8 @@ export default async function handler(req, res) {
 
   try {
     // Determine priority tool list
-    const requestedTool = String(tool || "").trim().toLowerCase();
+    const rawRequestedTool = String(tool || "").trim().toLowerCase();
+    const requestedTool = normalizeAccountingToolKey(rawRequestedTool) || rawRequestedTool;
     const candidateTools = requestedTool && requestedTool !== "none"
       ? [requestedTool]
       : ["xero", "quickbooks", "freeagent", "sage"];

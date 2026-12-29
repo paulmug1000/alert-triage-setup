@@ -290,6 +290,7 @@ async function saveDeviceSessionRecord(record) {
         device_name: record.device_name,
         last_used_at: record.last_used_at,
         expires_at: record.expires_at,
+        created_at: record.created_at,
       });
       if (!error) return { storage: "supabase" };
       if (!isMissingMobileSchemaError(error)) {
@@ -412,7 +413,9 @@ export async function enrollMobileDeviceSession({
       : "EmailOTP";
 
   const deviceToken = generateDeviceToken();
-  const now = new Date();
+  const prevRevokedSec = await getEffectiveUserRevokedAt(normEmail).catch(() => 0);
+  const minCreatedMs = prevRevokedSec > 0 ? (prevRevokedSec + 1) * 1000 : 0;
+  const now = new Date(Math.max(Date.now(), minCreatedMs));
   const expiresAt = new Date(now.getTime() + DEVICE_SESSION_TTL_SECS * 1000);
   const record = {
     user_email: normEmail,

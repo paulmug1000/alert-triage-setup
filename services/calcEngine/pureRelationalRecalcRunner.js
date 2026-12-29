@@ -13,7 +13,7 @@ import { buildCanonicalStatementSkeletonRows, buildCanonicalVatSkeletonRows, bui
 import { colIdxForMonth36, toNumOrZero } from "./outgoingsCalc.js";
 import { NB_CASH_METRIC_KEYS } from "./nbCashSeriesCalc.js";
 import { CASH_ROW_TO_SEMANTIC } from "../semanticFormulaService.js";
-import { CASH_ROW_LABELS, DAG_DOMAIN_ALIASES, _inFlightPersistRecalcByClient, _pendingPersistRecalcByClient, acquireClientRecalcRedisLock_, buildStatementInputsForDag_, buildStatementUpsertRows_, buildYear0Yms_, clearDagStateStale_, computeClientCalendarBucket, consumePendingDirtyDomains_, expandDirtyDagClosure_, fetchPaginatedByClientId_, fetchPaginatedMetricSeriesByScopes, isBlankMetricCell_, isDagStateStale_, isTransientPostgrestError_, loadPureRelationalInputs, markClientRelationalInputsClean_, markClientRelationalInputsDirty, markDagStateStale_, mergeDirtyDomains_, packDomainVectorsForStorage_, parseRollupHeaderStartYm_, readCurrentRecalcSeqs_, recordSupersededDirtyDomains_, refreshRow1MonthHeaders_, releaseClientRecalcRedisLock_, runPureRelationalCalculation, serializeDomainVectorsForDag_, unpackDomainVectorsFromStorage_, upsertInChunks_ } from "./pureRelationalCalcEngine.js";
+import { CASH_ROW_LABELS, DAG_DOMAIN_ALIASES, _inFlightPersistRecalcByClient, _pendingPersistRecalcByClient, acquireClientRecalcRedisLock_, buildStatementInputsForDag_, buildStatementUpsertRows_, buildYear0Yms_, clearDagStateStale_, computeClientCalendarBucket, consumePendingDirtyDomains_, expandDirtyDagClosure_, fetchPaginatedByClientId_, fetchPaginatedMetricSeriesByScopes, isBlankMetricCell_, isDagStateStale_, isTransientPostgrestError_, loadPureRelationalInputs, markClientRelationalInputsClean_, markClientRelationalInputsDirty, markDagStateStale_, mergeDirtyDomains_, packDomainVectorsForStorage_, parseRollupHeaderStartYm_, readCurrentRecalcSeqs_, recordSupersededDirtyDomains_, refreshRow1MonthHeaders_, releaseClientRecalcRedisLock_, renewClientRecalcRedisLock_, runPureRelationalCalculation, serializeDomainVectorsForDag_, unpackDomainVectorsFromStorage_, upsertInChunks_ } from "./pureRelationalCalcEngine.js";
 
 if (typeof window !== "undefined") {
   throw new Error("SECURITY VIOLATION: services/calcEngine/pureRelationalRecalcRunner.js must never run in browser code.");
@@ -896,7 +896,12 @@ async function persistStage5ContinuousArtifacts_({
       return true;
     } catch (dagErr) {
       const msg = String(dagErr?.message || dagErr || "");
-      if (/canceling statement due to statement timeout|57014/i.test(msg)) {
+      const code = String(dagErr?.code || "");
+      const isDagTimeout =
+        code === "57014" ||
+        String(dagErr?.name || "") === "TimeoutError" ||
+        /canceling statement due to statement timeout|aborted due to timeout|\bTimeoutError\b|\bETIMEDOUT\b|\bUND_ERR_CONNECT_TIMEOUT\b/i.test(msg);
+      if (isDagTimeout) {
         await markDagStateStale_(clientId).catch(() => {});
         console.warn(
           `[pureRelationalCalcEngine] Non-fatal pulse_calc_dag_states cache write timeout (${clientName || clientId}); core metric series persisted cleanly: ${msg}`
@@ -2632,15 +2637,31 @@ async function executeRecalculateClientPureRelational_({
         const isTimeoutErr =
           code === "57014" ||
           String(rpcErr?.name || "") === "TimeoutError" ||
-          /statement timeout|statement_scope|timeout(?:error)?|aborted due to timeout|etimedout/i.test(msg);
+          /canceling statement due to statement timeout|aborted due to timeout|\bTimeoutError\b|\bETIMEDOUT\b|\bUND_ERR_CONNECT_TIMEOUT\b/i.test(msg);
         const canFallback = isMissingStage7RpcError(rpcErr) || code === "23514" || isTimeoutErr;
         if (!canFallback) {
           throw new Error(`Atomic recalc commit failed: ${msg}`);
         }
         if (isTimeoutErr) {
-          console.warn(
-            `[pureRelationalRecalcRunner] commit_recalc_core_outputs_tx timed out for ${resolvedName} (${totalCoreRows} rows); falling back to chunked upserts: ${msg}`
-          );
+          const lockStillHeld = lockHandle ? await renewClientRecalcRedisLock_(lockHandle, 90) : true;
+          const postTimeoutSeqs = await readCurrentRecalcSeqs_(clientId).catch(() => null);
+          const supersededAfterTimeout =
+            !lockStillHeld ||
+            Boolean(
+              postTimeoutSeqs &&
+              postTimeoutSeqs.dirtySeq > observedDirtySeq &&
+              postTimeoutSeqs.cleanSeq >= observedDirtySeq
+            );
+          if (supersededAfterTimeout) {
+            console.warn(
+              `[pureRelationalRecalcRunner] Skipping chunked fallback after timeout for ${resolvedName}: lockHeld=${lockStillHeld}, observedDirty=${observedDirtySeq}, latestDirty=${postTimeoutSeqs?.dirtySeq}, latestClean=${postTimeoutSeqs?.cleanSeq}`
+            );
+            supersededInDb = true;
+          } else {
+            console.warn(
+              `[pureRelationalRecalcRunner] commit_recalc_core_outputs_tx timed out for ${resolvedName} (${totalCoreRows} rows); falling back to chunked upserts: ${msg}`
+            );
+          }
         }
       }
     }

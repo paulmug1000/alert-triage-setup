@@ -5,7 +5,7 @@
  */
 
 import { exchangeAttioCodeForTokens, getAttioWorkspaceInfo } from "../../../../services/attioService.js";
-import { saveIntegrationTokens } from "../../../../services/vaultService.js";
+import { getIntegrationTokens, saveIntegrationTokens } from "../../../../services/vaultService.js";
 import { prepareCrmOAuthCallbackMetadata } from "../../../../services/crmSourcePickerService.js";
 import { verifySignedOAuthState, safeCompareSecret, verifyCallbackSessionInitiator, getTrustedClientIp, checkRateLimit } from "../../../../services/authService.js";
 import { notifyStaffOnClientConnection } from "../../../../services/connectionNotifier.js";
@@ -85,7 +85,13 @@ export default async function handler(req, res) {
       redirectUri,
     });
 
-    const workspaceInfo = await getAttioWorkspaceInfo(tokens.accessToken);
+    const existingGrant = await getIntegrationTokens({ clientKey, masterSheetId, tool: "attio", bypassL1: true }).catch(() => null);
+    const mergedTokens = {
+      ...tokens,
+      refreshToken: tokens.refreshToken || existingGrant?.tokens?.refreshToken || "",
+    };
+
+    const workspaceInfo = await getAttioWorkspaceInfo(mergedTokens.accessToken);
     if (!workspaceInfo || (!workspaceInfo.workspaceId && !workspaceInfo.workspaceName)) {
       throw new Error("Attio verification failed: unable to read authenticated workspace profile.");
     }
@@ -95,7 +101,7 @@ export default async function handler(req, res) {
       clientKey,
       masterSheetId,
       tool: "attio",
-      initiatorEmail: initiatorCheck?.user?.email || statePayload?.initiatorEmail || "",
+      initiatorEmail: initiatorCheck?.user?.email || statePayload?.initiatedBy || statePayload?.initiatorEmail || "",
       newMetadata: {
         workspaceName,
         workspaceId: workspaceInfo.workspaceId || "",
@@ -108,7 +114,7 @@ export default async function handler(req, res) {
       clientName,
       masterSheetId,
       tool: "attio",
-      tokens,
+      tokens: mergedTokens,
       metadata: mergedMetadata,
     });
 
@@ -123,8 +129,9 @@ export default async function handler(req, res) {
 
     const separator = returnUrl.includes("?") ? "&" : "?";
     const clientParam = clientName && !returnUrl.includes("client=") ? `&client=${encodeURIComponent(clientName)}` : "";
+    const clientIdParam = statePayload?.clientId && !returnUrl.includes("clientId=") ? `&clientId=${encodeURIComponent(statePayload.clientId)}` : "";
     const statusParams = openPicker ? "status=oauth_authorized&modal=picker" : "status=success";
-    return res.redirect(`${returnUrl}${separator}integration=attio&${statusParams}&workspace=${encodeURIComponent(workspaceName)}${clientParam}`);
+    return res.redirect(`${returnUrl}${separator}integration=attio&${statusParams}&workspace=${encodeURIComponent(workspaceName)}${clientParam}${clientIdParam}`);
   } catch (err) {
     console.error("Attio OAuth callback processing error:", err);
     await recordApi500Event({

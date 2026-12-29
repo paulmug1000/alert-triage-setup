@@ -5,7 +5,7 @@
  */
 
 import { exchangeCapsuleCodeForTokens, getCapsuleAccountInfo } from "../../../../services/capsuleService.js";
-import { saveIntegrationTokens } from "../../../../services/vaultService.js";
+import { getIntegrationTokens, saveIntegrationTokens } from "../../../../services/vaultService.js";
 import { prepareCrmOAuthCallbackMetadata } from "../../../../services/crmSourcePickerService.js";
 import { verifySignedOAuthState, safeCompareSecret, verifyCallbackSessionInitiator, getTrustedClientIp, checkRateLimit } from "../../../../services/authService.js";
 import { notifyStaffOnClientConnection } from "../../../../services/connectionNotifier.js";
@@ -92,8 +92,14 @@ export default async function handler(req, res) {
     const clientName = statePayload.clientName || clientKey;
     const masterSheetId = statePayload.masterSheetId;
 
+    const existingGrant = await getIntegrationTokens({ clientKey, masterSheetId, tool: "capsule", bypassL1: true }).catch(() => null);
+    const mergedTokens = {
+      ...tokens,
+      refreshToken: tokens.refreshToken || existingGrant?.tokens?.refreshToken || "",
+    };
+
     // 2. Fetch and strictly verify site/account metadata before persisting tokens
-    const accountInfo = await getCapsuleAccountInfo(tokens.accessToken);
+    const accountInfo = await getCapsuleAccountInfo(mergedTokens.accessToken);
     if (!accountInfo || (!accountInfo.siteName && !accountInfo.siteUrl && !accountInfo.userEmail)) {
       throw new Error("Capsule CRM verification failed: unable to read authenticated site profile.");
     }
@@ -104,7 +110,7 @@ export default async function handler(req, res) {
       clientKey,
       masterSheetId,
       tool: "capsule",
-      initiatorEmail: initiatorCheck?.user?.email || statePayload?.initiatorEmail || "",
+      initiatorEmail: initiatorCheck?.user?.email || statePayload?.initiatedBy || statePayload?.initiatorEmail || "",
       newMetadata: {
         siteName,
         siteUrl: accountInfo?.siteUrl || "",
@@ -118,7 +124,7 @@ export default async function handler(req, res) {
       clientName,
       masterSheetId,
       tool: "capsule",
-      tokens,
+      tokens: mergedTokens,
       metadata: mergedMetadata
     });
 
@@ -133,8 +139,9 @@ export default async function handler(req, res) {
 
     const separator = returnUrl.includes("?") ? "&" : "?";
     const clientParam = clientName && !returnUrl.includes("client=") ? `&client=${encodeURIComponent(clientName)}` : "";
+    const clientIdParam = statePayload?.clientId && !returnUrl.includes("clientId=") ? `&clientId=${encodeURIComponent(statePayload.clientId)}` : "";
     const statusParams = openPicker ? "status=oauth_authorized&modal=picker" : "status=success";
-    return res.redirect(`${returnUrl}${separator}integration=capsule&${statusParams}&site=${encodeURIComponent(siteName)}${clientParam}`);
+    return res.redirect(`${returnUrl}${separator}integration=capsule&${statusParams}&site=${encodeURIComponent(siteName)}${clientParam}${clientIdParam}`);
 
   } catch (err) {
     console.error("Capsule OAuth callback processing error:", err);

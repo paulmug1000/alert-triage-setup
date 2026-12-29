@@ -77,12 +77,14 @@ export default async function handler(req, res) {
       result = await startMfaEnrollment({
         sessionUser,
         currentPassword,
+        totpCode,
       });
     } else if (action === "confirm_mfa_setup") {
       result = await confirmMfaEnrollment({
         sessionUser,
         currentPassword,
         code,
+        req,
         res,
         clientIp,
       });

@@ -378,6 +378,8 @@ const TRANSIENT_AUTH_PARAMS = new Set([
   "state",
   "error",
   "error_description",
+  "reset_token",
+  "next",
 ]);
 
 export function sanitizeAuthReturnTo(raw, { allowPma = true } = {}) {

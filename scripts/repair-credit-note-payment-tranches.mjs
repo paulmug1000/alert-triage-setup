@@ -15,6 +15,7 @@ import { markClientRelationalInputsDirty } from "../services/calcEngine/pureRela
 import { invalidateClientRelationalMasterCache } from "../services/relationalMasterService.js";
 import { invalidatePmaClientCache } from "../services/cacheService.js";
 import { checkAndSyncClientSheetBridge } from "../services/clientSheetBridgeSyncAndParityService.js";
+import { syncOutgoingItemNotesAndTotalsForMonths } from "../services/contractorCommitmentsService.js";
 
 function parseArgs(argv) {
   let apply = false;
@@ -40,16 +41,25 @@ async function main() {
 
   console.log(`[repair-credit-note-payment-tranches] mode=${apply ? "APPLY" : "DRY-RUN"}${clientFilter ? ` client="${clientFilter}"` : ""}`);
 
-  let clientsQuery = supabase
-    .from("clients")
-    .select("id, client_name, client_sheet_id, master_sheet_id, status, metadata")
-    .order("client_name", { ascending: true });
-  if (clientFilter) {
-    clientsQuery = clientsQuery.ilike("client_name", clientFilter);
-  }
-  const { data: clients, error: clErr } = await clientsQuery;
+  const { data: clientsRaw, error: clErr } = await fetchAllPagedRows((from, to) => {
+    let q = supabase
+      .from("clients")
+      .select("id, client_name, client_sheet_id, master_sheet_id, status, metadata")
+      .order("client_name", { ascending: true })
+      .range(from, to);
+    if (clientFilter) {
+      const escapedFilter = String(clientFilter).trim().replace(/[\\%_]/g, "\\$&");
+      q = q.ilike("client_name", escapedFilter);
+    }
+    return q;
+  });
   if (clErr) throw new Error(`Failed loading clients: ${clErr.message}`);
-  if (!clients || clients.length === 0) {
+  const clients = (clientsRaw || []).filter((cl) => {
+    if (clientFilter) return true;
+    const effStatus = String(cl?.metadata?.statusOverride || cl?.status || "live").trim().toLowerCase();
+    return effStatus !== "inactive" && effStatus !== "archived" && effStatus !== "suspended";
+  });
+  if (clients.length === 0) {
     console.log("No matching clients found.");
     return;
   }
@@ -127,7 +137,7 @@ async function main() {
       } else if (g.domain === "ap_contractor_entry") {
         const { data } = await supabase
           .from("pulse_contractor_entries")
-          .select("id, amount, status, description, external_app_id, accounting_direct_cost_id")
+          .select("id, outgoing_item_id, period_ym, amount, status, description, external_app_id, accounting_direct_cost_id")
           .eq("client_id", cl.id)
           .eq("id", g.parentId)
           .maybeSingle();
@@ -169,6 +179,8 @@ async function main() {
         client: cl,
         domain: g.domain,
         parentId: g.parentId,
+        outgoingItemId: parent.outgoing_item_id || null,
+        periodYm: parent.period_ym || null,
         parentAmt,
         sumNet,
         trancheRows: g.rows,
@@ -210,6 +222,15 @@ async function main() {
       throw new Error(`replace_payment_tranches_tx failed for ${c.parentId}: ${rpcErr.message}`);
     }
     console.log(`Cleared tranches for ${c.client.client_name} ${c.domain} ${c.parentId}:`, rpcData);
+    if (c.domain === "ap_contractor_entry" && c.outgoingItemId && c.periodYm) {
+      await syncOutgoingItemNotesAndTotalsForMonths({
+        supabase,
+        clientId: c.client.id,
+        outgoingItemId: c.outgoingItemId,
+        touchedMonths: [c.periodYm],
+        updateAmounts: true,
+      });
+    }
     touchedClients.set(c.client.id, { client: c.client, domains: touchedClients.get(c.client.id)?.domains || new Set() });
     touchedClients.get(c.client.id).domains.add(c.domain === "ap_contractor_entry" ? "outgoings" : "confirmed");
     touchedClients.get(c.client.id).domains.add("cash");
@@ -232,7 +253,10 @@ async function main() {
       ["jobs", "invoices", "directcosts", "outgoings", "cash", "views"]
     ).catch(() => {});
     if (String(cl?.metadata?.sheet_bridge_mode || "").toLowerCase() === "live") {
-      const dirtyTabs = domains.has("outgoings") ? ["Outgoings"] : ["Confirmed"];
+      const dirtyTabs = [];
+      if (domains.has("outgoings")) dirtyTabs.push("Outgoings", "OutgNotes");
+      if (domains.has("confirmed")) dirtyTabs.push("Confirmed");
+      if (domains.has("pipeline")) dirtyTabs.push("Pipeline");
       const bridgeRes = await checkAndSyncClientSheetBridge(cl.client_name, {
         direction: "outbound",
         dirtyTabsHint: dirtyTabs,

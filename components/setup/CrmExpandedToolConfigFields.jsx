@@ -41,11 +41,11 @@ export default function CrmExpandedToolConfigFields({ settings, updateSettingsFi
               crm: { ...prev.crm, attioListId: e.target.value },
             }))
           }
-          placeholder="Leave blank to sync standard Deals"
+          placeholder="Leave blank to sync standard deals"
           style={INPUT_STYLE}
         />
         <p style={HELP_STYLE}>
-          Leave blank to pull the standard Attio Deals object, or enter a custom list ID or slug to sync pipeline entries from that list.
+          Leave blank to pull the standard Attio deals object, or enter a custom list ID or slug to sync pipeline entries from that list.
         </p>
       </div>
     );
@@ -68,7 +68,7 @@ export default function CrmExpandedToolConfigFields({ settings, updateSettingsFi
           style={INPUT_STYLE}
         />
         <p style={HELP_STYLE}>
-          Leave blank if only one Notion database is shared with Pulse. If multiple databases are shared, paste the pipeline database URL or ID here.
+          Select your Notion database via Integrations → Choose source, or paste the pipeline database URL or ID here.
         </p>
       </div>
     );

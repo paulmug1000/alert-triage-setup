@@ -13,7 +13,7 @@
 import { getIntegrationStatus, getSharedXeroGrant, INTEGRATIONS_STATUS_CACHE_KEY } from "../../../services/vaultService.js";
 import { hasXeroAttachmentScope } from "../../../services/xeroService.js";
 import { getSheetsClient, extractSheetIdFromUrl } from "../../../services/sheetsClient.js";
-import { DEFAULT_AC_SHEET_ID, matchesClientName, isUserAuthorizedForClient, assertSetupClientSheetBinding, resolveClientNameBySheetId, canAccessPma, installSheetIdBoundary } from "../../../services/userPermissions.js";
+import { DEFAULT_AC_SHEET_ID, matchesClientName, isUserAuthorizedForClient, assertSetupClientSheetBinding, resolveClientNameBySheetId, canAccessPma, isReadOnlySession, installSheetIdBoundary } from "../../../services/userPermissions.js";
 import { getClientSetupConfig, revalidateClientsSetupInBackground, normalizeIntegrationToolKey } from "../../../services/setupService.js";
 import { resolveLiveSessionUser, checkRateLimit, getTrustedClientIp } from "../../../services/authService.js";
 import { sanitizeSpreadsheetTerms, redactIntegrationsStatusForUser, mapWithConcurrency } from "../../../utils/helpers.js";
@@ -462,20 +462,27 @@ export default async function handler(req, res) {
           if (typeof copy.error === "string") {
             copy.error = "Failed to load configuration.";
           }
+          const canSelectSageBusiness = Boolean(
+            !isReadOnlySession(sessionUser) &&
+            (sessionUser.role === "ClientManager" || String(sessionUser.role || "").toLowerCase() === "clientmanager")
+          );
           if (copy.integrations && typeof copy.integrations === "object") {
             const nextInts = { ...copy.integrations };
             for (const [tKey, tVal] of Object.entries(nextInts)) {
               if (!tVal || typeof tVal !== "object") continue;
               const { availableTenants: _at, suggestedTenant: _st, lastError: _le, metadata: tMeta, ...tRest } = tVal;
+              const keepSageTenants = tKey === "sage" && canSelectSageBusiness;
               const nextMeta = tMeta && typeof tMeta === "object"
                 ? (({ availableTenants: _mat, suggestedTenant: _mst, azureTenantId: _azT, azureClientId: _azC, lastError: _mle, ...mRest }) => ({
                     ...mRest,
                     ...(tKey === "xero" ? { availableTenants: [] } : {}),
+                    ...(keepSageTenants && Array.isArray(_mat) ? { availableTenants: _mat } : {}),
                   }))(tMeta)
                 : tMeta;
               nextInts[tKey] = {
                 ...tRest,
                 ...(tKey === "xero" ? { availableTenants: [] } : {}),
+                ...(keepSageTenants && Array.isArray(_at) ? { availableTenants: _at } : {}),
                 ...(nextMeta !== undefined ? { metadata: nextMeta } : {}),
               };
             }
@@ -569,7 +576,7 @@ export default async function handler(req, res) {
     }
     resolvedClientId = bindAuth.clientId || resolvedClientId;
     targetClient = bindAuth.clientName || targetClient;
-    masterSheetId = masterSheetId || bindAuth.masterSheetId || "";
+    masterSheetId = bindAuth.masterSheetId || masterSheetId || "";
     if (!clientName && targetClient) clientName = targetClient;
   }
 
@@ -590,6 +597,10 @@ export default async function handler(req, res) {
     const statuses = {};
     const allowPmaDetails = Boolean(sessionUser.isAdmin || canAccessPma(sessionUser));
 
+    const canSelectSageBusiness = Boolean(
+      !isReadOnlySession(sessionUser) &&
+      (sessionUser.role === "ClientManager" || String(sessionUser.role || "").toLowerCase() === "clientmanager")
+    );
     for (const tool of tools) {
       const rawStatus = await getIntegrationStatus({
         clientKey: clientKey || clientName,
@@ -598,12 +609,13 @@ export default async function handler(req, res) {
       });
       const status = rawStatus && typeof rawStatus === "object" ? { ...rawStatus } : rawStatus;
       if (!sessionUser.isAdmin && status && typeof status === "object") {
-        delete status.availableTenants;
+        const keepSageTenants = tool === "sage" && canSelectSageBusiness;
+        if (!keepSageTenants) delete status.availableTenants;
         delete status.suggestedTenant;
         delete status.lastError;
         if (status.metadata && typeof status.metadata === "object") {
           status.metadata = { ...status.metadata };
-          delete status.metadata.availableTenants;
+          if (!keepSageTenants) delete status.metadata.availableTenants;
           delete status.metadata.suggestedTenant;
           delete status.metadata.azureTenantId;
           delete status.metadata.azureClientId;

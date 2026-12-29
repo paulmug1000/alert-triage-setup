@@ -26,8 +26,17 @@ export const GLOBAL_STYLES = `
     font-family: var(--font-pulse-sans);
   }
   @media (max-width: 768px) {
-    .pma-page-container {
+    .pma-page-container,
+    .pma-salaries-page-container,
+    .pma-expenses-page-container,
+    .pma-commissions-page-container,
+    .pma-nbtofind-page-container,
+    .pma-cash-page-container,
+    .pma-taxes-page-container,
+    .pma-budget-page-container,
+    .pma-compact1400-skeleton {
       padding: 12px 16px 88px !important;
+      padding-bottom: calc(88px + env(safe-area-inset-bottom, 0px)) !important;
     }
   }
   @media (max-width: 640px) {

@@ -270,9 +270,13 @@ function BreakdownTablePopover({
   };
 
   const handleExportBreakdownCsv = () => {
-    const headers = showLeadSourceCol
-      ? [dateHeaderLabel, "Client name", "Job name", "Type", "Lead source", amountLabel, "Start date", "End date"]
-      : [dateHeaderLabel, "Client name", "Job name", "Type", amountLabel, "Start date", "End date"];
+    const headers = isReductionsMetric
+      ? (showLeadSourceCol
+          ? [dateHeaderLabel, "Client name", "Job name", "Type", "Reduction type", "Original lead source", amountLabel]
+          : [dateHeaderLabel, "Client name", "Job name", "Type", "Original lead source", amountLabel])
+      : (showLeadSourceCol
+          ? [dateHeaderLabel, "Client name", "Job name", "Type", "Lead source", amountLabel, "Start date", "End date"]
+          : [dateHeaderLabel, "Client name", "Job name", "Type", amountLabel, "Start date", "End date"]);
     const rows = [headers];
     for (const it of filteredAndSortedItems) {
       const base = [
@@ -281,14 +285,24 @@ function BreakdownTablePopover({
         it.jobName || "",
         it.jobType || "",
       ];
-      if (showLeadSourceCol) {
-        base.push(it.leadSourceLabel || it.leadSourceRaw || NO_LEAD_SOURCE_LABEL);
+      if (isReductionsMetric) {
+        if (showLeadSourceCol) {
+          base.push(it.reasonLabel || "Booking reduction");
+        }
+        base.push(
+          it.originalLeadSourceLabel || it.leadSourceLabel || it.leadSourceRaw || NO_LEAD_SOURCE_LABEL,
+          -Math.abs(Math.round((Number(it.amount) || 0) * 100) / 100)
+        );
+      } else {
+        if (showLeadSourceCol) {
+          base.push(it.leadSourceLabel || it.leadSourceRaw || NO_LEAD_SOURCE_LABEL);
+        }
+        base.push(
+          Math.round((Number(it.amount) || 0) * 100) / 100,
+          it.startDateDisplay || "",
+          it.endDateDisplay || ""
+        );
       }
-      base.push(
-        Math.round((Number(it.amount) || 0) * 100) / 100,
-        it.startDateDisplay || "",
-        it.endDateDisplay || ""
-      );
       rows.push(base);
     }
     const slug = String(popover.title || "breakdown")
@@ -395,20 +409,20 @@ function BreakdownTablePopover({
                   borderRadius: "999px",
                 }}
               >
-                {filteredAndSortedItems.length} {filteredAndSortedItems.length === 1 ? "job" : "jobs"}
+                {filteredAndSortedItems.length} {filteredAndSortedItems.length === 1 ? itemUnitLabel : itemUnitsLabel}
               </span>
               <span
                 style={{
                   fontSize: "var(--pma-text-sm, 12.5px)",
                   fontWeight: 700,
-                  color: "#0047AB",
-                  background: "#eff6ff",
-                  border: "1px solid #bfdbfe",
+                  color: isReductionsMetric ? "#dc2626" : "#0047AB",
+                  background: isReductionsMetric ? "#fef2f2" : "#eff6ff",
+                  border: `1px solid ${isReductionsMetric ? "#fecaca" : "#bfdbfe"}`,
                   padding: "2px 9px",
                   borderRadius: "999px",
                 }}
               >
-                {fmtMoney(filteredTotal)}
+                {isReductionsMetric ? `-${fmtMoney(Math.abs(filteredTotal))}` : fmtMoney(filteredTotal)}
               </span>
             </div>
             {popover.subtitle && (
@@ -536,7 +550,7 @@ function BreakdownTablePopover({
         <div style={{ overflow: "auto", flex: 1 }}>
           {filteredAndSortedItems.length === 0 ? (
             <div style={{ padding: "28px 16px", textAlign: "center", color: "#64748b", fontSize: "var(--pma-text-base, 13px)" }}>
-              No matching jobs found.
+              No matching {itemUnitsLabel} found.
             </div>
           ) : (
             <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "var(--pma-text-sm, 12.5px)" }}>
@@ -2657,7 +2671,7 @@ export default function LeadSourceAnalysisView({
           }}
         >
           <div style={{ fontSize: "var(--pma-text-lg, 15px)", fontWeight: 700, color: "#1e293b", marginBottom: "6px" }}>
-            No {metric === "pipeline" ? "pipeline additions" : "bookings"} recorded for this period
+            No {metric === "pipeline" ? "pipeline additions" : metric === "reductions" ? "reductions" : "bookings"} recorded for this period
           </div>
           <div style={{ fontSize: "var(--pma-text-base, 13px)" }}>
             Try selecting a wider period or a different ending month.

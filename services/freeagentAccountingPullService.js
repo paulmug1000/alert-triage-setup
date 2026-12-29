@@ -36,7 +36,8 @@ import {
   fetchFreeAgentCategories,
   fetchFreeAgentContactsMap,
   fetchFreeAgentPaginated_,
-  fetchFreeAgentWithRetry_,
+  getFreeAgentBaseUrl,
+  normalizeFreeAgentResourceUrl,
 } from "./freeagentService.js";
 import { defaultSleepMs } from "./nativeConnectorUtils.js";
 
@@ -63,12 +64,38 @@ function formatYmd_(dateObj) {
   return `${y}-${m}-${d}`;
 }
 
+function lookupFreeAgentCat_(categoriesData, urlOrId) {
+  if (!categoriesData || !urlOrId) return null;
+  const raw = String(urlOrId).trim();
+  const norm = normalizeFreeAgentResourceUrl(raw);
+  const id = extractFreeAgentIdFromUrl(raw);
+  return (
+    categoriesData.byUrl?.get(raw) ||
+    (norm ? categoriesData.byUrl?.get(norm) : null) ||
+    (id ? categoriesData.byId?.get(id) : null) ||
+    null
+  );
+}
+
+function lookupFreeAgentContact_(contactsMap, urlOrId) {
+  if (!contactsMap || !urlOrId) return null;
+  const raw = String(urlOrId).trim();
+  const norm = normalizeFreeAgentResourceUrl(raw);
+  const id = extractFreeAgentIdFromUrl(raw);
+  return (
+    contactsMap.get(raw) ||
+    (norm ? contactsMap.get(norm) : null) ||
+    (id ? contactsMap.get(id) : null) ||
+    null
+  );
+}
+
 function mapFreeAgentInvoiceStatus_(rawStatus) {
   const s = String(rawStatus || "").trim().toLowerCase();
   if (s === "draft" || s === "scheduled to email") {
     return { status: "DRAFT", sentToContact: false };
   }
-  if (s === "paid" || s === "zero value") {
+  if (s === "paid" || s === "zero value" || s === "refunded") {
     return { status: "PAID", sentToContact: true };
   }
   if (s === "written-off" || s === "cancelled" || s === "deleted") {
@@ -172,6 +199,7 @@ export async function fetchFreeAgentInvoicesRows_({
       all: [],
       byUrl: new Map(),
       byCode: new Map(),
+      byId: new Map(),
     })),
     fetchFreeAgentContactsMap(accessToken, { fetchImpl, sleepImpl: sleeper }).catch(() => new Map()),
     fetchFreeAgentPaginated_({
@@ -189,7 +217,7 @@ export async function fetchFreeAgentInvoicesRows_({
       label: "FreeAgent CreditNotes",
       fetchImpl,
       sleepImpl: sleeper,
-    }).catch(() => []),
+    }),
     cutoffYmd
       ? fetchFreeAgentAllBankExplanations({
           accessToken,
@@ -197,16 +225,20 @@ export async function fetchFreeAgentInvoicesRows_({
           label: "FreeAgent Invoice Explanations",
           fetchImpl,
           sleepImpl: sleeper,
-        }).catch(() => [])
+        })
       : Promise.resolve([]),
   ]);
 
   // Group linked invoice payments from bank_transaction_explanations (`0074` tranches)
   const paymentsByInvUrl = new Map();
   for (const ex of allExplanations) {
-    const invUrl = String(ex?.paid_invoice || "").trim();
+    const invUrl = normalizeFreeAgentResourceUrl(ex?.paid_invoice || "");
     if (!invUrl) continue;
-    const grossVal = Math.abs(num_(ex?.gross_value, 0));
+    const payValRaw =
+      ex?.foreign_currency_value !== undefined && ex?.foreign_currency_value !== null && String(ex.foreign_currency_value).trim() !== ""
+        ? ex.foreign_currency_value
+        : ex?.gross_value;
+    const grossVal = Math.abs(num_(payValRaw, 0));
     if (grossVal <= 0.005) continue;
     const pDate = String(ex?.dated_on || "").slice(0, 10);
     const pId = extractFreeAgentIdFromUrl(ex?.url);
@@ -232,7 +264,7 @@ export async function fetchFreeAgentInvoicesRows_({
     const datedOn = String(inv?.dated_on || "").slice(0, 10);
     const dueOn = String(inv?.due_on || datedOn).slice(0, 10);
     const paidOnDirect = String(inv?.paid_on || "").slice(0, 10);
-    const linkedPayments = paymentsByInvUrl.get(String(inv?.url || "").trim()) || [];
+    const linkedPayments = paymentsByInvUrl.get(normalizeFreeAgentResourceUrl(inv?.url || "")) || [];
     const latestPayDate = linkedPayments.reduce(
       (max, p) => (p.date && p.date > max ? p.date : max),
       paidOnDirect
@@ -257,13 +289,13 @@ export async function fetchFreeAgentInvoicesRows_({
     const canonicalRate = toCanonicalForeignPerHomeRateFromFreeAgent(faRate);
     const currencyCode = String(inv?.currency || "GBP").trim().toUpperCase() || "GBP";
 
-    const contactEntry = contactsMap.get(String(inv?.contact || "").trim());
+    const contactEntry = lookupFreeAgentContact_(contactsMap, inv?.contact);
     const contactName = contactEntry?.name || String(inv?.contact_name || "Unknown Client").trim();
     const invoiceNumber = String(inv?.reference || `INV-${invId}`).trim();
 
     const rawItems = Array.isArray(inv?.invoice_items) ? inv.invoice_items : [];
     const lineEntries = rawItems.map((item, idx) => {
-      const catEntry = item?.category ? categoriesData.byUrl.get(String(item.category).trim()) : null;
+      const catEntry = lookupFreeAgentCat_(categoriesData, item?.category);
       const xType = normalizeCategoryGroupToXeroType_(catEntry?.group);
       const qty = num_(item?.quantity, 1);
       const price = num_(item?.price, 0);
@@ -342,17 +374,21 @@ export async function fetchFreeAgentInvoicesRows_({
     const canonicalRate = toCanonicalForeignPerHomeRateFromFreeAgent(faRate);
     const currencyCode = String(cn?.currency || "GBP").trim().toUpperCase() || "GBP";
 
-    const contactEntry = contactsMap.get(String(cn?.contact || "").trim());
+    const contactEntry = lookupFreeAgentContact_(contactsMap, cn?.contact);
     const contactName = contactEntry?.name || String(cn?.contact_name || "Unknown Client").trim();
     const cnNumber = String(cn?.reference || `CN-${cnId}`).trim();
 
     const rawItems = Array.isArray(cn?.credit_note_items) ? cn.credit_note_items : [];
     const lineEntries = rawItems.map((item, idx) => {
-      const catEntry = item?.category ? categoriesData.byUrl.get(String(item.category).trim()) : null;
+      const catEntry = lookupFreeAgentCat_(categoriesData, item?.category);
       const xType = normalizeCategoryGroupToXeroType_(catEntry?.group);
       const qty = Math.abs(num_(item?.quantity, 1));
       const price = Math.abs(num_(item?.price, 0));
       const lineNet = -round2_(qty * price);
+      const lineTaxRate = Math.abs(num_(item?.sales_tax_rate, 0));
+      const absLineTax = Math.abs(
+        num_(item?.sales_tax_value, lineTaxRate > 0 ? Math.abs(lineNet) * (lineTaxRate / 100) : 0)
+      );
       const cls = classifyInvoiceRechargedLineFn({
         description: String(item?.description || ""),
         accountCode: catEntry?.displayCode || "",
@@ -367,7 +403,7 @@ export async function fetchFreeAgentInvoicesRows_({
         lineId: `FA-CN-${cnId}-L${itemId}`,
         description: String(item?.description || "").trim(),
         netAmount: lineNet,
-        taxAmount: 0,
+        taxAmount: absLineTax > 0 ? -round2_(absLineTax) : 0,
         accountCode: catEntry?.displayCode || "",
         accountName: catEntry?.name || "",
         isRecharged: cls.isRecharged,
@@ -466,7 +502,7 @@ export async function fetchFreeAgentCostTransactions_({
         label: "FreeAgent Open Bills",
         fetchImpl,
         sleepImpl: sleeper,
-      }).catch(() => []),
+      }),
       fetchFreeAgentPaginated_({
         pathOrUrl: `/expenses?from_date=${encodeURIComponent(cutoffYmd)}`,
         accessToken,
@@ -474,14 +510,14 @@ export async function fetchFreeAgentCostTransactions_({
         label: "FreeAgent Expenses",
         fetchImpl,
         sleepImpl: sleeper,
-      }).catch(() => []),
+      }),
       fetchFreeAgentAllBankExplanations({
         accessToken,
         fromDate: cutoffYmd,
         label: "FreeAgent Bank Spend",
         fetchImpl,
         sleepImpl: sleeper,
-      }).catch(() => []),
+      }),
       fetchFreeAgentPaginated_({
         pathOrUrl: `/journal_sets?from_date=${encodeURIComponent(cutoffYmd)}`,
         accessToken,
@@ -489,7 +525,10 @@ export async function fetchFreeAgentCostTransactions_({
         label: "FreeAgent Journal Sets",
         fetchImpl,
         sleepImpl: sleeper,
-      }).catch(() => []),
+      }).catch((err) => {
+        if (err?.status === 403 || err?.status === 404) return [];
+        throw err;
+      }),
     ]);
 
   const shouldIncludeCat = (catEntry) => {
@@ -505,13 +544,17 @@ export async function fetchFreeAgentCostTransactions_({
     );
   };
 
-  // Index bill payments from bank explanations
+  // Index bill payments from bank explanations (native bill currency when available)
   const billPaymentsByUrl = new Map();
   for (const ex of explanations) {
-    const billUrl = String(ex?.paid_bill || "").trim();
+    const billUrl = normalizeFreeAgentResourceUrl(ex?.paid_bill || "");
     if (!billUrl) continue;
     const pDate = String(ex?.dated_on || "").slice(0, 10);
-    const pAmt = Math.abs(num_(ex?.gross_value, 0));
+    const payValRaw =
+      ex?.foreign_currency_value !== undefined && ex?.foreign_currency_value !== null && String(ex.foreign_currency_value).trim() !== ""
+        ? ex.foreign_currency_value
+        : ex?.gross_value;
+    const pAmt = Math.abs(num_(payValRaw, 0));
     const pId = extractFreeAgentIdFromUrl(ex?.url);
     const faRate = num_(ex?.exchange_rate, 1) || 1;
     if (!billPaymentsByUrl.has(billUrl)) billPaymentsByUrl.set(billUrl, []);
@@ -553,11 +596,11 @@ export async function fetchFreeAgentCostTransactions_({
   for (const [billId, bill] of billsById.entries()) {
     const status = mapFreeAgentBillStatus_(bill?.status);
     if (status === "VOIDED") continue;
-    const contactEntry = contactsMap.get(String(bill?.contact || "").trim());
+    const contactEntry = lookupFreeAgentContact_(contactsMap, bill?.contact);
     const supplier = contactEntry?.name || String(bill?.contact_name || "").trim();
     const datedOn = String(bill?.dated_on || "").slice(0, 10);
     const dueOn = String(bill?.due_on || datedOn).slice(0, 10);
-    const billPayments = billPaymentsByUrl.get(String(bill?.url || "").trim()) || [];
+    const billPayments = billPaymentsByUrl.get(normalizeFreeAgentResourceUrl(bill?.url || "")) || [];
     const latestPaidDate = billPayments.reduce(
       (max, p) => (p.date && p.date > max ? p.date : max),
       String(bill?.paid_on || "").slice(0, 10)
@@ -583,7 +626,7 @@ export async function fetchFreeAgentCostTransactions_({
         ];
 
     const mappedBillLines = rawItems.map((it, idx) => {
-      const catEntry = it?.category ? categoriesData.byUrl.get(String(it.category).trim()) : null;
+      const catEntry = lookupFreeAgentCat_(categoriesData, it?.category);
       const lineGrossNative = num_(it?.total_value, 0);
       const lineTaxNative = num_(it?.sales_tax_value, 0);
       const lineNetNative = round2_(lineGrossNative - lineTaxNative);
@@ -677,23 +720,42 @@ export async function fetchFreeAgentCostTransactions_({
   }
 
   // 2. Out-of-Pocket Expenses (FreeAgent `gross_value` is negative for normal spend -> negate!)
+  // Prefer `native_gross_value` / `native_sales_tax_value` for home currency since `/v2/expenses` omits `exchange_rate`.
   for (const exp of expenses) {
     const expId = extractFreeAgentIdFromUrl(exp?.url);
     if (!expId) continue;
-    const catEntry = exp?.category ? categoriesData.byUrl.get(String(exp.category).trim()) : null;
+    const catEntry = lookupFreeAgentCat_(categoriesData, exp?.category);
     if (!shouldIncludeCat(catEntry)) continue;
 
     const datedOn = String(exp?.dated_on || "").slice(0, 10);
     const grossNative = -num_(exp?.gross_value, 0); // negate: outflow becomes +
     const taxNative = -num_(exp?.sales_tax_value, 0);
     const netNative = round2_(grossNative - taxNative);
-    const faRate = num_(exp?.exchange_rate, 1) || 1;
+    const hasNativeGross =
+      exp?.native_gross_value !== undefined &&
+      exp?.native_gross_value !== null &&
+      String(exp.native_gross_value).trim() !== "";
+    let grossHome;
+    let vatHome;
+    let netHome;
+    let faRate;
+    if (hasNativeGross) {
+      grossHome = round2_(-num_(exp.native_gross_value, 0));
+      const hasNativeTax =
+        exp?.native_sales_tax_value !== undefined &&
+        exp?.native_sales_tax_value !== null &&
+        String(exp.native_sales_tax_value).trim() !== "";
+      vatHome = hasNativeTax ? round2_(-num_(exp.native_sales_tax_value, 0)) : round2_(taxNative);
+      netHome = round2_(grossHome - vatHome);
+      faRate = Math.abs(grossNative) > 0.005 ? Math.abs(grossHome / grossNative) : (num_(exp?.exchange_rate, 1) || 1);
+    } else {
+      faRate = num_(exp?.exchange_rate, 1) || 1;
+      netHome = round2_(netNative * faRate);
+      vatHome = round2_(taxNative * faRate);
+      grossHome = round2_(netHome + vatHome);
+    }
     const canonicalRate = toCanonicalForeignPerHomeRateFromFreeAgent(faRate);
     const currCode = String(exp?.currency || "GBP").trim().toUpperCase() || "GBP";
-
-    const netHome = round2_(netNative * faRate);
-    const vatHome = round2_(taxNative * faRate);
-    const grossHome = round2_(netHome + vatHome);
     const rawDesc = String(exp?.description || "Out-of-pocket expense").replace(/[\r\n]+/g, " - ").trim();
     const extId = `FA-EXP-${expId}`;
 
@@ -767,21 +829,42 @@ export async function fetchFreeAgentCostTransactions_({
     }
     const exId = extractFreeAgentIdFromUrl(ex?.url);
     if (!exId) continue;
-    const catEntry = ex?.category ? categoriesData.byUrl.get(String(ex.category).trim()) : null;
+    const catEntry = lookupFreeAgentCat_(categoriesData, ex?.category);
     if (!shouldIncludeCat(catEntry)) continue;
 
     const datedOn = String(ex?.dated_on || "").slice(0, 10);
-    const grossNative = -num_(ex?.gross_value, 0); // negate: money out becomes +
-    const taxNative = -num_(ex?.sales_tax_value, 0);
-    const netNative = round2_(grossNative - taxNative);
-    const faRate = num_(ex?.exchange_rate, 1) || 1;
+    const hasForeignVal =
+      ex?.foreign_currency_value !== undefined &&
+      ex?.foreign_currency_value !== null &&
+      String(ex.foreign_currency_value).trim() !== "";
+    let grossNative;
+    let taxNative;
+    let netNative;
+    let grossHome;
+    let vatHome;
+    let netHome;
+    let faRate;
+    if (hasForeignVal) {
+      // `ex.gross_value` is already in bank/home currency when `foreign_currency_value` is present
+      grossHome = round2_(-num_(ex?.gross_value, 0));
+      vatHome = round2_(-num_(ex?.sales_tax_value, 0));
+      netHome = round2_(grossHome - vatHome);
+      grossNative = round2_(-num_(ex.foreign_currency_value, 0));
+      faRate = Math.abs(grossNative) > 0.005 ? Math.abs(grossHome / grossNative) : (num_(ex?.exchange_rate, 1) || 1);
+      taxNative = Math.abs(faRate) > 0.0001 ? round2_(vatHome / faRate) : vatHome;
+      netNative = round2_(grossNative - taxNative);
+    } else {
+      grossNative = -num_(ex?.gross_value, 0); // negate: money out becomes +
+      taxNative = -num_(ex?.sales_tax_value, 0);
+      netNative = round2_(grossNative - taxNative);
+      faRate = num_(ex?.exchange_rate, 1) || 1;
+      netHome = round2_(netNative * faRate);
+      vatHome = round2_(taxNative * faRate);
+      grossHome = round2_(netHome + vatHome);
+    }
     const canonicalRate = toCanonicalForeignPerHomeRateFromFreeAgent(faRate);
-    const currCode = String(ex?.currency || "GBP").trim().toUpperCase() || "GBP";
-
-    const netHome = round2_(netNative * faRate);
-    const vatHome = round2_(taxNative * faRate);
-    const grossHome = round2_(netHome + vatHome);
-    const contactEntry = contactsMap.get(String(ex?.contact || "").trim());
+    const currCode = String(ex?.currency || ex?._bankAccountCurrency || "GBP").trim().toUpperCase() || "GBP";
+    const contactEntry = lookupFreeAgentContact_(contactsMap, ex?.contact);
     const supplier = contactEntry?.name || "";
     const rawDesc = String(ex?.description || "Direct spend").replace(/[\r\n]+/g, " - ").trim();
     const desc = supplier && !rawDesc.toLowerCase().startsWith(supplier.toLowerCase())
@@ -949,21 +1032,16 @@ export async function fetchFreeAgentMonthPlLines_({
   fetchImpl = null,
   sleepImpl = null,
 }) {
-  const tbRes = await fetchFreeAgentWithRetry_(
-    `/accounting/trial_balance/summary?from_date=${encodeURIComponent(fromStr)}&to_date=${encodeURIComponent(toStr)}`,
-    {
-      method: "GET",
-      headers: { Authorization: `Bearer ${accessToken}` },
-    },
-    { label: `FreeAgent TrialBalance (${fromStr})`, maxRetries: 2, fetchImpl, sleepImpl }
-  );
-  if (!tbRes.ok) {
-    throw new Error(
-      `FreeAgent trial_balance/summary failed for ${fromStr}..${toStr} (HTTP ${tbRes.status}): ${String(tbRes.text || "").slice(0, 200)}`
-    );
-  }
-
-  const lines = Array.isArray(tbRes.json?.trial_balance_summary) ? tbRes.json.trial_balance_summary : [];
+  const lines = await fetchFreeAgentPaginated_({
+    pathOrUrl: `/accounting/trial_balance/summary?from_date=${encodeURIComponent(fromStr)}&to_date=${encodeURIComponent(toStr)}`,
+    accessToken,
+    collectionKey: "trial_balance_summary",
+    perPage: 100,
+    maxPages: 25,
+    label: `FreeAgent TrialBalance (${fromStr})`,
+    fetchImpl,
+    sleepImpl,
+  });
   const incomeRows = [];
   const cosRows = [];
   const expRows = [];
@@ -975,7 +1053,7 @@ export async function fetchFreeAgentMonthPlLines_({
     const catUrl = String(ln?.category || "").trim();
     const dispCode = String(ln?.display_nominal_code || ln?.nominal_code || "").trim();
     const catEntry =
-      (catUrl && categoriesData?.byUrl?.get(catUrl)) ||
+      lookupFreeAgentCat_(categoriesData, catUrl) ||
       (dispCode && categoriesData?.byCode?.get(dispCode)) ||
       null;
     if (!catEntry) continue;
@@ -1064,7 +1142,7 @@ export async function fetchFreeAgentRevenueByDateDirect_({
       label: "FreeAgent Revenue CreditNotes",
       fetchImpl,
       sleepImpl,
-    }).catch(() => []),
+    }),
   ]);
 
   const rows = [];
@@ -1077,7 +1155,7 @@ export async function fetchFreeAgentRevenueByDateDirect_({
     const faRate = num_(inv?.exchange_rate, 1) || 1;
     const netHome = round2_(num_(inv?.net_value, 0) * faRate);
     const isDraft = status === "DRAFT";
-    const contactName = contactsMap.get(String(inv?.contact || "").trim())?.name || String(inv?.contact_name || "").trim();
+    const contactName = lookupFreeAgentContact_(contactsMap, inv?.contact)?.name || String(inv?.contact_name || "").trim();
     rows.push([
       `FA-INV-${invId}`,
       contactName,
@@ -1097,7 +1175,7 @@ export async function fetchFreeAgentRevenueByDateDirect_({
     if (datedOn < fromStr || datedOn > toStr) continue;
     const faRate = num_(cn?.exchange_rate, 1) || 1;
     const netHome = -Math.abs(round2_(num_(cn?.net_value, 0) * faRate));
-    const contactName = contactsMap.get(String(cn?.contact || "").trim())?.name || String(cn?.contact_name || "").trim();
+    const contactName = lookupFreeAgentContact_(contactsMap, cn?.contact)?.name || String(cn?.contact_name || "").trim();
     rows.push([
       `FA-CN-${cnId}`,
       contactName,
@@ -1145,14 +1223,28 @@ export async function fetchFreeAgentBoundaryManualJournals_({
     if (!jnlId) continue;
     const narration = String(js?.description || "").trim();
     const entries = Array.isArray(js?.journal_entries) ? js.journal_entries : [];
+    const lines = [];
 
     for (const je of entries) {
-      const catEntry = je?.category ? categoriesData.byUrl.get(String(je.category).trim()) : null;
+      const catEntry = lookupFreeAgentCat_(categoriesData, je?.category);
       if (!catEntry) continue;
-      if (catEntry.group !== "COST_OF_SALES" && catEntry.group !== "ADMIN_EXPENSES") continue;
       const debitVal = round2_(num_(je?.debit_value, 0));
       if (Math.abs(debitVal) < 0.005) continue;
+      const isPlExpense = catEntry.group === "COST_OF_SALES" || catEntry.group === "ADMIN_EXPENSES";
+      const isPl = isPlExpense || catEntry.group === "INCOME";
       const entryId = extractFreeAgentIdFromUrl(je?.url);
+      lines.push({
+        lineDescription: String(je?.description || narration || "").trim(),
+        lineId: entryId || "",
+        accountName: catEntry.displayName,
+        accountCode: catEntry.displayCode,
+        signedNetAmount: debitVal,
+        vatAmount: 0,
+        isPlAccount: isPl,
+        isPlExpenseAccount: isPlExpense,
+      });
+    }
+    if (lines.length > 0) {
       journals.push({
         tool: "freeagent",
         journalId: `FA-JNL-${jnlId}`,
@@ -1160,15 +1252,8 @@ export async function fetchFreeAgentBoundaryManualJournals_({
         txnDate,
         periodYm,
         narration,
-        lineDescription: String(je?.description || narration || "").trim(),
-        lineId: entryId || "",
-        accountName: catEntry.displayName,
-        accountCode: catEntry.displayCode,
-        signedNetAmount: debitVal,
-        vatAmount: 0,
         isAdjusting: true,
-        isPlAccount: true,
-        isPlExpenseAccount: true,
+        lines,
       });
     }
   }
@@ -1189,17 +1274,18 @@ export async function fetchFreeAgentUnexplainedBankItems_({
   const unreconItems = [];
   for (const acc of accounts) {
     if (acc.status === "ARCHIVED" || !acc.id) continue;
-    const url = `/bank_transactions?bank_account=${encodeURIComponent(acc.url)}&to_date=${encodeURIComponent(toDate)}&view=unexplained`;
+    const accUrl = acc.url || `${getFreeAgentBaseUrl()}/bank_accounts/${encodeURIComponent(acc.id)}`;
+    const url = `/bank_transactions?bank_account=${encodeURIComponent(accUrl)}&to_date=${encodeURIComponent(toDate)}&view=unexplained`;
     const batch = await fetchFreeAgentPaginated_({
       pathOrUrl: url,
       accessToken,
       collectionKey: "bank_transactions",
       perPage: 100,
-      maxPages: 10,
+      maxPages: 50,
       label: `FreeAgent Unexplained (${acc.id})`,
       fetchImpl,
       sleepImpl,
-    }).catch(() => []);
+    });
     for (const tx of batch) {
       const unexpAmt = num_(tx?.unexplained_amount ?? tx?.amount, 0);
       if (Math.abs(unexpAmt) < 0.005) continue;

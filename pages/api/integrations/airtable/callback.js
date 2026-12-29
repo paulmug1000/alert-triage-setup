@@ -5,7 +5,7 @@
  */
 
 import { exchangeAirtableCodeForTokens, getAirtableAccountInfo } from "../../../../services/airtableService.js";
-import { saveIntegrationTokens } from "../../../../services/vaultService.js";
+import { getIntegrationTokens, saveIntegrationTokens } from "../../../../services/vaultService.js";
 import { prepareCrmOAuthCallbackMetadata } from "../../../../services/crmSourcePickerService.js";
 import { verifySignedOAuthState, safeCompareSecret, verifyCallbackSessionInitiator, getTrustedClientIp, checkRateLimit } from "../../../../services/authService.js";
 import { notifyStaffOnClientConnection } from "../../../../services/connectionNotifier.js";
@@ -74,6 +74,9 @@ export default async function handler(req, res) {
   if (!savedNonce || !statePayload?.nonce || !safeCompareSecret(String(statePayload.nonce), String(savedNonce))) {
     return res.status(403).json({ error: "State nonce verification failed (potential CSRF attempt)." });
   }
+  if (!codeVerifier) {
+    return res.status(400).json({ error: "Missing PKCE code verifier. Please restart the Airtable connection." });
+  }
 
   const initiatorCheck = await verifyCallbackSessionInitiator(req, res, statePayload, { tool: "airtable" });
   if (!initiatorCheck.ok) {
@@ -90,7 +93,13 @@ export default async function handler(req, res) {
       codeVerifier,
     });
 
-    const accountInfo = await getAirtableAccountInfo(tokens.accessToken);
+    const existingGrant = await getIntegrationTokens({ clientKey, masterSheetId, tool: "airtable", bypassL1: true }).catch(() => null);
+    const mergedTokens = {
+      ...tokens,
+      refreshToken: tokens.refreshToken || existingGrant?.tokens?.refreshToken || "",
+    };
+
+    const accountInfo = await getAirtableAccountInfo(mergedTokens.accessToken);
     if (!accountInfo || (!accountInfo.userId && !accountInfo.userEmail && !accountInfo.baseId)) {
       throw new Error("Airtable verification failed: unable to read authenticated account profile.");
     }
@@ -100,7 +109,7 @@ export default async function handler(req, res) {
       clientKey,
       masterSheetId,
       tool: "airtable",
-      initiatorEmail: initiatorCheck?.user?.email || statePayload?.initiatorEmail || "",
+      initiatorEmail: initiatorCheck?.user?.email || statePayload?.initiatedBy || statePayload?.initiatorEmail || "",
       newMetadata: {
         accountName,
         baseName: accountInfo.baseName || "",
@@ -115,7 +124,7 @@ export default async function handler(req, res) {
       clientName,
       masterSheetId,
       tool: "airtable",
-      tokens,
+      tokens: mergedTokens,
       metadata: mergedMetadata,
     });
 
@@ -130,8 +139,9 @@ export default async function handler(req, res) {
 
     const separator = returnUrl.includes("?") ? "&" : "?";
     const clientParam = clientName && !returnUrl.includes("client=") ? `&client=${encodeURIComponent(clientName)}` : "";
+    const clientIdParam = statePayload?.clientId && !returnUrl.includes("clientId=") ? `&clientId=${encodeURIComponent(statePayload.clientId)}` : "";
     const statusParams = openPicker ? "status=oauth_authorized&modal=picker" : "status=success";
-    return res.redirect(`${returnUrl}${separator}integration=airtable&${statusParams}&workspace=${encodeURIComponent(accountName)}${clientParam}`);
+    return res.redirect(`${returnUrl}${separator}integration=airtable&${statusParams}&workspace=${encodeURIComponent(accountName)}${clientParam}${clientIdParam}`);
   } catch (err) {
     console.error("Airtable OAuth callback processing error:", err);
     await recordApi500Event({

@@ -2,6 +2,7 @@ import React, { useMemo, useRef } from "react";
 import { CompareScalesIcon } from "./PulseCompareTrigger";
 import { analyzeFigureComparison, formatComparisonValue } from "../../services/figureComparisonHelper";
 import { useToastBottomOffset } from "../../hooks/useToast";
+import { isNativeCapacitorApp } from "../../utils/capacitorBridge";
 
 export default function PulseCompareBar({
   isCompareMode = false,
@@ -131,15 +132,17 @@ export default function PulseCompareBar({
     );
   };
 
+  const isNativeApp = typeof window !== "undefined" && isNativeCapacitorApp();
+  const barBottomStyle = isNativeApp ? "calc(68px + env(safe-area-inset-bottom, 0px))" : "16px";
   return (
     <div
       ref={barRef}
       role="region"
       aria-label="Figure comparison tray"
-      className="pulse-compare-bar"
+      className={`pulse-compare-bar${isNativeApp ? " is-native-app" : ""}`}
       style={{
         position: "fixed",
-        bottom: "16px",
+        bottom: barBottomStyle,
         left: "50%",
         transform: "translateX(-50%)",
         width: "min(920px, calc(100vw - 24px))",
@@ -335,11 +338,19 @@ export default function PulseCompareBar({
         </div>
       </div>
       <style jsx>{`
+        @media (max-width: 768px) {
+          .pulse-compare-bar.is-native-app {
+            bottom: calc(68px + env(safe-area-inset-bottom, 0px)) !important;
+          }
+        }
         @media (max-width: 640px) {
           .pulse-compare-bar {
-            bottom: max(8px, env(safe-area-inset-bottom)) !important;
+            bottom: max(8px, env(safe-area-inset-bottom, 0px)) !important;
             width: calc(100vw - 16px) !important;
             padding: 8px 10px !important;
+          }
+          .pulse-compare-bar.is-native-app {
+            bottom: calc(68px + env(safe-area-inset-bottom, 0px)) !important;
           }
           .pulse-compare-chips {
             flex-wrap: nowrap !important;

@@ -70,8 +70,8 @@ export default async function handler(req, res) {
   let resolvedClientUuid = "";
   let resolvedMasterSheetId = masterSheetId || "";
   let resolvedClientSheetId = clientSheetId || "";
-  if (reqClientId || masterSheetId || clientSheetId) {
-    const sheets = await getSheetsClient();
+  {
+    const sheets = await getSheetsClient().catch(() => null);
     const bindAuth = await assertSetupClientSheetBinding(sessionUser, {
       clientId: reqClientId,
       clientName: resolvedClientName,
@@ -84,8 +84,8 @@ export default async function handler(req, res) {
     }
     resolvedClientName = bindAuth.clientName || resolvedClientName;
     resolvedClientUuid = bindAuth.clientId || reqClientId || "";
-    resolvedMasterSheetId = resolvedMasterSheetId || bindAuth.masterSheetId || "";
-    resolvedClientSheetId = resolvedClientSheetId || bindAuth.clientSheetId || "";
+    resolvedMasterSheetId = bindAuth.masterSheetId || resolvedMasterSheetId || "";
+    resolvedClientSheetId = bindAuth.clientSheetId || resolvedClientSheetId || "";
   }
 
   const connectGate = await assertPortalClientIntegrationConnectAllowed(sessionUser, {
@@ -106,6 +106,24 @@ export default async function handler(req, res) {
 
     const nonce = crypto.randomBytes(16).toString("hex");
 
+    let resolvedAccountsServer = "";
+    if (rawDc) {
+      resolvedAccountsServer = resolveZohoAccountsServerFromRegion(rawDc);
+    } else {
+      const existingGrant = await getIntegrationTokens({
+        clientKey: clientKey || resolvedClientName,
+        masterSheetId: resolvedMasterSheetId,
+        tool: "zoho",
+      }).catch(() => null);
+      if (existingGrant?.metadata?.accountsServer) {
+        try {
+          resolvedAccountsServer = resolveZohoAccountsServerFromRegion(existingGrant.metadata.accountsServer);
+        } catch {
+          resolvedAccountsServer = "";
+        }
+      }
+    }
+
     const statePayload = {
       nonce,
       ...(resolvedClientUuid ? { clientId: resolvedClientUuid } : {}),
@@ -116,6 +134,7 @@ export default async function handler(req, res) {
       redirectBack: sanitizedRedirectBack,
       tool: "zoho",
       initiatedBy: sessionUser.email,
+      ...(resolvedAccountsServer ? { accountsServer: resolvedAccountsServer } : {}),
     };
 
     const stateToken = createSignedOAuthState(statePayload);
@@ -125,27 +144,11 @@ export default async function handler(req, res) {
 
     appendResponseCookies(res, `pulse_zoho_nonce=${nonce}; ${cookieOptions}`);
 
-    let fallbackSavedServer = "";
-    if (!rawDc) {
-      const existingGrant = await getIntegrationTokens({
-        clientKey: clientKey || resolvedClientName,
-        masterSheetId: resolvedMasterSheetId,
-        tool: "zoho",
-      }).catch(() => null);
-      if (existingGrant?.metadata?.accountsServer) {
-        try {
-          fallbackSavedServer = resolveZohoAccountsServerFromRegion(existingGrant.metadata.accountsServer);
-        } catch {
-          fallbackSavedServer = "";
-        }
-      }
-    }
-
     const authUrl = buildZohoAuthUrl({
       redirectUri,
       state: stateToken,
       dc: rawDc,
-      accountsServer: fallbackSavedServer,
+      accountsServer: resolvedAccountsServer,
     });
 
     return res.redirect(authUrl);

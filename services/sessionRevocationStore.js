@@ -68,10 +68,13 @@ export function isRevokedJtiLocal(jti) {
 export async function recordUserRevokedAt(email, revokedAtSec = Math.floor(Date.now() / 1000)) {
   const norm = String(email || "").toLowerCase().trim();
   if (!norm) return;
-  const ts = Math.max(1, Math.trunc(Number(revokedAtSec) || Math.floor(Date.now() / 1000)));
+  const reqTs = Math.max(1, Math.trunc(Number(revokedAtSec) || Math.floor(Date.now() / 1000)));
+  const prevLocal = Number(_l1UserRevokedAt.get(norm) || 0);
+  const ts = Math.max(prevLocal, reqTs);
   setBoundedEntry(_l1UserRevokedAt, norm, ts, MAX_L1_USER_REVOKED_AT);
   if (_dbRevocationsCache && typeof _dbRevocationsCache === "object") {
-    _dbRevocationsCache[norm] = ts;
+    const prevDb = Number(_dbRevocationsCache[norm] || 0);
+    _dbRevocationsCache[norm] = Math.max(prevDb, ts);
   }
 
   try {

@@ -150,8 +150,14 @@ function formatEnGbDateTime_(d, tz = "Europe/London") {
 
 function formatEnGbDateOnly_(d, tz = "Europe/London") {
   if (!d) return "";
+  if (typeof d === "string") {
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(d.trim());
+    if (m) return `${m[3]}/${m[2]}/${m[1]}`;
+  }
   try {
-    return new Date(d).toLocaleDateString("en-GB", { timeZone: tz || "Europe/London" });
+    const dt = d instanceof Date ? d : new Date(d);
+    if (isNaN(dt.getTime())) return "";
+    return dt.toLocaleDateString("en-GB", { timeZone: tz || "Europe/London" });
   } catch {
     return "";
   }
@@ -549,12 +555,7 @@ async function fetchHubSpotCrm_({ accessToken, crmConn = /** @type {Record<strin
     if (hasMore && hsPages < MAX_HUBSPOT_PAGES) await sleeper(200);
   }
 
-  const pipedrivePipelineFilter = String(crmConn?.pipedrivePipelineId || "").trim();
-  const filteredPipedriveDeals = pipedrivePipelineFilter
-    ? rawDeals.filter((deal) => String(deal?.pipeline_id ?? "") === pipedrivePipelineFilter)
-    : rawDeals;
-
-  const deals = filteredPipedriveDeals.map((deal) => {
+  const deals = rawDeals.map((deal) => {
     const props = deal.properties || {};
     const customFields = [];
     for (const key of Object.keys(props)) {

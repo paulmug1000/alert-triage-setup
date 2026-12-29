@@ -110,7 +110,7 @@ function isUnreadReplyForViewer(row, sessionUser = null) {
   if (row.status === "resolved" && authorEmail && resolvedByEmail && authorEmail === resolvedByEmail) {
     return false;
   }
-  if (!sessionUser) return true;
+  if (!sessionUser) return false;
   const viewerEmail = String(sessionUser.email || "").trim().toLowerCase();
   // Whoever resolved the note has already seen it
   if (row.status === "resolved" && viewerEmail && resolvedByEmail && resolvedByEmail === viewerEmail) {
@@ -124,12 +124,13 @@ function isUnreadReplyForViewer(row, sessionUser = null) {
   return true;
 }
 
-function mapReplyRow(r) {
+function mapReplyRow(r, sessionUser = null) {
   if (!r) return null;
+  const rawBody = r.body || "";
   return {
     id: r.id,
     noteId: r.note_id,
-    body: r.body || "",
+    body: sessionUser?.isAdmin ? rawBody : sanitizeSpreadsheetTerms(rawBody),
     authorEmail: r.author_email || "",
     authorName: r.author_name || r.author_email || "",
     authorRole: r.author_role || "ClientUser",
@@ -141,6 +142,8 @@ function mapReplyRow(r) {
 
 function mapNoteRow(r, replies = [], sessionUser = null) {
   if (!r) return null;
+  const rawLabel = r.entity_label || "";
+  const rawBody = r.body || "";
   return {
     id: r.id,
     clientId: r.client_id || null,
@@ -153,10 +156,10 @@ function mapNoteRow(r, replies = [], sessionUser = null) {
     entityType: r.entity_type || "job",
     entityKey: r.entity_key || "",
     parentEntityKey: r.parent_entity_key || "",
-    entityLabel: r.entity_label || "",
+    entityLabel: sessionUser?.isAdmin ? rawLabel : sanitizeSpreadsheetTerms(rawLabel),
     contextMeta: r.context_meta && typeof r.context_meta === "object" ? r.context_meta : {},
     visibilityScope: r.visibility_scope || "standard",
-    body: r.body || "",
+    body: sessionUser?.isAdmin ? rawBody : sanitizeSpreadsheetTerms(rawBody),
     notifyManager: Boolean(r.notify_manager),
     status: r.status || "note",
     authorEmail: r.author_email || "",
@@ -185,7 +188,7 @@ function mapNoteRowWithEmbeddedReplies(r, sessionUser = null) {
   if (!r) return null;
   const rawReplies = Array.isArray(r.pulse_note_replies) ? [...r.pulse_note_replies] : [];
   rawReplies.sort((a, b) => String(a?.created_at || "").localeCompare(String(b?.created_at || "")));
-  return mapNoteRow(r, rawReplies.map(mapReplyRow).filter(Boolean), sessionUser);
+  return mapNoteRow(r, rawReplies.map((rr) => mapReplyRow(rr, sessionUser)).filter(Boolean), sessionUser);
 }
 
 function createEmailTransporter() {
@@ -574,12 +577,12 @@ export async function getClientNoteSummaries({ clientName, includeRestricted = t
           entityType: r.entity_type,
           entityKey: r.entity_key,
           parentEntityKey: r.parent_entity_key,
-          entityLabel: r.entity_label || "",
+          entityLabel: sessionUser?.isAdmin ? (r.entity_label || "") : sanitizeSpreadsheetTerms(r.entity_label || ""),
           contextMeta: r.context_meta && typeof r.context_meta === "object" ? r.context_meta : {},
           status: r.status || "note",
           notifyManager: Boolean(r.notify_manager),
           clientUnreadReply: viewerUnread,
-          body: String(r.body || "").slice(0, 120),
+          body: (sessionUser?.isAdmin ? String(r.body || "") : sanitizeSpreadsheetTerms(String(r.body || ""))).slice(0, 120),
           createdAt: r.created_at || "",
         });
       }
@@ -628,7 +631,7 @@ async function attachRepliesToNotes(sb, noteRows, sessionUser = null) {
   const repliesByNote = new Map();
   for (const rr of replyRows || []) {
     if (!repliesByNote.has(rr.note_id)) repliesByNote.set(rr.note_id, []);
-    repliesByNote.get(rr.note_id).push(mapReplyRow(rr));
+    repliesByNote.get(rr.note_id).push(mapReplyRow(rr, sessionUser));
   }
 
   return noteRows.map((r) => mapNoteRow(r, repliesByNote.get(r.id) || [], sessionUser));
@@ -891,7 +894,7 @@ export async function listPmaNotes({
   }
 
   const sliced = filtered.slice(0, effectiveLimit);
-  const notes = await attachRepliesToNotes(sb, sliced);
+  const notes = await attachRepliesToNotes(sb, sliced, sessionUser);
   return { notes, counts };
 }
 
@@ -1209,7 +1212,7 @@ export async function createPulseNote({
     throw error;
   }
 
-  const mappedNote = mapNoteRow(created, []);
+  const mappedNote = mapNoteRow(created, [], sessionUser);
 
   // Activity logging (redacted if restricted)
   const staffActor = isStaffUser(sessionUser);
@@ -1472,6 +1475,21 @@ export async function setPulseNoteStatus({ sessionUser, noteId, status, schedule
   const authorEmail = String(existing.author_email || "").trim().toLowerCase();
   const isResolvingOthersNoteAsStaff = Boolean(staffActor && authorEmail && authorEmail !== actorEmail);
 
+  let clearUnreadOnReopen = !staffActor || (Boolean(authorEmail) && authorEmail === actorEmail);
+  if (targetStatus !== "resolved" && !clearUnreadOnReopen && existing.client_unread_reply) {
+    const { data: latestReply } = await sb
+      .from("pulse_note_replies")
+      .select("author_email")
+      .eq("note_id", existing.id)
+      .order("created_at", { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    const latestReplyAuthor = String(latestReply?.author_email || "").trim().toLowerCase();
+    if (!latestReply || (authorEmail && latestReplyAuthor === authorEmail)) {
+      clearUnreadOnReopen = true;
+    }
+  }
+
   const patch =
     targetStatus === "resolved"
       ? {
@@ -1486,9 +1504,7 @@ export async function setPulseNoteStatus({ sessionUser, noteId, status, schedule
         resolved_by_email: "",
         resolved_by_name: "",
         resolved_at: null,
-        ...(!staffActor || (authorEmail && authorEmail === actorEmail)
-          ? { client_unread_reply: false }
-          : {}),
+        ...(clearUnreadOnReopen ? { client_unread_reply: false } : {}),
       };
 
   const { data: updated, error } = await sb
@@ -1579,8 +1595,8 @@ export async function editPulseNote({ sessionUser, noteId, body, expectedClientN
   if (error) throw error;
 
   const notes = usedFallback
-    ? await attachRepliesToNotes(sb, [updated])
-    : [mapNoteRowWithEmbeddedReplies(updated)];
+    ? await attachRepliesToNotes(sb, [updated], sessionUser)
+    : [mapNoteRowWithEmbeddedReplies(updated, sessionUser)];
   return { note: notes[0] };
 }
 
@@ -1680,7 +1696,7 @@ export async function relinkNotesForJobChange({
         .from("pulse_notes")
         .update({
           entity_key: newJobKey,
-          ...(newJobLabel ? { entity_label: String(newJobLabel).slice(0, MAX_LABEL_LEN) } : {}),
+          ...(newJobLabel ? { entity_label: sanitizeSpreadsheetTerms(String(newJobLabel)).slice(0, MAX_LABEL_LEN) } : {}),
         })
         .ilike("client_name", escapeIlikeExact(clientName))
         .eq("entity_type", "job")
@@ -1719,7 +1735,7 @@ export async function relinkNotesForJobChange({
       const { error: lblUpdErr } = await sb
         .from("pulse_notes")
         .update({
-          entity_label: String(newJobLabel).slice(0, MAX_LABEL_LEN),
+          entity_label: sanitizeSpreadsheetTerms(String(newJobLabel)).slice(0, MAX_LABEL_LEN),
         })
         .ilike("client_name", escapeIlikeExact(clientName))
         .eq("entity_type", "job")
@@ -1875,7 +1891,37 @@ export async function getOpenClientNotesForDigest() {
       }
       return [];
     }
-    return data || [];
+    const rows = data || [];
+    if (rows.length === 0) return [];
+    const [{ data: clRows }, { data: setupRows }] = await Promise.all([
+      sb.from("clients").select("client_name, normalized_key, status, metadata"),
+      sb.from("client_setup_state").select("normalized_key, setup_status"),
+    ]);
+    const setupMap = new Map();
+    for (const s of setupRows || []) {
+      const k = String(s?.normalized_key || "").trim().toLowerCase();
+      if (k) setupMap.set(k, s);
+    }
+    const excluded = new Set();
+    for (const c of clRows || []) {
+      const low = String(c?.client_name || "").trim().toLowerCase();
+      if (!low) continue;
+      const eff = String(c?.metadata?.statusOverride || c?.status || "live").trim().toLowerCase();
+      const nk = String(c?.normalized_key || low).trim().toLowerCase();
+      const altNk = low.replace(/[^a-z0-9_-]/g, "_");
+      const ss = setupMap.get(nk) || setupMap.get(altNk) || null;
+      const inSetup =
+        c?.metadata?.setupMode === true ||
+        (c?.metadata?.pulseLive !== true &&
+          c?.metadata?.setupMode !== false &&
+          String(ss?.setup_status || "").trim().toUpperCase() === "IN_PROGRESS");
+      if (eff === "inactive" || eff === "archived" || eff === "suspended" || eff === "setup" || inSetup) {
+        excluded.add(low);
+      }
+    }
+    return excluded.size > 0
+      ? rows.filter((r) => !excluded.has(String(r?.client_name || "").trim().toLowerCase()))
+      : rows;
   } catch {
     return [];
   }

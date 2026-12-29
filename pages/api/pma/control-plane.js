@@ -673,6 +673,14 @@ export default async function handler(req, res) {
         },
         userEmail: sessionUser.email || "Admin",
       });
+      if (Array.isArray(result.users) && result.users.length > 0) {
+        const credMap = await getUsersCredentialSummaryMap(result.users.map((u) => u.email)).catch(() => ({}));
+        result.users = result.users.map((u) => {
+          const normEmail = String(u.email || "").toLowerCase().trim();
+          const c = credMap[normEmail] || { hasPassword: false, totpEnabled: false };
+          return { ...u, hasPassword: Boolean(c.hasPassword), totpEnabled: Boolean(c.totpEnabled) };
+        });
+      }
       return res.status(200).json(result);
     }
 
@@ -714,15 +722,6 @@ export default async function handler(req, res) {
         targetEmail: email,
         actorEmail: sessionUser.email || "Admin",
       });
-      const sheets = await loadSheetsClient_().catch(() => null);
-      await logPmaActivityLazy_(sheets, {
-        automationCommanderSheetId,
-        category: "SECURITY",
-        action: "USER_MFA_RESET",
-        summary: `Reset authenticator 2FA for ${email}`,
-        details: { email },
-        userEmail: sessionUser.email || "Admin",
-      }).catch(() => { });
       return res.status(200).json(result);
     }
 
@@ -736,6 +735,14 @@ export default async function handler(req, res) {
         email,
         actorEmail: sessionUser.email || "Admin",
       });
+      if (Array.isArray(result.users) && result.users.length > 0) {
+        const credMap = await getUsersCredentialSummaryMap(result.users.map((u) => u.email)).catch(() => ({}));
+        result.users = result.users.map((u) => {
+          const normEmail = String(u.email || "").toLowerCase().trim();
+          const c = credMap[normEmail] || { hasPassword: false, totpEnabled: false };
+          return { ...u, hasPassword: Boolean(c.hasPassword), totpEnabled: Boolean(c.totpEnabled) };
+        });
+      }
       await logPmaActivityLazy_(sheets, {
         automationCommanderSheetId,
         category: "SECURITY",

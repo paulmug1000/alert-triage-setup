@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   isNativeCapacitorApp,
   getCapacitorPlatform,
@@ -19,6 +19,18 @@ export default function MobileProfileControls({ user }) {
   const [biometricEnabled, setBiometricEnabled] = useState(false);
   const [pushEnabled, setPushEnabled] = useState(false);
   const [busyField, setBusyField] = useState(null);
+  const pushCleanupRef = useRef(null);
+  const pushBusyTimerRef = useRef(null);
+
+  useEffect(() => {
+    return () => {
+      if (pushBusyTimerRef.current) clearTimeout(pushBusyTimerRef.current);
+      if (typeof pushCleanupRef.current === "function") {
+        pushCleanupRef.current();
+        pushCleanupRef.current = null;
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (!isNativeCapacitorApp()) return;
@@ -93,39 +105,66 @@ export default function MobileProfileControls({ user }) {
   const handleTogglePush = async () => {
     if (busyField) return;
     setBusyField("push");
+    let waitForPushCallback = false;
     try {
       if (!pushEnabled) {
+        if (typeof pushCleanupRef.current === "function") {
+          pushCleanupRef.current();
+          pushCleanupRef.current = null;
+        }
+        const finishPush = () => {
+          if (pushBusyTimerRef.current) {
+            clearTimeout(pushBusyTimerRef.current);
+            pushBusyTimerRef.current = null;
+          }
+          if (typeof pushCleanupRef.current === "function") {
+            pushCleanupRef.current();
+            pushCleanupRef.current = null;
+          }
+          setBusyField(null);
+        };
         const perm = await requestAndRegisterNativePush({
           onToken: async (token) => {
             try {
-              window.localStorage.setItem("pulse_mobile_push_token", token);
-            } catch { }
-            const res = await fetch("/api/auth/mobile-push", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({
-                action: "register",
-                pushToken: token,
-                platform: getCapacitorPlatform(),
-                enabled: true,
-              }),
-            });
-            const data = await res.json().catch(() => null);
-            if (res.ok && data?.success) {
-              setPushEnabled(true);
-              toast.success("Push notifications enabled.");
-            } else {
-              toast.error(data?.error || "Unable to enable push notifications.");
+              try {
+                window.localStorage.setItem("pulse_mobile_push_token", token);
+              } catch { }
+              const res = await fetch("/api/auth/mobile-push", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  action: "register",
+                  pushToken: token,
+                  platform: getCapacitorPlatform(),
+                  enabled: true,
+                }),
+              });
+              const data = await res.json().catch(() => null);
+              if (res.ok && data?.success) {
+                setPushEnabled(true);
+                toast.success("Push notifications enabled.");
+              } else {
+                toast.error(data?.error || "Unable to enable push notifications.");
+              }
+            } finally {
+              finishPush();
             }
           },
           onError: () => {
             toast.error("Unable to register this device for notifications.");
+            finishPush();
           },
         });
+        if (typeof perm?.cleanup === "function") {
+          pushCleanupRef.current = perm.cleanup;
+        }
         if (!perm.supported) {
           toast.warning("Push notifications are not available on this device.");
         } else if (!perm.granted) {
           toast.warning("Notifications permission was denied in device settings.");
+        } else {
+          waitForPushCallback = true;
+          pushBusyTimerRef.current = setTimeout(finishPush, 12000);
         }
       } else {
         let savedToken = "";
@@ -150,7 +189,9 @@ export default function MobileProfileControls({ user }) {
         }
       }
     } finally {
-      setBusyField(null);
+      if (!waitForPushCallback) {
+        setBusyField(null);
+      }
     }
   };
 

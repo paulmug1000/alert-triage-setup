@@ -316,8 +316,8 @@ export default function PulseNotesDrawer({
           setCachedNotesRef.current?.(cacheKey, loaded);
         }
 
-        // Mark unread replies as read when viewer opens them
-        if (!isStaffApi && !isReadOnly) {
+        // Mark unread replies as read when viewer opens them (staff only ever receive clientUnreadReply on notes they authored)
+        if (!isReadOnly) {
           const unreadIds = loaded.filter((n) => n.clientUnreadReply).map((n) => n.id);
           if (unreadIds.length > 0) {
             fetch(apiBase, {
@@ -1459,20 +1459,23 @@ export default function PulseNotesDrawer({
             flex-shrink: 0;
           }
           .pulse-notes-body {
-            padding: 12px 16px max(16px, env(safe-area-inset-bottom)) !important;
+            padding: 12px 16px !important;
           }
           .pulse-notes-composer {
-            padding: 12px 16px max(14px, env(safe-area-inset-bottom)) !important;
+            padding: 12px 16px ${mobileViewport?.isKeyboardOpen ? "12px" : "calc(14px + env(safe-area-inset-bottom, 0px))"} !important;
           }
         }
         @media (max-height: 520px) {
+          .pulse-notes-backdrop {
+            padding-top: 0 !important;
+          }
           .pulse-notes-panel {
             height: 100% !important;
             max-height: 100% !important;
             border-radius: 0 !important;
           }
           .pulse-notes-header {
-            padding: calc(10px + env(safe-area-inset-top, 0px)) max(16px, env(safe-area-inset-right, 0px)) 10px 16px !important;
+            padding: calc(10px + env(safe-area-inset-top, 0px)) calc(16px + env(safe-area-inset-right, 0px)) 10px 16px !important;
           }
           .pulse-notes-drag-handle {
             display: none !important;

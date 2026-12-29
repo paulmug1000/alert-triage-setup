@@ -672,7 +672,7 @@ export default function JobCommissionsModal({
         .job-comm-inst-mobile { display: none; }
         @media (max-width: 640px) {
           .job-comm-modal-header { padding: 12px 14px !important; }
-          .job-comm-modal-body { padding: 12px 14px calc(16px + env(safe-area-inset-bottom, 0px)) !important; }
+          .job-comm-modal-body { padding: 12px 14px 16px !important; }
           .job-comm-form { padding: 12px !important; }
           .job-comm-summary-grid { grid-template-columns: repeat(auto-fit, minmax(96px, 1fr)); gap: 8px; padding: 10px 12px !important; }
           .job-comm-payee-grid,

@@ -398,7 +398,7 @@ export default function CashAdjustmentsDrawer({
           </div>
         )}
 
-        <div style={{ flex: 1, overflowY: "auto", padding: "12px 20px", display: "flex", flexDirection: "column", gap: "10px" }}>
+        <div style={{ flex: 1, overflowY: "auto", padding: "12px max(20px, env(safe-area-inset-right, 0px)) calc(20px + env(safe-area-inset-bottom, 0px)) 20px", display: "flex", flexDirection: "column", gap: "10px", minHeight: 0, WebkitOverflowScrolling: "touch" }}>
           {filteredItems.length === 0 ? (
             <div style={{ textAlign: "center", padding: "36px 12px", color: "#64748b", fontSize: "var(--pma-text-base, 13px)", display: "flex", flexDirection: "column", alignItems: "center", gap: "10px" }}>
               <div>

@@ -154,13 +154,36 @@ export default async function handler(req, res) {
           delete safeKpi.isParentFormula;
           safeSettings.customisation = { ...safeSettings.customisation, kpiColouring: safeKpi };
         }
-        if (safeSettings.crm?.excel && typeof safeSettings.crm.excel === "object") {
-          const safeExcel = { ...safeSettings.crm.excel };
-          delete safeExcel.azureTenantId;
-          delete safeExcel.azureClientId;
-          delete safeExcel.azureClientSecret;
-          delete safeExcel.hasAzureSecret;
-          safeSettings.crm = { ...safeSettings.crm, excel: safeExcel };
+        if (safeSettings.crm && typeof safeSettings.crm === "object") {
+          const safeCrm = { ...safeSettings.crm };
+          delete safeCrm.googleSheetUrl;
+          delete safeCrm.googleSheetTab;
+          delete safeCrm.googleSheetKeyHeaders;
+          delete safeCrm.googleSheetHeaderRow;
+          delete safeCrm.clickUpListId;
+          delete safeCrm.clickUpViewId;
+          delete safeCrm.mondayBoardId;
+          delete safeCrm.attioListId;
+          delete safeCrm.notionDatabaseId;
+          delete safeCrm.airtableBaseId;
+          delete safeCrm.airtableTableId;
+          delete safeCrm.asanaProjectGid;
+          delete safeCrm.hubspotPipelineId;
+          delete safeCrm.pipedrivePipelineId;
+          delete safeCrm.closePipelineId;
+          delete safeCrm.capsulePipelineId;
+          delete safeCrm.zohoPipelineName;
+          if (safeCrm.excel && typeof safeCrm.excel === "object") {
+            const safeExcel = { ...safeCrm.excel };
+            delete safeExcel.azureTenantId;
+            delete safeExcel.azureClientId;
+            delete safeExcel.azureClientSecret;
+            delete safeExcel.hasAzureSecret;
+            delete safeExcel.driveId;
+            delete safeExcel.fileId;
+            safeCrm.excel = safeExcel;
+          }
+          safeSettings.crm = safeCrm;
         }
         return res.status(200).json({ success: true, settings: safeSettings });
       }
@@ -244,12 +267,30 @@ export default async function handler(req, res) {
       delete settings.automation;
       delete settings.pulse;
       if (settings.accounting) {
+        delete settings.accounting.toolInUse;
         delete settings.accounting.expenseStatusMapping;
       }
-      if (settings.crm?.excel) {
-        delete settings.crm.excel.azureTenantId;
-        delete settings.crm.excel.azureClientId;
-        delete settings.crm.excel.azureClientSecret;
+      if (settings.crm) {
+        delete settings.crm.toolInUse;
+        delete settings.crm.crmDrives;
+        delete settings.crm.googleSheetUrl;
+        delete settings.crm.googleSheetTab;
+        delete settings.crm.googleSheetKeyHeaders;
+        delete settings.crm.googleSheetHeaderRow;
+        delete settings.crm.excel;
+        delete settings.crm.clickUpListId;
+        delete settings.crm.clickUpViewId;
+        delete settings.crm.mondayBoardId;
+        delete settings.crm.attioListId;
+        delete settings.crm.notionDatabaseId;
+        delete settings.crm.airtableBaseId;
+        delete settings.crm.airtableTableId;
+        delete settings.crm.asanaProjectGid;
+        delete settings.crm.hubspotPipelineId;
+        delete settings.crm.pipedrivePipelineId;
+        delete settings.crm.closePipelineId;
+        delete settings.crm.capsulePipelineId;
+        delete settings.crm.zohoPipelineName;
       }
     }
 

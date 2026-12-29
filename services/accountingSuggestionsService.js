@@ -1117,27 +1117,35 @@ async function fetchFreeAgentPlAndAccounts(auth) {
     if (!label) continue;
     accountTypeMap.set(label.toLowerCase(), bucket);
     if (rawName) accountTypeMap.set(rawName.toLowerCase(), bucket);
-    activePlAccounts.push({ name: label, accountType: bucket });
+    activePlAccounts.push({ name: rawName || label, accountType: bucket });
   }
 
-  // Pull the latest 12 closed months of P&L lines from FreeAgent Trial Balance
+  // Pull the latest 12 closed months of P&L lines from FreeAgent Trial Balance (batched to avoid 429s)
   const now = new Date();
-  const linePromises = [];
+  const monthRanges = [];
   for (let i = 1; i <= 12; i++) {
     const start = new Date(now.getFullYear(), now.getMonth() - i, 1);
     const end = new Date(now.getFullYear(), now.getMonth() - i + 1, 0);
-    const fromStr = `${start.getFullYear()}-${String(start.getMonth() + 1).padStart(2, "0")}-01`;
-    const toStr = `${end.getFullYear()}-${String(end.getMonth() + 1).padStart(2, "0")}-${String(end.getDate()).padStart(2, "0")}`;
-    linePromises.push(
-      fetchFreeAgentMonthPlLines_({
-        accessToken: auth.accessToken,
-        fromStr,
-        toStr,
-        categoriesData: catData,
-      }).catch(() => null)
-    );
+    monthRanges.push({
+      fromStr: `${start.getFullYear()}-${String(start.getMonth() + 1).padStart(2, "0")}-01`,
+      toStr: `${end.getFullYear()}-${String(end.getMonth() + 1).padStart(2, "0")}-${String(end.getDate()).padStart(2, "0")}`,
+    });
   }
-  const monthResults = await Promise.all(linePromises);
+  const monthResults = [];
+  for (let i = 0; i < monthRanges.length; i += 3) {
+    const batch = monthRanges.slice(i, i + 3);
+    const batchRes = await Promise.all(
+      batch.map(({ fromStr, toStr }) =>
+        fetchFreeAgentMonthPlLines_({
+          accessToken: auth.accessToken,
+          fromStr,
+          toStr,
+          categoriesData: catData,
+        }).catch(() => null)
+      )
+    );
+    monthResults.push(...batchRes);
+  }
   for (const res of monthResults) {
     if (!res || !Array.isArray(res.monthRowOrder)) continue;
     let curSection = "";
@@ -1187,27 +1195,35 @@ async function fetchSagePlAndAccounts(auth) {
     if (!label) continue;
     accountTypeMap.set(label.toLowerCase(), bucket);
     if (rawName) accountTypeMap.set(rawName.toLowerCase(), bucket);
-    activePlAccounts.push({ name: label, accountType: bucket });
+    activePlAccounts.push({ name: rawName || label, accountType: bucket });
   }
 
   const now = new Date();
-  const linePromises = [];
+  const monthRanges = [];
   for (let i = 1; i <= 12; i++) {
     const start = new Date(now.getFullYear(), now.getMonth() - i, 1);
     const end = new Date(now.getFullYear(), now.getMonth() - i + 1, 0);
-    const fromStr = `${start.getFullYear()}-${String(start.getMonth() + 1).padStart(2, "0")}-01`;
-    const toStr = `${end.getFullYear()}-${String(end.getMonth() + 1).padStart(2, "0")}-${String(end.getDate()).padStart(2, "0")}`;
-    linePromises.push(
-      fetchSageMonthPlLines_({
-        accessToken: auth.accessToken,
-        businessId: bizId,
-        fromStr,
-        toStr,
-        ledgerAccountsData: ledgerData,
-      }).catch(() => null)
-    );
+    monthRanges.push({
+      fromStr: `${start.getFullYear()}-${String(start.getMonth() + 1).padStart(2, "0")}-01`,
+      toStr: `${end.getFullYear()}-${String(end.getMonth() + 1).padStart(2, "0")}-${String(end.getDate()).padStart(2, "0")}`,
+    });
   }
-  const monthResults = await Promise.all(linePromises);
+  const monthResults = [];
+  for (let i = 0; i < monthRanges.length; i += 3) {
+    const batch = monthRanges.slice(i, i + 3);
+    const batchRes = await Promise.all(
+      batch.map(({ fromStr, toStr }) =>
+        fetchSageMonthPlLines_({
+          accessToken: auth.accessToken,
+          businessId: bizId,
+          fromStr,
+          toStr,
+          ledgerAccountsData: ledgerData,
+        }).catch(() => null)
+      )
+    );
+    monthResults.push(...batchRes);
+  }
   for (const res of monthResults) {
     if (!res || !Array.isArray(res.monthRowOrder)) continue;
     let curSection = "";

@@ -52,6 +52,10 @@ const HOVER_CSS = `
 const EMPTY_SUMMARY = {
   byEntityKey: {},
   byParentKey: {},
+  byJobId: {},
+  byEmployeeId: {},
+  byOutgoingItemId: {},
+  byContractorEntryId: {},
   jobChildNotesByParent: {},
   totalCount: 0,
   openNotifyCount: 0,
@@ -144,6 +148,10 @@ export function PulseNotesProvider({
         setSummary({
           byEntityKey: data.byEntityKey || {},
           byParentKey: data.byParentKey || {},
+          byJobId: data.byJobId || {},
+          byEmployeeId: data.byEmployeeId || {},
+          byOutgoingItemId: data.byOutgoingItemId || {},
+          byContractorEntryId: data.byContractorEntryId || {},
           jobChildNotesByParent: data.jobChildNotesByParent || {},
           totalCount: nextTotal,
           openNotifyCount: Number(data.openNotifyCount || 0),
@@ -192,7 +200,7 @@ export function PulseNotesProvider({
 
       const allEntry = notesCacheRef.current.get("all::");
       const allNotes = Array.isArray(allEntry?.notes) ? allEntry.notes : null;
-      const allComplete = allNotes !== null && Number(summary.totalCount || 0) <= 300;
+      const allComplete = allNotes !== null && Number(summary.totalCount || 0) <= 150;
 
       if (cacheKey.startsWith("all::")) {
         const entityType = cacheKey.slice(5);

@@ -154,6 +154,7 @@ import { getSupabaseAdmin, isSupabaseControlPlaneActive } from "../../services/s
 import { getGlobalExecutionControls } from "../../services/globalExecutionControlsService";
 import { syncExpenseBreakdownToClientSheetNative } from "../../services/masterSyncEngine";
 import { resolveLiveSessionUser, safeCompareSecret, clearSessionCookie, revokeRequestSessionJti, getTrustedClientIp, checkRateLimit } from "../../services/authService";
+import { clearMfaTrustCookie } from "../../services/passwordAuthService";
 import {
   isUserAuthorizedForClient,
   updateUserDailyAlertsEmail,
@@ -1152,6 +1153,7 @@ export default async function handler(req, res) {
     } else if (action === "logout") {
       await revokeRequestSessionJti(req);
       clearSessionCookie(res);
+      clearMfaTrustCookie(res);
       return res.status(200).json({ success: true, message: "Logged out" });
 
     } else if (action === "get_users") {

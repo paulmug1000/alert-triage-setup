@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo } from "react";
 import Spinner from "../../Spinner";
 import { useModalEscape } from "../../../hooks/useModalEscape";
+import { useMobileVisualViewport } from "../../../hooks/useMobileVisualViewport";
 import { sanitizeSpreadsheetTerms } from "../../../utils/helpers";
 import { broadcastClientDataChanged } from "../../../utils/clientDataSync";
 import { formatDateDMmmYy } from "../../../utils/cashflowComparisonHelpers";
@@ -38,6 +39,7 @@ export default function ReconTimingShiftDrawer({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
 
+  const mobileViewport = useMobileVisualViewport(Boolean(isOpen && element));
   useModalEscape(Boolean(isOpen), onClose, { isSaving: saving });
 
   const categoryUnrecon = useMemo(() => {
@@ -303,6 +305,9 @@ export default function ReconTimingShiftDrawer({
     <div style={{
       position: "fixed",
       inset: 0,
+      ...(mobileViewport
+        ? { top: `${mobileViewport.offsetTop}px`, height: `${mobileViewport.height}px`, bottom: "auto" }
+        : {}),
       background: "rgba(15, 23, 42, 0.45)",
       display: "flex",
       justifyContent: "flex-end",

@@ -4015,7 +4015,7 @@ export default function ClientSettingsView({
             justify-content: flex-end;
           }
           .bank-modal-card {
-            max-height: 92vh !important;
+            max-height: min(92dvh, 100%) !important;
             border-radius: 10px !important;
           }
           .bank-modal-header {

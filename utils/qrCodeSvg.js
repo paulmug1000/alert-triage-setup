@@ -495,5 +495,7 @@ export function generateQrCodeSvg(
   }
 
   const safePx = Math.max(96, Math.min(512, Math.round(Number(size) || 196)));
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="${safePx}" height="${safePx}" viewBox="0 0 ${viewSize} ${viewSize}" shape-rendering="crispEdges" role="img" aria-label="Authenticator QR code"><rect width="${viewSize}" height="${viewSize}" fill="${bgColor}"/><path d="${parts.join("")}" fill="${fgColor}"/></svg>`;
+  const safeFg = /^#[0-9a-fA-F]{3,8}$/.test(String(fgColor || "")) ? fgColor : "#000000";
+  const safeBg = /^#[0-9a-fA-F]{3,8}$/.test(String(bgColor || "")) ? bgColor : "#ffffff";
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${safePx}" height="${safePx}" viewBox="0 0 ${viewSize} ${viewSize}" shape-rendering="crispEdges" role="img" aria-label="Authenticator QR code"><rect width="${viewSize}" height="${viewSize}" fill="${safeBg}"/><path d="${parts.join("")}" fill="${safeFg}"/></svg>`;
 }

@@ -4,8 +4,8 @@
  * ============================================================================
  */
 
-import { exchangeZohoCodeForTokens, getZohoAccountInfo } from "../../../../services/zohoService.js";
-import { saveIntegrationTokens } from "../../../../services/vaultService.js";
+import { exchangeZohoCodeForTokens, getZohoAccountInfo, resolveZohoAccountsServerFromRegion } from "../../../../services/zohoService.js";
+import { getIntegrationTokens, saveIntegrationTokens } from "../../../../services/vaultService.js";
 import { prepareCrmOAuthCallbackMetadata } from "../../../../services/crmSourcePickerService.js";
 import { verifySignedOAuthState, safeCompareSecret, verifyCallbackSessionInitiator, getTrustedClientIp, checkRateLimit } from "../../../../services/authService.js";
 import { notifyStaffOnClientConnection } from "../../../../services/connectionNotifier.js";
@@ -81,13 +81,34 @@ export default async function handler(req, res) {
     const { host, proto } = resolveCanonicalOAuthHost(req);
     const redirectUri = `${proto}://${host}/api/integrations/zoho/callback`;
 
+    const boundAccountsServer = String(statePayload?.accountsServer || "").trim();
+    if (boundAccountsServer && accountsServerParam) {
+      let normBound = "";
+      let normParam = "";
+      try {
+        normBound = resolveZohoAccountsServerFromRegion(boundAccountsServer);
+        normParam = resolveZohoAccountsServerFromRegion(accountsServerParam);
+      } catch {
+        return res.status(400).json({ error: "Invalid Zoho data centre server returned in OAuth callback." });
+      }
+      if (normBound !== normParam) {
+        return res.status(400).json({ error: "Zoho data centre mismatch in OAuth callback." });
+      }
+    }
+    const effectiveAccountsServer = boundAccountsServer || accountsServerParam;
     const tokens = await exchangeZohoCodeForTokens({
       code,
       redirectUri,
-      accountsServer: accountsServerParam,
+      accountsServer: effectiveAccountsServer,
     });
 
-    const accountInfo = await getZohoAccountInfo(tokens.accessToken, tokens.apiDomain);
+    const existingGrant = await getIntegrationTokens({ clientKey, masterSheetId, tool: "zoho", bypassL1: true }).catch(() => null);
+    const mergedTokens = {
+      ...tokens,
+      refreshToken: tokens.refreshToken || existingGrant?.tokens?.refreshToken || "",
+    };
+
+    const accountInfo = await getZohoAccountInfo(mergedTokens.accessToken, mergedTokens.apiDomain);
     if (!accountInfo || (!accountInfo.organizationName && !accountInfo.organizationId && !accountInfo.userEmail)) {
       throw new Error("Zoho CRM verification failed: unable to read authenticated organisation profile.");
     }
@@ -97,14 +118,14 @@ export default async function handler(req, res) {
       clientKey,
       masterSheetId,
       tool: "zoho",
-      initiatorEmail: initiatorCheck?.user?.email || statePayload?.initiatorEmail || "",
+      initiatorEmail: initiatorCheck?.user?.email || statePayload?.initiatedBy || statePayload?.initiatorEmail || "",
       newMetadata: {
         organizationName,
         organizationId: accountInfo.organizationId || "",
         userName: accountInfo.userName || "",
         userEmail: accountInfo.userEmail || "",
-        apiDomain: tokens.apiDomain || "",
-        accountsServer: tokens.accountsServer || "",
+        apiDomain: mergedTokens.apiDomain || "",
+        accountsServer: mergedTokens.accountsServer || effectiveAccountsServer || "",
       },
     });
 
@@ -113,7 +134,7 @@ export default async function handler(req, res) {
       clientName,
       masterSheetId,
       tool: "zoho",
-      tokens,
+      tokens: mergedTokens,
       metadata: mergedMetadata,
     });
 
@@ -128,8 +149,9 @@ export default async function handler(req, res) {
 
     const separator = returnUrl.includes("?") ? "&" : "?";
     const clientParam = clientName && !returnUrl.includes("client=") ? `&client=${encodeURIComponent(clientName)}` : "";
+    const clientIdParam = statePayload?.clientId && !returnUrl.includes("clientId=") ? `&clientId=${encodeURIComponent(statePayload.clientId)}` : "";
     const statusParams = openPicker ? "status=oauth_authorized&modal=picker" : "status=success";
-    return res.redirect(`${returnUrl}${separator}integration=zoho&${statusParams}&org=${encodeURIComponent(organizationName)}${clientParam}`);
+    return res.redirect(`${returnUrl}${separator}integration=zoho&${statusParams}&org=${encodeURIComponent(organizationName)}${clientParam}${clientIdParam}`);
   } catch (err) {
     console.error("Zoho CRM OAuth callback processing error:", err);
     await recordApi500Event({

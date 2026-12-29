@@ -43,6 +43,10 @@ function buildTextColsSet_(headers = [], forcedTextCols0 = []) {
 
 function formatEnGbDateOnly_(d, tz = "Europe/London") {
   if (!d) return "";
+  if (typeof d === "string") {
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(d.trim());
+    if (m) return `${m[3]}/${m[2]}/${m[1]}`;
+  }
   try {
     const dt = d instanceof Date ? d : new Date(d);
     if (isNaN(dt.getTime())) return "";
@@ -283,7 +287,7 @@ async function loadAttioObjectRecordsMap_(objectSlug, headers, fetchImpl, sleepe
   const map = new Map();
   const limit = 500;
   const safeSlug = assertValidAttioIdentifier(objectSlug) || "deals";
-  for (let page = 0; page < 10; page++) {
+  for (let page = 0; page < 50; page++) {
     const res = await fetchConnectorWithRetry_(
       `https://api.attio.com/v2/objects/${encodeURIComponent(safeSlug)}/records/query`,
       {
@@ -353,7 +357,7 @@ export async function fetchAttioCrm_({ accessToken, crmConn = /** @type {Record<
 
     const entries = [];
     const limit = 500;
-    for (let page = 0; page < 20; page++) {
+    for (let page = 0; page < 50; page++) {
       const res = await fetchConnectorWithRetry_(
         `https://api.attio.com/v2/lists/${encodeURIComponent(listId)}/entries/query`,
         {
@@ -393,15 +397,42 @@ export async function fetchAttioCrm_({ accessToken, crmConn = /** @type {Record<
 
       obj["Entry ID"] = String(entry?.id?.entry_id || "");
       obj["Deal Name"] = extractAttioRecordTitle_(pv);
-      obj["Associated Company"] = unwrapAttioValue_(pv.associated_company || [], { companiesMap, membersMap, timeZone });
+      const assocCompany = unwrapAttioValue_(pv.associated_company || [], { companiesMap, membersMap, timeZone });
+      obj["Associated Company"] =
+        assocCompany ||
+        (parentObject === "companies"
+          ? obj["Deal Name"]
+          : parentObject === "people"
+            ? unwrapAttioValue_(pv.company || [], { companiesMap, membersMap, timeZone })
+            : "");
       obj["Stage"] = unwrapAttioValue_(ev.stage || ev.status || pv.stage || [], { companiesMap, membersMap, timeZone });
       obj["Deal Value"] = unwrapAttioValue_(ev.value || pv.value || [], { companiesMap, membersMap, timeZone });
       obj["Owner"] = unwrapAttioValue_(ev.owner || pv.owner || [], { companiesMap, membersMap, timeZone });
       obj["Created At"] = entry?.created_at ? formatEnGbDateTime_(entry.created_at, timeZone) : "";
 
-      const skipKeys = new Set(["name", "associated_company", "stage", "value", "owner", "record_id", "entry_id", "created_at"]);
+      const skipKeys = new Set([
+        "name",
+        "deal_name",
+        "associated_company",
+        "stage",
+        "status",
+        "value",
+        "owner",
+        "record_id",
+        "parent_record_id",
+        "entry_id",
+        "created_at",
+      ]);
       for (const [slug, valArr] of Object.entries(ev)) {
         if (skipKeys.has(slug)) continue;
+        const label = attrTitleMap.get(slug) || slug;
+        if (label in obj) continue;
+        dynamicTitles.add(label);
+        obj[label] = unwrapAttioValue_(valArr, { companiesMap, membersMap, timeZone });
+      }
+      for (const [slug, valArr] of Object.entries(pv)) {
+        if (skipKeys.has(slug)) continue;
+        if (slug in ev) continue;
         const label = attrTitleMap.get(slug) || slug;
         if (label in obj) continue;
         dynamicTitles.add(label);
@@ -1112,11 +1143,11 @@ export async function fetchAirtableCrm_({ accessToken, crmConn = /** @type {Reco
   const schemaFields = Array.isArray(table?.fields) ? table.fields : [];
   const fieldNames = schemaFields.map((f) => String(f?.name || "")).filter(Boolean);
 
-  // Resolve primary-field names for up to 3 multipleRecordLinks columns
+  // Resolve primary-field names for up to 10 multipleRecordLinks columns
   const linkedMaps = new Map();
   const linkCols = schemaFields
     .filter((f) => f?.type === "multipleRecordLinks" && f?.options?.linkedTableId)
-    .slice(0, 3);
+    .slice(0, 10);
   for (const col of linkCols) {
     const linkedTable = tablesById.get(String(col.options.linkedTableId));
     if (!linkedTable) continue;
@@ -1127,7 +1158,7 @@ export async function fetchAirtableCrm_({ accessToken, crmConn = /** @type {Reco
 
     const map = new Map();
     let offset = null;
-    for (let page = 0; page < 5; page++) {
+    for (let page = 0; page < 30; page++) {
       const url = new URL(`https://api.airtable.com/v0/${encodeURIComponent(baseId)}/${encodeURIComponent(linkedTable.id)}`);
       url.searchParams.set("pageSize", "100");
       url.searchParams.append("fields[]", primaryFieldName);
@@ -1251,7 +1282,7 @@ export async function fetchAsanaCrm_({ accessToken, crmConn = /** @type {Record<
   const tasks = [];
   let offset = null;
   const optFields =
-    "gid,name,completed,completed_at,created_at,modified_at,start_on,due_on,assignee.name,memberships.project.gid,memberships.section.name,tags.name,custom_fields.name,custom_fields.resource_subtype,custom_fields.display_value,custom_fields.number_value";
+    "gid,name,completed,completed_at,created_at,modified_at,start_on,due_on,assignee.name,memberships.project.gid,memberships.section.name,tags.name,custom_fields.name,custom_fields.resource_subtype,custom_fields.display_value,custom_fields.number_value,custom_fields.date_value";
   for (let page = 0; page < 50; page++) {
     const url = new URL(`https://app.asana.com/api/1.0/projects/${encodeURIComponent(projectGid)}/tasks`);
     url.searchParams.set("limit", "100");
@@ -1325,6 +1356,11 @@ export async function fetchAsanaCrm_({ accessToken, crmConn = /** @type {Record<
       if (!cfName || cfName === "__proto__" || cfName === "constructor" || cfName === "prototype") continue;
       if (cf?.resource_subtype === "number" && typeof cf?.number_value === "number") {
         cfValues[cfName] = cf.number_value;
+      } else if (cf?.resource_subtype === "date" && cf?.date_value) {
+        const dv = cf.date_value.date || cf.date_value.date_time || (typeof cf.date_value === "string" ? cf.date_value : "");
+        cfValues[cfName] = dv
+          ? (/^\d{4}-\d{2}-\d{2}$/.test(dv) ? formatEnGbDateOnly_(dv, timeZone) : formatEnGbDateTime_(dv, timeZone)) || String(dv)
+          : (cf?.display_value != null ? String(cf.display_value) : "");
       } else if (cf?.display_value !== null && cf?.display_value !== undefined) {
         cfValues[cfName] = String(cf.display_value);
       } else {

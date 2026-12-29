@@ -24,6 +24,10 @@ export function PortalJobsSurfaceSection({ ctx }) {
     addExpense,
     addInvoice,
     adminDeleteCrmOverride,
+    bookingOptions,
+    setBookingOptions,
+    deleteBookingCorrection,
+    setDeleteBookingCorrection,
     applyDuplicateJob,
     applyRechargedSmartAllocation,
     applyRenewalJob,
@@ -3119,9 +3123,15 @@ export function PortalJobsSurfaceSection({ ctx }) {
 
       <PortalJobEditModal ctx={
         {
+          ...ctx,
           addExpense,
           addInvoice,
           adminDeleteCrmOverride,
+          bookingOptions,
+          setBookingOptions,
+          deleteBookingCorrection,
+          setDeleteBookingCorrection,
+          invoiceNumberFormatting,
           applyDuplicateJob,
           applyRechargedSmartAllocation,
           applyRenewalJob,

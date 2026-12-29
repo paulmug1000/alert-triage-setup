@@ -169,6 +169,10 @@ export function validatePasswordStrength(
     len > 0 &&
     contextTerms.some((term) => {
       if (!term) return false;
+      if (term.length === 3) {
+        const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        return new RegExp(`(?:^|[^a-z])${escaped}(?:[^a-z]|$)`).test(lower);
+      }
       const termStripped = term.replace(/[^a-z0-9]/g, "");
       return lower.includes(term) || (termStripped.length >= 4 && stripped.includes(termStripped));
     });

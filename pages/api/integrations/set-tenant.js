@@ -37,8 +37,15 @@ export default async function handler(req, res) {
 
   const sessionUser = isSecretValid ? null : await resolveLiveSessionUser(req, res);
   const isAdmin = Boolean(sessionUser?.isAdmin && !isReadOnlySession(sessionUser));
+  const isClientManager = Boolean(
+    sessionUser &&
+    !isReadOnlySession(sessionUser) &&
+    (sessionUser.role === "ClientManager" || String(sessionUser.role || "").toLowerCase() === "clientmanager")
+  );
+  const { clientId: rawClientId = "", clientKey, masterSheetId: rawMasterSheetId, tool = "xero", tenantId, tenantName } = req.body || {};
+  const cleanTool = String(tool || "xero").trim().toLowerCase();
 
-  if (!isSecretValid && !isAdmin) {
+  if (!isSecretValid && !isAdmin && !(isClientManager && cleanTool === "sage")) {
     return res.status(401).json({ success: false, error: "Unauthorized: Admin session required." });
   }
   if (!isSecretValid && !assertTrustedOrigin(req, res)) {
@@ -50,7 +57,6 @@ export default async function handler(req, res) {
     return res.status(429).json({ success: false, error: "Too many tenant updates. Please retry shortly." });
   }
 
-  const { clientId: rawClientId = "", clientKey, masterSheetId: rawMasterSheetId, tool = "xero", tenantId, tenantName } = req.body || {};
   const reqClientId = String(rawClientId || "").trim();
   const unwrappedMaster = rawMasterSheetId ? unwrapSheetId(String(rawMasterSheetId).trim()) : "";
   if (unwrappedMaster === "__INVALID_WS_TOKEN__" || unwrappedMaster === "__RAW_SHEET_ID_FORBIDDEN__") {
@@ -66,7 +72,6 @@ export default async function handler(req, res) {
   if (!cleanTenantId) {
     return res.status(400).json({ success: false, error: "Missing tenantId parameter." });
   }
-  const cleanTool = String(tool || "xero").trim().toLowerCase();
   if (cleanTool === "xero" && !XERO_UUID_RE.test(cleanTenantId)) {
     return res.status(400).json({ success: false, error: "Invalid Xero tenantId format." });
   }
@@ -84,7 +89,7 @@ export default async function handler(req, res) {
       const sheets = await getSheetsClient();
       resolvedClientKey = (await resolveClientNameBySheetId(sheets, masterSheetId)) || "";
     }
-    if (sessionUser && (reqClientId || masterSheetId)) {
+    if (sessionUser) {
       const sheets = await getSheetsClient();
       const bindCheck = await assertSetupClientSheetBinding(sessionUser, {
         clientId: reqClientId,
@@ -97,6 +102,9 @@ export default async function handler(req, res) {
       }
       if (bindCheck.clientName) resolvedClientKey = bindCheck.clientName;
       if (!masterSheetId && bindCheck.masterSheetId) masterSheetId = bindCheck.masterSheetId;
+      if (!isAdmin && !resolvedClientKey) {
+        return res.status(403).json({ success: false, error: "Access denied to this client." });
+      }
     }
 
     // 2. Load existing token record from Vault
@@ -181,7 +189,7 @@ export default async function handler(req, res) {
     if (cleanTool === "xero" && !isTenantAllowed(availableFromRecord)) {
       return res.status(403).json({ success: false, error: "Selected tenantId is not available for this Xero connection." });
     }
-    if (cleanTool === "sage" && Array.isArray(availableFromRecord) && availableFromRecord.length > 0 && !isTenantAllowed(availableFromRecord)) {
+    if (cleanTool === "sage" && !isTenantAllowed(availableFromRecord)) {
       return res.status(403).json({ success: false, error: "Selected business is not available for this Sage connection." });
     }
 
@@ -213,7 +221,7 @@ export default async function handler(req, res) {
         clientName: effectiveClientName,
         masterSheetId: effectiveMasterSheetId,
         tool: cleanTool,
-        tokens: record.tokens,
+        tokens: { ...record.tokens, ...(record.expiresAt ? { expiresAt: record.expiresAt } : {}) },
         metadata: updatedMetadata
       });
     }

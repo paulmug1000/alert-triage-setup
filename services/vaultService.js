@@ -653,10 +653,25 @@ export async function saveIntegrationTokens({
     throw new Error("Missing tokens parameter for saveIntegrationTokens (non-shared grant)");
   }
 
-  // Calculate expiry timestamp
+  // Calculate expiry timestamp (preserve existing expiresAt on metadata-only re-saves with the same accessToken)
   const now = Date.now();
+  let preservedExpiresAt = 0;
+  if ((!tokens || (!tokens.expiresAt && !tokens.expiresIn)) && tokens?.accessToken) {
+    try {
+      const existingRaw = await redisClient.get(getVaultRedisKey(cleanClient, cleanTool));
+      if (existingRaw) {
+        const existingRec = JSON.parse(existingRaw);
+        if (existingRec?.encryptedTokens && existingRec.expiresAt > 0) {
+          const existingDec = decryptPayload(existingRec.encryptedTokens, aad);
+          if (existingDec?.accessToken && existingDec.accessToken === tokens.accessToken) {
+            preservedExpiresAt = Number(existingRec.expiresAt);
+          }
+        }
+      }
+    } catch { }
+  }
   const expiresInMs = ((tokens && tokens.expiresIn) || 1800) * 1000;
-  const expiresAt = (tokens && tokens.expiresAt) || (now + expiresInMs);
+  const expiresAt = (tokens && tokens.expiresAt) || preservedExpiresAt || (now + expiresInMs);
 
   let encryptedTokens = "";
   if (tokens) {
@@ -1440,6 +1455,10 @@ export async function refreshWithConcurrencyLock(lockKey, refreshFn, getLatestTo
     25,
     Number(options?.lockTtlSecs) || (lockKey === "xero:shared" ? 45 : 25)
   );
+  const minFreshSeconds = Math.max(
+    1,
+    Number(options?.minFreshSeconds) || (String(lockKey || "").startsWith("sage:") ? 60 : 300)
+  );
 
   // 1. Fast in-process check for local container deduplication
   if (inFlightRefreshes.has(lockKey)) {
@@ -1466,7 +1485,7 @@ export async function refreshWithConcurrencyLock(lockKey, refreshFn, getLatestTo
             await new Promise(r => setTimeout(r, 300));
             if (getLatestTokenFn) {
               const fresh = await getLatestTokenFn();
-              if (fresh && fresh.expiresIn >= 300) {
+              if (fresh && fresh.expiresIn >= minFreshSeconds) {
                 console.log(`✅ Token Broker: Obtained fresh token refreshed by concurrent worker for "${lockKey}".`);
                 return fresh;
               }
@@ -1477,7 +1496,7 @@ export async function refreshWithConcurrencyLock(lockKey, refreshFn, getLatestTo
           if (!retryAcquired) {
             if (getLatestTokenFn) {
               const freshFinal = await getLatestTokenFn();
-              if (freshFinal && freshFinal.expiresIn >= 300) {
+              if (freshFinal && freshFinal.expiresIn >= minFreshSeconds) {
                 return freshFinal;
               }
             }
@@ -1594,6 +1613,16 @@ export async function refreshStoredIntegrationToken({
             expiresIn: latest.expiresIn
           };
         }
+        if (
+          forceRefresh &&
+          String(latest.accessToken || "") !== initialAccessToken &&
+          latest.expiresIn >= Math.max(15, Math.min(bufferSeconds, 300))
+        ) {
+          return {
+            accessToken: latest.accessToken,
+            expiresIn: latest.expiresIn
+          };
+        }
         if (!latest.tokens?.refreshToken) {
           throw new Error(`No refresh token available for ${cleanTool} connection. Please re-authorise in Pulse.`);
         }
@@ -1622,6 +1651,7 @@ export async function refreshStoredIntegrationToken({
       },
       {
         lockTtlSecs: isSharedXero ? 45 : 30,
+        minFreshSeconds: Math.max(15, Math.min(bufferSeconds, 300)),
         bypassLocalCoalescePredicate: forceRefresh
           ? (res) => !res?.accessToken || String(res.accessToken) === initialAccessToken
           : null,

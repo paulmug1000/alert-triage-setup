@@ -2644,6 +2644,13 @@ const PMA_TRANSITION_SKELETON_STYLES = `
       font-size: 15px;
     }
   }
+  @media (orientation: landscape) and (max-height: 520px) {
+    .pma-skel-topbar,
+    .pma-skel-navbar {
+      padding-left: max(16px, env(safe-area-inset-left, 0px)) !important;
+      padding-right: max(16px, env(safe-area-inset-right, 0px)) !important;
+    }
+  }
 `;
 
 export function PmaTransitionSkeleton({ user = null, targetNav = "home", clientName = "" }) {

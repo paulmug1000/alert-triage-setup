@@ -1158,7 +1158,7 @@ export default function UserManagementCard({
                             Send password link
                           </button>
                         )}
-                        {u.totpEnabled && (
+                        {u.totpEnabled && !isSelf && (
                           confirmResetMfaEmail === u.email ? (
                             <span style={{ display: "inline-flex", gap: 4, alignItems: "center" }}>
                               <button

@@ -560,6 +560,16 @@ export async function suggestCrmMappings({ clientName, masterSheetId }) {
     detectedCrmTool = "Capsule";
   } else if (headerString.includes("monday")) {
     detectedCrmTool = "Monday.com";
+  } else if (headerString.includes("attio") || (headerString.includes("entry id") && headerString.includes("associated company"))) {
+    detectedCrmTool = "Attio";
+  } else if (headerString.includes("zoho") || (headerString.includes("closing date") && headerString.includes("deal name"))) {
+    detectedCrmTool = "Zoho CRM";
+  } else if (headerString.includes("notion") || headerString.includes("page id")) {
+    detectedCrmTool = "Notion";
+  } else if (headerString.includes("airtable") || headerString.includes("record id")) {
+    detectedCrmTool = "Airtable";
+  } else if (headerString.includes("asana") || headerString.includes("section (stage)")) {
+    detectedCrmTool = "Asana";
   }
 
   return {

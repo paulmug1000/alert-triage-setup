@@ -21,7 +21,7 @@ import { resolveBrokerTokenInProcess } from "./brokerTokenService.js";
 import { assertValidQBRealmId } from "./quickbooksService.js";
 import { fetchQuickBooksWithRetry_, fetchXeroWithRetry_ } from "./nativeConnectorUtils.js";
 import { fetchFreeAgentBankAccounts, fetchFreeAgentWithRetry_, getFreeAgentCompanyInfo } from "./freeagentService.js";
-import { extractSageTrialBalanceItems_, fetchSageBankAccounts, fetchSageLedgerAccounts, fetchSageWithRetry_, getSageBusinessInfo } from "./sageService.js";
+import { extractSageTrialBalanceItems_, fetchSageBankAccounts, fetchSageLedgerAccounts, fetchSageTrialBalanceItems, getSageBusinessInfo } from "./sageService.js";
 import { toCanonicalForeignPerHomeRateFromSage } from "../utils/accountingProviderRegistry.js";
 import { loadTenantKeyInfo, persistMasterAccountingOrgIdDirect } from "./tenantKeyInfoService.js";
 
@@ -1517,28 +1517,33 @@ export async function pullNativeBalanceSheetSnapshots(ctx, options = {}) {
     for (const chunkYms of chunks) {
       const openDateStr = dayBeforeYm_(chunkYms[0]);
       const fetchSageTb = (toDate) =>
-        fetchSageWithRetry_(
-          `/trial_balance?from_date=1900-01-01&to_date=${encodeURIComponent(toDate)}&items_per_page=200`,
-          { method: "GET", headers: { Authorization: `Bearer ${auth.accessToken}` } },
-          { businessId: bizId, label: `Sage BS TB (${toDate})`, fetchImpl: doFetch, sleepImpl }
-        );
-      const openRes = await fetchSageTb(openDateStr).catch(() => null);
+        fetchSageTrialBalanceItems({
+          accessToken: auth.accessToken,
+          businessId: bizId,
+          fromDate: "1900-01-01",
+          toDate,
+          label: `Sage BS TB (${toDate})`,
+          fetchImpl: doFetch,
+          sleepImpl,
+        });
+      const openItems = await fetchSageTb(openDateStr).catch(() => null);
       const monthlyTbJsons = [];
       for (const ym of chunkYms) {
-        const res = await fetchSageTb(lastDayOfYm_(ym));
-        if (!res?.ok) {
+        try {
+          const items = await fetchSageTb(lastDayOfYm_(ym));
+          monthlyTbJsons.push({ ledger_accounts: items });
+        } catch (err) {
           return {
             success: false,
             tool,
-            lastError: `Failed to fetch Sage Balance Sheet (${lastDayOfYm_(ym)}, HTTP ${res?.status || "err"}).`,
+            lastError: `Failed to fetch Sage Balance Sheet (${lastDayOfYm_(ym)}, HTTP ${err?.status || "err"}).`,
           };
         }
-        monthlyTbJsons.push(res.json);
       }
       const parsed = parseSageBalanceSheetChunk({
         ledgerAccountsData,
         bankAccountsList,
-        openTbJson: openRes?.ok ? openRes.json : null,
+        openTbJson: Array.isArray(openItems) ? { ledger_accounts: openItems } : null,
         monthlyTbJsons,
         monthYms: chunkYms,
         tki,

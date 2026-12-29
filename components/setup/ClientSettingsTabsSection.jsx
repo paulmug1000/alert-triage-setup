@@ -838,7 +838,9 @@ export function ClientSettingsTabsSection({ ctx }) {
                           style={{ width: "100%", padding: "8px 12px", borderRadius: "6px", border: "1px solid #CBD5E1", fontSize: "13px", boxSizing: "border-box" }}
                         >
                           {CRM_TOOL_OPTIONS.map(opt => (
-                            <option key={opt} value={opt}>{opt}</option>
+                            <option key={opt} value={opt}>
+                              {opt === "Monday" ? "Monday.com" : opt === "Zoho" ? "Zoho CRM" : opt}
+                            </option>
                           ))}
                         </select>
                         {renderCellRef("KeyInfo!Q8")}
@@ -1052,7 +1054,7 @@ export function ClientSettingsTabsSection({ ctx }) {
                         )}
 
                         {/* OAuth CRMs */}
-                        {["HubSpot", "Pipedrive", "Close", "Capsule", "Zoho"].includes(settings.crm.toolInUse) && (
+                        {["HubSpot", "Pipedrive", "Close", "Capsule", "Zoho", "Attio", "Notion", "Airtable", "Asana"].includes(settings.crm.toolInUse) && (
                           <div style={{ fontSize: "13px", color: "#334155", lineHeight: "1.5" }}>
                             <p style={{ margin: "0 0 6px" }}>
                               <strong>{settings.crm.toolInUse === "Zoho" ? "Zoho CRM" : settings.crm.toolInUse}</strong> connects via secure centralized OAuth tokens stored in the Pulse Vault.

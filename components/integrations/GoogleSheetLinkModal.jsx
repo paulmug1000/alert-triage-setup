@@ -1,6 +1,7 @@
 import { useMobileVisualViewport, scrollFieldIntoViewOnMobile, getSafeAreaOverlayPadding } from "../../hooks/useMobileVisualViewport";
 import React, { useState, useEffect, useCallback, useRef } from "react";
 import { useModalEscape } from "../../hooks/useModalEscape";
+import { navigateToIntegrationConnect } from "../../utils/capacitorBridge";
 
 let gapiLoadingPromise = null;
 
@@ -472,7 +473,7 @@ export default function GoogleSheetLinkModal({
       clientName: resolvedClientName,
       redirectBack
     });
-    window.location.href = `/api/integrations/google-sheet/connect?${q.toString()}`;
+    navigateToIntegrationConnect(`/api/integrations/google-sheet/connect?${q.toString()}`);
   };
 
   const availableHeaders = inspectionData?.headers || [];
@@ -558,7 +559,7 @@ export default function GoogleSheetLinkModal({
           borderRadius: "16px",
           width: "100%",
           maxWidth: isClientView ? "520px" : "600px",
-          maxHeight: "90vh",
+          maxHeight: mobileViewport ? "100%" : "min(90dvh, 100%)",
           margin: "auto",
           display: "flex",
           flexDirection: "column",

@@ -2922,7 +2922,7 @@ function processPartPaidInvoicesOnRepo_(repo, { keyInfoGrid = [], nowDate = new 
               : parseMoneyLocal_(primaryInv.of_which_recharged);
           if (sortedLocs.length > 1 || clearedOrReducedByCredit) {
             primaryInv.amount = totalAmt;
-            if (sortedLocs.length > 1 && totalRech > 0) primaryInv.of_which_recharged = totalRech;
+            if (totalRech > 0) primaryInv.of_which_recharged = Math.min(totalAmt, totalRech);
             clearInvoiceAmountFormulas_(primaryInv);
             if (sortedLocs.length > 1) {
               const affectedOffs = new Set();
@@ -2936,46 +2936,81 @@ function processPartPaidInvoicesOnRepo_(repo, { keyInfoGrid = [], nowDate = new 
             }
           }
           primaryInv.status = "Paid";
+          const vatRateNum = Number(repo?.tenantKeyInfo?.vat_rate);
+          const effVatRate = Number.isFinite(vatRateNum) && vatRateNum > 0 ? vatRateNum : 0.2;
+          const jobVatYes = /^yes|true|1|y$/i.test(String(sortedLocs[0].job?.vat_applicable ?? ""));
+          const invVatYes =
+            primaryInv.vat_applicable !== undefined && primaryInv.vat_applicable !== null && String(primaryInv.vat_applicable).trim() !== ""
+              ? /^yes|true|1|y$/i.test(String(primaryInv.vat_applicable))
+              : jobVatYes;
+          const rawInvGross = Number(summary.grossTotal) || totalAmt;
+          const estFullNet = invVatYes ? rawInvGross / (1 + effVatRate) : rawInvGross;
+          const shareRatio =
+            sortedLocs.length === 1 && estFullNet > 0.01 && Math.abs(totalAmt - estFullNet) > 0.05 && totalAmt < estFullNet
+              ? totalAmt / estFullNet
+              : 1;
+          const scaledGross = shareRatio !== 1 ? Math.round(rawInvGross * shareRatio * 100) / 100 : rawInvGross;
+          const fallbackPaidDateYmd = summary.paidDate ? normalizePaymentDateYmd(summary.paidDate) : "";
+          const scaledCashPayments = (summary.payments || [])
+            .map((p) => ({
+              externalPaymentId: p.paymentId || "",
+              date: p.date ? normalizePaymentDateYmd(p.date) : "",
+              amount: shareRatio !== 1 ? Math.round((Number(p.amount) || 0) * shareRatio * 100) / 100 : round2_(Number(p.amount) || 0),
+            }))
+            .filter((p) => p.amount > 0.005);
+          const cashPaidSumGross = round2_(scaledCashPayments.reduce((s, p) => s + p.amount, 0));
+          const unreducedCreditOffsetGross =
+            !clearedOrReducedByCredit &&
+            scaledCashPayments.length > 0 &&
+            scaledGross - cashPaidSumGross > 0.05
+              ? round2_(scaledGross - cashPaidSumGross)
+              : 0;
+          const singleCashYm = scaledCashPayments.length === 1 ? scaledCashPayments[0]?.date?.slice(0, 7) || "" : "";
+          const creditYm = fallbackPaidDateYmd ? fallbackPaidDateYmd.slice(0, 7) : "";
+          const splitSingleCashAndCreditAcrossMonths =
+            scaledCashPayments.length === 1 &&
+            unreducedCreditOffsetGross > 0.05 &&
+            Boolean(singleCashYm && creditYm && singleCashYm !== creditYm);
+          const effectivePaidDate =
+            !splitSingleCashAndCreditAcrossMonths &&
+            singleProviderPayment &&
+            summary.payments[0]?.date
+              ? summary.payments[0].date
+              : summary.paidDate;
           const sendD = parseDateAny_(primaryInv.send_date);
-          if (summary.paidDate && sendD) {
-            const finalDays = Math.max(0, Number(calculateDaysBetween_(sendD, summary.paidDate)) || 0);
+          if (effectivePaidDate && sendD) {
+            const finalDays = Math.max(0, Number(calculateDaysBetween_(sendD, effectivePaidDate)) || 0);
             primaryInv.days_to_pay = finalDays;
             clearInvoiceDaysToPayFormulas_(primaryInv);
           }
           repo.syncInvoiceRawCells(primaryInv);
           repo.upsertInvoice(primaryInv);
 
-          // Retain >= 2 settled payment tranches so multi-month cashflow history stays exact;
-          // clear redundant single-tranche or credit-cleared rows when paid in a single lump sum.
-          if (multiProviderPayments) {
-            const vatRateNum = Number(repo?.tenantKeyInfo?.vat_rate);
-            const effVatRate = Number.isFinite(vatRateNum) && vatRateNum > 0 ? vatRateNum : 0.2;
-            const jobVatYes = /^yes|true|1|y$/i.test(String(sortedLocs[0].job?.vat_applicable ?? ""));
-            const invVatYes =
-              primaryInv.vat_applicable !== undefined && primaryInv.vat_applicable !== null && String(primaryInv.vat_applicable).trim() !== ""
-                ? /^yes|true|1|y$/i.test(String(primaryInv.vat_applicable))
-                : jobVatYes;
-            const rawInvGross = Number(summary.grossTotal) || totalAmt;
-            const estFullNet = invVatYes ? rawInvGross / (1 + effVatRate) : rawInvGross;
-            const shareRatio =
-              sortedLocs.length === 1 && estFullNet > 0.01 && Math.abs(totalAmt - estFullNet) > 0.05 && totalAmt < estFullNet
-                ? totalAmt / estFullNet
-                : 1;
-            const scaledGross = shareRatio !== 1 ? Math.round(rawInvGross * shareRatio * 100) / 100 : rawInvGross;
+          // Retain >= 2 settled payment tranches so multi-month cashflow history stays exact
+          // (including standalone AR credit-note offsets across months); clear redundant single-tranche
+          // or same-month credit-cleared rows when paid in a single lump sum.
+          if (multiProviderPayments || splitSingleCashAndCreditAcrossMonths) {
+            const paymentsForCompile = unreducedCreditOffsetGross > 0.05
+              ? [
+                  ...scaledCashPayments,
+                  {
+                    externalPaymentId: "credit_note_offset",
+                    date: fallbackPaidDateYmd || scaledCashPayments[scaledCashPayments.length - 1]?.date || "",
+                    amount: unreducedCreditOffsetGross,
+                    notes: "Credit note offset",
+                  },
+                ]
+              : scaledCashPayments;
             const compiledPaid = compileAccountingPaymentsToTranches({
               parentNetAmount: totalAmt,
               parentGrossAmount: scaledGross,
               parentRecharged: totalRech,
               vatRate: effVatRate,
               vatApplicable: invVatYes,
-              payments: summary.payments.map((p) => ({
-                externalPaymentId: p.paymentId || "",
-                date: p.date ? normalizePaymentDateYmd(p.date) : "",
-                amount: shareRatio !== 1 ? Math.round((Number(p.amount) || 0) * shareRatio * 100) / 100 : p.amount,
-              })),
+              payments: paymentsForCompile,
               amountPaidGross: scaledGross,
               amountDueGross: 0,
-              fallbackPaidDateYmd: summary.paidDate ? normalizePaymentDateYmd(summary.paidDate) : "",
+              fallbackPaidDateYmd,
             });
             repo.setTranchesForParent(
               "ar_invoice",
@@ -2998,7 +3033,7 @@ function processPartPaidInvoicesOnRepo_(repo, { keyInfoGrid = [], nowDate = new 
               }))
             );
           } else if (existingTr.length >= 2 && !singleProviderPayment && existingTrMatchesTotal) {
-            const fallbackPayYmd = summary.paidDate ? normalizePaymentDateYmd(summary.paidDate) : null;
+            const fallbackPayYmd = fallbackPaidDateYmd || null;
             repo.setTranchesForParent(
               "ar_invoice",
               primaryInv.id,
@@ -3012,14 +3047,7 @@ function processPartPaidInvoicesOnRepo_(repo, { keyInfoGrid = [], nowDate = new 
               }))
             );
           } else if (sortedLocs.length >= 2 && !singleProviderPayment && !clearedOrReducedByCredit) {
-            const vatRateNum = Number(repo?.tenantKeyInfo?.vat_rate);
-            const effVatRate = Number.isFinite(vatRateNum) && vatRateNum > 0 ? vatRateNum : 0.2;
-            const jobVatYes = /^yes|true|1|y$/i.test(String(sortedLocs[0].job?.vat_applicable ?? ""));
-            const invVatYes =
-              primaryInv.vat_applicable !== undefined && primaryInv.vat_applicable !== null && String(primaryInv.vat_applicable).trim() !== ""
-                ? /^yes|true|1|y$/i.test(String(primaryInv.vat_applicable))
-                : jobVatYes;
-            const fallbackPayYmd = summary.paidDate ? normalizePaymentDateYmd(summary.paidDate) : null;
+            const fallbackPayYmd = fallbackPaidDateYmd || null;
             repo.setTranchesForParent(
               "ar_invoice",
               primaryInv.id,

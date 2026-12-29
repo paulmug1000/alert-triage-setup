@@ -5,6 +5,7 @@ import {
   getSafeAreaOverlayPadding,
 } from "../../hooks/useMobileVisualViewport";
 import { useModalEscape } from "../../hooks/useModalEscape";
+import { navigateToIntegrationConnect } from "../../utils/capacitorBridge";
 
 const TOOL_META = {
   monday: {
@@ -35,7 +36,7 @@ const TOOL_META = {
   attio: {
     name: "Attio",
     color: "#111827",
-    intro: "Keep the standard Deals object or choose a custom list to sync into Pulse.",
+    intro: "Keep the standard deals object or choose a custom list to sync into Pulse.",
   },
   hubspot: {
     name: "HubSpot",
@@ -248,7 +249,7 @@ export default function CrmSourcePickerModal({
     });
     if (clientId) q.set("clientId", clientId);
     if (isClientView) q.set("mode", "dedicated");
-    window.location.href = `/api/integrations/${encodeURIComponent(cleanTool)}/connect?${q.toString()}`;
+    navigateToIntegrationConnect(`/api/integrations/${encodeURIComponent(cleanTool)}/connect?${q.toString()}`);
   };
 
   const canSubmit = useMemo(() => {
@@ -314,7 +315,7 @@ export default function CrmSourcePickerModal({
         backgroundColor: "rgba(15, 23, 42, 0.62)",
         backdropFilter: "blur(4px)",
         display: "flex",
-        alignItems: "center",
+        alignItems: mobileViewport ? "stretch" : "center",
         justifyContent: "center",
         zIndex: 10000,
         padding: getSafeAreaOverlayPadding(mobileViewport, 8, 16),
@@ -330,8 +331,9 @@ export default function CrmSourcePickerModal({
           background: "#ffffff",
           borderRadius: "14px",
           width: "100%",
-          maxWidth: "540px",
-          maxHeight: mobileViewport ? `${Math.max(240, mobileViewport.height - 20)}px` : "90vh",
+          maxWidth: mobileViewport ? "100%" : "540px",
+          height: mobileViewport ? "100%" : undefined,
+          maxHeight: mobileViewport ? "100%" : "min(90dvh, 100%)",
           display: "flex",
           flexDirection: "column",
           boxShadow: "0 20px 25px -5px rgba(0, 0, 0, 0.18), 0 10px 10px -5px rgba(0, 0, 0, 0.05)",
@@ -411,7 +413,18 @@ export default function CrmSourcePickerModal({
             overflow: "hidden",
           }}
         >
-          <div ref={scrollBodyRef} style={{ padding: "16px 20px", overflowY: "auto", flex: 1 }}>
+          <div
+            ref={scrollBodyRef}
+            style={{
+              padding: "16px 20px",
+              overflowY: "auto",
+              overflowX: "hidden",
+              minHeight: 0,
+              flex: 1,
+              WebkitOverflowScrolling: "touch",
+              overscrollBehavior: "contain",
+            }}
+          >
             {error && (
               <div
                 style={{

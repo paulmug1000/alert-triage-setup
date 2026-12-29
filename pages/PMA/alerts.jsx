@@ -1,6 +1,7 @@
 import TriageSystem from "../triage";
 import { getSsrLiveSessionUser, canSsrUserAccessPma, getSsrInitialPmaData } from "../../services/ssrSession";
 import { pickInitialPmaQuery } from "../../utils/pmaPageTitle";
+import { sanitizeAuthReturnTo } from "../../utils/portalUrlState";
 
 export default function PMAAlertsPage({
   initialUser = null,
@@ -53,6 +54,10 @@ export async function getServerSideProps(context) {
     };
   }
   const sessionUser = await getSsrLiveSessionUser(context.req, context.res);
+  const rawResetToken = Array.isArray(context.query?.reset_token)
+    ? context.query.reset_token[0]
+    : context.query?.reset_token;
+  const initialResetToken = typeof rawResetToken === "string" ? rawResetToken.trim() : "";
   if (!sessionUser) {
     const loginParams = new URLSearchParams();
     for (const k of ["reset_token", "auth_error", "email", "provider"]) {
@@ -60,6 +65,11 @@ export async function getServerSideProps(context) {
       if (typeof raw === "string" && raw.trim()) {
         loginParams.set(k, raw.trim());
       }
+    }
+    const rawResolved = String(context.resolvedUrl || "/pma/alerts").replace(/^\/PMA(?=[/?#]|$)/, "/pma");
+    const safeNext = sanitizeAuthReturnTo(rawResolved, { allowPma: true });
+    if (safeNext && safeNext.startsWith("/pma") && !initialResetToken) {
+      loginParams.set("next", safeNext);
     }
     const qs = loginParams.toString();
     return {
@@ -70,9 +80,12 @@ export async function getServerSideProps(context) {
     };
   }
   if (!canSsrUserAccessPma(sessionUser)) {
+    const dest = initialResetToken
+      ? `/pulse?reset_token=${encodeURIComponent(initialResetToken)}`
+      : "/pulse";
     return {
       redirect: {
-        destination: "/pulse",
+        destination: dest,
         permanent: false,
       },
     };

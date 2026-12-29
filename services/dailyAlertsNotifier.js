@@ -606,16 +606,15 @@ export async function sendDailyAlertsSummary(sheetsOrOptions, maybeAcId) {
     }
   }
 
+  let excludedClientsSet = new Set();
   // Filter out alerts belonging to setup/inactive/archived/suspended clients
-  if (allAlerts.length > 0) {
-    try {
-      const excluded = await getExcludedClientNamesSet({ bypassCache: true });
-      if (excluded.size > 0) {
-        allAlerts = allAlerts.filter((a) => !excluded.has(String(a?.clientName || "").trim().toLowerCase()));
-      }
-    } catch (statusErr) {
-      console.warn("  Excluded client status filter warning:", statusErr.message);
+  try {
+    excludedClientsSet = await getExcludedClientNamesSet({ bypassCache: true });
+    if (allAlerts.length > 0 && excludedClientsSet.size > 0) {
+      allAlerts = allAlerts.filter((a) => !excludedClientsSet.has(String(a?.clientName || "").trim().toLowerCase()));
     }
+  } catch (statusErr) {
+    console.warn("  Excluded client status filter warning:", statusErr.message);
   }
 
   // 3. Setup Email Transport
@@ -638,7 +637,10 @@ export async function sendDailyAlertsSummary(sheetsOrOptions, maybeAcId) {
     errors: []
   };
 
-  const openClientNotes = await getOpenClientNotesForDigest().catch(() => []);
+  const openClientNotesRaw = await getOpenClientNotesForDigest().catch(() => []);
+  const openClientNotes = excludedClientsSet.size > 0
+    ? openClientNotesRaw.filter((n) => !excludedClientsSet.has(String(n?.client_name || "").trim().toLowerCase()))
+    : openClientNotesRaw;
 
   // 4. Process each eligible user
   for (const user of eligibleUsers) {
@@ -1527,10 +1529,10 @@ export async function collectZeroGridHealthAndMetrics_(sb, activeClients = [], s
       pushClientIssue(item.clientName, item.issue);
     }
 
-    // Integration auth / token health
+    // Integration auth / token health (skip setup-mode clients whose tokens may still be onboarding)
     for (const ti of intRes.data || []) {
       const cl = activeById.get(ti.client_id);
-      if (!cl) continue;
+      if (!cl || cl?.metadata?.setupMode === true) continue;
       const st = String(ti.status || "").trim().toLowerCase();
       if (st === "error" || st === "expired" || st === "revoked" || st === "reauth_required" || st === "reconnect_required") {
         pushClientIssue(cl.client_name, {
@@ -1794,7 +1796,7 @@ export async function runParityMonitorWorkerSuite({
         .select("id, client_name, status, recon_sheet_id, metadata")
         .order("client_name", { ascending: true })
       : { data: [] };
-    const activeClients = (clientsRes?.data || []).filter((c) => Boolean(c?.client_name) && isActiveClientRow(c));
+    const activeClients = (clientsRes?.data || []).filter((c) => Boolean(c?.client_name) && isActiveClientRow(c) && c?.metadata?.setupMode !== true);
     const [sheetReport, zeroGridHealth] = await Promise.all([
       runSuiteSafe_("Bridged & headline parity", suiteFailures, () =>
         verifyBridgedClientsParity({

@@ -437,7 +437,7 @@ async function acquireClientRecalcRedisLock_(cid) {
   const token = crypto.randomUUID();
   for (let attempt = 0; attempt < 320; attempt++) {
     try {
-      const acquired = await redisClient.set(lockKey, token, { NX: true, EX: 45 });
+      const acquired = await redisClient.set(lockKey, token, { NX: true, EX: 90 });
       if (acquired === "OK") return { lockKey, token, localOnly: false, timedOut: false };
     } catch {
       return { lockKey, token: null, localOnly: false, timedOut: true };
@@ -445,6 +445,24 @@ async function acquireClientRecalcRedisLock_(cid) {
     await new Promise((r) => setTimeout(r, 150));
   }
   return { lockKey, token: null, localOnly: false, timedOut: true };
+}
+
+export async function renewClientRecalcRedisLock_(lockHandle, ttlSeconds = 90) {
+  if (!lockHandle?.lockKey || !lockHandle?.token) return true;
+  if (!redisClient?.isOpen) {
+    await ensureRedisConnected(250).catch(() => false);
+  }
+  if (!redisClient?.isOpen) return true;
+  try {
+    const current = await redisClient.get(lockHandle.lockKey);
+    if (current === lockHandle.token) {
+      await redisClient.expire(lockHandle.lockKey, Math.max(30, Math.round(Number(ttlSeconds) || 90)));
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
 }
 
 async function releaseClientRecalcRedisLock_(lockHandle) {

@@ -308,6 +308,27 @@ export async function openIntegrationInSystemBrowser(targetPath) {
   return true;
 }
 
+/**
+ * Navigates to an external integration OAuth connect endpoint. Inside the native
+ * Capacitor shell, opens via the OS system browser and single-use bridge ticket
+ * instead of trapping OAuth inside the embedded WebView; falls back to normal
+ * browser navigation on web.
+ *
+ * @param {string} connectUrl
+ */
+export async function navigateToIntegrationConnect(connectUrl) {
+  if (typeof window === "undefined" || !connectUrl) return;
+  if (isNativeCapacitorApp()) {
+    try {
+      const opened = await openIntegrationInSystemBrowser(connectUrl);
+      if (opened !== false) return;
+    } catch {
+      // Fall through to standard navigation if bridge ticket cannot be opened
+    }
+  }
+  window.location.href = connectUrl;
+}
+
 export async function closeNativeBrowser() {
   // On Android, singleTask deep-link return already dismisses Chrome Custom Tabs;
   // calling Browser.close() re-launches BrowserControllerActivity and causes a visible blink.

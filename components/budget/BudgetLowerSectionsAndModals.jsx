@@ -3451,7 +3451,7 @@ export function BudgetModalsAndMenus({ ctx }) {
                 height: mobileViewport ? `${mobileViewport.height}px` : undefined,
                 background: "rgba(15, 23, 42, 0.55)",
                 display: "flex",
-                alignItems: mobileViewport ? "stretch" : "center",
+                alignItems: "center",
                 justifyContent: "center",
                 zIndex: 9999,
                 padding: getSafeAreaOverlayPadding(mobileViewport, 6, 16),
@@ -3486,7 +3486,7 @@ export function BudgetModalsAndMenus({ ctx }) {
                     ✕
                   </button>
                 </div>
-                <div style={{ padding: "18px 20px", fontSize: "var(--pma-text-base, 13px)", color: "#334155", lineHeight: 1.5, display: "flex", flexDirection: "column", gap: "12px" }}>
+                <div style={{ padding: "18px 20px", fontSize: "var(--pma-text-base, 13px)", color: "#334155", lineHeight: 1.5, display: "flex", flexDirection: "column", gap: "12px", overflowY: "auto", minHeight: 0, WebkitOverflowScrolling: "touch" }}>
                   <p style={{ margin: 0 }}>
                     Choose how you would like to unlock the approved budget for <strong>{activeFyLabel}</strong>:
                   </p>
@@ -3577,7 +3577,7 @@ export function BudgetModalsAndMenus({ ctx }) {
                 height: mobileViewport ? `${mobileViewport.height}px` : undefined,
                 background: "rgba(15, 23, 42, 0.55)",
                 display: "flex",
-                alignItems: mobileViewport ? "stretch" : "center",
+                alignItems: "center",
                 justifyContent: "center",
                 zIndex: 9999,
                 padding: getSafeAreaOverlayPadding(mobileViewport, 6, 16),
@@ -3612,7 +3612,7 @@ export function BudgetModalsAndMenus({ ctx }) {
                     ✕
                   </button>
                 </div>
-                <div style={{ padding: "18px 20px", fontSize: "var(--pma-text-base, 13px)", color: "#334155", lineHeight: 1.5 }}>
+                <div style={{ padding: "18px 20px", fontSize: "var(--pma-text-base, 13px)", color: "#334155", lineHeight: 1.5, overflowY: "auto", minHeight: 0, WebkitOverflowScrolling: "touch" }}>
                   Are you sure you want to remove <strong>{deleteEmpPrompt.name}</strong> from the budget? This will recalculate staff costs, profit, and any linked salary increase rules.
                 </div>
                 <div style={{ padding: "12px 20px", borderTop: "1px solid #e2e8f0", background: "#f8fafc", display: "flex", justifyContent: "flex-end", gap: "10px" }}>
@@ -3751,7 +3751,7 @@ export function BudgetModalsAndMenus({ ctx }) {
             height: mobileViewport ? `${mobileViewport.height}px` : undefined,
             background: "rgba(15, 23, 42, 0.55)",
             display: "flex",
-            alignItems: mobileViewport ? "stretch" : "center",
+            alignItems: "center",
             justifyContent: "center",
             zIndex: 9999,
             padding: getSafeAreaOverlayPadding(mobileViewport, 6, 16),
@@ -3786,7 +3786,7 @@ export function BudgetModalsAndMenus({ ctx }) {
                 ✕
               </button>
             </div>
-            <div style={{ padding: "18px 20px", fontSize: "var(--pma-text-base, 13px)", color: "#334155", lineHeight: 1.5 }}>
+            <div style={{ padding: "18px 20px", fontSize: "var(--pma-text-base, 13px)", color: "#334155", lineHeight: 1.5, overflowY: "auto", minHeight: 0, WebkitOverflowScrolling: "touch" }}>
               Are you sure you want to remove <strong>{deleteBudgetRowPrompt.name}</strong>
               {deleteBudgetRowPrompt.otherFyActive
                 ? `? This ${deleteBudgetRowPrompt.kind} also has values in other financial years.`

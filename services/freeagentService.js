@@ -83,6 +83,16 @@ export function assertValidFreeAgentResourceId(id) {
   return clean;
 }
 
+export function normalizeFreeAgentResourceUrl(rawUrl) {
+  const s = String(rawUrl || "").trim();
+  if (!s) return "";
+  return s
+    .split("?")[0]
+    .split("#")[0]
+    .replace(/\/+$/, "")
+    .replace(/^https:\/\/api\.sandbox\.freeagent\.com\//i, "https://api.freeagent.com/");
+}
+
 /**
  * Extracts the trailing resource ID from a FreeAgent API URL or raw ID string.
  * Returns `""` if empty or invalid.
@@ -536,6 +546,7 @@ export async function fetchFreeAgentCategories(
   const data = res.json || {};
   const byUrl = new Map();
   const byCode = new Map();
+  const byId = new Map();
   const all = [];
 
   const buckets = [
@@ -550,11 +561,14 @@ export async function fetchFreeAgentCategories(
     for (const raw of arr) {
       if (!raw || typeof raw !== "object") continue;
       const url = String(raw.url || "").trim();
-      const rawCode = String(raw.display_nominal_code || raw.nominal_code || extractFreeAgentIdFromUrl(url) || "").trim();
+      const normUrl = normalizeFreeAgentResourceUrl(url);
+      const id = extractFreeAgentIdFromUrl(url);
+      const rawCode = String(raw.display_nominal_code || raw.nominal_code || id || "").trim();
       const displayCode = String(raw.display_nominal_code || rawCode).trim();
       const name = String(raw.description || raw.name || rawCode || "").trim();
       const entry = {
         url,
+        id,
         code: rawCode,
         displayCode,
         name,
@@ -565,12 +579,14 @@ export async function fetchFreeAgentCategories(
       };
       all.push(entry);
       if (url) byUrl.set(url, entry);
+      if (normUrl && normUrl !== url) byUrl.set(normUrl, entry);
+      if (id && !byId.has(id)) byId.set(id, entry);
       if (rawCode && !byCode.has(rawCode)) byCode.set(rawCode, entry);
       if (displayCode && !byCode.has(displayCode)) byCode.set(displayCode, entry);
     }
   }
 
-  return { all, byUrl, byCode };
+  return { all, byUrl, byCode, byId };
 }
 
 /**
@@ -598,12 +614,16 @@ export async function fetchFreeAgentContactsMap(accessToken, { fetchImpl = null,
       .join(" ");
     const name = String(c.organisation_name || fullPersonName || c.email || `Contact ${id}`).trim();
     if (url) {
-      map.set(url, {
+      const contactRec = {
         id,
         name,
         email: String(c.email || "").trim(),
         currency: String(c.default_currency || "").trim(),
-      });
+      };
+      map.set(url, contactRec);
+      const normUrl = normalizeFreeAgentResourceUrl(url);
+      if (normUrl && normUrl !== url) map.set(normUrl, contactRec);
+      if (id && !map.has(id)) map.set(id, contactRec);
     }
   }
 
@@ -895,7 +915,7 @@ export async function fetchFreeAgentAllBankExplanations({
       label,
       fetchImpl,
       sleepImpl,
-    }).catch(() => []);
+    });
   }
 
   const results = [];
@@ -917,12 +937,15 @@ export async function fetchFreeAgentAllBankExplanations({
           label: `${label} (${acc.id || acc.name || "bank"})`,
           fetchImpl,
           sleepImpl,
-        }).catch(() => []);
+        });
         for (const item of batch) {
-          const itemUrl = String(item?.url || "").trim();
+          const itemUrl = normalizeFreeAgentResourceUrl(item?.url || "");
           if (itemUrl) {
             if (seenUrls.has(itemUrl)) continue;
             seenUrls.add(itemUrl);
+          }
+          if (item && typeof item === "object" && acc.currency && !item._bankAccountCurrency) {
+            item._bankAccountCurrency = String(acc.currency).trim().toUpperCase();
           }
           results.push(item);
         }

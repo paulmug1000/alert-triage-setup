@@ -17,10 +17,11 @@
  */
 
 import { resolveBrokerTokenInProcess } from "./brokerTokenService.js";
-import { getIntegrationTokens, saveIntegrationTokens, INTEGRATIONS_STATUS_CACHE_KEY } from "./vaultService.js";
+import { getIntegrationTokens, saveIntegrationTokens, invalidateIntegrationsCache, INTEGRATIONS_STATUS_CACHE_KEY } from "./vaultService.js";
 import { loadTenantKeyInfo, upsertTenantKeyInfo, invalidateTenantKeyInfoCache } from "./tenantKeyInfoService.js";
 import { getSupabaseAdmin, isSupabaseControlPlaneActive } from "./supabaseClient.js";
-import { redisClient } from "./redisClient.js";
+import { redisClient, ensureRedisConnected } from "./redisClient.js";
+import { unwrapSheetId } from "./sheetTokenService.js";
 import { assertValidMondayBoardId } from "./nativeConnectorUtils.js";
 import {
   assertValidAttioIdentifier,
@@ -117,11 +118,17 @@ export function hasLinkedCrmSourceConfig({
       );
     case "asana":
       return Boolean(String(c.asanaProjectGid || m.asanaProjectGid || "").trim());
-    case "airtable":
-      return Boolean(
-        String(c.airtableBaseId || m.airtableBaseId || "").trim() &&
-          String(c.airtableTableId || m.airtableTableId || "").trim()
-      );
+    case "airtable": {
+      const rawBase = String(c.airtableBaseId || m.airtableBaseId || "").trim();
+      const rawTable = String(c.airtableTableId || m.airtableTableId || "").trim();
+      if (!rawBase) return false;
+      try {
+        const parsed = parseAirtableSourceConfig({ baseIdInput: rawBase, tableIdInput: rawTable });
+        return Boolean(parsed.baseId && parsed.tableId);
+      } catch {
+        return Boolean(rawBase && rawTable);
+      }
+    }
     case "notion":
       return Boolean(String(c.notionDatabaseId || m.notionDatabaseId || "").trim());
     case "attio":
@@ -189,7 +196,7 @@ export function describeConfiguredCrmSource({
     case "attio": {
       const listId = String(c.attioListId || m.attioListId || "").trim();
       const listName = sanitizeDisplayName_(c.attioListName || m.attioListName || "");
-      if (!listId) return "Standard Deals object";
+      if (!listId) return "Standard deals object";
       return `List: ${listName || listId}`;
     }
     case "hubspot": {
@@ -218,9 +225,10 @@ export function describeConfiguredCrmSource({
     }
     case "zoho": {
       const pName = sanitizeDisplayName_(c.zohoPipelineName || m.zohoPipelineName || "");
+      const pLabel = sanitizeDisplayName_(c.zohoPipelineLabel || m.zohoPipelineLabel || "");
       if (!pName) return "All deal pipelines";
-      if (pName.startsWith("layout:")) return `Layout: ${pName.slice(7)}`;
-      return `Pipeline: ${pName}`;
+      if (pName.startsWith("layout:")) return `Layout: ${pLabel || pName.slice(7)}`;
+      return `Pipeline: ${pLabel || pName}`;
     }
     default:
       return "";
@@ -240,8 +248,13 @@ export async function prepareCrmOAuthCallbackMetadata({
   newMetadata = /** @type {Record<string, any>} */ ({}),
 }) {
   const cleanTool = String(tool || "").trim().toLowerCase();
+  const unwrappedMaster = masterSheetId ? unwrapSheetId(masterSheetId) : "";
+  const effectiveMasterSheetId =
+    unwrappedMaster && unwrappedMaster !== "__INVALID_WS_TOKEN__" && unwrappedMaster !== "__RAW_SHEET_ID_FORBIDDEN__"
+      ? unwrappedMaster
+      : "";
   const [existingGrant, tki] = await Promise.all([
-    getIntegrationTokens({ clientKey, masterSheetId, tool: cleanTool }).catch(() => null),
+    getIntegrationTokens({ clientKey, masterSheetId: effectiveMasterSheetId, tool: cleanTool }).catch(() => null),
     loadTenantKeyInfo(clientKey).catch(() => null),
   ]);
 
@@ -368,7 +381,9 @@ function getCurrentSelectionForTool_(tool, crmConn = /** @type {Record<string, a
     case "zoho":
       return {
         primaryId: String(crmConn.zohoPipelineName || meta.zohoPipelineName || "").trim(),
-        primaryName: sanitizeDisplayName_(crmConn.zohoPipelineName || meta.zohoPipelineName || ""),
+        primaryName: sanitizeDisplayName_(
+          crmConn.zohoPipelineLabel || meta.zohoPipelineLabel || crmConn.zohoPipelineName || meta.zohoPipelineName || ""
+        ),
         secondaryId: "",
         secondaryName: "",
       };
@@ -442,7 +457,13 @@ export async function listCrmSourcesForClient({
     return { ok: false, status: 400, error: `Unsupported CRM tool: ${cleanTool || "unknown"}` };
   }
 
-  const brokerRes = await resolveBrokerTokenInProcess({ clientName, masterSheetId }, cleanTool);
+  const cleanMasterSheetId = masterSheetId ? unwrapSheetId(masterSheetId) : "";
+  const effectiveMasterSheetId =
+    cleanMasterSheetId && cleanMasterSheetId !== "__INVALID_WS_TOKEN__" && cleanMasterSheetId !== "__RAW_SHEET_ID_FORBIDDEN__"
+      ? cleanMasterSheetId
+      : "";
+
+  const brokerRes = await resolveBrokerTokenInProcess({ clientName, masterSheetId: effectiveMasterSheetId }, cleanTool);
   if (!brokerRes || brokerRes.status !== 200 || !brokerRes.body?.accessToken) {
     return {
       ok: false,
@@ -455,7 +476,7 @@ export async function listCrmSourcesForClient({
   const accessToken = brokerRes.body.accessToken;
   const [tki, grant] = await Promise.all([
     loadTenantKeyInfo(clientId || clientName).catch(() => null),
-    getIntegrationTokens({ clientKey: clientName, masterSheetId, tool: cleanTool }).catch(() => null),
+    getIntegrationTokens({ clientKey: clientName, masterSheetId: effectiveMasterSheetId, tool: cleanTool }).catch(() => null),
   ]);
   const crmConn = tki?.crm_connection_config && typeof tki.crm_connection_config === "object" ? tki.crm_connection_config : {};
   const meta = grant?.metadata && typeof grant.metadata === "object" ? grant.metadata : {};
@@ -714,7 +735,7 @@ export async function listCrmSourcesForClient({
         }
         const results = Array.isArray(res.json?.results) ? res.json.results : [];
         return results
-          .filter((r) => r?.object === "database" && r?.id)
+          .filter((r) => r?.object === "database" && r?.id && !r.archived && !r.in_trash)
           .map((db) => {
             const title = (Array.isArray(db.title) ? db.title : [])
               .map((t) => String(t?.plain_text || ""))
@@ -750,7 +771,7 @@ export async function listCrmSourcesForClient({
 
     case "attio": {
       const items = [
-        { id: "", name: "Standard Deals object (default)", subtitle: "Syncs records from Attio Deals" },
+        { id: "", name: "Standard deals object (default)", subtitle: "Syncs records from Attio deals" },
       ];
       try {
         const res = await fetchJsonNoRedirect_(
@@ -1012,10 +1033,105 @@ export async function listCrmSourcesForClient({
  * Validates, persists, and finalises the user's CRM source/pipeline selection
  * in both `tenant_key_info.crm_connection_config` and encrypted Vault metadata.
  */
+export async function normalizeAndMergeCrmConnectionConfig_({
+  crm = /** @type {Record<string, any>} */ ({}),
+  prevConn = /** @type {Record<string, any>} */ ({}),
+  candidateSheetUrl = undefined,
+  nextExcel = /** @type {Record<string, any>} */ ({}),
+} = {}) {
+  const sTrim = (v) => String(v ?? "").trim();
+  const clearStale = (idChanged, explicitName, prevName) =>
+    idChanged ? (explicitName !== undefined ? sTrim(explicitName) : "") : (explicitName !== undefined ? sTrim(explicitName) : sTrim(prevName));
+  const nextMonday = crm.mondayBoardId !== undefined ? sTrim(crm.mondayBoardId) : sTrim(prevConn.mondayBoardId);
+  const nextCuList = crm.clickUpListId !== undefined ? sTrim(crm.clickUpListId) : sTrim(prevConn.clickUpListId);
+  const nextCuView = crm.clickUpViewId !== undefined ? sTrim(crm.clickUpViewId) : sTrim(prevConn.clickUpViewId);
+  const rawAttio = crm.attioListId !== undefined ? sTrim(crm.attioListId) : sTrim(prevConn.attioListId);
+  const nextAttio = rawAttio && crm.attioListId !== undefined ? assertValidAttioIdentifier(rawAttio) : rawAttio;
+  const rawNotion = crm.notionDatabaseId !== undefined ? sTrim(crm.notionDatabaseId) : sTrim(prevConn.notionDatabaseId);
+  const nextNotion = rawNotion && crm.notionDatabaseId !== undefined ? extractNotionDatabaseId(rawNotion) : rawNotion;
+  let nextAtBase = crm.airtableBaseId !== undefined ? sTrim(crm.airtableBaseId) : sTrim(prevConn.airtableBaseId);
+  let nextAtTable = crm.airtableTableId !== undefined ? sTrim(crm.airtableTableId) : sTrim(prevConn.airtableTableId);
+  if ((crm.airtableBaseId !== undefined || crm.airtableTableId !== undefined) && (nextAtBase || nextAtTable)) {
+    const p = parseAirtableSourceConfig({ baseIdInput: nextAtBase, tableIdInput: nextAtTable });
+    nextAtBase = p.baseId;
+    nextAtTable = p.tableId;
+  }
+  const rawAsana = crm.asanaProjectGid !== undefined ? sTrim(crm.asanaProjectGid) : sTrim(prevConn.asanaProjectGid);
+  const nextAsana = rawAsana && crm.asanaProjectGid !== undefined ? extractAsanaProjectGid(rawAsana) : rawAsana;
+  const nextHs = crm.hubspotPipelineId !== undefined ? sTrim(crm.hubspotPipelineId) : sTrim(prevConn.hubspotPipelineId);
+  const nextPd = crm.pipedrivePipelineId !== undefined ? sTrim(crm.pipedrivePipelineId) : sTrim(prevConn.pipedrivePipelineId);
+  const nextCl = crm.closePipelineId !== undefined ? sTrim(crm.closePipelineId) : sTrim(prevConn.closePipelineId);
+  const nextCap = crm.capsulePipelineId !== undefined ? sTrim(crm.capsulePipelineId) : sTrim(prevConn.capsulePipelineId);
+  const nextZo = crm.zohoPipelineName !== undefined ? sTrim(crm.zohoPipelineName) : sTrim(prevConn.zohoPipelineName);
+  return {
+    ...prevConn,
+    googleSheetUrl: candidateSheetUrl !== undefined ? (candidateSheetUrl || "") : sTrim(prevConn.googleSheetUrl),
+    googleSheetTab: crm.googleSheetTab !== undefined ? sTrim(crm.googleSheetTab) : sTrim(prevConn.googleSheetTab),
+    googleSheetKeyHeaders: crm.googleSheetKeyHeaders !== undefined ? sTrim(crm.googleSheetKeyHeaders) : sTrim(prevConn.googleSheetKeyHeaders),
+    googleSheetHeaderRow: crm.googleSheetHeaderRow !== undefined ? sTrim(crm.googleSheetHeaderRow) : sTrim(prevConn.googleSheetHeaderRow),
+    clickUpListId: nextCuList,
+    clickUpListName: clearStale(nextCuList !== sTrim(prevConn.clickUpListId), crm.clickUpListName, prevConn.clickUpListName),
+    clickUpViewId: nextCuView,
+    clickUpViewName: clearStale(nextCuView !== sTrim(prevConn.clickUpViewId), crm.clickUpViewName, prevConn.clickUpViewName),
+    mondayBoardId: nextMonday,
+    mondayBoardName: clearStale(nextMonday !== sTrim(prevConn.mondayBoardId), crm.mondayBoardName, prevConn.mondayBoardName),
+    attioListId: nextAttio,
+    attioListName: clearStale(nextAttio !== sTrim(prevConn.attioListId), crm.attioListName, prevConn.attioListName),
+    notionDatabaseId: nextNotion,
+    notionDatabaseName: clearStale(nextNotion !== sTrim(prevConn.notionDatabaseId), crm.notionDatabaseName, prevConn.notionDatabaseName),
+    airtableBaseId: nextAtBase,
+    airtableBaseName: clearStale(nextAtBase !== sTrim(prevConn.airtableBaseId), crm.airtableBaseName, prevConn.airtableBaseName),
+    airtableTableId: nextAtTable,
+    airtableTableName: clearStale(nextAtTable !== sTrim(prevConn.airtableTableId), crm.airtableTableName, prevConn.airtableTableName),
+    asanaProjectGid: nextAsana,
+    asanaProjectName: clearStale(nextAsana !== sTrim(prevConn.asanaProjectGid), crm.asanaProjectName, prevConn.asanaProjectName),
+    hubspotPipelineId: nextHs,
+    hubspotPipelineName: clearStale(nextHs !== sTrim(prevConn.hubspotPipelineId), crm.hubspotPipelineName, prevConn.hubspotPipelineName),
+    pipedrivePipelineId: nextPd,
+    pipedrivePipelineName: clearStale(nextPd !== sTrim(prevConn.pipedrivePipelineId), crm.pipedrivePipelineName, prevConn.pipedrivePipelineName),
+    closePipelineId: nextCl,
+    closePipelineName: clearStale(nextCl !== sTrim(prevConn.closePipelineId), crm.closePipelineName, prevConn.closePipelineName),
+    capsulePipelineId: nextCap,
+    capsulePipelineName: clearStale(nextCap !== sTrim(prevConn.capsulePipelineId), crm.capsulePipelineName, prevConn.capsulePipelineName),
+    zohoPipelineName: nextZo,
+    zohoPipelineLabel: clearStale(nextZo !== sTrim(prevConn.zohoPipelineName), crm.zohoPipelineLabel, prevConn.zohoPipelineLabel),
+    excel: nextExcel,
+  };
+}
+
+export async function syncCrmConnectionToVaultMetadata({
+  clientName,
+  masterSheetId = "",
+  crmTool = "",
+  crmConnectionConfig = /** @type {Record<string, any>} */ ({}),
+}) {
+  const toolKeyNorm = String(crmTool || "").trim().toLowerCase().replace(/\s+crm$/i, "").replace(/\.com$/i, "");
+  if (!isCrmPickerTool(toolKeyNorm)) return;
+  const existingGrant = await getIntegrationTokens({
+    clientKey: clientName,
+    masterSheetId,
+    tool: toolKeyNorm,
+    bypassL1: true,
+  }).catch(() => null);
+  if (!existingGrant?.tokens?.accessToken) return;
+  const prevMeta = existingGrant.metadata && typeof existingGrant.metadata === "object" ? existingGrant.metadata : {};
+  const linked = hasLinkedCrmSourceConfig({ toolKey: toolKeyNorm, crmConn: crmConnectionConfig, metadata: { ...prevMeta, awaitingSourceSelection: false } });
+  const summary = describeConfiguredCrmSource({ toolKey: toolKeyNorm, crmConn: crmConnectionConfig, metadata: prevMeta });
+  await saveIntegrationTokens({
+    clientKey: clientName,
+    clientName: existingGrant.clientName || clientName,
+    masterSheetId: masterSheetId || existingGrant.masterSheetId || "",
+    tool: toolKeyNorm,
+    tokens: { ...existingGrant.tokens, ...(existingGrant.expiresAt ? { expiresAt: existingGrant.expiresAt } : {}) },
+    metadata: { ...prevMeta, awaitingSourceSelection: !linked, sourceConfigured: linked, ...(summary ? { sourceSummary: summary } : {}) },
+  });
+  await invalidateIntegrationsCache().catch(() => {});
+}
+
 export async function saveCrmSourceSelection({
   clientId = "",
   clientName,
-  masterSheetId = "",
+  masterSheetId: rawMasterSheetId = "",
   tool,
   primaryId = "",
   primaryName = "",
@@ -1024,6 +1140,11 @@ export async function saveCrmSourceSelection({
   userEmail = "",
 }) {
   const cleanTool = String(tool || "").trim().toLowerCase();
+  const unwrappedMaster = rawMasterSheetId ? unwrapSheetId(rawMasterSheetId) : "";
+  const masterSheetId =
+    unwrappedMaster && unwrappedMaster !== "__INVALID_WS_TOKEN__" && unwrappedMaster !== "__RAW_SHEET_ID_FORBIDDEN__"
+      ? unwrappedMaster
+      : "";
   if (!isCrmPickerTool(cleanTool)) {
     throw new Error(`Unsupported CRM tool: ${cleanTool || "unknown"}`);
   }
@@ -1155,7 +1276,9 @@ export async function saveCrmSourceSelection({
         throw new Error("Invalid Zoho CRM pipeline value.");
       }
       connPatch.zohoPipelineName = rawPrimaryId;
+      connPatch.zohoPipelineLabel = rawPrimaryId ? safePrimaryName : "";
       metaPatch.zohoPipelineName = rawPrimaryId;
+      metaPatch.zohoPipelineLabel = rawPrimaryId ? safePrimaryName : "";
       break;
     }
     default:
@@ -1170,10 +1293,11 @@ export async function saveCrmSourceSelection({
   if (!resolvedClientId) {
     const sb = getSupabaseAdmin();
     if (sb && clientName) {
+      const escapedClientName = String(clientName).trim().replace(/[\\%_]/g, "\\$&");
       const { data: row } = await sb
         .from("clients")
         .select("id")
-        .ilike("client_name", String(clientName).trim())
+        .ilike("client_name", escapedClientName)
         .limit(1)
         .maybeSingle();
       if (row?.id) resolvedClientId = String(row.id);
@@ -1226,7 +1350,12 @@ export async function saveCrmSourceSelection({
     }
   }
 
-  const existingGrant = await getIntegrationTokens({ clientKey: clientName, masterSheetId, tool: cleanTool });
+  const existingGrant = await getIntegrationTokens({
+    clientKey: clientName,
+    masterSheetId,
+    tool: cleanTool,
+    bypassL1: true,
+  });
   const prevMeta = existingGrant?.metadata && typeof existingGrant.metadata === "object" ? existingGrant.metadata : {};
   const wasAwaitingSelection = prevMeta.awaitingSourceSelection === true;
   const sourceSummary = describeConfiguredCrmSource({
@@ -1241,7 +1370,10 @@ export async function saveCrmSourceSelection({
       clientName: existingGrant.clientName || clientName,
       masterSheetId: masterSheetId || existingGrant.masterSheetId || "",
       tool: cleanTool,
-      tokens: existingGrant.tokens,
+      tokens: {
+        ...existingGrant.tokens,
+        ...(existingGrant.expiresAt ? { expiresAt: existingGrant.expiresAt } : {}),
+      },
       metadata: {
         ...prevMeta,
         ...metaPatch,
@@ -1253,12 +1385,14 @@ export async function saveCrmSourceSelection({
   }
 
   // Invalidate setup, integrations, and client-settings caches
+  await ensureRedisConnected().catch(() => {});
   if (redisClient?.isOpen) {
     await Promise.all([
       redisClient.del(`pulse:setup:${normalizeSetupKey_(clientName)}`).catch(() => {}),
       redisClient.del(INTEGRATIONS_STATUS_CACHE_KEY).catch(() => {}),
     ]);
   }
+  await invalidateIntegrationsCache().catch(() => {});
   await import("./clientSettingsService.js")
     .then(({ invalidateClientSettingsOnlyCache }) => invalidateClientSettingsOnlyCache(clientName))
     .catch(() => {});

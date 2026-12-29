@@ -34,6 +34,7 @@ import {
   mapLegacyStatusToPulseAlertStatus,
 } from "./relationalAlertsService.js";
 import { isActiveClientRow } from "../utils/helpers.js";
+import { isClientRecordInSetupMode } from "./masterSyncEngine.js";
 import { logPmaActivity } from "./pmaLogger.js";
 import { yieldIfInteractiveTrafficActive_ } from "./masterEngineRecomputeService.js";
 
@@ -548,13 +549,21 @@ export async function verifyRelationalAlertsParity({
   const schema = await checkPulseAlertsSchemaStatus(sb);
   const burnInStatus = await getAlertsBurnInTelemetryStatus({ supabase: sb });
 
-  const { data: allClients, error: clErr } = await fetchAllPagedRows(() =>
-    sb
-      .from("clients")
-      .select("id, client_name, status, metadata")
-      .order("client_name", { ascending: true })
-  );
+  const [{ data: allClients, error: clErr }, { data: setupStateRows }] = await Promise.all([
+    fetchAllPagedRows(() =>
+      sb
+        .from("clients")
+        .select("id, client_name, normalized_key, status, metadata")
+        .order("client_name", { ascending: true })
+    ),
+    sb.from("client_setup_state").select("normalized_key, setup_status"),
+  ]);
   if (clErr) throw new Error(`Failed loading clients: ${clErr.message}`);
+  const setupByKey = new Map();
+  for (const s of setupStateRows || []) {
+    const k = String(s?.normalized_key || "").trim().toLowerCase();
+    if (k) setupByKey.set(k, s);
+  }
 
   let targets = allClients || [];
   if (clientName) {
@@ -562,7 +571,12 @@ export async function verifyRelationalAlertsParity({
       (c) => String(c.client_name || "").trim().toLowerCase() === String(clientName).trim().toLowerCase()
     );
   } else if (onlyActive) {
-    targets = targets.filter(isActiveClientRow);
+    targets = targets.filter((c) => {
+      if (!isActiveClientRow(c)) return false;
+      const nk = String(c?.normalized_key || c?.client_name || "").trim().toLowerCase();
+      const altNk = nk.replace(/[^a-z0-9_-]/g, "_");
+      return !isClientRecordInSetupMode(c, setupByKey.get(nk) || setupByKey.get(altNk) || null);
+    });
   }
 
   const results = [];
@@ -706,8 +720,15 @@ export async function collectAndPersistAlertsBurnInTelemetry({
     precomputedReport && precomputedReport.parityReport
       ? precomputedReport
       : await verifyRelationalAlertsParity({ onlyActive: true, supabase: sb });
+  const isTestParityClient_ = (name) => {
+    const low = String(name || "").trim().toLowerCase();
+    return low === "apptest" || low === "ayefour design" || low === "ayefour" || low.startsWith("apptest ");
+  };
+  const prodResults = (report.parityReport.results || []).filter((r) => !isTestParityClient_(r?.clientName));
+  const prodMismatchCount = prodResults.filter((r) => !r.matched && !r.error).length;
+  const prodErrorCount = prodResults.filter((r) => Boolean(r.error)).length;
   const sampleMismatches = [];
-  for (const r of report.parityReport.results || []) {
+  for (const r of prodResults) {
     if (!r.matched || r.error) {
       sampleMismatches.push({
         clientName: r.clientName,
@@ -731,15 +752,13 @@ export async function collectAndPersistAlertsBurnInTelemetry({
 
   const nextTelemetry = computeBurnInStreakSummary_(prevTelemetry, {
     evaluatedAt: nowIso,
-    shadowClientsChecked: report.shadowClientsChecked,
-    mismatchClientsCount: report.parityReport.mismatchClientsCount,
-    errorClientsCount: report.parityReport.errorClientsCount,
+    shadowClientsChecked: prodResults.length,
+    mismatchClientsCount: prodMismatchCount,
+    errorClientsCount: prodErrorCount,
     sampleMismatches,
   });
 
-  const failedCount =
-    Number(report.parityReport.mismatchClientsCount || 0) +
-    Number(report.parityReport.errorClientsCount || 0);
+  const failedCount = prodMismatchCount + prodErrorCount;
   const uncappedAdditionsTotal = (report.parityReport.results || []).reduce(
     (sum, r) => sum + (Number(r?.uncappedAdditionsCount) || 0),
     0

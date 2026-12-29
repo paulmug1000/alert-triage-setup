@@ -20,6 +20,7 @@ import {
   setPulseNoteStatus,
   editPulseNote,
   deletePulseNote,
+  markNoteRepliesRead,
 } from "../../../services/pulseNotesService.js";
 
 export default async function handler(req, res) {
@@ -87,8 +88,8 @@ export default async function handler(req, res) {
         }
         const summary = await getClientNoteSummaries({
           clientName,
-          includeRestricted: canViewSalariesAndDividends(sessionUser),
           sessionUser,
+          includeRestricted: canViewSalariesAndDividends(sessionUser),
         });
         return res.status(200).json({ success: true, ...summary });
       }
@@ -99,13 +100,18 @@ export default async function handler(req, res) {
         }
         const result = await listClientNotes({
           clientName,
+          sessionUser,
           entityKey: String(req.query.entityKey || "").trim(),
           parentEntityKey: String(req.query.parentEntityKey || "").trim(),
+          jobId: String(req.query.jobId || "").trim(),
+          employeeId: String(req.query.employeeId || "").trim(),
+          outgoingItemId: String(req.query.outgoingItemId || "").trim(),
+          contractorEntryId: String(req.query.contractorEntryId || "").trim(),
+          noteId: String(req.query.noteId || "").trim(),
           includeChildren: req.query.includeChildren === "true",
           entityType: String(req.query.entityType || "").trim(),
           filter: String(req.query.filter || "all").trim(),
           includeRestricted: canViewSalariesAndDividends(sessionUser),
-          sessionUser,
         });
         return res.status(200).json({ success: true, ...result });
       }
@@ -124,12 +130,44 @@ export default async function handler(req, res) {
     }
 
     const action = String(req.body?.action || "");
+    const resolveOptionalBoundClientName_ = async () => {
+      const rawClientId = String(req.body?.clientId || "").trim();
+      let clientName = String(req.body?.clientName || "").trim();
+      if (rawClientId) {
+        if (!isUuidString(rawClientId)) {
+          const err = new Error("Forbidden: Invalid workspace identifier");
+          err.statusCode = 403;
+          throw err;
+        }
+        const byId = await resolveClientById(rawClientId);
+        if (!byId || !byId.clientName) {
+          const err = new Error("Forbidden: Unrecognized workspace");
+          err.statusCode = 403;
+          throw err;
+        }
+        if (clientName && byId.clientName.toLowerCase() !== clientName.toLowerCase()) {
+          const err = new Error("Access denied to this client");
+          err.statusCode = 403;
+          throw err;
+        }
+        clientName = byId.clientName;
+      }
+      if (clientName && !isUserAuthorizedForClient(sessionUser, clientName)) {
+        const err = new Error("Access denied to this client");
+        err.statusCode = 403;
+        throw err;
+      }
+      return clientName;
+    };
+
     if (action === "reply") {
       const { noteId, body } = req.body || {};
+      const expectedClientName = await resolveOptionalBoundClientName_();
       const result = await addPulseNoteReply({
         sessionUser,
         noteId,
         body,
+        expectedClientName,
         scheduleBg,
       });
       return res.status(200).json({ success: true, ...result });
@@ -137,11 +175,31 @@ export default async function handler(req, res) {
 
     if (action === "resolve" || action === "reopen") {
       const { noteId } = req.body || {};
+      const expectedClientName = await resolveOptionalBoundClientName_();
       const result = await setPulseNoteStatus({
         sessionUser,
         noteId,
         status: action === "resolve" ? "resolved" : "open",
+        expectedClientName,
         scheduleBg,
+      });
+      return res.status(200).json({ success: true, ...result });
+    }
+
+    if (action === "mark_read") {
+      const expectedClientName = await resolveOptionalBoundClientName_();
+      if (!expectedClientName) {
+        return res.status(400).json({ success: false, error: "clientName is required for mark_read" });
+      }
+      const rawIds = Array.isArray(req.body?.noteIds)
+        ? req.body.noteIds
+        : req.body?.noteId
+          ? [req.body.noteId]
+          : [];
+      const result = await markNoteRepliesRead({
+        sessionUser,
+        clientName: expectedClientName,
+        noteIds: rawIds,
       });
       return res.status(200).json({ success: true, ...result });
     }
@@ -193,13 +251,15 @@ export default async function handler(req, res) {
 
     if (action === "edit") {
       const { noteId, body } = req.body || {};
-      const result = await editPulseNote({ sessionUser, noteId, body });
+      const expectedClientName = await resolveOptionalBoundClientName_();
+      const result = await editPulseNote({ sessionUser, noteId, body, expectedClientName });
       return res.status(200).json({ success: true, ...result });
     }
 
     if (action === "delete") {
       const { noteId } = req.body || {};
-      const result = await deletePulseNote({ sessionUser, noteId });
+      const expectedClientName = await resolveOptionalBoundClientName_();
+      const result = await deletePulseNote({ sessionUser, noteId, expectedClientName });
       return res.status(200).json({ success: true, ...result });
     }
 

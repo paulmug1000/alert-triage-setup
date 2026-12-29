@@ -91,8 +91,8 @@ import {
  * Returns true if a client is currently in setup/onboarding mode and NOT yet marked live for Pulse/automations.
  */
 export function isClientRecordInSetupMode(clientRow, setupStateRow) {
-  if (clientRow?.metadata?.pulseLive === true) return false;
   if (clientRow?.metadata?.setupMode === true) return true;
+  if (clientRow?.metadata?.pulseLive === true || clientRow?.metadata?.setupMode === false) return false;
   const setupStatus = String(setupStateRow?.setup_status || "").trim().toUpperCase();
   return setupStatus === "IN_PROGRESS";
 }

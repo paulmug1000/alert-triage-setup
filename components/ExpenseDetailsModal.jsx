@@ -1005,7 +1005,11 @@ export function ExpenseDetailsContent({
                       ? "(No line description entered in QuickBooks)"
                       : detail?.provider === "xero"
                         ? "(No line description entered in Xero)"
-                        : "(No line description)";
+                        : detail?.provider === "freeagent"
+                          ? "(No line description entered in FreeAgent)"
+                          : detail?.provider === "sage"
+                            ? "(No line description entered in Sage)"
+                            : "(No line description)";
 
                     return (
                       <tr

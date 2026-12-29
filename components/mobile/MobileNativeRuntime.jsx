@@ -72,7 +72,12 @@ export default function MobileNativeRuntime() {
   const [isLocked, setIsLocked] = useState(false);
   const [unlockFailed, setUnlockFailed] = useState(false);
   const [unlockStage, setUnlockStage] = useState("idle"); // "idle" | "prompting" | "verifying"
-  const [sessionState, setSessionState] = useState({ authenticated: false, checking: true });
+  const [sessionState, setSessionState] = useState(() => {
+    if (typeof window !== "undefined" && window.__PULSE_AUTH_STATE__) {
+      return window.__PULSE_AUTH_STATE__;
+    }
+    return { authenticated: false, checking: true };
+  });
   const [pendingRoutePath, setPendingRoutePath] = useState("");
   const [overrideBarMode, setOverrideBarMode] = useState(null);
   const [activeBarBg, setActiveBarBg] = useState("#0047AB");
@@ -151,6 +156,9 @@ export default function MobileNativeRuntime() {
     const hasSessionUser =
       sessionState.authenticated ||
       (typeof window !== "undefined" && Boolean(window.__PULSE_SESSION_USER__));
+    const hasAuthQuery =
+      typeof window !== "undefined" &&
+      /(?:[?&])(auth_error|reset_token)=/.test(String(window.location.search || ""));
     let mode = "pulse";
     if (isLocked || signingIn) {
       mode = "pulse";
@@ -160,7 +168,7 @@ export default function MobileNativeRuntime() {
       overrideBarMode === "auth"
     ) {
       mode = overrideBarMode;
-    } else if (isPmaRoute && hasSessionUser) {
+    } else if (isPmaRoute && (hasSessionUser || (sessionState.checking && !hasAuthQuery))) {
       mode = "pma";
     } else if (!sessionState.checking && !hasSessionUser) {
       mode = "auth";
@@ -381,7 +389,8 @@ export default function MobileNativeRuntime() {
               window.__PULSE_SESSION_USER__ = data.user;
               window.dispatchEvent(new CustomEvent("pulse:mobile-auth-complete", { detail: { user: data.user } }));
             }
-            syncNativeStatusBar({ isPma: isTargetPma }).catch(() => { });
+            setActiveBarBg(isTargetPma ? "#A2C4C9" : "#0047AB");
+            syncNativeStatusBar({ mode: isTargetPma ? "pma" : "pulse" }).catch(() => { });
             const targetUrl = new URL(target, window.location.origin);
             const currentPath = String(window.location.pathname || "/").toLowerCase();
             const targetPath = String(targetUrl.pathname || "/").toLowerCase();

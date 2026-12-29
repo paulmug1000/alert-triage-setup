@@ -43,6 +43,7 @@ import { evaluateRelationalDomainPayload } from "./relationalComparisonEngine.js
 import { loadTenantKeyInfo, patchMasterGridsFromTenantKeyInfo } from "./tenantKeyInfoService.js";
 import { buildJobDeliveryMonthsList, compileJobRecognitionSchedule } from "../utils/jobRecognitionScheduleEngine.js";
 import { extractJobBookingsMeta } from "../utils/bookingAdjustmentsEngine.js";
+import { isSupportedAccountingTool } from "../utils/accountingProviderRegistry.js";
 import { sanitizeExternalLinksForPortal } from "./externalSheetLinksService.js";
 import { serializeCrmOverridesForClient } from "./crmOverridesService.js";
 import { extractCrmFieldMappingsFromTki, resolveCrmFieldLocksForClient } from "../utils/crmSyncPermissions.js";
@@ -1614,7 +1615,7 @@ function buildAssignmentJobsDirectFromBundle_(
     accountingTool,
     crmTool: sharedMeta.crmTool || "None",
     crmDrives: sharedMeta.crmDrives || "NA",
-    hasAccountingIntegration: ["xero", "quickbooks", "qb"].some((t) => accountingTool.toLowerCase().includes(t)),
+    hasAccountingIntegration: isSupportedAccountingTool(accountingTool),
   };
 }
 
@@ -1923,7 +1924,7 @@ export function buildAllClientJobsDirectFromBundle(
     jobsMode: sbCtx?.jobsMode || "grid",
     jobsReadMode: "relational",
     fetchedAt: new Date().toISOString(),
-    hasAccountingIntegration: ["xero", "quickbooks", "qb"].some((t) => accountingTool.toLowerCase().includes(t)),
+    hasAccountingIntegration: isSupportedAccountingTool(accountingTool),
     noEndDateRetainerMonths,
     isJobCosting,
     jobCostingStyle: isJobCosting ? "JobCosting" : "Standard",

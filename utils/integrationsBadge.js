@@ -59,7 +59,12 @@ export function calculateIntegrationsAttentionCount(clientsData = [], sharedXero
     if (accInt?.reconnectRequired) attentionCount++;
 
     const crmInt = c.integrations?.[crmTool];
-    if (crmInt?.reconnectRequired) attentionCount++;
+    if (
+      crmInt?.reconnectRequired ||
+      (crmInt?.connected && (crmInt?.hasLinkedSource === false || crmInt?.metadata?.awaitingSourceSelection === true))
+    ) {
+      attentionCount++;
+    }
   }
 
   if (!managedClientName) {

@@ -278,6 +278,14 @@ export default function SetupView({
 
   const handleToggleRequestConnections = async (newVal) => {
     if (!selectedClient) return;
+    if (!setupMode && newVal) {
+      setRequestConnections(false);
+      setFeedback({
+        type: "info",
+        message: "Enable setup mode first before requesting tool connections."
+      });
+      return;
+    }
     const prevVal = requestConnections;
     setRequestConnections(newVal);
     setSavingLifecycle(true);
@@ -301,14 +309,27 @@ export default function SetupView({
 
       const data = await res.json();
       if (data.success && data.config) {
+        const savedVal = Boolean(data.config.requestConnections);
         setConfig(data.config);
-        setRequestConnections(Boolean(data.config.requestConnections));
-        setFeedback({
-          type: "success",
-          message: newVal
-            ? "Request tool connections enabled and saved. Client users in setup mode will be prompted to connect platforms."
-            : "Request tool connections disabled and saved. Client users will see standard holding message."
-        });
+        setRequestConnections(savedVal);
+        if (newVal && !savedVal) {
+          setFeedback({
+            type: "info",
+            message: !data.config.setupMode
+              ? "Enable setup mode first before requesting tool connections."
+              : "All required tools are already connected — request tool connections remains off."
+          });
+        } else if (savedVal) {
+          setFeedback({
+            type: "success",
+            message: "Request tool connections enabled and saved. Client users in setup mode will be prompted to connect platforms."
+          });
+        } else {
+          setFeedback({
+            type: "success",
+            message: "Request tool connections disabled and saved. Client users will see standard holding message."
+          });
+        }
       } else {
         throw new Error(data.error || "Failed to update request connections setting.");
       }
@@ -1022,52 +1043,61 @@ export default function SetupView({
               </div>
 
               {/* Request Connections Toggle */}
-              <div
-                style={{
-                  padding: "16px",
-                  borderRadius: "10px",
-                  border: `1px solid ${requestConnections ? "#BFDBFE" : "#E2E8F0"}`,
-                  background: requestConnections ? "#EFF6FF" : "#F8FAFC"
-                }}
-              >
-                <div
-                  style={{
-                    display: "flex",
-                    justifyContent: "space-between",
-                    alignItems: "center",
-                    marginBottom: "6px"
-                  }}
-                >
-                  <label
-                    htmlFor="request-conn-toggle"
+              {(() => {
+                const isAllOAuthConnected = Boolean(config?.requiredOAuthTools?.length > 0 && config?.allRequiredToolsConnected);
+                const requestConnDisabled = savingLifecycle || !setupMode || isAllOAuthConnected;
+                return (
+                  <div
                     style={{
-                      fontWeight: "700",
-                      fontSize: "14px",
-                      color: "#1E293B",
-                      cursor: savingLifecycle ? "not-allowed" : "pointer"
+                      padding: "16px",
+                      borderRadius: "10px",
+                      border: `1px solid ${requestConnections ? "#BFDBFE" : "#E2E8F0"}`,
+                      background: requestConnections ? "#EFF6FF" : "#F8FAFC",
+                      opacity: !setupMode ? 0.72 : 1
                     }}
                   >
-                    Request tool connections
-                  </label>
-                  <input
-                    id="request-conn-toggle"
-                    type="checkbox"
-                    checked={requestConnections}
-                    disabled={savingLifecycle || Boolean(config?.requiredOAuthTools?.length > 0 && config?.allRequiredToolsConnected)}
-                    onChange={(e) => handleToggleRequestConnections(e.target.checked)}
-                    style={{
-                      width: "18px",
-                      height: "18px",
-                      cursor: savingLifecycle || (config?.requiredOAuthTools?.length > 0 && config?.allRequiredToolsConnected) ? "not-allowed" : "pointer"
-                    }}
-                  />
-                </div>
-                <p style={{ margin: 0, fontSize: "12px", color: config?.requiredOAuthTools?.length > 0 && config?.allRequiredToolsConnected ? "#047857" : "#64748B", lineHeight: "1.4" }}>
-                  {config?.requiredOAuthTools?.length > 0 && config?.allRequiredToolsConnected
-                    ? "All required tools are connected — automatically unchecked."
-                    : "Prompt client users in setup mode to authorise third-party tools via Central Pulse Vault."}
-                </p>
-              </div>
+                    <div
+                      style={{
+                        display: "flex",
+                        justifyContent: "space-between",
+                        alignItems: "center",
+                        marginBottom: "6px"
+                      }}
+                    >
+                      <label
+                        htmlFor="request-conn-toggle"
+                        style={{
+                          fontWeight: "700",
+                          fontSize: "14px",
+                          color: "#1E293B",
+                          cursor: requestConnDisabled ? "not-allowed" : "pointer"
+                        }}
+                      >
+                        Request tool connections
+                      </label>
+                      <input
+                        id="request-conn-toggle"
+                        type="checkbox"
+                        checked={requestConnections}
+                        disabled={requestConnDisabled}
+                        onChange={(e) => handleToggleRequestConnections(e.target.checked)}
+                        style={{
+                          width: "18px",
+                          height: "18px",
+                          cursor: requestConnDisabled ? "not-allowed" : "pointer"
+                        }}
+                      />
+                    </div>
+                    <p style={{ margin: 0, fontSize: "12px", color: isAllOAuthConnected && setupMode ? "#047857" : "#64748B", lineHeight: "1.4" }}>
+                      {!setupMode
+                        ? "Enable setup mode first to request tool connections from client users."
+                        : isAllOAuthConnected
+                          ? "All required tools are connected — automatically unchecked."
+                          : "Prompt client users in setup mode to authorise third-party tools via Central Pulse Vault."}
+                    </p>
+                  </div>
+                );
+              })()}
             </div>
           </div>
 

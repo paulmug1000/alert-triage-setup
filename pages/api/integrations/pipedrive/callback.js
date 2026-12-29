@@ -5,7 +5,7 @@
  */
 
 import { exchangePipedriveCodeForTokens, getPipedriveAccountInfo } from "../../../../services/pipedriveService.js";
-import { saveIntegrationTokens } from "../../../../services/vaultService.js";
+import { getIntegrationTokens, saveIntegrationTokens } from "../../../../services/vaultService.js";
 import { prepareCrmOAuthCallbackMetadata } from "../../../../services/crmSourcePickerService.js";
 import { verifySignedOAuthState, safeCompareSecret, verifyCallbackSessionInitiator, getTrustedClientIp, checkRateLimit } from "../../../../services/authService.js";
 import { notifyStaffOnClientConnection } from "../../../../services/connectionNotifier.js";
@@ -92,8 +92,14 @@ export default async function handler(req, res) {
     const clientName = statePayload.clientName || clientKey;
     const masterSheetId = statePayload.masterSheetId;
 
+    const existingGrant = await getIntegrationTokens({ clientKey, masterSheetId, tool: "pipedrive", bypassL1: true }).catch(() => null);
+    const mergedTokens = {
+      ...tokens,
+      refreshToken: tokens.refreshToken || existingGrant?.tokens?.refreshToken || "",
+    };
+
     // 2. Fetch and strictly verify account metadata before persisting tokens
-    const accountInfo = await getPipedriveAccountInfo(tokens.accessToken);
+    const accountInfo = await getPipedriveAccountInfo(mergedTokens.accessToken);
     if (!accountInfo || (!accountInfo.companyId && !accountInfo.companyName && !accountInfo.userEmail)) {
       throw new Error("Pipedrive verification failed: unable to read authenticated account profile.");
     }
@@ -104,7 +110,7 @@ export default async function handler(req, res) {
       clientKey,
       masterSheetId,
       tool: "pipedrive",
-      initiatorEmail: initiatorCheck?.user?.email || statePayload?.initiatorEmail || "",
+      initiatorEmail: initiatorCheck?.user?.email || statePayload?.initiatedBy || statePayload?.initiatorEmail || "",
       newMetadata: {
         companyId: accountInfo?.companyId || "",
         companyName: companyName,
@@ -118,7 +124,7 @@ export default async function handler(req, res) {
       clientName,
       masterSheetId,
       tool: "pipedrive",
-      tokens,
+      tokens: mergedTokens,
       metadata: mergedMetadata
     });
 
@@ -133,8 +139,9 @@ export default async function handler(req, res) {
 
     const separator = returnUrl.includes("?") ? "&" : "?";
     const clientParam = clientName && !returnUrl.includes("client=") ? `&client=${encodeURIComponent(clientName)}` : "";
+    const clientIdParam = statePayload?.clientId && !returnUrl.includes("clientId=") ? `&clientId=${encodeURIComponent(statePayload.clientId)}` : "";
     const statusParams = openPicker ? "status=oauth_authorized&modal=picker" : "status=success";
-    return res.redirect(`${returnUrl}${separator}integration=pipedrive&${statusParams}&company=${encodeURIComponent(companyName)}${clientParam}`);
+    return res.redirect(`${returnUrl}${separator}integration=pipedrive&${statusParams}&company=${encodeURIComponent(companyName)}${clientParam}${clientIdParam}`);
 
   } catch (err) {
     console.error("Pipedrive OAuth callback processing error:", err);

@@ -836,7 +836,7 @@ export async function pullHistoricalMonthsProfitAndLossArchive(
     };
   }
 
-  if (!auth?.tenantOrRealmId) {
+  if ((tool === "xero" || tool === "quickbooks") && !auth?.tenantOrRealmId) {
     return {
       success: false,
       fetchedMonths: [],
@@ -1017,6 +1017,52 @@ export async function fetchNativeSingleMonthPLReport(ctx, fromDateStr, toDateStr
       }
     };
     if (Array.isArray(res.json?.Rows?.Row)) res.json.Rows.Row.forEach(processQBRow);
+  } else if (tool === "freeagent") {
+    const categoriesData = await fetchFreeAgentCategories(auth.accessToken, {
+      fetchImpl: options.fetchImpl,
+      sleepImpl: options.sleepImpl,
+    });
+    const faMonth = await fetchFreeAgentMonthPlLines_({
+      accessToken: auth.accessToken,
+      fromStr: fromDateStr,
+      toStr: toDateStr,
+      categoriesData,
+      fetchImpl: options.fetchImpl,
+      sleepImpl: options.sleepImpl,
+    });
+    for (const ln of faMonth?.monthRowOrder || []) {
+      const rawTitle = String(ln?.title || "").trim();
+      if (!rawTitle || ln.type === "Section") continue;
+      const numVal = parseFloat(String(faMonth?.valuesByTitle?.get(rawTitle) ?? "0").replace(/[£$€,\s]/g, "")) || 0;
+      const norm = rawTitle.replace(/^\d+\s*[-–]\s*/, "").toLowerCase().trim();
+      if (norm.includes("depreciation")) depreciationVal = numVal;
+      if (ln.type === "SummaryRow") summaryTotals.set(norm, { originalTitle: rawTitle, amount: numVal });
+      else plMap.set(norm, { originalTitle: rawTitle, amount: numVal });
+    }
+  } else if (tool === "sage") {
+    const ledgerAccountsData = await fetchSageLedgerAccounts(auth.accessToken, {
+      businessId: auth.tenantOrRealmId || "",
+      fetchImpl: options.fetchImpl,
+      sleepImpl: options.sleepImpl,
+    });
+    const sageMonth = await fetchSageMonthPlLines_({
+      accessToken: auth.accessToken,
+      businessId: auth.tenantOrRealmId || "",
+      fromStr: fromDateStr,
+      toStr: toDateStr,
+      ledgerAccountsData,
+      fetchImpl: options.fetchImpl,
+      sleepImpl: options.sleepImpl,
+    });
+    for (const ln of sageMonth?.monthRowOrder || []) {
+      const rawTitle = String(ln?.title || "").trim();
+      if (!rawTitle || ln.type === "Section") continue;
+      const numVal = parseFloat(String(sageMonth?.valuesByTitle?.get(rawTitle) ?? "0").replace(/[£$€,\s]/g, "")) || 0;
+      const norm = rawTitle.replace(/^\d+\s*[-–]\s*/, "").toLowerCase().trim();
+      if (norm.includes("depreciation")) depreciationVal = numVal;
+      if (ln.type === "SummaryRow") summaryTotals.set(norm, { originalTitle: rawTitle, amount: numVal });
+      else plMap.set(norm, { originalTitle: rawTitle, amount: numVal });
+    }
   }
 
   return { categories: plMap, summaryTotals, depreciation: depreciationVal };

@@ -22,7 +22,7 @@
 import { getSupabaseAdmin, fetchAllPagedRows } from "./supabaseClient.js";
 import { extractFreeAgentIdFromUrl, fetchFreeAgentCategories, fetchFreeAgentPaginated_ } from "./freeagentService.js";
 import { fetchSageLedgerAccounts, fetchSagePaginated_ } from "./sageService.js";
-import { toCanonicalForeignPerHomeRateFromSage } from "../utils/accountingProviderRegistry.js";
+import { isSupportedAccountingTool, toCanonicalForeignPerHomeRateFromSage } from "../utils/accountingProviderRegistry.js";
 import { checkPhase12Stage2SchemaStatus, extractCreditNoteMetaFromInvoiceRow, readEntityMetaField } from "./phase12SchemaStatus.js";
 import { loadTenantKeyInfo, computeFyCalendar } from "./tenantKeyInfoService.js";
 import { loadTenantConnectorConfig } from "./stage6SchemaStatus.js";
@@ -3547,7 +3547,7 @@ export async function refreshFleetMissingCrossCheckData({
 
       const tool = String(tki?.accounting_tool || preEval?.accountingTool || "None").trim();
       item.accountingTool = tool;
-      const hasSupportedTool = /^(xero|quickbooks|qb|qbo)$/i.test(tool);
+      const hasSupportedTool = isSupportedAccountingTool(tool);
       if (!hasSupportedTool) {
         item.skipped = true;
         item.skipReason = "Unsupported or unlinked accounting tool";
@@ -4149,6 +4149,10 @@ export async function inspectAccountingNonInvoiceRevenueEntries(
     }
 
     for (const cn of creditNotes || []) {
+      const faCnStatus = String(cn?.status || "").trim().toUpperCase();
+      if (faCnStatus === "DRAFT" || faCnStatus === "VOID" || faCnStatus === "VOIDED" || faCnStatus === "DELETED" || faCnStatus === "CANCELLED") {
+        continue;
+      }
       const cnId = extractFreeAgentIdFromUrl(cn?.url);
       const cnExtId = cnId ? `FA-CN-${cnId}` : "";
       const cnRefUpper = String(cn?.reference || "").trim().toUpperCase();
@@ -4235,6 +4239,10 @@ export async function inspectAccountingNonInvoiceRevenueEntries(
     }
 
     for (const cn of creditNotes || []) {
+      const sageCnStatus = String(cn?.status?.id || cn?.status || "").trim().toUpperCase();
+      if (sageCnStatus === "DRAFT" || sageCnStatus === "VOID" || sageCnStatus === "VOIDED" || sageCnStatus === "DELETED" || sageCnStatus === "PROFORMA") {
+        continue;
+      }
       const cnId = String(cn?.id || "").trim();
       const cnExtId = cnId ? `SAGE-CN-${cnId}` : "";
       const cnRefUpper = String(cn?.credit_note_number || cn?.displayed_as || "").trim().toUpperCase();

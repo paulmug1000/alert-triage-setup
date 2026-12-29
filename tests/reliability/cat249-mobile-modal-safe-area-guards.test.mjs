@@ -196,6 +196,7 @@ test("Cat249.6: Slide-over drawers and bottom sheets include top safe-area inset
     "components/cash/CashForecastAccuracyDrawer.jsx",
     "components/cash/recon/ReconManageRulesDrawer.jsx",
     "components/cash/recon/ReconTimingShiftDrawer.jsx",
+    "components/help/HelpDrawer.jsx",
   ];
   for (const rel of drawers) {
     const src = readRel(rel);

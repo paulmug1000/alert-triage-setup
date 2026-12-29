@@ -51,8 +51,8 @@ export default async function handler(req, res) {
 
   const useSecureCookie = proto === "https";
   res.setHeader("Set-Cookie", [
-    `pma_oauth_nonce=${nonce}; Path=/api/auth/oauth; HttpOnly; SameSite=Lax; Max-Age=600${useSecureCookie ? "; Secure" : ""}`,
-    `pma_oauth_verifier=${codeVerifier}; Path=/api/auth/oauth; HttpOnly; SameSite=Lax; Max-Age=600${useSecureCookie ? "; Secure" : ""}`
+    `pma_oauth_nonce=${nonce}; Path=/api/auth/oauth; HttpOnly; SameSite=Lax; Max-Age=900${useSecureCookie ? "; Secure" : ""}`,
+    `pma_oauth_verifier=${codeVerifier}; Path=/api/auth/oauth; HttpOnly; SameSite=Lax; Max-Age=900${useSecureCookie ? "; Secure" : ""}`
   ]);
 
   const authUrl = new URL("https://accounts.google.com/o/oauth2/v2/auth");

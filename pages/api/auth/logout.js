@@ -1,4 +1,5 @@
 import { clearSessionCookie, revokeRequestSessionJti, getTrustedClientIp, checkRateLimit } from "../../../services/authService";
+import { clearMfaTrustCookie } from "../../../services/passwordAuthService";
 import { assertTrustedOrigin } from "../../../utils/helpers";
 import { installApi500TelemetryHook } from "../../../services/apiErrorTelemetryService";
 
@@ -15,6 +16,7 @@ export default async function handler(req, res) {
   try {
     await revokeRequestSessionJti(req);
     clearSessionCookie(res);
+    clearMfaTrustCookie(res);
     return res.status(200).json({ success: true, message: "Logged out successfully" });
   } catch (error) {
     console.error("❌ /api/auth/logout error:", error);

@@ -15,6 +15,7 @@ import { formatAccountingToolDisplay, sanitizeSpreadsheetTerms, ZOHO_REGION_OPTI
 import { SAGE_ACCOUNTING_UI_ENABLED } from "../utils/accountingProviderRegistry";
 import { useModalEscape, MODAL_ESCAPE_PRIORITY } from "../hooks/useModalEscape";
 import { toast, dismissToast } from "../utils/toastManager";
+import { navigateToIntegrationConnect } from "../utils/capacitorBridge";
 
 // ============================================================================
 // CONFIGURATION & METADATA FOR CRM INTEGRATIONS
@@ -204,6 +205,11 @@ export default function IntegrationsView({
   const isAdmin = Boolean(
     !user?.isReadOnly &&
     (propIsAdmin !== undefined ? propIsAdmin : (user?.isAdmin || user?.role === "Admin"))
+  );
+  const canManageClient = Boolean(
+    isAdmin ||
+    (!user?.isReadOnly &&
+      (user?.role === "ClientManager" || String(user?.role || "").toLowerCase() === "clientmanager"))
   );
   const [clientsData, setClientsData] = useState([]);
   const [sharedXero, setSharedXero] = useState(null);
@@ -480,7 +486,7 @@ export default function IntegrationsView({
       mode: "advisor",
       redirectBack: "/pma?nav=integrations"
     });
-    window.location.href = `/api/integrations/xero/connect?${params.toString()}`;
+    navigateToIntegrationConnect(`/api/integrations/xero/connect?${params.toString()}`);
   };
 
   // --------------------------------------------------------------------------
@@ -495,7 +501,7 @@ export default function IntegrationsView({
       mode,
       redirectBack: `/pma?nav=integrations&client=${encodeURIComponent(client.clientName)}`
     });
-    window.location.href = `/api/integrations/xero/connect?${params.toString()}`;
+    navigateToIntegrationConnect(`/api/integrations/xero/connect?${params.toString()}`);
   };
 
   const handleDisconnectXero = (client) => {
@@ -592,7 +598,7 @@ export default function IntegrationsView({
       clientName: client.clientName,
       redirectBack: `/pma?nav=integrations&client=${encodeURIComponent(client.clientName)}`
     });
-    window.location.href = `/api/integrations/quickbooks/connect?${params.toString()}`;
+    navigateToIntegrationConnect(`/api/integrations/quickbooks/connect?${params.toString()}`);
   };
 
   const handleDisconnectQB = (client) => {
@@ -640,7 +646,7 @@ export default function IntegrationsView({
       clientName: client.clientName,
       redirectBack: `/pma?nav=integrations&client=${encodeURIComponent(client.clientName)}`
     });
-    window.location.href = `/api/integrations/freeagent/connect?${params.toString()}`;
+    navigateToIntegrationConnect(`/api/integrations/freeagent/connect?${params.toString()}`);
   };
 
   const handleDisconnectFreeAgent = (client) => {
@@ -688,7 +694,7 @@ export default function IntegrationsView({
       clientName: client.clientName,
       redirectBack: `/pma?nav=integrations&client=${encodeURIComponent(client.clientName)}`
     });
-    window.location.href = `/api/integrations/sage/connect?${params.toString()}`;
+    navigateToIntegrationConnect(`/api/integrations/sage/connect?${params.toString()}`);
   };
 
   const handleDisconnectSage = (client) => {
@@ -776,7 +782,7 @@ export default function IntegrationsView({
     if (toolKey === "zoho" && extraParams?.dc) {
       params.set("dc", String(extraParams.dc));
     }
-    window.location.href = `/api/integrations/${toolKey}/connect?${params.toString()}`;
+    navigateToIntegrationConnect(`/api/integrations/${toolKey}/connect?${params.toString()}`);
   };
 
   const handleConfigureCrm = (client, toolKey) => {
@@ -967,7 +973,7 @@ export default function IntegrationsView({
       if (failed.length === 0) {
         setFeedback({
           type: "success",
-          message: `✓ Successfully verified all ${passed} active integration tokens against provider APIs!`
+          message: `Successfully verified all ${passed} active integration tokens against provider APIs.`
         });
       } else {
         setFeedback({
@@ -1014,7 +1020,14 @@ export default function IntegrationsView({
       if (accInt?.connected) accountingConnected++;
 
       const crmInt = c.integrations?.[crmTool];
-      if (crmInt?.connected) crmConnected++;
+      if (
+        crmInt?.connected &&
+        !crmInt?.reconnectRequired &&
+        crmInt?.hasLinkedSource !== false &&
+        crmInt?.metadata?.awaitingSourceSelection !== true
+      ) {
+        crmConnected++;
+      }
     }
 
     const attentionCount = calculateIntegrationsAttentionCount(clientsData, sharedXero, managedClient?.clientName);
@@ -1556,6 +1569,7 @@ export default function IntegrationsView({
                       <SageCard
                         client={client}
                         isAdmin={isAdmin}
+                        canManageClient={canManageClient}
                         onConnect={() => handleConnectSage(client)}
                         redirecting={redirectingKey === `${client.clientName}_sage`}
                         onDisconnect={() => handleDisconnectSage(client)}
@@ -2086,7 +2100,7 @@ function XeroCard({
               <button
                 onClick={onTestToken}
                 disabled={brokerTesting}
-                title="Test Token Broker retrieval for this client"
+                title="Test token broker retrieval for this client"
                 style={{
                   flex: 1,
                   padding: "7px 12px",
@@ -2232,6 +2246,7 @@ function XeroCard({
 function SageCard({
   client,
   isAdmin,
+  canManageClient,
   onConnect,
   redirecting,
   onDisconnect,
@@ -2243,7 +2258,8 @@ function SageCard({
 }) {
   const sg = client.integrations?.sage || {};
   const isConnected = Boolean(sg.connected);
-  const isHealthy = isConnected && !sg.reconnectRequired;
+  const needsBusinessSelection = sg.status === "tenant_selection_required" || Boolean(sg.metadata?.awaitingTenantSelection);
+  const isHealthy = isConnected && !sg.reconnectRequired && !needsBusinessSelection;
   const cardBg = isHealthy ? "#f0fdf4" : "#fef2f2";
   const cardBorder = isHealthy ? "1px solid #bbf7d0" : "1px solid #fecaca";
   const availableBusinesses = Array.isArray(sg.metadata?.availableTenants) ? sg.metadata.availableTenants : [];
@@ -2283,7 +2299,7 @@ function SageCard({
               color: sg.reconnectRequired ? "#dc2626" : isConnected ? "#15803d" : "#64748b"
             }}
           >
-            {sg.reconnectRequired ? "Re-auth needed" : isConnected ? "Connected" : "Not connected"}
+            {needsBusinessSelection ? "Select business" : sg.reconnectRequired ? "Re-auth needed" : isConnected ? "Connected" : "Not connected"}
           </span>
         </div>
 
@@ -2313,19 +2329,23 @@ function SageCard({
                 <span style={{ color: "#334155" }}>{new Date(sg.lastRefreshedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</span>
               </div>
             )}
-            {isAdmin && availableBusinesses.length > 1 && (
+            {(isAdmin || canManageClient) && availableBusinesses.length > 1 && (
               <div style={{ marginTop: "8px", paddingTop: "8px", borderTop: "1px solid #e2e8f0" }}>
-                <label style={{ display: "block", color: "#64748b", marginBottom: "4px" }}>Active business</label>
+                <label style={{ display: "block", color: needsBusinessSelection ? "#b45309" : "#64748b", fontWeight: needsBusinessSelection ? "600" : "400", marginBottom: "4px" }}>
+                  {needsBusinessSelection ? "Select active business to finish setup" : "Active business"}
+                </label>
                 <select
                   value={sg.tenantId || sg.metadata?.businessId || ""}
                   disabled={actionLoading}
                   onChange={(e) => {
                     const nextId = e.target.value;
+                    if (!nextId) return;
                     const found = availableBusinesses.find((b) => String(b.tenantId) === nextId);
                     onSwitchBusiness(nextId, found?.tenantName || nextId);
                   }}
-                  style={{ width: "100%", padding: "5px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-xs, 11.5px)", background: "#ffffff" }}
+                  style={{ width: "100%", padding: "5px 8px", borderRadius: "6px", border: `1px solid ${needsBusinessSelection ? "#f59e0b" : "#cbd5e1"}`, fontSize: "var(--pma-text-xs, 11.5px)", background: "#ffffff" }}
                 >
+                  {needsBusinessSelection && <option value="">Choose a Sage business...</option>}
                   {availableBusinesses.map((b) => (
                     <option key={b.tenantId} value={b.tenantId}>
                       {b.tenantName || b.tenantId}
@@ -2362,7 +2382,7 @@ function SageCard({
               <button
                 onClick={onTestToken}
                 disabled={brokerTesting}
-                title="Test Token Broker retrieval for this client"
+                title="Test token broker retrieval for this client"
                 style={{
                   flex: 1,
                   padding: "7px 12px",
@@ -2614,7 +2634,7 @@ function FreeAgentCard({
               <button
                 onClick={onTestToken}
                 disabled={brokerTesting}
-                title="Test Token Broker retrieval for this client"
+                title="Test token broker retrieval for this client"
                 style={{
                   flex: 1,
                   padding: "7px 12px",
@@ -2859,7 +2879,7 @@ function QuickBooksCard({
               <button
                 onClick={onTestToken}
                 disabled={brokerTesting}
-                title="Test Token Broker retrieval for this client"
+                title="Test token broker retrieval for this client"
                 style={{
                   flex: 1,
                   padding: "7px 12px",
@@ -3177,7 +3197,7 @@ function CrmCard({
               <button
                 onClick={onTestToken}
                 disabled={brokerTesting}
-                title="Test Token Broker retrieval for this client"
+                title="Test token broker retrieval for this client"
                 style={{
                   flex: 1,
                   padding: "7px 12px",

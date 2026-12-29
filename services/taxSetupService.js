@@ -24,6 +24,8 @@ import { unwrapSheetId } from "./sheetTokenService.js";
 import { resolveAccountingToolAuth } from "./accountingSuggestionsService.js";
 import { assertValidQBRealmId } from "./quickbooksService.js";
 import { fetchQuickBooksWithRetry_, fetchXeroWithRetry_ } from "./nativeConnectorUtils.js";
+import { fetchFreeAgentWithRetry_ } from "./freeagentService.js";
+import { fetchSageLedgerAccounts, fetchSageTrialBalanceItems } from "./sageService.js";
 import {
   getYear0SetupData,
   parseYear0Date,
@@ -810,6 +812,83 @@ async function fetchAccountingBalanceSheetTaxes(auth, asOfDateStr, accountingMet
     const json = res.json;
     const corpMatches = extractQbBalanceSheetMatches(json, corpRe);
     const vatMatches = extractQbBalanceSheetMatches(json, vatRe);
+    return {
+      asOfDateStr,
+      corpMatches,
+      corpTaxTotal: round2(corpMatches.reduce((s, m) => s + m.balance, 0)),
+      vatMatches,
+      vatControlTotal: round2(vatMatches.reduce((s, m) => s + m.balance, 0)),
+    };
+  }
+
+  if (auth.tool === "FreeAgent") {
+    const res = await fetchFreeAgentWithRetry_(
+      `/accounting/balance_sheet?as_at_date=${encodeURIComponent(asOfDateStr)}`,
+      { method: "GET", headers: { Authorization: `Bearer ${auth.accessToken}` } },
+      { label: "FreeAgent TaxSetup BalanceSheet", maxRetries: 2 }
+    ).catch(() => null);
+    if (!res?.ok) return null;
+    const bs = res.json?.balance_sheet || res.json || {};
+    const corpMatches = [];
+    const vatMatches = [];
+    const flatRows = [
+      ...(Array.isArray(bs.current_assets?.accounts) ? bs.current_assets.accounts : []).map((r) => ({ ...r, _sec: "Current Assets" })),
+      ...(Array.isArray(bs.current_liabilities?.accounts) ? bs.current_liabilities.accounts : []).map((r) => ({ ...r, _sec: "Current Liabilities" })),
+      ...(Array.isArray(bs.owners_equity?.accounts) ? bs.owners_equity.accounts : []).map((r) => ({ ...r, _sec: "Equity" })),
+    ];
+    for (const r of flatRows) {
+      const code = String(r?.nominal_code || "").trim();
+      const name = String(r?.name || "").trim();
+      if (!name || /deferred/i.test(name)) continue;
+      const bal = round2(-parseYear0Number(r?.total_debit_value ?? r?.amount));
+      if (/^820(?:-|$)/.test(code) || corpRe.test(name)) {
+        corpMatches.push({ name, section: r._sec, balance: bal });
+      } else if (/^(817|818|819)(?:-|$)/.test(code) || vatRe.test(name)) {
+        vatMatches.push({ name, section: r._sec, balance: bal });
+      }
+    }
+    return {
+      asOfDateStr,
+      corpMatches,
+      corpTaxTotal: round2(corpMatches.reduce((s, m) => s + m.balance, 0)),
+      vatMatches,
+      vatControlTotal: round2(vatMatches.reduce((s, m) => s + m.balance, 0)),
+    };
+  }
+
+  if (auth.tool === "Sage") {
+    const bizId = String(auth.tenantId || "").trim();
+    const [ledgerData, tbItems] = await Promise.all([
+      fetchSageLedgerAccounts(auth.accessToken, { businessId: bizId }).catch(() => null),
+      fetchSageTrialBalanceItems({
+        accessToken: auth.accessToken,
+        businessId: bizId,
+        fromDate: "1900-01-01",
+        toDate: asOfDateStr,
+        label: "Sage TaxSetup TrialBalance",
+      }).catch(() => null),
+    ]);
+    if (!Array.isArray(tbItems)) return null;
+    const byId = ledgerData?.byId instanceof Map ? ledgerData.byId : new Map();
+    const byCode = ledgerData?.byCode instanceof Map ? ledgerData.byCode : new Map();
+    const corpMatches = [];
+    const vatMatches = [];
+    for (const ln of tbItems) {
+      const id = String(ln?.id || ln?.ledger_account?.id || "").trim();
+      const rawCode = String(ln?.nominal_code ?? "").trim();
+      const laEntry = (id && byId.get(id)) || (rawCode && byCode.get(rawCode)) || null;
+      const code = rawCode || String(laEntry?.code || "").trim();
+      const name = String(ln?.name || laEntry?.name || ln?.displayed_as || code || id).trim();
+      if (!name || /deferred/i.test(name)) continue;
+      const closeD = parseYear0Number(ln?.closing_balance?.debit ?? ln?.debit);
+      const closeC = parseYear0Number(ln?.closing_balance?.credit ?? ln?.credit);
+      const bal = round2(closeC - closeD);
+      if (/^2320$/.test(code) || corpRe.test(name)) {
+        corpMatches.push({ name, section: String(laEntry?.group || "LIABILITY"), balance: bal });
+      } else if (/^220[0-9]$/.test(code) || vatRe.test(name)) {
+        vatMatches.push({ name, section: String(laEntry?.group || "LIABILITY"), balance: bal });
+      }
+    }
     return {
       asOfDateStr,
       corpMatches,

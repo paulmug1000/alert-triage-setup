@@ -130,7 +130,8 @@ export function verifyTotpCode(
   }
 
   const currentStep = Math.floor(Number(nowMs) / 1000 / TOTP_PERIOD_SECS);
-  const drift = Math.max(0, Math.min(2, Math.trunc(Number(window) || 1)));
+  const rawWin = window === undefined || window === null ? 1 : Number(window);
+  const drift = Math.max(0, Math.min(2, Math.trunc(Number.isFinite(rawWin) ? rawWin : 1)));
   const minStepAllowed = Number(lastUsedStep || 0);
 
   let matchedStep = 0;

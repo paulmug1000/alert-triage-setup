@@ -877,13 +877,17 @@ export async function getSetupBankAccounts({ clientName, masterSheetId }) {
   }
 
   if (!auth) {
-    throw new Error("No active Xero or QuickBooks connection found for this client.");
+    throw new Error("No active Xero or QuickBooks connection (or FreeAgent / Sage) found for this client.");
   }
 
   const rawAccounts =
     auth.tool === "Xero"
       ? await fetchXeroBankAccounts(auth.accessToken, auth.tenantId)
-      : await fetchQuickBooksBankAccounts(auth.accessToken, auth.realmId);
+      : auth.tool === "FreeAgent"
+        ? await fetchFreeAgentBankAccounts(auth.accessToken)
+        : auth.tool === "Sage"
+          ? await fetchSageBankAccounts(auth.accessToken, { businessId: auth.tenantId || "" })
+          : await fetchQuickBooksBankAccounts(auth.accessToken, auth.realmId);
 
   // Compute previous 2 calendar months (m2 = 2 months ago, m1 = previous calendar month)
   const now = new Date();

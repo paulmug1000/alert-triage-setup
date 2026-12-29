@@ -91,7 +91,16 @@ export default function AccountSecurityModal({ isOpen, onClose, user }) {
   const bodyRef = useRef(null);
   const mobileViewport = useMobileVisualViewport(Boolean(isOpen));
 
-  useModalEscape(Boolean(isOpen), onClose, { priority: MODAL_ESCAPE_PRIORITY.MODAL });
+  const handleSafeClose = () => {
+    if (view === "recovery_codes" && recoveryCodes.length > 0 && typeof window !== "undefined") {
+      if (!window.confirm("Close without saving your recovery codes? They will not be shown again.")) {
+        return;
+      }
+    }
+    onClose();
+  };
+
+  useModalEscape(Boolean(isOpen), handleSafeClose, { priority: MODAL_ESCAPE_PRIORITY.MODAL });
 
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -196,6 +205,9 @@ export default function AccountSecurityModal({ isOpen, onClose, user }) {
         return;
       }
       toast.success(data.message || "Password updated.");
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new CustomEvent("pulse:credentials-rotated", { detail: { reason: "password_change" } }));
+      }
       await loadStatus();
       if (data.needsMfaSetup) {
         setNewPassword("");
@@ -208,6 +220,7 @@ export default function AccountSecurityModal({ isOpen, onClose, user }) {
           body: JSON.stringify({
             action: "start_mfa_setup",
             currentPassword: newPassword,
+            totpCode: "",
           }),
         });
         const mfaData = await mfaRes.json().catch(() => ({}));
@@ -216,6 +229,8 @@ export default function AccountSecurityModal({ isOpen, onClose, user }) {
           setView("mfa_setup_qr");
           return;
         }
+        setError(mfaData.message || mfaData.error || "Password updated, but could not start authenticator setup.");
+        return;
       }
       resetInputs();
       setView("overview");
@@ -237,6 +252,7 @@ export default function AccountSecurityModal({ isOpen, onClose, user }) {
         body: JSON.stringify({
           action: "start_mfa_setup",
           currentPassword,
+          totpCode,
         }),
       });
       const data = await res.json().catch(() => ({}));
@@ -277,6 +293,9 @@ export default function AccountSecurityModal({ isOpen, onClose, user }) {
       setSetupData(null);
       resetInputs();
       setView("recovery_codes");
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new CustomEvent("pulse:credentials-rotated", { detail: { reason: "totp_updated" } }));
+      }
       await loadStatus();
       toast.success("Authenticator 2FA updated.");
     } catch {
@@ -322,7 +341,7 @@ export default function AccountSecurityModal({ isOpen, onClose, user }) {
 
   return createPortal(
     <div
-      onClick={onClose}
+      onClick={handleSafeClose}
       style={{
         position: "fixed",
         left: 0,
@@ -380,7 +399,7 @@ export default function AccountSecurityModal({ isOpen, onClose, user }) {
           </div>
           <button
             type="button"
-            onClick={onClose}
+            onClick={handleSafeClose}
             aria-label="Close password and 2FA settings"
             style={{
               width: "30px",
@@ -655,7 +674,7 @@ export default function AccountSecurityModal({ isOpen, onClose, user }) {
                 <form onSubmit={handleStartMfaSetup} style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
                   <p style={{ margin: 0, fontSize: "12.5px", color: "#475569", lineHeight: 1.5 }}>
                     {totpEnabled
-                      ? "Confirm your current password to generate a new QR code and replace your authenticator app."
+                      ? "Confirm your current password and 6-digit code from your current authenticator app to generate a new QR code."
                       : "Confirm your current password to generate your authenticator QR code."}
                   </p>
                   {hasPassword && (
@@ -669,6 +688,25 @@ export default function AccountSecurityModal({ isOpen, onClose, user }) {
                         autoComplete="current-password"
                         value={currentPassword}
                         onChange={(e) => setCurrentPassword(e.target.value)}
+                        style={fieldStyle}
+                        required
+                      />
+                    </div>
+                  )}
+                  {totpEnabled && (
+                    <div>
+                      <label htmlFor="acct-mfa-cur-totp" style={labelStyle}>
+                        Current 6-digit authenticator code
+                      </label>
+                      <input
+                        id="acct-mfa-cur-totp"
+                        type="text"
+                        inputMode="numeric"
+                        autoComplete="one-time-code"
+                        maxLength={6}
+                        placeholder="000000"
+                        value={totpCode}
+                        onChange={(e) => setTotpCode(e.target.value.replace(/[^0-9]/g, ""))}
                         style={fieldStyle}
                         required
                       />

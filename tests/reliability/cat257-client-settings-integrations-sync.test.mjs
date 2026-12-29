@@ -165,3 +165,70 @@ test("Cat257.4: tenant_key_info takes precedence over shadow copies, mirrors sta
   const matches = triageUi.match(/localStorage\.removeItem\("pulse_cached_integrations_data"\);[\s\S]{0,200}fetchIntegrationsStatus\(\);/g) || [];
   assert.equal(matches.length, 2, "Both SetupView and SettingsView onClientsChanged handlers must clear integrations localStorage and refetch");
 });
+
+test("Cat257.5: PortalJobsSurfaceSection forwards every PortalJobEditModal & PortalJobModalItemsSection ctx key, and SetupView gates Request tool connections on setupMode", () => {
+  const jobsViewSrc = readRepo("components/portal/PortalJobsView.jsx");
+  const surfaceSrc = readRepo("components/portal/jobs/PortalJobsSurfaceSection.jsx");
+  const modalSrc = readRepo("components/portal/PortalJobEditModal.jsx");
+  const itemsSrc = readRepo("components/portal/PortalJobModalItemsSection.jsx");
+
+  const jobsCtxMatch = jobsViewSrc.match(/const jobsSurfaceCtx = \{([\s\S]*?)\};\s*return <PortalJobsSurfaceSection/);
+  assert.ok(jobsCtxMatch, "Expected jobsSurfaceCtx object in PortalJobsView.jsx");
+  const jobsCtxKeys = new Set(
+    jobsCtxMatch[1]
+      .split("\n")
+      .map((l) => l.trim())
+      .filter((l) => /^[A-Za-z0-9_]+[,:]/.test(l))
+      .map((l) => l.split(/[,:]/)[0].trim())
+  );
+
+  const modalPassMatch = surfaceSrc.match(/<PortalJobEditModal\s+ctx=\{\s*\{([\s\S]*?)\}\s*\}/);
+  assert.ok(modalPassMatch, "Expected <PortalJobEditModal ctx={{ ... }} /> in PortalJobsSurfaceSection.jsx");
+  const forwardsFullCtx = /\.\.\.ctx\b/.test(modalPassMatch[1]);
+  const modalPassKeys = new Set(
+    modalPassMatch[1]
+      .split(",")
+      .map((x) => x.split(":")[0].trim())
+      .filter((k) => k && !k.startsWith("..."))
+  );
+
+  const extractDestructuredCtxKeys = (src) => {
+    const m = src.match(/const\s*\{([\s\S]*?)\}\s*=\s*ctx;/);
+    assert.ok(m, "Expected const { ... } = ctx; block");
+    return m[1]
+      .split(",")
+      .map((x) => x.split("=")[0].split(":")[0].trim())
+      .filter(Boolean);
+  };
+
+  for (const key of [
+    ...extractDestructuredCtxKeys(modalSrc),
+    ...extractDestructuredCtxKeys(itemsSrc),
+  ]) {
+    assert.ok(jobsCtxKeys.has(key), `PortalJobsView jobsSurfaceCtx must include "${key}"`);
+    assert.ok(
+      forwardsFullCtx || modalPassKeys.has(key),
+      `PortalJobsSurfaceSection must forward "${key}" into PortalJobEditModal`
+    );
+  }
+
+  for (const requiredKey of [
+    "bookingOptions",
+    "setBookingOptions",
+    "deleteBookingCorrection",
+    "setDeleteBookingCorrection",
+    "invoiceNumberFormatting",
+  ]) {
+    assert.ok(
+      modalPassKeys.has(requiredKey),
+      `PortalJobsSurfaceSection should explicitly include "${requiredKey}" in PortalJobEditModal ctx`
+    );
+  }
+
+  const setupSrc = readRepo("components/SetupView.jsx");
+  assert.match(setupSrc, /if\s*\(!setupMode\s*&&\s*newVal\)/);
+  assert.match(setupSrc, /const savedVal = Boolean\(data\.config\.requestConnections\);/);
+  assert.match(setupSrc, /const requestConnDisabled = savingLifecycle \|\| !setupMode \|\| isAllOAuthConnected;/);
+  assert.match(setupSrc, /disabled=\{requestConnDisabled\}/);
+  assert.match(setupSrc, /Enable setup mode first to request tool connections from client users\./);
+});

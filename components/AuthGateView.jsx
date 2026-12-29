@@ -10,10 +10,25 @@ import {
 } from "../utils/capacitorBridge";
 
 function buildOauthStartUrl(basePath) {
-  const rawNext =
-    typeof window !== "undefined" ? `${window.location.pathname}${window.location.search}` : "";
-  const safeNext = sanitizeAuthReturnTo(rawNext, { allowPma: true });
-  return safeNext ? `${basePath}?next=${encodeURIComponent(safeNext)}` : basePath;
+  if (typeof window === "undefined") return basePath;
+  const params = new URLSearchParams(window.location.search);
+  const explicitNext = params.get("next") || "";
+  if (explicitNext) {
+    const safeExplicit = sanitizeAuthReturnTo(explicitNext, { allowPma: true });
+    if (safeExplicit) return `${basePath}?next=${encodeURIComponent(safeExplicit)}`;
+  }
+  const lowerPath = window.location.pathname.toLowerCase();
+  const hasPortalDeepLink = Boolean(
+    params.get("client") || params.get("view") || params.get("fy") || params.get("m")
+  );
+  if (lowerPath.startsWith("/pma") || hasPortalDeepLink) {
+    const safeNext = sanitizeAuthReturnTo(
+      `${window.location.pathname}${window.location.search}`,
+      { allowPma: true }
+    );
+    if (safeNext) return `${basePath}?next=${encodeURIComponent(safeNext)}`;
+  }
+  return basePath;
 }
 
 function formatOauthErrorMessage(err, errEmail, provider) {
@@ -227,9 +242,22 @@ export default function AuthGateView({ auth = null }) {
   const activeError = queryOauthError || oauthError || auth?.authError || "";
 
   const passwordPolicy = useMemo(
-    () => validatePasswordStrength(newPassword, { email }),
-    [newPassword, email]
+    () =>
+      validatePasswordStrength(newPassword, {
+        email: resetMeta?.email || email,
+        name: resetMeta?.name || "",
+      }),
+    [newPassword, email, resetMeta?.email, resetMeta?.name]
   );
+
+  useEffect(() => {
+    setUseRecoveryCode(false);
+    setRememberDevice(false);
+    setShowPassword(false);
+    setNewPassword("");
+    setConfirmPassword("");
+    setSavedCodesConfirmed(false);
+  }, [step]);
 
   const handleCopyKey = async (text, tag) => {
     const ok = await copyTextSafe(text);
@@ -269,7 +297,8 @@ export default function AuthGateView({ auth = null }) {
         justifyContent: "center",
         background: "#ffffff",
         fontFamily: "var(--font-pulse-sans)",
-        padding: "20px",
+        padding:
+          "max(20px, calc(env(safe-area-inset-top, 0px) + 12px)) max(20px, calc(env(safe-area-inset-right, 0px) + 12px)) max(20px, calc(env(safe-area-inset-bottom, 0px) + 12px)) max(20px, calc(env(safe-area-inset-left, 0px) + 12px))",
         boxSizing: "border-box",
       }}
     >
@@ -879,8 +908,8 @@ export default function AuthGateView({ auth = null }) {
                   ...inputStyle,
                   textAlign: "center",
                   fontFamily: "monospace",
-                  fontSize: "1.2rem",
-                  letterSpacing: "0.4rem",
+                  fontSize: "13.5px",
+                  letterSpacing: "0.3rem",
                   fontWeight: 700,
                   color: "#ffffff",
                 }}
@@ -902,6 +931,19 @@ export default function AuthGateView({ auth = null }) {
                 "Verify & enable 2FA"
               )}
             </button>
+
+            <div style={{ textAlign: "center" }}>
+              <button
+                type="button"
+                onClick={() => {
+                  clearErrors();
+                  auth?.backToLogin();
+                }}
+                style={linkButtonStyle}
+              >
+                Back to sign in
+              </button>
+            </div>
           </form>
         )}
 
@@ -1019,8 +1061,8 @@ export default function AuthGateView({ auth = null }) {
                   ...inputStyle,
                   textAlign: "center",
                   fontFamily: "monospace",
-                  fontSize: useRecoveryCode ? "1.05rem" : "1.25rem",
-                  letterSpacing: useRecoveryCode ? "0.15rem" : "0.4rem",
+                  fontSize: "13.5px",
+                  letterSpacing: useRecoveryCode ? "0.14rem" : "0.3rem",
                   fontWeight: 700,
                   color: "#ffffff",
                 }}

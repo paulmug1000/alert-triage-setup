@@ -591,7 +591,7 @@ export async function saveClientSetupConfig({
   const nextSetupMode = Boolean(setupMode);
   const nextPulseLive = !nextSetupMode
     ? true
-    : (pulseLive !== undefined ? Boolean(pulseLive) : Boolean(existing.pulseLive));
+    : (pulseLive !== undefined ? Boolean(pulseLive) : false);
 
   const record = {
     ...existing,
@@ -2147,7 +2147,7 @@ export async function updateClientSetupOverviewRow(sheets, {
               metadata: {
                 ...(existingClient.metadata || {}),
                 setupMode: nextSetupMode,
-                ...(nextSetupMode ? {} : { pulseLive: true }),
+                pulseLive: !nextSetupMode,
               },
             })
             .eq("normalized_key", norm);

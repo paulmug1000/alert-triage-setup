@@ -2999,7 +2999,7 @@ export default function OptionAJobAssignModal({
         display: "flex",
         alignItems: isMobile ? "stretch" : "center",
         justifyContent: "center",
-        padding: isMobile ? "0" : "16px",
+        padding: isMobile ? "0" : "max(16px, env(safe-area-inset-top, 0px)) max(16px, env(safe-area-inset-right, 0px)) max(16px, env(safe-area-inset-bottom, 0px)) max(16px, env(safe-area-inset-left, 0px))",
         fontFamily: "var(--font-pulse-sans)",
         boxSizing: "border-box",
       }}
@@ -3010,7 +3010,7 @@ export default function OptionAJobAssignModal({
           background: "#ffffff",
           borderRadius: isMobile ? "0" : "12px",
           width: isMobile ? "100%" : "min(96vw, 1220px)",
-          height: isMobile ? "100%" : "min(90vh, 840px)",
+          height: isMobile ? "100%" : "min(90vh, 840px, 100%)",
           display: "flex",
           flexDirection: "column",
           overflow: "hidden",

@@ -473,7 +473,8 @@ export async function loadClientTaxPotTransfers({
           try {
             accountingTransfers = await runFetch_(auth);
           } catch (firstErr) {
-            if (firstErr?.statusCode === 401 || firstErr?.statusCode === 403) {
+            const errStatus = firstErr?.statusCode ?? firstErr?.status;
+            if (errStatus === 401 || errStatus === 403) {
               auth = await refreshAccountingAuthOnce_(auth, clientName, masterSheetId);
               accountingTransfers = await runFetch_(auth);
             } else {

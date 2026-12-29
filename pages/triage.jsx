@@ -13,6 +13,7 @@ import { calculateIntegrationsAttentionCount } from "../utils/integrationsBadge"
 import { getPmaPageTitle, VALID_PMA_EOM_SUBVIEWS } from "../utils/pmaPageTitle";
 import { invalidateAllControlPlaneBrowserCaches } from "../utils/pmaControlPlaneCache";
 import { MODAL_ESCAPE_PRIORITY, useModalEscape } from "../hooks/useModalEscape";
+import { sanitizeAuthReturnTo } from "../utils/portalUrlState";
 
 // Core initial views loaded statically for instant render
 import ClientSelectionView from "../components/ClientSelectionView";
@@ -1941,6 +1942,11 @@ function TriageSystemContent({
       for (const k of ["reset_token", "auth_error", "email", "provider"]) {
         const val = curParams.get(k);
         if (val && val.trim()) loginParams.set(k, val.trim());
+      }
+      const rawPath = `${window.location.pathname}${window.location.search}`.replace(/^\/PMA(?=[/?#]|$)/, "/pma");
+      const safeNext = sanitizeAuthReturnTo(rawPath, { allowPma: true });
+      if (safeNext && safeNext.startsWith("/pma") && !curParams.get("reset_token")) {
+        loginParams.set("next", safeNext);
       }
       const qs = loginParams.toString();
       window.location.replace(qs ? `/pulse?${qs}` : "/pulse");

@@ -22,7 +22,7 @@ import { usePortalHelp } from "../../contexts/PortalHelpContext";
 import { PORTAL_NAV_SECTION_VIEWS, getPortalNavSectionForView } from "../../utils/portalUrlState";
 import { toast } from "../../utils/toastManager";
 import MobileProfileControls from "../mobile/MobileProfileControls";
-import { isNativeCapacitorApp, triggerLightHaptic, notifyNativeStatusBarMode } from "../../utils/capacitorBridge";
+import { isNativeCapacitorApp, triggerLightHaptic, notifyNativeStatusBarMode, navigateToIntegrationConnect } from "../../utils/capacitorBridge";
 
 export default function PortalShell({
   clientName,
@@ -319,7 +319,8 @@ export default function PortalShell({
             background: "#FFFBEB",
             borderBottom: "1px solid #FCD34D",
             color: "#92400E",
-            padding: "8px 24px",
+            padding: "8px max(24px, env(safe-area-inset-right, 0px)) 8px max(24px, env(safe-area-inset-left, 0px))",
+            paddingTop: "calc(8px + env(safe-area-inset-top, 0px))",
             display: "flex",
             justifyContent: "space-between",
             alignItems: "center",
@@ -383,7 +384,7 @@ export default function PortalShell({
           position: "sticky",
           top: 0,
           zIndex: 1000,
-          paddingTop: "env(safe-area-inset-top, 0px)",
+          paddingTop: canAccessPma && setupStatus?.setupMode ? 0 : "env(safe-area-inset-top, 0px)",
           boxShadow: isNativeApp
             ? "0 -8px 0 0 #0047AB, 0 2px 8px rgba(0, 0, 0, 0.2)"
             : "0 2px 8px rgba(0, 0, 0, 0.2)"
@@ -1251,7 +1252,7 @@ export default function PortalShell({
                                   if ((t.tool === "excel" || t.tool === "googlesheet") && t.hasLinkedSpreadsheet) {
                                     q.set("reconnectOnly", "1");
                                   }
-                                  window.location.href = `/api/integrations/${encodeURIComponent(t.tool)}/connect?${q.toString()}`;
+                                  navigateToIntegrationConnect(`/api/integrations/${encodeURIComponent(t.tool)}/connect?${q.toString()}`);
                                 }}
                                 style={{
                                   background: t.needsReconnect ? "#fee2e2" : "#eff6ff",

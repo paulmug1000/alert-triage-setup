@@ -1603,7 +1603,7 @@ export default function PulseCompareDrawer({
         <div
           className="pulse-compare-footer"
           style={{
-            padding: "12px 18px",
+            padding: "12px max(18px, env(safe-area-inset-right, 0px)) calc(12px + env(safe-area-inset-bottom, 0px)) 18px",
             borderTop: "1px solid #e2e8f0",
             background: "#ffffff",
             display: "flex",
@@ -1674,7 +1674,7 @@ export default function PulseCompareDrawer({
             padding: 12px 14px !important;
           }
           .pulse-compare-footer {
-            padding: 10px 14px max(12px, env(safe-area-inset-bottom)) 14px !important;
+            padding: 10px max(14px, env(safe-area-inset-right, 0px)) calc(12px + env(safe-area-inset-bottom, 0px)) 14px !important;
           }
         }
         @media (max-width: 380px) {

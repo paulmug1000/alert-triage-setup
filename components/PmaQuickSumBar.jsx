@@ -567,7 +567,7 @@ export default function PmaQuickSumBar({ scopeRef, resetKey }) {
           .pma-quick-sum-bar {
             left: 12px !important;
             right: 12px !important;
-            bottom: 12px !important;
+            bottom: calc(12px + env(safe-area-inset-bottom, 0px)) !important;
             justify-content: space-between !important;
             gap: 8px !important;
             padding: 8px 10px !important;

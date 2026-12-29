@@ -5,7 +5,7 @@
  */
 
 import { exchangeAsanaCodeForTokens, getAsanaAccountInfo } from "../../../../services/asanaService.js";
-import { saveIntegrationTokens } from "../../../../services/vaultService.js";
+import { getIntegrationTokens, saveIntegrationTokens } from "../../../../services/vaultService.js";
 import { prepareCrmOAuthCallbackMetadata } from "../../../../services/crmSourcePickerService.js";
 import { verifySignedOAuthState, safeCompareSecret, verifyCallbackSessionInitiator, getTrustedClientIp, checkRateLimit } from "../../../../services/authService.js";
 import { notifyStaffOnClientConnection } from "../../../../services/connectionNotifier.js";
@@ -85,7 +85,13 @@ export default async function handler(req, res) {
       redirectUri,
     });
 
-    const accountInfo = await getAsanaAccountInfo(tokens.accessToken);
+    const existingGrant = await getIntegrationTokens({ clientKey, masterSheetId, tool: "asana", bypassL1: true }).catch(() => null);
+    const mergedTokens = {
+      ...tokens,
+      refreshToken: tokens.refreshToken || existingGrant?.tokens?.refreshToken || "",
+    };
+
+    const accountInfo = await getAsanaAccountInfo(mergedTokens.accessToken);
     if (!accountInfo || (!accountInfo.workspaceId && !accountInfo.workspaceName && !accountInfo.userEmail)) {
       throw new Error("Asana verification failed: unable to read authenticated workspace profile.");
     }
@@ -95,7 +101,7 @@ export default async function handler(req, res) {
       clientKey,
       masterSheetId,
       tool: "asana",
-      initiatorEmail: initiatorCheck?.user?.email || statePayload?.initiatorEmail || "",
+      initiatorEmail: initiatorCheck?.user?.email || statePayload?.initiatedBy || statePayload?.initiatorEmail || "",
       newMetadata: {
         workspaceName,
         workspaceId: accountInfo.workspaceId || "",
@@ -110,7 +116,7 @@ export default async function handler(req, res) {
       clientName,
       masterSheetId,
       tool: "asana",
-      tokens,
+      tokens: mergedTokens,
       metadata: mergedMetadata,
     });
 
@@ -125,8 +131,9 @@ export default async function handler(req, res) {
 
     const separator = returnUrl.includes("?") ? "&" : "?";
     const clientParam = clientName && !returnUrl.includes("client=") ? `&client=${encodeURIComponent(clientName)}` : "";
+    const clientIdParam = statePayload?.clientId && !returnUrl.includes("clientId=") ? `&clientId=${encodeURIComponent(statePayload.clientId)}` : "";
     const statusParams = openPicker ? "status=oauth_authorized&modal=picker" : "status=success";
-    return res.redirect(`${returnUrl}${separator}integration=asana&${statusParams}&workspace=${encodeURIComponent(workspaceName)}${clientParam}`);
+    return res.redirect(`${returnUrl}${separator}integration=asana&${statusParams}&workspace=${encodeURIComponent(workspaceName)}${clientParam}${clientIdParam}`);
   } catch (err) {
     console.error("Asana OAuth callback processing error:", err);
     await recordApi500Event({

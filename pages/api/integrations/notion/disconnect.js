@@ -57,8 +57,8 @@ export default async function handler(req, res) {
       return res.status(403).json({ error: "Access denied to this client." });
     }
   }
-  if (reqClientId || masterSheetId) {
-    const sheets = await getSheetsClient();
+  {
+    const sheets = await getSheetsClient().catch(() => null);
     const bindAuth = await assertSetupClientSheetBinding(sessionUser, {
       clientId: reqClientId,
       clientName: targetClient,
@@ -69,7 +69,7 @@ export default async function handler(req, res) {
       return res.status(bindAuth.status || 403).json({ error: "Access denied to this client." });
     }
     targetClient = bindAuth.clientName || targetClient;
-    masterSheetId = masterSheetId || bindAuth.masterSheetId || "";
+    masterSheetId = bindAuth.masterSheetId || masterSheetId || "";
   }
 
   try {

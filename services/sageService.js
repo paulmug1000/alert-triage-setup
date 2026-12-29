@@ -297,6 +297,54 @@ export async function fetchSagePaginated_({
 }
 
 /**
+ * Fetches all rows of Sage v3.1 `/trial_balance` (handling both single-envelope
+ * `{ ledger_accounts: [...] }` responses and paginated `{ $items, $next }` responses).
+ */
+export async function fetchSageTrialBalanceItems({
+  accessToken,
+  businessId = "",
+  fromDate,
+  toDate,
+  itemsPerPage = 200,
+  maxPages = 25,
+  label = "Sage TrialBalance",
+  fetchImpl = null,
+  sleepImpl = null,
+}) {
+  const safePerPage = Math.max(1, Math.min(200, Number(itemsPerPage) || 200));
+  const items = [];
+
+  for (let page = 1; page <= maxPages; page++) {
+    const qs = `from_date=${encodeURIComponent(String(fromDate || ""))}&to_date=${encodeURIComponent(String(toDate || ""))}&page=${page}&items_per_page=${safePerPage}`;
+    const res = await fetchSageWithRetry_(
+      `/trial_balance?${qs}`,
+      { method: "GET", headers: { Authorization: `Bearer ${accessToken}` } },
+      { businessId, label: `${label} p${page}`, maxRetries: 2, fetchImpl, sleepImpl }
+    );
+    if (!res.ok) {
+      const err = new Error(
+        `${label} failed for ${fromDate}..${toDate} (HTTP ${res.status}): ${String(res.text || "").slice(0, 200)}`
+      );
+      err.status = res.status;
+      throw err;
+    }
+    const body = res.json || {};
+    const batch = extractSageTrialBalanceItems_(body);
+    items.push(...batch);
+    if (Array.isArray(body.ledger_accounts) && !body.$next) {
+      return items;
+    }
+    if (!body.$next || batch.length === 0) {
+      return items;
+    }
+    if (page === maxPages && body.$next) {
+      throw new Error(`${label} pagination exceeded ${maxPages}-page safety limit.`);
+    }
+  }
+  return items;
+}
+
+/**
  * Generates the Sage Business Cloud Accounting API v3.1 OAuth consent URL.
  * @param {{ redirectUri: string, state: string, scope?: string }} params
  * @returns {string}
@@ -623,6 +671,7 @@ export async function fetchSageLedgerAccounts(
  * @returns {any[]}
  */
 export function extractSageTrialBalanceItems_(json) {
+  if (Array.isArray(json)) return json;
   if (Array.isArray(json?.ledger_accounts)) return json.ledger_accounts;
   if (Array.isArray(json?.$items)) return json.$items;
   if (Array.isArray(json?.items)) return json.items;
@@ -830,7 +879,7 @@ export async function fetchSageAccountTransactions({
     if (!includeUnreconciled && !isRecon) continue;
     const desc = String(tr?.description || tr?.reference || tr?.displayed_as || "Bank transfer").trim();
     if (isInternalSagePotTransfer_(accountName, desc)) continue;
-    const absAmt = round2_(Math.abs(Number(tr?.amount ?? tr?.base_currency_amount ?? 0)));
+    const absAmt = round2_(Math.abs(Number(tr?.base_currency_amount ?? tr?.amount ?? 0)));
     if (absAmt < 0.005) continue;
 
     results.push({

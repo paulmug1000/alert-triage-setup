@@ -201,7 +201,7 @@ const _rateLimitFallbackStore = new Map();
 const _authRateLimitFallbackStore = new Map();
 
 function checkMemoryRateLimit_(key, maxRequests, windowSecs, cleanBucket = "") {
-  const isAuthBucket = /^(?:auth|otp|sso|oauth)/i.test(cleanBucket);
+  const isAuthBucket = /^(?:auth|otp|sso|oauth|pwd_|account_security|mobile[-_])/i.test(cleanBucket);
   const store = isAuthBucket ? _authRateLimitFallbackStore : _rateLimitFallbackStore;
   const now = Date.now();
   const windowMs = Math.max(1, Math.trunc(windowSecs)) * 1000;
@@ -695,8 +695,14 @@ export async function verifyOtp(email, code, _ignoredAcId, res, clientIp = "-") 
 
 /**
  * Create a session for an already verified email (via OAuth or OTP)
+ * @param {string} email
+ * @param {any} res
+ * @param {string} [provider="OAuth"]
+ * @param {any} [_ignoredAcId]
+ * @param {string} [clientIp="-"]
+ * @param {{ minIssuedAtSec?: number }} [options={}]
  */
-export async function createSessionForVerifiedEmail(email, res, provider = "OAuth", _ignoredAcId, clientIp = "-") {
+export async function createSessionForVerifiedEmail(email, res, provider = "OAuth", _ignoredAcId, clientIp = "-", options = {}) {
   const automationCommanderSheetId = getCanonicalAcSheetId();
   const normalizedEmail = String(email || "").toLowerCase().trim();
   if (!normalizedEmail) {
@@ -790,13 +796,15 @@ export async function createSessionForVerifiedEmail(email, res, provider = "OAut
   });
 
   // Sign JWT session and set HTTP-only cookie
+  const minIssuedAtSec = Math.trunc(Number(options?.minIssuedAtSec) || 0);
   const payload = mintSessionCookie(res, {
     email: user.email,
     name: user.name,
     role: user.role,
     assignedClients: resolvedUser ? resolvedUser.assignedClients : user.assignedClients,
     authProvider: provider,
-    isReadOnly
+    isReadOnly,
+    minIssuedAtSec,
   });
 
   return {
@@ -888,7 +896,8 @@ function isLocalHttpRes(res) {
   return /^(localhost|127\.0\.0\.1)(:\d+)?$/i.test(host) && proto !== "https";
 }
 
-function mintSessionCookie(res, { email, name, role, assignedClients, authProvider, isReadOnly }) {
+function mintSessionCookie(res, { email, name, role, assignedClients, authProvider, isReadOnly, minIssuedAtSec = 0 }) {
+  const nowSec = Math.floor(Date.now() / 1000);
   const payload = {
     jti: crypto.randomUUID(),
     tokenType: "session",
@@ -897,7 +906,8 @@ function mintSessionCookie(res, { email, name, role, assignedClients, authProvid
     role,
     assignedClients,
     authProvider,
-    isReadOnly
+    isReadOnly,
+    ...(minIssuedAtSec > nowSec ? { iat: Math.trunc(minIssuedAtSec) } : {}),
   };
 
   const secret = getJwtSecret();

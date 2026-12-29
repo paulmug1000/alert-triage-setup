@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback, useMemo } from "react";
 import Spinner from "../../Spinner";
 import { useModalEscape } from "../../../hooks/useModalEscape";
+import { useMobileVisualViewport } from "../../../hooks/useMobileVisualViewport";
 import { summarizeBankReconRuleConditions } from "../../../utils/bankReconRulesAndLearningEngine";
 import { sanitizeSpreadsheetTerms } from "../../../utils/helpers";
 import { toast } from "../../../utils/toastManager";
@@ -60,6 +61,7 @@ export default function ReconManageRulesDrawer({
   const [applyNow, setApplyNow] = useState(true);
   const [error, setError] = useState("");
 
+  const mobileViewport = useMobileVisualViewport(Boolean(isOpen));
   useModalEscape(Boolean(isOpen), onClose, { isSaving: saving });
 
   const availableCategories = useMemo(
@@ -242,7 +244,17 @@ export default function ReconManageRulesDrawer({
   };
 
   return (
-    <div style={{ position: "fixed", inset: 0, background: "rgba(15, 23, 42, 0.38)", display: "flex", justifyContent: "flex-end", zIndex: 1035 }}>
+    <div style={{
+      position: "fixed",
+      inset: 0,
+      ...(mobileViewport
+        ? { top: `${mobileViewport.offsetTop}px`, height: `${mobileViewport.height}px`, bottom: "auto" }
+        : {}),
+      background: "rgba(15, 23, 42, 0.38)",
+      display: "flex",
+      justifyContent: "flex-end",
+      zIndex: 1035,
+    }}>
       <div style={{ width: "100%", maxWidth: "560px", height: "100%", overflowY: "auto", background: "#ffffff", boxShadow: "-10px 0 30px rgba(15, 23, 42, 0.16)", padding: "calc(20px + env(safe-area-inset-top, 0px)) max(22px, env(safe-area-inset-right, 0px)) calc(20px + env(safe-area-inset-bottom, 0px)) 22px", boxSizing: "border-box", display: "flex", flexDirection: "column", gap: "14px" }}>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
           <div>

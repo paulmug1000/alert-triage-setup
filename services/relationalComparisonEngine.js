@@ -207,7 +207,11 @@ export function formatInvNumber_(rawN, f1Format, invoiceType = "") {
 
 function parsePaidDateCell_(rawO, accountingSystem) {
   if (isBlankCell(rawO)) return "";
-  if (!gsEq(accountingSystem, "Xero")) return rawO;
+  const isIsoTool =
+    gsEq(accountingSystem, "Xero") ||
+    gsEq(accountingSystem, "FreeAgent") ||
+    gsEq(accountingSystem, "Sage");
+  if (!isIsoTool) return rawO;
   if (typeof rawO === "number" && Number.isFinite(rawO)) return rawO;
   const oStr = String(rawO).trim();
   if (oStr.includes("/Date(")) {
@@ -239,6 +243,12 @@ function normalizeAppInvoiceStatus_(rawStatus, sentToContact, accountingSystem, 
     }
     if (gsEq(pStr, "AUTHORISED")) return "Draft";
     return gsProper(pStr);
+  }
+  if (
+    (gsEq(accountingSystem, "FreeAgent") || gsEq(accountingSystem, "Sage")) &&
+    (gsEq(pStr, "DRAFT") || gsEq(pStr, "SUBMITTED"))
+  ) {
+    return "Draft";
   }
   if (gsEq(pStr, "VOIDED") || gsEq(pStr, "DELETED")) return gsProper(pStr);
   if (gsEq(pStr, "Paid")) return "Paid";

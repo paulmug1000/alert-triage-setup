@@ -40,6 +40,9 @@ if (typeof window !== "undefined") {
 
 /**
  * Resolves a fresh OAuth access token in-process for integration API calls.
+ * @param {any} ctx
+ * @param {any} toolRaw
+ * @returns {Promise<{ status: number, body: { success: boolean, tool?: string, clientKey?: string, clientName?: string, accessToken?: string, access_token?: string, tenantId?: string, tenantName?: string, realmId?: string, companyName?: string, expiresIn?: number, scope?: string, isSharedGrant?: boolean, metadata?: Record<string, any>, error?: string, reconnectRequired?: boolean, transient?: boolean } }>}
  */
 export async function resolveBrokerTokenInProcess(ctx, toolRaw) {
   const tool = String(toolRaw || "xero").trim().toLowerCase();
@@ -140,14 +143,16 @@ export async function resolveBrokerTokenInProcess(ctx, toolRaw) {
           async () => {
             const latest = await getLatestTokenFn();
             return latest ? { accessToken: latest.accessToken, expiresIn: latest.expiresIn } : null;
-          }
+          },
+          { minFreshSeconds: Math.max(15, Math.min(bufferSeconds, 300)) }
         );
         if (refreshResult?.accessToken) {
           accessToken = refreshResult.accessToken;
           expiresIn = refreshResult.expiresIn ?? expiresIn;
         }
       } catch (refreshErr) {
-        if (isOAuthReconnectError(refreshErr)) {
+        const isPermanentAuthError = isOAuthReconnectError(refreshErr);
+        if (isPermanentAuthError) {
           try {
             await markIntegrationReconnectRequired({
               clientKey: record.clientKey,
@@ -159,11 +164,14 @@ export async function resolveBrokerTokenInProcess(ctx, toolRaw) {
           } catch (_) { }
         }
         return {
-          status: 401,
+          status: isPermanentAuthError ? 401 : 503,
           body: {
             success: false,
-            error: `Failed to refresh ${normalizedTool} connection (${refreshErr.message}).`,
-            reconnectRequired: true,
+            error: isPermanentAuthError
+              ? `Failed to refresh ${normalizedTool} connection (${refreshErr.message}).`
+              : `Temporary ${normalizedTool} refresh failure (${refreshErr.message}). Please retry shortly.`,
+            reconnectRequired: isPermanentAuthError,
+            transient: !isPermanentAuthError,
           },
         };
       }

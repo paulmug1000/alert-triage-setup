@@ -1,5 +1,5 @@
 import React from "react";
-import { scrollFieldIntoViewOnMobile } from "../../hooks/useMobileVisualViewport";
+import { scrollFieldIntoViewOnMobile, getSafeAreaOverlayPadding, SAFE_AREA_MODAL_PADDING } from "../../hooks/useMobileVisualViewport";
 import Spinner from "../Spinner";
 import DateInput from "../DateInput";
 import SplitMonthCard from "../SplitMonthCard";
@@ -227,7 +227,7 @@ export default function PortalJobEditModal({ ctx }) {
             alignItems: mobileViewport ? "stretch" : "center",
             justifyContent: "center",
             zIndex: modalZIndex,
-            padding: mobileViewport ? "6px" : "1rem",
+            padding: getSafeAreaOverlayPadding(mobileViewport, 6, "1rem"),
             boxSizing: "border-box",
             overscrollBehavior: "contain",
           }}
@@ -3054,7 +3054,8 @@ export default function PortalJobEditModal({ ctx }) {
               alignItems: "center",
               justifyContent: "center",
               zIndex: Math.max(10003, modalZIndex + 3),
-              padding: "1rem",
+              padding: SAFE_AREA_MODAL_PADDING,
+              boxSizing: "border-box",
             }}
             onClick={(e) => {
               if (e.target === e.currentTarget && !isDeleting) {
@@ -3072,7 +3073,7 @@ export default function PortalJobEditModal({ ctx }) {
                 padding: "1.5rem",
                 maxWidth: "510px",
                 width: "100%",
-                maxHeight: "90dvh",
+                maxHeight: "min(90dvh, 100%)",
                 overflowY: "auto",
                 boxShadow: "0 20px 25px -5px rgba(0, 0, 0, 0.15), 0 10px 10px -5px rgba(0, 0, 0, 0.05)",
                 border: "1px solid #e2e8f0",
@@ -3314,7 +3315,8 @@ export default function PortalJobEditModal({ ctx }) {
             alignItems: "center",
             justifyContent: "center",
             zIndex: Math.max(10002, modalZIndex + 2),
-            padding: "1rem",
+            padding: SAFE_AREA_MODAL_PADDING,
+            boxSizing: "border-box",
           }}
           onClick={(e) => {
             if (e.target === e.currentTarget) setCrmWarningPrompt(null);
@@ -3327,6 +3329,8 @@ export default function PortalJobEditModal({ ctx }) {
               padding: "1.5rem",
               maxWidth: "480px",
               width: "100%",
+              maxHeight: "100%",
+              overflowY: "auto",
               boxShadow: "0 20px 25px -5px rgba(0, 0, 0, 0.1), 0 10px 10px -5px rgba(0, 0, 0, 0.04)",
               border: "1px solid #e2e8f0",
             }}
@@ -3780,7 +3784,6 @@ export default function PortalJobEditModal({ ctx }) {
           box-sizing: border-box;
         }
         @media (max-width: 640px) {
-          .portal-job-modal-overlay { padding: 0.5rem !important; }
           .portal-job-modal-card { height: 100% !important; max-height: 100% !important; border-radius: 10px !important; }
           .portal-job-modal-header { padding: 0.9rem 1rem 0.75rem !important; }
           .portal-job-modal-body { padding: 1rem !important; }

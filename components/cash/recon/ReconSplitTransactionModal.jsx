@@ -318,8 +318,8 @@ export default function ReconSplitTransactionModal({
   };
 
   return (
-    <div style={{ position: "fixed", inset: 0, background: "rgba(15, 23, 42, 0.45)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 1040, padding: "16px" }}>
-      <div style={{ width: "100%", maxWidth: "780px", maxHeight: "90vh", overflowY: "auto", background: "#ffffff", borderRadius: "12px", padding: "20px 22px", boxShadow: "0 20px 30px rgba(15, 23, 42, 0.2)" }}>
+    <div style={{ position: "fixed", inset: 0, background: "rgba(15, 23, 42, 0.45)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 1040, padding: "calc(16px + env(safe-area-inset-top, 0px)) calc(16px + env(safe-area-inset-right, 0px)) calc(16px + env(safe-area-inset-bottom, 0px)) calc(16px + env(safe-area-inset-left, 0px))", boxSizing: "border-box" }}>
+      <div style={{ width: "100%", maxWidth: "780px", maxHeight: "min(90vh, 100%)", overflowY: "auto", background: "#ffffff", borderRadius: "12px", padding: "20px 22px", boxShadow: "0 20px 30px rgba(15, 23, 42, 0.2)" }}>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "12px", marginBottom: "14px" }}>
           <div>
             <h3 style={{ margin: 0, fontSize: "16px", fontWeight: "700", color: "#0f172a" }}>

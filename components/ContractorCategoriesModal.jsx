@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import Spinner from "./Spinner";
 import { useAuth } from "../hooks/useAuth";
 import { sanitizeSpreadsheetTerms } from "../utils/helpers";
-import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../hooks/useMobileVisualViewport";
+import { useMobileVisualViewport, scrollFieldIntoViewOnMobile, getSafeAreaOverlayPadding } from "../hooks/useMobileVisualViewport";
 import { useModalEscape } from "../hooks/useModalEscape";
 import {
   isContractorCategoryHeader,
@@ -245,8 +245,9 @@ export default function ContractorCategoriesModal({
         display: "flex",
         alignItems: mobileViewport ? "stretch" : "center",
         justifyContent: "center",
-        padding: mobileViewport ? "8px" : "16px",
+        padding: getSafeAreaOverlayPadding(mobileViewport, 8, 16),
         boxSizing: "border-box",
+        overscrollBehavior: "contain",
         fontFamily: "var(--font-pulse-sans)",
       }}
     >

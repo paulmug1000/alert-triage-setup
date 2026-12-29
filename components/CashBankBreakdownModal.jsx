@@ -1,4 +1,4 @@
-import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../hooks/useMobileVisualViewport";
+import { useMobileVisualViewport, scrollFieldIntoViewOnMobile, getSafeAreaOverlayPadding } from "../hooks/useMobileVisualViewport";
 import React, { useState, useEffect, useMemo, useRef } from "react";
 import Spinner from "./Spinner";
 import { formatMoney as universalFormatMoney } from "../services/deepDiveHelper";
@@ -252,7 +252,8 @@ export default function CashBankBreakdownModal({
         alignItems: "center",
         justifyContent: "center",
         zIndex: 10000,
-        padding: "16px",
+        padding: getSafeAreaOverlayPadding(mobileViewport, 8, 16),
+        boxSizing: "border-box",
       }}
       onClick={(e) => {
         if (e.target === e.currentTarget && !saving) onClose();
@@ -265,6 +266,8 @@ export default function CashBankBreakdownModal({
           borderRadius: "12px",
           width: "100%",
           maxWidth: "500px",
+          maxHeight: "100%",
+          overflowY: "auto",
           boxShadow: "0 20px 25px -5px rgba(0, 0, 0, 0.18), 0 10px 10px -5px rgba(0, 0, 0, 0.08)",
           border: "1px solid #cbd5e1",
           overflow: "hidden",

@@ -1,4 +1,4 @@
-import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../../hooks/useMobileVisualViewport";
+import { useMobileVisualViewport, scrollFieldIntoViewOnMobile, getSafeAreaOverlayPadding } from "../../hooks/useMobileVisualViewport";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import Spinner from "../Spinner";
 import { calculateUkTieredCorpTax } from "../../utils/helpers";
@@ -210,12 +210,13 @@ export default function InitialTaxPaymentsModal({
         overscrollBehavior: "contain",
         inset: 0,
         ...(mobileViewport ? { top: `${mobileViewport.offsetTop}px`, height: `${mobileViewport.height}px`, bottom: "auto" } : {}),
-        zIndex: 1000,
+        zIndex: 1050,
         backgroundColor: "rgba(15, 23, 42, 0.55)",
         display: "flex",
         alignItems: "center",
         justifyContent: "center",
-        padding: "16px",
+        padding: getSafeAreaOverlayPadding(mobileViewport, 8, 16),
+        boxSizing: "border-box",
       }}
     >
       <div
@@ -223,7 +224,7 @@ export default function InitialTaxPaymentsModal({
           backgroundColor: "#FFFFFF",
           borderRadius: "14px",
           width: "min(960px, 100%)",
-          maxHeight: "90vh",
+          maxHeight: mobileViewport ? "100%" : "min(90vh, 100%)",
           display: "flex",
           flexDirection: "column",
           boxShadow: "0 25px 50px -12px rgba(0, 0, 0, 0.25)",

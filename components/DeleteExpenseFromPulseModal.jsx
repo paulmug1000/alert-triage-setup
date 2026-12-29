@@ -239,7 +239,7 @@ export default function DeleteExpenseFromPulseModal({
         display: "flex",
         alignItems: "center",
         justifyContent: "center",
-        padding: "16px",
+        padding: "calc(16px + env(safe-area-inset-top, 0px)) calc(16px + env(safe-area-inset-right, 0px)) calc(16px + env(safe-area-inset-bottom, 0px)) calc(16px + env(safe-area-inset-left, 0px))", boxSizing: "border-box",
       }}
       onClick={(e) => { if (e.target === e.currentTarget) close(); }}
     >
@@ -249,7 +249,7 @@ export default function DeleteExpenseFromPulseModal({
           borderRadius: "12px",
           padding: "24px",
           width: "min(92vw, 480px)",
-          maxHeight: "88vh",
+          maxHeight: "min(88vh, 100%)",
           overflowY: "auto",
           boxShadow: "0 25px 50px -12px rgba(0, 0, 0, 0.25)",
           border: "1px solid #e2e8f0",

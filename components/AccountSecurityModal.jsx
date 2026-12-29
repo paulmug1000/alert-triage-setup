@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import Spinner from "./Spinner";
 import { validatePasswordStrength } from "../utils/passwordPolicy";
 import { useModalEscape, MODAL_ESCAPE_PRIORITY } from "../hooks/useModalEscape";
-import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../hooks/useMobileVisualViewport";
+import { useMobileVisualViewport, scrollFieldIntoViewOnMobile, getSafeAreaOverlayPadding } from "../hooks/useMobileVisualViewport";
 import { toast } from "../utils/toastManager";
 
 function copyTextSafe(text) {
@@ -335,8 +335,9 @@ export default function AccountSecurityModal({ isOpen, onClose, user }) {
         display: "flex",
         alignItems: mobileViewport ? "stretch" : "center",
         justifyContent: "center",
-        padding: mobileViewport ? "8px" : "16px",
+        padding: getSafeAreaOverlayPadding(mobileViewport, 8, 16),
         boxSizing: "border-box",
+        overscrollBehavior: "contain",
       }}
     >
       <div
@@ -348,7 +349,7 @@ export default function AccountSecurityModal({ isOpen, onClose, user }) {
           width: "100%",
           maxWidth: mobileViewport ? "100%" : "480px",
           height: mobileViewport ? "100%" : undefined,
-          maxHeight: mobileViewport ? "100%" : "min(90dvh, calc(100vh - 32px))",
+          maxHeight: mobileViewport ? "100%" : "min(90dvh, 100%)",
           background: "#ffffff",
           borderRadius: "12px",
           boxShadow: "0 20px 45px rgba(15, 23, 42, 0.25)",

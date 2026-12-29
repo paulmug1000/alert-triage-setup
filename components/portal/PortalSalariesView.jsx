@@ -3968,7 +3968,7 @@ export default function PortalSalariesView({
             alignItems: "center",
             justifyContent: "center",
             zIndex: 9999,
-            padding: "16px",
+            padding: "calc(16px + env(safe-area-inset-top, 0px)) calc(16px + env(safe-area-inset-right, 0px)) calc(16px + env(safe-area-inset-bottom, 0px)) calc(16px + env(safe-area-inset-left, 0px))", boxSizing: "border-box",
           }}
         >
           <div
@@ -3979,7 +3979,7 @@ export default function PortalSalariesView({
               boxShadow: "0 20px 35px rgba(0, 0, 0, 0.22)",
               width: "100%",
               maxWidth: "520px",
-              maxHeight: "90vh",
+              maxHeight: "min(90vh, 100%)",
               overflowY: "auto",
               border: "1px solid #cbd5e1",
             }}
@@ -4175,7 +4175,7 @@ export default function PortalSalariesView({
             alignItems: "center",
             justifyContent: "center",
             zIndex: 9999,
-            padding: "16px",
+            padding: "calc(16px + env(safe-area-inset-top, 0px)) calc(16px + env(safe-area-inset-right, 0px)) calc(16px + env(safe-area-inset-bottom, 0px)) calc(16px + env(safe-area-inset-left, 0px))", boxSizing: "border-box",
           }}
         >
           <div

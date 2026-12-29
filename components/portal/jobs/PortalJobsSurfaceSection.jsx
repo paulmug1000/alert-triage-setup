@@ -3712,9 +3712,6 @@ export function PortalJobsSurfaceSection({ ctx }) {
           opacity: 1;
         }
         @media (max-width: 640px) {
-          .portal-job-modal-overlay {
-            padding: 0.5rem !important;
-          }
           .portal-job-modal-card {
             height: 100% !important;
             max-height: 100% !important;

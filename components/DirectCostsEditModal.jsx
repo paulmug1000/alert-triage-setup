@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import { createPortal } from "react-dom";
-import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../hooks/useMobileVisualViewport";
+import { useMobileVisualViewport, scrollFieldIntoViewOnMobile, getSafeAreaOverlayPadding } from "../hooks/useMobileVisualViewport";
 import { useModalEscape } from "../hooks/useModalEscape";
 import Spinner from "./Spinner";
 import DeferredSearchInput from "./DeferredSearchInput";
@@ -823,8 +823,9 @@ export default function DirectCostsEditModal({
         display: "flex",
         alignItems: mobileViewport ? "stretch" : "center",
         justifyContent: "center",
-        padding: mobileViewport ? "8px" : "16px",
+        padding: getSafeAreaOverlayPadding(mobileViewport, 8, 16),
         boxSizing: "border-box",
+        overscrollBehavior: "contain",
       }}
       onClick={e => { if (e.target === e.currentTarget) close(); }}>
       <div style={{
@@ -832,7 +833,7 @@ export default function DirectCostsEditModal({
         borderRadius: "12px",
         width: mobileViewport ? "100%" : (viewingDetails ? "min(94vw, 720px)" : "min(92vw, 520px)"),
         maxWidth: mobileViewport ? "100%" : (viewingDetails ? "720px" : "520px"),
-        maxHeight: mobileViewport ? "100%" : "min(88dvh, calc(100vh - 32px))",
+        maxHeight: mobileViewport ? "100%" : "min(88dvh, 100%)",
         display: "flex",
         flexDirection: "column",
         overflow: "hidden",

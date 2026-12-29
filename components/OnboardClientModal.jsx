@@ -1,4 +1,4 @@
-import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../hooks/useMobileVisualViewport";
+import { useMobileVisualViewport, scrollFieldIntoViewOnMobile, getSafeAreaOverlayPadding } from "../hooks/useMobileVisualViewport";
 import React, { useState, useEffect, useCallback, useRef } from "react";
 import Spinner from "./Spinner";
 import DeferredSearchInput from "./DeferredSearchInput";
@@ -341,7 +341,8 @@ export default function OnboardClientModal({ isOpen, onClose, onClientCreated, o
         alignItems: "center",
         justifyContent: "center",
         zIndex: 9999,
-        padding: "16px"
+        padding: getSafeAreaOverlayPadding(mobileViewport, 8, 16),
+        boxSizing: "border-box"
       }}
     >
       <div
@@ -350,7 +351,7 @@ export default function OnboardClientModal({ isOpen, onClose, onClientCreated, o
           borderRadius: "16px",
           width: "100%",
           maxWidth: modalStep === "email_preview" ? "640px" : "580px",
-          maxHeight: "92vh",
+          maxHeight: mobileViewport ? "100%" : "min(92vh, 100%)",
           display: "flex",
           flexDirection: "column",
           boxShadow: "0 20px 25px -5px rgba(0, 0, 0, 0.1), 0 10px 10px -5px rgba(0, 0, 0, 0.04)",

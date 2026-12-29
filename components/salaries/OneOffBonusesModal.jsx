@@ -1,4 +1,4 @@
-import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../../hooks/useMobileVisualViewport";
+import { useMobileVisualViewport, scrollFieldIntoViewOnMobile, getSafeAreaOverlayPadding } from "../../hooks/useMobileVisualViewport";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Spinner from "../Spinner";
 import { useModalEscape, MODAL_ESCAPE_PRIORITY } from "../../hooks/useModalEscape";
@@ -979,7 +979,8 @@ export default function OneOffBonusesModal({
         display: "flex",
         alignItems: "center",
         justifyContent: "center",
-        padding: "16px",
+        padding: getSafeAreaOverlayPadding(mobileViewport, 8, 16),
+        boxSizing: "border-box",
       }}
       onClick={() => {
         if (!saving && !extracting) onClose();
@@ -989,7 +990,7 @@ export default function OneOffBonusesModal({
         onClick={(e) => e.stopPropagation()}
         style={{
           width: "min(1040px, 96vw)",
-          maxHeight: "90vh",
+          maxHeight: mobileViewport ? "100%" : "min(90vh, 100%)",
           background: "#ffffff",
           borderRadius: "12px",
           boxShadow: "0 20px 50px rgba(15, 23, 42, 0.28)",

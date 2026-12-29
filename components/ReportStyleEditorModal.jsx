@@ -709,7 +709,7 @@ export default function ReportStyleEditorModal({
         display: "flex",
         alignItems: "center",
         justifyContent: "center",
-        padding: "16px",
+        padding: "calc(16px + env(safe-area-inset-top, 0px)) calc(16px + env(safe-area-inset-right, 0px)) calc(16px + env(safe-area-inset-bottom, 0px)) calc(16px + env(safe-area-inset-left, 0px))", boxSizing: "border-box",
       }}
     >
       <div
@@ -719,7 +719,7 @@ export default function ReportStyleEditorModal({
           borderRadius: "10px",
           width: "100%",
           maxWidth: "1440px",
-          height: "92vh",
+          height: "min(92vh, 100%)",
           display: "flex",
           flexDirection: "column",
           overflow: "hidden",

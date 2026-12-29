@@ -1027,8 +1027,8 @@ export default function ClientRegistryCard({
             display: "flex",
             alignItems: "center",
             justifyContent: "center",
-            padding: "16px",
-            zIndex: 1000,
+            padding: "calc(16px + env(safe-area-inset-top, 0px)) calc(16px + env(safe-area-inset-right, 0px)) calc(16px + env(safe-area-inset-bottom, 0px)) calc(16px + env(safe-area-inset-left, 0px))", boxSizing: "border-box",
+            zIndex: 1050,
           }}
         >
           <div
@@ -1040,7 +1040,7 @@ export default function ClientRegistryCard({
               boxShadow: "0 12px 30px rgba(15, 23, 42, 0.18)",
               width: "100%",
               maxWidth: "740px",
-              maxHeight: "88vh",
+              maxHeight: "min(88vh, 100%)",
               overflowY: "auto",
               padding: "18px 20px",
             }}
@@ -1151,7 +1151,7 @@ export default function ClientRegistryCard({
             display: "flex",
             alignItems: "center",
             justifyContent: "center",
-            padding: "16px",
+            padding: "calc(16px + env(safe-area-inset-top, 0px)) calc(16px + env(safe-area-inset-right, 0px)) calc(16px + env(safe-area-inset-bottom, 0px)) calc(16px + env(safe-area-inset-left, 0px))", boxSizing: "border-box",
           }}
           onClick={() => !renaming && setRenamingRow(null)}
         >

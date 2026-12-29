@@ -510,7 +510,7 @@ export function MarkPipelineAlreadyConfirmedButton({
             display: "flex",
             alignItems: "center",
             justifyContent: "center",
-            padding: "16px",
+            padding: "calc(16px + env(safe-area-inset-top, 0px)) calc(16px + env(safe-area-inset-right, 0px)) calc(16px + env(safe-area-inset-bottom, 0px)) calc(16px + env(safe-area-inset-left, 0px))", boxSizing: "border-box",
           }}
           onClick={(e) => {
             if (e.target === e.currentTarget && !busy) setConfirmOpen(false);

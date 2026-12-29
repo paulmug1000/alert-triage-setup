@@ -2282,7 +2282,7 @@ export default function CashEditView({
             alignItems: "center",
             justifyContent: "center",
             zIndex: 10050,
-            padding: "16px",
+            padding: "calc(16px + env(safe-area-inset-top, 0px)) calc(16px + env(safe-area-inset-right, 0px)) calc(16px + env(safe-area-inset-bottom, 0px)) calc(16px + env(safe-area-inset-left, 0px))", boxSizing: "border-box",
           }}
         >
           <div

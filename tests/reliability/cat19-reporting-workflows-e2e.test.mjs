@@ -688,7 +688,7 @@ test("Cat19.1B: Overhead checkboxes stay anchored to category names when new acc
   const ovhModalEnd = reportingTabSrc.indexOf("NARRATIVE WORKBENCH MODAL");
   assert.ok(ovhModalStart > 0 && ovhModalEnd > ovhModalStart, "Located Overhead Expenses modal block");
   const ovhModalSrc = reportingTabSrc.slice(ovhModalStart, ovhModalEnd);
-  assert.ok(ovhModalSrc.includes('height: "96vh"'), "Modal height is 96vh");
+  assert.ok(ovhModalSrc.includes('height: "min(96vh, 100%)"'), "Modal height is capped at 96vh within safe area");
   assert.ok(ovhModalSrc.includes('minHeight: "calc(96vh - 140px)"'), "Non-delivery section minHeight forces scrolling to reach Delivery expenses");
   assert.equal(ovhModalSrc.includes('maxHeight: "34vh"'), false, "Removed inner 34vh scroller on Non-delivery table");
   assert.equal(ovhModalSrc.includes('maxHeight: "22vh"'), false, "Removed inner 22vh scroller on Delivery table");

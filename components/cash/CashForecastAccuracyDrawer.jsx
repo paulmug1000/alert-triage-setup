@@ -152,7 +152,7 @@ export default function CashForecastAccuracyDrawer({
       style={{
         position: "fixed",
         inset: 0,
-        zIndex: 980,
+        zIndex: 1015,
         background: "rgba(15, 23, 42, 0.45)",
         display: "flex",
         justifyContent: "flex-end",
@@ -171,7 +171,7 @@ export default function CashForecastAccuracyDrawer({
       >
         <div
           style={{
-            padding: "16px 20px",
+            padding: "calc(16px + env(safe-area-inset-top, 0px)) max(20px, env(safe-area-inset-right, 0px)) 16px 20px",
             borderBottom: "1px solid #e2e8f0",
             display: "flex",
             justifyContent: "space-between",
@@ -206,7 +206,7 @@ export default function CashForecastAccuracyDrawer({
           </button>
         </div>
 
-        <div style={{ flex: 1, overflowY: "auto", padding: "18px 20px", display: "flex", flexDirection: "column", gap: "16px" }}>
+        <div style={{ flex: 1, overflowY: "auto", padding: "18px max(20px, env(safe-area-inset-right, 0px)) calc(18px + env(safe-area-inset-bottom, 0px)) 20px", display: "flex", flexDirection: "column", gap: "16px" }}>
           {error && (
             <div style={{ padding: "10px 12px", background: "#fef2f2", border: "1px solid #fecaca", borderRadius: "8px", color: "#b91c1c", fontSize: "var(--pma-text-sm, 12.5px)" }}>
               {error}

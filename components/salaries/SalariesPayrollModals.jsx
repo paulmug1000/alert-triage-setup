@@ -1,4 +1,4 @@
-import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../../hooks/useMobileVisualViewport";
+import { useMobileVisualViewport, scrollFieldIntoViewOnMobile, getSafeAreaOverlayPadding } from "../../hooks/useMobileVisualViewport";
 import React, { useState, useEffect, useMemo, useRef } from "react";
 import Spinner from "../Spinner";
 import FormulaOverrideConfirmModal from "../FormulaOverrideConfirmModal";
@@ -697,14 +697,14 @@ export default function SalariesPayrollModals({
         inset: 0,
         overscrollBehavior: "contain",
         ...(mobileViewport ? { top: `${mobileViewport.offsetTop}px`, height: `${mobileViewport.height}px`, bottom: "auto" } : {}),
-        background: "rgba(15, 23, 42, 0.5)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 1000, padding: "16px" }}
+        background: "rgba(15, 23, 42, 0.5)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 1050, padding: getSafeAreaOverlayPadding(mobileViewport, 8, 16), boxSizing: "border-box" }}
             onClick={() => !savingActuals && onCloseActuals?.()}
           >
             <div
               role="dialog"
               aria-modal="true"
               aria-labelledby="edit-actuals-modal-title"
-              style={{ background: "#ffffff", borderRadius: "10px", boxShadow: "0 20px 45px rgba(15, 23, 42, 0.25)", border: "1px solid #cbd5e1", width: "min(96vw, 1120px)", maxHeight: "88vh", display: "flex", flexDirection: "column", overflow: "hidden" }}
+              style={{ background: "#ffffff", borderRadius: "10px", boxShadow: "0 20px 45px rgba(15, 23, 42, 0.25)", border: "1px solid #cbd5e1", width: "min(96vw, 1120px)", maxHeight: mobileViewport ? "100%" : "min(88vh, 100%)", display: "flex", flexDirection: "column", overflow: "hidden" }}
               onClick={(e) => e.stopPropagation()}
             >
               <div style={{ padding: "16px 20px", borderBottom: "1px solid #e2e8f0", background: "#f8fafc", display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "12px" }}>
@@ -1013,13 +1013,13 @@ export default function SalariesPayrollModals({
         inset: 0,
         overscrollBehavior: "contain",
         ...(mobileViewport ? { top: `${mobileViewport.offsetTop}px`, height: `${mobileViewport.height}px`, bottom: "auto" } : {}),
-        background: "rgba(0, 0, 0, 0.45)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 1000, padding: "20px" }}
+        background: "rgba(0, 0, 0, 0.45)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 1050, padding: getSafeAreaOverlayPadding(mobileViewport, 8, 20), boxSizing: "border-box" }}
           onClick={() => !savingForecast && onCloseForecast?.()}
         >
           <div
             role="dialog"
             aria-modal="true"
-            style={{ background: "#ffffff", borderRadius: "10px", boxShadow: "0 20px 25px -5px rgba(0, 0, 0, 0.2)", width: "100%", maxWidth: "430px", padding: "22px", position: "relative" }}
+            style={{ background: "#ffffff", borderRadius: "10px", boxShadow: "0 20px 25px -5px rgba(0, 0, 0, 0.2)", width: "100%", maxWidth: "430px", maxHeight: "100%", overflowY: "auto", padding: "22px", position: "relative" }}
             onClick={(e) => e.stopPropagation()}
           >
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: "14px" }}>
@@ -1201,9 +1201,9 @@ export default function SalariesPayrollModals({
         inset: 0,
         overscrollBehavior: "contain",
         ...(mobileViewport ? { top: `${mobileViewport.offsetTop}px`, height: `${mobileViewport.height}px`, bottom: "auto" } : {}),
-        background: "rgba(15, 23, 42, 0.55)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 9999, padding: "16px" }}
+        background: "rgba(15, 23, 42, 0.55)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 9999, padding: getSafeAreaOverlayPadding(mobileViewport, 8, 16), boxSizing: "border-box" }}
           >
-            <div onClick={(e) => e.stopPropagation()} style={{ background: "#ffffff", borderRadius: "10px", boxShadow: "0 20px 40px rgba(0, 0, 0, 0.22)", width: "100%", maxWidth: "520px", overflow: "hidden", border: "1px solid #cbd5e1" }}>
+            <div onClick={(e) => e.stopPropagation()} style={{ background: "#ffffff", borderRadius: "10px", boxShadow: "0 20px 40px rgba(0, 0, 0, 0.22)", width: "100%", maxWidth: "520px", maxHeight: "100%", overflowY: "auto", border: "1px solid #cbd5e1" }}>
               <div style={{ padding: "14px 20px", background: "#0047AB", color: "#ffffff", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
                 <div>
                   <h3 style={{ margin: 0, fontSize: "var(--pma-text-lg, 16px)", fontWeight: 700 }}>Copy salary data to another month</h3>
@@ -1328,13 +1328,13 @@ export default function SalariesPayrollModals({
         inset: 0,
         overscrollBehavior: "contain",
         ...(mobileViewport ? { top: `${mobileViewport.offsetTop}px`, height: `${mobileViewport.height}px`, bottom: "auto" } : {}),
-        background: "rgba(15, 23, 42, 0.5)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 9998, padding: "16px" }}
+        background: "rgba(15, 23, 42, 0.5)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 9998, padding: getSafeAreaOverlayPadding(mobileViewport, 8, 16), boxSizing: "border-box" }}
           >
             <div
               role="dialog"
               aria-modal="true"
               onClick={(e) => e.stopPropagation()}
-              style={{ background: "#ffffff", borderRadius: "12px", boxShadow: "0 20px 44px rgba(15, 23, 42, 0.24)", border: "1px solid #cbd5e1", width: "100%", maxWidth: "700px", maxHeight: "90vh", overflowY: "auto" }}
+              style={{ background: "#ffffff", borderRadius: "12px", boxShadow: "0 20px 44px rgba(15, 23, 42, 0.24)", border: "1px solid #cbd5e1", width: "100%", maxWidth: "700px", maxHeight: mobileViewport ? "100%" : "min(90vh, 100%)", overflowY: "auto" }}
             >
               <div style={{ padding: "14px 18px", background: "#f8fafc", borderBottom: "1px solid #e2e8f0", display: "flex", justifyContent: "space-between", alignItems: "center", gap: "12px" }}>
                 <div>

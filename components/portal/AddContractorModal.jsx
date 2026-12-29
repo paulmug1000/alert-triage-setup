@@ -1,7 +1,7 @@
 import React, { useState, useRef } from "react";
 import { createPortal } from "react-dom";
 import Spinner from "../Spinner";
-import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../../hooks/useMobileVisualViewport";
+import { useMobileVisualViewport, scrollFieldIntoViewOnMobile, getSafeAreaOverlayPadding } from "../../hooks/useMobileVisualViewport";
 import { useModalEscape } from "../../hooks/useModalEscape";
 import { sanitizeSpreadsheetTerms } from "../../utils/helpers";
 import { normalizeOutgoingMatchName } from "../../utils/outgoingFyVisibilityHelpers";
@@ -117,8 +117,9 @@ export default function AddContractorModal({
         display: "flex",
         alignItems: mobileViewport ? "stretch" : "center",
         justifyContent: "center",
-        padding: mobileViewport ? "8px" : "1rem",
+        padding: getSafeAreaOverlayPadding(mobileViewport, 8, "1rem"),
         boxSizing: "border-box",
+        overscrollBehavior: "contain",
         fontFamily: "var(--font-pulse-sans)",
       }}
     >

@@ -1,4 +1,4 @@
-import { useMobileVisualViewport } from "../../hooks/useMobileVisualViewport";
+import { useMobileVisualViewport, getSafeAreaOverlayPadding } from "../../hooks/useMobileVisualViewport";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import Spinner from "../Spinner";
 import { useModalEscape } from "../../hooks/useModalEscape";
@@ -234,19 +234,20 @@ export default function SelectBankAccountsModal({
         overscrollBehavior: "contain",
         inset: 0,
         ...(mobileViewport ? { top: `${mobileViewport.offsetTop}px`, height: `${mobileViewport.height}px`, bottom: "auto" } : {}),
-        zIndex: 1000,
+        zIndex: 1050,
         backgroundColor: "rgba(15, 23, 42, 0.55)",
         display: "flex",
         alignItems: "center",
         justifyContent: "center",
-        padding: "16px",
+        padding: getSafeAreaOverlayPadding(mobileViewport, 8, 16),
+        boxSizing: "border-box",
       }}
     >
       <div
         style={{
           width: "94vw",
           maxWidth: "1120px",
-          maxHeight: "90vh",
+          maxHeight: mobileViewport ? "100%" : "min(90vh, 100%)",
           backgroundColor: "#FFFFFF",
           borderRadius: "14px",
           boxShadow: "0 20px 50px rgba(15, 23, 42, 0.25)",

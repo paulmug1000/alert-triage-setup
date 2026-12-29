@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useMemo, useRef, useCallback } from "react";
 import Spinner from "../Spinner";
 import { useModalEscape, MODAL_ESCAPE_PRIORITY } from "../../hooks/useModalEscape";
-import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../../hooks/useMobileVisualViewport";
+import { useMobileVisualViewport, scrollFieldIntoViewOnMobile, getSafeAreaOverlayPadding } from "../../hooks/useMobileVisualViewport";
 import {
   buildMonthMetaFromYm,
   computeEmployerPayrollComponents,
@@ -271,7 +271,8 @@ export default function BudgetPlannedBonusesModal({
         alignItems: mobileViewport ? "stretch" : "center",
         justifyContent: "center",
         zIndex: 9999,
-        padding: mobileViewport ? "6px" : "16px",
+        padding: getSafeAreaOverlayPadding(mobileViewport, 6, 16),
+        boxSizing: "border-box",
       }}
     >
       <div
@@ -282,7 +283,7 @@ export default function BudgetPlannedBonusesModal({
           boxShadow: "0 20px 35px rgba(0, 0, 0, 0.22)",
           width: "100%",
           maxWidth: "820px",
-          maxHeight: mobileViewport ? "100%" : "88vh",
+          maxHeight: mobileViewport ? "100%" : "min(88vh, 100%)",
           display: "flex",
           flexDirection: "column",
           overflow: "hidden",

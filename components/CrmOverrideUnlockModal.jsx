@@ -36,7 +36,7 @@ export default function CrmOverrideUnlockModal({
         display: "flex",
         alignItems: "center",
         justifyContent: "center",
-        padding: "16px",
+        padding: "calc(16px + env(safe-area-inset-top, 0px)) calc(16px + env(safe-area-inset-right, 0px)) calc(16px + env(safe-area-inset-bottom, 0px)) calc(16px + env(safe-area-inset-left, 0px))", boxSizing: "border-box",
       }}
       onClick={(e) => {
         if (e.target === e.currentTarget && typeof onCancel === "function") {
@@ -53,7 +53,7 @@ export default function CrmOverrideUnlockModal({
           borderRadius: "12px",
           padding: "22px 24px",
           width: "min(92vw, 490px)",
-          maxHeight: "86vh",
+          maxHeight: "min(86vh, 100%)",
           overflowY: "auto",
           boxShadow: "0 20px 60px rgba(15, 23, 42, 0.3)",
           border: "1px solid #e2e8f0",

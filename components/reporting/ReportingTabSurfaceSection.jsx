@@ -1029,7 +1029,7 @@ export default function ReportingTabSurfaceSection({
           alignItems: "center",
           justifyContent: "center",
           zIndex: 9999,
-          padding: "20px"
+          padding: "calc(20px + env(safe-area-inset-top, 0px)) calc(20px + env(safe-area-inset-right, 0px)) calc(20px + env(safe-area-inset-bottom, 0px)) calc(20px + env(safe-area-inset-left, 0px))", boxSizing: "border-box"
         }}>
           <div style={{
             background: "#ffffff",
@@ -1150,14 +1150,14 @@ export default function ReportingTabSurfaceSection({
           alignItems: "center",
           justifyContent: "center",
           zIndex: 9999,
-          padding: "20px"
+          padding: "calc(20px + env(safe-area-inset-top, 0px)) calc(20px + env(safe-area-inset-right, 0px)) calc(20px + env(safe-area-inset-bottom, 0px)) calc(20px + env(safe-area-inset-left, 0px))", boxSizing: "border-box"
         }}>
           <div style={{
             background: "#ffffff",
             borderRadius: "10px",
             width: "100%",
             maxWidth: "760px",
-            maxHeight: "85vh",
+            maxHeight: "min(85vh, 100%)",
             display: "flex",
             flexDirection: "column",
             boxShadow: "0 10px 25px rgba(0,0,0,0.15)",
@@ -1234,14 +1234,14 @@ export default function ReportingTabSurfaceSection({
           alignItems: "center",
           justifyContent: "center",
           zIndex: 9999,
-          padding: "20px"
+          padding: "calc(20px + env(safe-area-inset-top, 0px)) calc(20px + env(safe-area-inset-right, 0px)) calc(20px + env(safe-area-inset-bottom, 0px)) calc(20px + env(safe-area-inset-left, 0px))", boxSizing: "border-box"
         }}>
           <div style={{
             background: "#ffffff",
             borderRadius: "10px",
             width: "100%",
             maxWidth: "680px",
-            maxHeight: "85vh",
+            maxHeight: "min(85vh, 100%)",
             display: "flex",
             flexDirection: "column",
             boxShadow: "0 10px 25px rgba(0,0,0,0.15)",
@@ -1553,15 +1553,15 @@ export default function ReportingTabSurfaceSection({
             alignItems: "center",
             justifyContent: "center",
             zIndex: 10000,
-            padding: "10px 16px"
+            padding: "calc(10px + env(safe-area-inset-top, 0px)) calc(16px + env(safe-area-inset-right, 0px)) calc(10px + env(safe-area-inset-bottom, 0px)) calc(16px + env(safe-area-inset-left, 0px))", boxSizing: "border-box"
           }}>
             <div style={{
               background: "#ffffff",
               borderRadius: "12px",
               width: "100%",
               maxWidth: "1360px",
-              height: "96vh",
-              maxHeight: "96vh",
+              height: "min(96vh, 100%)",
+              maxHeight: "min(96vh, 100%)",
               display: "flex",
               flexDirection: "column",
               boxShadow: "0 20px 40px rgba(15, 23, 42, 0.25)",
@@ -2322,14 +2322,14 @@ export default function ReportingTabSurfaceSection({
             alignItems: "center",
             justifyContent: "center",
             zIndex: 10000,
-            padding: "16px"
+            padding: "calc(16px + env(safe-area-inset-top, 0px)) calc(16px + env(safe-area-inset-right, 0px)) calc(16px + env(safe-area-inset-bottom, 0px)) calc(16px + env(safe-area-inset-left, 0px))", boxSizing: "border-box"
           }}>
             <div style={{
               background: "#ffffff",
               borderRadius: "12px",
               width: "100%",
               maxWidth: "1520px",
-              height: "92vh",
+              height: "min(92vh, 100%)",
               display: "flex",
               flexDirection: "column",
               boxShadow: "0 20px 45px rgba(0,0,0,0.28)",
@@ -3545,7 +3545,7 @@ export default function ReportingTabSurfaceSection({
                   flexDirection: "column",
                   alignItems: "center",
                   justifyContent: "center",
-                  padding: "24px",
+                  padding: "calc(24px + env(safe-area-inset-top, 0px)) calc(24px + env(safe-area-inset-right, 0px)) calc(24px + env(safe-area-inset-bottom, 0px)) calc(24px + env(safe-area-inset-left, 0px))", boxSizing: "border-box",
                   cursor: "zoom-out"
                 }}
               >
@@ -3621,7 +3621,7 @@ export default function ReportingTabSurfaceSection({
             display: "flex",
             alignItems: "center",
             justifyContent: "center",
-            padding: "20px"
+            padding: "calc(20px + env(safe-area-inset-top, 0px)) calc(20px + env(safe-area-inset-right, 0px)) calc(20px + env(safe-area-inset-bottom, 0px)) calc(20px + env(safe-area-inset-left, 0px))", boxSizing: "border-box"
           }}
         >
           <div
@@ -3631,7 +3631,7 @@ export default function ReportingTabSurfaceSection({
               borderRadius: "12px",
               width: "100%",
               maxWidth: "1420px",
-              maxHeight: "92vh",
+              maxHeight: "min(92vh, 100%)",
               display: "flex",
               flexDirection: "column",
               overflow: "hidden",

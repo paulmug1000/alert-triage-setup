@@ -4,7 +4,7 @@ import Spinner from "./Spinner";
 import ContractorCommitmentsPanel from "./outgoings/ContractorCommitmentsPanel";
 import { useAuth } from "../hooks/useAuth";
 import { sanitizeSpreadsheetTerms } from "../utils/helpers";
-import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../hooks/useMobileVisualViewport";
+import { useMobileVisualViewport, scrollFieldIntoViewOnMobile, getSafeAreaOverlayPadding } from "../hooks/useMobileVisualViewport";
 import { useModalEscape } from "../hooks/useModalEscape";
 
 export default function OutgoingsEditVendorModal({
@@ -171,8 +171,9 @@ export default function OutgoingsEditVendorModal({
         display: "flex",
         alignItems: mobileViewport ? "stretch" : "center",
         justifyContent: "center",
-        padding: mobileViewport ? "8px" : "16px",
+        padding: getSafeAreaOverlayPadding(mobileViewport, 8, 16),
         boxSizing: "border-box",
+        overscrollBehavior: "contain",
       }}
     >
       <div

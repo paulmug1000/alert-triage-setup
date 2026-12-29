@@ -2845,6 +2845,8 @@ export function JobAssignmentWorkspace({
             display: "flex",
             alignItems: "flex-end",
             justifyContent: "center",
+            paddingTop: "max(24px, calc(env(safe-area-inset-top, 0px) + 12px))",
+            boxSizing: "border-box",
             fontFamily: "var(--font-pulse-sans)",
           }}
         >
@@ -2852,6 +2854,8 @@ export function JobAssignmentWorkspace({
             onClick={(e) => e.stopPropagation()}
             style={{
               width: "100%",
+              maxHeight: "100%",
+              overflowY: "auto",
               background: "#ffffff",
               borderRadius: "14px 14px 0 0",
               padding: "14px 16px calc(16px + env(safe-area-inset-bottom, 0px))",
@@ -3018,7 +3022,7 @@ export default function OptionAJobAssignModal({
         <div
           style={{
             padding: isShortMobile
-              ? "6px 14px"
+              ? "calc(6px + env(safe-area-inset-top, 0px)) max(14px, env(safe-area-inset-right, 0px)) 6px max(14px, env(safe-area-inset-left, 0px))"
               : isMobile
                 ? "calc(12px + env(safe-area-inset-top, 0px)) 16px 10px"
                 : "14px 20px",

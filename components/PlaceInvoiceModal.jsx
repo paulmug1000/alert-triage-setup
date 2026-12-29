@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useMemo, useRef } from "react";
 import { createPortal } from "react-dom";
 import Spinner from "./Spinner";
-import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../hooks/useMobileVisualViewport";
+import { useMobileVisualViewport, scrollFieldIntoViewOnMobile, getSafeAreaOverlayPadding } from "../hooks/useMobileVisualViewport";
 import { useModalEscape } from "../hooks/useModalEscape";
 import InvoiceCostMonthControl from "./InvoiceCostMonthControl";
 import { extractSplitMonths } from "../services/splitHelper";
@@ -1086,8 +1086,9 @@ export default function PlaceInvoiceModal({
         alignItems: mobileViewport ? "stretch" : "center",
         justifyContent: "center",
         zIndex,
-        padding: mobileViewport ? "6px" : "16px",
+        padding: getSafeAreaOverlayPadding(mobileViewport, 6, 16),
         boxSizing: "border-box",
+        overscrollBehavior: "contain",
       }}
     >
       <div
@@ -1104,9 +1105,6 @@ export default function PlaceInvoiceModal({
       />
       <style>{`
         @media (max-width: 768px) {
-          .pma-place-modal-backdrop {
-            padding: 6px !important;
-          }
           .pma-place-modal-card {
             width: 100% !important;
             height: 100% !important;

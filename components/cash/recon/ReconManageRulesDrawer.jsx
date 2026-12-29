@@ -243,7 +243,7 @@ export default function ReconManageRulesDrawer({
 
   return (
     <div style={{ position: "fixed", inset: 0, background: "rgba(15, 23, 42, 0.38)", display: "flex", justifyContent: "flex-end", zIndex: 1035 }}>
-      <div style={{ width: "100%", maxWidth: "560px", height: "100%", overflowY: "auto", background: "#ffffff", boxShadow: "-10px 0 30px rgba(15, 23, 42, 0.16)", padding: "20px 22px", display: "flex", flexDirection: "column", gap: "14px" }}>
+      <div style={{ width: "100%", maxWidth: "560px", height: "100%", overflowY: "auto", background: "#ffffff", boxShadow: "-10px 0 30px rgba(15, 23, 42, 0.16)", padding: "calc(20px + env(safe-area-inset-top, 0px)) max(22px, env(safe-area-inset-right, 0px)) calc(20px + env(safe-area-inset-bottom, 0px)) 22px", boxSizing: "border-box", display: "flex", flexDirection: "column", gap: "14px" }}>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
           <div>
             <h3 style={{ margin: 0, fontSize: "16px", fontWeight: "700", color: "#0f172a" }}>

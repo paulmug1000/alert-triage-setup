@@ -11,7 +11,7 @@ import InvoicesNewJobModal from "../InvoicesNewJobModal";
 import PulseNoteTrigger from "./PulseNoteTrigger";
 import PaymentTranchesSection from "./PaymentTranchesSection";
 import { usePulseNotes } from "../../contexts/PulseNotesContext";
-import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../../hooks/useMobileVisualViewport";
+import { useMobileVisualViewport, scrollFieldIntoViewOnMobile, getSafeAreaOverlayPadding } from "../../hooks/useMobileVisualViewport";
 import { formatMoney as formatDeepMoney, parseMoney } from "../../services/deepDiveHelper";
 import {
   getStatusPill,
@@ -1221,8 +1221,9 @@ export default function PortalInvoiceDetailModal({
         display: "flex",
         alignItems: mobileViewport ? "stretch" : "center",
         justifyContent: "center",
-        padding: mobileViewport ? "8px" : "16px",
+        padding: getSafeAreaOverlayPadding(mobileViewport, 8, 16),
         boxSizing: "border-box",
+        overscrollBehavior: "contain",
       }}
       onClick={(e) => {
         if (e.target === e.currentTarget && !actionBusy && !showNewJobModal) {
@@ -1236,7 +1237,7 @@ export default function PortalInvoiceDetailModal({
           borderRadius: "12px",
           width: mobileViewport ? "100%" : "min(96vw, 860px)",
           maxWidth: mobileViewport ? "100%" : "860px",
-          maxHeight: mobileViewport ? "100%" : "min(95dvh, calc(100vh - 20px))",
+          maxHeight: mobileViewport ? "100%" : "min(95dvh, 100%)",
           display: "flex",
           flexDirection: "column",
           overflow: "hidden",
@@ -1418,9 +1419,12 @@ export default function PortalInvoiceDetailModal({
           ref={modalBodyRef}
           onFocusCapture={(e) => scrollFieldIntoViewOnMobile(e.target, modalBodyRef.current || e.currentTarget)}
           style={{
-            flex: "0 1 auto",
+            flex: mobileViewport ? "1 1 auto" : "0 1 auto",
             minHeight: 0,
             overflowY: "auto",
+            overflowX: "hidden",
+            WebkitOverflowScrolling: "touch",
+            overscrollBehavior: "contain",
             padding: mobileViewport ? "12px 16px" : "10px 18px",
             display: "flex",
             flexDirection: "column",

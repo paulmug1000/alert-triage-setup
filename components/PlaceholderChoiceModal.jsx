@@ -2,7 +2,7 @@ import React from "react";
 import { createPortal } from "react-dom";
 import { formatCurrency } from "../utils/helpers";
 import { MODAL_ESCAPE_PRIORITY, useModalEscape } from "../hooks/useModalEscape";
-import { useMobileVisualViewport } from "../hooks/useMobileVisualViewport";
+import { useMobileVisualViewport, getSafeAreaOverlayPadding } from "../hooks/useMobileVisualViewport";
 
 export default function PlaceholderChoiceModal({
   isOpen,
@@ -54,7 +54,7 @@ export default function PlaceholderChoiceModal({
         display: "flex",
         alignItems: mobileViewport ? "flex-end" : "center",
         justifyContent: "center",
-        padding: mobileViewport ? "8px" : "16px",
+        padding: getSafeAreaOverlayPadding(mobileViewport, 8, 16),
         overflowY: "auto",
         boxSizing: "border-box",
       }}
@@ -67,7 +67,7 @@ export default function PlaceholderChoiceModal({
           background: "#ffffff",
           borderRadius: mobileViewport ? "14px" : "12px",
           width: mobileViewport ? "100%" : "min(94vw, 480px)",
-          maxHeight: mobileViewport ? "94%" : "calc(100dvh - 32px)",
+          maxHeight: mobileViewport ? "100%" : "min(calc(100dvh - 32px), 100%)",
           overflowY: "auto",
           margin: mobileViewport ? 0 : "auto 0",
           boxShadow: "0 20px 40px rgba(0,0,0,0.2)",

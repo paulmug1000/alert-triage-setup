@@ -30,6 +30,8 @@ export function PortalMobileDrawer({
         display: "flex",
         flexDirection: "column",
         justifyContent: "flex-end",
+        paddingTop: "max(24px, calc(env(safe-area-inset-top, 0px) + 12px))",
+        boxSizing: "border-box",
       }}
     >
       <div
@@ -51,7 +53,7 @@ export function PortalMobileDrawer({
           zIndex: 1,
           background: "#ffffff",
           borderRadius: "16px 16px 0 0",
-          maxHeight: "82vh",
+          maxHeight: "min(82vh, 100%)",
           width: "100%",
           display: "flex",
           flexDirection: "column",

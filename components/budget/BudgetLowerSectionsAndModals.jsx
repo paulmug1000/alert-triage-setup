@@ -12,7 +12,7 @@ import BudgetPlannedBonusesModal from "./BudgetPlannedBonusesModal";
 import TemporaryAdjustmentsModal from "../salaries/TemporaryAdjustmentsModal";
 import ImportBudgetSpreadsheetModal from "./ImportBudgetSpreadsheetModal";
 import { PortalMobileDrawer } from "../portal/PortalMobileDrawer";
-import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../../hooks/useMobileVisualViewport";
+import { useMobileVisualViewport, scrollFieldIntoViewOnMobile, getSafeAreaOverlayPadding } from "../../hooks/useMobileVisualViewport";
 import { scrollGridCellIntoView } from "../../utils/spreadsheetNav";
 import { parseFiniteTargetNumber } from "../../utils/clientTargetsHelper";
 import { computeBudgetExpenseBulkCopyPlan, PullCurrentExpensesModal, PullPrevFyActualsModal } from "./BudgetExpensesModals";
@@ -2611,7 +2611,8 @@ export function BudgetModalsAndMenus({ ctx }) {
             alignItems: mobileViewport ? "stretch" : "center",
             justifyContent: "center",
             zIndex: 9999,
-            padding: mobileViewport ? "6px" : "16px",
+            padding: getSafeAreaOverlayPadding(mobileViewport, 6, 16),
+            boxSizing: "border-box",
           }}
           onClick={() =>
             !savingSpread &&
@@ -2633,7 +2634,7 @@ export function BudgetModalsAndMenus({ ctx }) {
               boxShadow: "0 20px 25px -5px rgba(0, 0, 0, 0.2)",
               width: "100%",
               maxWidth: spreadModal.spreadType === "stepped" ? "560px" : "480px",
-              maxHeight: mobileViewport ? "100%" : "90vh",
+              maxHeight: mobileViewport ? "100%" : "min(90vh, 100%)",
               display: "flex",
               flexDirection: "column",
               overflow: "hidden",
@@ -3453,7 +3454,8 @@ export function BudgetModalsAndMenus({ ctx }) {
                 alignItems: mobileViewport ? "stretch" : "center",
                 justifyContent: "center",
                 zIndex: 9999,
-                padding: mobileViewport ? "6px" : "16px",
+                padding: getSafeAreaOverlayPadding(mobileViewport, 6, 16),
+                boxSizing: "border-box",
               }}
             >
               <div
@@ -3464,7 +3466,7 @@ export function BudgetModalsAndMenus({ ctx }) {
                   boxShadow: "0 20px 35px rgba(0, 0, 0, 0.22)",
                   width: "100%",
                   maxWidth: "480px",
-                  maxHeight: mobileViewport ? "100%" : "90vh",
+                  maxHeight: mobileViewport ? "100%" : "min(90vh, 100%)",
                   display: "flex",
                   flexDirection: "column",
                   overflow: "hidden",
@@ -3578,7 +3580,8 @@ export function BudgetModalsAndMenus({ ctx }) {
                 alignItems: mobileViewport ? "stretch" : "center",
                 justifyContent: "center",
                 zIndex: 9999,
-                padding: mobileViewport ? "6px" : "16px",
+                padding: getSafeAreaOverlayPadding(mobileViewport, 6, 16),
+                boxSizing: "border-box",
               }}
             >
               <div
@@ -3589,7 +3592,7 @@ export function BudgetModalsAndMenus({ ctx }) {
                   boxShadow: "0 20px 35px rgba(0, 0, 0, 0.22)",
                   width: "100%",
                   maxWidth: "420px",
-                  maxHeight: mobileViewport ? "100%" : "90vh",
+                  maxHeight: mobileViewport ? "100%" : "min(90vh, 100%)",
                   display: "flex",
                   flexDirection: "column",
                   overflow: "hidden",
@@ -3751,7 +3754,8 @@ export function BudgetModalsAndMenus({ ctx }) {
             alignItems: mobileViewport ? "stretch" : "center",
             justifyContent: "center",
             zIndex: 9999,
-            padding: mobileViewport ? "6px" : "16px",
+            padding: getSafeAreaOverlayPadding(mobileViewport, 6, 16),
+            boxSizing: "border-box",
           }}
         >
           <div
@@ -3762,7 +3766,7 @@ export function BudgetModalsAndMenus({ ctx }) {
               boxShadow: "0 20px 35px rgba(0, 0, 0, 0.22)",
               width: "100%",
               maxWidth: "440px",
-              maxHeight: mobileViewport ? "100%" : "90vh",
+              maxHeight: mobileViewport ? "100%" : "min(90vh, 100%)",
               display: "flex",
               flexDirection: "column",
               overflow: "hidden",

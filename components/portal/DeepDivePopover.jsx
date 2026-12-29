@@ -269,6 +269,8 @@ export default function DeepDivePopover({
               display: flex !important;
               align-items: flex-end !important;
               justify-content: center !important;
+              padding-top: max(24px, calc(env(safe-area-inset-top, 0px) + 12px)) !important;
+              box-sizing: border-box !important;
             }
             .deep-dive-box {
               position: relative !important;
@@ -278,7 +280,7 @@ export default function DeepDivePopover({
               right: auto !important;
               width: 100% !important;
               max-width: 520px !important;
-              max-height: 85vh !important;
+              max-height: min(85vh, 100%) !important;
               border-radius: 16px 16px 0 0 !important;
               border-bottom: none !important;
               box-shadow: 0 -8px 25px rgba(0, 0, 0, 0.2) !important;

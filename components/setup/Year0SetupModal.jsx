@@ -1,4 +1,4 @@
-import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../../hooks/useMobileVisualViewport";
+import { useMobileVisualViewport, scrollFieldIntoViewOnMobile, getSafeAreaOverlayPadding } from "../../hooks/useMobileVisualViewport";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import Spinner from "../Spinner";
 import { useModalEscape } from "../../hooks/useModalEscape";
@@ -386,7 +386,8 @@ export default function Year0SetupModal({
         display: "flex",
         alignItems: "center",
         justifyContent: "center",
-        padding: "12px",
+        padding: getSafeAreaOverlayPadding(mobileViewport, 8, 12),
+        boxSizing: "border-box",
       }}
     >
       <div
@@ -395,7 +396,7 @@ export default function Year0SetupModal({
           borderRadius: "14px",
           width: "96vw",
           maxWidth: "1540px",
-          maxHeight: "94vh",
+          maxHeight: mobileViewport ? "100%" : "min(94vh, 100%)",
           display: "flex",
           flexDirection: "column",
           boxShadow: "0 20px 50px rgba(15, 23, 42, 0.25)",

@@ -1,4 +1,4 @@
-import { useMobileVisualViewport } from "../hooks/useMobileVisualViewport";
+import { useMobileVisualViewport, getSafeAreaOverlayPadding } from "../hooks/useMobileVisualViewport";
 import React, { useState, useEffect, useMemo, useRef } from "react";
 import Spinner from "./Spinner";
 import { formatMoney as universalFormatMoney, parseMoney } from "../services/deepDiveHelper";
@@ -442,15 +442,16 @@ export default function ActualTaxBillModal({
       aria-label={titleText}
       style={{
         position: "fixed",
+        inset: 0,
         ...(mobileViewport ? { top: `${mobileViewport.offsetTop}px`, height: `${mobileViewport.height}px`, bottom: "auto" } : {}),
         overscrollBehavior: "contain",
-        inset: 0,
         zIndex: 1100,
         backgroundColor: "rgba(15, 23, 42, 0.55)",
         display: "flex",
         alignItems: "center",
         justifyContent: "center",
-        padding: "16px",
+        padding: getSafeAreaOverlayPadding(mobileViewport, 8, 16),
+        boxSizing: "border-box",
       }}
     >
       <div
@@ -458,7 +459,7 @@ export default function ActualTaxBillModal({
           backgroundColor: "#ffffff",
           borderRadius: "12px",
           width: "min(680px, 100%)",
-          maxHeight: "92vh",
+          maxHeight: mobileViewport ? "100%" : "min(92vh, 100%)",
           display: "flex",
           flexDirection: "column",
           boxShadow: "0 25px 50px -12px rgba(0, 0, 0, 0.25)",

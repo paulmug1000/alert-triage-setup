@@ -797,11 +797,11 @@ export default function DemoClientsView({ isAdmin = false }) {
             display: "flex",
             alignItems: "center",
             justifyContent: "center",
-            padding: "20px",
-            zIndex: 1000,
+            padding: "calc(20px + env(safe-area-inset-top, 0px)) calc(20px + env(safe-area-inset-right, 0px)) calc(20px + env(safe-area-inset-bottom, 0px)) calc(20px + env(safe-area-inset-left, 0px))", boxSizing: "border-box",
+            zIndex: 1050,
           }}
         >
-          <div style={{ background: "#ffffff", borderRadius: "12px", maxWidth: "820px", width: "100%", maxHeight: "88vh", overflowY: "auto", padding: "22px 24px", boxShadow: "0 20px 50px rgba(15, 23, 42, 0.25)" }}>
+          <div style={{ background: "#ffffff", borderRadius: "12px", maxWidth: "820px", width: "100%", maxHeight: "min(88vh, 100%)", overflowY: "auto", padding: "22px 24px", boxShadow: "0 20px 50px rgba(15, 23, 42, 0.25)" }}>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "14px" }}>
               <h2 style={{ margin: 0, fontSize: "18px", fontWeight: 700, color: "#0f172a" }}>
                 Dry-run preview: {previewModal.clientName} ({previewModal.mode})

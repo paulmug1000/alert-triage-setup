@@ -1,4 +1,4 @@
-import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../../hooks/useMobileVisualViewport";
+import { useMobileVisualViewport, scrollFieldIntoViewOnMobile, getSafeAreaOverlayPadding } from "../../hooks/useMobileVisualViewport";
 import React, { useState, useEffect, useCallback, useRef } from "react";
 import Spinner from "../Spinner";
 import { formatCurrency } from "../../utils/helpers";
@@ -189,7 +189,8 @@ export default function MatchCrmPipelineModal({
         alignItems: "center",
         justifyContent: "center",
         zIndex: 9999,
-        padding: "16px",
+        padding: getSafeAreaOverlayPadding(mobileViewport, 8, 16),
+        boxSizing: "border-box",
       }}
       onClick={(e) => {
         if (e.target === e.currentTarget && !saving && !pulling) onClose();
@@ -201,7 +202,7 @@ export default function MatchCrmPipelineModal({
           borderRadius: "14px",
           width: "100%",
           maxWidth: "960px",
-          maxHeight: "90vh",
+          maxHeight: mobileViewport ? "100%" : "min(90vh, 100%)",
           display: "flex",
           flexDirection: "column",
           boxShadow: "0 20px 25px -5px rgba(0, 0, 0, 0.1)",

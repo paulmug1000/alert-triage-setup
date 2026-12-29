@@ -3630,7 +3630,7 @@ export default function TriageAnalysisView({
                 display: "flex",
                 alignItems: "center",
                 justifyContent: "center",
-                padding: "20px"
+                padding: "calc(20px + env(safe-area-inset-top, 0px)) calc(20px + env(safe-area-inset-right, 0px)) calc(20px + env(safe-area-inset-bottom, 0px)) calc(20px + env(safe-area-inset-left, 0px))", boxSizing: "border-box"
               }}
               onClick={(e) => {
                 if (e.target === e.currentTarget) setOutgoingsOptionPrompt(null);
@@ -3717,7 +3717,7 @@ export default function TriageAnalysisView({
           return (
             <div style={{
               position: "fixed", inset: 0, background: "rgba(15, 23, 42, 0.55)",
-              zIndex: 10002, display: "flex", alignItems: "center", justifyContent: "center", padding: "16px"
+              zIndex: 10002, display: "flex", alignItems: "center", justifyContent: "center", padding: "calc(16px + env(safe-area-inset-top, 0px)) calc(16px + env(safe-area-inset-right, 0px)) calc(16px + env(safe-area-inset-bottom, 0px)) calc(16px + env(safe-area-inset-left, 0px))", boxSizing: "border-box"
             }}>
               <div style={{
                 background: "#ffffff", borderRadius: "10px", maxWidth: "490px", width: "100%",

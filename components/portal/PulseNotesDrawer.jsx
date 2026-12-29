@@ -995,12 +995,17 @@ export default function PulseNotesDrawer({
       className="pulse-notes-backdrop"
       style={{
         position: "fixed",
-        inset: 0,
+        top: mobileViewport ? `${mobileViewport.offsetTop}px` : 0,
+        left: 0,
+        right: 0,
+        bottom: mobileViewport ? "auto" : 0,
+        height: mobileViewport ? `${mobileViewport.height}px` : undefined,
         background: "rgba(15, 23, 42, 0.38)",
         backdropFilter: "blur(2px)",
         zIndex: 10050,
         display: "flex",
         justifyContent: "flex-end",
+        boxSizing: "border-box",
       }}
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose?.();
@@ -1040,7 +1045,7 @@ export default function PulseNotesDrawer({
         <div
           className="pulse-notes-header"
           style={{
-            padding: "16px 20px",
+            padding: "calc(16px + env(safe-area-inset-top, 0px)) max(20px, env(safe-area-inset-right, 0px)) 16px 20px",
             background: "#ffffff",
             borderBottom: "1px solid #e2e8f0",
             display: "flex",
@@ -1396,12 +1401,14 @@ export default function PulseNotesDrawer({
           .pulse-notes-backdrop {
             align-items: flex-end !important;
             justify-content: center !important;
+            padding-top: max(20px, calc(env(safe-area-inset-top, 0px) + 12px)) !important;
+            box-sizing: border-box !important;
           }
           .pulse-notes-panel {
             width: 100% !important;
             max-width: 100% !important;
-            height: 92dvh !important;
-            max-height: 92dvh !important;
+            height: 92% !important;
+            max-height: 100% !important;
             border-radius: 16px 16px 0 0 !important;
             box-shadow: 0 -10px 30px rgba(15, 23, 42, 0.22) !important;
           }
@@ -1443,9 +1450,12 @@ export default function PulseNotesDrawer({
         }
         @media (max-height: 520px) {
           .pulse-notes-panel {
-            height: 100dvh !important;
-            max-height: 100dvh !important;
+            height: 100% !important;
+            max-height: 100% !important;
             border-radius: 0 !important;
+          }
+          .pulse-notes-header {
+            padding: calc(10px + env(safe-area-inset-top, 0px)) max(16px, env(safe-area-inset-right, 0px)) 10px 16px !important;
           }
           .pulse-notes-drag-handle {
             display: none !important;

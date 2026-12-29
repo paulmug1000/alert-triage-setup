@@ -784,7 +784,7 @@ test("Cat151.11: Restored unified split workspace, curly-brace contractor parser
   } = loadJsxModule(path.join(ROOT, "components/outgoings/ContractorsRoleExtensions.jsx"), {
     "../Spinner": noop,
     "../../hooks/useModalEscape": { useModalEscape: noop, MODAL_ESCAPE_PRIORITY: { CONFIRM: 20 } },
-    "../../hooks/useMobileVisualViewport": { useMobileVisualViewport: () => null },
+    "../../hooks/useMobileVisualViewport": { useMobileVisualViewport: () => null, getSafeAreaOverlayPadding: () => "16px" },
     "../../utils/toastManager": { toast: { loading: noop, success: noop, error: noop } },
   });
 
@@ -1298,7 +1298,7 @@ test("Cat151.16: ANRPR replace-placeholder no-op fix & explicit selection + Conf
     "react-dom": { createPortal: (el) => el },
     "../Spinner": () => null,
     "../../hooks/useModalEscape": { useModalEscape: () => {}, MODAL_ESCAPE_PRIORITY: { CONFIRM: 3 } },
-    "../../hooks/useMobileVisualViewport": { useMobileVisualViewport: () => null },
+    "../../hooks/useMobileVisualViewport": { useMobileVisualViewport: () => null, getSafeAreaOverlayPadding: () => "16px" },
     "../../utils/toastManager": { toast: fakeToast },
   });
 

@@ -282,7 +282,7 @@ export default function EditableSheetEditor({
         display: "flex",
         alignItems: "center",
         justifyContent: "center",
-        padding: "20px",
+        padding: "calc(20px + env(safe-area-inset-top, 0px)) calc(20px + env(safe-area-inset-right, 0px)) calc(20px + env(safe-area-inset-bottom, 0px)) calc(20px + env(safe-area-inset-left, 0px))", boxSizing: "border-box",
         backdropFilter: "blur(2px)",
       }}
     >
@@ -292,7 +292,7 @@ export default function EditableSheetEditor({
           borderRadius: "12px",
           width: "95vw",
           maxWidth: "1400px",
-          height: "90vh",
+          height: "min(90vh, 100%)",
           display: "flex",
           flexDirection: "column",
           boxShadow: "0 25px 50px -12px rgba(0, 0, 0, 0.25)",

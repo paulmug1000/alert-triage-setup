@@ -192,11 +192,16 @@ export default function PulseCompareDrawer({
       onClick={onClose}
       style={{
         position: "fixed",
-        inset: 0,
+        top: mobileVp ? `${mobileVp.offsetTop}px` : 0,
+        left: 0,
+        right: 0,
+        bottom: mobileVp ? "auto" : 0,
+        height: mobileVp ? `${mobileVp.height}px` : undefined,
         background: "rgba(15, 23, 42, 0.38)",
         zIndex: 10020,
         display: "flex",
         justifyContent: "flex-end",
+        boxSizing: "border-box",
         fontFamily: "var(--font-pulse-sans)",
       }}
     >
@@ -220,8 +225,9 @@ export default function PulseCompareDrawer({
       >
         {/* Header */}
         <div
+          className="pulse-compare-header"
           style={{
-            padding: "14px 18px",
+            padding: "calc(14px + env(safe-area-inset-top, 0px)) max(18px, env(safe-area-inset-right, 0px)) 14px 18px",
             borderBottom: "1px solid #e2e8f0",
             display: "flex",
             alignItems: "center",
@@ -1650,11 +1656,17 @@ export default function PulseCompareDrawer({
           .pulse-compare-backdrop {
             align-items: flex-end !important;
             justify-content: center !important;
+            padding-top: max(20px, calc(env(safe-area-inset-top, 0px) + 12px)) !important;
+            box-sizing: border-box !important;
           }
           .pulse-compare-panel {
             width: 100% !important;
-            height: 88vh !important;
+            height: 88% !important;
+            max-height: 100% !important;
             border-radius: 16px 16px 0 0 !important;
+          }
+          .pulse-compare-header {
+            padding: 14px 18px !important;
           }
         }
         @media (max-width: 640px) {

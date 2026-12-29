@@ -3,7 +3,7 @@ import Spinner from "../Spinner";
 import DateInput from "../DateInput";
 import { sanitizeSpreadsheetTerms } from "../../utils/helpers";
 import { useModalEscape } from "../../hooks/useModalEscape";
-import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../../hooks/useMobileVisualViewport";
+import { useMobileVisualViewport, scrollFieldIntoViewOnMobile, getSafeAreaOverlayPadding } from "../../hooks/useMobileVisualViewport";
 import {
   computeBudgetSectionCopyPlan,
   computeEmployerMonthlyCost,
@@ -302,7 +302,8 @@ export function PullEmployeesModal({
         alignItems: mobileViewport ? "stretch" : "center",
         justifyContent: "center",
         zIndex: 9999,
-        padding: mobileViewport ? "6px" : "16px",
+        padding: getSafeAreaOverlayPadding(mobileViewport, 6, 16),
+        boxSizing: "border-box",
       }}
     >
       <div
@@ -313,7 +314,7 @@ export function PullEmployeesModal({
           boxShadow: "0 20px 35px rgba(0, 0, 0, 0.22)",
           width: "100%",
           maxWidth: "820px",
-          maxHeight: mobileViewport ? "100%" : "90vh",
+          maxHeight: mobileViewport ? "100%" : "min(90vh, 100%)",
           display: "flex",
           flexDirection: "column",
           overflow: "hidden",
@@ -1482,7 +1483,8 @@ export function SalaryIncreasesModal({
         alignItems: mobileViewport ? "stretch" : "center",
         justifyContent: "center",
         zIndex: 9999,
-        padding: mobileViewport ? "6px" : "16px",
+        padding: getSafeAreaOverlayPadding(mobileViewport, 6, 16),
+        boxSizing: "border-box",
       }}
     >
       <div
@@ -1493,7 +1495,7 @@ export function SalaryIncreasesModal({
           boxShadow: "0 20px 35px rgba(0, 0, 0, 0.22)",
           width: "100%",
           maxWidth: "740px",
-          maxHeight: mobileViewport ? "100%" : "90vh",
+          maxHeight: mobileViewport ? "100%" : "min(90vh, 100%)",
           display: "flex",
           flexDirection: "column",
           overflow: "hidden",
@@ -2489,7 +2491,8 @@ export function CopyBudgetSectionModal({
         alignItems: mobileViewport ? "stretch" : "center",
         justifyContent: "center",
         zIndex: 9999,
-        padding: mobileViewport ? "6px" : "16px",
+        padding: getSafeAreaOverlayPadding(mobileViewport, 6, 16),
+        boxSizing: "border-box",
       }}
     >
       <div
@@ -2500,7 +2503,7 @@ export function CopyBudgetSectionModal({
           boxShadow: "0 20px 35px rgba(0, 0, 0, 0.22)",
           width: "100%",
           maxWidth: "780px",
-          maxHeight: mobileViewport ? "100%" : "90vh",
+          maxHeight: mobileViewport ? "100%" : "min(90vh, 100%)",
           display: "flex",
           flexDirection: "column",
           overflow: "hidden",

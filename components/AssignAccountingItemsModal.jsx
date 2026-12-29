@@ -10,7 +10,7 @@ import {
   evaluateRetainerDirectCostPlacementPrompt,
 } from "../utils/retainerPlacementPromptHelpers";
 import { useOptionalAppGlobals } from "../hooks/useAppGlobals";
-import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../hooks/useMobileVisualViewport";
+import { useMobileVisualViewport, scrollFieldIntoViewOnMobile, getSafeAreaOverlayPadding } from "../hooks/useMobileVisualViewport";
 import { useModalEscape } from "../hooks/useModalEscape";
 
 const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
@@ -1130,8 +1130,9 @@ export default function AssignAccountingItemsModal({
         display: "flex",
         alignItems: mobileViewport ? "stretch" : "center",
         justifyContent: "center",
-        padding: mobileViewport ? "8px" : "16px",
+        padding: getSafeAreaOverlayPadding(mobileViewport, 8, 16),
         boxSizing: "border-box",
+        overscrollBehavior: "contain",
       }}
     >
       <div

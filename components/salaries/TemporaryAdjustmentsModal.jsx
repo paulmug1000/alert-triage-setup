@@ -1,4 +1,4 @@
-import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../../hooks/useMobileVisualViewport";
+import { useMobileVisualViewport, scrollFieldIntoViewOnMobile, getSafeAreaOverlayPadding } from "../../hooks/useMobileVisualViewport";
 import React, { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import Spinner from "../Spinner";
 import DateInput from "../DateInput";
@@ -679,7 +679,8 @@ export default function TemporaryAdjustmentsModal({
         alignItems: "center",
         justifyContent: "center",
         zIndex: 9999,
-        padding: "16px",
+        padding: getSafeAreaOverlayPadding(mobileViewport, 8, 16),
+        boxSizing: "border-box",
       }}
     >
       <div
@@ -689,7 +690,7 @@ export default function TemporaryAdjustmentsModal({
           borderRadius: "12px",
           boxShadow: "0 24px 48px rgba(15, 23, 42, 0.25)",
           width: "min(96vw, 980px)",
-          maxHeight: "90vh",
+          maxHeight: mobileViewport ? "100%" : "min(90vh, 100%)",
           display: "flex",
           flexDirection: "column",
           overflow: "hidden",

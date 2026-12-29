@@ -2,7 +2,7 @@ import React, { useState, useRef } from "react";
 import { createPortal } from "react-dom";
 import Spinner from "../Spinner";
 import DateInput from "../DateInput";
-import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../../hooks/useMobileVisualViewport";
+import { useMobileVisualViewport, scrollFieldIntoViewOnMobile, getSafeAreaOverlayPadding } from "../../hooks/useMobileVisualViewport";
 import { useModalEscape } from "../../hooks/useModalEscape";
 import { parseMoney } from "../../services/deepDiveHelper";
 import {
@@ -474,8 +474,9 @@ export default function ContractorExpenseModal({
         alignItems: mobileViewport ? "stretch" : "center",
         justifyContent: "center",
         zIndex: 9999,
-        padding: mobileViewport ? "8px" : "1rem",
+        padding: getSafeAreaOverlayPadding(mobileViewport, 8, "1rem"),
         boxSizing: "border-box",
+        overscrollBehavior: "contain",
       }}
     >
       <div

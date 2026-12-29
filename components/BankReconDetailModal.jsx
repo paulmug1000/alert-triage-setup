@@ -216,7 +216,7 @@ export default function BankReconDetailModal({
         display: "flex",
         alignItems: "center",
         justifyContent: "center",
-        padding: "16px",
+        padding: "calc(16px + env(safe-area-inset-top, 0px)) calc(16px + env(safe-area-inset-right, 0px)) calc(16px + env(safe-area-inset-bottom, 0px)) calc(16px + env(safe-area-inset-left, 0px))", boxSizing: "border-box",
       }}
     >
       <div
@@ -226,7 +226,7 @@ export default function BankReconDetailModal({
           borderRadius: "12px",
           width: "100%",
           maxWidth: "880px",
-          maxHeight: "90vh",
+          maxHeight: "min(90vh, 100%)",
           display: "flex",
           flexDirection: "column",
           boxShadow: "0 24px 48px rgba(15, 23, 42, 0.25)",

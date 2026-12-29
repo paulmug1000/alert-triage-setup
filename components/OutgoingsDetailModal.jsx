@@ -8,7 +8,7 @@ import BillLineSplitterPanel from "./portal/directCosts/BillLineSplitterPanel";
 import { ExpenseDetailsContent } from "./ExpenseDetailsModal";
 import { JobDateInput, toSheetDateFormat } from "./jobsViewHelpers";
 import { useAppGlobals } from "../hooks/useAppGlobals";
-import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../hooks/useMobileVisualViewport";
+import { useMobileVisualViewport, scrollFieldIntoViewOnMobile, getSafeAreaOverlayPadding } from "../hooks/useMobileVisualViewport";
 import { useModalEscape } from "../hooks/useModalEscape";
 import {
   stripRowInfo,
@@ -1515,8 +1515,9 @@ export default function OutgoingsDetailModal({
         display: "flex",
         alignItems: mobileViewport ? "stretch" : "center",
         justifyContent: "center",
-        padding: mobileViewport ? "6px" : "20px",
-        boxSizing: "border-box"
+        padding: getSafeAreaOverlayPadding(mobileViewport, 6, 20),
+        boxSizing: "border-box",
+        overscrollBehavior: "contain",
       }}
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose(false);
@@ -1529,7 +1530,7 @@ export default function OutgoingsDetailModal({
           borderRadius: "12px",
           width: mobileViewport ? "100%" : "min(95vw, 760px)",
           height: mobileViewport ? "100%" : undefined,
-          maxHeight: mobileViewport ? "100%" : "92dvh",
+          maxHeight: mobileViewport ? "100%" : "min(92dvh, 100%)",
           display: "flex",
           flexDirection: "column",
           boxShadow: "0 25px 50px -12px rgba(0,0,0,0.35)",

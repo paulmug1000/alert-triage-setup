@@ -1,4 +1,4 @@
-import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../../hooks/useMobileVisualViewport";
+import { useMobileVisualViewport, scrollFieldIntoViewOnMobile, getSafeAreaOverlayPadding } from "../../hooks/useMobileVisualViewport";
 import React, { useState, useEffect, useCallback, useRef } from "react";
 import { useModalEscape } from "../../hooks/useModalEscape";
 
@@ -524,7 +524,8 @@ export default function GoogleSheetLinkModal({
         alignItems: "center",
         justifyContent: "center",
         zIndex: 9999,
-        padding: "16px",
+        padding: getSafeAreaOverlayPadding(mobileViewport, 8, 16),
+        boxSizing: "border-box",
         overflowY: "auto",
         fontFamily: "var(--font-pulse-sans)"
       }}

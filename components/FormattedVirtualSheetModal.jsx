@@ -1188,7 +1188,7 @@ export default function FormattedVirtualSheetModal({
         display: "flex",
         alignItems: "center",
         justifyContent: "center",
-        padding: "12px",
+        padding: "calc(12px + env(safe-area-inset-top, 0px)) calc(12px + env(safe-area-inset-right, 0px)) calc(12px + env(safe-area-inset-bottom, 0px)) calc(12px + env(safe-area-inset-left, 0px))",
         boxSizing: "border-box",
       }}
     >
@@ -1196,7 +1196,7 @@ export default function FormattedVirtualSheetModal({
         onClick={(e) => e.stopPropagation()}
         style={{
           width: "98vw",
-          height: "94vh",
+          height: "min(94vh, 100%)",
           background: "#ffffff",
           borderRadius: "12px",
           border: "1px solid #cbd5e1",

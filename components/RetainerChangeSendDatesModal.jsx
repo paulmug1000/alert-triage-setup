@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import Spinner from "./Spinner";
 import { useOptionalAppGlobals } from "../hooks/useAppGlobals";
-import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../hooks/useMobileVisualViewport";
+import { useMobileVisualViewport, scrollFieldIntoViewOnMobile, getSafeAreaOverlayPadding } from "../hooks/useMobileVisualViewport";
 import { useModalEscape } from "../hooks/useModalEscape";
 import { sanitizeSpreadsheetTerms } from "../utils/helpers";
 
@@ -149,8 +149,9 @@ export default function RetainerChangeSendDatesModal({
         display: "flex",
         alignItems: mobileViewport ? "stretch" : "center",
         justifyContent: "center",
-        padding: mobileViewport ? "8px" : "16px",
-        boxSizing: "border-box"
+        padding: getSafeAreaOverlayPadding(mobileViewport, 8, 16),
+        boxSizing: "border-box",
+        overscrollBehavior: "contain",
       }}
       onClick={e => { if (e.target === e.currentTarget && !saving) onClose(); }}
     >
@@ -161,7 +162,7 @@ export default function RetainerChangeSendDatesModal({
           borderRadius: "12px",
           width: mobileViewport ? "100%" : "min(92vw, 460px)",
           maxWidth: mobileViewport ? "100%" : "460px",
-          maxHeight: mobileViewport ? "100%" : "min(88dvh, calc(100vh - 32px))",
+          maxHeight: mobileViewport ? "100%" : "min(88dvh, 100%)",
           display: "flex",
           flexDirection: "column",
           overflow: "hidden",

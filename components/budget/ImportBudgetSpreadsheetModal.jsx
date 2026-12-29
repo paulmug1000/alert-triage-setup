@@ -7,7 +7,7 @@ import {
 } from "../../utils/budgetSpreadsheetImport";
 import { sanitizeSpreadsheetTerms } from "../../utils/helpers";
 import { useModalEscape } from "../../hooks/useModalEscape";
-import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../../hooks/useMobileVisualViewport";
+import { useMobileVisualViewport, scrollFieldIntoViewOnMobile, getSafeAreaOverlayPadding } from "../../hooks/useMobileVisualViewport";
 
 const MAX_UPLOAD_BYTES = 15 * 1024 * 1024; // 15 MB
 
@@ -301,7 +301,8 @@ export default function ImportBudgetSpreadsheetModal({
         alignItems: mobileViewport ? "stretch" : "center",
         justifyContent: "center",
         zIndex: 9999,
-        padding: mobileViewport ? "6px" : "16px",
+        padding: getSafeAreaOverlayPadding(mobileViewport, 6, 16),
+        boxSizing: "border-box",
       }}
     >
       <div
@@ -312,7 +313,7 @@ export default function ImportBudgetSpreadsheetModal({
           boxShadow: "0 20px 40px rgba(0, 0, 0, 0.22)",
           width: items.length > 0 && !mobileViewport ? "96vw" : "100%",
           maxWidth: items.length > 0 ? "1440px" : "860px",
-          maxHeight: mobileViewport ? "100%" : "90vh",
+          maxHeight: mobileViewport ? "100%" : "min(90vh, 100%)",
           display: "flex",
           flexDirection: "column",
           overflow: "hidden",

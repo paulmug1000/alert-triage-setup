@@ -2,7 +2,7 @@ import React, { useState, useEffect } from "react";
 import { createPortal } from "react-dom";
 import Spinner from "../Spinner";
 import { useModalEscape, MODAL_ESCAPE_PRIORITY } from "../../hooks/useModalEscape";
-import { useMobileVisualViewport } from "../../hooks/useMobileVisualViewport";
+import { useMobileVisualViewport, getSafeAreaOverlayPadding } from "../../hooks/useMobileVisualViewport";
 import { isPlaceholderExpense, sanitizeSpreadsheetTerms, toSheetDateFormat } from "../../utils/helpers";
 import { toast } from "../../utils/toastManager";
 
@@ -386,7 +386,7 @@ export function VendorMismatchConfirmModal({ prompt, saving = false, onCancel, o
         display: "flex",
         alignItems: mobileViewport ? "flex-end" : "center",
         justifyContent: "center",
-        padding: mobileViewport ? "8px" : "16px",
+        padding: getSafeAreaOverlayPadding(mobileViewport, 8, 16),
         fontFamily: "var(--font-pulse-sans)",
         boxSizing: "border-box",
       }}
@@ -396,9 +396,9 @@ export function VendorMismatchConfirmModal({ prompt, saving = false, onCancel, o
         style={{
           background: "#ffffff",
           borderRadius: mobileViewport ? "14px" : "10px",
-          padding: mobileViewport ? "16px 16px calc(16px + env(safe-area-inset-bottom, 0px))" : "20px 22px",
+          padding: mobileViewport ? "16px" : "20px 22px",
           width: mobileViewport ? "100%" : "min(94vw, 440px)",
-          maxHeight: mobileViewport ? "92%" : "88vh",
+          maxHeight: mobileViewport ? "100%" : "min(88vh, 100%)",
           overflowY: "auto",
           boxShadow: "0 20px 45px rgba(0,0,0,0.24)",
           border: "1px solid #cbd5e1",
@@ -579,7 +579,7 @@ export function ContractorPlaceholderReplaceModal({
         display: "flex",
         alignItems: mobileViewport ? "flex-end" : "center",
         justifyContent: "center",
-        padding: mobileViewport ? "8px" : "16px",
+        padding: getSafeAreaOverlayPadding(mobileViewport, 8, 16),
         fontFamily: "var(--font-pulse-sans)",
         boxSizing: "border-box",
       }}
@@ -589,9 +589,9 @@ export function ContractorPlaceholderReplaceModal({
         style={{
           background: "#ffffff",
           borderRadius: mobileViewport ? "14px" : "10px",
-          padding: mobileViewport ? "16px 16px calc(16px + env(safe-area-inset-bottom, 0px))" : "20px 22px",
+          padding: mobileViewport ? "16px" : "20px 22px",
           width: mobileViewport ? "100%" : "min(94vw, 490px)",
-          maxHeight: mobileViewport ? "92%" : "88vh",
+          maxHeight: mobileViewport ? "100%" : "min(88vh, 100%)",
           overflowY: "auto",
           boxShadow: "0 20px 45px rgba(0,0,0,0.24)",
           border: "1px solid #cbd5e1",

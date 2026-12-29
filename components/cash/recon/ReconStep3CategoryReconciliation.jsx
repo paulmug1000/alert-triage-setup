@@ -133,8 +133,8 @@ function OverheadScheduleModal({
   };
 
   return (
-    <div style={{ position: "fixed", inset: 0, background: "rgba(15, 23, 42, 0.45)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 1030, padding: "16px" }}>
-      <div style={{ width: "100%", maxWidth: "560px", maxHeight: "90vh", overflowY: "auto", background: "#ffffff", borderRadius: "12px", padding: "20px 22px", boxShadow: "0 20px 30px rgba(15, 23, 42, 0.18)" }}>
+    <div style={{ position: "fixed", inset: 0, background: "rgba(15, 23, 42, 0.45)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 1030, padding: "calc(16px + env(safe-area-inset-top, 0px)) calc(16px + env(safe-area-inset-right, 0px)) calc(16px + env(safe-area-inset-bottom, 0px)) calc(16px + env(safe-area-inset-left, 0px))", boxSizing: "border-box" }}>
+      <div style={{ width: "100%", maxWidth: "560px", maxHeight: "min(90vh, 100%)", overflowY: "auto", background: "#ffffff", borderRadius: "12px", padding: "20px 22px", boxShadow: "0 20px 30px rgba(15, 23, 42, 0.18)" }}>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "12px" }}>
           <h4 style={{ margin: 0, fontSize: "16px", fontWeight: "700", color: "#0f172a" }}>
             Configure overhead payment schedule
@@ -1073,7 +1073,7 @@ export default function ReconStep3CategoryReconciliation({
       />
 
       {splitTransferModal && (
-        <div style={{ position: "fixed", inset: 0, background: "rgba(15, 23, 42, 0.45)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 1030, padding: "16px" }}>
+        <div style={{ position: "fixed", inset: 0, background: "rgba(15, 23, 42, 0.45)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 1030, padding: "calc(16px + env(safe-area-inset-top, 0px)) calc(16px + env(safe-area-inset-right, 0px)) calc(16px + env(safe-area-inset-bottom, 0px)) calc(16px + env(safe-area-inset-left, 0px))", boxSizing: "border-box" }}>
           <div style={{ width: "100%", maxWidth: "480px", background: "#ffffff", borderRadius: "12px", padding: "20px 22px", boxShadow: "0 20px 30px rgba(15, 23, 42, 0.18)" }}>
             <h4 style={{ margin: "0 0 6px", fontSize: "16px", fontWeight: "700", color: "#0f172a" }}>
               Split tax transfer reconciliation

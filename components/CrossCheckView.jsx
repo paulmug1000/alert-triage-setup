@@ -1998,7 +1998,7 @@ export default function CrossCheckView({
             display: "flex",
             alignItems: "center",
             justifyContent: "center",
-            padding: "16px",
+            padding: "calc(16px + env(safe-area-inset-top, 0px)) calc(16px + env(safe-area-inset-right, 0px)) calc(16px + env(safe-area-inset-bottom, 0px)) calc(16px + env(safe-area-inset-left, 0px))", boxSizing: "border-box",
           }}
         >
           <div
@@ -2008,7 +2008,7 @@ export default function CrossCheckView({
               borderRadius: "10px",
               width: "100%",
               maxWidth: "740px",
-              maxHeight: "88vh",
+              maxHeight: "min(88vh, 100%)",
               overflowY: "auto",
               padding: "20px 24px",
               boxShadow: "0 20px 40px rgba(0,0,0,0.25)",

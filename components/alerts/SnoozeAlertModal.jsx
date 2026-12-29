@@ -3,7 +3,7 @@ import Spinner from "../Spinner";
 import DateInput from "../DateInput";
 import ErrorBoundary from "../ErrorBoundary";
 import { useModalEscape } from "../../hooks/useModalEscape";
-import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../../hooks/useMobileVisualViewport";
+import { useMobileVisualViewport, scrollFieldIntoViewOnMobile, getSafeAreaOverlayPadding } from "../../hooks/useMobileVisualViewport";
 import { useTasks } from "../../contexts/TaskContext";
 import { useTriage } from "../../contexts/TriageContext";
 import { useAppGlobals } from "../../hooks/useAppGlobals";
@@ -455,9 +455,9 @@ export default function SnoozeAlertModal({ onSnoozeUpdated }) {
   const quickPresets = getAlertSnoozePresets();
 
   return (
-    <div style={{ ...styles.modalOverlay, ...(mobileViewport ? { top: `${mobileViewport.offsetTop}px`, height: `${mobileViewport.height}px`, bottom: "auto" } : {}), overscrollBehavior: "contain" }} onClick={e => { if (e.target === e.currentTarget && !taskModalSubmitting) closeModal(); }}>
+    <div style={{ ...styles.modalOverlay, ...(mobileViewport ? { top: `${mobileViewport.offsetTop}px`, height: `${mobileViewport.height}px`, bottom: "auto" } : {}), padding: getSafeAreaOverlayPadding(mobileViewport, 8, 16), boxSizing: "border-box", overscrollBehavior: "contain" }} onClick={e => { if (e.target === e.currentTarget && !taskModalSubmitting) closeModal(); }}>
       <ErrorBoundary fallbackTitle="Unable to display dialog" isAdmin={isAdmin} onReset={closeModal}>
-      <div onFocusCapture={(e) => scrollFieldIntoViewOnMobile(e.target, e.currentTarget)} style={{ ...styles.modalCard, maxHeight: mobileViewport ? `${Math.max(240, mobileViewport.height - 24)}px` : "90vh", overflowY: "auto", WebkitOverflowScrolling: "touch" }}>
+      <div onFocusCapture={(e) => scrollFieldIntoViewOnMobile(e.target, e.currentTarget)} style={{ ...styles.modalCard, maxHeight: mobileViewport ? "100%" : "min(90vh, 100%)", overflowY: "auto", WebkitOverflowScrolling: "touch" }}>
         <h3 style={styles.modalTitle}>{isEditingExisting ? "Update snooze" : "Snooze alert"}</h3>
         <p style={styles.modalSubtitle}>
           {isEditingExisting

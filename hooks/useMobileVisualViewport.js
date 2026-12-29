@@ -1,4 +1,28 @@
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useState } from "react";
+
+const useIsomorphicLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect;
+
+export const SAFE_AREA_MODAL_PADDING =
+  "calc(16px + env(safe-area-inset-top, 0px)) calc(16px + env(safe-area-inset-right, 0px)) calc(16px + env(safe-area-inset-bottom, 0px)) calc(16px + env(safe-area-inset-left, 0px))";
+
+/**
+ * Compute modal overlay padding that clears iOS/Android safe-area insets
+ * (notch, Dynamic Island, home indicator, landscape edges). Avoids double
+ * bottom padding when the soft keyboard is open.
+ *
+ * @param {{ height: number, width: number, offsetTop: number, isLandscape: boolean, isKeyboardOpen?: boolean } | null | undefined} mobileViewport
+ * @param {number | string} [mobilePad=8]
+ * @param {number | string} [desktopPad=16]
+ * @returns {string}
+ */
+export function getSafeAreaOverlayPadding(mobileViewport, mobilePad = 8, desktopPad = 16) {
+  const pad = mobileViewport ? mobilePad : desktopPad;
+  const padCss = typeof pad === "number" ? `${pad}px` : String(pad);
+  const bottomCss = mobileViewport?.isKeyboardOpen
+    ? padCss
+    : `calc(${padCss} + env(safe-area-inset-bottom, 0px))`;
+  return `calc(${padCss} + env(safe-area-inset-top, 0px)) calc(${padCss} + env(safe-area-inset-right, 0px)) ${bottomCss} calc(${padCss} + env(safe-area-inset-left, 0px))`;
+}
 
 /**
  * Track `window.visualViewport` dimensions on narrow screens and short mobile
@@ -9,18 +33,19 @@ import { useEffect, useState } from "react";
  *
  * @param {boolean} [enabled=true]
  * @param {number} [breakpointPx=768]
- * @returns {{ height: number, width: number, offsetTop: number, isLandscape: boolean } | null}
+ * @returns {{ height: number, width: number, offsetTop: number, isLandscape: boolean, isKeyboardOpen: boolean } | null}
  */
 export function useMobileVisualViewport(enabled = true, breakpointPx = 768) {
   const [viewport, setViewport] = useState(null);
 
-  useEffect(() => {
+  useIsomorphicLayoutEffect(() => {
     if (!enabled || typeof window === "undefined") {
       setViewport(null);
       return undefined;
     }
 
     const vv = window.visualViewport;
+    let orientationTimer = null;
     const syncViewport = () => {
       const isNarrowWidth = window.innerWidth <= breakpointPx;
       const isShortLandscape =
@@ -34,15 +59,17 @@ export function useMobileVisualViewport(enabled = true, breakpointPx = 768) {
       }
       const nextHeight = Math.round(vv ? vv.height : window.innerHeight);
       const nextWidth = Math.round(vv ? vv.width : window.innerWidth);
-      const nextOffsetTop = Math.round(vv ? vv.offsetTop : 0);
+      const nextOffsetTop = Math.max(0, Math.round(vv ? vv.offsetTop : 0));
       const nextIsLandscape = nextWidth > nextHeight && nextHeight <= 540;
+      const nextIsKeyboardOpen = Boolean(vv && window.innerHeight - vv.height > 120);
       setViewport((prev) => {
         if (
           prev &&
           prev.height === nextHeight &&
           prev.width === nextWidth &&
           prev.offsetTop === nextOffsetTop &&
-          prev.isLandscape === nextIsLandscape
+          prev.isLandscape === nextIsLandscape &&
+          prev.isKeyboardOpen === nextIsKeyboardOpen
         ) {
           return prev;
         }
@@ -51,19 +78,33 @@ export function useMobileVisualViewport(enabled = true, breakpointPx = 768) {
           width: nextWidth,
           offsetTop: nextOffsetTop,
           isLandscape: nextIsLandscape,
+          isKeyboardOpen: nextIsKeyboardOpen,
         };
       });
     };
 
+    const handleOrientationChange = () => {
+      syncViewport();
+      if (orientationTimer !== null) {
+        window.clearTimeout(orientationTimer);
+      }
+      orientationTimer = window.setTimeout(syncViewport, 150);
+    };
+
     syncViewport();
     window.addEventListener("resize", syncViewport);
+    window.addEventListener("orientationchange", handleOrientationChange);
     if (vv) {
       vv.addEventListener("resize", syncViewport);
       vv.addEventListener("scroll", syncViewport);
     }
 
     return () => {
+      if (orientationTimer !== null) {
+        window.clearTimeout(orientationTimer);
+      }
       window.removeEventListener("resize", syncViewport);
+      window.removeEventListener("orientationchange", handleOrientationChange);
       if (vv) {
         vv.removeEventListener("resize", syncViewport);
         vv.removeEventListener("scroll", syncViewport);

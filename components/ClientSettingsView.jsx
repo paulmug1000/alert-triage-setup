@@ -2922,7 +2922,7 @@ export default function ClientSettingsView({
           display: "flex",
           alignItems: "center",
           justifyContent: "center",
-          padding: "20px"
+          padding: "calc(20px + env(safe-area-inset-top, 0px)) calc(20px + env(safe-area-inset-right, 0px)) calc(20px + env(safe-area-inset-bottom, 0px)) calc(20px + env(safe-area-inset-left, 0px))", boxSizing: "border-box"
         }}>
           <div className="client-settings-modal-card" style={{
             background: "#FFFFFF",
@@ -3455,7 +3455,7 @@ export default function ClientSettingsView({
             display: "flex",
             alignItems: "center",
             justifyContent: "center",
-            padding: "20px"
+            padding: "calc(20px + env(safe-area-inset-top, 0px)) calc(20px + env(safe-area-inset-right, 0px)) calc(20px + env(safe-area-inset-bottom, 0px)) calc(20px + env(safe-area-inset-left, 0px))", boxSizing: "border-box"
           }}
         >
           <div
@@ -3465,7 +3465,7 @@ export default function ClientSettingsView({
               borderRadius: "12px",
               width: "100%",
               maxWidth: "660px",
-              maxHeight: "85vh",
+              maxHeight: "min(85vh, 100%)",
               display: "flex",
               flexDirection: "column",
               boxShadow: "0 20px 25px -5px rgba(0, 0, 0, 0.2), 0 10px 10px -5px rgba(0, 0, 0, 0.04)",
@@ -3936,15 +3936,17 @@ export default function ClientSettingsView({
           display: flex;
           align-items: center;
           justify-content: center;
-          padding: 16px;
+          padding: calc(16px + env(safe-area-inset-top, 0px)) calc(16px + env(safe-area-inset-right, 0px)) calc(16px + env(safe-area-inset-bottom, 0px)) calc(16px + env(safe-area-inset-left, 0px));
+          box-sizing: border-box;
         }
         .client-settings-modal-card {
           background: #FFFFFF;
           border-radius: 12px;
           width: 100%;
           max-width: 480px;
+          max-height: 100%;
           box-shadow: 0 20px 25px -5px rgba(0, 0, 0, 0.2);
-          overflow: hidden;
+          overflow-y: auto;
         }
         .client-settings-modal-actions {
           display: flex;

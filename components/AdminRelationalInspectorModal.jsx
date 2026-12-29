@@ -322,7 +322,7 @@ export default function AdminRelationalInspectorModal({
         display: "flex",
         alignItems: "center",
         justifyContent: "center",
-        padding: "18px",
+        padding: "calc(18px + env(safe-area-inset-top, 0px)) calc(18px + env(safe-area-inset-right, 0px)) calc(18px + env(safe-area-inset-bottom, 0px)) calc(18px + env(safe-area-inset-left, 0px))", boxSizing: "border-box",
       }}
     >
       <div
@@ -330,7 +330,7 @@ export default function AdminRelationalInspectorModal({
           background: "#ffffff",
           borderRadius: "10px",
           width: "min(1320px, 96vw)",
-          height: "min(860px, 92vh)",
+          height: "min(860px, 92vh, 100%)",
           display: "flex",
           flexDirection: "column",
           boxShadow: "0 20px 50px rgba(15, 23, 42, 0.25)",

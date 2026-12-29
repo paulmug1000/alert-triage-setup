@@ -1,4 +1,4 @@
-import { useMobileVisualViewport } from "../hooks/useMobileVisualViewport";
+import { useMobileVisualViewport, getSafeAreaOverlayPadding } from "../hooks/useMobileVisualViewport";
 import React, { useState, useEffect, useRef } from "react";
 import { CrmSyncIcon } from "./CrmSyncBadge";
 import { useModalEscape } from "../hooks/useModalEscape";
@@ -345,15 +345,16 @@ export default function ExternalSheetLinkModal({
     <div
       style={{
         position: "fixed",
+        inset: 0,
         ...(mobileViewport ? { top: `${mobileViewport.offsetTop}px`, height: `${mobileViewport.height}px`, bottom: "auto" } : {}),
         overscrollBehavior: "contain",
-        inset: 0,
         zIndex: 10050,
         backgroundColor: "rgba(15, 23, 42, 0.55)",
         display: "flex",
         alignItems: "center",
         justifyContent: "center",
-        padding: "16px",
+        padding: getSafeAreaOverlayPadding(mobileViewport, 8, 16),
+        boxSizing: "border-box",
       }}
       onClick={(e) => {
         if (e.target === e.currentTarget && !busy) onClose();
@@ -365,6 +366,8 @@ export default function ExternalSheetLinkModal({
           borderRadius: "12px",
           width: "100%",
           maxWidth: "520px",
+          maxHeight: "100%",
+          overflowY: "auto",
           boxShadow: "0 20px 45px rgba(15, 23, 42, 0.25)",
           border: "1px solid #e2e8f0",
           overflow: "hidden",

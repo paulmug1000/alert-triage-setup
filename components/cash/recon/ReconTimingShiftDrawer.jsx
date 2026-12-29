@@ -317,7 +317,7 @@ export default function ReconTimingShiftDrawer({
         flexDirection: "column",
         boxShadow: "-10px 0 30px rgba(15, 23, 42, 0.16)",
       }}>
-        <div style={{ padding: "18px 20px", borderBottom: "1px solid #e2e8f0", display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "10px" }}>
+        <div style={{ padding: "calc(18px + env(safe-area-inset-top, 0px)) max(20px, env(safe-area-inset-right, 0px)) 18px 20px", borderBottom: "1px solid #e2e8f0", display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "10px" }}>
           <div>
             <h3 style={{ margin: "0 0 3px", fontSize: "16px", fontWeight: "700", color: "#0f172a" }}>
               Reconcile {element.title}
@@ -595,7 +595,7 @@ export default function ReconTimingShiftDrawer({
           )}
         </div>
 
-        <div style={{ padding: "14px 20px", borderTop: "1px solid #e2e8f0", display: "flex", justifyContent: "flex-end", gap: "8px" }}>
+        <div style={{ padding: "14px max(20px, env(safe-area-inset-right, 0px)) calc(14px + env(safe-area-inset-bottom, 0px)) 20px", borderTop: "1px solid #e2e8f0", display: "flex", justifyContent: "flex-end", gap: "8px" }}>
           <button
             type="button"
             disabled={saving}

@@ -839,11 +839,11 @@ export function CashflowReconSurfaceSection({ ctx }) {
                 bottom: 0,
                 background: "rgba(15, 23, 42, 0.55)",
                 backdropFilter: "blur(2px)",
-                zIndex: 950,
+                zIndex: 1005,
                 display: "flex",
                 alignItems: "center",
                 justifyContent: "center",
-                padding: "20px"
+                padding: "calc(20px + env(safe-area-inset-top, 0px)) calc(20px + env(safe-area-inset-right, 0px)) calc(20px + env(safe-area-inset-bottom, 0px)) calc(20px + env(safe-area-inset-left, 0px))", boxSizing: "border-box"
               }}
             >
               <div
@@ -853,7 +853,7 @@ export function CashflowReconSurfaceSection({ ctx }) {
                   borderRadius: "12px",
                   width: "96vw",
                   maxWidth: "1320px",
-                  maxHeight: "92vh",
+                  maxHeight: "min(92vh, 100%)",
                   display: "flex",
                   flexDirection: "column",
                   boxShadow: "0 25px 50px -12px rgba(0, 0, 0, 0.25)",
@@ -2670,8 +2670,8 @@ export function CashflowReconSurfaceSection({ ctx }) {
           display: "flex",
           alignItems: "center",
           justifyContent: "center",
-          zIndex: 1000,
-          padding: "16px"
+          zIndex: 1010,
+          padding: "calc(16px + env(safe-area-inset-top, 0px)) calc(16px + env(safe-area-inset-right, 0px)) calc(16px + env(safe-area-inset-bottom, 0px)) calc(16px + env(safe-area-inset-left, 0px))", boxSizing: "border-box"
         }}>
           <div style={{
             background: "#ffffff",
@@ -2849,8 +2849,8 @@ export function CashflowReconSurfaceSection({ ctx }) {
           display: "flex",
           alignItems: "center",
           justifyContent: "center",
-          zIndex: 1000,
-          padding: "16px"
+          zIndex: 1010,
+          padding: "calc(16px + env(safe-area-inset-top, 0px)) calc(16px + env(safe-area-inset-right, 0px)) calc(16px + env(safe-area-inset-bottom, 0px)) calc(16px + env(safe-area-inset-left, 0px))", boxSizing: "border-box"
         }}>
           <div style={{
             background: "#ffffff",
@@ -2987,8 +2987,8 @@ export function CashflowReconSurfaceSection({ ctx }) {
           display: "flex",
           alignItems: "center",
           justifyContent: "center",
-          zIndex: 1000,
-          padding: "16px"
+          zIndex: 1010,
+          padding: "calc(16px + env(safe-area-inset-top, 0px)) calc(16px + env(safe-area-inset-right, 0px)) calc(16px + env(safe-area-inset-bottom, 0px)) calc(16px + env(safe-area-inset-left, 0px))", boxSizing: "border-box"
         }}>
           <div style={{
             background: "#ffffff",
@@ -3101,8 +3101,8 @@ export function CashflowReconSurfaceSection({ ctx }) {
           display: "flex",
           alignItems: "center",
           justifyContent: "center",
-          zIndex: 1000,
-          padding: "16px"
+          zIndex: 1010,
+          padding: "calc(16px + env(safe-area-inset-top, 0px)) calc(16px + env(safe-area-inset-right, 0px)) calc(16px + env(safe-area-inset-bottom, 0px)) calc(16px + env(safe-area-inset-left, 0px))", boxSizing: "border-box"
         }}>
           <div style={{
             background: "#ffffff",
@@ -3262,8 +3262,8 @@ export function CashflowReconSurfaceSection({ ctx }) {
             display: "flex",
             alignItems: "center",
             justifyContent: "center",
-            zIndex: 1005,
-            padding: "16px"
+            zIndex: 1015,
+            padding: "calc(16px + env(safe-area-inset-top, 0px)) calc(16px + env(safe-area-inset-right, 0px)) calc(16px + env(safe-area-inset-bottom, 0px)) calc(16px + env(safe-area-inset-left, 0px))", boxSizing: "border-box"
           }}>
             <div style={{
               background: "#ffffff",
@@ -3271,7 +3271,7 @@ export function CashflowReconSurfaceSection({ ctx }) {
               padding: "20px 24px",
               width: "100%",
               maxWidth: "580px",
-              maxHeight: "90vh",
+              maxHeight: "min(90vh, 100%)",
               overflowY: "auto",
               boxShadow: "0 20px 25px -5px rgba(0, 0, 0, 0.15)"
             }}>
@@ -3821,7 +3821,7 @@ export function CashflowReconSurfaceSection({ ctx }) {
             alignItems: "center",
             justifyContent: "center",
             zIndex: 10000,
-            padding: "16px",
+            padding: "calc(16px + env(safe-area-inset-top, 0px)) calc(16px + env(safe-area-inset-right, 0px)) calc(16px + env(safe-area-inset-bottom, 0px)) calc(16px + env(safe-area-inset-left, 0px))", boxSizing: "border-box",
           }}
         >
           <div
@@ -3956,10 +3956,10 @@ export function CashflowReconSurfaceSection({ ctx }) {
               display: "flex",
               alignItems: "center",
               justifyContent: "center",
-              padding: "16px",
+              padding: "calc(16px + env(safe-area-inset-top, 0px)) calc(16px + env(safe-area-inset-right, 0px)) calc(16px + env(safe-area-inset-bottom, 0px)) calc(16px + env(safe-area-inset-left, 0px))", boxSizing: "border-box",
             }}
           >
-            <div style={{ width: "100%", maxWidth: "660px", maxHeight: "90vh", overflowY: "auto", background: "#ffffff", borderRadius: "12px", boxShadow: "0 20px 45px rgba(15, 23, 42, 0.25)", border: "1px solid #cbd5e1" }}>
+            <div style={{ width: "100%", maxWidth: "660px", maxHeight: "min(90vh, 100%)", overflowY: "auto", background: "#ffffff", borderRadius: "12px", boxShadow: "0 20px 45px rgba(15, 23, 42, 0.25)", border: "1px solid #cbd5e1" }}>
               <div style={{ padding: "14px 18px", borderBottom: "1px solid #e2e8f0", background: "#f8fafc", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
                 <div>
                   <div style={{ fontSize: "15px", fontWeight: 700, color: "#0f172a" }}>Split tax transfer reconciliation — {tLbl}</div>

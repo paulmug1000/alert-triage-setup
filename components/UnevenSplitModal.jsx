@@ -1,4 +1,4 @@
-import { useMobileVisualViewport } from "../hooks/useMobileVisualViewport";
+import { useMobileVisualViewport, getSafeAreaOverlayPadding } from "../hooks/useMobileVisualViewport";
 import React, { useState, useEffect, useMemo, useRef } from "react";
 import SplitMonthCard from "./SplitMonthCard";
 import FormulaOverrideConfirmModal from "./FormulaOverrideConfirmModal";
@@ -288,10 +288,11 @@ export default function UnevenSplitModal({ editSplit, client, tabName, allowEnab
 
   return (
     <div style={{ position: "fixed",
+        inset: 0,
         ...(mobileViewport ? { top: `${mobileViewport.offsetTop}px`, height: `${mobileViewport.height}px`, bottom: "auto" } : {}),
-        overscrollBehavior: "contain", inset: 0, background: "rgba(0,0,0,0.5)", zIndex: 1200, display: "flex", alignItems: "center", justifyContent: "center" }}
+        overscrollBehavior: "contain", background: "rgba(0,0,0,0.5)", zIndex: 1200, display: "flex", alignItems: "center", justifyContent: "center", padding: getSafeAreaOverlayPadding(mobileViewport, 8, 16), boxSizing: "border-box" }}
       onClick={e => { if (e.target === e.currentTarget) onClose(); }}>
-      <div style={{ background: "#fff", borderRadius: "12px", padding: "24px", width: "min(92vw, 600px)", boxShadow: "0 20px 60px rgba(0,0,0,0.3)" }}>
+      <div style={{ background: "#fff", borderRadius: "12px", padding: "24px", width: "min(92vw, 600px)", maxHeight: "100%", overflowY: "auto", boxShadow: "0 20px 60px rgba(0,0,0,0.3)" }}>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "16px" }}>
           <h3 style={{ margin: 0, fontSize: "var(--pma-text-lg, 16px)", fontWeight: "700" }}>Uneven revenue split</h3>
           <button onClick={onClose} style={{ background: "none", border: "none", fontSize: "22px", cursor: "pointer", color: "#999" }}>×</button>

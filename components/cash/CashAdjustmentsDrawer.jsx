@@ -230,7 +230,7 @@ export default function CashAdjustmentsDrawer({
       >
         <div
           style={{
-            padding: "16px 20px",
+            padding: "calc(16px + env(safe-area-inset-top, 0px)) max(20px, env(safe-area-inset-right, 0px)) 16px 20px",
             borderBottom: "1px solid #e2e8f0",
             display: "flex",
             alignItems: "center",

@@ -1,7 +1,7 @@
 import React, { useState, useRef } from "react";
 import { createPortal } from "react-dom";
 import Spinner from "./Spinner";
-import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../hooks/useMobileVisualViewport";
+import { useMobileVisualViewport, scrollFieldIntoViewOnMobile, getSafeAreaOverlayPadding } from "../hooks/useMobileVisualViewport";
 import { useModalEscape } from "../hooks/useModalEscape";
 import { useAuth } from "../hooks/useAuth";
 import { sanitizeSpreadsheetTerms } from "../utils/helpers";
@@ -137,8 +137,9 @@ export default function OutgoingsNewVendorModal({
         display: "flex",
         alignItems: mobileViewport ? "stretch" : "center",
         justifyContent: "center",
-        padding: mobileViewport ? "8px" : "16px",
+        padding: getSafeAreaOverlayPadding(mobileViewport, 8, 16),
         boxSizing: "border-box",
+        overscrollBehavior: "contain",
       }}
       onClick={e => { if (e.target === e.currentTarget) onClose(); }}>
       <div style={{
@@ -146,7 +147,7 @@ export default function OutgoingsNewVendorModal({
         borderRadius: "12px",
         width: mobileViewport ? "100%" : "min(92vw, 440px)",
         maxWidth: mobileViewport ? "100%" : "440px",
-        maxHeight: mobileViewport ? "100%" : "min(85dvh, calc(100vh - 32px))",
+        maxHeight: mobileViewport ? "100%" : "min(85dvh, 100%)",
         display: "flex",
         flexDirection: "column",
         overflow: "hidden",

@@ -3386,7 +3386,7 @@ export default function ScenariosView({
               alignItems: "center",
               justifyContent: "center",
               zIndex: 9999,
-              padding: "16px",
+              padding: "calc(16px + env(safe-area-inset-top, 0px)) calc(16px + env(safe-area-inset-right, 0px)) calc(16px + env(safe-area-inset-bottom, 0px)) calc(16px + env(safe-area-inset-left, 0px))", boxSizing: "border-box",
               fontFamily: "var(--font-pulse-sans)",
             }}
           >

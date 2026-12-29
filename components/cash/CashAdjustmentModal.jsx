@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useMemo, useRef } from "react";
 import Spinner from "../Spinner";
 import { useModalEscape } from "../../hooks/useModalEscape";
-import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../../hooks/useMobileVisualViewport";
+import { useMobileVisualViewport, scrollFieldIntoViewOnMobile, SAFE_AREA_MODAL_PADDING } from "../../hooks/useMobileVisualViewport";
 import { broadcastClientDataChanged } from "../../utils/clientDataSync";
 import { formatPulseDateDmy, formatPulseMonthYm } from "../../utils/cashflowHorizonAndBasisHelper";
 import { sanitizeSpreadsheetTerms } from "../../utils/helpers";
@@ -424,7 +424,10 @@ export default function CashAdjustmentModal({
         display: "flex",
         alignItems: mobileViewport ? "flex-end" : "center",
         justifyContent: "center",
-        padding: mobileViewport ? 0 : "16px",
+        padding: mobileViewport
+          ? "max(20px, calc(env(safe-area-inset-top, 0px) + 12px)) env(safe-area-inset-right, 0px) 0 env(safe-area-inset-left, 0px)"
+          : SAFE_AREA_MODAL_PADDING,
+        boxSizing: "border-box",
         top: mobileViewport ? `${mobileViewport.offsetTop}px` : 0,
         height: mobileViewport ? `${mobileViewport.height}px` : "100%",
       }}
@@ -441,7 +444,7 @@ export default function CashAdjustmentModal({
           borderRadius: mobileViewport ? "14px 14px 0 0" : "12px",
           width: "100%",
           maxWidth: "540px",
-          maxHeight: mobileViewport ? `${Math.max(320, mobileViewport.height - 20)}px` : "90vh",
+          maxHeight: mobileViewport ? "100%" : "min(90vh, 100%)",
           display: "flex",
           flexDirection: "column",
           boxShadow: "0 20px 45px rgba(15, 23, 42, 0.22)",
@@ -933,7 +936,10 @@ export default function CashAdjustmentModal({
 
           <div
             style={{
-              padding: "12px 20px",
+              padding:
+                mobileViewport && !mobileViewport.isKeyboardOpen
+                  ? "12px 20px calc(12px + env(safe-area-inset-bottom, 0px))"
+                  : "12px 20px",
               borderTop: "1px solid #e2e8f0",
               background: "#f8fafc",
               display: "flex",

@@ -2,7 +2,7 @@ import React, { useState, useEffect, useMemo, useRef } from "react";
 import { createPortal } from "react-dom";
 import Spinner from "./Spinner";
 import DeferredSearchInput from "./DeferredSearchInput";
-import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../hooks/useMobileVisualViewport";
+import { useMobileVisualViewport, scrollFieldIntoViewOnMobile, getSafeAreaOverlayPadding } from "../hooks/useMobileVisualViewport";
 import { useModalEscape } from "../hooks/useModalEscape";
 import { sanitizeSpreadsheetTerms, toSheetDateFormat, isNoEndDateSentinel, toInputDateFormat } from "../utils/helpers";
 
@@ -645,8 +645,9 @@ export default function JobCommissionsModal({
         display: "flex",
         alignItems: mobileViewport ? "stretch" : "center",
         justifyContent: "center",
-        padding: mobileViewport ? "6px" : "16px",
+        padding: getSafeAreaOverlayPadding(mobileViewport, 6, 16),
         boxSizing: "border-box",
+        overscrollBehavior: "contain",
         fontFamily: "var(--font-pulse-sans)",
       }}
     >

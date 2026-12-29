@@ -1,7 +1,7 @@
 import React, { useState, useRef, useEffect } from "react";
 import { createPortal } from "react-dom";
 import Spinner from "./Spinner";
-import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../hooks/useMobileVisualViewport";
+import { useMobileVisualViewport, scrollFieldIntoViewOnMobile, getSafeAreaOverlayPadding } from "../hooks/useMobileVisualViewport";
 import { useModalEscape } from "../hooks/useModalEscape";
 import { toSheetDateFormat, toInputDateFormat, isValidCalendarIsoDate, MIN_INPUT_DATE, MAX_INPUT_DATE } from "../utils/helpers";
 
@@ -207,12 +207,13 @@ export default function OutgoingsEstimateModal({ estimateData, outgoingsData, up
         bottom: mobileViewport ? "auto" : 0,
         height: mobileViewport ? `${mobileViewport.height}px` : undefined,
         background: "rgba(0,0,0,0.5)",
-        zIndex: 1000,
+        zIndex: 1050,
         display: "flex",
         alignItems: mobileViewport ? "stretch" : "center",
         justifyContent: "center",
-        padding: mobileViewport ? "8px" : "16px",
+        padding: getSafeAreaOverlayPadding(mobileViewport, 8, 16),
         boxSizing: "border-box",
+        overscrollBehavior: "contain",
       }}
       onClick={e => { if (e.target === e.currentTarget && !saving) onClose(); }}>
       <div
@@ -222,7 +223,7 @@ export default function OutgoingsEstimateModal({ estimateData, outgoingsData, up
           borderRadius: "12px",
           width: mobileViewport ? "100%" : "min(92vw, 440px)",
           maxWidth: mobileViewport ? "100%" : "440px",
-          maxHeight: mobileViewport ? "100%" : "min(88dvh, calc(100vh - 32px))",
+          maxHeight: mobileViewport ? "100%" : "min(88dvh, 100%)",
           display: "flex",
           flexDirection: "column",
           overflow: "hidden",

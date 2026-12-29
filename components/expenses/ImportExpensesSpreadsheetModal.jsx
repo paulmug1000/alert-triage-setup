@@ -312,7 +312,7 @@ export default function ImportExpensesSpreadsheetModal({
           alignItems: "center",
           justifyContent: "center",
           zIndex: 9999,
-          padding: "16px",
+          padding: "calc(16px + env(safe-area-inset-top, 0px)) calc(16px + env(safe-area-inset-right, 0px)) calc(16px + env(safe-area-inset-bottom, 0px)) calc(16px + env(safe-area-inset-left, 0px))", boxSizing: "border-box",
         }}
       >
         <div
@@ -323,7 +323,7 @@ export default function ImportExpensesSpreadsheetModal({
             boxShadow: "0 20px 40px rgba(0, 0, 0, 0.22)",
             width: items.length > 0 ? "96vw" : "100%",
             maxWidth: items.length > 0 ? "1480px" : "900px",
-            maxHeight: "90vh",
+            maxHeight: "min(90vh, 100%)",
             display: "flex",
             flexDirection: "column",
             overflow: "hidden",

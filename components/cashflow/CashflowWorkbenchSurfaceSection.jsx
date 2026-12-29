@@ -1896,14 +1896,14 @@ export function CashflowWorkbenchSurfaceSection({ ctx }) {
           alignItems: "center",
           justifyContent: "center",
           zIndex: 9999,
-          padding: "16px"
+          padding: "calc(16px + env(safe-area-inset-top, 0px)) calc(16px + env(safe-area-inset-right, 0px)) calc(16px + env(safe-area-inset-bottom, 0px)) calc(16px + env(safe-area-inset-left, 0px))", boxSizing: "border-box"
         }}>
           <div style={{
             background: "#ffffff",
             borderRadius: "14px",
             width: "1100px",
             maxWidth: "96vw",
-            maxHeight: "92vh",
+            maxHeight: "min(92vh, 100%)",
             display: "flex",
             flexDirection: "column",
             boxShadow: "0 25px 50px -12px rgba(0, 0, 0, 0.25)",
@@ -2530,7 +2530,7 @@ export function CashflowWorkbenchSurfaceSection({ ctx }) {
           alignItems: "center",
           justifyContent: "center",
           zIndex: 9999,
-          padding: "16px"
+          padding: "calc(16px + env(safe-area-inset-top, 0px)) calc(16px + env(safe-area-inset-right, 0px)) calc(16px + env(safe-area-inset-bottom, 0px)) calc(16px + env(safe-area-inset-left, 0px))", boxSizing: "border-box"
         }}>
           <div style={{
             background: "#ffffff",
@@ -2666,14 +2666,14 @@ export function CashflowWorkbenchSurfaceSection({ ctx }) {
           alignItems: "center",
           justifyContent: "center",
           zIndex: 9990,
-          padding: "20px"
+          padding: "calc(20px + env(safe-area-inset-top, 0px)) calc(20px + env(safe-area-inset-right, 0px)) calc(20px + env(safe-area-inset-bottom, 0px)) calc(20px + env(safe-area-inset-left, 0px))", boxSizing: "border-box"
         }}>
           <div style={{
             background: "#ffffff",
             borderRadius: "14px",
             width: guidedStep === 4 ? "1050px" : "860px",
             maxWidth: "96vw",
-            maxHeight: "92vh",
+            maxHeight: "min(92vh, 100%)",
             display: "flex",
             flexDirection: "column",
             boxShadow: "0 20px 25px -5px rgba(0,0,0,0.2), 0 10px 10px -5px rgba(0,0,0,0.05)",
@@ -3712,7 +3712,7 @@ export function CashflowWorkbenchSurfaceSection({ ctx }) {
           alignItems: "center",
           justifyContent: "center",
           zIndex: 9999,
-          padding: "16px"
+          padding: "calc(16px + env(safe-area-inset-top, 0px)) calc(16px + env(safe-area-inset-right, 0px)) calc(16px + env(safe-area-inset-bottom, 0px)) calc(16px + env(safe-area-inset-left, 0px))", boxSizing: "border-box"
         }}>
           <div style={{
             background: "#ffffff",

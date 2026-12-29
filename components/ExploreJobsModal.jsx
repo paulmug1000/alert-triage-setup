@@ -227,7 +227,7 @@ export default function ExploreJobsModal({
         display: "flex",
         alignItems: "center",
         justifyContent: "center",
-        padding: "20px"
+        padding: "calc(20px + env(safe-area-inset-top, 0px)) calc(20px + env(safe-area-inset-right, 0px)) calc(20px + env(safe-area-inset-bottom, 0px)) calc(20px + env(safe-area-inset-left, 0px))", boxSizing: "border-box"
       }}
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
@@ -238,7 +238,7 @@ export default function ExploreJobsModal({
           background: "#ffffff",
           borderRadius: "12px",
           width: "min(96vw, 880px)",
-          maxHeight: "88vh",
+          maxHeight: "min(88vh, 100%)",
           display: "flex",
           flexDirection: "column",
           boxShadow: "0 25px 50px -12px rgba(0, 0, 0, 0.25)",

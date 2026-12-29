@@ -338,6 +338,8 @@ function BreakdownTablePopover({
               display: flex;
               align-items: flex-end;
               justify-content: center;
+              padding-top: max(24px, calc(env(safe-area-inset-top, 0px) + 12px));
+              box-sizing: border-box;
             }
             .ls-popover-box {
               position: relative !important;
@@ -346,7 +348,8 @@ function BreakdownTablePopover({
               left: auto !important;
               width: 100% !important;
               max-width: 100% !important;
-              max-height: 86vh !important;
+              max-height: min(86vh, 100%) !important;
+              padding-bottom: env(safe-area-inset-bottom, 0px);
               border-radius: 16px 16px 0 0 !important;
               border-bottom: none !important;
             }

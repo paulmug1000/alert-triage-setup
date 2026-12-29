@@ -1,4 +1,4 @@
-import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../../hooks/useMobileVisualViewport";
+import { useMobileVisualViewport, scrollFieldIntoViewOnMobile, getSafeAreaOverlayPadding } from "../../hooks/useMobileVisualViewport";
 import React, { useState, useEffect, useRef } from "react";
 import Spinner from "../Spinner";
 import DeferredSearchInput from "../DeferredSearchInput";
@@ -235,7 +235,8 @@ export default function CategoryMappingSuggestionModal({
         alignItems: "center",
         justifyContent: "center",
         zIndex: 9999,
-        padding: "16px"
+        padding: getSafeAreaOverlayPadding(mobileViewport, 8, 16),
+        boxSizing: "border-box"
       }}
       onClick={(e) => {
         if (e.target === e.currentTarget && !saving) onClose();
@@ -248,6 +249,7 @@ export default function CategoryMappingSuggestionModal({
           width: "100%",
           maxWidth: "960px",
           height: "85vh",
+          maxHeight: "100%",
           display: "flex",
           flexDirection: "column",
           boxShadow: "0 20px 25px -5px rgba(0, 0, 0, 0.1), 0 10px 10px -5px rgba(0, 0, 0, 0.04)",

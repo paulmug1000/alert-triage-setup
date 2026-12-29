@@ -177,7 +177,7 @@ export const styles = {
   rejectButton: { background: "#dc2626", color: "white" },
   investigateButton: { background: "#0047AB", color: "white" },
   cacheBadge: { display: "inline-flex", alignItems: "center", gap: "4px", background: "#f0fdf4", color: "#15803d", border: "1px solid #bbf7d0", borderRadius: "4px", padding: "3px 8px", fontSize: "var(--pma-text-sm, 12px)", fontWeight: "600", marginLeft: "8px" },
-  modalOverlay: { position: "fixed", top: 0, left: 0, right: 0, bottom: 0, background: "rgba(15, 23, 42, 0.45)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 1000 },
+  modalOverlay: { position: "fixed", top: 0, left: 0, right: 0, bottom: 0, background: "rgba(15, 23, 42, 0.45)", display: "flex", alignItems: "center", justifyContent: "center", padding: "calc(16px + env(safe-area-inset-top, 0px)) calc(16px + env(safe-area-inset-right, 0px)) calc(16px + env(safe-area-inset-bottom, 0px)) calc(16px + env(safe-area-inset-left, 0px))", boxSizing: "border-box", zIndex: 1050 },
   modalCard: { background: "white", borderRadius: "10px", padding: "24px", width: "440px", maxWidth: "90vw", boxShadow: "0 10px 32px rgba(15, 23, 42, 0.18)", border: "1px solid #e2e8f0" },
   modalTitle: { fontSize: "var(--pma-text-lg, 16px)", fontWeight: "700", color: "#0f172a", margin: "0 0 8px 0" },
   modalSubtitle: { fontSize: "var(--pma-text-base, 13px)", color: "#64748b", margin: "0 0 16px 0", lineHeight: "1.5" },

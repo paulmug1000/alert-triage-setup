@@ -3651,7 +3651,7 @@ export default function ToolsViewSurfaceSection({
         return (
           <div style={{
             position: "fixed", inset: 0, background: "rgba(0,0,0,0.5)", zIndex: 3000,
-            display: "flex", alignItems: "center", justifyContent: "center", padding: "16px"
+            display: "flex", alignItems: "center", justifyContent: "center", padding: "calc(16px + env(safe-area-inset-top, 0px)) calc(16px + env(safe-area-inset-right, 0px)) calc(16px + env(safe-area-inset-bottom, 0px)) calc(16px + env(safe-area-inset-left, 0px))", boxSizing: "border-box"
           }}>
             <div style={{
               background: "#fff", borderRadius: "12px", width: "100%", maxWidth: "480px",

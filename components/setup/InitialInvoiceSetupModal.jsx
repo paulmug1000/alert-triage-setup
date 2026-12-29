@@ -1,4 +1,4 @@
-import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../../hooks/useMobileVisualViewport";
+import { useMobileVisualViewport, scrollFieldIntoViewOnMobile, getSafeAreaOverlayPadding } from "../../hooks/useMobileVisualViewport";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import Spinner from "../Spinner";
 import DateInput from "../DateInput";
@@ -341,7 +341,8 @@ export default function InitialInvoiceSetupModal({
         display: "flex",
         alignItems: "center",
         justifyContent: "center",
-        padding: "12px",
+        padding: getSafeAreaOverlayPadding(mobileViewport, 8, 12),
+        boxSizing: "border-box",
       }}
     >
       <div
@@ -350,7 +351,7 @@ export default function InitialInvoiceSetupModal({
           borderRadius: "14px",
           width: "96vw",
           maxWidth: "1480px",
-          maxHeight: "92vh",
+          maxHeight: mobileViewport ? "100%" : "min(92vh, 100%)",
           display: "flex",
           flexDirection: "column",
           boxShadow: "0 20px 50px rgba(15, 23, 42, 0.25)",

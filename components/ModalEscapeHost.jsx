@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { registerModalEscapeHost } from "../utils/modalEscapeManager";
 import { MODAL_ESCAPE_PRIORITY, useModalEscape } from "../hooks/useModalEscape";
-import { useMobileVisualViewport } from "../hooks/useMobileVisualViewport";
+import { useMobileVisualViewport, getSafeAreaOverlayPadding } from "../hooks/useMobileVisualViewport";
 import { toast } from "../utils/toastManager";
 
 export default function ModalEscapeHost() {
@@ -65,7 +65,8 @@ export default function ModalEscapeHost() {
             display: "flex",
             alignItems: "center",
             justifyContent: "center",
-            padding: "16px",
+            padding: getSafeAreaOverlayPadding(mobileViewport, 8, 16),
+            boxSizing: "border-box",
             overscrollBehavior: "contain",
           }}
           onClick={(e) => {
@@ -81,7 +82,7 @@ export default function ModalEscapeHost() {
               borderRadius: "12px",
               padding: "22px 24px",
               width: "min(92vw, 440px)",
-              maxHeight: mobileViewport ? `${Math.max(240, mobileViewport.height - 32)}px` : "86vh",
+              maxHeight: mobileViewport ? "100%" : "min(86vh, 100%)",
               overflowY: "auto",
               WebkitOverflowScrolling: "touch",
               boxShadow: "0 24px 64px rgba(15, 23, 42, 0.32)",

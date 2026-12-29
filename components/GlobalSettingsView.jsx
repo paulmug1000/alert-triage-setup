@@ -557,7 +557,7 @@ export default function GlobalSettingsView({ user, isAdmin = false, onRegisterNa
           display: "flex",
           alignItems: "center",
           justifyContent: "center",
-          padding: "20px",
+          padding: "calc(20px + env(safe-area-inset-top, 0px)) calc(20px + env(safe-area-inset-right, 0px)) calc(20px + env(safe-area-inset-bottom, 0px)) calc(20px + env(safe-area-inset-left, 0px))", boxSizing: "border-box",
         }}>
           <div style={{
             background: "#FFFFFF",

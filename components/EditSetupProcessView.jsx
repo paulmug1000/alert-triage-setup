@@ -865,8 +865,8 @@ export default function EditSetupProcessView({ onBack, user, isAdmin }) {
             display: "flex",
             alignItems: "center",
             justifyContent: "center",
-            zIndex: 1000,
-            padding: "16px"
+            zIndex: 1050,
+            padding: "calc(16px + env(safe-area-inset-top, 0px)) calc(16px + env(safe-area-inset-right, 0px)) calc(16px + env(safe-area-inset-bottom, 0px)) calc(16px + env(safe-area-inset-left, 0px))", boxSizing: "border-box"
           }}
           onClick={() => !saving && setIsAddModalOpen(false)}
         >
@@ -1076,8 +1076,8 @@ export default function EditSetupProcessView({ onBack, user, isAdmin }) {
             display: "flex",
             alignItems: "center",
             justifyContent: "center",
-            zIndex: 1000,
-            padding: "16px"
+            zIndex: 1050,
+            padding: "calc(16px + env(safe-area-inset-top, 0px)) calc(16px + env(safe-area-inset-right, 0px)) calc(16px + env(safe-area-inset-bottom, 0px)) calc(16px + env(safe-area-inset-left, 0px))", boxSizing: "border-box"
           }}
           onClick={() => !saving && setIsEditModalOpen(false)}
         >
@@ -1278,8 +1278,8 @@ export default function EditSetupProcessView({ onBack, user, isAdmin }) {
             display: "flex",
             alignItems: "center",
             justifyContent: "center",
-            zIndex: 1000,
-            padding: "16px"
+            zIndex: 1050,
+            padding: "calc(16px + env(safe-area-inset-top, 0px)) calc(16px + env(safe-area-inset-right, 0px)) calc(16px + env(safe-area-inset-bottom, 0px)) calc(16px + env(safe-area-inset-left, 0px))", boxSizing: "border-box"
           }}
           onClick={() => !saving && setIsDeleteModalOpen(false)}
         >
@@ -1391,8 +1391,8 @@ export default function EditSetupProcessView({ onBack, user, isAdmin }) {
             display: "flex",
             alignItems: "center",
             justifyContent: "center",
-            zIndex: 1000,
-            padding: "16px"
+            zIndex: 1050,
+            padding: "calc(16px + env(safe-area-inset-top, 0px)) calc(16px + env(safe-area-inset-right, 0px)) calc(16px + env(safe-area-inset-bottom, 0px)) calc(16px + env(safe-area-inset-left, 0px))", boxSizing: "border-box"
           }}
           onClick={() => !saving && setIsResetModalOpen(false)}
         >

@@ -1913,7 +1913,7 @@ export default function UnassignedItemsModal({
           <div
             style={{
               padding: isShortMobile
-                ? "5px 12px"
+                ? "calc(5px + env(safe-area-inset-top, 0px)) max(12px, env(safe-area-inset-right, 0px)) 5px max(12px, env(safe-area-inset-left, 0px))"
                 : isMobilePortrait
                   ? "calc(10px + env(safe-area-inset-top, 0px)) 16px 9px"
                   : isMobile
@@ -2472,6 +2472,8 @@ export default function UnassignedItemsModal({
             display: "flex",
             alignItems: "flex-end",
             justifyContent: "center",
+            paddingTop: "max(24px, calc(env(safe-area-inset-top, 0px) + 12px))",
+            boxSizing: "border-box",
             fontFamily: "var(--font-pulse-sans)",
           }}
         >
@@ -2479,6 +2481,8 @@ export default function UnassignedItemsModal({
             onClick={(e) => e.stopPropagation()}
             style={{
               width: "100%",
+              maxHeight: "100%",
+              overflowY: "auto",
               background: "#ffffff",
               borderRadius: "14px 14px 0 0",
               padding: "14px 16px calc(16px + env(safe-area-inset-bottom, 0px))",
@@ -2591,6 +2595,8 @@ export default function UnassignedItemsModal({
             display: "flex",
             alignItems: "flex-end",
             justifyContent: "center",
+            paddingTop: "max(24px, calc(env(safe-area-inset-top, 0px) + 12px))",
+            boxSizing: "border-box",
             fontFamily: "var(--font-pulse-sans)",
           }}
         >
@@ -2598,6 +2604,8 @@ export default function UnassignedItemsModal({
             onClick={(e) => e.stopPropagation()}
             style={{
               width: "100%",
+              maxHeight: "100%",
+              overflowY: "auto",
               background: "#ffffff",
               borderRadius: "14px 14px 0 0",
               padding: "14px 16px calc(16px + env(safe-area-inset-bottom, 0px))",
@@ -2729,7 +2737,8 @@ export default function UnassignedItemsModal({
             display: "flex",
             alignItems: "center",
             justifyContent: "center",
-            padding: "16px",
+            padding: "calc(16px + env(safe-area-inset-top, 0px)) calc(16px + env(safe-area-inset-right, 0px)) calc(16px + env(safe-area-inset-bottom, 0px)) calc(16px + env(safe-area-inset-left, 0px))",
+            boxSizing: "border-box",
             fontFamily: "var(--font-pulse-sans)",
           }}
         >
@@ -2739,7 +2748,7 @@ export default function UnassignedItemsModal({
               background: "#ffffff",
               borderRadius: "12px",
               width: "min(94vw, 480px)",
-              maxHeight: "92dvh",
+              maxHeight: "min(92dvh, 100%)",
               overflowY: "auto",
               padding: "20px 22px",
               boxShadow: "0 20px 44px rgba(15, 23, 42, 0.28)",

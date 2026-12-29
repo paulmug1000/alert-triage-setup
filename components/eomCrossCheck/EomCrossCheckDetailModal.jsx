@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import Spinner from "../Spinner";
-import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../../hooks/useMobileVisualViewport";
+import { useMobileVisualViewport, scrollFieldIntoViewOnMobile, getSafeAreaOverlayPadding } from "../../hooks/useMobileVisualViewport";
 import { useModalEscape } from "../../hooks/useModalEscape";
 
 export const EOM_SIGNOFF_REASON_TAGS = [
@@ -275,8 +275,9 @@ export default function EomCrossCheckDetailModal({
         display: "flex",
         alignItems: mobileViewport ? "stretch" : "center",
         justifyContent: "center",
-        padding: mobileViewport ? "8px" : "16px",
+        padding: getSafeAreaOverlayPadding(mobileViewport, 8, 16),
         boxSizing: "border-box",
+        overscrollBehavior: "contain",
       }}
     >
       <div
@@ -285,7 +286,7 @@ export default function EomCrossCheckDetailModal({
           borderRadius: "12px",
           width: mobileViewport ? "100%" : "min(94vw, 760px)",
           maxWidth: mobileViewport ? "100%" : "760px",
-          maxHeight: mobileViewport ? "100%" : "min(88dvh, calc(100vh - 32px))",
+          maxHeight: mobileViewport ? "100%" : "min(88dvh, 100%)",
           display: "flex",
           flexDirection: "column",
           overflow: "hidden",

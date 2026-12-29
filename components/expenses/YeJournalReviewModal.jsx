@@ -414,7 +414,7 @@ export default function YeJournalReviewModal({
         alignItems: "center",
         justifyContent: "center",
         zIndex: 10050,
-        padding: "16px",
+        padding: "calc(16px + env(safe-area-inset-top, 0px)) calc(16px + env(safe-area-inset-right, 0px)) calc(16px + env(safe-area-inset-bottom, 0px)) calc(16px + env(safe-area-inset-left, 0px))", boxSizing: "border-box",
       }}
       onClick={(e) => {
         if (e.target === e.currentTarget && !saving) onClose();
@@ -426,7 +426,7 @@ export default function YeJournalReviewModal({
           borderRadius: "12px",
           width: "100%",
           maxWidth: "960px",
-          maxHeight: "90vh",
+          maxHeight: "min(90vh, 100%)",
           display: "flex",
           flexDirection: "column",
           overflow: "hidden",

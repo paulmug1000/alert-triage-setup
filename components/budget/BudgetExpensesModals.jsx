@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useMemo, useRef } from "react";
 import Spinner from "../Spinner";
 import { useModalEscape } from "../../hooks/useModalEscape";
-import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../../hooks/useMobileVisualViewport";
+import { useMobileVisualViewport, scrollFieldIntoViewOnMobile, getSafeAreaOverlayPadding } from "../../hooks/useMobileVisualViewport";
 import {
   getBudgetFyMetaCols,
   normalizeBudgetCategoryName,
@@ -642,7 +642,8 @@ export function PullCurrentExpensesModal({
         alignItems: mobileViewport ? "stretch" : "center",
         justifyContent: "center",
         zIndex: 9999,
-        padding: mobileViewport ? "6px" : "16px",
+        padding: getSafeAreaOverlayPadding(mobileViewport, 6, 16),
+        boxSizing: "border-box",
       }}
     >
       <div
@@ -653,7 +654,7 @@ export function PullCurrentExpensesModal({
           boxShadow: "0 20px 35px rgba(0, 0, 0, 0.22)",
           width: mobileViewport ? "100%" : "96vw",
           maxWidth: "1260px",
-          maxHeight: mobileViewport ? "100%" : "90vh",
+          maxHeight: mobileViewport ? "100%" : "min(90vh, 100%)",
           display: "flex",
           flexDirection: "column",
           overflow: "hidden",
@@ -1431,7 +1432,8 @@ export function PullPrevFyActualsModal({
         alignItems: mobileViewport ? "stretch" : "center",
         justifyContent: "center",
         zIndex: 9999,
-        padding: mobileViewport ? "6px" : "16px",
+        padding: getSafeAreaOverlayPadding(mobileViewport, 6, 16),
+        boxSizing: "border-box",
       }}
     >
       <div
@@ -1442,7 +1444,7 @@ export function PullPrevFyActualsModal({
           boxShadow: "0 20px 35px rgba(0, 0, 0, 0.22)",
           width: "100%",
           maxWidth: "860px",
-          maxHeight: mobileViewport ? "100%" : "90vh",
+          maxHeight: mobileViewport ? "100%" : "min(90vh, 100%)",
           display: "flex",
           flexDirection: "column",
           overflow: "hidden",

@@ -16,7 +16,7 @@ import DirectCostPaymentTimingSection from "./directCosts/DirectCostPaymentTimin
 import PaymentTranchesSection from "./PaymentTranchesSection";
 import BillLineSplitterPanel from "./directCosts/BillLineSplitterPanel";
 import { usePulseNotes } from "../../contexts/PulseNotesContext";
-import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../../hooks/useMobileVisualViewport";
+import { useMobileVisualViewport, scrollFieldIntoViewOnMobile, getSafeAreaOverlayPadding } from "../../hooks/useMobileVisualViewport";
 import { resolveEffectiveContractorMonthState } from "../outgoings/ContractorsRoleExtensions";
 import { formatMoney as formatDeepMoney, parseMoney } from "../../services/deepDiveHelper";
 import {
@@ -1238,8 +1238,9 @@ export default function PortalDirectCostDetailModal({
         display: "flex",
         alignItems: mobileViewport ? "stretch" : "center",
         justifyContent: "center",
-        padding: mobileViewport ? "8px" : "16px",
+        padding: getSafeAreaOverlayPadding(mobileViewport, 8, 16),
         boxSizing: "border-box",
+        overscrollBehavior: "contain",
       }}
       onClick={(e) => {
         if (e.target === e.currentTarget && !actionBusy && !showAddContractorModal) {
@@ -1253,7 +1254,7 @@ export default function PortalDirectCostDetailModal({
           borderRadius: "12px",
           width: mobileViewport ? "100%" : showContractorPicker && showContractorCostsGrid ? "min(96vw, 1160px)" : "min(96vw, 860px)",
           maxWidth: mobileViewport ? "100%" : showContractorPicker && showContractorCostsGrid ? "1160px" : "860px",
-          maxHeight: mobileViewport ? "100%" : "min(95dvh, calc(100vh - 20px))",
+          maxHeight: mobileViewport ? "100%" : "min(95dvh, 100%)",
           display: "flex",
           flexDirection: "column",
           overflow: "hidden",
@@ -1440,9 +1441,12 @@ export default function PortalDirectCostDetailModal({
           ref={modalBodyRef}
           onFocusCapture={(e) => scrollFieldIntoViewOnMobile(e.target, modalBodyRef.current || e.currentTarget)}
           style={{
-            flex: "0 1 auto",
+            flex: mobileViewport ? "1 1 auto" : "0 1 auto",
             minHeight: 0,
             overflowY: "auto",
+            overflowX: "hidden",
+            WebkitOverflowScrolling: "touch",
+            overscrollBehavior: "contain",
             padding: mobileViewport ? "12px 16px" : "10px 18px",
             display: "flex",
             flexDirection: "column",

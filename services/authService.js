@@ -1275,3 +1275,85 @@ export function clearSessionCookie(res) {
   }
 }
 
+export const SIGNUP_TICKET_COOKIE = "pulse_signup_ticket";
+const SIGNUP_TICKET_MAX_AGE_SECS = 30 * 60; // 30 minutes
+
+/**
+ * Mints a short-lived HttpOnly signup ticket cookie (`tokenType: "signup_ticket"`).
+ * Rejected by `getSessionUser()` so unregistered users have zero API access until
+ * they explicitly complete workspace creation.
+ */
+export function mintSignupTicketCookie(res, { email, name = "", provider = "Google", isSandboxTester = false }) {
+  const cleanEmail = String(email || "").toLowerCase().trim();
+  const payload = {
+    jti: crypto.randomUUID(),
+    tokenType: "signup_ticket",
+    email: cleanEmail,
+    name: String(name || cleanEmail.split("@")[0]).trim().slice(0, 120),
+    provider: String(provider || "Google").trim(),
+    isSandboxTester: Boolean(isSandboxTester),
+  };
+  const token = jwt.sign(payload, getJwtSecret(), { expiresIn: `${SIGNUP_TICKET_MAX_AGE_SECS}s` });
+  if (res && typeof res.setHeader === "function") {
+    const useSecure = process.env.NODE_ENV === "production" && !isLocalHttpRes(res);
+    const cookieStr = serializeCookie(SIGNUP_TICKET_COOKIE, token, {
+      httpOnly: true,
+      secure: useSecure,
+      sameSite: "lax",
+      path: "/",
+      maxAge: SIGNUP_TICKET_MAX_AGE_SECS,
+    });
+    const existing = typeof res.getHeader === "function" ? res.getHeader("Set-Cookie") : null;
+    const existingArr = Array.isArray(existing) ? existing : (existing ? [String(existing)] : []);
+    const filtered = existingArr.filter((c) => !String(c).startsWith(`${SIGNUP_TICKET_COOKIE}=`));
+    filtered.push(cookieStr);
+    res.setHeader("Set-Cookie", filtered.length === 1 ? filtered[0] : filtered);
+  }
+  return payload;
+}
+
+export function readSignupTicketFromReq(req) {
+  if (!req || !req.headers || !req.headers.cookie) return null;
+  const cookies = parseCookies(req.headers.cookie);
+  const raw = cookies[SIGNUP_TICKET_COOKIE];
+  if (!raw) return null;
+  try {
+    const decoded = jwt.verify(raw, getJwtSecret(), { algorithms: ["HS256"] });
+    if (!decoded || typeof decoded !== "object" || decoded.tokenType !== "signup_ticket" || !decoded.email) {
+      return null;
+    }
+    return {
+      jti: String(decoded.jti || ""),
+      email: String(decoded.email).toLowerCase().trim(),
+      name: String(decoded.name || "").trim(),
+      provider: String(decoded.provider || "Google").trim(),
+      isSandboxTester: Boolean(decoded.isSandboxTester),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function clearSignupTicketCookie(res) {
+  if (res && typeof res.setHeader === "function") {
+    const useSecure = process.env.NODE_ENV === "production" && !isLocalHttpRes(res);
+    const cookieStr = serializeCookie(SIGNUP_TICKET_COOKIE, "", {
+      httpOnly: true,
+      secure: useSecure,
+      sameSite: "lax",
+      path: "/",
+      maxAge: 0,
+    });
+    const existing = typeof res.getHeader === "function" ? res.getHeader("Set-Cookie") : null;
+    const existingArr = Array.isArray(existing) ? existing : (existing ? [String(existing)] : []);
+    const filtered = existingArr.filter((c) => !String(c).startsWith(`${SIGNUP_TICKET_COOKIE}=`));
+    filtered.push(cookieStr);
+    res.setHeader("Set-Cookie", filtered.length === 1 ? filtered[0] : filtered);
+  }
+}
+
+export async function issueSessionForCreatedSelfServeUser(res, { email, provider = "Google", clientIp = "-" }) {
+  clearSignupTicketCookie(res);
+  return await createSessionForVerifiedEmail(email, res, provider, undefined, clientIp);
+}
+

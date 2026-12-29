@@ -70,6 +70,7 @@ export function OutgoingsSurfaceAndModals({ ctx }) {
     formatGBP,
     formulaOverridePrompt,
     fyLabels,
+    hasCash = true,
     handleBatchEditRedo,
     handleBatchEditUndo,
     handleCancelEdit,
@@ -1651,6 +1652,7 @@ export function OutgoingsSurfaceAndModals({ ctx }) {
           fyStartYm={activeFyStartYm}
           fyLabel={fyLabels[selectedYear] || ""}
           unusedItems={unusedMasterItems}
+          hasCash={hasCash}
           onClose={() => setShowAddExpenseModal(false)}
           onSuccess={handleExpenseCreated}
         />
@@ -1769,6 +1771,7 @@ export function OutgoingsSurfaceAndModals({ ctx }) {
           isAdmin={isAdmin}
           canAssign={canManageContractors}
           isSysAdmin={isSysAdmin}
+          hasCash={hasCash}
           onClose={() => setTrayDetailItemId(null)}
           onSelectItem={(sib) => setTrayDetailItemId(sib.id)}
           viewInJobsLabel="Open job →"

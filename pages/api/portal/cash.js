@@ -2,7 +2,7 @@ import { installSheetIdBoundary } from "../../../services/sheetTokenService.js";
 import { resolveLiveSessionUser, checkRateLimit, getTrustedClientIp } from "../../../services/authService.js";
 import { getSheetsClient, withRetry, extractSheetIdFromUrl } from "../../../services/sheetsClient.js";
 import { resolveAuthorizedApiTenant, unwrapSheetId } from "../../../services/userPermissions.js";
-import { assertClientPortalLive } from "../../../services/setupService.js";
+import { assertClientPortalLive, assertPortalCashOrTaxesAllowed } from "../../../services/setupService.js";
 import { resolvePortalCache } from "../../../services/cacheService.js";
 import { formatMoney as formatPortalMoney, parseMoney as parsePortalMoney } from "../../../services/deepDiveHelper.js";
 import { getSupabaseAdmin, isSupabaseConfigured, isSupabaseControlPlaneActive } from "../../../services/supabaseClient.js";
@@ -784,6 +784,14 @@ export default async function handler(req, res) {
   const clientSheetId = auth.clientSheetId;
   const liveGate = await assertClientPortalLive(sessionUser, auth.clientName || clientName, res);
   if (!liveGate.allowed) return;
+  const featureGate = await assertPortalCashOrTaxesAllowed(sessionUser, {
+    clientId: auth.clientId,
+    clientName: auth.clientName || clientName,
+    feature: "cash",
+  });
+  if (!featureGate.allowed) {
+    return res.status(featureGate.status || 403).json({ success: false, error: featureGate.error });
+  }
 
   const isSeniorUser = Boolean(
     sessionUser.isSenior ||

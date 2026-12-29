@@ -57,7 +57,7 @@ export default async function handler(req, res) {
   }
 
   try {
-    const status = await getClientSetupStatusForPortal({ clientName, masterSheetId, clientSheetId });
+    const status = await getClientSetupStatusForPortal({ clientName, masterSheetId, clientSheetId, sessionUser });
     const staffCanAccessPma = canAccessPma(sessionUser);
     const safeStatus =
       !staffCanAccessPma && status?.pulseLive === true

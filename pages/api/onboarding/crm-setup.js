@@ -1,0 +1,88 @@
+import { resolveLiveSessionUser, checkRateLimit, getTrustedClientIp } from "../../../services/authService.js";
+import { installApi500TelemetryHook } from "../../../services/apiErrorTelemetryService.js";
+import { installSheetIdBoundary } from "../../../services/sheetTokenService.js";
+import { isReadOnlySession } from "../../../services/userPermissions.js";
+import { canUserManageSelfServeOnboarding } from "../../../services/workspaceMembershipService.js";
+import { inspectSelfServeCrm, applySelfServeCrm } from "../../../services/selfServeOnboardingService.js";
+import { getSupabaseAdmin } from "../../../services/supabaseClient.js";
+import { assertTrustedOrigin, sanitizeSpreadsheetTerms } from "../../../utils/helpers.js";
+
+export const config = {
+  maxDuration: 180,
+};
+
+export default async function handler(req, res) {
+  installApi500TelemetryHook(req, res);
+  res.setHeader("Cache-Control", "private, no-store");
+
+  if (req.method !== "GET" && req.method !== "POST") {
+    return res.status(405).json({ success: false, error: "Method not allowed." });
+  }
+  if (req.method === "POST" && !assertTrustedOrigin(req, res)) return;
+
+  const sessionUser = await resolveLiveSessionUser(req, res);
+  if (!sessionUser) return res.status(401).json({ success: false, error: "Active session required." });
+  installSheetIdBoundary(req, res, sessionUser);
+
+  if (req.method === "POST" && isReadOnlySession(sessionUser)) {
+    return res.status(403).json({ success: false, error: "Read-only sessions cannot modify CRM setup." });
+  }
+
+  const rl = await checkRateLimit("onboarding-crm-setup", sessionUser.email || getTrustedClientIp(req), 25, 60);
+  if (!rl.allowed) return res.status(429).json({ success: false, error: "Too many CRM setup requests. Please retry shortly." });
+
+  const src = req.method === "GET" ? req.query || {} : req.body || {};
+  const clientId = String(src.clientId || "").trim();
+  if (!clientId) return res.status(400).json({ success: false, error: "clientId is required." });
+
+  const access = await canUserManageSelfServeOnboarding(sessionUser, clientId);
+  if (!access.allowed || !access.clientRow) {
+    return res.status(access.status || 403).json({ success: false, error: "Access denied for this workspace." });
+  }
+
+  try {
+    if (req.method === "GET") {
+      const inspection = await inspectSelfServeCrm({ clientRow: access.clientRow });
+      return res.status(200).json({ success: true, ...inspection });
+    }
+
+    const { action = "apply", fieldMappings = {}, jobDefinitions = {}, crmDrives = "Pipeline" } = req.body || {};
+
+    if (action === "skip") {
+      const sb = getSupabaseAdmin();
+      if (!sb) return res.status(503).json({ success: false, error: "Database unavailable." });
+      const nextMeta = {
+        ...(access.clientRow.metadata || {}),
+        crmTool: "None",
+        crmDrives: "NA",
+        crmSkipped: true,
+        crmSetupCompletedAt: new Date().toISOString(),
+      };
+      const { error: clErr } = await sb
+        .from("clients")
+        .update({ metadata: nextMeta, updated_at: new Date().toISOString() })
+        .eq("id", clientId);
+      if (clErr) throw new Error(clErr.message);
+      const { error: tkiErr } = await sb
+        .from("tenant_key_info")
+        .update({ crm_tool: "None", crm_drives: "NA", updated_at: new Date().toISOString() })
+        .eq("client_id", clientId);
+      if (tkiErr) console.warn("[onboarding/crm-setup] skip tki warning:", tkiErr.message);
+      return res.status(200).json({ success: true, skipped: true });
+    }
+
+    const applied = await applySelfServeCrm({
+      clientRow: access.clientRow,
+      fieldMappings,
+      jobDefinitions,
+      crmDrives,
+      userEmail: sessionUser.email,
+    });
+    return res.status(200).json({ success: true, ...applied });
+  } catch (err) {
+    return res.status(500).json({
+      success: false,
+      error: sanitizeSpreadsheetTerms(err?.message || "Could not complete CRM setup."),
+    });
+  }
+}

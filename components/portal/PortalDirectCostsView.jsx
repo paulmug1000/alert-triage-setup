@@ -115,6 +115,7 @@ export default function PortalDirectCostsView({
   externalIgnoredAction = null,
   externalUnassignedAction = null,
   hasModeSwitcher = false,
+  hasCash = true,
 }) {
   const isContractorsSection = mode === "contractors";
   const viewSlug = isContractorsSection ? "contractors" : "passthrough";
@@ -1546,13 +1547,15 @@ export default function PortalDirectCostsView({
                 Avg {filteredSummary.avgDaysToPay} days to pay
               </span>
             )}
-            <ApPaymentRunSchedulePill
-              clientId={clientId || ""}
-              clientName={clientName || ""}
-              apPaymentRunConfig={data?.apPaymentRunConfig}
-              canEdit={canAssignDirectCosts}
-              onMutated={onRefresh}
-            />
+            {hasCash && (
+              <ApPaymentRunSchedulePill
+                clientId={clientId || ""}
+                clientName={clientName || ""}
+                apPaymentRunConfig={data?.apPaymentRunConfig}
+                canEdit={canAssignDirectCosts}
+                onMutated={onRefresh}
+              />
+            )}
           </div>
         </div>
 
@@ -2423,6 +2426,7 @@ export default function PortalDirectCostsView({
           isAdmin={isAdmin}
           canAssign={canAssignDirectCosts}
           isSysAdmin={isSysAdmin}
+          hasCash={hasCash}
           onClose={() => setSelectedModalRef(null)}
           onSelectItem={(sib) => setSelectedModalRef({ id: sib.id, appIdKey: sib.appIdKey })}
           viewInJobsLabel={viewInJobsLabel}

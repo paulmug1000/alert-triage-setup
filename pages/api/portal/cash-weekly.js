@@ -4,7 +4,7 @@ import {
   resolveAuthorizedApiTenant,
   installSheetIdBoundary,
 } from "../../../services/userPermissions.js";
-import { assertClientPortalLive } from "../../../services/setupService.js";
+import { assertClientPortalLive, assertPortalCashOrTaxesAllowed } from "../../../services/setupService.js";
 import { resolvePortalCache } from "../../../services/cacheService.js";
 import { getSupabaseAdmin, isSupabaseConfigured, isSupabaseControlPlaneActive } from "../../../services/supabaseClient.js";
 import {
@@ -67,6 +67,14 @@ export default async function handler(req, res) {
     const verifiedClientName = auth.clientName || clientName || "";
     const liveGate = await assertClientPortalLive(sessionUser, verifiedClientName, res);
     if (!liveGate.allowed) return;
+    const featureGate = await assertPortalCashOrTaxesAllowed(sessionUser, {
+      clientId: auth.clientId,
+      clientName: verifiedClientName,
+      feature: "cash",
+    });
+    if (!featureGate.allowed) {
+      return res.status(featureGate.status || 403).json({ success: false, error: featureGate.error });
+    }
 
     const isSeniorUser = Boolean(
       sessionUser.isSenior ||

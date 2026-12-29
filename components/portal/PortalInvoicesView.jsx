@@ -128,6 +128,7 @@ export default function PortalInvoicesView({
   initialFilter = "",
   initialFilterSeq = 0,
   onFilterChange = null,
+  hasCash = true,
   pmaHeaderActionsEl = null,
 }) {
   const isSysAdmin = Boolean(!isReadOnly && (user?.isAdmin || user?.role === "Admin" || isAdmin));
@@ -2751,6 +2752,7 @@ export default function PortalInvoicesView({
           isReadOnly={isReadOnly}
           canAssign={canAssignInvoices}
           isSysAdmin={isSysAdmin}
+          hasCash={hasCash}
           onClose={() => setSelectedModalRef(null)}
           onSelectInvoice={(sib) => setSelectedModalRef({ id: sib.id, invoiceNo: sib.invoiceNo })}
           viewInJobsLabel={viewInJobsLabel}

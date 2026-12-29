@@ -1,10 +1,16 @@
 import {
   createSessionForVerifiedEmail,
+  mintSignupTicketCookie,
   verifySignedOAuthState,
   safeCompareSecret,
   getTrustedClientIp,
   checkRateLimit,
 } from "../../../../../services/authService";
+import { getUserByEmail, getCanonicalAcSheetId } from "../../../../../services/userPermissions";
+import {
+  completeOnboardingInviteOAuthCallback,
+  findInProgressSelfServeWorkspaceForUser,
+} from "../../../../../services/workspaceMembershipService";
 import { issueMobileOAuthTicket } from "../../../../../services/mobileAuthService";
 import { resolveCanonicalOAuthHost } from "../../../../../utils/helpers";
 import { sanitizeAuthReturnTo } from "../../../../../utils/portalUrlState";
@@ -177,9 +183,56 @@ export default async function handler(req, res) {
     }
 
     const email = userData.email.toLowerCase().trim();
+    const displayName = String(userData.name || email.split("@")[0]).trim();
     console.log(`🔑 Verified Google OAuth login attempt for: ${email}`);
 
     const clientIp = getTrustedClientIp(req);
+
+    // Explicit delegated setup invite handshake (never leaks into closed login flow)
+    if (!isMobileFlow && statePayload?.intent === "invite" && statePayload?.inviteTokenHash) {
+      const inviteRes = await completeOnboardingInviteOAuthCallback({
+        email,
+        name: displayName,
+        provider: "Google",
+        inviteTokenHash: String(statePayload.inviteTokenHash),
+        res,
+        clientIp,
+      });
+      res.redirect(inviteRes.redirect || "/signup/invite?invite_error=failed");
+      return;
+    }
+
+    // Explicit self-serve signup handshake (/signup -> intent=signup)
+    if (!isMobileFlow && statePayload?.intent === "signup") {
+      const signupRl = await checkRateLimit("oauth-signup-ip", clientIp, 10, 3600);
+      if (!signupRl.allowed) {
+        res.redirect("/signup?auth_error=rate_limited");
+        return;
+      }
+      const existingUser = await getUserByEmail(email, null, getCanonicalAcSheetId(), true).catch(() => null);
+      if (existingUser) {
+        if (existingUser.status === "Suspended") {
+          res.redirect("/signup?auth_error=suspended");
+          return;
+        }
+        const existingResult = await createSessionForVerifiedEmail(email, res, "Google", undefined, clientIp);
+        if (!existingResult.success) {
+          res.redirect(`/signup?auth_error=unauthorized&email=${encodeURIComponent(email)}&provider=Google`);
+          return;
+        }
+        const pendingWs = await findInProgressSelfServeWorkspaceForUser(email).catch(() => null);
+        if (pendingWs?.client_name) {
+          res.redirect(`/pulse/onboarding?client=${encodeURIComponent(pendingWs.client_name)}`);
+          return;
+        }
+        res.redirect("/signup?step=workspace");
+        return;
+      }
+      mintSignupTicketCookie(res, { email, name: displayName, provider: "Google" });
+      res.redirect("/signup?step=workspace");
+      return;
+    }
+
     const result = await createSessionForVerifiedEmail(email, res, "Google", undefined, clientIp);
 
     if (!result.success) {

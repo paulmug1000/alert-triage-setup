@@ -1,0 +1,818 @@
+/**
+ * Self-serve 2-tier onboarding orchestration service.
+ * Reuses Pulse's pure-relational provisioning, accounting suggestions, Year 0,
+ * Initial Invoices, StarterPL, Budget Setup, CRM suggestions, and calculation engine.
+ *
+ * Security invariants:
+ * - Zero spreadsheet terms exposed to non-admin callers (`sanitizeSpreadsheetTerms`).
+ * - `revenue_or_income_mode = "Revenue"`, `direct_costs_mode = "Contractors"` in Tier 1.
+ * - Directors remain in NON-cost of sales (`nonCosStaffCosts`, `deliveryPct = 0`).
+ * - All non-director staff default to `deliveryPct = 100`.
+ * - CRM defaults to `Pipeline` only in Tier 1.
+ * - Cashflow forecasting stays disabled (`showCashMenu = "No"`, `showTaxes = "No"`).
+ */
+
+import { getSupabaseAdmin, isSupabaseConfigured } from "./supabaseClient.js";
+import { provisionNewClientSystem, updateClientSetupOverviewRow } from "./setupService.js";
+import { upsertWorkspaceMembership, isMissingOnboardingSchemaError_ } from "./workspaceMembershipService.js";
+import {
+  suggestAccountingSettings,
+  applyAccountingSettings,
+  suggestCategoryMappings,
+  applyCategoryMappings,
+} from "./accountingSuggestionsService.js";
+import { detectContractorCoaAccounts } from "./selfServeContractorClassifier.js";
+import { saveClientSettings } from "./clientSettingsService.js";
+import { pullYear0PL } from "./year0SetupService.js";
+import {
+  importAndAnalyseInitialInvoices,
+  createInitialRetainerJobs,
+  createInitialProjectJobs,
+} from "./initialInvoicesService.js";
+import { pullAndBuildStarterPlData, pushStarterPlSetup } from "./starterPlService.js";
+import { pullBudgetSetupData, saveBudgetSetupData } from "./budgetSetupService.js";
+import { suggestCrmMappings, applyCrmMappings } from "./crmSuggestionsService.js";
+import { recalculateClientPureRelational } from "./calcEngine/pureRelationalCalcEngine.js";
+import { loadTenantKeyInfo, invalidateTenantKeyInfoCache } from "./tenantKeyInfoService.js";
+import { getIntegrationTokens, getIntegrationStatus } from "./vaultService.js";
+import { refreshNativeChartOfAccountsDirect } from "./nativeAccountingPullService.js";
+import { resolveSupabaseSheetContext } from "./masterEngineService.js";
+import { pullNativeCrmDeals } from "./nativeCrmPullService.js";
+import { runNativeCrmSequenceDirect } from "./nativeCrmAutomatorService.js";
+import { invalidateAllClientsRedisKeys } from "./cacheService.js";
+import { clearAllClientsMemoryCache } from "./workspaces.js";
+import { clearSsrClientsMemoryCache } from "./ssrSession.js";
+import { redisClient } from "./redisClient.js";
+import { sanitizeSpreadsheetTerms, sanitizeFormulaInput } from "../utils/helpers.js";
+import {
+  createOrUpdateUser,
+  getAllUsers,
+  getCanonicalAcSheetId,
+  matchesClientName,
+} from "./userPermissions.js";
+import {
+  applySandboxAccountingFixtures,
+  SANDBOX_MONDAY_BOARDS,
+  SANDBOX_CLICKUP_VIEWS,
+} from "./onboardingSandboxSimulatorService.js";
+
+if (typeof window !== "undefined") {
+  throw new Error("SECURITY VIOLATION: services/selfServeOnboardingService.js must never run in browser code.");
+}
+
+function createHttpError_(message, statusCode = 400) {
+  return Object.assign(new Error(message), { statusCode });
+}
+
+function normalizeKeyLocal_(name) {
+  return String(name || "").trim().toLowerCase().replace(/[^a-z0-9_-]/g, "_");
+}
+
+function safeUserError_(err, fallback = "Something went wrong. Please try again.") {
+  const msg = String(err?.message || "").trim();
+  if (!msg) return fallback;
+  return sanitizeSpreadsheetTerms(msg).slice(0, 300);
+}
+
+/**
+ * Checks whether an employee record represents a Director (kept out of CoS delivery).
+ */
+export function isDirectorEmployee_(emp) {
+  if (!emp || typeof emp !== "object") return false;
+  if (emp.isDirector === true || emp.is_director === true) return true;
+  const text = `${String(emp.role || emp.role_title || "")} ${String(emp.name || emp.employee_name || "")}`.toLowerCase();
+  return /\bdirector\b/.test(text);
+}
+
+/**
+ * Applies Tier 1 delivery defaults: 100% for all non-director staff, 0% for directors.
+ */
+export function applyTier1DeliveryDefaultsToEmployees(employees = []) {
+  return (Array.isArray(employees) ? employees : []).map((emp) => {
+    const isDir = isDirectorEmployee_(emp);
+    return {
+      ...emp,
+      deliveryPct: isDir ? 0 : 100,
+    };
+  });
+}
+
+/**
+ * Creates a pure-relational, cashflow-free self-serve workspace and binds the creator as `owner`.
+ */
+export async function createSelfServeWorkspace({
+  companyName,
+  ownerEmail,
+  ownerName = "",
+  isSandboxTest = false,
+  isAdmin = false,
+  isSandboxTester = false,
+}) {
+  const cleanName = sanitizeFormulaInput(String(companyName || "").trim()).replace(/\s+/g, " ");
+  if (cleanName.length < 2 || cleanName.length > 100) {
+    throw createHttpError_("Please enter a company name between 2 and 100 characters.", 400);
+  }
+
+  const cleanEmail = String(ownerEmail || "").trim().toLowerCase();
+  if (!cleanEmail || !cleanEmail.includes("@")) {
+    throw createHttpError_("A valid email address is required.", 400);
+  }
+
+  const sb = getSupabaseAdmin();
+  if (!sb || !isSupabaseConfigured()) {
+    throw new Error("Workspace storage is temporarily unavailable.");
+  }
+
+  // Only Admins or ephemeral sandbox testers may enable sandbox simulation
+  const effectiveSandbox = Boolean(isSandboxTest && (isAdmin || isSandboxTester));
+
+  // Cap self-serve workspaces per regular user (prevent abuse)
+  if (!isAdmin && !isSandboxTester) {
+    const { data: existingOwned } = await sb
+      .from("client_workspace_memberships")
+      .select("client_id")
+      .eq("user_email", cleanEmail)
+      .eq("membership_role", "owner");
+    if (Array.isArray(existingOwned) && existingOwned.length >= 5) {
+      throw createHttpError_("You have reached the maximum number of self-serve workspaces for this account.", 429);
+    }
+  }
+
+  // Exact collision guard: never auto-merge into another tenant
+  const norm = normalizeKeyLocal_(cleanName);
+  const { data: existingClient } = await sb
+    .from("clients")
+    .select("id, client_name")
+    .eq("normalized_key", norm)
+    .maybeSingle();
+  if (existingClient) {
+    throw createHttpError_(
+      `A workspace named "${existingClient.client_name}" already exists. Please add a differentiator (for example, "${cleanName} UK").`,
+      409
+    );
+  }
+
+  // Provision pure-relational, cashflow-free workspace (Rule 17 Sheet Bridge compatible)
+  const provisioned = await provisionNewClientSystem({
+    clientName: cleanName,
+    createClientGoogleSheet: false,
+    accountingTool: "None",
+    crmTool: "None",
+    crmDrives: "NA",
+    isSelfServe: true,
+    isSandboxTest: effectiveSandbox,
+    userEmail: cleanEmail,
+  });
+
+  // Resolve client UUID reliably
+  let clientId = provisioned.clientId || "";
+  if (!clientId) {
+    const { data: created } = await sb
+      .from("clients")
+      .select("id")
+      .eq("normalized_key", norm)
+      .maybeSingle();
+    clientId = created?.id || "";
+  }
+  if (!clientId) {
+    throw new Error("Workspace was created but its identifier could not be resolved.");
+  }
+
+  // Ensure owner user exists in public.users and is assigned this workspace
+  const existingUsers = await getAllUsers(null, getCanonicalAcSheetId(), true).catch(() => []);
+  const existingUser = existingUsers.find((u) => u.email === cleanEmail);
+  const targetRole = existingUser?.role || "ClientUser";
+  const currentAssigned = Array.isArray(existingUser?.assignedClients)
+    ? existingUser.assignedClients.filter((c) => c && c !== "*")
+    : [];
+  const nextAssigned =
+    targetRole === "Admin"
+      ? ["*"]
+      : currentAssigned.some((c) => matchesClientName(c, cleanName))
+        ? currentAssigned
+        : [...currentAssigned, cleanName];
+
+  await createOrUpdateUser(null, {
+    email: cleanEmail,
+    name: existingUser?.name || ownerName || cleanEmail.split("@")[0],
+    role: targetRole,
+    assignedClients: nextAssigned,
+    status: "Active",
+    dailyAlertsEmail: existingUser?.dailyAlertsEmail || "No",
+  });
+
+  await upsertWorkspaceMembership({
+    clientId,
+    userEmail: cleanEmail,
+    membershipRole: "owner",
+    invitedBy: cleanEmail,
+  });
+
+  return {
+    clientId,
+    clientName: cleanName,
+    isSandboxTest: effectiveSandbox,
+    masterSheetId: provisioned.masterSheetId,
+    clientSheetId: provisioned.clientSheetId,
+  };
+}
+
+/**
+ * Updates or creates an `onboarding_ingestion_runs` checkpoint record.
+ */
+async function upsertIngestionRun_(sb, {
+  runId = null,
+  clientId,
+  phase,
+  status,
+  currentStage = "",
+  checkpoints = {},
+  summary = {},
+  errorCode = "",
+  errorMessageSafe = "",
+}) {
+  const nowIso = new Date().toISOString();
+  const basePayload = {
+    status,
+    current_stage: currentStage,
+    checkpoints_json: checkpoints,
+    summary_json: summary,
+    error_code: errorCode,
+    error_message_safe: errorMessageSafe,
+    updated_at: nowIso,
+    ...(status === "completed" || status === "failed" ? { completed_at: nowIso } : {}),
+  };
+
+  if (runId) {
+    const { data, error } = await sb
+      .from("onboarding_ingestion_runs")
+      .update(basePayload)
+      .eq("id", runId)
+      .select("*")
+      .maybeSingle();
+    if (error && !isMissingOnboardingSchemaError_(error)) {
+      throw new Error(`Failed updating ingestion run: ${error.message}`);
+    }
+    return data || { id: runId, ...basePayload };
+  }
+
+  const { data, error } = await sb
+    .from("onboarding_ingestion_runs")
+    .insert({
+      client_id: clientId,
+      phase,
+      started_at: nowIso,
+      ...basePayload,
+    })
+    .select("*")
+    .maybeSingle();
+  if (error && !isMissingOnboardingSchemaError_(error)) {
+    throw new Error(`Failed creating ingestion run: ${error.message}`);
+  }
+  return data || { id: "", client_id: clientId, phase, ...basePayload };
+}
+
+export async function getLatestIngestionRuns(clientId) {
+  if (!clientId || !isSupabaseConfigured()) return {};
+  const sb = getSupabaseAdmin();
+  if (!sb) return {};
+  const { data, error } = await sb
+    .from("onboarding_ingestion_runs")
+    .select("*")
+    .eq("client_id", clientId)
+    .order("created_at", { ascending: false })
+    .limit(10);
+  if (error) {
+    if (isMissingOnboardingSchemaError_(error)) return {};
+    console.warn("[selfServeOnboarding] getLatestIngestionRuns warning:", error.message);
+    return {};
+  }
+  const byPhase = {};
+  for (const row of data || []) {
+    if (!byPhase[row.phase]) byPhase[row.phase] = row;
+  }
+  return byPhase;
+}
+
+/**
+ * Runs the checkpointed Tier 1 accounting backfill (idempotent across retries).
+ * Uses sandbox simulator fixtures strictly when `clientRow.metadata.isSandboxTest === true`
+ * and `sandboxPreset` is supplied; otherwise calls real Pulse accounting services verbatim.
+ */
+export async function runSelfServeAccountingSetup({
+  clientRow,
+  sandboxPreset = "",
+  manualRevenueAccounts = [],
+  existingRunId = null,
+}) {
+  const sb = getSupabaseAdmin();
+  if (!sb) throw new Error("Supabase is not configured.");
+  const clientId = clientRow.id;
+  const clientName = clientRow.client_name;
+  const masterSheetId = clientRow.master_sheet_id || `sb-master-${clientRow.normalized_key}`;
+  const isSandbox = clientRow.metadata?.isSandboxTest === true;
+
+  let runId = existingRunId || null;
+  const checkpoints = {};
+  /** @type {Record<string, any>} */
+  let summary = {};
+
+  const recordStage = async (stage, status = "running", extra = {}) => {
+    const res = await upsertIngestionRun_(sb, {
+      runId,
+      clientId,
+      phase: "accounting_backfill",
+      status,
+      currentStage: stage,
+      checkpoints: { ...checkpoints },
+      summary: { ...summary },
+      errorCode: extra.errorCode || "",
+      errorMessageSafe: extra.errorMessageSafe || "",
+    });
+    if (res?.id && !runId) runId = res.id;
+    return res;
+  };
+
+  try {
+    // Sandbox simulated path (strictly double-gated to sandbox test workspaces)
+    if (isSandbox && sandboxPreset) {
+      await recordStage("Checking your organisation settings");
+      const simRes = await applySandboxAccountingFixtures({ clientRow, preset: sandboxPreset });
+      if (!simRes.ok) {
+        checkpoints.preflight_blocked = true;
+        summary = { preset: sandboxPreset };
+        return await recordStage("Action needed", "action_required", {
+          errorCode: simRes.blockedCode,
+          errorMessageSafe: simRes.message,
+        });
+      }
+      checkpoints.preflight = true;
+      checkpoints.coa_and_categories = true;
+      checkpoints.historical_pl_and_invoices = true;
+      checkpoints.team_contractors_and_budget = true;
+      summary = simRes.summary;
+
+      const nextMeta = {
+        ...(clientRow.metadata || {}),
+        sandboxAccountingPreset: sandboxPreset,
+        accountingBackfillCompletedAt: new Date().toISOString(),
+      };
+      const { error: metaErr } = await sb.from("clients").update({ metadata: nextMeta }).eq("id", clientId);
+      if (metaErr) throw new Error(`Failed saving sandbox accounting metadata: ${metaErr.message}`);
+
+      return await recordStage("Accounting setup complete", "completed");
+    }
+
+    // Live connected accounting path
+    await recordStage("Checking your organisation settings");
+    const accSuggestions = await suggestAccountingSettings({
+      clientName,
+      masterSheetId,
+      isAdmin: false,
+    });
+
+    if (accSuggestions?.flatRateWarning) {
+      checkpoints.preflight_blocked = true;
+      return await recordStage("Action needed", "action_required", {
+        errorCode: "UNSUPPORTED_FLAT_RATE_VAT",
+        errorMessageSafe:
+          "Pulse currently supports Cash and Accrual VAT schemes, and your accounting tool appears to use the Flat Rate scheme. Please switch to a supported organisation or contact support.",
+      });
+    }
+
+    const currency = String(accSuggestions?.suggestions?.primaryCurrency || "GBP").toUpperCase();
+    if (currency && currency !== "GBP") {
+      checkpoints.preflight_blocked = true;
+      return await recordStage("Action needed", "action_required", {
+        errorCode: "UNSUPPORTED_CURRENCY",
+        errorMessageSafe: `Early access self-serve onboarding supports UK businesses reporting in GBP (detected ${currency}).`,
+      });
+    }
+
+    await applyAccountingSettings({
+      clientName,
+      masterSheetId,
+      settings: accSuggestions.suggestions,
+    });
+    checkpoints.preflight = true;
+    summary.fyStartDate = accSuggestions.suggestions?.startDate || "";
+    summary.vatScheme = accSuggestions.suggestions?.vatScheme || "Accrual";
+    summary.payeCycle = accSuggestions.suggestions?.payeCycle || "Monthly";
+    summary.primaryCurrency = currency || "GBP";
+
+    await recordStage("Mapping revenue, staff, and contractor categories");
+    await refreshNativeChartOfAccountsDirect({
+      clientId,
+      clientName,
+      masterSheetId,
+    }).catch(() => null);
+
+    const catSuggestions = await suggestCategoryMappings({
+      clientName,
+      masterSheetId,
+      isAdmin: false,
+    });
+    const tkiAfterCoa = await loadTenantKeyInfo(clientId, { supabase: sb }).catch(() => null);
+    const contractorDetection = detectContractorCoaAccounts(
+      tkiAfterCoa?.chart_of_accounts || [],
+      tkiAfterCoa?.pl_categories || []
+    );
+
+    const suggestedMap = { ...(catSuggestions?.suggested || {}) };
+    if (Array.isArray(manualRevenueAccounts) && manualRevenueAccounts.length > 0) {
+      suggestedMap.revenue = manualRevenueAccounts.map((v) => String(v || "").trim()).filter(Boolean);
+    }
+
+    if (!Array.isArray(suggestedMap.revenue) || suggestedMap.revenue.length === 0) {
+      checkpoints.awaiting_revenue_pick = true;
+      summary.candidateAccounts = tkiAfterCoa?.chart_of_accounts || tkiAfterCoa?.pl_categories || [];
+      return await recordStage("Please confirm your revenue accounts", "action_required", {
+        errorCode: "REVENUE_CATEGORY_REQUIRED",
+        errorMessageSafe: "We could not automatically identify which account(s) represent your sales revenue. Please select them below to continue.",
+      });
+    }
+
+    // Directors remain strictly in nonCosStaffCosts (default from suggestCategoryMappings verbatim)
+    await applyCategoryMappings({
+      clientName,
+      masterSheetId,
+      mappings: suggestedMap,
+    });
+
+    if (contractorDetection.matchedAccounts.length > 0) {
+      await saveClientSettings({
+        clientName,
+        masterSheetId,
+        settings: {
+          accounting: {
+            contractorsManual: contractorDetection.matchedAccounts,
+          },
+        },
+      });
+    }
+    checkpoints.coa_and_categories = true;
+    summary.contractorAccounts = contractorDetection.matchedAccounts;
+    summary.ambiguousDirectCostAccounts = contractorDetection.ambiguousDirectCostAccounts;
+    summary.contractorConfidence = contractorDetection.confidence;
+
+    await recordStage("Downloading historical P&L and invoices");
+    await pullYear0PL({ clientName, masterSheetId });
+
+    const invAnalysis = await importAndAnalyseInitialInvoices({ clientName, masterSheetId });
+    const retainersToCreate = Array.isArray(invAnalysis?.suggestedRetainers)
+      ? invAnalysis.suggestedRetainers
+      : [];
+    const assignedNos = new Set();
+    for (const r of retainersToCreate) {
+      for (const mInv of r?.matchedInvoices || []) {
+        const ref = String(mInv?.formattedInvoiceNo || mInv?.invoiceNo || "").trim().toLowerCase();
+        if (ref) assignedNos.add(ref);
+      }
+    }
+    const cutoff3mIso = String(invAnalysis?.cutoff3mIso || "");
+    const projectInvs = (Array.isArray(invAnalysis?.invoices) ? invAnalysis.invoices : []).filter((inv) => {
+      if (!inv || inv.alreadyOnConfirmed) return false;
+      const ref = String(inv.invoiceNo || inv.rawInvoiceNo || "").trim().toLowerCase();
+      if (!ref || assignedNos.has(ref)) return false;
+      return !cutoff3mIso || String(inv.sendDateIso || "") >= cutoff3mIso;
+    });
+
+    const retCreated = await createInitialRetainerJobs({
+      clientName,
+      masterSheetId,
+      retainers: retainersToCreate,
+    });
+    const projCreated = await createInitialProjectJobs({
+      clientName,
+      masterSheetId,
+      invoices: projectInvs,
+    });
+    checkpoints.historical_pl_and_invoices = true;
+    summary.retainersCount = retCreated?.createdCount || 0;
+    summary.recentProjectsCount = projCreated?.createdCount || 0;
+
+    await recordStage("Analysing team costs, contractors, and creating your budget");
+    const starterData = await pullAndBuildStarterPlData({ clientName, masterSheetId });
+    const defaultedEmployees = applyTier1DeliveryDefaultsToEmployees(starterData?.salaryEmployees || []);
+    await pushStarterPlSetup({
+      clientName,
+      masterSheetId,
+      checkedMonthKeys: starterData?.defaultCheckedMonthKeys || [],
+      outgoingsMonths: starterData?.outgoingsMonths || [],
+      expenseItems: starterData?.expenseCategories || [],
+      depreciationItem: starterData?.depreciationItem || null,
+      depreciationTreatment: starterData?.depreciationTreatment || null,
+      nonOpIncomeItems: starterData?.nonOpIncomeCategories || [],
+      nonOpExpenseItems: starterData?.nonOpExpenseCategories || [],
+      contractors: starterData?.contractors || [],
+      salaryEmployees: defaultedEmployees,
+      dividends: starterData?.dividends || {},
+    });
+
+    const budgetSeed = await pullBudgetSetupData({ clientName, masterSheetId });
+    await saveBudgetSetupData({
+      clientName,
+      masterSheetId,
+      fy1Months: budgetSeed.fy1Months,
+      historicalMonthKeys: budgetSeed.historicalMonthKeys,
+      revenueRows: budgetSeed.revenueRows,
+      directCostRows: budgetSeed.directCostRows,
+      salaryRows: budgetSeed.salaryRows,
+      dividendRow: budgetSeed.dividendRow,
+      contractorRows: budgetSeed.contractorRows,
+      makingUpCosPct: 0,
+      expenseRows: budgetSeed.expenseRows,
+    });
+
+    await recalculateClientPureRelational({ clientId, clientName, persist: true });
+    checkpoints.team_contractors_and_budget = true;
+    summary.detectedEmployeesCount = defaultedEmployees.length;
+    summary.directorExcludedFromCos = true;
+    summary.staffDefaultDeliveryPct = 100;
+
+    const nextMeta = {
+      ...(clientRow.metadata || {}),
+      accountingBackfillCompletedAt: new Date().toISOString(),
+    };
+    const { error: metaErr } = await sb.from("clients").update({ metadata: nextMeta }).eq("id", clientId);
+    if (metaErr) throw new Error(`Failed saving accounting completion metadata: ${metaErr.message}`);
+
+    return await recordStage("Accounting setup complete", "completed");
+  } catch (err) {
+    console.error("[selfServeOnboarding] runSelfServeAccountingSetup error:", err);
+    return await recordStage("Setup paused", "failed", {
+      errorCode: "BACKFILL_ERROR",
+      errorMessageSafe: safeUserError_(err, "Could not complete accounting setup. Please retry."),
+    });
+  }
+}
+
+export async function listCrmContainersForSelfServe({ clientRow, tool }) {
+  const cleanTool = String(tool || "").trim().toLowerCase();
+  const isSandbox = clientRow?.metadata?.isSandboxTest === true;
+  if (isSandbox) {
+    if (cleanTool.includes("monday")) return { tool: "monday", items: [...SANDBOX_MONDAY_BOARDS] };
+    if (cleanTool.includes("clickup")) return { tool: "clickup", items: [...SANDBOX_CLICKUP_VIEWS] };
+    return { tool: cleanTool, items: [] };
+  }
+  const clientName = clientRow.client_name;
+  const masterSheetId = clientRow.master_sheet_id || "";
+  if (cleanTool.includes("monday")) {
+    const rec = await getIntegrationTokens({ clientKey: clientName, masterSheetId, tool: "monday" });
+    if (!rec?.tokens?.accessToken) throw new Error("Monday.com is not connected yet.");
+    const res = await fetch("https://api.monday.com/v2", {
+      method: "POST",
+      headers: {
+        Authorization: rec.tokens.accessToken,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ query: "query { boards(limit: 50) { id name } }" }),
+      redirect: "manual",
+    });
+    const json = await res.json();
+    const boards = Array.isArray(json?.data?.boards) ? json.data.boards : [];
+    return {
+      tool: "monday",
+      items: boards.map((b) => ({ id: String(b.id), name: String(b.name || b.id) })),
+    };
+  }
+  if (cleanTool.includes("clickup")) {
+    const rec = await getIntegrationTokens({ clientKey: clientName, masterSheetId, tool: "clickup" });
+    if (!rec?.tokens?.accessToken) throw new Error("ClickUp is not connected yet.");
+    const teamsRes = await fetch("https://api.clickup.com/api/v2/team", {
+      headers: { Authorization: rec.tokens.accessToken },
+      redirect: "manual",
+    });
+    const teamsJson = await teamsRes.json();
+    const items = [];
+    for (const team of (teamsJson?.teams || []).slice(0, 3)) {
+      const spRes = await fetch(`https://api.clickup.com/api/v2/team/${encodeURIComponent(team.id)}/space?archived=false`, {
+        headers: { Authorization: rec.tokens.accessToken },
+        redirect: "manual",
+      });
+      const spJson = await spRes.json();
+      for (const space of (spJson?.spaces || []).slice(0, 6)) {
+        const vwRes = await fetch(`https://api.clickup.com/api/v2/space/${encodeURIComponent(space.id)}/view`, {
+          headers: { Authorization: rec.tokens.accessToken },
+          redirect: "manual",
+        });
+        const vwJson = await vwRes.json();
+        for (const v of vwJson?.views || []) {
+          items.push({ id: String(v.id), name: `${space.name} — ${v.name}` });
+        }
+      }
+    }
+    return { tool: "clickup", items };
+  }
+  return { tool: cleanTool, items: [] };
+}
+
+export async function inspectSelfServeCrm({ clientRow }) {
+  const clientName = clientRow.client_name;
+  const masterSheetId = clientRow.master_sheet_id || `sb-master-${clientRow.normalized_key}`;
+  const crmTool = String(clientRow.metadata?.crmTool || "None").trim();
+  const isSandbox = clientRow.metadata?.isSandboxTest === true;
+
+  if (!isSandbox) {
+    const ctx = await resolveSupabaseSheetContext({ clientName }).catch(() => null);
+    if (ctx) {
+      await pullNativeCrmDeals(ctx, { forceOverwrite: true }).catch(() => null);
+    }
+  }
+
+  const suggestions = await suggestCrmMappings({ clientName, masterSheetId });
+  return {
+    crmTool,
+    crmDrives: "Pipeline",
+    detectedCrmTool: suggestions.detectedCrmTool || crmTool,
+    totalRecordsAnalysed: suggestions.totalRecordsAnalysed || 0,
+    availableHeaders: suggestions.availableHeaders || [],
+    uniqueStatusOptions: suggestions.uniqueStatusOptions || [],
+    fieldMappings: suggestions.fieldMappings || {},
+    jobDefinitions: suggestions.jobDefinitions || {},
+  };
+}
+
+export async function applySelfServeCrm({
+  clientRow,
+  fieldMappings,
+  jobDefinitions,
+  crmDrives = "Pipeline",
+  userEmail = "SelfServeOnboarding",
+}) {
+  const sb = getSupabaseAdmin();
+  if (!sb) throw new Error("Supabase is not configured.");
+  const clientId = clientRow.id;
+  const clientName = clientRow.client_name;
+  const masterSheetId = clientRow.master_sheet_id || `sb-master-${clientRow.normalized_key}`;
+  const isSandbox = clientRow.metadata?.isSandboxTest === true;
+  const safeDrives = crmDrives === "PipeAndConf" ? "PipeAndConf" : "Pipeline";
+
+  await applyCrmMappings({
+    clientName,
+    masterSheetId,
+    fieldMappings,
+    jobDefinitions,
+  });
+
+  await saveClientSettings({
+    clientName,
+    masterSheetId,
+    settings: {
+      crm: {
+        crmDrives: safeDrives,
+      },
+    },
+  });
+
+  const ctx = await resolveSupabaseSheetContext({ clientName }).catch(() => null);
+  if (ctx) {
+    await runNativeCrmSequenceDirect(ctx, {
+      skipPull: Boolean(isSandbox),
+      allowCrmSwingOverride: true,
+      userEmail,
+    }).catch(() => null);
+  }
+  await recalculateClientPureRelational({ clientId, clientName, persist: true }).catch(() => null);
+
+  const nextMeta = {
+    ...(clientRow.metadata || {}),
+    crmDrives: safeDrives,
+    crmSetupCompletedAt: new Date().toISOString(),
+  };
+  const { error: metaErr } = await sb.from("clients").update({ metadata: nextMeta }).eq("id", clientId);
+  if (metaErr) throw new Error(`Failed saving CRM completion state: ${metaErr.message}`);
+
+  return { ok: true, crmDrives: safeDrives };
+}
+
+export async function finalizeSelfServeGoLive({ clientRow, userEmail = "SelfServeOwner" }) {
+  const sb = getSupabaseAdmin();
+  if (!sb) throw new Error("Supabase is not configured.");
+  const clientId = clientRow.id;
+  const clientName = clientRow.client_name;
+  const nowIso = new Date().toISOString();
+
+  await recalculateClientPureRelational({ clientId, clientName, persist: true });
+
+  const nextMeta = {
+    ...(clientRow.metadata || {}),
+    setupMode: false,
+    pulseLive: true,
+    tier1CompletedAt: nowIso,
+    goLiveBy: userEmail,
+  };
+  const { error: clientErr } = await sb
+    .from("clients")
+    .update({ metadata: nextMeta, updated_at: nowIso })
+    .eq("id", clientId);
+  if (clientErr) throw new Error(`Failed updating workspace live state: ${clientErr.message}`);
+
+  await updateClientSetupOverviewRow(null, {
+    clientName,
+    status: "LIVE",
+    progressPercent: 100,
+    completedAt: nowIso,
+  }).catch(() => { });
+
+  const { error: schedErr } = await sb
+    .from("sync_schedules")
+    .update({ automation_enabled: true, updated_at: nowIso })
+    .eq("client_id", clientId);
+  if (schedErr) console.warn("[selfServeOnboarding] enable sync_schedules warning:", schedErr.message);
+
+  invalidateTenantKeyInfoCache(clientName, clientId);
+  clearAllClientsMemoryCache();
+  clearSsrClientsMemoryCache();
+  if (redisClient?.isOpen) {
+    await Promise.all([
+      invalidateAllClientsRedisKeys(),
+      redisClient.set(
+        `pulse:setup:${clientRow.normalized_key}`,
+        JSON.stringify({
+          clientName,
+          masterSheetId: clientRow.master_sheet_id || "",
+          clientSheetId: clientRow.client_sheet_id || "",
+          setupMode: false,
+          pulseLive: true,
+          accountingTool: nextMeta.accountingTool || "None",
+          crmTool: nextMeta.crmTool || "None",
+          crmDrives: nextMeta.crmDrives || "Pipeline",
+          updatedAt: nowIso,
+        })
+      ),
+    ]).catch(() => { });
+  }
+
+  return {
+    ok: true,
+    live: true,
+    redirectTo: `/pulse?client=${encodeURIComponent(clientName)}`,
+  };
+}
+
+export async function getSanitizedOnboardingState(clientRow, membershipRole = "owner") {
+  const meta = clientRow?.metadata && typeof clientRow.metadata === "object" ? clientRow.metadata : {};
+  const clientId = clientRow.id;
+  const clientName = clientRow.client_name;
+  const masterSheetId = clientRow.master_sheet_id || `sb-master-${clientRow.normalized_key}`;
+
+  const [runsByPhase, accStatusRaw, crmStatusRaw, tki] = await Promise.all([
+    getLatestIngestionRuns(clientId),
+    meta.accountingTool && meta.accountingTool !== "None" && !meta.isSandboxTest
+      ? getIntegrationStatus({ clientKey: clientName, masterSheetId, tool: String(meta.accountingTool).toLowerCase() }).catch(() => ({ connected: false }))
+      : Promise.resolve({ connected: Boolean(meta.accountingBackfillCompletedAt || meta.sandboxAccountingPreset) }),
+    meta.crmTool && meta.crmTool !== "None" && !meta.isSandboxTest
+      ? getIntegrationStatus({ clientKey: clientName, masterSheetId, tool: String(meta.crmTool).toLowerCase().includes("sheet") ? "googlesheet" : String(meta.crmTool).toLowerCase() }).catch(() => ({ connected: false }))
+      : Promise.resolve({ connected: Boolean(meta.sandboxCrmConnected || meta.crmSetupCompletedAt) }),
+    loadTenantKeyInfo(clientId, { includeConnectorState: false }).catch(() => null),
+  ]);
+  /** @type {Record<string, any>} */
+  const accStatus = accStatusRaw && typeof accStatusRaw === "object" ? accStatusRaw : {};
+  /** @type {Record<string, any>} */
+  const crmStatus = crmStatusRaw && typeof crmStatusRaw === "object" ? crmStatusRaw : {};
+
+  const sb = getSupabaseAdmin();
+  let pendingInvites = [];
+  if (sb) {
+    const { data: invData, error: invErr } = await sb
+      .from("workspace_onboarding_invites")
+      .select("id, invited_email, invited_name, scope, status, expires_at, created_at")
+      .eq("client_id", clientId)
+      .order("created_at", { ascending: false })
+      .limit(20);
+    if (!invErr && Array.isArray(invData)) {
+      pendingInvites = invData;
+    }
+  }
+
+  return {
+    clientId,
+    clientName,
+    membershipRole,
+    selfServeEdition: meta.selfServeEdition === true,
+    isSandboxTest: meta.isSandboxTest === true,
+    setupMode: meta.setupMode === true,
+    pulseLive: meta.pulseLive === true || meta.setupMode !== true,
+    accountingTool: meta.accountingTool || "None",
+    crmTool: meta.crmTool || "None",
+    crmDrives: meta.crmDrives || "Pipeline",
+    accountingConnected: Boolean(accStatus?.connected || meta.sandboxAccountingPreset),
+    accountingTenantSelectionRequired: accStatus?.status === "tenant_selection_required",
+    availableTenants: Array.isArray(accStatus?.availableTenants) ? accStatus.availableTenants : [],
+    crmConnected: Boolean(crmStatus?.connected || meta.sandboxCrmConnected),
+    tier1CompletedAt: meta.tier1CompletedAt || null,
+    tier2Checklist: meta.tier2Checklist || {
+      topLineMode: false,
+      categoriesAndContractors: false,
+      teamAndDelivery: false,
+      retainersAndBudget: false,
+      crmRefinement: false,
+    },
+    tier2Dismissed: meta.tier2Dismissed === true,
+    revenueOrIncomeMode: tki?.revenue_or_income_mode || "Revenue",
+    directCostsMode: tki?.direct_costs_mode || "Contractors",
+    runs: runsByPhase,
+    invites: pendingInvites,
+  };
+}

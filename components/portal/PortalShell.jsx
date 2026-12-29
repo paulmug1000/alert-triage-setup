@@ -12,6 +12,7 @@ const GoogleSheetLinkModal = dynamic(() => import("../integrations/GoogleSheetLi
 const ExcelLinkModal = dynamic(() => import("../integrations/ExcelLinkModal"), { ssr: false });
 const CrmSourcePickerModal = dynamic(() => import("../integrations/CrmSourcePickerModal"), { ssr: false });
 const AccountSecurityModal = dynamic(() => import("../AccountSecurityModal"), { ssr: false });
+const Tier2RefinementDrawer = dynamic(() => import("../onboarding/Tier2RefinementDrawer"), { ssr: false });
 
 const CRM_PICKER_TOOL_SET = new Set([
   "monday", "clickup", "asana", "airtable", "notion",
@@ -46,6 +47,7 @@ export default function PortalShell({
   setupStatus = null,
   onPreviewSetup = null,
   onRefreshSetupStatus = null,
+  onAfterSetupRefined = null,
   oauthEvent = null,
   clientId = "",
   children
@@ -76,6 +78,7 @@ export default function PortalShell({
   const [crmPickerModalTool, setCrmPickerModalTool] = useState("");
   const [crmPickerAccount, setCrmPickerAccount] = useState("");
   const [accountSecurityOpen, setAccountSecurityOpen] = useState(false);
+  const [tier2DrawerOpen, setTier2DrawerOpen] = useState(false);
   const [isNativeApp, setIsNativeApp] = useState(false);
   const handledOauthRef = useRef("");
 
@@ -962,6 +965,52 @@ export default function PortalShell({
               </div>
             )}
 
+            {/* Self-serve Tier 2 progressive refinement pill */}
+            {(() => {
+              const showTier2 = Boolean(
+                setupStatus?.selfServeEdition &&
+                setupStatus?.canManageOnboarding &&
+                !user?.isReadOnly &&
+                !isViewingAsClientUser
+              );
+              if (!showTier2) return null;
+              const cl = setupStatus?.tier2Checklist || {};
+              const doneCount = [
+                cl.topLineMode,
+                cl.categoriesAndContractors,
+                cl.teamAndDelivery,
+                cl.retainersAndBudget,
+                cl.crmRefinement,
+              ].filter(Boolean).length;
+              if (setupStatus?.tier2Dismissed || doneCount >= 5) return null;
+              return (
+                <button
+                  type="button"
+                  onClick={() => setTier2DrawerOpen(true)}
+                  style={{
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: "6px",
+                    padding: "5px 11px",
+                    borderRadius: "999px",
+                    fontSize: "var(--pma-text-sm, 12px)",
+                    fontWeight: 600,
+                    background: "rgba(255, 255, 255, 0.16)",
+                    color: "#ffffff",
+                    border: "1px solid rgba(255, 255, 255, 0.34)",
+                    cursor: "pointer",
+                    whiteSpace: "nowrap",
+                  }}
+                  title="Refine your forecast setup defaults"
+                >
+                  <span>Refine setup</span>
+                  <span style={{ background: "rgba(255, 255, 255, 0.24)", borderRadius: "999px", padding: "1px 6px", fontSize: "11px" }}>
+                    {doneCount}/5
+                  </span>
+                </button>
+              );
+            })()}
+
             {/* Notes Button (opens all-notes drawer for current client) */}
             {clientName && (
               <div style={{ position: "relative" }}>
@@ -1421,6 +1470,28 @@ export default function PortalShell({
                   >
                     Help centre
                   </a>
+
+                  {setupStatus?.selfServeEdition && setupStatus?.canManageOnboarding && !user?.isReadOnly && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setOpenDropdown(null);
+                        setTier2DrawerOpen(true);
+                      }}
+                      style={{
+                        ...dropdownItemStyle(false),
+                        width: "100%",
+                        textAlign: "left",
+                        borderBottom: "1px solid #e2e8f0",
+                        color: "#0047AB",
+                        fontWeight: 600,
+                      }}
+                      onMouseEnter={(e) => { e.currentTarget.style.background = "#f8fafc"; }}
+                      onMouseLeave={(e) => { e.currentTarget.style.background = "transparent"; }}
+                    >
+                      Refine forecast setup
+                    </button>
+                  )}
 
                   {!user?.isReadOnly && (
                     <button
@@ -1885,6 +1956,20 @@ export default function PortalShell({
               id: "portal-integration-banner",
               duration: 6000,
             });
+          }}
+        />
+      )}
+
+      {tier2DrawerOpen && (
+        <Tier2RefinementDrawer
+          isOpen={tier2DrawerOpen}
+          onClose={() => setTier2DrawerOpen(false)}
+          clientId={clientId || setupStatus?.clientId || ""}
+          clientName={clientName}
+          onNavigateView={(viewKey) => onSelectView?.(viewKey)}
+          onUpdated={async () => {
+            await onRefreshSetupStatus?.();
+            onAfterSetupRefined?.();
           }}
         />
       )}

@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { toast, dismissToast } from "../utils/toastManager";
+import AdminSandboxPanel from "./onboarding/AdminSandboxPanel";
 
 function formatGbp(val) {
   if (val === null || val === undefined || val === "") return "—";
@@ -733,6 +734,9 @@ export default function DemoClientsView({ isAdmin = false }) {
           );
         })}
       </div>
+
+      {/* Admin-only self-serve onboarding sandbox */}
+      <AdminSandboxPanel isAdmin={isAdmin} />
 
       {/* Run history table */}
       <div style={cardStyle}>

@@ -43,9 +43,18 @@ export default async function handler(req, res) {
     typeof req.query?.mc === "string" && /^[A-Za-z0-9_-]{43,128}$/.test(req.query.mc)
       ? req.query.mc
       : "";
+  const rawIntent = typeof req.query?.intent === "string" ? req.query.intent.trim().toLowerCase() : "";
+  const intent = rawIntent === "signup" || rawIntent === "invite" ? rawIntent : "";
+  const rawInviteToken = typeof req.query?.invite_token === "string" ? req.query.invite_token.trim() : "";
+  const inviteTokenHash =
+    intent === "invite" && /^[a-f0-9]{64}$/i.test(rawInviteToken)
+      ? crypto.createHash("sha256").update(rawInviteToken, "utf8").digest("hex")
+      : "";
   const signedState = createSignedOAuthState({
     nonce,
     ...(returnTo ? { returnTo } : {}),
+    ...(intent && !isMobile ? { intent } : {}),
+    ...(inviteTokenHash && !isMobile ? { inviteTokenHash } : {}),
     ...(isMobile && mc ? { mobile: true, mc, ...(isDirect ? { direct: true } : {}) } : {}),
   });
 

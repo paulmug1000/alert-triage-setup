@@ -98,6 +98,7 @@ export default function PortalInvoiceDetailModal({
   isReadOnly = false,
   canAssign = false,
   isSysAdmin = false,
+  hasCash = true,
   onClose,
   onSelectInvoice,
   onViewInJobs,
@@ -1583,7 +1584,7 @@ export default function PortalInvoiceDetailModal({
                 <span style={{ fontSize: "var(--pma-text-sm, 12.5px)", fontWeight: 600, color: "#0f172a" }}>
                   {invoice.sendDate ? `${invoice.daysToPay} ${Number(invoice.daysToPay) === 1 ? "day" : "days"}` : "—"}
                 </span>
-                {canEditDaysToPay && !isEditingDaysToPay && (
+                {canEditDaysToPay && hasCash && !isEditingDaysToPay && (
                   <button
                     type="button"
                     disabled={actionBusy}
@@ -1695,7 +1696,7 @@ export default function PortalInvoiceDetailModal({
           </div>
 
           {/* Missed Promised Date Notice */}
-          {invoice.hasLapsedOverride && invoice.overridePaymentDate && !isEditingDaysToPay && (
+          {hasCash && invoice.hasLapsedOverride && invoice.overridePaymentDate && !isEditingDaysToPay && (
             <div
               style={{
                 padding: "8px 12px",
@@ -1739,7 +1740,7 @@ export default function PortalInvoiceDetailModal({
           )}
 
           {/* Focused Expected Payment Date Editor (3-option progressive disclosure) */}
-          {!invoice.isPlaceholder && (invoice.primaryInvoiceUuid || invoice.canonicalInvoiceNo || invoice.invoiceNo || invoice.invoiceNumber) && (
+          {hasCash && !invoice.isPlaceholder && (invoice.primaryInvoiceUuid || invoice.canonicalInvoiceNo || invoice.invoiceNo || invoice.invoiceNumber) && (
             <PaymentTranchesSection
               domain="ar_invoice"
               clientId={clientId}
@@ -1757,7 +1758,7 @@ export default function PortalInvoiceDetailModal({
               onMutated={onMutated}
             />
           )}
-          {isEditingDaysToPay && (() => {
+          {hasCash && isEditingDaysToPay && (() => {
             const sendYmd = parseInvoiceDateToYmd(invoice.sendDate);
             const hasPredOption = Boolean(invoice.predictedPaymentDate && Number(invoice.customerPaymentSampleCount || 0) >= 3);
             const defaultAutoMode = expectedPaymentDateMode !== "terms" && hasPredOption ? "predicted" : "terms";

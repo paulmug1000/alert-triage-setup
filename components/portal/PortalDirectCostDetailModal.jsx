@@ -110,6 +110,7 @@ export default function PortalDirectCostDetailModal({
   isAdmin = false,
   canAssign = false,
   isSysAdmin = false,
+  hasCash = true,
   onClose,
   onSelectItem,
   onViewInJobs,
@@ -1660,24 +1661,26 @@ export default function PortalDirectCostDetailModal({
             </div>
           </div>
 
-          <DirectCostPaymentTimingSection
-            clientId={clientId}
-            clientName={clientName}
-            accountingDirectCostId={item.accountingDirectCostId || null}
-            expenseUuid={item.primaryExpenseUuid || null}
-            externalAppId={item.appId || ""}
-            status={item.status || ""}
-            termsDueDate={item.termsDueDate || item.dueDate || ""}
-            effectivePaymentDate={item.paymentDate || ""}
-            overridePaymentDate={item.overridePaymentDate || ""}
-            overrideNote={item.overrideNote || ""}
-            overrideStatus={item.overrideStatus || ""}
-            paymentDateSource={item.paymentDateSource || ""}
-            isReadOnly={isReadOnly}
-            onMutated={onMutated}
-          />
+          {hasCash && (
+            <DirectCostPaymentTimingSection
+              clientId={clientId}
+              clientName={clientName}
+              accountingDirectCostId={item.accountingDirectCostId || null}
+              expenseUuid={item.primaryExpenseUuid || null}
+              externalAppId={item.appId || ""}
+              status={item.status || ""}
+              termsDueDate={item.termsDueDate || item.dueDate || ""}
+              effectivePaymentDate={item.paymentDate || ""}
+              overridePaymentDate={item.overridePaymentDate || ""}
+              overrideNote={item.overrideNote || ""}
+              overrideStatus={item.overrideStatus || ""}
+              paymentDateSource={item.paymentDateSource || ""}
+              isReadOnly={isReadOnly}
+              onMutated={onMutated}
+            />
+          )}
 
-          {!item.isPlaceholder && !item.isUnassigned && (item.primaryExpenseUuid || item.appId) && (
+          {hasCash && !item.isPlaceholder && !item.isUnassigned && (item.primaryExpenseUuid || item.appId) && (
             <PaymentTranchesSection
               domain="ap_job_expense"
               clientId={clientId}

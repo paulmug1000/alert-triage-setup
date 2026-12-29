@@ -5,7 +5,7 @@ import {
   isReadOnlySession,
   installSheetIdBoundary,
 } from "../../../services/userPermissions.js";
-import { assertClientPortalLive } from "../../../services/setupService.js";
+import { assertClientPortalLive, assertPortalCashOrTaxesAllowed } from "../../../services/setupService.js";
 import { isSupabaseConfigured, isSupabaseControlPlaneActive } from "../../../services/supabaseClient.js";
 import {
   getEntityPaymentTranches,
@@ -97,6 +97,14 @@ export default async function handler(req, res) {
     const verifiedName = auth.clientName || clientName || "";
     const liveGate = await assertClientPortalLive(sessionUser, verifiedName, res);
     if (!liveGate.allowed) return;
+    const featureGate = await assertPortalCashOrTaxesAllowed(sessionUser, {
+      clientId: auth.clientId,
+      clientName: verifiedName,
+      feature: "cash",
+    });
+    if (!featureGate.allowed) {
+      return res.status(featureGate.status || 403).json({ success: false, error: featureGate.error });
+    }
 
     if (!auth.clientId || !isSupabaseConfigured()) {
       return res.status(400).json({

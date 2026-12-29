@@ -14,6 +14,7 @@ export default function AddExpenseModal({
   fyStartYm = "",
   fyLabel = "",
   unusedItems = [],
+  hasCash = true,
   onClose,
   onSuccess,
 }) {
@@ -390,16 +391,18 @@ export default function AddExpenseModal({
               </div>
             </div>
 
-            <CashTimingVatSection
-              vatApplicable={vat}
-              cashScheduleMode={cashScheduleMode}
-              cashScheduleConfig={cashScheduleConfig}
-              effectiveVatPctInput={effectiveVatPctInput}
-              fyStartYm={fyStartYm}
-              onChangeMode={setCashScheduleMode}
-              onChangeConfig={setCashScheduleConfig}
-              onChangeEffectiveVatPct={setEffectiveVatPctInput}
-            />
+            {hasCash && (
+              <CashTimingVatSection
+                vatApplicable={vat}
+                cashScheduleMode={cashScheduleMode}
+                cashScheduleConfig={cashScheduleConfig}
+                effectiveVatPctInput={effectiveVatPctInput}
+                fyStartYm={fyStartYm}
+                onChangeMode={setCashScheduleMode}
+                onChangeConfig={setCashScheduleConfig}
+                onChangeEffectiveVatPct={setEffectiveVatPctInput}
+              />
+            )}
           </div>
 
           {/* Footer Buttons */}

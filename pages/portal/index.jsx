@@ -3262,6 +3262,20 @@ export default function PortalPage({
     return () => { isMounted = false; };
   }, [selectedClient?.clientName, selectedClient?.clientId, selectedClient?.setupMode, selectedClient?.pulseLive, selectedClient?.setupStatus, isPreviewSetup, isPrimaryViewReady]);
 
+  const shouldRedirectToSelfServeOnboarding = Boolean(
+    selectedClient?.clientName &&
+    !isPreviewSetup &&
+    setupStatus?.setupMode === true &&
+    setupStatus?.pulseLive !== true &&
+    setupStatus?.selfServeEdition === true &&
+    setupStatus?.canManageOnboarding === true
+  );
+
+  useEffect(() => {
+    if (!shouldRedirectToSelfServeOnboarding) return;
+    router.replace(`/pulse/onboarding?client=${encodeURIComponent(selectedClient.clientName)}`);
+  }, [shouldRedirectToSelfServeOnboarding, selectedClient?.clientName, router]);
+
   const clientHasBudgetFlag = payload ? Boolean(payload.clientInfo?.hasBudget ?? payload.hasBudget) : true;
   const hasBudget = Boolean(isAdminOrManager || clientHasBudgetFlag);
   const hasCash = payload ? Boolean(payload.clientInfo?.hasCash ?? payload.hasCash) : true;
@@ -3575,6 +3589,15 @@ export default function PortalPage({
   }
 
   // ── CLIENT USER SETUP MODE GATE ─────────────────────────────────────
+  // If this client is a self-serve workspace owner/collaborator still in setup mode, redirect to guided wizard.
+  if (shouldRedirectToSelfServeOnboarding) {
+    return (
+      <div style={{ minHeight: "100vh", display: "flex", alignItems: "center", justifyContent: "center", background: "#f8fafc", color: "#475569", fontSize: "14px", fontFamily: "-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" }}>
+        Opening guided setup for {selectedClient.clientName}...
+      </div>
+    );
+  }
+
   // If this client is in Setup Mode AND Pulse has NOT been made live yet for client users:
   if (selectedClient && isClientUser && setupStatus?.setupMode === true && setupStatus?.pulseLive !== true) {
     return (
@@ -3690,6 +3713,15 @@ export default function PortalPage({
         setupStatus={setupStatus}
         onPreviewSetup={isAdminOrManager ? () => setIsPreviewSetup(true) : null}
         onRefreshSetupStatus={refreshSetupStatus}
+        onAfterSetupRefined={() => {
+          const activeClient = selectedClientRef.current || selectedClient;
+          if (activeClient) {
+            fetchPayload(activeClient, true);
+            fetchPerformance(activeClient, true);
+            fetchKeyData(activeClient, true);
+            refreshLoadedSiblingDatasets(activeClient, new Set(["performance", "keyData"]));
+          }
+        }}
         oauthEvent={oauthEvent}
         clientId={selectedClient?.clientId}
       >
@@ -4060,6 +4092,7 @@ export default function PortalPage({
                   isAdmin={effectiveIsSysAdmin}
                   user={portalUser}
                   isSeniorRestricted={isSeniorRestricted}
+                  hasCash={hasCash}
                   commissionsEnabled={commissionsEnabled}
                   onCommissionsChanged={() => {
                     setCommissionsActivatedLocal(true);
@@ -4087,6 +4120,7 @@ export default function PortalPage({
                   viewInJobsLabel="Open job →"
                   isReadOnly={isReadOnly}
                   isAdmin={effectiveIsSysAdmin}
+                  hasCash={hasCash}
                   user={portalUser}
                 />
               )}
@@ -4110,6 +4144,7 @@ export default function PortalPage({
                   onNavigateToJob={handleOpenAttachedJobModal}
                   isPassThroughMode={isPassThroughMode}
                   isReadOnly={isReadOnly}
+                  hasCash={hasCash}
                   user={portalUser}
                   isAdmin={effectiveIsSysAdmin}
                 />
@@ -4130,6 +4165,7 @@ export default function PortalPage({
                   isReadOnly={isReadOnly}
                   user={portalUser}
                   isAdmin={effectiveIsSysAdmin}
+                  hasCash={hasCash}
                 />
               )}
 
@@ -4220,6 +4256,7 @@ export default function PortalPage({
                   user={portalUser}
                   isAdmin={effectiveIsSysAdmin}
                   isSeniorRestricted={isSeniorRestricted}
+                  hasCash={hasCash}
                   commissionsEnabled={commissionsEnabled}
                   onCommissionsChanged={() => {
                     setCommissionsActivatedLocal(true);
@@ -4561,7 +4598,22 @@ export async function getServerSideProps(context) {
           const { getClientSetupStatusForPortal } = await import("../../services/setupService");
           const rawSetupStatus = await getClientSetupStatusForPortal({
             clientName: parsedSetup?.clientName || candidateClientName,
+            sessionUser,
           });
+          if (
+            !isPreview &&
+            rawSetupStatus?.setupMode === true &&
+            rawSetupStatus?.pulseLive !== true &&
+            rawSetupStatus?.selfServeEdition === true &&
+            rawSetupStatus?.canManageOnboarding === true
+          ) {
+            return {
+              redirect: {
+                destination: `/pulse/onboarding?client=${encodeURIComponent(parsedSetup?.clientName || candidateClientName)}`,
+                permanent: false,
+              },
+            };
+          }
           const staffCanAccessPma = canSsrUserAccessPma(sessionUser);
           if (!staffCanAccessPma && rawSetupStatus?.pulseLive === true) {
             initialSetupStatus = { ...rawSetupStatus, setupMode: false };

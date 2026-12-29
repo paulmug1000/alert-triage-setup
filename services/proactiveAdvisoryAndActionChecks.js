@@ -2538,6 +2538,13 @@ export async function checkStaleCashReconCarryovers_(clientId, clientName = "", 
   try {
     const supabase = getSupabaseAdmin();
     if (!supabase) return alerts;
+    try {
+      const { loadTenantKeyInfo } = await import("./tenantKeyInfoService.js");
+      const tkiCash = await loadTenantKeyInfo(clientId, { supabase }).catch(() => null);
+      if (String(tkiCash?.portal_feature_flags?.showCashMenu ?? "Yes").trim().toLowerCase() === "no") {
+        return alerts;
+      }
+    } catch { }
     const schema = await checkCashAdjustmentsSchemaStatus(supabase);
     if (!schema.itemsTableReady || !schema.itemsMetadataReady) return alerts;
 
@@ -2761,6 +2768,9 @@ export async function checkUnconfiguredInitialTaxPlaceholders_({
       tki = await loadTenantKeyInfo(clientId, { supabase: sb });
     }
     if (!tki?.fy_start_date) return alerts;
+    if (String(tki?.portal_feature_flags?.showCashMenu ?? "Yes").trim().toLowerCase() === "no") {
+      return alerts;
+    }
     const taxMethod = String(tki.tax_payment_method || "Standard").trim().toLowerCase();
     if (taxMethod.includes("transfer")) return alerts;
 
@@ -3240,6 +3250,13 @@ export async function checkSubZeroCashDips_({
     if (clErr) throw new Error(clErr.message || "clients query failed");
     const st = String(clRow?.status || "active").trim().toLowerCase();
     if (["inactive", "archived", "setup", "offboarded"].includes(st)) return [];
+    try {
+      const { loadTenantKeyInfo } = await import("./tenantKeyInfoService.js");
+      const tkiCash = await loadTenantKeyInfo(clientId, { supabase: sb }).catch(() => null);
+      if (String(tkiCash?.portal_feature_flags?.showCashMenu ?? "Yes").trim().toLowerCase() === "no") {
+        return [];
+      }
+    } catch { }
 
     const [weekly, seriesRes] = await Promise.all([
       buildClientWeeklyCashflow(sb, {
@@ -3402,6 +3419,9 @@ export async function checkTaxPotShortfalls_({
 
     const { loadTenantKeyInfo } = await import("./tenantKeyInfoService.js");
     const tki = await loadTenantKeyInfo(clientId, { supabase: sb });
+    if (String(tki?.portal_feature_flags?.showCashMenu ?? "Yes").trim().toLowerCase() === "no") {
+      return [];
+    }
     const isTransfersMode = String(tki?.tax_payment_method || "Standard")
       .trim()
       .toLowerCase()

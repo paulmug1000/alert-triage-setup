@@ -33,6 +33,7 @@ import {
 import { loadTenantConnectorConfig, patchTenantConnectorConfig } from "./stage6SchemaStatus.js";
 import { loadTenantKeyInfo } from "./tenantKeyInfoService.js";
 import { isCrmPickerTool, hasLinkedCrmSourceConfig, describeConfiguredCrmSource } from "./crmSourcePickerService.js";
+import { canUserManageSelfServeOnboarding } from "./workspaceMembershipService.js";
 import { SAGE_ACCOUNTING_UI_ENABLED } from "../utils/accountingProviderRegistry.js";
 
 export const TRACKER_SHEET_ID = "1tx4rRD55-W53-B9Z_kMAJjXMf0nrIE9CCczYXFR84co";
@@ -708,7 +709,7 @@ export async function saveClientSetupConfig({
  * Fast lookup for the client portal auth gate (/pulse).
  * Safe and fast; returns false for any client without setup mode enabled.
  */
-export async function getClientSetupStatusForPortal({ clientName = undefined, masterSheetId = undefined, clientSheetId = undefined } = {}) {
+export async function getClientSetupStatusForPortal({ clientName = undefined, masterSheetId = undefined, clientSheetId = undefined, sessionUser = null } = {}) {
   if (!clientName) return { setupMode: false, configuredTools: [], hasDisconnectedTools: false };
 
   const redisKey = getSetupRedisKey(clientName);
@@ -734,6 +735,8 @@ export async function getClientSetupStatusForPortal({ clientName = undefined, ma
   let accountingTool = config?.accountingTool || "None";
   let crmTool = config?.crmTool || "None";
   let isSupabaseBackedClient = false;
+  let dbClientId = "";
+  let dbMeta = null;
 
   if (isSupabaseConfigured()) {
     try {
@@ -746,6 +749,8 @@ export async function getClientSetupStatusForPortal({ clientName = undefined, ma
         .maybeSingle();
       if (dbClient) {
         isSupabaseBackedClient = true;
+        dbClientId = dbClient.id || "";
+        dbMeta = dbClient.metadata && typeof dbClient.metadata === "object" ? dbClient.metadata : null;
         if (!resolvedMasterSheetId && dbClient.master_sheet_id) {
           resolvedMasterSheetId = unwrapSheetId(dbClient.master_sheet_id);
         }
@@ -1041,10 +1046,33 @@ export async function getClientSetupStatusForPortal({ clientName = undefined, ma
     });
   }
 
+  const selfServeEdition = Boolean(dbMeta?.selfServeEdition === true);
+  const isSandboxTest = Boolean(dbMeta?.isSandboxTest === true);
+  const tier2Checklist =
+    dbMeta?.tier2Checklist && typeof dbMeta.tier2Checklist === "object"
+      ? dbMeta.tier2Checklist
+      : null;
+  const tier2Dismissed = Boolean(dbMeta?.tier2Dismissed === true);
+  let canManageOnboarding = false;
+  if (selfServeEdition && sessionUser && dbClientId) {
+    try {
+      const access = await canUserManageSelfServeOnboarding(sessionUser, dbClientId);
+      canManageOnboarding = Boolean(access?.allowed);
+    } catch (_) {
+      canManageOnboarding = false;
+    }
+  }
+
   return {
+    clientId: dbClientId || undefined,
     setupMode,
     pulseLive,
     requestConnections,
+    selfServeEdition,
+    isSandboxTest,
+    tier2Checklist,
+    tier2Dismissed,
+    canManageOnboarding,
     requiredTools: configuredTools,
     unconnectedTools,
     connectedTools,
@@ -2817,6 +2845,8 @@ export async function provisionNewClientSystem({
   targetParentFolderId = DEFAULT_CLIENTS_FOLDER_ID,
   existingFolderId = "",
   fyStartDate = "",
+  isSelfServe = false,
+  isSandboxTest = false,
   userEmail = "Admin"
 }) {
   if (!clientName || !clientName.trim()) {
@@ -2831,8 +2861,9 @@ export async function provisionNewClientSystem({
   const safeAccountingTool = sanitizeFormulaInput(String(accountingTool || "None").trim() || "None");
   const safeCrmTool = sanitizeFormulaInput(String(crmTool || "None").trim() || "None");
   const safeCrmDrives = sanitizeFormulaInput(String(crmDrives || "NA").trim() || "NA");
-  const shouldCreateClientSheet =
-    typeof createClientGoogleSheet === "boolean"
+  const shouldCreateClientSheet = isSelfServe
+    ? false
+    : typeof createClientGoogleSheet === "boolean"
       ? createClientGoogleSheet
       : clientMode === "sheet";
   const needsClientSheet = shouldCreateClientSheet;
@@ -3057,6 +3088,7 @@ export async function provisionNewClientSystem({
   await redisClient.set(getSetupRedisKey(cleanClientName), JSON.stringify(setupConfigRecord)).catch(() => { });
   await redisClient.del(getChecklistRedisKey(cleanClientName)).catch(() => { });
 
+  let provisionedClientId = "";
   if (isSupabaseConfigured()) {
     try {
       const sb = getSupabaseAdmin();
@@ -3085,6 +3117,21 @@ export async function provisionNewClientSystem({
             stage1_read_mode: "pure_entity",
             stage2_write_mode: "pure_entity",
             stage3_automator_mode: "pure_entity",
+            ...(isSelfServe
+              ? {
+                  selfServeEdition: true,
+                  onboardingSource: "self_serve",
+                  cashflowEnabled: false,
+                  isSandboxTest: Boolean(isSandboxTest),
+                  tier2Checklist: {
+                    topLineMode: false,
+                    categoriesAndContractors: false,
+                    teamAndDelivery: false,
+                    retainersAndBudget: false,
+                    crmRefinement: false,
+                  },
+                }
+              : {}),
           },
         }, { onConflict: "normalized_key" })
         .select("id")
@@ -3093,6 +3140,7 @@ export async function provisionNewClientSystem({
       if (clientUpsertErr) {
         console.warn("⚠️ Supabase clients upsert warning:", clientUpsertErr.message);
       }
+      provisionedClientId = insertedClient?.id || "";
 
       console.log(`  🗄️ Seeding pure-relational PostgreSQL workspace for "${cleanClientName}"...`);
       await seedNewClientTemplatesToSupabase(sheets, {
@@ -3112,6 +3160,7 @@ export async function provisionNewClientSystem({
         crmTool: safeCrmTool,
         crmDrives: safeCrmDrives,
         fyStartDate,
+        isSelfServe,
       });
 
       const { error: initStateErr } = await sb.from("client_setup_state").upsert({
@@ -3165,6 +3214,7 @@ export async function provisionNewClientSystem({
 
   return {
     success: true,
+    clientId: provisionedClientId,
     clientName: cleanClientName,
     clientMode: "supabase",
     masterMode: "supabase",
@@ -3209,6 +3259,49 @@ export function normalizeIntegrationToolKey(tool = "") {
 }
 
 /**
+ * Enforces feature-level access for Portal cashflow & taxes routes.
+ * Staff (`canAccessPma`) always pass; `isPulseOnlyUser` callers receive 403
+ * when the feature flag is explicitly disabled (`"No"`).
+ */
+export async function assertPortalCashOrTaxesAllowed(
+  sessionUser,
+  { clientId = "", clientName = "", feature = "cash" } = {}
+) {
+  if (!sessionUser) {
+    return { allowed: false, status: 401, error: "Unauthorized: Active session required." };
+  }
+  if (canAccessPma(sessionUser)) {
+    return { allowed: true };
+  }
+  if (!isPulseOnlyUser(sessionUser) || !isSupabaseConfigured()) {
+    return { allowed: true };
+  }
+  try {
+    const sb = getSupabaseAdmin();
+    if (!sb) return { allowed: true };
+    const { loadTenantKeyInfo } = await import("./tenantKeyInfoService.js");
+    const target = clientId || clientName;
+    if (!target) return { allowed: true };
+    const tki = await loadTenantKeyInfo(target, { supabase: sb }).catch(() => null);
+    const flags = tki?.portal_feature_flags && typeof tki.portal_feature_flags === "object"
+      ? tki.portal_feature_flags
+      : {};
+    if (feature === "cash") {
+      const cashFlag = String(flags.showCashMenu ?? "Yes").trim().toLowerCase();
+      if (cashFlag === "no" || cashFlag === "false") {
+        return { allowed: false, status: 403, error: "Cashflow forecasting is not enabled for this workspace." };
+      }
+    } else if (feature === "taxes") {
+      const taxFlag = String(flags.showTaxes ?? "No").trim().toLowerCase();
+      if (taxFlag === "no" || taxFlag === "false") {
+        return { allowed: false, status: 403, error: "Taxes view is not enabled for this workspace." };
+      }
+    }
+  } catch { }
+  return { allowed: true };
+}
+
+/**
  * Ensures Portal ClientUsers can only connect or link an integration when it matches
  * the workspace's configured tool and is either requested in Setup Mode or needs reconnect.
  */
@@ -3246,6 +3339,21 @@ export async function assertPortalClientIntegrationConnectAllowed(
 
   const cfgAcc = normalizeIntegrationToolKey(cfg.accountingTool);
   const cfgCrm = normalizeIntegrationToolKey(cfg.crmTool);
+
+  // Self-serve Workspace Owners and invited Collaborators may choose, switch, or connect
+  // integrations during Setup Mode (and connect/reconnect in Tier 2) without requiring an Admin request flag.
+  try {
+    const { resolveClientRecordByName } = await import("./userPermissions.js");
+    const { canUserManageSelfServeOnboarding } = await import("./workspaceMembershipService.js");
+    const rec = await resolveClientRecordByName(clientName).catch(() => null);
+    if (rec?.clientId) {
+      const access = await canUserManageSelfServeOnboarding(sessionUser, rec.clientId);
+      if (access.allowed && access.isSelfServe) {
+        return { allowed: true };
+      }
+    }
+  } catch { }
+
   let targetStatus = null;
   if (normTool === cfgAcc) {
     targetStatus = cfg.accountingStatus;

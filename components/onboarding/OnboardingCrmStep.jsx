@@ -1,0 +1,770 @@
+import React, { useState, useEffect, useCallback } from "react";
+import dynamic from "next/dynamic";
+import { useMobileVisualViewport, getSafeAreaOverlayPadding } from "../../hooks/useMobileVisualViewport";
+import { useModalEscape } from "../../hooks/useModalEscape";
+
+const GoogleSheetLinkModal = dynamic(() => import("../integrations/GoogleSheetLinkModal"), { ssr: false });
+const ExcelLinkModal = dynamic(() => import("../integrations/ExcelLinkModal"), { ssr: false });
+
+const CRM_PROVIDERS = [
+  { key: "hubspot", label: "HubSpot", apiName: "HubSpot", desc: "Deals & pipeline stages" },
+  { key: "pipedrive", label: "Pipedrive", apiName: "Pipedrive", desc: "Deals & open pipeline" },
+  { key: "monday", label: "Monday.com", apiName: "Monday", desc: "Board-based deal tracker", needsContainer: true },
+  { key: "capsule", label: "Capsule", apiName: "Capsule", desc: "Sales opportunities" },
+  { key: "close", label: "Close", apiName: "Close", desc: "Sales pipeline" },
+  { key: "clickup", label: "ClickUp", apiName: "ClickUp", desc: "View-based pipeline", needsContainer: true },
+  { key: "googlesheet", label: "Google Sheet", apiName: "Google Sheet", desc: "Your external sales sheet", isExternalSheet: true },
+  { key: "excel", label: "Microsoft Excel", apiName: "Excel", desc: "Your external Excel file", isExternalExcel: true },
+];
+
+const SANDBOX_CRM_PRESETS = [
+  { id: "crm_happy_path", label: "Standard CRM pipeline (18 deals)", desc: "Seeds realistic UK opportunities with Won, Lost, and open stages." },
+  { id: "crm_monday_boards", label: "Monday.com board picker", desc: "Tests selecting a Monday.com board before inspecting stages." },
+  { id: "crm_clickup_views", label: "ClickUp view picker", desc: "Tests selecting a ClickUp view before inspecting stages." },
+];
+
+export default function OnboardingCrmStep({
+  state,
+  oauthReturnEvent = null,
+  onStateChanged,
+  onBackToAccounting,
+}) {
+  const clientId = state?.clientId || "";
+  const clientName = state?.clientName || "";
+  const isSandboxTest = Boolean(state?.isSandboxTest);
+  const mobileViewport = useMobileVisualViewport(true);
+
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [googleSheetOpen, setGoogleSheetOpen] = useState(false);
+  const [excelOpen, setExcelOpen] = useState(false);
+
+  // Sandbox modal
+  const [sandboxModalTool, setSandboxModalTool] = useState(null);
+  const [selectedPreset, setSelectedPreset] = useState("crm_happy_path");
+
+  // Monday/ClickUp container picker
+  const [containers, setContainers] = useState([]);
+  const [selectedContainerId, setSelectedContainerId] = useState("");
+  const [containerTool, setContainerTool] = useState("");
+
+  // CRM inspection & mapping state
+  const [inspection, setInspection] = useState(null);
+  const [fieldMappings, setFieldMappings] = useState({});
+  const [jobDefinitions, setJobDefinitions] = useState({});
+  const [showAdvancedMapping, setShowAdvancedMapping] = useState(false);
+
+  // Invite colleague panel
+  const [inviteOpen, setInviteOpen] = useState(false);
+  const [inviteEmail, setInviteEmail] = useState("");
+  const [inviteName, setInviteName] = useState("");
+  const [inviteBusy, setInviteBusy] = useState(false);
+  const [inviteNotice, setInviteNotice] = useState("");
+  const [sandboxAcceptUrl, setSandboxAcceptUrl] = useState("");
+
+  useModalEscape(Boolean(sandboxModalTool), () => setSandboxModalTool(null));
+
+  const inspectCrm = useCallback(async () => {
+    setBusy(true);
+    setError("");
+    try {
+      const res = await fetch(`/api/onboarding/crm-setup?clientId=${encodeURIComponent(clientId)}`);
+      const data = await res.json();
+      if (!res.ok || !data?.success) {
+        throw new Error(data?.error || "Could not analyse your CRM opportunities.");
+      }
+      setInspection(data);
+      setFieldMappings(data.fieldMappings || {});
+      setJobDefinitions(data.jobDefinitions || {});
+    } catch (err) {
+      setError(err?.message || "Could not analyse your CRM opportunities.");
+    } finally {
+      setBusy(false);
+    }
+  }, [clientId]);
+
+  const loadContainers = useCallback(
+    async (toolKey) => {
+      setBusy(true);
+      setError("");
+      try {
+        const res = await fetch(
+          `/api/onboarding/select-org?clientId=${encodeURIComponent(clientId)}&tool=${encodeURIComponent(toolKey)}`
+        );
+        const data = await res.json();
+        if (!res.ok || !data?.success) {
+          throw new Error(data?.error || "Could not load available boards or views.");
+        }
+        const items = Array.isArray(data.items) ? data.items : [];
+        if (items.length > 0) {
+          setContainerTool(toolKey);
+          setContainers(items);
+          setSelectedContainerId(items[0].id);
+        } else {
+          await inspectCrm();
+        }
+      } catch (err) {
+        setError(err?.message || "Could not load available boards or views.");
+      } finally {
+        setBusy(false);
+      }
+    },
+    [clientId, inspectCrm]
+  );
+
+  // When returning from CRM OAuth success, either open container picker or inspect immediately
+  useEffect(() => {
+    if (!oauthReturnEvent || oauthReturnEvent.status !== "success") return;
+    const t = String(oauthReturnEvent.tool || "").toLowerCase();
+    if (t === "monday" || t === "clickup") {
+      loadContainers(t);
+    } else if (CRM_PROVIDERS.some((p) => p.key === t)) {
+      inspectCrm();
+    }
+  }, [oauthReturnEvent, loadContainers, inspectCrm]);
+
+  const handleChooseProvider = async (provider) => {
+    setError("");
+    try {
+      await fetch("/api/onboarding/state", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ clientId, crmTool: provider.apiName }),
+      });
+    } catch { }
+
+    if (isSandboxTest) {
+      setSandboxModalTool(provider);
+      setSelectedPreset(
+        provider.key === "monday"
+          ? "crm_monday_boards"
+          : provider.key === "clickup"
+            ? "crm_clickup_views"
+            : "crm_happy_path"
+      );
+      return;
+    }
+
+    if (provider.isExternalSheet) {
+      setGoogleSheetOpen(true);
+      return;
+    }
+    if (provider.isExternalExcel) {
+      setExcelOpen(true);
+      return;
+    }
+
+    const redirectBack = `/pulse/onboarding?client=${encodeURIComponent(clientName)}`;
+    const qs = new URLSearchParams({
+      clientId,
+      clientName,
+      clientKey: clientName,
+      mode: "dedicated",
+      redirectBack,
+    });
+    window.location.assign(`/api/integrations/${encodeURIComponent(provider.key)}/connect?${qs.toString()}`);
+  };
+
+  const handleConfirmSandboxCrm = async () => {
+    if (!sandboxModalTool) return;
+    setBusy(true);
+    setError("");
+    try {
+      if (selectedPreset === "crm_monday_boards" || sandboxModalTool.key === "monday") {
+        setSandboxModalTool(null);
+        await loadContainers("monday");
+        return;
+      }
+      if (selectedPreset === "crm_clickup_views" || sandboxModalTool.key === "clickup") {
+        setSandboxModalTool(null);
+        await loadContainers("clickup");
+        return;
+      }
+      const res = await fetch("/api/onboarding/sandbox", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "simulate_crm_connect",
+          clientId,
+          crmTool: sandboxModalTool.apiName,
+          preset: selectedPreset,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data?.success) {
+        throw new Error(data?.error || "Could not simulate CRM connection.");
+      }
+      setSandboxModalTool(null);
+      await onStateChanged?.();
+      await inspectCrm();
+    } catch (err) {
+      setError(err?.message || "Could not simulate CRM connection.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleConfirmContainer = async () => {
+    if (!containerTool || !selectedContainerId) return;
+    setBusy(true);
+    setError("");
+    try {
+      const res = await fetch("/api/onboarding/select-org", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          clientId,
+          tool: containerTool,
+          containerId: selectedContainerId,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data?.success) {
+        throw new Error(data?.error || "Could not save selection.");
+      }
+      if (isSandboxTest) {
+        await fetch("/api/onboarding/sandbox", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "simulate_crm_connect",
+            clientId,
+            crmTool: containerTool === "monday" ? "Monday" : "ClickUp",
+            boardOrViewId: selectedContainerId,
+          }),
+        });
+      }
+      setContainers([]);
+      setContainerTool("");
+      await onStateChanged?.();
+      await inspectCrm();
+    } catch (err) {
+      setError(err?.message || "Could not save selection.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleGoLive = async () => {
+    const res = await fetch("/api/onboarding/go-live", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ clientId }),
+    });
+    const data = await res.json();
+    if (!res.ok || !data?.success) {
+      throw new Error(data?.error || "Could not launch your Pulse workspace.");
+    }
+    window.location.assign(data.redirectTo || `/pulse?client=${encodeURIComponent(clientName)}`);
+  };
+
+  const handleSkipCrmAndLaunch = async () => {
+    setBusy(true);
+    setError("");
+    try {
+      const skipRes = await fetch("/api/onboarding/crm-setup", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ clientId, action: "skip" }),
+      });
+      const skipData = await skipRes.json();
+      if (!skipRes.ok || !skipData?.success) {
+        throw new Error(skipData?.error || "Could not skip CRM setup.");
+      }
+      await handleGoLive();
+    } catch (err) {
+      setError(err?.message || "Could not launch Pulse.");
+      setBusy(false);
+    }
+  };
+
+  const handleConfirmCrmAndLaunch = async () => {
+    setBusy(true);
+    setError("");
+    try {
+      const applyRes = await fetch("/api/onboarding/crm-setup", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          clientId,
+          action: "apply",
+          fieldMappings,
+          jobDefinitions,
+          crmDrives: "Pipeline",
+        }),
+      });
+      const applyData = await applyRes.json();
+      if (!applyRes.ok || !applyData?.success) {
+        throw new Error(applyData?.error || "Could not apply CRM mapping.");
+      }
+      await handleGoLive();
+    } catch (err) {
+      setError(err?.message || "Could not launch Pulse.");
+      setBusy(false);
+    }
+  };
+
+  const handleSendInvite = async (e) => {
+    e.preventDefault();
+    setInviteBusy(true);
+    setInviteNotice("");
+    setSandboxAcceptUrl("");
+    setError("");
+    try {
+      const res = await fetch("/api/onboarding/invite", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          clientId,
+          invitedEmail: inviteEmail.trim(),
+          invitedName: inviteName.trim(),
+          scope: "connect_crm",
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data?.success) {
+        throw new Error(data?.error || "Could not send invitation.");
+      }
+      setInviteNotice(data.emailSent ? `Invitation sent to ${inviteEmail.trim()}.` : `Invitation created for ${inviteEmail.trim()}.`);
+      if (data.sandboxAcceptUrl) setSandboxAcceptUrl(data.sandboxAcceptUrl);
+      setInviteEmail("");
+      setInviteName("");
+      await onStateChanged?.();
+    } catch (err) {
+      setError(err?.message || "Could not send invitation.");
+    } finally {
+      setInviteBusy(false);
+    }
+  };
+
+  const toggleStatusInList = (fieldKey, statusVal) => {
+    setJobDefinitions((prev) => {
+      const cur = Array.isArray(prev?.[fieldKey]) ? prev[fieldKey] : [];
+      const next = cur.includes(statusVal) ? cur.filter((v) => v !== statusVal) : [...cur, statusVal];
+      return { ...prev, [fieldKey]: next };
+    });
+  };
+
+  const uniqueStatuses = Array.isArray(inspection?.uniqueStatusOptions) ? inspection.uniqueStatusOptions : [];
+  const availableHeaders = Array.isArray(inspection?.availableHeaders) ? inspection.availableHeaders : [];
+  const wonList = Array.isArray(jobDefinitions?.wonStatuses) ? jobDefinitions.wonStatuses : [];
+  const lostList = Array.isArray(jobDefinitions?.lostStatuses) ? jobDefinitions.lostStatuses : [];
+  const redirectBack = `/pulse/onboarding?client=${encodeURIComponent(clientName)}`;
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: "18px" }}>
+      <div
+        style={{
+          background: "#ffffff",
+          border: "1px solid #e2e8f0",
+          borderRadius: "14px",
+          padding: "24px",
+          boxShadow: "0 4px 18px rgba(15, 23, 42, 0.04)",
+        }}
+      >
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "12px", marginBottom: "8px", flexWrap: "wrap" }}>
+          <h1 style={{ margin: 0, fontSize: "21px", fontWeight: 700, color: "#0f172a" }}>
+            Connect your CRM (optional)
+          </h1>
+          <button
+            type="button"
+            onClick={onBackToAccounting}
+            style={{ background: "transparent", border: "none", color: "#0047AB", fontSize: "12.5px", fontWeight: 600, cursor: "pointer", padding: 0 }}
+          >
+            Back to accounting summary
+          </button>
+        </div>
+        <p style={{ margin: "0 0 18px 0", fontSize: "13.5px", lineHeight: 1.55, color: "#475569" }}>
+          Sync your sales pipeline opportunities automatically. Pulse starts with pipeline opportunities only — you can expand CRM sync rules anytime after launch.
+        </p>
+
+        {error && (
+          <div role="alert" style={{ marginBottom: "16px", padding: "10px 12px", borderRadius: "8px", background: "#fef2f2", border: "1px solid #fecaca", color: "#b91c1c", fontSize: "12.5px" }}>
+            {error}
+          </div>
+        )}
+
+        {/* Monday/ClickUp container picker */}
+        {containers.length > 0 && (
+          <div style={{ marginBottom: "20px", padding: "16px", borderRadius: "10px", background: "#eff6ff", border: "1px solid #bfdbfe" }}>
+            <div style={{ fontSize: "14px", fontWeight: 700, color: "#1e3a8a", marginBottom: "8px" }}>
+              Select your {containerTool === "monday" ? "Monday.com board" : "ClickUp view"}
+            </div>
+            <div style={{ display: "flex", gap: "10px", flexWrap: "wrap", alignItems: "center" }}>
+              <select
+                value={selectedContainerId}
+                onChange={(e) => setSelectedContainerId(e.target.value)}
+                style={{
+                  flex: "1 1 240px",
+                  padding: "9px 10px",
+                  fontSize: "13px",
+                  borderRadius: "7px",
+                  border: "1px solid #cbd5e1",
+                  background: "#ffffff",
+                }}
+              >
+                {containers.map((item) => (
+                  <option key={item.id} value={item.id}>
+                    {item.name}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={handleConfirmContainer}
+                style={{
+                  padding: "9px 16px",
+                  borderRadius: "7px",
+                  border: "none",
+                  background: "#0047AB",
+                  color: "#ffffff",
+                  fontSize: "13px",
+                  fontWeight: 600,
+                  cursor: "pointer",
+                }}
+              >
+                {busy ? "Loading deals..." : "Continue"}
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* CRM Provider Grid */}
+        {!inspection && containers.length === 0 && (
+          <>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(165px, 1fr))", gap: "10px", marginBottom: "18px" }}>
+              {CRM_PROVIDERS.map((p) => (
+                <button
+                  key={p.key}
+                  type="button"
+                  disabled={busy}
+                  onClick={() => handleChooseProvider(p)}
+                  style={{
+                    textAlign: "left",
+                    padding: "13px 14px",
+                    borderRadius: "10px",
+                    border: "1px solid #cbd5e1",
+                    background: "#f8fafc",
+                    cursor: busy ? "not-allowed" : "pointer",
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: "3px",
+                  }}
+                >
+                  <span style={{ fontSize: "13.5px", fontWeight: 700, color: "#0f172a" }}>{p.label}</span>
+                  <span style={{ fontSize: "11.5px", color: "#64748b" }}>{p.desc}</span>
+                </button>
+              ))}
+            </div>
+
+            <div style={{ paddingTop: "14px", borderTop: "1px solid #f1f5f9", display: "flex", alignItems: "center", justifyContent: "space-between", gap: "12px", flexWrap: "wrap" }}>
+              <span style={{ fontSize: "12.5px", color: "#64748b" }}>
+                Not ready to connect a CRM right now?
+              </span>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={handleSkipCrmAndLaunch}
+                style={{
+                  padding: "10px 18px",
+                  borderRadius: "8px",
+                  border: "1px solid #0047AB",
+                  background: "#ffffff",
+                  color: "#0047AB",
+                  fontSize: "13px",
+                  fontWeight: 600,
+                  cursor: busy ? "not-allowed" : "pointer",
+                }}
+              >
+                {busy ? "Launching Pulse..." : "Skip for now and launch Pulse"}
+              </button>
+            </div>
+          </>
+        )}
+
+        {/* Compact stage & field confirmation card */}
+        {inspection && (
+          <div style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
+            <div style={{ padding: "12px 14px", borderRadius: "8px", background: "#ecfdf5", border: "1px solid #a7f3d0", color: "#065f46", fontSize: "13px" }}>
+              Found <strong>{inspection.totalRecordsAnalysed || 0}</strong> records in <strong>{inspection.detectedCrmTool || inspection.crmTool}</strong>. Please confirm which stages count as won or lost below.
+            </div>
+
+            {uniqueStatuses.length > 0 && (
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: "12px" }}>
+                <div style={{ padding: "12px", borderRadius: "8px", background: "#f8fafc", border: "1px solid #e2e8f0" }}>
+                  <div style={{ fontSize: "12.5px", fontWeight: 700, color: "#0f172a", marginBottom: "8px" }}>
+                    Won stages (excluded from open pipeline)
+                  </div>
+                  <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
+                    {uniqueStatuses.map((st) => (
+                      <label key={`won:${st}`} style={{ display: "flex", alignItems: "center", gap: "8px", fontSize: "12.5px", cursor: "pointer" }}>
+                        <input
+                          type="checkbox"
+                          checked={wonList.includes(st)}
+                          onChange={() => toggleStatusInList("wonStatuses", st)}
+                        />
+                        <span>{st}</span>
+                      </label>
+                    ))}
+                  </div>
+                </div>
+
+                <div style={{ padding: "12px", borderRadius: "8px", background: "#f8fafc", border: "1px solid #e2e8f0" }}>
+                  <div style={{ fontSize: "12.5px", fontWeight: 700, color: "#0f172a", marginBottom: "8px" }}>
+                    Lost stages (excluded from open pipeline)
+                  </div>
+                  <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
+                    {uniqueStatuses.map((st) => (
+                      <label key={`lost:${st}`} style={{ display: "flex", alignItems: "center", gap: "8px", fontSize: "12.5px", cursor: "pointer" }}>
+                        <input
+                          type="checkbox"
+                          checked={lostList.includes(st)}
+                          onChange={() => toggleStatusInList("lostStatuses", st)}
+                        />
+                        <span>{st}</span>
+                      </label>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {availableHeaders.length > 0 && (
+              <div>
+                <button
+                  type="button"
+                  onClick={() => setShowAdvancedMapping((v) => !v)}
+                  style={{ background: "transparent", border: "none", padding: 0, color: "#0047AB", fontSize: "12.5px", fontWeight: 600, cursor: "pointer" }}
+                >
+                  {showAdvancedMapping ? "Hide field mappings" : "Review detected field mappings"}
+                </button>
+                {showAdvancedMapping && (
+                  <div style={{ marginTop: "10px", display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(190px, 1fr))", gap: "10px", padding: "12px", borderRadius: "8px", background: "#f8fafc", border: "1px solid #e2e8f0" }}>
+                    {Object.entries(fieldMappings).map(([key, val]) => (
+                      <div key={key}>
+                        <label style={{ display: "block", fontSize: "11.5px", fontWeight: 600, color: "#475569", marginBottom: "4px" }}>
+                          {key}
+                        </label>
+                        <select
+                          value={String(val || "")}
+                          onChange={(e) => setFieldMappings((prev) => ({ ...prev, [key]: e.target.value }))}
+                          style={{ width: "100%", padding: "6px 8px", fontSize: "12.5px", borderRadius: "6px", border: "1px solid #cbd5e1", background: "#ffffff" }}
+                        >
+                          <option value="">Not mapped</option>
+                          {availableHeaders.map((h) => (
+                            <option key={h} value={h}>
+                              {h}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "12px", flexWrap: "wrap", paddingTop: "8px" }}>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => setInspection(null)}
+                style={{ padding: "9px 14px", borderRadius: "8px", border: "1px solid #cbd5e1", background: "#ffffff", color: "#334155", fontSize: "13px", fontWeight: 600, cursor: "pointer" }}
+              >
+                Choose a different CRM
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={handleConfirmCrmAndLaunch}
+                style={{ padding: "11px 22px", borderRadius: "8px", border: "none", background: "#0047AB", color: "#ffffff", fontSize: "13.5px", fontWeight: 600, cursor: busy ? "not-allowed" : "pointer" }}
+              >
+                {busy ? "Launching Pulse..." : "Confirm and launch Pulse"}
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Invite colleague panel */}
+      <div style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "12px", padding: "16px 20px" }}>
+        <button
+          type="button"
+          onClick={() => setInviteOpen((v) => !v)}
+          style={{ width: "100%", display: "flex", alignItems: "center", justifyContent: "space-between", background: "transparent", border: "none", padding: 0, fontSize: "13px", fontWeight: 600, color: "#1e293b", cursor: "pointer" }}
+        >
+          <span>Need a colleague to connect your CRM?</span>
+          <span style={{ color: "#0047AB", fontSize: "12.5px" }}>{inviteOpen ? "Hide" : "Invite"}</span>
+        </button>
+
+        {inviteOpen && (
+          <div style={{ marginTop: "14px", paddingTop: "14px", borderTop: "1px solid #f1f5f9" }}>
+            <form onSubmit={handleSendInvite} style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))", gap: "10px", alignItems: "end" }}>
+              <div>
+                <label htmlFor="crm-invite-name" style={{ display: "block", fontSize: "12px", fontWeight: 600, color: "#475569", marginBottom: "4px" }}>
+                  Name (optional)
+                </label>
+                <input
+                  id="crm-invite-name"
+                  type="text"
+                  value={inviteName}
+                  onChange={(e) => setInviteName(e.target.value)}
+                  placeholder="Sam Patel"
+                  style={{ width: "100%", boxSizing: "border-box", padding: "8px 10px", fontSize: "13px", border: "1px solid #cbd5e1", borderRadius: "7px" }}
+                />
+              </div>
+              <div>
+                <label htmlFor="crm-invite-email" style={{ display: "block", fontSize: "12px", fontWeight: 600, color: "#475569", marginBottom: "4px" }}>
+                  Email address
+                </label>
+                <input
+                  id="crm-invite-email"
+                  type="email"
+                  required
+                  value={inviteEmail}
+                  onChange={(e) => setInviteEmail(e.target.value)}
+                  placeholder="sales@company.co.uk"
+                  style={{ width: "100%", boxSizing: "border-box", padding: "8px 10px", fontSize: "13px", border: "1px solid #cbd5e1", borderRadius: "7px" }}
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={inviteBusy}
+                style={{ padding: "9px 14px", borderRadius: "7px", border: "none", background: "#0047AB", color: "#ffffff", fontSize: "12.5px", fontWeight: 600, cursor: "pointer" }}
+              >
+                {inviteBusy ? "Sending..." : "Send invite"}
+              </button>
+            </form>
+            {inviteNotice && (
+              <div style={{ marginTop: "10px", fontSize: "12.5px", color: "#065f46" }}>
+                {inviteNotice}
+                {sandboxAcceptUrl && (
+                  <div style={{ marginTop: "6px", padding: "8px 10px", borderRadius: "6px", background: "#f8fafc", border: "1px solid #cbd5e1", fontSize: "12px", wordBreak: "break-all" }}>
+                    Sandbox invite link: <code>{sandboxAcceptUrl}</code>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* Real External Sheet / Excel Modals */}
+      {googleSheetOpen && (
+        <GoogleSheetLinkModal
+          isOpen={googleSheetOpen}
+          onClose={() => setGoogleSheetOpen(false)}
+          clientId={clientId}
+          clientName={clientName}
+          isClientView={true}
+          redirectBack={redirectBack}
+          onSuccess={() => {
+            setGoogleSheetOpen(false);
+            inspectCrm();
+          }}
+        />
+      )}
+
+      {excelOpen && (
+        <ExcelLinkModal
+          isOpen={excelOpen}
+          onClose={() => setExcelOpen(false)}
+          pulseClientId={clientId}
+          clientName={clientName}
+          isClientView={true}
+          redirectBack={redirectBack}
+          onSuccess={() => {
+            setExcelOpen(false);
+            inspectCrm();
+          }}
+        />
+      )}
+
+      {/* Sandbox CRM Preset Modal */}
+      {sandboxModalTool && (
+        <div
+          style={{
+            position: "fixed",
+            inset: 0,
+            background: "rgba(15, 23, 42, 0.55)",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            padding: getSafeAreaOverlayPadding(mobileViewport),
+            zIndex: 1050,
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Simulate CRM connection"
+            style={{
+              width: "100%",
+              maxWidth: "460px",
+              maxHeight: mobileViewport ? "88dvh" : "86vh",
+              overflowY: "auto",
+              background: "#ffffff",
+              borderRadius: "12px",
+              padding: "22px",
+              boxShadow: "0 20px 50px rgba(15, 23, 42, 0.25)",
+            }}
+          >
+            <h2 style={{ margin: "0 0 6px 0", fontSize: "17px", fontWeight: 700, color: "#0f172a" }}>
+              Simulate {sandboxModalTool.label} connection
+            </h2>
+            <p style={{ margin: "0 0 14px 0", fontSize: "12.5px", color: "#64748b" }}>
+              Seed realistic UK agency pipeline deals to test stage mapping and launch immediately.
+            </p>
+            <div style={{ display: "flex", flexDirection: "column", gap: "8px", marginBottom: "18px" }}>
+              {SANDBOX_CRM_PRESETS.map((opt) => (
+                <label
+                  key={opt.id}
+                  style={{
+                    display: "flex",
+                    alignItems: "flex-start",
+                    gap: "10px",
+                    padding: "10px 12px",
+                    borderRadius: "8px",
+                    border: selectedPreset === opt.id ? "1.5px solid #0047AB" : "1px solid #cbd5e1",
+                    background: selectedPreset === opt.id ? "#eff6ff" : "#ffffff",
+                    cursor: "pointer",
+                  }}
+                >
+                  <input
+                    type="radio"
+                    name="sandbox-crm-preset"
+                    checked={selectedPreset === opt.id}
+                    onChange={() => setSelectedPreset(opt.id)}
+                    style={{ marginTop: "2px" }}
+                  />
+                  <div>
+                    <div style={{ fontSize: "13px", fontWeight: 600, color: "#0f172a" }}>{opt.label}</div>
+                    <div style={{ fontSize: "12px", color: "#64748b" }}>{opt.desc}</div>
+                  </div>
+                </label>
+              ))}
+            </div>
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: "8px" }}>
+              <button
+                type="button"
+                onClick={() => setSandboxModalTool(null)}
+                style={{ padding: "8px 14px", borderRadius: "7px", border: "1px solid #cbd5e1", background: "#ffffff", fontSize: "12.5px", fontWeight: 600, cursor: "pointer" }}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={handleConfirmSandboxCrm}
+                style={{ padding: "8px 16px", borderRadius: "7px", border: "none", background: "#0047AB", color: "#ffffff", fontSize: "12.5px", fontWeight: 600, cursor: busy ? "not-allowed" : "pointer" }}
+              >
+                {busy ? "Seeding..." : "Run simulation"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

@@ -757,6 +757,30 @@ export const INSPECTABLE_RELATIONAL_TABLES = Object.freeze({
     orderBy: [{ col: "last_seen_at", ascending: false }],
     searchCols: ["user_email", "platform", "app_version"],
   }),
+  client_workspace_memberships: Object.freeze({
+    group: "Onboarding & setup",
+    scope: "client_id",
+    label: "Workspace memberships",
+    cols: "id, client_id, user_email, membership_role, invited_by, created_at, updated_at",
+    orderBy: [{ col: "created_at", ascending: false }],
+    searchCols: ["user_email", "membership_role", "invited_by"],
+  }),
+  workspace_onboarding_invites: Object.freeze({
+    group: "Onboarding & setup",
+    scope: "client_id",
+    label: "Onboarding invites",
+    cols: "id, client_id, invited_email, invited_name, scope, invited_by_email, status, expires_at, accepted_at, accepted_by_email, created_at, updated_at",
+    orderBy: [{ col: "created_at", ascending: false }],
+    searchCols: ["invited_email", "invited_name", "scope", "invited_by_email", "status"],
+  }),
+  onboarding_ingestion_runs: Object.freeze({
+    group: "Onboarding & setup",
+    scope: "client_id",
+    label: "Onboarding ingestion runs",
+    cols: "id, client_id, phase, status, current_stage, checkpoints_json, summary_json, error_code, error_message_safe, started_at, completed_at, created_at, updated_at",
+    orderBy: [{ col: "created_at", ascending: false }],
+    searchCols: ["phase", "status", "current_stage", "error_code"],
+  }),
 });
 
 export function getInspectableRelationalCatalog() {

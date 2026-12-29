@@ -280,6 +280,16 @@ export interface ClientSetupStateRow {
   updated_at: string;
 }
 
+export interface ClientWorkspaceMembershipsRow {
+  client_id: string;
+  created_at: string;
+  id: string;
+  invited_by: string;
+  membership_role: string;
+  updated_at: string;
+  user_email: string;
+}
+
 export interface ClientsRow {
   alerts_exec_mode: string;
   client_name: string;
@@ -376,6 +386,22 @@ export interface MobilePushDevicesRow {
   push_token: string;
   updated_at: string;
   user_email: string;
+}
+
+export interface OnboardingIngestionRunsRow {
+  checkpoints_json: any;
+  client_id: string;
+  completed_at: string | null;
+  created_at: string;
+  current_stage: string;
+  error_code: string;
+  error_message_safe: string;
+  id: string;
+  phase: string;
+  started_at: string | null;
+  status: string;
+  summary_json: any;
+  updated_at: string;
 }
 
 export interface PasswordResetTokensRow {
@@ -2039,6 +2065,22 @@ export interface UsersRow {
   updated_at: string;
 }
 
+export interface WorkspaceOnboardingInvitesRow {
+  accepted_at: string | null;
+  accepted_by_email: string | null;
+  client_id: string;
+  created_at: string;
+  expires_at: string;
+  id: string;
+  invited_by_email: string;
+  invited_email: string;
+  invited_name: string;
+  scope: string;
+  status: string;
+  token_hash: string;
+  updated_at: string;
+}
+
 export interface DatabaseTables {
   "accounting_balance_sheet_snapshots": AccountingBalanceSheetSnapshotsRow;
   "accounting_direct_costs": AccountingDirectCostsRow;
@@ -2051,12 +2093,14 @@ export interface DatabaseTables {
   "bank_recon_learning_map": BankReconLearningMapRow;
   "bank_recon_periods": BankReconPeriodsRow;
   "client_setup_state": ClientSetupStateRow;
+  "client_workspace_memberships": ClientWorkspaceMembershipsRow;
   "clients": ClientsRow;
   "crm_deals_raw": CrmDealsRawRow;
   "cron_secrets": CronSecretsRow;
   "eom_cycles_and_tasks": EomCyclesAndTasksRow;
   "mobile_device_sessions": MobileDeviceSessionsRow;
   "mobile_push_devices": MobilePushDevicesRow;
+  "onboarding_ingestion_runs": OnboardingIngestionRunsRow;
   "password_reset_tokens": PasswordResetTokensRow;
   "pma_tasks": PmaTasksRow;
   "pulse_alerts": PulseAlertsRow;
@@ -2127,6 +2171,7 @@ export interface DatabaseTables {
   "time_entries_raw": TimeEntriesRawRow;
   "user_credentials": UserCredentialsRow;
   "users": UsersRow;
+  "workspace_onboarding_invites": WorkspaceOnboardingInvitesRow;
 }
 
 export type TableName = keyof DatabaseTables;

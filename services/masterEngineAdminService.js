@@ -3387,6 +3387,7 @@ export async function seedNewClientTemplatesToSupabase(
     crmTool = "None",
     crmDrives = "NA",
     fyStartDate = "",
+    isSelfServe = false,
   } = {}
 ) {
   const supabase = getSupabaseAdmin();
@@ -3520,15 +3521,26 @@ export async function seedNewClientTemplatesToSupabase(
       crm_connection_config: {},
       kpi_colour_rules: kpiColourRules,
       tolerance_rules: {},
-      portal_feature_flags: {
-        showStaffCostsRatio: "Yes",
-        showCashMenu: "Yes",
-        showBudget: "Yes",
-        showCashflowChart: "Yes",
-        showLast12MonthsChart: "Yes",
-        showTrendlines: "Yes",
-        showExpansionBreakdowns: "Yes",
-      },
+      portal_feature_flags: isSelfServe
+        ? {
+            showStaffCostsRatio: "Yes",
+            showCashMenu: "No",
+            showTaxes: "No",
+            showBudget: "Yes",
+            showCashflowChart: "No",
+            showLast12MonthsChart: "Yes",
+            showTrendlines: "Yes",
+            showExpansionBreakdowns: "Yes",
+          }
+        : {
+            showStaffCostsRatio: "Yes",
+            showCashMenu: "Yes",
+            showBudget: "Yes",
+            showCashflowChart: "Yes",
+            showLast12MonthsChart: "Yes",
+            showTrendlines: "Yes",
+            showExpansionBreakdowns: "Yes",
+          },
       start_month_pattern: {
         fyStartPatternA: derived.fyStartPatternA ?? null,
         fyStartPatternB: derived.fyStartPatternB ?? null,
@@ -3607,7 +3619,7 @@ export async function seedNewClientTemplatesToSupabase(
         {
           client_id: clientId,
           client_name: clientName,
-          automation_enabled: true,
+          automation_enabled: !isSelfServe,
           inv_freq: "Daily",
           crm_freq: "Daily",
           exp_freq: "Daily",

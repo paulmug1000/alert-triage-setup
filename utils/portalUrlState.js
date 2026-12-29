@@ -403,6 +403,12 @@ export function sanitizeAuthReturnTo(raw, { allowPma = true } = {}) {
   let canonicalPath = "";
   if (lowerPath === "/pulse" || lowerPath === "/portal") {
     canonicalPath = "/pulse";
+  } else if (lowerPath === "/pulse/onboarding") {
+    canonicalPath = "/pulse/onboarding";
+  } else if (lowerPath === "/signup") {
+    canonicalPath = "/signup";
+  } else if (lowerPath === "/signup/invite") {
+    canonicalPath = "/signup/invite";
   } else if (lowerPath === "/pma") {
     if (!allowPma) return "";
     canonicalPath = "/pma";

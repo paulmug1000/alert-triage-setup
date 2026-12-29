@@ -31,6 +31,7 @@ import crypto from "node:crypto";
 import { toCanonicalForeignPerHomeRateFromFreeAgent } from "../utils/accountingProviderRegistry.js";
 import {
   extractFreeAgentIdFromUrl,
+  fetchFreeAgentAllBankExplanations,
   fetchFreeAgentBankAccounts,
   fetchFreeAgentCategories,
   fetchFreeAgentContactsMap,
@@ -190,10 +191,9 @@ export async function fetchFreeAgentInvoicesRows_({
       sleepImpl: sleeper,
     }).catch(() => []),
     cutoffYmd
-      ? fetchFreeAgentPaginated_({
-          pathOrUrl: `/bank_transaction_explanations?from_date=${encodeURIComponent(cutoffYmd)}`,
+      ? fetchFreeAgentAllBankExplanations({
           accessToken,
-          collectionKey: "bank_transaction_explanations",
+          fromDate: cutoffYmd,
           label: "FreeAgent Invoice Explanations",
           fetchImpl,
           sleepImpl: sleeper,
@@ -475,10 +475,9 @@ export async function fetchFreeAgentCostTransactions_({
         fetchImpl,
         sleepImpl: sleeper,
       }).catch(() => []),
-      fetchFreeAgentPaginated_({
-        pathOrUrl: `/bank_transaction_explanations?from_date=${encodeURIComponent(cutoffYmd)}`,
+      fetchFreeAgentAllBankExplanations({
         accessToken,
-        collectionKey: "bank_transaction_explanations",
+        fromDate: cutoffYmd,
         label: "FreeAgent Bank Spend",
         fetchImpl,
         sleepImpl: sleeper,
@@ -753,9 +752,19 @@ export async function fetchFreeAgentCostTransactions_({
     });
   }
 
-  // 3. Direct Bank / Card Spend Explanations (exclude settlements & transfers)
+  // 3. Direct Bank / Card Spend Explanations (exclude settlements, user payouts & transfers)
   for (const ex of explanations) {
-    if (ex?.paid_bill || ex?.paid_invoice || ex?.paid_user || ex?.transfer_bank_account) continue;
+    if (
+      ex?.paid_bill ||
+      ex?.paid_invoice ||
+      ex?.paid_user ||
+      ex?.is_money_paid_to_user ||
+      ex?.transfer_bank_account ||
+      ex?.linked_transfer_explanation ||
+      /transfer/i.test(String(ex?.type || ""))
+    ) {
+      continue;
+    }
     const exId = extractFreeAgentIdFromUrl(ex?.url);
     if (!exId) continue;
     const catEntry = ex?.category ? categoriesData.byUrl.get(String(ex.category).trim()) : null;
@@ -817,7 +826,7 @@ export async function fetchFreeAgentCostTransactions_({
         totalNative: grossNative,
         amountPaidNative: grossNative,
         amountDueNative: 0,
-        hasAttachments: Boolean(ex?.attachment?.url),
+        hasAttachments: Boolean(ex?.attachment?.url || (Array.isArray(ex?.attachments) && ex.attachments.length > 0)),
         billLines: [
           {
             lineId: extId,

@@ -841,3 +841,94 @@ export async function fetchFreeAgentTaxReserveInflows({
 
   return inflows;
 }
+
+/**
+ * Fetches `/v2/bank_transaction_explanations` across all FreeAgent bank accounts.
+ * Production FreeAgent API v2 returns HTTP 404 when `bank_account=<url>` is omitted;
+ * falls back to an unscoped call only when no bank accounts carry a `url` (e.g. legacy mocks).
+ *
+ * @param {{
+ *   accessToken: string,
+ *   bankAccounts?: any[] | null,
+ *   fromDate?: string,
+ *   toDate?: string,
+ *   perPage?: number,
+ *   maxPages?: number,
+ *   label?: string,
+ *   fetchImpl?: any,
+ *   sleepImpl?: any,
+ * }} params
+ */
+export async function fetchFreeAgentAllBankExplanations({
+  accessToken,
+  bankAccounts = null,
+  fromDate = "",
+  toDate = "",
+  perPage = 100,
+  maxPages = 25,
+  label = "FreeAgent Bank Explanations",
+  fetchImpl = null,
+  sleepImpl = null,
+}) {
+  const accounts = Array.isArray(bankAccounts)
+    ? bankAccounts
+    : await fetchFreeAgentBankAccounts(accessToken, { fetchImpl, sleepImpl }).catch(() => []);
+  const withUrls = accounts.filter((a) => a && typeof a.url === "string" && a.url.trim());
+
+  const dateParams = [];
+  if (fromDate && YMD_RE.test(String(fromDate).trim())) {
+    dateParams.push(`from_date=${encodeURIComponent(String(fromDate).trim())}`);
+  }
+  if (toDate && YMD_RE.test(String(toDate).trim())) {
+    dateParams.push(`to_date=${encodeURIComponent(String(toDate).trim())}`);
+  }
+  const dateQs = dateParams.length > 0 ? `&${dateParams.join("&")}` : "";
+
+  if (withUrls.length === 0) {
+    const bareQs = dateParams.length > 0 ? `?${dateParams.join("&")}` : "";
+    return fetchFreeAgentPaginated_({
+      pathOrUrl: `/bank_transaction_explanations${bareQs}`,
+      accessToken,
+      collectionKey: "bank_transaction_explanations",
+      perPage,
+      maxPages,
+      label,
+      fetchImpl,
+      sleepImpl,
+    }).catch(() => []);
+  }
+
+  const results = [];
+  const seenUrls = new Set();
+  const queue = [...withUrls];
+  const workerCount = Math.min(4, queue.length);
+
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      while (queue.length > 0) {
+        const acc = queue.shift();
+        if (!acc?.url) continue;
+        const batch = await fetchFreeAgentPaginated_({
+          pathOrUrl: `/bank_transaction_explanations?bank_account=${encodeURIComponent(String(acc.url).trim())}${dateQs}`,
+          accessToken,
+          collectionKey: "bank_transaction_explanations",
+          perPage,
+          maxPages,
+          label: `${label} (${acc.id || acc.name || "bank"})`,
+          fetchImpl,
+          sleepImpl,
+        }).catch(() => []);
+        for (const item of batch) {
+          const itemUrl = String(item?.url || "").trim();
+          if (itemUrl) {
+            if (seenUrls.has(itemUrl)) continue;
+            seenUrls.add(itemUrl);
+          }
+          results.push(item);
+        }
+      }
+    })
+  );
+
+  return results;
+}

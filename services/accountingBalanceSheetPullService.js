@@ -871,9 +871,15 @@ export function parseFreeAgentBalanceSheetChunk({
       const debitVal = round2_(parseReportNumber_(r?.total_debit_value));
 
       if (/^750(?:-|$)/.test(code)) {
-        const meta = (code && bankByCode.get(code)) || bankByName.get(normalizeNameKey_(title)) || null;
-        const accountId = String(meta?.id || code || normalizeNameKey_(title));
-        const name = String(meta?.name || title);
+        const cleanTitle = title.replace(/^Bank\s+Account:\s*/i, "").trim() || title;
+        const normClean = normalizeNameKey_(cleanTitle);
+        const meta =
+          (code && bankByCode.get(code)) ||
+          bankByName.get(normClean) ||
+          bankByName.get(normalizeNameKey_(title)) ||
+          null;
+        const accountId = String(meta?.id || code || normClean);
+        const name = String(meta?.name || cleanTitle);
         const included = isIncludedBank(accountId, name);
         bankAccounts.push({ accountId, name, balance: debitVal, included });
         if (included) bankTotal = round2_(bankTotal + debitVal);

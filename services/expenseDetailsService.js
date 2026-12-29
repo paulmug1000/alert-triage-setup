@@ -961,7 +961,27 @@ async function fetchLiveFreeAgentBillAndAttachments_({
     }
   }
 
-  const attachments = rawList
+  // FreeAgent bank_transaction_explanations returns stub `attachments: [{ url }]` without metadata/content_src
+  let hydratedCount = 0;
+  const hydratedList = await Promise.all(
+    rawList.map(async (a) => {
+      if (a?.content_src || !a?.url || hydratedCount >= 10) return a;
+      const attId = extractFreeAgentIdFromUrl(a.url);
+      if (!attId || !FA_RESOURCE_ID_REGEX.test(attId)) return a;
+      hydratedCount += 1;
+      const attResp = await fetchFreeAgentWithRetry_(
+        `/attachments/${encodeURIComponent(attId)}`,
+        { method: "GET", headers: { Authorization: `Bearer ${accessToken}` } },
+        { label: "FreeAgent Attachment detail", maxRetries: 1, fetchImpl: fetchImpl || null }
+      ).catch(() => null);
+      if (attResp?.ok && attResp.json?.attachment && typeof attResp.json.attachment === "object") {
+        return { ...a, ...attResp.json.attachment };
+      }
+      return a;
+    })
+  );
+
+  const attachments = hydratedList
     .map((a, idx) => {
       const attId = extractFreeAgentIdFromUrl(a?.url) || `${cleanId}-${idx + 1}`;
       const src = String(a?.content_src || "").trim();
@@ -1366,10 +1386,20 @@ export async function fetchExpenseAttachmentBinaryForClient({
     const candidates = [];
     if (entity.attachment && typeof entity.attachment === "object") candidates.push(entity.attachment);
     if (Array.isArray(entity.attachments)) candidates.push(...entity.attachments);
-    const verified = candidates.find((a, idx) => {
+    let verified = candidates.find((a, idx) => {
       const aid = extractFreeAgentIdFromUrl(a?.url) || `${parentId}-${idx + 1}`;
       return String(aid) === cleanAttId;
     });
+    if (verified && !String(verified?.content_src || "").trim() && FA_RESOURCE_ID_REGEX.test(cleanAttId)) {
+      const attResp = await fetchFreeAgentWithRetry_(
+        `/attachments/${encodeURIComponent(cleanAttId)}`,
+        { method: "GET", headers: { Authorization: `Bearer ${tok.accessToken}` } },
+        { label: "FreeAgent Attachment hydrate", maxRetries: 1, fetchImpl: _deps.fetchImpl || null }
+      ).catch(() => null);
+      if (attResp?.ok && attResp.json?.attachment && typeof attResp.json.attachment === "object") {
+        verified = { ...verified, ...attResp.json.attachment };
+      }
+    }
     const contentSrc = String(verified?.content_src || "").trim();
     if (!verified || !contentSrc) {
       return { ok: false, status: 404, error: "Attachment not found on this FreeAgent expense." };

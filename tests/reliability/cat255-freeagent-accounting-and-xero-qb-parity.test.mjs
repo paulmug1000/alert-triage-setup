@@ -866,3 +866,178 @@ test("cat255 Suite 5.2: parseFreeAgentBalanceSheetChunk normalizes total_debit_v
   assert.equal(snaps[0].dividends_period_movement, 1500); // 2500 - 1000
   assert.equal(snaps[0].dla_period_movement, 500);
 });
+
+test("cat255 Suite 5.3: live FreeAgent API nuances (per-bank explanations, transfer/user skip, stub attachment hydration & Bank Account prefix)", async () => {
+  const metaMap = new Map();
+  const seenUrls = [];
+  const routes = {
+    "/categories": {
+      income_categories: [],
+      cost_of_sales_categories: [],
+      admin_expenses_categories: [{ url: "https://api.freeagent.com/v2/categories/269", nominal_code: "269", description: "Computer Software" }],
+      general_categories: [],
+    },
+    "/contacts": { contacts: [] },
+    "/bills": { bills: [] },
+    "/expenses": { expenses: [] },
+    "/journal_sets": { journal_sets: [] },
+    "/bank_accounts": {
+      bank_accounts: [
+        { url: "https://api.freeagent.com/v2/bank_accounts/1240877", name: "Natwest Business Current Account", type: "StandardBankAccount", status: "Active", current_balance: "100.00" },
+      ],
+    },
+    "/bank_transaction_explanations": {
+      bank_transaction_explanations: [
+        {
+          url: "https://api.freeagent.com/v2/bank_transaction_explanations/801",
+          category: "https://api.freeagent.com/v2/categories/269",
+          dated_on: "2026-10-02",
+          description: "Google Workspace",
+          gross_value: "-28.00",
+          sales_tax_value: "0.00",
+          type: "Payment",
+          attachments: [{ url: "https://api.freeagent.com/v2/attachments/991" }],
+        },
+        {
+          url: "https://api.freeagent.com/v2/bank_transaction_explanations/802",
+          category: "https://api.freeagent.com/v2/categories/269",
+          dated_on: "2026-10-02",
+          description: "Transfer to Savings",
+          gross_value: "-500.00",
+          type: "Transfer to Another Account",
+          linked_transfer_explanation: "https://api.freeagent.com/v2/bank_transaction_explanations/803",
+        },
+        {
+          url: "https://api.freeagent.com/v2/bank_transaction_explanations/804",
+          category: "https://api.freeagent.com/v2/categories/269",
+          dated_on: "2026-10-02",
+          description: "Salary",
+          gross_value: "-1000.00",
+          type: "Money Paid to User",
+          is_money_paid_to_user: true,
+        },
+      ],
+    },
+  };
+
+  const rows = await fetchFreeAgentCostTransactions_({
+    targetCodes: [],
+    accessToken: "tok",
+    cutoffDate: new Date("2026-09-01T00:00:00Z"),
+    metaByExternalId: metaMap,
+    sleepImpl: async () => {},
+    fetchImpl: async (url) => {
+      seenUrls.push(String(url));
+      for (const [k, v] of Object.entries(routes)) {
+        if (String(url).includes(k)) {
+          return { ok: true, status: 200, headers: new Map(), text: async () => JSON.stringify(v) };
+        }
+      }
+      return { ok: true, status: 200, headers: new Map(), text: async () => "{}" };
+    },
+  });
+
+  assert.ok(seenUrls.some((u) => u.includes("/bank_transaction_explanations?bank_account=")));
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0][8], "FA-BTX-801");
+  assert.equal(metaMap.get("FA-BTX-801")?.billDetails?.hasAttachments, true);
+
+  // Stub `attachments: [{ url }]` hydration via `/attachments/991`
+  const chainResult = {
+    data: [
+      {
+        id: "row-btx",
+        external_id: "FA-BTX-801",
+        source_type: "FA_BANK_SPEND",
+        source_id: "FA-BTX-801",
+        bill_details: { provider: "freeagent", entityType: "FA_BANK_SPEND", parentId: "801" },
+      },
+    ],
+    error: null,
+  };
+  const makeChain = () => {
+    const ch = {
+      select: () => ch,
+      eq: () => ch,
+      ilike: () => ch,
+      maybeSingle: async () => ({ data: { accounting_tool: "FreeAgent" }, error: null }),
+      limit: async () => chainResult,
+    };
+    return ch;
+  };
+  const mockSb = { from: () => makeChain() };
+  let hydratedAttCalled = false;
+  const dlRes = await fetchExpenseAttachmentBinaryForClient({
+    sheets: null,
+    clientName: "FA Co",
+    expenseId: "FA-BTX-801",
+    attachmentId: "991",
+    _deps: {
+      sbCtx: { clientId: "c1", clientName: "FA Co", accountingTool: "FreeAgent", masterReadMode: "relational" },
+      supabase: mockSb,
+      resolveToken: async () => ({ status: 200, body: { accessToken: "fa-tok" } }),
+      fetchImpl: async (url, init) => {
+        const s = String(url);
+        if (s.includes("/bank_transaction_explanations/801")) {
+          return {
+            ok: true,
+            status: 200,
+            headers: new Map(),
+            text: async () => JSON.stringify({ bank_transaction_explanation: { attachments: [{ url: "https://api.freeagent.com/v2/attachments/991" }] } }),
+          };
+        }
+        if (s.includes("/attachments/991")) {
+          hydratedAttCalled = true;
+          return {
+            ok: true,
+            status: 200,
+            headers: new Map(),
+            text: async () =>
+              JSON.stringify({
+                attachment: {
+                  url: "https://api.freeagent.com/v2/attachments/991",
+                  content_src: "https://freeagent-attachments.s3.amazonaws.com/btx-receipt.pdf?sig=xyz",
+                  content_type: "application/pdf",
+                  file_name: "btx-receipt.pdf",
+                },
+              }),
+          };
+        }
+        assert.equal(init.headers?.Authorization, undefined);
+        return {
+          ok: true,
+          status: 200,
+          headers: new Map([["content-type", "application/pdf"]]),
+          arrayBuffer: async () => Buffer.from("%PDF-1.4").buffer,
+        };
+      },
+    },
+  });
+  assert.equal(hydratedAttCalled, true);
+  assert.equal(dlRes.ok, true);
+  assert.equal(dlRes.fileName, "btx-receipt.pdf");
+
+  // "Bank Account: <Name>" prefix stripping in Balance Sheet parser
+  const snaps = parseFreeAgentBalanceSheetChunk({
+    bankAccountsList: [{ id: "1240877", code: "", name: "Natwest Business Current Account" }],
+    openBsJson: null,
+    monthlyBsJsons: [
+      {
+        balance_sheet: {
+          current_assets: {
+            accounts: [{ name: "Bank Account: Natwest Business Current Account", nominal_code: "750-1", total_debit_value: 2472 }],
+          },
+          current_liabilities: { accounts: [] },
+          owners_equity: { accounts: [] },
+        },
+      },
+    ],
+    monthYms: ["2026-11"],
+    tki: { tracked_bank_accounts: ["Natwest Business Current Account"] },
+    accountingFyStartMonth: 3,
+  });
+  assert.equal(snaps[0].bank_accounts_json[0].accountId, "1240877");
+  assert.equal(snaps[0].bank_accounts_json[0].name, "Natwest Business Current Account");
+  assert.equal(snaps[0].bank_accounts_json[0].included, true);
+  assert.equal(snaps[0].bank_total, 2472);
+});

@@ -36,7 +36,7 @@ import {
   refreshFreeAgentTokens,
   getFreeAgentCompanyInfo,
   fetchFreeAgentCategories,
-  fetchFreeAgentPaginated_,
+  fetchFreeAgentAllBankExplanations,
 } from "./freeagentService.js";
 import { fetchFreeAgentMonthPlLines_ } from "./freeagentAccountingPullService.js";
 import {
@@ -783,10 +783,10 @@ export async function suggestAccountingSettings({ clientName, masterSheetId, isA
     }
   } else if (auth && auth.tool === "FreeAgent") {
     try {
-      const expls = await fetchFreeAgentPaginated_({
-        pathOrUrl: `/bank_transaction_explanations?from_date=${encodeURIComponent(startIso)}&to_date=${encodeURIComponent(endIso)}`,
+      const expls = await fetchFreeAgentAllBankExplanations({
         accessToken: auth.accessToken,
-        collectionKey: "bank_transaction_explanations",
+        fromDate: startIso,
+        toDate: endIso,
         perPage: 100,
         maxPages: 25,
         label: "FreeAgent Suggestions HMRC",

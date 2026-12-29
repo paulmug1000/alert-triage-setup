@@ -403,21 +403,44 @@ export async function probeExternalAccountingFingerprint({
           fingerprint: `fa:inv:since=${updatedSince}:n=${items.length}:h=${sigHash}`,
         };
       }
-      const [billRes, expRes, btxRes, jnlRes] = await Promise.all([
+      const bankRes = await fetchWithTimeout_(`${base}/bank_accounts?per_page=100`, { method: "GET", headers: faHeaders });
+      if (!bankRes.ok) return { ok: false, reason: `fa_bank_http_${bankRes.status}` };
+      const banks = Array.isArray(bankRes.data?.bank_accounts)
+        ? bankRes.data.bank_accounts.filter((b) => b && typeof b.url === "string" && b.url.trim())
+        : [];
+      if (banks.length > 20) {
+        return { ok: false, reason: "fa_too_many_banks_for_delta" };
+      }
+
+      const [billRes, expRes, jnlRes, ...btxResList] = await Promise.all([
         fetchWithTimeout_(`${base}/bills?${qs}`, { method: "GET", headers: faHeaders }),
         fetchWithTimeout_(`${base}/expenses?${qs}`, { method: "GET", headers: faHeaders }),
-        fetchWithTimeout_(`${base}/bank_transaction_explanations?${qs}`, { method: "GET", headers: faHeaders }),
         fetchWithTimeout_(`${base}/journal_sets?${qs}`, { method: "GET", headers: faHeaders }),
+        ...banks.map((b) =>
+          fetchWithTimeout_(
+            `${base}/bank_transaction_explanations?bank_account=${encodeURIComponent(String(b.url).trim())}&${qs}`,
+            { method: "GET", headers: faHeaders }
+          )
+        ),
       ]);
       if (!billRes.ok) return { ok: false, reason: `fa_bill_http_${billRes.status}` };
       if (!expRes.ok) return { ok: false, reason: `fa_exp_http_${expRes.status}` };
-      if (!btxRes.ok) return { ok: false, reason: `fa_btx_http_${btxRes.status}` };
       if (!jnlRes.ok) return { ok: false, reason: `fa_jnl_http_${jnlRes.status}` };
+      const btxs = [];
+      for (const btxRes of btxResList) {
+        if (!btxRes.ok) return { ok: false, reason: `fa_btx_http_${btxRes.status}` };
+        const batch = Array.isArray(btxRes.data?.bank_transaction_explanations)
+          ? btxRes.data.bank_transaction_explanations
+          : [];
+        if (batch.length >= 100) {
+          return { ok: false, reason: "fa_delta_page_full" };
+        }
+        btxs.push(...batch);
+      }
       const bills = Array.isArray(billRes.data?.bills) ? billRes.data.bills : [];
       const exps = Array.isArray(expRes.data?.expenses) ? expRes.data.expenses : [];
-      const btxs = Array.isArray(btxRes.data?.bank_transaction_explanations) ? btxRes.data.bank_transaction_explanations : [];
       const jnls = Array.isArray(jnlRes.data?.journal_sets) ? jnlRes.data.journal_sets : [];
-      if (bills.length >= 100 || exps.length >= 100 || btxs.length >= 100 || jnls.length >= 100) {
+      if (bills.length >= 100 || exps.length >= 100 || jnls.length >= 100) {
         return { ok: false, reason: "fa_delta_page_full" };
       }
       const items = [

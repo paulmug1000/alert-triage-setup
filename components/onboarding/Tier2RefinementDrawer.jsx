@@ -482,7 +482,7 @@ export default function Tier2RefinementDrawer({
                   <div style={{ fontSize: "12.5px", color: "#64748b", display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px", flexWrap: "wrap" }}>
                     <span>No CRM connected yet.</span>
                     <Link
-                      href={`/pulse/onboarding?client=${encodeURIComponent(data?.clientName || clientName)}`}
+                      href={`/pulse/onboarding?client=${encodeURIComponent(data?.clientName || clientName)}&step=crm`}
                       style={{ color: "#0047AB", fontWeight: 600, textDecoration: "none" }}
                     >
                       Connect CRM

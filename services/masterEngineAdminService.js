@@ -3599,7 +3599,7 @@ export async function seedNewClientTemplatesToSupabase(
         crm: {
           monthsToCompare: "6",
           monthsForOthers: "6",
-          pipelineAddJobsToConf: "Yes",
+          pipelineAddJobsToConf: isSelfServe ? "No" : "Yes",
         },
       },
       key_info_extra: {
@@ -3694,31 +3694,84 @@ export async function seedNewClientTemplatesToSupabase(
           return { rowCount: 62, headerRows, extraRowsAfter62: [] };
         })(),
         crm_list_config: (() => {
-          const row1 = new Array(80).fill("");
+          const row1 = new Array(140).fill("");
           row1[0] = "Other";
           row1[3] = "Actual";
           row1[5] = "Actual";
           row1[6] = "Actual";
           row1[7] = "Actual";
-          row1[9] = "From CRM";
+          row1[9] = isSelfServe ? "All project" : "From CRM";
           row1[10] = "Actual";
           row1[12] = "Actual";
           row1[79] = "Start date";
+          row1[111] = "Or";
+          row1[132] = "And";
           const crmCanonicalHeaders = [
             "Company Name", "Deal Name", "Project Code", "Revenue", "Direct Costs",
             "Start Date", "End Date", "Likelihood", "Status", "Deal Type",
             "Lead Source", "Date Added", "Product Line", "External ID", "",
           ];
+          const pulseCrmListOutHeaders = [
+            "Client", "Job name", "Project code", "Revenue", "Direct costs",
+            "Start date", "End date", "% likel.", "Status", "Project / retainer",
+            "Lead src", "Date originally added to pipeline", "Prod. line", "VAT?", "Extra",
+          ];
+          const row2 = new Array(140).fill("");
           crmCanonicalHeaders.forEach((h, i) => {
             row1[27 + i] = h;
+            row2[i] = h;
+            const outHdr = pulseCrmListOutHeaders[i] || h;
+            row2[78 + i] = outHdr;
+            row2[103 + i] = outHdr;
+            row2[124 + i] = outHdr;
           });
-          return { rowCount: 3, headerRows: [[], row1, []], extraCells: [] };
+          return { rowCount: 3, headerRows: [[], row1, row2], extraCells: [] };
         })(),
-        crm_comp_controls: {
-          rowCount: 5,
-          headerRows: [[], [], [], [], []],
-          extraCells: [],
-        },
+        crm_comp_controls: (() => {
+          const headerRows = Array.from({ length: 5 }, () => new Array(220).fill(""));
+          headerRows[1][0] = "All";
+          headerRows[1][1] = "Pipeline";
+          headerRows[1][4] = true;
+          headerRows[3][0] = "Dashboard compare";
+          headerRows[3][59] = "Dashboard compare";
+          headerRows[3][61] = "Actions required";
+          headerRows[3][149] = "CRM compare";
+          headerRows[3][168] = "CRM compare";
+          headerRows[3][170] = "Actions required 2";
+
+          const a5Hdrs = ["Client", "Job name", "Project code", "Revenue", "Direct costs", "Start date", "End date", "% likel.", "Status", "Project / retainer"];
+          a5Hdrs.forEach((h, i) => { headerRows[4][i] = h; });
+          const euHdrs = ["Project code", "Client", "Job name", "Revenue", "Direct costs", "Start date", "End date", "% likel.", "Status", "Project / retainer"];
+          euHdrs.forEach((h, i) => { headerRows[4][150 + i] = h; });
+          const xHdrs = ["Client", "Job name", "Project code", "Revenue", "Direct costs", "Start date", "End date", "% likel.", "Status", "Project / retainer", "Lead src", "Date originally added to pipeline", "Prod. line", "VAT?", "Extra"];
+          xHdrs.forEach((h, i) => { headerRows[4][23 + i] = h; });
+          const dmHdrs = ["Client", "Job name", "Project code", "Revenue", "Direct costs", "Start date", "End date", "% likel.", "Copied to confirmed tab?", "Date originally added to pipeline", "Lead src", "Prod. line", "VAT?"];
+          dmHdrs.forEach((h, i) => {
+            headerRows[4][116 + i] = h;
+            headerRows[4][135 + i] = h;
+          });
+          const aoHdrs = ["Project code", "Client", "Job name", "Revenue", "Direct costs", "Start date", "End date", "% likel.", "Project / retainer", "VAT?"];
+          aoHdrs.forEach((h, i) => { headerRows[4][40 + i] = h; });
+          const leftFlags = ["Missing job?", "Client mismatch?", "Job name mismatch?", "Revenue mismatch?", "Direct costs mismatch?", "Start date mismatch?", "End date mismatch?", "% likel. mismatch"];
+          leftFlags.forEach((h, i) => { headerRows[4][50 + i] = h; });
+          headerRows[4][59] = "Update?";
+          ["Client", "Job name", "Project code", "Date originally added to pipeline", "Lead src", "Revenue", "Direct costs", "VAT?", "Project / retainer", "Prod. line", "Start date", "End date", "% likel.", "Copied to confirmed tab?"].forEach((h, idx) => {
+            const colMap = [61, 62, 63, 64, 65, 93, 94, 95, 96, 97, 98, 99, 100, 101];
+            headerRows[4][colMap[idx]] = h;
+          });
+          const rightFlags = ["Missing job?", "Client mismatch?", "Job name mismatch?", "Revenue mismatch?", "Direct costs mismatch?", "Start date mismatch?", "End date mismatch?", "% likel. mismatch"];
+          rightFlags.forEach((h, i) => { headerRows[4][160 + i] = h; });
+          headerRows[4][168] = "Push?";
+          ["Client", "Job name", "Project code", "Date originally added to pipeline", "Lead src", "Revenue", "Direct costs", "VAT?", "Project / retainer", "Prod. line", "Start date", "End date", "% likel.", "Copied to confirmed tab?"].forEach((h, idx) => {
+            const colMap = [170, 171, 172, 173, 174, 202, 203, 204, 205, 206, 207, 208, 209, 210];
+            headerRows[4][colMap[idx]] = h;
+          });
+          return {
+            rowCount: 5,
+            headerRows,
+            extraCells: [],
+          };
+        })(),
       },
       { supabase, clientName }
     ),

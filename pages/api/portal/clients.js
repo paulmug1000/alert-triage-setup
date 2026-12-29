@@ -219,7 +219,8 @@ export default async function handler(req, res) {
             return await getClientSetupStatusForPortal({
               clientName: c.clientName,
               masterSheetId: c.masterSheetId,
-              clientSheetId: c.clientSheetId
+              clientSheetId: c.clientSheetId,
+              sessionUser,
             });
           } catch {
             return null;

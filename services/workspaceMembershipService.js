@@ -27,6 +27,20 @@ export function isMissingOnboardingSchemaError_(err) {
   ) && (msg.includes("does not exist") || msg.includes("schema cache") || msg.includes("could not find"));
 }
 
+export function maskEmailHint_(email) {
+  const clean = String(email || "").trim().toLowerCase();
+  const atIdx = clean.indexOf("@");
+  if (atIdx <= 0) return "";
+  const local = clean.slice(0, atIdx);
+  const domain = clean.slice(atIdx + 1);
+  if (!domain) return "";
+  const maskedLocal =
+    local.length <= 2
+      ? `${local[0] || "*"}***`
+      : `${local[0]}***${local[local.length - 1]}`;
+  return `${maskedLocal}@${domain}`;
+}
+
 export function hashOnboardingInviteToken(rawToken) {
   return crypto.createHash("sha256").update(String(rawToken || "").trim(), "utf8").digest("hex");
 }
@@ -205,6 +219,7 @@ export async function getInvitePreviewByRawToken(rawToken) {
   return {
     found: true,
     workspaceName: client.client_name,
+    isSandboxTest: Boolean(client.metadata?.isSandboxTest === true),
     invitedEmail: invite.invited_email,
     invitedName: invite.invited_name || "",
     invitedByEmail: invite.invited_by_email,
@@ -257,7 +272,7 @@ export async function completeOnboardingInviteOAuthCallback({
   if (expectedEmail !== cleanEmail) {
     return {
       ok: false,
-      redirect: `/signup/invite?invite_error=email_mismatch&expected=${encodeURIComponent(expectedEmail)}`,
+      redirect: `/signup/invite?invite_error=email_mismatch&expected=${encodeURIComponent(maskEmailHint_(expectedEmail))}`,
     };
   }
 

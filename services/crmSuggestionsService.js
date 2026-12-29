@@ -424,7 +424,12 @@ export async function suggestCrmMappings({ clientName, masterSheetId }) {
     let formatRule = field.defaultFormat || "";
     const existingRule = existingFormatRules[fieldIdx];
 
-    if (existingRule && field.formatOptions.includes(existingRule)) {
+    if (
+      existingRule &&
+      field.formatOptions.includes(existingRule) &&
+      !(field.key === "projectRetainer" && !bestHeader && existingRule === "From CRM") &&
+      !(field.key === "endDate" && !bestHeader && existingRule === "Actual")
+    ) {
       formatRule = existingRule;
     } else if (bestHeader) {
       const colInfo = columnDataMap.get(bestHeader);

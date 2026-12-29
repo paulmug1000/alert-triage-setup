@@ -1,10 +1,23 @@
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect, useCallback, useRef } from "react";
 import dynamic from "next/dynamic";
 import { useMobileVisualViewport, getSafeAreaOverlayPadding } from "../../hooks/useMobileVisualViewport";
 import { useModalEscape } from "../../hooks/useModalEscape";
 
 const GoogleSheetLinkModal = dynamic(() => import("../integrations/GoogleSheetLinkModal"), { ssr: false });
 const ExcelLinkModal = dynamic(() => import("../integrations/ExcelLinkModal"), { ssr: false });
+const CrmSourcePickerModal = dynamic(() => import("../integrations/CrmSourcePickerModal"), { ssr: false });
+
+const CRM_PICKER_TOOL_SET = new Set([
+  "monday", "clickup", "asana", "airtable", "notion",
+  "attio", "hubspot", "pipedrive", "close", "capsule", "zoho",
+]);
+
+function parseCsvStatuses(val) {
+  return String(val || "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
 
 const CRM_PROVIDERS = [
   { key: "hubspot", label: "HubSpot", apiName: "HubSpot", desc: "Deals & pipeline stages" },
@@ -26,6 +39,7 @@ const SANDBOX_CRM_PRESETS = [
 export default function OnboardingCrmStep({
   state,
   oauthReturnEvent = null,
+  isAlreadyLive = false,
   onStateChanged,
   onBackToAccounting,
 }) {
@@ -37,7 +51,14 @@ export default function OnboardingCrmStep({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [googleSheetOpen, setGoogleSheetOpen] = useState(false);
+  const [googleSheetAutoOpenPicker, setGoogleSheetAutoOpenPicker] = useState(false);
+  const [googleSheetConnectedAccount, setGoogleSheetConnectedAccount] = useState("");
   const [excelOpen, setExcelOpen] = useState(false);
+  const [excelInitialError, setExcelInitialError] = useState(null);
+  const [excelInitialUrl, setExcelInitialUrl] = useState("");
+  const [crmPickerTool, setCrmPickerTool] = useState("");
+  const [crmPickerAccount, setCrmPickerAccount] = useState("");
+  const handledOauthEventRef = useRef("");
 
   // Sandbox modal
   const [sandboxModalTool, setSandboxModalTool] = useState(null);
@@ -50,8 +71,13 @@ export default function OnboardingCrmStep({
 
   // CRM inspection & mapping state
   const [inspection, setInspection] = useState(null);
-  const [fieldMappings, setFieldMappings] = useState({});
-  const [jobDefinitions, setJobDefinitions] = useState({});
+  const [fieldMappings, setFieldMappings] = useState([]);
+  const [jobDefinitions, setJobDefinitions] = useState({
+    confirmedLikelihood: "100%",
+    confirmedStatus: "",
+    confirmedOperator: "Or",
+    pipelineExcludedStatuses: "",
+  });
   const [showAdvancedMapping, setShowAdvancedMapping] = useState(false);
 
   // Invite colleague panel
@@ -74,8 +100,13 @@ export default function OnboardingCrmStep({
         throw new Error(data?.error || "Could not analyse your CRM opportunities.");
       }
       setInspection(data);
-      setFieldMappings(data.fieldMappings || {});
-      setJobDefinitions(data.jobDefinitions || {});
+      setFieldMappings(Array.isArray(data.fieldMappings) ? data.fieldMappings : []);
+      setJobDefinitions({
+        confirmedLikelihood: data.jobDefinitions?.confirmedLikelihood || "100%",
+        confirmedStatus: data.jobDefinitions?.confirmedStatus || "",
+        confirmedOperator: data.jobDefinitions?.confirmedOperator || "Or",
+        pipelineExcludedStatuses: data.jobDefinitions?.pipelineExcludedStatuses || "",
+      });
     } catch (err) {
       setError(err?.message || "Could not analyse your CRM opportunities.");
     } finally {
@@ -112,14 +143,46 @@ export default function OnboardingCrmStep({
     [clientId, inspectCrm]
   );
 
-  // When returning from CRM OAuth success, either open container picker or inspect immediately
+  // Handle CRM OAuth return events (picker, Google Sheet picker, Excel error, denied, success)
   useEffect(() => {
-    if (!oauthReturnEvent || oauthReturnEvent.status !== "success") return;
+    if (!oauthReturnEvent?.tool || !oauthReturnEvent?.status) return;
+    const key = `${oauthReturnEvent.tool}|${oauthReturnEvent.status}|${oauthReturnEvent.modal || ""}|${oauthReturnEvent.message || ""}`;
+    if (handledOauthEventRef.current === key) return;
+    handledOauthEventRef.current = key;
+
     const t = String(oauthReturnEvent.tool || "").toLowerCase();
-    if (t === "monday" || t === "clickup") {
-      loadContainers(t);
-    } else if (CRM_PROVIDERS.some((p) => p.key === t)) {
-      inspectCrm();
+    const st = String(oauthReturnEvent.status || "").toLowerCase();
+
+    if (st === "denied") {
+      setError("Authorisation was cancelled. Choose a CRM whenever you are ready, or skip for now.");
+      return;
+    }
+    if (st === "error") {
+      if (t === "excel" && oauthReturnEvent.url) {
+        setExcelInitialUrl(oauthReturnEvent.url);
+        setExcelInitialError(oauthReturnEvent.message || "Could not link Excel file.");
+        setExcelOpen(true);
+      }
+      setError(oauthReturnEvent.message || "Could not complete CRM connection. Please try again.");
+      return;
+    }
+    if (t === "googlesheet" && (st === "oauth_authorized" || oauthReturnEvent.modal === "picker")) {
+      if (oauthReturnEvent.account) setGoogleSheetConnectedAccount(oauthReturnEvent.account);
+      setGoogleSheetAutoOpenPicker(true);
+      setGoogleSheetOpen(true);
+      return;
+    }
+    if (CRM_PICKER_TOOL_SET.has(t) && (st === "oauth_authorized" || oauthReturnEvent.modal === "picker")) {
+      setCrmPickerAccount(oauthReturnEvent.account || "");
+      setCrmPickerTool(t);
+      return;
+    }
+    if (st === "success") {
+      if (t === "monday" || t === "clickup") {
+        loadContainers(t);
+      } else if (CRM_PROVIDERS.some((p) => p.key === t)) {
+        inspectCrm();
+      }
     }
   }, [oauthReturnEvent, loadContainers, inspectCrm]);
 
@@ -259,6 +322,10 @@ export default function OnboardingCrmStep({
   };
 
   const handleSkipCrmAndLaunch = async () => {
+    if (isAlreadyLive) {
+      window.location.assign(`/pulse?client=${encodeURIComponent(clientName)}`);
+      return;
+    }
     setBusy(true);
     setError("");
     try {
@@ -296,6 +363,10 @@ export default function OnboardingCrmStep({
       const applyData = await applyRes.json();
       if (!applyRes.ok || !applyData?.success) {
         throw new Error(applyData?.error || "Could not apply CRM mapping.");
+      }
+      if (isAlreadyLive) {
+        window.location.assign(`/pulse?client=${encodeURIComponent(clientName)}`);
+        return;
       }
       await handleGoLive();
     } catch (err) {
@@ -337,19 +408,38 @@ export default function OnboardingCrmStep({
     }
   };
 
-  const toggleStatusInList = (fieldKey, statusVal) => {
+  const toggleStatusInList = (kind, statusVal) => {
     setJobDefinitions((prev) => {
-      const cur = Array.isArray(prev?.[fieldKey]) ? prev[fieldKey] : [];
-      const next = cur.includes(statusVal) ? cur.filter((v) => v !== statusVal) : [...cur, statusVal];
-      return { ...prev, [fieldKey]: next };
+      const won = parseCsvStatuses(prev?.confirmedStatus);
+      const lost = parseCsvStatuses(prev?.pipelineExcludedStatuses);
+      if (kind === "won") {
+        const nextWon = won.includes(statusVal) ? won.filter((v) => v !== statusVal) : [...won, statusVal];
+        const nextLost = nextWon.includes(statusVal) ? lost.filter((v) => v !== statusVal) : lost;
+        return {
+          ...prev,
+          confirmedLikelihood: prev?.confirmedLikelihood || "100%",
+          confirmedOperator: prev?.confirmedOperator || "Or",
+          confirmedStatus: nextWon.join(", "),
+          pipelineExcludedStatuses: nextLost.join(", "),
+        };
+      }
+      const nextLost = lost.includes(statusVal) ? lost.filter((v) => v !== statusVal) : [...lost, statusVal];
+      const nextWon = nextLost.includes(statusVal) ? won.filter((v) => v !== statusVal) : won;
+      return {
+        ...prev,
+        confirmedLikelihood: prev?.confirmedLikelihood || "100%",
+        confirmedOperator: prev?.confirmedOperator || "Or",
+        confirmedStatus: nextWon.join(", "),
+        pipelineExcludedStatuses: nextLost.join(", "),
+      };
     });
   };
 
   const uniqueStatuses = Array.isArray(inspection?.uniqueStatusOptions) ? inspection.uniqueStatusOptions : [];
   const availableHeaders = Array.isArray(inspection?.availableHeaders) ? inspection.availableHeaders : [];
-  const wonList = Array.isArray(jobDefinitions?.wonStatuses) ? jobDefinitions.wonStatuses : [];
-  const lostList = Array.isArray(jobDefinitions?.lostStatuses) ? jobDefinitions.lostStatuses : [];
-  const redirectBack = `/pulse/onboarding?client=${encodeURIComponent(clientName)}`;
+  const wonList = parseCsvStatuses(jobDefinitions?.confirmedStatus);
+  const lostList = parseCsvStatuses(jobDefinitions?.pipelineExcludedStatuses);
+  const redirectBack = `/pulse/onboarding?client=${encodeURIComponent(clientName)}&step=crm`;
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: "18px" }}>
@@ -477,7 +567,7 @@ export default function OnboardingCrmStep({
                   cursor: busy ? "not-allowed" : "pointer",
                 }}
               >
-                {busy ? "Launching Pulse..." : "Skip for now and launch Pulse"}
+                {busy ? "Launching Pulse..." : isAlreadyLive ? "Return to Pulse without connecting CRM" : "Skip for now and launch Pulse"}
               </button>
             </div>
           </>
@@ -502,7 +592,7 @@ export default function OnboardingCrmStep({
                         <input
                           type="checkbox"
                           checked={wonList.includes(st)}
-                          onChange={() => toggleStatusInList("wonStatuses", st)}
+                          onChange={() => toggleStatusInList("won", st)}
                         />
                         <span>{st}</span>
                       </label>
@@ -520,7 +610,7 @@ export default function OnboardingCrmStep({
                         <input
                           type="checkbox"
                           checked={lostList.includes(st)}
-                          onChange={() => toggleStatusInList("lostStatuses", st)}
+                          onChange={() => toggleStatusInList("lost", st)}
                         />
                         <span>{st}</span>
                       </label>
@@ -541,14 +631,20 @@ export default function OnboardingCrmStep({
                 </button>
                 {showAdvancedMapping && (
                   <div style={{ marginTop: "10px", display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(190px, 1fr))", gap: "10px", padding: "12px", borderRadius: "8px", background: "#f8fafc", border: "1px solid #e2e8f0" }}>
-                    {Object.entries(fieldMappings).map(([key, val]) => (
-                      <div key={key}>
+                    {(Array.isArray(fieldMappings) ? fieldMappings : []).map((item) => (
+                      <div key={item.key}>
                         <label style={{ display: "block", fontSize: "11.5px", fontWeight: 600, color: "#475569", marginBottom: "4px" }}>
-                          {key}
+                          {item.label || item.key}
                         </label>
                         <select
-                          value={String(val || "")}
-                          onChange={(e) => setFieldMappings((prev) => ({ ...prev, [key]: e.target.value }))}
+                          value={String(item.crmField || "")}
+                          onChange={(e) =>
+                            setFieldMappings((prev) =>
+                              (Array.isArray(prev) ? prev : []).map((f) =>
+                                f.key === item.key ? { ...f, crmField: e.target.value } : f
+                              )
+                            )
+                          }
                           style={{ width: "100%", padding: "6px 8px", fontSize: "12.5px", borderRadius: "6px", border: "1px solid #cbd5e1", background: "#ffffff" }}
                         >
                           <option value="">Not mapped</option>
@@ -580,7 +676,7 @@ export default function OnboardingCrmStep({
                 onClick={handleConfirmCrmAndLaunch}
                 style={{ padding: "11px 22px", borderRadius: "8px", border: "none", background: "#0047AB", color: "#ffffff", fontSize: "13.5px", fontWeight: 600, cursor: busy ? "not-allowed" : "pointer" }}
               >
-                {busy ? "Launching Pulse..." : "Confirm and launch Pulse"}
+                {busy ? "Launching Pulse..." : isAlreadyLive ? "Confirm CRM setup and return to Pulse" : "Confirm and launch Pulse"}
               </button>
             </div>
           </div>
@@ -650,18 +746,25 @@ export default function OnboardingCrmStep({
         )}
       </div>
 
-      {/* Real External Sheet / Excel Modals */}
+      {/* Real External Sheet / Excel / CRM Source Picker Modals */}
       {googleSheetOpen && (
         <GoogleSheetLinkModal
           isOpen={googleSheetOpen}
-          onClose={() => setGoogleSheetOpen(false)}
+          onClose={() => {
+            setGoogleSheetOpen(false);
+            setGoogleSheetAutoOpenPicker(false);
+          }}
           clientId={clientId}
           clientName={clientName}
+          connectedAccount={googleSheetConnectedAccount}
+          autoOpenPicker={googleSheetAutoOpenPicker}
           isClientView={true}
           redirectBack={redirectBack}
-          onSuccess={() => {
+          onSuccess={async () => {
+            setGoogleSheetAutoOpenPicker(false);
             setGoogleSheetOpen(false);
-            inspectCrm();
+            await onStateChanged?.();
+            await inspectCrm();
           }}
         />
       )}
@@ -669,14 +772,39 @@ export default function OnboardingCrmStep({
       {excelOpen && (
         <ExcelLinkModal
           isOpen={excelOpen}
-          onClose={() => setExcelOpen(false)}
+          onClose={() => {
+            setExcelOpen(false);
+            setExcelInitialError(null);
+          }}
           pulseClientId={clientId}
           clientName={clientName}
           isClientView={true}
           redirectBack={redirectBack}
-          onSuccess={() => {
+          initialError={excelInitialError}
+          initialUrl={excelInitialUrl}
+          onSuccess={async () => {
             setExcelOpen(false);
-            inspectCrm();
+            setExcelInitialError(null);
+            await onStateChanged?.();
+            await inspectCrm();
+          }}
+        />
+      )}
+
+      {crmPickerTool && (
+        <CrmSourcePickerModal
+          isOpen={Boolean(crmPickerTool)}
+          onClose={() => setCrmPickerTool("")}
+          toolKey={crmPickerTool}
+          clientId={clientId}
+          clientName={clientName}
+          connectedAccount={crmPickerAccount}
+          redirectBack={redirectBack}
+          isClientView={true}
+          onSuccess={async () => {
+            setCrmPickerTool("");
+            await onStateChanged?.();
+            await inspectCrm();
           }}
         />
       )}

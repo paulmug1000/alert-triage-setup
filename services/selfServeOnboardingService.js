@@ -13,7 +13,7 @@
  */
 
 import { getSupabaseAdmin, isSupabaseConfigured } from "./supabaseClient.js";
-import { provisionNewClientSystem, updateClientSetupOverviewRow } from "./setupService.js";
+import { provisionNewClientSystem, updateClientSetupOverviewRow, invalidatePortalLiveGateCache } from "./setupService.js";
 import { upsertWorkspaceMembership, isMissingOnboardingSchemaError_ } from "./workspaceMembershipService.js";
 import {
   suggestAccountingSettings,
@@ -39,7 +39,7 @@ import { refreshNativeChartOfAccountsDirect } from "./nativeAccountingPullServic
 import { resolveSupabaseSheetContext } from "./masterEngineService.js";
 import { pullNativeCrmDeals } from "./nativeCrmPullService.js";
 import { runNativeCrmSequenceDirect } from "./nativeCrmAutomatorService.js";
-import { invalidateAllClientsRedisKeys } from "./cacheService.js";
+import { invalidateAllClientsRedisKeys, invalidatePmaClientCache } from "./cacheService.js";
 import { clearAllClientsMemoryCache } from "./workspaces.js";
 import { clearSsrClientsMemoryCache } from "./ssrSession.js";
 import { redisClient } from "./redisClient.js";
@@ -208,6 +208,11 @@ export async function createSelfServeWorkspace({
     invitedBy: cleanEmail,
   });
 
+  invalidatePortalLiveGateCache(cleanName);
+  await invalidateAllClientsRedisKeys().catch(() => { });
+  clearAllClientsMemoryCache();
+  clearSsrClientsMemoryCache();
+
   return {
     clientId,
     clientName: cleanName,
@@ -337,14 +342,30 @@ export async function runSelfServeAccountingSetup({
     // Sandbox simulated path (strictly double-gated to sandbox test workspaces)
     if (isSandbox && sandboxPreset) {
       await recordStage("Checking your organisation settings");
-      const simRes = await applySandboxAccountingFixtures({ clientRow, preset: sandboxPreset });
+      const simRes = await applySandboxAccountingFixtures({
+        clientRow,
+        preset: sandboxPreset,
+        manualRevenueAccounts: Array.isArray(manualRevenueAccounts) ? manualRevenueAccounts : [],
+      });
       if (!simRes.ok) {
-        checkpoints.preflight_blocked = true;
-        summary = { preset: sandboxPreset };
-        return await recordStage("Action needed", "action_required", {
-          errorCode: simRes.blockedCode,
-          errorMessageSafe: simRes.message,
-        });
+        if (simRes.blockedCode === "REVENUE_CATEGORY_REQUIRED") {
+          checkpoints.preflight = true;
+          checkpoints.awaiting_revenue_pick = true;
+        } else {
+          checkpoints.preflight_blocked = true;
+        }
+        summary = {
+          preset: sandboxPreset,
+          ...(Array.isArray(simRes.candidateAccounts) ? { candidateAccounts: simRes.candidateAccounts } : {}),
+        };
+        return await recordStage(
+          simRes.blockedCode === "REVENUE_CATEGORY_REQUIRED" ? "Please confirm your revenue accounts" : "Action needed",
+          "action_required",
+          {
+            errorCode: simRes.blockedCode,
+            errorMessageSafe: simRes.message,
+          }
+        );
       }
       checkpoints.preflight = true;
       checkpoints.coa_and_categories = true;
@@ -667,11 +688,18 @@ export async function applySelfServeCrm({
 
   const ctx = await resolveSupabaseSheetContext({ clientName }).catch(() => null);
   if (ctx) {
-    await runNativeCrmSequenceDirect(ctx, {
-      skipPull: Boolean(isSandbox),
-      allowCrmSwingOverride: true,
-      userEmail,
-    }).catch(() => null);
+    try {
+      const seqRes = await runNativeCrmSequenceDirect(ctx, {
+        skipPull: Boolean(isSandbox),
+        allowCrmSwingOverride: true,
+        userEmail,
+      });
+      if (seqRes && seqRes.success === false) {
+        console.warn("[selfServeOnboarding] CRM sequence returned unsuccessful:", seqRes.message || seqRes.logs);
+      }
+    } catch (seqErr) {
+      console.warn("[selfServeOnboarding] CRM sequence warning:", seqErr?.message || seqErr);
+    }
   }
   await recalculateClientPureRelational({ clientId, clientName, persist: true }).catch(() => null);
 
@@ -721,27 +749,31 @@ export async function finalizeSelfServeGoLive({ clientRow, userEmail = "SelfServ
     .eq("client_id", clientId);
   if (schedErr) console.warn("[selfServeOnboarding] enable sync_schedules warning:", schedErr.message);
 
+  invalidatePortalLiveGateCache(clientName);
   invalidateTenantKeyInfoCache(clientName, clientId);
   clearAllClientsMemoryCache();
   clearSsrClientsMemoryCache();
+  await invalidateAllClientsRedisKeys().catch(() => { });
+  await invalidatePmaClientCache(
+    clientRow.client_sheet_id || clientId,
+    clientRow.master_sheet_id || "",
+    ["all", "setup", "views", "performance", "budget"]
+  ).catch(() => { });
   if (redisClient?.isOpen) {
-    await Promise.all([
-      invalidateAllClientsRedisKeys(),
-      redisClient.set(
-        `pulse:setup:${clientRow.normalized_key}`,
-        JSON.stringify({
-          clientName,
-          masterSheetId: clientRow.master_sheet_id || "",
-          clientSheetId: clientRow.client_sheet_id || "",
-          setupMode: false,
-          pulseLive: true,
-          accountingTool: nextMeta.accountingTool || "None",
-          crmTool: nextMeta.crmTool || "None",
-          crmDrives: nextMeta.crmDrives || "Pipeline",
-          updatedAt: nowIso,
-        })
-      ),
-    ]).catch(() => { });
+    await redisClient.set(
+      `pulse:setup:${clientRow.normalized_key}`,
+      JSON.stringify({
+        clientName,
+        masterSheetId: clientRow.master_sheet_id || "",
+        clientSheetId: clientRow.client_sheet_id || "",
+        setupMode: false,
+        pulseLive: true,
+        accountingTool: nextMeta.accountingTool || "None",
+        crmTool: nextMeta.crmTool || "None",
+        crmDrives: nextMeta.crmDrives || "Pipeline",
+        updatedAt: nowIso,
+      })
+    ).catch(() => { });
   }
 
   return {

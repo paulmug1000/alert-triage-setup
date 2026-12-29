@@ -60,7 +60,11 @@ export default async function handler(req, res) {
   const isDirectNative = Boolean(isMobileFlow && statePayload?.direct === true);
   const authBasePath = isMobileFlow
     ? (isDirectNative ? "pulsedashboard://auth-callback" : "/mobile-auth-callback")
-    : "/pulse";
+    : statePayload?.intent === "signup"
+      ? "/signup"
+      : statePayload?.intent === "invite"
+        ? "/signup/invite"
+        : "/pulse";
   if (
     !statePayload ||
     !statePayload.nonce ||

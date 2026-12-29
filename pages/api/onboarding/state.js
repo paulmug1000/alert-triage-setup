@@ -5,6 +5,8 @@ import { resolveClientRecordByName, isReadOnlySession } from "../../../services/
 import { canUserManageSelfServeOnboarding } from "../../../services/workspaceMembershipService.js";
 import { getSanitizedOnboardingState } from "../../../services/selfServeOnboardingService.js";
 import { getSupabaseAdmin } from "../../../services/supabaseClient.js";
+import { invalidateTenantKeyInfoCache } from "../../../services/tenantKeyInfoService.js";
+import { redisClient } from "../../../services/redisClient.js";
 import { assertTrustedOrigin, sanitizeSpreadsheetTerms } from "../../../utils/helpers.js";
 
 const ALLOWED_ACC_TOOLS = new Set(["None", "Xero", "QuickBooks"]);
@@ -122,6 +124,11 @@ export default async function handler(req, res) {
       .update({ ...tkiPatch, updated_at: new Date().toISOString() })
       .eq("client_id", clientId);
     if (tkiErr) console.warn("[api/onboarding/state] tki update warning:", tkiErr.message);
+  }
+
+  invalidateTenantKeyInfoCache(access.clientRow.client_name, clientId);
+  if (redisClient?.isOpen && access.clientRow.normalized_key) {
+    await redisClient.del(`pulse:setup:${access.clientRow.normalized_key}`).catch(() => { });
   }
 
   const state = await getSanitizedOnboardingState({ ...access.clientRow, metadata: nextMeta }, access.membershipRole);

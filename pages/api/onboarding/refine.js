@@ -6,6 +6,9 @@ import { canUserManageSelfServeOnboarding } from "../../../services/workspaceMem
 import { loadTenantKeyInfo, invalidateTenantKeyInfoCache } from "../../../services/tenantKeyInfoService.js";
 import { saveClientSettings } from "../../../services/clientSettingsService.js";
 import { recalculateClientPureRelational } from "../../../services/calcEngine/pureRelationalCalcEngine.js";
+import { invalidatePmaClientCache } from "../../../services/cacheService.js";
+import { invalidateSalariesCache } from "../../../services/salariesService.js";
+import { invalidateClientRelationalFinancialsCache } from "../../../services/relationalFinancialsService.js";
 import { getSupabaseAdmin } from "../../../services/supabaseClient.js";
 import { assertTrustedOrigin, sanitizeSpreadsheetTerms } from "../../../utils/helpers.js";
 
@@ -133,6 +136,13 @@ export default async function handler(req, res) {
           },
         },
       });
+      await recalculateClientPureRelational({ clientId, clientName: resolvedName, persist: true });
+      invalidateClientRelationalFinancialsCache(resolvedName);
+      await invalidatePmaClientCache(
+        clientRow.client_sheet_id || clientId,
+        masterSheetId,
+        ["outgoings", "performance", "dashboard", "views", "all"]
+      ).catch(() => { });
       nextChecklist.categoriesAndContractors = true;
     } else if (section === "team_and_delivery") {
       const updates = Array.isArray(payload.employees) ? payload.employees.slice(0, 100) : [];
@@ -148,6 +158,13 @@ export default async function handler(req, res) {
         if (empErr) throw new Error(empErr.message);
       }
       await recalculateClientPureRelational({ clientId, clientName: resolvedName, persist: true });
+      invalidateClientRelationalFinancialsCache(resolvedName);
+      await invalidateSalariesCache(masterSheetId, clientRow.client_sheet_id || clientId).catch(() => { });
+      await invalidatePmaClientCache(
+        clientRow.client_sheet_id || clientId,
+        masterSheetId,
+        ["salaries", "performance", "dashboard", "budget", "views", "all"]
+      ).catch(() => { });
       nextChecklist.teamAndDelivery = true;
     } else if (section === "retainers_and_budget") {
       nextChecklist.retainersAndBudget = true;

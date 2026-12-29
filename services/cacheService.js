@@ -310,17 +310,21 @@ export async function invalidateAllClientsRedisKeys(extraAcIds = []) {
   const nowMs = Date.now();
   memoryCache.del(REDIS_CLIENTS_REGISTRY_KEY);
   recordLocalInvTs_(_localInvTsByKey, REDIS_CLIENTS_REGISTRY_KEY, nowMs);
+  const defaultAc = process.env.AUTOMATION_COMMANDER_SHEET_ID || "12B2zv_2GVqFvjCECIPTF-CMzSwTAD3dZU-R5INy0X9M";
+  const acIds = new Set([defaultAc, process.env.AUTOMATION_COMMANDER_SHEET_ID, ...extraAcIds].filter(Boolean));
+  const keys = [REDIS_CLIENTS_REGISTRY_KEY];
+  for (const id of acIds) {
+    const allKey = `pulse:all_clients:${id}`;
+    const portalKey = `pulse:portal:allClients:${id}`;
+    keys.push(allKey, portalKey);
+    memoryCache.del(allKey);
+    memoryCache.del(portalKey);
+  }
+  for (const k of keys) recordLocalInvTs_(_localInvTsByKey, k, nowMs);
   try {
     if (!redisClient?.isOpen) await ensureRedisConnected(500).catch(() => { });
     if (!redisClient?.isOpen) return;
-    const defaultAc = process.env.AUTOMATION_COMMANDER_SHEET_ID || "12B2zv_2GVqFvjCECIPTF-CMzSwTAD3dZU-R5INy0X9M";
-    const acIds = new Set([defaultAc, process.env.AUTOMATION_COMMANDER_SHEET_ID, ...extraAcIds].filter(Boolean));
-    const keys = [REDIS_CLIENTS_REGISTRY_KEY];
-    for (const id of acIds) {
-      keys.push(`pulse:all_clients:${id}`, `pulse:portal:allClients:${id}`);
-    }
     if (keys.length > 0) {
-      for (const k of keys) recordLocalInvTs_(_localInvTsByKey, k, nowMs);
       await Promise.all([
         redisClient.del(keys),
         ...keys.map((k) =>

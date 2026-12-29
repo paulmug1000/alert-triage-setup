@@ -7,7 +7,12 @@ import {
 } from "../../../services/authService.js";
 import { installApi500TelemetryHook } from "../../../services/apiErrorTelemetryService.js";
 import { isReadOnlySession } from "../../../services/userPermissions.js";
-import { canUserManageSelfServeOnboarding } from "../../../services/workspaceMembershipService.js";
+import {
+  canUserManageSelfServeOnboarding,
+  isValidRawInviteToken,
+  hashOnboardingInviteToken,
+  completeOnboardingInviteOAuthCallback,
+} from "../../../services/workspaceMembershipService.js";
 import {
   SANDBOX_ACCOUNTING_PRESETS,
   SANDBOX_CRM_PRESETS,
@@ -150,6 +155,53 @@ export default async function handler(req, res) {
         boardOrViewId: String(boardOrViewId || ""),
       });
       return res.status(200).json({ success: true, ...seeded });
+    }
+
+    if (action === "simulate_accept_invite") {
+      if (!isAdmin && !isSandboxTester) {
+        return res.status(403).json({ success: false, error: "Admin or sandbox tester privileges required." });
+      }
+      const rawToken = String(req.body?.token || "").trim();
+      if (!isValidRawInviteToken(rawToken)) {
+        return res.status(400).json({ success: false, error: "Invalid invitation token." });
+      }
+      const sb = getSupabaseAdmin();
+      if (!sb) return res.status(503).json({ success: false, error: "Database unavailable." });
+      const tokenHash = hashOnboardingInviteToken(rawToken);
+      const { data: invite, error: invErr } = await sb
+        .from("workspace_onboarding_invites")
+        .select("id, client_id, invited_email, invited_name, status")
+        .eq("token_hash", tokenHash)
+        .maybeSingle();
+      if (invErr || !invite) {
+        return res.status(404).json({ success: false, error: "Invitation not found." });
+      }
+      if (invite.status !== "pending") {
+        return res.status(409).json({ success: false, error: `Invitation is already ${invite.status}.` });
+      }
+      const { data: clientRow, error: clErr } = await sb
+        .from("clients")
+        .select("id, metadata")
+        .eq("id", invite.client_id)
+        .maybeSingle();
+      if (clErr || !clientRow) {
+        return res.status(404).json({ success: false, error: "Workspace not found." });
+      }
+      if (clientRow.metadata?.selfServeEdition !== true || clientRow.metadata?.isSandboxTest !== true) {
+        return res.status(403).json({ success: false, error: "Simulated invite acceptance is strictly restricted to sandbox test workspaces." });
+      }
+      const accepted = await completeOnboardingInviteOAuthCallback({
+        email: invite.invited_email,
+        name: invite.invited_name || "Sandbox Collaborator",
+        provider: "Google",
+        inviteTokenHash: tokenHash,
+        res,
+        clientIp: getTrustedClientIp(req),
+      });
+      return res.status(accepted.ok ? 200 : 400).json({
+        success: Boolean(accepted.ok),
+        redirectTo: accepted.redirect,
+      });
     }
 
     if (action === "reset_test_workspace") {

@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useState } from "react";
 import Head from "next/head";
 import Image from "next/image";
 import Link from "next/link";
@@ -32,6 +32,9 @@ function getScopeDescription(scope) {
 }
 
 function getErrorCopy(inviteError, expectedEmail) {
+  if (inviteError === "oauth_denied" || inviteError === "access_denied") {
+    return "Sign-in was cancelled. Please open your invitation link again whenever you are ready.";
+  }
   if (inviteError === "email_mismatch") {
     return expectedEmail
       ? `This invitation was sent to ${expectedEmail}. Please sign in with that exact email address to continue.`
@@ -51,10 +54,33 @@ export default function SignupInvitePage({
   reason = "",
   inviteError = "",
   expectedEmail = "",
+  canSimulateSandboxAccept = false,
 }) {
+  const [simulating, setSimulating] = useState(false);
+  const [simError, setSimError] = useState("");
   const encodedToken = encodeURIComponent(token);
   const encodedNext = encodeURIComponent("/pulse/onboarding");
   const displayError = inviteError || (!invite?.found ? reason : "");
+
+  const handleSimulateAccept = async () => {
+    setSimulating(true);
+    setSimError("");
+    try {
+      const res = await fetch("/api/onboarding/sandbox", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "simulate_accept_invite", token }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data?.success) {
+        throw new Error(data?.error || "Could not simulate invitation acceptance.");
+      }
+      window.location.assign(data.redirectTo || "/pulse/onboarding");
+    } catch (err) {
+      setSimError(err?.message || "Could not simulate invitation acceptance.");
+      setSimulating(false);
+    }
+  };
 
   return (
     <>
@@ -193,6 +219,44 @@ export default function SignupInvitePage({
                     <span>Continue with Google</span>
                   </button>
                 </div>
+
+                {canSimulateSandboxAccept && (
+                  <div
+                    style={{
+                      marginTop: "18px",
+                      paddingTop: "14px",
+                      borderTop: "1px solid #e2e8f0",
+                      display: "flex",
+                      flexDirection: "column",
+                      gap: "8px",
+                    }}
+                  >
+                    <div style={{ fontSize: "11.5px", fontWeight: 700, color: "#92400e" }}>
+                      Sandbox test mode
+                    </div>
+                    {simError && (
+                      <div style={{ fontSize: "12px", color: "#b91c1c" }}>{simError}</div>
+                    )}
+                    <button
+                      type="button"
+                      disabled={simulating}
+                      onClick={handleSimulateAccept}
+                      style={{
+                        padding: "9px 14px",
+                        borderRadius: "8px",
+                        border: "1px solid #f59e0b",
+                        background: "#fef3c7",
+                        color: "#78350f",
+                        fontSize: "12.5px",
+                        fontWeight: 600,
+                        cursor: simulating ? "not-allowed" : "pointer",
+                        width: "100%",
+                      }}
+                    >
+                      {simulating ? "Accepting..." : "Simulate accepting invitation (sandbox test)"}
+                    </button>
+                  </div>
+                )}
               </>
             ) : (
               <>
@@ -294,7 +358,10 @@ export async function getServerSideProps(context) {
   context.res.setHeader("Cache-Control", "private, no-store");
 
   const token = typeof context.query?.token === "string" ? context.query.token.trim() : "";
-  const inviteError = typeof context.query?.invite_error === "string" ? context.query.invite_error.trim() : "";
+  const inviteError = String(
+    (typeof context.query?.invite_error === "string" ? context.query.invite_error : "") ||
+    (typeof context.query?.auth_error === "string" ? context.query.auth_error : "")
+  ).trim();
   const expectedEmail = typeof context.query?.expected === "string" ? context.query.expected.trim() : "";
 
   if (!token) {
@@ -305,12 +372,26 @@ export async function getServerSideProps(context) {
         reason: "invalid",
         inviteError,
         expectedEmail,
+        canSimulateSandboxAccept: false,
       },
     };
   }
 
-  const { getInvitePreviewByRawToken } = await import("../../services/workspaceMembershipService");
-  const preview = await getInvitePreviewByRawToken(token);
+  const [{ getInvitePreviewByRawToken }, { getSsrLiveSessionUser }] = await Promise.all([
+    import("../../services/workspaceMembershipService"),
+    import("../../services/ssrSession"),
+  ]);
+  const [preview, sessionUser] = await Promise.all([
+    getInvitePreviewByRawToken(token),
+    getSsrLiveSessionUser(context.req, context.res).catch(() => null),
+  ]);
+  const canSimulateSandboxAccept = Boolean(
+    preview?.found &&
+    preview?.isSandboxTest &&
+    sessionUser &&
+    !sessionUser.isReadOnly &&
+    (sessionUser.isAdmin || String(sessionUser.email || "").toLowerCase().endsWith("@sandbox.pulsedashboard.local"))
+  );
 
   return {
     props: {
@@ -318,7 +399,8 @@ export async function getServerSideProps(context) {
       invite: preview?.found ? preview : null,
       reason: preview?.found ? "" : preview?.reason || "invalid",
       inviteError,
-      expectedEmail: expectedEmail || preview?.invitedEmail || "",
+      expectedEmail: expectedEmail || (preview?.found ? preview.invitedEmail : ""),
+      canSimulateSandboxAccept,
     },
   };
 }

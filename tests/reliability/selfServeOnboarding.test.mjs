@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
+import { resetOfflineHarness, createMockReqRes } from "./helpers/offline-harness.mjs";
 import {
   SIGNUP_TICKET_COOKIE,
   mintSignupTicketCookie,
@@ -16,6 +17,34 @@ import {
   assertWorkspaceIsSandboxTest,
 } from "../../services/onboardingSandboxSimulatorService.js";
 import { assertPortalCashOrTaxesAllowed } from "../../services/setupService.js";
+import {
+  completeOnboardingInviteOAuthCallback,
+  hashOnboardingInviteToken,
+  maskEmailHint_,
+} from "../../services/workspaceMembershipService.js";
+import { invalidateUsersCache } from "../../services/userPermissions.js";
+import { clearAllClientsMemoryCache } from "../../services/workspaces.js";
+import { clearSsrClientsMemoryCache } from "../../services/ssrSession.js";
+import { invalidatePortalLiveGateCache } from "../../services/setupService.js";
+import { invalidateTenantKeyInfoCache } from "../../services/tenantKeyInfoService.js";
+import { invalidateClientRelationalMasterCache } from "../../services/relationalMasterService.js";
+import { invalidateClientRelationalFinancialsCache } from "../../services/relationalFinancialsService.js";
+
+// API route handlers for real end-to-end dry-run simulation
+import sandboxHandler from "../../pages/api/onboarding/sandbox.js";
+import createWorkspaceHandler from "../../pages/api/onboarding/create-workspace.js";
+import onboardingStateHandler from "../../pages/api/onboarding/state.js";
+import selectOrgHandler from "../../pages/api/onboarding/select-org.js";
+import accountingRunHandler from "../../pages/api/onboarding/accounting-run.js";
+import crmSetupHandler from "../../pages/api/onboarding/crm-setup.js";
+import goLiveHandler from "../../pages/api/onboarding/go-live.js";
+import inviteHandler from "../../pages/api/onboarding/invite.js";
+import refineHandler from "../../pages/api/onboarding/refine.js";
+import setupStatusHandler from "../../pages/api/setup/status.js";
+import portalClientsHandler from "../../pages/api/portal/clients.js";
+import portalPayloadHandler from "../../pages/api/portal/payload.js";
+import portalCashHandler from "../../pages/api/portal/cash.js";
+import portalTaxesHandler from "../../pages/api/portal/taxes.js";
 
 test.after(async () => {
   try {
@@ -46,6 +75,44 @@ function extractCookiePair(setCookieVal, cookieName) {
     }
   }
   return "";
+}
+
+function resetAllCaches() {
+  invalidateUsersCache();
+  clearAllClientsMemoryCache();
+  clearSsrClientsMemoryCache();
+  invalidatePortalLiveGateCache();
+  invalidateTenantKeyInfoCache();
+  invalidateClientRelationalMasterCache();
+  invalidateClientRelationalFinancialsCache();
+}
+
+const ADMIN_SESSION = {
+  email: "admin@pulsedashboard.co.uk",
+  name: "Pulse Admin",
+  role: "Admin",
+  assignedClients: "*",
+  isAdmin: true,
+  isSenior: false,
+  isClientUser: false,
+  isReadOnly: false,
+  authProvider: "Google",
+};
+
+function makeSeedAdmin() {
+  return {
+    users: [
+      {
+        id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+        email: ADMIN_SESSION.email,
+        full_name: ADMIN_SESSION.name,
+        role: "Admin",
+        assigned_clients: ["*"],
+        status: "Active",
+        daily_alerts_email: "No",
+      },
+    ],
+  };
 }
 
 test("signup ticket mint/read/clear round-trip and rejection by getSessionUser", () => {
@@ -137,6 +204,7 @@ test("sandbox accounting fixtures and non-sandbox workspace protection", () => {
 
   const vague = buildSandboxAccountingFixtures("vague_coa");
   assert.ok(Array.isArray(vague.coa) && vague.coa.length > 0);
+  assert.ok(vague.coa.every((a) => a.accountType !== "REVENUE"));
 
   assert.throws(
     () => assertWorkspaceIsSandboxTest({ id: "ws-1", metadata: { selfServeEdition: true, isSandboxTest: false } }),
@@ -147,10 +215,539 @@ test("sandbox accounting fixtures and non-sandbox workspace protection", () => {
   );
 });
 
+test("maskEmailHint_ obscures local part without leaking full invite email", () => {
+  assert.equal(maskEmailHint_("finance@company.co.uk"), "f***e@company.co.uk");
+  assert.equal(maskEmailHint_("ab@company.co.uk"), "a***@company.co.uk");
+  assert.equal(maskEmailHint_(""), "");
+});
+
 test("assertPortalCashOrTaxesAllowed enforces cashflow-disabled guard for non-admin users", async () => {
   const adminRes = await assertPortalCashOrTaxesAllowed(
     { role: "Admin", isAdmin: true },
     { clientId: "non-existent-test-id", feature: "cash" }
   );
   assert.equal(adminRes.allowed, true);
+});
+
+test("E2E Dry Run 1: full happy-path founder lifecycle through real API routes (strictSchema)", async () => {
+  resetAllCaches();
+  const { supabase } = resetOfflineHarness({
+    supabaseSeed: makeSeedAdmin(),
+    supabaseOptions: { strictSchema: true },
+    redisOpen: true,
+    controlPlaneSource: "supabase",
+  });
+
+  // 1. Admin launches isolated non-admin test persona -> mints signup ticket cookie
+  const personaCall = createMockReqRes({
+    method: "POST",
+    body: { action: "launch_test_persona" },
+    sessionUser: ADMIN_SESSION,
+  });
+  await sandboxHandler(personaCall.req, personaCall.res);
+  assert.equal(personaCall.res.statusCode, 200);
+  assert.equal(personaCall.res.body.success, true);
+  assert.ok(personaCall.res.body.personaEmail.endsWith("@sandbox.pulsedashboard.local"));
+  const ticketCookie = extractCookiePair(personaCall.res.getHeader("set-cookie"), SIGNUP_TICKET_COOKIE);
+  assert.ok(ticketCookie);
+  assert.equal(getSessionUser({ headers: { cookie: ticketCookie } }), null);
+
+  // 2. Founder creates pure-relational, cashflow-free workspace via signup ticket
+  const createCall = createMockReqRes({
+    method: "POST",
+    headers: { cookie: ticketCookie },
+    body: { companyName: "DryRun Creative Ltd", isSandboxTest: true },
+  });
+  await createWorkspaceHandler(createCall.req, createCall.res);
+  assert.equal(createCall.res.statusCode, 200, JSON.stringify(createCall.res.body));
+  const { clientId, clientName, isSandboxTest } = createCall.res.body;
+  assert.equal(clientName, "DryRun Creative Ltd");
+  assert.equal(isSandboxTest, true);
+  assert.ok(clientId);
+
+  const founderSession = {
+    email: personaCall.res.body.personaEmail,
+    name: "Sandbox Founder",
+    role: "ClientUser",
+    assignedClients: [clientName],
+    isAdmin: false,
+    isSenior: false,
+    isClientUser: true,
+    isReadOnly: false,
+    authProvider: "Google",
+  };
+
+  // Verify database state right after creation
+  const { data: clRow } = await supabase.from("clients").select("*").eq("id", clientId).maybeSingle();
+  assert.equal(clRow.metadata.selfServeEdition, true);
+  assert.equal(clRow.metadata.cashflowEnabled, false);
+  assert.equal(clRow.metadata.setupMode, true);
+  assert.equal(clRow.metadata.sheet_bridge_mode, "off");
+
+  const { data: tkiRow } = await supabase.from("tenant_key_info").select("*").eq("client_id", clientId).maybeSingle();
+  assert.equal(tkiRow.portal_feature_flags.showCashMenu, "No");
+  assert.equal(tkiRow.portal_feature_flags.showTaxes, "No");
+  assert.equal(tkiRow.portal_feature_flags.showCashflowChart, "No");
+  assert.equal(tkiRow.automation_config.crm.pipelineAddJobsToConf, "No");
+
+  const { data: schedRow } = await supabase.from("sync_schedules").select("*").eq("client_id", clientId).maybeSingle();
+  assert.equal(schedRow.automation_enabled, false);
+
+  const { data: memRow } = await supabase
+    .from("client_workspace_memberships")
+    .select("*")
+    .eq("client_id", clientId)
+    .eq("user_email", founderSession.email)
+    .maybeSingle();
+  assert.equal(memRow.membership_role, "owner");
+
+  // While in setupMode, /api/portal/payload MUST block with 403 setupHolding
+  const blockedPayloadCall = createMockReqRes({
+    method: "GET",
+    query: { clientId, clientName },
+    sessionUser: founderSession,
+  });
+  await portalPayloadHandler(blockedPayloadCall.req, blockedPayloadCall.res);
+  assert.equal(blockedPayloadCall.res.statusCode, 403);
+  assert.equal(blockedPayloadCall.res.body.setupHolding, true);
+
+  // /api/setup/status & /api/portal/clients both report selfServeEdition + canManageOnboarding
+  const statusCall = createMockReqRes({
+    method: "GET",
+    query: { clientId, clientName },
+    sessionUser: founderSession,
+  });
+  await setupStatusHandler(statusCall.req, statusCall.res);
+  assert.equal(statusCall.res.statusCode, 200);
+  assert.equal(statusCall.res.body.status.selfServeEdition, true);
+  assert.equal(statusCall.res.body.status.canManageOnboarding, true);
+
+  const clientsPreLive = createMockReqRes({
+    method: "GET",
+    sessionUser: founderSession,
+  });
+  await portalClientsHandler(clientsPreLive.req, clientsPreLive.res);
+  assert.equal(clientsPreLive.res.statusCode, 200);
+  assert.equal(clientsPreLive.res.body.clients[0].setupStatus.selfServeEdition, true);
+  assert.equal(clientsPreLive.res.body.clients[0].setupStatus.canManageOnboarding, true);
+
+  // 3. Multi-org Xero simulation + invalid UUID guard + org selection
+  const multiSim = createMockReqRes({
+    method: "POST",
+    body: { action: "simulate_accounting_connect", clientId, preset: "multi_org_xero" },
+    sessionUser: founderSession,
+  });
+  await sandboxHandler(multiSim.req, multiSim.res);
+  assert.equal(multiSim.res.statusCode, 200);
+  assert.equal(multiSim.res.body.multiOrgRequired, true);
+  assert.equal(multiSim.res.body.availableTenants.length, 3);
+
+  const listOrgs = createMockReqRes({
+    method: "GET",
+    query: { clientId, tool: "xero" },
+    sessionUser: founderSession,
+  });
+  await selectOrgHandler(listOrgs.req, listOrgs.res);
+  assert.equal(listOrgs.res.statusCode, 200);
+  assert.equal(listOrgs.res.body.items.length, 3);
+
+  const badOrg = createMockReqRes({
+    method: "POST",
+    body: { clientId, tool: "xero", tenantId: "not-a-uuid" },
+    sessionUser: founderSession,
+  });
+  await selectOrgHandler(badOrg.req, badOrg.res);
+  assert.equal(badOrg.res.statusCode, 400);
+
+  const goodOrg = createMockReqRes({
+    method: "POST",
+    body: {
+      clientId,
+      tool: "xero",
+      tenantId: listOrgs.res.body.items[1].id,
+      tenantName: listOrgs.res.body.items[1].name,
+    },
+    sessionUser: founderSession,
+  });
+  await selectOrgHandler(goodOrg.req, goodOrg.res);
+  assert.equal(goodOrg.res.statusCode, 200);
+
+  // 4. Clean UK Agency accounting run -> seeds & computes live statements
+  const accRun = createMockReqRes({
+    method: "POST",
+    body: { clientId, sandboxPreset: "clean_uk_agency" },
+    sessionUser: founderSession,
+  });
+  await accountingRunHandler(accRun.req, accRun.res);
+  assert.equal(accRun.res.statusCode, 200, JSON.stringify(accRun.res.body));
+  assert.equal(accRun.res.body.run.status, "completed");
+  assert.equal(accRun.res.body.run.checkpoints_json.preflight, true);
+  assert.equal(accRun.res.body.run.checkpoints_json.coa_and_categories, true);
+  assert.equal(accRun.res.body.run.checkpoints_json.historical_pl_and_invoices, true);
+  assert.equal(accRun.res.body.run.checkpoints_json.team_contractors_and_budget, true);
+
+  // Verify director costs kept outside CoS (0%) and staff at 100%
+  const { data: empRows } = await supabase.from("pulse_employees").select("*").eq("client_id", clientId);
+  assert.ok(empRows.length >= 4);
+  for (const e of empRows) {
+    if (/\bdirector\b/i.test(`${e.role_title || ""} ${e.employee_name || ""}`)) {
+      assert.equal(Number(e.delivery_pct), 0, `Director ${e.employee_name} must stay at 0% delivery`);
+    } else {
+      assert.equal(Number(e.delivery_pct), 100, `Staff ${e.employee_name} must default to 100% delivery`);
+    }
+  }
+
+  // Verify contractor CoA auto-detection persisted
+  const { data: tkiAfterAcc } = await supabase.from("tenant_key_info").select("*").eq("client_id", clientId).maybeSingle();
+  assert.ok(
+    tkiAfterAcc.contractor_categories.some((c) => /freelance|subcontract/i.test(c)),
+    `Expected contractor category, got: ${JSON.stringify(tkiAfterAcc.contractor_categories)}`
+  );
+
+  const { data: preCrmConfJobs } = await supabase
+    .from("pulse_jobs")
+    .select("id")
+    .eq("client_id", clientId)
+    .eq("tab_type", "confirmed");
+  const confirmedBeforeCrmCount = preCrmConfJobs.length;
+  assert.ok(confirmedBeforeCrmCount >= 14, `Expected >=14 confirmed jobs from accounting, got ${confirmedBeforeCrmCount}`);
+
+  // 5. CRM simulation + inspect + apply (strictly Pipeline-only)
+  const simCrm = createMockReqRes({
+    method: "POST",
+    body: { action: "simulate_crm_connect", clientId, crmTool: "HubSpot", preset: "crm_happy_path" },
+    sessionUser: founderSession,
+  });
+  await sandboxHandler(simCrm.req, simCrm.res);
+  assert.equal(simCrm.res.statusCode, 200);
+  assert.equal(simCrm.res.body.seededCount, 18);
+
+  const inspectCall = createMockReqRes({
+    method: "GET",
+    query: { clientId },
+    sessionUser: founderSession,
+  });
+  await crmSetupHandler(inspectCall.req, inspectCall.res);
+  assert.equal(inspectCall.res.statusCode, 200, JSON.stringify(inspectCall.res.body));
+  assert.equal(inspectCall.res.body.totalRecordsAnalysed, 18);
+  assert.ok(Array.isArray(inspectCall.res.body.fieldMappings));
+  assert.equal(inspectCall.res.body.fieldMappings.length, 13);
+  assert.equal(inspectCall.res.body.jobDefinitions.confirmedStatus, "Closed Won");
+  assert.equal(inspectCall.res.body.jobDefinitions.pipelineExcludedStatuses, "Closed Lost");
+
+  const applyCrm = createMockReqRes({
+    method: "POST",
+    body: {
+      clientId,
+      action: "apply",
+      fieldMappings: inspectCall.res.body.fieldMappings,
+      jobDefinitions: inspectCall.res.body.jobDefinitions,
+      crmDrives: "Pipeline",
+    },
+    sessionUser: founderSession,
+  });
+  await crmSetupHandler(applyCrm.req, applyCrm.res);
+  assert.equal(applyCrm.res.statusCode, 200, JSON.stringify(applyCrm.res.body));
+
+  const { data: postCrmPipeJobs } = await supabase
+    .from("pulse_jobs")
+    .select("id, customer_name, job_name, tab_type")
+    .eq("client_id", clientId)
+    .eq("tab_type", "pipeline");
+  const { data: postCrmConfJobs } = await supabase
+    .from("pulse_jobs")
+    .select("id")
+    .eq("client_id", clientId)
+    .eq("tab_type", "confirmed");
+  // 18 deals minus 3 Closed Won minus 2 Closed Lost minus 2 blank-end-date deals (skipped under "Actual" rule) = 11 open pipeline deals
+  assert.equal(postCrmPipeJobs.length, 11, `Expected 11 open pipeline jobs, got ${postCrmPipeJobs.length}`);
+  assert.ok(!postCrmPipeJobs.some((j) => /Marlow Outdoors|Compass East|Brightleaf Education/i.test(j.customer_name)));
+  assert.ok(!postCrmPipeJobs.some((j) => /Beaker Brewing|Tomahawk Properties/i.test(j.customer_name)));
+  assert.equal(postCrmConfJobs.length, confirmedBeforeCrmCount, "Tier 1 Pipeline-only CRM must NOT duplicate Closed Won deals onto Confirmed");
+
+  // 6. Go-Live immediately clears setup gate & caches and unlocks Portal (with cash/taxes blocked 403)
+  const goLiveCall = createMockReqRes({
+    method: "POST",
+    body: { clientId },
+    sessionUser: founderSession,
+  });
+  await goLiveHandler(goLiveCall.req, goLiveCall.res);
+  assert.equal(goLiveCall.res.statusCode, 200, JSON.stringify(goLiveCall.res.body));
+  assert.equal(goLiveCall.res.body.live, true);
+
+  const { data: schedLive } = await supabase.from("sync_schedules").select("*").eq("client_id", clientId).maybeSingle();
+  assert.equal(schedLive.automation_enabled, true);
+
+  const clientsPostLive = createMockReqRes({
+    method: "GET",
+    sessionUser: founderSession,
+  });
+  await portalClientsHandler(clientsPostLive.req, clientsPostLive.res);
+  assert.equal(clientsPostLive.res.statusCode, 200);
+  assert.equal(clientsPostLive.res.body.clients[0].setupMode, false);
+  assert.equal(clientsPostLive.res.body.clients[0].pulseLive, true);
+
+  const livePayloadCall = createMockReqRes({
+    method: "GET",
+    query: { clientId, clientName },
+    sessionUser: founderSession,
+  });
+  await portalPayloadHandler(livePayloadCall.req, livePayloadCall.res);
+  assert.equal(livePayloadCall.res.statusCode, 200, JSON.stringify(livePayloadCall.res.body));
+  assert.equal(livePayloadCall.res.body.payload.clientInfo.hasCash, false);
+  assert.equal(livePayloadCall.res.body.payload.clientInfo.hasTaxes, false);
+  assert.equal(livePayloadCall.res.body.payload.clientInfo.hasBudget, true);
+
+  const cashBlocked = createMockReqRes({
+    method: "GET",
+    query: { clientId, clientName },
+    sessionUser: founderSession,
+  });
+  await portalCashHandler(cashBlocked.req, cashBlocked.res);
+  assert.equal(cashBlocked.res.statusCode, 403);
+
+  const taxesBlocked = createMockReqRes({
+    method: "GET",
+    query: { clientId, clientName },
+    sessionUser: founderSession,
+  });
+  await portalTaxesHandler(taxesBlocked.req, taxesBlocked.res);
+  assert.equal(taxesBlocked.res.statusCode, 403);
+
+  // 7. Tier 2 progressive refinement across all 5 sections + dismiss
+  const refGet = createMockReqRes({
+    method: "GET",
+    query: { clientId },
+    sessionUser: founderSession,
+  });
+  await refineHandler(refGet.req, refGet.res);
+  assert.equal(refGet.res.statusCode, 200);
+  assert.ok(refGet.res.body.employees.length >= 4);
+
+  const refMode = createMockReqRes({
+    method: "POST",
+    body: { clientId, section: "top_line_mode", payload: { revenueOrIncomeMode: "Income", directCostsMode: "Pass-through" } },
+    sessionUser: founderSession,
+  });
+  await refineHandler(refMode.req, refMode.res);
+  assert.equal(refMode.res.statusCode, 200);
+  assert.equal(refMode.res.body.tier2Checklist.topLineMode, true);
+
+  const staffEmp = refGet.res.body.employees.find((e) => !e.isDirector);
+  const refTeam = createMockReqRes({
+    method: "POST",
+    body: { clientId, section: "team_and_delivery", payload: { employees: [{ id: staffEmp.id, fteSalary: staffEmp.fteSalary, deliveryPct: 60 }] } },
+    sessionUser: founderSession,
+  });
+  await refineHandler(refTeam.req, refTeam.res);
+  assert.equal(refTeam.res.statusCode, 200);
+
+  const { data: updatedEmp } = await supabase.from("pulse_employees").select("delivery_pct").eq("id", staffEmp.id).maybeSingle();
+  assert.equal(Number(updatedEmp.delivery_pct), 60);
+
+  const refDismiss = createMockReqRes({
+    method: "POST",
+    body: { clientId, section: "dismiss", payload: { dismissed: true } },
+    sessionUser: founderSession,
+  });
+  await refineHandler(refDismiss.req, refDismiss.res);
+  assert.equal(refDismiss.res.statusCode, 200);
+  assert.equal(refDismiss.res.body.tier2Dismissed, true);
+
+  // 8. Admin/tester deletes test workspace cleanly (zero orphans left)
+  const delCall = createMockReqRes({
+    method: "POST",
+    body: { action: "reset_test_workspace", clientId },
+    sessionUser: ADMIN_SESSION,
+  });
+  await sandboxHandler(delCall.req, delCall.res);
+  assert.equal(delCall.res.statusCode, 200);
+  assert.equal(delCall.res.body.deleted, true);
+
+  const { data: goneClient } = await supabase.from("clients").select("id").eq("id", clientId).maybeSingle();
+  assert.equal(goneClient, null);
+  const { data: goneUser } = await supabase.from("users").select("email").eq("email", founderSession.email).maybeSingle();
+  assert.equal(goneUser, null);
+});
+
+test("E2E Dry Run 2: collision 409, blockers, vague CoA fallback, delegated invite & CRM skip", async () => {
+  resetAllCaches();
+  const { supabase } = resetOfflineHarness({
+    supabaseSeed: makeSeedAdmin(),
+    supabaseOptions: { strictSchema: true },
+    redisOpen: true,
+    controlPlaneSource: "supabase",
+  });
+
+  // Create sandbox workspace directly as Admin
+  const wsCall = createMockReqRes({
+    method: "POST",
+    body: { companyName: "DryRun Edge Cases Ltd", isSandboxTest: true },
+    sessionUser: ADMIN_SESSION,
+  });
+  await createWorkspaceHandler(wsCall.req, wsCall.res);
+  assert.equal(wsCall.res.statusCode, 200);
+  const { clientId, clientName } = wsCall.res.body;
+
+  // Duplicate company name collision returns 409
+  const dupCall = createMockReqRes({
+    method: "POST",
+    body: { companyName: "DryRun Edge Cases Ltd", isSandboxTest: true },
+    sessionUser: ADMIN_SESSION,
+  });
+  await createWorkspaceHandler(dupCall.req, dupCall.res);
+  assert.equal(dupCall.res.statusCode, 409);
+
+  // Flat Rate VAT blocker
+  const flatCall = createMockReqRes({
+    method: "POST",
+    body: { clientId, sandboxPreset: "flat_rate_vat" },
+    sessionUser: ADMIN_SESSION,
+  });
+  await accountingRunHandler(flatCall.req, flatCall.res);
+  assert.equal(flatCall.res.statusCode, 200);
+  assert.equal(flatCall.res.body.run.status, "action_required");
+  assert.equal(flatCall.res.body.run.error_code, "UNSUPPORTED_FLAT_RATE_VAT");
+
+  // Non-GBP USD blocker
+  const usdCall = createMockReqRes({
+    method: "POST",
+    body: { clientId, sandboxPreset: "usd_currency" },
+    sessionUser: ADMIN_SESSION,
+  });
+  await accountingRunHandler(usdCall.req, usdCall.res);
+  assert.equal(usdCall.res.statusCode, 200);
+  assert.equal(usdCall.res.body.run.status, "action_required");
+  assert.equal(usdCall.res.body.run.error_code, "UNSUPPORTED_CURRENCY");
+
+  // Vague CoA triggers manual revenue picker, then completes once confirmed
+  const vagueCall = createMockReqRes({
+    method: "POST",
+    body: { clientId, sandboxPreset: "vague_coa" },
+    sessionUser: ADMIN_SESSION,
+  });
+  await accountingRunHandler(vagueCall.req, vagueCall.res);
+  assert.equal(vagueCall.res.statusCode, 200);
+  assert.equal(vagueCall.res.body.run.status, "action_required");
+  assert.equal(vagueCall.res.body.run.error_code, "REVENUE_CATEGORY_REQUIRED");
+  assert.ok(vagueCall.res.body.run.summary_json.candidateAccounts.includes("200 - Client Receipts"));
+
+  const vagueResolved = createMockReqRes({
+    method: "POST",
+    body: {
+      clientId,
+      sandboxPreset: "vague_coa",
+      manualRevenueAccounts: ["200 - Client Receipts", "210 - Project Recoveries"],
+    },
+    sessionUser: ADMIN_SESSION,
+  });
+  await accountingRunHandler(vagueResolved.req, vagueResolved.res);
+  assert.equal(vagueResolved.res.statusCode, 200, JSON.stringify(vagueResolved.res.body));
+  assert.equal(vagueResolved.res.body.run.status, "completed");
+
+  // Delegated bookkeeper invite: hashed storage, wrong-email mismatch, masked hint, matching accept, replay block
+  const invCall = createMockReqRes({
+    method: "POST",
+    body: {
+      clientId,
+      invitedEmail: "bookkeeper@example.co.uk",
+      invitedName: "Pat Bookkeeper",
+      scope: "connect_accounting",
+    },
+    sessionUser: ADMIN_SESSION,
+  });
+  await inviteHandler(invCall.req, invCall.res);
+  assert.equal(invCall.res.statusCode, 200, JSON.stringify(invCall.res.body));
+  assert.ok(invCall.res.body.sandboxAcceptUrl);
+  const rawToken = new URL(invCall.res.body.sandboxAcceptUrl).searchParams.get("token");
+  assert.ok(rawToken && rawToken.length === 64);
+
+  const { data: invRow } = await supabase
+    .from("workspace_onboarding_invites")
+    .select("*")
+    .eq("client_id", clientId)
+    .maybeSingle();
+  assert.notEqual(invRow.token_hash, rawToken);
+  assert.equal(invRow.token_hash, hashOnboardingInviteToken(rawToken));
+
+  // Wrong email must fail closed with masked email hint
+  const mismatch = await completeOnboardingInviteOAuthCallback({
+    email: "intruder@other.co.uk",
+    name: "Wrong Person",
+    provider: "Google",
+    inviteTokenHash: invRow.token_hash,
+    res: makeMockRes(),
+    clientIp: "127.0.0.1",
+  });
+  assert.equal(mismatch.ok, false);
+  assert.ok(mismatch.redirect.includes("invite_error=email_mismatch"));
+  assert.ok(mismatch.redirect.includes("b***r%40example.co.uk"));
+  assert.ok(!mismatch.redirect.includes("bookkeeper"));
+
+  // Matching email succeeds via sandbox simulate_accept_invite
+  const acceptSim = createMockReqRes({
+    method: "POST",
+    body: { action: "simulate_accept_invite", token: rawToken },
+    sessionUser: ADMIN_SESSION,
+  });
+  await sandboxHandler(acceptSim.req, acceptSim.res);
+  assert.equal(acceptSim.res.statusCode, 200, JSON.stringify(acceptSim.res.body));
+  assert.equal(acceptSim.res.body.success, true);
+  assert.ok(acceptSim.res.body.redirectTo.includes("step=accounting"));
+
+  // Collaborator can read onboarding state
+  const collabSession = {
+    email: "bookkeeper@example.co.uk",
+    name: "Pat Bookkeeper",
+    role: "ClientUser",
+    assignedClients: [clientName],
+    isAdmin: false,
+    isSenior: false,
+    isClientUser: true,
+    isReadOnly: false,
+    authProvider: "Google",
+  };
+  const collabState = createMockReqRes({
+    method: "GET",
+    query: { clientId },
+    sessionUser: collabSession,
+  });
+  await onboardingStateHandler(collabState.req, collabState.res);
+  assert.equal(collabState.res.statusCode, 200);
+  assert.equal(collabState.res.body.state.membershipRole, "collaborator");
+
+  // Replaying accepted invite token must be rejected
+  const replay = createMockReqRes({
+    method: "POST",
+    body: { action: "simulate_accept_invite", token: rawToken },
+    sessionUser: ADMIN_SESSION,
+  });
+  await sandboxHandler(replay.req, replay.res);
+  assert.equal(replay.res.statusCode, 409);
+
+  // Skip CRM path -> Go-Live cleanly with 0 pipeline jobs
+  const skipCrm = createMockReqRes({
+    method: "POST",
+    body: { clientId, action: "skip" },
+    sessionUser: ADMIN_SESSION,
+  });
+  await crmSetupHandler(skipCrm.req, skipCrm.res);
+  assert.equal(skipCrm.res.statusCode, 200);
+  assert.equal(skipCrm.res.body.skipped, true);
+
+  const goLive = createMockReqRes({
+    method: "POST",
+    body: { clientId },
+    sessionUser: ADMIN_SESSION,
+  });
+  await goLiveHandler(goLive.req, goLive.res);
+  assert.equal(goLive.res.statusCode, 200);
+  assert.equal(goLive.res.body.live, true);
+
+  const { data: pipeJobsAfterSkip } = await supabase
+    .from("pulse_jobs")
+    .select("id")
+    .eq("client_id", clientId)
+    .eq("tab_type", "pipeline");
+  assert.equal(pipeJobsAfterSkip.length, 0);
 });

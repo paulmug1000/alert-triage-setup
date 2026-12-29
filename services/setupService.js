@@ -3054,7 +3054,7 @@ export async function provisionNewClientSystem({
   // 9b. Seed Default EoM Tasks for this client into Supabase EoM state
   console.log(`  📋 Seeding Default EoM tasks for "${cleanClientName}"...`);
   try {
-    const { applyDefaultEomTasksToClient_ } = await import("./eomTools");
+    const { applyDefaultEomTasksToClient_ } = await import("./eomTools.js");
     await applyDefaultEomTasksToClient_(sheets, DEFAULT_AC_SHEET_ID, cleanClientName);
   } catch (eomSeedErr) {
     console.warn("EoM default tasks seed note:", eomSeedErr.message);

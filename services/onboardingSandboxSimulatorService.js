@@ -13,7 +13,10 @@ import { saveClientSettings } from "./clientSettingsService.js";
 import { detectContractorCoaAccounts } from "./selfServeContractorClassifier.js";
 import { createInitialRetainerJobs, createInitialProjectJobs } from "./initialInvoicesService.js";
 import { recalculateClientPureRelational } from "./calcEngine/pureRelationalCalcEngine.js";
-import { invalidateAllClientsRedisKeys } from "./cacheService.js";
+import { invalidateAllClientsRedisKeys, invalidatePmaClientCache } from "./cacheService.js";
+import { invalidatePortalLiveGateCache } from "./setupService.js";
+import { patchTenantConnectorConfig } from "./stage6SchemaStatus.js";
+import { invalidateClientRelationalMasterCache } from "./relationalMasterService.js";
 import { clearAllClientsMemoryCache } from "./workspaces.js";
 import { clearSsrClientsMemoryCache } from "./ssrSession.js";
 import { invalidateUsersCache, getAllUsers, getCanonicalAcSheetId } from "./userPermissions.js";
@@ -118,8 +121,8 @@ function formatDmy_(dateObj) {
 function buildSandboxChartOfAccounts_(preset) {
   if (preset === "vague_coa") {
     return [
-      { code: "200", name: "Sales", accountType: "REVENUE" },
-      { code: "210", name: "Retainer Fees", accountType: "REVENUE" },
+      { code: "200", name: "Client Receipts", accountType: "OTHER" },
+      { code: "210", name: "Project Recoveries", accountType: "OTHER" },
       { code: "305", name: "Direct Delivery Costs", accountType: "DIRECTCOSTS" },
       { code: "315", name: "External Partners", accountType: "DIRECTCOSTS" },
       { code: "400", name: "Salaries & Wages", accountType: "EXPENSE" },
@@ -287,7 +290,11 @@ export function buildSandboxAccountingFixtures(preset = "clean_uk_agency") {
  * Seeds a sandbox workspace's accounting data directly into PostgreSQL so Pulse's
  * real relational calculation engine computes live P&L, Budget, Jobs, Salaries & Outgoings.
  */
-export async function applySandboxAccountingFixtures({ clientRow, preset = "clean_uk_agency" }) {
+export async function applySandboxAccountingFixtures({
+  clientRow,
+  preset = "clean_uk_agency",
+  manualRevenueAccounts = [],
+}) {
   assertWorkspaceIsSandboxTest(clientRow);
   const sb = getSupabaseAdmin();
   if (!sb) throw new Error("Supabase is not configured.");
@@ -314,6 +321,28 @@ export async function applySandboxAccountingFixtures({ clientRow, preset = "clea
   const clientName = clientRow.client_name;
   const masterSheetId = clientRow.master_sheet_id || `sb-master-${clientRow.normalized_key}`;
 
+  const cleanManualRev = Array.isArray(manualRevenueAccounts)
+    ? manualRevenueAccounts.map((v) => String(v || "").trim()).filter(Boolean)
+    : [];
+  if (preset === "vague_coa" && cleanManualRev.length === 0) {
+    await upsertTenantKeyInfo(
+      { clientId, clientName, normalizedKey: clientRow.normalized_key },
+      {
+        chart_of_accounts: fx.coaLabels,
+        pl_categories: fx.coaLabels,
+        updated_at: new Date().toISOString(),
+      },
+      { supabase: sb }
+    );
+    return {
+      ok: false,
+      blockedCode: "REVENUE_CATEGORY_REQUIRED",
+      candidateAccounts: fx.coaLabels,
+      message: "We could not automatically identify which account(s) represent your sales revenue. Please select them below to continue.",
+      fixtures: fx,
+    };
+  }
+
   // 1. Update KeyInfo settings + contractor categories + CoA
   const derived = computeDerivedKeyInfoFields({
     fy_start_date: fx.fyStartFormatted,
@@ -324,7 +353,10 @@ export async function applySandboxAccountingFixtures({ clientRow, preset = "clea
 
   const nonDirectorStaff = fx.coaLabels.filter((l) => /salaries|employers ni|pension/i.test(l));
   const directorLines = fx.coaLabels.filter((l) => /director/i.test(l));
-  const revenueLines = fx.coaLabels.filter((l) => /sales|retainer fees/i.test(l));
+  const revenueLines =
+    cleanManualRev.length > 0
+      ? cleanManualRev
+      : fx.coaLabels.filter((l) => /sales|retainer fees/i.test(l));
   const corpTaxLines = fx.coaLabels.filter((l) => /corporation tax/i.test(l));
   const depreciationLines = fx.coaLabels.filter((l) => /depreciation/i.test(l));
   const otherCosLines =
@@ -381,8 +413,8 @@ export async function applySandboxAccountingFixtures({ clientRow, preset = "clea
     const monthDate = `${ym}-01`;
     const seasonal = 1 + (Math.sin((i + 12) * 0.7) * 0.08);
     const entries = [
-      { acct: "200 - Sales", sec: "Income", net: Math.round(baseRev * 0.62 * seasonal) },
-      { acct: "210 - Retainer Fees", sec: "Income", net: 23700 },
+      { acct: revenueLines[0] || "200 - Sales", sec: "Income", net: Math.round(baseRev * 0.62 * seasonal) },
+      { acct: revenueLines[1] || revenueLines[0] || "210 - Retainer Fees", sec: "Income", net: 23700 },
       { acct: preset === "vague_coa" ? "305 - Direct Delivery Costs" : "310 - Freelancers & Subcontractors", sec: "Cost of Sales", net: Math.round(8850 * seasonal) },
       { acct: "400 - Salaries & Wages", sec: "Operating Expenses", net: 15917 },
       { acct: "401 - Employers NI", sec: "Operating Expenses", net: 1980 },
@@ -590,14 +622,14 @@ export async function seedSandboxCrmDeals({ clientRow, crmTool = "HubSpot", boar
   const { error: delErr } = await sb.from("crm_deals_raw").delete().eq("client_id", clientId);
   if (delErr) console.warn("[sandbox] delete crm_deals_raw warning:", delErr.message);
 
+  const rawHeaders = [
+    "Client", "Deal name", "Deal ID", "Amount", "Direct costs",
+    "Start date", "End date", "Probability", "Deal stage", "Lead source",
+  ];
   const rows = deals.map((d, idx) => {
     const startDt = new Date(baseMonth.getFullYear(), baseMonth.getMonth() + d.offsetM, 1);
     const endDt = d.endOffsetM !== null ? new Date(baseMonth.getFullYear(), baseMonth.getMonth() + d.endOffsetM, 28) : null;
     const extId = `SBX-DEAL-${100 + idx}`;
-    const rawHeaders = [
-      "Client", "Deal name", "Deal ID", "Amount", "Direct costs",
-      "Start date", "End date", "Probability", "Deal stage", "Lead source",
-    ];
     const rawValues = [
       d.client,
       d.job,
@@ -635,17 +667,34 @@ export async function seedSandboxCrmDeals({ clientRow, crmTool = "HubSpot", boar
   const { error: insErr } = await sb.from("crm_deals_raw").insert(rows);
   if (insErr) throw new Error(`Failed seeding sandbox CRM deals: ${insErr.message}`);
 
+  await patchTenantConnectorConfig(
+    { clientId, clientName },
+    { crm_raw_headers: rawHeaders },
+    { supabase: sb, clientName }
+  );
+
   const cleanMasterId = clientRow.master_sheet_id || `sb-master-${clientRow.normalized_key}`;
+  await upsertTenantKeyInfo(
+    { clientId, clientName, normalizedKey: clientRow.normalized_key },
+    {
+      crm_tool: crmTool,
+      crm_drives: "Pipeline",
+      updated_at: new Date().toISOString(),
+    },
+    { supabase: sb }
+  );
   await saveClientSettings({
     clientName,
     masterSheetId: cleanMasterId,
     settings: {
       crm: {
+        toolInUse: crmTool,
+        crmDrives: "Pipeline",
         ...(crmTool.toLowerCase().includes("monday") && boardOrViewId ? { mondayBoardId: boardOrViewId } : {}),
         ...(crmTool.toLowerCase().includes("clickup") && boardOrViewId ? { clickUpViewId: boardOrViewId } : {}),
       },
     },
-  }).catch(() => { });
+  });
 
   // Ensure clients.metadata records simulated CRM connection
   const nextMeta = {
@@ -658,6 +707,9 @@ export async function seedSandboxCrmDeals({ clientRow, crmTool = "HubSpot", boar
   };
   const { error: metaErr } = await sb.from("clients").update({ metadata: nextMeta }).eq("id", clientId);
   if (metaErr) throw new Error(`Failed updating sandbox CRM metadata: ${metaErr.message}`);
+
+  invalidateTenantKeyInfoCache(clientName, clientId);
+  invalidateClientRelationalMasterCache(clientName);
 
   return {
     ok: true,
@@ -711,16 +763,34 @@ export async function resetAndDeleteSelfServeTestWorkspace({ clientId, removeTes
     ? memberships.map((m) => String(m.user_email || "").toLowerCase().trim()).filter(Boolean)
     : [];
 
-  // Clean up dependent records in safe order (clients ON DELETE CASCADE handles new tables)
+  // Clean up dependent records in safe order (clients ON DELETE CASCADE handles FKs in live Postgres)
   for (const tbl of [
     "tenant_integrations",
     "client_setup_state",
     "sync_schedules",
+    "pulse_job_invoices",
+    "pulse_job_expenses",
+    "pulse_retainer_periods",
     "pulse_jobs",
     "pulse_retainer_series",
     "pulse_employees",
     "pulse_outgoing_items",
     "pulse_budget_items",
+    "pulse_financial_statements",
+    "pulse_vat_schedules",
+    "pulse_cashflow_lines",
+    "pulse_year0_lines",
+    "pulse_job_monthly_rollups",
+    "pulse_nb_to_find",
+    "pulse_metric_series",
+    "pulse_job_period_recognitions",
+    "pulse_calc_dag_states",
+    "pulse_discrepancies",
+    "pulse_automation_logs",
+    "pulse_execution_logs",
+    "onboarding_ingestion_runs",
+    "workspace_onboarding_invites",
+    "client_workspace_memberships",
     "accounting_pl_lines",
     "crm_deals_raw",
     "tenant_key_info",
@@ -759,13 +829,19 @@ export async function resetAndDeleteSelfServeTestWorkspace({ clientId, removeTes
 
   // Clear caches
   try {
+    invalidatePortalLiveGateCache(clientRow.client_name);
     invalidateTenantKeyInfoCache(clientRow.client_name, clientId);
     await invalidateUsersCache();
     clearAllClientsMemoryCache();
     clearSsrClientsMemoryCache();
+    await invalidateAllClientsRedisKeys().catch(() => { });
+    await invalidatePmaClientCache(
+      clientRow.client_sheet_id || clientId,
+      clientRow.master_sheet_id || "",
+      ["all"]
+    ).catch(() => { });
     if (redisClient?.isOpen) {
       await Promise.all([
-        invalidateAllClientsRedisKeys(),
         redisClient.del(`pulse:setup:${clientRow.normalized_key}`),
         redisClient.del(`pulse:setup:checklist:${clientRow.normalized_key}`),
       ]).catch(() => { });

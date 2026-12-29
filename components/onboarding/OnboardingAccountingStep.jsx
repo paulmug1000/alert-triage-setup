@@ -121,13 +121,23 @@ export default function OnboardingAccountingStep({
     } catch { }
   }, [clientId]);
 
-  // Load org options if tenant selection is required
+  // Load org options if tenant selection is required or OAuth returned tenant_selection_required
   useEffect(() => {
-    if (state?.accountingTenantSelectionRequired) {
+    if (state?.accountingTenantSelectionRequired || oauthReturnEvent?.status === "tenant_selection_required") {
       setNeedsOrgPick(true);
       loadOrgOptions();
     }
-  }, [state?.accountingTenantSelectionRequired, loadOrgOptions]);
+  }, [state?.accountingTenantSelectionRequired, oauthReturnEvent?.status, loadOrgOptions]);
+
+  // Surface OAuth cancel / error feedback clearly
+  useEffect(() => {
+    if (!oauthReturnEvent) return;
+    if (oauthReturnEvent.status === "denied") {
+      setError("Authorisation was cancelled. Select Xero or QuickBooks whenever you are ready.");
+    } else if (oauthReturnEvent.status === "error") {
+      setError(oauthReturnEvent.message || "Could not complete accounting connection. Please try again.");
+    }
+  }, [oauthReturnEvent]);
 
   // Auto-trigger live accounting ingestion when returning from OAuth success
   useEffect(() => {

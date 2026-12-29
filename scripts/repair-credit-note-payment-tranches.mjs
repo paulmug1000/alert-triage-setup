@@ -14,6 +14,7 @@ import { recalculateClientPureRelational } from "../services/calcEngine/pureRela
 import { markClientRelationalInputsDirty } from "../services/calcEngine/pureRelationalCalcEngine.js";
 import { invalidateClientRelationalMasterCache } from "../services/relationalMasterService.js";
 import { invalidatePmaClientCache } from "../services/cacheService.js";
+import { checkAndSyncClientSheetBridge } from "../services/clientSheetBridgeSyncAndParityService.js";
 
 function parseArgs(argv) {
   let apply = false;
@@ -230,6 +231,14 @@ async function main() {
       cl.master_sheet_id,
       ["jobs", "invoices", "directcosts", "outgoings", "cash", "views"]
     ).catch(() => {});
+    if (String(cl?.metadata?.sheet_bridge_mode || "").toLowerCase() === "live") {
+      const dirtyTabs = domains.has("outgoings") ? ["Outgoings"] : ["Confirmed"];
+      const bridgeRes = await checkAndSyncClientSheetBridge(cl.client_name, {
+        direction: "outbound",
+        dirtyTabsHint: dirtyTabs,
+      });
+      console.log(`Outbound Sheet Bridge sync for ${cl.client_name}:`, bridgeRes?.summary || bridgeRes);
+    }
     console.log(`Recalculation & cache invalidation complete for ${cl.client_name}.`);
   }
 }

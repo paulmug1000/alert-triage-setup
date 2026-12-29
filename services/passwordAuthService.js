@@ -97,6 +97,7 @@ const SYSTEM_CONFIG_CREDENTIALS_KEY = "user_credentials_fallback_v1";
 const REDIS_RESET_TOKEN_PREFIX = "pma:pwd_reset_tok:";
 const REDIS_RESET_COOLDOWN_PREFIX = "pma:pwd_reset_cd:";
 const REDIS_PWD_ATTEMPTS_PREFIX = "pma_pwd_attempts:";
+const REDIS_APP_REVIEW_ATTEMPTS_PREFIX = "pma_appreview_attempts:";
 const REDIS_MFA_ATTEMPTS_PREFIX = "pma_mfa_attempts:";
 const ALLOWED_PROD_ORIGIN_RE = /^https:\/\/([a-z0-9-]+\.)?pulsedashboard\.co\.uk$/i;
 
@@ -1020,7 +1021,15 @@ export async function loginWithPassword({ email, password, req = null, res = nul
     }
   }
 
-  const priorAttempts = await getAttemptCount(REDIS_PWD_ATTEMPTS_PREFIX, normEmail);
+  const isReviewerAttempt =
+    process.env.APP_STORE_REVIEW_ENABLED === "true" &&
+    Boolean(getAppStoreReviewerExpectedPassword()) &&
+    isAppStoreReviewerAccount(normEmail);
+  const attemptsPrefix = isReviewerAttempt
+    ? REDIS_APP_REVIEW_ATTEMPTS_PREFIX
+    : REDIS_PWD_ATTEMPTS_PREFIX;
+
+  const priorAttempts = await getAttemptCount(attemptsPrefix, normEmail);
   if (priorAttempts >= LOCKOUT_MAX_ATTEMPTS) {
     return {
       success: false,
@@ -1040,11 +1049,7 @@ export async function loginWithPassword({ email, password, req = null, res = nul
 
   // App Store / Play Store reviewer sandbox direct sign-in (skips 2FA, strictly read-only, never staff roles)
   const expectedReviewerPassword = getAppStoreReviewerExpectedPassword();
-  if (
-    process.env.APP_STORE_REVIEW_ENABLED === "true" &&
-    expectedReviewerPassword &&
-    isAppStoreReviewerAccount(normEmail)
-  ) {
+  if (isReviewerAttempt && expectedReviewerPassword) {
     // Timing guard so reviewer response latency matches standard scrypt verification
     await verifyPasswordHash("dummy-reviewer-timing-guard", await getDummyPasswordHash());
     const rolePermitted = Boolean(
@@ -1056,7 +1061,7 @@ export async function loginWithPassword({ email, password, req = null, res = nul
     );
 
     if (!rolePermitted || !pwdMatches) {
-      const attempts = await incrementAttemptCount(REDIS_PWD_ATTEMPTS_PREFIX, normEmail);
+      const attempts = await incrementAttemptCount(REDIS_APP_REVIEW_ATTEMPTS_PREFIX, normEmail);
       const locked = attempts >= LOCKOUT_MAX_ATTEMPTS;
       logPulseActivity(null, {
         clientName: "System",
@@ -1078,7 +1083,7 @@ export async function loginWithPassword({ email, password, req = null, res = nul
       };
     }
 
-    await clearAttemptCount(REDIS_PWD_ATTEMPTS_PREFIX, normEmail);
+    await clearAttemptCount(REDIS_APP_REVIEW_ATTEMPTS_PREFIX, normEmail);
     const sessionRes = await createSessionForVerifiedEmail(normEmail, res, "AppReview", acId, clientIp);
     if (!sessionRes.success) {
       return {
@@ -1139,11 +1144,14 @@ export async function loginWithPassword({ email, password, req = null, res = nul
       pwdTs,
       expiresInSecs: MFA_SETUP_TTL_SECS,
     });
+    const mfaPrep = await preparePendingTotpEnrollment(cred, normEmail);
     return {
       success: true,
       step: "mfa_setup",
       email: normEmail,
       setupToken,
+      qrSvg: mfaPrep.qrSvg,
+      manualKey: mfaPrep.manualKey,
       message: "Set up your authenticator app to finish signing in.",
     };
   }
@@ -1662,11 +1670,14 @@ export async function completePasswordReset({ token, newPassword, clientIp = "-"
     pwdTs,
     expiresInSecs: MFA_SETUP_TTL_SECS,
   });
+  const mfaPrep = await preparePendingTotpEnrollment(nextRecord, normEmail);
   return {
     success: true,
     step: "mfa_setup",
     email: normEmail,
     setupToken,
+    qrSvg: mfaPrep.qrSvg,
+    manualKey: mfaPrep.manualKey,
     message: "Password saved. Now connect your authenticator app to enable 2FA.",
   };
 }
@@ -1674,6 +1685,23 @@ export async function completePasswordReset({ token, newPassword, clientIp = "-"
 // ============================================================================
 // MFA ENROLLMENT (first-time setup via setupToken OR authenticated replacement)
 // ============================================================================
+
+async function preparePendingTotpEnrollment(cred, normEmail) {
+  const secret = generateTotpSecret();
+  const encryptedPending = encryptTotpSecret(secret, normEmail);
+  await saveCredentialRecord({
+    ...cred,
+    user_email: normEmail,
+    totp_pending_secret_encrypted: encryptedPending,
+  });
+  const otpauthUri = buildTotpUri({ email: normEmail, secret, issuer: "Pulse" });
+  const qrSvg = generateQrCodeSvg(otpauthUri, { size: 196, margin: 4 });
+  return {
+    manualKey: formatTotpManualKey(secret),
+    qrSvg,
+    otpauthUri,
+  };
+}
 
 async function resolveEnrollmentActor({ setupToken = "", sessionUser = null, currentPassword = "" }) {
   if (sessionUser?.email) {
@@ -1717,23 +1745,13 @@ export async function startMfaEnrollment({ setupToken = "", sessionUser = null, 
     return { success: false, status: actor.status, expired: Boolean(actor.expired), message: actor.error };
   }
 
-  const secret = generateTotpSecret();
-  const encryptedPending = encryptTotpSecret(secret, actor.email);
-  await saveCredentialRecord({
-    ...actor.cred,
-    user_email: actor.email,
-    totp_pending_secret_encrypted: encryptedPending,
-  });
-
-  const otpauthUri = buildTotpUri({ email: actor.email, secret, issuer: "Pulse" });
-  const qrSvg = generateQrCodeSvg(otpauthUri, { size: 196, margin: 4 });
-
+  const mfaPrep = await preparePendingTotpEnrollment(actor.cred, actor.email);
   return {
     success: true,
     email: actor.email,
-    manualKey: formatTotpManualKey(secret),
-    qrSvg,
-    otpauthUri,
+    manualKey: mfaPrep.manualKey,
+    qrSvg: mfaPrep.qrSvg,
+    otpauthUri: mfaPrep.otpauthUri,
   };
 }
 

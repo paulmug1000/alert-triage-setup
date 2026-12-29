@@ -190,16 +190,209 @@ test("Cat248.1: scrypt hashing, random salts, NFKC passphrase normalization, and
   );
 });
 
-test("Cat248.2: QR code SVG encoder produces valid Version 1 and Version 7+ matrices without external URLs", () => {
+function decodeQrByteModeEccL(matrix) {
+  const size = matrix.length;
+  const version = (size - 17) / 4;
+  assert.ok(Number.isInteger(version) && version >= 1 && version <= 10, `Unexpected QR version for size ${size}`);
+
+  const eccLSpecs = {
+    1: { ecPerBlock: 7, blocks: [19] },
+    2: { ecPerBlock: 10, blocks: [34] },
+    3: { ecPerBlock: 15, blocks: [55] },
+    4: { ecPerBlock: 20, blocks: [80] },
+    5: { ecPerBlock: 26, blocks: [108] },
+    6: { ecPerBlock: 18, blocks: [68, 68] },
+    7: { ecPerBlock: 20, blocks: [78, 78] },
+    8: { ecPerBlock: 24, blocks: [97, 97] },
+    9: { ecPerBlock: 30, blocks: [116, 116] },
+    10: { ecPerBlock: 18, blocks: [68, 68, 69, 69] },
+  };
+  const alignCenters = {
+    1: [],
+    2: [6, 18],
+    3: [6, 22],
+    4: [6, 26],
+    5: [6, 30],
+    6: [6, 34],
+    7: [6, 22, 38],
+    8: [6, 24, 42],
+    9: [6, 26, 46],
+    10: [6, 28, 50],
+  };
+
+  // Read both Figure 25 format copies
+  let fmtA = 0;
+  for (let i = 0; i <= 5; i++) fmtA |= (matrix[i][8] & 1) << i;
+  fmtA |= (matrix[7][8] & 1) << 6;
+  fmtA |= (matrix[8][8] & 1) << 7;
+  fmtA |= (matrix[8][7] & 1) << 8;
+  for (let i = 9; i < 15; i++) fmtA |= (matrix[8][14 - i] & 1) << i;
+
+  let fmtB = 0;
+  for (let i = 0; i < 8; i++) fmtB |= (matrix[8][size - 1 - i] & 1) << i;
+  for (let i = 8; i < 15; i++) fmtB |= (matrix[size - 15 + i][8] & 1) << i;
+
+  assert.equal(fmtA, fmtB, "Both ISO/IEC 18004 format-info copies must match identically");
+
+  const unmaskedFmt = fmtA ^ 0x5412;
+  // Verify BCH(15,5) remainder === 0 with generator 0x537
+  let rem = unmaskedFmt;
+  for (let i = 4; i >= 0; i--) {
+    if (rem & (1 << (i + 10))) rem ^= 0x537 << i;
+  }
+  assert.equal(rem, 0, "Format info BCH(15,5) syndrome must be 0");
+
+  const data5 = unmaskedFmt >>> 10;
+  const eccBits = (data5 >>> 3) & 0b11;
+  const mask = data5 & 0b111;
+  assert.equal(eccBits, 0b01, "ECC Level L format bits must be 01");
+
+  const isFunc = Array.from({ length: size }, () => new Uint8Array(size));
+  const markRect = (r0, c0, h, w) => {
+    for (let r = Math.max(0, r0); r < Math.min(size, r0 + h); r++) {
+      for (let c = Math.max(0, c0); c < Math.min(size, c0 + w); c++) isFunc[r][c] = 1;
+    }
+  };
+  markRect(0, 0, 9, 9);
+  markRect(0, size - 8, 9, 8);
+  markRect(size - 8, 0, 8, 9);
+  for (let i = 8; i < size - 8; i++) {
+    isFunc[6][i] = 1;
+    isFunc[i][6] = 1;
+  }
+  const centers = alignCenters[version];
+  const lastIdx = centers.length - 1;
+  for (let i = 0; i < centers.length; i++) {
+    for (let j = 0; j < centers.length; j++) {
+      if ((i === 0 && j === 0) || (i === 0 && j === lastIdx) || (i === lastIdx && j === 0)) continue;
+      markRect(centers[i] - 2, centers[j] - 2, 5, 5);
+    }
+  }
+  if (version >= 7) {
+    for (let i = 0; i < 18; i++) {
+      const a = size - 11 + (i % 3);
+      const b = Math.floor(i / 3);
+      isFunc[b][a] = 1;
+      isFunc[a][b] = 1;
+    }
+  }
+  isFunc[4 * version + 9][8] = 1;
+
+  const maskFn = (r, c) => {
+    switch (mask) {
+      case 0: return (r + c) % 2 === 0;
+      case 1: return r % 2 === 0;
+      case 2: return c % 3 === 0;
+      case 3: return (r + c) % 3 === 0;
+      case 4: return (Math.floor(r / 2) + Math.floor(c / 3)) % 2 === 0;
+      case 5: return ((r * c) % 2) + ((r * c) % 3) === 0;
+      case 6: return (((r * c) % 2) + ((r * c) % 3)) % 2 === 0;
+      case 7: return (((r + c) % 2) + ((r * c) % 3)) % 2 === 0;
+      default: return false;
+    }
+  };
+
+  const rawBits = [];
+  let upward = true;
+  for (let rightCol = size - 1; rightCol >= 1; rightCol -= 2) {
+    if (rightCol === 6) rightCol = 5;
+    for (let i = 0; i < size; i++) {
+      const r = upward ? size - 1 - i : i;
+      for (let dc = 0; dc < 2; dc++) {
+        const c = rightCol - dc;
+        if (isFunc[r][c]) continue;
+        const bit = (matrix[r][c] & 1) ^ (maskFn(r, c) ? 1 : 0);
+        rawBits.push(bit);
+      }
+    }
+    upward = !upward;
+  }
+
+  const codewords = [];
+  for (let i = 0; i + 8 <= rawBits.length; i += 8) {
+    let b = 0;
+    for (let k = 0; k < 8; k++) b = (b << 1) | rawBits[i + k];
+    codewords.push(b);
+  }
+
+  // De-interleave data & EC blocks
+  const spec = eccLSpecs[version];
+  const dataBlocks = spec.blocks.map(() => []);
+  const ecBlocks = spec.blocks.map(() => []);
+  const maxDataLen = Math.max(...spec.blocks);
+  let idx = 0;
+  for (let i = 0; i < maxDataLen; i++) {
+    for (let blk = 0; blk < spec.blocks.length; blk++) {
+      if (i < spec.blocks[blk]) dataBlocks[blk].push(codewords[idx++]);
+    }
+  }
+  for (let i = 0; i < spec.ecPerBlock; i++) {
+    for (let blk = 0; blk < spec.blocks.length; blk++) {
+      ecBlocks[blk].push(codewords[idx++]);
+    }
+  }
+
+  // GF(256) RS syndrome check for every block
+  const gfExp = new Uint8Array(512);
+  const gfLog = new Uint8Array(256);
+  let x = 1;
+  for (let i = 0; i < 255; i++) {
+    gfExp[i] = x;
+    gfLog[x] = i;
+    x <<= 1;
+    if (x & 0x100) x ^= 0x11d;
+  }
+  for (let i = 255; i < 512; i++) gfExp[i] = gfExp[i - 255];
+  const gfMul = (a, b) => (a === 0 || b === 0 ? 0 : gfExp[gfLog[a] + gfLog[b]]);
+
+  for (let blk = 0; blk < spec.blocks.length; blk++) {
+    const full = [...dataBlocks[blk], ...ecBlocks[blk]];
+    for (let s = 0; s < spec.ecPerBlock; s++) {
+      let acc = 0;
+      const root = gfExp[s];
+      for (const cw of full) acc = gfMul(acc, root) ^ cw;
+      assert.equal(acc, 0, `RS syndrome[${s}] for block ${blk} (version ${version}) must be 0`);
+    }
+  }
+
+  const stream = [];
+  for (const blk of dataBlocks) {
+    for (const cw of blk) {
+      for (let b = 7; b >= 0; b--) stream.push((cw >>> b) & 1);
+    }
+  }
+  const readBits = (pos, n) => {
+    let v = 0;
+    for (let i = 0; i < n; i++) v = (v << 1) | stream[pos + i];
+    return v;
+  };
+  assert.equal(readBits(0, 4), 0b0100, "Mode indicator must be byte mode (0100)");
+  const countBits = version <= 9 ? 8 : 16;
+  const byteLen = readBits(4, countBits);
+  const outBytes = new Uint8Array(byteLen);
+  for (let i = 0; i < byteLen; i++) {
+    outBytes[i] = readBits(4 + countBits + i * 8, 8);
+  }
+  return Buffer.from(outBytes).toString("utf8");
+}
+
+test("Cat248.2: QR code SVG encoder produces valid ISO/IEC 18004 matrices decoding back to exact payloads", () => {
   const m1 = encodeQrMatrix("HELLO");
   assert.equal(m1.length, 21, "Short payload should fit Version 1 (21x21)");
   assert.equal(m1[0].length, 21);
-  // Top-left finder corners dark
   assert.equal(m1[0][0], 1);
   assert.equal(m1[0][6], 1);
   assert.equal(m1[6][0], 1);
   assert.equal(m1[6][6], 1);
   assert.equal(m1[13][8], 1, "Dark module must be set at (4*1+9, 8)");
+  assert.equal(decodeQrByteModeEccL(m1), "HELLO");
+
+  const shortTotp = buildTotpUri({
+    email: "a@b.co",
+    secret: generateTotpSecret(),
+    issuer: "Pulse",
+  });
+  assert.equal(decodeQrByteModeEccL(encodeQrMatrix(shortTotp)), shortTotp);
 
   const uri = buildTotpUri({
     email: "very.long.email.address.for.testing@some-creative-agency-domain.co.uk",
@@ -208,9 +401,11 @@ test("Cat248.2: QR code SVG encoder produces valid Version 1 and Version 7+ matr
   });
   const mLong = encodeQrMatrix(uri);
   assert.ok(mLong.length >= 45 && mLong.length <= 57, `Expected V7–V10 QR size, got ${mLong.length}`);
+  assert.equal(decodeQrByteModeEccL(mLong), uri);
   const svg = generateQrCodeSvg(uri, { size: 196, margin: 4 });
   assert.ok(svg.startsWith("<svg "));
   assert.ok(svg.endsWith("</svg>"));
+  assert.ok(svg.includes('fill="#000000"'), "QR SVG must use pure black foreground for optical contrast");
   assert.ok(!/https?:\/\/(?!www\.w3\.org\/2000\/svg)/.test(svg), "QR SVG must contain zero external URLs");
 });
 
@@ -314,6 +509,8 @@ test("Cat248.4: full onboarding, returning login, 30-day trust invalidation, inb
       assert.equal(completeRes.success, true);
       assert.equal(completeRes.step, "mfa_setup");
       assert.ok(completeRes.setupToken);
+      assert.ok(completeRes.qrSvg?.startsWith("<svg "), "completePasswordReset must return qrSvg inline to avoid extra round-trip");
+      assert.ok(completeRes.manualKey?.includes(" "), "completePasswordReset must return manualKey inline");
 
       // Single-use token cannot be reused
       const reuseRes = await inspectPasswordResetToken({ token: rawToken, clientIp: "127.0.0.10" });
@@ -672,6 +869,40 @@ test("Cat248.7: App Store reviewer env-var password skips 2FA, stays strictly re
     assert.equal(fifth.success, false);
     assert.equal(fifth.status, 429);
     assert.equal(fifth.locked, true);
+
+    // Legacy 6-digit APP_STORE_REVIEW_OTP_CODE fallback works when APP_STORE_REVIEW_PASSWORD is unset
+    const savedOtp = process.env.APP_STORE_REVIEW_OTP_CODE;
+    try {
+      resetAllAuthTestState();
+      resetOfflineHarness({
+        supabaseSeed: seed,
+        supabaseOptions: { strictSchema: true },
+      });
+      await invalidateUsersCache();
+      delete process.env.APP_STORE_REVIEW_PASSWORD;
+      process.env.APP_STORE_REVIEW_OTP_CODE = "482913";
+      process.env.APP_STORE_REVIEW_ENABLED = "true";
+      process.env.APP_STORE_REVIEW_EMAIL = "appreview@pulsedashboard.co.uk";
+      const otpRes = await loginWithPassword({
+        email: "appreview@pulsedashboard.co.uk",
+        password: "482913",
+        res: makeMockRes(),
+        clientIp: "127.0.0.26",
+      });
+      assert.equal(otpRes.success, true);
+      assert.equal(otpRes.step, "authenticated");
+      assert.equal(otpRes.user.authProvider, "AppReview");
+      assert.equal(otpRes.user.isReadOnly, true);
+    } finally {
+      if (savedOtp === undefined) delete process.env.APP_STORE_REVIEW_OTP_CODE;
+      else process.env.APP_STORE_REVIEW_OTP_CODE = savedOtp;
+    }
+
+    // Verify /pma SSR pages redirect unauthenticated visitors to canonical /pulse
+    const pmaIndexSrc = fs.readFileSync(path.join(ROOT, "pages/PMA/index.jsx"), "utf8");
+    const pmaAlertsSrc = fs.readFileSync(path.join(ROOT, "pages/PMA/alerts.jsx"), "utf8");
+    assert.match(pmaIndexSrc, /if \(!sessionUser\)[\s\S]*\/pulse/);
+    assert.match(pmaAlertsSrc, /if \(!sessionUser\)[\s\S]*\/pulse/);
   } finally {
     if (savedEnabled === undefined) delete process.env.APP_STORE_REVIEW_ENABLED;
     else process.env.APP_STORE_REVIEW_ENABLED = savedEnabled;

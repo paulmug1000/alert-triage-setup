@@ -1933,16 +1933,38 @@ function TriageSystemContent({
     }
   }, [pageTitle]);
 
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    if (!authChecking && (!isAuthenticated || !user) && window.location.pathname !== "/pulse") {
+      const loginParams = new URLSearchParams();
+      const curParams = new URLSearchParams(window.location.search);
+      for (const k of ["reset_token", "auth_error", "email", "provider"]) {
+        const val = curParams.get(k);
+        if (val && val.trim()) loginParams.set(k, val.trim());
+      }
+      const qs = loginParams.toString();
+      window.location.replace(qs ? `/pulse?${qs}` : "/pulse");
+    }
+  }, [authChecking, isAuthenticated, user]);
+
   // --- AUTHENTICATION GATE ---
-  // Never render NavShell or any PMA skeleton unless the user is already authenticated
-  // (or when actively completing a password setup/reset link).
+  // Always keep the login screen on canonical /pulse (redirecting unauthenticated /pma visitors).
   if (!isAuthenticated || !user || auth.isHandlingResetToken) {
+    const redirectingToPulse =
+      typeof window !== "undefined" &&
+      !authChecking &&
+      (!isAuthenticated || !user) &&
+      window.location.pathname !== "/pulse";
     return (
       <>
         <Head>
           <title key="title">{auth.isHandlingResetToken ? "Set your Pulse password" : pageTitle}</title>
         </Head>
-        <AuthGateView auth={auth} />
+        {redirectingToPulse ? (
+          <div style={{ minHeight: "100vh", background: "#ffffff" }} />
+        ) : (
+          <AuthGateView auth={auth} />
+        )}
       </>
     );
   }

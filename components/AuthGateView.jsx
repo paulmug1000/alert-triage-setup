@@ -64,23 +64,24 @@ function downloadRecoveryCodesFile(codes, email) {
 
 const inputStyle = {
   width: "100%",
-  padding: "0.75rem 0.9rem",
-  border: "2px solid rgba(255, 255, 255, 0.3)",
-  borderRadius: "8px",
-  fontSize: "13.5px",
+  padding: "0.48rem 0.72rem",
+  border: "1px solid rgba(255, 255, 255, 0.34)",
+  borderRadius: "7px",
+  fontSize: "13px",
   boxSizing: "border-box",
-  background: "#ffffff",
-  color: "#0f172a",
+  background: "#072f73",
+  color: "#ffffff",
   fontWeight: 500,
   outline: "none",
+  transition: "border-color 0.15s ease, background 0.15s ease",
 };
 
 const labelStyle = {
   display: "block",
-  color: "#ffffff",
+  color: "rgba(255, 255, 255, 0.88)",
   fontWeight: 500,
-  marginBottom: "0.35rem",
-  fontSize: "0.875rem",
+  marginBottom: "3px",
+  fontSize: "12px",
 };
 
 const primaryButtonStyle = (loading = false) => ({
@@ -88,12 +89,12 @@ const primaryButtonStyle = (loading = false) => ({
   background: "#ffffff",
   color: "#0047AB",
   border: "none",
-  padding: "0.875rem 1rem",
-  borderRadius: "8px",
-  fontSize: "0.95rem",
+  padding: "0.68rem 1rem",
+  borderRadius: "7px",
+  fontSize: "13.5px",
   fontWeight: 700,
   cursor: loading ? "wait" : "pointer",
-  boxShadow: "0 4px 14px rgba(0, 0, 0, 0.14)",
+  boxShadow: "0 3px 10px rgba(0, 0, 0, 0.14)",
   display: "flex",
   alignItems: "center",
   justifyContent: "center",
@@ -106,9 +107,9 @@ const secondaryButtonStyle = {
   background: "transparent",
   color: "#ffffff",
   border: "1.5px solid rgba(255, 255, 255, 0.75)",
-  padding: "0.7rem 1rem",
-  borderRadius: "8px",
-  fontSize: "0.875rem",
+  padding: "0.6rem 0.9rem",
+  borderRadius: "7px",
+  fontSize: "13px",
   fontWeight: 600,
   cursor: "pointer",
   boxSizing: "border-box",
@@ -117,13 +118,14 @@ const secondaryButtonStyle = {
 const linkButtonStyle = {
   background: "none",
   border: "none",
-  color: "rgba(255, 255, 255, 0.92)",
-  fontSize: "0.85rem",
+  color: "rgba(255, 255, 255, 0.9)",
+  fontSize: "12px",
   fontWeight: 500,
   cursor: "pointer",
   textDecoration: "underline",
   textUnderlineOffset: "3px",
   padding: "2px 4px",
+  lineHeight: 1.4,
 };
 
 export default function AuthGateView({ auth = null }) {
@@ -365,7 +367,7 @@ export default function AuthGateView({ auth = null }) {
         {/* SSO Buttons (Microsoft & Google) — untouched for SSO users */}
         {showSsoHeader && (
           <>
-            <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
+            <div style={{ display: "flex", flexDirection: "column", gap: "11px" }}>
               <button
                 type="button"
                 className="no-click-spinner"
@@ -377,14 +379,14 @@ export default function AuthGateView({ auth = null }) {
                   justifyContent: "center",
                   gap: "12px",
                   width: "100%",
-                  padding: "0.85rem",
+                  padding: "0.92rem 1rem",
                   background: "#ffffff",
                   color: "#1f2937",
                   borderRadius: "8px",
                   border: "1px solid rgba(255, 255, 255, 0.9)",
                   fontWeight: 600,
-                  fontSize: "14.5px",
-                  boxShadow: "0 4px 14px rgba(0, 0, 0, 0.16)",
+                  fontSize: "15px",
+                  boxShadow: "0 4px 14px rgba(0, 0, 0, 0.18)",
                   cursor: redirectingProvider ? "wait" : "pointer",
                   boxSizing: "border-box",
                 }}
@@ -396,7 +398,7 @@ export default function AuthGateView({ auth = null }) {
                   </div>
                 ) : (
                   <>
-                    <svg width="19" height="19" viewBox="0 0 21 21" aria-hidden="true">
+                    <svg width="20" height="20" viewBox="0 0 21 21" aria-hidden="true">
                       <rect x="1" y="1" width="9" height="9" fill="#f25022" />
                       <rect x="11" y="1" width="9" height="9" fill="#7fba00" />
                       <rect x="1" y="11" width="9" height="9" fill="#00a4ef" />
@@ -418,14 +420,14 @@ export default function AuthGateView({ auth = null }) {
                   justifyContent: "center",
                   gap: "12px",
                   width: "100%",
-                  padding: "0.85rem",
+                  padding: "0.92rem 1rem",
                   background: "#ffffff",
                   color: "#1f2937",
                   borderRadius: "8px",
                   border: "1px solid rgba(255, 255, 255, 0.9)",
                   fontWeight: 600,
-                  fontSize: "14.5px",
-                  boxShadow: "0 4px 14px rgba(0, 0, 0, 0.16)",
+                  fontSize: "15px",
+                  boxShadow: "0 4px 14px rgba(0, 0, 0, 0.18)",
                   cursor: redirectingProvider ? "wait" : "pointer",
                   boxSizing: "border-box",
                 }}
@@ -437,7 +439,7 @@ export default function AuthGateView({ auth = null }) {
                   </div>
                 ) : (
                   <>
-                    <svg width="19" height="19" viewBox="0 0 24 24" aria-hidden="true">
+                    <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true">
                       <path fill="#4285F4" d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.8-2.4 3.65v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.14z" />
                       <path fill="#34A853" d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.1-6.72-4.93H1.25v3.15C3.26 21.36 7.36 24 12 24z" />
                       <path fill="#FBBC05" d="M5.28 14.27c-.25-.72-.38-1.49-.38-2.27s.13-1.55.38-2.27V6.58H1.25C.45 8.18 0 9.98 0 12s.45 3.82 1.25 5.42l4.03-3.15z" />
@@ -453,7 +455,7 @@ export default function AuthGateView({ auth = null }) {
               style={{
                 display: "flex",
                 alignItems: "center",
-                margin: "1.35rem 0 1.15rem 0",
+                margin: "1.05rem 0 0.85rem 0",
                 gap: "12px",
               }}
             >
@@ -480,7 +482,14 @@ export default function AuthGateView({ auth = null }) {
               clearErrors();
               auth?.loginWithPassword(email, password);
             }}
-            style={{ display: "flex", flexDirection: "column", gap: "0.85rem" }}
+            style={{
+              display: "flex",
+              flexDirection: "column",
+              gap: "0.58rem",
+              maxWidth: "332px",
+              width: "100%",
+              margin: "0 auto",
+            }}
           >
             <div>
               <label htmlFor="pulse-login-email" style={labelStyle}>
@@ -491,6 +500,7 @@ export default function AuthGateView({ auth = null }) {
                 type="email"
                 autoComplete="username"
                 placeholder="you@example.com"
+                className="pulse-dark-auth-input"
                 value={email}
                 onChange={(e) => {
                   auth?.setEmailInput(e.target.value);
@@ -510,25 +520,26 @@ export default function AuthGateView({ auth = null }) {
                   type={showPassword ? "text" : "password"}
                   autoComplete="current-password"
                   placeholder="Enter your password"
+                  className="pulse-dark-auth-input"
                   value={password}
                   onChange={(e) => {
                     auth?.setPasswordInput(e.target.value);
                     clearErrors();
                   }}
-                  style={{ ...inputStyle, paddingRight: "4.2rem" }}
+                  style={{ ...inputStyle, paddingRight: "3.6rem" }}
                 />
                 <button
                   type="button"
                   onClick={() => setShowPassword((prev) => !prev)}
                   style={{
                     position: "absolute",
-                    right: "10px",
+                    right: "8px",
                     top: "50%",
                     transform: "translateY(-50%)",
                     background: "none",
                     border: "none",
-                    color: "#0047AB",
-                    fontSize: "12px",
+                    color: "rgba(219, 234, 254, 0.9)",
+                    fontSize: "11.5px",
                     fontWeight: 600,
                     cursor: "pointer",
                     padding: "2px 4px",
@@ -543,11 +554,16 @@ export default function AuthGateView({ auth = null }) {
               type="submit"
               disabled={loading}
               className="no-click-spinner"
-              style={{ ...primaryButtonStyle(loading), marginTop: "0.25rem" }}
+              style={{
+                ...primaryButtonStyle(loading),
+                padding: "0.56rem 0.9rem",
+                fontSize: "13.5px",
+                marginTop: "0.2rem",
+              }}
             >
               {loading ? (
                 <>
-                  <Spinner size={16} color="#0047AB" />
+                  <Spinner size={15} color="#0047AB" />
                   <span>Signing in...</span>
                 </>
               ) : (
@@ -555,7 +571,7 @@ export default function AuthGateView({ auth = null }) {
               )}
             </button>
 
-            <div style={{ textAlign: "center", marginTop: "0.25rem" }}>
+            <div style={{ textAlign: "center", marginTop: "0.15rem" }}>
               <button
                 type="button"
                 onClick={() => {
@@ -579,9 +595,16 @@ export default function AuthGateView({ auth = null }) {
               clearErrors();
               auth?.requestPasswordResetLink(email);
             }}
-            style={{ display: "flex", flexDirection: "column", gap: "0.85rem" }}
+            style={{
+              display: "flex",
+              flexDirection: "column",
+              gap: "0.65rem",
+              maxWidth: "332px",
+              width: "100%",
+              margin: "0 auto",
+            }}
           >
-            <p style={{ margin: 0, fontSize: "0.85rem", lineHeight: 1.45, opacity: 0.92 }}>
+            <p style={{ margin: 0, fontSize: "12.5px", lineHeight: 1.45, opacity: 0.9, textAlign: "center" }}>
               Enter your email address and we&apos;ll send you a secure link to set or reset your password.
             </p>
             <div>
@@ -593,6 +616,7 @@ export default function AuthGateView({ auth = null }) {
                 type="email"
                 autoComplete="username"
                 placeholder="you@example.com"
+                className="pulse-dark-auth-input"
                 value={email}
                 onChange={(e) => {
                   auth?.setEmailInput(e.target.value);
@@ -607,7 +631,7 @@ export default function AuthGateView({ auth = null }) {
               type="submit"
               disabled={loading || cooldown > 0}
               className="no-click-spinner"
-              style={primaryButtonStyle(loading)}
+              style={{ ...primaryButtonStyle(loading), padding: "0.56rem 0.9rem", fontSize: "13.5px" }}
             >
               {loading ? (
                 <>
@@ -676,6 +700,7 @@ export default function AuthGateView({ auth = null }) {
                     type={showPassword ? "text" : "password"}
                     autoComplete="new-password"
                     placeholder="At least 12 characters"
+                    className="pulse-dark-auth-input"
                     value={newPassword}
                     onChange={(e) => {
                       setNewPassword(e.target.value);
@@ -694,6 +719,7 @@ export default function AuthGateView({ auth = null }) {
                     type={showPassword ? "text" : "password"}
                     autoComplete="new-password"
                     placeholder="Re-enter your password"
+                    className="pulse-dark-auth-input"
                     value={confirmPassword}
                     onChange={(e) => {
                       setConfirmPassword(e.target.value);
@@ -843,6 +869,7 @@ export default function AuthGateView({ auth = null }) {
                 autoComplete="one-time-code"
                 maxLength={6}
                 placeholder="000000"
+                className="pulse-dark-auth-input"
                 value={mfaCode}
                 onChange={(e) => {
                   auth?.setMfaCodeInput(e.target.value.replace(/[^0-9]/g, ""));
@@ -852,10 +879,10 @@ export default function AuthGateView({ auth = null }) {
                   ...inputStyle,
                   textAlign: "center",
                   fontFamily: "monospace",
-                  fontSize: "1.25rem",
+                  fontSize: "1.2rem",
                   letterSpacing: "0.4rem",
                   fontWeight: 700,
-                  color: "#0047AB",
+                  color: "#ffffff",
                 }}
               />
             </div>
@@ -978,6 +1005,7 @@ export default function AuthGateView({ auth = null }) {
                 autoComplete={useRecoveryCode ? "off" : "one-time-code"}
                 maxLength={useRecoveryCode ? 12 : 6}
                 placeholder={useRecoveryCode ? "XXXX-XXXX" : "000000"}
+                className="pulse-dark-auth-input"
                 value={mfaCode}
                 onChange={(e) => {
                   const val = useRecoveryCode
@@ -991,10 +1019,10 @@ export default function AuthGateView({ auth = null }) {
                   ...inputStyle,
                   textAlign: "center",
                   fontFamily: "monospace",
-                  fontSize: useRecoveryCode ? "1.1rem" : "1.35rem",
-                  letterSpacing: useRecoveryCode ? "0.15rem" : "0.45rem",
+                  fontSize: useRecoveryCode ? "1.05rem" : "1.25rem",
+                  letterSpacing: useRecoveryCode ? "0.15rem" : "0.4rem",
                   fontWeight: 700,
-                  color: "#0047AB",
+                  color: "#ffffff",
                 }}
               />
             </div>
@@ -1104,6 +1132,20 @@ export default function AuthGateView({ auth = null }) {
       </div>
 
       <style jsx>{`
+        .pulse-dark-auth-input::placeholder {
+          color: rgba(219, 234, 254, 0.58);
+        }
+        .pulse-dark-auth-input:focus {
+          border-color: rgba(255, 255, 255, 0.85) !important;
+          background: #062863 !important;
+        }
+        .pulse-dark-auth-input:-webkit-autofill,
+        .pulse-dark-auth-input:-webkit-autofill:hover,
+        .pulse-dark-auth-input:-webkit-autofill:focus {
+          -webkit-box-shadow: 0 0 0 1000px #072f73 inset !important;
+          -webkit-text-fill-color: #ffffff !important;
+          caret-color: #ffffff;
+        }
         @media (max-width: 500px) {
           .login-box {
             padding: 2rem 1.25rem !important;

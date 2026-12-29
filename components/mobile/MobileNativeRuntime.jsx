@@ -273,7 +273,7 @@ export default function MobileNativeRuntime() {
         setIsLocked(false);
         setUnlockFailed(false);
         toast.error("Your device session expired. Please sign in again.");
-        window.location.href = "/pma";
+        window.location.href = "/pulse";
         return;
       }
       toast.error(refreshData?.error || "Could not refresh your session right now. Please try again.");
@@ -772,7 +772,7 @@ export default function MobileNativeRuntime() {
                   await fetch("/api/auth/logout", { method: "POST" }).catch(() => { });
                   setIsLocked(false);
                   setUnlockFailed(false);
-                  window.location.href = "/pma";
+                  window.location.href = "/pulse";
                 }}
                 style={{
                   background: "none",

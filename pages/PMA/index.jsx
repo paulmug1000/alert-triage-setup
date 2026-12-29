@@ -73,7 +73,23 @@ export async function getServerSideProps(context) {
     : context.query?.reset_token;
   const initialResetToken = typeof rawResetToken === "string" ? rawResetToken.trim() : "";
   const sessionUser = await getSsrLiveSessionUser(context.req, context.res);
-  if (sessionUser && !canSsrUserAccessPma(sessionUser)) {
+  if (!sessionUser) {
+    const loginParams = new URLSearchParams();
+    for (const k of ["reset_token", "auth_error", "email", "provider"]) {
+      const raw = Array.isArray(context.query?.[k]) ? context.query[k][0] : context.query?.[k];
+      if (typeof raw === "string" && raw.trim()) {
+        loginParams.set(k, raw.trim());
+      }
+    }
+    const qs = loginParams.toString();
+    return {
+      redirect: {
+        destination: qs ? `/pulse?${qs}` : "/pulse",
+        permanent: false,
+      },
+    };
+  }
+  if (!canSsrUserAccessPma(sessionUser)) {
     const dest = initialResetToken
       ? `/pulse?reset_token=${encodeURIComponent(initialResetToken)}`
       : "/pulse";

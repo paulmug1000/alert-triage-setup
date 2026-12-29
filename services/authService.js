@@ -128,11 +128,13 @@ export function isBlockedOtpRole(role) {
 
 /**
  * Returns the configured App Store / Play Store reviewer password when valid
- * (8–128 chars), or an empty string when unset/invalid.
+ * (6–128 chars), falling back to legacy 6-digit APP_STORE_REVIEW_OTP_CODE.
  */
 export function getAppStoreReviewerExpectedPassword() {
   const pwd = String(process.env.APP_STORE_REVIEW_PASSWORD || "").trim();
-  if (pwd.length >= 8 && pwd.length <= 128) return pwd;
+  if (pwd.length >= 6 && pwd.length <= 128) return pwd;
+  const legacyOtp = String(process.env.APP_STORE_REVIEW_OTP_CODE || "").trim();
+  if (/^\d{6}$/.test(legacyOtp)) return legacyOtp;
   return "";
 }
 

@@ -189,10 +189,11 @@ export default function PortalPage({
   initialSelectedClient = null,
   initialPayload = null,
   initialPerformanceData = null,
-  initialResetToken = ""
+  initialResetToken = "",
+  initialResetMeta = null
 }) {
   const router = useRouter();
-  const auth = useAuth(initialUser, initialResetToken);
+  const auth = useAuth(initialUser, initialResetToken, initialResetMeta);
   const { isAuthenticated, authChecking, user, logout } = auth;
   const appGlobals = useOptionalAppGlobals();
   const getCachedClientData = appGlobals?.getCachedClientData;
@@ -4580,6 +4581,36 @@ export async function getServerSideProps(context) {
     ? context.query.reset_token[0]
     : context.query?.reset_token;
   const initialResetToken = typeof rawResetToken === "string" ? rawResetToken.trim() : "";
+  let initialResetMeta = null;
+  if (initialResetToken) {
+    try {
+      const [{ inspectPasswordResetToken }, { getTrustedClientIp }] = await Promise.all([
+        import("../../services/passwordAuthService"),
+        import("../../services/authService"),
+      ]);
+      const inspectRes = await inspectPasswordResetToken({
+        token: initialResetToken,
+        clientIp: getTrustedClientIp(context.req),
+      });
+      initialResetMeta = {
+        valid: Boolean(inspectRes?.success),
+        maskedEmail: inspectRes?.maskedEmail || "",
+        totpEnabled: Boolean(inspectRes?.totpEnabled),
+        purpose: inspectRes?.purpose || "setup_or_reset",
+        error: inspectRes?.success
+          ? ""
+          : (inspectRes?.message || "This password setup link is invalid or has expired."),
+      };
+    } catch {
+      initialResetMeta = {
+        valid: false,
+        maskedEmail: "",
+        totpEnabled: false,
+        purpose: "setup_or_reset",
+        error: "Could not verify your setup link right now. Please try again.",
+      };
+    }
+  }
 
   return {
     props: {
@@ -4593,6 +4624,7 @@ export async function getServerSideProps(context) {
         ? maskResponseSheetIdsForUser(ssrPortalData.initialPerformanceData, sessionUser)
         : ssrPortalData.initialPerformanceData,
       initialResetToken,
+      initialResetMeta,
     },
   };
 }

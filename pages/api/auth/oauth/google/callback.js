@@ -54,7 +54,7 @@ export default async function handler(req, res) {
   const isDirectNative = Boolean(isMobileFlow && statePayload?.direct === true);
   const authBasePath = isMobileFlow
     ? (isDirectNative ? "pulsedashboard://auth-callback" : "/mobile-auth-callback")
-    : "/pma";
+    : "/pulse";
   if (
     !statePayload ||
     !statePayload.nonce ||
@@ -63,7 +63,7 @@ export default async function handler(req, res) {
     !codeVerifier
   ) {
     console.warn("⚠️ Google OAuth state or PKCE verifier mismatch/missing (potential CSRF attempt)");
-    res.redirect("/pma?auth_error=state_mismatch");
+    res.redirect("/pulse?auth_error=state_mismatch");
     return;
   }
 

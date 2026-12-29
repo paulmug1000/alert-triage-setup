@@ -27,7 +27,7 @@ function stripResetTokenFromUrl() {
   } catch { }
 }
 
-export function useAuth(initialUser = null, initialResetToken = "") {
+export function useAuth(initialUser = null, initialResetToken = "", initialResetMeta = null) {
   const hasUrlAuthError =
     typeof window !== "undefined" &&
     new URLSearchParams(window.location.search).has("auth_error");
@@ -61,7 +61,14 @@ export function useAuth(initialUser = null, initialResetToken = "") {
 
   // Multi-step password & 2FA state
   const [resetToken, setResetToken] = useState(() => extractInitialResetToken(initialResetToken));
-  const [resetMeta, setResetMeta] = useState(null); // { loading, valid, maskedEmail, totpEnabled, error }
+  const [resetMeta, setResetMeta] = useState(() => {
+    if (initialResetMeta && typeof initialResetMeta === "object") {
+      return { loading: false, ...initialResetMeta };
+    }
+    return extractInitialResetToken(initialResetToken)
+      ? { loading: true, valid: false, error: "" }
+      : null;
+  }); // { loading, valid, maskedEmail, totpEnabled, error }
   const [challengeToken, setChallengeToken] = useState("");
   const [setupToken, setSetupToken] = useState("");
   const [mfaSetupData, setMfaSetupData] = useState(null); // { qrSvg, manualKey, email }
@@ -69,7 +76,11 @@ export function useAuth(initialUser = null, initialResetToken = "") {
   const [pendingSessionUser, setPendingSessionUser] = useState(null);
 
   const cooldownTimerRef = useRef(null);
-  const inspectedTokenRef = useRef("");
+  const inspectedTokenRef = useRef(
+    initialResetMeta && typeof initialResetMeta === "object"
+      ? extractInitialResetToken(initialResetToken)
+      : ""
+  );
 
   const isHandlingResetToken = Boolean(
     resetToken ||
@@ -313,8 +324,17 @@ export function useAuth(initialUser = null, initialResetToken = "") {
         if (data.step === "mfa_setup" && data.setupToken) {
           setSetupToken(data.setupToken);
           setMfaCodeInput("");
-          setAuthStep("mfa_setup");
-          await startMfaSetup(data.setupToken);
+          if (data.qrSvg) {
+            setMfaSetupData({
+              qrSvg: data.qrSvg,
+              manualKey: data.manualKey || "",
+              email: data.email || targetEmail,
+            });
+            setAuthStep("mfa_setup");
+          } else {
+            setAuthStep("mfa_setup");
+            await startMfaSetup(data.setupToken);
+          }
           return true;
         }
         if (data.step === "mfa_challenge" && data.challengeToken) {
@@ -452,8 +472,17 @@ export function useAuth(initialUser = null, initialResetToken = "") {
         if (data.step === "mfa_setup" && data.setupToken) {
           setSetupToken(data.setupToken);
           setMfaCodeInput("");
-          setAuthStep("mfa_setup");
-          await startMfaSetup(data.setupToken);
+          if (data.qrSvg) {
+            setMfaSetupData({
+              qrSvg: data.qrSvg,
+              manualKey: data.manualKey || "",
+              email: data.email || emailInput,
+            });
+            setAuthStep("mfa_setup");
+          } else {
+            setAuthStep("mfa_setup");
+            await startMfaSetup(data.setupToken);
+          }
           return true;
         }
       }
@@ -566,6 +595,9 @@ export function useAuth(initialUser = null, initialResetToken = "") {
     setUser(null);
     backToLogin();
     setEmailInput("");
+    if (typeof window !== "undefined" && window.location.pathname !== "/pulse") {
+      window.location.replace("/pulse");
+    }
   };
 
   return {

@@ -251,30 +251,30 @@ function bchFormatInfo(mask) {
 function drawFormatBits(modules, isFunction, mask, size) {
   const bits = bchFormatInfo(mask);
 
-  // First copy (around top-left finder)
+  // First copy (around top-left finder: vertical col 8 for bits 0..5,6,7; horizontal row 8 for bits 8..14)
   for (let i = 0; i <= 5; i++) {
-    modules[8][i] = (bits >>> i) & 1;
-    isFunction[8][i] = 1;
+    modules[i][8] = (bits >>> i) & 1;
+    isFunction[i][8] = 1;
   }
-  modules[8][7] = (bits >>> 6) & 1;
-  isFunction[8][7] = 1;
+  modules[7][8] = (bits >>> 6) & 1;
+  isFunction[7][8] = 1;
   modules[8][8] = (bits >>> 7) & 1;
   isFunction[8][8] = 1;
-  modules[7][8] = (bits >>> 8) & 1;
-  isFunction[7][8] = 1;
+  modules[8][7] = (bits >>> 8) & 1;
+  isFunction[8][7] = 1;
   for (let i = 9; i < 15; i++) {
-    modules[14 - i][8] = (bits >>> i) & 1;
-    isFunction[14 - i][8] = 1;
+    modules[8][14 - i] = (bits >>> i) & 1;
+    isFunction[8][14 - i] = 1;
   }
 
-  // Second copy (bottom-left & top-right)
+  // Second copy (top-right horizontal row 8 for bits 0..7; bottom-left vertical col 8 for bits 8..14)
   for (let i = 0; i < 8; i++) {
-    modules[size - 1 - i][8] = (bits >>> i) & 1;
-    isFunction[size - 1 - i][8] = 1;
+    modules[8][size - 1 - i] = (bits >>> i) & 1;
+    isFunction[8][size - 1 - i] = 1;
   }
   for (let i = 8; i < 15; i++) {
-    modules[8][size - 15 + i] = (bits >>> i) & 1;
-    isFunction[8][size - 15 + i] = 1;
+    modules[size - 15 + i][8] = (bits >>> i) & 1;
+    isFunction[size - 15 + i][8] = 1;
   }
 }
 
@@ -428,9 +428,9 @@ export function encodeQrMatrix(text) {
 
   // Place data bits in upward/downward 2-column zig-zag skipping vertical timing column 6
   let bitIdx = 0;
+  let upward = true;
   for (let rightCol = size - 1; rightCol >= 1; rightCol -= 2) {
     if (rightCol === 6) rightCol = 5;
-    const upward = ((rightCol + 1) & 2) === 0;
     for (let i = 0; i < size; i++) {
       const r = upward ? size - 1 - i : i;
       for (let dc = 0; dc < 2; dc++) {
@@ -439,6 +439,10 @@ export function encodeQrMatrix(text) {
         baseModules[r][c] = bitIdx < bits.length ? bits[bitIdx++] : 0;
       }
     }
+    upward = !upward;
+  }
+  if (bitIdx !== bits.length) {
+    throw new Error(`QR bit placement mismatch: placed ${bitIdx} of ${bits.length} bits for version ${version}.`);
   }
 
   // Evaluate masks 0–7 and select the lowest-penalty matrix
@@ -474,7 +478,7 @@ export function encodeQrMatrix(text) {
  */
 export function generateQrCodeSvg(
   text,
-  { size = 196, margin = 4, fgColor = "#0f172a", bgColor = "#ffffff" } = {}
+  { size = 196, margin = 4, fgColor = "#000000", bgColor = "#ffffff" } = {}
 ) {
   const matrix = encodeQrMatrix(text);
   const count = matrix.length;

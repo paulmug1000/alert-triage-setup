@@ -691,39 +691,47 @@ export async function listCrmSourcesForClient({
 
     case "notion": {
       const cleanToken = String(accessToken || "").startsWith("Bearer ") ? accessToken : `Bearer ${accessToken}`;
-      const res = await fetchJsonNoRedirect_(
-        "https://api.notion.com/v1/search",
-        {
-          method: "POST",
-          headers: {
-            Authorization: cleanToken,
-            "Notion-Version": NOTION_API_VERSION,
-            "Content-Type": "application/json",
+      const fetchNotionDbs_ = async () => {
+        const res = await fetchJsonNoRedirect_(
+          "https://api.notion.com/v1/search",
+          {
+            method: "POST",
+            headers: {
+              Authorization: cleanToken,
+              "Notion-Version": NOTION_API_VERSION,
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify({
+              filter: { value: "database", property: "object" },
+              page_size: 100,
+            }),
           },
-          body: JSON.stringify({
-            filter: { value: "database", property: "object" },
-            page_size: 100,
-          }),
-        },
-        "Notion databases",
-        fetchImpl
-      );
-      if (!res.ok) {
-        throw new Error(res.json?.message || `Failed to load Notion databases (HTTP ${res.status}).`);
+          "Notion databases",
+          fetchImpl
+        );
+        if (!res.ok) {
+          throw new Error(res.json?.message || `Failed to load Notion databases (HTTP ${res.status}).`);
+        }
+        const results = Array.isArray(res.json?.results) ? res.json.results : [];
+        return results
+          .filter((r) => r?.object === "database" && r?.id)
+          .map((db) => {
+            const title = (Array.isArray(db.title) ? db.title : [])
+              .map((t) => String(t?.plain_text || ""))
+              .join("")
+              .trim();
+            return {
+              id: String(db.id),
+              name: title || "Untitled database",
+            };
+          });
+      };
+      let items = await fetchNotionDbs_();
+      if (items.length === 0 && fetchImpl === fetch) {
+        // Notion search can be briefly eventually-consistent right after OAuth page sharing.
+        await new Promise((r) => setTimeout(r, 1500));
+        items = await fetchNotionDbs_();
       }
-      const results = Array.isArray(res.json?.results) ? res.json.results : [];
-      const items = results
-        .filter((r) => r?.object === "database" && r?.id)
-        .map((db) => {
-          const title = (Array.isArray(db.title) ? db.title : [])
-            .map((t) => String(t?.plain_text || ""))
-            .join("")
-            .trim();
-          return {
-            id: String(db.id),
-            name: title || "Untitled database",
-          };
-        });
       return {
         ok: true,
         tool: cleanTool,

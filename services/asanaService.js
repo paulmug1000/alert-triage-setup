@@ -10,6 +10,7 @@
 const ASANA_AUTH_URL = "https://app.asana.com/-/oauth_authorize";
 const ASANA_TOKEN_URL = "https://app.asana.com/-/oauth_token";
 const ASANA_API_BASE = "https://app.asana.com/api/1.0";
+export const ASANA_OAUTH_SCOPES = "custom_fields:read projects:read tasks:read users:read workspaces:read";
 
 export function getAsanaCredentials(customClientId, customClientSecret) {
   const clientId = customClientId || process.env.ASANA_CLIENT_ID;
@@ -29,6 +30,11 @@ export function buildAsanaAuthUrl({ redirectUri, state, customClientId = undefin
   url.searchParams.set("redirect_uri", redirectUri);
   url.searchParams.set("response_type", "code");
   url.searchParams.set("state", state);
+
+  const scopes = String(process.env.ASANA_OAUTH_SCOPES || ASANA_OAUTH_SCOPES).trim();
+  if (scopes) {
+    url.searchParams.set("scope", scopes);
+  }
 
   return url.toString();
 }

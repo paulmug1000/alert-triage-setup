@@ -1956,8 +1956,9 @@ export default function ClientSettingsView({
     }));
   };
 
-  const handlePullCrmData = async () => {
+  const handlePullCrmData = async (forceOverwrite = false) => {
     if (!settings || !activeClientObj?.clientId) return;
+    const isForce = forceOverwrite === true;
     setPullingCrm(true);
     dismissToast("client-settings-crm-test");
 
@@ -1968,12 +1969,27 @@ export default function ClientSettingsView({
         body: JSON.stringify({
           action: "pull_crm_data",
           clientName: selectedClientName,
-          clientId: activeClientObj.clientId
+          clientId: activeClientObj.clientId,
+          ...(isForce ? { forceOverwrite: true } : {}),
         })
       });
 
       const data = await res.json();
       if (!data.success) {
+        if (data.blocked && Boolean(user?.isAdmin || user?.role === "Admin") && !isForce) {
+          const incomingLabel = data.blockInfo?.incomingCount ?? "new";
+          const ok = window.confirm(
+            `${data.error}\n\nForce overwrite existing CRM data with the ${incomingLabel} incoming rows from ${data.crmTool || "this CRM"}?`
+          );
+          if (ok) {
+            return await handlePullCrmData(true);
+          }
+          toast.warning(data.error || "CRM pull paused by safety guard.", {
+            id: "client-settings-crm-test",
+            duration: 7000,
+          });
+          return;
+        }
         throw new Error(data.error || "Failed to pull CRM data");
       }
 

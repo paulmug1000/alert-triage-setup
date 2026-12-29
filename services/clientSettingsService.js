@@ -4803,9 +4803,8 @@ export async function pullFreshPlCategoriesService({ clientName, masterSheetId }
 /**
  * Pulls fresh CRM data into DataFromCRM and refreshes CRMList previews + available headers.
  */
-export async function pullCrmDataService({ clientName, masterSheetId, userEmail = "Admin" }) {
+export async function pullCrmDataService({ clientName, masterSheetId, userEmail = "Admin", forceOverwrite = false }) {
   if (!masterSheetId) throw new Error("Missing masterSheetId");
-
   const supaCtx = await resolveSupabaseSheetContext({ clientName, spreadsheetId: masterSheetId }).catch(() => null);
   if (!supaCtx || supaCtx.masterMode !== "supabase" || !supaCtx.clientId) {
     throw new Error(`Client "${clientName}" is not registered in Supabase.`);
@@ -4815,17 +4814,25 @@ export async function pullCrmDataService({ clientName, masterSheetId, userEmail 
     ? await loadTenantKeyInfo(supaCtx.clientId, { bypassCache: true, supabase: sb }).catch(() => null)
     : null;
   const crmTool = String(tki?.crm_tool || "").trim();
-
   if (!crmTool || crmTool.toLowerCase() === "none") {
     throw new Error("No CRM tool is configured for this client. Connect a CRM integration first.");
   }
-
   const pullResult = await runNativeMasterAmdAction({
     sheets: null,
     clientName: supaCtx.clientName || clientName,
     amdAction: "pull_crm",
     userEmail: userEmail || "Admin",
+    forceOverwrite: Boolean(forceOverwrite),
   });
+  if (pullResult?.rawResult?.blocked) {
+    return {
+      success: false,
+      blocked: true,
+      crmTool,
+      blockInfo: pullResult.rawResult.blockInfo || null,
+      error: pullResult.rawResult.lastError || `CRM sync paused by safety guard for ${crmTool}.`,
+    };
+  }
   invalidateClientRelationalMasterCache(supaCtx.clientName || clientName);
   const { dfcGrid, crmListGrid } = await loadRelationalCrmPreviewGrids_(supaCtx);
   const { rawCrmHeaders, availableCrmHeaders } = extractCrmHeaderLists_(dfcGrid[0]);
@@ -4833,16 +4840,11 @@ export async function pullCrmDataService({ clientName, masterSheetId, userEmail 
   const previewMappedJobs = sliceNonEmptyCrmColumns_(crmListGrid, 3, 0, 12);
   const previewConfirmedJobs = sliceNonEmptyCrmColumns_(crmListGrid, 3, 103, 115);
   const previewPipelineJobs = sliceNonEmptyCrmColumns_(crmListGrid, 3, 124, 136);
-
   clearClientSettingsMemoryCache_(clientName, { includeCrmPreview: true });
   if (redisClient?.isOpen && clientName) {
-    try {
-      await redisClient.del([getSettingsRedisKey(clientName), getCrmPreviewRedisKey(clientName)]);
-    } catch (e) { }
+    try { await redisClient.del([getSettingsRedisKey(clientName), getCrmPreviewRedisKey(clientName)]); } catch (e) { }
   }
-
   const dealsPulled = rawCrmRows.filter(r => r && r.some(cell => String(cell).trim() !== "")).length;
-
   return {
     success: true,
     crmTool,

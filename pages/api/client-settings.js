@@ -332,8 +332,12 @@ export default async function handler(req, res) {
           const result = await pullCrmDataService({
             clientName,
             masterSheetId,
-            userEmail: sessionUser.email || "Admin"
+            userEmail: sessionUser.email || "Admin",
+            forceOverwrite: Boolean(req.body?.forceOverwrite && sessionUser.isAdmin),
           });
+          if (!result.success && !sessionUser.isAdmin && result.error) {
+            return res.status(200).json({ ...result, error: sanitizeSpreadsheetTerms(result.error) });
+          }
           return res.status(200).json(result);
         } catch (err) {
           console.error("POST /api/client-settings (pull_crm_data) error:", err);

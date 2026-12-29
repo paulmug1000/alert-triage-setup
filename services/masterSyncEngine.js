@@ -2613,6 +2613,7 @@ export async function runNativeMasterAmdAction({
   amdAction = "",
   userEmail = "Admin",
   dryRun = false,
+  forceOverwrite = false,
 }) {
   const cfg = AMD_ACTION_CONFIG[amdAction];
   if (!cfg) {
@@ -2642,7 +2643,7 @@ export async function runNativeMasterAmdAction({
         }).catch(() => { });
       }
     } else if (amdAction === "pull_crm") {
-      rawResult = await pullNativeCrmDeals(ctx, { persistToDb });
+      rawResult = await pullNativeCrmDeals(ctx, { persistToDb, forceOverwrite: Boolean(forceOverwrite) });
       if (!rawResult?.success && !rawResult?.blocked) {
         throw new Error(rawResult?.lastError || "Native CRM pull failed");
       }
@@ -2703,7 +2704,7 @@ export async function runNativeMasterAmdAction({
       fnName: cfg.fnName,
       actionLabel: cfg.label,
       durationMs,
-      uiAlerts: [],
+      uiAlerts: rawResult?.blocked && rawResult?.lastError ? [rawResult.lastError] : [],
       metrics,
       comparisons,
       rawResult: rawResult && typeof rawResult === "object" ? rawResult : null,

@@ -877,3 +877,88 @@ test("Cat251: CrmSourcePickerModal avoids spreadsheet jargon and uses mobile vie
   // Confirm listCrmSourcesForClient fails cleanly when no broker token exists
   assert.equal(typeof listCrmSourcesForClient, "function");
 });
+
+test("Cat251: Asana OAuth includes granular read scopes, Zoho Multi-DC accepts all regions & env fallback, and forceOverwrite bypasses swing guard", async () => {
+  // 1. Asana explicit scope= parameter
+  const asanaAuthUrl = new URL(
+    buildAsanaAuthUrl({
+      redirectUri: "https://app.pulsedashboard.co.uk/api/integrations/asana/callback",
+      state: "st-test",
+      customClientId: "asana-id-123",
+    })
+  );
+  assert.equal(
+    asanaAuthUrl.searchParams.get("scope"),
+    "custom_fields:read projects:read tasks:read users:read workspaces:read"
+  );
+
+  // 2. Zoho Multi-DC domains + ZOHO_ACCOUNTS_URL fallback
+  assert.equal(assertValidZohoAccountsServer("https://accounts.zohocloud.ca"), "https://accounts.zohocloud.ca");
+  assert.equal(assertValidZohoAccountsServer("https://accounts.zoho.ae"), "https://accounts.zoho.ae");
+  assert.equal(assertValidZohoAccountsServer("https://accounts.zoho.sg"), "https://accounts.zoho.sg");
+  assert.equal(assertValidZohoAccountsServer("https://accounts.zoho.uk"), "https://accounts.zoho.uk");
+  assert.equal(assertValidZohoApiDomain("https://www.zohoapis.co.uk"), "https://www.zohoapis.co.uk");
+  assert.equal(assertValidZohoApiDomain("https://www.zohoapis.ae"), "https://www.zohoapis.ae");
+  assert.equal(assertValidZohoApiDomain("https://www.zohocloud.ca"), "https://www.zohocloud.ca");
+
+  const prevZohoUrl = process.env.ZOHO_ACCOUNTS_URL;
+  try {
+    process.env.ZOHO_ACCOUNTS_URL = "https://accounts.zoho.uk";
+    assert.equal(assertValidZohoAccountsServer(""), "https://accounts.zoho.uk");
+  } finally {
+    if (prevZohoUrl === undefined) delete process.env.ZOHO_ACCOUNTS_URL;
+    else process.env.ZOHO_ACCOUNTS_URL = prevZohoUrl;
+  }
+
+  // 3. pullNativeCrmDeals swing guard blocks by default, forceOverwrite replaces cleanly
+  const legacyGrid = [
+    ["Deal ID", "Deal Name", "Amount"],
+    ...Array.from({ length: 10 }, (_, i) => [`old-${i + 1}`, `Old Deal ${i + 1}`, String((i + 1) * 1000)]),
+  ];
+  const mockAttioFetch = async (url) => {
+    const u = String(url);
+    if (u.includes("/attributes")) return mockJsonResponse({ data: [] });
+    if (u.includes("/workspace_members")) return mockJsonResponse({ data: [] });
+    if (u.includes("/records/query")) {
+      return mockJsonResponse({
+        data: [
+          { id: { record_id: "new-1" }, values: { name: [{ value: "New Deal A" }], value: [{ currency_value: 25000 }] } },
+          { id: { record_id: "new-2" }, values: { name: [{ value: "New Deal B" }], value: [{ currency_value: 18000 }] } },
+        ],
+      });
+    }
+    return mockJsonResponse({ data: [] });
+  };
+
+  const blockedRes = await pullNativeCrmDeals(
+    { clientName: "TestCo" },
+    {
+      persistToDb: false,
+      keyInfoOverride: makeKeyInfoGridWithCrm("Attio"),
+      existingGridOverride: legacyGrid,
+      tokenOverride: { accessToken: "atok" },
+      fetchImpl: mockAttioFetch,
+      sleepImpl: async () => {},
+    }
+  );
+  assert.equal(blockedRes.success, false);
+  assert.equal(blockedRes.blocked, true);
+
+  const forcedRes = await pullNativeCrmDeals(
+    { clientName: "TestCo" },
+    {
+      persistToDb: false,
+      forceOverwrite: true,
+      keyInfoOverride: makeKeyInfoGridWithCrm("Attio"),
+      existingGridOverride: legacyGrid,
+      tokenOverride: { accessToken: "atok" },
+      fetchImpl: mockAttioFetch,
+      sleepImpl: async () => {},
+    }
+  );
+  assert.equal(forcedRes.success, true);
+  assert.equal(forcedRes.blocked, false);
+  assert.equal(forcedRes.overrideUsed, true);
+  assert.equal(forcedRes.rowsCount, 2);
+  assert.equal(forcedRes.nextGrid[1][0], "new-1");
+});

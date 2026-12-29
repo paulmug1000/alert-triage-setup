@@ -9,14 +9,23 @@
 
 const DEFAULT_ZOHO_ACCOUNTS_URL = "https://accounts.zoho.com";
 const DEFAULT_ZOHO_API_DOMAIN = "https://www.zohoapis.com";
-const ZOHO_ACCOUNTS_HOST_RE = /^https:\/\/accounts\.zoho\.(com|eu|in|com\.au|jp|ca|sa|uk|com\.cn)$/i;
-const ZOHO_API_HOST_RE = /^https:\/\/(?:www\.)?zohoapis\.(com|eu|in|com\.au|jp|ca|sa|uk|com\.cn)$/i;
+const ZOHO_ACCOUNTS_HOST_RE = /^https:\/\/accounts\.(?:zoho\.(?:com|eu|in|com\.au|jp|ca|sa|uk|ae|sg|com\.cn)|zohocloud\.ca)$/i;
+const ZOHO_API_HOST_RE = /^https:\/\/(?:www\.)?(?:zohoapis\.(?:com|eu|in|com\.au|jp|ca|sa|uk|co\.uk|ae|sg|com\.cn)|zohocloud\.ca)$/i;
 const ZOHO_OAUTH_SCOPES =
   "ZohoCRM.modules.deals.READ,ZohoCRM.modules.accounts.READ,ZohoCRM.settings.fields.READ,ZohoCRM.settings.layouts.READ,ZohoCRM.settings.pipeline.READ,ZohoCRM.org.READ,ZohoCRM.users.READ";
 
 export function assertValidZohoAccountsServer(url = "") {
   const clean = String(url || "").trim().replace(/\/+$/, "");
-  if (!clean) return DEFAULT_ZOHO_ACCOUNTS_URL;
+  if (!clean) {
+    const envClean = String(process.env.ZOHO_ACCOUNTS_URL || "").trim().replace(/\/+$/, "");
+    if (envClean) {
+      if (!ZOHO_ACCOUNTS_HOST_RE.test(envClean)) {
+        throw new Error("Invalid Zoho accounts server domain.");
+      }
+      return envClean;
+    }
+    return DEFAULT_ZOHO_ACCOUNTS_URL;
+  }
   if (!ZOHO_ACCOUNTS_HOST_RE.test(clean)) {
     throw new Error("Invalid Zoho accounts server domain.");
   }

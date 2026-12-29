@@ -2254,12 +2254,16 @@ export async function pullNativeCrmDeals(ctx, options = {}) {
     bridgeGridOverride = null,
     scriptPropsOverride = null,
     crmConnOverride = null,
+    forceOverwrite = false,
     nowDate = new Date(),
   } = options;
 
   const state = await loadConnectorContextState(ctx, keyInfoOverride);
   const keyInfoGrid = state.keyInfoGrid;
-  const scriptProps = scriptPropsOverride ? { ...scriptPropsOverride } : { ...state.scriptProps };
+  const baseProps = scriptPropsOverride ? { ...scriptPropsOverride } : { ...state.scriptProps };
+  const scriptProps = forceOverwrite
+    ? { ...baseProps, CRM_SYNC_SWING_OVERRIDE_ONCE: "true" }
+    : baseProps;
 
   const crmToolRaw = String(
     (keyInfoOverride ? readKeyInfoCellRaw(keyInfoGrid, "Q8", "") : "") ||
@@ -2708,7 +2712,7 @@ export async function pullNativeCrmDeals(ctx, options = {}) {
     textColsSet: connectorOut.textColsSet,
     tabName: "DataFromCRM",
     idColIdx: connectorOut.idColIdx ?? 0,
-    forceFullOverwrite: false,
+    forceFullOverwrite: Boolean(forceOverwrite),
     preserveExistingHeadersIfPresent: false,
     compareRowsEqualFn: connectorOut.compareRowsEqualFn || null,
   });

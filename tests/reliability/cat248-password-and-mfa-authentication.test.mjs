@@ -538,3 +538,148 @@ test("Cat248.6: legacy Email OTP endpoints return HTTP 410 Gone and AuthGateView
   assert.ok(authGateSrc.includes("Copy setup key"));
   assert.ok(authGateSrc.includes("Remember this browser for 30 days"));
 });
+
+test("Cat248.7: App Store reviewer env-var password skips 2FA, stays strictly read-only, and blocks staff roles", async () => {
+  resetAllAuthTestState();
+  const savedEnabled = process.env.APP_STORE_REVIEW_ENABLED;
+  const savedEmail = process.env.APP_STORE_REVIEW_EMAIL;
+  const savedPassword = process.env.APP_STORE_REVIEW_PASSWORD;
+  const savedEmailPass = process.env.PMA_EMAIL_APP_PASSWORD;
+
+  const seed = makeUsersSupabaseSeed([
+    { email: "appreview@pulsedashboard.co.uk", name: "App Reviewer", role: "ClientUser", assignedClients: ["Demo"] },
+    { email: "admin@agency.test", name: "Alex Admin", role: "Admin", assignedClients: ["*"] },
+    { email: "cm@agency.test", name: "Casey Manager", role: "ClientManager", assignedClients: ["Demo"] },
+  ]);
+  resetOfflineHarness({
+    supabaseSeed: seed,
+    supabaseOptions: { strictSchema: true },
+  });
+  await invalidateUsersCache();
+
+  try {
+    delete process.env.PMA_EMAIL_APP_PASSWORD;
+    process.env.APP_STORE_REVIEW_EMAIL = "appreview@pulsedashboard.co.uk";
+    process.env.APP_STORE_REVIEW_PASSWORD = "demo-reviewer-password-2026";
+    process.env.APP_STORE_REVIEW_ENABLED = "false";
+
+    // Disabled flag must reject sign-in
+    const disabledRes = await loginWithPassword({
+      email: "appreview@pulsedashboard.co.uk",
+      password: "demo-reviewer-password-2026",
+      clientIp: "127.0.0.21",
+    });
+    assert.equal(disabledRes.success, false);
+    assert.equal(disabledRes.status, 401);
+
+    // Enable review mode: skips 2FA, returns read-only AppReview session without DB credentials row
+    resetAllAuthTestState();
+    process.env.APP_STORE_REVIEW_ENABLED = "true";
+    const mockRes = makeMockRes();
+    const okRes = await loginWithPassword({
+      email: "appreview@pulsedashboard.co.uk",
+      password: "demo-reviewer-password-2026",
+      res: mockRes,
+      clientIp: "127.0.0.22",
+    });
+    assert.equal(okRes.success, true);
+    assert.equal(okRes.step, "authenticated");
+    assert.equal(okRes.user.authProvider, "AppReview");
+    assert.equal(okRes.user.isReadOnly, true);
+
+    const liveReviewer = await resolveLiveSessionUser(
+      { headers: { cookie: mockRes.toCookieHeader() } },
+      makeMockRes()
+    );
+    assert.ok(liveReviewer);
+    assert.equal(liveReviewer.authProvider, "AppReview");
+    assert.equal(liveReviewer.isReadOnly, true);
+
+    // Mobile Keychain refresh preserves AppReview + isReadOnly; browser bridge stays blocked
+    const enrolled = await enrollMobileDeviceSession({
+      email: "appreview@pulsedashboard.co.uk",
+      authProvider: "AppReview",
+      platform: "ios",
+      deviceName: "Review iPhone",
+    });
+    assert.equal(enrolled.authProvider, "AppReview");
+    let seenProvider = "";
+    const refreshed = await refreshMobileDeviceSession({
+      deviceToken: enrolled.deviceToken,
+      res: makeMockRes(),
+      sessionCreator: async (email, _res, provider) => {
+        seenProvider = provider;
+        return { success: true, user: { email, authProvider: provider, isReadOnly: provider === "AppReview" } };
+      },
+    });
+    assert.equal(refreshed.success, true);
+    assert.equal(seenProvider, "AppReview");
+    await assert.rejects(() =>
+      issueMobileBrowserBridgeTicket({
+        email: "appreview@pulsedashboard.co.uk",
+        authProvider: "AppReview",
+        targetPath: "/api/integrations/xero/connect?client=Demo",
+      })
+    );
+
+    // Password reset emails must be suppressed for the reviewer email while review mode is enabled
+    const selfReset = await requestPasswordSetupOrReset({
+      email: "appreview@pulsedashboard.co.uk",
+      clientIp: "127.0.0.23",
+    });
+    assert.equal(selfReset.success, true);
+    assert.equal(selfReset.devResetUrl, undefined);
+
+    const adminInvite = await requestPasswordSetupOrReset({
+      email: "appreview@pulsedashboard.co.uk",
+      clientIp: "127.0.0.23",
+      purpose: "admin_invite",
+      actorEmail: "admin@agency.test",
+    });
+    assert.equal(adminInvite.success, false);
+    assert.equal(adminInvite.status, 400);
+
+    // Admin and ClientManager roles must NEVER be allowed via APP_STORE_REVIEW_EMAIL
+    for (const staffEmail of ["admin@agency.test", "cm@agency.test"]) {
+      resetAllAuthTestState();
+      process.env.APP_STORE_REVIEW_EMAIL = staffEmail;
+      const blocked = await loginWithPassword({
+        email: staffEmail,
+        password: "demo-reviewer-password-2026",
+        clientIp: "127.0.0.24",
+      });
+      assert.equal(blocked.success, false);
+      assert.equal(blocked.status, 401);
+    }
+
+    // 5 wrong password attempts must trigger 429 lockout
+    resetAllAuthTestState();
+    process.env.APP_STORE_REVIEW_EMAIL = "appreview@pulsedashboard.co.uk";
+    for (let i = 0; i < 4; i++) {
+      const bad = await loginWithPassword({
+        email: "appreview@pulsedashboard.co.uk",
+        password: "wrong-password-123",
+        clientIp: "127.0.0.25",
+      });
+      assert.equal(bad.success, false);
+      assert.equal(bad.status, 401);
+    }
+    const fifth = await loginWithPassword({
+      email: "appreview@pulsedashboard.co.uk",
+      password: "wrong-password-123",
+      clientIp: "127.0.0.25",
+    });
+    assert.equal(fifth.success, false);
+    assert.equal(fifth.status, 429);
+    assert.equal(fifth.locked, true);
+  } finally {
+    if (savedEnabled === undefined) delete process.env.APP_STORE_REVIEW_ENABLED;
+    else process.env.APP_STORE_REVIEW_ENABLED = savedEnabled;
+    if (savedEmail === undefined) delete process.env.APP_STORE_REVIEW_EMAIL;
+    else process.env.APP_STORE_REVIEW_EMAIL = savedEmail;
+    if (savedPassword === undefined) delete process.env.APP_STORE_REVIEW_PASSWORD;
+    else process.env.APP_STORE_REVIEW_PASSWORD = savedPassword;
+    if (savedEmailPass === undefined) delete process.env.PMA_EMAIL_APP_PASSWORD;
+    else process.env.PMA_EMAIL_APP_PASSWORD = savedEmailPass;
+  }
+});

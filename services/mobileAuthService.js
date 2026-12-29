@@ -404,7 +404,10 @@ export async function enrollMobileDeviceSession({
 
   const rawProvider = String(authProvider || "EmailOTP").trim();
   const safeProvider =
-    rawProvider === "Google" || rawProvider === "Microsoft" || rawProvider === "Password"
+    rawProvider === "Google" ||
+    rawProvider === "Microsoft" ||
+    rawProvider === "Password" ||
+    rawProvider === "AppReview"
       ? rawProvider
       : "EmailOTP";
 
@@ -478,7 +481,8 @@ export async function refreshMobileDeviceSession({
   const storedProvider =
     record.auth_provider === "Google" ||
     record.auth_provider === "Microsoft" ||
-    record.auth_provider === "Password"
+    record.auth_provider === "Password" ||
+    record.auth_provider === "AppReview"
       ? record.auth_provider
       : "EmailOTP";
 

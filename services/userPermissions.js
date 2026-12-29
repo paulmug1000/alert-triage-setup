@@ -910,7 +910,9 @@ export async function assertSetupClientSheetBinding(
  */
 export function isReadOnlySession(user) {
   if (!user) return true;
-  return Boolean(user.isReadOnly || user.authProvider === "EmailOTP");
+  return Boolean(
+    user.isReadOnly || user.authProvider === "EmailOTP" || user.authProvider === "AppReview"
+  );
 }
 
 /**

@@ -127,15 +127,27 @@ export function isBlockedOtpRole(role) {
 }
 
 /**
+ * Returns the configured App Store / Play Store reviewer password when valid
+ * (8–128 chars), or an empty string when unset/invalid.
+ */
+export function getAppStoreReviewerExpectedPassword() {
+  const pwd = String(process.env.APP_STORE_REVIEW_PASSWORD || "").trim();
+  if (pwd.length >= 8 && pwd.length <= 128) return pwd;
+  return "";
+}
+
+/**
  * Checks whether an email matches the strictly scoped App Store / Play Store
  * reviewer demo account. Active only when APP_STORE_REVIEW_ENABLED === "true"
- * and a 6-digit APP_STORE_REVIEW_OTP_CODE is configured.
+ * and either APP_STORE_REVIEW_PASSWORD (8–128 chars) or legacy 6-digit
+ * APP_STORE_REVIEW_OTP_CODE is configured.
  */
 export function isAppStoreReviewerAccount(email) {
   if (process.env.APP_STORE_REVIEW_ENABLED !== "true") return false;
   const reviewEmail = String(process.env.APP_STORE_REVIEW_EMAIL || "").trim().toLowerCase();
+  const reviewPassword = getAppStoreReviewerExpectedPassword();
   const reviewCode = String(process.env.APP_STORE_REVIEW_OTP_CODE || "").trim();
-  if (!reviewEmail || !/^\d{6}$/.test(reviewCode)) return false;
+  if (!reviewEmail || (!reviewPassword && !/^\d{6}$/.test(reviewCode))) return false;
   const normalizedEmail = String(email || "").trim().toLowerCase();
   if (!normalizedEmail) return false;
   return safeCompareSecret(normalizedEmail, reviewEmail);
@@ -725,9 +737,9 @@ export async function createSessionForVerifiedEmail(email, res, provider = "OAut
     };
   }
 
-  // Block Admin or ClientManager if logging in via EmailOTP (internal staff must use Google or Microsoft SSO)
+  // Block Admin or ClientManager if logging in via EmailOTP or AppReview (internal staff must use SSO or Password+2FA)
   const isStaffRole = user && (user.isAdmin || user.role === "Admin" || user.role === "ClientManager" || String(user.role || "").toLowerCase() === "clientmanager");
-  if (provider === "EmailOTP" && isStaffRole) {
+  if ((provider === "EmailOTP" || provider === "AppReview") && isStaffRole) {
     return {
       success: false,
       adminOtpBlocked: true,
@@ -765,7 +777,7 @@ export async function createSessionForVerifiedEmail(email, res, provider = "OAut
     user: user.name || user.email
   }).catch(() => { });
 
-  const isReadOnly = provider === "EmailOTP";
+  const isReadOnly = provider === "EmailOTP" || provider === "AppReview";
   const resolvedUser = buildSessionUser({
     email: user.email,
     name: user.name,
@@ -826,10 +838,15 @@ export function appendResponseCookies(res, cookies) {
 
 function buildSessionUser({ email, name, role, assignedClients, authProvider, isReadOnly }) {
   const effectiveRole = role || "ClientUser";
-  const effectiveReadOnly = Boolean(isReadOnly || authProvider === "EmailOTP");
+  const effectiveReadOnly = Boolean(
+    isReadOnly || authProvider === "EmailOTP" || authProvider === "AppReview"
+  );
 
-  // Admins and Client Managers are strictly forbidden from having OTP / read-only sessions
-  if ((authProvider === "EmailOTP" || effectiveReadOnly) && (effectiveRole === "Admin" || isBlockedOtpRole(effectiveRole))) {
+  // Admins and Client Managers are strictly forbidden from having OTP / AppReview / read-only sessions
+  if (
+    (authProvider === "EmailOTP" || authProvider === "AppReview" || effectiveReadOnly) &&
+    (effectiveRole === "Admin" || isBlockedOtpRole(effectiveRole))
+  ) {
     return null;
   }
 

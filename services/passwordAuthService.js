@@ -32,6 +32,8 @@ import {
   revokeRequestSessionJti,
   isSessionJtiRevoked,
   isAppStoreReviewerAccount,
+  getAppStoreReviewerExpectedPassword,
+  isBlockedOtpRole,
   safeCompareSecret,
   appendResponseCookies,
 } from "./authService.js";
@@ -1036,6 +1038,63 @@ export async function loginWithPassword({ email, password, req = null, res = nul
     console.warn("[passwordAuthService] Directory lookup warning:", err?.message || err);
   }
 
+  // App Store / Play Store reviewer sandbox direct sign-in (skips 2FA, strictly read-only, never staff roles)
+  const expectedReviewerPassword = getAppStoreReviewerExpectedPassword();
+  if (
+    process.env.APP_STORE_REVIEW_ENABLED === "true" &&
+    expectedReviewerPassword &&
+    isAppStoreReviewerAccount(normEmail)
+  ) {
+    // Timing guard so reviewer response latency matches standard scrypt verification
+    await verifyPasswordHash("dummy-reviewer-timing-guard", await getDummyPasswordHash());
+    const rolePermitted = Boolean(
+      user && user.status !== "Suspended" && !user.isAdmin && !isBlockedOtpRole(user.role)
+    );
+    const pwdMatches = safeCompareSecret(
+      normalizePasswordInput(rawPassword),
+      normalizePasswordInput(expectedReviewerPassword)
+    );
+
+    if (!rolePermitted || !pwdMatches) {
+      const attempts = await incrementAttemptCount(REDIS_PWD_ATTEMPTS_PREFIX, normEmail);
+      const locked = attempts >= LOCKOUT_MAX_ATTEMPTS;
+      logPulseActivity(null, {
+        clientName: "System",
+        category: "AUTH",
+        action: locked ? "AUTH_LOCKED" : "LOGIN_FAILED",
+        summary: locked
+          ? `App Review sign-in locked for ${normEmail} (${attempts} failed attempts)`
+          : `Failed App Review sign-in for ${normEmail} (attempt ${attempts}/${LOCKOUT_MAX_ATTEMPTS})`,
+        details: { email: normEmail, provider: "AppReview", attempt: attempts, ip: clientIp },
+        user: normEmail,
+      }).catch(() => { });
+      return {
+        success: false,
+        status: locked ? 429 : 401,
+        locked,
+        message: locked
+          ? "Too many failed sign-in attempts. Please wait 15 minutes before trying again."
+          : GENERIC_LOGIN_ERROR,
+      };
+    }
+
+    await clearAttemptCount(REDIS_PWD_ATTEMPTS_PREFIX, normEmail);
+    const sessionRes = await createSessionForVerifiedEmail(normEmail, res, "AppReview", acId, clientIp);
+    if (!sessionRes.success) {
+      return {
+        success: false,
+        status: sessionRes.transient ? 503 : 401,
+        message: sessionRes.message,
+      };
+    }
+    return {
+      success: true,
+      step: "authenticated",
+      user: sessionRes.user,
+      message: "Login successful",
+    };
+  }
+
   let credEntry = null;
   if (user && user.status !== "Suspended") {
     credEntry = await loadCredentialRecord(normEmail);
@@ -1204,35 +1263,22 @@ export async function verifyPasswordMfa({
       };
     }
   } else {
-    let reviewerMatch = false;
-    if (isAppStoreReviewerAccount(normEmail)) {
-      const reviewCode = String(process.env.APP_STORE_REVIEW_OTP_CODE || "").trim();
-      const entered = String(code || "").replace(/\s+/g, "");
-      if (reviewCode && safeCompareSecret(entered, reviewCode)) {
-        reviewerMatch = true;
-      }
-    }
-
-    if (reviewerMatch) {
+    const secret = decryptTotpSecret(cred.totp_secret_encrypted, normEmail);
+    const totpRes = verifyTotpCode(secret, code, {
+      lastUsedStep: cred.last_totp_step,
+    });
+    if (totpRes.valid) {
       verified = true;
-    } else {
-      const secret = decryptTotpSecret(cred.totp_secret_encrypted, normEmail);
-      const totpRes = verifyTotpCode(secret, code, {
-        lastUsedStep: cred.last_totp_step,
-      });
-      if (totpRes.valid) {
-        verified = true;
-        updatedCred = {
-          ...cred,
-          last_totp_step: totpRes.matchedStep,
-        };
-      } else if (totpRes.replayed) {
-        return {
-          success: false,
-          status: 401,
-          message: "This code has already been used. Wait for the next 6-digit code in your authenticator app.",
-        };
-      }
+      updatedCred = {
+        ...cred,
+        last_totp_step: totpRes.matchedStep,
+      };
+    } else if (totpRes.replayed) {
+      return {
+        success: false,
+        status: 401,
+        message: "This code has already been used. Wait for the next 6-digit code in your authenticator app.",
+      };
     }
   }
 
@@ -1354,6 +1400,17 @@ export async function requestPasswordSetupOrReset({
         message: `Please wait ${cd.waitSecs} seconds before requesting another link.`,
       };
     }
+  }
+
+  if (isAppStoreReviewerAccount(normEmail)) {
+    if (isAdminInvite) {
+      return {
+        success: false,
+        status: 400,
+        message: "The App Store reviewer account password is managed via environment variables while review mode is enabled.",
+      };
+    }
+    return { success: true, status: 200, message: GENERIC_RESET_MESSAGE };
   }
 
   const user = await getUserByEmail(normEmail, null, getCanonicalAcSheetId(), true);

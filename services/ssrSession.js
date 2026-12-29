@@ -120,10 +120,15 @@ function setSsrSessionCookie(res, token, maxAge = SESSION_MAX_AGE_SECS) {
 
 function buildSsrSessionUser({ email, name, role, assignedClients, authProvider, isReadOnly }) {
   const effectiveRole = role || "ClientUser";
-  const effectiveReadOnly = Boolean(isReadOnly || authProvider === "EmailOTP");
+  const effectiveReadOnly = Boolean(
+    isReadOnly || authProvider === "EmailOTP" || authProvider === "AppReview"
+  );
   const normRole = String(effectiveRole).trim().toLowerCase();
   const isBlockedOtp = normRole === "admin" || normRole === "clientmanager" || normRole === "client manager";
-  if ((authProvider === "EmailOTP" || effectiveReadOnly) && isBlockedOtp) {
+  if (
+    (authProvider === "EmailOTP" || authProvider === "AppReview" || effectiveReadOnly) &&
+    isBlockedOtp
+  ) {
     return null;
   }
 
@@ -412,7 +417,7 @@ export async function getSsrLiveSessionUser(req, res = null) {
 
 export function canSsrUserAccessPma(user) {
   if (!user) return false;
-  if (user.isReadOnly || user.authProvider === "EmailOTP") return false;
+  if (user.isReadOnly || user.authProvider === "EmailOTP" || user.authProvider === "AppReview") return false;
   if (user.isAdmin || user.role === "Admin") return true;
   if (user.role === "ClientManager") return true;
   return false;

@@ -170,9 +170,9 @@ export async function getAllClients(sheets, sessionUser = { isAdmin: true }, byp
               ? d16Val.toLowerCase() === "yes"
               : Boolean(c.metadata?.splitEnabled || invMethod.toLowerCase().includes("split"));
             const hasClientManager = cmMap.hasManager(clientName);
-            const accountingTool = c.metadata?.accountingTool || ki?.accounting_tool || "None";
-            const crmTool = c.metadata?.crmTool || ki?.crm_tool || "None";
-            const crmDrives = c.metadata?.crmDrives || ki?.crm_drives || "NA";
+            const accountingTool = ki?.accounting_tool || c.metadata?.accountingTool || "None";
+            const crmTool = ki?.crm_tool || c.metadata?.crmTool || "None";
+            const crmDrives = ki?.crm_drives || c.metadata?.crmDrives || "NA";
             const revFocus = String(ki?.revenue_or_income_mode || c.metadata?.revenueFocus || "Revenue").trim();
             const rawDcMode = String(ki?.direct_costs_mode || c.metadata?.directCostsMode || "Contractors").trim();
             const directCostsMode = revFocus.toLowerCase() === "income" ? "Pass-through" : (rawDcMode === "Pass-through" ? "Pass-through" : "Contractors");

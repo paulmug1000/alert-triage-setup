@@ -42,6 +42,7 @@ import {
   patchTenantConnectorConfig,
 } from "./stage6SchemaStatus.js";
 import { memoryCache, del2TierCache, invalidatePmaClientCache, invalidateAllClientsRedisKeys } from "./cacheService.js";
+import { invalidateIntegrationsCache } from "./vaultService.js";
 import { getSupabaseAdmin } from "./supabaseClient.js";
 import { resolveExpectedPaymentDateMode } from "../utils/invoicePaymentDateEngine.js";
 import { checkInvoiceTimingSchemaStatus } from "./invoiceTimingSchemaStatus.js";
@@ -538,6 +539,9 @@ function mergeCrmSpreadsheetIntoSetup(existingSetup, settings, clientName, maste
   }
   if (settings.crm?.toolInUse) {
     nextSetup.crmTool = String(settings.crm.toolInUse).trim();
+  }
+  if (settings.crm?.crmDrives) {
+    nextSetup.crmDrives = String(settings.crm.crmDrives).trim();
   }
   if (settings.crm?.googleSheetUrl !== undefined) {
     nextSetup.googleSheetUrl = sanitizeCrmGoogleSheetUrl_(settings.crm.googleSheetUrl);
@@ -1046,7 +1050,7 @@ function storeClientSettingsInCacheAndSetup_({
       if (!redisClient?.isOpen) return;
 
       await redisClient.set(redisKey, JSON.stringify(cachedPayload), { EX: REDIS_SETTINGS_TTL });
-      if (settings.customisation) {
+      if (settings.customisation || settings.accounting || settings.crm) {
         const cleanKey = String(clientName || "").trim().toLowerCase().replace(/[^a-z0-9_-]/g, "_");
         const setupKey = `pulse:setup:${cleanKey}`;
         let existingSetup = {};
@@ -1066,14 +1070,22 @@ function storeClientSettingsInCacheAndSetup_({
           String(existingSetup.excel?.fileId || "") !== String(nextSetup.excel?.fileId || "");
         const gsheetChanged =
           String(existingSetup.googleSheetUrl || "") !== String(nextSetup.googleSheetUrl || "");
+        const toolsChanged =
+          String(existingSetup.accountingTool || "") !== String(nextSetup.accountingTool || "") ||
+          String(existingSetup.crmTool || "") !== String(nextSetup.crmTool || "") ||
+          String(existingSetup.crmDrives || "") !== String(nextSetup.crmDrives || "");
         if (
           existingSetup.revenueFocus !== revFocus ||
           existingSetup.directCostsMode !== dcMode ||
           excelChanged ||
-          gsheetChanged
+          gsheetChanged ||
+          toolsChanged
         ) {
           await redisClient.set(setupKey, JSON.stringify(nextSetup));
           await invalidateAllClientsRedisKeys();
+          if (toolsChanged) {
+            await invalidateIntegrationsCache();
+          }
           clearAllClientsMemoryCache();
           clearSsrClientsMemoryCache();
         }
@@ -1965,6 +1977,116 @@ export async function getClientCrmPreview({ clientName, masterSheetId, bypassCac
   return { ...payload, fromCache: false };
 }
 
+async function mirrorIntegrationToolsToClientMetadataAndSetupState_({
+  sb,
+  clientId = null,
+  clientName,
+  normalizedKey = "",
+  accountingTool = undefined,
+  crmTool = undefined,
+  crmDrives = undefined,
+  nowIso = new Date().toISOString(),
+}) {
+  if (!sb || (accountingTool === undefined && crmTool === undefined && crmDrives === undefined)) {
+    return;
+  }
+  const normKey =
+    normalizedKey ||
+    String(clientName || "")
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9_-]/g, "_");
+  if (!normKey && !clientId) return;
+
+  let resolvedNormKey = normKey;
+  const clientQuery = clientId
+    ? sb.from("clients").select("id, normalized_key, metadata").eq("id", clientId).maybeSingle()
+    : sb.from("clients").select("id, normalized_key, metadata").eq("normalized_key", normKey).maybeSingle();
+  const { data: existingClient, error: clientReadErr } = await clientQuery;
+  if (clientReadErr) {
+    console.warn("⚠️ Failed reading clients metadata for tool mirror:", clientReadErr.message);
+  } else if (existingClient?.id) {
+    resolvedNormKey = existingClient.normalized_key || resolvedNormKey;
+    const prevMeta =
+      existingClient.metadata && typeof existingClient.metadata === "object"
+        ? existingClient.metadata
+        : {};
+    const nextMeta = { ...prevMeta };
+    let metaChanged = false;
+    if (accountingTool !== undefined && prevMeta.accountingTool !== accountingTool) {
+      nextMeta.accountingTool = accountingTool;
+      metaChanged = true;
+    }
+    if (crmTool !== undefined && prevMeta.crmTool !== crmTool) {
+      nextMeta.crmTool = crmTool;
+      metaChanged = true;
+    }
+    if (crmDrives !== undefined && prevMeta.crmDrives !== crmDrives) {
+      nextMeta.crmDrives = crmDrives;
+      metaChanged = true;
+    }
+    if (metaChanged) {
+      const { error: clientUpdErr } = await sb
+        .from("clients")
+        .update({ metadata: nextMeta, updated_at: nowIso })
+        .eq("id", existingClient.id);
+      if (clientUpdErr) {
+        console.warn("⚠️ Failed mirroring integration tools to clients.metadata:", clientUpdErr.message);
+      }
+    }
+  }
+
+  if (!resolvedNormKey) return;
+  const { data: existingSetup, error: setupReadErr } = await sb
+    .from("client_setup_state")
+    .select("normalized_key, accounting_tool, crm_tool, crm_drives, overview_data")
+    .eq("normalized_key", resolvedNormKey)
+    .maybeSingle();
+  if (setupReadErr) {
+    console.warn("⚠️ Failed reading client_setup_state for tool mirror:", setupReadErr.message);
+    return;
+  }
+  if (!existingSetup) return;
+
+  const prevOverview =
+    existingSetup.overview_data && typeof existingSetup.overview_data === "object"
+      ? existingSetup.overview_data
+      : {};
+  const nextOverview = { ...prevOverview };
+  const setupPatch = {};
+  let setupChanged = false;
+
+  if (accountingTool !== undefined && existingSetup.accounting_tool !== accountingTool) {
+    setupPatch.accounting_tool = accountingTool;
+    setupChanged = true;
+  }
+  if (crmTool !== undefined && existingSetup.crm_tool !== crmTool) {
+    setupPatch.crm_tool = crmTool;
+    setupChanged = true;
+  }
+  if (crmDrives !== undefined) {
+    if (existingSetup.crm_drives !== crmDrives) {
+      setupPatch.crm_drives = crmDrives;
+      setupChanged = true;
+    }
+    if (prevOverview.crmDrives !== crmDrives) {
+      nextOverview.crmDrives = crmDrives;
+      setupPatch.overview_data = nextOverview;
+      setupChanged = true;
+    }
+  }
+  if (setupChanged) {
+    setupPatch.updated_at = nowIso;
+    const { error: setupUpdErr } = await sb
+      .from("client_setup_state")
+      .update(setupPatch)
+      .eq("normalized_key", resolvedNormKey);
+    if (setupUpdErr) {
+      console.warn("⚠️ Failed mirroring integration tools to client_setup_state:", setupUpdErr.message);
+    }
+  }
+}
+
 export async function invalidateClientSettingsCaches_({
   clientName,
   clientId = null,
@@ -1976,6 +2098,12 @@ export async function invalidateClientSettingsCaches_({
   const redisKey = getSettingsRedisKey(clientName);
   const crmPreviewKey = getCrmPreviewRedisKey(clientName);
   const shouldInvalidateCrmPreview = Boolean(settings?.crm || settings?.crmStatusMapping || settings?.jobs);
+  const shouldRefreshDirectory = Boolean(
+    settings?.customisation || settings?.crm || settings?.accounting || settings?.main
+  );
+  const shouldInvalidateIntegrations = Boolean(
+    settings?.accounting || settings?.crm || settings?.main
+  );
   clearClientSettingsMemoryCache_(clientName, { includeCrmPreview: shouldInvalidateCrmPreview });
   invalidateTenantKeyInfoCache(clientName, clientId || null);
   invalidateMasterEngineCache(clientName, "master");
@@ -1995,6 +2123,9 @@ export async function invalidateClientSettingsCaches_({
   for (const key of portalCacheKeys) {
     memoryCache.del(key);
   }
+  if (!redisClient?.isOpen) {
+    await ensureRedisConnected(500).catch(() => { });
+  }
   const invalidationOps = [];
   if (redisClient?.isOpen) {
     const keysToDelete = [redisKey, ...portalCacheKeys];
@@ -2002,6 +2133,9 @@ export async function invalidateClientSettingsCaches_({
       keysToDelete.push(crmPreviewKey);
     }
     invalidationOps.push(redisClient.del(keysToDelete).catch(() => { }));
+  }
+  if (shouldInvalidateIntegrations) {
+    invalidationOps.push(invalidateIntegrationsCache().catch(() => { }));
   }
   for (const id of portalTargetIds) {
     clearPortalFeatureFlagsMemoryCache(id);
@@ -2015,33 +2149,38 @@ export async function invalidateClientSettingsCaches_({
       invalidatePmaClientCache(cacheTargetId || null, masterSheetId, ["outgoings", "views", "cash", "jobs", "setup", "commissions", "salaries", "settings"]).catch(() => { })
     );
   }
-  if (redisClient?.isOpen && (settings?.customisation || settings?.crm || settings?.accounting)) {
-    invalidationOps.push((async () => {
-      try {
-        const cleanKey = String(clientName || "").trim().toLowerCase().replace(/[^a-z0-9_-]/g, "_");
-        const setupKey = `pulse:setup:${cleanKey}`;
-        let existingSetup = {};
+  if (shouldRefreshDirectory) {
+    clearAllClientsMemoryCache();
+    clearSsrClientsMemoryCache();
+    if (redisClient?.isOpen && (settings?.customisation || settings?.crm || settings?.accounting)) {
+      invalidationOps.push((async () => {
         try {
-          const rawSetup = await redisClient.get(setupKey);
-          if (rawSetup) existingSetup = JSON.parse(rawSetup);
-        } catch { }
-        const { nextSetup } = mergeCrmSpreadsheetIntoSetup(
-          existingSetup,
-          settings,
-          clientName,
-          masterSheetId,
-          savedAt
-        );
-        await Promise.all([
-          redisClient.set(setupKey, JSON.stringify(nextSetup)),
-          invalidateAllClientsRedisKeys(),
-        ]);
-        clearAllClientsMemoryCache();
-        clearSsrClientsMemoryCache();
-      } catch (err) {
-        console.warn("⚠️ Failed to invalidate Redis settings cache after save:", err.message);
-      }
-    })());
+          const cleanKey = String(clientName || "").trim().toLowerCase().replace(/[^a-z0-9_-]/g, "_");
+          const setupKey = `pulse:setup:${cleanKey}`;
+          let existingSetup = {};
+          try {
+            const rawSetup = await redisClient.get(setupKey);
+            if (rawSetup) existingSetup = JSON.parse(rawSetup);
+          } catch { }
+          const { nextSetup } = mergeCrmSpreadsheetIntoSetup(
+            existingSetup,
+            settings,
+            clientName,
+            masterSheetId,
+            savedAt
+          );
+          if (settings?.accounting?.toolInUse || settings?.crm?.toolInUse || settings?.crm?.crmDrives) {
+            nextSetup.updatedAt = savedAt;
+          }
+          await Promise.all([
+            redisClient.set(setupKey, JSON.stringify(nextSetup)),
+            invalidateAllClientsRedisKeys(),
+          ]);
+        } catch (err) {
+          console.warn("⚠️ Failed to invalidate Redis settings cache after save:", err.message);
+        }
+      })());
+    }
   }
   if (invalidationOps.length > 0) {
     await Promise.all(invalidationOps);
@@ -3188,6 +3327,25 @@ async function saveClientSettingsRelational_({
     persistOps.push(mirrorAutomationFrequenciesToSyncSchedules(resolvedName, settings.automation.frequencies));
   }
 
+  if (settings.accounting?.toolInUse || settings.crm?.toolInUse || settings.crm?.crmDrives) {
+    persistOps.push((async () => {
+      try {
+        await mirrorIntegrationToolsToClientMetadataAndSetupState_({
+          sb,
+          clientId: sbCtx.clientId,
+          clientName: resolvedName,
+          normalizedKey: sbCtx.normalizedKey || tki.normalized_key || "",
+          ...(settings.accounting?.toolInUse ? { accountingTool } : {}),
+          ...(settings.crm?.toolInUse ? { crmTool } : {}),
+          ...(settings.crm?.crmDrives ? { crmDrives } : {}),
+          nowIso,
+        });
+      } catch (mirrorErr) {
+        console.warn("⚠️ Failed mirroring integration tools from saveClientSettings:", mirrorErr.message);
+      }
+    })());
+  }
+
   if (rawAzureSecret !== null && rawAzureSecret !== undefined && rawAzureSecret !== "••••••••") {
     const trimmedSecret = rawAzureSecret.trim();
     const excelCredsMeta = crmConnectionConfig?.excel || {};
@@ -4325,6 +4483,31 @@ export async function saveClientSettings({
 
   if (settings.automation?.frequencies) {
     postMasterOps.push(mirrorAutomationFrequenciesToSyncSchedules(clientName, settings.automation.frequencies));
+  }
+
+  if (settings.accounting?.toolInUse || settings.crm?.toolInUse || settings.crm?.crmDrives) {
+    const sbForMirror = getSupabaseAdmin();
+    if (sbForMirror) {
+      postMasterOps.push((async () => {
+        try {
+          await mirrorIntegrationToolsToClientMetadataAndSetupState_({
+            sb: sbForMirror,
+            clientName,
+            ...(settings.accounting?.toolInUse
+              ? { accountingTool: String(sanitizeFormulaInput(String(settings.accounting.toolInUse))).trim() }
+              : {}),
+            ...(settings.crm?.toolInUse
+              ? { crmTool: String(sanitizeFormulaInput(String(settings.crm.toolInUse))).trim() }
+              : {}),
+            ...(settings.crm?.crmDrives
+              ? { crmDrives: String(sanitizeFormulaInput(String(settings.crm.crmDrives))).trim() }
+              : {}),
+          });
+        } catch (mirrorErr) {
+          console.warn("⚠️ Failed mirroring integration tools from legacy saveClientSettings:", mirrorErr.message);
+        }
+      })());
+    }
   }
 
   if (clientUpdates.length > 0 && clientSheetId) {

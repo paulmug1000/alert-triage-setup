@@ -18,7 +18,8 @@ import { getClientSetupConfig, revalidateClientsSetupInBackground, normalizeInte
 import { resolveLiveSessionUser, checkRateLimit, getTrustedClientIp } from "../../../services/authService.js";
 import { sanitizeSpreadsheetTerms, redactIntegrationsStatusForUser, mapWithConcurrency } from "../../../utils/helpers.js";
 import { getSupabaseAdmin, isSupabaseConfigured, isSupabaseControlPlaneActive } from "../../../services/supabaseClient.js";
-import { redisClient } from "../../../services/redisClient.js";
+import { memoryCache } from "../../../services/cacheService.js";
+import { redisClient, ensureRedisConnected } from "../../../services/redisClient.js";
 
 async function getClientDirectoryMeta_() {
   const excluded = new Set();
@@ -42,8 +43,7 @@ async function getClientDirectoryMeta_() {
   return { excluded, idByName };
 }
 
-let _allIntegrationsStatusCache = null;
-let _allIntegrationsStatusCachedAt = 0;
+const INTEGRATIONS_STATUS_L1_TTL_SECONDS = 300;
 
 export default async function handler(req, res) {
   if (req.method !== "GET") {
@@ -71,12 +71,14 @@ export default async function handler(req, res) {
       return res.status(403).json({ error: "Access denied: PMA privileges required." });
     }
 
-    const now = Date.now();
     const cacheKey = INTEGRATIONS_STATUS_CACHE_KEY;
 
+    if (!redisClient?.isOpen) {
+      await ensureRedisConnected(500).catch(() => {});
+    }
+
     if (forceRefresh) {
-      _allIntegrationsStatusCache = null;
-      _allIntegrationsStatusCachedAt = 0;
+      memoryCache.del(cacheKey);
       if (redisClient?.isOpen) {
         try { await redisClient.del(cacheKey); } catch (e) { }
       }
@@ -87,16 +89,14 @@ export default async function handler(req, res) {
           const raw = await redisClient.get(cacheKey);
           if (raw) {
             cachedData = JSON.parse(raw);
-            _allIntegrationsStatusCache = cachedData;
-            _allIntegrationsStatusCachedAt = now;
+            memoryCache.set(cacheKey, cachedData, INTEGRATIONS_STATUS_L1_TTL_SECONDS);
           } else {
             // Redis key is deleted (invalidated) -> purge in-memory cache
-            _allIntegrationsStatusCache = null;
-            _allIntegrationsStatusCachedAt = 0;
+            memoryCache.del(cacheKey);
           }
         } catch (e) { }
-      } else if (_allIntegrationsStatusCache && (now - _allIntegrationsStatusCachedAt < 300000)) {
-        cachedData = _allIntegrationsStatusCache;
+      } else {
+        cachedData = memoryCache.get(cacheKey);
       }
 
       if (cachedData) {
@@ -325,13 +325,13 @@ export default async function handler(req, res) {
 
             const effectiveAccTool = (cfg.accountingTool && cfg.accountingTool !== "None")
               ? cfg.accountingTool
-              : (!cfg.updatedAt && c.fallbackConfig?.accountingTool ? c.fallbackConfig.accountingTool : (cfg.accountingTool || "None"));
+              : (!cfg.updatedAt && !cfg.sheetSyncedAt && c.fallbackConfig?.accountingTool ? c.fallbackConfig.accountingTool : (cfg.accountingTool || "None"));
             const effectiveCrmTool = (cfg.crmTool && cfg.crmTool !== "None")
               ? cfg.crmTool
-              : (!cfg.updatedAt && c.fallbackConfig?.crmTool ? c.fallbackConfig.crmTool : (cfg.crmTool || "None"));
+              : (!cfg.updatedAt && !cfg.sheetSyncedAt && c.fallbackConfig?.crmTool ? c.fallbackConfig.crmTool : (cfg.crmTool || "None"));
             const effectiveCrmDrives = (cfg.crmDrives && cfg.crmDrives !== "NA")
               ? cfg.crmDrives
-              : (!cfg.updatedAt && c.fallbackConfig?.crmDrives ? c.fallbackConfig.crmDrives : (cfg.crmDrives || "NA"));
+              : (!cfg.updatedAt && !cfg.sheetSyncedAt && c.fallbackConfig?.crmDrives ? c.fallbackConfig.crmDrives : (cfg.crmDrives || "NA"));
             const effectiveSetupMode = Boolean(cfg.setupMode || (!cfg.updatedAt && c.fallbackConfig?.setupMode));
 
             const crmKey = normalizeIntegrationToolKey(effectiveCrmTool);
@@ -431,8 +431,7 @@ export default async function handler(req, res) {
             await redisClient.set(cacheKey, JSON.stringify({ allClients: clientConfigs, sharedXero }), { EX: 86400 });
           } catch (e) { }
         }
-        _allIntegrationsStatusCache = { allClients: clientConfigs, sharedXero };
-        _allIntegrationsStatusCachedAt = now;
+        memoryCache.set(cacheKey, { allClients: clientConfigs, sharedXero }, INTEGRATIONS_STATUS_L1_TTL_SECONDS);
       }
 
       const scopedSharedXero = sharedXero

@@ -16,6 +16,7 @@
 
 import crypto from "crypto";
 import { redisClient, ensureRedisConnected } from "./redisClient.js";
+import { memoryCache } from "./cacheService.js";
 import { unwrapSheetId } from "./sheetTokenService.js";
 import { resolveClientNameBySheetId } from "./userPermissions.js";
 import { getSupabaseAdmin, isSupabaseConfigured } from "./supabaseClient.js";
@@ -297,7 +298,11 @@ export const INTEGRATIONS_STATUS_CACHE_KEY = "pulse:integrations:status_all";
  */
 export async function invalidateIntegrationsCache() {
   _vaultL1Cache.clear();
+  memoryCache.del(INTEGRATIONS_STATUS_CACHE_KEY);
   try {
+    if (!redisClient?.isOpen) {
+      await ensureRedisConnected(500).catch(() => {});
+    }
     if (redisClient?.isOpen) {
       await redisClient.del(INTEGRATIONS_STATUS_CACHE_KEY);
       console.log("🧹 Vault: Invalidated integrations status cache.");

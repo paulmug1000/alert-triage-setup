@@ -2589,7 +2589,12 @@ function TriageSystemContent({
           onEditingProcessChange={setSetupEditingProcess}
           onClientsChanged={() => {
             invalidateAllControlPlaneBrowserCaches();
+            try {
+              localStorage.removeItem("pulse_cached_integrations_data");
+              localStorage.removeItem("pulse_cached_integrations_badge");
+            } catch { }
             loadClients(true);
+            fetchIntegrationsStatus();
             reloadFromCache?.(true);
           }}
         />
@@ -2628,7 +2633,12 @@ function TriageSystemContent({
           onRegisterNavGuard={registerNavGuard}
           onClientsChanged={() => {
             invalidateAllControlPlaneBrowserCaches();
+            try {
+              localStorage.removeItem("pulse_cached_integrations_data");
+              localStorage.removeItem("pulse_cached_integrations_badge");
+            } catch { }
             loadClients(true);
+            fetchIntegrationsStatus();
             reloadFromCache?.(true);
           }}
         />

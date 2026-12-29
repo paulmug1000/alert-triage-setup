@@ -18,7 +18,7 @@ import { waitUntil } from "@vercel/functions";
 import { redisClient, scanRedisKeys, ensureRedisConnected } from "./redisClient.js";
 import { invalidateAllClientsRedisKeys } from "./cacheService.js";
 import { getSupabaseAdmin, isSupabaseConfigured, isSupabaseControlPlaneActive, shouldDualWriteLegacyControlPlaneSheets } from "./supabaseClient.js";
-import { getIntegrationStatus, INTEGRATIONS_STATUS_CACHE_KEY } from "./vaultService.js";
+import { getIntegrationStatus, INTEGRATIONS_STATUS_CACHE_KEY, invalidateIntegrationsCache } from "./vaultService.js";
 import { getSheetsClient, getDriveClient, withRetry, extractSheetIdFromUrl, sanitizeFormulaInput, getServiceAccountPoolEmails, getPrimaryRawGoogleClients } from "./sheetsClient.js";
 import { ensureOutboundOnlyTabProtections } from "./sheetBridge/sheetBridgeProtectionService.js";
 import { logPmaActivity, DEFAULT_AC_SHEET_ID } from "./pmaLogger.js";
@@ -199,6 +199,11 @@ export async function getClientSetupConfig({ clientName, masterSheetId = undefin
 
   const redisKey = getSetupRedisKey(clientName);
   let config = null;
+  let fellBackToMetadataOnly = false;
+
+  if (!redisClient?.isOpen) {
+    await ensureRedisConnected(500).catch(() => { });
+  }
 
   try {
     const raw = await redisClient.get(redisKey);
@@ -230,20 +235,22 @@ export async function getClientSetupConfig({ clientName, masterSheetId = undefin
           crmTool: dbClient.metadata.crmTool || "None",
           crmDrives: dbClient.metadata.crmDrives || "NA",
         };
+        fellBackToMetadataOnly = true;
       }
     } catch (_) { }
   }
 
   // Fast path: Only query Google Sheets API if:
   // 1) forceSheetSync is true, OR
-  // 2) Redis does not have accountingTool and crmTool cached yet, OR
-  // 3) Both tools are cached as 'None' AND sheetSyncedAt has not been recorded yet
+  // 2) Redis missed and we fell back to clients.metadata (reconcile authoritative tenant_key_info), OR
+  // 3) Redis does not have accountingTool and crmTool cached yet, OR
+  // 4) Both tools are cached as 'None' AND sheetSyncedAt has not been recorded yet
   const hasCachedTools =
     config &&
     typeof config.accountingTool === "string" &&
     typeof config.crmTool === "string" &&
     (Boolean(config.sheetSyncedAt) || !(config.accountingTool === "None" && config.crmTool === "None"));
-  const needsSheetSync = forceSheetSync || !hasCachedTools;
+  const needsSheetSync = forceSheetSync || fellBackToMetadataOnly || !hasCachedTools;
 
   let resolvedMasterSheetId = unwrapSheetId(masterSheetId || config?.masterSheetId || "");
   let resolvedClientSheetId = unwrapSheetId(clientSheetId || config?.clientSheetId || "");
@@ -476,6 +483,7 @@ export async function getClientSetupConfig({ clientName, masterSheetId = undefin
     crmStatus,
     requiredOAuthTools,
     allRequiredToolsConnected,
+    sheetSyncedAt: config?.sheetSyncedAt || null,
     updatedAt: config?.updatedAt || null,
     updatedBy: config?.updatedBy || null
   };
@@ -706,6 +714,10 @@ export async function getClientSetupStatusForPortal({ clientName = undefined, ma
   const redisKey = getSetupRedisKey(clientName);
   let config = null;
 
+  if (!redisClient?.isOpen) {
+    await ensureRedisConnected(500).catch(() => { });
+  }
+
   try {
     const raw = await redisClient.get(redisKey);
     if (raw) {
@@ -714,6 +726,7 @@ export async function getClientSetupStatusForPortal({ clientName = undefined, ma
   } catch (err) {
     console.error(`Error querying Redis setup config for ${clientName}:`, err);
   }
+  const loadedFromRedis = Boolean(config);
 
   // If no Redis config yet, check Supabase clients + tenant_key_info BEFORE hitting Google Sheets
   let resolvedMasterSheetId = unwrapSheetId(masterSheetId || config?.masterSheetId || "");
@@ -754,15 +767,20 @@ export async function getClientSetupStatusForPortal({ clientName = undefined, ma
           accountingTool = config.accountingTool;
           crmTool = config.crmTool;
         }
-        if (dbClient.id && (!config?.googleSheetUrl || !config?.excel?.fileId || accountingTool === "None" || crmTool === "None")) {
+        if (dbClient.id && (!loadedFromRedis || !config?.googleSheetUrl || !config?.excel?.fileId || accountingTool === "None" || crmTool === "None")) {
           const { loadTenantKeyInfo } = await import("./tenantKeyInfoService.js");
           const tki = await loadTenantKeyInfo(dbClient.id, { supabase: sb }).catch(() => null);
           if (tki) {
-            if (accountingTool === "None" && tki.accounting_tool && tki.accounting_tool !== "None") {
-              accountingTool = tki.accounting_tool;
-            }
-            if (crmTool === "None" && tki.crm_tool && tki.crm_tool !== "None") {
-              crmTool = tki.crm_tool;
+            if (!loadedFromRedis) {
+              if (tki.accounting_tool) accountingTool = tki.accounting_tool;
+              if (tki.crm_tool) crmTool = tki.crm_tool;
+            } else {
+              if (accountingTool === "None" && tki.accounting_tool && tki.accounting_tool !== "None") {
+                accountingTool = tki.accounting_tool;
+              }
+              if (crmTool === "None" && tki.crm_tool && tki.crm_tool !== "None") {
+                crmTool = tki.crm_tool;
+              }
             }
             const crmCfg = tki.crm_connection_config || {};
             config = {
@@ -771,7 +789,9 @@ export async function getClientSetupStatusForPortal({ clientName = undefined, ma
               clientSheetId: resolvedClientSheetId || config?.clientSheetId || "",
               accountingTool,
               crmTool,
-              crmDrives: config?.crmDrives || tki.crm_drives || "NA",
+              crmDrives: !loadedFromRedis
+                ? (tki.crm_drives || config?.crmDrives || "NA")
+                : (config?.crmDrives || tki.crm_drives || "NA"),
               ...(crmCfg.googleSheetUrl ? { googleSheetUrl: crmCfg.googleSheetUrl, googleSheetTab: crmCfg.googleSheetTab || "" } : {}),
               ...(crmCfg.excel?.driveId || crmCfg.excel?.fileId
                 ? {
@@ -1142,6 +1162,7 @@ export function revalidateClientsSetupInBackground(clients = []) {
       if (anyClientChanged) {
         try {
           await invalidateAllClientsRedisKeys();
+          await invalidateIntegrationsCache();
           clearAllClientsMemoryCache();
           clearSsrClientsMemoryCache();
         } catch { }
@@ -1619,8 +1640,8 @@ export async function getAllClientsSetupOverview(sheets, sessionUser, allOutgoin
           clientSheetUrl: ov.clientSheetUrl || cRow.client_sheet_url || "",
           masterSheetUrl: "",
           reconSheetUrl: "",
-          accountingTool: s.accounting_tool || tkiRow?.accounting_tool || cRow?.metadata?.accountingTool || "",
-          crmTool: s.crm_tool || tkiRow?.crm_tool || cRow?.metadata?.crmTool || "",
+          accountingTool: tkiRow?.accounting_tool || s.accounting_tool || cRow?.metadata?.accountingTool || "",
+          crmTool: tkiRow?.crm_tool || s.crm_tool || cRow?.metadata?.crmTool || "",
         });
       }
       // Fallback for clients with tenant_key_info / clients.metadata entries missing from client_setup_state
@@ -2109,6 +2130,7 @@ export async function updateClientSetupOverviewRow(sheets, {
         overview_data: overviewData,
         ...(accountingTool !== undefined ? { accounting_tool: accountingTool } : {}),
         ...(crmTool !== undefined ? { crm_tool: crmTool } : {}),
+        ...(crmDrives !== undefined ? { crm_drives: crmDrives } : {}),
       };
       if (status !== undefined) {
         upsertPayload.setup_status = status;

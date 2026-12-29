@@ -3,7 +3,7 @@ import { redisClient, ensureRedisConnected } from "./redisClient.js";
 import { memoryCache, decodeRedisPayload } from "./cacheService.js";
 import { maskResponseSheetIdsForUser, unwrapSheetId } from "./sheetTokenService.js";
 import { recordApi500Event } from "./apiErrorTelemetryService.js";
-import { matchesClientName, redactPortalPayloadForUser, redactPortalPerformanceForUser, redactIntegrationsStatusForUser } from "../utils/helpers.js";
+import { matchesClientName, redactPortalPayloadForUser, redactPortalPerformanceForUser, redactIntegrationsStatusForUser, hasActiveAccountingIntegration } from "../utils/helpers.js";
 import { recordRevokedJtiLocal, isRevokedJtiLocal, getEffectiveUserRevokedAt, recordUserRevokedAt } from "./sessionRevocationStore.js";
 
 const DEFAULT_AC_SHEET_ID = process.env.AUTOMATION_COMMANDER_SHEET_ID || "12B2zv_2GVqFvjCECIPTF-CMzSwTAD3dZU-R5INy0X9M";
@@ -469,9 +469,9 @@ async function loadClientsArrayFromSupabaseFallback_() {
       const reconSheetId =
         String(c.recon_sheet_id || "").trim() ||
         (normKey ? `sb-recon-${normKey}` : "");
-      const accountingTool = c.metadata?.accountingTool || ki?.accounting_tool || "None";
-      const crmTool = c.metadata?.crmTool || ki?.crm_tool || "None";
-      const crmDrives = c.metadata?.crmDrives || ki?.crm_drives || "NA";
+      const accountingTool = ki?.accounting_tool || c.metadata?.accountingTool || "None";
+      const crmTool = ki?.crm_tool || c.metadata?.crmTool || "None";
+      const crmDrives = ki?.crm_drives || c.metadata?.crmDrives || "NA";
       const revFocus = String(ki?.revenue_or_income_mode || c.metadata?.revenueFocus || "Revenue").trim();
       const rawDcMode = String(ki?.direct_costs_mode || c.metadata?.directCostsMode || "Contractors").trim();
       const directCostsMode = revFocus.toLowerCase() === "income" ? "Pass-through" : (rawDcMode === "Pass-through" ? "Pass-through" : "Contractors");
@@ -495,7 +495,7 @@ async function loadClientsArrayFromSupabaseFallback_() {
         crmTool,
         crmDrives,
         directCostsMode,
-        hasAccountingIntegration: ["xero", "quickbooks", "qb"].some((t) => String(accountingTool).toLowerCase().includes(t)),
+        hasAccountingIntegration: hasActiveAccountingIntegration(accountingTool),
         clientMode: "supabase",
         masterMode: "supabase",
         setupMode: Boolean(c.metadata?.setupMode),
@@ -607,7 +607,7 @@ export async function getSsrInitialPmaData(sessionUser) {
         const accTool = c.accountingTool || ic?.accountingTool || "None";
         const crmTool = c.crmTool || ic?.crmTool || "None";
         const crmDrives = c.crmDrives || ic?.crmDrives || "NA";
-        const hasAccountingIntegration = c.hasAccountingIntegration ?? ["xero", "quickbooks", "qb"].some(t => String(accTool).toLowerCase().includes(t));
+        const hasAccountingIntegration = c.hasAccountingIntegration ?? hasActiveAccountingIntegration(accTool);
         const nextSetupMode = Boolean(c.setupMode ?? (ic?.setupMode || ic?.isSetupMode));
         const nextPulseLive = !nextSetupMode || Boolean(c.pulseLive ?? ic?.pulseLive);
         const item = {

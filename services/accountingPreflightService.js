@@ -8,6 +8,8 @@
 
 import crypto from "crypto";
 import { resolveBrokerTokenInProcess } from "./brokerTokenService.js";
+import { FREEAGENT_USER_AGENT, getFreeAgentBaseUrl } from "./freeagentService.js";
+import { SAGE_API_BASE_URL } from "./sageService.js";
 
 const PREFLIGHT_TIMEOUT_MS = 8000;
 const MAX_SKIP_WINDOW_MS = 6 * 3600 * 1000;
@@ -101,6 +103,8 @@ function normalizeAccountingToolKey_(rawTool) {
   if (!s || s === "none" || s === "na") return "";
   if (s.includes("xero")) return "xero";
   if (s.includes("quickbook") || s === "qb") return "quickbooks";
+  if (s.includes("freeagent") || s === "free_agent") return "freeagent";
+  if (s.includes("sage")) return "sage";
   return s;
 }
 
@@ -131,7 +135,13 @@ export function computeInvoiceSettingsHash({ tki = null, keyInfoGrid = [], dcaGr
         invMethod: tki.invoice_method ?? "",
         jobCosting: tki.job_costing_style ?? "",
         accTool: tki.accounting_tool ?? "",
-        extra: { xeroTenantId: tki.key_info_extra?.xeroTenantId || "", qbRealmId: tki.key_info_extra?.qbRealmId || "", qbTaxRegion: tki.key_info_extra?.qbTaxRegion || "" },
+        extra: {
+          xeroTenantId: tki.key_info_extra?.xeroTenantId || "",
+          qbRealmId: tki.key_info_extra?.qbRealmId || "",
+          qbTaxRegion: tki.key_info_extra?.qbTaxRegion || "",
+          ...(tki.key_info_extra?.freeagentSubdomain ? { freeagentSubdomain: tki.key_info_extra.freeagentSubdomain } : {}),
+          ...(tki.key_info_extra?.sageBusinessId ? { sageBusinessId: tki.key_info_extra.sageBusinessId } : {}),
+        },
         autoInv: tki.automation_config?.invoices || {},
       }
     : {
@@ -163,7 +173,13 @@ export function computeExpenseSettingsHash({ tki = null, keyInfoGrid = [], dcaGr
         dcMethod: tki.cashflow_contractors_method ?? "",
         dcMode: tki.direct_costs_mode ?? "",
         accTool: tki.accounting_tool ?? "",
-        extra: { xeroTenantId: tki.key_info_extra?.xeroTenantId || "", qbRealmId: tki.key_info_extra?.qbRealmId || "", qbTaxRegion: tki.key_info_extra?.qbTaxRegion || "" },
+        extra: {
+          xeroTenantId: tki.key_info_extra?.xeroTenantId || "",
+          qbRealmId: tki.key_info_extra?.qbRealmId || "",
+          qbTaxRegion: tki.key_info_extra?.qbTaxRegion || "",
+          ...(tki.key_info_extra?.freeagentSubdomain ? { freeagentSubdomain: tki.key_info_extra.freeagentSubdomain } : {}),
+          ...(tki.key_info_extra?.sageBusinessId ? { sageBusinessId: tki.key_info_extra.sageBusinessId } : {}),
+        },
         contractors: tki.contractor_categories || [],
         passthroughs: tki.passthrough_categories || [],
         autoInvOpts: {
@@ -209,7 +225,7 @@ export async function probeExternalAccountingFingerprint({
     }
 
     const toolKey = normalizeAccountingToolKey_(rawTool);
-    if (toolKey !== "xero" && toolKey !== "quickbooks") {
+    if (toolKey !== "xero" && toolKey !== "quickbooks" && toolKey !== "freeagent" && toolKey !== "sage") {
       return { ok: false, reason: "unsupported_accounting_tool" };
     }
 
@@ -352,6 +368,139 @@ export async function probeExternalAccountingFingerprint({
         ok: true,
         tool: "Xero",
         fingerprint: `xero:exp:${tenantId}:since=${imsHeader}:b=${bills.length}:t=${banks.length}:j=${jnlTag || jnls.length}:c=${billCns.length}:h=${sigHash}`,
+      };
+    }
+
+    if (toolKey === "freeagent") {
+      const updatedSince = new Date(sinceMs).toISOString();
+      const base = getFreeAgentBaseUrl();
+      const faHeaders = {
+        Authorization: `Bearer ${accessToken}`,
+        Accept: "application/json",
+        "User-Agent": FREEAGENT_USER_AGENT,
+      };
+      const qs = `updated_since=${encodeURIComponent(updatedSince)}&per_page=100&page=1`;
+      if (sequence === "invoice") {
+        const [invRes, cnRes] = await Promise.all([
+          fetchWithTimeout_(`${base}/invoices?${qs}`, { method: "GET", headers: faHeaders }),
+          fetchWithTimeout_(`${base}/credit_notes?${qs}`, { method: "GET", headers: faHeaders }),
+        ]);
+        if (!invRes.ok) return { ok: false, reason: `fa_inv_http_${invRes.status}` };
+        if (!cnRes.ok) return { ok: false, reason: `fa_cn_http_${cnRes.status}` };
+        const invs = Array.isArray(invRes.data?.invoices) ? invRes.data.invoices : [];
+        const cns = Array.isArray(cnRes.data?.credit_notes) ? cnRes.data.credit_notes : [];
+        if (invs.length >= 100 || cns.length >= 100) {
+          return { ok: false, reason: "fa_delta_page_full" };
+        }
+        const items = [
+          ...invs.map((x) => `inv:${x?.url || ""}@${x?.updated_at || ""}:${x?.status || ""}:${x?.due_value ?? ""}`),
+          ...cns.map((x) => `cn:${x?.url || ""}@${x?.updated_at || ""}:${x?.status || ""}:${x?.due_value ?? ""}`),
+        ].sort();
+        const sigHash = items.length === 0 ? "empty" : sha256Hex_(items, 20);
+        return {
+          ok: true,
+          tool: "FreeAgent",
+          fingerprint: `fa:inv:since=${updatedSince}:n=${items.length}:h=${sigHash}`,
+        };
+      }
+      const [billRes, expRes, btxRes, jnlRes] = await Promise.all([
+        fetchWithTimeout_(`${base}/bills?${qs}`, { method: "GET", headers: faHeaders }),
+        fetchWithTimeout_(`${base}/expenses?${qs}`, { method: "GET", headers: faHeaders }),
+        fetchWithTimeout_(`${base}/bank_transaction_explanations?${qs}`, { method: "GET", headers: faHeaders }),
+        fetchWithTimeout_(`${base}/journal_sets?${qs}`, { method: "GET", headers: faHeaders }),
+      ]);
+      if (!billRes.ok) return { ok: false, reason: `fa_bill_http_${billRes.status}` };
+      if (!expRes.ok) return { ok: false, reason: `fa_exp_http_${expRes.status}` };
+      if (!btxRes.ok) return { ok: false, reason: `fa_btx_http_${btxRes.status}` };
+      if (!jnlRes.ok) return { ok: false, reason: `fa_jnl_http_${jnlRes.status}` };
+      const bills = Array.isArray(billRes.data?.bills) ? billRes.data.bills : [];
+      const exps = Array.isArray(expRes.data?.expenses) ? expRes.data.expenses : [];
+      const btxs = Array.isArray(btxRes.data?.bank_transaction_explanations) ? btxRes.data.bank_transaction_explanations : [];
+      const jnls = Array.isArray(jnlRes.data?.journal_sets) ? jnlRes.data.journal_sets : [];
+      if (bills.length >= 100 || exps.length >= 100 || btxs.length >= 100 || jnls.length >= 100) {
+        return { ok: false, reason: "fa_delta_page_full" };
+      }
+      const items = [
+        ...bills.map((b) => `bill:${b?.url || ""}@${b?.updated_at || ""}:${b?.status || ""}:${b?.due_value ?? ""}`),
+        ...exps.map((e) => `exp:${e?.url || ""}@${e?.updated_at || ""}:${e?.gross_value ?? ""}`),
+        ...btxs.map((t) => `btx:${t?.url || ""}@${t?.updated_at || ""}:${t?.gross_value ?? ""}`),
+        ...jnls.map((j) => `jnl:${j?.url || ""}@${j?.updated_at || ""}`),
+      ].sort();
+      const sigHash = items.length === 0 ? "empty" : sha256Hex_(items, 20);
+      return {
+        ok: true,
+        tool: "FreeAgent",
+        fingerprint: `fa:exp:since=${updatedSince}:n=${items.length}:h=${sigHash}`,
+      };
+    }
+
+    if (toolKey === "sage") {
+      const updatedSince = new Date(sinceMs).toISOString();
+      const bizId = String(tokenRes?.body?.tenantId || "").trim();
+      const sageHeaders = {
+        Authorization: `Bearer ${accessToken}`,
+        Accept: "application/json",
+        ...(bizId ? { "X-Business": bizId } : {}),
+      };
+      const qs = `updated_or_created_since=${encodeURIComponent(updatedSince)}&items_per_page=100&page=1`;
+      const extractItems_ = (data) =>
+        Array.isArray(data?.$items) ? data.$items : Array.isArray(data?.items) ? data.items : [];
+
+      if (sequence === "invoice") {
+        const [invRes, cnRes] = await Promise.all([
+          fetchWithTimeout_(`${SAGE_API_BASE_URL}/sales_invoices?${qs}`, { method: "GET", headers: sageHeaders }),
+          fetchWithTimeout_(`${SAGE_API_BASE_URL}/sales_credit_notes?${qs}`, { method: "GET", headers: sageHeaders }),
+        ]);
+        if (!invRes.ok) return { ok: false, reason: `sage_inv_http_${invRes.status}` };
+        if (!cnRes.ok) return { ok: false, reason: `sage_cn_http_${cnRes.status}` };
+        const invs = extractItems_(invRes.data);
+        const cns = extractItems_(cnRes.data);
+        if (invs.length >= 100 || cns.length >= 100 || invRes.data?.$next || cnRes.data?.$next) {
+          return { ok: false, reason: "sage_delta_page_full" };
+        }
+        const items = [
+          ...invs.map((x) => `inv:${x?.id || ""}@${x?.updated_at || ""}:${x?.status?.id || ""}:${x?.outstanding_amount ?? ""}`),
+          ...cns.map((x) => `cn:${x?.id || ""}@${x?.updated_at || ""}:${x?.status?.id || ""}:${x?.outstanding_amount ?? ""}`),
+        ].sort();
+        const sigHash = items.length === 0 ? "empty" : sha256Hex_(items, 20);
+        return {
+          ok: true,
+          tool: "Sage",
+          fingerprint: `sage:inv:${bizId}:since=${updatedSince}:n=${items.length}:h=${sigHash}`,
+        };
+      }
+
+      const [billRes, pcnRes, opRes, jnlRes] = await Promise.all([
+        fetchWithTimeout_(`${SAGE_API_BASE_URL}/purchase_invoices?${qs}`, { method: "GET", headers: sageHeaders }),
+        fetchWithTimeout_(`${SAGE_API_BASE_URL}/purchase_credit_notes?${qs}`, { method: "GET", headers: sageHeaders }),
+        fetchWithTimeout_(`${SAGE_API_BASE_URL}/other_payments?${qs}`, { method: "GET", headers: sageHeaders }),
+        fetchWithTimeout_(`${SAGE_API_BASE_URL}/journals?${qs}`, { method: "GET", headers: sageHeaders }),
+      ]);
+      if (!billRes.ok) return { ok: false, reason: `sage_bill_http_${billRes.status}` };
+      if (!pcnRes.ok) return { ok: false, reason: `sage_pcn_http_${pcnRes.status}` };
+      if (!opRes.ok) return { ok: false, reason: `sage_op_http_${opRes.status}` };
+      if (!jnlRes.ok) return { ok: false, reason: `sage_jnl_http_${jnlRes.status}` };
+      const bills = extractItems_(billRes.data);
+      const pcns = extractItems_(pcnRes.data);
+      const ops = extractItems_(opRes.data);
+      const jnls = extractItems_(jnlRes.data);
+      if (
+        bills.length >= 100 || pcns.length >= 100 || ops.length >= 100 || jnls.length >= 100 ||
+        billRes.data?.$next || pcnRes.data?.$next || opRes.data?.$next || jnlRes.data?.$next
+      ) {
+        return { ok: false, reason: "sage_delta_page_full" };
+      }
+      const items = [
+        ...bills.map((b) => `bill:${b?.id || ""}@${b?.updated_at || ""}:${b?.status?.id || ""}:${b?.outstanding_amount ?? ""}`),
+        ...pcns.map((c) => `pcn:${c?.id || ""}@${c?.updated_at || ""}:${c?.status?.id || ""}`),
+        ...ops.map((o) => `op:${o?.id || ""}@${o?.updated_at || ""}:${o?.total_amount ?? ""}`),
+        ...jnls.map((j) => `jnl:${j?.id || ""}@${j?.updated_at || ""}`),
+      ].sort();
+      const sigHash = items.length === 0 ? "empty" : sha256Hex_(items, 20);
+      return {
+        ok: true,
+        tool: "Sage",
+        fingerprint: `sage:exp:${bizId}:since=${updatedSince}:n=${items.length}:h=${sigHash}`,
       };
     }
 

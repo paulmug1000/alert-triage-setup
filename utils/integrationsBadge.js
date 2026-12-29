@@ -6,9 +6,13 @@ export function getAccountingToolType(toolStr, clientIntegrations) {
   const s = String(toolStr || "").toLowerCase().trim();
   if (s.includes("xero")) return "xero";
   if (s.includes("quickbooks") || s.includes("qb")) return "quickbooks";
+  if (s.includes("freeagent")) return "freeagent";
+  if (s.includes("sage")) return "sage";
   if (!s || s === "none") {
     if (clientIntegrations?.xero?.connected) return "xero";
     if (clientIntegrations?.quickbooks?.connected) return "quickbooks";
+    if (clientIntegrations?.freeagent?.connected) return "freeagent";
+    if (clientIntegrations?.sage?.connected) return "sage";
     return "none";
   }
   return "none";
@@ -22,10 +26,15 @@ export function getCrmToolType(toolStr, clientIntegrations) {
   if (s.includes("hubspot")) return "hubspot";
   if (s.includes("monday")) return "monday";
   if (s.includes("pipedrive")) return "pipedrive";
+  if (s.includes("attio")) return "attio";
+  if (s.includes("zoho")) return "zoho";
+  if (s.includes("notion")) return "notion";
+  if (s.includes("airtable")) return "airtable";
+  if (s.includes("asana")) return "asana";
   if (s.includes("sheet") || s.includes("google")) return "googlesheet";
   if (s.includes("excel")) return "excel";
   if (!s || s === "none") {
-    for (const k of ["googlesheet", "excel", "clickup", "capsule", "close", "hubspot", "monday", "pipedrive"]) {
+    for (const k of ["googlesheet", "excel", "clickup", "capsule", "close", "hubspot", "monday", "pipedrive", "attio", "zoho", "notion", "airtable", "asana"]) {
       if (clientIntegrations?.[k]?.connected) return k;
     }
     return "none";

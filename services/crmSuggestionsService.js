@@ -48,6 +48,8 @@ const CRM_KNOWN_FIELD_MATCHERS = {
     /^client$/i,
     /^organization$/i,
     /^org_name$/i,
+    /^account\s*name$/i,
+    /^associated\s*company$/i,
     /^company$/i,
     /^customer$/i,
     /^client\s*\(party\)$/i,
@@ -72,6 +74,10 @@ const CRM_KNOWN_FIELD_MATCHERS = {
     /^code$/i,
     /^deal\s*id$/i,
     /^opportunity\s*id$/i,
+    /^record\s*id$/i,
+    /^page\s*id$/i,
+    /^entry\s*id$/i,
+    /^unique\s*id$/i,
     /^task\s*id$/i,
     /^id$/i
   ],
@@ -98,6 +104,8 @@ const CRM_KNOWN_FIELD_MATCHERS = {
   ],
   startDate: [
     /^start\s*date$/i,
+    /^start\s*on$/i,
+    /^closing\s*date$/i,
     /^won\s*time$/i,
     /^won\s*date$/i,
     /^closed\s*date$/i,
@@ -112,12 +120,14 @@ const CRM_KNOWN_FIELD_MATCHERS = {
   endDate: [
     /^end\s*date$/i,
     /^due\s*date$/i,
+    /^due\s*on$/i,
     /^delivery\s*date$/i,
     /^completion\s*date$/i,
     /^finish\s*date$/i
   ],
   likelihood: [
     /^probability\s*%?$/i,
+    /^probability\s*\(%\)$/i,
     /^likelihood$/i,
     /^confidence$/i,
     /^win\s*probability$/i,
@@ -128,6 +138,8 @@ const CRM_KNOWN_FIELD_MATCHERS = {
     /^deal\s*stage$/i,
     /^status$/i,
     /^status\s*\(milestone\)$/i,
+    /^section\s*\(stage\)$/i,
+    /^section$/i,
     /^pipeline\s*stage$/i,
     /^state$/i
   ],

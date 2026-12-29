@@ -40,6 +40,13 @@ import {
   normalizeVirtualMasterGrid,
   defaultSleepMs,
 } from "./nativeConnectorUtils.js";
+import {
+  fetchAttioCrm_,
+  fetchZohoCrm_,
+  fetchNotionCrm_,
+  fetchAirtableCrm_,
+  fetchAsanaCrm_,
+} from "./nativeCrmConnectorsExpanded.js";
 import { dateToSerial } from "./utils/sheetValueUtils.js";
 
 // ============================================================================
@@ -115,6 +122,11 @@ function normalizeCrmToolName_(raw, keyInfoGrid = []) {
   if (s.includes("clickup")) return "clickup";
   if (s === "close" || s.includes("close.com") || s.includes("close crm")) return "close";
   if (s.includes("capsule")) return "capsule";
+  if (s.includes("attio")) return "attio";
+  if (s.includes("zoho")) return "zoho";
+  if (s.includes("notion")) return "notion";
+  if (s.includes("airtable")) return "airtable";
+  if (s.includes("asana")) return "asana";
   if (s.includes("google")) return "googlesheet";
   if (s.includes("excel") || s.includes("microsoft")) return "excel";
   return s;
@@ -457,7 +469,7 @@ async function upsertCrmRowsInChunks_(supabase, clientId, parsedRows) {
 // CONNECTOR #1: HUBSPOT (`HubSpotConnector.gs:46-260`)
 // ============================================================================
 
-async function fetchHubSpotCrm_({ accessToken, fetchImpl, sleepImpl, timeZone }) {
+async function fetchHubSpotCrm_({ accessToken, crmConn = /** @type {Record<string, any>} */ ({}), fetchImpl, sleepImpl, timeZone }) {
   const sleeper = typeof sleepImpl === "function" ? sleepImpl : defaultSleepMs;
   const headers = {
     Authorization: `Bearer ${accessToken}`,
@@ -482,6 +494,11 @@ async function fetchHubSpotCrm_({ accessToken, fetchImpl, sleepImpl, timeZone })
     }
   }
 
+  const pipelineFilter = String(crmConn?.hubspotPipelineId || "").trim();
+  const filterGroups = pipelineFilter
+    ? [{ filters: [{ propertyName: "pipeline", operator: "EQ", value: pipelineFilter }] }]
+    : [];
+
   const rawDeals = [];
   let after = 0;
   let hasMore = true;
@@ -498,7 +515,7 @@ async function fetchHubSpotCrm_({ accessToken, fetchImpl, sleepImpl, timeZone })
         method: "POST",
         headers,
         body: JSON.stringify({
-          filterGroups: [],
+          filterGroups,
           properties: allPropertyNames,
           limit: 100,
           after,
@@ -532,7 +549,12 @@ async function fetchHubSpotCrm_({ accessToken, fetchImpl, sleepImpl, timeZone })
     if (hasMore && hsPages < MAX_HUBSPOT_PAGES) await sleeper(200);
   }
 
-  const deals = rawDeals.map((deal) => {
+  const pipedrivePipelineFilter = String(crmConn?.pipedrivePipelineId || "").trim();
+  const filteredPipedriveDeals = pipedrivePipelineFilter
+    ? rawDeals.filter((deal) => String(deal?.pipeline_id ?? "") === pipedrivePipelineFilter)
+    : rawDeals;
+
+  const deals = filteredPipedriveDeals.map((deal) => {
     const props = deal.properties || {};
     const customFields = [];
     for (const key of Object.keys(props)) {
@@ -602,7 +624,7 @@ async function fetchHubSpotCrm_({ accessToken, fetchImpl, sleepImpl, timeZone })
 // CONNECTOR #2: PIPEDRIVE (`PipedriveConnector.gs:46-260`)
 // ============================================================================
 
-async function fetchPipedriveCrm_({ accessToken, fetchImpl, sleepImpl, timeZone }) {
+async function fetchPipedriveCrm_({ accessToken, crmConn = /** @type {Record<string, any>} */ ({}), fetchImpl, sleepImpl, timeZone }) {
   const sleeper = typeof sleepImpl === "function" ? sleepImpl : defaultSleepMs;
   const headers = { Authorization: `Bearer ${accessToken}` };
 
@@ -654,7 +676,12 @@ async function fetchPipedriveCrm_({ accessToken, fetchImpl, sleepImpl, timeZone 
     if (hasMore && pdPages < MAX_CRM_PAGES) await sleeper(200);
   }
 
-  const deals = rawDeals.map((deal) => {
+  const pipedrivePipelineFilter = String(crmConn?.pipedrivePipelineId || "").trim();
+  const filteredPipedriveDeals = pipedrivePipelineFilter
+    ? rawDeals.filter((deal) => String(deal?.pipeline_id ?? "") === pipedrivePipelineFilter)
+    : rawDeals;
+
+  const deals = filteredPipedriveDeals.map((deal) => {
     const customFields = [];
     for (const key of Object.keys(deal)) {
       if (fieldMap[key] && key.length > 20) {
@@ -772,9 +799,10 @@ async function makeMondayGraphQLRequest_({ accessToken, query, fetchImpl }) {
   return res.json?.data;
 }
 
-async function fetchMondayCrm_({ accessToken, keyInfoGrid, fetchImpl, sleepImpl }) {
+async function fetchMondayCrm_({ accessToken, keyInfoGrid, crmConn = /** @type {Record<string, any>} */ ({}), fetchImpl, sleepImpl }) {
   const sleeper = typeof sleepImpl === "function" ? sleepImpl : defaultSleepMs;
-  const boardId = assertValidMondayBoardId(readKeyInfoCellRaw(keyInfoGrid, "X24", ""));
+  const rawBoardId = String(crmConn?.mondayBoardId || readKeyInfoCellRaw(keyInfoGrid, "X24", "")).trim();
+  const boardId = assertValidMondayBoardId(rawBoardId);
 
   const colsData = await makeMondayGraphQLRequest_({
     accessToken,
@@ -915,11 +943,18 @@ function formatClickUpDateTime_(msVal, timeZone = "Europe/London") {
   return s.replace(",", "");
 }
 
-async function fetchClickUpCrm_({ accessToken, keyInfoGrid, fetchImpl, sleepImpl, timeZone }) {
+async function fetchClickUpCrm_({ accessToken, keyInfoGrid, crmConn = /** @type {Record<string, any>} */ ({}), fetchImpl, sleepImpl, timeZone }) {
   const sleeper = typeof sleepImpl === "function" ? sleepImpl : defaultSleepMs;
-  const viewId = String(readKeyInfoCellRaw(keyInfoGrid, "X17", "")).trim();
-  if (!viewId) {
-    throw new Error("CLICKUP_VIEW_ID is missing in KeyInfo sheet (Cell X17).");
+  const viewId = String(crmConn?.clickUpViewId || readKeyInfoCellRaw(keyInfoGrid, "X17", "")).trim();
+  const listId = String(crmConn?.clickUpListId || readKeyInfoCellRaw(keyInfoGrid, "X16", "")).trim();
+  if (!viewId && !listId) {
+    throw new Error("CLICKUP_LIST_ID or CLICKUP_VIEW_ID is missing in CRM configuration.");
+  }
+  if (viewId && !/^[A-Za-z0-9_-]{1,64}$/.test(viewId)) {
+    throw new Error("Invalid ClickUp view ID.");
+  }
+  if (!viewId && !/^[A-Za-z0-9_-]{1,64}$/.test(listId)) {
+    throw new Error("Invalid ClickUp list ID.");
   }
 
   const allTasks = [];
@@ -927,11 +962,13 @@ async function fetchClickUpCrm_({ accessToken, keyInfoGrid, fetchImpl, sleepImpl
   let hasMore = true;
   const MAX_CLICKUP_PAGES = 200;
   while (hasMore && page < MAX_CLICKUP_PAGES) {
-    const viewUrl = `https://api.clickup.com/api/v2/view/${encodeURIComponent(viewId)}/task?page=${page}&include_custom_fields=true`;
+    const clickUpUrl = viewId
+      ? `https://api.clickup.com/api/v2/view/${encodeURIComponent(viewId)}/task?page=${page}&include_custom_fields=true`
+      : `https://api.clickup.com/api/v2/list/${encodeURIComponent(listId)}/task?page=${page}&include_closed=true&subtasks=true&include_custom_fields=true`;
     const res = await fetchConnectorWithRetry_(
-      viewUrl,
+      clickUpUrl,
       { headers: { Authorization: accessToken } },
-      { label: "ClickUp View", fetchImpl, sleepImpl: sleeper }
+      { label: viewId ? "ClickUp View" : "ClickUp List", fetchImpl, sleepImpl: sleeper }
     );
     if (!res.ok) {
       throw new Error(`ClickUp API Error: ${res.json?.err || res.text} (Code: ${res.json?.ECODE || res.status})`);
@@ -939,8 +976,12 @@ async function fetchClickUpCrm_({ accessToken, keyInfoGrid, fetchImpl, sleepImpl
     const batch = res.json?.tasks || [];
     if (batch.length > 0) {
       allTasks.push(...batch);
-      page++;
-      await sleeper(100);
+      if (!viewId && res.json?.last_page === true) {
+        hasMore = false;
+      } else {
+        page++;
+        await sleeper(100);
+      }
     } else {
       hasMore = false;
     }
@@ -1029,7 +1070,7 @@ function parseCloseCustomFieldValue_(field, timeZone = "Europe/London") {
   }
 }
 
-async function fetchCloseCrm_({ accessToken, fetchImpl, sleepImpl, timeZone }) {
+async function fetchCloseCrm_({ accessToken, crmConn = /** @type {Record<string, any>} */ ({}), fetchImpl, sleepImpl, timeZone }) {
   const sleeper = typeof sleepImpl === "function" ? sleepImpl : defaultSleepMs;
   const headers = { Authorization: `Bearer ${accessToken}` };
 
@@ -1072,7 +1113,29 @@ async function fetchCloseCrm_({ accessToken, fetchImpl, sleepImpl, timeZone }) {
     if (hasMore) await sleeper(250);
   }
 
-  const opportunities = allOpps.map((opp) => {
+  const closePipelineFilter = String(crmConn?.closePipelineId || "").trim();
+  let filteredCloseOpps = allOpps;
+  if (closePipelineFilter) {
+    const allowedStatusIds = new Set();
+    const pipeRes = await fetchConnectorWithRetry_(
+      "https://api.close.com/api/v1/pipeline/",
+      { headers },
+      { label: "Close Pipelines", fetchImpl, sleepImpl: sleeper }
+    ).catch(() => ({ ok: false, json: null }));
+    if (pipeRes.ok && Array.isArray(pipeRes.json?.data)) {
+      const match = pipeRes.json.data.find((p) => String(p?.id || "") === closePipelineFilter);
+      for (const st of Array.isArray(match?.statuses) ? match.statuses : []) {
+        if (st?.id) allowedStatusIds.add(String(st.id));
+      }
+    }
+    filteredCloseOpps = allOpps.filter(
+      (opp) =>
+        String(opp?.pipeline_id || "") === closePipelineFilter ||
+        allowedStatusIds.has(String(opp?.status_id || ""))
+    );
+  }
+
+  const opportunities = filteredCloseOpps.map((opp) => {
     const cleanCustomFields = [];
     for (const key of Object.keys(opp)) {
       if (key.startsWith("custom.") && customFieldMap[key.substring(7)]) {
@@ -1154,7 +1217,7 @@ async function fetchCloseCrm_({ accessToken, fetchImpl, sleepImpl, timeZone }) {
 // CONNECTOR #6: CAPSULE (`CapsuleConnector.gs:59-235`)
 // ============================================================================
 
-async function fetchCapsuleCrm_({ accessToken, fetchImpl, sleepImpl, timeZone }) {
+async function fetchCapsuleCrm_({ accessToken, crmConn = /** @type {Record<string, any>} */ ({}), fetchImpl, sleepImpl, timeZone }) {
   const sleeper = typeof sleepImpl === "function" ? sleepImpl : defaultSleepMs;
   const headers = { Authorization: `Bearer ${accessToken}`, Accept: "application/json" };
 
@@ -1184,7 +1247,30 @@ async function fetchCapsuleCrm_({ accessToken, fetchImpl, sleepImpl, timeZone })
     if (hasMore) await sleeper(250);
   }
 
-  const opportunities = rawOpps.map((opp) => ({
+  const capsulePipelineFilter = String(crmConn?.capsulePipelineId || "").trim();
+  let filteredCapsuleOpps = rawOpps;
+  if (capsulePipelineFilter) {
+    const allowedMilestoneIds = new Set();
+    const msRes = await fetchConnectorWithRetry_(
+      "https://api.capsulecrm.com/api/v2/milestones",
+      { headers },
+      { label: "Capsule Milestones", fetchImpl, sleepImpl: sleeper }
+    ).catch(() => ({ ok: false, json: null }));
+    if (msRes.ok && Array.isArray(msRes.json?.milestones)) {
+      for (const m of msRes.json.milestones) {
+        if (String(m?.pipeline?.id ?? "") === capsulePipelineFilter && m?.id !== undefined) {
+          allowedMilestoneIds.add(String(m.id));
+        }
+      }
+    }
+    filteredCapsuleOpps = rawOpps.filter(
+      (opp) =>
+        String(opp?.milestone?.pipeline?.id ?? "") === capsulePipelineFilter ||
+        allowedMilestoneIds.has(String(opp?.milestone?.id ?? ""))
+    );
+  }
+
+  const opportunities = filteredCapsuleOpps.map((opp) => ({
     id: opp.id,
     name: opp.name,
     description: opp.description,
@@ -2167,6 +2253,7 @@ export async function pullNativeCrmDeals(ctx, options = {}) {
     existingGridOverride = null,
     bridgeGridOverride = null,
     scriptPropsOverride = null,
+    crmConnOverride = null,
     nowDate = new Date(),
   } = options;
 
@@ -2174,7 +2261,11 @@ export async function pullNativeCrmDeals(ctx, options = {}) {
   const keyInfoGrid = state.keyInfoGrid;
   const scriptProps = scriptPropsOverride ? { ...scriptPropsOverride } : { ...state.scriptProps };
 
-  const crmToolRaw = String(readKeyInfoCellRaw(keyInfoGrid, "Q8", "None")).trim();
+  const crmToolRaw = String(
+    (keyInfoOverride ? readKeyInfoCellRaw(keyInfoGrid, "Q8", "") : "") ||
+    state.tki?.crm_tool ||
+    readKeyInfoCellRaw(keyInfoGrid, "Q8", "None")
+  ).trim();
   const tool = normalizeCrmToolName_(crmToolRaw, keyInfoGrid);
   if (tool === "none") {
     return {
@@ -2187,9 +2278,11 @@ export async function pullNativeCrmDeals(ctx, options = {}) {
   }
 
   let accessToken = "";
+  let tokenMetadata = {};
   try {
     const tokRes = await resolveCrmAccessToken_(ctx, tool, tokenOverride);
     accessToken = tokRes.accessToken;
+    tokenMetadata = tokRes.metadata || {};
   } catch (err) {
     return {
       success: false,
@@ -2374,25 +2467,72 @@ export async function pullNativeCrmDeals(ctx, options = {}) {
     }
   }
 
+  const effectiveCrmConn = crmConnOverride || state.tki?.crm_connection_config || {};
   let connectorOut;
   switch (tool) {
     case "hubspot":
-      connectorOut = await fetchHubSpotCrm_({ accessToken, fetchImpl, sleepImpl, timeZone: state.timeZone });
+      connectorOut = await fetchHubSpotCrm_({ accessToken, crmConn: effectiveCrmConn, fetchImpl, sleepImpl, timeZone: state.timeZone });
       break;
     case "pipedrive":
-      connectorOut = await fetchPipedriveCrm_({ accessToken, fetchImpl, sleepImpl, timeZone: state.timeZone });
+      connectorOut = await fetchPipedriveCrm_({ accessToken, crmConn: effectiveCrmConn, fetchImpl, sleepImpl, timeZone: state.timeZone });
       break;
     case "monday":
-      connectorOut = await fetchMondayCrm_({ accessToken, keyInfoGrid, fetchImpl, sleepImpl });
+      connectorOut = await fetchMondayCrm_({ accessToken, keyInfoGrid, crmConn: effectiveCrmConn, fetchImpl, sleepImpl });
       break;
     case "clickup":
-      connectorOut = await fetchClickUpCrm_({ accessToken, keyInfoGrid, fetchImpl, sleepImpl, timeZone: state.timeZone });
+      connectorOut = await fetchClickUpCrm_({ accessToken, keyInfoGrid, crmConn: effectiveCrmConn, fetchImpl, sleepImpl, timeZone: state.timeZone });
       break;
     case "close":
-      connectorOut = await fetchCloseCrm_({ accessToken, fetchImpl, sleepImpl, timeZone: state.timeZone });
+      connectorOut = await fetchCloseCrm_({ accessToken, crmConn: effectiveCrmConn, fetchImpl, sleepImpl, timeZone: state.timeZone });
       break;
     case "capsule":
-      connectorOut = await fetchCapsuleCrm_({ accessToken, fetchImpl, sleepImpl, timeZone: state.timeZone });
+      connectorOut = await fetchCapsuleCrm_({ accessToken, crmConn: effectiveCrmConn, fetchImpl, sleepImpl, timeZone: state.timeZone });
+      break;
+    case "attio":
+      connectorOut = await fetchAttioCrm_({
+        accessToken,
+        crmConn: effectiveCrmConn,
+        fetchImpl,
+        sleepImpl,
+        timeZone: state.timeZone,
+      });
+      break;
+    case "zoho":
+      connectorOut = await fetchZohoCrm_({
+        accessToken,
+        tokenMetadata,
+        crmConn: effectiveCrmConn,
+        fetchImpl,
+        sleepImpl,
+        timeZone: state.timeZone,
+      });
+      break;
+    case "notion":
+      connectorOut = await fetchNotionCrm_({
+        accessToken,
+        crmConn: effectiveCrmConn,
+        fetchImpl,
+        sleepImpl,
+        timeZone: state.timeZone,
+      });
+      break;
+    case "airtable":
+      connectorOut = await fetchAirtableCrm_({
+        accessToken,
+        crmConn: effectiveCrmConn,
+        fetchImpl,
+        sleepImpl,
+        timeZone: state.timeZone,
+      });
+      break;
+    case "asana":
+      connectorOut = await fetchAsanaCrm_({
+        accessToken,
+        crmConn: effectiveCrmConn,
+        fetchImpl,
+        sleepImpl,
+        timeZone: state.timeZone,
+      });
       break;
     case "googlesheet":
       connectorOut = await fetchExternalGoogleSheetCrm_({

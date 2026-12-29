@@ -32,6 +32,21 @@ import { sanitizeSpreadsheetTerms } from "../utils/helpers.js";
 import { getIntegrationTokens, updateRefreshedTokens, getSharedXeroGrant, updateSharedXeroGrantTokens, refreshStoredIntegrationToken } from "./vaultService.js";
 import { refreshXeroTokens } from "./xeroService.js";
 import { refreshQBTokens, assertValidQBRealmId } from "./quickbooksService.js";
+import {
+  refreshFreeAgentTokens,
+  getFreeAgentCompanyInfo,
+  fetchFreeAgentCategories,
+  fetchFreeAgentPaginated_,
+} from "./freeagentService.js";
+import { fetchFreeAgentMonthPlLines_ } from "./freeagentAccountingPullService.js";
+import {
+  refreshSageTokens,
+  getSageBusinessInfo,
+  fetchSageLedgerAccounts,
+  fetchSagePaginated_,
+  SAGE_TOKEN_BUFFER_SECONDS,
+} from "./sageService.js";
+import { fetchSageMonthPlLines_ } from "./sageAccountingPullService.js";
 import { fetchQuickBooksWithRetry_, fetchXeroWithRetry_ } from "./nativeConnectorUtils.js";
 import { loadTenantConnectorConfig } from "./stage6SchemaStatus.js";
 import {
@@ -107,7 +122,7 @@ export function deriveVatQuarterCycle(endMonth) {
 export async function resolveAccountingToolAuth(clientName, masterSheetId) {
   const unwrappedId = masterSheetId ? unwrapSheetId(String(masterSheetId).trim()) : "";
   const cleanMasterId = unwrappedId ? (extractSheetIdFromUrl(unwrappedId) || unwrappedId) : "";
-  let candidateTools = ["xero", "quickbooks"];
+  let candidateTools = ["xero", "quickbooks", "freeagent", "sage"];
   try {
     const { resolveSupabaseSheetContext } = await import("./masterEngineService.js");
     const cInfo = await resolveSupabaseSheetContext({ clientName, spreadsheetId: cleanMasterId }).catch(() => null);
@@ -115,8 +130,10 @@ export async function resolveAccountingToolAuth(clientName, masterSheetId) {
       const { loadTenantKeyInfo } = await import("./tenantKeyInfoService.js");
       const tki = await loadTenantKeyInfo(cInfo.clientId, { includeConnectorState: false }).catch(() => null);
       const prefTool = String(tki?.accounting_tool || "").trim().toLowerCase();
-      if (prefTool.includes("quick")) candidateTools = ["quickbooks", "xero"];
-      else if (prefTool.includes("xero")) candidateTools = ["xero", "quickbooks"];
+      if (prefTool.includes("quick")) candidateTools = ["quickbooks", "xero", "freeagent", "sage"];
+      else if (prefTool.includes("freeagent")) candidateTools = ["freeagent", "xero", "quickbooks", "sage"];
+      else if (prefTool.includes("sage")) candidateTools = ["sage", "xero", "quickbooks", "freeagent"];
+      else if (prefTool.includes("xero")) candidateTools = ["xero", "quickbooks", "freeagent", "sage"];
     }
   } catch { }
 
@@ -128,35 +145,43 @@ export async function resolveAccountingToolAuth(clientName, masterSheetId) {
     });
 
     if (record && record.tokens?.accessToken) {
-      // Check expiration
+      // Check expiration (60s for Sage whose access tokens live 300s)
       const now = Date.now();
       const expiresAt = record.expiresAt || 0;
-      const isExpiringSoon = (expiresAt - now) < 300000;
+      const bufSec = tool === "sage" ? SAGE_TOKEN_BUFFER_SECONDS : 300;
+      const isExpiringSoon = (expiresAt - now) < bufSec * 1000;
       let accessToken = record.tokens.accessToken;
 
-      if ((tool === "xero" || tool === "quickbooks") && isExpiringSoon && record.tokens.refreshToken) {
+      if ((tool === "xero" || tool === "quickbooks" || tool === "freeagent" || tool === "sage") && isExpiringSoon && record.tokens.refreshToken) {
         try {
           const refreshed = await refreshStoredIntegrationToken({
             clientKey: record.clientKey,
             masterSheetId: record.masterSheetId,
             tool,
-            bufferSeconds: 300,
+            bufferSeconds: bufSec,
             refreshFn: (latest) =>
               tool === "xero"
                 ? refreshXeroTokens(latest.tokens.refreshToken)
-                : refreshQBTokens(latest.tokens.refreshToken),
+                : tool === "quickbooks"
+                  ? refreshQBTokens(latest.tokens.refreshToken)
+                  : tool === "sage"
+                    ? refreshSageTokens(latest.tokens.refreshToken)
+                    : refreshFreeAgentTokens(latest.tokens.refreshToken),
           });
           accessToken = refreshed.accessToken;
         } catch (err) {
-          console.warn(`⚠️ SuggestionService: Failed to refresh ${tool === "xero" ? "Xero" : "QuickBooks"} token:`, err.message);
+          const label = tool === "xero" ? "Xero" : tool === "quickbooks" ? "QuickBooks" : tool === "sage" ? "Sage" : "FreeAgent";
+          console.warn(`SuggestionService: Failed to refresh ${label} token:`, err.message);
         }
       }
 
       return {
-        tool: tool === "xero" ? "Xero" : "QuickBooks",
+        tool: tool === "xero" ? "Xero" : tool === "quickbooks" ? "QuickBooks" : tool === "sage" ? "Sage" : "FreeAgent",
         accessToken,
-        tenantId: record.tenantId || record.realmId,
-        realmId: record.realmId || record.tenantId,
+        tenantId: record.tenantId || record.realmId || "",
+        realmId: record.realmId || record.tenantId || "",
+        subdomain: record.metadata?.subdomain || record.tenantId || "",
+        businessId: record.metadata?.businessId || record.tenantId || "",
         rawRecord: record
       };
     }
@@ -595,6 +620,70 @@ export async function suggestAccountingSettings({ clientName, masterSheetId, isA
       inspectionNotes.push(`Could not query QuickBooks Preferences API: ${err.message}.`);
       vatSchemeNotice = "Could not inspect QuickBooks preferences. Defaulted VAT scheme to Accrual — please confirm Cash vs Accrual with the client.";
     }
+  } else if (auth && auth.tool === "FreeAgent") {
+    try {
+      const info = await getFreeAgentCompanyInfo(auth.accessToken);
+      if (info && !info.errorStatus) {
+        baseCurrency = String(info.currency || "GBP").toUpperCase() || "GBP";
+        // Derive financial year end month from annualAccountingPeriods, firstAccountingYearEnd, or companyStartDate
+        const periodEndStr =
+          (Array.isArray(info.annualAccountingPeriods) && info.annualAccountingPeriods.length > 0
+            ? String(info.annualAccountingPeriods[info.annualAccountingPeriods.length - 1]?.ends_on || "").trim()
+            : "") ||
+          String(info.firstAccountingYearEnd || "").trim();
+        const endDateObj = parseIsoDateLocal(periodEndStr);
+        if (endDateObj && !isNaN(endDateObj.getTime())) {
+          financialYearEndMonth = endDateObj.getMonth() + 1;
+          financialYearEndDay = endDateObj.getDate();
+        }
+        const basisRaw = String(info.initialVatBasis || "").trim().toUpperCase();
+        if (basisRaw.includes("CASH")) rawTaxBasis = "CASH";
+        else if (basisRaw.includes("INVOICE") || basisRaw.includes("ACCRUAL")) rawTaxBasis = "ACCRUAL";
+        if (info.initiallyOnFrs) {
+          rawTaxBasis = rawTaxBasis ? `${rawTaxBasis}_FLATRATE` : "FLATRATE";
+          flatRateWarning = `Flat rate scheme${info.vatFrsType ? ` (${info.vatFrsType})` : ""} detected in FreeAgent. Pulse does not support the Flat Rate VAT scheme. Please choose Cash or Accrual or consult the client.`;
+        }
+        inspectionNotes.push(`Connected to FreeAgent company: "${info.companyName || clientName}".`);
+        inspectionNotes.push(`Financial year end: ${financialYearEndDay} ${MONTH_NAMES_SHORT[financialYearEndMonth - 1] || financialYearEndMonth}.`);
+        if (info.salesTaxRegistrationStatus) {
+          inspectionNotes.push(`FreeAgent VAT registration status: ${info.salesTaxRegistrationStatus}.`);
+        }
+      } else {
+        inspectionNotes.push(`FreeAgent company API returned status ${info?.errorStatus || "error"}.`);
+      }
+    } catch (err) {
+      console.warn("Error fetching FreeAgent company info:", err.message);
+      inspectionNotes.push(`Could not query FreeAgent company API: ${err.message}.`);
+    }
+  } else if (auth && auth.tool === "Sage") {
+    try {
+      const info = await getSageBusinessInfo(auth.accessToken, { businessId: auth.businessId || auth.tenantId || "" });
+      if (info && !info.errorStatus && !info.authErrorStatus) {
+        baseCurrency = String(info.currency || "GBP").toUpperCase() || "GBP";
+        const endDateObj = parseIsoDateLocal(info.yearEndDate);
+        if (endDateObj && !isNaN(endDateObj.getTime())) {
+          financialYearEndMonth = endDateObj.getMonth() + 1;
+          financialYearEndDay = endDateObj.getDate();
+        }
+        const schemeRaw = `${info.taxSchemeId || ""} ${info.taxSchemeName || ""}`.toUpperCase();
+        if (schemeRaw.includes("CASH")) rawTaxBasis = "CASH";
+        else if (schemeRaw.includes("STANDARD") || schemeRaw.includes("ACCRUAL") || schemeRaw.includes("INVOICE")) rawTaxBasis = "ACCRUAL";
+        if (schemeRaw.includes("FLAT")) {
+          rawTaxBasis = rawTaxBasis ? `${rawTaxBasis}_FLATRATE` : "FLATRATE";
+          flatRateWarning = `Flat rate scheme (${info.taxSchemeName || info.taxSchemeId}) detected in Sage. Pulse does not support the Flat Rate VAT scheme. Please choose Cash or Accrual or consult the client.`;
+        }
+        inspectionNotes.push(`Connected to Sage business: "${info.companyName || clientName}".`);
+        inspectionNotes.push(`Financial year end: ${financialYearEndDay} ${MONTH_NAMES_SHORT[financialYearEndMonth - 1] || financialYearEndMonth}.`);
+        if (info.taxSchemeName) {
+          inspectionNotes.push(`Sage tax scheme: ${info.taxSchemeName}.`);
+        }
+      } else {
+        inspectionNotes.push(`Sage business API returned status ${info?.errorStatus || info?.authErrorStatus || "error"}.`);
+      }
+    } catch (err) {
+      console.warn("Error fetching Sage business info:", err.message);
+      inspectionNotes.push(`Could not query Sage business API: ${err.message}.`);
+    }
   } else {
     inspectionNotes.push("No accounting tool connected in Pulse Vault yet. Using standard defaults.");
   }
@@ -691,6 +780,62 @@ export async function suggestAccountingSettings({ clientName, masterSheetId, isA
       console.warn("⚠️ Error inspecting QuickBooks HMRC transactions:", txErr.message);
       transactionFetchError = "Could not inspect QuickBooks transactions.";
       payeResult.evidence = "Could not inspect QuickBooks transactions for PAYE. Defaulting to Monthly.";
+    }
+  } else if (auth && auth.tool === "FreeAgent") {
+    try {
+      const expls = await fetchFreeAgentPaginated_({
+        pathOrUrl: `/bank_transaction_explanations?from_date=${encodeURIComponent(startIso)}&to_date=${encodeURIComponent(endIso)}`,
+        accessToken: auth.accessToken,
+        collectionKey: "bank_transaction_explanations",
+        perPage: 100,
+        maxPages: 25,
+        label: "FreeAgent Suggestions HMRC",
+      });
+      const payeDates = [];
+      for (const ex of expls) {
+        const text = `${ex?.description || ""} ${ex?.reference || ""} ${ex?.type || ""}`;
+        const { isPaye, isVat } = classifyHmrcTransaction({ text, partyName: "" });
+        if (!isPaye && !isVat) continue;
+        const d = parseIsoDateLocal(ex?.dated_on);
+        if (d && !isNaN(d.getTime())) {
+          if (isPaye) payeDates.push(d);
+          if (isVat) vatDates.push(d);
+        }
+      }
+      payeResult = derivePayeCycleFromDates(payeDates);
+    } catch (txErr) {
+      console.warn("Error inspecting FreeAgent HMRC explanations:", txErr.message);
+      transactionFetchError = "Could not inspect FreeAgent bank transactions.";
+      payeResult.evidence = "Could not inspect FreeAgent bank transactions for PAYE. Defaulting to Monthly.";
+    }
+  } else if (auth && auth.tool === "Sage") {
+    try {
+      const ops = await fetchSagePaginated_({
+        pathOrUrl: `/other_payments?from_date=${encodeURIComponent(startIso)}&to_date=${encodeURIComponent(endIso)}&attributes=all`,
+        accessToken: auth.accessToken,
+        businessId: auth.businessId || auth.tenantId || "",
+        perPage: 100,
+        maxPages: 25,
+        label: "Sage Suggestions HMRC",
+      });
+      const payeDates = [];
+      for (const op of ops) {
+        const lineText = (Array.isArray(op?.payment_lines) ? op.payment_lines : []).map((l) => l?.details || "").join(" ");
+        const partyName = String(op?.contact?.displayed_as || "").trim();
+        const text = `${partyName} ${op?.reference || ""} ${op?.displayed_as || ""} ${lineText}`;
+        const { isPaye, isVat } = classifyHmrcTransaction({ text, partyName });
+        if (!isPaye && !isVat) continue;
+        const d = parseIsoDateLocal(op?.date);
+        if (d && !isNaN(d.getTime())) {
+          if (isPaye) payeDates.push(d);
+          if (isVat) vatDates.push(d);
+        }
+      }
+      payeResult = derivePayeCycleFromDates(payeDates);
+    } catch (txErr) {
+      console.warn("Error inspecting Sage HMRC transactions:", txErr.message);
+      transactionFetchError = "Could not inspect Sage bank transactions.";
+      payeResult.evidence = "Could not inspect Sage bank transactions for PAYE. Defaulting to Monthly.";
     }
   }
 
@@ -951,6 +1096,145 @@ async function fetchQuickBooksPlAndAccounts(auth) {
 }
 
 /**
+ * Fetches FreeAgent Chart of Accounts categories and recent monthly Trial Balance lines.
+ */
+async function fetchFreeAgentPlAndAccounts(auth) {
+  const catData = await fetchFreeAgentCategories(auth.accessToken, { subAccounts: true });
+  const accountTypeMap = new Map();
+  const activePlAccounts = [];
+  const plRows = [];
+  const seenRow = new Set();
+
+  for (const c of catData.all) {
+    let bucket = "";
+    if (c.group === "INCOME") bucket = "REVENUE";
+    else if (c.group === "COST_OF_SALES") bucket = "DIRECTCOSTS";
+    else if (c.group === "ADMIN_EXPENSES") bucket = "EXPENSE";
+    if (!bucket) continue;
+
+    const label = String(c.displayName || c.name || "").trim();
+    const rawName = String(c.name || "").trim();
+    if (!label) continue;
+    accountTypeMap.set(label.toLowerCase(), bucket);
+    if (rawName) accountTypeMap.set(rawName.toLowerCase(), bucket);
+    activePlAccounts.push({ name: label, accountType: bucket });
+  }
+
+  // Pull the latest 12 closed months of P&L lines from FreeAgent Trial Balance
+  const now = new Date();
+  const linePromises = [];
+  for (let i = 1; i <= 12; i++) {
+    const start = new Date(now.getFullYear(), now.getMonth() - i, 1);
+    const end = new Date(now.getFullYear(), now.getMonth() - i + 1, 0);
+    const fromStr = `${start.getFullYear()}-${String(start.getMonth() + 1).padStart(2, "0")}-01`;
+    const toStr = `${end.getFullYear()}-${String(end.getMonth() + 1).padStart(2, "0")}-${String(end.getDate()).padStart(2, "0")}`;
+    linePromises.push(
+      fetchFreeAgentMonthPlLines_({
+        accessToken: auth.accessToken,
+        fromStr,
+        toStr,
+        categoriesData: catData,
+      }).catch(() => null)
+    );
+  }
+  const monthResults = await Promise.all(linePromises);
+  for (const res of monthResults) {
+    if (!res || !Array.isArray(res.monthRowOrder)) continue;
+    let curSection = "";
+    for (const ln of res.monthRowOrder) {
+      const title = String(ln.title || "").trim();
+      if (!title) continue;
+      if (ln.type === "Section") {
+        curSection = title;
+        continue;
+      }
+      if (ln.type === "SummaryRow") continue;
+      const key = title.toLowerCase();
+      if (seenRow.has(key)) continue;
+      seenRow.add(key);
+      plRows.push({
+        name: title,
+        isStructural: false,
+        sectionHint: curSection,
+        accountType: accountTypeMap.get(key) || "",
+      });
+    }
+  }
+
+  return { plRows, activePlAccounts, accountTypeMap };
+}
+
+/**
+ * Fetches Sage v3.1 ledger accounts and latest 12 closed months of Trial Balance P&L lines.
+ */
+async function fetchSagePlAndAccounts(auth) {
+  const bizId = auth.businessId || auth.tenantId || "";
+  const ledgerData = await fetchSageLedgerAccounts(auth.accessToken, { businessId: bizId });
+  const accountTypeMap = new Map();
+  const activePlAccounts = [];
+  const plRows = [];
+  const seenRow = new Set();
+
+  for (const c of ledgerData.all) {
+    let bucket = "";
+    if (c.group === "INCOME") bucket = c.isOtherIncome ? "OTHERINCOME" : "REVENUE";
+    else if (c.group === "COST_OF_SALES") bucket = "DIRECTCOSTS";
+    else if (c.group === "ADMIN_EXPENSES") bucket = "EXPENSE";
+    if (!bucket) continue;
+
+    const label = String(c.displayName || c.name || "").trim();
+    const rawName = String(c.name || "").trim();
+    if (!label) continue;
+    accountTypeMap.set(label.toLowerCase(), bucket);
+    if (rawName) accountTypeMap.set(rawName.toLowerCase(), bucket);
+    activePlAccounts.push({ name: label, accountType: bucket });
+  }
+
+  const now = new Date();
+  const linePromises = [];
+  for (let i = 1; i <= 12; i++) {
+    const start = new Date(now.getFullYear(), now.getMonth() - i, 1);
+    const end = new Date(now.getFullYear(), now.getMonth() - i + 1, 0);
+    const fromStr = `${start.getFullYear()}-${String(start.getMonth() + 1).padStart(2, "0")}-01`;
+    const toStr = `${end.getFullYear()}-${String(end.getMonth() + 1).padStart(2, "0")}-${String(end.getDate()).padStart(2, "0")}`;
+    linePromises.push(
+      fetchSageMonthPlLines_({
+        accessToken: auth.accessToken,
+        businessId: bizId,
+        fromStr,
+        toStr,
+        ledgerAccountsData: ledgerData,
+      }).catch(() => null)
+    );
+  }
+  const monthResults = await Promise.all(linePromises);
+  for (const res of monthResults) {
+    if (!res || !Array.isArray(res.monthRowOrder)) continue;
+    let curSection = "";
+    for (const ln of res.monthRowOrder) {
+      const title = String(ln.title || "").trim();
+      if (!title) continue;
+      if (ln.type === "Section") {
+        curSection = title;
+        continue;
+      }
+      if (ln.type === "SummaryRow") continue;
+      const key = title.toLowerCase();
+      if (seenRow.has(key)) continue;
+      seenRow.add(key);
+      plRows.push({
+        name: title,
+        isStructural: false,
+        sectionHint: curSection,
+        accountType: accountTypeMap.get(key) || "",
+      });
+    }
+  }
+
+  return { plRows, activePlAccounts, accountTypeMap };
+}
+
+/**
  * Suggests classification of P&L categories into Pulse Master Sheet sections (KeyInfo!BA2:BA180).
  */
 export async function suggestCategoryMappings({ clientName, masterSheetId, isAdmin = true }) {
@@ -1089,6 +1373,42 @@ export async function suggestCategoryMappings({ clientName, masterSheetId, isAdm
       }
     } catch (err) {
       console.warn("⚠️ Could not fetch QuickBooks P&L & accounts:", err.message);
+    }
+  } else if (auth && auth.tool === "FreeAgent") {
+    try {
+      const { plRows, activePlAccounts, accountTypeMap } = await fetchFreeAgentPlAndAccounts(auth);
+      liveAccountTypeMap = accountTypeMap;
+      plRows.forEach(addCandidate);
+      rawPlCategories.forEach(name => addCandidate({ name, accountType: liveAccountTypeMap.get(name.toLowerCase()) || "" }));
+      activePlAccounts.forEach(acc => addCandidate({ name: acc.name, accountType: acc.accountType }));
+
+      if (plRows.length > 0 && activePlAccounts.length > 0) {
+        sourceOrigin = "FreeAgent P&L & Chart of Accounts";
+      } else if (plRows.length > 0) {
+        sourceOrigin = "FreeAgent P&L";
+      } else if (activePlAccounts.length > 0) {
+        sourceOrigin = "FreeAgent Chart of Accounts";
+      }
+    } catch (err) {
+      console.warn("Could not fetch FreeAgent P&L & accounts:", err.message);
+    }
+  } else if (auth && auth.tool === "Sage") {
+    try {
+      const { plRows, activePlAccounts, accountTypeMap } = await fetchSagePlAndAccounts(auth);
+      liveAccountTypeMap = accountTypeMap;
+      plRows.forEach(addCandidate);
+      rawPlCategories.forEach(name => addCandidate({ name, accountType: liveAccountTypeMap.get(name.toLowerCase()) || "" }));
+      activePlAccounts.forEach(acc => addCandidate({ name: acc.name, accountType: acc.accountType }));
+
+      if (plRows.length > 0 && activePlAccounts.length > 0) {
+        sourceOrigin = "Sage P&L & Chart of Accounts";
+      } else if (plRows.length > 0) {
+        sourceOrigin = "Sage P&L";
+      } else if (activePlAccounts.length > 0) {
+        sourceOrigin = "Sage Chart of Accounts";
+      }
+    } catch (err) {
+      console.warn("Could not fetch Sage P&L & accounts:", err.message);
     }
   }
 

@@ -108,6 +108,12 @@ test("API1-H1 + API2-H3: outbound token/secret fetches use redirect: manual with
     "services/clickupService.js",
     "services/closeService.js",
     "services/mondayService.js",
+    "services/attioService.js",
+    "services/zohoService.js",
+    "services/notionService.js",
+    "services/airtableService.js",
+    "services/asanaService.js",
+    "services/crmSourcePickerService.js",
   ];
   for (const rel of filesToCheck) {
     const src = readRel(rel);
@@ -150,12 +156,13 @@ test("API2-H1 + API2-H2: setup redaction clones before stripping and all 26 inte
     "pages/api/integrations/google-sheet/picker-token.js",
     "pages/api/integrations/google-sheet/link.js",
     "pages/api/integrations/excel/link.js",
-    ...["xero", "quickbooks", "hubspot", "pipedrive", "monday", "clickup", "close", "capsule", "google-sheet", "excel"].flatMap((p) => [
+    "pages/api/integrations/crm-sources.js",
+    ...["xero", "quickbooks", "freeagent", "sage", "hubspot", "pipedrive", "monday", "clickup", "close", "capsule", "attio", "zoho", "notion", "airtable", "asana", "google-sheet", "excel"].flatMap((p) => [
       `pages/api/integrations/${p}/connect.js`,
       `pages/api/integrations/${p}/disconnect.js`,
     ]),
   ];
-  assert.equal(integrationRoutes.length, 26);
+  assert.equal(integrationRoutes.length, 41);
   for (const rel of integrationRoutes) {
     const src = readRel(rel);
     assert.ok(!/!sessionUser\.isAdmin\s*&&[\s\S]{0,80}verifyUserAuthorizedForSheet/.test(src), `${rel} still bypasses verifyUserAuthorizedForSheet for admins`);

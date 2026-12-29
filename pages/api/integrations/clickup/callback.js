@@ -6,6 +6,7 @@
 
 import { exchangeClickUpCodeForTokens, getClickUpWorkspaceInfo } from "../../../../services/clickupService.js";
 import { saveIntegrationTokens } from "../../../../services/vaultService.js";
+import { prepareCrmOAuthCallbackMetadata } from "../../../../services/crmSourcePickerService.js";
 import { verifySignedOAuthState, safeCompareSecret, verifyCallbackSessionInitiator, getTrustedClientIp, checkRateLimit } from "../../../../services/authService.js";
 import { notifyStaffOnClientConnection } from "../../../../services/connectionNotifier.js";
 import { sanitizeRedirectUrl, resolveCanonicalOAuthHost, sanitizeSpreadsheetTerms } from "../../../../utils/helpers.js";
@@ -101,14 +102,13 @@ export default async function handler(req, res) {
     }
     const workspaceName = workspaceInfo.workspaceName || workspaceInfo.teamName || clientName;
 
-    // 3. Encrypt and store tokens in Central Vault
-    await saveIntegrationTokens({
+    // 3. Preserve existing metadata & determine whether to open post-OAuth source picker
+    const { metadata: mergedMetadata, openPicker } = await prepareCrmOAuthCallbackMetadata({
       clientKey,
-      clientName,
       masterSheetId,
       tool: "clickup",
-      tokens,
-      metadata: {
+      initiatorEmail: initiatorCheck?.user?.email || statePayload?.initiatorEmail || "",
+      newMetadata: {
         teamId: workspaceInfo?.teamId || "",
         teamName: workspaceName,
         userName: workspaceInfo?.userName || "",
@@ -116,17 +116,28 @@ export default async function handler(req, res) {
       }
     });
 
-    // Notify all Admins and assigned Client Manager
-    notifyStaffOnClientConnection({
+    await saveIntegrationTokens({
+      clientKey,
       clientName,
+      masterSheetId,
       tool: "clickup",
-      tenantName: workspaceName || "",
-      masterSheetId
-    }).catch(err => console.error("Notification email error:", err.message));
+      tokens,
+      metadata: mergedMetadata
+    });
+
+    if (!openPicker) {
+      notifyStaffOnClientConnection({
+        clientName,
+        tool: "clickup",
+        tenantName: workspaceName || "",
+        masterSheetId
+      }).catch(err => console.error("Notification email error:", err.message));
+    }
 
     const separator = returnUrl.includes("?") ? "&" : "?";
     const clientParam = clientName && !returnUrl.includes("client=") ? `&client=${encodeURIComponent(clientName)}` : "";
-    return res.redirect(`${returnUrl}${separator}integration=clickup&status=success&workspace=${encodeURIComponent(workspaceName)}${clientParam}`);
+    const statusParams = openPicker ? "status=oauth_authorized&modal=picker" : "status=success";
+    return res.redirect(`${returnUrl}${separator}integration=clickup&${statusParams}&workspace=${encodeURIComponent(workspaceName)}${clientParam}`);
 
   } catch (err) {
     console.error("ClickUp OAuth callback processing error:", err);

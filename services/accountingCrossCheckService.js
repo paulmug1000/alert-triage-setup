@@ -20,6 +20,9 @@
  */
 
 import { getSupabaseAdmin, fetchAllPagedRows } from "./supabaseClient.js";
+import { extractFreeAgentIdFromUrl, fetchFreeAgentCategories, fetchFreeAgentPaginated_ } from "./freeagentService.js";
+import { fetchSageLedgerAccounts, fetchSagePaginated_ } from "./sageService.js";
+import { toCanonicalForeignPerHomeRateFromSage } from "../utils/accountingProviderRegistry.js";
 import { checkPhase12Stage2SchemaStatus, extractCreditNoteMetaFromInvoiceRow, readEntityMetaField } from "./phase12SchemaStatus.js";
 import { loadTenantKeyInfo, computeFyCalendar } from "./tenantKeyInfoService.js";
 import { loadTenantConnectorConfig } from "./stage6SchemaStatus.js";
@@ -3235,7 +3238,7 @@ export async function evaluateClientAccountingCrossCheck(
     allClosed: buildPeriodSummary(monthsOut),
   };
 
-  const hasSupportedTool = /^(xero|quickbooks|qb|qbo)$/i.test(accountingTool);
+  const hasSupportedTool = /^(xero|quickbooks|qb|qbo|freeagent|sage)$/i.test(accountingTool);
 
   let overallStatus = "aligned";
   if (!hasSupportedTool) overallStatus = "no_accounting_tool";
@@ -3771,6 +3774,8 @@ export async function inspectAccountingNonInvoiceRevenueEntries(
   const accountingTool = String(safeTki?.accounting_tool || "None").trim();
   const isQbTool = /^(quickbooks|qb|qbo)$/i.test(accountingTool);
   const isXeroTool = /^xero$/i.test(accountingTool);
+  const isFreeAgentTool = /^freeagent$/i.test(accountingTool);
+  const isSageTool = /^sage$/i.test(accountingTool);
 
   const syncedCnExtIds = new Set();
   const syncedCnMonthRefs = new Set();
@@ -3790,11 +3795,11 @@ export async function inspectAccountingNonInvoiceRevenueEntries(
     }
   }
 
-  if (!isQbTool && !isXeroTool) {
-    throw new Error("Client does not have a Xero or QuickBooks connection configured.");
+  if (!isQbTool && !isXeroTool && !isFreeAgentTool && !isSageTool) {
+    throw new Error("Client does not have a Xero, QuickBooks, or FreeAgent connection configured.");
   }
 
-  const toolKey = isQbTool ? "quickbooks" : "xero";
+  const toolKey = isQbTool ? "quickbooks" : isFreeAgentTool ? "freeagent" : isSageTool ? "sage" : "xero";
   const accMap =
     safeTki?.accounting_category_mappings && typeof safeTki.accounting_category_mappings === "object"
       ? safeTki.accounting_category_mappings
@@ -4106,6 +4111,176 @@ export async function inspectAccountingNonInvoiceRevenueEntries(
       }
     } else {
       warnings.push(`QBO JournalEntry query returned HTTP ${jeResp.status}`);
+    }
+  } else if (isFreeAgentTool) {
+    const [catData, creditNotes, journalSets] = await Promise.all([
+      fetchFreeAgentCategories(accessToken, { fetchImpl: isRealFetch ? null : doFetch }).catch(() => null),
+      fetchFreeAgentPaginated_({
+        pathOrUrl: `/credit_notes?from_date=${encodeURIComponent(firstDay)}&to_date=${encodeURIComponent(lastDay)}`,
+        accessToken,
+        collectionKey: "credit_notes",
+        label: "FreeAgent CrossCheck CreditNotes",
+        fetchImpl: isRealFetch ? null : doFetch,
+      }).catch((err) => {
+        warnings.push(`FreeAgent credit notes query failed: ${err?.message || err}`);
+        return [];
+      }),
+      fetchFreeAgentPaginated_({
+        pathOrUrl: `/journal_sets?from_date=${encodeURIComponent(firstDay)}&to_date=${encodeURIComponent(lastDay)}`,
+        accessToken,
+        collectionKey: "journal_sets",
+        label: "FreeAgent CrossCheck Journals",
+        fetchImpl: isRealFetch ? null : doFetch,
+      }).catch((err) => {
+        warnings.push(`FreeAgent journal sets query failed: ${err?.message || err}`);
+        return [];
+      }),
+    ]);
+
+    for (const c of catData?.all || []) {
+      const code = String(c.displayCode || c.code || "").trim();
+      const name = String(c.name || "").trim();
+      if (code && name && !PROTOTYPE_KEYS.has(code)) {
+        revCodeMap[code] = name;
+        if (c.group === "INCOME" && !matchesCategorySet_(name, nonOpIncSet) && !matchesCategorySet_(name, ignoreSet)) {
+          revIdSet.add(code);
+        }
+      }
+    }
+
+    for (const cn of creditNotes || []) {
+      const cnId = extractFreeAgentIdFromUrl(cn?.url);
+      const cnExtId = cnId ? `FA-CN-${cnId}` : "";
+      const cnRefUpper = String(cn?.reference || "").trim().toUpperCase();
+      const cnStripped = cnRefUpper.replace(/^CN[-_:\s]*/i, "");
+      if (
+        (cnExtId && syncedCnExtIds.has(cnExtId)) ||
+        (cnRefUpper && syncedCnMonthRefs.has(cnRefUpper)) ||
+        (cnStripped && syncedCnMonthRefs.has(cnStripped))
+      ) {
+        continue;
+      }
+      const faRate = parseFloat(String(cn?.exchange_rate ?? 1));
+      const mult = Number.isFinite(faRate) && faRate > 0 ? faRate : 1;
+      const netExTax = round2_(-Math.abs((Number(cn?.net_value) || 0) * mult));
+      if (Math.abs(netExTax) < 0.005) continue;
+      entries.push({
+        date: String(cn?.dated_on || firstDay).slice(0, 10),
+        type: "Credit note",
+        reference: String(cn?.reference || `CN-${cnId}`).trim() || "Credit note",
+        contactOrNarration: String(cn?.contact_name || "Customer credit note").trim(),
+        accountName: "Income",
+        description: String(cn?.comments || "").trim().slice(0, 140),
+        amount: netExTax,
+      });
+    }
+
+    for (const js of journalSets || []) {
+      const jnlId = extractFreeAgentIdFromUrl(js?.url);
+      const txnDate = String(js?.dated_on || firstDay).slice(0, 10);
+      for (const je of js?.journal_entries || []) {
+        const catEntry = je?.category ? catData?.byUrl?.get(String(je.category).trim()) : null;
+        if (!catEntry || catEntry.group !== "INCOME") continue;
+        if (!revIdSet.has(catEntry.displayCode) && !matchesCategorySet_(catEntry.name, revSet)) continue;
+        // FreeAgent journal_entries debit_value: negative = credit (income +), positive = debit (income -)
+        const debitVal = Number(je?.debit_value) || 0;
+        const plEffect = round2_(-debitVal);
+        if (Math.abs(plEffect) < 0.005) continue;
+        entries.push({
+          date: txnDate,
+          type: "Manual journal",
+          reference: `JNL-${jnlId}`,
+          contactOrNarration: String(js?.description || "Journal set").trim(),
+          accountName: catEntry.displayName || catEntry.name,
+          description: String(je?.description || js?.description || "").trim().slice(0, 140),
+          amount: plEffect,
+        });
+      }
+    }
+  } else if (isSageTool) {
+    const bizId = String(safeTki?.key_info_extra?.sageBusinessId || tokenRes?.body?.tenantId || "").trim();
+    const [ledgerData, creditNotes, journalList] = await Promise.all([
+      fetchSageLedgerAccounts(accessToken, { businessId: bizId, fetchImpl: isRealFetch ? null : doFetch }).catch(() => null),
+      fetchSagePaginated_({
+        pathOrUrl: `/sales_credit_notes?from_date=${encodeURIComponent(firstDay)}&to_date=${encodeURIComponent(lastDay)}&attributes=all`,
+        accessToken,
+        businessId: bizId,
+        label: "Sage CrossCheck CreditNotes",
+        fetchImpl: isRealFetch ? null : doFetch,
+      }).catch((err) => {
+        warnings.push(`Sage credit notes query failed: ${err?.message || err}`);
+        return [];
+      }),
+      fetchSagePaginated_({
+        pathOrUrl: `/journals?from_date=${encodeURIComponent(firstDay)}&to_date=${encodeURIComponent(lastDay)}&attributes=all`,
+        accessToken,
+        businessId: bizId,
+        label: "Sage CrossCheck Journals",
+        fetchImpl: isRealFetch ? null : doFetch,
+      }).catch((err) => {
+        warnings.push(`Sage journals query failed: ${err?.message || err}`);
+        return [];
+      }),
+    ]);
+
+    for (const c of ledgerData?.all || []) {
+      const code = String(c.displayCode || c.code || "").trim();
+      const name = String(c.name || "").trim();
+      if (code && name && !PROTOTYPE_KEYS.has(code)) {
+        revCodeMap[code] = name;
+        if (c.group === "INCOME" && !matchesCategorySet_(name, nonOpIncSet) && !matchesCategorySet_(name, ignoreSet)) {
+          revIdSet.add(code);
+        }
+      }
+    }
+
+    for (const cn of creditNotes || []) {
+      const cnId = String(cn?.id || "").trim();
+      const cnExtId = cnId ? `SAGE-CN-${cnId}` : "";
+      const cnRefUpper = String(cn?.credit_note_number || cn?.displayed_as || "").trim().toUpperCase();
+      const cnStripped = cnRefUpper.replace(/^CN[-_:\s]*/i, "");
+      if (
+        (cnExtId && syncedCnExtIds.has(cnExtId)) ||
+        (cnRefUpper && syncedCnMonthRefs.has(cnRefUpper)) ||
+        (cnStripped && syncedCnMonthRefs.has(cnStripped))
+      ) {
+        continue;
+      }
+      const canonicalRate = toCanonicalForeignPerHomeRateFromSage(cn?.exchange_rate, cn?.inverse_exchange_rate);
+      const netExTax = round2_(-Math.abs(Number(cn?.base_currency_net_amount ?? ((Number(cn?.net_amount) || 0) / canonicalRate)) || 0));
+      if (Math.abs(netExTax) < 0.005) continue;
+      entries.push({
+        date: String(cn?.date || firstDay).slice(0, 10),
+        type: "Credit note",
+        reference: String(cn?.credit_note_number || `CN-${cnId}`).trim(),
+        contactOrNarration: String(cn?.contact_name || cn?.contact?.displayed_as || "Customer credit note").trim(),
+        accountName: "Income",
+        description: String(cn?.reference || "").trim().slice(0, 140),
+        amount: netExTax,
+      });
+    }
+
+    for (const jnl of journalList || []) {
+      const jnlId = String(jnl?.id || "").trim();
+      const txnDate = String(jnl?.date || firstDay).slice(0, 10);
+      for (const jl of jnl?.journal_lines || []) {
+        const laId = String(jl?.ledger_account?.id || jl?.ledger_account_id || "").trim();
+        const laEntry = laId ? ledgerData?.byId?.get(laId) : null;
+        if (!laEntry || laEntry.group !== "INCOME") continue;
+        if (!revIdSet.has(laEntry.displayCode) && !matchesCategorySet_(laEntry.name, revSet)) continue;
+        // Credit increases income (+), debit reduces income (-)
+        const plEffect = round2_((Number(jl?.credit) || 0) - (Number(jl?.debit) || 0));
+        if (Math.abs(plEffect) < 0.005) continue;
+        entries.push({
+          date: txnDate,
+          type: "Manual journal",
+          reference: String(jnl?.reference || `JNL-${jnlId}`).trim(),
+          contactOrNarration: String(jnl?.description || "Journal").trim(),
+          accountName: laEntry.displayName || laEntry.name,
+          description: String(jl?.details || jnl?.description || "").trim().slice(0, 140),
+          amount: plEffect,
+        });
+      }
     }
   }
 

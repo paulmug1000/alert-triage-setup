@@ -20,6 +20,9 @@ import { getSupabaseAdmin } from "./supabaseClient.js";
 import { resolveBrokerTokenInProcess } from "./brokerTokenService.js";
 import { assertValidQBRealmId } from "./quickbooksService.js";
 import { fetchQuickBooksWithRetry_, fetchXeroWithRetry_ } from "./nativeConnectorUtils.js";
+import { fetchFreeAgentBankAccounts, fetchFreeAgentWithRetry_, getFreeAgentCompanyInfo } from "./freeagentService.js";
+import { fetchSageBankAccounts, fetchSageLedgerAccounts, fetchSageWithRetry_, getSageBusinessInfo } from "./sageService.js";
+import { toCanonicalForeignPerHomeRateFromSage } from "../utils/accountingProviderRegistry.js";
 import { loadTenantKeyInfo, persistMasterAccountingOrgIdDirect } from "./tenantKeyInfoService.js";
 
 if (typeof window !== "undefined") {
@@ -129,6 +132,8 @@ function normalizeAccountingToolName_(rawTool) {
   if (s === "quickbooks" || s === "qb" || s.includes("quickbook") || s === "qbo") {
     return "quickbooks";
   }
+  if (s.includes("freeagent")) return "freeagent";
+  if (s.includes("sage")) return "sage";
   if (s === "xero") return "xero";
   return s || "";
 }
@@ -754,6 +759,364 @@ export function parseQuickBooksBalanceSheetChunk({
   });
 }
 
+/**
+ * Parses FreeAgent monthly Balance Sheet snapshots (`openBsJson` + `monthlyBsJsons` per `monthYms`).
+ * FreeAgent API v2 returns `total_debit_value` (debit = +, credit = -) across
+ * `current_assets.accounts[]`, `current_liabilities.accounts[]`, and `owners_equity.accounts[]`.
+ */
+export function parseFreeAgentBalanceSheetChunk({
+  bankAccountsList = [],
+  openBsJson = null,
+  monthlyBsJsons = [],
+  monthYms = [],
+  tki = {},
+  accountingFyStartMonth = null,
+} = {}) {
+  const n = monthYms.length;
+  if (n === 0) return [];
+
+  const isIncludedBank = parseAccountConfigMatcher_(tki);
+  const fyStartMo = accountingFyStartMonth || extractMonth1StartFromTki_(tki);
+
+  const bankByCode = new Map();
+  const bankByName = new Map();
+  for (const b of bankAccountsList || []) {
+    const code = String(b?.code || "").trim();
+    const nm = normalizeNameKey_(b?.name || "");
+    if (code) bankByCode.set(code, b);
+    if (nm) bankByName.set(nm, b);
+  }
+
+  const flattenBsRows = (bsJson) => {
+    const bs = bsJson?.balance_sheet || bsJson || {};
+    return [
+      ...(Array.isArray(bs.current_assets?.accounts) ? bs.current_assets.accounts : []).map((r) => ({ ...r, _sec: "ASSET" })),
+      ...(Array.isArray(bs.current_liabilities?.accounts) ? bs.current_liabilities.accounts : []).map((r) => ({ ...r, _sec: "LIAB" })),
+      ...(Array.isArray(bs.owners_equity?.accounts) ? bs.owners_equity.accounts : []).map((r) => ({ ...r, _sec: "EQUITY" })),
+    ];
+  };
+
+  const openRows = flattenBsRows(openBsJson);
+  const openByKey = new Map();
+  for (const r of openRows) {
+    const code = String(r?.nominal_code || "").trim();
+    const nm = String(r?.name || "").trim();
+    if (!code && !nm) continue;
+    const key = code || normalizeNameKey_(nm);
+    openByKey.set(key, parseReportNumber_(r?.total_debit_value));
+  }
+
+  const monthRowsList = monthYms.map((_, idx) => flattenBsRows(monthlyBsJsons[idx]));
+
+  // Track all equity dividend / DLA accounts appearing in any month or opening
+  const eqMetaMap = new Map();
+  for (const list of [openRows, ...monthRowsList]) {
+    for (const r of list) {
+      const code = String(r?.nominal_code || "").trim();
+      const title = String(r?.name || "").trim();
+      if (!title || SKIP_EQUITY_RE.test(title)) continue;
+      const isDividend = /^908(?:-|$)/.test(code) || (r._sec === "EQUITY" && DIVIDEND_NAME_RE.test(title));
+      const isDla = !isDividend && (/^907(?:-|$)/.test(code) || DLA_NAME_RE.test(title));
+      if (!isDividend && !isDla) continue;
+      const key = code || normalizeNameKey_(title);
+      if (!eqMetaMap.has(key)) {
+        eqMetaMap.set(key, {
+          accountId: key,
+          name: title,
+          kind: isDividend ? "dividend" : "dla",
+          balances: new Array(n).fill(0),
+        });
+      }
+    }
+  }
+
+  const readMonthVal = (list, key, name) => {
+    const targetNm = normalizeNameKey_(name);
+    for (const r of list) {
+      const rc = String(r?.nominal_code || "").trim();
+      if ((rc && rc === key) || normalizeNameKey_(r?.name || "") === targetNm) {
+        return round2_(parseReportNumber_(r?.total_debit_value));
+      }
+    }
+    return 0;
+  };
+
+  const equityItems = [...eqMetaMap.values()].map((meta) => {
+    const openVal = openByKey.get(meta.accountId) ?? 0;
+    const vals = monthRowsList.map((list) => readMonthVal(list, meta.accountId, meta.name));
+    // FreeAgent total_debit_value is positive for debit (dividends paid / overdrawn DLA)
+    const movements = computeEquityOrDlaMonthlyMovements({
+      openingBalance: openVal,
+      monthlyClosings: vals,
+      monthYms,
+      kind: meta.kind,
+      accountPolarity: 1,
+      accountingFyStartMonth: fyStartMo,
+    });
+    return { ...meta, balances: vals, movements };
+  });
+
+  return monthYms.map((ym, idx) => {
+    const rows = monthRowsList[idx] || [];
+    const bankAccounts = [];
+    let bankTotal = 0;
+    let arTotal = null;
+    let apTotal = null;
+    let vatLiability = null;
+    let corpTaxLiability = null;
+
+    for (const r of rows) {
+      const code = String(r?.nominal_code || "").trim();
+      const title = String(r?.name || "").trim();
+      const debitVal = round2_(parseReportNumber_(r?.total_debit_value));
+
+      if (/^750(?:-|$)/.test(code)) {
+        const meta = (code && bankByCode.get(code)) || bankByName.get(normalizeNameKey_(title)) || null;
+        const accountId = String(meta?.id || code || normalizeNameKey_(title));
+        const name = String(meta?.name || title);
+        const included = isIncludedBank(accountId, name);
+        bankAccounts.push({ accountId, name, balance: debitVal, included });
+        if (included) bankTotal = round2_(bankTotal + debitVal);
+        continue;
+      }
+
+      if (/^(671|681)(?:-|$)/.test(code) || /^(accounts\s*receivable|trade\s*debtors|debtors)$/i.test(title)) {
+        arTotal = round2_((arTotal ?? 0) + debitVal);
+        continue;
+      }
+
+      if (/^(731|781)(?:-|$)/.test(code) || (r._sec === "LIAB" && /^(accounts\s*payable|trade\s*creditors|creditors)$/i.test(title))) {
+        // Negate credit-normal total_debit_value so £650 owed = +650
+        apTotal = round2_((apTotal ?? 0) + (-debitVal));
+        continue;
+      }
+
+      if ((/^(817|818|819)(?:-|$)/.test(code) || VAT_RE.test(title)) && !DEFERRED_RE.test(title)) {
+        vatLiability = round2_((vatLiability ?? 0) + (-debitVal));
+        continue;
+      }
+
+      if ((/^820(?:-|$)/.test(code) || CORP_TAX_RE.test(title)) && !DEFERRED_RE.test(title)) {
+        corpTaxLiability = round2_((corpTaxLiability ?? 0) + (-debitVal));
+      }
+    }
+
+    const eqForMonth = equityItems.map((eq) => ({
+      accountId: eq.accountId,
+      name: eq.name,
+      kind: eq.kind,
+      balance: round2_(eq.balances[idx]),
+      movement: round2_(eq.movements[idx]),
+    }));
+
+    const divItems = eqForMonth.filter((e) => e.kind === "dividend");
+    const dlaItems = eqForMonth.filter((e) => e.kind === "dla");
+
+    return {
+      period_ym: ym,
+      as_of_date: lastDayOfYm_(ym),
+      accounting_tool: "FreeAgent",
+      basis: "Accrual",
+      bank_total: round2_(bankTotal),
+      bank_accounts_json: bankAccounts,
+      ar_total: arTotal,
+      ap_total: apTotal,
+      vat_liability: vatLiability,
+      corp_tax_liability: corpTaxLiability,
+      dividends_equity_balance: divItems.length > 0 ? round2_(divItems.reduce((s, d) => s + d.balance, 0)) : null,
+      dividends_period_movement: divItems.length > 0 ? round2_(divItems.reduce((s, d) => s + d.movement, 0)) : 0,
+      dla_balance: dlaItems.length > 0 ? round2_(dlaItems.reduce((s, d) => s + d.balance, 0)) : null,
+      dla_period_movement: dlaItems.length > 0 ? round2_(dlaItems.reduce((s, d) => s + d.movement, 0)) : 0,
+      equity_accounts_json: eqForMonth,
+      raw_summary_json: {
+        bankCount: bankAccounts.length,
+        includedBankCount: bankAccounts.filter((b) => b.included).length,
+      },
+    };
+  });
+}
+
+/**
+ * Parses Sage v3.1 cumulative Trial Balance snapshots into Pulse balance-sheet anchors.
+ * `netDebit = closing.debit - closing.credit`:
+ *   - Banks & Trade Debtors: `+netDebit`
+ *   - Trade Creditors, VAT & Corp Tax: `-netDebit` (positive liability = owed)
+ *   - Dividends & DLA: `accountPolarity: 1` (debit = outflow)
+ */
+export function parseSageBalanceSheetChunk({
+  ledgerAccountsData = null,
+  bankAccountsList = [],
+  openTbJson = null,
+  monthlyTbJsons = [],
+  monthYms = [],
+  tki = {},
+  accountingFyStartMonth = null,
+} = {}) {
+  const n = monthYms.length;
+  if (n === 0) return [];
+
+  const isIncludedBank = parseAccountConfigMatcher_(tki);
+  const fyStartMo = accountingFyStartMonth || extractMonth1StartFromTki_(tki);
+
+  const byId = ledgerAccountsData?.byId instanceof Map ? ledgerAccountsData.byId : new Map();
+  const byCode = ledgerAccountsData?.byCode instanceof Map ? ledgerAccountsData.byCode : new Map();
+  const bankByLedgerId = new Map();
+  const bankByCode = new Map();
+  const bankByName = new Map();
+  for (const b of bankAccountsList || []) {
+    if (b?.ledgerAccountId) bankByLedgerId.set(String(b.ledgerAccountId).trim(), b);
+    if (b?.code) bankByCode.set(String(b.code).trim(), b);
+    const nm = normalizeNameKey_(b?.name || "");
+    if (nm) bankByName.set(nm, b);
+  }
+
+  const extractRows = (tbJson) => {
+    const items = Array.isArray(tbJson?.$items)
+      ? tbJson.$items
+      : Array.isArray(tbJson?.items)
+        ? tbJson.items
+        : [];
+    return items.map((ln) => {
+      const id = String(ln?.id || ln?.ledger_account?.id || "").trim();
+      const code = String(ln?.nominal_code ?? "").trim();
+      const laEntry = (id && byId.get(id)) || (code && byCode.get(code)) || null;
+      const title = String(ln?.name || laEntry?.name || code || id).trim();
+      const closeD = parseReportNumber_(ln?.closing_balance?.debit ?? ln?.debit);
+      const closeC = parseReportNumber_(ln?.closing_balance?.credit ?? ln?.credit);
+      return {
+        id: id || code || normalizeNameKey_(title),
+        code,
+        title,
+        laEntry,
+        netDebit: round2_(closeD - closeC),
+      };
+    });
+  };
+
+  const openRows = extractRows(openTbJson);
+  const openByKey = new Map();
+  for (const r of openRows) {
+    openByKey.set(r.id, r.netDebit);
+    if (r.code) openByKey.set(r.code, r.netDebit);
+  }
+
+  const monthRowsList = monthYms.map((_, idx) => extractRows(monthlyTbJsons[idx]));
+
+  const eqMetaMap = new Map();
+  for (const list of [openRows, ...monthRowsList]) {
+    for (const r of list) {
+      if (!r.title || SKIP_EQUITY_RE.test(r.title)) continue;
+      const isEquity = r.laEntry?.group === "EQUITY";
+      const isDividend = isEquity && DIVIDEND_NAME_RE.test(r.title);
+      const isDla = !isDividend && DLA_NAME_RE.test(r.title);
+      if (!isDividend && !isDla) continue;
+      const key = r.id;
+      if (!eqMetaMap.has(key)) {
+        eqMetaMap.set(key, {
+          accountId: key,
+          name: r.title,
+          kind: isDividend ? "dividend" : "dla",
+          balances: new Array(n).fill(0),
+        });
+      }
+    }
+  }
+
+  const equityItems = [...eqMetaMap.values()].map((meta) => {
+    const openVal = openByKey.get(meta.accountId) ?? 0;
+    const vals = monthRowsList.map((list) => {
+      const found = list.find((r) => r.id === meta.accountId || normalizeNameKey_(r.title) === normalizeNameKey_(meta.name));
+      return found ? found.netDebit : 0;
+    });
+    const movements = computeEquityOrDlaMonthlyMovements({
+      openingBalance: openVal,
+      monthlyClosings: vals,
+      monthYms,
+      kind: meta.kind,
+      accountPolarity: 1,
+      accountingFyStartMonth: fyStartMo,
+    });
+    return { ...meta, balances: vals, movements };
+  });
+
+  return monthYms.map((ym, idx) => {
+    const rows = monthRowsList[idx] || [];
+    const bankAccounts = [];
+    let bankTotal = 0;
+    let arTotal = null;
+    let apTotal = null;
+    let vatLiability = null;
+    let corpTaxLiability = null;
+
+    for (const r of rows) {
+      const grp = r.laEntry?.group || "";
+      const typeId = String(r.laEntry?.typeId || "").toUpperCase();
+      const isBank =
+        grp === "BANK" ||
+        typeId === "BANK" ||
+        bankByLedgerId.has(r.id) ||
+        (r.code && bankByCode.has(r.code));
+      if (isBank) {
+        const meta = bankByLedgerId.get(r.id) || (r.code && bankByCode.get(r.code)) || bankByName.get(normalizeNameKey_(r.title)) || null;
+        const accountId = String(meta?.id || r.id);
+        const name = String(meta?.name || r.title);
+        const included = isIncludedBank(accountId, name);
+        bankAccounts.push({ accountId, name, balance: r.netDebit, included });
+        if (included) bankTotal = round2_(bankTotal + r.netDebit);
+        continue;
+      }
+
+      if (typeId === "TRADE_DEBTORS" || /^1100$/.test(r.code) || /^(accounts\s*receivable|trade\s*debtors|debtors)$/i.test(r.title)) {
+        arTotal = round2_((arTotal ?? 0) + r.netDebit);
+        continue;
+      }
+      if (typeId === "TRADE_CREDITORS" || /^2100$/.test(r.code) || /^(accounts\s*payable|trade\s*creditors|creditors)$/i.test(r.title)) {
+        apTotal = round2_((apTotal ?? 0) + (-r.netDebit));
+        continue;
+      }
+      if ((/^220[0-9]$/.test(r.code) || VAT_RE.test(r.title)) && !DEFERRED_RE.test(r.title)) {
+        vatLiability = round2_((vatLiability ?? 0) + (-r.netDebit));
+        continue;
+      }
+      if ((/^2320$/.test(r.code) || CORP_TAX_RE.test(r.title)) && !DEFERRED_RE.test(r.title)) {
+        corpTaxLiability = round2_((corpTaxLiability ?? 0) + (-r.netDebit));
+      }
+    }
+
+    const eqForMonth = equityItems.map((eq) => ({
+      accountId: eq.accountId,
+      name: eq.name,
+      kind: eq.kind,
+      balance: round2_(eq.balances[idx]),
+      movement: round2_(eq.movements[idx]),
+    }));
+    const divItems = eqForMonth.filter((e) => e.kind === "dividend");
+    const dlaItems = eqForMonth.filter((e) => e.kind === "dla");
+
+    return {
+      period_ym: ym,
+      as_of_date: lastDayOfYm_(ym),
+      accounting_tool: "Sage",
+      basis: "Accrual",
+      bank_total: round2_(bankTotal),
+      bank_accounts_json: bankAccounts,
+      ar_total: arTotal,
+      ap_total: apTotal,
+      vat_liability: vatLiability,
+      corp_tax_liability: corpTaxLiability,
+      dividends_equity_balance: divItems.length > 0 ? round2_(divItems.reduce((s, d) => s + d.balance, 0)) : null,
+      dividends_period_movement: divItems.length > 0 ? round2_(divItems.reduce((s, d) => s + d.movement, 0)) : 0,
+      dla_balance: dlaItems.length > 0 ? round2_(dlaItems.reduce((s, d) => s + d.balance, 0)) : null,
+      dla_period_movement: dlaItems.length > 0 ? round2_(dlaItems.reduce((s, d) => s + d.movement, 0)) : 0,
+      equity_accounts_json: eqForMonth,
+      raw_summary_json: {
+        bankCount: bankAccounts.length,
+        includedBankCount: bankAccounts.filter((b) => b.included).length,
+      },
+    };
+  });
+}
+
 export async function loadClientBalanceSheetSnapshots(clientId, { clientName = "", supabase = null } = {}) {
   const sb = supabase || getSupabaseAdmin();
   if (!sb || !clientId) return [];
@@ -863,13 +1226,23 @@ async function resolveAccountingAuthForBs_(ctx, tki, tool, tokenOverride = null)
   const rawId =
     tool === "quickbooks"
       ? String(tki?.key_info_extra?.qb_realm_id || tki?.key_info_extra?.qbRealmId || "").trim()
-      : String(tki?.key_info_extra?.xero_tenant_id || tki?.key_info_extra?.xeroTenantId || "").trim();
+      : tool === "freeagent"
+        ? String(tki?.key_info_extra?.freeagentSubdomain || tki?.key_info_extra?.freeagent_subdomain || "").trim()
+        : tool === "sage"
+          ? String(tki?.key_info_extra?.sageBusinessId || "").trim()
+          : String(tki?.key_info_extra?.xero_tenant_id || tki?.key_info_extra?.xeroTenantId || "").trim();
 
   if (tokenOverride && typeof tokenOverride === "object" && tokenOverride.accessToken) {
     const resolvedId = String(
       rawId ||
         tokenOverride.tenantOrRealmId ||
-        (tool === "quickbooks" ? tokenOverride.realmId || tokenOverride.tenantId || "" : tokenOverride.tenantId || tokenOverride.realmId || "")
+        (tool === "quickbooks"
+          ? tokenOverride.realmId || tokenOverride.tenantId || ""
+          : tool === "freeagent"
+            ? tokenOverride.subdomain || ""
+            : tool === "sage"
+              ? tokenOverride.businessId || tokenOverride.tenantId || ""
+              : tokenOverride.tenantId || tokenOverride.realmId || "")
     ).trim();
     return {
       accessToken: tokenOverride.accessToken,
@@ -888,7 +1261,11 @@ async function resolveAccountingAuthForBs_(ctx, tki, tool, tokenOverride = null)
   const brokerId = String(
     tool === "quickbooks"
       ? brokerRes.body.realmId || brokerRes.body.tenantId || ""
-      : brokerRes.body.tenantId || brokerRes.body.realmId || ""
+      : tool === "freeagent"
+        ? brokerRes.body.tenantId || brokerRes.body.metadata?.subdomain || ""
+        : tool === "sage"
+          ? brokerRes.body.tenantId || brokerRes.body.metadata?.businessId || ""
+          : brokerRes.body.tenantId || brokerRes.body.realmId || ""
   ).trim();
   const tenantOrRealmId = rawId || brokerId;
 
@@ -944,7 +1321,7 @@ export async function pullNativeBalanceSheetSnapshots(ctx, options = {}) {
   const supabase = getSupabaseAdmin();
   const tki = await loadTenantKeyInfo(ctx.clientId, { supabase }).catch(() => null);
   const tool = normalizeAccountingToolName_(tki?.accounting_tool || "");
-  if (tool !== "xero" && tool !== "quickbooks") {
+  if (tool !== "xero" && tool !== "quickbooks" && tool !== "freeagent" && tool !== "sage") {
     return { success: false, skipped: true, reason: `Unsupported or inactive accounting tool: ${tool || "none"}` };
   }
 
@@ -980,10 +1357,16 @@ export async function pullNativeBalanceSheetSnapshots(ctx, options = {}) {
     };
   }
 
-  if (auth.shouldHealOrgId && persistToDb && ctx?.clientId) {
+  if (auth.shouldHealOrgId && persistToDb && ctx?.clientId && auth.tenantOrRealmId) {
     await persistMasterAccountingOrgIdDirect(
       ctx,
-      tool === "quickbooks" ? { qbRealmId: auth.tenantOrRealmId } : { xeroTenantId: auth.tenantOrRealmId }
+      tool === "quickbooks"
+        ? { qbRealmId: auth.tenantOrRealmId }
+        : tool === "freeagent"
+          ? { freeagentSubdomain: auth.tenantOrRealmId }
+          : tool === "sage"
+            ? { sageBusinessId: auth.tenantOrRealmId }
+            : { xeroTenantId: auth.tenantOrRealmId }
     ).catch(() => { });
   }
 
@@ -1061,6 +1444,99 @@ export async function pullNativeBalanceSheetSnapshots(ctx, options = {}) {
         accountsJson,
         openBsJson: openRes?.ok ? openRes.json : null,
         multiBsJson: multiRes.json,
+        monthYms: chunkYms,
+        tki,
+        accountingFyStartMonth,
+      });
+      allSnapshots.push(...parsed);
+    }
+  } else if (tool === "freeagent") {
+    const [bankAccountsList, companyInfo] = await Promise.all([
+      fetchFreeAgentBankAccounts(auth.accessToken, { fetchImpl: doFetch, sleepImpl }).catch(() => []),
+      getFreeAgentCompanyInfo(auth.accessToken, { fetchImpl: doFetch, sleepImpl }).catch(() => null),
+    ]);
+    const fyEndStr =
+      (Array.isArray(companyInfo?.annualAccountingPeriods) && companyInfo.annualAccountingPeriods.length > 0
+        ? String(companyInfo.annualAccountingPeriods[companyInfo.annualAccountingPeriods.length - 1]?.ends_on || "").trim()
+        : "") || String(companyInfo?.firstAccountingYearEnd || "").trim();
+    const fyMatch = /^(\d{4})-(\d{2})-/.exec(fyEndStr);
+    if (fyMatch) {
+      const fyEndMo = Number(fyMatch[2]);
+      if (fyEndMo >= 1 && fyEndMo <= 12) accountingFyStartMonth = (fyEndMo % 12) + 1;
+    }
+
+    for (const chunkYms of chunks) {
+      const openDateStr = dayBeforeYm_(chunkYms[0]);
+      const fetchFaBs = (asAtDate) =>
+        fetchFreeAgentWithRetry_(
+          `/accounting/balance_sheet?as_at_date=${encodeURIComponent(asAtDate)}`,
+          { method: "GET", headers: { Authorization: `Bearer ${auth.accessToken}` } },
+          { label: `FreeAgent BS (${asAtDate})`, fetchImpl: doFetch, sleepImpl }
+        );
+
+      const openRes = await fetchFaBs(openDateStr).catch(() => null);
+      const monthlyBsJsons = [];
+      for (const ym of chunkYms) {
+        const res = await fetchFaBs(lastDayOfYm_(ym));
+        if (!res?.ok) {
+          return {
+            success: false,
+            tool,
+            lastError: `Failed to fetch FreeAgent Balance Sheet (${lastDayOfYm_(ym)}, HTTP ${res?.status || "err"}).`,
+          };
+        }
+        monthlyBsJsons.push(res.json);
+      }
+
+      const parsed = parseFreeAgentBalanceSheetChunk({
+        bankAccountsList,
+        openBsJson: openRes?.ok ? openRes.json : null,
+        monthlyBsJsons,
+        monthYms: chunkYms,
+        tki,
+        accountingFyStartMonth,
+      });
+      allSnapshots.push(...parsed);
+    }
+  } else if (tool === "sage") {
+    const bizId = auth.tenantOrRealmId || "";
+    const [ledgerAccountsData, bankAccountsList, bizInfo] = await Promise.all([
+      fetchSageLedgerAccounts(auth.accessToken, { businessId: bizId, fetchImpl: doFetch, sleepImpl }).catch(() => null),
+      fetchSageBankAccounts(auth.accessToken, { businessId: bizId, fetchImpl: doFetch, sleepImpl }).catch(() => []),
+      getSageBusinessInfo(auth.accessToken, { businessId: bizId, fetchImpl: doFetch, sleepImpl }).catch(() => null),
+    ]);
+    const fyMatch = /^(\d{4})-(\d{2})-/.exec(String(bizInfo?.yearEndDate || "").trim());
+    if (fyMatch) {
+      const fyEndMo = Number(fyMatch[2]);
+      if (fyEndMo >= 1 && fyEndMo <= 12) accountingFyStartMonth = (fyEndMo % 12) + 1;
+    }
+
+    for (const chunkYms of chunks) {
+      const openDateStr = dayBeforeYm_(chunkYms[0]);
+      const fetchSageTb = (toDate) =>
+        fetchSageWithRetry_(
+          `/trial_balance?from_date=1900-01-01&to_date=${encodeURIComponent(toDate)}&items_per_page=200`,
+          { method: "GET", headers: { Authorization: `Bearer ${auth.accessToken}` } },
+          { businessId: bizId, label: `Sage BS TB (${toDate})`, fetchImpl: doFetch, sleepImpl }
+        );
+      const openRes = await fetchSageTb(openDateStr).catch(() => null);
+      const monthlyTbJsons = [];
+      for (const ym of chunkYms) {
+        const res = await fetchSageTb(lastDayOfYm_(ym));
+        if (!res?.ok) {
+          return {
+            success: false,
+            tool,
+            lastError: `Failed to fetch Sage Balance Sheet (${lastDayOfYm_(ym)}, HTTP ${res?.status || "err"}).`,
+          };
+        }
+        monthlyTbJsons.push(res.json);
+      }
+      const parsed = parseSageBalanceSheetChunk({
+        ledgerAccountsData,
+        bankAccountsList,
+        openTbJson: openRes?.ok ? openRes.json : null,
+        monthlyTbJsons,
         monthYms: chunkYms,
         tki,
         accountingFyStartMonth,

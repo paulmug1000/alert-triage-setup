@@ -19,6 +19,14 @@ import { unwrapSheetId } from "./sheetTokenService.js";
 import { resolveAccountingToolAuth } from "./accountingSuggestionsService.js";
 import { assertValidQBRealmId } from "./quickbooksService.js";
 import { fetchQuickBooksWithRetry_ } from "./nativeConnectorUtils.js";
+import {
+  extractFreeAgentIdFromUrl,
+  fetchFreeAgentContactsMap,
+  fetchFreeAgentPaginated_,
+  getFreeAgentBaseUrl,
+} from "./freeagentService.js";
+import { fetchSagePaginated_ } from "./sageService.js";
+import { toCanonicalForeignPerHomeRateFromSage } from "../utils/accountingProviderRegistry.js";
 import { parseYear0Date } from "./year0SetupService.js";
 import { provisionRetainerChildRows_, retFindTrueLastRow } from "./retainers.js";
 import { getToleranceValues } from "./sharedHelpers.js";
@@ -1146,6 +1154,333 @@ export function findContiguousRateStartDate(
 }
 
 /**
+ * Fetches FreeAgent sales invoices on or after cutoff12m into initial-invoices format.
+ */
+async function fetchFreeAgentInvoicesForWindow(
+  auth,
+  cutoff12m,
+  defaultDaysToPay = 30,
+  { importMode = "Whole", invFormatRule = "Full" } = {}
+) {
+  const fromDateStr = `${cutoff12m.getFullYear()}-${String(cutoff12m.getMonth() + 1).padStart(2, "0")}-${String(cutoff12m.getDate()).padStart(2, "0")}`;
+  const [contactsMap, allInvoices] = await Promise.all([
+    fetchFreeAgentContactsMap(auth.accessToken).catch(() => new Map()),
+    fetchFreeAgentPaginated_({
+      pathOrUrl: `/invoices?from_date=${encodeURIComponent(fromDateStr)}&nested_invoice_items=true&view=all`,
+      accessToken: auth.accessToken,
+      collectionKey: "invoices",
+      perPage: 100,
+      maxPages: 50,
+      label: "FreeAgent InitialInvoices",
+    }),
+  ]);
+
+  const normalized = [];
+  for (const inv of allInvoices) {
+    const statusLow = String(inv?.status || "").trim().toLowerCase();
+    if (statusLow === "written-off" || statusLow === "cancelled" || statusLow === "deleted" || statusLow === "draft") continue;
+
+    const sendDate = parseYear0Date(inv?.dated_on);
+    if (!sendDate || sendDate < cutoff12m) continue;
+
+    const invId = extractFreeAgentIdFromUrl(inv?.url);
+    const baseInvNo = String(inv?.reference || invId || "").trim();
+    if (!baseInvNo) continue;
+
+    const faRate = Number(inv?.exchange_rate) > 0 ? Number(inv.exchange_rate) : 1;
+    const paidDate = parseYear0Date(inv?.paid_on);
+    const dueDate = parseYear0Date(inv?.due_on);
+
+    let daysToPay = defaultDaysToPay;
+    if (paidDate && sendDate) {
+      daysToPay = Math.max(0, Math.round((paidDate.getTime() - sendDate.getTime()) / 86400000));
+    } else if (dueDate && sendDate) {
+      daysToPay = Math.max(0, Math.round((dueDate.getTime() - sendDate.getTime()) / 86400000));
+    }
+    const clampedDays = Math.min(365, Math.max(0, daysToPay));
+    const isPaid = statusLow === "paid" || statusLow === "zero value";
+    const status = isPaid ? "Paid" : statusLow === "scheduled to email" ? "Draft" : "Sent";
+
+    const sendDateIso = `${sendDate.getFullYear()}-${String(sendDate.getMonth() + 1).padStart(2, "0")}-${String(sendDate.getDate()).padStart(2, "0")}`;
+    const sendDateFormatted = formatDMmmYyyy(sendDate);
+    const contactUrl = String(inv?.contact || "").trim();
+    const contactEntry = contactsMap.get(contactUrl);
+    const client = contactEntry?.name || String(inv?.contact_name || "Unknown client").trim();
+    const contactId = extractFreeAgentIdFromUrl(contactUrl);
+
+    if (importMode === "Lines" && Array.isArray(inv?.invoice_items) && inv.invoice_items.length > 0) {
+      const parentRef = String(inv?.comments || inv?.project_name || "").trim();
+      inv.invoice_items.forEach((line, index) => {
+        const qty = Number(line?.quantity ?? 1);
+        const price = Number(line?.price ?? 0);
+        const lineNet = (Number.isFinite(qty) ? qty : 1) * (Number.isFinite(price) ? price : 0);
+        const lineTaxRate = Number(line?.sales_tax_rate ?? 0);
+        const lineTax = Number.isFinite(Number(line?.sales_tax_value))
+          ? Number(line.sales_tax_value)
+          : (lineTaxRate > 0 ? lineNet * (lineTaxRate / 100) : 0);
+
+        const subTotal = round2(lineNet * faRate);
+        const tax = round2(lineTax * faRate);
+        const total = round2((lineNet + lineTax) * faRate);
+        const rawInvoiceNo = `${baseInvNo}-${index + 1}`;
+        const invoiceNo = applyInvFormat(rawInvoiceNo, invFormatRule);
+        const lineDesc = String(line?.description || "").trim();
+        const combinedRef = [parentRef, lineDesc].filter(Boolean).join(" - ");
+
+        normalized.push({
+          id: `FA-INV-${invId || baseInvNo}-${index + 1}`,
+          rawInvoiceNo,
+          invoiceNo,
+          invoiceNoKey: invoiceNo.toLowerCase(),
+          isFormatted: true,
+          client,
+          contactId,
+          description: (lineDesc || parentRef || `Invoice ${invoiceNo}`).slice(0, 120),
+          reference: combinedRef,
+          sendDateIso,
+          sendDateFormatted,
+          subTotal,
+          tax,
+          total,
+          vat: tax > 0.005 ? "Yes" : "No",
+          daysToPay: clampedDays,
+          status,
+        });
+      });
+    } else {
+      const netVal = Number(inv?.net_value ?? 0);
+      const totalVal = Number(inv?.total_value ?? netVal);
+      const taxVal = Number.isFinite(Number(inv?.sales_tax_value))
+        ? Number(inv.sales_tax_value)
+        : (totalVal - netVal);
+      const subTotal = round2(netVal * faRate);
+      const tax = round2(taxVal * faRate);
+      const total = round2(totalVal * faRate);
+      const invoiceNo = applyInvFormat(baseInvNo, invFormatRule);
+      const lineDescs = (Array.isArray(inv?.invoice_items) ? inv.invoice_items : [])
+        .map((l) => String(l?.description || "").trim())
+        .filter(Boolean);
+      const description =
+        lineDescs.slice(0, 2).join(" - ") ||
+        String(inv?.comments || inv?.project_name || "").trim() ||
+        `Invoice ${invoiceNo}`.trim();
+
+      normalized.push({
+        id: `FA-INV-${invId || baseInvNo}`,
+        rawInvoiceNo: baseInvNo,
+        invoiceNo,
+        invoiceNoKey: invoiceNo.toLowerCase(),
+        isFormatted: true,
+        client,
+        contactId,
+        description: description.slice(0, 120),
+        reference: String(inv?.comments || inv?.project_name || "").trim(),
+        sendDateIso,
+        sendDateFormatted,
+        subTotal,
+        tax,
+        total,
+        vat: tax > 0.005 ? "Yes" : "No",
+        daysToPay: clampedDays,
+        status,
+      });
+    }
+  }
+
+  return normalized;
+}
+
+/**
+ * Targeted historical invoice fetch for a single FreeAgent contact.
+ */
+async function fetchFreeAgentContactHistory(auth, contactId, { importMode = "Whole" } = {}) {
+  const cleanId = String(contactId || "").trim();
+  if (!cleanId || !/^[A-Za-z0-9_-]{1,40}$/.test(cleanId)) return [];
+  const contactUrl = `${getFreeAgentBaseUrl()}/contacts/${encodeURIComponent(cleanId)}`;
+  const invs = await fetchFreeAgentPaginated_({
+    pathOrUrl: `/invoices?contact=${encodeURIComponent(contactUrl)}&nested_invoice_items=true&view=all`,
+    accessToken: auth.accessToken,
+    collectionKey: "invoices",
+    perPage: 100,
+    maxPages: 5,
+    label: `FreeAgent Contact History (${cleanId})`,
+  }).catch(() => []);
+
+  const results = [];
+  for (const inv of invs) {
+    const statusLow = String(inv?.status || "").trim().toLowerCase();
+    if (statusLow === "written-off" || statusLow === "cancelled" || statusLow === "deleted" || statusLow === "draft") continue;
+    const d = parseYear0Date(inv?.dated_on);
+    if (!d) continue;
+    const sendDateIso = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+    const faRate = Number(inv?.exchange_rate) > 0 ? Number(inv.exchange_rate) : 1;
+
+    if (importMode === "Lines" && Array.isArray(inv?.invoice_items) && inv.invoice_items.length > 0) {
+      for (const line of inv.invoice_items) {
+        const qty = Number(line?.quantity ?? 1);
+        const price = Number(line?.price ?? 0);
+        const lineNet = (Number.isFinite(qty) ? qty : 1) * (Number.isFinite(price) ? price : 0);
+        results.push({ sendDateIso, subTotal: round2(lineNet * faRate) });
+      }
+    } else {
+      results.push({ sendDateIso, subTotal: round2((Number(inv?.net_value) || 0) * faRate) });
+    }
+  }
+  return results;
+}
+
+/**
+ * Fetches Sage v3.1 sales invoices on or after cutoff12m into initial-invoices format.
+ */
+async function fetchSageInvoicesForWindow(
+  auth,
+  cutoff12m,
+  defaultDaysToPay = 30,
+  { importMode = "Whole", invFormatRule = "Full" } = {}
+) {
+  const bizId = auth.businessId || auth.tenantId || "";
+  const fromDateStr = `${cutoff12m.getFullYear()}-${String(cutoff12m.getMonth() + 1).padStart(2, "0")}-${String(cutoff12m.getDate()).padStart(2, "0")}`;
+  const allInvoices = await fetchSagePaginated_({
+    pathOrUrl: `/sales_invoices?from_date=${encodeURIComponent(fromDateStr)}&attributes=all`,
+    accessToken: auth.accessToken,
+    businessId: bizId,
+    perPage: 100,
+    maxPages: 50,
+    label: "Sage InitialInvoices",
+  });
+
+  const normalized = [];
+  for (const inv of allInvoices) {
+    const statusId = String(inv?.status?.id || inv?.status_id || "").trim().toUpperCase();
+    if (statusId === "VOID" || statusId === "VOIDED" || statusId === "DELETED" || statusId === "DRAFT" || statusId === "PROFORMA") continue;
+
+    const sendDate = parseYear0Date(inv?.date);
+    if (!sendDate || sendDate < cutoff12m) continue;
+
+    const invId = String(inv?.id || "").trim();
+    const baseInvNo = String(inv?.invoice_number || inv?.displayed_as || invId).trim();
+    if (!baseInvNo) continue;
+
+    const canonicalRate = toCanonicalForeignPerHomeRateFromSage(inv?.exchange_rate, inv?.inverse_exchange_rate);
+    const paidDate = parseYear0Date(inv?.last_paid);
+    const dueDate = parseYear0Date(inv?.due_date);
+
+    let daysToPay = defaultDaysToPay;
+    if (paidDate && sendDate) {
+      daysToPay = Math.max(0, Math.round((paidDate.getTime() - sendDate.getTime()) / 86400000));
+    } else if (dueDate && sendDate) {
+      daysToPay = Math.max(0, Math.round((dueDate.getTime() - sendDate.getTime()) / 86400000));
+    }
+    const clampedDays = Math.min(365, Math.max(0, daysToPay));
+    const isPaid = statusId === "PAID" || Math.abs(Number(inv?.outstanding_amount) || 0) < 0.005;
+    const status = isPaid ? "Paid" : "Sent";
+
+    const sendDateIso = `${sendDate.getFullYear()}-${String(sendDate.getMonth() + 1).padStart(2, "0")}-${String(sendDate.getDate()).padStart(2, "0")}`;
+    const sendDateFormatted = formatDMmmYyyy(sendDate);
+    const client = String(inv?.contact_name || inv?.contact?.displayed_as || "Unknown client").trim();
+    const contactId = String(inv?.contact?.id || inv?.contact_id || "").trim();
+
+    if (importMode === "Lines" && Array.isArray(inv?.invoice_lines) && inv.invoice_lines.length > 0) {
+      const parentRef = String(inv?.reference || inv?.notes || "").trim();
+      inv.invoice_lines.forEach((line, index) => {
+        const lineNet = Number(line?.net_amount ?? (Number(line?.quantity ?? 1) * Number(line?.unit_price ?? 0))) || 0;
+        const lineTax = Number(line?.tax_amount ?? 0) || 0;
+        const subTotal = round2(lineNet / canonicalRate);
+        const tax = round2(lineTax / canonicalRate);
+        const total = round2((lineNet + lineTax) / canonicalRate);
+        const rawInvoiceNo = `${baseInvNo}-${index + 1}`;
+        const invoiceNo = applyInvFormat(rawInvoiceNo, invFormatRule);
+        const lineDesc = String(line?.description || "").trim();
+        normalized.push({
+          id: `SAGE-INV-${invId}-${index + 1}`,
+          rawInvoiceNo,
+          invoiceNo,
+          invoiceNoKey: invoiceNo.toLowerCase(),
+          isFormatted: true,
+          client,
+          contactId,
+          description: (lineDesc || parentRef || `Invoice ${invoiceNo}`).slice(0, 120),
+          reference: [parentRef, lineDesc].filter(Boolean).join(" - "),
+          sendDateIso,
+          sendDateFormatted,
+          subTotal,
+          tax,
+          total,
+          vat: tax > 0.005 ? "Yes" : "No",
+          daysToPay: clampedDays,
+          status,
+        });
+      });
+    } else {
+      const netVal = Number(inv?.base_currency_net_amount ?? (Number(inv?.net_amount || 0) / canonicalRate)) || 0;
+      const taxVal = Number(inv?.base_currency_tax_amount ?? (Number(inv?.tax_amount || 0) / canonicalRate)) || 0;
+      const totalVal = Number(inv?.base_currency_total_amount ?? (Number(inv?.total_amount || 0) / canonicalRate)) || (netVal + taxVal);
+      const invoiceNo = applyInvFormat(baseInvNo, invFormatRule);
+      const lineDescs = (Array.isArray(inv?.invoice_lines) ? inv.invoice_lines : [])
+        .map((l) => String(l?.description || "").trim())
+        .filter(Boolean);
+      normalized.push({
+        id: `SAGE-INV-${invId}`,
+        rawInvoiceNo: baseInvNo,
+        invoiceNo,
+        invoiceNoKey: invoiceNo.toLowerCase(),
+        isFormatted: true,
+        client,
+        contactId,
+        description: (lineDescs.slice(0, 2).join(" - ") || String(inv?.reference || "").trim() || `Invoice ${invoiceNo}`).slice(0, 120),
+        reference: String(inv?.reference || "").trim(),
+        sendDateIso,
+        sendDateFormatted,
+        subTotal: round2(netVal),
+        tax: round2(taxVal),
+        total: round2(totalVal),
+        vat: taxVal > 0.005 ? "Yes" : "No",
+        daysToPay: clampedDays,
+        status,
+      });
+    }
+  }
+
+  return normalized;
+}
+
+/**
+ * Targeted historical invoice fetch for a single Sage contact.
+ */
+async function fetchSageContactHistory(auth, contactId, { importMode = "Whole" } = {}) {
+  const cleanId = String(contactId || "").trim();
+  if (!cleanId || !/^[A-Za-z0-9_-]{1,80}$/.test(cleanId)) return [];
+  const invs = await fetchSagePaginated_({
+    pathOrUrl: `/sales_invoices?contact_id=${encodeURIComponent(cleanId)}&attributes=all`,
+    accessToken: auth.accessToken,
+    businessId: auth.businessId || auth.tenantId || "",
+    perPage: 100,
+    maxPages: 5,
+    label: `Sage Contact History (${cleanId})`,
+  }).catch(() => []);
+
+  const results = [];
+  for (const inv of invs) {
+    const statusId = String(inv?.status?.id || inv?.status_id || "").trim().toUpperCase();
+    if (statusId === "VOID" || statusId === "VOIDED" || statusId === "DELETED" || statusId === "DRAFT") continue;
+    const d = parseYear0Date(inv?.date);
+    if (!d) continue;
+    const sendDateIso = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+    const canonicalRate = toCanonicalForeignPerHomeRateFromSage(inv?.exchange_rate, inv?.inverse_exchange_rate);
+    if (importMode === "Lines" && Array.isArray(inv?.invoice_lines) && inv.invoice_lines.length > 0) {
+      for (const line of inv.invoice_lines) {
+        const lineNet = Number(line?.net_amount ?? (Number(line?.quantity ?? 1) * Number(line?.unit_price ?? 0))) || 0;
+        results.push({ sendDateIso, subTotal: round2(lineNet / canonicalRate) });
+      }
+    } else {
+      const netVal = Number(inv?.base_currency_net_amount ?? (Number(inv?.net_amount || 0) / canonicalRate)) || 0;
+      results.push({ sendDateIso, subTotal: round2(netVal) });
+    }
+  }
+  return results;
+}
+
+/**
  * Targeted historical ACCREC invoice fetch for a single Xero contact (up to 500 invoices).
  */
 async function fetchXeroContactHistory(auth, contactId, { importMode = "Whole" } = {}) {
@@ -1334,7 +1669,7 @@ export async function importAndAnalyseInitialInvoices({ clientName, masterSheetI
 
   const auth = await resolveAccountingToolAuth(resolvedName, effectiveMasterId);
   if (!auth) {
-    throw new Error("No active Xero or QuickBooks connection found for this client.");
+    throw new Error("No active Xero, QuickBooks, or FreeAgent connection found for this client.");
   }
 
   let startDate = null;
@@ -1415,7 +1750,11 @@ export async function importAndAnalyseInitialInvoices({ clientName, masterSheetI
   const rawInvoices =
     auth.tool === "Xero"
       ? await fetchXeroInvoicesForWindow(auth, cutoff12m, defaultDaysToPay, { importMode, invFormatRule })
-      : await fetchQuickBooksInvoicesForWindow(auth, cutoff12m, defaultDaysToPay, { importMode, invFormatRule });
+      : auth.tool === "FreeAgent"
+        ? await fetchFreeAgentInvoicesForWindow(auth, cutoff12m, defaultDaysToPay, { importMode, invFormatRule })
+        : auth.tool === "Sage"
+          ? await fetchSageInvoicesForWindow(auth, cutoff12m, defaultDaysToPay, { importMode, invFormatRule })
+          : await fetchQuickBooksInvoicesForWindow(auth, cutoff12m, defaultDaysToPay, { importMode, invFormatRule });
 
   const annotatedInvoices = rawInvoices.map((inv) => {
     const refMeta = confirmedMeta.existingRefInfo?.get(inv.invoiceNoKey);
@@ -1473,7 +1812,11 @@ export async function importAndAnalyseInitialInvoices({ clientName, masterSheetI
           const hist =
             auth.tool === "Xero"
               ? await fetchXeroContactHistory(auth, cid, { importMode })
-              : await fetchQuickBooksContactHistory(auth, cid, { importMode });
+              : auth.tool === "FreeAgent"
+                ? await fetchFreeAgentContactHistory(auth, cid, { importMode })
+                : auth.tool === "Sage"
+                  ? await fetchSageContactHistory(auth, cid, { importMode })
+                  : await fetchQuickBooksContactHistory(auth, cid, { importMode });
           historyByContact.set(cid, hist);
         })
       );

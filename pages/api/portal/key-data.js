@@ -11,6 +11,7 @@ import { parseMoney, formatMoney, normalizeMakingUpCosText, normalizeContractorC
 import {
   isPlaceholderExpense,
   isJobCostingStyle,
+  hasActiveAccountingIntegration,
   hasActiveCrmIntegration,
   assertTrustedOrigin,
   sanitizeSpreadsheetTerms,
@@ -702,7 +703,7 @@ export async function buildPortalKeyDataPayload({
         }
       }
       const nbCommEnabled = Boolean(kiCtxNb.tki?.key_info_extra?.commissions?.enabled);
-      const nbHasAcct = ["xero", "quickbooks", "qb"].some((t) => String(kiCtxNb.accountingTool || "").toLowerCase().includes(t));
+      const nbHasAcct = hasActiveAccountingIntegration(kiCtxNb.accountingTool);
       return {
         _sliceType: "nbtofind",
         _cachedAt: new Date().toISOString(),
@@ -1212,7 +1213,7 @@ export async function buildPortalKeyDataPayload({
   const accountingTool = String(accountingToolRows?.[0]?.[0] || "None").trim();
   const crmTool = String(crmToolRows?.[0]?.[0] || "None").trim();
   const crmDrives = String(crmToolRows?.[1]?.[0] || "NA").trim();
-  const hasAccountingIntegration = ["xero", "quickbooks", "qb"].some((t) => accountingTool.toLowerCase().includes(t));
+  const hasAccountingIntegration = hasActiveAccountingIntegration(accountingTool);
   const commissionsEnabled = Boolean(
     preloadedRelBundle?.tenantKeyInfo?.key_info_extra?.commissions?.enabled ??
       preloadedKiCtx?.tki?.key_info_extra?.commissions?.enabled

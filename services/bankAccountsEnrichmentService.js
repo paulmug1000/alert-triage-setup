@@ -24,6 +24,8 @@ import {
   parseQuickBooksBalanceSheetBankAccounts,
 } from "./quickbooksService.js";
 import { fetchQuickBooksWithRetry_ } from "./nativeConnectorUtils.js";
+import { fetchFreeAgentPaginated_, getFreeAgentBaseUrl } from "./freeagentService.js";
+import { fetchSageAccountTransactions } from "./sageService.js";
 
 const SHORT_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
@@ -326,6 +328,113 @@ export async function enrichAccountingBankAccounts({
     for (const bp of billPayments) {
       const bankRef = bp?.CheckPayment?.BankAccountRef || bp?.CreditCardPayment?.CCAccountRef;
       incCount(bankRef?.value, bankRef?.name);
+    }
+  } else if (normTool === "freeagent" && accessToken) {
+    if (inputAccounts.length > 0) {
+      balanceAvailable = true;
+      for (const acc of inputAccounts) {
+        const hasBal =
+          acc?.currentBalance !== null &&
+          acc?.currentBalance !== undefined &&
+          Number.isFinite(Number(acc.currentBalance));
+        if (!hasBal) continue;
+        const entry = {
+          balance: round2(Number(acc.currentBalance)),
+          balanceSource: String(acc?.balanceSource || "ledger"),
+        };
+        if (acc.id) balancesById.set(String(acc.id).trim().toLowerCase(), entry);
+        if (acc.name) balancesByName.set(normalizeStr(acc.name), entry);
+      }
+    }
+
+    const { fromDate, toDate } = lastMonth;
+    const baseUrl = getFreeAgentBaseUrl();
+    const activeAccounts = inputAccounts.filter((acc) => !isInactiveStatus(acc?.status) && (acc?.url || acc?.id));
+    if (activeAccounts.length > 0) {
+      let anySucceeded = false;
+      let anyCapped = false;
+      const results = await Promise.all(
+        activeAccounts.map(async (acc) => {
+          const bankAccountUrl = String(acc?.url || `${baseUrl}/bank_accounts/${encodeURIComponent(String(acc.id))}`).trim();
+          try {
+            const txns = await fetchFreeAgentPaginated_({
+              pathOrUrl: `/bank_transactions?bank_account=${encodeURIComponent(bankAccountUrl)}&from_date=${encodeURIComponent(fromDate)}&to_date=${encodeURIComponent(toDate)}`,
+              accessToken,
+              collectionKey: "bank_transactions",
+              perPage: 100,
+              maxPages: 10,
+              label: `FreeAgent BankEnrichment (${acc.id || acc.name})`,
+              fetchImpl: doFetch,
+              sleepImpl: doSleep,
+            });
+            return { acc, txns, ok: true, hitCap: txns.length >= 1000 };
+          } catch {
+            return { acc, txns: [], ok: false, hitCap: false };
+          }
+        })
+      );
+
+      for (const r of results) {
+        if (!r.ok) continue;
+        anySucceeded = true;
+        if (r.hitCap) anyCapped = true;
+        for (let i = 0; i < r.txns.length; i++) {
+          incCount(r.acc.id, r.acc.name);
+        }
+      }
+      txnCountAvailable = anySucceeded;
+      capped = anyCapped;
+    }
+  } else if (normTool === "sage" && accessToken) {
+    if (inputAccounts.length > 0) {
+      balanceAvailable = true;
+      for (const acc of inputAccounts) {
+        const hasBal =
+          acc?.currentBalance !== null &&
+          acc?.currentBalance !== undefined &&
+          Number.isFinite(Number(acc.currentBalance));
+        if (!hasBal) continue;
+        const entry = {
+          balance: round2(Number(acc.currentBalance)),
+          balanceSource: String(acc?.balanceSource || "ledger"),
+        };
+        if (acc.id) balancesById.set(String(acc.id).trim().toLowerCase(), entry);
+        if (acc.name) balancesByName.set(normalizeStr(acc.name), entry);
+      }
+    }
+
+    const { fromDate, toDate } = lastMonth;
+    const activeAccounts = inputAccounts.filter((acc) => !isInactiveStatus(acc?.status) && acc?.id);
+    if (activeAccounts.length > 0) {
+      let anySucceeded = false;
+      const results = await Promise.all(
+        activeAccounts.map(async (acc) => {
+          try {
+            const txns = await fetchSageAccountTransactions({
+              accessToken,
+              businessId: tenantId || "",
+              accountId: String(acc.id),
+              accountName: String(acc.name || ""),
+              startDate: fromDate,
+              endDate: toDate,
+              includeUnreconciled: true,
+              fetchImpl: doFetch,
+              sleepImpl: doSleep,
+            });
+            return { acc, txns, ok: true };
+          } catch {
+            return { acc, txns: [], ok: false };
+          }
+        })
+      );
+      for (const r of results) {
+        if (!r.ok) continue;
+        anySucceeded = true;
+        for (let i = 0; i < r.txns.length; i++) {
+          incCount(r.acc.id, r.acc.name);
+        }
+      }
+      txnCountAvailable = anySucceeded;
     }
   }
 

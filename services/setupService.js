@@ -31,6 +31,9 @@ import {
   seedNewClientTemplatesToSupabase,
 } from "./masterEngineService.js";
 import { loadTenantConnectorConfig, patchTenantConnectorConfig } from "./stage6SchemaStatus.js";
+import { loadTenantKeyInfo } from "./tenantKeyInfoService.js";
+import { isCrmPickerTool, hasLinkedCrmSourceConfig, describeConfiguredCrmSource } from "./crmSourcePickerService.js";
+import { SAGE_ACCOUNTING_UI_ENABLED } from "../utils/accountingProviderRegistry.js";
 
 export const TRACKER_SHEET_ID = "1tx4rRD55-W53-B9Z_kMAJjXMf0nrIE9CCczYXFR84co";
 export const REPORTING_CONTROL_SHEET_ID = "1uAJS6ZWn0o-GPU9Ea3DIVU9nzQoRnXrMfmBcQYHNJ_s";
@@ -124,12 +127,20 @@ export const DEFAULT_SETUP_TASKS_CATALOG = SETUP_TASKS_CATALOG;
 export const OAUTH_TOOLS = [
   "xero",
   "quickbooks",
+  "freeagent",
+  ...(SAGE_ACCOUNTING_UI_ENABLED ? ["sage"] : []),
   "clickup",
   "close",
   "capsule",
   "hubspot",
   "monday",
   "pipedrive",
+  "attio",
+  "zoho",
+  "zoho crm",
+  "notion",
+  "airtable",
+  "asana",
   "googlesheet",
   "google_sheet",
   "google sheet",
@@ -353,7 +364,7 @@ export async function getClientSetupConfig({ clientName, masterSheetId = undefin
 
   let crmStatus = { connected: false, tool: crmTool };
   const cleanCrm = String(crmTool || "").trim().toLowerCase();
-  const crmKey = cleanCrm.includes("sheet") ? "googlesheet" : cleanCrm.includes("excel") ? "excel" : cleanCrm;
+  const crmKey = normalizeIntegrationToolKey(crmTool);
 
   if (isOAuthTool(crmTool)) {
     crmStatus = await getIntegrationStatus({
@@ -361,6 +372,28 @@ export async function getClientSetupConfig({ clientName, masterSheetId = undefin
       masterSheetId: resolvedMasterSheetId,
       tool: crmKey
     });
+    if (isCrmPickerTool(crmKey) && crmStatus?.connected) {
+      const tkiForCfg = await loadTenantKeyInfo(clientName).catch(() => null);
+      const crmConn = tkiForCfg?.crm_connection_config || {};
+      const hasLinkedSource = hasLinkedCrmSourceConfig({
+        toolKey: crmKey,
+        crmConn,
+        metadata: crmStatus?.metadata || {},
+      });
+      const sourceSummary = describeConfiguredCrmSource({
+        toolKey: crmKey,
+        crmConn,
+        metadata: crmStatus?.metadata || {},
+      });
+      crmStatus = {
+        ...crmStatus,
+        oauthAuthorized: Boolean(crmStatus.connected && !crmStatus.reconnectRequired),
+        hasLinkedSource,
+        sourceSummary,
+        awaitingSourceSelection: Boolean(crmStatus.metadata?.awaitingSourceSelection || !hasLinkedSource),
+        connected: Boolean(crmStatus.connected) && hasLinkedSource,
+      };
+    }
   }
 
   // Fallback for Google Sheet / Excel with valid sheet parameters in KeyInfo
@@ -814,11 +847,15 @@ export async function getClientSetupStatusForPortal({ clientName = undefined, ma
 
   // Evaluate configured tools and connection health
   const configuredTools = [];
+  const tkiForPortal = isCrmPickerTool(normalizeIntegrationToolKey(crmTool))
+    ? await loadTenantKeyInfo(clientName).catch(() => null)
+    : null;
+  const portalCrmConn = tkiForPortal?.crm_connection_config || {};
 
   const checkTool = async (toolName, type) => {
     if (!isOAuthTool(toolName)) return;
     const cleanLower = toolName.toLowerCase();
-    const cleanTool = cleanLower.includes("sheet") ? "googlesheet" : cleanLower.includes("excel") ? "excel" : cleanLower;
+    const cleanTool = normalizeIntegrationToolKey(toolName);
     /** @type {any} */
     let status = await getIntegrationStatus({
       clientKey: clientName,
@@ -909,7 +946,15 @@ export async function getClientSetupStatusForPortal({ clientName = undefined, ma
       }
     }
 
-    const isConnected = Boolean(status?.connected) && hasLinkedSpreadsheet;
+    const isPickerCrm = type === "crm" && isCrmPickerTool(cleanTool);
+    const hasLinkedSource = isPickerCrm
+      ? hasLinkedCrmSourceConfig({ toolKey: cleanTool, crmConn: portalCrmConn, metadata: status?.metadata || {} })
+      : true;
+    const sourceSummary = isPickerCrm
+      ? describeConfiguredCrmSource({ toolKey: cleanTool, crmConn: portalCrmConn, metadata: status?.metadata || {} })
+      : "";
+    const oauthAuthorized = Boolean(status?.connected && !status?.reconnectRequired);
+    const isConnected = Boolean(status?.connected) && hasLinkedSpreadsheet && hasLinkedSource;
     const hasEverConnected = Boolean(
       status?.updatedAt ||
       status?.lastRefreshedAt ||
@@ -919,17 +964,24 @@ export async function getClientSetupStatusForPortal({ clientName = undefined, ma
       status?.status === "reconnect_required" ||
       status?.status === "expired"
     );
-    const needsReconnect = (!isConnected && hasEverConnected) || status?.status === "reconnect_required" || Boolean(status?.reconnectRequired);
+    const awaitingSourceOnly = Boolean(isPickerCrm && oauthAuthorized && !hasLinkedSource);
+    const needsReconnect = awaitingSourceOnly
+      ? false
+      : ((!isConnected && hasEverConnected) || status?.status === "reconnect_required" || Boolean(status?.reconnectRequired));
 
     configuredTools.push({
       tool: cleanTool,
       name: formatToolDisplayName(toolName) || toolName,
       type,
       connected: isConnected,
+      oauthAuthorized,
       hasLinkedSpreadsheet,
+      hasLinkedSource,
+      sourceSummary,
+      awaitingSourceSelection: awaitingSourceOnly,
       needsReconnect,
       hasEverConnected,
-      status: status?.status || (isConnected ? "connected" : "disconnected"),
+      status: awaitingSourceOnly ? "source_selection_required" : (status?.status || (isConnected ? "connected" : "disconnected")),
       tenantName: status?.tenantName || status?.companyName || ""
     });
   };
@@ -1683,12 +1735,19 @@ function formatToolDisplayName(tool) {
   const labels = {
     xero: "Xero",
     quickbooks: "QuickBooks",
+    freeagent: "FreeAgent",
+    sage: "Sage",
     clickup: "ClickUp",
     close: "Close",
     capsule: "Capsule",
     hubspot: "HubSpot",
     monday: "Monday",
     pipedrive: "Pipedrive",
+    attio: "Attio",
+    zoho: "Zoho CRM",
+    notion: "Notion",
+    airtable: "Airtable",
+    asana: "Asana",
     googlesheet: "Google Sheet",
     excel: "Excel",
   };
@@ -3110,6 +3169,8 @@ export function normalizeIntegrationToolKey(tool = "") {
   if (t === "google-sheet" || t === "google sheet" || t === "googlesheet" || t.includes("sheet")) return "googlesheet";
   if (t.includes("excel")) return "excel";
   if (t === "quickbooks" || t === "qb" || t.includes("quickbooks")) return "quickbooks";
+  if (t.includes("freeagent") || t === "free_agent") return "freeagent";
+  if (t.includes("sage")) return "sage";
   if (t.includes("xero")) return "xero";
   if (t.includes("hubspot")) return "hubspot";
   if (t.includes("pipedrive")) return "pipedrive";
@@ -3117,6 +3178,11 @@ export function normalizeIntegrationToolKey(tool = "") {
   if (t.includes("clickup")) return "clickup";
   if (t.includes("close")) return "close";
   if (t.includes("capsule")) return "capsule";
+  if (t.includes("attio")) return "attio";
+  if (t.includes("zoho")) return "zoho";
+  if (t.includes("notion")) return "notion";
+  if (t.includes("airtable")) return "airtable";
+  if (t.includes("asana")) return "asana";
   return t;
 }
 

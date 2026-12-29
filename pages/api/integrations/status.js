@@ -14,7 +14,7 @@ import { getIntegrationStatus, getSharedXeroGrant, INTEGRATIONS_STATUS_CACHE_KEY
 import { hasXeroAttachmentScope } from "../../../services/xeroService.js";
 import { getSheetsClient, extractSheetIdFromUrl } from "../../../services/sheetsClient.js";
 import { DEFAULT_AC_SHEET_ID, matchesClientName, isUserAuthorizedForClient, assertSetupClientSheetBinding, resolveClientNameBySheetId, canAccessPma, installSheetIdBoundary } from "../../../services/userPermissions.js";
-import { getClientSetupConfig, revalidateClientsSetupInBackground } from "../../../services/setupService.js";
+import { getClientSetupConfig, revalidateClientsSetupInBackground, normalizeIntegrationToolKey } from "../../../services/setupService.js";
 import { resolveLiveSessionUser, checkRateLimit, getTrustedClientIp } from "../../../services/authService.js";
 import { sanitizeSpreadsheetTerms, redactIntegrationsStatusForUser, mapWithConcurrency } from "../../../utils/helpers.js";
 import { getSupabaseAdmin, isSupabaseConfigured, isSupabaseControlPlaneActive } from "../../../services/supabaseClient.js";
@@ -117,8 +117,8 @@ export default async function handler(req, res) {
 
         let attentionCount = 0;
         for (const c of scopedClients) {
-          const accTool = String(c.accountingTool || "").toLowerCase();
-          const crmTool = String(c.crmTool || "").toLowerCase();
+          const accTool = normalizeIntegrationToolKey(c.accountingTool);
+          const crmTool = normalizeIntegrationToolKey(c.crmTool);
           if (c.integrations?.[accTool]?.reconnectRequired) attentionCount++;
           if (c.integrations?.[crmTool]?.reconnectRequired) attentionCount++;
         }
@@ -293,7 +293,7 @@ export default async function handler(req, res) {
         clients = clients.filter(c => assignedList.some(assigned => matchesClientName(assigned, c.clientName)));
       }
 
-      const ALL_TOOLS = ["xero", "quickbooks", "monday", "pipedrive", "clickup", "capsule", "close", "hubspot", "googlesheet", "excel"];
+      const ALL_TOOLS = ["xero", "quickbooks", "freeagent", "sage", "monday", "pipedrive", "clickup", "capsule", "close", "hubspot", "attio", "zoho", "notion", "airtable", "asana", "googlesheet", "excel"];
       // Preload central shared Xero grant once across the entire fleet instead of N redundant reads
       const sharedXeroGrant = await getSharedXeroGrant().catch(() => null);
 
@@ -334,12 +334,23 @@ export default async function handler(req, res) {
               : (!cfg.updatedAt && c.fallbackConfig?.crmDrives ? c.fallbackConfig.crmDrives : (cfg.crmDrives || "NA"));
             const effectiveSetupMode = Boolean(cfg.setupMode || (!cfg.updatedAt && c.fallbackConfig?.setupMode));
 
-            const crmToolClean = String(effectiveCrmTool || "").toLowerCase();
-            const crmKey = crmToolClean.includes("sheet") ? "googlesheet" : crmToolClean.includes("excel") ? "excel" : crmToolClean;
+            const crmKey = normalizeIntegrationToolKey(effectiveCrmTool);
             let crmStatus = integrations[crmKey] || { connected: false, tool: effectiveCrmTool };
             if (!crmStatus.connected && cfg.crmStatus?.connected) {
               crmStatus = cfg.crmStatus;
               integrations[crmKey] = crmStatus;
+            } else if (crmStatus && crmKey && cfg.crmStatus && (cfg.crmStatus.hasLinkedSource !== undefined || cfg.crmStatus.sourceSummary)) {
+              const hasLinkedSource = cfg.crmStatus.hasLinkedSource !== false;
+              const sourceSummary = cfg.crmStatus.sourceSummary || crmStatus.metadata?.sourceSummary || "";
+              const enriched = {
+                ...crmStatus,
+                oauthAuthorized: Boolean(crmStatus.connected && !crmStatus.reconnectRequired),
+                hasLinkedSource,
+                sourceSummary,
+                awaitingSourceSelection: Boolean(crmStatus.metadata?.awaitingSourceSelection || (!hasLinkedSource && crmStatus.connected)),
+              };
+              crmStatus = enriched;
+              integrations[crmKey] = enriched;
             }
 
             return {
@@ -433,8 +444,8 @@ export default async function handler(req, res) {
 
       let attentionCount = 0;
       for (const c of clientConfigs) {
-        const accTool = String(c.accountingTool || "").toLowerCase();
-        const crmTool = String(c.crmTool || "").toLowerCase();
+        const accTool = normalizeIntegrationToolKey(c.accountingTool);
+        const crmTool = normalizeIntegrationToolKey(c.crmTool);
         if (c.integrations?.[accTool]?.reconnectRequired) attentionCount++;
         if (c.integrations?.[crmTool]?.reconnectRequired) attentionCount++;
       }
@@ -576,7 +587,7 @@ export default async function handler(req, res) {
   }
 
   try {
-    const tools = ["xero", "quickbooks", "monday", "pipedrive", "clickup", "capsule", "close", "hubspot", "googlesheet", "excel"];
+    const tools = ["xero", "quickbooks", "freeagent", "sage", "monday", "pipedrive", "clickup", "capsule", "close", "hubspot", "attio", "zoho", "notion", "airtable", "asana", "googlesheet", "excel"];
     const statuses = {};
     const allowPmaDetails = Boolean(sessionUser.isAdmin || canAccessPma(sessionUser));
 
@@ -603,12 +614,30 @@ export default async function handler(req, res) {
             delete status.metadata.driveId;
             delete status.metadata.fileId;
             delete status.metadata.siteUrl;
+            delete status.metadata.accountsServer;
+            delete status.metadata.apiDomain;
             delete status.metadata.userEmail;
             delete status.metadata.authorizedByPulseEmail;
           }
         }
       }
       statuses[tool] = status;
+    }
+
+    const singleCfg = targetClient
+      ? await getClientSetupConfig({ clientName: targetClient, masterSheetId }).catch(() => null)
+      : null;
+    if (singleCfg?.crmStatus) {
+      const sCrmKey = normalizeIntegrationToolKey(singleCfg.crmTool);
+      if (sCrmKey && statuses[sCrmKey] && (singleCfg.crmStatus.hasLinkedSource !== undefined || singleCfg.crmStatus.sourceSummary)) {
+        statuses[sCrmKey] = {
+          ...statuses[sCrmKey],
+          oauthAuthorized: Boolean(statuses[sCrmKey].connected && !statuses[sCrmKey].reconnectRequired),
+          hasLinkedSource: singleCfg.crmStatus.hasLinkedSource !== false,
+          sourceSummary: singleCfg.crmStatus.sourceSummary || statuses[sCrmKey].metadata?.sourceSummary || "",
+          awaitingSourceSelection: Boolean(statuses[sCrmKey].metadata?.awaitingSourceSelection || (singleCfg.crmStatus.hasLinkedSource === false && statuses[sCrmKey].connected)),
+        };
+      }
     }
 
     const sharedXeroRaw = sessionUser.isAdmin && allowPmaDetails ? await getSharedXeroGrant() : null;

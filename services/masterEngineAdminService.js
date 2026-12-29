@@ -2111,9 +2111,9 @@ export async function getStage2Status(targetClientName = "APPTEST", { includeLeg
       const ki = kiByClient.get(cKey) || null;
       const sc = schedByClient.get(cKey) || null;
       const vaultTools = intsByClientId.get(c.id) || [];
-      const fallbackAcc = vaultTools.find((t) => /^(xero|quickbooks|qbo)$/i.test(t)) || "";
+      const fallbackAcc = vaultTools.find((t) => /^(xero|quickbooks|qbo|freeagent|sage)$/i.test(t)) || "";
       const fallbackCrm =
-        vaultTools.find((t) => /^(capsule|pipedrive|hubspot|monday|clickup|close)$/i.test(t)) || "";
+        vaultTools.find((t) => /^(capsule|pipedrive|hubspot|monday|clickup|close|attio|zoho|notion|airtable|asana)$/i.test(t)) || "";
       const gs = gridStatsByClient.get(cKey) || {
         masterTabCount: 0,
         reconTabCount: 0,

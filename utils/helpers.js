@@ -7,6 +7,7 @@ export { stripRowInfo, cleanUserFacingText, sanitizeSpreadsheetTerms };
 import { isNoEndDateSentinel, parseSheetDate, toSheetDateFormat } from "./helpersJobsAndAlerts.js";
 
 import { redactBelowOperatingProfitForRestrictedUser } from "./corpTaxCalcHelper.js";
+import { isSupportedAccountingTool } from "./accountingProviderRegistry.js";
 
 export const DEFAULT_STALE_PUSH_DAYS = 10;
 
@@ -1338,9 +1339,8 @@ export function groupSlotItemsForDisplay(items, type = "invoice") {
 }
 
 export function hasActiveAccountingIntegration(accountingTool, integrations) {
-  const s = String(accountingTool || "").toLowerCase().trim();
-  if (s.includes("xero") || s.includes("quickbooks") || s.includes("qb")) return true;
-  if (integrations?.xero?.connected || integrations?.quickbooks?.connected) return true;
+  if (isSupportedAccountingTool(accountingTool)) return true;
+  if (integrations?.xero?.connected || integrations?.quickbooks?.connected || integrations?.freeagent?.connected || integrations?.sage?.connected) return true;
   return false;
 }
 
@@ -1380,6 +1380,11 @@ export function getCrmDisplayName(crmTool) {
   if (s.includes("close")) return "Close";
   if (s.includes("capsule")) return "Capsule";
   if (s.includes("clickup")) return "ClickUp";
+  if (s.includes("attio")) return "Attio";
+  if (s.includes("zoho")) return "Zoho CRM";
+  if (s.includes("notion")) return "Notion";
+  if (s.includes("airtable")) return "Airtable";
+  if (s.includes("asana")) return "Asana";
   if (s.includes("harvest")) return "Harvest";
   if (s.includes("clockify")) return "Clockify";
   if (s.includes("workamajig")) return "Workamajig";
@@ -1963,21 +1968,23 @@ export function getExpenseSourceTypeInfo(rawSourceTypeOrObj, accountingTool = ""
   const toolLow = resolvedTool.toLowerCase();
   const isXero = toolLow.includes("xero");
   const isQb = toolLow.includes("quickbooks") || toolLow === "qb";
+  const isFreeAgent = toolLow.includes("freeagent");
+  const isSage = toolLow.includes("sage");
 
   if (!normalized) {
-    const fallbackLabel = isXero || isQb ? "Bill" : "";
+    const fallbackLabel = isXero || isQb || isFreeAgent || isSage ? "Bill" : "";
     return {
       raw: "",
       normalized: "",
       label: fallbackLabel,
       badgeLabel: "",
       isNonBill: false,
-      isBill: isXero || isQb,
+      isBill: isXero || isQb || isFreeAgent || isSage,
       whereToFindHint: "",
     };
   }
 
-  if (normalized === "ACCPAY" || normalized === "BILL") {
+  if (normalized === "ACCPAY" || normalized === "BILL" || normalized === "FA_BILL" || normalized === "SAGE_BILL") {
     return {
       raw: rawVal,
       normalized,
@@ -1986,6 +1993,78 @@ export function getExpenseSourceTypeInfo(rawSourceTypeOrObj, accountingTool = ""
       isNonBill: false,
       isBill: true,
       whereToFindHint: "",
+    };
+  }
+
+  if (normalized === "SAGE_PCN") {
+    return {
+      raw: rawVal,
+      normalized,
+      label: "Supplier credit note",
+      badgeLabel: "Credit note",
+      isNonBill: true,
+      isBill: false,
+      whereToFindHint: "Recorded under Purchase Credit Notes in Sage.",
+    };
+  }
+
+  if (normalized === "SAGE_BANK_SPEND") {
+    return {
+      raw: rawVal,
+      normalized,
+      label: "Bank transaction",
+      badgeLabel: "Bank spend",
+      isNonBill: true,
+      isBill: false,
+      whereToFindHint: "Recorded under Other Payments in Sage (not Purchase Invoices).",
+    };
+  }
+
+  if (normalized === "SAGE_JOURNAL") {
+    return {
+      raw: rawVal,
+      normalized,
+      label: "Manual journal",
+      badgeLabel: "Journal",
+      isNonBill: true,
+      isBill: false,
+      whereToFindHint: "Posted via Journals in Sage.",
+    };
+  }
+
+  if (normalized === "FA_EXPENSE") {
+    return {
+      raw: rawVal,
+      normalized,
+      label: "Out-of-pocket expense",
+      badgeLabel: "Expense claim",
+      isNonBill: true,
+      isBill: false,
+      whereToFindHint: "Recorded under Expenses in FreeAgent (not Bills).",
+    };
+  }
+
+  if (normalized === "FA_BANK_SPEND") {
+    return {
+      raw: rawVal,
+      normalized,
+      label: "Bank transaction",
+      badgeLabel: "Bank spend",
+      isNonBill: true,
+      isBill: false,
+      whereToFindHint: "Explained directly on a bank/card account in FreeAgent (not Bills).",
+    };
+  }
+
+  if (normalized === "FA_JOURNAL") {
+    return {
+      raw: rawVal,
+      normalized,
+      label: "Manual journal",
+      badgeLabel: "Journal",
+      isNonBill: true,
+      isBill: false,
+      whereToFindHint: "Posted via Journal Sets in FreeAgent.",
     };
   }
 

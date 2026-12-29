@@ -43,6 +43,10 @@ import {
   fetchQuickBooksBankReconciliation,
 } from "./quickbooksService.js";
 import { fetchQuickBooksWithRetry_ } from "./nativeConnectorUtils.js";
+import { fetchFreeAgentWithRetry_, refreshFreeAgentTokens } from "./freeagentService.js";
+import { fetchFreeAgentUnexplainedBankItems_ } from "./freeagentAccountingPullService.js";
+import { fetchSageWithRetry_, refreshSageTokens, SAGE_TOKEN_BUFFER_SECONDS } from "./sageService.js";
+import { fetchSageUnreconciledBankItems_ } from "./sageAccountingPullService.js";
 import { getSupabaseAdmin, isSupabaseConfigured } from "./supabaseClient.js";
 import { resolveSupabaseSheetContext } from "./masterEngineService.js";
 import { loadTenantKeyInfo } from "./tenantKeyInfoService.js";
@@ -260,7 +264,16 @@ function buildStatusSummaryText_({
 }
 
 async function refreshAuthTokenOn401_(auth, clientName, masterSheetId) {
-  const toolKey = auth?.tool === "Xero" ? "xero" : auth?.tool === "QuickBooks" ? "quickbooks" : "";
+  const toolKey =
+    auth?.tool === "Xero"
+      ? "xero"
+      : auth?.tool === "QuickBooks"
+        ? "quickbooks"
+        : auth?.tool === "FreeAgent"
+          ? "freeagent"
+          : auth?.tool === "Sage"
+            ? "sage"
+            : "";
   if (!toolKey || !auth?.rawRecord?.tokens?.refreshToken) {
     throw new Error(`Unable to refresh ${auth?.tool || "accounting"} token.`);
   }
@@ -268,15 +281,16 @@ async function refreshAuthTokenOn401_(auth, clientName, masterSheetId) {
     clientKey: auth.rawRecord.clientKey || clientName,
     masterSheetId: auth.rawRecord.masterSheetId || masterSheetId,
     tool: toolKey,
-    bufferSeconds: 300,
+    bufferSeconds: toolKey === "sage" ? SAGE_TOKEN_BUFFER_SECONDS : 300,
     forceRefresh: true,
     refreshFn: (latest) => {
       if (!latest?.tokens?.refreshToken) {
         throw new Error(`No refresh token available for ${auth.tool}.`);
       }
-      return toolKey === "xero"
-        ? refreshXeroTokens(latest.tokens.refreshToken)
-        : refreshQBTokens(latest.tokens.refreshToken);
+      if (toolKey === "xero") return refreshXeroTokens(latest.tokens.refreshToken);
+      if (toolKey === "quickbooks") return refreshQBTokens(latest.tokens.refreshToken);
+      if (toolKey === "sage") return refreshSageTokens(latest.tokens.refreshToken);
+      return refreshFreeAgentTokens(latest.tokens.refreshToken);
     },
   });
   return {
@@ -723,6 +737,137 @@ export async function fetchClientBankReconciliationStatus({
     };
   };
 
+  const runFreeAgentFetch = async (activeAuth) => {
+    const [{ accounts: faAccounts, unreconItems }, bsRes] = await Promise.all([
+      fetchFreeAgentUnexplainedBankItems_({
+        accessToken: activeAuth.accessToken,
+        toDate: bounds.toDate,
+      }),
+      fetchFreeAgentWithRetry_(
+        `/accounting/balance_sheet?as_at_date=${encodeURIComponent(bounds.toDate)}`,
+        {
+          method: "GET",
+          headers: { Authorization: `Bearer ${activeAuth.accessToken}` },
+        },
+        { label: "FreeAgent BankRecon BalanceSheet", maxRetries: 2 }
+      ).catch(() => null),
+    ]);
+
+    const bsBalancesByName = new Map();
+    const bsBalancesByCode = new Map();
+    if (bsRes?.ok && bsRes?.json?.balance_sheet) {
+      const bs = bsRes.json.balance_sheet;
+      const assetRows = [
+        ...(Array.isArray(bs.current_assets?.accounts) ? bs.current_assets.accounts : []),
+        ...(Array.isArray(bs.current_liabilities?.accounts) ? bs.current_liabilities.accounts : []),
+      ];
+      for (const row of assetRows) {
+        const nomCode = String(row?.nominal_code || "").trim();
+        if (!/^750(?:-|$)/.test(nomCode)) continue;
+        const val = Number(row?.total_debit_value);
+        if (!Number.isFinite(val)) continue;
+        bsBalancesByCode.set(nomCode, round2_(val));
+        const nmKey = normalizeStr_(row?.name || "");
+        if (nmKey) bsBalancesByName.set(nmKey, round2_(val));
+      }
+    }
+
+    const mappedAccounts = (faAccounts || []).map((meta) => {
+      const codeKey = String(meta?.code || "").trim();
+      const nameKey = normalizeStr_(meta?.name || "");
+      const hasBsBal =
+        (codeKey && bsBalancesByCode.has(codeKey)) ||
+        (nameKey && bsBalancesByName.has(nameKey));
+      const bsBal = codeKey && bsBalancesByCode.has(codeKey)
+        ? bsBalancesByCode.get(codeKey)
+        : (nameKey && bsBalancesByName.has(nameKey) ? bsBalancesByName.get(nameKey) : null);
+      const closingBalance = hasBsBal
+        ? round2_(bsBal)
+        : (Number.isFinite(Number(meta?.currentBalance)) ? round2_(Number(meta.currentBalance)) : 0);
+      const isArchived = String(meta?.status || "").toUpperCase() === "ARCHIVED";
+      const row = {
+        accountId: String(meta?.id || "").trim() || nameKey,
+        accountName: String(meta?.name || "").trim(),
+      };
+      const included = !isArchived && isAccountIncludedByDefault(row);
+      return {
+        accountId: row.accountId,
+        accountName: row.accountName,
+        statementBalance: null,
+        closingXeroBalance: closingBalance,
+        difference: 0,
+        hasStatementBalance: false,
+        isReconciled: true,
+        included,
+        accountRole: resolveAccountRoleTag(row),
+      };
+    });
+
+    return {
+      mappedAccounts,
+      unreconItems: unreconItems || [],
+    };
+  };
+
+  const runSageFetch = async (activeAuth) => {
+    const bizId = activeAuth.tenantId || "";
+    const [{ accounts: sageAccounts, unreconItems }, tbRes] = await Promise.all([
+      fetchSageUnreconciledBankItems_({
+        accessToken: activeAuth.accessToken,
+        businessId: bizId,
+        toDate: bounds.toDate,
+      }),
+      fetchSageWithRetry_(
+        `/trial_balance?from_date=1900-01-01&to_date=${encodeURIComponent(bounds.toDate)}&items_per_page=200`,
+        { method: "GET", headers: { Authorization: `Bearer ${activeAuth.accessToken}` } },
+        { businessId: bizId, label: "Sage BankRecon TrialBalance", maxRetries: 2 }
+      ).catch(() => null),
+    ]);
+
+    const tbById = new Map();
+    const tbByCode = new Map();
+    if (tbRes?.ok) {
+      const tbItems = Array.isArray(tbRes.json?.$items) ? tbRes.json.$items : Array.isArray(tbRes.json?.items) ? tbRes.json.items : [];
+      for (const ln of tbItems) {
+        const closeD = Number(ln?.closing_balance?.debit ?? ln?.debit ?? 0) || 0;
+        const closeC = Number(ln?.closing_balance?.credit ?? ln?.credit ?? 0) || 0;
+        const net = round2_(closeD - closeC);
+        const idKey = String(ln?.id || ln?.ledger_account?.id || "").trim();
+        const codeKey = String(ln?.nominal_code ?? "").trim();
+        if (idKey) tbById.set(idKey, net);
+        if (codeKey) tbByCode.set(codeKey, net);
+      }
+    }
+
+    const mappedAccounts = (sageAccounts || []).map((meta) => {
+      const lid = String(meta?.ledgerAccountId || "").trim();
+      const codeKey = String(meta?.code || "").trim();
+      const hasTb = (lid && tbById.has(lid)) || (codeKey && tbByCode.has(codeKey));
+      const tbBal = lid && tbById.has(lid) ? tbById.get(lid) : (codeKey && tbByCode.has(codeKey) ? tbByCode.get(codeKey) : null);
+      const closingBalance = hasTb
+        ? round2_(tbBal)
+        : (Number.isFinite(Number(meta?.currentBalance)) ? round2_(Number(meta.currentBalance)) : 0);
+      const isArchived = String(meta?.status || "").toUpperCase() === "ARCHIVED";
+      const row = {
+        accountId: String(meta?.id || "").trim() || normalizeStr_(meta?.name || ""),
+        accountName: String(meta?.name || "").trim(),
+      };
+      return {
+        accountId: row.accountId,
+        accountName: row.accountName,
+        statementBalance: null,
+        closingXeroBalance: closingBalance,
+        difference: 0,
+        hasStatementBalance: false,
+        isReconciled: true,
+        included: !isArchived && isAccountIncludedByDefault(row),
+        accountRole: resolveAccountRoleTag(row),
+      };
+    });
+
+    return { mappedAccounts, unreconItems: unreconItems || [] };
+  };
+
   if (auth.tool === "Xero") {
     try {
       let xeroData;
@@ -793,6 +938,67 @@ export async function fetchClientBankReconciliationStatus({
       });
     } catch (err) {
       integrationNote = err?.message || "Could not fetch QuickBooks reconciliation status.";
+    }
+  } else if (auth.tool === "FreeAgent") {
+    try {
+      let faData;
+      try {
+        faData = await runFreeAgentFetch(auth);
+      } catch (err) {
+        if (String(err?.message || "").includes("401")) {
+          const freshAuth = await refreshAuthTokenOn401_(auth, resolvedClientName, effectiveMasterId);
+          faData = await runFreeAgentFetch(freshAuth);
+        } else {
+          throw err;
+        }
+      }
+
+      accounts = faData.mappedAccounts;
+      const includedIds = new Set(
+        accounts.filter((a) => a.included && a.accountId).map((a) => String(a.accountId).toLowerCase())
+      );
+      const includedNames = new Set(
+        accounts.filter((a) => a.included && a.accountName).map((a) => normalizeStr_(a.accountName))
+      );
+
+      allUnreconciledItems = (faData.unreconItems || []).filter((it) => {
+        if (includedIds.size === 0 && includedNames.size === 0) return true;
+        const idL = String(it.accountId || "").trim().toLowerCase();
+        const nmN = normalizeStr_(it.accountName);
+        return (idL && includedIds.has(idL)) || (nmN && includedNames.has(nmN));
+      });
+    } catch (err) {
+      integrationNote = err?.message || "Could not fetch FreeAgent reconciliation status.";
+    }
+  } else if (auth.tool === "Sage") {
+    try {
+      let sageData;
+      try {
+        sageData = await runSageFetch(auth);
+      } catch (err) {
+        if (String(err?.message || "").includes("401")) {
+          const freshAuth = await refreshAuthTokenOn401_(auth, resolvedClientName, effectiveMasterId);
+          sageData = await runSageFetch(freshAuth);
+        } else {
+          throw err;
+        }
+      }
+
+      accounts = sageData.mappedAccounts;
+      const includedIds = new Set(
+        accounts.filter((a) => a.included && a.accountId).map((a) => String(a.accountId).toLowerCase())
+      );
+      const includedNames = new Set(
+        accounts.filter((a) => a.included && a.accountName).map((a) => normalizeStr_(a.accountName))
+      );
+      allUnreconciledItems = (sageData.unreconItems || []).filter((it) => {
+        if (includedIds.size === 0 && includedNames.size === 0) return true;
+        const idL = String(it.accountId || "").trim().toLowerCase();
+        const nmN = normalizeStr_(it.accountName);
+        return (idL && includedIds.has(idL)) || (nmN && includedNames.has(nmN));
+      });
+    } catch (err) {
+      integrationNote = err?.message || "Could not fetch Sage reconciliation status.";
     }
   }
 

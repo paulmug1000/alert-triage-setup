@@ -85,18 +85,23 @@ const PROFIT_SHARE_PAYMENT_OPTIONS = [
   "YearlyM16"
 ];
 
-const ACCOUNTING_TOOL_OPTIONS = ["None", "Xero", "Quickbooks"];
+const ACCOUNTING_TOOL_OPTIONS = ["None", "Xero", "Quickbooks", "FreeAgent"];
 
 const CRM_TOOL_OPTIONS = [
   "None",
+  "Airtable",
+  "Asana",
+  "Attio",
   "ClickUp",
   "Close",
   "Capsule",
   "Pipedrive",
   "Monday",
+  "Notion",
   "Google Sheet",
   "HubSpot",
-  "Excel"
+  "Excel",
+  "Zoho"
 ];
 
 const CRM_DRIVES_OPTIONS = ["NA", "Pipeline", "PipeAndConf"];

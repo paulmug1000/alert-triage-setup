@@ -11,6 +11,20 @@ import { computeAndPersistNativeMasterComparisons } from "./nativeMasterComparis
 import { sanitizeSheetCell_, sanitizeSheetMatrix_, assertValidQBRealmId, fetchQuickBooksWithRetry_, fetchXeroWithRetry_, patchGrid2DCell, readKeyInfoCellRaw, loadConnectorContextState, saveConnectorConfigPatch, persistConnectorScriptProperties, stampMasterCompTimestamp, normalizeVirtualMasterGrid, defaultSleepMs } from "./nativeConnectorUtils.js";
 import { derivePlCategoriesFromLines, invalidateTenantKeyInfoCache, loadTenantKeyInfo, persistMasterAccountingOrgIdDirect, upsertTenantKeyInfo } from "./tenantKeyInfoService.js";
 import { NATIVE_COST_CONFIG, fetchQBCostTransactions_, fetchQBExpenseAccountsList_, fetchXeroCostTransactions_, fetchXeroExpenseAccountsList_, formatDateLocalYmd_, normalizeAccountingToolName_, parseDateSafe_, readTkiOrOverrideStartDate_, resolveAccountingAuth_, round2_ } from "./nativeAccountingPullService.js";
+import { fetchFreeAgentCategories } from "./freeagentService.js";
+import {
+  fetchFreeAgentBoundaryManualJournals_,
+  fetchFreeAgentCostTransactions_,
+  fetchFreeAgentMonthPlLines_,
+  fetchFreeAgentRevenueByDateDirect_,
+} from "./freeagentAccountingPullService.js";
+import { fetchSageLedgerAccounts } from "./sageService.js";
+import {
+  fetchSageBoundaryManualJournals_,
+  fetchSageCostTransactions_,
+  fetchSageMonthPlLines_,
+  fetchSageRevenueByDateDirect_,
+} from "./sageAccountingPullService.js";
 
 if (typeof window !== "undefined") {
   throw new Error("SECURITY VIOLATION: services/nativeAccountingPlAndJournalsService.js must never run in browser code.");
@@ -32,7 +46,7 @@ export async function fetchNativeAllCostTransactions(ctx, options = {}) {
     ? readKeyInfoCellRaw(keyInfoOverride, "Q4", "")
     : String(tki?.accounting_tool || "").trim();
   const tool = normalizeAccountingToolName_(rawToolName);
-  if (tool !== "xero" && tool !== "quickbooks") {
+  if (tool !== "xero" && tool !== "quickbooks" && tool !== "freeagent" && tool !== "sage") {
     return { success: false, rows: [], error: `Unsupported accounting tool: ${rawToolName}` };
   }
 
@@ -48,7 +62,7 @@ export async function fetchNativeAllCostTransactions(ctx, options = {}) {
     };
   }
 
-  if (!auth?.tenantOrRealmId) {
+  if (!auth?.tenantOrRealmId && tool !== "freeagent" && tool !== "sage") {
     return {
       success: false,
       rows: [],
@@ -77,15 +91,32 @@ export async function fetchNativeAllCostTransactions(ctx, options = {}) {
           fetchImpl,
           sleepImpl,
         })
-        : await fetchXeroCostTransactions_({
-          targetCodes: [],
-          accessToken: auth.accessToken,
-          tenantId: auth.tenantOrRealmId,
-          timeZone: state.timeZone,
-          cutoffDate: xeroCostCutoffDate,
-          fetchImpl,
-          sleepImpl,
-        });
+        : tool === "freeagent"
+          ? await fetchFreeAgentCostTransactions_({
+            targetCodes: [],
+            accessToken: auth.accessToken,
+            cutoffDate: costCutoffDate,
+            fetchImpl,
+            sleepImpl,
+          })
+          : tool === "sage"
+            ? await fetchSageCostTransactions_({
+              targetCodes: [],
+              accessToken: auth.accessToken,
+              businessId: auth.tenantOrRealmId || "",
+              cutoffDate: costCutoffDate,
+              fetchImpl,
+              sleepImpl,
+            })
+            : await fetchXeroCostTransactions_({
+            targetCodes: [],
+            accessToken: auth.accessToken,
+            tenantId: auth.tenantOrRealmId,
+            timeZone: state.timeZone,
+            cutoffDate: xeroCostCutoffDate,
+            fetchImpl,
+            sleepImpl,
+          });
     return { success: true, rows: Array.isArray(rows) ? rows : [] };
   } catch (err) {
     return { success: false, rows: [], error: err.message || String(err) };
@@ -207,6 +238,21 @@ async function fetchMonthlyPLReportData_({
 
   let succeededMonths = 0;
   let lastMonthErr = null;
+  let freeagentCategoriesData = null;
+  if (tool === "freeagent" && monthStartDates.length > 0) {
+    freeagentCategoriesData = await fetchFreeAgentCategories(accessToken, {
+      fetchImpl,
+      sleepImpl,
+    });
+  }
+  let sageLedgerData = null;
+  if (tool === "sage" && monthStartDates.length > 0) {
+    sageLedgerData = await fetchSageLedgerAccounts(accessToken, {
+      businessId: tenantOrRealmId || "",
+      fetchImpl,
+      sleepImpl,
+    });
+  }
 
   for (const fromDate of monthStartDates) {
     const endDate = new Date(fromDate.getFullYear(), fromDate.getMonth() + 1, 0);
@@ -215,7 +261,38 @@ async function fetchMonthlyPLReportData_({
     const monthHeader = fromDate.toLocaleString("default", { month: "long", year: "numeric" });
 
     try {
-      if (tool === "quickbooks") {
+      if (tool === "freeagent") {
+        const faMonth = await fetchFreeAgentMonthPlLines_({
+          accessToken,
+          fromStr,
+          toStr,
+          categoriesData: freeagentCategoriesData,
+          fetchImpl,
+          sleepImpl,
+        });
+        reportData.headers.splice(1, 0, monthHeader);
+        reportData.rowOrder = mergeMonthRowOrder_(reportData.rowOrder, faMonth.monthRowOrder);
+        for (const [title, val] of faMonth.valuesByTitle.entries()) {
+          if (!reportData.rowMap.has(title)) reportData.rowMap.set(title, {});
+          reportData.rowMap.get(title)[monthHeader] = val;
+        }
+      } else if (tool === "sage") {
+        const sageMonth = await fetchSageMonthPlLines_({
+          accessToken,
+          businessId: tenantOrRealmId || "",
+          fromStr,
+          toStr,
+          ledgerAccountsData: sageLedgerData,
+          fetchImpl,
+          sleepImpl,
+        });
+        reportData.headers.splice(1, 0, monthHeader);
+        reportData.rowOrder = mergeMonthRowOrder_(reportData.rowOrder, sageMonth.monthRowOrder);
+        for (const [title, val] of sageMonth.valuesByTitle.entries()) {
+          if (!reportData.rowMap.has(title)) reportData.rowMap.set(title, {});
+          reportData.rowMap.get(title)[monthHeader] = val;
+        }
+      } else if (tool === "quickbooks") {
         const safeRealmId = assertValidQBRealmId(tenantOrRealmId);
         const url = `https://quickbooks.api.intuit.com/v3/company/${safeRealmId}/reports/ProfitAndLoss?start_date=${fromStr}&end_date=${toStr}`;
         const res = await fetchQuickBooksWithRetry_(
@@ -533,10 +610,16 @@ export async function pullNativeProfitAndLoss(ctx, options = {}) {
     };
   }
 
-  if (auth.shouldHealOrgId && persistToDb && ctx?.clientId) {
+  if (auth.shouldHealOrgId && persistToDb && ctx?.clientId && auth.tenantOrRealmId) {
     await persistMasterAccountingOrgIdDirect(
       ctx,
-      tool === "quickbooks" ? { qbRealmId: auth.tenantOrRealmId } : { xeroTenantId: auth.tenantOrRealmId }
+      tool === "quickbooks"
+        ? { qbRealmId: auth.tenantOrRealmId }
+        : tool === "freeagent"
+          ? { freeagentSubdomain: auth.tenantOrRealmId }
+          : tool === "sage"
+            ? { sageBusinessId: auth.tenantOrRealmId }
+            : { xeroTenantId: auth.tenantOrRealmId }
     ).catch(() => { });
   }
 
@@ -1244,11 +1327,11 @@ export async function refreshNativeChartOfAccountsDirect(ctx, options = {}) {
     : String(tki?.accounting_tool || "").trim();
   const tool = normalizeAccountingToolName_(rawToolName);
 
-  if (tool !== "xero" && tool !== "quickbooks") {
+  if (tool !== "xero" && tool !== "quickbooks" && tool !== "freeagent" && tool !== "sage") {
     return {
       success: false,
       categories: [],
-      lastError: `Accounting Tool (Q4) is set to "${rawToolName}". Please select Xero or QuickBooks.`,
+      lastError: `Accounting Tool (Q4) is set to "${rawToolName}". Please select Xero, QuickBooks, or FreeAgent.`,
     };
   }
 
@@ -1258,7 +1341,7 @@ export async function refreshNativeChartOfAccountsDirect(ctx, options = {}) {
     tool,
     tokenOverride
   );
-  if (!auth.tenantOrRealmId) {
+  if (!auth.tenantOrRealmId && tool !== "freeagent" && tool !== "sage") {
     return {
       success: false,
       categories: [],
@@ -1266,10 +1349,16 @@ export async function refreshNativeChartOfAccountsDirect(ctx, options = {}) {
     };
   }
 
-  if (auth.shouldHealOrgId && persistToDb && ctx?.clientId) {
+  if (auth.shouldHealOrgId && persistToDb && ctx?.clientId && auth.tenantOrRealmId) {
     await persistMasterAccountingOrgIdDirect(
       ctx,
-      tool === "quickbooks" ? { qbRealmId: auth.tenantOrRealmId } : { xeroTenantId: auth.tenantOrRealmId }
+      tool === "quickbooks"
+        ? { qbRealmId: auth.tenantOrRealmId }
+        : tool === "freeagent"
+          ? { freeagentSubdomain: auth.tenantOrRealmId }
+          : tool === "sage"
+            ? { sageBusinessId: auth.tenantOrRealmId }
+            : { xeroTenantId: auth.tenantOrRealmId }
     ).catch(() => { });
   }
 
@@ -1280,12 +1369,20 @@ export async function refreshNativeChartOfAccountsDirect(ctx, options = {}) {
         realmId: auth.tenantOrRealmId,
         fetchImpl,
       })
-      : await fetchXeroExpenseAccountsList_({
-        accessToken: auth.accessToken,
-        tenantId: auth.tenantOrRealmId,
-        fetchImpl,
-        sleepImpl,
-      });
+      : tool === "freeagent"
+        ? (await fetchFreeAgentCategories(auth.accessToken, { fetchImpl, sleepImpl })).all
+          .filter((c) => c.group === "COST_OF_SALES" || c.group === "ADMIN_EXPENSES")
+          .map((c) => ({ code: c.displayCode || c.code, name: c.name }))
+        : tool === "sage"
+          ? (await fetchSageLedgerAccounts(auth.accessToken, { businessId: auth.tenantOrRealmId || "", fetchImpl, sleepImpl })).all
+            .filter((c) => c.group === "COST_OF_SALES" || c.group === "ADMIN_EXPENSES")
+            .map((c) => ({ code: c.displayCode || c.code, name: c.name }))
+          : await fetchXeroExpenseAccountsList_({
+          accessToken: auth.accessToken,
+          tenantId: auth.tenantOrRealmId,
+          fetchImpl,
+          sleepImpl,
+        });
 
   if (!accounts.length) {
     throw new Error("No expense accounts found.");
@@ -2445,7 +2542,7 @@ export async function runNativeRevenueComparisonDirect(ctx, options = {}) {
     ? readKeyInfoCellRaw(keyInfoOverride, "Q4")
     : String(tki?.accounting_tool || "").trim();
   const tool = normalizeAccountingToolName_(rawToolName);
-  if (tool !== "xero" && tool !== "quickbooks") {
+  if (tool !== "xero" && tool !== "quickbooks" && tool !== "freeagent" && tool !== "sage") {
     throw new Error(`Accounting Tool (Q4) is set to "${rawToolName}". Unsupported for revenue sync.`);
   }
 
@@ -2467,7 +2564,7 @@ export async function runNativeRevenueComparisonDirect(ctx, options = {}) {
       tool,
       tokenOverride
     );
-    if (!auth.tenantOrRealmId) {
+    if (!auth.tenantOrRealmId && tool !== "freeagent" && tool !== "sage") {
       throw new Error(`Missing ${tool === "quickbooks" ? "QuickBooks Realm ID" : "Xero Tenant ID"}.`);
     }
     return tool === "quickbooks"
@@ -2479,14 +2576,31 @@ export async function runNativeRevenueComparisonDirect(ctx, options = {}) {
         fetchImpl,
         sleepImpl,
       })
-      : fetchXeroRevenueByDateDirect_({
-        accessToken: auth.accessToken,
-        xeroTenantId: auth.tenantOrRealmId,
-        startDate: targetDate,
-        endDate: endOfMonth,
-        fetchImpl,
-        sleepImpl,
-      });
+      : tool === "freeagent"
+        ? fetchFreeAgentRevenueByDateDirect_({
+          accessToken: auth.accessToken,
+          startDate: targetDate,
+          endDate: endOfMonth,
+          fetchImpl,
+          sleepImpl,
+        })
+        : tool === "sage"
+          ? fetchSageRevenueByDateDirect_({
+            accessToken: auth.accessToken,
+            businessId: auth.tenantOrRealmId || "",
+            startDate: targetDate,
+            endDate: endOfMonth,
+            fetchImpl,
+            sleepImpl,
+          })
+          : fetchXeroRevenueByDateDirect_({
+          accessToken: auth.accessToken,
+          xeroTenantId: auth.tenantOrRealmId,
+          startDate: targetDate,
+          endDate: endOfMonth,
+          fetchImpl,
+          sleepImpl,
+        });
   })();
 
   const [dashRes, appData] = await Promise.all([dashPromise, accountingPromise]);
@@ -2569,8 +2683,8 @@ export async function fetchTargetedBoundaryManualJournals(
   const tool = normalizeAccountingToolName_(
     hasExplicitKeyInfo ? readKeyInfoCellRaw(keyInfoOverride, "Q4", "None") : String(tki?.accounting_tool || "None")
   );
-  if (tool !== "xero" && tool !== "quickbooks") {
-    return { success: false, tool, journals: [], warning: "No Xero or QuickBooks accounting connection configured." };
+  if (tool !== "xero" && tool !== "quickbooks" && tool !== "freeagent" && tool !== "sage") {
+    return { success: false, tool, journals: [], warning: "No supported accounting connection configured." };
   }
 
   let auth;
@@ -2593,6 +2707,31 @@ export async function fetchTargetedBoundaryManualJournals(
   const sleeper = typeof sleepImpl === "function" ? sleepImpl : defaultSleepMs;
   const journals = [];
   const warnings = [];
+
+  if (tool === "freeagent") {
+    const faRes = await fetchFreeAgentBoundaryManualJournals_({
+      accessToken: auth.accessToken,
+      minStart,
+      maxEnd,
+      ymSet,
+      fetchImpl,
+      sleepImpl: sleeper,
+    });
+    return { success: true, tool: "freeagent", journals: faRes.journals, warning: faRes.warnings.join(" ") };
+  }
+
+  if (tool === "sage") {
+    const sageRes = await fetchSageBoundaryManualJournals_({
+      accessToken: auth.accessToken,
+      businessId: auth.tenantOrRealmId || "",
+      minStart,
+      maxEnd,
+      ymSet,
+      fetchImpl,
+      sleepImpl: sleeper,
+    });
+    return { success: true, tool: "sage", journals: sageRes.journals, warning: sageRes.warnings.join(" ") };
+  }
 
   if (tool === "quickbooks") {
     const safeRealmId = assertValidQBRealmId(auth.tenantOrRealmId);

@@ -1111,6 +1111,7 @@ export default function OnboardClientModal({ isOpen, onClose, onClientCreated, o
                     <option value="None">None</option>
                     <option value="Xero">Xero</option>
                     <option value="Quickbooks">QuickBooks Online</option>
+                    <option value="FreeAgent">FreeAgent</option>
                   </select>
                 </div>
 
@@ -1132,12 +1133,17 @@ export default function OnboardClientModal({ isOpen, onClose, onClientCreated, o
                     }}
                   >
                     <option value="None">None</option>
+                    <option value="Airtable">Airtable</option>
+                    <option value="Asana">Asana</option>
+                    <option value="Attio">Attio</option>
                     <option value="ClickUp">ClickUp</option>
                     <option value="Close">Close</option>
                     <option value="Capsule">Capsule</option>
                     <option value="HubSpot">HubSpot</option>
                     <option value="Monday">Monday.com</option>
+                    <option value="Notion">Notion</option>
                     <option value="Pipedrive">Pipedrive</option>
+                    <option value="Zoho">Zoho CRM</option>
                     <option value="Google Sheet">Google Sheet</option>
                     <option value="Excel">Excel</option>
                   </select>

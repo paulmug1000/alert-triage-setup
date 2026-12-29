@@ -26,6 +26,8 @@ import { resolveAccountingToolAuth } from "./accountingSuggestionsService.js";
 import { refreshStoredIntegrationToken } from "./vaultService.js";
 import { fetchXeroTaxReserveInflows, refreshXeroTokens } from "./xeroService.js";
 import { fetchQuickBooksTaxReserveInflows, refreshQBTokens } from "./quickbooksService.js";
+import { fetchFreeAgentTaxReserveInflows, refreshFreeAgentTokens } from "./freeagentService.js";
+import { fetchSageTaxReserveInflows, refreshSageTokens, SAGE_TOKEN_BUFFER_SECONDS } from "./sageService.js";
 import { invalidatePmaClientCache } from "./cacheService.js";
 import { logPmaActivity } from "./pmaLogger.js";
 import { createBoundedMap } from "../utils/boundedLruMap.js";
@@ -268,11 +270,16 @@ export function mergeTaxPotTransfers({
 }
 
 async function refreshAccountingAuthOnce_(auth, clientName, masterSheetId) {
-  const toolKey = String(auth?.tool || "").toLowerCase().includes("xero")
+  const rawTool = String(auth?.tool || "").toLowerCase();
+  const toolKey = rawTool.includes("xero")
     ? "xero"
-    : String(auth?.tool || "").toLowerCase().includes("quick")
+    : rawTool.includes("quick")
       ? "quickbooks"
-      : "";
+      : rawTool.includes("freeagent")
+        ? "freeagent"
+        : rawTool.includes("sage")
+          ? "sage"
+          : "";
   if (!toolKey || !auth?.rawRecord?.tokens?.refreshToken) {
     throw new Error(`Unable to refresh ${auth?.tool || "accounting"} token.`);
   }
@@ -280,15 +287,16 @@ async function refreshAccountingAuthOnce_(auth, clientName, masterSheetId) {
     clientKey: auth.rawRecord.clientKey || clientName,
     masterSheetId: auth.rawRecord.masterSheetId || masterSheetId,
     tool: toolKey,
-    bufferSeconds: 300,
+    bufferSeconds: toolKey === "sage" ? SAGE_TOKEN_BUFFER_SECONDS : 300,
     forceRefresh: true,
     refreshFn: (latest) => {
       if (!latest?.tokens?.refreshToken) {
         throw new Error(`No refresh token available for ${auth.tool}.`);
       }
-      return toolKey === "xero"
-        ? refreshXeroTokens(latest.tokens.refreshToken)
-        : refreshQBTokens(latest.tokens.refreshToken);
+      if (toolKey === "xero") return refreshXeroTokens(latest.tokens.refreshToken);
+      if (toolKey === "quickbooks") return refreshQBTokens(latest.tokens.refreshToken);
+      if (toolKey === "sage") return refreshSageTokens(latest.tokens.refreshToken);
+      return refreshFreeAgentTokens(latest.tokens.refreshToken);
     },
   });
   return {
@@ -380,30 +388,87 @@ export async function loadClientTaxPotTransfers({
     } else {
       try {
         let auth = await resolveAccountingToolAuth(clientName, masterSheetId).catch(() => null);
-        const toolName = String(auth?.tool || "");
-        const isXero = toolName.toLowerCase().includes("xero");
-        const isQb = toolName.toLowerCase().includes("quick");
-        if (!auth || (!isXero && !isQb)) {
+        const toolName = String(auth?.tool || "").toLowerCase();
+        const isXero = toolName.includes("xero");
+        const isQb = toolName.includes("quick");
+        const isFreeAgent = toolName.includes("freeagent");
+        const isSage = toolName.includes("sage");
+        if (!auth || (!isXero && !isQb && !isFreeAgent && !isSage)) {
           accountingStatus = "no_integration";
         } else {
-          accountingTool = isXero ? "Xero" : "QuickBooks";
+          accountingTool = isXero ? "Xero" : isQb ? "QuickBooks" : isFreeAgent ? "FreeAgent" : "Sage";
           const fromDate = `${addMonthsToYm_(cleanAsOfYm, 1)}-01`;
-          const runFetch_ = (activeAuth) =>
-            isXero
-              ? fetchXeroTaxReserveInflows({
-                  accessToken: activeAuth.accessToken,
-                  tenantId: activeAuth.tenantId,
-                  fromDate,
-                  toDate: cleanTodayIso,
-                  taxReserveAccounts: configuredTaxReserveAccounts,
-                })
-              : fetchQuickBooksTaxReserveInflows({
-                  accessToken: activeAuth.accessToken,
-                  realmId: activeAuth.realmId,
-                  fromDate,
-                  toDate: cleanTodayIso,
-                  taxReserveAccounts: configuredTaxReserveAccounts,
-                });
+          const runFetch_ = async (activeAuth) => {
+            if (isXero) {
+              return fetchXeroTaxReserveInflows({
+                accessToken: activeAuth.accessToken,
+                tenantId: activeAuth.tenantId,
+                fromDate,
+                toDate: cleanTodayIso,
+                taxReserveAccounts: configuredTaxReserveAccounts,
+              });
+            }
+            if (isQb) {
+              return fetchQuickBooksTaxReserveInflows({
+                accessToken: activeAuth.accessToken,
+                realmId: activeAuth.realmId,
+                fromDate,
+                toDate: cleanTodayIso,
+                taxReserveAccounts: configuredTaxReserveAccounts,
+              });
+            }
+            const taxAccountIds = [];
+            const taxAccountNames = [];
+            for (const entry of configuredTaxReserveAccounts) {
+              if (typeof entry === "string") {
+                if (entry.trim()) taxAccountNames.push(entry.trim());
+              } else if (entry && typeof entry === "object") {
+                const eid = String(entry.id || entry.accountId || "").trim();
+                const enm = String(entry.name || entry.accountName || "").trim();
+                if (eid) taxAccountIds.push(eid);
+                if (enm) taxAccountNames.push(enm);
+              }
+            }
+            if (isSage) {
+              const sageRows = await fetchSageTaxReserveInflows({
+                accessToken: activeAuth.accessToken,
+                businessId: activeAuth.tenantId || "",
+                taxAccountIds,
+                taxAccountNames,
+                fromDate,
+                toDate: cleanTodayIso,
+              });
+              return (Array.isArray(sageRows) ? sageRows : []).map((r) => ({
+                id: String(r.externalId || ""),
+                transferDate: String(r.date || "").trim(),
+                transferYm: String(r.monthKey || String(r.date || "").slice(0, 7)).trim(),
+                amount: round2_(Number(r.amount) || 0),
+                accountName: String(r.accountName || "").trim(),
+                fromAccountName: "",
+                reference: String(r.description || "Tax reserve transfer").trim(),
+                source: "sage",
+                isPendingBankFeed: false,
+              }));
+            }
+            const faRows = await fetchFreeAgentTaxReserveInflows({
+              accessToken: activeAuth.accessToken,
+              taxAccountIds,
+              taxAccountNames,
+              fromDate,
+              toDate: cleanTodayIso,
+            });
+            return (Array.isArray(faRows) ? faRows : []).map((r) => ({
+              id: String(r.externalId || ""),
+              transferDate: String(r.date || "").trim(),
+              transferYm: String(r.monthKey || String(r.date || "").slice(0, 7)).trim(),
+              amount: round2_(Number(r.amount) || 0),
+              accountName: String(r.accountName || "").trim(),
+              fromAccountName: "",
+              reference: String(r.description || "Tax reserve transfer").trim(),
+              source: "freeagent",
+              isPendingBankFeed: false,
+            }));
+          };
 
           try {
             accountingTransfers = await runFetch_(auth);

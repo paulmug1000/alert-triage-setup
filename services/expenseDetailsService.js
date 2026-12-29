@@ -27,6 +27,8 @@ import { resolveBrokerTokenInProcess } from "./brokerTokenService.js";
 import { hasXeroAttachmentScope } from "./xeroService.js";
 import { assertValidQBRealmId, fetchQuickBooksWithRetry_, fetchXeroWithRetry_ } from "./nativeConnectorUtils.js";
 import { buildQBBillDetails_, buildXeroBillDetails_ } from "./nativeAccountingPullService.js";
+import { extractFreeAgentIdFromUrl, fetchFreeAgentWithRetry_, isAllowedFreeAgentDownloadUrl } from "./freeagentService.js";
+import { fetchSageWithRetry_ } from "./sageService.js";
 import { formatInvDetailDate_ } from "./sharedHelpers.js";
 import { escapeIlikeExact, sanitizeSpreadsheetTerms } from "../utils/helpers.js";
 import { resolveMasterSheetIdForClient_ } from "./workspacesShared.js";
@@ -56,6 +58,20 @@ const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12
 const UUID_WITH_OPT_SUFFIX_REGEX = /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:-L[a-zA-Z0-9_]+|-\d{1,3})?$/i;
 const QB_NUMERIC_ID_REGEX = /^\d{1,30}$/;
 const QB_ID_WITH_OPT_SUFFIX_REGEX = /^(\d{1,30})(?:-L[a-zA-Z0-9_]+|-\d{1,3})?$/i;
+const FA_EXT_ID_REGEX = /^FA-(BILL|EXP|BTX|JNL)-([A-Za-z0-9_-]+?)(?:-L[A-Za-z0-9_-]+)?$/i;
+const FA_RESOURCE_ID_REGEX = /^[A-Za-z0-9_-]{1,40}$/;
+const SAGE_EXT_ID_REGEX = /^SAGE-(BILL|PCN|OPAY|JNL)-([A-Za-z0-9_-]+?)(?:-L[A-Za-z0-9_-]+)?$/i;
+const SAGE_RESOURCE_ID_REGEX = /^[A-Za-z0-9_-]{1,80}$/;
+
+function resolveFreeAgentEndpointFromEntity_(externalId = "", entityType = "") {
+  const et = String(entityType || "").trim().toUpperCase();
+  const extMatch = String(externalId || "").replace(/^'/, "").trim().match(FA_EXT_ID_REGEX);
+  const prefix = extMatch ? extMatch[1].toUpperCase() : "";
+  if (et === "FA_EXPENSE" || prefix === "EXP") return { entityType: "FA_EXPENSE", pathSeg: "expenses", jsonKey: "expense" };
+  if (et === "FA_BANK_SPEND" || prefix === "BTX") return { entityType: "FA_BANK_SPEND", pathSeg: "bank_transaction_explanations", jsonKey: "bank_transaction_explanation" };
+  if (et === "FA_JOURNAL" || prefix === "JNL") return { entityType: "FA_JOURNAL", pathSeg: "journal_sets", jsonKey: "journal_set" };
+  return { entityType: "FA_BILL", pathSeg: "bills", jsonKey: "bill" };
+}
 
 const DC_SELECT_WITH_BD =
   "id, external_id, cost_type, supplier_name, description, account_code, account_name, txn_date, due_date, paid_date, net_amount, vat_amount, gross_amount, amount_paid, amount_due, status, reference, currency_code, currency_rate, source_type, source_id, bill_details";
@@ -163,11 +179,33 @@ export function deriveParentEntityId_(externalId, sourceId = "", provider = "") 
   const prov = String(provider || "").trim().toLowerCase();
 
   if (cleanSrc) {
+    const srcFaMatch = cleanSrc.match(FA_EXT_ID_REGEX);
+    const srcSageMatch = cleanSrc.match(SAGE_EXT_ID_REGEX);
+    if (prov === "sage") {
+      if (srcSageMatch) return srcSageMatch[2];
+      if (SAGE_RESOURCE_ID_REGEX.test(cleanSrc)) return cleanSrc;
+    }
+    if (prov === "freeagent") {
+      if (srcFaMatch) return srcFaMatch[2];
+      if (FA_RESOURCE_ID_REGEX.test(cleanSrc)) return cleanSrc;
+    }
     if (prov === "quickbooks" && QB_NUMERIC_ID_REGEX.test(cleanSrc)) return cleanSrc;
     if (prov === "xero" && UUID_REGEX.test(cleanSrc)) return cleanSrc;
+    if (!prov && srcSageMatch) return srcSageMatch[2];
+    if (!prov && srcFaMatch) return srcFaMatch[2];
     if (!prov && (UUID_REGEX.test(cleanSrc) || QB_NUMERIC_ID_REGEX.test(cleanSrc))) return cleanSrc;
   }
 
+  if (prov === "sage" || (!prov && SAGE_EXT_ID_REGEX.test(withoutPart))) {
+    const m = withoutPart.match(SAGE_EXT_ID_REGEX);
+    if (m) return m[2];
+    if (prov === "sage" && SAGE_RESOURCE_ID_REGEX.test(withoutPart)) return withoutPart;
+  }
+  if (prov === "freeagent" || (!prov && FA_EXT_ID_REGEX.test(withoutPart))) {
+    const m = withoutPart.match(FA_EXT_ID_REGEX);
+    if (m) return m[2];
+    if (prov === "freeagent" && FA_RESOURCE_ID_REGEX.test(withoutPart)) return withoutPart;
+  }
   if (prov === "xero" || (!prov && UUID_WITH_OPT_SUFFIX_REGEX.test(withoutPart))) {
     const m = withoutPart.match(UUID_WITH_OPT_SUFFIX_REGEX);
     if (m) return m[1];
@@ -202,11 +240,15 @@ function isGenericPlaceholderDesc(val) {
 
 function normalizeProvider(rawTool = "", externalId = "", billDetails = null) {
   const fromBd = String(billDetails?.provider || "").trim().toLowerCase();
-  if (fromBd === "xero" || fromBd === "quickbooks") return fromBd;
+  if (fromBd === "xero" || fromBd === "quickbooks" || fromBd === "freeagent" || fromBd === "sage") return fromBd;
   const t = String(rawTool || "").trim().toLowerCase();
   if (t.includes("xero")) return "xero";
   if (t.includes("quickbooks") || t === "qb") return "quickbooks";
+  if (t.includes("freeagent")) return "freeagent";
+  if (t.includes("sage")) return "sage";
   const ext = String(externalId || "").replace(/^'/, "").trim().replace(/-part\d+$/i, "");
+  if (SAGE_EXT_ID_REGEX.test(ext)) return "sage";
+  if (FA_EXT_ID_REGEX.test(ext)) return "freeagent";
   if (UUID_WITH_OPT_SUFFIX_REGEX.test(ext)) return "xero";
   if (QB_ID_WITH_OPT_SUFFIX_REGEX.test(ext)) return "quickbooks";
   return "";
@@ -233,7 +275,11 @@ export function normalizeDirectCostDbRow_(row, siblingRows = [], enrichedBillDet
   const externalId = String(row.external_id || "").replace(/^'/, "").trim();
   const provider = normalizeProvider(extraMeta.accountingTool || "", externalId, bd);
   const parentId = deriveParentEntityId_(externalId, bd.parentId || row.source_id, provider);
-  const entityType = String(bd.entityType || row.source_type || (provider === "xero" ? "ACCPAY" : provider === "quickbooks" ? "Bill" : "")).trim();
+  const entityType = String(
+    bd.entityType ||
+    row.source_type ||
+    (provider === "xero" ? "ACCPAY" : provider === "quickbooks" ? "Bill" : provider === "freeagent" ? "FA_BILL" : provider === "sage" ? "SAGE_BILL" : "")
+  ).trim();
 
   const rateRaw = parseNum(bd.parentTotals?.currencyRate ?? row.currency_rate, 1);
   const currencyRate = rateRaw > 0 ? rateRaw : 1;
@@ -876,6 +922,123 @@ async function fetchLiveXeroBillAndAttachments_({
   };
 }
 
+async function fetchLiveFreeAgentBillAndAttachments_({
+  accessToken,
+  parentId,
+  externalId,
+  entityTypeHint,
+  existingBillDetails,
+  fetchImpl,
+}) {
+  const cleanId = String(parentId || "").trim();
+  const ep = resolveFreeAgentEndpointFromEntity_(externalId, entityTypeHint);
+  if (!FA_RESOURCE_ID_REGEX.test(cleanId)) {
+    return { billDetails: existingBillDetails || null, attachments: [], attachmentsState: "unavailable", entityType: ep.entityType };
+  }
+  if (ep.entityType === "FA_JOURNAL") {
+    return { billDetails: existingBillDetails || null, attachments: [], attachmentsState: "none", entityType: ep.entityType };
+  }
+
+  const resp = await fetchFreeAgentWithRetry_(
+    `/${ep.pathSeg}/${encodeURIComponent(cleanId)}`,
+    { method: "GET", headers: { Authorization: `Bearer ${accessToken}` } },
+    { label: `FreeAgent ${ep.entityType} detail`, maxRetries: 1, fetchImpl: fetchImpl || null }
+  );
+  if (!resp.ok) {
+    return { billDetails: existingBillDetails || null, attachments: [], attachmentsState: "unavailable", entityType: ep.entityType };
+  }
+
+  const entity = resp.json?.[ep.jsonKey] || null;
+  if (!entity) {
+    return { billDetails: existingBillDetails || null, attachments: [], attachmentsState: "none", entityType: ep.entityType };
+  }
+
+  const rawList = [];
+  if (entity.attachment && typeof entity.attachment === "object") rawList.push(entity.attachment);
+  if (Array.isArray(entity.attachments)) {
+    for (const a of entity.attachments) {
+      if (a && typeof a === "object") rawList.push(a);
+    }
+  }
+
+  const attachments = rawList
+    .map((a, idx) => {
+      const attId = extractFreeAgentIdFromUrl(a?.url) || `${cleanId}-${idx + 1}`;
+      const src = String(a?.content_src || "").trim();
+      const fileName = String(a?.file_name || a?.description || "Attachment").trim();
+      return {
+        attachmentId: String(attId),
+        fileName,
+        mimeType: String(a?.content_type || "").trim(),
+        sizeBytes: Number.isFinite(Number(a?.file_size)) ? Number(a.file_size) : null,
+        note: String(a?.description || "").trim(),
+        isNoteOnly: false,
+        downloadable: Boolean(src && isAllowedFreeAgentDownloadUrl(src)),
+      };
+    })
+    .filter((a) => Boolean(a.attachmentId));
+
+  return {
+    billDetails: existingBillDetails || null,
+    attachments,
+    attachmentsState: attachments.length > 0 ? "available" : "none",
+    entityType: ep.entityType,
+  };
+}
+
+async function fetchLiveSageBillAndAttachments_({
+  accessToken,
+  businessId,
+  parentId,
+  entityTypeHint,
+  existingBillDetails,
+  fetchImpl,
+}) {
+  const cleanId = String(parentId || "").trim();
+  const et = String(entityTypeHint || "SAGE_BILL").trim().toUpperCase();
+  if (!SAGE_RESOURCE_ID_REGEX.test(cleanId)) {
+    return { billDetails: existingBillDetails || null, attachments: [], attachmentsState: "unavailable", entityType: et };
+  }
+  if (et === "SAGE_JOURNAL") {
+    return { billDetails: existingBillDetails || null, attachments: [], attachmentsState: "none", entityType: et };
+  }
+  const resp = await fetchSageWithRetry_(
+    `/attachments?attachment_context_id=${encodeURIComponent(cleanId)}&items_per_page=50`,
+    { method: "GET", headers: { Authorization: `Bearer ${accessToken}` } },
+    { businessId: businessId || "", label: "Sage Attachments list", maxRetries: 1, fetchImpl: fetchImpl || null }
+  );
+  if (!resp.ok) {
+    return { billDetails: existingBillDetails || null, attachments: [], attachmentsState: "unavailable", entityType: et };
+  }
+  const rawList = Array.isArray(resp.json?.$items)
+    ? resp.json.$items
+    : Array.isArray(resp.json?.items)
+      ? resp.json.items
+      : [];
+  const attachments = rawList
+    .map((a) => {
+      const attId = String(a?.id || "").trim();
+      const sizeBytes = Number.isFinite(Number(a?.file_size)) ? Number(a.file_size) : null;
+      return {
+        attachmentId: attId,
+        fileName: String(a?.file_name || a?.displayed_as || "Attachment").trim(),
+        mimeType: String(a?.mime_type || "").trim(),
+        sizeBytes,
+        note: String(a?.description || "").trim(),
+        isNoteOnly: false,
+        downloadable: Boolean(attId && (sizeBytes === null || sizeBytes <= MAX_ATTACHMENT_BYTES)),
+      };
+    })
+    .filter((a) => Boolean(a.attachmentId));
+
+  return {
+    billDetails: existingBillDetails || null,
+    attachments,
+    attachmentsState: attachments.length > 0 ? "available" : "none",
+    entityType: et,
+  };
+}
+
 function redactPayloadForCaller(payload, isAdmin) {
   const cloned = structuredClone(payload);
   if (isAdmin) return cloned;
@@ -981,7 +1144,7 @@ export async function fetchExpenseDetailsForClient({
   let attachmentsState = "unavailable";
   let isSharedXeroGrant = false;
 
-  if (includeLive && parentId && (provider === "quickbooks" || provider === "xero")) {
+  if (includeLive && parentId && (provider === "quickbooks" || provider === "xero" || provider === "freeagent" || provider === "sage")) {
     try {
       const resolveToken = _deps.resolveToken || resolveBrokerTokenInProcess;
       const tokRes = await resolveToken(
@@ -1016,6 +1179,30 @@ export async function fetchExpenseDetailsForClient({
             entityTypeHint: storedBd?.entityType || matchedRow.source_type || "ACCPAY",
             existingBillDetails: storedBd,
             targetLineId,
+            fetchImpl: _deps.fetchImpl || null,
+          });
+          if (liveRes.billDetails) enrichedBd = liveRes.billDetails;
+          attachments = liveRes.attachments || [];
+          attachmentsState = liveRes.attachmentsState || "unavailable";
+        } else if (provider === "freeagent") {
+          const liveRes = await fetchLiveFreeAgentBillAndAttachments_({
+            accessToken: tok.accessToken,
+            parentId,
+            externalId: matchedRow.external_id,
+            entityTypeHint: storedBd?.entityType || matchedRow.source_type || "FA_BILL",
+            existingBillDetails: storedBd,
+            fetchImpl: _deps.fetchImpl || null,
+          });
+          if (liveRes.billDetails) enrichedBd = liveRes.billDetails;
+          attachments = liveRes.attachments || [];
+          attachmentsState = liveRes.attachmentsState || "unavailable";
+        } else if (provider === "sage") {
+          const liveRes = await fetchLiveSageBillAndAttachments_({
+            accessToken: tok.accessToken,
+            businessId: tok.tenantId || "",
+            parentId,
+            entityTypeHint: storedBd?.entityType || matchedRow.source_type || "SAGE_BILL",
+            existingBillDetails: storedBd,
             fetchImpl: _deps.fetchImpl || null,
           });
           if (liveRes.billDetails) enrichedBd = liveRes.billDetails;
@@ -1097,7 +1284,7 @@ export async function fetchExpenseAttachmentBinaryForClient({
   const storedBd = normalizeBillDetailsObj(matchedRow.bill_details);
   const provider = normalizeProvider(accountingTool, matchedRow.external_id, storedBd);
   const parentId = deriveParentEntityId_(matchedRow.external_id, storedBd?.parentId || matchedRow.source_id, provider);
-  if (!parentId || (provider !== "quickbooks" && provider !== "xero")) {
+  if (!parentId || (provider !== "quickbooks" && provider !== "xero" && provider !== "freeagent" && provider !== "sage")) {
     return { ok: false, status: 404, error: "Attachment download is not available for this expense." };
   }
 
@@ -1154,6 +1341,103 @@ export async function fetchExpenseAttachmentBinaryForClient({
       buffer: bounded.buffer,
       mimeType: allowInline ? rawMime : "application/octet-stream",
       fileName: sanitizeDownloadFilename_(verified.FileName || "attachment"),
+      allowInline,
+    };
+  }
+
+  if (provider === "freeagent") {
+    if (!FA_RESOURCE_ID_REGEX.test(parentId)) {
+      return { ok: false, status: 400, error: "Invalid FreeAgent expense identifier." };
+    }
+    const ep = resolveFreeAgentEndpointFromEntity_(matchedRow.external_id, storedBd?.entityType || matchedRow.source_type);
+    if (ep.entityType === "FA_JOURNAL") {
+      return { ok: false, status: 404, error: "Attachment download is not available for journals." };
+    }
+    // Re-fetch live parent entity so short-lived S3 content_src URL is fresh
+    const liveResp = await fetchFreeAgentWithRetry_(
+      `/${ep.pathSeg}/${encodeURIComponent(parentId)}`,
+      { method: "GET", headers: { Authorization: `Bearer ${tok.accessToken}` } },
+      { label: "FreeAgent Attachment verify", maxRetries: 1, fetchImpl: _deps.fetchImpl || null }
+    );
+    if (!liveResp.ok) {
+      return { ok: false, status: 502, error: "Unable to verify FreeAgent attachment." };
+    }
+    const entity = liveResp.json?.[ep.jsonKey] || {};
+    const candidates = [];
+    if (entity.attachment && typeof entity.attachment === "object") candidates.push(entity.attachment);
+    if (Array.isArray(entity.attachments)) candidates.push(...entity.attachments);
+    const verified = candidates.find((a, idx) => {
+      const aid = extractFreeAgentIdFromUrl(a?.url) || `${parentId}-${idx + 1}`;
+      return String(aid) === cleanAttId;
+    });
+    const contentSrc = String(verified?.content_src || "").trim();
+    if (!verified || !contentSrc) {
+      return { ok: false, status: 404, error: "Attachment not found on this FreeAgent expense." };
+    }
+    if (!isAllowedFreeAgentDownloadUrl(contentSrc)) {
+      return { ok: false, status: 502, error: "Attachment download URL failed security validation." };
+    }
+    // CRITICAL: Never forward Authorization header to pre-signed S3 content_src URLs
+    const binResp = await fetchFn(contentSrc, { method: "GET", redirect: "manual" });
+    if (!binResp.ok) {
+      return { ok: false, status: 502, error: `Failed to download attachment (HTTP ${binResp.status}).` };
+    }
+    const bounded = await readBoundedResponseBuffer_(binResp, MAX_ATTACHMENT_BYTES);
+    if (!bounded.ok) return bounded;
+    const rawMime = String(verified.content_type || binResp.headers?.get?.("content-type") || "").split(";")[0].trim().toLowerCase();
+    const allowInline = INLINE_SAFE_MIME_TYPES.has(rawMime);
+    return {
+      ok: true,
+      buffer: bounded.buffer,
+      mimeType: allowInline ? rawMime : "application/octet-stream",
+      fileName: sanitizeDownloadFilename_(verified.file_name || verified.description || "attachment"),
+      allowInline,
+    };
+  }
+
+  if (provider === "sage") {
+    if (!SAGE_RESOURCE_ID_REGEX.test(parentId) || !SAGE_RESOURCE_ID_REGEX.test(cleanAttId)) {
+      return { ok: false, status: 400, error: "Invalid Sage attachment identifier." };
+    }
+    // Re-fetch attachment JSON directly (Sage v3.1 returns inline Base64 `file`)
+    const attResp = await fetchSageWithRetry_(
+      `/attachments/${encodeURIComponent(cleanAttId)}`,
+      { method: "GET", headers: { Authorization: `Bearer ${tok.accessToken}` } },
+      { businessId: tok.tenantId || "", label: "Sage Attachment download", maxRetries: 1, fetchImpl: _deps.fetchImpl || null }
+    );
+    if (attResp.status === 404) {
+      return { ok: false, status: 404, error: "Attachment not found on this Sage expense." };
+    }
+    if (!attResp.ok || !attResp.json) {
+      return { ok: false, status: 502, error: "Unable to download Sage attachment." };
+    }
+    const att = attResp.json;
+    if (att.attachment_context_id && String(att.attachment_context_id).trim() !== parentId) {
+      return { ok: false, status: 403, error: "Attachment does not belong to this expense." };
+    }
+    const declaredSize = Number(att.file_size);
+    if (Number.isFinite(declaredSize) && declaredSize > MAX_ATTACHMENT_BYTES) {
+      return { ok: false, status: 413, error: "Attachment exceeds the 15 MB download limit." };
+    }
+    const b64 = String(att.file || "").replace(/\s+/g, "");
+    if (!b64) {
+      return { ok: false, status: 404, error: "Attachment file content is empty." };
+    }
+    const maxB64Len = Math.ceil((MAX_ATTACHMENT_BYTES * 4) / 3) + 64;
+    if (b64.length > maxB64Len) {
+      return { ok: false, status: 413, error: "Attachment exceeds the 15 MB download limit." };
+    }
+    const buffer = Buffer.from(b64, "base64");
+    if (buffer.byteLength > MAX_ATTACHMENT_BYTES) {
+      return { ok: false, status: 413, error: "Attachment exceeds the 15 MB download limit." };
+    }
+    const rawMime = String(att.mime_type || "").split(";")[0].trim().toLowerCase();
+    const allowInline = INLINE_SAFE_MIME_TYPES.has(rawMime);
+    return {
+      ok: true,
+      buffer,
+      mimeType: allowInline ? rawMime : "application/octet-stream",
+      fileName: sanitizeDownloadFilename_(att.file_name || att.displayed_as || "attachment"),
       allowInline,
     };
   }

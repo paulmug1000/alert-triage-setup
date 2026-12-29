@@ -100,6 +100,7 @@ function formatAccountingToolName_(rawTool) {
   if (/xero/i.test(s)) return "Xero";
   if (/quickbooks|qbo/i.test(s)) return "QuickBooks";
   if (/freeagent/i.test(s)) return "FreeAgent";
+  if (/\bsage\b/i.test(s)) return "Sage";
   return s;
 }
 

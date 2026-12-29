@@ -4,6 +4,12 @@ import Link from "next/link";
 import { SYSTEM_VERSION, getSystemCopyright } from "../../config/version";
 import GoogleSheetLinkModal from "../integrations/GoogleSheetLinkModal";
 import ExcelLinkModal from "../integrations/ExcelLinkModal";
+import CrmSourcePickerModal from "../integrations/CrmSourcePickerModal";
+
+const CRM_PICKER_TOOL_SET = new Set([
+  "monday", "clickup", "asana", "airtable", "notion",
+  "attio", "hubspot", "pipedrive", "close", "capsule", "zoho",
+]);
 
 export default function SetupHoldingGate({
   clientName,
@@ -30,6 +36,8 @@ export default function SetupHoldingGate({
   const [googleSheetConnectedAccount, setGoogleSheetConnectedAccount] = useState("");
   const [googleSheetAutoOpenPicker, setGoogleSheetAutoOpenPicker] = useState(false);
   const [excelModalOpen, setExcelModalOpen] = useState(false);
+  const [crmPickerModalTool, setCrmPickerModalTool] = useState("");
+  const [crmPickerAccount, setCrmPickerAccount] = useState("");
   const [liveSetupStatus, setLiveSetupStatus] = useState(setupStatus);
   const [localFeedback, setLocalFeedback] = useState(oauthFeedback || null);
 
@@ -77,12 +85,19 @@ export default function SetupHoldingGate({
     const map = {
       xero: "Xero",
       quickbooks: "QuickBooks Online",
+      freeagent: "FreeAgent",
+      sage: "Sage",
       clickup: "ClickUp",
       close: "Close CRM",
       capsule: "Capsule CRM",
       hubspot: "HubSpot",
       monday: "Monday.com",
       pipedrive: "Pipedrive",
+      attio: "Attio",
+      zoho: "Zoho CRM",
+      notion: "Notion",
+      airtable: "Airtable",
+      asana: "Asana",
       googlesheet: "Google Sheet",
       excel: "Microsoft Excel"
     };
@@ -161,8 +176,12 @@ export default function SetupHoldingGate({
 
     if (integration && status) {
       const displayName = getToolDisplayName(integration);
+      const cleanInt = String(integration).toLowerCase();
       const isGoogleSheetPickerReturn =
-        String(integration).toLowerCase() === "googlesheet" &&
+        cleanInt === "googlesheet" &&
+        (status === "oauth_authorized" || modalParam === "picker");
+      const isCrmSourcePickerReturn =
+        CRM_PICKER_TOOL_SET.has(cleanInt) &&
         (status === "oauth_authorized" || modalParam === "picker");
 
       if (isGoogleSheetPickerReturn) {
@@ -171,6 +190,10 @@ export default function SetupHoldingGate({
         }
         setGoogleSheetAutoOpenPicker(true);
         setGoogleSheetModalOpen(true);
+      } else if (isCrmSourcePickerReturn) {
+        setCrmPickerAccount(accountParam || params.get("workspace") || params.get("portal") || params.get("company") || params.get("org") || params.get("site") || "");
+        setCrmPickerModalTool(cleanInt);
+        refreshSetupStatus();
       } else if (status === "success") {
         setLocalFeedback({
           type: "success",
@@ -222,12 +245,19 @@ export default function SetupHoldingGate({
     const t = String(tool).toLowerCase();
     if (t === "xero") return { bg: "#00b4d8", hover: "#0096c7" };
     if (t === "quickbooks") return { bg: "#2ca01c", hover: "#238016" };
+    if (t === "freeagent") return { bg: "#0073b1", hover: "#005a8c" };
+    if (t === "sage") return { bg: "#007a3d", hover: "#005f2f" };
     if (t === "hubspot") return { bg: "#ff7a59", hover: "#e66040" };
     if (t === "clickup") return { bg: "#7b68ee", hover: "#6952dc" };
     if (t === "monday") return { bg: "#ff3d57", hover: "#e0263f" };
     if (t === "pipedrive") return { bg: "#26292c", hover: "#121415" };
     if (t === "close") return { bg: "#1f3b58", hover: "#13283c" };
     if (t === "capsule") return { bg: "#1e3a8a", hover: "#172554" };
+    if (t === "attio") return { bg: "#111827", hover: "#030712" };
+    if (t === "zoho") return { bg: "#e42527", hover: "#c81e20" };
+    if (t === "notion") return { bg: "#1f2937", hover: "#111827" };
+    if (t === "airtable") return { bg: "#18bfff", hover: "#0ea5e9" };
+    if (t === "asana") return { bg: "#f06a6a", hover: "#e05252" };
     if (t === "googlesheet") return { bg: "#0f9d58", hover: "#0b8043" };
     if (t === "excel") return { bg: "#0f6cbd", hover: "#0d5c9e" };
     return { bg: "#0047AB", hover: "#003b8e" };
@@ -255,6 +285,14 @@ export default function SetupHoldingGate({
     }
     if (provider === "excel") {
       setExcelModalOpen(true);
+      return;
+    }
+    const matchingTool = (liveSetupStatus?.requiredTools || setupStatus?.requiredTools || []).find(
+      (item) => String(item?.tool || "").toLowerCase() === provider
+    );
+    if (CRM_PICKER_TOOL_SET.has(provider) && matchingTool?.oauthAuthorized && !matchingTool?.connected) {
+      setCrmPickerAccount(matchingTool?.tenantName || "");
+      setCrmPickerModalTool(provider);
       return;
     }
     const q = new URLSearchParams({
@@ -1025,7 +1063,9 @@ export default function SetupHoldingGate({
                               onMouseEnter={(e) => { e.currentTarget.style.background = colors.hover; }}
                               onMouseLeave={(e) => { e.currentTarget.style.background = colors.bg; }}
                             >
-                              Connect {getToolDisplayName(t.tool)} →
+                              {CRM_PICKER_TOOL_SET.has(String(t.tool).toLowerCase()) && t.oauthAuthorized && !t.connected
+                                ? `Select ${getToolDisplayName(t.tool)} pipeline →`
+                                : `Connect ${getToolDisplayName(t.tool)} →`}
                             </button>
                           )}
                         </div>
@@ -1176,6 +1216,33 @@ export default function SetupHoldingGate({
                 setLocalFeedback({
                   type: "success",
                   message: "Thanks for connecting Microsoft Excel. Pulse is still in setup mode."
+                });
+              } else {
+                setLocalFeedback(null);
+              }
+            }}
+          />
+        )}
+
+        {/* ── CRM SOURCE PICKER MODAL ────────────────────────────────────── */}
+        {crmPickerModalTool && (
+          <CrmSourcePickerModal
+            isOpen={Boolean(crmPickerModalTool)}
+            onClose={() => setCrmPickerModalTool("")}
+            toolKey={crmPickerModalTool}
+            clientName={clientName}
+            clientId={clientId}
+            connectedAccount={crmPickerAccount}
+            redirectBack={computeRedirectBack()}
+            isClientView={true}
+            onSuccess={async () => {
+              const completedTool = crmPickerModalTool;
+              markToolConnectedOptimistically(completedTool);
+              const updated = await refreshSetupStatus();
+              if (!updated?.allToolsConnected) {
+                setLocalFeedback({
+                  type: "success",
+                  message: `Thanks for connecting ${getToolDisplayName(completedTool)}. Pulse is still in setup mode.`
                 });
               } else {
                 setLocalFeedback(null);

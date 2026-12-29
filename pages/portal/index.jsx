@@ -376,9 +376,13 @@ export default function PortalPage({
         message: String(messageParam),
         url: String(urlParam)
       });
-      const isGoogleSheetPickerReturn = String(tool).toLowerCase() === "googlesheet" && (status === "oauth_authorized" || modalParam === "picker");
-      if (isGoogleSheetPickerReturn) {
-        // Handled directly inside SetupHoldingGate / PortalShell by reopening GoogleSheetLinkModal and launching the Google Picker
+      const cleanOauthTool = String(tool).toLowerCase();
+      const isPickerReturn =
+        (cleanOauthTool === "googlesheet" ||
+          ["monday", "clickup", "asana", "airtable", "notion", "attio", "hubspot", "pipedrive", "close", "capsule", "zoho"].includes(cleanOauthTool)) &&
+        (status === "oauth_authorized" || modalParam === "picker");
+      if (isPickerReturn) {
+        // Handled directly inside SetupHoldingGate / PortalShell by opening the source picker modal
       } else if (status === "success") {
         setOauthFeedback({
           type: "success",

@@ -20,6 +20,14 @@ import { parseInvFromAppGrid, parseJnlsFromAppGrid, projectAccountingInvoicesToG
 import { computeAndPersistNativeMasterComparisons } from "./nativeMasterComparisonService.js";
 import { sanitizeSheetMatrix_, normalizeDateToYmd_, formatLogDate_, formatLogAmount_, valuesAreDifferent_, assertValidQBRealmId, fetchQuickBooksWithRetry_, fetchXeroWithRetry_, applySlotReuseDeltaGrid, readKeyInfoCellRaw, readKeyInfoDateCell, loadConnectorContextState, saveConnectorConfigPatch, persistConnectorScriptProperties, stampMasterCompTimestamp, normalizeVirtualMasterGrid, defaultSleepMs } from "./nativeConnectorUtils.js";
 import { persistMasterAccountingOrgIdDirect } from "./tenantKeyInfoService.js";
+import {
+  fetchFreeAgentCostTransactions_,
+  fetchFreeAgentInvoicesRows_,
+} from "./freeagentAccountingPullService.js";
+import {
+  fetchSageCostTransactions_,
+  fetchSageInvoicesRows_,
+} from "./sageAccountingPullService.js";
 
 if (typeof window !== "undefined") {
   throw new Error("SECURITY VIOLATION: services/nativeAccountingPullService.js must never run in browser code.");
@@ -122,6 +130,8 @@ function normalizeAccountingToolName_(rawTool) {
     return "quickbooks";
   }
   if (s === "xero") return "xero";
+  if (s === "freeagent" || s === "free_agent" || s.includes("freeagent")) return "freeagent";
+  if (s === "sage" || s.includes("sage")) return "sage";
   return s || "";
 }
 
@@ -437,10 +447,13 @@ async function fetchAllClientIdsRows_(supabase, table, selectCols, clientId, ext
 
 function readTkiOrOverrideAccountingOrgId_(tki, keyInfoOverride, tool) {
   if (Array.isArray(keyInfoOverride) && keyInfoOverride.length > 0) {
+    if (tool === "freeagent" || tool === "sage") return "";
     const cellCoord = tool === "quickbooks" ? "X3" : "X2";
     return String(readKeyInfoCellRaw(keyInfoOverride, cellCoord, "")).trim();
   }
   const extra = tki?.key_info_extra && typeof tki.key_info_extra === "object" ? tki.key_info_extra : {};
+  if (tool === "freeagent") return String(extra.freeagentSubdomain || "").trim();
+  if (tool === "sage") return String(extra.sageBusinessId || "").trim();
   return String(tool === "quickbooks" ? extra.qbRealmId || "" : extra.xeroTenantId || "").trim();
 }
 
@@ -1799,7 +1812,7 @@ export async function pullNativeAccountingInvoices(ctx, options = {}) {
     };
   }
 
-  if (!auth.tenantOrRealmId) {
+  if (!auth.tenantOrRealmId && tool !== "freeagent" && tool !== "sage") {
     return {
       success: false,
       newInvoices: [],
@@ -1809,10 +1822,16 @@ export async function pullNativeAccountingInvoices(ctx, options = {}) {
     };
   }
 
-  if (auth.shouldHealOrgId && persistToDb && ctx?.clientId) {
+  if (auth.shouldHealOrgId && persistToDb && ctx?.clientId && auth.tenantOrRealmId) {
     await persistMasterAccountingOrgIdDirect(
       ctx,
-      tool === "quickbooks" ? { qbRealmId: auth.tenantOrRealmId } : { xeroTenantId: auth.tenantOrRealmId }
+      tool === "quickbooks"
+        ? { qbRealmId: auth.tenantOrRealmId }
+        : tool === "freeagent"
+          ? { freeagentSubdomain: auth.tenantOrRealmId }
+          : tool === "sage"
+            ? { sageBusinessId: auth.tenantOrRealmId }
+            : { xeroTenantId: auth.tenantOrRealmId }
     ).catch(() => { });
   }
 
@@ -1824,6 +1843,25 @@ export async function pullNativeAccountingInvoices(ctx, options = {}) {
       importMode,
       cutoffDate,
       nowDate,
+      fetchImpl,
+      sleepImpl,
+    });
+  } else if (tool === "freeagent") {
+    rawMappedData = await fetchFreeAgentInvoicesRows_({
+      accessToken: auth.accessToken,
+      cutoffDate,
+      classifyInvoiceRechargedLineFn: classifyInvoiceRechargedLine_,
+      summarizeInvoiceLineBreakdownFn: summarizeInvoiceLineBreakdown_,
+      fetchImpl,
+      sleepImpl,
+    });
+  } else if (tool === "sage") {
+    rawMappedData = await fetchSageInvoicesRows_({
+      accessToken: auth.accessToken,
+      businessId: auth.tenantOrRealmId || "",
+      cutoffDate,
+      classifyInvoiceRechargedLineFn: classifyInvoiceRechargedLine_,
+      summarizeInvoiceLineBreakdownFn: summarizeInvoiceLineBreakdown_,
       fetchImpl,
       sleepImpl,
     });
@@ -3668,7 +3706,7 @@ export async function pullNativeAccountingDirectCosts(ctx, options = {}) {
     ? readKeyInfoCellRaw(keyInfoOverride, "Q4", "")
     : String(tki?.accounting_tool || "").trim();
   const tool = normalizeAccountingToolName_(rawToolName);
-  if (tool !== "xero" && tool !== "quickbooks") {
+  if (tool !== "xero" && tool !== "quickbooks" && tool !== "freeagent" && tool !== "sage") {
     return {
       success: false,
       newExpenses: [],
@@ -3694,7 +3732,7 @@ export async function pullNativeAccountingDirectCosts(ctx, options = {}) {
     };
   }
 
-  if (!auth.tenantOrRealmId) {
+  if (!auth.tenantOrRealmId && tool !== "freeagent" && tool !== "sage") {
     return {
       success: false,
       newExpenses: [],
@@ -3705,10 +3743,16 @@ export async function pullNativeAccountingDirectCosts(ctx, options = {}) {
     };
   }
 
-  if (auth.shouldHealOrgId && persistToDb && ctx?.clientId) {
+  if (auth.shouldHealOrgId && persistToDb && ctx?.clientId && auth.tenantOrRealmId) {
     await persistMasterAccountingOrgIdDirect(
       ctx,
-      tool === "quickbooks" ? { qbRealmId: auth.tenantOrRealmId } : { xeroTenantId: auth.tenantOrRealmId }
+      tool === "quickbooks"
+        ? { qbRealmId: auth.tenantOrRealmId }
+        : tool === "freeagent"
+          ? { freeagentSubdomain: auth.tenantOrRealmId }
+          : tool === "sage"
+            ? { sageBusinessId: auth.tenantOrRealmId }
+            : { xeroTenantId: auth.tenantOrRealmId }
     ).catch(() => { });
   }
 
@@ -3801,17 +3845,38 @@ export async function pullNativeAccountingDirectCosts(ctx, options = {}) {
         fetchImpl,
         sleepImpl,
       })
-      : await fetchXeroCostTransactions_({
-        targetCodes,
-        accessToken: auth.accessToken,
-        tenantId: auth.tenantOrRealmId,
-        timeZone: state.timeZone,
-        cutoffDate: xeroCostCutoffDate,
-        legacyParentIds,
-        metaByExternalId,
-        fetchImpl,
-        sleepImpl,
-      });
+      : tool === "freeagent"
+        ? await fetchFreeAgentCostTransactions_({
+          targetCodes,
+          accessToken: auth.accessToken,
+          cutoffDate: costCutoffDate,
+          legacyParentIds,
+          metaByExternalId,
+          fetchImpl,
+          sleepImpl,
+        })
+        : tool === "sage"
+          ? await fetchSageCostTransactions_({
+            targetCodes,
+            accessToken: auth.accessToken,
+            businessId: auth.tenantOrRealmId || "",
+            cutoffDate: costCutoffDate,
+            legacyParentIds,
+            metaByExternalId,
+            fetchImpl,
+            sleepImpl,
+          })
+          : await fetchXeroCostTransactions_({
+          targetCodes,
+          accessToken: auth.accessToken,
+          tenantId: auth.tenantOrRealmId,
+          timeZone: state.timeZone,
+          cutoffDate: xeroCostCutoffDate,
+          legacyParentIds,
+          metaByExternalId,
+          fetchImpl,
+          sleepImpl,
+        });
 
   const transactionData = allExpenseData.filter((row) => {
     const ref = String(row[5] || "").trim().toLowerCase();

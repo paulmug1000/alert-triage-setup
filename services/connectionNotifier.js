@@ -15,12 +15,19 @@ import { logPmaActivity } from "./pmaLogger.js";
 const TOOL_NAMES = {
   xero: "Xero",
   quickbooks: "QuickBooks Online",
+  freeagent: "FreeAgent",
+  sage: "Sage",
   capsule: "Capsule CRM",
   clickup: "ClickUp",
   close: "Close CRM",
   hubspot: "HubSpot",
   monday: "Monday.com",
-  pipedrive: "Pipedrive"
+  pipedrive: "Pipedrive",
+  attio: "Attio",
+  zoho: "Zoho CRM",
+  notion: "Notion",
+  airtable: "Airtable",
+  asana: "Asana"
 };
 
 function getToolDisplayName(tool) {

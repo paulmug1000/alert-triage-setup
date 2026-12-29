@@ -117,7 +117,7 @@ export async function mirrorAutomationFrequenciesToSyncSchedules(clientName, { i
 }
 
 async function resolveActiveAccountingSession_(ctx) {
-  for (const tool of ["xero", "quickbooks"]) {
+  for (const tool of ["xero", "quickbooks", "freeagent", "sage"]) {
     const rec = await getIntegrationTokens({
       clientKey: ctx.clientName,
       masterSheetId: ctx.masterSheetId,

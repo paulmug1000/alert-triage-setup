@@ -2035,7 +2035,10 @@ export function calculateUkTieredCorpTax(
 export function formatAccountingToolDisplay(tool, fallback = "None") {
   const clean = String(tool || "").trim();
   if (!clean) return fallback;
-  if (clean.toLowerCase() === "quickbooks") return "QuickBooks";
+  const low = clean.toLowerCase();
+  if (low === "quickbooks") return "QuickBooks";
+  if (low === "freeagent") return "FreeAgent";
+  if (low === "sage") return "Sage";
   return clean;
 }
 
@@ -2045,7 +2048,10 @@ export function formatAccountingToolDisplay(tool, fallback = "None") {
 export function formatConnectionToolLabel(tool) {
   if (!tool || tool === "None") return "";
   if (tool === "Quickbooks") return "QuickBooks Online";
+  if (tool === "Freeagent" || String(tool).toLowerCase() === "freeagent") return "FreeAgent";
+  if (tool === "Sage" || String(tool).toLowerCase() === "sage") return "Sage";
   if (tool === "Monday") return "Monday.com";
+  if (tool === "Zoho") return "Zoho CRM";
   return tool;
 }
 
@@ -3162,6 +3168,8 @@ export function redactIntegrationsStatusForUser(rawIntegrations, sessionUser, {
       delete rest.driveId;
       delete rest.fileId;
       delete rest.siteUrl;
+      delete rest.accountsServer;
+      delete rest.apiDomain;
       delete rest.userEmail;
       delete rest.authorizedByPulseEmail;
     }

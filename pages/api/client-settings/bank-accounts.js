@@ -24,6 +24,8 @@ import {
 } from "../../../services/vaultService.js";
 import { fetchXeroBankAccounts, refreshXeroTokens } from "../../../services/xeroService.js";
 import { fetchQuickBooksBankAccounts, refreshQBTokens } from "../../../services/quickbooksService.js";
+import { fetchFreeAgentBankAccounts, refreshFreeAgentTokens } from "../../../services/freeagentService.js";
+import { fetchSageBankAccounts, refreshSageTokens, SAGE_TOKEN_BUFFER_SECONDS } from "../../../services/sageService.js";
 import { enrichAccountingBankAccounts } from "../../../services/bankAccountsEnrichmentService.js";
 
 export const config = {
@@ -95,7 +97,7 @@ export default async function handler(req, res) {
     const requestedTool = String(tool || "").trim().toLowerCase();
     const candidateTools = requestedTool && requestedTool !== "none"
       ? [requestedTool]
-      : ["xero", "quickbooks"];
+      : ["xero", "quickbooks", "freeagent", "sage"];
 
     let accounts = null;
     let resolvedTool = null;
@@ -115,10 +117,11 @@ export default async function handler(req, res) {
         continue;
       }
 
-      // Check token expiration (refresh if within 5 mins or expired)
+      // Check token expiration (refresh if within 5 mins or expired; 60s for Sage whose tokens live 300s)
       const now = Date.now();
       const expiresAt = record.expiresAt || 0;
-      const isExpiringSoon = (expiresAt - now) < 300000;
+      const expiryBufMs = currentTool === "sage" ? SAGE_TOKEN_BUFFER_SECONDS * 1000 : 300000;
+      const isExpiringSoon = (expiresAt - now) < expiryBufMs;
 
       let accessToken = record.tokens.accessToken;
 
@@ -188,11 +191,62 @@ export default async function handler(req, res) {
           console.warn(`⚠️ Bank Accounts: QuickBooks fetch error for ${clientName}:`, callErr.message);
           failureReason = callErr.message;
         }
+      } else if (currentTool === "freeagent") {
+        if (isExpiringSoon && record.tokens.refreshToken) {
+          try {
+            const refreshed = await refreshStoredIntegrationToken({
+              clientKey: record.clientKey || clientName,
+              masterSheetId: masterSheetId || record.masterSheetId || "",
+              tool: "freeagent",
+              refreshFn: (latest) => refreshFreeAgentTokens(latest.tokens.refreshToken)
+            });
+            accessToken = refreshed.accessToken;
+          } catch (refErr) {
+            console.warn("Bank Accounts: Failed to refresh FreeAgent token:", refErr.message);
+          }
+        }
+        try {
+          const faAccounts = await fetchFreeAgentBankAccounts(accessToken);
+          accounts = faAccounts;
+          resolvedTool = "FreeAgent";
+          resolvedTenantId = record.tenantId || "";
+          resolvedAccessToken = accessToken;
+          break;
+        } catch (callErr) {
+          console.warn(`Bank Accounts: FreeAgent fetch error for ${clientName}:`, callErr.message);
+          failureReason = callErr.message;
+        }
+      } else if (currentTool === "sage") {
+        if (isExpiringSoon && record.tokens.refreshToken) {
+          try {
+            const refreshed = await refreshStoredIntegrationToken({
+              clientKey: record.clientKey || clientName,
+              masterSheetId: masterSheetId || record.masterSheetId || "",
+              tool: "sage",
+              bufferSeconds: SAGE_TOKEN_BUFFER_SECONDS,
+              refreshFn: (latest) => refreshSageTokens(latest.tokens.refreshToken)
+            });
+            accessToken = refreshed.accessToken;
+          } catch (refErr) {
+            console.warn("Bank Accounts: Failed to refresh Sage token:", refErr.message);
+          }
+        }
+        try {
+          const sageAccounts = await fetchSageBankAccounts(accessToken, { businessId: record.tenantId || "" });
+          accounts = sageAccounts;
+          resolvedTool = "Sage";
+          resolvedTenantId = record.tenantId || "";
+          resolvedAccessToken = accessToken;
+          break;
+        } catch (callErr) {
+          console.warn(`Bank Accounts: Sage fetch error for ${clientName}:`, callErr.message);
+          failureReason = callErr.message;
+        }
       }
     }
 
     if (accounts === null) {
-      const rawErr = failureReason || `No active Xero or QuickBooks integration connection found for "${clientName}". Please ensure the accounting tool is connected in PMA > Integrations.`;
+      const rawErr = failureReason || `No active Xero, QuickBooks, or FreeAgent integration connection found for "${clientName}". Please ensure the accounting tool is connected in PMA > Integrations.`;
       return res.status(404).json({
         success: false,
         error: sessionUser.isAdmin ? rawErr : "Failed to load bank accounts."

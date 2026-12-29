@@ -42,7 +42,7 @@ export const APP_MANIFEST = {
           name: "Integrations & Connectors",
           path: "/pma",
           query: { nav: "integrations" },
-          description: "Tenant OAuth connections (Xero, HubSpot, Pipedrive, Harvest, ClickUp, QuickBooks).",
+          description: "Tenant OAuth connections (Xero, QuickBooks, HubSpot, Pipedrive, Attio, Zoho CRM, Notion, Airtable, Asana, ClickUp, Monday, Close, Capsule).",
         },
         {
           id: "setup",

@@ -27,12 +27,19 @@ import {
 } from "../../../services/vaultService.js";
 import { refreshXeroTokens } from "../../../services/xeroService.js";
 import { refreshQBTokens, assertValidQBRealmId } from "../../../services/quickbooksService.js";
+import { refreshFreeAgentTokens, getFreeAgentCompanyInfo } from "../../../services/freeagentService.js";
+import { refreshSageTokens, getSageBusinessInfo, SAGE_TOKEN_BUFFER_SECONDS } from "../../../services/sageService.js";
 import { fetchQuickBooksWithRetry_ } from "../../../services/nativeConnectorUtils.js";
 import { refreshMondayTokens } from "../../../services/mondayService.js";
 import { refreshPipedriveTokens } from "../../../services/pipedriveService.js";
 import { refreshCapsuleTokens } from "../../../services/capsuleService.js";
 import { refreshCloseTokens } from "../../../services/closeService.js";
 import { refreshHubSpotTokens } from "../../../services/hubspotService.js";
+import { refreshAttioTokens } from "../../../services/attioService.js";
+import { refreshZohoTokens, assertValidZohoApiDomain } from "../../../services/zohoService.js";
+import { refreshNotionTokens, NOTION_API_VERSION } from "../../../services/notionService.js";
+import { refreshAirtableTokens } from "../../../services/airtableService.js";
+import { refreshAsanaTokens } from "../../../services/asanaService.js";
 import { refreshGoogleSheetTokens } from "../../../services/googleSheetService.js";
 import { refreshExcelTokens } from "../../../services/excelIntegrationService.js";
 import { resolveLiveSessionUser, safeCompareSecret, getTrustedClientIp, checkRateLimit } from "../../../services/authService.js";
@@ -315,8 +322,9 @@ export default async function handler(req, res) {
     let accessToken = record.tokens.accessToken;
     let expiresIn = Math.max(0, Math.round(((record.expiresAt || 0) - Date.now()) / 1000));
 
-    // 4. Token Freshness Evaluation (Buffer: 5 minutes)
-    const isExpiringSoon = expiresIn < 300;
+    // 4. Token Freshness Evaluation (Buffer: 5 minutes; 60s for Sage whose tokens live 300s)
+    const tokenBufferSeconds = tool === "sage" ? SAGE_TOKEN_BUFFER_SECONDS : 300;
+    const isExpiringSoon = expiresIn < tokenBufferSeconds;
 
     if (isExpiringSoon && tool === "xero") {
       const lockKey = record.isSharedGrant ? "xero:shared" : `xero:${record.clientKey}`;
@@ -466,6 +474,116 @@ export default async function handler(req, res) {
         return res.status(503).json({
           success: false,
           error: `Temporary QuickBooks refresh failure (${msg}). Please retry.`,
+          reconnectRequired: false
+        });
+      }
+    } else if (isExpiringSoon && tool === "freeagent") {
+      const lockKey = `freeagent:${record.clientKey}`;
+      try {
+        const refreshResult = await refreshWithConcurrencyLock(
+          lockKey,
+          async () => {
+            const latest = await getIntegrationTokens({ clientKey: record.clientKey, tool: "freeagent", bypassL1: true });
+            const latestExpiresIn = Math.max(0, Math.round(((latest?.expiresAt || 0) - Date.now()) / 1000));
+            if (latestExpiresIn >= 300) {
+              return { accessToken: latest.tokens.accessToken, expiresIn: latestExpiresIn };
+            }
+            if (!latest?.tokens?.refreshToken) {
+              throw new Error("No refresh token available to refresh FreeAgent connection. Please re-authorize in Pulse.");
+            }
+            const refreshed = await refreshFreeAgentTokens(latest.tokens.refreshToken);
+            await updateRefreshedTokens({
+              clientKey: record.clientKey,
+              tool: "freeagent",
+              tokens: refreshed
+            });
+            return { accessToken: refreshed.accessToken, expiresIn: refreshed.expiresIn };
+          },
+          async () => {
+            const latest = await getIntegrationTokens({ clientKey: record.clientKey, tool: "freeagent", bypassL1: true });
+            const latestExpiresIn = Math.max(0, Math.round(((latest?.expiresAt || 0) - Date.now()) / 1000));
+            return latest?.tokens?.accessToken ? { accessToken: latest.tokens.accessToken, expiresIn: latestExpiresIn } : null;
+          }
+        );
+        accessToken = refreshResult.accessToken;
+        expiresIn = refreshResult.expiresIn;
+      } catch (refreshErr) {
+        const msg = String(refreshErr?.message || refreshErr || "");
+        const isPermanentAuthError =
+          /invalid_grant|unauthorized_client|invalid refresh token|revoked|401/i.test(msg) &&
+          !/TOKEN_REFRESH_CONTENTION|timeout|timed out|ECONN|ENOTFOUND|429|500|502|503|504/i.test(msg);
+        if (isPermanentAuthError) {
+          try {
+            await markIntegrationReconnectRequired({
+              clientKey: record.clientKey,
+              tool: "freeagent",
+              error: msg
+            });
+          } catch (_) { }
+          return res.status(401).json({
+            success: false,
+            error: `Failed to refresh FreeAgent connection (${msg}). Re-authorization required.`,
+            reconnectRequired: true
+          });
+        }
+        return res.status(503).json({
+          success: false,
+          error: `Temporary FreeAgent refresh failure (${msg}). Please retry.`,
+          reconnectRequired: false
+        });
+      }
+    } else if (isExpiringSoon && tool === "sage") {
+      const lockKey = `sage:${record.clientKey}`;
+      try {
+        const refreshResult = await refreshWithConcurrencyLock(
+          lockKey,
+          async () => {
+            const latest = await getIntegrationTokens({ clientKey: record.clientKey, tool: "sage", bypassL1: true });
+            const latestExpiresIn = Math.max(0, Math.round(((latest?.expiresAt || 0) - Date.now()) / 1000));
+            if (latestExpiresIn >= SAGE_TOKEN_BUFFER_SECONDS) {
+              return { accessToken: latest.tokens.accessToken, expiresIn: latestExpiresIn };
+            }
+            if (!latest?.tokens?.refreshToken) {
+              throw new Error("No refresh token available to refresh Sage connection. Please re-authorize in Pulse.");
+            }
+            const refreshed = await refreshSageTokens(latest.tokens.refreshToken);
+            await updateRefreshedTokens({
+              clientKey: record.clientKey,
+              tool: "sage",
+              tokens: refreshed
+            });
+            return { accessToken: refreshed.accessToken, expiresIn: refreshed.expiresIn };
+          },
+          async () => {
+            const latest = await getIntegrationTokens({ clientKey: record.clientKey, tool: "sage", bypassL1: true });
+            const latestExpiresIn = Math.max(0, Math.round(((latest?.expiresAt || 0) - Date.now()) / 1000));
+            return latest?.tokens?.accessToken ? { accessToken: latest.tokens.accessToken, expiresIn: latestExpiresIn } : null;
+          }
+        );
+        accessToken = refreshResult.accessToken;
+        expiresIn = refreshResult.expiresIn;
+      } catch (refreshErr) {
+        const msg = String(refreshErr?.message || refreshErr || "");
+        const isPermanentAuthError =
+          /invalid_grant|unauthorized_client|invalid refresh token|revoked|401/i.test(msg) &&
+          !/TOKEN_REFRESH_CONTENTION|timeout|timed out|ECONN|ENOTFOUND|429|500|502|503|504/i.test(msg);
+        if (isPermanentAuthError) {
+          try {
+            await markIntegrationReconnectRequired({
+              clientKey: record.clientKey,
+              tool: "sage",
+              error: msg
+            });
+          } catch (_) { }
+          return res.status(401).json({
+            success: false,
+            error: `Failed to refresh Sage connection (${msg}). Re-authorization required.`,
+            reconnectRequired: true
+          });
+        }
+        return res.status(503).json({
+          success: false,
+          error: `Temporary Sage refresh failure (${msg}). Please retry.`,
           reconnectRequired: false
         });
       }
@@ -766,6 +884,47 @@ export default async function handler(req, res) {
           });
         }
       }
+    } else if (isExpiringSoon && ["attio", "zoho", "notion", "airtable", "asana"].includes(tool)) {
+      if (record.tokens.refreshToken) {
+        try {
+          const refreshFnByTool = {
+            attio: (latest) => refreshAttioTokens(latest.tokens.refreshToken),
+            zoho: (latest) =>
+              refreshZohoTokens(
+                latest.tokens.refreshToken,
+                latest?.metadata?.accountsServer || record.metadata?.accountsServer
+              ),
+            notion: (latest) => refreshNotionTokens(latest.tokens.refreshToken),
+            airtable: (latest) => refreshAirtableTokens(latest.tokens.refreshToken),
+            asana: (latest) => refreshAsanaTokens(latest.tokens.refreshToken),
+          };
+          const refreshResult = await refreshStoredIntegrationToken({
+            clientKey: record.clientKey,
+            masterSheetId: canonicalSpreadsheetId || spreadsheetId,
+            tool,
+            refreshFn: refreshFnByTool[tool],
+          });
+          accessToken = refreshResult.accessToken;
+          expiresIn = refreshResult.expiresIn;
+          console.log(`✅ Token Broker: Successfully refreshed ${tool} token for ${record.clientKey}.`);
+        } catch (refreshErr) {
+          console.error(`🚨 Token Broker: ${tool} refresh failed for ${record.clientKey}:`, refreshErr.message);
+          if (!isOAuthReconnectError(refreshErr)) {
+            return res.status(503).json({
+              success: false,
+              error: `Temporary ${tool} token refresh failure (${refreshErr.message}). Please retry shortly.`,
+              reconnectRequired: false,
+              transient: true,
+            });
+          }
+          await markIntegrationReconnectRequired({ clientKey: record.clientKey, tool, error: refreshErr.message });
+          return res.status(401).json({
+            success: false,
+            error: `Failed to refresh ${tool} connection (${refreshErr.message}). Re-authorization required.`,
+            reconnectRequired: true
+          });
+        }
+      }
     }
     if (shouldVerify) {
       if (tool === "xero") {
@@ -891,6 +1050,145 @@ export default async function handler(req, res) {
             success: false,
             verified: false,
             error: `Failed to contact QuickBooks API: ${callErr.message}`,
+            reconnectRequired: false
+          });
+        }
+      } else if (tool === "freeagent") {
+        try {
+          let companyInfo = await getFreeAgentCompanyInfo(accessToken);
+          if (companyInfo?.authErrorStatus === 401 && record.tokens?.refreshToken) {
+            try {
+              const refreshed = await refreshStoredIntegrationToken({
+                clientKey: record.clientKey,
+                masterSheetId: canonicalSpreadsheetId || spreadsheetId,
+                tool: "freeagent",
+                forceRefresh: true,
+                refreshFn: (latest) => refreshFreeAgentTokens(latest.tokens.refreshToken)
+              });
+              accessToken = refreshed.accessToken;
+              expiresIn = refreshed.expiresIn;
+              companyInfo = await getFreeAgentCompanyInfo(accessToken);
+            } catch (refErr) {
+              if (isOAuthReconnectError(refErr)) {
+                await markIntegrationReconnectRequired({ clientKey: record.clientKey, tool: "freeagent", error: refErr.message });
+              }
+              return res.status(401).json({
+                success: false,
+                verified: false,
+                status: 401,
+                error: `FreeAgent API Error: HTTP 401 (Unauthorized). Token refresh rejected: ${refErr.message}. Re-authorization required.`,
+                reconnectRequired: true
+              });
+            }
+          }
+          if (!companyInfo || companyInfo.authErrorStatus || companyInfo.errorStatus) {
+            const errStatus = companyInfo?.authErrorStatus || companyInfo?.errorStatus || 502;
+            const isPermanent = errStatus === 401 || errStatus === 403;
+            if (isPermanent) {
+              await markIntegrationReconnectRequired({ clientKey: record.clientKey, tool: "freeagent", error: `HTTP ${errStatus}` });
+            }
+            const faErrPayload = {
+              success: false,
+              verified: false,
+              status: errStatus,
+              error: isPermanent
+                ? `FreeAgent API Error: HTTP ${errStatus}. Re-authorization required.`
+                : (companyInfo?.errorMessage || `FreeAgent API Error: HTTP ${errStatus}.`),
+              reconnectRequired: isPermanent
+            };
+            if (!isBrowserSessionCall || sessionUser?.isAdmin) {
+              faErrPayload.providerDetails = companyInfo?.errorMessage || "";
+            }
+            return res.status(isPermanent ? 401 : 502).json(faErrPayload);
+          }
+          const compName = companyInfo.companyName || record.companyName || record.clientName;
+          return res.status(200).json({
+            success: true,
+            verified: true,
+            tool,
+            clientKey: record.clientKey,
+            clientName: record.clientName,
+            accessToken,
+            subdomain: companyInfo.subdomain || record.tenantId || "",
+            companyName: compName,
+            expiresIn,
+            message: `Verified successfully with FreeAgent API for "${compName}"!`
+          });
+        } catch (callErr) {
+          return res.status(502).json({
+            success: false,
+            verified: false,
+            error: `Failed to contact FreeAgent API: ${callErr.message}`,
+            reconnectRequired: false
+          });
+        }
+      } else if (tool === "sage") {
+        try {
+          let bizInfo = await getSageBusinessInfo(accessToken, { businessId: record.tenantId || "" });
+          if (bizInfo?.authErrorStatus === 401 && record.tokens?.refreshToken) {
+            try {
+              const refreshed = await refreshStoredIntegrationToken({
+                clientKey: record.clientKey,
+                masterSheetId: canonicalSpreadsheetId || spreadsheetId,
+                tool: "sage",
+                bufferSeconds: SAGE_TOKEN_BUFFER_SECONDS,
+                forceRefresh: true,
+                refreshFn: (latest) => refreshSageTokens(latest.tokens.refreshToken)
+              });
+              accessToken = refreshed.accessToken;
+              expiresIn = refreshed.expiresIn;
+              bizInfo = await getSageBusinessInfo(accessToken, { businessId: record.tenantId || "" });
+            } catch (refErr) {
+              if (isOAuthReconnectError(refErr)) {
+                await markIntegrationReconnectRequired({ clientKey: record.clientKey, tool: "sage", error: refErr.message });
+              }
+              return res.status(401).json({
+                success: false,
+                verified: false,
+                status: 401,
+                error: `Sage API Error: HTTP 401 (Unauthorized). Token refresh rejected: ${refErr.message}. Re-authorization required.`,
+                reconnectRequired: true
+              });
+            }
+          }
+          if (!bizInfo || bizInfo.authErrorStatus || bizInfo.errorStatus) {
+            const errStatus = bizInfo?.authErrorStatus || bizInfo?.errorStatus || 502;
+            const isPermanent = errStatus === 401 || errStatus === 403;
+            if (isPermanent) {
+              await markIntegrationReconnectRequired({ clientKey: record.clientKey, tool: "sage", error: `HTTP ${errStatus}` });
+            }
+            const sageErrPayload = {
+              success: false,
+              verified: false,
+              status: errStatus,
+              error: isPermanent
+                ? `Sage API Error: HTTP ${errStatus}. Re-authorization required.`
+                : (bizInfo?.errorMessage || `Sage API Error: HTTP ${errStatus}.`),
+              reconnectRequired: isPermanent
+            };
+            if (!isBrowserSessionCall || sessionUser?.isAdmin) {
+              sageErrPayload.providerDetails = bizInfo?.errorMessage || "";
+            }
+            return res.status(isPermanent ? 401 : 502).json(sageErrPayload);
+          }
+          const compName = bizInfo.companyName || record.companyName || record.clientName;
+          return res.status(200).json({
+            success: true,
+            verified: true,
+            tool,
+            clientKey: record.clientKey,
+            clientName: record.clientName,
+            accessToken,
+            tenantId: bizInfo.businessId || record.tenantId || "",
+            companyName: compName,
+            expiresIn,
+            message: `Verified successfully with Sage API for "${compName}"!`
+          });
+        } catch (callErr) {
+          return res.status(502).json({
+            success: false,
+            verified: false,
+            error: `Failed to contact Sage API: ${callErr.message}`,
             reconnectRequired: false
           });
         }
@@ -1563,6 +1861,398 @@ export default async function handler(req, res) {
             verified: false,
             error: `Failed to contact Microsoft Graph API: ${callErr.message}`,
             reconnectRequired: false
+          });
+        }
+      } else if (tool === "attio") {
+        try {
+          let testRes = await fetch("https://api.attio.com/v2/self", {
+            headers: {
+              Authorization: `Bearer ${accessToken}`,
+              Accept: "application/json",
+            },
+            redirect: "manual",
+          });
+          if (testRes.status === 401 && record.tokens?.refreshToken) {
+            try {
+              const refreshed = await refreshStoredIntegrationToken({
+                clientKey: record.clientKey,
+                masterSheetId: canonicalSpreadsheetId || spreadsheetId,
+                tool: "attio",
+                forceRefresh: true,
+                refreshFn: (latest) => refreshAttioTokens(latest.tokens.refreshToken),
+              });
+              accessToken = refreshed.accessToken;
+              expiresIn = refreshed.expiresIn;
+              testRes = await fetch("https://api.attio.com/v2/self", {
+                headers: {
+                  Authorization: `Bearer ${accessToken}`,
+                  Accept: "application/json",
+                },
+                redirect: "manual",
+              });
+            } catch (refErr) {
+              if (isOAuthReconnectError(refErr)) {
+                await markIntegrationReconnectRequired({ clientKey: record.clientKey, tool: "attio", error: refErr.message });
+              }
+              return res.status(401).json({
+                success: false,
+                verified: false,
+                status: 401,
+                error: `Attio API Error: HTTP 401 (Unauthorized). Token refresh rejected: ${refErr.message}. Re-authorization required.`,
+                reconnectRequired: true,
+              });
+            }
+          }
+          if (!testRes.ok) {
+            const errBody = await testRes.text();
+            const isAuthErr = testRes.status === 401 || testRes.status === 403;
+            if (isAuthErr) {
+              await markIntegrationReconnectRequired({ clientKey: record.clientKey, tool: "attio", error: `HTTP ${testRes.status}: ${errBody}` });
+            }
+            const errPayload = {
+              success: false,
+              verified: false,
+              status: testRes.status,
+              error: `Attio API Error: HTTP ${testRes.status} (${testRes.statusText}). Re-authorization required.`,
+              reconnectRequired: isAuthErr,
+            };
+            if (!isBrowserSessionCall || sessionUser?.isAdmin) errPayload.providerDetails = errBody;
+            return res.status(isAuthErr ? 401 : 502).json(errPayload);
+          }
+          const selfData = await testRes.json();
+          const workspaceName = selfData?.workspace_name || record.metadata?.workspaceName || record.clientName;
+          return res.status(200).json({
+            success: true,
+            verified: true,
+            tool,
+            clientKey: record.clientKey,
+            clientName: record.clientName,
+            accessToken,
+            expiresIn,
+            workspaceName,
+            message: `Verified successfully with Attio API for "${workspaceName}"!`,
+          });
+        } catch (callErr) {
+          return res.status(502).json({
+            success: false,
+            verified: false,
+            error: `Failed to contact Attio API: ${callErr.message}`,
+            reconnectRequired: false,
+          });
+        }
+      } else if (tool === "zoho") {
+        try {
+          const safeApiDomain = assertValidZohoApiDomain(record.metadata?.apiDomain || "");
+          let testRes = await fetch(`${safeApiDomain}/crm/v7/org`, {
+            headers: {
+              Authorization: `Zoho-oauthtoken ${accessToken}`,
+              Accept: "application/json",
+            },
+            redirect: "manual",
+          });
+          if (testRes.status === 401 && record.tokens?.refreshToken) {
+            try {
+              const refreshed = await refreshStoredIntegrationToken({
+                clientKey: record.clientKey,
+                masterSheetId: canonicalSpreadsheetId || spreadsheetId,
+                tool: "zoho",
+                forceRefresh: true,
+                refreshFn: (latest) =>
+                  refreshZohoTokens(
+                    latest.tokens.refreshToken,
+                    latest?.metadata?.accountsServer || record.metadata?.accountsServer
+                  ),
+              });
+              accessToken = refreshed.accessToken;
+              expiresIn = refreshed.expiresIn;
+              testRes = await fetch(`${safeApiDomain}/crm/v7/org`, {
+                headers: {
+                  Authorization: `Zoho-oauthtoken ${accessToken}`,
+                  Accept: "application/json",
+                },
+                redirect: "manual",
+              });
+            } catch (refErr) {
+              if (isOAuthReconnectError(refErr)) {
+                await markIntegrationReconnectRequired({ clientKey: record.clientKey, tool: "zoho", error: refErr.message });
+              }
+              return res.status(401).json({
+                success: false,
+                verified: false,
+                status: 401,
+                error: `Zoho CRM API Error: HTTP 401 (Unauthorized). Token refresh rejected: ${refErr.message}. Re-authorization required.`,
+                reconnectRequired: true,
+              });
+            }
+          }
+          if (!testRes.ok) {
+            const errBody = await testRes.text();
+            const isAuthErr = testRes.status === 401 || testRes.status === 403;
+            if (isAuthErr) {
+              await markIntegrationReconnectRequired({ clientKey: record.clientKey, tool: "zoho", error: `HTTP ${testRes.status}: ${errBody}` });
+            }
+            const errPayload = {
+              success: false,
+              verified: false,
+              status: testRes.status,
+              error: `Zoho CRM API Error: HTTP ${testRes.status} (${testRes.statusText}). Re-authorization required.`,
+              reconnectRequired: isAuthErr,
+            };
+            if (!isBrowserSessionCall || sessionUser?.isAdmin) errPayload.providerDetails = errBody;
+            return res.status(isAuthErr ? 401 : 502).json(errPayload);
+          }
+          const orgData = await testRes.json();
+          const organizationName = orgData?.org?.[0]?.company_name || record.metadata?.organizationName || record.clientName;
+          return res.status(200).json({
+            success: true,
+            verified: true,
+            tool,
+            clientKey: record.clientKey,
+            clientName: record.clientName,
+            accessToken,
+            expiresIn,
+            organizationName,
+            message: `Verified successfully with Zoho CRM API for "${organizationName}"!`,
+          });
+        } catch (callErr) {
+          return res.status(502).json({
+            success: false,
+            verified: false,
+            error: `Failed to contact Zoho CRM API: ${callErr.message}`,
+            reconnectRequired: false,
+          });
+        }
+      } else if (tool === "notion") {
+        try {
+          let testRes = await fetch("https://api.notion.com/v1/users/me", {
+            headers: {
+              Authorization: `Bearer ${accessToken}`,
+              Accept: "application/json",
+              "Notion-Version": NOTION_API_VERSION,
+            },
+            redirect: "manual",
+          });
+          if (testRes.status === 401 && record.tokens?.refreshToken) {
+            try {
+              const refreshed = await refreshStoredIntegrationToken({
+                clientKey: record.clientKey,
+                masterSheetId: canonicalSpreadsheetId || spreadsheetId,
+                tool: "notion",
+                forceRefresh: true,
+                refreshFn: (latest) => refreshNotionTokens(latest.tokens.refreshToken),
+              });
+              accessToken = refreshed.accessToken;
+              expiresIn = refreshed.expiresIn;
+              testRes = await fetch("https://api.notion.com/v1/users/me", {
+                headers: {
+                  Authorization: `Bearer ${accessToken}`,
+                  Accept: "application/json",
+                  "Notion-Version": NOTION_API_VERSION,
+                },
+                redirect: "manual",
+              });
+            } catch (refErr) {
+              if (isOAuthReconnectError(refErr)) {
+                await markIntegrationReconnectRequired({ clientKey: record.clientKey, tool: "notion", error: refErr.message });
+              }
+              return res.status(401).json({
+                success: false,
+                verified: false,
+                status: 401,
+                error: `Notion API Error: HTTP 401 (Unauthorized). Token refresh rejected: ${refErr.message}. Re-authorization required.`,
+                reconnectRequired: true,
+              });
+            }
+          }
+          if (!testRes.ok) {
+            const errBody = await testRes.text();
+            const isAuthErr = testRes.status === 401 || testRes.status === 403;
+            if (isAuthErr) {
+              await markIntegrationReconnectRequired({ clientKey: record.clientKey, tool: "notion", error: `HTTP ${testRes.status}: ${errBody}` });
+            }
+            const errPayload = {
+              success: false,
+              verified: false,
+              status: testRes.status,
+              error: `Notion API Error: HTTP ${testRes.status} (${testRes.statusText}). Re-authorization required.`,
+              reconnectRequired: isAuthErr,
+            };
+            if (!isBrowserSessionCall || sessionUser?.isAdmin) errPayload.providerDetails = errBody;
+            return res.status(isAuthErr ? 401 : 502).json(errPayload);
+          }
+          const meData = await testRes.json();
+          const workspaceName = meData?.bot?.workspace_name || record.metadata?.workspaceName || record.clientName;
+          return res.status(200).json({
+            success: true,
+            verified: true,
+            tool,
+            clientKey: record.clientKey,
+            clientName: record.clientName,
+            accessToken,
+            expiresIn,
+            workspaceName,
+            message: `Verified successfully with Notion API for "${workspaceName}"!`,
+          });
+        } catch (callErr) {
+          return res.status(502).json({
+            success: false,
+            verified: false,
+            error: `Failed to contact Notion API: ${callErr.message}`,
+            reconnectRequired: false,
+          });
+        }
+      } else if (tool === "airtable") {
+        try {
+          let testRes = await fetch("https://api.airtable.com/v0/meta/whoami", {
+            headers: {
+              Authorization: `Bearer ${accessToken}`,
+              Accept: "application/json",
+            },
+            redirect: "manual",
+          });
+          if (testRes.status === 401 && record.tokens?.refreshToken) {
+            try {
+              const refreshed = await refreshStoredIntegrationToken({
+                clientKey: record.clientKey,
+                masterSheetId: canonicalSpreadsheetId || spreadsheetId,
+                tool: "airtable",
+                forceRefresh: true,
+                refreshFn: (latest) => refreshAirtableTokens(latest.tokens.refreshToken),
+              });
+              accessToken = refreshed.accessToken;
+              expiresIn = refreshed.expiresIn;
+              testRes = await fetch("https://api.airtable.com/v0/meta/whoami", {
+                headers: {
+                  Authorization: `Bearer ${accessToken}`,
+                  Accept: "application/json",
+                },
+                redirect: "manual",
+              });
+            } catch (refErr) {
+              if (isOAuthReconnectError(refErr)) {
+                await markIntegrationReconnectRequired({ clientKey: record.clientKey, tool: "airtable", error: refErr.message });
+              }
+              return res.status(401).json({
+                success: false,
+                verified: false,
+                status: 401,
+                error: `Airtable API Error: HTTP 401 (Unauthorized). Token refresh rejected: ${refErr.message}. Re-authorization required.`,
+                reconnectRequired: true,
+              });
+            }
+          }
+          if (!testRes.ok) {
+            const errBody = await testRes.text();
+            const isAuthErr = testRes.status === 401 || testRes.status === 403;
+            if (isAuthErr) {
+              await markIntegrationReconnectRequired({ clientKey: record.clientKey, tool: "airtable", error: `HTTP ${testRes.status}: ${errBody}` });
+            }
+            const errPayload = {
+              success: false,
+              verified: false,
+              status: testRes.status,
+              error: `Airtable API Error: HTTP ${testRes.status} (${testRes.statusText}). Re-authorization required.`,
+              reconnectRequired: isAuthErr,
+            };
+            if (!isBrowserSessionCall || sessionUser?.isAdmin) errPayload.providerDetails = errBody;
+            return res.status(isAuthErr ? 401 : 502).json(errPayload);
+          }
+          const whoData = await testRes.json();
+          const accountName = record.metadata?.baseName || whoData?.email || record.metadata?.accountName || record.clientName;
+          return res.status(200).json({
+            success: true,
+            verified: true,
+            tool,
+            clientKey: record.clientKey,
+            clientName: record.clientName,
+            accessToken,
+            expiresIn,
+            accountName,
+            message: `Verified successfully with Airtable API for "${accountName}"!`,
+          });
+        } catch (callErr) {
+          return res.status(502).json({
+            success: false,
+            verified: false,
+            error: `Failed to contact Airtable API: ${callErr.message}`,
+            reconnectRequired: false,
+          });
+        }
+      } else if (tool === "asana") {
+        try {
+          let testRes = await fetch("https://app.asana.com/api/1.0/users/me", {
+            headers: {
+              Authorization: `Bearer ${accessToken}`,
+              Accept: "application/json",
+            },
+            redirect: "manual",
+          });
+          if (testRes.status === 401 && record.tokens?.refreshToken) {
+            try {
+              const refreshed = await refreshStoredIntegrationToken({
+                clientKey: record.clientKey,
+                masterSheetId: canonicalSpreadsheetId || spreadsheetId,
+                tool: "asana",
+                forceRefresh: true,
+                refreshFn: (latest) => refreshAsanaTokens(latest.tokens.refreshToken),
+              });
+              accessToken = refreshed.accessToken;
+              expiresIn = refreshed.expiresIn;
+              testRes = await fetch("https://app.asana.com/api/1.0/users/me", {
+                headers: {
+                  Authorization: `Bearer ${accessToken}`,
+                  Accept: "application/json",
+                },
+                redirect: "manual",
+              });
+            } catch (refErr) {
+              if (isOAuthReconnectError(refErr)) {
+                await markIntegrationReconnectRequired({ clientKey: record.clientKey, tool: "asana", error: refErr.message });
+              }
+              return res.status(401).json({
+                success: false,
+                verified: false,
+                status: 401,
+                error: `Asana API Error: HTTP 401 (Unauthorized). Token refresh rejected: ${refErr.message}. Re-authorization required.`,
+                reconnectRequired: true,
+              });
+            }
+          }
+          if (!testRes.ok) {
+            const errBody = await testRes.text();
+            const isAuthErr = testRes.status === 401 || testRes.status === 403;
+            if (isAuthErr) {
+              await markIntegrationReconnectRequired({ clientKey: record.clientKey, tool: "asana", error: `HTTP ${testRes.status}: ${errBody}` });
+            }
+            const errPayload = {
+              success: false,
+              verified: false,
+              status: testRes.status,
+              error: `Asana API Error: HTTP ${testRes.status} (${testRes.statusText}). Re-authorization required.`,
+              reconnectRequired: isAuthErr,
+            };
+            if (!isBrowserSessionCall || sessionUser?.isAdmin) errPayload.providerDetails = errBody;
+            return res.status(isAuthErr ? 401 : 502).json(errPayload);
+          }
+          const asanaData = await testRes.json();
+          const workspaceName = asanaData?.data?.workspaces?.[0]?.name || record.metadata?.workspaceName || record.clientName;
+          return res.status(200).json({
+            success: true,
+            verified: true,
+            tool,
+            clientKey: record.clientKey,
+            clientName: record.clientName,
+            accessToken,
+            expiresIn,
+            workspaceName,
+            message: `Verified successfully with Asana API for "${workspaceName}"!`,
+          });
+        } catch (callErr) {
+          return res.status(502).json({
+            success: false,
+            verified: false,
+            error: `Failed to contact Asana API: ${callErr.message}`,
+            reconnectRequired: false,
           });
         }
       } else {

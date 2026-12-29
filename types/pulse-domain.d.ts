@@ -4,6 +4,8 @@
 
 export * from "./database.gen.js";
 
+export type AccountingProviderKey = "xero" | "quickbooks" | "freeagent" | "sage";
+
 import type {
   PulseJobCommissionsRow,
   PulseJobInvoicesRow,

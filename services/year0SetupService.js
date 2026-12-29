@@ -22,6 +22,10 @@ import { unwrapSheetId } from "./sheetTokenService.js";
 import { resolveAccountingToolAuth } from "./accountingSuggestionsService.js";
 import { assertValidQBRealmId } from "./quickbooksService.js";
 import { fetchQuickBooksWithRetry_, fetchXeroWithRetry_ } from "./nativeConnectorUtils.js";
+import { fetchFreeAgentCategories, fetchFreeAgentWithRetry_ } from "./freeagentService.js";
+import { fetchFreeAgentMonthPlLines_ } from "./freeagentAccountingPullService.js";
+import { fetchSageLedgerAccounts, fetchSageWithRetry_ } from "./sageService.js";
+import { fetchSageMonthPlLines_ } from "./sageAccountingPullService.js";
 import { invalidatePmaClientCache } from "./cacheService.js";
 import {
   flushImmediateAndScheduleBackgroundClientRecomputes,
@@ -365,6 +369,136 @@ async function fetchQuickBooksYear0PL(auth, monthColumns) {
       }
     };
     (monthReport.Rows?.Row || []).forEach(collectValues);
+  }
+
+  return reportData;
+}
+
+/**
+ * Fetches 12 monthly P&L reports from FreeAgent Trial Balance for the Year 0 window.
+ */
+async function fetchFreeAgentYear0PL(auth, monthColumns) {
+  const categoriesData = await fetchFreeAgentCategories(auth.accessToken, { subAccounts: true });
+  const monthlyResults = new Array(monthColumns.length).fill(null);
+  const batchSize = 3;
+  for (let start = 0; start < monthColumns.length; start += batchSize) {
+    const slice = monthColumns.slice(start, start + batchSize);
+    await Promise.all(
+      slice.map(async (mc, offset) => {
+        const res = await fetchFreeAgentMonthPlLines_({
+          accessToken: auth.accessToken,
+          fromStr: mc.fromDateStr,
+          toStr: mc.toDateStr,
+          categoriesData,
+        }).catch(() => null);
+        if (res) monthlyResults[start + offset] = res;
+      })
+    );
+  }
+
+  const reportData = { headers: ["Description"], rowMap: new Map(), rowOrder: [] };
+  for (let i = 0; i < monthColumns.length; i++) {
+    const mc = monthColumns[i];
+    reportData.headers.splice(1, 0, mc.monthHeader);
+    const monthReport = monthlyResults[i];
+    if (!monthReport) continue;
+
+    const monthRowOrder = monthReport.monthRowOrder || [];
+    if (reportData.rowOrder.length === 0) {
+      reportData.rowOrder = [...monthRowOrder];
+    } else {
+      const masterTitles = new Set(reportData.rowOrder.map((r) => r.title));
+      monthRowOrder.forEach((monthRow, index) => {
+        if (!masterTitles.has(monthRow.title)) {
+          let predecessorIdx = -1;
+          for (let j = index - 1; j >= 0; j--) {
+            const predTitle = monthRowOrder[j].title;
+            const foundIdx = reportData.rowOrder.findIndex((r) => r.title === predTitle);
+            if (foundIdx !== -1) {
+              predecessorIdx = foundIdx;
+              break;
+            }
+          }
+          if (predecessorIdx !== -1) {
+            reportData.rowOrder.splice(predecessorIdx + 1, 0, monthRow);
+          } else {
+            reportData.rowOrder.push(monthRow);
+          }
+          masterTitles.add(monthRow.title);
+        }
+      });
+    }
+
+    for (const [title, val] of monthReport.valuesByTitle.entries()) {
+      if (!reportData.rowMap.has(title)) reportData.rowMap.set(title, {});
+      reportData.rowMap.get(title)[mc.monthHeader] = val;
+    }
+  }
+
+  return reportData;
+}
+
+/**
+ * Fetches 12 monthly P&L reports from Sage Trial Balance for the Year 0 window.
+ */
+async function fetchSageYear0PL(auth, monthColumns) {
+  const bizId = auth.businessId || auth.tenantId || "";
+  const ledgerAccountsData = await fetchSageLedgerAccounts(auth.accessToken, { businessId: bizId });
+  const monthlyResults = new Array(monthColumns.length).fill(null);
+  const batchSize = 3;
+  for (let start = 0; start < monthColumns.length; start += batchSize) {
+    const slice = monthColumns.slice(start, start + batchSize);
+    await Promise.all(
+      slice.map(async (mc, offset) => {
+        const res = await fetchSageMonthPlLines_({
+          accessToken: auth.accessToken,
+          businessId: bizId,
+          fromStr: mc.fromDateStr,
+          toStr: mc.toDateStr,
+          ledgerAccountsData,
+        }).catch(() => null);
+        if (res) monthlyResults[start + offset] = res;
+      })
+    );
+  }
+
+  const reportData = { headers: ["Description"], rowMap: new Map(), rowOrder: [] };
+  for (let i = 0; i < monthColumns.length; i++) {
+    const mc = monthColumns[i];
+    reportData.headers.splice(1, 0, mc.monthHeader);
+    const monthReport = monthlyResults[i];
+    if (!monthReport) continue;
+
+    const monthRowOrder = monthReport.monthRowOrder || [];
+    if (reportData.rowOrder.length === 0) {
+      reportData.rowOrder = [...monthRowOrder];
+    } else {
+      const masterTitles = new Set(reportData.rowOrder.map((r) => r.title));
+      monthRowOrder.forEach((monthRow, index) => {
+        if (!masterTitles.has(monthRow.title)) {
+          let predecessorIdx = -1;
+          for (let j = index - 1; j >= 0; j--) {
+            const predTitle = monthRowOrder[j].title;
+            const foundIdx = reportData.rowOrder.findIndex((r) => r.title === predTitle);
+            if (foundIdx !== -1) {
+              predecessorIdx = foundIdx;
+              break;
+            }
+          }
+          if (predecessorIdx !== -1) {
+            reportData.rowOrder.splice(predecessorIdx + 1, 0, monthRow);
+          } else {
+            reportData.rowOrder.push(monthRow);
+          }
+          masterTitles.add(monthRow.title);
+        }
+      });
+    }
+
+    for (const [title, val] of monthReport.valuesByTitle.entries()) {
+      if (!reportData.rowMap.has(title)) reportData.rowMap.set(title, {});
+      reportData.rowMap.get(title)[mc.monthHeader] = val;
+    }
   }
 
   return reportData;
@@ -883,7 +1017,7 @@ export async function pullYear0PL({ clientName, masterSheetId }) {
 
   const auth = await resolveAccountingToolAuth(resolvedName, effectiveMasterId);
   if (!auth) {
-    throw new Error("No active Xero or QuickBooks connection found for this client.");
+    throw new Error("No active Xero, QuickBooks, or FreeAgent connection found for this client.");
   }
 
   if (usePureRel) {
@@ -908,7 +1042,11 @@ export async function pullYear0PL({ clientName, masterSheetId }) {
     const reportData =
       auth.tool === "Xero"
         ? await fetchXeroYear0PL(auth, monthColumns)
-        : await fetchQuickBooksYear0PL(auth, monthColumns);
+        : auth.tool === "FreeAgent"
+          ? await fetchFreeAgentYear0PL(auth, monthColumns)
+          : auth.tool === "Sage"
+            ? await fetchSageYear0PL(auth, monthColumns)
+            : await fetchQuickBooksYear0PL(auth, monthColumns);
 
     if (!reportData || reportData.rowOrder.length === 0) {
       throw new Error(`No Year 0 P&L data was returned from ${auth.tool} for the 12 months prior to start date.`);
@@ -1029,7 +1167,11 @@ export async function pullYear0PL({ clientName, masterSheetId }) {
   const reportData =
     auth.tool === "Xero"
       ? await fetchXeroYear0PL(auth, monthColumns)
-      : await fetchQuickBooksYear0PL(auth, monthColumns);
+      : auth.tool === "FreeAgent"
+        ? await fetchFreeAgentYear0PL(auth, monthColumns)
+        : auth.tool === "Sage"
+          ? await fetchSageYear0PL(auth, monthColumns)
+          : await fetchQuickBooksYear0PL(auth, monthColumns);
 
   if (!reportData || reportData.rowOrder.length === 0) {
     throw new Error(`No Year 0 P&L data was returned from ${auth.tool} for the 12 months prior to start date.`);
@@ -1362,7 +1504,195 @@ export async function extractQuickBooksDividendCandidates(auth, monthColumns) {
 }
 
 /**
- * Inspects Xero or QuickBooks Balance Sheet / Chart of Accounts to extract Year 0
+ * Extracts Year 0 Dividends / Directors' Loan / Drawings account balances from FreeAgent.
+ */
+export async function extractFreeAgentDividendCandidates(auth, monthColumns) {
+  const [y, mo, da] = monthColumns[0].fromDateStr.split("-").map(Number);
+  const dayBefore = new Date(y, mo - 1, da - 1);
+  const openDateStr = `${dayBefore.getFullYear()}-${String(dayBefore.getMonth() + 1).padStart(2, "0")}-${String(dayBefore.getDate()).padStart(2, "0")}`;
+
+  const fetchBs = (asAtDate) =>
+    fetchFreeAgentWithRetry_(
+      `/accounting/balance_sheet?as_at_date=${encodeURIComponent(asAtDate)}`,
+      { method: "GET", headers: { Authorization: `Bearer ${auth.accessToken}` } },
+      { label: `FreeAgent Year0 BS (${asAtDate})`, maxRetries: 2 }
+    ).catch(() => null);
+
+  const openRes = await fetchBs(openDateStr);
+  const monthRes = new Array(monthColumns.length).fill(null);
+  const batchSize = 3;
+  for (let start = 0; start < monthColumns.length; start += batchSize) {
+    const slice = monthColumns.slice(start, start + batchSize);
+    await Promise.all(
+      slice.map(async (mc, offset) => {
+        const res = await fetchBs(mc.toDateStr);
+        if (res?.ok && res?.json?.balance_sheet) {
+          monthRes[start + offset] = res.json.balance_sheet;
+        }
+      })
+    );
+  }
+
+  const allBs = [openRes?.ok ? openRes.json?.balance_sheet : null, ...monthRes].filter(Boolean);
+  if (allBs.length === 0) return [];
+
+  const candidateMap = new Map();
+  const extractRows = (bs) => [
+    ...(Array.isArray(bs?.current_assets?.accounts) ? bs.current_assets.accounts : []).map((r) => ({ ...r, section: "ASSET" })),
+    ...(Array.isArray(bs?.current_liabilities?.accounts) ? bs.current_liabilities.accounts : []).map((r) => ({ ...r, section: "LIAB" })),
+    ...(Array.isArray(bs?.owners_equity?.accounts) ? bs.owners_equity.accounts : []).map((r) => ({ ...r, section: "EQUITY" })),
+  ];
+
+  for (const bs of allBs) {
+    for (const row of extractRows(bs)) {
+      const code = String(row?.nominal_code || "").trim();
+      const name = String(row?.name || "").trim();
+      if (!name) continue;
+      if (/retained\s*(?:profit|earnings)|share\s*capital|ordinary\s*shares/i.test(name)) continue;
+      const isDividend = /^908(?:-|$)/.test(code) || (row.section === "EQUITY" && /\bdividend/i.test(name));
+      const isDla = /^907(?:-|$)/.test(code) || /director(?:'s|s'|s)?\s*(?:loan|current)|\bdla\b|\bdrawings\b/i.test(name);
+      if (!isDividend && !isDla) continue;
+      const key = code || name.toLowerCase();
+      if (!candidateMap.has(key)) {
+        candidateMap.set(key, {
+          accountId: key,
+          code,
+          name,
+          kind: isDividend ? "dividend" : "dla",
+        });
+      }
+    }
+  }
+
+  if (candidateMap.size === 0) return [];
+
+  const readVal = (bs, acct) => {
+    if (!bs) return 0;
+    for (const row of extractRows(bs)) {
+      const code = String(row?.nominal_code || "").trim();
+      const name = String(row?.name || "").trim();
+      if ((acct.code && code === acct.code) || name.toLowerCase() === acct.name.toLowerCase()) {
+        // FreeAgent total_debit_value is positive for debit (dividends paid / overdrawn DLA).
+        // Negate so computeMonthlyMovementsFromBalances sees the exact same Xero/QB polarity (more negative = outflow).
+        return -parseYear0Number(row?.total_debit_value);
+      }
+    }
+    return 0;
+  };
+
+  const openBs = openRes?.ok ? openRes.json?.balance_sheet : null;
+  return [...candidateMap.values()]
+    .map((acct) => {
+      const opening = readVal(openBs, acct);
+      let prev = opening;
+      const closings = monthRes.map((bs) => {
+        if (!bs) return prev;
+        const v = readVal(bs, acct);
+        prev = v;
+        return v;
+      });
+      const calc = computeMonthlyMovementsFromBalances(opening, closings);
+      return {
+        ...acct,
+        ...calc,
+      };
+    })
+    .sort((a, b) => {
+      if (a.kind !== b.kind) return a.kind === "dividend" ? -1 : 1;
+      return Math.abs(b.annualTotal) - Math.abs(a.annualTotal);
+    });
+}
+
+/**
+ * Extracts Year 0 Dividends / Directors' Loan / Drawings account balances from Sage Trial Balance.
+ */
+export async function extractSageDividendCandidates(auth, monthColumns) {
+  const bizId = auth.businessId || auth.tenantId || "";
+  const ledgerData = await fetchSageLedgerAccounts(auth.accessToken, { businessId: bizId }).catch(() => ({ all: [], byId: new Map(), byCode: new Map() }));
+  const [y, mo, da] = monthColumns[0].fromDateStr.split("-").map(Number);
+  const dayBefore = new Date(y, mo - 1, da - 1);
+  const openDateStr = `${dayBefore.getFullYear()}-${String(dayBefore.getMonth() + 1).padStart(2, "0")}-${String(dayBefore.getDate()).padStart(2, "0")}`;
+
+  const fetchTb = (toDate) =>
+    fetchSageWithRetry_(
+      `/trial_balance?from_date=1900-01-01&to_date=${encodeURIComponent(toDate)}&items_per_page=200`,
+      { method: "GET", headers: { Authorization: `Bearer ${auth.accessToken}` } },
+      { businessId: bizId, label: `Sage Year0 TB (${toDate})`, maxRetries: 2 }
+    ).catch(() => null);
+
+  const openRes = await fetchTb(openDateStr);
+  const monthRes = new Array(monthColumns.length).fill(null);
+  const batchSize = 3;
+  for (let start = 0; start < monthColumns.length; start += batchSize) {
+    const slice = monthColumns.slice(start, start + batchSize);
+    await Promise.all(
+      slice.map(async (mc, offset) => {
+        const res = await fetchTb(mc.toDateStr);
+        if (res?.ok) monthRes[start + offset] = res.json;
+      })
+    );
+  }
+
+  const getItems = (json) => (Array.isArray(json?.$items) ? json.$items : Array.isArray(json?.items) ? json.items : []);
+  const allJsons = [openRes?.ok ? openRes.json : null, ...monthRes].filter(Boolean);
+  if (allJsons.length === 0) return [];
+
+  const candidateMap = new Map();
+  for (const json of allJsons) {
+    for (const row of getItems(json)) {
+      const id = String(row?.id || row?.ledger_account?.id || "").trim();
+      const code = String(row?.nominal_code ?? "").trim();
+      const laEntry = (id && ledgerData.byId.get(id)) || (code && ledgerData.byCode.get(code)) || null;
+      const name = String(row?.name || laEntry?.name || "").trim();
+      if (!name) continue;
+      if (/retained\s*(?:profit|earnings)|share\s*capital|ordinary\s*shares/i.test(name)) continue;
+      const isDividend = laEntry?.group === "EQUITY" && /\bdividend/i.test(name);
+      const isDla = /director(?:'s|s'|s)?\s*(?:loan|current)|\bdla\b|\bdrawings\b/i.test(name);
+      if (!isDividend && !isDla) continue;
+      const key = id || code || name.toLowerCase();
+      if (!candidateMap.has(key)) {
+        candidateMap.set(key, { accountId: key, code, name, kind: isDividend ? "dividend" : "dla" });
+      }
+    }
+  }
+  if (candidateMap.size === 0) return [];
+
+  const readVal = (json, acct) => {
+    for (const row of getItems(json)) {
+      const id = String(row?.id || row?.ledger_account?.id || "").trim();
+      const code = String(row?.nominal_code ?? "").trim();
+      const name = String(row?.name || "").trim();
+      if ((acct.accountId && id === acct.accountId) || (acct.code && code === acct.code) || name.toLowerCase() === acct.name.toLowerCase()) {
+        const netDebit = (Number(row?.closing_balance?.debit ?? row?.debit ?? 0) || 0) - (Number(row?.closing_balance?.credit ?? row?.credit ?? 0) || 0);
+        // Negate debit so more negative = outflow, matching Xero/QB/FreeAgent convention
+        return -netDebit;
+      }
+    }
+    return 0;
+  };
+
+  const openJson = openRes?.ok ? openRes.json : null;
+  return [...candidateMap.values()]
+    .map((acct) => {
+      const opening = openJson ? readVal(openJson, acct) : 0;
+      let prev = opening;
+      const closings = monthRes.map((json) => {
+        if (!json) return prev;
+        const v = readVal(json, acct);
+        prev = v;
+        return v;
+      });
+      const calc = computeMonthlyMovementsFromBalances(opening, closings);
+      return { ...acct, ...calc };
+    })
+    .sort((a, b) => {
+      if (a.kind !== b.kind) return a.kind === "dividend" ? -1 : 1;
+      return Math.abs(b.annualTotal) - Math.abs(a.annualTotal);
+    });
+}
+
+/**
+ * Inspects Xero, QuickBooks, FreeAgent, or Sage Balance Sheet / Chart of Accounts to extract Year 0
  * Dividends Paid and Director's Loan / Drawings monthly movements.
  */
 export async function detectYear0Dividends({ clientName, masterSheetId }) {
@@ -1378,7 +1708,7 @@ export async function detectYear0Dividends({ clientName, masterSheetId }) {
 
   const auth = await resolveAccountingToolAuth(resolvedName, effectiveMasterId);
   if (!auth) {
-    throw new Error("No active Xero or QuickBooks connection found for this client.");
+    throw new Error("No active Xero, QuickBooks, or FreeAgent connection found for this client.");
   }
 
   let rawB2 = null;
@@ -1404,7 +1734,11 @@ export async function detectYear0Dividends({ clientName, masterSheetId }) {
   const candidates =
     auth.tool === "Xero"
       ? await extractXeroDividendCandidates(auth, monthColumns)
-      : await extractQuickBooksDividendCandidates(auth, monthColumns);
+      : auth.tool === "FreeAgent"
+        ? await extractFreeAgentDividendCandidates(auth, monthColumns)
+        : auth.tool === "Sage"
+          ? await extractSageDividendCandidates(auth, monthColumns)
+          : await extractQuickBooksDividendCandidates(auth, monthColumns);
 
   return {
     accountingTool: auth.tool,

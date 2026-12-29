@@ -6,6 +6,7 @@
 
 import { exchangeCapsuleCodeForTokens, getCapsuleAccountInfo } from "../../../../services/capsuleService.js";
 import { saveIntegrationTokens } from "../../../../services/vaultService.js";
+import { prepareCrmOAuthCallbackMetadata } from "../../../../services/crmSourcePickerService.js";
 import { verifySignedOAuthState, safeCompareSecret, verifyCallbackSessionInitiator, getTrustedClientIp, checkRateLimit } from "../../../../services/authService.js";
 import { notifyStaffOnClientConnection } from "../../../../services/connectionNotifier.js";
 import { sanitizeRedirectUrl, resolveCanonicalOAuthHost, sanitizeSpreadsheetTerms } from "../../../../utils/helpers.js";
@@ -98,14 +99,13 @@ export default async function handler(req, res) {
     }
     const siteName = accountInfo.siteName || clientName;
 
-    // 3. Encrypt and store tokens in Central Vault
-    await saveIntegrationTokens({
+    // 3. Preserve existing metadata & determine whether to open post-OAuth source picker
+    const { metadata: mergedMetadata, openPicker } = await prepareCrmOAuthCallbackMetadata({
       clientKey,
-      clientName,
       masterSheetId,
       tool: "capsule",
-      tokens,
-      metadata: {
+      initiatorEmail: initiatorCheck?.user?.email || statePayload?.initiatorEmail || "",
+      newMetadata: {
         siteName,
         siteUrl: accountInfo?.siteUrl || "",
         userName: accountInfo?.userName || "",
@@ -113,17 +113,28 @@ export default async function handler(req, res) {
       }
     });
 
-    // Notify all Admins and assigned Client Manager
-    notifyStaffOnClientConnection({
+    await saveIntegrationTokens({
+      clientKey,
       clientName,
+      masterSheetId,
       tool: "capsule",
-      tenantName: siteName || "",
-      masterSheetId
-    }).catch(err => console.error("Notification email error:", err.message));
+      tokens,
+      metadata: mergedMetadata
+    });
+
+    if (!openPicker) {
+      notifyStaffOnClientConnection({
+        clientName,
+        tool: "capsule",
+        tenantName: siteName || "",
+        masterSheetId
+      }).catch(err => console.error("Notification email error:", err.message));
+    }
 
     const separator = returnUrl.includes("?") ? "&" : "?";
     const clientParam = clientName && !returnUrl.includes("client=") ? `&client=${encodeURIComponent(clientName)}` : "";
-    return res.redirect(`${returnUrl}${separator}integration=capsule&status=success&site=${encodeURIComponent(siteName)}${clientParam}`);
+    const statusParams = openPicker ? "status=oauth_authorized&modal=picker" : "status=success";
+    return res.redirect(`${returnUrl}${separator}integration=capsule&${statusParams}&site=${encodeURIComponent(siteName)}${clientParam}`);
 
   } catch (err) {
     console.error("Capsule OAuth callback processing error:", err);

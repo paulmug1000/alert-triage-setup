@@ -5,7 +5,14 @@ import DeferredSearchInput from "./DeferredSearchInput";
 import Skeleton, { PmaIntegrationsSkeleton } from "./Skeleton";
 import GoogleSheetLinkModal from "./integrations/GoogleSheetLinkModal";
 import ExcelLinkModal from "./integrations/ExcelLinkModal";
+import CrmSourcePickerModal from "./integrations/CrmSourcePickerModal";
+
+const CRM_PICKER_TOOL_SET = new Set([
+  "monday", "clickup", "asana", "airtable", "notion",
+  "attio", "hubspot", "pipedrive", "close", "capsule", "zoho",
+]);
 import { formatAccountingToolDisplay, sanitizeSpreadsheetTerms } from "../utils/helpers";
+import { SAGE_ACCOUNTING_UI_ENABLED } from "../utils/accountingProviderRegistry";
 import { useModalEscape, MODAL_ESCAPE_PRIORITY } from "../hooks/useModalEscape";
 import { toast, dismissToast } from "../utils/toastManager";
 
@@ -108,6 +115,66 @@ const CRM_TOOLS_CONFIG = {
     getAccountValue: (m) => m?.companyName || m?.tenantName,
     idLabel: "Company ID",
     getIdValue: (m) => m?.companyId
+  },
+  attio: {
+    name: "Attio",
+    subtitle: "Deals, lists & custom objects",
+    color: "#111827",
+    bgColor: "rgba(17, 24, 39, 0.10)",
+    icon: "AT",
+    description: "Connects Attio via OAuth 2.0. Ingests deals, custom lists, stages, values, and linked companies into Pulse.",
+    accountLabel: "Workspace",
+    getAccountValue: (m) => m?.workspaceName || m?.tenantName,
+    idLabel: "Workspace ID",
+    getIdValue: (m) => m?.workspaceId
+  },
+  zoho: {
+    name: "Zoho CRM",
+    subtitle: "Deals, accounts & pipelines",
+    color: "#e42527",
+    bgColor: "rgba(228, 37, 39, 0.10)",
+    icon: "Z",
+    description: "Connects Zoho CRM via OAuth 2.0 across regional data centres. Syncs deals, stages, amounts, and custom fields into Pulse.",
+    accountLabel: "Organisation",
+    getAccountValue: (m) => m?.organizationName || m?.tenantName,
+    idLabel: "Org ID",
+    getIdValue: (m) => m?.organizationId
+  },
+  notion: {
+    name: "Notion",
+    subtitle: "Databases & pipeline views",
+    color: "#1f2937",
+    bgColor: "rgba(31, 41, 55, 0.10)",
+    icon: "N",
+    description: "Connects Notion via OAuth 2.0. Ingests shared pipeline database rows, properties, and linked relations into Pulse.",
+    accountLabel: "Workspace",
+    getAccountValue: (m) => m?.workspaceName || m?.tenantName,
+    idLabel: "Workspace ID",
+    getIdValue: (m) => m?.workspaceId
+  },
+  airtable: {
+    name: "Airtable",
+    subtitle: "Bases, tables & linked records",
+    color: "#18bfff",
+    bgColor: "rgba(24, 191, 255, 0.12)",
+    icon: "AB",
+    description: "Connects Airtable via OAuth 2.0 PKCE. Synchronises base records, custom fields, and linked client names into Pulse.",
+    accountLabel: "Base / account",
+    getAccountValue: (m) => m?.baseName || m?.accountName || m?.userEmail,
+    idLabel: "Base ID",
+    getIdValue: (m) => m?.baseId
+  },
+  asana: {
+    name: "Asana",
+    subtitle: "Projects, sections & custom fields",
+    color: "#f06a6a",
+    bgColor: "rgba(240, 106, 106, 0.12)",
+    icon: "AS",
+    description: "Connects Asana via OAuth 2.0. Ingests pipeline project tasks, board sections, dates, and custom fields into Pulse.",
+    accountLabel: "Workspace",
+    getAccountValue: (m) => m?.workspaceName || m?.tenantName,
+    idLabel: "Workspace ID",
+    getIdValue: (m) => m?.workspaceId
   }
 };
 
@@ -165,6 +232,7 @@ export default function IntegrationsView({
   const [verifyingAll, setVerifyingAll] = useState(false);
   const [googleSheetModalClient, setGoogleSheetModalClient] = useState(null);
   const [excelModalClient, setExcelModalClient] = useState(null);
+  const [crmPickerModalState, setCrmPickerModalState] = useState(null);
   const [disconnectDialog, setDisconnectDialog] = useState(null);
   const [redirectingKey, setRedirectingKey] = useState(null);
 
@@ -237,20 +305,40 @@ export default function IntegrationsView({
         const toolTitleMap = {
           googlesheet: "Google Sheet",
           quickbooks: "QuickBooks",
+          freeagent: "FreeAgent",
+          sage: "Sage",
           hubspot: "HubSpot",
           clickup: "ClickUp",
+          attio: "Attio",
+          zoho: "Zoho CRM",
+          notion: "Notion",
+          airtable: "Airtable",
+          asana: "Asana",
         };
         const toolTitle =
           toolTitleMap[String(integration || "").toLowerCase()] ||
           integration.charAt(0).toUpperCase() + integration.slice(1);
-        const isPickerReturn = integration === "googlesheet" && (status === "oauth_authorized" || modalParam === "picker");
+        const cleanIntKey = String(integration || "").toLowerCase();
+        const isPickerReturn = cleanIntKey === "googlesheet" && (status === "oauth_authorized" || modalParam === "picker");
+        const isCrmSourcePickerReturn = CRM_PICKER_TOOL_SET.has(cleanIntKey) && (status === "oauth_authorized" || modalParam === "picker");
         if (status === "success" || status === "oauth_authorized") {
           setFeedback({
             type: "success",
             message: isPickerReturn
               ? `Google account authorised for ${clientParam || "client"}${tenant ? ` (${tenant})` : ""} — select the Google Sheet from Google Drive.`
-              : `Successfully connected ${toolTitle} for ${clientParam || "client"}${tenant ? ` (${tenant})` : ""}.`
+              : isCrmSourcePickerReturn
+                ? `${toolTitle} authorised for ${clientParam || "client"}${tenant ? ` (${tenant})` : ""} — select which pipeline source to sync.`
+                : `Successfully connected ${toolTitle} for ${clientParam || "client"}${tenant ? ` (${tenant})` : ""}.`
           });
+
+          if (isCrmSourcePickerReturn) {
+            setCrmPickerModalState({
+              client: { clientId: clientIdParam || "", clientName: clientParam || "" },
+              toolKey: cleanIntKey,
+              connectedAccount: tenant || "",
+            });
+            fetchAllStatus(true, true);
+          }
 
           // Automatically re-open the configuration modal for spreadsheet integrations
           if (integration === "googlesheet" || integration === "excel") {
@@ -542,6 +630,131 @@ export default function IntegrationsView({
   };
 
   // --------------------------------------------------------------------------
+  // FREEAGENT ACTIONS
+  // --------------------------------------------------------------------------
+  const handleConnectFreeAgent = (client) => {
+    setRedirectingKey(`${client.clientName}_freeagent`);
+    const params = new URLSearchParams({
+      ...(client.clientId ? { clientId: client.clientId } : {}),
+      clientKey: client.clientName,
+      clientName: client.clientName,
+      redirectBack: `/pma?nav=integrations&client=${encodeURIComponent(client.clientName)}`
+    });
+    window.location.href = `/api/integrations/freeagent/connect?${params.toString()}`;
+  };
+
+  const handleDisconnectFreeAgent = (client) => {
+    setDisconnectDialog({
+      title: "Disconnect FreeAgent integration",
+      message: `Are you sure you want to disconnect FreeAgent for ${client.clientName}? Encrypted OAuth tokens will be purged from the Central Vault.`,
+      confirmLabel: "Disconnect",
+      onConfirm: async () => {
+        const key = `${client.clientName}_freeagent_disconnect`;
+        setActionLoadingMap((m) => ({ ...m, [key]: true }));
+        try {
+          const res = await fetch("/api/integrations/freeagent/disconnect", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              ...(client.clientId ? { clientId: client.clientId } : {}),
+              clientKey: client.clientName,
+              clientName: client.clientName
+            })
+          });
+          const data = await res.json();
+          if (data.success) {
+            setFeedback({ type: "info", message: `FreeAgent disconnected for ${client.clientName}.` });
+            await fetchAllStatus(true, true);
+          } else {
+            setFeedback({ type: "error", message: data.error || "Failed to disconnect." });
+          }
+        } catch (err) {
+          setFeedback({ type: "error", message: err.message });
+        } finally {
+          setActionLoadingMap((m) => ({ ...m, [key]: false }));
+        }
+      }
+    });
+  };
+
+  // --------------------------------------------------------------------------
+  // SAGE ACTIONS
+  // --------------------------------------------------------------------------
+  const handleConnectSage = (client) => {
+    setRedirectingKey(`${client.clientName}_sage`);
+    const params = new URLSearchParams({
+      ...(client.clientId ? { clientId: client.clientId } : {}),
+      clientKey: client.clientName,
+      clientName: client.clientName,
+      redirectBack: `/pma?nav=integrations&client=${encodeURIComponent(client.clientName)}`
+    });
+    window.location.href = `/api/integrations/sage/connect?${params.toString()}`;
+  };
+
+  const handleDisconnectSage = (client) => {
+    setDisconnectDialog({
+      title: "Disconnect Sage integration",
+      message: `Are you sure you want to disconnect Sage for ${client.clientName}? Encrypted OAuth tokens will be purged from the Central Vault.`,
+      confirmLabel: "Disconnect",
+      onConfirm: async () => {
+        const key = `${client.clientName}_sage_disconnect`;
+        setActionLoadingMap((m) => ({ ...m, [key]: true }));
+        try {
+          const res = await fetch("/api/integrations/sage/disconnect", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              ...(client.clientId ? { clientId: client.clientId } : {}),
+              clientKey: client.clientName,
+              clientName: client.clientName
+            })
+          });
+          const data = await res.json();
+          if (data.success) {
+            setFeedback({ type: "info", message: `Sage disconnected for ${client.clientName}.` });
+            await fetchAllStatus(true, true);
+          } else {
+            setFeedback({ type: "error", message: data.error || "Failed to disconnect." });
+          }
+        } catch (err) {
+          setFeedback({ type: "error", message: err.message });
+        } finally {
+          setActionLoadingMap((m) => ({ ...m, [key]: false }));
+        }
+      }
+    });
+  };
+
+  const handleSwitchSageBusiness = async (client, tenantId, tenantName) => {
+    const key = `${client.clientName}_sage_switch`;
+    setActionLoadingMap((m) => ({ ...m, [key]: true }));
+    try {
+      const res = await fetch("/api/integrations/set-tenant", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          ...(client.clientId ? { clientId: client.clientId } : {}),
+          clientKey: client.clientName,
+          tool: "sage",
+          tenantId,
+          tenantName
+        })
+      });
+      const data = await res.json();
+      if (data.success) {
+        setFeedback({ type: "info", message: `Switched active Sage business for ${client.clientName} to ${tenantName || tenantId}.` });
+        await fetchAllStatus(true, true);
+      } else {
+        setFeedback({ type: "error", message: data.error || "Failed to switch Sage business." });
+      }
+    } catch (err) {
+      setFeedback({ type: "error", message: err.message });
+    } finally {
+      setActionLoadingMap((m) => ({ ...m, [key]: false }));
+    }
+  };
+
+  // --------------------------------------------------------------------------
   // CRM TOOLS ACTIONS
   // --------------------------------------------------------------------------
   const handleConnectCrm = (client, toolKey) => {
@@ -571,6 +784,13 @@ export default function IntegrationsView({
     if (toolKey === "excel") {
       setExcelModalClient(client);
       return;
+    }
+    if (CRM_PICKER_TOOL_SET.has(String(toolKey || "").toLowerCase())) {
+      setCrmPickerModalState({
+        client,
+        toolKey: String(toolKey).toLowerCase(),
+        connectedAccount: client?.integrations?.[toolKey]?.tenantName || client?.integrations?.[toolKey]?.accountName || "",
+      });
     }
   };
 
@@ -681,7 +901,11 @@ export default function IntegrationsView({
         // Accounting Tool
         const accTool = getAccountingToolType(client.accountingTool, client.integrations);
         if (accTool !== "none" && client.integrations?.[accTool]?.connected) {
-          tasks.push({ client, toolKey: accTool, toolName: accTool === "quickbooks" ? "QuickBooks" : "Xero" });
+          tasks.push({
+            client,
+            toolKey: accTool,
+            toolName: accTool === "quickbooks" ? "QuickBooks" : accTool === "freeagent" ? "FreeAgent" : accTool === "sage" ? "Sage" : "Xero",
+          });
         }
         // CRM Tool
         const crmTool = getCrmToolType(client.crmTool, client.integrations);
@@ -1314,6 +1538,30 @@ export default function IntegrationsView({
                         brokerTesting={Boolean(brokerTestingMap[`${client.clientName}_quickbooks`])}
                         brokerTestResult={isAdmin ? brokerResultsMap[`${client.clientName}_quickbooks`] : null}
                       />
+                    ) : accToolType === "freeagent" ? (
+                      <FreeAgentCard
+                        client={client}
+                        onConnect={() => handleConnectFreeAgent(client)}
+                        redirecting={redirectingKey === `${client.clientName}_freeagent`}
+                        onDisconnect={() => handleDisconnectFreeAgent(client)}
+                        actionLoading={Boolean(actionLoadingMap[`${client.clientName}_freeagent_disconnect`])}
+                        onTestToken={() => handleTestToken(client, "freeagent")}
+                        brokerTesting={Boolean(brokerTestingMap[`${client.clientName}_freeagent`])}
+                        brokerTestResult={isAdmin ? brokerResultsMap[`${client.clientName}_freeagent`] : null}
+                      />
+                    ) : SAGE_ACCOUNTING_UI_ENABLED && accToolType === "sage" ? (
+                      <SageCard
+                        client={client}
+                        isAdmin={isAdmin}
+                        onConnect={() => handleConnectSage(client)}
+                        redirecting={redirectingKey === `${client.clientName}_sage`}
+                        onDisconnect={() => handleDisconnectSage(client)}
+                        onSwitchBusiness={(tid, tname) => handleSwitchSageBusiness(client, tid, tname)}
+                        actionLoading={Boolean(actionLoadingMap[`${client.clientName}_sage_disconnect`] || actionLoadingMap[`${client.clientName}_sage_switch`])}
+                        onTestToken={() => handleTestToken(client, "sage")}
+                        brokerTesting={Boolean(brokerTestingMap[`${client.clientName}_sage`])}
+                        brokerTestResult={isAdmin ? brokerResultsMap[`${client.clientName}_sage`] : null}
+                      />
                     ) : (
                       <EmptyToolCard
                         category="Accounting"
@@ -1338,7 +1586,9 @@ export default function IntegrationsView({
                           ? "Google Sheet"
                           : String(client.crmTool || "").toLowerCase().includes("excel")
                             ? "Excel"
-                            : client.crmTool || "None"})
+                            : String(client.crmTool || "").toLowerCase() === "zoho"
+                              ? "Zoho CRM"
+                              : client.crmTool || "None"})
                       </span>
                     </div>
 
@@ -1573,6 +1823,29 @@ export default function IntegrationsView({
             setFeedback({
               type: "success",
               message: `Successfully linked Microsoft Excel CRM for ${excelModalClient.clientName}.`
+            });
+          }}
+        />
+      )}
+
+      {/* ── CRM SOURCE / PIPELINE PICKER MODAL ─────────────────────────── */}
+      {crmPickerModalState && (
+        <CrmSourcePickerModal
+          isOpen={Boolean(crmPickerModalState)}
+          onClose={() => setCrmPickerModalState(null)}
+          toolKey={crmPickerModalState.toolKey}
+          clientId={crmPickerModalState.client?.clientId || ""}
+          clientName={crmPickerModalState.client?.clientName || ""}
+          connectedAccount={crmPickerModalState.connectedAccount || ""}
+          redirectBack={`/pma?nav=integrations&client=${encodeURIComponent(crmPickerModalState.client?.clientName || "")}`}
+          onSuccess={async (data) => {
+            await fetchAllStatus(true, true);
+            const tLabel = CRM_TOOLS_CONFIG[crmPickerModalState.toolKey]?.name || crmPickerModalState.toolKey;
+            setFeedback({
+              type: "success",
+              message: data?.sourceSummary
+                ? `Saved ${tLabel} source (${data.sourceSummary}) for ${crmPickerModalState.client?.clientName}.`
+                : `Saved ${tLabel} pipeline configuration for ${crmPickerModalState.client?.clientName}.`,
             });
           }}
         />
@@ -1951,6 +2224,524 @@ function XeroCard({
 }
 
 // ============================================================================
+// SUB-COMPONENT: SAGE CARD
+// ============================================================================
+function SageCard({
+  client,
+  isAdmin,
+  onConnect,
+  redirecting,
+  onDisconnect,
+  onSwitchBusiness,
+  actionLoading,
+  onTestToken,
+  brokerTesting,
+  brokerTestResult
+}) {
+  const sg = client.integrations?.sage || {};
+  const isConnected = Boolean(sg.connected);
+  const isHealthy = isConnected && !sg.reconnectRequired;
+  const cardBg = isHealthy ? "#f0fdf4" : "#fef2f2";
+  const cardBorder = isHealthy ? "1px solid #bbf7d0" : "1px solid #fecaca";
+  const availableBusinesses = Array.isArray(sg.metadata?.availableTenants) ? sg.metadata.availableTenants : [];
+
+  return (
+    <div
+      style={{
+        background: cardBg,
+        borderRadius: "14px",
+        border: cardBorder,
+        padding: "18px",
+        display: "flex",
+        flexDirection: "column",
+        justifyContent: "space-between",
+        height: "100%",
+        boxSizing: "border-box"
+      }}
+    >
+      <div>
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: "12px" }}>
+          <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
+            <div style={{ width: "36px", height: "36px", borderRadius: "8px", background: "rgba(0, 122, 61, 0.12)", color: "#007a3d", display: "flex", alignItems: "center", justifyContent: "center", fontSize: "var(--pma-text-lg, 15px)", fontWeight: "700" }}>
+              Sg
+            </div>
+            <div>
+              <h3 style={{ margin: 0, fontSize: "var(--pma-text-lg, 15px)", fontWeight: "700", color: "#0f172a" }}>Sage</h3>
+              <span style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#64748b" }}>Sage Business Cloud Accounting (v3.1)</span>
+            </div>
+          </div>
+          <span
+            style={{
+              fontSize: "var(--pma-text-xs, 11px)",
+              fontWeight: "700",
+              padding: "2px 9px",
+              borderRadius: "20px",
+              background: sg.reconnectRequired ? "#fee2e2" : isConnected ? "#dcfce7" : "#f1f5f9",
+              color: sg.reconnectRequired ? "#dc2626" : isConnected ? "#15803d" : "#64748b"
+            }}
+          >
+            {sg.reconnectRequired ? "Re-auth needed" : isConnected ? "Connected" : "Not connected"}
+          </span>
+        </div>
+
+        <p style={{ fontSize: "var(--pma-text-sm, 12.5px)", color: "#475569", lineHeight: "1.4", margin: "0 0 14px 0" }}>
+          Connects via Sage Business Cloud OAuth 2.0 (per-client). Tokens rotate automatically and are stored encrypted (AES-256-GCM) in the Vault.
+        </p>
+
+        {(isConnected || sg.reconnectRequired) && (
+          <div style={{ background: "#f8fafc", borderRadius: "10px", padding: "10px 12px", border: "1px solid #e2e8f0", marginBottom: "14px", fontSize: "var(--pma-text-xs, 11.5px)" }}>
+            <div style={{ display: "flex", justifyContent: "space-between", marginBottom: "5px" }}>
+              <span style={{ color: "#64748b" }}>Business name:</span>
+              <span style={{ fontWeight: "600", color: "#0f172a" }}>{sg.companyName || sg.tenantName || "N/A"}</span>
+            </div>
+            <div style={{ display: "flex", justifyContent: "space-between", marginBottom: "5px" }}>
+              <span style={{ color: "#64748b" }}>Business ID:</span>
+              <span style={{ fontFamily: "monospace", color: "#334155" }}>{sg.metadata?.businessId || sg.tenantId || "N/A"}</span>
+            </div>
+            <div style={{ display: "flex", justifyContent: "space-between", marginBottom: "5px" }}>
+              <span style={{ color: "#64748b" }}>Token status:</span>
+              <span style={{ fontWeight: "600", color: sg.reconnectRequired ? "#dc2626" : "#15803d" }}>
+                {sg.reconnectRequired ? "Re-authorisation required" : "Connected (auto-refreshes)"}
+              </span>
+            </div>
+            {sg.lastRefreshedAt && (
+              <div style={{ display: "flex", justifyContent: "space-between" }}>
+                <span style={{ color: "#64748b" }}>Last refreshed:</span>
+                <span style={{ color: "#334155" }}>{new Date(sg.lastRefreshedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</span>
+              </div>
+            )}
+            {isAdmin && availableBusinesses.length > 1 && (
+              <div style={{ marginTop: "8px", paddingTop: "8px", borderTop: "1px solid #e2e8f0" }}>
+                <label style={{ display: "block", color: "#64748b", marginBottom: "4px" }}>Active business</label>
+                <select
+                  value={sg.tenantId || sg.metadata?.businessId || ""}
+                  disabled={actionLoading}
+                  onChange={(e) => {
+                    const nextId = e.target.value;
+                    const found = availableBusinesses.find((b) => String(b.tenantId) === nextId);
+                    onSwitchBusiness(nextId, found?.tenantName || nextId);
+                  }}
+                  style={{ width: "100%", padding: "5px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-xs, 11.5px)", background: "#ffffff" }}
+                >
+                  {availableBusinesses.map((b) => (
+                    <option key={b.tenantId} value={b.tenantId}>
+                      {b.tenantName || b.tenantId}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
+      <div>
+        <div style={{ display: "flex", alignItems: "center", gap: "8px", marginTop: "10px" }}>
+          {isConnected && !sg.reconnectRequired ? (
+            <>
+              <button
+                onClick={onDisconnect}
+                disabled={actionLoading}
+                style={{
+                  flex: 1,
+                  padding: "7px 12px",
+                  borderRadius: "7px",
+                  border: "1px solid #fecaca",
+                  background: "#fff",
+                  color: "#dc2626",
+                  fontSize: "var(--pma-text-sm, 12px)",
+                  fontWeight: "600",
+                  cursor: "pointer"
+                }}
+              >
+                {actionLoading ? "Disconnecting..." : "Disconnect"}
+              </button>
+              <button
+                onClick={onTestToken}
+                disabled={brokerTesting}
+                title="Test Token Broker retrieval for this client"
+                style={{
+                  flex: 1,
+                  padding: "7px 12px",
+                  borderRadius: "7px",
+                  border: "1px solid #cbd5e1",
+                  background: "#f1f5f9",
+                  color: "#475569",
+                  fontSize: "var(--pma-text-sm, 12px)",
+                  fontWeight: "600",
+                  cursor: "pointer"
+                }}
+              >
+                {brokerTesting ? "Testing..." : "Test broker"}
+              </button>
+            </>
+          ) : sg.reconnectRequired ? (
+            <div style={{ width: "100%", display: "flex", flexDirection: "column", gap: "6px" }}>
+              <button
+                onClick={onConnect}
+                disabled={redirecting}
+                style={{
+                  width: "100%",
+                  padding: "9px 14px",
+                  borderRadius: "7px",
+                  border: "none",
+                  background: "#dc2626",
+                  color: "#ffffff",
+                  fontSize: "var(--pma-text-sm, 12.5px)",
+                  fontWeight: "600",
+                  cursor: redirecting ? "wait" : "pointer",
+                  display: "inline-flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  gap: "6px"
+                }}
+              >
+                {redirecting ? <><Spinner size={12} color="#fff" /> Redirecting...</> : `Re-connect Sage for ${client.clientName}`}
+              </button>
+              <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+                <button
+                  onClick={onDisconnect}
+                  disabled={actionLoading}
+                  style={{
+                    flex: 1,
+                    padding: "7px 12px",
+                    borderRadius: "7px",
+                    border: "1px solid #fecaca",
+                    background: "#fff",
+                    color: "#dc2626",
+                    fontSize: "var(--pma-text-sm, 12px)",
+                    fontWeight: "600",
+                    cursor: "pointer"
+                  }}
+                >
+                  {actionLoading ? "Disconnecting..." : "Disconnect"}
+                </button>
+                <button
+                  onClick={onTestToken}
+                  disabled={brokerTesting}
+                  title="Retry token refresh with current credentials"
+                  style={{
+                    flex: 1,
+                    padding: "7px 12px",
+                    borderRadius: "7px",
+                    border: "1px solid #cbd5e1",
+                    background: "#f1f5f9",
+                    color: "#475569",
+                    fontSize: "var(--pma-text-sm, 12px)",
+                    fontWeight: "600",
+                    cursor: "pointer"
+                  }}
+                >
+                  {brokerTesting ? "Testing..." : "Test broker / retry"}
+                </button>
+              </div>
+            </div>
+          ) : (
+            <button
+              onClick={onConnect}
+              disabled={redirecting}
+              style={{
+                width: "100%",
+                padding: "9px 14px",
+                borderRadius: "7px",
+                border: "none",
+                background: "#007a3d",
+                color: "#ffffff",
+                fontSize: "var(--pma-text-sm, 12.5px)",
+                fontWeight: "600",
+                cursor: redirecting ? "wait" : "pointer",
+                display: "inline-flex",
+                alignItems: "center",
+                justifyContent: "center",
+                gap: "6px"
+              }}
+            >
+              {redirecting ? (
+                <><Spinner size={12} color="#fff" /> Redirecting...</>
+              ) : (
+                `Connect Sage for ${client.clientName}`
+              )}
+            </button>
+          )}
+        </div>
+
+        {brokerTestResult && (
+          <div
+            style={{
+              marginTop: "10px",
+              padding: "8px 10px",
+              borderRadius: "6px",
+              background: brokerTestResult.success ? "#f0fdf4" : "#fef2f2",
+              border: `1px solid ${brokerTestResult.success ? "#bbf7d0" : "#fecaca"}`,
+              fontSize: "var(--pma-text-xs, 11px)",
+              fontFamily: "monospace",
+              whiteSpace: "pre-wrap",
+              wordBreak: "break-all",
+              color: brokerTestResult.success ? "#166534" : "#991b1b"
+            }}
+          >
+            {brokerTestResult.success ? (
+              <div>
+                <strong>{brokerTestResult.message || "Verified!"}</strong>
+                <div style={{ marginTop: "3px", color: "#15803d" }}>
+                  Expires in: {Math.floor((brokerTestResult.expiresIn || 0) / 60)}m {(brokerTestResult.expiresIn || 0) % 60}s
+                </div>
+              </div>
+            ) : (
+              <div>
+                <strong>Verification failed:</strong> {brokerTestResult.error}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+// ============================================================================
+// SUB-COMPONENT: FREEAGENT CARD
+// ============================================================================
+function FreeAgentCard({
+  client,
+  onConnect,
+  redirecting,
+  onDisconnect,
+  actionLoading,
+  onTestToken,
+  brokerTesting,
+  brokerTestResult
+}) {
+  const fa = client.integrations?.freeagent || {};
+  const isConnected = Boolean(fa.connected);
+  const isHealthy = isConnected && !fa.reconnectRequired;
+  const cardBg = isHealthy ? "#f0fdf4" : "#fef2f2";
+  const cardBorder = isHealthy ? "1px solid #bbf7d0" : "1px solid #fecaca";
+
+  return (
+    <div
+      style={{
+        background: cardBg,
+        borderRadius: "14px",
+        border: cardBorder,
+        padding: "18px",
+        display: "flex",
+        flexDirection: "column",
+        justifyContent: "space-between",
+        height: "100%",
+        boxSizing: "border-box"
+      }}
+    >
+      <div>
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: "12px" }}>
+          <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
+            <div style={{ width: "36px", height: "36px", borderRadius: "8px", background: "rgba(0, 115, 177, 0.12)", color: "#0073b1", display: "flex", alignItems: "center", justifyContent: "center", fontSize: "var(--pma-text-lg, 15px)", fontWeight: "700" }}>
+              FA
+            </div>
+            <div>
+              <h3 style={{ margin: 0, fontSize: "var(--pma-text-lg, 15px)", fontWeight: "700", color: "#0f172a" }}>FreeAgent</h3>
+              <span style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#64748b" }}>Invoices, bills, expenses &amp; P&amp;L</span>
+            </div>
+          </div>
+          <span
+            style={{
+              fontSize: "var(--pma-text-xs, 11px)",
+              fontWeight: "700",
+              padding: "2px 9px",
+              borderRadius: "20px",
+              background: fa.reconnectRequired ? "#fee2e2" : isConnected ? "#dcfce7" : "#f1f5f9",
+              color: fa.reconnectRequired ? "#dc2626" : isConnected ? "#15803d" : "#64748b"
+            }}
+          >
+            {fa.reconnectRequired ? "Re-auth needed" : isConnected ? "Connected" : "Not connected"}
+          </span>
+        </div>
+
+        <p style={{ fontSize: "var(--pma-text-sm, 12.5px)", color: "#475569", lineHeight: "1.4", margin: "0 0 14px 0" }}>
+          Connects via FreeAgent OAuth 2.0 (per-client). Tokens are stored encrypted (AES-256-GCM) in the Vault.
+        </p>
+
+        {(isConnected || fa.reconnectRequired) && (
+          <div style={{ background: "#f8fafc", borderRadius: "10px", padding: "10px 12px", border: "1px solid #e2e8f0", marginBottom: "14px", fontSize: "var(--pma-text-xs, 11.5px)" }}>
+            <div style={{ display: "flex", justifyContent: "space-between", marginBottom: "5px" }}>
+              <span style={{ color: "#64748b" }}>Company name:</span>
+              <span style={{ fontWeight: "600", color: "#0f172a" }}>{fa.companyName || fa.tenantName || "N/A"}</span>
+            </div>
+            <div style={{ display: "flex", justifyContent: "space-between", marginBottom: "5px" }}>
+              <span style={{ color: "#64748b" }}>Subdomain:</span>
+              <span style={{ fontFamily: "monospace", color: "#334155" }}>{fa.metadata?.subdomain || fa.tenantId || "N/A"}</span>
+            </div>
+            <div style={{ display: "flex", justifyContent: "space-between", marginBottom: "5px" }}>
+              <span style={{ color: "#64748b" }}>Token status:</span>
+              <span style={{ fontWeight: "600", color: fa.reconnectRequired ? "#dc2626" : "#15803d" }}>
+                {fa.reconnectRequired ? "Re-authorisation required" : "Connected (auto-refreshes)"}
+              </span>
+            </div>
+            {fa.lastRefreshedAt && (
+              <div style={{ display: "flex", justifyContent: "space-between" }}>
+                <span style={{ color: "#64748b" }}>Last refreshed:</span>
+                <span style={{ color: "#334155" }}>{new Date(fa.lastRefreshedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</span>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
+      <div>
+        <div style={{ display: "flex", alignItems: "center", gap: "8px", marginTop: "10px" }}>
+          {isConnected && !fa.reconnectRequired ? (
+            <>
+              <button
+                onClick={onDisconnect}
+                disabled={actionLoading}
+                style={{
+                  flex: 1,
+                  padding: "7px 12px",
+                  borderRadius: "7px",
+                  border: "1px solid #fecaca",
+                  background: "#fff",
+                  color: "#dc2626",
+                  fontSize: "var(--pma-text-sm, 12px)",
+                  fontWeight: "600",
+                  cursor: "pointer"
+                }}
+              >
+                {actionLoading ? "Disconnecting..." : "Disconnect"}
+              </button>
+              <button
+                onClick={onTestToken}
+                disabled={brokerTesting}
+                title="Test Token Broker retrieval for this client"
+                style={{
+                  flex: 1,
+                  padding: "7px 12px",
+                  borderRadius: "7px",
+                  border: "1px solid #cbd5e1",
+                  background: "#f1f5f9",
+                  color: "#475569",
+                  fontSize: "var(--pma-text-sm, 12px)",
+                  fontWeight: "600",
+                  cursor: "pointer",
+                  boxShadow: "0 1px 2px rgba(0,0,0,0.02)"
+                }}
+              >
+                {brokerTesting ? "Testing..." : "Test broker"}
+              </button>
+            </>
+          ) : fa.reconnectRequired ? (
+            <div style={{ width: "100%", display: "flex", flexDirection: "column", gap: "6px" }}>
+              <button
+                onClick={onConnect}
+                disabled={redirecting}
+                style={{
+                  width: "100%",
+                  padding: "9px 14px",
+                  borderRadius: "7px",
+                  border: "none",
+                  background: "#dc2626",
+                  color: "#ffffff",
+                  fontSize: "var(--pma-text-sm, 12.5px)",
+                  fontWeight: "600",
+                  cursor: redirecting ? "wait" : "pointer",
+                  display: "inline-flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  gap: "6px"
+                }}
+              >
+                {redirecting ? <><Spinner size={12} color="#fff" /> Redirecting...</> : `Re-connect FreeAgent for ${client.clientName}`}
+              </button>
+              <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+                <button
+                  onClick={onDisconnect}
+                  disabled={actionLoading}
+                  style={{
+                    flex: 1,
+                    padding: "7px 12px",
+                    borderRadius: "7px",
+                    border: "1px solid #fecaca",
+                    background: "#fff",
+                    color: "#dc2626",
+                    fontSize: "var(--pma-text-sm, 12px)",
+                    fontWeight: "600",
+                    cursor: "pointer"
+                  }}
+                >
+                  {actionLoading ? "Disconnecting..." : "Disconnect"}
+                </button>
+                <button
+                  onClick={onTestToken}
+                  disabled={brokerTesting}
+                  title="Retry token refresh with current credentials"
+                  style={{
+                    flex: 1,
+                    padding: "7px 12px",
+                    borderRadius: "7px",
+                    border: "1px solid #cbd5e1",
+                    background: "#f1f5f9",
+                    color: "#475569",
+                    fontSize: "var(--pma-text-sm, 12px)",
+                    fontWeight: "600",
+                    cursor: "pointer"
+                  }}
+                >
+                  {brokerTesting ? "Testing..." : "Test broker / retry"}
+                </button>
+              </div>
+            </div>
+          ) : (
+            <button
+              onClick={onConnect}
+              disabled={redirecting}
+              style={{
+                width: "100%",
+                padding: "9px 14px",
+                borderRadius: "7px",
+                border: "none",
+                background: "#0073b1",
+                color: "#ffffff",
+                fontSize: "var(--pma-text-sm, 12.5px)",
+                fontWeight: "600",
+                cursor: redirecting ? "wait" : "pointer",
+                display: "inline-flex",
+                alignItems: "center",
+                justifyContent: "center",
+                gap: "6px"
+              }}
+            >
+              {redirecting ? (
+                <><Spinner size={12} color="#fff" /> Redirecting...</>
+              ) : (
+                `Connect FreeAgent for ${client.clientName}`
+              )}
+            </button>
+          )}
+        </div>
+
+        {brokerTestResult && (
+          <div
+            style={{
+              marginTop: "10px",
+              padding: "8px 10px",
+              borderRadius: "6px",
+              background: brokerTestResult.success ? "#f0fdf4" : "#fef2f2",
+              border: `1px solid ${brokerTestResult.success ? "#bbf7d0" : "#fecaca"}`,
+              fontSize: "var(--pma-text-xs, 11px)",
+              fontFamily: "monospace",
+              whiteSpace: "pre-wrap",
+              wordBreak: "break-all",
+              color: brokerTestResult.success ? "#166534" : "#991b1b"
+            }}
+          >
+            <div>{JSON.stringify(brokerTestResult, null, 2)}</div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+// ============================================================================
 // SUB-COMPONENT: QUICKBOOKS CARD
 // ============================================================================
 function QuickBooksCard({
@@ -2226,10 +3017,17 @@ function CrmCard({
   const accountValue = config.getAccountValue ? config.getAccountValue(metadata) || toolData.accountName || toolData.tenantName : null;
   const idValue = config.getIdValue ? config.getIdValue(metadata) : null;
   const authorizedBy = metadata?.userName || metadata?.userEmail;
+  const sourceSummary = toolData.sourceSummary || metadata?.sourceSummary || "";
+  const awaitingSource = Boolean(
+    isConnected &&
+    !toolData.reconnectRequired &&
+    CRM_PICKER_TOOL_SET.has(String(toolKey || "").toLowerCase()) &&
+    (toolData.hasLinkedSource === false || toolData.awaitingSourceSelection)
+  );
 
-  const isHealthy = isConnected && !toolData.reconnectRequired;
-  const cardBg = isHealthy ? "#f0fdf4" : "#fef2f2";
-  const cardBorder = isHealthy ? "1px solid #bbf7d0" : "1px solid #fecaca";
+  const isHealthy = isConnected && !toolData.reconnectRequired && !awaitingSource;
+  const cardBg = isHealthy ? "#f0fdf4" : awaitingSource ? "#fffbeb" : "#fef2f2";
+  const cardBorder = isHealthy ? "1px solid #bbf7d0" : awaitingSource ? "1px solid #fde68a" : "1px solid #fecaca";
 
   return (
     <div
@@ -2263,11 +3061,11 @@ function CrmCard({
               fontWeight: "700",
               padding: "2px 9px",
               borderRadius: "20px",
-              background: toolData.reconnectRequired ? "#fee2e2" : isConnected ? "#dcfce7" : "#f1f5f9",
-              color: toolData.reconnectRequired ? "#dc2626" : isConnected ? "#15803d" : "#64748b"
+              background: toolData.reconnectRequired ? "#fee2e2" : awaitingSource ? "#fef3c7" : isConnected ? "#dcfce7" : "#f1f5f9",
+              color: toolData.reconnectRequired ? "#dc2626" : awaitingSource ? "#b45309" : isConnected ? "#15803d" : "#64748b"
             }}
           >
-            {toolData.reconnectRequired ? "Re-auth needed" : isConnected ? "Connected" : "Not connected"}
+            {toolData.reconnectRequired ? "Re-auth needed" : awaitingSource ? "Select source" : isConnected ? "Connected" : "Not connected"}
           </span>
         </div>
 
@@ -2296,6 +3094,14 @@ function CrmCard({
                 <span style={{ color: "#334155" }}>{authorizedBy}</span>
               </div>
             )}
+            {(sourceSummary || awaitingSource) && (
+              <div style={{ display: "flex", justifyContent: "space-between", gap: "8px", marginBottom: "5px" }}>
+                <span style={{ color: "#64748b", flexShrink: 0 }}>Pipeline source:</span>
+                <span style={{ fontWeight: "600", color: awaitingSource ? "#b45309" : "#0f172a", textAlign: "right" }}>
+                  {awaitingSource ? "Selection required" : sourceSummary}
+                </span>
+              </div>
+            )}
             <div style={{ display: "flex", justifyContent: "space-between", marginBottom: "5px" }}>
               <span style={{ color: "#64748b" }}>Token status:</span>
               <span style={{ fontWeight: "600", color: toolData.reconnectRequired ? "#dc2626" : "#15803d" }}>
@@ -2317,21 +3123,21 @@ function CrmCard({
         <div style={{ display: "flex", alignItems: "center", gap: "8px", marginTop: "10px" }}>
           {isConnected && !toolData.reconnectRequired ? (
             <>
-              {(toolKey === "googlesheet" || toolKey === "excel") && onConfigure && (
+              {onConfigure && (
                 <button
                   onClick={onConfigure}
                   style={{
                     padding: "7px 12px",
                     borderRadius: "7px",
-                    border: "1px solid #cbd5e1",
-                    background: "#ffffff",
-                    color: "#0f172a",
+                    border: awaitingSource ? "none" : "1px solid #cbd5e1",
+                    background: awaitingSource ? "#d97706" : "#ffffff",
+                    color: awaitingSource ? "#ffffff" : "#0f172a",
                     fontSize: "var(--pma-text-sm, 12px)",
                     fontWeight: "600",
                     cursor: "pointer"
                   }}
                 >
-                  Configure
+                  {awaitingSource ? "Select source" : "Configure"}
                 </button>
               )}
               <button

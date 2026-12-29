@@ -17,6 +17,8 @@ import { getSheetsClient, withRetry, extractSheetIdFromUrl } from "./sheetsClien
 import { getIntegrationTokens, getSharedXeroGrant, refreshStoredIntegrationToken } from "./vaultService.js";
 import { fetchXeroBankAccounts, fetchXeroAccountTransactions, refreshXeroTokens, fetchXeroBankSummaryReport, parseXeroBankSummaryReport } from "./xeroService.js";
 import { fetchQuickBooksBankAccounts, fetchQuickBooksAccountTransactions, refreshQBTokens } from "./quickbooksService.js";
+import { fetchFreeAgentBankAccounts, fetchFreeAgentAccountTransactions, fetchFreeAgentCategories, fetchFreeAgentContactsMap, refreshFreeAgentTokens } from "./freeagentService.js";
+import { fetchSageBankAccounts, fetchSageAccountTransactions, fetchSageLedgerAccounts, refreshSageTokens, SAGE_TOKEN_BUFFER_SECONDS } from "./sageService.js";
 import { syncReconBankTransactions, syncReconUnreconciledItems } from "./cashflowReconService.js";
 import { logPmaActivity } from "./pmaLogger.js";
 import { getSupabaseAdmin, isSupabaseConfigured, isSupabaseControlPlaneActive } from "./supabaseClient.js";
@@ -412,11 +414,11 @@ export async function fetchClientReconciledBankTransactions({
     };
   }
 
-  // 2. Resolve Accounting Tool Tokens (Xero priority, then QuickBooks)
+  // 2. Resolve Accounting Tool Tokens (Xero priority, then QuickBooks, FreeAgent, Sage)
   let activeTool = null;
   let activeTokens = null;
 
-  for (const candidateTool of ["xero", "quickbooks"]) {
+  for (const candidateTool of ["xero", "quickbooks", "freeagent", "sage"]) {
     const record = await getIntegrationTokens({ clientKey: resolvedClient, masterSheetId: cleanMasterId, tool: candidateTool });
     if (record && record.tokens?.accessToken) {
       activeTool = candidateTool;
@@ -430,7 +432,7 @@ export async function fetchClientReconciledBankTransactions({
       success: true,
       hasTrackedAccounts: true,
       hasIntegration: false,
-      message: `No connected accounting tool found for ${resolvedClient}. Please connect Xero or QuickBooks in PMA > Integrations.`,
+      message: `No connected accounting tool found for ${resolvedClient}. Please connect Xero, QuickBooks, or FreeAgent in PMA > Integrations.`,
       trackedAccountNames,
       transactions: []
     };
@@ -699,6 +701,291 @@ export async function fetchClientReconciledBankTransactions({
           isReconciled: true,
           isNonCash: true,
           source: "quickbooks"
+        });
+      });
+    }
+  }
+
+  // 5. Ingestion: FreeAgent
+  if (activeTool === "freeagent") {
+    let accessToken = activeTokens.tokens?.accessToken;
+
+    const doRefreshFreeAgent = async (forceRefresh = true) => {
+      console.log(`Bank Recon: Refreshing FreeAgent access token for ${resolvedClient}...`);
+      const refreshed = await refreshStoredIntegrationToken({
+        clientKey: activeTokens.clientKey || resolvedClient,
+        masterSheetId: cleanMasterId,
+        tool: "freeagent",
+        bufferSeconds: 300,
+        forceRefresh,
+        refreshFn: (latest) => refreshFreeAgentTokens(latest.tokens.refreshToken),
+      });
+      accessToken = refreshed.accessToken;
+      return refreshed.accessToken;
+    };
+
+    const nowMs = Date.now();
+    let expiresAtMs = activeTokens.expiresAt || 0;
+    if (!expiresAtMs && activeTokens.tokens?.expiresAt) {
+      expiresAtMs = activeTokens.tokens.expiresAt < 10000000000 ? activeTokens.tokens.expiresAt * 1000 : activeTokens.tokens.expiresAt;
+    }
+    const isExpiringSoon = !expiresAtMs || (expiresAtMs - nowMs) < 300000;
+
+    if (isExpiringSoon && activeTokens.tokens?.refreshToken) {
+      try {
+        await doRefreshFreeAgent(false);
+      } catch (refErr) {
+        console.warn("FreeAgent proactive refresh warning:", refErr.message);
+      }
+    }
+
+    const withFreeAgentRetry = async (fn) => {
+      try {
+        return await fn(accessToken);
+      } catch (err) {
+        const msg = String(err.message || "");
+        if ((msg.includes("401") || msg.includes("TokenExpired") || msg.includes("Unauthorized")) && activeTokens.tokens?.refreshToken) {
+          console.log("FreeAgent 401 caught. Refreshing token and retrying request...");
+          const newTok = await doRefreshFreeAgent();
+          return await fn(newTok);
+        }
+        throw err;
+      }
+    };
+
+    let allFaAccounts = prefetchedContext?.freeagentAccounts;
+    if (!Array.isArray(allFaAccounts)) {
+      allFaAccounts = await withFreeAgentRetry((tok) => fetchFreeAgentBankAccounts(tok));
+      if (prefetchedContext) prefetchedContext.freeagentAccounts = allFaAccounts;
+    }
+
+    let faCategoriesMap = prefetchedContext?.freeagentCategoriesMap;
+    let faContactsMap = prefetchedContext?.freeagentContactsMap;
+    if (!(faCategoriesMap instanceof Map) || !(faContactsMap instanceof Map)) {
+      const [catRes, conRes] = await Promise.all([
+        withFreeAgentRetry((tok) => fetchFreeAgentCategories(tok)).catch(() => null),
+        withFreeAgentRetry((tok) => fetchFreeAgentContactsMap(tok)).catch(() => null),
+      ]);
+      faCategoriesMap = catRes?.byUrl instanceof Map ? catRes.byUrl : new Map();
+      faContactsMap = conRes instanceof Map ? conRes : new Map();
+      if (prefetchedContext) {
+        prefetchedContext.freeagentCategoriesMap = faCategoriesMap;
+        prefetchedContext.freeagentContactsMap = faContactsMap;
+      }
+    }
+
+    const matchFaAccountStrict_ = (acc, nameList) => {
+      const aNameKey = normalizeBankAccountKey(acc?.name || "");
+      const aIdKey = String(acc?.id || "").trim().toLowerCase();
+      const aCodeKey = String(acc?.code || "").trim().toLowerCase();
+      return nameList.some((tracked) => {
+        const tRaw = String(tracked || "").trim().toLowerCase();
+        if (!tRaw) return false;
+        if (aIdKey && tRaw === aIdKey) return true;
+        if (aCodeKey && tRaw === aCodeKey) return true;
+        const tNameKey = normalizeBankAccountKey(tRaw);
+        return Boolean(aNameKey && tNameKey && aNameKey === tNameKey);
+      });
+    };
+    const isFaTaxReserve_ = (acc) => {
+      const aLower = String(acc?.name || "").trim().toLowerCase();
+      const aNorm = normalizeBankAccountKey(aLower);
+      if (taxReserveAccountNames.has(aLower)) return true;
+      for (const tr of taxReserveAccountNames) {
+        if (aNorm && normalizeBankAccountKey(tr) === aNorm) return true;
+      }
+      return false;
+    };
+
+    const matchedNonCashAccounts = allFaAccounts.filter((acc) => matchFaAccountStrict_(acc, trackedNonCashAccountNames));
+    const faNonCashIds = new Set(matchedNonCashAccounts.map((a) => String(a?.id || a?.name || "").toLowerCase()));
+    const matchedAccounts = allFaAccounts.filter((acc) => {
+      if (isFaTaxReserve_(acc)) return false;
+      if (faNonCashIds.has(String(acc?.id || acc?.name || "").toLowerCase())) return false;
+      return matchFaAccountStrict_(acc, trackedAccountNames);
+    });
+
+    for (const acc of matchedAccounts) {
+      const accTxns = await withFreeAgentRetry((tok) => fetchFreeAgentAccountTransactions({
+        accessToken: tok,
+        accountId: acc.id,
+        startDate,
+        endDate,
+        categoriesMap: faCategoriesMap,
+        contactsMap: faContactsMap,
+      }));
+
+      accTxns.forEach(tx => {
+        transactions.push({
+          ...tx,
+          accountName: acc.name,
+          bankAccountCode: acc.code,
+          accountCode: tx.accountCode || acc.code,
+          isReconciled: true,
+          isNonCash: false,
+          source: "freeagent"
+        });
+      });
+    }
+
+    for (const acc of matchedNonCashAccounts) {
+      const accTxns = await withFreeAgentRetry((tok) => fetchFreeAgentAccountTransactions({
+        accessToken: tok,
+        accountId: acc.id,
+        startDate,
+        endDate,
+        categoriesMap: faCategoriesMap,
+        contactsMap: faContactsMap,
+      }));
+
+      accTxns.forEach(tx => {
+        nonCashTransactions.push({
+          ...tx,
+          accountName: acc.name,
+          bankAccountCode: acc.code,
+          accountCode: tx.accountCode || acc.code,
+          isReconciled: true,
+          isNonCash: true,
+          source: "freeagent"
+        });
+      });
+    }
+  }
+
+  // 6. Ingestion: Sage Business Cloud Accounting (v3.1)
+  if (activeTool === "sage") {
+    let accessToken = activeTokens.tokens?.accessToken;
+    const businessId = activeTokens.tenantId || "";
+
+    const doRefreshSage = async (forceRefresh = true) => {
+      console.log(`Bank Recon: Refreshing Sage access token for ${resolvedClient}...`);
+      const refreshed = await refreshStoredIntegrationToken({
+        clientKey: activeTokens.clientKey || resolvedClient,
+        masterSheetId: cleanMasterId,
+        tool: "sage",
+        bufferSeconds: SAGE_TOKEN_BUFFER_SECONDS,
+        forceRefresh,
+        refreshFn: (latest) => refreshSageTokens(latest.tokens.refreshToken),
+      });
+      accessToken = refreshed.accessToken;
+      return refreshed.accessToken;
+    };
+
+    const nowMs = Date.now();
+    let expiresAtMs = activeTokens.expiresAt || 0;
+    if (!expiresAtMs && activeTokens.tokens?.expiresAt) {
+      expiresAtMs = activeTokens.tokens.expiresAt < 10000000000 ? activeTokens.tokens.expiresAt * 1000 : activeTokens.tokens.expiresAt;
+    }
+    const isExpiringSoon = !expiresAtMs || (expiresAtMs - nowMs) < SAGE_TOKEN_BUFFER_SECONDS * 1000;
+
+    if (isExpiringSoon && activeTokens.tokens?.refreshToken) {
+      try {
+        await doRefreshSage(false);
+      } catch (refErr) {
+        console.warn("Sage proactive refresh warning:", refErr.message);
+      }
+    }
+
+    const withSageRetry = async (fn) => {
+      try {
+        return await fn(accessToken);
+      } catch (err) {
+        const msg = String(err.message || "");
+        if ((msg.includes("401") || msg.includes("TokenExpired") || msg.includes("Unauthorized")) && activeTokens.tokens?.refreshToken) {
+          console.log("Sage 401 caught. Refreshing token and retrying request...");
+          const newTok = await doRefreshSage();
+          return await fn(newTok);
+        }
+        throw err;
+      }
+    };
+
+    let allSageAccounts = prefetchedContext?.sageAccounts;
+    if (!Array.isArray(allSageAccounts)) {
+      allSageAccounts = await withSageRetry((tok) => fetchSageBankAccounts(tok, { businessId }));
+      if (prefetchedContext) prefetchedContext.sageAccounts = allSageAccounts;
+    }
+
+    let sageLedgerMap = prefetchedContext?.sageLedgerMap;
+    if (!(sageLedgerMap instanceof Map)) {
+      const laRes = await withSageRetry((tok) => fetchSageLedgerAccounts(tok, { businessId })).catch(() => null);
+      sageLedgerMap = laRes?.byId instanceof Map ? laRes.byId : new Map();
+      if (prefetchedContext) prefetchedContext.sageLedgerMap = sageLedgerMap;
+    }
+
+    const matchSageAccountStrict_ = (acc, nameList) => {
+      const aNameKey = normalizeBankAccountKey(acc?.name || "");
+      const aIdKey = String(acc?.id || "").trim().toLowerCase();
+      const aCodeKey = String(acc?.code || "").trim().toLowerCase();
+      return nameList.some((tracked) => {
+        const tRaw = String(tracked || "").trim().toLowerCase();
+        if (!tRaw) return false;
+        if (aIdKey && tRaw === aIdKey) return true;
+        if (aCodeKey && tRaw === aCodeKey) return true;
+        const tNameKey = normalizeBankAccountKey(tRaw);
+        return Boolean(aNameKey && tNameKey && aNameKey === tNameKey);
+      });
+    };
+    const isSageTaxReserve_ = (acc) => {
+      const aLower = String(acc?.name || "").trim().toLowerCase();
+      const aNorm = normalizeBankAccountKey(aLower);
+      if (taxReserveAccountNames.has(aLower)) return true;
+      for (const tr of taxReserveAccountNames) {
+        if (aNorm && normalizeBankAccountKey(tr) === aNorm) return true;
+      }
+      return false;
+    };
+
+    const matchedNonCashAccounts = allSageAccounts.filter((acc) => matchSageAccountStrict_(acc, trackedNonCashAccountNames));
+    const sageNonCashIds = new Set(matchedNonCashAccounts.map((a) => String(a?.id || a?.name || "").toLowerCase()));
+    const matchedAccounts = allSageAccounts.filter((acc) => {
+      if (isSageTaxReserve_(acc)) return false;
+      if (sageNonCashIds.has(String(acc?.id || acc?.name || "").toLowerCase())) return false;
+      return matchSageAccountStrict_(acc, trackedAccountNames);
+    });
+
+    for (const acc of matchedAccounts) {
+      const accTxns = await withSageRetry((tok) => fetchSageAccountTransactions({
+        accessToken: tok,
+        businessId,
+        accountId: acc.id,
+        accountName: acc.name,
+        startDate,
+        endDate,
+        ledgerAccountsMap: sageLedgerMap,
+      }));
+      accTxns.forEach((tx) => {
+        transactions.push({
+          ...tx,
+          accountName: acc.name,
+          bankAccountCode: acc.code,
+          accountCode: tx.accountCode || acc.code,
+          isReconciled: true,
+          isNonCash: false,
+          source: "sage",
+        });
+      });
+    }
+
+    for (const acc of matchedNonCashAccounts) {
+      const accTxns = await withSageRetry((tok) => fetchSageAccountTransactions({
+        accessToken: tok,
+        businessId,
+        accountId: acc.id,
+        accountName: acc.name,
+        startDate,
+        endDate,
+        ledgerAccountsMap: sageLedgerMap,
+      }));
+      accTxns.forEach((tx) => {
+        nonCashTransactions.push({
+          ...tx,
+          accountName: acc.name,
+          bankAccountCode: acc.code,
+          accountCode: tx.accountCode || acc.code,
+          isReconciled: true,
+          isNonCash: true,
+          source: "sage",
         });
       });
     }

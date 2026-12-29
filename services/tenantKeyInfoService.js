@@ -894,6 +894,7 @@ export function extractTypedKeyInfoFromGrids({
     (rawX14.includes("docs.google.com") || /^[A-Za-z0-9_-]{15,120}$/.test(rawX14));
   const crmConnectionConfig = extractMasterFields
     ? {
+      ...(existing.crm_connection_config || {}),
       googleSheetUrl: rawX11 || (isX14LegacyUrl ? rawX14 : ""),
       googleSheetTab: mCell(12, "X") || mCell(15, "X"),
       googleSheetKeyHeaders: mCell(13, "X"),
@@ -2362,12 +2363,12 @@ async function resolveMasterSyncConfigRow_(sb, clientId) {
 }
 
 /**
- * Direct-SQL helper for updating Accounting Org IDs (`tenant_key_info.key_info_extra.xeroTenantId` / `qbRealmId`)
+ * Direct-SQL helper for updating Accounting Org IDs (`tenant_key_info.key_info_extra.xeroTenantId` / `qbRealmId` / `freeagentSubdomain` / `sageBusinessId`)
  * without routing through legacy virtual Sheets or JSONB grids.
  */
 export async function persistMasterAccountingOrgIdDirect(
   ctx,
-  { xeroTenantId = undefined, qbRealmId = undefined } = {},
+  { xeroTenantId = undefined, qbRealmId = undefined, freeagentSubdomain = undefined, sageBusinessId = undefined } = {},
   { supabase = null } = {}
 ) {
   if (!ctx?.clientId) return { ok: false, reason: "missing_ctx" };
@@ -2392,6 +2393,20 @@ export async function persistMasterAccountingOrgIdDirect(
     nextExtra.qbRealmId = cleanQbId;
     if (!cleanQbId) nextExtra.qbDisconnected = true;
     else delete nextExtra.qbDisconnected;
+    touched = true;
+  }
+  if (freeagentSubdomain !== undefined) {
+    const cleanFaSub = String(freeagentSubdomain ?? "").trim();
+    nextExtra.freeagentSubdomain = cleanFaSub;
+    if (!cleanFaSub) nextExtra.freeagentDisconnected = true;
+    else delete nextExtra.freeagentDisconnected;
+    touched = true;
+  }
+  if (sageBusinessId !== undefined) {
+    const cleanSageId = String(sageBusinessId ?? "").trim();
+    nextExtra.sageBusinessId = cleanSageId;
+    if (!cleanSageId) nextExtra.sageDisconnected = true;
+    else delete nextExtra.sageDisconnected;
     touched = true;
   }
 

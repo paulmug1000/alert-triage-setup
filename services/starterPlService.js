@@ -29,11 +29,23 @@ import { unwrapSheetId } from "./sheetTokenService.js";
 import { resolveAccountingToolAuth } from "./accountingSuggestionsService.js";
 import { assertValidQBRealmId } from "./quickbooksService.js";
 import { fetchQuickBooksWithRetry_ } from "./nativeConnectorUtils.js";
+import { fetchFreeAgentCategories } from "./freeagentService.js";
+import {
+  fetchFreeAgentCostTransactions_,
+  fetchFreeAgentMonthPlLines_,
+} from "./freeagentAccountingPullService.js";
+import { fetchSageLedgerAccounts } from "./sageService.js";
+import {
+  fetchSageCostTransactions_,
+  fetchSageMonthPlLines_,
+} from "./sageAccountingPullService.js";
 import {
   parseYear0Date,
   parseYear0Number,
   extractXeroDividendCandidates,
   extractQuickBooksDividendCandidates,
+  extractFreeAgentDividendCandidates,
+  extractSageDividendCandidates,
 } from "./year0SetupService.js";
 import {
   colIdxToLetter as salColIdxToLetter,
@@ -901,6 +913,273 @@ async function fetchQuickBooksCostAndPayrollTransactions(
   return { contractorTxns, bankPayrollTxns };
 }
 
+/**
+ * Fetches monthly FreeAgent Trial Balance P&L lines across monthList.
+ */
+async function fetchFreeAgentMonthlyPlWindow(auth, monthList) {
+  const categoriesData = await fetchFreeAgentCategories(auth.accessToken, { subAccounts: true });
+  const monthlyResults = new Array(monthList.length).fill(null);
+  const batchSize = 3;
+  for (let start = 0; start < monthList.length; start += batchSize) {
+    const slice = monthList.slice(start, start + batchSize);
+    await Promise.all(
+      slice.map(async (mc, offset) => {
+        const res = await fetchFreeAgentMonthPlLines_({
+          accessToken: auth.accessToken,
+          fromStr: mc.fromDateStr,
+          toStr: mc.toDateStr,
+          categoriesData,
+        }).catch(() => null);
+        if (res) monthlyResults[start + offset] = res;
+      })
+    );
+  }
+
+  const reportData = { headers: ["Description"], rowMap: new Map(), rowOrder: [] };
+  for (let i = 0; i < monthList.length; i++) {
+    const mc = monthList[i];
+    reportData.headers.splice(1, 0, mc.monthHeader);
+    const monthReport = monthlyResults[i];
+    if (!monthReport) continue;
+
+    const monthRowOrder = monthReport.monthRowOrder || [];
+    if (reportData.rowOrder.length === 0) {
+      reportData.rowOrder = [...monthRowOrder];
+    } else {
+      const masterTitles = new Set(reportData.rowOrder.map((r) => r.title));
+      monthRowOrder.forEach((mr, idx) => {
+        if (!masterTitles.has(mr.title)) {
+          let predIdx = -1;
+          for (let j = idx - 1; j >= 0; j--) {
+            const fIdx = reportData.rowOrder.findIndex((r) => r.title === monthRowOrder[j].title);
+            if (fIdx !== -1) {
+              predIdx = fIdx;
+              break;
+            }
+          }
+          if (predIdx !== -1) reportData.rowOrder.splice(predIdx + 1, 0, mr);
+          else reportData.rowOrder.push(mr);
+          masterTitles.add(mr.title);
+        }
+      });
+    }
+
+    for (const [title, val] of monthReport.valuesByTitle.entries()) {
+      if (!reportData.rowMap.has(title)) reportData.rowMap.set(title, {});
+      reportData.rowMap.get(title)[mc.monthHeader] = val;
+    }
+  }
+  return reportData;
+}
+
+/**
+ * Fetches FreeAgent contractor bills/expenses/bank spend and payroll payments from sinceDate.
+ */
+async function fetchFreeAgentCostAndPayrollTransactions(auth, sinceDate, trackedRawList) {
+  const trackedCodes = new Set();
+  for (const raw of trackedRawList || []) {
+    const clean = String(raw || "").trim();
+    if (!clean) continue;
+    trackedCodes.add(clean.toLowerCase());
+    const codeMatch = clean.match(/^(\d[\w-]*)\s*-/);
+    if (codeMatch) trackedCodes.add(codeMatch[1].toLowerCase());
+  }
+
+  const rows = await fetchFreeAgentCostTransactions_({
+    targetCodes: [],
+    accessToken: auth.accessToken,
+    cutoffDate: sinceDate,
+  });
+
+  const contractorTxns = [];
+  const bankPayrollTxns = [];
+  for (const row of rows || []) {
+    const [datedOn, rawDesc, netHome, vatHome, , ref, displayName, status, extId, paidDate] = row;
+    const txDate = parseYear0Date(datedOn);
+    if (!txDate || txDate < sinceDate) continue;
+
+    const catStr = String(displayName || "").trim();
+    const catLower = catStr.toLowerCase();
+    const catCode = catStr.split(" - ")[0]?.trim().toLowerCase() || "";
+    const parenIdx = String(rawDesc || "").indexOf("(");
+    const vendor = parenIdx > 0 ? String(rawDesc).slice(0, parenIdx).trim() : String(rawDesc || "").trim();
+    const lineDesc = parenIdx > 0 && String(rawDesc).endsWith(")")
+      ? String(rawDesc).slice(parenIdx + 1, -1).trim()
+      : String(rawDesc || "").trim();
+
+    const isTrackedContractor = trackedCodes.has(catLower) || (catCode && trackedCodes.has(catCode));
+    if (isTrackedContractor && Math.abs(Number(netHome) || 0) >= 0.01) {
+      const pDate = parseYear0Date(paidDate) || txDate;
+      contractorTxns.push({
+        id: String(extId || `fa-${contractorTxns.length}`),
+        appId: String(extId || ""),
+        source: String(extId || "").startsWith("FA-BTX-") ? "Bank spend" : "Bill",
+        vendor: vendor || "Contractor",
+        vendorKey: normalizeVendorKey(vendor || "Contractor"),
+        ref: String(ref || "").trim(),
+        description: lineDesc || String(ref || "Contractor").trim(),
+        amountNet: round2(Number(netHome) || 0),
+        vatSetting: Number(vatHome) > 0.005 ? "Yes" : "No",
+        recDate: formatDMmmYy(txDate),
+        payDate: formatDMmmYy(pDate),
+        status: status === "PAID" ? "Paid" : "Authorised",
+        dateObj: txDate,
+        monthKey: monthKeyFromDate(txDate),
+      });
+      continue;
+    }
+
+    const isPayroll =
+      /^(814|906)(?:-|$)/.test(catCode) ||
+      /\bpayroll\b|\bnet wages?\b|\bsalary\b|\bwages payable\b/i.test(`${catStr} ${lineDesc}`);
+    const isExcludedParty = /hmrc|nest|pension|director'?s?\s*loan|vat/i.test(vendor);
+    if (isPayroll && vendor && !isExcludedParty && Number(netHome) > 0.01) {
+      bankPayrollTxns.push({
+        payee: vendor,
+        amount: round2(Number(netHome) || 0),
+        monthKey: monthKeyFromDate(txDate),
+        dateObj: txDate,
+      });
+    }
+  }
+
+  return { contractorTxns, bankPayrollTxns };
+}
+
+/**
+ * Fetches monthly Sage Trial Balance P&L lines across monthList.
+ */
+async function fetchSageMonthlyPlWindow(auth, monthList) {
+  const bizId = auth.businessId || auth.tenantId || "";
+  const ledgerAccountsData = await fetchSageLedgerAccounts(auth.accessToken, { businessId: bizId });
+  const monthlyResults = new Array(monthList.length).fill(null);
+  const batchSize = 3;
+  for (let start = 0; start < monthList.length; start += batchSize) {
+    const slice = monthList.slice(start, start + batchSize);
+    await Promise.all(
+      slice.map(async (mc, offset) => {
+        const res = await fetchSageMonthPlLines_({
+          accessToken: auth.accessToken,
+          businessId: bizId,
+          fromStr: mc.fromDateStr,
+          toStr: mc.toDateStr,
+          ledgerAccountsData,
+        }).catch(() => null);
+        if (res) monthlyResults[start + offset] = res;
+      })
+    );
+  }
+
+  const reportData = { headers: ["Description"], rowMap: new Map(), rowOrder: [] };
+  for (let i = 0; i < monthList.length; i++) {
+    const mc = monthList[i];
+    reportData.headers.splice(1, 0, mc.monthHeader);
+    const monthReport = monthlyResults[i];
+    if (!monthReport) continue;
+
+    const monthRowOrder = monthReport.monthRowOrder || [];
+    if (reportData.rowOrder.length === 0) {
+      reportData.rowOrder = [...monthRowOrder];
+    } else {
+      const masterTitles = new Set(reportData.rowOrder.map((r) => r.title));
+      monthRowOrder.forEach((mr, idx) => {
+        if (!masterTitles.has(mr.title)) {
+          let predIdx = -1;
+          for (let j = idx - 1; j >= 0; j--) {
+            const fIdx = reportData.rowOrder.findIndex((r) => r.title === monthRowOrder[j].title);
+            if (fIdx !== -1) {
+              predIdx = fIdx;
+              break;
+            }
+          }
+          if (predIdx !== -1) reportData.rowOrder.splice(predIdx + 1, 0, mr);
+          else reportData.rowOrder.push(mr);
+          masterTitles.add(mr.title);
+        }
+      });
+    }
+
+    for (const [title, val] of monthReport.valuesByTitle.entries()) {
+      if (!reportData.rowMap.has(title)) reportData.rowMap.set(title, {});
+      reportData.rowMap.get(title)[mc.monthHeader] = val;
+    }
+  }
+  return reportData;
+}
+
+/**
+ * Fetches Sage contractor bills/other payments and payroll entries from sinceDate.
+ */
+async function fetchSageCostAndPayrollTransactions(auth, sinceDate, trackedRawList) {
+  const trackedCodes = new Set();
+  for (const raw of trackedRawList || []) {
+    const clean = String(raw || "").trim();
+    if (!clean) continue;
+    trackedCodes.add(clean.toLowerCase());
+    const codeMatch = clean.match(/^(\d[\w-]*)\s*-/);
+    if (codeMatch) trackedCodes.add(codeMatch[1].toLowerCase());
+  }
+
+  const rows = await fetchSageCostTransactions_({
+    targetCodes: [],
+    accessToken: auth.accessToken,
+    businessId: auth.businessId || auth.tenantId || "",
+    cutoffDate: sinceDate,
+  });
+
+  const contractorTxns = [];
+  const bankPayrollTxns = [];
+  for (const row of rows || []) {
+    const [datedOn, rawDesc, netHome, vatHome, , ref, displayName, status, extId, paidDate] = row;
+    const txDate = parseYear0Date(datedOn);
+    if (!txDate || txDate < sinceDate) continue;
+
+    const catStr = String(displayName || "").trim();
+    const catLower = catStr.toLowerCase();
+    const catCode = catStr.split(" - ")[0]?.trim().toLowerCase() || "";
+    const parenIdx = String(rawDesc || "").indexOf("(");
+    const vendor = parenIdx > 0 ? String(rawDesc).slice(0, parenIdx).trim() : String(rawDesc || "").trim();
+    const lineDesc = parenIdx > 0 && String(rawDesc).endsWith(")")
+      ? String(rawDesc).slice(parenIdx + 1, -1).trim()
+      : String(rawDesc || "").trim();
+
+    const isTrackedContractor = trackedCodes.has(catLower) || (catCode && trackedCodes.has(catCode));
+    if (isTrackedContractor && Math.abs(Number(netHome) || 0) >= 0.01) {
+      const pDate = parseYear0Date(paidDate) || txDate;
+      contractorTxns.push({
+        id: String(extId || `sage-${contractorTxns.length}`),
+        appId: String(extId || ""),
+        source: String(extId || "").startsWith("SAGE-OPAY-") ? "Bank spend" : "Bill",
+        vendor: vendor || "Contractor",
+        vendorKey: normalizeVendorKey(vendor || "Contractor"),
+        ref: String(ref || "").trim(),
+        description: lineDesc || String(ref || "Contractor").trim(),
+        amountNet: round2(Number(netHome) || 0),
+        vatSetting: Number(vatHome) > 0.005 ? "Yes" : "No",
+        recDate: formatDMmmYy(txDate),
+        payDate: formatDMmmYy(pDate),
+        status: status === "PAID" ? "Paid" : "Authorised",
+        dateObj: txDate,
+        monthKey: monthKeyFromDate(txDate),
+      });
+      continue;
+    }
+
+    const isPayroll = /\bpayroll\b|\bnet wages?\b|\bsalary\b|\bwages payable\b/i.test(`${catStr} ${lineDesc}`);
+    const isExcludedParty = /hmrc|nest|pension|director'?s?\s*loan|vat/i.test(vendor);
+    if (isPayroll && vendor && !isExcludedParty && Number(netHome) > 0.01) {
+      bankPayrollTxns.push({
+        payee: vendor,
+        amount: round2(Number(netHome) || 0),
+        monthKey: monthKeyFromDate(txDate),
+        dateObj: txDate,
+      });
+    }
+  }
+
+  return { contractorTxns, bankPayrollTxns };
+}
+
 function isStarterPlPureRelational_(sbCtx) {
   return Boolean(
     sbCtx?.clientId &&
@@ -924,7 +1203,7 @@ export async function pullAndBuildStarterPlData({ clientName, masterSheetId }) {
 
   const auth = await resolveAccountingToolAuth(resolvedName, effectiveMasterId);
   if (!auth) {
-    throw new Error("No active Xero or QuickBooks connection found for this client.");
+    throw new Error("No active Xero, QuickBooks, or FreeAgent connection found for this client.");
   }
 
   let startDate = null;
@@ -1255,16 +1534,28 @@ export async function pullAndBuildStarterPlData({ clientName, masterSheetId }) {
   const reportData =
     auth.tool === "Xero"
       ? await fetchXeroMonthlyPlWindow(auth, plPullList)
-      : await fetchQuickBooksMonthlyPlWindow(auth, plPullList);
+      : auth.tool === "FreeAgent"
+        ? await fetchFreeAgentMonthlyPlWindow(auth, plPullList)
+        : auth.tool === "Sage"
+          ? await fetchSageMonthlyPlWindow(auth, plPullList)
+          : await fetchQuickBooksMonthlyPlWindow(auth, plPullList);
 
   const txnsResult =
     auth.tool === "Xero"
       ? await fetchXeroCostAndPayrollTransactions(auth, trailing12Start, trackedRawList, currency)
-      : await fetchQuickBooksCostAndPayrollTransactions(auth, trailing12Start, trackedRawList, currency);
+      : auth.tool === "FreeAgent"
+        ? await fetchFreeAgentCostAndPayrollTransactions(auth, trailing12Start, trackedRawList)
+        : auth.tool === "Sage"
+          ? await fetchSageCostAndPayrollTransactions(auth, trailing12Start, trackedRawList)
+          : await fetchQuickBooksCostAndPayrollTransactions(auth, trailing12Start, trackedRawList, currency);
 
   const dividendCandidates = await (auth.tool === "Xero"
     ? extractXeroDividendCandidates(auth, trailing12Months)
-    : extractQuickBooksDividendCandidates(auth, trailing12Months)
+    : auth.tool === "FreeAgent"
+      ? extractFreeAgentDividendCandidates(auth, trailing12Months)
+      : auth.tool === "Sage"
+        ? extractSageDividendCandidates(auth, trailing12Months)
+        : extractQuickBooksDividendCandidates(auth, trailing12Months)
   ).catch((err) => {
     console.warn("Dividend candidate scan fallback to Year 0:", err?.message || err);
     return [];

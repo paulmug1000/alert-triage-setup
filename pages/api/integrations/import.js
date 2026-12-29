@@ -25,6 +25,11 @@ import { getClickUpWorkspaceInfo } from "../../../services/clickupService.js";
 import { refreshCapsuleTokens, getCapsuleAccountInfo } from "../../../services/capsuleService.js";
 import { refreshCloseTokens, getCloseAccountInfo } from "../../../services/closeService.js";
 import { refreshHubSpotTokens, getHubSpotAccountInfo } from "../../../services/hubspotService.js";
+import { refreshAttioTokens, getAttioWorkspaceInfo } from "../../../services/attioService.js";
+import { refreshZohoTokens, getZohoAccountInfo, assertValidZohoAccountsServer, assertValidZohoApiDomain } from "../../../services/zohoService.js";
+import { refreshNotionTokens, getNotionWorkspaceInfo } from "../../../services/notionService.js";
+import { refreshAirtableTokens, getAirtableAccountInfo } from "../../../services/airtableService.js";
+import { refreshAsanaTokens, getAsanaAccountInfo } from "../../../services/asanaService.js";
 import { resolveLiveSessionUser, safeCompareSecret, getTrustedClientIp, checkRateLimit } from "../../../services/authService.js";
 import { installApi500TelemetryHook } from "../../../services/apiErrorTelemetryService.js";
 import { unwrapSheetId } from "../../../services/sheetTokenService.js";
@@ -584,6 +589,232 @@ export default async function handler(req, res) {
         clientName: effectiveClientName,
         siteName: accountInfo?.siteName || effectiveClientName,
         message: `Successfully imported Capsule CRM connection into Pulse Central Vault.`
+      }, activeAccessToken));
+    }
+
+    if (cleanTool === "attio") {
+      const { accessToken: rawAccessToken = "", token = "", apiKey = "" } = req.body;
+      const { customClientId, customClientSecret } = resolveCustomOAuthCreds(req.body);
+      let activeAccessToken = rawAccessToken || token || apiKey || "";
+      let activeRefreshToken = refreshToken || "";
+      if (!activeAccessToken && activeRefreshToken) {
+        const refreshed = await refreshAttioTokens(activeRefreshToken, customClientId, customClientSecret);
+        activeAccessToken = refreshed.accessToken;
+        activeRefreshToken = refreshed.refreshToken;
+      }
+      const workspaceInfo = activeAccessToken ? await getAttioWorkspaceInfo(activeAccessToken) : null;
+      if (!workspaceInfo || (!workspaceInfo.workspaceId && !workspaceInfo.workspaceName)) {
+        return res.status(401).json({
+          success: false,
+          error: "Provided Attio credentials could not be verified with Attio API. Re-authorization required via PMA > Integrations.",
+        });
+      }
+      const effectiveClientKey = authoritativeClientName || workspaceInfo.workspaceName || spreadsheetId;
+      const effectiveClientName = authoritativeClientName || workspaceInfo.workspaceName || effectiveClientKey;
+      await saveIntegrationTokens({
+        clientKey: effectiveClientKey,
+        clientName: effectiveClientName,
+        masterSheetId: spreadsheetId,
+        tool: "attio",
+        tokens: { accessToken: activeAccessToken, refreshToken: activeRefreshToken, expiresIn: 315360000 },
+        metadata: {
+          workspaceName: workspaceInfo.workspaceName || effectiveClientName,
+          workspaceId: workspaceInfo.workspaceId || "",
+          workspaceSlug: workspaceInfo.workspaceSlug || "",
+          importedAt: new Date().toISOString(),
+        },
+      });
+      return res.status(200).json(attachAccessToken({
+        success: true,
+        tool: "attio",
+        clientKey: effectiveClientKey,
+        clientName: effectiveClientName,
+        workspaceName: workspaceInfo.workspaceName || effectiveClientName,
+        message: "Successfully imported Attio connection into Pulse Central Vault.",
+      }, activeAccessToken));
+    }
+
+    if (cleanTool === "zoho") {
+      const { accessToken: rawAccessToken = "", token = "", apiKey = "", accountsServer = "", apiDomain = "" } = req.body;
+      const { customClientId, customClientSecret } = resolveCustomOAuthCreds(req.body);
+      const safeAccountsServer = assertValidZohoAccountsServer(accountsServer);
+      const safeApiDomain = assertValidZohoApiDomain(apiDomain);
+      let activeAccessToken = rawAccessToken || token || apiKey || "";
+      let activeRefreshToken = refreshToken || "";
+      if (!activeAccessToken && activeRefreshToken) {
+        const refreshed = await refreshZohoTokens(activeRefreshToken, safeAccountsServer, customClientId, customClientSecret);
+        activeAccessToken = refreshed.accessToken;
+        activeRefreshToken = refreshed.refreshToken;
+      }
+      const accountInfo = activeAccessToken ? await getZohoAccountInfo(activeAccessToken, safeApiDomain) : null;
+      if (!accountInfo || (!accountInfo.organizationName && !accountInfo.organizationId && !accountInfo.userEmail)) {
+        return res.status(401).json({
+          success: false,
+          error: "Provided Zoho CRM credentials could not be verified with Zoho CRM API. Re-authorization required via PMA > Integrations.",
+        });
+      }
+      const effectiveClientKey = authoritativeClientName || accountInfo.organizationName || spreadsheetId;
+      const effectiveClientName = authoritativeClientName || accountInfo.organizationName || effectiveClientKey;
+      await saveIntegrationTokens({
+        clientKey: effectiveClientKey,
+        clientName: effectiveClientName,
+        masterSheetId: spreadsheetId,
+        tool: "zoho",
+        tokens: { accessToken: activeAccessToken, refreshToken: activeRefreshToken, expiresIn: 3600 },
+        metadata: {
+          organizationName: accountInfo.organizationName || effectiveClientName,
+          organizationId: accountInfo.organizationId || "",
+          userName: accountInfo.userName || "",
+          userEmail: accountInfo.userEmail || "",
+          apiDomain: accountInfo.apiDomain || safeApiDomain,
+          accountsServer: safeAccountsServer,
+          importedAt: new Date().toISOString(),
+        },
+      });
+      return res.status(200).json(attachAccessToken({
+        success: true,
+        tool: "zoho",
+        clientKey: effectiveClientKey,
+        clientName: effectiveClientName,
+        organizationName: accountInfo.organizationName || effectiveClientName,
+        message: "Successfully imported Zoho CRM connection into Pulse Central Vault.",
+      }, activeAccessToken));
+    }
+
+    if (cleanTool === "notion") {
+      const { accessToken: rawAccessToken = "", token = "", apiKey = "" } = req.body;
+      const { customClientId, customClientSecret } = resolveCustomOAuthCreds(req.body);
+      let activeAccessToken = rawAccessToken || token || apiKey || "";
+      let activeRefreshToken = refreshToken || "";
+      if (!activeAccessToken && activeRefreshToken) {
+        const refreshed = await refreshNotionTokens(activeRefreshToken, customClientId, customClientSecret);
+        activeAccessToken = refreshed.accessToken;
+        activeRefreshToken = refreshed.refreshToken;
+      }
+      const workspaceInfo = activeAccessToken ? await getNotionWorkspaceInfo(activeAccessToken) : null;
+      if (!workspaceInfo || (!workspaceInfo.workspaceId && !workspaceInfo.workspaceName && !workspaceInfo.botId)) {
+        return res.status(401).json({
+          success: false,
+          error: "Provided Notion credentials could not be verified with Notion API. Re-authorization required via PMA > Integrations.",
+        });
+      }
+      const effectiveClientKey = authoritativeClientName || workspaceInfo.workspaceName || spreadsheetId;
+      const effectiveClientName = authoritativeClientName || workspaceInfo.workspaceName || effectiveClientKey;
+      await saveIntegrationTokens({
+        clientKey: effectiveClientKey,
+        clientName: effectiveClientName,
+        masterSheetId: spreadsheetId,
+        tool: "notion",
+        tokens: {
+          accessToken: activeAccessToken,
+          refreshToken: activeRefreshToken,
+          expiresIn: activeRefreshToken ? 3600 : 315360000,
+        },
+        metadata: {
+          workspaceName: workspaceInfo.workspaceName || effectiveClientName,
+          workspaceId: workspaceInfo.workspaceId || "",
+          botId: workspaceInfo.botId || "",
+          userName: workspaceInfo.userName || "",
+          userEmail: workspaceInfo.userEmail || "",
+          importedAt: new Date().toISOString(),
+        },
+      });
+      return res.status(200).json(attachAccessToken({
+        success: true,
+        tool: "notion",
+        clientKey: effectiveClientKey,
+        clientName: effectiveClientName,
+        workspaceName: workspaceInfo.workspaceName || effectiveClientName,
+        message: "Successfully imported Notion connection into Pulse Central Vault.",
+      }, activeAccessToken));
+    }
+
+    if (cleanTool === "airtable") {
+      const { accessToken: rawAccessToken = "", token = "", apiKey = "" } = req.body;
+      const { customClientId, customClientSecret } = resolveCustomOAuthCreds(req.body);
+      let activeAccessToken = rawAccessToken || token || apiKey || "";
+      let activeRefreshToken = refreshToken || "";
+      if (!activeAccessToken && activeRefreshToken) {
+        const refreshed = await refreshAirtableTokens(activeRefreshToken, customClientId, customClientSecret);
+        activeAccessToken = refreshed.accessToken;
+        activeRefreshToken = refreshed.refreshToken;
+      }
+      const accountInfo = activeAccessToken ? await getAirtableAccountInfo(activeAccessToken) : null;
+      if (!accountInfo || (!accountInfo.userId && !accountInfo.userEmail && !accountInfo.baseId)) {
+        return res.status(401).json({
+          success: false,
+          error: "Provided Airtable credentials could not be verified with Airtable API. Re-authorization required via PMA > Integrations.",
+        });
+      }
+      const accountName = accountInfo.baseName || accountInfo.userEmail || authoritativeClientName || spreadsheetId;
+      const effectiveClientKey = authoritativeClientName || accountName;
+      const effectiveClientName = authoritativeClientName || accountName;
+      await saveIntegrationTokens({
+        clientKey: effectiveClientKey,
+        clientName: effectiveClientName,
+        masterSheetId: spreadsheetId,
+        tool: "airtable",
+        tokens: { accessToken: activeAccessToken, refreshToken: activeRefreshToken, expiresIn: 3600 },
+        metadata: {
+          accountName,
+          baseName: accountInfo.baseName || "",
+          baseId: accountInfo.baseId || "",
+          userId: accountInfo.userId || "",
+          userEmail: accountInfo.userEmail || "",
+          importedAt: new Date().toISOString(),
+        },
+      });
+      return res.status(200).json(attachAccessToken({
+        success: true,
+        tool: "airtable",
+        clientKey: effectiveClientKey,
+        clientName: effectiveClientName,
+        accountName,
+        message: "Successfully imported Airtable connection into Pulse Central Vault.",
+      }, activeAccessToken));
+    }
+
+    if (cleanTool === "asana") {
+      const { accessToken: rawAccessToken = "", token = "", apiKey = "" } = req.body;
+      const { customClientId, customClientSecret } = resolveCustomOAuthCreds(req.body);
+      let activeAccessToken = rawAccessToken || token || apiKey || "";
+      let activeRefreshToken = refreshToken || "";
+      if (!activeAccessToken && activeRefreshToken) {
+        const refreshed = await refreshAsanaTokens(activeRefreshToken, customClientId, customClientSecret);
+        activeAccessToken = refreshed.accessToken;
+        activeRefreshToken = refreshed.refreshToken;
+      }
+      const accountInfo = activeAccessToken ? await getAsanaAccountInfo(activeAccessToken) : null;
+      if (!accountInfo || (!accountInfo.workspaceId && !accountInfo.workspaceName && !accountInfo.userEmail)) {
+        return res.status(401).json({
+          success: false,
+          error: "Provided Asana credentials could not be verified with Asana API. Re-authorization required via PMA > Integrations.",
+        });
+      }
+      const effectiveClientKey = authoritativeClientName || accountInfo.workspaceName || spreadsheetId;
+      const effectiveClientName = authoritativeClientName || accountInfo.workspaceName || effectiveClientKey;
+      await saveIntegrationTokens({
+        clientKey: effectiveClientKey,
+        clientName: effectiveClientName,
+        masterSheetId: spreadsheetId,
+        tool: "asana",
+        tokens: { accessToken: activeAccessToken, refreshToken: activeRefreshToken, expiresIn: 3600 },
+        metadata: {
+          workspaceName: accountInfo.workspaceName || effectiveClientName,
+          workspaceId: accountInfo.workspaceId || "",
+          userName: accountInfo.userName || "",
+          userEmail: accountInfo.userEmail || "",
+          userId: accountInfo.userId || "",
+          importedAt: new Date().toISOString(),
+        },
+      });
+      return res.status(200).json(attachAccessToken({
+        success: true,
+        tool: "asana",
+        clientKey: effectiveClientKey,
+        clientName: effectiveClientName,
+        workspaceName: accountInfo.workspaceName || effectiveClientName,
+        message: "Successfully imported Asana connection into Pulse Central Vault.",
       }, activeAccessToken));
     }
 

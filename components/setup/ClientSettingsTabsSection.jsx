@@ -6,6 +6,7 @@ import AdminSheetWindowCard from "../AdminSheetWindowCard";
 import AutomationSettingsPanel from "../AutomationSettingsPanel";
 import DepreciationTreatmentPanel from "../expenses/DepreciationTreatmentPanel";
 import InvoiceNumberFormattingControl from "./InvoiceNumberFormattingControl";
+import CrmExpandedToolConfigFields from "./CrmExpandedToolConfigFields";
 import Spinner from "../Spinner";
 import { formatExcelOrStringDate } from "../../utils/crmPreviewHelpers";
 import { normalizeMaternityPolicy } from "../../utils/salaryAdjustmentCore";
@@ -976,6 +977,8 @@ export function ClientSettingsTabsSection({ ctx }) {
                           </div>
                         )}
 
+                        <CrmExpandedToolConfigFields settings={settings} updateSettingsField={updateSettingsField} />
+
                         {/* Excel / Azure */}
                         {settings.crm.toolInUse === "Excel" && (
                           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 220px), 1fr))", gap: "12px" }}>
@@ -1049,10 +1052,10 @@ export function ClientSettingsTabsSection({ ctx }) {
                         )}
 
                         {/* OAuth CRMs */}
-                        {["HubSpot", "Pipedrive", "Close", "Capsule"].includes(settings.crm.toolInUse) && (
+                        {["HubSpot", "Pipedrive", "Close", "Capsule", "Zoho"].includes(settings.crm.toolInUse) && (
                           <div style={{ fontSize: "13px", color: "#334155", lineHeight: "1.5" }}>
                             <p style={{ margin: "0 0 6px" }}>
-                              <strong>{settings.crm.toolInUse}</strong> connects via secure centralized OAuth tokens stored in the Pulse Vault.
+                              <strong>{settings.crm.toolInUse === "Zoho" ? "Zoho CRM" : settings.crm.toolInUse}</strong> connects via secure centralized OAuth tokens stored in the Pulse Vault.
                             </p>
                             <p style={{ margin: 0, fontSize: "12px", color: "#64748B" }}>
                               OAuth handshakes, status monitoring, and tenant credentials are automatically maintained via the central token broker.

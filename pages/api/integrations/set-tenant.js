@@ -15,6 +15,7 @@ import { notifyStaffOnClientConnection } from "../../../services/connectionNotif
 import { isReadOnlySession, resolveClientNameBySheetId, assertSetupClientSheetBinding } from "../../../services/userPermissions.js";
 import { unwrapSheetId } from "../../../services/sheetTokenService.js";
 import { assertTrustedOrigin } from "../../../utils/helpers.js";
+import { assertValidSageBusinessId } from "../../../services/sageService.js";
 import { resolveSupabaseSheetContext } from "../../../services/masterEngineService.js";
 import { persistMasterAccountingOrgIdDirect } from "../../../services/tenantKeyInfoService.js";
 
@@ -68,6 +69,13 @@ export default async function handler(req, res) {
   const cleanTool = String(tool || "xero").trim().toLowerCase();
   if (cleanTool === "xero" && !XERO_UUID_RE.test(cleanTenantId)) {
     return res.status(400).json({ success: false, error: "Invalid Xero tenantId format." });
+  }
+  if (cleanTool === "sage") {
+    try {
+      assertValidSageBusinessId(cleanTenantId);
+    } catch {
+      return res.status(400).json({ success: false, error: "Invalid Sage business ID format." });
+    }
   }
 
   try {
@@ -173,6 +181,9 @@ export default async function handler(req, res) {
     if (cleanTool === "xero" && !isTenantAllowed(availableFromRecord)) {
       return res.status(403).json({ success: false, error: "Selected tenantId is not available for this Xero connection." });
     }
+    if (cleanTool === "sage" && Array.isArray(availableFromRecord) && availableFromRecord.length > 0 && !isTenantAllowed(availableFromRecord)) {
+      return res.status(403).json({ success: false, error: "Selected business is not available for this Sage connection." });
+    }
 
     const effectiveMasterSheetId = masterSheetId || record.masterSheetId;
     const effectiveClientKey = resolvedClientKey || record.clientKey;
@@ -183,6 +194,7 @@ export default async function handler(req, res) {
       ...(record.metadata || {}),
       tenantId: cleanTenantId,
       tenantName: tenantName || record.tenantName,
+      ...(cleanTool === "sage" ? { businessId: cleanTenantId, companyName: tenantName || record.companyName || record.tenantName } : {}),
       tenantSwitchedAt: new Date().toISOString()
     };
 
@@ -206,8 +218,20 @@ export default async function handler(req, res) {
       });
     }
 
-    // 4. Update KeyInfo!X2 in Supabase / Master Sheet
-    if ((effectiveMasterSheetId || effectiveClientName) && cleanTool === "xero") {
+    // 4. Update KeyInfo!X2 in Supabase / Master Sheet (or sageBusinessId in Supabase)
+    if ((effectiveMasterSheetId || effectiveClientName) && cleanTool === "sage") {
+      try {
+        const sbCtx = await resolveSupabaseSheetContext({
+          clientName: effectiveClientName,
+          spreadsheetId: effectiveMasterSheetId,
+        }).catch(() => null);
+        if (sbCtx?.clientId) {
+          await persistMasterAccountingOrgIdDirect(sbCtx, { sageBusinessId: cleanTenantId });
+        }
+      } catch (sageErr) {
+        console.warn("set-tenant: Note updating sageBusinessId:", sageErr.message);
+      }
+    } else if ((effectiveMasterSheetId || effectiveClientName) && cleanTool === "xero") {
       try {
         const sbCtx = await resolveSupabaseSheetContext({
           clientName: effectiveClientName,

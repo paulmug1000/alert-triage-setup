@@ -377,8 +377,8 @@ export default function SetupView({
     }
   };
 
-  const isAccountingOAuth = ["xero", "quickbooks"].includes(accountingTool.toLowerCase());
-  const isCrmOAuth = ["clickup", "close", "capsule", "hubspot", "monday", "pipedrive"].includes(crmTool.toLowerCase());
+  const isAccountingOAuth = ["xero", "quickbooks", "freeagent"].includes(accountingTool.toLowerCase());
+  const isCrmOAuth = ["clickup", "close", "capsule", "hubspot", "monday", "pipedrive", "attio", "zoho", "notion", "airtable", "asana"].includes(crmTool.toLowerCase());
 
   // ============================================================================
   // VIEW 0: EDIT SETUP PROCESS SCREEN (ADMIN ONLY)
@@ -1142,6 +1142,7 @@ export default function SetupView({
                         <option value="None">None</option>
                         <option value="Xero">Xero</option>
                         <option value="Quickbooks">QuickBooks Online</option>
+                        <option value="FreeAgent">FreeAgent</option>
                       </select>
                     </div>
 
@@ -1175,12 +1176,17 @@ export default function SetupView({
                         style={{ width: "100%", padding: "8px 12px", borderRadius: "8px", border: "1px solid #CBD5E1", fontSize: "14px", background: "#FFFFFF", color: "#1E293B" }}
                       >
                         <option value="None">None</option>
+                        <option value="Airtable">Airtable</option>
+                        <option value="Asana">Asana</option>
+                        <option value="Attio">Attio</option>
                         <option value="ClickUp">ClickUp</option>
                         <option value="Close">Close CRM</option>
                         <option value="Capsule">Capsule CRM</option>
                         <option value="HubSpot">HubSpot</option>
                         <option value="Monday">Monday.com</option>
+                        <option value="Notion">Notion</option>
                         <option value="Pipedrive">Pipedrive</option>
+                        <option value="Zoho">Zoho CRM</option>
                         <option value="Google Sheet">Google Sheet</option>
                         <option value="Excel">Excel</option>
                       </select>

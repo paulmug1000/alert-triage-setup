@@ -3,7 +3,7 @@
 import { waitUntil } from "@vercel/functions";
 import { withRetry, extractSheetIdFromUrl } from "./sheetsClient.js";
 import { getToleranceValues } from "./sharedHelpers.js";
-import { isPlaceholderInvoice, isDraftInvoice, isPlaceholderExpense, formatInvoiceRefForSheet, formatTextForSheetUserEntered, toSheetDateFormat, parseSheetDate, validateDateRange, canonicalizeInvoiceStatus, canonicalizeExpenseStatus, hasActiveCrmIntegration, isCrmDrivenTab, getCrmDisplayName, NO_END_DATE_SHEET_VALUE, isNoEndDateSentinel, formatJobEndDateDisplay, isJobCostingStyle, isJobCostingColJLikelihoodFormula, getJobCostingRowFormulasLetterMap, formatLikelihood, normalizeLikelihoodInput, isVariableRetainerRow, parseVariableRetainerTag, sanitizeSpreadsheetTerms } from "../utils/helpers.js";
+import { isPlaceholderInvoice, isDraftInvoice, isPlaceholderExpense, formatInvoiceRefForSheet, formatTextForSheetUserEntered, toSheetDateFormat, parseSheetDate, validateDateRange, canonicalizeInvoiceStatus, canonicalizeExpenseStatus, hasActiveAccountingIntegration, hasActiveCrmIntegration, isCrmDrivenTab, getCrmDisplayName, NO_END_DATE_SHEET_VALUE, isNoEndDateSentinel, formatJobEndDateDisplay, isJobCostingStyle, isJobCostingColJLikelihoodFormula, getJobCostingRowFormulasLetterMap, formatLikelihood, normalizeLikelihoodInput, isVariableRetainerRow, parseVariableRetainerTag, sanitizeSpreadsheetTerms } from "../utils/helpers.js";
 import { sanitizeFormulaInput, resolveClientNameBySheetId, unwrapSheetId } from "./userPermissions.js";
 import { logPmaActivity } from "./pmaLogger.js";
 import { resolveEffectiveJobWriteCol_, shouldStampJobCostingFormulaCol_ } from "./formulaOverrideHelper.js";
@@ -672,7 +672,7 @@ export async function handleGetInvoiceJobs(req, res, sheets) {
         const accountingTool = shared.accountingTool || "None";
         const crmTool = shared.crmTool || "None";
         const crmDrives = shared.crmDrives || "NA";
-        const hasAccountingIntegration = ["xero", "quickbooks", "qb"].some(t => accountingTool.toLowerCase().includes(t));
+        const hasAccountingIntegration = hasActiveAccountingIntegration(accountingTool);
 
         const isJobCosting = isJobCostingStyle({ headers: rows[0] || [] });
         const parseSheetDateLocal = (d) => {
@@ -1265,7 +1265,7 @@ export async function handleGetAllClientJobs(req, res, sheets) {
         productLines = Array.from(distinctPl).filter(Boolean).sort();
         leadSources = Array.from(distinctLs).filter(Boolean).sort();
         const existingClients = Array.from(distinctClients).filter(Boolean).sort();
-        const hasAccountingIntegration = ["xero", "quickbooks", "qb"].some(t => accountingTool.toLowerCase().includes(t));
+        const hasAccountingIntegration = hasActiveAccountingIntegration(accountingTool);
         const crmFieldLocks = resolveCrmFieldLocksForClient({
           crmTool,
           crmDrives,

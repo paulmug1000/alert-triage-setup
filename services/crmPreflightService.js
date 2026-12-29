@@ -11,6 +11,7 @@ import crypto from "crypto";
 import { resolveBrokerTokenInProcess } from "./brokerTokenService.js";
 import { extractSheetIdFromUrl } from "./sheetUtils.js";
 import { assertSafeGraphId } from "./excelIntegrationService.js";
+import { probeExpandedCrmFingerprint_ } from "./nativeCrmConnectorsExpanded.js";
 
 const PREFLIGHT_TIMEOUT_MS = 8000;
 const SPREADSHEET_QUIET_WINDOW_MS = 60 * 1000;
@@ -64,8 +65,23 @@ export function describePreflightFailureReason(reason, rawTool = "CRM") {
   if (r === "invalid_monday_board_id") {
     return "Missing or non-numeric Monday Board ID in KeyInfo!X24";
   }
-  if (r === "monday_board_missing" || r.startsWith("monday_http_")) {
+  if (r.startsWith("monday_board_missing") || r.startsWith("monday_http_")) {
     return `Monday board metadata preflight failed (${r})`;
+  }
+  if (r.startsWith("attio_http_") || r === "attio_multipage") {
+    return `Attio preflight check skipped (${r})`;
+  }
+  if (r.startsWith("zoho_http_")) {
+    return `Zoho CRM deals preflight returned HTTP ${r.replace("zoho_http_", "")}`;
+  }
+  if (r.startsWith("notion_http_") || r === "notion_missing_db_id" || r === "notion_multipage_db") {
+    return `Notion preflight check skipped (${r})`;
+  }
+  if (r.startsWith("airtable_http_") || r === "airtable_missing_ids" || r === "airtable_multipage") {
+    return `Airtable preflight check skipped (${r})`;
+  }
+  if (r.startsWith("asana_http_") || r === "asana_missing_project_gid" || r === "asana_multipage_project") {
+    return `Asana preflight check skipped (${r})`;
   }
   if (r.startsWith("token_unavailable_")) {
     const status = r.replace("token_unavailable_", "");
@@ -151,6 +167,11 @@ function normalizeCrmToolKey_(crmTool) {
   if (s.includes("capsule")) return "capsule";
   if (s.includes("clickup")) return "clickup";
   if (s.includes("monday")) return "monday";
+  if (s.includes("attio")) return "attio";
+  if (s.includes("zoho")) return "zoho";
+  if (s.includes("notion")) return "notion";
+  if (s.includes("airtable")) return "airtable";
+  if (s.includes("asana")) return "asana";
   return s;
 }
 
@@ -158,10 +179,10 @@ function normalizeCrmToolKey_(crmTool) {
  * Probes the external CRM source with a single lightweight metadata/delta call.
  * Always fails open ({ ok: false, reason }) so any error or ambiguity triggers a normal sync.
  */
-export async function probeExternalCrmFingerprint({ ctx, keyInfoGrid, referenceSinceIso = null }) {
+export async function probeExternalCrmFingerprint({ ctx, tki = null, keyInfoGrid, referenceSinceIso = null }) {
   try {
-    const rawTool = cleanCell_(keyInfoGrid?.[7]?.[16]); // KeyInfo!Q8
-    const crmDrives = cleanCell_(keyInfoGrid?.[8]?.[16]); // KeyInfo!Q9
+    const rawTool = cleanCell_(tki?.crm_tool) || cleanCell_(keyInfoGrid?.[7]?.[16]); // KeyInfo!Q8
+    const crmDrives = cleanCell_(tki?.crm_drives) || cleanCell_(keyInfoGrid?.[8]?.[16]); // KeyInfo!Q9
     if (!rawTool || rawTool.toLowerCase() === "none") {
       return { ok: false, reason: "no_crm_tool" };
     }
@@ -249,6 +270,10 @@ export async function probeExternalCrmFingerprint({ ctx, keyInfoGrid, referenceS
     }
 
     if (toolKey === "hubspot") {
+      const hsPipelineFilter = String(tki?.crm_connection_config?.hubspotPipelineId || "").trim();
+      const filterGroups = hsPipelineFilter
+        ? [{ filters: [{ propertyName: "pipeline", operator: "EQ", value: hsPipelineFilter }] }]
+        : [];
       const res = await fetchJsonWithTimeout_("https://api.hubapi.com/crm/v3/objects/deals/search", {
         method: "POST",
         headers: {
@@ -256,7 +281,7 @@ export async function probeExternalCrmFingerprint({ ctx, keyInfoGrid, referenceS
           "Content-Type": "application/json",
         },
         body: JSON.stringify({
-          filterGroups: [],
+          filterGroups,
           sorts: [{ propertyName: "hs_lastmodifieddate", direction: "DESCENDING" }],
           properties: ["hs_lastmodifieddate"],
           limit: 1,
@@ -362,8 +387,8 @@ export async function probeExternalCrmFingerprint({ ctx, keyInfoGrid, referenceS
     }
 
     if (toolKey === "clickup") {
-      let listId = cleanCell_(keyInfoGrid?.[15]?.[23]); // X16
-      const viewId = cleanCell_(keyInfoGrid?.[16]?.[23]); // X17
+      let listId = cleanCell_(tki?.crm_connection_config?.clickUpListId) || cleanCell_(keyInfoGrid?.[15]?.[23]); // X16
+      const viewId = cleanCell_(tki?.crm_connection_config?.clickUpViewId) || cleanCell_(keyInfoGrid?.[16]?.[23]); // X17
       const headers = { Authorization: accessToken };
 
       if ((!listId || !/^[A-Za-z0-9_-]+$/.test(listId)) && viewId && /^[A-Za-z0-9_-]+$/.test(viewId)) {
@@ -430,7 +455,7 @@ export async function probeExternalCrmFingerprint({ ctx, keyInfoGrid, referenceS
     }
 
     if (toolKey === "monday") {
-      const boardId = cleanCell_(keyInfoGrid?.[23]?.[23]); // X24
+      const boardId = cleanCell_(tki?.crm_connection_config?.mondayBoardId) || cleanCell_(keyInfoGrid?.[23]?.[23]); // X24
       if (!boardId || !/^\d+$/.test(boardId)) {
         return { ok: false, reason: "invalid_monday_board_id" };
       }
@@ -468,6 +493,16 @@ export async function probeExternalCrmFingerprint({ ctx, keyInfoGrid, referenceS
         isSpreadsheetSource: false,
         fingerprint: `monday:board=${boardId}:count=${b.items_count ?? ""}:upd=${b.updated_at || ""}:log=${topLog?.id || ""}@${topLog?.created_at || ""}`,
       };
+    }
+
+    if (["attio", "zoho", "notion", "airtable", "asana"].includes(toolKey)) {
+      return await probeExpandedCrmFingerprint_({
+        toolKey,
+        accessToken,
+        tokenMetadata: tokenRes?.body?.metadata || {},
+        crmConn: tki?.crm_connection_config || {},
+        fetchJsonFn: fetchJsonWithTimeout_,
+      });
     }
 
     return { ok: false, reason: `unhandled_tool_${toolKey}` };
@@ -515,6 +550,7 @@ export async function evaluateScheduledCrmPreflight({
 
   const probe = await probeExternalCrmFingerprint({
     ctx,
+    tki,
     keyInfoGrid,
     referenceSinceIso: prevPreflight.fullSyncedAt,
   });
@@ -570,6 +606,7 @@ export async function captureCrmPreflightBaseline({
   const settingsHash = computeCrmSettingsHash({ tki, keyInfoGrid, crmListGrid, dcaGrid });
   const probe = await probeExternalCrmFingerprint({
     ctx,
+    tki,
     keyInfoGrid,
     referenceSinceIso: runStartedIso,
   });

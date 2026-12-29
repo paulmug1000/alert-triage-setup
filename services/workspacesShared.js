@@ -28,6 +28,7 @@ import {
   canonicalizeExpenseStatus,
   classifyExpenseCategory,
   isJobCostingStyle,
+  hasActiveAccountingIntegration,
   formatLikelihood,
   sanitizeSpreadsheetTerms,
   isFixedScheduleRetainer,
@@ -175,7 +176,7 @@ export async function getAllClients(sheets, sessionUser = { isAdmin: true }, byp
             const revFocus = String(ki?.revenue_or_income_mode || c.metadata?.revenueFocus || "Revenue").trim();
             const rawDcMode = String(ki?.direct_costs_mode || c.metadata?.directCostsMode || "Contractors").trim();
             const directCostsMode = revFocus.toLowerCase() === "income" ? "Pass-through" : (rawDcMode === "Pass-through" ? "Pass-through" : "Contractors");
-            const hasAccountingIntegration = ["xero", "quickbooks", "qb"].some(t => String(accountingTool).toLowerCase().includes(t));
+            const hasAccountingIntegration = hasActiveAccountingIntegration(accountingTool);
             const item = {
               clientId: c.id,
               clientName,
@@ -281,7 +282,7 @@ export async function getAllClients(sheets, sessionUser = { isAdmin: true }, byp
             c.directCostsMode = cfg.revenueFocus
               ? (revFocus.toLowerCase() === "income" ? "Pass-through" : (rawDcMode === "Pass-through" ? "Pass-through" : "Contractors"))
               : (rawDcMode === "Pass-through" ? "Pass-through" : "Contractors");
-            c.hasAccountingIntegration = ["xero", "quickbooks", "qb"].some(t => String(c.accountingTool).toLowerCase().includes(t));
+            c.hasAccountingIntegration = hasActiveAccountingIntegration(c.accountingTool);
             if (clientsObj[c.clientName]) {
               clientsObj[c.clientName].accountingTool = c.accountingTool;
               clientsObj[c.clientName].crmTool = c.crmTool;

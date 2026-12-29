@@ -420,7 +420,7 @@ export const PMA_SETTING_HELP = {
   },
   "main.crmInUse": {
     title: "CRM in use",
-    summary: "Selects the client's CRM source (HubSpot, Pipedrive, ClickUp, Monday, Close, Capsule, Excel, Google Sheet, or None).",
+    summary: "Selects the client's CRM source (HubSpot, Pipedrive, Attio, Zoho CRM, Notion, Airtable, Asana, ClickUp, Monday, Close, Capsule, Excel, Google Sheet, or None).",
     details: "Even when set to None, scheduled CRM hygiene checks can still run based on the configured frequency.",
     settingId: "setting-main-crmTool",
     section: "main",
@@ -2101,7 +2101,7 @@ export const PMA_HELP_ARTICLES = [
     title: "Integrations & connection health",
     summary: "Connecting Xero, QuickBooks, and CRM providers, monitoring token status, and running manual data pulls.",
     screens: ["integrations"],
-    keywords: ["integrations", "xero", "quickbooks", "hubspot", "pipedrive", "oauth", "reconnect", "excel"],
+    keywords: ["integrations", "xero", "quickbooks", "hubspot", "pipedrive", "attio", "zoho", "notion", "airtable", "asana", "oauth", "reconnect", "excel"],
     adminOnly: false,
     sections: [
       {
@@ -2112,7 +2112,7 @@ export const PMA_HELP_ARTICLES = [
         heading: "Supported platforms",
         bullets: [
           "Accounting: Xero and QuickBooks.",
-          "CRM: HubSpot, Pipedrive, ClickUp, Monday, Close, Capsule, plus external Excel or cloud table sources configured by an Admin.",
+          "CRM: HubSpot, Pipedrive, Attio, Zoho CRM, Notion, Airtable, Asana, ClickUp, Monday, Close, Capsule, plus external Excel or cloud table sources configured by an Admin.",
         ],
       },
     ],

@@ -103,7 +103,8 @@ test("API2-M2..M5 & API2-L1: Wave 2 setup & integrations contracts hold", () => 
   // API2-M4: all 10 connect endpoints use appendResponseCookies
   for (const tool of [
     "capsule", "clickup", "close", "hubspot", "monday",
-    "pipedrive", "quickbooks", "xero", "excel", "google-sheet",
+    "pipedrive", "attio", "zoho", "notion", "airtable", "asana",
+    "quickbooks", "xero", "freeagent", "sage", "excel", "google-sheet",
   ]) {
     const src = readRel(`pages/api/integrations/${tool}/connect.js`);
     assert.match(src, /appendResponseCookies/, `${tool}/connect.js must use appendResponseCookies`);

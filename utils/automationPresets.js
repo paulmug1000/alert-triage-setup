@@ -15,6 +15,9 @@ const SPREADSHEET_OR_BOARD_CRM_TOOLS = new Set([
   "google_sheet",
   "clickup",
   "monday",
+  "notion",
+  "airtable",
+  "asana",
 ]);
 
 function norm_(val) {

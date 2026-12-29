@@ -118,6 +118,8 @@ test("Cat89 HIGH-03: OAuth connect and sheet/excel link routes enforce portal po
   const providers = [
     "xero",
     "quickbooks",
+    "freeagent",
+    "sage",
     "hubspot",
     "google-sheet",
     "excel",
@@ -126,6 +128,11 @@ test("Cat89 HIGH-03: OAuth connect and sheet/excel link routes enforce portal po
     "close",
     "monday",
     "pipedrive",
+    "attio",
+    "zoho",
+    "notion",
+    "airtable",
+    "asana",
   ];
   for (const p of providers) {
     const connectPath = path.join(ROOT, "pages/api/integrations", p, "connect.js");

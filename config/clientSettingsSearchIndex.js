@@ -315,7 +315,7 @@ export const CLIENT_SETTINGS_SEARCH_INDEX = [
     sectionLabel: "Main",
     group: "Integration tools",
     label: "CRM in use",
-    keywords: "crm tool hubspot pipedrive clickup monday close capsule excel google sheet",
+    keywords: "crm tool hubspot pipedrive clickup monday close capsule attio zoho notion airtable asana excel google sheet",
     cellRef: "KeyInfo!Q8",
     adminOnly: true,
   },

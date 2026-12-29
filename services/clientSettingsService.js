@@ -885,6 +885,16 @@ function buildSettingsObjectFromRelational_({
       clickUpListId: String(crmConn.clickUpListId || "").trim(),
       clickUpViewId: String(crmConn.clickUpViewId || "").trim(),
       mondayBoardId: String(crmConn.mondayBoardId || "").trim(),
+      attioListId: String(crmConn.attioListId || "").trim(),
+      notionDatabaseId: String(crmConn.notionDatabaseId || "").trim(),
+      airtableBaseId: String(crmConn.airtableBaseId || "").trim(),
+      airtableTableId: String(crmConn.airtableTableId || "").trim(),
+      asanaProjectGid: String(crmConn.asanaProjectGid || "").trim(),
+      hubspotPipelineId: String(crmConn.hubspotPipelineId || "").trim(),
+      pipedrivePipelineId: String(crmConn.pipedrivePipelineId || "").trim(),
+      closePipelineId: String(crmConn.closePipelineId || "").trim(),
+      capsulePipelineId: String(crmConn.capsulePipelineId || "").trim(),
+      zohoPipelineName: String(crmConn.zohoPipelineName || "").trim(),
       excel: {
         azureTenantId: String(excelConn.azureTenantId || "").trim(),
         azureClientId: String(excelConn.azureClientId || "").trim(),
@@ -1649,6 +1659,16 @@ export async function getClientSettings({
         clickUpListId: String(keyX11X41[5]?.[0] || "").trim(),    // X16
         clickUpViewId: String(keyX11X41[6]?.[0] || "").trim(),    // X17
         mondayBoardId: String(keyX11X41[13]?.[0] || "").trim(),   // X24
+        attioListId: String(legacyTki?.crm_connection_config?.attioListId || "").trim(),
+        notionDatabaseId: String(legacyTki?.crm_connection_config?.notionDatabaseId || "").trim(),
+        airtableBaseId: String(legacyTki?.crm_connection_config?.airtableBaseId || "").trim(),
+        airtableTableId: String(legacyTki?.crm_connection_config?.airtableTableId || "").trim(),
+        asanaProjectGid: String(legacyTki?.crm_connection_config?.asanaProjectGid || "").trim(),
+        hubspotPipelineId: String(legacyTki?.crm_connection_config?.hubspotPipelineId || "").trim(),
+        pipedrivePipelineId: String(legacyTki?.crm_connection_config?.pipedrivePipelineId || "").trim(),
+        closePipelineId: String(legacyTki?.crm_connection_config?.closePipelineId || "").trim(),
+        capsulePipelineId: String(legacyTki?.crm_connection_config?.capsulePipelineId || "").trim(),
+        zohoPipelineName: String(legacyTki?.crm_connection_config?.zohoPipelineName || "").trim(),
         excel: {
           azureTenantId: String(keyX11X41[22]?.[0] || "").trim(), // X33
           azureClientId: String(keyX11X41[23]?.[0] || "").trim(), // X34
@@ -2490,6 +2510,7 @@ async function saveClientSettingsRelational_({
     }
 
     crmConnectionConfig = {
+      ...(tki.crm_connection_config && typeof tki.crm_connection_config === "object" ? tki.crm_connection_config : {}),
       googleSheetUrl: candidateSheetUrl || "",
       googleSheetTab: sTrim(crm.googleSheetTab),
       googleSheetKeyHeaders: sTrim(crm.googleSheetKeyHeaders),
@@ -2497,6 +2518,16 @@ async function saveClientSettingsRelational_({
       clickUpListId: sTrim(crm.clickUpListId),
       clickUpViewId: sTrim(crm.clickUpViewId),
       mondayBoardId: sTrim(crm.mondayBoardId),
+      attioListId: crm.attioListId !== undefined ? sTrim(crm.attioListId) : String(tki.crm_connection_config?.attioListId || "").trim(),
+      notionDatabaseId: crm.notionDatabaseId !== undefined ? sTrim(crm.notionDatabaseId) : String(tki.crm_connection_config?.notionDatabaseId || "").trim(),
+      airtableBaseId: crm.airtableBaseId !== undefined ? sTrim(crm.airtableBaseId) : String(tki.crm_connection_config?.airtableBaseId || "").trim(),
+      airtableTableId: crm.airtableTableId !== undefined ? sTrim(crm.airtableTableId) : String(tki.crm_connection_config?.airtableTableId || "").trim(),
+      asanaProjectGid: crm.asanaProjectGid !== undefined ? sTrim(crm.asanaProjectGid) : String(tki.crm_connection_config?.asanaProjectGid || "").trim(),
+      hubspotPipelineId: crm.hubspotPipelineId !== undefined ? sTrim(crm.hubspotPipelineId) : String(tki.crm_connection_config?.hubspotPipelineId || "").trim(),
+      pipedrivePipelineId: crm.pipedrivePipelineId !== undefined ? sTrim(crm.pipedrivePipelineId) : String(tki.crm_connection_config?.pipedrivePipelineId || "").trim(),
+      closePipelineId: crm.closePipelineId !== undefined ? sTrim(crm.closePipelineId) : String(tki.crm_connection_config?.closePipelineId || "").trim(),
+      capsulePipelineId: crm.capsulePipelineId !== undefined ? sTrim(crm.capsulePipelineId) : String(tki.crm_connection_config?.capsulePipelineId || "").trim(),
+      zohoPipelineName: crm.zohoPipelineName !== undefined ? sTrim(crm.zohoPipelineName) : String(tki.crm_connection_config?.zohoPipelineName || "").trim(),
       excel: nextExcel,
     };
   }

@@ -10,7 +10,13 @@ import { useModalScrollLock } from "../../hooks/useModalScrollLock";
 import { useModalEscape, MODAL_ESCAPE_PRIORITY } from "../../hooks/useModalEscape";
 const GoogleSheetLinkModal = dynamic(() => import("../integrations/GoogleSheetLinkModal"), { ssr: false });
 const ExcelLinkModal = dynamic(() => import("../integrations/ExcelLinkModal"), { ssr: false });
+const CrmSourcePickerModal = dynamic(() => import("../integrations/CrmSourcePickerModal"), { ssr: false });
 const AccountSecurityModal = dynamic(() => import("../AccountSecurityModal"), { ssr: false });
+
+const CRM_PICKER_TOOL_SET = new Set([
+  "monday", "clickup", "asana", "airtable", "notion",
+  "attio", "hubspot", "pipedrive", "close", "capsule", "zoho",
+]);
 import { usePulseNotes } from "../../contexts/PulseNotesContext";
 import { usePortalHelp } from "../../contexts/PortalHelpContext";
 import { PORTAL_NAV_SECTION_VIEWS, getPortalNavSectionForView } from "../../utils/portalUrlState";
@@ -67,6 +73,8 @@ export default function PortalShell({
   const [googleSheetAutoOpenPicker, setGoogleSheetAutoOpenPicker] = useState(false);
   const [googleSheetConnectedAccount, setGoogleSheetConnectedAccount] = useState("");
   const [excelModalOpen, setExcelModalOpen] = useState(false);
+  const [crmPickerModalTool, setCrmPickerModalTool] = useState("");
+  const [crmPickerAccount, setCrmPickerAccount] = useState("");
   const [accountSecurityOpen, setAccountSecurityOpen] = useState(false);
   const [isNativeApp, setIsNativeApp] = useState(false);
   const handledOauthRef = useRef("");
@@ -89,12 +97,19 @@ export default function PortalShell({
     const map = {
       xero: "Xero",
       quickbooks: "QuickBooks",
+      freeagent: "FreeAgent",
+      sage: "Sage",
       hubspot: "HubSpot",
       clickup: "ClickUp",
       monday: "Monday",
       pipedrive: "Pipedrive",
       close: "Close",
       capsule: "Capsule",
+      attio: "Attio",
+      zoho: "Zoho CRM",
+      notion: "Notion",
+      airtable: "Airtable",
+      asana: "Asana",
       googlesheet: "Google Sheet",
       excel: "Microsoft Excel"
     };
@@ -125,6 +140,9 @@ export default function PortalShell({
     const isGoogleSheetPickerReturn =
       cleanTool === "googlesheet" &&
       (oauthEvent.status === "oauth_authorized" || oauthEvent.modal === "picker");
+    const isCrmSourcePickerReturn =
+      CRM_PICKER_TOOL_SET.has(cleanTool) &&
+      (oauthEvent.status === "oauth_authorized" || oauthEvent.modal === "picker");
 
     if (isGoogleSheetPickerReturn) {
       if (oauthEvent.account) {
@@ -132,6 +150,10 @@ export default function PortalShell({
       }
       setGoogleSheetAutoOpenPicker(true);
       setGoogleSheetModalOpen(true);
+    } else if (isCrmSourcePickerReturn) {
+      setCrmPickerAccount(oauthEvent.account || "");
+      setCrmPickerModalTool(cleanTool);
+      onRefreshSetupStatus?.();
     } else if (oauthEvent.status === "success") {
       toast.success(`Connected ${displayName} successfully.`, {
         id: "portal-integration-banner",
@@ -1215,6 +1237,11 @@ export default function PortalShell({
                                     setGoogleSheetModalOpen(true);
                                     return;
                                   }
+                                  if (CRM_PICKER_TOOL_SET.has(t.tool) && t.oauthAuthorized && t.hasLinkedSource === false) {
+                                    setCrmPickerAccount(t.tenantName || "");
+                                    setCrmPickerModalTool(t.tool);
+                                    return;
+                                  }
                                   const q = new URLSearchParams({
                                     clientName: clientName || "",
                                     clientKey: clientName || "",
@@ -1246,9 +1273,9 @@ export default function PortalShell({
                                   e.currentTarget.style.background = t.needsReconnect ? "#fee2e2" : "#eff6ff";
                                   e.currentTarget.style.color = t.needsReconnect ? "#b91c1c" : "#1d4ed8";
                                 }}
-                                title={t.needsReconnect ? `Re-connect ${t.name}` : `Connect ${t.name}`}
+                                title={t.needsReconnect ? `Re-connect ${t.name}` : (CRM_PICKER_TOOL_SET.has(t.tool) && t.oauthAuthorized && t.hasLinkedSource === false ? `Select ${t.name} source` : `Connect ${t.name}`)}
                               >
-                                {t.needsReconnect ? "Re-connect" : "Connect"}
+                                {t.needsReconnect ? "Re-connect" : (CRM_PICKER_TOOL_SET.has(t.tool) && t.oauthAuthorized && t.hasLinkedSource === false ? "Select source" : "Connect")}
                               </button>
                             )}
                           </div>
@@ -1833,6 +1860,27 @@ export default function PortalShell({
           onSuccess={async () => {
             await onRefreshSetupStatus?.();
             toast.success("Connected Microsoft Excel successfully.", {
+              id: "portal-integration-banner",
+              duration: 6000,
+            });
+          }}
+        />
+      )}
+
+      {crmPickerModalTool && (
+        <CrmSourcePickerModal
+          isOpen={Boolean(crmPickerModalTool)}
+          onClose={() => setCrmPickerModalTool("")}
+          toolKey={crmPickerModalTool}
+          clientName={clientName}
+          clientId={clientId}
+          connectedAccount={crmPickerAccount}
+          redirectBack={computeRedirectBack()}
+          isClientView={true}
+          onSuccess={async () => {
+            const label = getToolDisplayName(crmPickerModalTool);
+            await onRefreshSetupStatus?.();
+            toast.success(`Connected ${label} successfully.`, {
               id: "portal-integration-banner",
               duration: 6000,
             });

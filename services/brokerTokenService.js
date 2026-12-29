@@ -19,11 +19,18 @@ import {
 } from "./vaultService.js";
 import { refreshXeroTokens } from "./xeroService.js";
 import { refreshQBTokens } from "./quickbooksService.js";
+import { refreshFreeAgentTokens } from "./freeagentService.js";
+import { refreshSageTokens, SAGE_TOKEN_BUFFER_SECONDS } from "./sageService.js";
 import { refreshMondayTokens } from "./mondayService.js";
 import { refreshPipedriveTokens } from "./pipedriveService.js";
 import { refreshCapsuleTokens } from "./capsuleService.js";
 import { refreshCloseTokens } from "./closeService.js";
 import { refreshHubSpotTokens } from "./hubspotService.js";
+import { refreshAttioTokens } from "./attioService.js";
+import { refreshZohoTokens } from "./zohoService.js";
+import { refreshNotionTokens } from "./notionService.js";
+import { refreshAirtableTokens } from "./airtableService.js";
+import { refreshAsanaTokens } from "./asanaService.js";
 import { refreshGoogleSheetTokens } from "./googleSheetService.js";
 import { refreshExcelTokens } from "./excelIntegrationService.js";
 
@@ -57,16 +64,24 @@ export async function resolveBrokerTokenInProcess(ctx, toolRaw) {
 
   let accessToken = record.tokens.accessToken;
   let expiresIn = Math.max(0, Math.round(((record.expiresAt || 0) - Date.now()) / 1000));
-  const isExpiringSoon = expiresIn < 300;
+  const bufferSeconds = normalizedTool === "sage" ? SAGE_TOKEN_BUFFER_SECONDS : 300;
+  const isExpiringSoon = expiresIn < bufferSeconds;
 
   if (isExpiringSoon) {
     const OAUTH_REFRESHERS = {
       quickbooks: refreshQBTokens,
+      freeagent: refreshFreeAgentTokens,
+      sage: refreshSageTokens,
       pipedrive: refreshPipedriveTokens,
       monday: refreshMondayTokens,
       capsule: refreshCapsuleTokens,
       close: refreshCloseTokens,
       hubspot: refreshHubSpotTokens,
+      attio: refreshAttioTokens,
+      zoho: refreshZohoTokens,
+      notion: refreshNotionTokens,
+      airtable: refreshAirtableTokens,
+      asana: refreshAsanaTokens,
       googlesheet: refreshGoogleSheetTokens,
       excel: refreshExcelTokens,
     };
@@ -100,7 +115,7 @@ export async function resolveBrokerTokenInProcess(ctx, toolRaw) {
           lockKey,
           async () => {
             const latest = await getLatestTokenFn();
-            if (latest && latest.expiresIn >= 300) {
+            if (latest && latest.expiresIn >= bufferSeconds) {
               return { accessToken: latest.accessToken, expiresIn: latest.expiresIn };
             }
             const refreshTokenToUse = latest?.refreshToken || record.tokens.refreshToken;
@@ -115,7 +130,9 @@ export async function resolveBrokerTokenInProcess(ctx, toolRaw) {
             const refreshFn = normalizedTool === "xero" ? refreshXeroTokens : OAUTH_REFRESHERS[normalizedTool];
             const refreshed = normalizedTool === "excel"
               ? await refreshExcelTokens(refreshTokenToUse, latest?.metadata?.azureTenantId || record.metadata?.azureTenantId)
-              : await refreshFn(refreshTokenToUse);
+              : normalizedTool === "zoho"
+                ? await refreshZohoTokens(refreshTokenToUse, latest?.metadata?.accountsServer || record.metadata?.accountsServer)
+                : await refreshFn(refreshTokenToUse);
             await updateRefreshedTokens({ clientKey: record.clientKey, tool: normalizedTool, tokens: refreshed });
             const defaultExp = normalizedTool === "xero" || normalizedTool === "hubspot" ? 1800 : 3600;
             return { accessToken: refreshed.accessToken, expiresIn: refreshed.expiresIn || defaultExp };
@@ -168,6 +185,7 @@ export async function resolveBrokerTokenInProcess(ctx, toolRaw) {
       expiresIn,
       scope: record.scope || record.tokens?.scope || "",
       isSharedGrant: Boolean(record.isSharedGrant),
+      metadata: record.metadata ? { ...record.metadata } : {},
     },
   };
 }

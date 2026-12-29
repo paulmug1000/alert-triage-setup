@@ -28,6 +28,8 @@ import {
   parseQuickBooksBalanceSheetBankAccounts,
 } from "./quickbooksService.js";
 import { fetchQuickBooksWithRetry_ } from "./nativeConnectorUtils.js";
+import { fetchFreeAgentBankAccounts, fetchFreeAgentWithRetry_ } from "./freeagentService.js";
+import { fetchSageBankAccounts, fetchSageWithRetry_ } from "./sageService.js";
 import { fetchClientBankReconciliationStatus } from "./bankReconciliationStatusService.js";
 import { parseYear0Date, parseYear0Number } from "./year0SetupService.js";
 import { parseHeaderMonthMeta_ } from "./salariesService.js";
@@ -334,6 +336,10 @@ export async function detectCashOpeningBalances({ clientName, masterSheetId }) {
 
   if (auth?.tool === "Xero") {
     bankAccountsMeta = await fetchXeroBankAccounts(auth.accessToken, auth.tenantId).catch(() => []);
+  } else if (auth?.tool === "FreeAgent") {
+    bankAccountsMeta = await fetchFreeAgentBankAccounts(auth.accessToken).catch(() => []);
+  } else if (auth?.tool === "Sage") {
+    bankAccountsMeta = await fetchSageBankAccounts(auth.accessToken, { businessId: auth.tenantId || "" }).catch(() => []);
   }
 
   const nonCashIds = new Set(nonCashAcctPairs.map((p) => p.id.toLowerCase()).filter(Boolean));
@@ -422,6 +428,103 @@ export async function detectCashOpeningBalances({ clientName, masterSheetId }) {
         }
       } catch (err) {
         integrationNote = err?.message || "Could not fetch QuickBooks Balance Sheet.";
+      }
+    } else if (auth?.tool === "FreeAgent") {
+      try {
+        const bsRes = await fetchFreeAgentWithRetry_(
+          `/accounting/balance_sheet?as_at_date=${encodeURIComponent(entry.toDate)}`,
+          { method: "GET", headers: { Authorization: `Bearer ${auth.accessToken}` } },
+          { label: "FreeAgent CashOpening BS", maxRetries: 2 }
+        ).catch(() => null);
+        const bsByCode = new Map();
+        const bsByName = new Map();
+        if (bsRes?.ok && bsRes?.json?.balance_sheet) {
+          const bs = bsRes.json.balance_sheet;
+          const rows = [
+            ...(Array.isArray(bs.current_assets?.accounts) ? bs.current_assets.accounts : []),
+            ...(Array.isArray(bs.current_liabilities?.accounts) ? bs.current_liabilities.accounts : []),
+          ];
+          for (const row of rows) {
+            const nom = String(row?.nominal_code || "").trim();
+            if (!/^750(?:-|$)/.test(nom)) continue;
+            const val = Number(row?.total_debit_value);
+            if (!Number.isFinite(val)) continue;
+            bsByCode.set(nom, round2(val));
+            const nk = normalizeStr(row?.name || "");
+            if (nk) bsByName.set(nk, round2(val));
+          }
+        }
+        accounts = (bankAccountsMeta || []).map((meta) => {
+          const codeKey = String(meta?.code || "").trim();
+          const nameKey = normalizeStr(meta?.name || "");
+          const hasBs = (codeKey && bsByCode.has(codeKey)) || (nameKey && bsByName.has(nameKey));
+          const bal = codeKey && bsByCode.has(codeKey)
+            ? bsByCode.get(codeKey)
+            : nameKey && bsByName.has(nameKey)
+              ? bsByName.get(nameKey)
+              : (Number.isFinite(Number(meta?.currentBalance)) ? round2(Number(meta.currentBalance)) : 0);
+          const isArchived = String(meta?.status || "").toUpperCase() === "ARCHIVED";
+          const row = { accountId: String(meta?.id || "").trim() || nameKey, accountName: String(meta?.name || "").trim() };
+          return {
+            accountId: row.accountId,
+            accountName: row.accountName,
+            accountRole: isTaxReserveAccount(row) ? "tax_reserve" : "operating",
+            statementBalance: hasBs ? bal : bal,
+            closingXeroBalance: bal,
+            difference: 0,
+            hasStatementBalance: false,
+            isReconciled: true,
+            included: !isArchived && isAccountIncludedByDefault(row),
+          };
+        });
+      } catch (err) {
+        integrationNote = err?.message || "Could not fetch FreeAgent Balance Sheet.";
+      }
+    } else if (auth?.tool === "Sage") {
+      try {
+        const tbRes = await fetchSageWithRetry_(
+          `/trial_balance?from_date=1900-01-01&to_date=${encodeURIComponent(entry.toDate)}&items_per_page=200`,
+          { method: "GET", headers: { Authorization: `Bearer ${auth.accessToken}` } },
+          { businessId: auth.tenantId || "", label: "Sage CashOpening TrialBalance", maxRetries: 2 }
+        ).catch(() => null);
+        const tbById = new Map();
+        const tbByCode = new Map();
+        if (tbRes?.ok) {
+          const tbItems = Array.isArray(tbRes.json?.$items) ? tbRes.json.$items : Array.isArray(tbRes.json?.items) ? tbRes.json.items : [];
+          for (const ln of tbItems) {
+            const closeD = Number(ln?.closing_balance?.debit ?? ln?.debit ?? 0) || 0;
+            const closeC = Number(ln?.closing_balance?.credit ?? ln?.credit ?? 0) || 0;
+            const net = round2(closeD - closeC);
+            const idKey = String(ln?.id || ln?.ledger_account?.id || "").trim();
+            const codeKey = String(ln?.nominal_code ?? "").trim();
+            if (idKey) tbById.set(idKey, net);
+            if (codeKey) tbByCode.set(codeKey, net);
+          }
+        }
+        accounts = (bankAccountsMeta || []).map((meta) => {
+          const lid = String(meta?.ledgerAccountId || "").trim();
+          const codeKey = String(meta?.code || "").trim();
+          const bal = lid && tbById.has(lid)
+            ? tbById.get(lid)
+            : codeKey && tbByCode.has(codeKey)
+              ? tbByCode.get(codeKey)
+              : (Number.isFinite(Number(meta?.currentBalance)) ? round2(Number(meta.currentBalance)) : 0);
+          const isArchived = String(meta?.status || "").toUpperCase() === "ARCHIVED";
+          const row = { accountId: String(meta?.id || "").trim() || normalizeStr(meta?.name || ""), accountName: String(meta?.name || "").trim() };
+          return {
+            accountId: row.accountId,
+            accountName: row.accountName,
+            accountRole: isTaxReserveAccount(row) ? "tax_reserve" : "operating",
+            statementBalance: bal,
+            closingXeroBalance: bal,
+            difference: 0,
+            hasStatementBalance: false,
+            isReconciled: true,
+            included: !isArchived && isAccountIncludedByDefault(row),
+          };
+        });
+      } catch (err) {
+        integrationNote = err?.message || "Could not fetch Sage Balance Sheet.";
       }
     }
 

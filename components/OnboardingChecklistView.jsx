@@ -820,6 +820,7 @@ export default function OnboardingChecklistView({
                   <option value="None">None</option>
                   <option value="Xero">Xero</option>
                   <option value="Quickbooks">QuickBooks Online</option>
+                  <option value="FreeAgent">FreeAgent</option>
                 </select>
               </div>
 
@@ -838,12 +839,17 @@ export default function OnboardingChecklistView({
                   style={{ width: "100%", padding: "8px 10px", borderRadius: "6px", border: "1px solid #CBD5E1", fontSize: "13px", background: "#FFFFFF", color: "#1E293B", boxSizing: "border-box" }}
                 >
                   <option value="None">None</option>
+                  <option value="Airtable">Airtable</option>
+                  <option value="Asana">Asana</option>
+                  <option value="Attio">Attio</option>
                   <option value="ClickUp">ClickUp</option>
                   <option value="Close">Close CRM</option>
                   <option value="Capsule">Capsule CRM</option>
                   <option value="HubSpot">HubSpot</option>
                   <option value="Monday">Monday.com</option>
+                  <option value="Notion">Notion</option>
                   <option value="Pipedrive">Pipedrive</option>
+                  <option value="Zoho">Zoho CRM</option>
                   <option value="Google Sheet">Google Sheet</option>
                   <option value="Excel">Excel</option>
                 </select>

@@ -6,6 +6,7 @@
 
 import { exchangeCloseCodeForTokens, getCloseAccountInfo } from "../../../../services/closeService.js";
 import { saveIntegrationTokens } from "../../../../services/vaultService.js";
+import { prepareCrmOAuthCallbackMetadata } from "../../../../services/crmSourcePickerService.js";
 import { verifySignedOAuthState, safeCompareSecret, verifyCallbackSessionInitiator, getTrustedClientIp, checkRateLimit } from "../../../../services/authService.js";
 import { notifyStaffOnClientConnection } from "../../../../services/connectionNotifier.js";
 import { sanitizeRedirectUrl, resolveCanonicalOAuthHost, sanitizeSpreadsheetTerms } from "../../../../utils/helpers.js";
@@ -98,14 +99,13 @@ export default async function handler(req, res) {
     }
     const orgName = accountInfo.organizationName || clientName;
 
-    // 3. Encrypt and store tokens in Central Vault
-    await saveIntegrationTokens({
+    // 3. Preserve existing metadata & determine whether to open post-OAuth source picker
+    const { metadata: mergedMetadata, openPicker } = await prepareCrmOAuthCallbackMetadata({
       clientKey,
-      clientName,
       masterSheetId,
       tool: "close",
-      tokens,
-      metadata: {
+      initiatorEmail: initiatorCheck?.user?.email || statePayload?.initiatorEmail || "",
+      newMetadata: {
         organizationId: accountInfo?.organizationId || "",
         organizationName: orgName,
         userName: accountInfo?.userName || "",
@@ -113,17 +113,28 @@ export default async function handler(req, res) {
       }
     });
 
-    // Notify all Admins and assigned Client Manager
-    notifyStaffOnClientConnection({
+    await saveIntegrationTokens({
+      clientKey,
       clientName,
+      masterSheetId,
       tool: "close",
-      tenantName: orgName || "",
-      masterSheetId
-    }).catch(err => console.error("Notification email error:", err.message));
+      tokens,
+      metadata: mergedMetadata
+    });
+
+    if (!openPicker) {
+      notifyStaffOnClientConnection({
+        clientName,
+        tool: "close",
+        tenantName: orgName || "",
+        masterSheetId
+      }).catch(err => console.error("Notification email error:", err.message));
+    }
 
     const separator = returnUrl.includes("?") ? "&" : "?";
     const clientParam = clientName && !returnUrl.includes("client=") ? `&client=${encodeURIComponent(clientName)}` : "";
-    return res.redirect(`${returnUrl}${separator}integration=close&status=success&org=${encodeURIComponent(orgName)}${clientParam}`);
+    const statusParams = openPicker ? "status=oauth_authorized&modal=picker" : "status=success";
+    return res.redirect(`${returnUrl}${separator}integration=close&${statusParams}&org=${encodeURIComponent(orgName)}${clientParam}`);
 
   } catch (err) {
     console.error("Close OAuth callback processing error:", err);

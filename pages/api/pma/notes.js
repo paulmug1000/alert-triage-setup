@@ -88,6 +88,7 @@ export default async function handler(req, res) {
         const summary = await getClientNoteSummaries({
           clientName,
           includeRestricted: canViewSalariesAndDividends(sessionUser),
+          sessionUser,
         });
         return res.status(200).json({ success: true, ...summary });
       }
@@ -104,6 +105,7 @@ export default async function handler(req, res) {
           entityType: String(req.query.entityType || "").trim(),
           filter: String(req.query.filter || "all").trim(),
           includeRestricted: canViewSalariesAndDividends(sessionUser),
+          sessionUser,
         });
         return res.status(200).json({ success: true, ...result });
       }

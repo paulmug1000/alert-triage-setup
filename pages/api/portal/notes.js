@@ -99,6 +99,7 @@ export default async function handler(req, res) {
         const summary = await getClientNoteSummaries({
           clientName: verifiedClientName,
           includeRestricted,
+          sessionUser,
         });
         return res.status(200).json({ success: true, ...summary });
       }
@@ -127,6 +128,7 @@ export default async function handler(req, res) {
         noteId,
         filter,
         includeRestricted,
+        sessionUser,
       });
       return res.status(200).json({ success: true, ...result });
     }

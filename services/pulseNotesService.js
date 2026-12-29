@@ -97,6 +97,33 @@ function isStaffUser(user) {
   return Boolean(user.isAdmin || user.role === "Admin" || user.role === "ClientManager");
 }
 
+function isStaffAccount(user) {
+  if (!user) return false;
+  return Boolean(user.isAdmin || user.role === "Admin" || user.role === "ClientManager");
+}
+
+function isUnreadReplyForViewer(row, sessionUser = null) {
+  if (!row?.client_unread_reply) return false;
+  const authorEmail = String(row.author_email || "").trim().toLowerCase();
+  const resolvedByEmail = String(row.resolved_by_email || "").trim().toLowerCase();
+  // A note resolved by its own author cannot still have an unread reply pending
+  if (row.status === "resolved" && authorEmail && resolvedByEmail && authorEmail === resolvedByEmail) {
+    return false;
+  }
+  if (!sessionUser) return true;
+  const viewerEmail = String(sessionUser.email || "").trim().toLowerCase();
+  // Whoever resolved the note has already seen it
+  if (row.status === "resolved" && viewerEmail && resolvedByEmail && resolvedByEmail === viewerEmail) {
+    return false;
+  }
+  // Staff (Admin / ClientManager) only see an unread-reply badge for notes they authored;
+  // client-authored notes with client_unread_reply=true are notifications awaiting the client.
+  if (isStaffAccount(sessionUser)) {
+    return Boolean(viewerEmail && authorEmail && authorEmail === viewerEmail);
+  }
+  return true;
+}
+
 function mapReplyRow(r) {
   if (!r) return null;
   return {
@@ -112,7 +139,7 @@ function mapReplyRow(r) {
   };
 }
 
-function mapNoteRow(r, replies = []) {
+function mapNoteRow(r, replies = [], sessionUser = null) {
   if (!r) return null;
   return {
     id: r.id,
@@ -140,7 +167,7 @@ function mapNoteRow(r, replies = []) {
     resolvedByEmail: r.resolved_by_email || "",
     resolvedByName: r.resolved_by_name || "",
     resolvedAt: r.resolved_at || null,
-    clientUnreadReply: Boolean(r.client_unread_reply),
+    clientUnreadReply: isUnreadReplyForViewer(r, sessionUser),
     createdAt: r.created_at || "",
     updatedAt: r.updated_at || "",
     replies: Array.isArray(replies) ? replies : [],
@@ -154,11 +181,11 @@ function isEmbeddedRelationError(err) {
   return code === "PGRST200" || msg.includes("relationship");
 }
 
-function mapNoteRowWithEmbeddedReplies(r) {
+function mapNoteRowWithEmbeddedReplies(r, sessionUser = null) {
   if (!r) return null;
   const rawReplies = Array.isArray(r.pulse_note_replies) ? [...r.pulse_note_replies] : [];
   rawReplies.sort((a, b) => String(a?.created_at || "").localeCompare(String(b?.created_at || "")));
-  return mapNoteRow(r, rawReplies.map(mapReplyRow).filter(Boolean));
+  return mapNoteRow(r, rawReplies.map(mapReplyRow).filter(Boolean), sessionUser);
 }
 
 function createEmailTransporter() {
@@ -435,7 +462,7 @@ function buildSummaryBucket() {
   };
 }
 
-function addNoteToBucket(bucket, row) {
+function addNoteToBucket(bucket, row, viewerUnread = Boolean(row.client_unread_reply)) {
   bucket.count += 1;
   if (row.notify_manager && row.status === "open") {
     bucket.openNotifyCount += 1;
@@ -443,7 +470,7 @@ function addNoteToBucket(bucket, row) {
   if (row.notify_manager) {
     bucket.hasNotified = true;
   }
-  if (row.client_unread_reply) {
+  if (viewerUnread) {
     bucket.unreadReplyCount += 1;
   }
   if (!bucket.latestAt || String(row.created_at || "") > bucket.latestAt) {
@@ -454,7 +481,7 @@ function addNoteToBucket(bucket, row) {
   }
 }
 
-export async function getClientNoteSummaries({ clientName, includeRestricted = true }) {
+export async function getClientNoteSummaries({ clientName, includeRestricted = true, sessionUser = null }) {
   const empty = {
     byEntityKey: {},
     byParentKey: {},
@@ -476,7 +503,7 @@ export async function getClientNoteSummaries({ clientName, includeRestricted = t
     let query = sb
       .from("pulse_notes")
       .select(
-        "id, job_id, employee_id, outgoing_item_id, contractor_entry_id, entity_type, entity_key, parent_entity_key, entity_label, context_meta, visibility_scope, body, notify_manager, status, author_name, author_email, client_unread_reply, created_at"
+        "id, job_id, employee_id, outgoing_item_id, contractor_entry_id, entity_type, entity_key, parent_entity_key, entity_label, context_meta, visibility_scope, body, notify_manager, status, author_name, author_email, resolved_by_email, client_unread_reply, created_at"
       )
       .ilike("client_name", escapeIlikeExact(clientName))
       .is("deleted_at", null)
@@ -511,33 +538,34 @@ export async function getClientNoteSummaries({ clientName, includeRestricted = t
   let openNotifyCount = 0;
   let unreadReplyCount = 0;
 
-  const addFkBucket_ = (map, fkVal, row) => {
+  const addFkBucket_ = (map, fkVal, row, viewerUnread) => {
     const clean = String(fkVal || "").trim();
     if (!clean || !UUID_REGEX.test(clean)) return;
     if (!map[clean]) map[clean] = buildSummaryBucket();
-    addNoteToBucket(map[clean], row);
+    addNoteToBucket(map[clean], row, viewerUnread);
   };
 
   for (const r of rows || []) {
+    const viewerUnread = isUnreadReplyForViewer(r, sessionUser);
     totalCount += 1;
     if (r.notify_manager && r.status === "open") openNotifyCount += 1;
-    if (r.client_unread_reply) unreadReplyCount += 1;
+    if (viewerUnread) unreadReplyCount += 1;
 
-    addFkBucket_(byJobId, r.job_id, r);
-    addFkBucket_(byEmployeeId, r.employee_id, r);
-    addFkBucket_(byOutgoingItemId, r.outgoing_item_id, r);
-    addFkBucket_(byContractorEntryId, r.contractor_entry_id, r);
+    addFkBucket_(byJobId, r.job_id, r, viewerUnread);
+    addFkBucket_(byEmployeeId, r.employee_id, r, viewerUnread);
+    addFkBucket_(byOutgoingItemId, r.outgoing_item_id, r, viewerUnread);
+    addFkBucket_(byContractorEntryId, r.contractor_entry_id, r, viewerUnread);
 
     const ek = String(r.entity_key || "");
     if (ek && ek !== "__proto__" && ek !== "constructor" && ek !== "prototype") {
       if (!byEntityKey[ek]) byEntityKey[ek] = buildSummaryBucket();
-      addNoteToBucket(byEntityKey[ek], r);
+      addNoteToBucket(byEntityKey[ek], r, viewerUnread);
     }
 
     const pk = String(r.parent_entity_key || "");
     if (pk && pk !== "__proto__" && pk !== "constructor" && pk !== "prototype") {
       if (!byParentKey[pk]) byParentKey[pk] = buildSummaryBucket();
-      addNoteToBucket(byParentKey[pk], r);
+      addNoteToBucket(byParentKey[pk], r, viewerUnread);
 
       if (r.entity_type === "invoice" || r.entity_type === "job_expense") {
         if (!jobChildNotesByParent[pk]) jobChildNotesByParent[pk] = [];
@@ -550,7 +578,7 @@ export async function getClientNoteSummaries({ clientName, includeRestricted = t
           contextMeta: r.context_meta && typeof r.context_meta === "object" ? r.context_meta : {},
           status: r.status || "note",
           notifyManager: Boolean(r.notify_manager),
-          clientUnreadReply: Boolean(r.client_unread_reply),
+          clientUnreadReply: viewerUnread,
           body: String(r.body || "").slice(0, 120),
           createdAt: r.created_at || "",
         });
@@ -572,7 +600,7 @@ export async function getClientNoteSummaries({ clientName, includeRestricted = t
   };
 }
 
-async function attachRepliesToNotes(sb, noteRows) {
+async function attachRepliesToNotes(sb, noteRows, sessionUser = null) {
   if (!Array.isArray(noteRows) || noteRows.length === 0) return [];
   const ids = noteRows.map((r) => r.id).filter(Boolean);
   const replyRows = [];
@@ -589,7 +617,7 @@ async function attachRepliesToNotes(sb, noteRows) {
 
       if (replyErr) {
         console.warn("[pulseNotes] Reply fetch warning:", replyErr.message);
-        return noteRows.map((r) => mapNoteRow(r, []));
+        return noteRows.map((r) => mapNoteRow(r, [], sessionUser));
       }
       if (!Array.isArray(pageRows) || pageRows.length === 0) break;
       replyRows.push(...pageRows);
@@ -603,7 +631,7 @@ async function attachRepliesToNotes(sb, noteRows) {
     repliesByNote.get(rr.note_id).push(mapReplyRow(rr));
   }
 
-  return noteRows.map((r) => mapNoteRow(r, repliesByNote.get(r.id) || []));
+  return noteRows.map((r) => mapNoteRow(r, repliesByNote.get(r.id) || [], sessionUser));
 }
 
 export async function listClientNotes({
@@ -621,6 +649,7 @@ export async function listClientNotes({
   filter = "all",
   includeRestricted = true,
   limit = 150,
+  sessionUser = null,
 }) {
   if (!isSupabaseConfigured() || !clientName) {
     return { notes: [] };
@@ -706,9 +735,12 @@ export async function listClientNotes({
       }
     }
     merged.sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)));
-    const notes = usedFallback
-      ? await attachRepliesToNotes(sb, merged)
-      : merged.map(mapNoteRowWithEmbeddedReplies);
+    let notes = usedFallback
+      ? await attachRepliesToNotes(sb, merged, sessionUser)
+      : merged.map((row) => mapNoteRowWithEmbeddedReplies(row, sessionUser));
+    if (filter === "unread") {
+      notes = notes.filter((n) => n.clientUnreadReply);
+    }
     return { notes };
   }
 
@@ -758,9 +790,12 @@ export async function listClientNotes({
     throw error;
   }
 
-  const notes = usedFallback
-    ? await attachRepliesToNotes(sb, rows || [])
-    : (rows || []).map(mapNoteRowWithEmbeddedReplies);
+  let notes = usedFallback
+    ? await attachRepliesToNotes(sb, rows || [], sessionUser)
+    : (rows || []).map((row) => mapNoteRowWithEmbeddedReplies(row, sessionUser));
+  if (filter === "unread") {
+    notes = notes.filter((n) => n.clientUnreadReply);
+  }
   return { notes };
 }
 
@@ -1309,12 +1344,15 @@ export async function addPulseNoteReply({ sessionUser, noteId, body, scheduleBg 
   if (insErr) throw insErr;
 
   const parentPatch = {};
+  const authorEmail = String(existing.author_email || "").trim().toLowerCase();
   if (staffReply) {
     if (existing.notify_manager && existing.status === "open") {
       parentPatch.status = "replied";
     }
-    if (existing.author_email && existing.author_email.toLowerCase() !== actorEmail) {
+    if (authorEmail && authorEmail !== actorEmail) {
       parentPatch.client_unread_reply = true;
+    } else if (authorEmail && authorEmail === actorEmail && existing.client_unread_reply) {
+      parentPatch.client_unread_reply = false;
     }
   } else {
     if (existing.notify_manager) {
@@ -1334,7 +1372,7 @@ export async function addPulseNoteReply({ sessionUser, noteId, body, scheduleBg 
     if (!updErr && upd) updatedRow = upd;
   }
 
-  const mappedNote = mapNoteRow(updatedRow, []);
+  const mappedNote = mapNoteRow(updatedRow, [], sessionUser);
   const mappedReply = mapReplyRow(replyRow);
 
   const tasks = [];
@@ -1431,6 +1469,8 @@ export async function setPulseNoteStatus({ sessionUser, noteId, status, schedule
   const staffActor = isStaffUser(sessionUser);
   const actorEmail = String(sessionUser.email || "").trim().toLowerCase();
   const actorName = String(sessionUser.name || sessionUser.email || "").trim();
+  const authorEmail = String(existing.author_email || "").trim().toLowerCase();
+  const isResolvingOthersNoteAsStaff = Boolean(staffActor && authorEmail && authorEmail !== actorEmail);
 
   const patch =
     targetStatus === "resolved"
@@ -1439,15 +1479,16 @@ export async function setPulseNoteStatus({ sessionUser, noteId, status, schedule
         resolved_by_email: actorEmail,
         resolved_by_name: actorName,
         resolved_at: new Date().toISOString(),
-        ...(staffActor && existing.author_email && existing.author_email.toLowerCase() !== actorEmail
-          ? { client_unread_reply: true }
-          : {}),
+        client_unread_reply: isResolvingOthersNoteAsStaff,
       }
       : {
         status: existing.notify_manager ? "open" : "note",
         resolved_by_email: "",
         resolved_by_name: "",
         resolved_at: null,
+        ...(!staffActor || (authorEmail && authorEmail === actorEmail)
+          ? { client_unread_reply: false }
+          : {}),
       };
 
   const { data: updated, error } = await sb
@@ -1458,7 +1499,7 @@ export async function setPulseNoteStatus({ sessionUser, noteId, status, schedule
     .single();
 
   if (error) throw error;
-  const mappedNote = mapNoteRow(updated, []);
+  const mappedNote = mapNoteRow(updated, [], sessionUser);
 
   const tasks = [];
   if (
@@ -1567,17 +1608,16 @@ export async function deletePulseNote({ sessionUser, noteId, expectedClientName 
 
 export async function markNoteRepliesRead({ sessionUser, clientName, noteIds = [] }) {
   if (!isSupabaseConfigured() || !clientName || !Array.isArray(noteIds) || noteIds.length === 0) {
-    return { updated: 0 };
+    return { updated: 0, updatedIds: [] };
   }
-  // Only clear client_unread_reply for non-staff client viewers (so staff viewing in Portal don't dismiss the client's unread indicator)
-  if (isStaffUser(sessionUser)) {
-    return { updated: 0 };
+  if (sessionUser?.isReadOnly) {
+    return { updated: 0, updatedIds: [] };
   }
   const sb = getSupabaseAdmin();
-  if (!sb) return { updated: 0 };
+  if (!sb) return { updated: 0, updatedIds: [] };
 
   const cleanIds = noteIds.map((id) => String(id || "").trim()).filter(Boolean).slice(0, 100);
-  if (cleanIds.length === 0) return { updated: 0 };
+  if (cleanIds.length === 0) return { updated: 0, updatedIds: [] };
 
   let updateQuery = sb
     .from("pulse_notes")
@@ -1585,6 +1625,16 @@ export async function markNoteRepliesRead({ sessionUser, clientName, noteIds = [
     .ilike("client_name", escapeIlikeExact(clientName))
     .in("id", cleanIds)
     .eq("client_unread_reply", true);
+
+  // Staff may only clear client_unread_reply on notes they themselves authored,
+  // so viewing a client's note in Portal never dismisses the client's unread indicator.
+  if (isStaffAccount(sessionUser)) {
+    const viewerEmail = String(sessionUser?.email || "").trim().toLowerCase();
+    if (!viewerEmail) {
+      return { updated: 0, updatedIds: [] };
+    }
+    updateQuery = updateQuery.ilike("author_email", escapeIlikeExact(viewerEmail));
+  }
 
   if (!canViewSalariesAndDividends(sessionUser)) {
     updateQuery = updateQuery.eq("visibility_scope", "standard");
@@ -1596,9 +1646,10 @@ export async function markNoteRepliesRead({ sessionUser, clientName, noteIds = [
     if (!isMissingTableError(error)) {
       console.warn("[pulseNotes] markNoteRepliesRead warning:", error.message);
     }
-    return { updated: 0 };
+    return { updated: 0, updatedIds: [] };
   }
-  return { updated: Array.isArray(data) ? data.length : 0 };
+  const updatedIds = Array.isArray(data) ? data.map((r) => r.id).filter(Boolean) : [];
+  return { updated: updatedIds.length, updatedIds };
 }
 
 /**

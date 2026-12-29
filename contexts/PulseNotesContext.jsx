@@ -85,6 +85,7 @@ export function PulseNotesProvider({
   activeClientRef.current = currentClientKey;
   const handledInitialNoteRef = useRef("");
   const loadedSummaryClientRef = useRef("");
+  const summarySeqRef = useRef(0);
   const notesCacheRef = useRef(new Map());
   const notesCacheClientRef = useRef("");
 
@@ -124,17 +125,20 @@ export function PulseNotesProvider({
 
   const refreshSummary = useCallback(async () => {
     if (!clientId || !clientName) {
+      summarySeqRef.current += 1;
       setSummary(EMPTY_SUMMARY);
       setSummaryLoaded(false);
+      setLoadingSummary(false);
       return;
     }
     const reqKey = `${clientName}::${clientId}`;
+    const seq = ++summarySeqRef.current;
     setLoadingSummary(true);
     try {
       const url = `/api/portal/notes?mode=summary&clientId=${encodeURIComponent(clientId)}&clientName=${encodeURIComponent(clientName)}`;
       const res = await fetch(url);
       const data = await res.json();
-      if (activeClientRef.current !== reqKey) return;
+      if (activeClientRef.current !== reqKey || summarySeqRef.current !== seq) return;
       if (data?.success) {
         const nextTotal = Number(data.totalCount || 0);
         setSummary({
@@ -155,13 +159,14 @@ export function PulseNotesProvider({
     } catch (err) {
       console.warn("[PulseNotes] Summary fetch warning:", err?.message);
     } finally {
-      if (activeClientRef.current === reqKey) {
+      if (activeClientRef.current === reqKey && summarySeqRef.current === seq) {
         setLoadingSummary(false);
       }
     }
   }, [clientName, clientId, prefetchAllNotes]);
 
   useEffect(() => {
+    summarySeqRef.current += 1;
     setSummary(EMPTY_SUMMARY);
     setSummaryLoaded(false);
     loadedSummaryClientRef.current = "";

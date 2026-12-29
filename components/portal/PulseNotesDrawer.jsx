@@ -316,7 +316,7 @@ export default function PulseNotesDrawer({
           setCachedNotesRef.current?.(cacheKey, loaded);
         }
 
-        // Mark unread staff replies as read when client views them
+        // Mark unread replies as read when viewer opens them
         if (!isStaffApi && !isReadOnly) {
           const unreadIds = loaded.filter((n) => n.clientUnreadReply).map((n) => n.id);
           if (unreadIds.length > 0) {
@@ -330,7 +330,22 @@ export default function PulseNotesDrawer({
                 noteIds: unreadIds,
               }),
             })
-              .then(() => {
+              .then((markRes) => markRes.json())
+              .then((markData) => {
+                if (!markData?.success) return;
+                const updatedIds = Array.isArray(markData.updatedIds) ? markData.updatedIds : [];
+                const updatedCount = Number(markData.updated || 0);
+                if (updatedIds.length === 0 && updatedCount <= 0) return;
+                const clearedSet = new Set(updatedIds.length > 0 ? updatedIds : unreadIds);
+                setLoadedState((prev) => {
+                  if (prev.key !== reqKey) return prev;
+                  return {
+                    ...prev,
+                    notes: prev.notes.map((n) =>
+                      clearedSet.has(n.id) ? { ...n, clientUnreadReply: false } : n
+                    ),
+                  };
+                });
                 invalidateNotesCacheRef.current?.();
                 onNotesChangedRef.current?.();
               })
@@ -554,8 +569,10 @@ export default function PulseNotesDrawer({
       });
       showToast(action === "resolve" ? "Note marked as resolved" : "Note reopened");
       invalidateNotesCacheRef.current?.();
-      onNotesChangedRef.current?.();
-      await fetchNotes({ silent: true });
+      await Promise.all([
+        Promise.resolve(onNotesChangedRef.current?.()),
+        fetchNotes({ silent: true }),
+      ]);
     } catch (err) {
       setMutationError(err.message || "Failed to update note status");
     } finally {

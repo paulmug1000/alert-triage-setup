@@ -33,6 +33,7 @@ const {
 } = await import("../../services/systemHealthWatchdog.js");
 const { collectZeroGridHealthAndMetrics_ } = await import("../../services/dailyAlertsNotifier.js");
 const { recalculateClientPureRelational } = await import("../../services/calcEngine/pureRelationalRecalcRunner.js");
+const { reconcileClientPulseAlerts } = await import("../../services/relationalAlertsService.js");
 const { redisClient } = await import("../../services/redisClient.js");
 
 function makeMinimalAutomatorRepo({
@@ -627,5 +628,172 @@ test("Cat258.4: pureRelationalRecalcRunner falls back cleanly on TimeoutError an
   );
 
   assert.match(SYSTEM_VERSION, /^\d+\.\d{3}$/);
-  assert.ok(parseFloat(SYSTEM_VERSION) >= 3.183, `Expected SYSTEM_VERSION >= 3.183, got ${SYSTEM_VERSION}`);
+  assert.ok(parseFloat(SYSTEM_VERSION) >= 3.184, `Expected SYSTEM_VERSION >= 3.184, got ${SYSTEM_VERSION}`);
+});
+
+test("Cat258.5: pending_automation alerts stay pending when condition/fingerprint changes or legacyPendingFingerprints holds them, and wake when unchanged after automation run", async () => {
+  const sweepSrc = fs.readFileSync(path.join(ROOT, "services/triageFlagSweepRunnerService.js"), "utf8");
+  assert.match(sweepSrc, /legacyPendingFingerprints/);
+
+  const cid = makeSyntheticUuid(25840);
+  const accInvId = makeSyntheticUuid(25841);
+  const nowMs = Date.parse("2026-12-29T16:10:45.000Z");
+  const nowIso = new Date(nowMs).toISOString();
+  const threeHoursAgoIso = new Date(nowMs - 3 * 3600_000).toISOString();
+  const oneHourAgoMs = nowMs - 3600_000;
+
+  const baseSeed = (overrides = {}) => ({
+    clients: [
+      {
+        id: cid,
+        client_name: "BtB Pending Test",
+        master_sheet_id: "m-258p",
+        client_sheet_id: "c-258p",
+        status: "live",
+        alerts_exec_mode: "shadow",
+        metadata: { alerts_exec_mode: "shadow" },
+      },
+    ],
+    accounting_invoices: [
+      {
+        id: accInvId,
+        client_id: cid,
+        record_kind: "invoice",
+        invoice_number: "INV-0112",
+      },
+    ],
+    pulse_alerts: [
+      {
+        id: makeSyntheticUuid(25842),
+        client_id: cid,
+        client_name: "BtB Pending Test",
+        category: "discrepancy",
+        alert_type: "invoiceDashboardDiscr",
+        subject_key: `acc_inv:${accInvId}`,
+        condition_hash: "old-cond",
+        legacy_fingerprint_hash: "old-fp-3000",
+        status: "pending_automation",
+        alert_summary: "Invoice INV-0112 • GBP3,000.00 + VAT • Google • Draft",
+        payload: { invoiceNo: "INV-0112", detectedAt: threeHoursAgoIso },
+        history: [{ at: threeHoursAgoIso, event: "created", status: "pending_automation" }],
+        first_seen_at: threeHoursAgoIso,
+        last_seen_at: threeHoursAgoIso,
+        last_rechecked_at: threeHoursAgoIso,
+        ...overrides,
+      },
+    ],
+  });
+
+  // A) Changed fingerprint/condition (reproducing INV-0112 £3,000 -> £5,364.22) resets detectedAt and stays pending_automation
+  const { supabase: sbA } = resetOfflineHarness({ supabaseSeed: baseSeed() });
+  await reconcileClientPulseAlerts(sbA, {
+    clientId: cid,
+    clientName: "BtB Pending Test",
+    hasActiveCrm: true,
+    clientMeta: { invFreq: "1 hr", invAutoLastRunMs: oneHourAgoMs },
+    nowIso,
+    sweepItems: [
+      {
+        clientName: "BtB Pending Test",
+        alertType: "invoiceDashboardDiscr",
+        category: "discrepancy",
+        alerts: [
+          {
+            alertType: "invoiceDashboardDiscr",
+            accountingInvoiceId: accInvId,
+            invoiceNo: "INV-0112",
+            amount: 5364.22,
+            status: "Authorised",
+            _fingerprint: "new-fp-5364",
+            summary: "Invoice INV-0112 • GBP5,364.22 • Google Ireland Ltd • Draft",
+          },
+        ],
+      },
+    ],
+  });
+  const rowA = sbA.__getRows("pulse_alerts")[0];
+  assert.equal(rowA.status, "pending_automation");
+  assert.equal(rowA.legacy_fingerprint_hash, "new-fp-5364");
+  assert.equal(rowA.payload.detectedAt, nowIso);
+  assert.equal(
+    (rowA.history || []).some((h) => h.event === "pending_automation_woken"),
+    false
+  );
+
+  // B) Unchanged condition/fingerprint with invAutoLastRunMs > old detectedAt DOES wake to active
+  const { supabase: sbB } = resetOfflineHarness({ supabaseSeed: baseSeed({ legacy_fingerprint_hash: "same-fp" }) });
+  const unchangedAlert = {
+    alertType: "invoiceDashboardDiscr",
+    accountingInvoiceId: accInvId,
+    invoiceNo: "INV-0112",
+    amount: 3000,
+    status: "Draft",
+    _fingerprint: "same-fp",
+    summary: "Invoice INV-0112 • GBP3,000.00 + VAT • Google • Draft",
+  };
+  await reconcileClientPulseAlerts(sbB, {
+    clientId: cid,
+    clientName: "BtB Pending Test",
+    hasActiveCrm: true,
+    clientMeta: { invFreq: "1 hr", invAutoLastRunMs: oneHourAgoMs },
+    nowIso,
+    sweepItems: [
+      {
+        clientName: "BtB Pending Test",
+        alertType: "invoiceDashboardDiscr",
+        category: "discrepancy",
+        alerts: [unchangedAlert],
+      },
+    ],
+  });
+  // First pass aligned condition_hash with the seeded row (old-cond -> derived); seed matching condition_hash and test clean wake
+  const exactCondHash = sbB.__getRows("pulse_alerts")[0].condition_hash;
+  const { supabase: sbB2 } = resetOfflineHarness({
+    supabaseSeed: baseSeed({ legacy_fingerprint_hash: "same-fp", condition_hash: exactCondHash }),
+  });
+  await reconcileClientPulseAlerts(sbB2, {
+    clientId: cid,
+    clientName: "BtB Pending Test",
+    hasActiveCrm: true,
+    clientMeta: { invFreq: "1 hr", invAutoLastRunMs: oneHourAgoMs },
+    nowIso,
+    sweepItems: [
+      {
+        clientName: "BtB Pending Test",
+        alertType: "invoiceDashboardDiscr",
+        category: "discrepancy",
+        alerts: [unchangedAlert],
+      },
+    ],
+  });
+  const rowB2 = sbB2.__getRows("pulse_alerts")[0];
+  assert.equal(rowB2.status, "active");
+  assert.ok((rowB2.history || []).some((h) => h.event === "pending_automation_woken"));
+
+  // C) Unchanged condition/fingerprint present in legacyPendingFingerprints stays pending_automation for shadow parity
+  const { supabase: sbC } = resetOfflineHarness({
+    supabaseSeed: baseSeed({ legacy_fingerprint_hash: "same-fp", condition_hash: exactCondHash }),
+  });
+  await reconcileClientPulseAlerts(sbC, {
+    clientId: cid,
+    clientName: "BtB Pending Test",
+    hasActiveCrm: true,
+    clientMeta: { invFreq: "1 hr", invAutoLastRunMs: oneHourAgoMs },
+    legacyPendingFingerprints: new Set(["same-fp"]),
+    nowIso,
+    sweepItems: [
+      {
+        clientName: "BtB Pending Test",
+        alertType: "invoiceDashboardDiscr",
+        category: "discrepancy",
+        alerts: [unchangedAlert],
+      },
+    ],
+  });
+  const rowC = sbC.__getRows("pulse_alerts")[0];
+  assert.equal(rowC.status, "pending_automation");
+  assert.equal(
+    (rowC.history || []).some((h) => h.event === "pending_automation_woken"),
+    false
+  );
 });

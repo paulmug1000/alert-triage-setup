@@ -1597,6 +1597,7 @@ export async function reconcileClientPulseAlerts(
     hasActiveCrm = true,
     clientMeta = null,
     legacyCachedFingerprints = null,
+    legacyPendingFingerprints = null,
     failedProactiveTypes = new Set(),
     includeUncappedAdditions = true,
     preloadedBundle = null,
@@ -1974,13 +1975,17 @@ export async function reconcileClientPulseAlerts(
           null,
           nowMs
         );
-        if (
-          initialStatus === "pending_automation" &&
-          legacyCachedFingerprints instanceof Set &&
-          derived.legacyFingerprintHash &&
-          legacyCachedFingerprints.has(String(derived.legacyFingerprintHash).trim())
-        ) {
+        const derivedFpKey = derived.legacyFingerprintHash ? String(derived.legacyFingerprintHash).trim() : "";
+        const isLegacyCachedInitial = Boolean(
+          derivedFpKey && legacyCachedFingerprints instanceof Set && legacyCachedFingerprints.has(derivedFpKey)
+        );
+        const isLegacyPendingInitial = Boolean(
+          derivedFpKey && legacyPendingFingerprints instanceof Set && legacyPendingFingerprints.has(derivedFpKey)
+        );
+        if (initialStatus === "pending_automation" && isLegacyCachedInitial) {
           initialStatus = "active";
+        } else if (initialStatus === "active" && isLegacyPendingInitial && !isLegacyCachedInitial) {
+          initialStatus = "pending_automation";
         }
         const newRow = buildRowFromDerived_(derived, {
           status: initialStatus,
@@ -2030,7 +2035,7 @@ export async function reconcileClientPulseAlerts(
 
       // Case 2: Auto-resolved regular alert returning (never revive alerts with an ignore reason)
       if (existing.status === "auto_resolved" && !existing.ignore_reason) {
-        const revivedStatus = evaluatePulseAlertAutomationStatus_(
+        let revivedStatus = evaluatePulseAlertAutomationStatus_(
           derived.alertType,
           derived.category,
           clientMeta,
@@ -2038,6 +2043,18 @@ export async function reconcileClientPulseAlerts(
           null,
           nowMs
         );
+        const revivedFpKey = derived.legacyFingerprintHash ? String(derived.legacyFingerprintHash).trim() : "";
+        const isLegacyCachedRevived = Boolean(
+          revivedFpKey && legacyCachedFingerprints instanceof Set && legacyCachedFingerprints.has(revivedFpKey)
+        );
+        const isLegacyPendingRevived = Boolean(
+          revivedFpKey && legacyPendingFingerprints instanceof Set && legacyPendingFingerprints.has(revivedFpKey)
+        );
+        if (revivedStatus === "pending_automation" && isLegacyCachedRevived) {
+          revivedStatus = "active";
+        } else if (revivedStatus === "active" && isLegacyPendingRevived && !isLegacyCachedRevived) {
+          revivedStatus = "pending_automation";
+        }
         migrateSubjectKeyIfSafe_(existing, derived.subjectKey);
         existing.status = revivedStatus;
         existing.auto_resolved_reason = "";
@@ -2210,6 +2227,7 @@ export async function reconcileClientPulseAlerts(
       // Case 4: Active / snoozed / pending_automation — check snooze & pending_automation expiry
       let wokeSnooze = false;
       let wokePendingAuto = false;
+      let resetPendingDetectedAt = false;
       if (existing.status === "snoozed") {
         const snoozeMs = existing.snoozed_until ? Date.parse(existing.snoozed_until) : NaN;
         if (!existing.snoozed_until || (Number.isFinite(snoozeMs) && snoozeMs <= nowMs)) {
@@ -2226,10 +2244,38 @@ export async function reconcileClientPulseAlerts(
           wokeSnooze = true;
         }
       } else if (existing.status === "pending_automation") {
-        const firstSeenMs = existing.first_seen_at ? Date.parse(existing.first_seen_at) : null;
-        const detectedAtMs = existing.payload?.detectedAt
-          ? Date.parse(existing.payload.detectedAt)
-          : (firstSeenMs || nowMs);
+        const conditionOrLegacyFpChanged = Boolean(
+          (derived.conditionHash && existing.condition_hash && existing.condition_hash !== derived.conditionHash) ||
+          (derived.legacyFingerprintHash &&
+            existing.legacy_fingerprint_hash &&
+            existing.legacy_fingerprint_hash !== derived.legacyFingerprintHash)
+        );
+        const hasLegacyPending =
+          legacyPendingFingerprints instanceof Set &&
+          Boolean(
+            derived.legacyFingerprintHash &&
+              legacyPendingFingerprints.has(String(derived.legacyFingerprintHash).trim())
+          );
+        const hasLegacyCached =
+          legacyCachedFingerprints instanceof Set &&
+          Boolean(
+            (derived.legacyFingerprintHash &&
+              legacyCachedFingerprints.has(String(derived.legacyFingerprintHash).trim())) ||
+            (!conditionOrLegacyFpChanged &&
+              existing.legacy_fingerprint_hash &&
+              legacyCachedFingerprints.has(String(existing.legacy_fingerprint_hash).trim()))
+          );
+        if (conditionOrLegacyFpChanged) {
+          resetPendingDetectedAt = true;
+        }
+        const firstSeenMs = conditionOrLegacyFpChanged
+          ? null
+          : (existing.first_seen_at ? Date.parse(existing.first_seen_at) : null);
+        const detectedAtMs = conditionOrLegacyFpChanged
+          ? nowMs
+          : existing.payload?.detectedAt
+            ? Date.parse(existing.payload.detectedAt)
+            : (firstSeenMs || nowMs);
         const evalStatus = evaluatePulseAlertAutomationStatus_(
           derived.alertType,
           derived.category,
@@ -2238,15 +2284,7 @@ export async function reconcileClientPulseAlerts(
           Number.isFinite(firstSeenMs) ? firstSeenMs : null,
           nowMs
         );
-        const hasLegacyCached =
-          legacyCachedFingerprints instanceof Set &&
-          Boolean(
-            (derived.legacyFingerprintHash &&
-              legacyCachedFingerprints.has(String(derived.legacyFingerprintHash).trim())) ||
-            (existing.legacy_fingerprint_hash &&
-              legacyCachedFingerprints.has(String(existing.legacy_fingerprint_hash).trim()))
-          );
-        if (evalStatus === "active" || hasLegacyCached) {
+        if (hasLegacyCached || (!hasLegacyPending && evalStatus === "active")) {
           existing.status = "active";
           wokePendingAuto = true;
         }
@@ -2257,6 +2295,7 @@ export async function reconcileClientPulseAlerts(
         migratedKeyActive ||
         wokeSnooze ||
         wokePendingAuto ||
+        resetPendingDetectedAt ||
         existing.condition_hash !== derived.conditionHash ||
         existing.alert_summary !== summary ||
         existing.legacy_fingerprint_hash !== derived.legacyFingerprintHash ||
@@ -2277,7 +2316,7 @@ export async function reconcileClientPulseAlerts(
         existing.payload = {
           ...(existing.payload || {}),
           ...snapshotClean,
-          detectedAt: existing.payload?.detectedAt || existing.first_seen_at || nowIso,
+          detectedAt: resetPendingDetectedAt ? nowIso : (existing.payload?.detectedAt || existing.first_seen_at || nowIso),
         };
         applyCachedOptionsToPulseRow_(existing, preservedOpts, Boolean(schema.cachedOptionsReady));
         existing.last_rechecked_at = nowIso;

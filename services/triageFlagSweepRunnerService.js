@@ -2120,14 +2120,19 @@ export async function handleRunFlagSweep(req, res, sheets) {
               try {
                 const targetClName = sbCtxCl.clientName || cl.clientName;
                 const legacyCachedFingerprints = new Set();
+                const legacyPendingFingerprints = new Set();
                 for (const mRow of memoryRows || []) {
                   if (
                     mRow &&
-                    mRow.status === "cached" &&
                     (mRow.clientName === targetClName || mRow.clientName === cl.clientName) &&
                     mRow.fingerprintHash
                   ) {
-                    legacyCachedFingerprints.add(String(mRow.fingerprintHash).trim());
+                    const fpClean = String(mRow.fingerprintHash).trim();
+                    if (mRow.status === "cached") {
+                      legacyCachedFingerprints.add(fpClean);
+                    } else if (mRow.status === "pending_automation") {
+                      legacyPendingFingerprints.add(fpClean);
+                    }
                   }
                 }
                 await reconcileClientPulseAlerts(sbAlerts, {
@@ -2137,6 +2142,7 @@ export async function handleRunFlagSweep(req, res, sheets) {
                   hasActiveCrm: Boolean(cl._hasActiveCrm),
                   clientMeta: clientMetaMap.get(cl.clientName) || null,
                   legacyCachedFingerprints,
+                  legacyPendingFingerprints,
                   includeUncappedAdditions: clItems.some((it) => it?.alertType === "salary_forecast_in_actual_month"),
                   preloadedBundle: cl._relProactiveBundle || null,
                 });

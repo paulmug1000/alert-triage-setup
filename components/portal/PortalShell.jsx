@@ -10,6 +10,7 @@ import { useModalScrollLock } from "../../hooks/useModalScrollLock";
 import { useModalEscape, MODAL_ESCAPE_PRIORITY } from "../../hooks/useModalEscape";
 const GoogleSheetLinkModal = dynamic(() => import("../integrations/GoogleSheetLinkModal"), { ssr: false });
 const ExcelLinkModal = dynamic(() => import("../integrations/ExcelLinkModal"), { ssr: false });
+const AccountSecurityModal = dynamic(() => import("../AccountSecurityModal"), { ssr: false });
 import { usePulseNotes } from "../../contexts/PulseNotesContext";
 import { usePortalHelp } from "../../contexts/PortalHelpContext";
 import { PORTAL_NAV_SECTION_VIEWS, getPortalNavSectionForView } from "../../utils/portalUrlState";
@@ -66,6 +67,7 @@ export default function PortalShell({
   const [googleSheetAutoOpenPicker, setGoogleSheetAutoOpenPicker] = useState(false);
   const [googleSheetConnectedAccount, setGoogleSheetConnectedAccount] = useState("");
   const [excelModalOpen, setExcelModalOpen] = useState(false);
+  const [accountSecurityOpen, setAccountSecurityOpen] = useState(false);
   const [isNativeApp, setIsNativeApp] = useState(false);
   const handledOauthRef = useRef("");
 
@@ -1392,6 +1394,28 @@ export default function PortalShell({
                     Help centre
                   </a>
 
+                  {!user?.isReadOnly && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setOpenDropdown(null);
+                        setAccountSecurityOpen(true);
+                      }}
+                      style={{
+                        ...dropdownItemStyle(false),
+                        width: "100%",
+                        textAlign: "left",
+                        borderBottom: "1px solid #e2e8f0",
+                        color: "#334155",
+                        fontWeight: 600,
+                      }}
+                      onMouseEnter={(e) => { e.currentTarget.style.background = "#f8fafc"; }}
+                      onMouseLeave={(e) => { e.currentTarget.style.background = "transparent"; }}
+                    >
+                      Password &amp; 2FA
+                    </button>
+                  )}
+
                   <MobileProfileControls user={user} />
 
                   <div
@@ -1930,6 +1954,13 @@ export default function PortalShell({
           }
         }
       `}</style>
+      {accountSecurityOpen && (
+        <AccountSecurityModal
+          isOpen={accountSecurityOpen}
+          onClose={() => setAccountSecurityOpen(false)}
+          user={user}
+        />
+      )}
     </div>
   );
 }

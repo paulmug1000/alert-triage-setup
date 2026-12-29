@@ -90,6 +90,7 @@ export default function UserManagementCard({
   const [formDailyEmail, setFormDailyEmail] = useState("Yes");
   const [clientSearch, setClientSearch] = useState("");
   const [confirmDeleteEmail, setConfirmDeleteEmail] = useState("");
+  const [confirmResetMfaEmail, setConfirmResetMfaEmail] = useState("");
 
   const loadUsers = useCallback(async ({ bypassCache = false, silent = false, useCombinedDirectory = false } = {}) => {
     if (silent) {
@@ -301,6 +302,67 @@ export default function UserManagementCard({
       setNotice(
         `${nextStatus === "Suspended" ? "Suspended" : "Reactivated"} ${u.email}.`
       );
+      if (typeof onUsersUpdated === "function") {
+        onUsersUpdated(nextUsers);
+      }
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleSendPasswordLink = async (email) => {
+    setSaving(true);
+    setError("");
+    setNotice("");
+    try {
+      const res = await fetch("/api/pma/control-plane", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "send_user_password_link",
+          email,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        throw new Error(data.error || "Failed to send password setup link");
+      }
+      setNotice(data.message || `Password setup link sent to ${email}.`);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleResetUserMfa = async (email) => {
+    setSaving(true);
+    setError("");
+    setNotice("");
+    try {
+      const res = await fetch("/api/pma/control-plane", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "reset_user_mfa",
+          email,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        throw new Error(data.error || "Failed to reset authenticator 2FA");
+      }
+      const nextUsers = data.users || [];
+      setUsers(nextUsers);
+      setCachedUsersDirectory(currentUserEmail, {
+        users: nextUsers,
+        clientNames,
+        clientStatusMap,
+      });
+      setConfirmResetMfaEmail("");
+      setNotice(`Reset authenticator 2FA for ${email}.`);
       if (typeof onUsersUpdated === "function") {
         onUsersUpdated(nextUsers);
       }
@@ -961,6 +1023,22 @@ export default function UserManagementCard({
                     <td style={{ padding: "10px 12px" }}>
                       <div style={{ fontWeight: 600, color: "#0f172a" }}>{u.name || u.email}</div>
                       <div style={{ color: "#64748b", fontSize: 11 }}>{u.email}</div>
+                      {u.hasPassword && (
+                        <span
+                          style={{
+                            display: "inline-block",
+                            marginTop: 3,
+                            padding: "1px 6px",
+                            borderRadius: 999,
+                            fontSize: 10,
+                            fontWeight: 600,
+                            background: u.totpEnabled ? "#dcfce7" : "#fef3c7",
+                            color: u.totpEnabled ? "#166534" : "#92400e",
+                          }}
+                        >
+                          {u.totpEnabled ? "Password + 2FA" : "Password (2FA pending)"}
+                        </span>
+                      )}
                     </td>
                     <td style={{ padding: "10px 12px" }}>
                       <span
@@ -1061,6 +1139,81 @@ export default function UserManagementCard({
                         >
                           Edit
                         </button>
+                        {u.status !== "Suspended" && (
+                          <button
+                            type="button"
+                            onClick={() => handleSendPasswordLink(u.email)}
+                            disabled={saving}
+                            style={{
+                              padding: "4px 8px",
+                              fontSize: 11,
+                              fontWeight: 600,
+                              borderRadius: 6,
+                              border: "1px solid #cbd5e1",
+                              background: "white",
+                              color: "#0047AB",
+                              cursor: saving ? "not-allowed" : "pointer",
+                            }}
+                          >
+                            Send password link
+                          </button>
+                        )}
+                        {u.totpEnabled && (
+                          confirmResetMfaEmail === u.email ? (
+                            <span style={{ display: "inline-flex", gap: 4, alignItems: "center" }}>
+                              <button
+                                type="button"
+                                onClick={() => handleResetUserMfa(u.email)}
+                                disabled={saving}
+                                style={{
+                                  padding: "4px 8px",
+                                  fontSize: 11,
+                                  fontWeight: 600,
+                                  borderRadius: 6,
+                                  border: "none",
+                                  background: "#d97706",
+                                  color: "white",
+                                  cursor: "pointer",
+                                }}
+                              >
+                                Confirm
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmResetMfaEmail("")}
+                                style={{
+                                  padding: "4px 6px",
+                                  fontSize: 11,
+                                  borderRadius: 6,
+                                  border: "1px solid #cbd5e1",
+                                  background: "white",
+                                  color: "#64748b",
+                                  cursor: "pointer",
+                                }}
+                              >
+                                Cancel
+                              </button>
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setConfirmResetMfaEmail(u.email)}
+                              disabled={saving}
+                              style={{
+                                padding: "4px 8px",
+                                fontSize: 11,
+                                fontWeight: 600,
+                                borderRadius: 6,
+                                border: "1px solid #fde68a",
+                                background: "#fffbeb",
+                                color: "#92400e",
+                                cursor: saving ? "not-allowed" : "pointer",
+                              }}
+                            >
+                              Reset 2FA
+                            </button>
+                          )
+                        )}
                         {!isSelf && (
                           <button
                             type="button"

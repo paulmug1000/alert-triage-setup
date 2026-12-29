@@ -10,8 +10,10 @@ const useIsomorphicLayoutEffect = typeof window !== "undefined" ? useLayoutEffec
 import { useAppGlobals } from "../hooks/useAppGlobals";
 import { useModalScrollLock } from "../hooks/useModalScrollLock";
 import { usePmaHelp } from "../contexts/PmaHelpContext";
+import dynamic from "next/dynamic";
 import MobileProfileControls from "./mobile/MobileProfileControls";
 import { notifyNativeStatusBarMode } from "../utils/capacitorBridge";
+const AccountSecurityModal = dynamic(() => import("./AccountSecurityModal"), { ssr: false });
 
 // Global styles injected once - handles :hover/:active which React inline styles can't do
 const GLOBAL_STYLES = `
@@ -461,6 +463,7 @@ export default function NavShell({
     if (!pulseDropdownOpen) setClientSearch("");
   }, [pulseDropdownOpen]);
   const [signingOut, setSigningOut] = useState(false);
+  const [accountSecurityOpen, setAccountSecurityOpen] = useState(false);
 
   const isSingleClientUser = Boolean(
     propIsSingleClientUser ?? (
@@ -1335,6 +1338,36 @@ export default function NavShell({
                     <span aria-hidden="true">→</span>
                   </button>
 
+                  {!user?.isReadOnly && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setProfileDropdownOpen(false);
+                        setAccountSecurityOpen(true);
+                      }}
+                      style={{
+                        width: "100%",
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        padding: "0.6rem 1rem",
+                        fontSize: "var(--pma-text-base, 13px)",
+                        fontWeight: 600,
+                        color: "#334155",
+                        background: "transparent",
+                        border: "none",
+                        borderBottom: "1px solid #e2e8f0",
+                        cursor: "pointer",
+                        textAlign: "left",
+                        transition: "background 0.15s",
+                      }}
+                      onMouseEnter={(e) => { e.currentTarget.style.background = "#f8fafc"; }}
+                      onMouseLeave={(e) => { e.currentTarget.style.background = "transparent"; }}
+                    >
+                      <span>Password &amp; 2FA</span>
+                    </button>
+                  )}
+
                   <MobileProfileControls user={user} />
 
                   <div
@@ -1962,6 +1995,13 @@ export default function NavShell({
         </div>
       )}
       <div className="pma-main-content-wrapper" style={{ width: "100%", maxWidth: "100%", boxSizing: "border-box" }}>{children}</div>
+      {accountSecurityOpen && (
+        <AccountSecurityModal
+          isOpen={accountSecurityOpen}
+          onClose={() => setAccountSecurityOpen(false)}
+          user={user}
+        />
+      )}
     </div>
   );
 }

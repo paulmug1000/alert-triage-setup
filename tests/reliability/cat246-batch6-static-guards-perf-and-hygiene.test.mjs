@@ -372,9 +372,13 @@ test("Cat246.6: P3 hygiene cleanups (set-tenant, cacheService, useAuth, send-cod
   assert.match(useAuthSrc, /if \(data && data\.authenticated === false\)/);
 
   const sendCodeSrc = readRel("pages/api/auth/send-code.js");
-  assert.match(sendCodeSrc, /\? 500/);
-  assert.match(sendCodeSrc, /\? 429/);
-  assert.match(sendCodeSrc, /: 400/);
+  assert.match(sendCodeSrc, /status\(410\)/);
+  assert.match(sendCodeSrc, /retired:\s*true/);
+
+  const passwordSrc = readRel("pages/api/auth/password.js");
+  assert.match(passwordSrc, /status\(500\)/);
+  assert.match(passwordSrc, /status\(429\)/);
+  assert.match(passwordSrc, /status\(400\)/);
 
   const offlineSrc = readRel("scripts/verify-stage-offline.mjs");
   assert.match(offlineSrc, /process\.argv\.includes\("--with-build"\)/);

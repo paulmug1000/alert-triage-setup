@@ -188,10 +188,11 @@ export default function PortalPage({
   initialClients = null,
   initialSelectedClient = null,
   initialPayload = null,
-  initialPerformanceData = null
+  initialPerformanceData = null,
+  initialResetToken = ""
 }) {
   const router = useRouter();
-  const auth = useAuth(initialUser);
+  const auth = useAuth(initialUser, initialResetToken);
   const { isAuthenticated, authChecking, user, logout } = auth;
   const appGlobals = useOptionalAppGlobals();
   const getCachedClientData = appGlobals?.getCachedClientData;
@@ -3506,30 +3507,16 @@ export default function PortalPage({
     }
   }, [payload, isPassThroughMode, activeView]);
 
-  // Not authenticated: Show the pixel-accurate Pulse login screen immediately.
-  // Never render PortalShell or MonthViewSkeleton unless the user is authenticated.
-  if (!isAuthenticated || !user) {
+  // Not authenticated or actively completing a password setup/reset link:
+  // Never render PortalShell or MonthViewSkeleton until complete.
+  if (!isAuthenticated || !user || auth.isHandlingResetToken) {
     return (
       <>
         <Head>
-          <title>Sign in to Pulse</title>
+          <title>{auth.isHandlingResetToken ? "Set your Pulse password" : "Sign in to Pulse"}</title>
           <link rel="preload" as="image" href="/pulselogo-transparent.png" />
         </Head>
-        <AuthGateView
-          authStep={auth.authStep}
-          emailInput={auth.emailInput}
-          setEmailInput={auth.setEmailInput}
-          codeInput={auth.codeInput}
-          setCodeInput={auth.setCodeInput}
-          authError={auth.authError}
-          setAuthError={auth.setAuthError}
-          authLoading={auth.authLoading}
-          statusMessage={auth.statusMessage}
-          cooldown={auth.cooldown}
-          sendVerificationCode={auth.sendVerificationCode}
-          verifyCode={auth.verifyCode}
-          resetToEmailStep={auth.resetToEmailStep}
-        />
+        <AuthGateView auth={auth} />
       </>
     );
   }
@@ -4589,6 +4576,11 @@ export async function getServerSideProps(context) {
     } catch (_) { }
   }
 
+  const rawResetToken = Array.isArray(context.query?.reset_token)
+    ? context.query.reset_token[0]
+    : context.query?.reset_token;
+  const initialResetToken = typeof rawResetToken === "string" ? rawResetToken.trim() : "";
+
   return {
     props: {
       initialUser: sessionUser || null,
@@ -4600,6 +4592,7 @@ export async function getServerSideProps(context) {
       initialPerformanceData: sessionUser
         ? maskResponseSheetIdsForUser(ssrPortalData.initialPerformanceData, sessionUser)
         : ssrPortalData.initialPerformanceData,
+      initialResetToken,
     },
   };
 }

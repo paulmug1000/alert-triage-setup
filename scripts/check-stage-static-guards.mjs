@@ -137,6 +137,9 @@ const SERVER_ONLY_IMPORTS = [
   "mobileSchemaStatus",
   "mobileAuthService",
   "mobilePushService",
+  "passwordAuthSchemaStatus",
+  "passwordAuthService",
+  "totpUtils",
   "contractorRelatedExpensesService",
   "proactiveOutgoingsAndPartPaidChecks",
   "proactiveAdvisoryAndActionChecks",
@@ -1661,6 +1664,7 @@ export function validateClientGasMirrorParity(appRoot, { fileCache = null } = {}
 }
 
 const PUBLIC_API_ROUTE_ALLOWLIST = new Set([
+  "auth/password.js",
   "auth/send-code.js",
   "auth/verify-code.js",
   "auth/logout.js",
@@ -1922,6 +1926,22 @@ export function validateApiRouteSecurityGuards(appRoot, { fileCache = null, dirC
           file: fileLabel,
           line: 1,
           message: "auth/sso-verify.js must remain retired with HTTP 410.",
+        });
+      }
+      if ((relPath === "auth/send-code.js" || relPath === "auth/verify-code.js") && !/410/.test(src)) {
+        violations.push({
+          rule: "API_ROUTE_MISSING_AUTH",
+          file: fileLabel,
+          line: 1,
+          message: `${fileLabel} must remain retired with HTTP 410.`,
+        });
+      }
+      if (relPath === "auth/password.js" && (!/assertTrustedOrigin/.test(src) || !/checkRateLimit/.test(src))) {
+        violations.push({
+          rule: "API_ROUTE_MISSING_AUTH",
+          file: fileLabel,
+          line: 1,
+          message: "auth/password.js must enforce assertTrustedOrigin and checkRateLimit.",
         });
       }
       if (

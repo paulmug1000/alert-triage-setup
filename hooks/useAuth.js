@@ -1,7 +1,33 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import { cleanupMobileSessionOnLogout } from "../utils/capacitorBridge";
 
-export function useAuth(initialUser = null) {
+function extractInitialResetToken(propToken = "") {
+  if (typeof propToken === "string" && propToken.trim()) {
+    return propToken.trim();
+  }
+  if (typeof window !== "undefined") {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const val = params.get("reset_token");
+      if (val && val.trim()) return val.trim();
+    } catch { }
+  }
+  return "";
+}
+
+function stripResetTokenFromUrl() {
+  if (typeof window === "undefined") return;
+  try {
+    const url = new URL(window.location.href);
+    if (!url.searchParams.has("reset_token")) return;
+    url.searchParams.delete("reset_token");
+    const nextSearch = url.searchParams.toString();
+    const nextUrl = `${url.pathname}${nextSearch ? `?${nextSearch}` : ""}${url.hash || ""}`;
+    window.history.replaceState(null, "", nextUrl);
+  } catch { }
+}
+
+export function useAuth(initialUser = null, initialResetToken = "") {
   const hasUrlAuthError =
     typeof window !== "undefined" &&
     new URLSearchParams(window.location.search).has("auth_error");
@@ -21,31 +47,70 @@ export function useAuth(initialUser = null) {
   const [authChecking, setAuthChecking] = useState(!hydratedUser && !hasUrlAuthError);
   const [user, setUser] = useState(hydratedUser);
 
-  // OTP flow state
-  const [authStep, setAuthStep] = useState("email"); // "email" | "code"
+  // Auth flow state: "login" | "request_reset" | "complete_reset" | "mfa_setup" | "recovery_codes" | "mfa_challenge"
+  const [authStep, setAuthStep] = useState(() =>
+    extractInitialResetToken(initialResetToken) ? "complete_reset" : "login"
+  );
   const [emailInput, setEmailInput] = useState("");
-  const [codeInput, setCodeInput] = useState("");
+  const [passwordInput, setPasswordInput] = useState("");
+  const [mfaCodeInput, setMfaCodeInput] = useState("");
   const [authError, setAuthError] = useState("");
   const [authLoading, setAuthLoading] = useState(false);
   const [statusMessage, setStatusMessage] = useState("");
   const [cooldown, setCooldown] = useState(0);
 
-  const cooldownTimerRef = useRef(null);
+  // Multi-step password & 2FA state
+  const [resetToken, setResetToken] = useState(() => extractInitialResetToken(initialResetToken));
+  const [resetMeta, setResetMeta] = useState(null); // { loading, valid, maskedEmail, totpEnabled, error }
+  const [challengeToken, setChallengeToken] = useState("");
+  const [setupToken, setSetupToken] = useState("");
+  const [mfaSetupData, setMfaSetupData] = useState(null); // { qrSvg, manualKey, email }
+  const [recoveryCodes, setRecoveryCodes] = useState([]);
+  const [pendingSessionUser, setPendingSessionUser] = useState(null);
 
-  // Manage cooldown countdown
+  const cooldownTimerRef = useRef(null);
+  const inspectedTokenRef = useRef("");
+
+  const isHandlingResetToken = Boolean(
+    resetToken ||
+    authStep === "complete_reset" ||
+    authStep === "mfa_setup" ||
+    authStep === "recovery_codes"
+  );
+
+  // Manage resend cooldown countdown
   useEffect(() => {
     if (cooldown > 0) {
       cooldownTimerRef.current = setTimeout(() => {
-        setCooldown(prev => Math.max(0, prev - 1));
+        setCooldown((prev) => Math.max(0, prev - 1));
       }, 1000);
     }
     return () => clearTimeout(cooldownTimerRef.current);
   }, [cooldown]);
 
+  const finalizeAuthenticatedUser = useCallback((nextUser) => {
+    if (!nextUser || typeof nextUser !== "object") return;
+    if (typeof window !== "undefined") window.__PULSE_SESSION_USER__ = nextUser;
+    try {
+      localStorage.removeItem("pma_token");
+      localStorage.setItem("pma_user", JSON.stringify(nextUser));
+    } catch { }
+    setUser(nextUser);
+    setIsAuthenticated(true);
+    setAuthChecking(false);
+    setAuthError("");
+    setPasswordInput("");
+    setMfaCodeInput("");
+    setChallengeToken("");
+    setSetupToken("");
+    setResetToken("");
+    setPendingSessionUser(null);
+    setAuthStep("login");
+  }, []);
+
   // Check active session on initial mount
   const checkSession = useCallback(async () => {
     try {
-      // 1. Try session endpoint
       const res = await fetch("/api/auth/session");
       if (res.ok) {
         const data = await res.json().catch(() => null);
@@ -59,16 +124,15 @@ export function useAuth(initialUser = null) {
         if (data && data.authenticated === false) {
           try {
             localStorage.removeItem("pulse_access_token");
-          } catch {}
+          } catch { }
           return;
         }
       }
 
-      // 2. Fallback check with /api/triage
       const triageRes = await fetch("/api/triage", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "get_session" })
+        body: JSON.stringify({ action: "get_session" }),
       });
       if (triageRes.ok) {
         const triageData = await triageRes.json();
@@ -81,10 +145,9 @@ export function useAuth(initialUser = null) {
         }
       }
 
-      // If no valid session found, clear legacy tokens
       try {
         localStorage.removeItem("pulse_access_token");
-      } catch {}
+      } catch { }
     } catch (e) {
       console.warn("Session check error:", e);
     } finally {
@@ -104,19 +167,11 @@ export function useAuth(initialUser = null) {
     const onMobileAuthComplete = (event) => {
       const nextUser = event?.detail?.user;
       if (!nextUser || typeof nextUser !== "object") return;
-      window.__PULSE_SESSION_USER__ = nextUser;
-      try {
-        localStorage.removeItem("pma_token");
-        localStorage.setItem("pma_user", JSON.stringify(nextUser));
-      } catch {}
-      setUser(nextUser);
-      setIsAuthenticated(true);
-      setAuthChecking(false);
-      setAuthError("");
+      finalizeAuthenticatedUser(nextUser);
     };
     window.addEventListener("pulse:mobile-auth-complete", onMobileAuthComplete);
     return () => window.removeEventListener("pulse:mobile-auth-complete", onMobileAuthComplete);
-  }, []);
+  }, [finalizeAuthenticatedUser]);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -126,115 +181,370 @@ export function useAuth(initialUser = null) {
           detail: { authenticated: isAuthenticated, checking: authChecking, user },
         })
       );
-    } catch {}
+    } catch { }
   }, [isAuthenticated, authChecking, user]);
 
-  /**
-   * Send 6-digit OTP to user email
-   */
-  const sendVerificationCode = async (emailOverride) => {
-    const targetEmail = (emailOverride || emailInput || "").trim().toLowerCase();
-    if (!targetEmail) {
-      setAuthError("Please enter your email address");
+  const inspectResetToken = useCallback(async (rawToken) => {
+    const clean = String(rawToken || "").trim();
+    if (!clean) {
+      setResetMeta({ loading: false, valid: false, error: "Invalid password setup link." });
       return false;
     }
+    setResetMeta({ loading: true, valid: false, error: "" });
+    setAuthError("");
+    try {
+      const res = await fetch("/api/auth/password", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "inspect_reset_token",
+          token: clean,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.success) {
+        setResetMeta({
+          loading: false,
+          valid: true,
+          maskedEmail: data.maskedEmail || "",
+          totpEnabled: Boolean(data.totpEnabled),
+          purpose: data.purpose || "setup_or_reset",
+          error: "",
+        });
+        return true;
+      }
+      setResetMeta({
+        loading: false,
+        valid: false,
+        error: data.message || data.error || "This password setup link is invalid or has expired.",
+      });
+      return false;
+    } catch {
+      setResetMeta({
+        loading: false,
+        valid: false,
+        error: "Network error checking your setup link. Please try again.",
+      });
+      return false;
+    }
+  }, []);
 
+  // Automatically strip reset_token from URL bar and inspect it on mount
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const candidate = resetToken || extractInitialResetToken(initialResetToken);
+    if (!candidate) return;
+    stripResetTokenFromUrl();
+    if (inspectedTokenRef.current === candidate) return;
+    inspectedTokenRef.current = candidate;
+    if (!resetToken) setResetToken(candidate);
+    setAuthStep("complete_reset");
+    inspectResetToken(candidate);
+  }, [initialResetToken, resetToken, inspectResetToken]);
+
+  const startMfaSetup = useCallback(async (tokenOverride = "") => {
+    const activeToken = tokenOverride || setupToken;
+    if (!activeToken) {
+      setAuthError("Setup session expired. Please sign in again.");
+      return false;
+    }
+    setAuthLoading(true);
+    setAuthError("");
+    try {
+      const res = await fetch("/api/auth/password", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "start_mfa_setup",
+          setupToken: activeToken,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.success) {
+        setMfaSetupData({
+          qrSvg: data.qrSvg || "",
+          manualKey: data.manualKey || "",
+          email: data.email || "",
+        });
+        return true;
+      }
+      setAuthError(data.message || data.error || "Could not start authenticator setup.");
+      if (data.expired) {
+        setSetupToken("");
+        setAuthStep("login");
+      }
+      return false;
+    } catch {
+      setAuthError("Network error starting 2FA setup. Please try again.");
+      return false;
+    } finally {
+      setAuthLoading(false);
+    }
+  }, [setupToken]);
+
+  const loginWithPassword = useCallback(async (emailOverride, passwordOverride) => {
+    const targetEmail = String(emailOverride !== undefined ? emailOverride : emailInput).trim().toLowerCase();
+    const targetPassword = String(passwordOverride !== undefined ? passwordOverride : passwordInput);
+    if (!targetEmail || !targetPassword) {
+      setAuthError("Please enter your email address and password.");
+      return false;
+    }
     setAuthLoading(true);
     setAuthError("");
     setStatusMessage("");
-
     try {
-      const res = await fetch("/api/auth/send-code", {
+      const res = await fetch("/api/auth/password", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email: targetEmail })
+        body: JSON.stringify({
+          action: "login",
+          email: targetEmail,
+          password: targetPassword,
+        }),
       });
-      const data = await res.json();
-
-      if (data.success) {
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.success) {
         setEmailInput(targetEmail);
-        setAuthStep("code");
-        setCodeInput("");
-        setCooldown(60);
-        setStatusMessage(data.message || `Verification code sent to ${targetEmail}`);
-        if (data.devCode) {
-          console.log(`🔑 DEV OTP CODE: ${data.devCode}`);
+        setPasswordInput("");
+        if (data.step === "authenticated" && data.user) {
+          finalizeAuthenticatedUser(data.user);
+          return true;
         }
-        return true;
-      } else {
-        setAuthError(data.message || data.error || "Failed to send verification code");
-        if (data.adminOtpBlocked) {
-          setAuthStep("email");
-          setCodeInput("");
+        if (data.step === "mfa_setup" && data.setupToken) {
+          setSetupToken(data.setupToken);
+          setMfaCodeInput("");
+          setAuthStep("mfa_setup");
+          await startMfaSetup(data.setupToken);
+          return true;
         }
-        return false;
+        if (data.step === "mfa_challenge" && data.challengeToken) {
+          setChallengeToken(data.challengeToken);
+          setMfaCodeInput("");
+          setAuthStep("mfa_challenge");
+          setStatusMessage("");
+          return true;
+        }
       }
-    } catch (err) {
-      console.error("sendVerificationCode error:", err);
+      setAuthError(data.message || data.error || "Invalid email or password.");
+      return false;
+    } catch {
       setAuthError("Network error. Please try again.");
       return false;
     } finally {
       setAuthLoading(false);
     }
-  };
+  }, [emailInput, passwordInput, finalizeAuthenticatedUser, startMfaSetup]);
 
-  /**
-   * Verify the entered 6-digit OTP code
-   */
-  const verifyCode = async (codeOverride) => {
-    const code = (codeOverride || codeInput || "").trim();
-    if (!code) {
-      setAuthError("Please enter the 6-digit verification code");
+  const verifyMfaCode = useCallback(async (/** @type {{ code?: string, useRecoveryCode?: boolean, rememberDevice?: boolean }} */ { code = undefined, useRecoveryCode = false, rememberDevice = false } = {}) => {
+    const cleanCode = String(code !== undefined ? code : mfaCodeInput).trim();
+    if (!cleanCode) {
+      setAuthError(useRecoveryCode ? "Please enter a recovery code." : "Please enter your 6-digit code.");
       return false;
     }
-
+    if (!challengeToken) {
+      setAuthError("Your sign-in session expired. Please sign in again.");
+      setAuthStep("login");
+      return false;
+    }
     setAuthLoading(true);
     setAuthError("");
-
     try {
-      const res = await fetch("/api/auth/verify-code", {
+      const res = await fetch("/api/auth/password", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email: emailInput.trim().toLowerCase(), code })
+        body: JSON.stringify({
+          action: "verify_mfa",
+          challengeToken,
+          code: cleanCode,
+          useRecoveryCode: Boolean(useRecoveryCode),
+          rememberDevice: Boolean(rememberDevice),
+        }),
       });
-      const data = await res.json();
-
-      if (data.success && data.user) {
-        if (typeof window !== "undefined") window.__PULSE_SESSION_USER__ = data.user;
-        try {
-          localStorage.removeItem("pma_token");
-          localStorage.setItem("pma_user", JSON.stringify(data.user));
-        } catch {}
-        setUser(data.user);
-        setIsAuthenticated(true);
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.success && data.user) {
+        finalizeAuthenticatedUser(data.user);
         return true;
-      } else {
-        setAuthError(data.message || data.error || "Invalid verification code");
-        if (data.adminOtpBlocked) {
-          setAuthStep("email");
-        }
-        setCodeInput("");
-        return false;
       }
-    } catch (err) {
-      console.error("verifyCode error:", err);
+      setAuthError(data.message || data.error || "Invalid verification code.");
+      if (data.expired) {
+        setChallengeToken("");
+        setAuthStep("login");
+      }
+      return false;
+    } catch {
       setAuthError("Network error verifying code. Please try again.");
       return false;
     } finally {
       setAuthLoading(false);
     }
-  };
+  }, [challengeToken, mfaCodeInput, finalizeAuthenticatedUser]);
 
-  /**
-   * Log out and clear session
-   */
+  const requestPasswordResetLink = useCallback(async (emailOverride) => {
+    const targetEmail = String(emailOverride !== undefined ? emailOverride : emailInput).trim().toLowerCase();
+    if (!targetEmail || !targetEmail.includes("@")) {
+      setAuthError("Please enter a valid email address.");
+      return false;
+    }
+    setAuthLoading(true);
+    setAuthError("");
+    setStatusMessage("");
+    try {
+      const res = await fetch("/api/auth/password", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "request_reset",
+          email: targetEmail,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.success) {
+        setEmailInput(targetEmail);
+        setCooldown(60);
+        setStatusMessage(
+          data.message ||
+            "If this email address is registered, a password setup link has been sent. Please check your inbox."
+        );
+        if (data.devResetUrl) {
+          console.log(`DEV PASSWORD SETUP URL: ${data.devResetUrl}`);
+        }
+        return true;
+      }
+      setAuthError(data.message || data.error || "Could not send password setup link.");
+      return false;
+    } catch {
+      setAuthError("Network error. Please try again.");
+      return false;
+    } finally {
+      setAuthLoading(false);
+    }
+  }, [emailInput]);
+
+  const submitNewPasswordFromReset = useCallback(async (newPassword) => {
+    if (!resetToken) {
+      setAuthError("Invalid password setup link. Please request a new one.");
+      return false;
+    }
+    setAuthLoading(true);
+    setAuthError("");
+    setStatusMessage("");
+    try {
+      const res = await fetch("/api/auth/password", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "complete_reset",
+          token: resetToken,
+          newPassword,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.success) {
+        setEmailInput(data.email || emailInput);
+        setResetToken("");
+        if (data.step === "mfa_challenge" && data.challengeToken) {
+          setChallengeToken(data.challengeToken);
+          setMfaCodeInput("");
+          setAuthStep("mfa_challenge");
+          setStatusMessage(data.message || "Password updated. Enter your authenticator code to sign in.");
+          return true;
+        }
+        if (data.step === "mfa_setup" && data.setupToken) {
+          setSetupToken(data.setupToken);
+          setMfaCodeInput("");
+          setAuthStep("mfa_setup");
+          await startMfaSetup(data.setupToken);
+          return true;
+        }
+      }
+      setAuthError(data.message || data.error || "Could not save your new password.");
+      return false;
+    } catch {
+      setAuthError("Network error saving password. Please try again.");
+      return false;
+    } finally {
+      setAuthLoading(false);
+    }
+  }, [resetToken, emailInput, startMfaSetup]);
+
+  const confirmMfaSetup = useCallback(async (codeOverride) => {
+    const cleanCode = String(codeOverride !== undefined ? codeOverride : mfaCodeInput).trim();
+    if (!/^\d{6}$/.test(cleanCode.replace(/\s+/g, ""))) {
+      setAuthError("Please enter the 6-digit code from your authenticator app.");
+      return false;
+    }
+    if (!setupToken) {
+      setAuthError("Setup session expired. Please sign in again.");
+      setAuthStep("login");
+      return false;
+    }
+    setAuthLoading(true);
+    setAuthError("");
+    try {
+      const res = await fetch("/api/auth/password", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "confirm_mfa_setup",
+          setupToken,
+          code: cleanCode,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.success) {
+        setRecoveryCodes(Array.isArray(data.recoveryCodes) ? data.recoveryCodes : []);
+        setPendingSessionUser(data.user || null);
+        setSetupToken("");
+        setMfaCodeInput("");
+        setAuthStep("recovery_codes");
+        setStatusMessage("");
+        return true;
+      }
+      setAuthError(data.message || data.error || "Invalid verification code.");
+      if (data.expired) {
+        setSetupToken("");
+        setAuthStep("login");
+      }
+      return false;
+    } catch {
+      setAuthError("Network error verifying authenticator code. Please try again.");
+      return false;
+    } finally {
+      setAuthLoading(false);
+    }
+  }, [setupToken, mfaCodeInput]);
+
+  const completeRecoveryCodesStep = useCallback(() => {
+    if (pendingSessionUser) {
+      finalizeAuthenticatedUser(pendingSessionUser);
+    } else {
+      setRecoveryCodes([]);
+      setAuthStep("login");
+    }
+  }, [pendingSessionUser, finalizeAuthenticatedUser]);
+
+  const backToLogin = useCallback(() => {
+    setAuthStep("login");
+    setPasswordInput("");
+    setMfaCodeInput("");
+    setAuthError("");
+    setStatusMessage("");
+    setResetToken("");
+    setResetMeta(null);
+    setChallengeToken("");
+    setSetupToken("");
+    setMfaSetupData(null);
+    setRecoveryCodes([]);
+    setPendingSessionUser(null);
+  }, []);
+
   const logout = async () => {
     try {
       await cleanupMobileSessionOnLogout();
-    } catch {}
+    } catch { }
     try {
       await fetch("/api/auth/logout", { method: "POST" });
-    } catch {}
+    } catch { }
     try {
       if (typeof window !== "undefined") window.__PULSE_SESSION_USER__ = null;
       localStorage.removeItem("pma_token");
@@ -251,21 +561,11 @@ export function useAuth(initialUser = null) {
           localStorage.removeItem(k);
         }
       }
-    } catch {}
+    } catch { }
     setIsAuthenticated(false);
     setUser(null);
-    setAuthStep("email");
+    backToLogin();
     setEmailInput("");
-    setCodeInput("");
-    setAuthError("");
-    setStatusMessage("");
-  };
-
-  const resetToEmailStep = () => {
-    setAuthStep("email");
-    setCodeInput("");
-    setAuthError("");
-    setStatusMessage("");
   };
 
   return {
@@ -273,19 +573,34 @@ export function useAuth(initialUser = null) {
     authChecking,
     user,
     authStep,
+    setAuthStep,
     emailInput,
     setEmailInput,
-    codeInput,
-    setCodeInput,
+    passwordInput,
+    setPasswordInput,
+    mfaCodeInput,
+    setMfaCodeInput,
     authError,
     setAuthError,
     authLoading,
     statusMessage,
+    setStatusMessage,
     cooldown,
-    sendVerificationCode,
-    verifyCode,
+    resetToken,
+    resetMeta,
+    mfaSetupData,
+    recoveryCodes,
+    isHandlingResetToken,
+    loginWithPassword,
+    verifyMfaCode,
+    requestPasswordResetLink,
+    inspectResetToken,
+    submitNewPasswordFromReset,
+    startMfaSetup,
+    confirmMfaSetup,
+    completeRecoveryCodesStep,
+    backToLogin,
     logout,
-    resetToEmailStep,
-    checkSession
+    checkSession,
   };
 }

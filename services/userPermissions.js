@@ -1302,6 +1302,17 @@ export async function deleteUserByEmail(sheets, { email, actorEmail }) {
       .catch(() => { });
   }
 
+  try {
+    const [{ deleteUserPasswordCredentials }, { revokeAllUserMobileDeviceSessions }] = await Promise.all([
+      import("./passwordAuthService.js"),
+      import("./mobileAuthService.js"),
+    ]);
+    await Promise.all([
+      deleteUserPasswordCredentials(normalizedEmail).catch(() => { }),
+      revokeAllUserMobileDeviceSessions(normalizedEmail).catch(() => { }),
+    ]);
+  } catch { }
+
   await invalidateUsersCache();
   const updatedList = await getAllUsers(sheets, acId, true);
   return { success: true, users: updatedList };

@@ -34,6 +34,7 @@ function resolveReexportSource(absPath) {
 }
 
 const PUBLIC_AUTH_ROUTES = new Set([
+  "auth/password.js",
   "auth/send-code.js",
   "auth/verify-code.js",
   "auth/logout.js",
@@ -59,6 +60,16 @@ test("Cat0: every Next.js API route enforces authentication, CSRF origin, portal
       }
       if (relPath === "auth/sso-verify.js") {
         assert.match(src, /410/, "sso-verify must remain retired (410)");
+      }
+      if (relPath === "auth/send-code.js" || relPath === "auth/verify-code.js") {
+        assert.match(src, /410/, `${relPath} must remain retired (410)`);
+        assert.match(src, /assertTrustedOrigin/, `${relPath} must enforce assertTrustedOrigin`);
+        assert.match(src, /checkRateLimit/, `${relPath} must enforce checkRateLimit`);
+      }
+      if (relPath === "auth/password.js") {
+        assert.match(src, /req\.method\s*!==\s*["']POST["']/, "auth/password.js must be POST-only");
+        assert.match(src, /assertTrustedOrigin/, "auth/password.js must enforce assertTrustedOrigin");
+        assert.match(src, /checkRateLimit/, "auth/password.js must enforce checkRateLimit");
       }
       if (relPath === "auth/mobile-bridge.js") {
         assert.match(src, /consumeMobileBrowserBridgeTicket/, "mobile-bridge must consume a single-use ticket");
@@ -110,11 +121,20 @@ test("Cat0: every Next.js API route enforces authentication, CSRF origin, portal
 });
 
 test("Cat0: sensitive auth & triage routes apply checkRateLimit and bounded fallback rate limiter fails closed", () => {
-  const sendCodeSrc = fs.readFileSync(path.join(API_ROOT, "auth/send-code.js"), "utf8");
-  const verifyCodeSrc = fs.readFileSync(path.join(API_ROOT, "auth/verify-code.js"), "utf8");
+  const passwordRouteSrc = fs.readFileSync(path.join(API_ROOT, "auth/password.js"), "utf8");
+  const accountSecSrc = fs.readFileSync(path.join(API_ROOT, "auth/account-security.js"), "utf8");
+  const pwdSvcSrc = fs.readFileSync(path.join(ROOT, "services/passwordAuthService.js"), "utf8");
   const authSvcSrc = fs.readFileSync(path.join(ROOT, "services/authService.js"), "utf8");
-  assert.ok(sendCodeSrc.includes("sendOtp"), "auth/send-code.js must delegate to sendOtp");
-  assert.ok(verifyCodeSrc.includes("verifyOtp"), "auth/verify-code.js must delegate to verifyOtp");
+  assert.ok(passwordRouteSrc.includes("checkRateLimit"), "auth/password.js must enforce checkRateLimit");
+  assert.ok(accountSecSrc.includes("checkRateLimit"), "auth/account-security.js must enforce checkRateLimit");
+  assert.ok(accountSecSrc.includes("resolveLiveSessionUser"), "auth/account-security.js must verify live session");
+  assert.ok(
+    pwdSvcSrc.includes('checkRateLimit("pwd_login_ip"') &&
+      pwdSvcSrc.includes('checkRateLimit("pwd_mfa_ip"') &&
+      pwdSvcSrc.includes('checkRateLimit("pwd_reset_ip"') &&
+      pwdSvcSrc.includes("INCR_WITH_TTL_LUA"),
+    "passwordAuthService.js must enforce per-IP rate limiting and atomic per-account lockout"
+  );
   assert.ok(
     authSvcSrc.includes('checkRateLimit("otp_ip"') &&
       authSvcSrc.includes("RATE_LIMIT_LUA") &&

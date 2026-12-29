@@ -84,6 +84,7 @@ export default function TriageSystem({
   initialIntegrations = null,
   initialExecutionControls = null,
   initialQuery = null,
+  initialResetToken = "",
 }) {
   return (
     <TriageSystemWithGlobals
@@ -94,6 +95,7 @@ export default function TriageSystem({
       initialIntegrations={initialIntegrations}
       initialExecutionControls={initialExecutionControls}
       initialQuery={initialQuery}
+      initialResetToken={initialResetToken}
     />
   );
 }
@@ -106,6 +108,7 @@ function TriageSystemWithGlobals({
   initialIntegrations = null,
   initialExecutionControls = null,
   initialQuery = null,
+  initialResetToken = "",
 }) {
   const appGlobals = useAppGlobals();
   return (
@@ -119,6 +122,7 @@ function TriageSystemWithGlobals({
         initialIntegrations={initialIntegrations}
         initialExecutionControls={initialExecutionControls}
         initialQuery={initialQuery}
+        initialResetToken={initialResetToken}
       />
     </TaskProvider>
   );
@@ -133,6 +137,7 @@ function TriageSystemContent({
   initialIntegrations = null,
   initialExecutionControls = null,
   initialQuery = null,
+  initialResetToken = "",
 }) {
   const {
     assignedAppIds, setAssignedAppIds,
@@ -149,7 +154,7 @@ function TriageSystemContent({
   const router = useRouter();
   const pmaQuickSumScopeRef = useRef(null);
 
-  const auth = useAuth(initialUser);
+  const auth = useAuth(initialUser, initialResetToken);
   const {
     isAuthenticated, authChecking, user, logout
   } = auth;
@@ -1930,27 +1935,14 @@ function TriageSystemContent({
 
   // --- AUTHENTICATION GATE ---
   // Never render NavShell or any PMA skeleton unless the user is already authenticated
-  if (!isAuthenticated || !user) {
+  // (or when actively completing a password setup/reset link).
+  if (!isAuthenticated || !user || auth.isHandlingResetToken) {
     return (
       <>
         <Head>
-          <title key="title">{pageTitle}</title>
+          <title key="title">{auth.isHandlingResetToken ? "Set your Pulse password" : pageTitle}</title>
         </Head>
-        <AuthGateView
-          authStep={auth.authStep}
-          emailInput={auth.emailInput}
-          setEmailInput={auth.setEmailInput}
-          codeInput={auth.codeInput}
-          setCodeInput={auth.setCodeInput}
-          authError={auth.authError}
-          setAuthError={auth.setAuthError}
-          authLoading={auth.authLoading}
-          statusMessage={auth.statusMessage}
-          cooldown={auth.cooldown}
-          sendVerificationCode={auth.sendVerificationCode}
-          verifyCode={auth.verifyCode}
-          resetToEmailStep={auth.resetToEmailStep}
-        />
+        <AuthGateView auth={auth} />
       </>
     );
   }

@@ -224,14 +224,17 @@ export async function issueMobileBrowserBridgeTicket({
   if (!isValidMobileIntegrationTarget(targetPath)) {
     throw new Error("Target path is not an allowed integration route.");
   }
+  const rawProvider = String(authProvider || "").trim();
   const cleanProvider =
-    String(authProvider || "").trim() === "Microsoft"
+    rawProvider === "Microsoft"
       ? "Microsoft"
-      : String(authProvider || "").trim() === "Google"
+      : rawProvider === "Google"
         ? "Google"
-        : "EmailOTP";
+        : rawProvider === "Password"
+          ? "Password"
+          : "EmailOTP";
   if (cleanProvider === "EmailOTP") {
-    throw new Error("External tool connections require Google or Microsoft sign-in.");
+    throw new Error("External tool connections require Google, Microsoft, or password sign-in.");
   }
   const ticket = crypto.randomBytes(32).toString("hex");
   const key = `${BRIDGE_TICKET_PREFIX}${sha256Hex(ticket)}`;
@@ -260,7 +263,12 @@ export async function consumeMobileBrowserBridgeTicket({ ticket }) {
   return {
     valid: true,
     email: normalizeEmail(stored.email),
-    authProvider: stored.authProvider === "Microsoft" ? "Microsoft" : "Google",
+    authProvider:
+      stored.authProvider === "Microsoft"
+        ? "Microsoft"
+        : stored.authProvider === "Password"
+          ? "Password"
+          : "Google",
     targetPath: stored.targetPath,
   };
 }
@@ -396,7 +404,7 @@ export async function enrollMobileDeviceSession({
 
   const rawProvider = String(authProvider || "EmailOTP").trim();
   const safeProvider =
-    rawProvider === "Google" || rawProvider === "Microsoft"
+    rawProvider === "Google" || rawProvider === "Microsoft" || rawProvider === "Password"
       ? rawProvider
       : "EmailOTP";
 
@@ -468,7 +476,9 @@ export async function refreshMobileDeviceSession({
   } catch { }
 
   const storedProvider =
-    record.auth_provider === "Google" || record.auth_provider === "Microsoft"
+    record.auth_provider === "Google" ||
+    record.auth_provider === "Microsoft" ||
+    record.auth_provider === "Password"
       ? record.auth_provider
       : "EmailOTP";
 
@@ -523,6 +533,60 @@ export async function revokeMobileDeviceSession({ deviceToken, expectedEmail = "
 
   await markDeviceHashRevoked(tokenHash, found.storage);
   return { revoked: true };
+}
+
+/**
+ * Revokes all active mobile device refresh tokens for a user (e.g. on password
+ * change/reset, 2FA reset, or account deletion).
+ */
+export async function revokeAllUserMobileDeviceSessions(email) {
+  const normEmail = normalizeEmail(email);
+  if (!normEmail) return { revoked: 0 };
+  const nowIso = new Date().toISOString();
+  let revokedCount = 0;
+
+  const sb = getSupabaseAdmin();
+  if (sb) {
+    try {
+      const schema = await checkMobileSchemaStatus(sb);
+      if (schema.deviceSessionsReady) {
+        const { data, error } = await sb
+          .from("mobile_device_sessions")
+          .update({ revoked_at: nowIso })
+          .eq("user_email", normEmail)
+          .is("revoked_at", null)
+          .select("id");
+        if (!error && Array.isArray(data)) {
+          revokedCount += data.length;
+        }
+      }
+    } catch { }
+  }
+
+  try {
+    await ensureRedisConnected(400).catch(() => false);
+    if (redisClient?.isOpen && typeof redisClient.sMembers === "function") {
+      const idxKey = `${DEVICE_EMAIL_INDEX_PREFIX}${normEmail}`;
+      const hashes = await redisClient.sMembers(idxKey).catch(() => []);
+      if (Array.isArray(hashes) && hashes.length > 0) {
+        await Promise.all(
+          hashes.map((h) => redisClient.del(`${DEVICE_SESSION_REDIS_PREFIX}${h}`).catch(() => { }))
+        );
+        revokedCount += hashes.length;
+      }
+      await redisClient.del(idxKey).catch(() => { });
+    }
+  } catch { }
+
+  const memHashes = _memEmailTokenHashes.get(normEmail);
+  if (memHashes) {
+    for (const h of memHashes) {
+      if (_memDeviceSessions.delete(h)) revokedCount += 1;
+    }
+    _memEmailTokenHashes.delete(normEmail);
+  }
+
+  return { revoked: revokedCount };
 }
 
 /**

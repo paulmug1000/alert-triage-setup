@@ -687,8 +687,9 @@ test("S1.7 Live computeJobVectors overrides stale extra_fields._calcs and popula
 
 test("S1.8 Complete Supabase database inspector covers all non-secret active tables with schema-verified columns & scope filtering", async () => {
   const { tables } = parseSupabaseMigrationsSchema();
+  const SECRET_TABLES = new Set(["cron_secrets", "user_credentials", "password_reset_tokens"]);
   const activeNonSecretTables = [...tables.keys()]
-    .filter((t) => !RETIRED_TABLES.has(t) && t !== "cron_secrets")
+    .filter((t) => !RETIRED_TABLES.has(t) && !SECRET_TABLES.has(t))
     .sort();
 
   const inspectorKeys = Object.keys(INSPECTABLE_RELATIONAL_TABLES).sort();
@@ -697,11 +698,13 @@ test("S1.8 Complete Supabase database inspector covers all non-secret active tab
     activeNonSecretTables,
     "INSPECTABLE_RELATIONAL_TABLES must cover every non-secret active Supabase table"
   );
-  assert.equal(
-    Object.prototype.hasOwnProperty.call(INSPECTABLE_RELATIONAL_TABLES, "cron_secrets"),
-    false,
-    "cron_secrets must never be exposed in the inspector"
-  );
+  for (const secretTable of SECRET_TABLES) {
+    assert.equal(
+      Object.prototype.hasOwnProperty.call(INSPECTABLE_RELATIONAL_TABLES, secretTable),
+      false,
+      `${secretTable} must never be exposed in the inspector`
+    );
+  }
 
   // Verify sensitive / wide JSONB columns are excluded and every listed column exists in migrations
   assert.equal(INSPECTABLE_RELATIONAL_TABLES.tenant_integrations.cols.includes("encrypted_payload"), false);

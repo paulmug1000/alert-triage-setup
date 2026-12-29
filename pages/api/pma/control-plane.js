@@ -10,6 +10,11 @@ import {
 import { patchSystemConfigJsonb } from "../../../services/systemConfigAtomicService.js";
 import { redisClient } from "../../../services/redisClient.js";
 import { getAllUsers, createOrUpdateUser, deleteUserByEmail, getCanonicalAcSheetId, clearClientMappingCaches, invalidateUsersCache } from "../../../services/userPermissions.js";
+import {
+  getUsersCredentialSummaryMap,
+  requestPasswordSetupOrReset,
+  adminResetUserMfa,
+} from "../../../services/passwordAuthService.js";
 import { clearSsrClientsMemoryCache } from "../../../services/ssrSession.js";
 import {
   memoryCache,
@@ -545,12 +550,18 @@ export default async function handler(req, res) {
         loadClientsRegistryCached_(sb, { bypassCache }),
         getAllUsers(null, automationCommanderSheetId, bypassCache),
       ]);
+      const credMap = await getUsersCredentialSummaryMap(users.map((u) => u.email));
+      const enrichedUsers = users.map((u) => ({
+        ...u,
+        hasPassword: Boolean(credMap[u.email]?.hasPassword),
+        totpEnabled: Boolean(credMap[u.email]?.totpEnabled),
+      }));
       const { clientNames, clientStatusMap } = buildClientStatusListsFromRegistry_(registry.clients);
       return res.status(200).json({
         success: true,
         clients: registry.clients,
         templates: registry.templates,
-        users,
+        users: enrichedUsers,
         clientNames,
         clientStatusMap,
       });
@@ -623,10 +634,16 @@ export default async function handler(req, res) {
         getAllUsers(null, automationCommanderSheetId, bypassCache),
         sb ? loadClientsRegistryCached_(sb, { bypassCache }) : Promise.resolve({ clients: [], templates: null }),
       ]);
+      const credMap = await getUsersCredentialSummaryMap(users.map((u) => u.email));
+      const enrichedUsers = users.map((u) => ({
+        ...u,
+        hasPassword: Boolean(credMap[u.email]?.hasPassword),
+        totpEnabled: Boolean(credMap[u.email]?.totpEnabled),
+      }));
       const { clientNames, clientStatusMap } = buildClientStatusListsFromRegistry_(registry.clients);
       return res.status(200).json({
         success: true,
-        users,
+        users: enrichedUsers,
         clientNames,
         clientStatusMap,
       });
@@ -656,6 +673,56 @@ export default async function handler(req, res) {
         },
         userEmail: sessionUser.email || "Admin",
       });
+      return res.status(200).json(result);
+    }
+
+    if (action === "send_user_password_link") {
+      const { email } = req.body || {};
+      if (!email) {
+        return res.status(400).json({ success: false, error: "User email is required." });
+      }
+      const linkRes = await requestPasswordSetupOrReset({
+        email,
+        clientIp: getTrustedClientIp(req),
+        purpose: "admin_invite",
+        actorEmail: sessionUser.email || "Admin",
+      });
+      if (!linkRes.success) {
+        return res.status(linkRes.status || 400).json({
+          success: false,
+          error: linkRes.message || "Failed to send password setup link.",
+        });
+      }
+      const sheets = await loadSheetsClient_().catch(() => null);
+      await logPmaActivityLazy_(sheets, {
+        automationCommanderSheetId,
+        category: "SECURITY",
+        action: "USER_PASSWORD_LINK_SENT",
+        summary: `Sent password setup link to ${email}`,
+        details: { email },
+        userEmail: sessionUser.email || "Admin",
+      }).catch(() => { });
+      return res.status(200).json({ success: true, message: linkRes.message });
+    }
+
+    if (action === "reset_user_mfa") {
+      const { email } = req.body || {};
+      if (!email) {
+        return res.status(400).json({ success: false, error: "User email is required." });
+      }
+      const result = await adminResetUserMfa({
+        targetEmail: email,
+        actorEmail: sessionUser.email || "Admin",
+      });
+      const sheets = await loadSheetsClient_().catch(() => null);
+      await logPmaActivityLazy_(sheets, {
+        automationCommanderSheetId,
+        category: "SECURITY",
+        action: "USER_MFA_RESET",
+        summary: `Reset authenticator 2FA for ${email}`,
+        details: { email },
+        userEmail: sessionUser.email || "Admin",
+      }).catch(() => { });
       return res.status(200).json(result);
     }
 

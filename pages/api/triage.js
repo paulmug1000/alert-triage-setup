@@ -153,7 +153,7 @@ import {
 import { getSupabaseAdmin, isSupabaseControlPlaneActive } from "../../services/supabaseClient";
 import { getGlobalExecutionControls } from "../../services/globalExecutionControlsService";
 import { syncExpenseBreakdownToClientSheetNative } from "../../services/masterSyncEngine";
-import { resolveLiveSessionUser, safeCompareSecret, sendOtp, verifyOtp, clearSessionCookie, revokeRequestSessionJti, getTrustedClientIp, checkRateLimit } from "../../services/authService";
+import { resolveLiveSessionUser, safeCompareSecret, clearSessionCookie, revokeRequestSessionJti, getTrustedClientIp, checkRateLimit } from "../../services/authService";
 import {
   isUserAuthorizedForClient,
   updateUserDailyAlertsEmail,
@@ -1139,17 +1139,12 @@ export default async function handler(req, res) {
       }
     }
 
-    if (action === "send_otp") {
-      const { email } = req.body || {};
-      const clientIp = getTrustedClientIp(req);
-      const result = await sendOtp(email, automationCommanderSheetId, clientIp);
-      return res.status(200).json(result);
-
-    } else if (action === "verify_otp") {
-      const { email, code } = req.body || {};
-      const clientIp = getTrustedClientIp(req);
-      const result = await verifyOtp(email, code, automationCommanderSheetId, res, clientIp);
-      return res.status(result.success ? 200 : 401).json(result);
+    if (action === "send_otp" || action === "verify_otp") {
+      return res.status(410).json({
+        success: false,
+        retired: true,
+        error: "One-time email code sign-in has been retired. Please sign in with Microsoft, Google, or your email and password.",
+      });
 
     } else if (action === "get_session") {
       return res.status(200).json({ authenticated: !!sessionUser, user: sessionUser });

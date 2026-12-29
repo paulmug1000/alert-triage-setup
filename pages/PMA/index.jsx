@@ -9,6 +9,7 @@ export default function PMAPage({
   initialIntegrations = null,
   initialExecutionControls = null,
   initialQuery = null,
+  initialResetToken = "",
 }) {
   return (
     <>
@@ -30,6 +31,7 @@ export default function PMAPage({
         initialIntegrations={initialIntegrations}
         initialExecutionControls={initialExecutionControls}
         initialQuery={initialQuery}
+        initialResetToken={initialResetToken}
       />
     </>
   );
@@ -66,11 +68,18 @@ export async function getServerSideProps(context) {
       },
     };
   }
+  const rawResetToken = Array.isArray(context.query?.reset_token)
+    ? context.query.reset_token[0]
+    : context.query?.reset_token;
+  const initialResetToken = typeof rawResetToken === "string" ? rawResetToken.trim() : "";
   const sessionUser = await getSsrLiveSessionUser(context.req, context.res);
   if (sessionUser && !canSsrUserAccessPma(sessionUser)) {
+    const dest = initialResetToken
+      ? `/pulse?reset_token=${encodeURIComponent(initialResetToken)}`
+      : "/pulse";
     return {
       redirect: {
-        destination: "/pulse",
+        destination: dest,
         permanent: false,
       },
     };
@@ -87,6 +96,7 @@ export async function getServerSideProps(context) {
       initialIntegrations: initialIntegrations || null,
       initialExecutionControls: initialExecutionControls || null,
       initialQuery: pickInitialPmaQuery(context.query),
+      initialResetToken,
     },
   };
 }

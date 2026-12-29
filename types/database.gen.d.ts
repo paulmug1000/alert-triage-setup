@@ -378,6 +378,17 @@ export interface MobilePushDevicesRow {
   user_email: string;
 }
 
+export interface PasswordResetTokensRow {
+  created_at: string;
+  expires_at: string;
+  id: string;
+  purpose: string;
+  requested_ip: string;
+  token_hash: string;
+  used_at: string | null;
+  user_email: string;
+}
+
 export interface PmaTasksRow {
   alert_id: string | null;
   alert_summary: string;
@@ -2000,6 +2011,20 @@ export interface TimeEntriesRawRow {
   visibility: string;
 }
 
+export interface UserCredentialsRow {
+  created_at: string;
+  last_totp_step: number;
+  password_hash: string;
+  password_updated_at: string | null;
+  recovery_code_hashes: any;
+  totp_enabled: boolean;
+  totp_pending_secret_encrypted: string;
+  totp_secret_encrypted: string;
+  totp_verified_at: string | null;
+  updated_at: string;
+  user_email: string;
+}
+
 export interface UsersRow {
   assigned_clients: any;
   created_at: string;
@@ -2032,6 +2057,7 @@ export interface DatabaseTables {
   "eom_cycles_and_tasks": EomCyclesAndTasksRow;
   "mobile_device_sessions": MobileDeviceSessionsRow;
   "mobile_push_devices": MobilePushDevicesRow;
+  "password_reset_tokens": PasswordResetTokensRow;
   "pma_tasks": PmaTasksRow;
   "pulse_alerts": PulseAlertsRow;
   "pulse_automation_logs": PulseAutomationLogsRow;
@@ -2099,6 +2125,7 @@ export interface DatabaseTables {
   "tenant_integrations": TenantIntegrationsRow;
   "tenant_key_info": TenantKeyInfoRow;
   "time_entries_raw": TimeEntriesRawRow;
+  "user_credentials": UserCredentialsRow;
   "users": UsersRow;
 }
 

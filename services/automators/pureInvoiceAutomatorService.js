@@ -2886,25 +2886,53 @@ function processPartPaidInvoicesOnRepo_(repo, { keyInfoGrid = [], nowDate = new 
             existingTr.length > 0;
           if (!hasLegacyPartPaid) continue;
 
-          const totalAmt =
+          const existingTrSum = round2_(existingTr.reduce((s, t) => s + (Number(t?.amount_net) || 0), 0));
+          const rawTotalAmt =
             sortedLocs.length > 1
               ? round2_(sortedLocs.reduce((s, l) => s + parseMoneyLocal_(l.inv.amount), 0))
               : parseMoneyLocal_(primaryInv.amount);
+          const clearedOrReducedByCredit =
+            locsByJob.size === 1 &&
+            Number.isFinite(Number(summary.netTotal)) &&
+            Number(summary.netTotal) >= 0 &&
+            rawTotalAmt > Number(summary.netTotal) + 0.05;
+          const totalAmt = clearedOrReducedByCredit ? round2_(summary.netTotal) : rawTotalAmt;
+          const singleProviderPayment = Array.isArray(summary.payments) && summary.payments.length === 1;
+          const multiProviderPayments = Array.isArray(summary.payments) && summary.payments.length >= 2;
+          const existingTrMatchesTotal = Math.abs(existingTrSum - totalAmt) <= 0.05;
+          const existingTrAllPaid =
+            existingTr.length >= 2 &&
+            existingTr.every(
+              (t) => String(t?.status || "").toLowerCase() === "paid" && t?.tranche_kind === "actual_settled"
+            );
+          if (
+            String(primaryInv.status || "") === "Paid" &&
+            sortedLocs.length === 1 &&
+            Math.abs(parseMoneyLocal_(primaryInv.amount) - totalAmt) <= 0.02 &&
+            existingTrAllPaid &&
+            existingTrMatchesTotal &&
+            !singleProviderPayment &&
+            !multiProviderPayments
+          ) {
+            continue;
+          }
           const totalRech =
             sortedLocs.length > 1
               ? round2_(sortedLocs.reduce((s, l) => s + parseMoneyLocal_(l.inv.of_which_recharged), 0))
               : parseMoneyLocal_(primaryInv.of_which_recharged);
-          if (sortedLocs.length > 1) {
+          if (sortedLocs.length > 1 || clearedOrReducedByCredit) {
             primaryInv.amount = totalAmt;
-            if (totalRech > 0) primaryInv.of_which_recharged = totalRech;
+            if (sortedLocs.length > 1 && totalRech > 0) primaryInv.of_which_recharged = totalRech;
             clearInvoiceAmountFormulas_(primaryInv);
-            const affectedOffs = new Set();
-            for (const sib of sortedLocs.slice(1)) {
-              affectedOffs.add(Number(sib.inv.row_offset) || 0);
-              repo.removeInvoice(sib.job.id, sib.inv.id);
-            }
-            if (affectedOffs.size > 0) {
-              compactJobRowInvoiceSlotsOnRepo_(repo, sortedLocs[0].job.id, affectedOffs);
+            if (sortedLocs.length > 1) {
+              const affectedOffs = new Set();
+              for (const sib of sortedLocs.slice(1)) {
+                affectedOffs.add(Number(sib.inv.row_offset) || 0);
+                repo.removeInvoice(sib.job.id, sib.inv.id);
+              }
+              if (affectedOffs.size > 0) {
+                compactJobRowInvoiceSlotsOnRepo_(repo, sortedLocs[0].job.id, affectedOffs);
+              }
             }
           }
           primaryInv.status = "Paid";
@@ -2918,8 +2946,8 @@ function processPartPaidInvoicesOnRepo_(repo, { keyInfoGrid = [], nowDate = new 
           repo.upsertInvoice(primaryInv);
 
           // Retain >= 2 settled payment tranches so multi-month cashflow history stays exact;
-          // clear redundant single-tranche rows when paid in a single lump sum.
-          if (summary.payments.length >= 2) {
+          // clear redundant single-tranche or credit-cleared rows when paid in a single lump sum.
+          if (multiProviderPayments) {
             const vatRateNum = Number(repo?.tenantKeyInfo?.vat_rate);
             const effVatRate = Number.isFinite(vatRateNum) && vatRateNum > 0 ? vatRateNum : 0.2;
             const jobVatYes = /^yes|true|1|y$/i.test(String(sortedLocs[0].job?.vat_applicable ?? ""));
@@ -2969,7 +2997,7 @@ function processPartPaidInvoicesOnRepo_(repo, { keyInfoGrid = [], nowDate = new 
                 notes: t.notes || "",
               }))
             );
-          } else if (existingTr.length >= 2) {
+          } else if (existingTr.length >= 2 && !singleProviderPayment && existingTrMatchesTotal) {
             const fallbackPayYmd = summary.paidDate ? normalizePaymentDateYmd(summary.paidDate) : null;
             repo.setTranchesForParent(
               "ar_invoice",
@@ -2983,7 +3011,7 @@ function processPartPaidInvoicesOnRepo_(repo, { keyInfoGrid = [], nowDate = new 
                 override_payment_date: "",
               }))
             );
-          } else if (sortedLocs.length >= 2) {
+          } else if (sortedLocs.length >= 2 && !singleProviderPayment && !clearedOrReducedByCredit) {
             const vatRateNum = Number(repo?.tenantKeyInfo?.vat_rate);
             const effVatRate = Number.isFinite(vatRateNum) && vatRateNum > 0 ? vatRateNum : 0.2;
             const jobVatYes = /^yes|true|1|y$/i.test(String(sortedLocs[0].job?.vat_applicable ?? ""));

@@ -2237,6 +2237,69 @@ function processPartPaidExpensesOnRepo_(repo, { keyInfoGrid = [], nowDate = new 
               const auditMsg = `${ts}: Part-payment balance cleared by credit note (Net £${balAmt.toFixed(2)}, Paid £${fullExp.rawNet.toFixed(2)} on ${payStr})`;
               const finalNote = `${topAuditText ? `${auditMsg}\n${topAuditText}` : auditMsg}\n\n${rawBlocks.join("\n\n")}`;
               writeOutgoingCell_(repo, item, c, { nextNote: finalNote, nextAmount: nextAmt });
+              if (repo.paymentTranchesReady) {
+                const ymForCol = repo.getYmForColIdx(c);
+                const matchingCes = (repo.contractorEntries || []).filter(
+                  (ce) =>
+                    ce &&
+                    ce.outgoing_item_id === item.id &&
+                    (!ymForCol || !ce.period_ym || ce.period_ym === ymForCol) &&
+                    (String(ce.external_app_id || "").trim() === txnId ||
+                      String(ce.external_app_id || "").trim() === `${txnId}-P1` ||
+                      String(ce.external_app_id || "").trim() === `${txnId}-bal`)
+                );
+                const primaryCe = matchingCes[0] || null;
+                if (primaryCe) {
+                  const vatRateNum = Number(repo?.tenantKeyInfo?.vat_rate);
+                  const effVatRate = Number.isFinite(vatRateNum) && vatRateNum > 0 ? vatRateNum : 0.2;
+                  const vatYes = /^yes|true|1|y$/i.test(String(item.vat_applicable ?? "Yes"));
+                  primaryCe.external_app_id = txnId;
+                  primaryCe.amount = fullExp.rawNet;
+                  primaryCe.status = "Paid";
+                  primaryCe.payment_date = normalizePaymentDateYmd(fullExp.payDate) || primaryCe.payment_date;
+                  if (cleanD) primaryCe.description = cleanD;
+                  primaryCe.raw_block = `{App ID: ${sanitizeOutgoingsNoteField_(txnId)}}{Amt: ${fullExp.rawNet.toFixed(2)}}{Status: Paid}{Rec date: ${sanitizeOutgoingsNoteField_(recStr)}}{Pay date: ${sanitizeOutgoingsNoteField_(payStr)}}{Description: ${sanitizeOutgoingsNoteField_(primaryCe.description || cleanD)}}`;
+                  for (const sib of matchingCes.slice(1)) {
+                    const sIdx = repo.contractorEntries.findIndex((x) => x.id === sib.id);
+                    if (sIdx >= 0) repo.contractorEntries.splice(sIdx, 1);
+                  }
+                  if (Array.isArray(fullExp.payments) && fullExp.payments.length >= 2) {
+                    const compiledPaid = compileAccountingPaymentsToTranches({
+                      parentNetAmount: fullExp.rawNet,
+                      parentGrossAmount: fullExp.rawGross || fullExp.rawNet,
+                      vatRate: effVatRate,
+                      vatApplicable: vatYes,
+                      payments: fullExp.payments,
+                      amountPaidGross: fullExp.rawGross || fullExp.rawNet,
+                      amountDueGross: 0,
+                      fallbackPaidDateYmd: normalizePaymentDateYmd(fullExp.payDate),
+                    });
+                    repo.setTranchesForParent(
+                      "ap_contractor_entry",
+                      primaryCe.id,
+                      compiledPaid.tranches.map((t, idx) => ({
+                        domain: "ap_contractor_entry",
+                        contractor_entry_id: primaryCe.id,
+                        accounting_direct_cost_id: primaryCe.accounting_direct_cost_id || null,
+                        external_payment_id: t.externalPaymentId || "",
+                        tranche_index: idx,
+                        tranche_kind: "actual_settled",
+                        amount_net: t.amountNet,
+                        amount_vat: t.amountVat,
+                        amount_gross: t.amountGross,
+                        of_which_recharged: 0,
+                        expected_or_paid_date: t.expectedOrPaidDate || "",
+                        override_payment_date: "",
+                        status: "paid",
+                        notes: t.notes || "",
+                      }))
+                    );
+                  } else {
+                    repo.setTranchesForParent("ap_contractor_entry", primaryCe.id, []);
+                  }
+                  repo.markOutgoingItemsDirty();
+                }
+              }
               touchedItemIds.add(item.id);
               totalUpdated++;
               logDetails.push(`[Outgoings] Cleared credit-note balance for ${item.name} (${txnId})`);
@@ -2333,7 +2396,11 @@ function processPartPaidExpensesOnRepo_(repo, { keyInfoGrid = [], nowDate = new 
                       notes: t.notes || "",
                     }))
                   );
-                } else if (resolvedBlockLegs.length >= 2) {
+                } else if (
+                  resolvedBlockLegs.length >= 2 &&
+                  !(Array.isArray(fullExp.payments) && fullExp.payments.length === 1) &&
+                  Math.abs(round2_(resolvedBlockLegs.reduce((s, leg) => s + (Number(leg.amt) || 0), 0)) - fullExp.rawNet) <= 0.05
+                ) {
                   repo.setTranchesForParent(
                     "ap_contractor_entry",
                     primaryCe.id,
@@ -2650,7 +2717,7 @@ function processPartPaidExpensesOnRepo_(repo, { keyInfoGrid = [], nowDate = new 
       if (matching.length === 0) continue;
       const sumAmts = round2_(matching.reduce((s, e) => s + parseMoneyLocal_(e.amount), 0));
       const isClearedByCredit = matching.length > 1 && sumAmts > fullExp.rawNet + 0.05;
-      if (isClearedByCredit) {
+      if (isClearedByCredit && !repo.paymentTranchesReady) {
         const balItem = matching.find((e) => String(e.status || "").toLowerCase().includes("balance"));
         if (balItem) {
           repo.removeExpense(job.id, balItem.id);
@@ -2674,11 +2741,36 @@ function processPartPaidExpensesOnRepo_(repo, { keyInfoGrid = [], nowDate = new 
           matching.some((e) => String(e.status || "").toLowerCase().includes("part-paid")) ||
           existingTr.length > 0;
         if (!hasPartPaid) continue;
-        const fullAmt =
+        const existingTrSum = round2_(existingTr.reduce((s, t) => s + (Number(t?.amount_net) || 0), 0));
+        const rawFullAmt =
           matching.length > 1
             ? round2_(matching.reduce((s, e) => s + parseMoneyLocal_(e.amount), 0))
             : parseMoneyLocal_(primary.amount);
-        if (matching.length > 1) {
+        const clearedOrReducedByCredit =
+          Number.isFinite(Number(fullExp.rawNet)) &&
+          Number(fullExp.rawNet) >= 0 &&
+          rawFullAmt > Number(fullExp.rawNet) + 0.05;
+        const fullAmt = clearedOrReducedByCredit ? round2_(fullExp.rawNet) : rawFullAmt;
+        const singleProviderPayment = Array.isArray(fullExp.payments) && fullExp.payments.length === 1;
+        const multiProviderPayments = Array.isArray(fullExp.payments) && fullExp.payments.length >= 2;
+        const existingTrMatchesTarget = Math.abs(existingTrSum - fullAmt) <= 0.05;
+        const existingTrAllPaid =
+          existingTr.length >= 2 &&
+          existingTr.every(
+            (t) => String(t?.status || "").toLowerCase() === "paid" && t?.tranche_kind === "actual_settled"
+          );
+        if (
+          String(primary.status || "") === "Paid" &&
+          matching.length === 1 &&
+          Math.abs(parseMoneyLocal_(primary.amount) - fullAmt) <= 0.02 &&
+          existingTrAllPaid &&
+          existingTrMatchesTarget &&
+          !singleProviderPayment &&
+          !multiProviderPayments
+        ) {
+          continue;
+        }
+        if (matching.length > 1 || clearedOrReducedByCredit) {
           primary.amount = fullAmt;
           clearExpenseAmountFormulas_(primary);
           for (const sib of matching) {
@@ -2693,7 +2785,7 @@ function processPartPaidExpensesOnRepo_(repo, { keyInfoGrid = [], nowDate = new 
         }
         repo.syncExpenseRawCells(primary);
         repo.upsertExpense(primary);
-        if (Array.isArray(fullExp.payments) && fullExp.payments.length >= 2) {
+        if (multiProviderPayments) {
           const vatRateNum = Number(repo?.tenantKeyInfo?.vat_rate);
           const effVatRate = Number.isFinite(vatRateNum) && vatRateNum > 0 ? vatRateNum : 0.2;
           const vatYes = /^yes|true|1|y$/i.test(String(primary.vat_applicable ?? "Yes"));
@@ -2736,7 +2828,7 @@ function processPartPaidExpensesOnRepo_(repo, { keyInfoGrid = [], nowDate = new 
               notes: t.notes || "",
             }))
           );
-        } else if (existingTr.length >= 2) {
+        } else if (existingTr.length >= 2 && !singleProviderPayment && existingTrMatchesTarget) {
           const fallbackPayYmd = normalizePaymentDateYmd(fullExp.payDate) || null;
           repo.setTranchesForParent(
             "ap_job_expense",
@@ -2750,7 +2842,7 @@ function processPartPaidExpensesOnRepo_(repo, { keyInfoGrid = [], nowDate = new 
               override_payment_date: "",
             }))
           );
-        } else if (matching.length >= 2) {
+        } else if (matching.length >= 2 && !singleProviderPayment && !clearedOrReducedByCredit) {
           const vatRateNum = Number(repo?.tenantKeyInfo?.vat_rate);
           const effVatRate = Number.isFinite(vatRateNum) && vatRateNum > 0 ? vatRateNum : 0.2;
           const vatYes = /^yes|true|1|y$/i.test(String(primary.vat_applicable ?? "Yes"));
@@ -2792,7 +2884,11 @@ function processPartPaidExpensesOnRepo_(repo, { keyInfoGrid = [], nowDate = new 
         }
         repo.markJobTabDirty("Confirmed");
         totalUpdated++;
-        logDetails.push(`[Confirmed] Resolved part-paid balance to Paid for ${job.customer_name} | ${job.job_name} (${txnId})`);
+        logDetails.push(
+          clearedOrReducedByCredit
+            ? `[Confirmed] Cleared credit-note balance for ${job.customer_name} | ${job.job_name} (${txnId})`
+            : `[Confirmed] Resolved part-paid balance to Paid for ${job.customer_name} | ${job.job_name} (${txnId})`
+        );
         continue;
       }
 

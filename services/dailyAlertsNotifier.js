@@ -1574,18 +1574,23 @@ export async function collectZeroGridHealthAndMetrics_(sb, activeClients = [], s
     if (alertsBurnInVal && Number(alertsBurnInVal.shadowClientsChecked || 0) > 0) {
       const lastAlertsMs = alertsBurnInVal.lastRunAt ? Date.parse(String(alertsBurnInVal.lastRunAt)) : NaN;
       if (alertsBurnInVal.lastRunStatus === "mismatch") {
-        const failedAlertsCount =
-          Number(alertsBurnInVal.lastRunMismatchesCount || 0) +
-          Number(alertsBurnInVal.lastRunErrorsCount || 0) ||
-          (Array.isArray(alertsBurnInVal.lastMismatches) ? alertsBurnInVal.lastMismatches.length : 1);
-        platformIssues.push({
-          tab: "Alerts parity",
-          cell: ALERTS_BURNIN_TELEMETRY_KEY,
-          rowLabel: "Relational pulse_alerts shadow parity",
-          colLabel: "Alerts watchdog",
-          sheetValue: "0 mismatches",
-          supabaseValue: `${failedAlertsCount} client issue(s)`,
-        });
+        const rawMismatches = Array.isArray(alertsBurnInVal.lastMismatches) ? alertsBurnInVal.lastMismatches : [];
+        const prodMismatches = rawMismatches.filter((m) => !isTestParityClient(m?.clientName));
+        if (!(rawMismatches.length > 0 && prodMismatches.length === 0)) {
+          const fallbackCount =
+            Number(alertsBurnInVal.lastRunMismatchesCount || 0) +
+              Number(alertsBurnInVal.lastRunErrorsCount || 0) ||
+            1;
+          const failedAlertsCount = prodMismatches.length > 0 ? prodMismatches.length : fallbackCount;
+          platformIssues.push({
+            tab: "Alerts parity",
+            cell: ALERTS_BURNIN_TELEMETRY_KEY,
+            rowLabel: "Relational pulse_alerts shadow parity",
+            colLabel: "Alerts watchdog",
+            sheetValue: "0 mismatches",
+            supabaseValue: `${failedAlertsCount} client issue(s)`,
+          });
+        }
       } else if (!Number.isFinite(lastAlertsMs) || nowMs - lastAlertsMs > 6 * 3600 * 1000) {
         const ageDesc = Number.isFinite(lastAlertsMs)
           ? `${Math.round((nowMs - lastAlertsMs) / 3600000)}h ago`

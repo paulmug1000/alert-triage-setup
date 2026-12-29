@@ -3682,24 +3682,43 @@ function formatParityClientDetail_(clientName, entry, { withPeriod = true } = {}
   if (alertsBurnIn?.lastRunStatus === "mismatch") {
     const directEmailed = Boolean(alertsBurnIn?.lastAlertEmailSentAt);
     const mismatchList = Array.isArray(alertsBurnIn?.lastMismatches) ? alertsBurnIn.lastMismatches : [];
-    const mismatchSummary = mismatchList.length > 0
-      ? mismatchList
-        .slice(0, 5)
-        .map((m) =>
-          m?.error
-            ? `${m.clientName || "Unknown"}: ${m.error}`
-            : `${m?.clientName || "Unknown"} (${m?.mismatchCount || 0} mismatch(es))`
-        )
-        .join("; ")
-      : "One or more clients reported alerts shadow parity drift or a sync error.";
-    issues.push({
-      id: "alerts_shadow_parity_drift",
-      severity: "critical",
-      immediateEmail: !directEmailed,
-      needsEmail: !directEmailed,
-      title: "Alerts shadow parity drift or error detected",
-      detail: mismatchSummary,
-    });
+    const formatAlertMismatch_ = (m) =>
+      m?.error
+        ? `${m.clientName || "Unknown"}: ${m.error}`
+        : `${m?.clientName || "Unknown"} (${m?.mismatchCount || 0} mismatch(es))`;
+    const prodAlertMismatches = mismatchList.filter((m) => !isTestWatchdogClient_(m?.clientName));
+    const testAlertMismatches = mismatchList.filter((m) => isTestWatchdogClient_(m?.clientName));
+
+    if (prodAlertMismatches.length > 0 || mismatchList.length === 0) {
+      const mismatchSummary = prodAlertMismatches.length > 0
+        ? prodAlertMismatches.slice(0, 5).map(formatAlertMismatch_).join("; ")
+        : "One or more clients reported alerts shadow parity drift or a sync error.";
+      issues.push({
+        id: "alerts_shadow_parity_drift",
+        severity: "critical",
+        isTestClient: false,
+        immediateEmail: !directEmailed,
+        needsEmail: !directEmailed,
+        title: "Alerts shadow parity drift or error detected",
+        detail: mismatchSummary,
+      });
+    }
+
+    if (testAlertMismatches.length > 0) {
+      const testNames = [...new Set(testAlertMismatches.map((m) => String(m?.clientName || "").trim()).filter(Boolean))];
+      const effectiveTestNames = testNames.length > 0 ? testNames : ["APPTEST"];
+      const testSummary = testAlertMismatches.slice(0, 5).map(formatAlertMismatch_).join("; ");
+      issues.push({
+        id: "test_client_alerts_shadow_parity_drift",
+        severity: "warning",
+        isTestClient: true,
+        testClientNames: effectiveTestNames,
+        immediateEmail: !directEmailed,
+        needsEmail: !directEmailed,
+        title: `Test client alerts parity drift detected (${effectiveTestNames.join(", ")})`,
+        detail: `${testSummary}. Live production clients are unaffected.`,
+      });
+    }
   }
   let explicitRelationalAlertClients = 0;
   for (const c of clientsRes?.data || []) {
@@ -4157,7 +4176,7 @@ function formatParityClientDetail_(clientName, entry, { withPeriod = true } = {}
     globalControls,
     hasProductionIssues: issues.some((i) => !i.isTestClient),
     hasTestClientIssues: issues.some((i) => Boolean(i.isTestClient)),
-    issues: issues.map(({ id, severity, title, detail, immediateEmail, needsEmail, isTestClient }) => ({
+    issues: issues.map(({ id, severity, title, detail, immediateEmail, needsEmail, isTestClient, testClientNames }) => ({
       id,
       severity,
       title,
@@ -4165,6 +4184,7 @@ function formatParityClientDetail_(clientName, entry, { withPeriod = true } = {}
       immediateEmail: Boolean(immediateEmail),
       needsEmail: Boolean(needsEmail),
       isTestClient: Boolean(isTestClient),
+      ...(Array.isArray(testClientNames) && testClientNames.length > 0 ? { testClientNames } : {}),
     })),
   };
 

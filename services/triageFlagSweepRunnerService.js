@@ -2107,7 +2107,7 @@ export async function handleRunFlagSweep(req, res, sheets) {
               if (!isSingleClientSweep) {
                 await yieldIfInteractiveTrafficActive_();
               }
-              if (!cl || cl._sweepFetchFailed) continue;
+              if (!cl || cl._sweepFetchFailed || cl.setupMode) continue;
               const clItems = itemsByClient.get(cl.clientName) || [];
               if (clItems.length === 0 && cl._hasActiveCrm) continue;
               const sbCtxCl = cl._sbCtx || await resolveSupabaseSheetContext({

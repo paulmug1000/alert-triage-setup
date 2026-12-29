@@ -2589,27 +2589,34 @@ async function executeRecalculateClientPureRelational_({
       (rawS5?.jobRecUpserts?.length || 0);
 
     if (rawS5 && totalCoreRows <= MAX_ATOMIC_RECALC_RPC_ROWS) {
-      const rpcRes = await supabase.rpc("commit_recalc_core_outputs_tx", {
-        p_client_id: clientId,
-        p_client_name: resolvedName,
-        p_scenario_id: "base",
-        p_now_iso: nowIso,
-        p_observed_dirty_seq: observedDirtySeq,
-        p_mark_clean: Boolean(!hadPreSyncError),
-        p_rollups: rollupUpserts,
-        p_cleanup_rollups_gt: shouldCleanupRollups ? bridgeCalcsRollups.length : null,
-        p_statements: stmtUpserts,
-        p_vat_rows: vatUpserts,
-        p_cashflow_rows: cashUpserts,
-        p_year0_rows: year0Upserts,
-        p_nb_patch: nbPatchPayload,
-        p_series_upserts: rawS5.seriesUpserts,
-        p_stale_series_ids: rawS5.staleSeriesIds,
-        p_job_rec_upserts: rawS5.jobRecUpserts,
-        p_stale_job_rec_ids: rawS5.staleJobRecIds,
-        p_dag_state: !hadPreSyncError ? rawS5.dagPayload : null,
-      });
-      if (!rpcRes?.error && rpcRes?.data?.ok) {
+      let rpcRes = null;
+      let rpcThrownErr = null;
+      try {
+        rpcRes = await supabase.rpc("commit_recalc_core_outputs_tx", {
+          p_client_id: clientId,
+          p_client_name: resolvedName,
+          p_scenario_id: "base",
+          p_now_iso: nowIso,
+          p_observed_dirty_seq: observedDirtySeq,
+          p_mark_clean: Boolean(!hadPreSyncError),
+          p_rollups: rollupUpserts,
+          p_cleanup_rollups_gt: shouldCleanupRollups ? bridgeCalcsRollups.length : null,
+          p_statements: stmtUpserts,
+          p_vat_rows: vatUpserts,
+          p_cashflow_rows: cashUpserts,
+          p_year0_rows: year0Upserts,
+          p_nb_patch: nbPatchPayload,
+          p_series_upserts: rawS5.seriesUpserts,
+          p_stale_series_ids: rawS5.staleSeriesIds,
+          p_job_rec_upserts: rawS5.jobRecUpserts,
+          p_stale_job_rec_ids: rawS5.staleJobRecIds,
+          p_dag_state: !hadPreSyncError ? rawS5.dagPayload : null,
+        });
+      } catch (thrown) {
+        rpcThrownErr = thrown;
+      }
+      const rpcErr = rpcThrownErr || rpcRes?.error || null;
+      if (!rpcErr && rpcRes?.data?.ok) {
         committedCoreViaRpc = true;
         supersededInDb = Boolean(rpcRes.data.superseded_in_db);
         const { rawArtifacts: _drop, ...cleanStats } = /** @type {any} */ (prepStage5);
@@ -2619,16 +2626,21 @@ async function executeRecalculateClientPureRelational_({
         }
         if (nbPatchPayload) nbRollupsUpdated = true;
         await clearDagStateStale_(clientId).catch(() => {});
-      } else if (rpcRes?.error) {
-        const msg = String(rpcRes.error?.message || "");
-        const code = String(rpcRes.error?.code || "");
-        const canFallback =
-          isMissingStage7RpcError(rpcRes.error) ||
+      } else if (rpcErr) {
+        const msg = String(rpcErr?.message || rpcErr);
+        const code = String(rpcErr?.code || "");
+        const isTimeoutErr =
           code === "57014" ||
-          code === "23514" ||
-          /statement timeout|statement_scope/i.test(msg);
+          String(rpcErr?.name || "") === "TimeoutError" ||
+          /statement timeout|statement_scope|timeout(?:error)?|aborted due to timeout|etimedout/i.test(msg);
+        const canFallback = isMissingStage7RpcError(rpcErr) || code === "23514" || isTimeoutErr;
         if (!canFallback) {
           throw new Error(`Atomic recalc commit failed: ${msg}`);
+        }
+        if (isTimeoutErr) {
+          console.warn(
+            `[pureRelationalRecalcRunner] commit_recalc_core_outputs_tx timed out for ${resolvedName} (${totalCoreRows} rows); falling back to chunked upserts: ${msg}`
+          );
         }
       }
     }

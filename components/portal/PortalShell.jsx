@@ -979,7 +979,7 @@ export default function PortalShell({
                 cl.topLineMode,
                 cl.categoriesAndContractors,
                 cl.teamAndDelivery,
-                cl.retainersAndBudget,
+                Boolean(cl.retainersReviewed || cl.retainersAndBudget),
                 cl.crmRefinement,
               ].filter(Boolean).length;
               if (setupStatus?.tier2Dismissed || doneCount >= 5) return null;

@@ -1124,6 +1124,7 @@ export async function enrichAuthenticatedUserWithInitialSetup(req, res, user) {
         const initialSetupStatus = await getClientSetupStatusForPortal({
           clientName: singleClient,
           masterSheetId: parsedSetup.masterSheetId || "",
+          sessionUser: user,
         });
         if (initialSetupStatus?.setupMode === true && initialSetupStatus?.pulseLive !== true) {
           const maskedStatus = maskResponseSheetIdsForUser(initialSetupStatus, user);

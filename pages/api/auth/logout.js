@@ -1,4 +1,4 @@
-import { clearSessionCookie, clearSignupTicketCookie, revokeRequestSessionJti, getTrustedClientIp, checkRateLimit } from "../../../services/authService.js";
+import { clearSessionCookie, clearSignupTicketCookie, revokeRequestSessionJti, revokeRequestSignupTicketJti, getTrustedClientIp, checkRateLimit } from "../../../services/authService.js";
 import { clearMfaTrustCookie } from "../../../services/passwordAuthService.js";
 import { assertTrustedOrigin } from "../../../utils/helpers.js";
 import { installApi500TelemetryHook } from "../../../services/apiErrorTelemetryService.js";
@@ -14,7 +14,10 @@ export default async function handler(req, res) {
     return res.status(429).json({ success: false, error: "Too many logout requests. Please retry shortly." });
   }
   try {
-    await revokeRequestSessionJti(req);
+    await Promise.all([
+      revokeRequestSessionJti(req),
+      revokeRequestSignupTicketJti(req),
+    ]);
     clearSessionCookie(res);
     clearSignupTicketCookie(res);
     clearMfaTrustCookie(res);

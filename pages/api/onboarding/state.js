@@ -9,7 +9,7 @@ import { invalidateTenantKeyInfoCache } from "../../../services/tenantKeyInfoSer
 import { redisClient } from "../../../services/redisClient.js";
 import { assertTrustedOrigin, sanitizeSpreadsheetTerms } from "../../../utils/helpers.js";
 
-const ALLOWED_ACC_TOOLS = new Set(["None", "Xero", "QuickBooks"]);
+const ALLOWED_ACC_TOOLS = new Set(["None", "Xero", "QuickBooks", "FreeAgent", "Sage"]);
 const ALLOWED_CRM_TOOLS = new Set([
   "None",
   "HubSpot",
@@ -18,6 +18,11 @@ const ALLOWED_CRM_TOOLS = new Set([
   "Capsule",
   "Close",
   "ClickUp",
+  "Zoho",
+  "Attio",
+  "Notion",
+  "Airtable",
+  "Asana",
   "Google Sheet",
   "Excel",
 ]);
@@ -53,7 +58,9 @@ export default async function handler(req, res) {
     return res.status(400).json({ success: false, error: "Workspace identifier is required." });
   }
 
-  const access = await canUserManageSelfServeOnboarding(sessionUser, clientId);
+  const access = await canUserManageSelfServeOnboarding(sessionUser, clientId, {
+    allowReadOnly: req.method === "GET",
+  });
   if (!access.allowed || !access.clientRow) {
     return res.status(access.status || 403).json({
       success: false,
@@ -73,7 +80,9 @@ export default async function handler(req, res) {
     } catch (err) {
       return res.status(500).json({
         success: false,
-        error: sanitizeSpreadsheetTerms(err?.message || "Could not load onboarding status."),
+        error: sessionUser.isAdmin
+          ? sanitizeSpreadsheetTerms(err?.message || "Could not load onboarding status.")
+          : "Could not load onboarding status. Please try again.",
       });
     }
   }
@@ -83,54 +92,95 @@ export default async function handler(req, res) {
   }
 
   const { accountingTool, crmTool, crmDrives, tier2Dismissed } = req.body || {};
+  if (accountingTool !== undefined) {
+    const accAccess = await canUserManageSelfServeOnboarding(sessionUser, clientId, { requiredScope: "accounting" });
+    if (!accAccess.allowed) {
+      return res.status(403).json({ success: false, error: "You do not have permission to change accounting settings." });
+    }
+  }
+  if (crmTool !== undefined || crmDrives !== undefined) {
+    const crmAccess = await canUserManageSelfServeOnboarding(sessionUser, clientId, { requiredScope: "crm" });
+    if (!crmAccess.allowed) {
+      return res.status(403).json({ success: false, error: "You do not have permission to change CRM settings." });
+    }
+  }
+
   const sb = getSupabaseAdmin();
   if (!sb) {
     return res.status(503).json({ success: false, error: "Database unavailable." });
   }
 
-  const nextMeta = {
-    ...(access.clientRow.metadata && typeof access.clientRow.metadata === "object" ? access.clientRow.metadata : {}),
-  };
-  const tkiPatch = {};
+  try {
+    const { data: freshRow } = await sb.from("clients").select("metadata").eq("id", clientId).maybeSingle();
+    const nextMeta = {
+      ...(freshRow?.metadata && typeof freshRow.metadata === "object"
+        ? freshRow.metadata
+        : access.clientRow.metadata && typeof access.clientRow.metadata === "object"
+          ? access.clientRow.metadata
+          : {}),
+    };
+    const tkiPatch = {};
 
-  if (accountingTool !== undefined && ALLOWED_ACC_TOOLS.has(String(accountingTool))) {
-    nextMeta.accountingTool = String(accountingTool);
-    tkiPatch.accounting_tool = String(accountingTool);
-  }
-  if (crmTool !== undefined && ALLOWED_CRM_TOOLS.has(String(crmTool))) {
-    nextMeta.crmTool = String(crmTool);
-    tkiPatch.crm_tool = String(crmTool);
-  }
-  if (crmDrives !== undefined) {
-    const safeDrives = crmDrives === "PipeAndConf" ? "PipeAndConf" : crmDrives === "NA" ? "NA" : "Pipeline";
-    nextMeta.crmDrives = safeDrives;
-    tkiPatch.crm_drives = safeDrives;
-  }
-  if (typeof tier2Dismissed === "boolean") {
-    nextMeta.tier2Dismissed = tier2Dismissed;
-  }
+    if (accountingTool !== undefined && ALLOWED_ACC_TOOLS.has(String(accountingTool))) {
+      nextMeta.accountingTool = String(accountingTool);
+      tkiPatch.accounting_tool = String(accountingTool);
+    }
+    if (crmTool !== undefined && ALLOWED_CRM_TOOLS.has(String(crmTool))) {
+      nextMeta.crmTool = String(crmTool);
+      tkiPatch.crm_tool = String(crmTool);
+    }
+    if (crmDrives !== undefined) {
+      const safeDrives = crmDrives === "PipeAndConf" ? "PipeAndConf" : crmDrives === "NA" ? "NA" : "Pipeline";
+      nextMeta.crmDrives = safeDrives;
+      tkiPatch.crm_drives = safeDrives;
+    }
+    if (typeof tier2Dismissed === "boolean") {
+      nextMeta.tier2Dismissed = tier2Dismissed;
+    }
 
-  const { error: clErr } = await sb
-    .from("clients")
-    .update({ metadata: nextMeta, updated_at: new Date().toISOString() })
-    .eq("id", clientId);
-  if (clErr) {
-    return res.status(500).json({ success: false, error: "Could not save onboarding selection." });
-  }
+    const nowIso = new Date().toISOString();
+    const { error: clErr } = await sb
+      .from("clients")
+      .update({ metadata: nextMeta, updated_at: nowIso })
+      .eq("id", clientId);
+    if (clErr) {
+      return res.status(500).json({ success: false, error: "Could not save onboarding selection." });
+    }
 
-  if (Object.keys(tkiPatch).length > 0) {
-    const { error: tkiErr } = await sb
-      .from("tenant_key_info")
-      .update({ ...tkiPatch, updated_at: new Date().toISOString() })
-      .eq("client_id", clientId);
-    if (tkiErr) console.warn("[api/onboarding/state] tki update warning:", tkiErr.message);
-  }
+    if (Object.keys(tkiPatch).length > 0) {
+      const { error: tkiErr } = await sb
+        .from("tenant_key_info")
+        .update({ ...tkiPatch, updated_at: nowIso })
+        .eq("client_id", clientId);
+      if (tkiErr) console.warn("[api/onboarding/state] tki update warning:", tkiErr.message);
+    }
 
-  invalidateTenantKeyInfoCache(access.clientRow.client_name, clientId);
-  if (redisClient?.isOpen && access.clientRow.normalized_key) {
-    await redisClient.del(`pulse:setup:${access.clientRow.normalized_key}`).catch(() => { });
-  }
+    invalidateTenantKeyInfoCache(access.clientRow.client_name, clientId);
+    if (redisClient?.isOpen && access.clientRow.normalized_key) {
+      await redisClient.set(
+        `pulse:setup:${access.clientRow.normalized_key}`,
+        JSON.stringify({
+          clientName: access.clientRow.client_name,
+          masterSheetId: access.clientRow.master_sheet_id || "",
+          clientSheetId: access.clientRow.client_sheet_id || "",
+          setupMode: Boolean(nextMeta.setupMode),
+          pulseLive: Boolean(nextMeta.pulseLive),
+          accountingTool: nextMeta.accountingTool || "None",
+          crmTool: nextMeta.crmTool || "None",
+          crmDrives: nextMeta.crmDrives || "Pipeline",
+          updatedAt: nowIso,
+        })
+      ).catch(() => { });
+    }
 
-  const state = await getSanitizedOnboardingState({ ...access.clientRow, metadata: nextMeta }, access.membershipRole);
-  return res.status(200).json({ success: true, state });
+    const state = await getSanitizedOnboardingState({ ...access.clientRow, metadata: nextMeta }, access.membershipRole);
+    return res.status(200).json({ success: true, state });
+  } catch (err) {
+    return res.status(500).json({
+      success: false,
+      error: sessionUser.isAdmin
+        ? sanitizeSpreadsheetTerms(err?.message || "Could not save onboarding selection.")
+        : "Could not save onboarding selection. Please try again.",
+    });
+  }
 }

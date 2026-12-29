@@ -21,13 +21,18 @@
 CREATE TABLE IF NOT EXISTS public.client_workspace_memberships (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   client_id UUID NOT NULL REFERENCES public.clients(id) ON DELETE CASCADE,
-  user_email TEXT NOT NULL,
+  user_email TEXT NOT NULL CHECK (user_email = lower(btrim(user_email))),
   membership_role TEXT NOT NULL DEFAULT 'owner' CHECK (membership_role IN ('owner', 'collaborator', 'viewer')),
+  onboarding_scope TEXT NOT NULL DEFAULT 'full_setup' CHECK (onboarding_scope IN ('connect_accounting', 'connect_crm', 'full_setup')),
   invited_by TEXT NOT NULL DEFAULT '',
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   UNIQUE (client_id, user_email)
 );
+
+ALTER TABLE public.client_workspace_memberships
+  ADD COLUMN IF NOT EXISTS onboarding_scope TEXT NOT NULL DEFAULT 'full_setup'
+  CHECK (onboarding_scope IN ('connect_accounting', 'connect_crm', 'full_setup'));
 
 CREATE INDEX IF NOT EXISTS idx_client_workspace_memberships_user_email
   ON public.client_workspace_memberships (user_email);
@@ -57,11 +62,11 @@ GRANT ALL ON TABLE public.client_workspace_memberships TO postgres, service_role
 CREATE TABLE IF NOT EXISTS public.workspace_onboarding_invites (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   client_id UUID NOT NULL REFERENCES public.clients(id) ON DELETE CASCADE,
-  invited_email TEXT NOT NULL,
+  invited_email TEXT NOT NULL CHECK (invited_email = lower(btrim(invited_email))),
   invited_name TEXT NOT NULL DEFAULT '',
   token_hash TEXT NOT NULL UNIQUE,
   scope TEXT NOT NULL DEFAULT 'connect_accounting' CHECK (scope IN ('connect_accounting', 'connect_crm', 'full_setup')),
-  invited_by_email TEXT NOT NULL,
+  invited_by_email TEXT NOT NULL CHECK (invited_by_email = lower(btrim(invited_by_email))),
   status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'accepted', 'revoked', 'expired')),
   expires_at TIMESTAMPTZ NOT NULL,
   accepted_at TIMESTAMPTZ,
@@ -75,6 +80,10 @@ CREATE INDEX IF NOT EXISTS idx_workspace_onboarding_invites_client_status
 
 CREATE INDEX IF NOT EXISTS idx_workspace_onboarding_invites_invited_email
   ON public.workspace_onboarding_invites (invited_email);
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_workspace_onboarding_invites_pending_email
+  ON public.workspace_onboarding_invites (client_id, invited_email)
+  WHERE status = 'pending';
 
 DROP TRIGGER IF EXISTS trg_workspace_onboarding_invites_updated_at ON public.workspace_onboarding_invites;
 CREATE TRIGGER trg_workspace_onboarding_invites_updated_at
@@ -113,6 +122,10 @@ CREATE TABLE IF NOT EXISTS public.onboarding_ingestion_runs (
 
 CREATE INDEX IF NOT EXISTS idx_onboarding_ingestion_runs_client_phase
   ON public.onboarding_ingestion_runs (client_id, phase, created_at DESC);
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_onboarding_ingestion_runs_active_phase
+  ON public.onboarding_ingestion_runs (client_id, phase)
+  WHERE status IN ('queued', 'running');
 
 DROP TRIGGER IF EXISTS trg_onboarding_ingestion_runs_updated_at ON public.onboarding_ingestion_runs;
 CREATE TRIGGER trg_onboarding_ingestion_runs_updated_at

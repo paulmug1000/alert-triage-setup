@@ -9,6 +9,7 @@ import { revokePipedriveToken } from "../../../../services/pipedriveService.js";
 import { resolveLiveSessionUser, getTrustedClientIp, checkRateLimit } from "../../../../services/authService.js";
 import { getSheetsClient } from "../../../../services/sheetsClient.js";
 import { isUserAuthorizedForClient, isReadOnlySession, assertSetupClientSheetBinding, matchesClientName, canAccessPma } from "../../../../services/userPermissions.js";
+import { canUserDisconnectClientIntegration } from "../../../../services/setupService.js";
 import { assertTrustedOrigin, sanitizeSpreadsheetTerms } from "../../../../utils/helpers.js";
 
 export default async function handler(req, res) {
@@ -32,9 +33,6 @@ export default async function handler(req, res) {
   }
   if (sessionUser.role === "Senior (Restricted)" || sessionUser.isSenior) {
     return res.status(403).json({ error: "Forbidden: Senior (Restricted) users cannot disconnect integrations." });
-  }
-  if (!canAccessPma(sessionUser)) {
-    return res.status(403).json({ error: "Forbidden: Only PMA staff can disconnect active integrations." });
   }
 
   const { clientId: rawClientId = "", clientKey, clientName, masterSheetId: rawMasterSheetId } = req.body || {};
@@ -71,6 +69,17 @@ export default async function handler(req, res) {
     }
     targetClient = bindAuth.clientName || targetClient;
     masterSheetId = masterSheetId || bindAuth.masterSheetId || "";
+  }
+
+  if (!canAccessPma(sessionUser)) {
+    const allowedDisconnect = await canUserDisconnectClientIntegration(sessionUser, {
+      clientId: reqClientId,
+      clientName: targetClient,
+      tool: "pipedrive",
+    });
+    if (!allowedDisconnect) {
+      return res.status(403).json({ error: "Forbidden: Only PMA staff or self-serve workspace owners can disconnect this integration." });
+    }
   }
 
   try {

@@ -798,7 +798,11 @@ test("Cat165.13: Desktop duplication fix, liability label, funding status thresh
   assert.ok(settingsApiSrc.includes("set_portal_page_visibility") && settingsApiSrc.includes("setPortalPageVisibility"));
 
   const portalTaxesApiSrc = readRel("pages/api/portal/taxes.js");
-  assert.ok(portalTaxesApiSrc.includes("portal_feature_flags?.showTaxes"));
+  assert.ok(
+    portalTaxesApiSrc.includes("assertPortalCashOrTaxesAllowed") &&
+      portalTaxesApiSrc.includes('feature: "taxes"') &&
+      readRel("services/setupService.js").includes("flags.showTaxes")
+  );
 });
 
 test("Cat165.14: Next month's forecast transfer includes rebalance adjustments, stays separate from effective pot, and subbar sits below KPI cards", () => {

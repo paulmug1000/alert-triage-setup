@@ -1250,6 +1250,33 @@ export async function createOrUpdateUser(sheets, {
         .set(`${USER_REVOKED_AT_PREFIX}${normalizedEmail}`, String(revTs), { EX: 7 * 86400 })
         .catch(() => { });
     }
+    try {
+      const { revokeAllUserMobileDeviceSessions } = await import("./mobileAuthService.js");
+      await revokeAllUserMobileDeviceSessions(normalizedEmail).catch(() => { });
+    } catch { }
+    if (removedAnyClient && isSupabaseConfigured() && Array.isArray(prevClientArr) && prevClientArr.length > 0) {
+      try {
+        const sb = getSupabaseAdmin();
+        if (sb) {
+          const removedNames = prevClientArr.filter((c) => c && c !== "*" && !clientList.includes(c));
+          if (removedNames.length > 0) {
+            const { data: remClients } = await sb
+              .from("clients")
+              .select("id")
+              .in("client_name", removedNames);
+            const remIds = (remClients || []).map((c) => c.id).filter(Boolean);
+            if (remIds.length > 0) {
+              const { error: remMemErr } = await sb
+                .from("client_workspace_memberships")
+                .delete()
+                .eq("user_email", normalizedEmail)
+                .in("client_id", remIds);
+              if (remMemErr) console.warn("[createOrUpdateUser] removed membership cleanup warning:", remMemErr.message);
+            }
+          }
+        }
+      } catch { }
+    }
   }
 
   await invalidateUsersCache();
@@ -1288,6 +1315,16 @@ export async function deleteUserByEmail(sheets, { email, actorEmail }) {
   if (isSupabaseConfigured()) {
     const sb = getSupabaseAdmin();
     if (sb) {
+      try {
+        const { error: delMemErr } = await sb.from("client_workspace_memberships").delete().eq("user_email", normalizedEmail);
+        if (delMemErr) console.warn("[deleteUserByEmail] membership cleanup warning:", delMemErr.message);
+        const { error: revInvErr } = await sb
+          .from("workspace_onboarding_invites")
+          .update({ status: "revoked", updated_at: new Date().toISOString() })
+          .eq("invited_email", normalizedEmail)
+          .eq("status", "pending");
+        if (revInvErr) console.warn("[deleteUserByEmail] invite revoke warning:", revInvErr.message);
+      } catch { }
       const { error: sbErr } = await sb
         .from("users")
         .delete()

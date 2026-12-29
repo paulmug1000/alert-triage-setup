@@ -5,7 +5,7 @@ import {
   isReadOnlySession,
   installSheetIdBoundary,
 } from "../../../services/userPermissions.js";
-import { assertClientPortalLive } from "../../../services/setupService.js";
+import { assertClientPortalLive, assertPortalCashOrTaxesAllowed } from "../../../services/setupService.js";
 import { invalidatePmaClientCache } from "../../../services/cacheService.js";
 import { getSupabaseAdmin, isSupabaseConfigured, isSupabaseControlPlaneActive } from "../../../services/supabaseClient.js";
 import {
@@ -67,6 +67,14 @@ export default async function handler(req, res) {
       const verifiedName = auth.clientName || clientName || "";
       const liveGate = await assertClientPortalLive(sessionUser, verifiedName, res);
       if (!liveGate.allowed) return;
+      const cashGate = await assertPortalCashOrTaxesAllowed(sessionUser, {
+        clientId: auth.clientId || clientId,
+        clientName: verifiedName,
+        feature: "cash",
+      });
+      if (!cashGate.allowed) {
+        return res.status(cashGate.status || 403).json({ success: false, error: cashGate.error });
+      }
 
       if (!auth.clientId || !isSupabaseConfigured()) {
         return res.status(200).json({
@@ -178,6 +186,14 @@ export default async function handler(req, res) {
       const verifiedName = auth.clientName || clientName || "";
       const liveGate = await assertClientPortalLive(sessionUser, verifiedName, res);
       if (!liveGate.allowed) return;
+      const cashGate = await assertPortalCashOrTaxesAllowed(sessionUser, {
+        clientId: auth.clientId || clientId,
+        clientName: verifiedName,
+        feature: "cash",
+      });
+      if (!cashGate.allowed) {
+        return res.status(cashGate.status || 403).json({ success: false, error: cashGate.error });
+      }
 
       const supabase = getSupabaseAdmin();
       const existing = await loadTenantKeyInfo(auth.clientId, { supabase });

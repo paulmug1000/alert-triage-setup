@@ -500,6 +500,7 @@ async function loadClientsArrayFromSupabaseFallback_() {
         masterMode: "supabase",
         setupMode: Boolean(c.metadata?.setupMode),
         pulseLive: !c.metadata?.setupMode || Boolean(c.metadata?.pulseLive),
+        selfServeEdition: c.metadata?.selfServeEdition === true,
       });
     }
     return { clientsArray };
@@ -763,12 +764,43 @@ export async function getSsrInitialPortalData(req, sessionUser, query = {}) {
       !sessionUser.isAdmin
     );
 
+    const isSeniorCaller = Boolean(
+      sessionUser.isSenior ||
+        sessionUser.role === "Senior (Restricted)" ||
+        String(sessionUser.role || "").toLowerCase().includes("senior")
+    );
+    const selfServeMembershipByClientId = new Map();
+    if (
+      !staffCanAccessPma &&
+      !isSeniorCaller &&
+      !sessionUser.isReadOnly &&
+      authorizedClients.some((c) => c.selfServeEdition === true || c._metaSelfServe === true)
+    ) {
+      try {
+        const { listUserWorkspaceMemberships } = await import("./workspaceMembershipService.js");
+        const memberships = await listUserWorkspaceMemberships(sessionUser.email);
+        for (const m of memberships || []) {
+          if (m?.client_id && (m.membership_role === "owner" || m.membership_role === "collaborator")) {
+            selfServeMembershipByClientId.set(String(m.client_id), m.membership_role);
+          }
+        }
+      } catch { }
+    }
+
     const cleanClients = authorizedClients.map((c) => {
       const rawSetupMode = Boolean(c.setupMode);
       const pulseLive = !rawSetupMode || Boolean(c.pulseLive);
       const setupMode = staffCanAccessPma ? rawSetupMode : (rawSetupMode && !pulseLive);
+      const selfServeEdition = Boolean(c.selfServeEdition === true || c._metaSelfServe === true);
+      const canSelfManageAccounting = Boolean(
+        !sessionUser.isReadOnly &&
+          !isSeniorCaller &&
+          (staffCanAccessPma ||
+            (selfServeEdition && selfServeMembershipByClientId.has(String(c.clientId || ""))))
+      );
+      const ssFields = selfServeEdition ? { selfServeEdition: true, canSelfManageAccounting } : {};
       return isPulseOnly
-        ? { clientId: c.clientId, clientName: c.clientName, clientSheetId: c.clientSheetId, setupMode, pulseLive }
+        ? { clientId: c.clientId, clientName: c.clientName, clientSheetId: c.clientSheetId, setupMode, pulseLive, ...ssFields }
         : {
           clientId: c.clientId,
           clientName: c.clientName,
@@ -776,6 +808,7 @@ export async function getSsrInitialPortalData(req, sessionUser, query = {}) {
           masterSheetId: c.masterSheetId,
           setupMode,
           pulseLive,
+          ...ssFields,
         };
     });
 

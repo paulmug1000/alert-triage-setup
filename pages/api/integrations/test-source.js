@@ -55,8 +55,8 @@ export default async function handler(req, res) {
   const { clientId: rawClientId = "", clientKey = "", masterSheetId: rawMasterSheetId = "", tool = "", category = "crm" } = req.method === "POST" ? req.body : req.query;
   const reqClientId = String(rawClientId || "").trim();
 
-  if (!reqClientId && !rawMasterSheetId) {
-    return res.status(400).json({ success: false, error: "Missing clientId or masterSheetId parameter" });
+  if (!reqClientId && !clientKey && !rawMasterSheetId) {
+    return res.status(400).json({ success: false, error: "Missing clientId, clientKey, or masterSheetId parameter" });
   }
 
   const sheets = await getSheetsClient();

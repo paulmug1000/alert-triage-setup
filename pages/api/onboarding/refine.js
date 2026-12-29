@@ -1,7 +1,7 @@
 import { resolveLiveSessionUser, checkRateLimit, getTrustedClientIp } from "../../../services/authService.js";
 import { installApi500TelemetryHook } from "../../../services/apiErrorTelemetryService.js";
 import { installSheetIdBoundary } from "../../../services/sheetTokenService.js";
-import { resolveClientRecordByName, isReadOnlySession } from "../../../services/userPermissions.js";
+import { resolveClientRecordByName, isReadOnlySession, isUuidString, canViewSalariesAndDividends } from "../../../services/userPermissions.js";
 import { canUserManageSelfServeOnboarding } from "../../../services/workspaceMembershipService.js";
 import { loadTenantKeyInfo, invalidateTenantKeyInfoCache } from "../../../services/tenantKeyInfoService.js";
 import { saveClientSettings } from "../../../services/clientSettingsService.js";
@@ -38,10 +38,14 @@ export default async function handler(req, res) {
   }
   if (!clientId) return res.status(400).json({ success: false, error: "clientId is required." });
 
-  const access = await canUserManageSelfServeOnboarding(sessionUser, clientId);
+  const access = await canUserManageSelfServeOnboarding(sessionUser, clientId, {
+    allowReadOnly: req.method === "GET",
+  });
   if (!access.allowed || !access.clientRow) {
     return res.status(access.status || 403).json({ success: false, error: "Access denied for this workspace." });
   }
+
+  const canViewSalaries = canViewSalariesAndDividends(sessionUser);
 
   const sb = getSupabaseAdmin();
   if (!sb) return res.status(503).json({ success: false, error: "Database unavailable." });
@@ -76,15 +80,20 @@ export default async function handler(req, res) {
         directCostsMode: tki?.direct_costs_mode || "Contractors",
         chartOfAccounts: Array.isArray(tki?.chart_of_accounts) ? tki.chart_of_accounts : [],
         contractorCategories: Array.isArray(tki?.contractor_categories) ? tki.contractor_categories : [],
+        canViewSalaries,
         employees: Array.isArray(empRes.data)
-          ? empRes.data.map((e) => ({
-              id: e.id,
-              name: e.employee_name,
-              role: e.role_title || "",
-              fteSalary: Number(e.fte_salary) || 0,
-              deliveryPct: Number(e.delivery_pct) || 0,
-              isDirector: Boolean(e.metadata?.isDirector || /\bdirector\b/i.test(`${e.role_title || ""} ${e.employee_name || ""}`)),
-            }))
+          ? empRes.data.map((e) => {
+              const rawDel = Number(e.delivery_pct) || 0;
+              const uiDeliveryPct = rawDel <= 1 ? Math.round(rawDel * 10000) / 100 : Math.min(100, Math.round(rawDel * 100) / 100);
+              return {
+                id: e.id,
+                name: e.employee_name,
+                role: e.role_title || "",
+                fteSalary: canViewSalaries ? (Number(e.fte_salary) || 0) : null,
+                deliveryPct: uiDeliveryPct,
+                isDirector: Boolean(e.metadata?.isDirector || /\bdirector\b/i.test(`${e.role_title || ""} ${e.employee_name || ""}`)),
+              };
+            })
           : [],
         retainers: Array.isArray(retRes.data) ? retRes.data : [],
         crmTool: meta.crmTool || tki?.crm_tool || "None",
@@ -153,17 +162,46 @@ export default async function handler(req, res) {
       ).catch(() => { });
       nextChecklist.categoriesAndContractors = true;
     } else if (section === "team_and_delivery") {
+      if (!canViewSalaries) {
+        return res.status(403).json({ success: false, error: "You do not have permission to update team salaries." });
+      }
       const updates = Array.isArray(payload.employees) ? payload.employees.slice(0, 100) : [];
+      const validIds = updates.map((e) => String(e?.id || "").trim()).filter((id) => isUuidString(id));
+      const existingById = new Map();
+      if (validIds.length > 0) {
+        const { data: existingRows } = await sb
+          .from("pulse_employees")
+          .select("id, raw_scalars")
+          .eq("client_id", clientId)
+          .in("id", validIds);
+        for (const row of existingRows || []) {
+          existingById.set(String(row.id), row.raw_scalars && typeof row.raw_scalars === "object" ? row.raw_scalars : {});
+        }
+      }
       for (const emp of updates) {
-        if (!emp?.id) continue;
-        const pct = Math.max(0, Math.min(100, Number(emp.deliveryPct) || 0));
+        const empId = String(emp?.id || "").trim();
+        if (!isUuidString(empId)) continue;
+        const pctUi = Math.max(0, Math.min(100, Number(emp.deliveryPct) || 0));
+        const delFrac = Math.round(pctUi * 10000) / 1000000;
         const sal = Math.max(0, Math.min(2000000, Number(emp.fteSalary) || 0));
+        const prevScalars = existingById.get(empId) || {};
         const { error: empErr } = await sb
           .from("pulse_employees")
-          .update({ delivery_pct: pct, fte_salary: sal, updated_at: new Date().toISOString() })
-          .eq("id", String(emp.id))
+          .update({
+            delivery_pct: delFrac,
+            fte_salary: sal,
+            raw_scalars: { ...prevScalars, "2": sal, "6": delFrac },
+            updated_at: new Date().toISOString(),
+          })
+          .eq("id", empId)
           .eq("client_id", clientId);
         if (empErr) throw new Error(empErr.message);
+        const { error: termsErr } = await sb
+          .from("pulse_employee_terms")
+          .update({ fte_salary: sal, delivery_pct: delFrac, updated_at: new Date().toISOString() })
+          .eq("client_id", clientId)
+          .eq("employee_id", empId);
+        if (termsErr) console.warn("[onboarding/refine] update pulse_employee_terms warning:", termsErr.message);
       }
       await recalculateClientPureRelational({ clientId, clientName: resolvedName, persist: true });
       invalidateClientRelationalFinancialsCache(resolvedName);
@@ -174,7 +212,8 @@ export default async function handler(req, res) {
         ["salaries", "performance", "dashboard", "budget", "views", "all"]
       ).catch(() => { });
       nextChecklist.teamAndDelivery = true;
-    } else if (section === "retainers_and_budget") {
+    } else if (section === "retainers_reviewed" || section === "retainers_and_budget") {
+      nextChecklist.retainersReviewed = true;
       nextChecklist.retainersAndBudget = true;
     } else if (section === "crm_refinement") {
       const safeDrives = payload.crmDrives === "PipeAndConf" ? "PipeAndConf" : "Pipeline";
@@ -183,10 +222,30 @@ export default async function handler(req, res) {
         masterSheetId,
         settings: { crm: { crmDrives: safeDrives } },
       });
-      if (!access.isSandboxTest) {
+      const { data: freshForCrm } = await sb.from("clients").select("metadata").eq("id", clientId).maybeSingle();
+      const freshCrmMeta = freshForCrm?.metadata && typeof freshForCrm.metadata === "object" ? freshForCrm.metadata : prevMeta;
+      if (
+        !access.isSandboxTest &&
+        freshCrmMeta.pulseLive === true &&
+        freshCrmMeta.crmTool &&
+        freshCrmMeta.crmTool !== "None" &&
+        Boolean(freshCrmMeta.crmSetupCompletedAt)
+      ) {
+        const nowIso = new Date().toISOString();
+        const existingTki = await loadTenantKeyInfo(clientId, { supabase: sb, includeConnectorState: false }).catch(() => null);
+        const prevAuto = existingTki?.automation_config && typeof existingTki.automation_config === "object" ? existingTki.automation_config : {};
+        const prevFreqs = prevAuto.frequencies && typeof prevAuto.frequencies === "object" ? prevAuto.frequencies : {};
+        const { error: tkiCrmErr } = await sb
+          .from("tenant_key_info")
+          .update({
+            automation_config: { ...prevAuto, frequencies: { ...prevFreqs, crm: "Daily" } },
+            updated_at: nowIso,
+          })
+          .eq("client_id", clientId);
+        if (tkiCrmErr) console.warn("[onboarding/refine] enable crm tenant_key_info warning:", tkiCrmErr.message);
         const { error: schedErr } = await sb
           .from("sync_schedules")
-          .update({ crm_freq: "Daily", updated_at: new Date().toISOString() })
+          .update({ crm_freq: "Daily", updated_at: nowIso })
           .eq("client_id", clientId);
         if (schedErr) console.warn("[onboarding/refine] enable crm sync_schedules warning:", schedErr.message);
       }
@@ -238,7 +297,9 @@ export default async function handler(req, res) {
   } catch (err) {
     return res.status(500).json({
       success: false,
-      error: sanitizeSpreadsheetTerms(err?.message || "Could not save forecast setup changes."),
+      error: sessionUser.isAdmin
+        ? sanitizeSpreadsheetTerms(err?.message || "Could not save forecast setup changes.")
+        : "Could not save forecast setup changes. Please try again.",
     });
   }
 }

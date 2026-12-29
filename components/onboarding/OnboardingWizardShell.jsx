@@ -39,7 +39,7 @@ export default function OnboardingWizardShell({
         style={{
           background: "#0047AB",
           color: "#ffffff",
-          padding: "12px 20px",
+          padding: "calc(12px + env(safe-area-inset-top, 0px)) calc(20px + env(safe-area-inset-right, 0px)) 12px calc(20px + env(safe-area-inset-left, 0px))",
           boxShadow: "0 1px 4px rgba(0, 0, 0, 0.12)",
         }}
       >
@@ -133,7 +133,7 @@ export default function OnboardingWizardShell({
         style={{
           background: "#ffffff",
           borderBottom: "1px solid #e2e8f0",
-          padding: "12px 16px",
+          padding: "12px calc(16px + env(safe-area-inset-right, 0px)) 12px calc(16px + env(safe-area-inset-left, 0px))",
         }}
       >
         <div
@@ -213,7 +213,7 @@ export default function OnboardingWizardShell({
           width: "100%",
           maxWidth: "780px",
           margin: "0 auto",
-          padding: "24px 16px 56px",
+          padding: "24px calc(16px + env(safe-area-inset-right, 0px)) calc(56px + env(safe-area-inset-bottom, 0px)) calc(16px + env(safe-area-inset-left, 0px))",
           boxSizing: "border-box",
         }}
       >

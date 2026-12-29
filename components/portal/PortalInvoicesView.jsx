@@ -119,6 +119,7 @@ export default function PortalInvoicesView({
   isReadOnly = false,
   user = null,
   isAdmin = false,
+  canSelfManageAccounting = false,
   embedded = false,
   isModalOverlay = false,
   syncUrl = true,
@@ -132,7 +133,14 @@ export default function PortalInvoicesView({
   pmaHeaderActionsEl = null,
 }) {
   const isSysAdmin = Boolean(!isReadOnly && (user?.isAdmin || user?.role === "Admin" || isAdmin));
-  const canAssignInvoices = Boolean(!isReadOnly && (isSysAdmin || user?.role === "ClientManager"));
+  const isSeniorUser = Boolean(
+    user?.isSenior ||
+      user?.role === "Senior (Restricted)" ||
+      String(user?.role || "").toLowerCase().includes("senior")
+  );
+  const canAssignInvoices = Boolean(
+    !isReadOnly && !isSeniorUser && (isSysAdmin || user?.role === "ClientManager" || canSelfManageAccounting)
+  );
   const popstateTick = usePortalPopstateTick();
   const hydrateKey = String(popstateTick);
   const [urlHydratedKey, setUrlHydratedKey] = useState("");

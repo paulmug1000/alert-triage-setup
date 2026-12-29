@@ -150,7 +150,7 @@ export default function PortalInvoiceDetailModal({
   const jobInvoicesScrollRefs = useRef(new Map());
   const activeInvoiceRowRefs = useRef(new Map());
   const { stat: customerPayStat } = useCustomerPaymentStatsHint({
-    enabled: Boolean(isOpen && (clientId || clientName)),
+    enabled: Boolean(isOpen && hasCash && (clientId || clientName)),
     clientId: clientId || "",
     clientName: clientName || "",
     customerName: invoice?.client || "",

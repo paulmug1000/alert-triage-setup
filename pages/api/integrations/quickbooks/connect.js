@@ -11,7 +11,7 @@
 import crypto from "crypto";
 import { buildQBAuthUrl } from "../../../../services/quickbooksService.js";
 import { getSheetsClient, extractSheetIdFromUrl } from "../../../../services/sheetsClient.js";
-import { DEFAULT_AC_SHEET_ID, matchesClientName, isUserAuthorizedForClient, isReadOnlySession, assertSetupClientSheetBinding } from "../../../../services/userPermissions.js";
+import { DEFAULT_AC_SHEET_ID, matchesClientName, isUserAuthorizedForClient, isReadOnlySession, assertSetupClientSheetBinding, canAccessPma } from "../../../../services/userPermissions.js";
 import { resolveLiveSessionUser, createSignedOAuthState, getTrustedClientIp, checkRateLimit, appendResponseCookies } from "../../../../services/authService.js";
 import { sanitizeRedirectUrl, resolveCanonicalOAuthHost, assertTrustedOrigin, assertTrustedOAuthConnectNavigation, sanitizeSpreadsheetTerms } from "../../../../utils/helpers.js";
 import { assertPortalClientIntegrationConnectAllowed } from "../../../../services/setupService.js";
@@ -94,7 +94,7 @@ export default async function handler(req, res) {
     return res.status(connectGate.status || 403).json({ error: connectGate.error });
   }
 
-  const sanitizedRedirectBack = sanitizeRedirectUrl(redirectBack, "/pma");
+  const sanitizedRedirectBack = sanitizeRedirectUrl(redirectBack, canAccessPma(sessionUser) ? "/pma" : "/pulse");
 
   try {
 

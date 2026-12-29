@@ -9,7 +9,7 @@ import {
   canAccessPma,
 } from "../../../services/userPermissions.js";
 import { installSheetIdBoundary } from "../../../services/sheetTokenService.js";
-import { assertClientPortalLive } from "../../../services/setupService.js";
+import { assertClientPortalLive, assertPortalBudgetAllowed } from "../../../services/setupService.js";
 import { invalidatePmaClientCache, resolvePortalCache } from "../../../services/cacheService.js";
 import { isSupabaseControlPlaneActive } from "../../../services/supabaseClient.js";
 import {
@@ -18,6 +18,13 @@ import {
   deleteEmployeeData,
   saveLiveSalaryIncreaseRules,
   previewPullBudgetSalaryIncreaseRules,
+  saveSalaryAmountOverride,
+  saveSalaryActualsBatch,
+  copySalaryMonth,
+  saveSalaryForecastOverride,
+  saveProfitShareRelease,
+  saveEmploymentAllowanceActual,
+  saveEmploymentAllowanceOpeningBalance,
 } from "../../../services/salariesService.js";
 import { loadTenantKeyInfo } from "../../../services/tenantKeyInfoService.js";
 import { flushImmediateAndScheduleBackgroundClientRecomputes, resolveSupabaseSheetContext } from "../../../services/masterEngineService.js";
@@ -49,6 +56,33 @@ function sanitizeRulesForPortal(rules, isSysAdmin) {
     const { sheetRow: _sr, excludedSheetRows: _esr, ...rest } = r;
     return rest;
   });
+}
+
+function sanitizeFormulaConflictResponse(result, isSysAdmin) {
+  if (isSysAdmin || !result || typeof result !== "object") return result;
+  const conflicts = Array.isArray(result.formulaConflicts)
+    ? result.formulaConflicts.map((c) => {
+        if (!c || typeof c !== "object") return c;
+        const {
+          formula: _f,
+          cellRef: _cr,
+          sheetRow: _sr,
+          colLetter: _cl,
+          existingFormula: _ef,
+          ...rest
+        } = c;
+        return {
+          ...rest,
+          ...(typeof rest.label === "string" ? { label: sanitizeSpreadsheetTerms(rest.label) } : {}),
+          ...(typeof rest.message === "string" ? { message: sanitizeSpreadsheetTerms(rest.message) } : {}),
+        };
+      })
+    : [];
+  return {
+    ...result,
+    ...(typeof result.error === "string" ? { error: sanitizeSpreadsheetTerms(result.error) } : {}),
+    formulaConflicts: conflicts,
+  };
 }
 
 function sanitizeInboundRulesForPortal(rules, isSysAdmin) {
@@ -247,12 +281,10 @@ export default async function handler(req, res) {
     action === "preview_pull_budget_salary_increase_rules" ||
     action === "list_temporary_adjustments";
 
-  if (!isReadPreview && (isReadOnlySession(sessionUser) || !canAccessPma(sessionUser))) {
+  if (!isReadPreview && isReadOnlySession(sessionUser)) {
     return res.status(403).json({
       success: false,
-      error: isReadOnlySession(sessionUser)
-        ? "Pulse is read-only when logged in with a one-time password."
-        : "Forbidden: Only Admins and Client Managers can modify payroll.",
+      error: "Pulse is read-only when logged in with a one-time password.",
     });
   }
 
@@ -269,13 +301,21 @@ export default async function handler(req, res) {
   let cleanClientSheetId = "";
 
   try {
-    sheets = await getSheetsClient();
-    const auth = await resolveAuthorizedApiTenant(sessionUser, {
+    let auth = await resolveAuthorizedApiTenant(sessionUser, {
       clientId: reqClientId,
       clientSheetId: reqClientSheetId,
       clientName: reqClientName,
-      sheets,
+      sheets: null,
     });
+    if (!auth.authorized && auth.status === 403 && !(await isSupabaseControlPlaneActive().catch(() => false))) {
+      sheets = await getSheetsClient();
+      auth = await resolveAuthorizedApiTenant(sessionUser, {
+        clientId: reqClientId,
+        clientSheetId: reqClientSheetId,
+        clientName: reqClientName,
+        sheets,
+      });
+    }
     if (!auth.authorized) {
       return res.status(auth.status || 403).json({
         success: false,
@@ -284,6 +324,7 @@ export default async function handler(req, res) {
     }
     verifiedClientName = auth.clientName;
     cleanClientSheetId = auth.clientSheetId;
+    const verifiedMasterSheetId = auth.masterSheetId || "";
 
     const liveGate = await assertClientPortalLive(sessionUser, verifiedClientName, res);
     if (!liveGate.allowed) return;
@@ -395,11 +436,20 @@ export default async function handler(req, res) {
       if (!rules || rules.length > 200) {
         return res.status(400).json({ success: false, error: "rules must be an array of at most 200 items." });
       }
+      const budgetGate = body.alsoApplyToBudget
+        ? await assertPortalBudgetAllowed(sessionUser, { clientId: auth.clientId || reqClientId, clientName: verifiedClientName })
+        : { allowed: false };
       const safeInbound = sanitizeInboundRulesForPortal(rules, isSysAdmin);
       const result = await saveLiveSalaryIncreaseRules({
+        masterSheetId: verifiedMasterSheetId,
         clientSheetId: cleanClientSheetId,
         clientName: verifiedClientName,
         rules: safeInbound,
+        alsoApplyToBudget: Boolean(body.alsoApplyToBudget && budgetGate.allowed),
+        alsoApplyToBudgetFyStartYms:
+          body.alsoApplyToBudget && budgetGate.allowed && Array.isArray(body.alsoApplyToBudgetFyStartYms)
+            ? body.alsoApplyToBudgetFyStartYms
+            : [],
         sessionUser,
       });
       await invalidateAllCaches();
@@ -410,9 +460,20 @@ export default async function handler(req, res) {
     }
 
     if (action === "preview_pull_budget_salary_increase_rules") {
+      const budgetGate = await assertPortalBudgetAllowed(sessionUser, {
+        clientId: auth.clientId || reqClientId,
+        clientName: verifiedClientName,
+      });
+      if (!budgetGate.allowed) {
+        return res.status(budgetGate.status || 403).json({
+          success: false,
+          error: budgetGate.error || "Budget functionality is not enabled for this workspace.",
+        });
+      }
       const rawFyStartYm = String(body.fyStartYm || "").trim();
       const rawFyIdx = body.fyIdx;
       const result = await previewPullBudgetSalaryIncreaseRules({
+        masterSheetId: verifiedMasterSheetId,
         clientSheetId: cleanClientSheetId,
         clientName: verifiedClientName,
         fyStartYm: /^\d{4}-\d{2}$/.test(rawFyStartYm) ? rawFyStartYm : "",
@@ -426,6 +487,188 @@ export default async function handler(req, res) {
         sourceRules: sanitizeRulesForPortal(result.sourceRules, isSysAdmin),
         totalSourceCount: result.totalSourceCount,
       });
+    }
+
+    if (action === "save_amount_override") {
+      const { sheetRow, employeeUuid, employeeName, colLetterStart, monthKey, amounts } = body;
+      const amtCount = Array.isArray(amounts)
+        ? amounts.length
+        : (amounts && typeof amounts === "object" ? Object.keys(amounts).length : 0);
+      if (amtCount > 500) {
+        return res.status(400).json({ success: false, error: "Too many salary override entries (max 500)." });
+      }
+      const result = await saveSalaryAmountOverride({
+        masterSheetId: verifiedMasterSheetId,
+        clientSheetId: cleanClientSheetId,
+        clientName: verifiedClientName,
+        sheetRow: isSysAdmin && sheetRow !== undefined && sheetRow !== null ? parseInt(sheetRow, 10) : null,
+        employeeUuid: employeeUuid || null,
+        employeeName: employeeName || "",
+        colLetterStart: isSysAdmin ? colLetterStart : null,
+        monthKey: monthKey || null,
+        amounts,
+        sessionUser,
+        confirmFormulaOverride: Boolean(body.confirmFormulaOverride),
+        isSysAdmin,
+      });
+      if (result?.requiresFormulaOverride) {
+        return res.status(result.statusCode || 409).json(sanitizeFormulaConflictResponse(result, isSysAdmin));
+      }
+      await invalidateAllCaches();
+      return res.status(200).json(isSysAdmin ? result : stripSheetCoordinatesDeep(result));
+    }
+
+    if (action === "save_actuals_batch") {
+      const { monthKey, colLetterStart, monthLabel, entries } = body;
+      if (!Array.isArray(entries) || entries.length < 1 || entries.length > 50) {
+        return res.status(400).json({
+          success: false,
+          error: "Please provide between 1 and 50 employee actual entries.",
+        });
+      }
+      const safeEntries = isSysAdmin
+        ? entries
+        : entries.map((e) => (e && typeof e === "object" ? { ...e, sheetRow: null } : e));
+      const result = await saveSalaryActualsBatch({
+        masterSheetId: verifiedMasterSheetId,
+        clientSheetId: cleanClientSheetId,
+        clientName: verifiedClientName,
+        monthKey: monthKey || null,
+        colLetterStart: isSysAdmin ? (colLetterStart || null) : null,
+        monthLabel: monthLabel || "",
+        entries: safeEntries,
+        sessionUser,
+        confirmFormulaOverride: Boolean(body.confirmFormulaOverride),
+        isSysAdmin,
+      });
+      if (result?.requiresFormulaOverride) {
+        return res.status(result.statusCode || 409).json(sanitizeFormulaConflictResponse(result, isSysAdmin));
+      }
+      await invalidateAllCaches();
+      return res.status(200).json(isSysAdmin ? result : stripSheetCoordinatesDeep(result));
+    }
+
+    if (action === "copy_salary_month") {
+      const { sourceMonthKey, targetMonthKey, sourceLabel, targetLabel, clearTargetOnlyEmployees } = body;
+      const ymRe = /^\d{4}-\d{2}$/;
+      if (!ymRe.test(String(sourceMonthKey || "").trim()) || !ymRe.test(String(targetMonthKey || "").trim())) {
+        return res.status(400).json({
+          success: false,
+          error: "Valid sourceMonthKey and targetMonthKey (YYYY-MM) are required.",
+        });
+      }
+      if (String(sourceMonthKey).trim() === String(targetMonthKey).trim()) {
+        return res.status(400).json({
+          success: false,
+          error: "Source month and target month must be different.",
+        });
+      }
+      const result = await copySalaryMonth({
+        masterSheetId: verifiedMasterSheetId,
+        clientSheetId: cleanClientSheetId,
+        clientName: verifiedClientName,
+        sourceMonthKey: String(sourceMonthKey).trim(),
+        targetMonthKey: String(targetMonthKey).trim(),
+        sourceLabel: String(sourceLabel || "").trim(),
+        targetLabel: String(targetLabel || "").trim(),
+        clearTargetOnlyEmployees: Boolean(clearTargetOnlyEmployees),
+        sessionUser,
+        confirmFormulaOverride: Boolean(body.confirmFormulaOverride),
+        isSysAdmin,
+      });
+      if (result?.requiresFormulaOverride) {
+        return res.status(result.statusCode || 409).json(sanitizeFormulaConflictResponse(result, isSysAdmin));
+      }
+      await invalidateAllCaches();
+      return res.status(200).json(result);
+    }
+
+    if (action === "save_forecast_override") {
+      const { sheetRow, employeeUuid, employeeName, monthKey, monthKeys, salaryAmount, clear } = body;
+      const resolvedMonthKeys = Array.isArray(monthKeys) ? monthKeys : (monthKey ? [monthKey] : []);
+      if (resolvedMonthKeys.length < 1 || resolvedMonthKeys.length > 36) {
+        return res.status(400).json({ success: false, error: "Please select between 1 and 36 months." });
+      }
+      const result = await saveSalaryForecastOverride({
+        masterSheetId: verifiedMasterSheetId,
+        clientSheetId: cleanClientSheetId,
+        clientName: verifiedClientName,
+        sheetRow: isSysAdmin && sheetRow !== undefined && sheetRow !== null ? parseInt(sheetRow, 10) : null,
+        employeeUuid: employeeUuid || null,
+        employeeName: employeeName || "",
+        monthKeys: resolvedMonthKeys,
+        salaryAmount,
+        clear: Boolean(clear),
+        sessionUser,
+      });
+      await invalidateAllCaches();
+      return res.status(200).json(result);
+    }
+
+    if (action === "save_profit_share_release") {
+      const { monthKey, amount, clear } = body;
+      if (!monthKey || !/^\d{4}-\d{2}$/.test(String(monthKey).trim())) {
+        return res.status(400).json({ success: false, error: "Valid monthKey (YYYY-MM) is required." });
+      }
+      const result = await saveProfitShareRelease({
+        masterSheetId: verifiedMasterSheetId,
+        clientSheetId: cleanClientSheetId,
+        clientName: verifiedClientName,
+        monthKey: String(monthKey).trim(),
+        amount,
+        clear: Boolean(clear),
+        sessionUser,
+      });
+      await invalidateAllCaches();
+      return res.status(200).json(result);
+    }
+
+    if (action === "save_ea_actual") {
+      const { monthKey, amount, source, clear } = body;
+      const cleanYm = String(monthKey || "").trim();
+      if (!/^\d{4}-\d{2}$/.test(cleanYm)) {
+        return res.status(400).json({ success: false, error: "Valid monthKey (YYYY-MM) is required." });
+      }
+      const isClearing = Boolean(clear);
+      if (!isClearing) {
+        const parsed = Number(typeof amount === "string" ? amount.replace(/[£$€,\s]/g, "").trim() : amount);
+        if (amount === "" || amount === null || amount === undefined || !Number.isFinite(parsed) || parsed < 0 || parsed > 100_000) {
+          return res.status(400).json({ success: false, error: "Actual Employment Allowance amount must be between 0 and 100,000." });
+        }
+      }
+      const result = await saveEmploymentAllowanceActual({
+        masterSheetId: verifiedMasterSheetId,
+        clientSheetId: cleanClientSheetId,
+        clientName: verifiedClientName,
+        monthKey: cleanYm,
+        amount,
+        source: String(source || "manual").trim().slice(0, 60) || "manual",
+        clear: isClearing,
+        sessionUser,
+      });
+      await invalidateAllCaches();
+      return res.status(200).json(result);
+    }
+
+    if (action === "save_ea_opening_balance") {
+      const { amount, clear } = body;
+      const isClearing = Boolean(clear) || amount === "" || amount === null || amount === undefined;
+      if (!isClearing) {
+        const parsed = Number(typeof amount === "string" ? amount.replace(/[£$€,\s]/g, "").trim() : amount);
+        if (!Number.isFinite(parsed) || parsed < 0 || parsed > 100_000) {
+          return res.status(400).json({ success: false, error: "Opening Employment Allowance balance must be between 0 and 100,000." });
+        }
+      }
+      const result = await saveEmploymentAllowanceOpeningBalance({
+        masterSheetId: verifiedMasterSheetId,
+        clientSheetId: cleanClientSheetId,
+        clientName: verifiedClientName,
+        amount,
+        clear: isClearing,
+        sessionUser,
+      });
+      await invalidateAllCaches();
+      return res.status(200).json(result);
     }
 
     if (
@@ -518,12 +761,6 @@ export default async function handler(req, res) {
       }
 
       if (action === "save_statutory_recovery_actual") {
-        if (!canAccessPma(sessionUser)) {
-          return res.status(403).json({
-            success: false,
-            error: "Forbidden: Only admins and client managers can edit payroll actuals.",
-          });
-        }
         const result = await saveStatutoryRecoveryActualDirect({
           sbCtx,
           monthKey: body.monthKey,
@@ -541,9 +778,12 @@ export default async function handler(req, res) {
   } catch (err) {
     console.error(`❌ /api/portal/salaries (action=${action}) error:`, err);
     const status = Number.isInteger(err?.statusCode) && err.statusCode >= 400 && err.statusCode < 600 ? err.statusCode : 500;
+    const msg = status < 500 || isSysAdmin
+      ? (err.message || "Salaries request failed.")
+      : "Salaries request failed.";
     return res.status(status).json({
       success: false,
-      error: isSysAdmin ? err.message || "Salaries request failed." : sanitizeSpreadsheetTerms(err.message || "Salaries request failed."),
+      error: isSysAdmin ? msg : sanitizeSpreadsheetTerms(msg),
     });
   } finally {
     if (req.method === "POST" && verifiedClientName) {

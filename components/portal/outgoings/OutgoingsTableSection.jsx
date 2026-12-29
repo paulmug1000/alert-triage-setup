@@ -23,6 +23,7 @@ export function renderOutgoingsTableSection(ctx, tableItems, topLeftLabel = "", 
     buildRowNoteKey,
     canDragContractors,
     canManageContractors,
+    canManageMakingUpCos,
     category,
     clientId,
     clientName,
@@ -53,6 +54,7 @@ export function renderOutgoingsTableSection(ctx, tableItems, topLeftLabel = "", 
     handleReorderCategoryDrag,
     handleReorderContractorDrag,
     handleSetPortalFyVisibility,
+    hasCash = true,
     hasDeliveryPctCol,
     initiateMonthlyCellPlacement,
     inlineContractorEdit,
@@ -491,7 +493,7 @@ export function renderOutgoingsTableSection(ctx, tableItems, topLeftLabel = "", 
                           ) : (
                             <span className="outgoings-item-name" style={{ overflow: "hidden", textOverflow: "ellipsis", color: isUnusedRow ? "#64748b" : undefined }}>{item.name}</span>
                           )}
-                          {category === "expenses" && !isEditing && !item._commissionBadgeLabel && (() => {
+                          {hasCash !== false && category === "expenses" && !isEditing && !item._commissionBadgeLabel && (() => {
                             const cashBadge = getExpenseCashTimingBadge(item);
                             if (!cashBadge) return null;
                             return (
@@ -2269,7 +2271,7 @@ export function renderOutgoingsTableSection(ctx, tableItems, topLeftLabel = "", 
                           <span style={{ fontSize: "var(--pma-text-2xs, 10.5px)", color: "#64748b", fontWeight: 500 }}>
                             Target:
                           </span>
-                          {canManageContractors ? (
+                          {canManageMakingUpCos ? (
                             <MakingUpCosInlineTargetEditor
                               clientId={clientId}
                               clientName={clientName}
@@ -2351,7 +2353,7 @@ export function renderOutgoingsTableSection(ctx, tableItems, topLeftLabel = "", 
                       {formatGBP(makingUpCosRow.fyTotal)}
                     </td>
                   </tr>
-                  {canManageContractors && makingUpCosRow.targetPct > 0 && (
+                  {canManageMakingUpCos && makingUpCosRow.targetPct > 0 && (
                     <MakingUpCosZeroMonthsTableRow
                       clientId={clientId}
                       clientName={clientName}

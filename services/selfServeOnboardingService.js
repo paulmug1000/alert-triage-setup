@@ -36,7 +36,6 @@ import {
   createInitialProjectJobs,
 } from "./initialInvoicesService.js";
 import { pullAndBuildStarterPlData, pushStarterPlSetup } from "./starterPlService.js";
-import { pullBudgetSetupData, saveBudgetSetupData } from "./budgetSetupService.js";
 import { suggestCrmMappings, applyCrmMappings } from "./crmSuggestionsService.js";
 import { recalculateClientPureRelational } from "./calcEngine/pureRelationalCalcEngine.js";
 import { invalidateClientRelationalFinancialsCache } from "./relationalFinancialsService.js";
@@ -116,6 +115,21 @@ export function applyTier1DeliveryDefaultsToEmployees(employees = []) {
 /**
  * Creates a pure-relational, cashflow-free self-serve workspace and binds the creator as `owner`.
  */
+const RESERVED_SELF_SERVE_KEYS = new Set([
+  "advisor",
+  "advisor_account",
+  "advisor account",
+  "central_advisor",
+  "central advisor",
+  "central_advisor_account",
+  "central advisor account",
+  "admin",
+  "system",
+  "multi_client",
+  "multi-client",
+  "unregistered",
+]);
+
 export async function createSelfServeWorkspace({
   companyName,
   ownerEmail,
@@ -124,9 +138,17 @@ export async function createSelfServeWorkspace({
   isAdmin = false,
   isSandboxTester = false,
 }) {
-  const cleanName = sanitizeFormulaInput(String(companyName || "").trim()).replace(/\s+/g, " ");
-  if (cleanName.length < 2 || cleanName.length > 100) {
+  const rawName = String(companyName || "").trim().replace(/\s+/g, " ");
+  if (/[,\*\r\n\t\x00-\x1f]/.test(rawName)) {
+    throw createHttpError_("Company name cannot contain commas, asterisks, or control characters.", 400);
+  }
+  const cleanName = sanitizeFormulaInput(rawName);
+  if (cleanName.length < 2 || cleanName.length > 100 || !/(?:.*[a-z0-9]){2}/i.test(cleanName)) {
     throw createHttpError_("Please enter a company name between 2 and 100 characters.", 400);
+  }
+  const norm = normalizeKeyLocal_(cleanName);
+  if (RESERVED_SELF_SERVE_KEYS.has(norm) || RESERVED_SELF_SERVE_KEYS.has(cleanName.toLowerCase())) {
+    throw createHttpError_("That workspace name is reserved. Please enter your company name.", 400);
   }
 
   const cleanEmail = String(ownerEmail || "").trim().toLowerCase();
@@ -155,7 +177,6 @@ export async function createSelfServeWorkspace({
   }
 
   // Exact collision guard: never auto-merge into another tenant
-  const norm = normalizeKeyLocal_(cleanName);
   const { data: existingClient } = await sb
     .from("clients")
     .select("id, client_name")
@@ -194,9 +215,12 @@ export async function createSelfServeWorkspace({
     throw new Error("Workspace was created but its identifier could not be resolved.");
   }
 
-  // Ensure owner user exists in public.users and is assigned this workspace
-  const existingUsers = await getAllUsers(null, getCanonicalAcSheetId(), true).catch(() => []);
+  // Ensure owner user exists in public.users and is assigned this workspace (fail closed on directory error)
+  const existingUsers = await getAllUsers(null, getCanonicalAcSheetId(), true, { throwOnDirectoryError: true });
   const existingUser = existingUsers.find((u) => u.email === cleanEmail);
+  if (existingUser && existingUser.status === "Suspended") {
+    throw createHttpError_("This account is currently suspended.", 403);
+  }
   const targetRole = existingUser?.role || "ClientUser";
   const currentAssigned = Array.isArray(existingUser?.assignedClients)
     ? existingUser.assignedClients.filter((c) => c && c !== "*")
@@ -406,8 +430,12 @@ export async function runSelfServeAccountingSetup({
       checkpoints.team_contractors_and_budget = true;
       summary = simRes.summary;
 
+      const { data: freshSandboxCl } = await sb.from("clients").select("metadata").eq("id", clientId).maybeSingle();
+      const baseSandboxMeta = freshSandboxCl?.metadata && typeof freshSandboxCl.metadata === "object"
+        ? freshSandboxCl.metadata
+        : (clientRow.metadata || {});
       const nextMeta = {
-        ...(clientRow.metadata || {}),
+        ...baseSandboxMeta,
         sandboxAccountingPreset: sandboxPreset,
         accountingBackfillCompletedAt: new Date().toISOString(),
       };
@@ -547,7 +575,7 @@ export async function runSelfServeAccountingSetup({
     summary.recentProjectsCount =
       (projCreated?.createdCount || 0) + (Number(invAnalysis?.existingProjectJobsCount) || 0);
 
-    await recordStage("Analysing team costs, contractors, and creating your budget");
+    await recordStage("Analysing team costs, overheads, and contractor forecast");
     const starterData = await pullAndBuildStarterPlData({ clientName, masterSheetId });
     const defaultedEmployees = applyTier1DeliveryDefaultsToEmployees(starterData?.salaryEmployees || []);
     await pushStarterPlSetup({
@@ -565,25 +593,7 @@ export async function runSelfServeAccountingSetup({
       dividends: starterData?.dividends || {},
     });
 
-    // Populate Dashboard & Performance financial statements before seeding FY1 budget rows
-    await recalculateClientPureRelational({ clientId, clientName, persist: true });
-    invalidateClientRelationalFinancialsCache(clientName);
-
-    const budgetSeed = await pullBudgetSetupData({ clientName, masterSheetId });
-    await saveBudgetSetupData({
-      clientName,
-      masterSheetId,
-      fy1Months: budgetSeed.fy1Months,
-      historicalMonthKeys: budgetSeed.historicalMonthKeys,
-      revenueRows: budgetSeed.revenueRows,
-      directCostRows: budgetSeed.directCostRows,
-      salaryRows: budgetSeed.salaryRows,
-      dividendRow: budgetSeed.dividendRow,
-      contractorRows: budgetSeed.contractorRows,
-      makingUpCosPct: 0,
-      expenseRows: budgetSeed.expenseRows,
-    });
-
+    // Populate Dashboard & Performance financial statements (no budget seeded for self-serve workspaces)
     await recalculateClientPureRelational({ clientId, clientName, persist: true });
     invalidateClientRelationalFinancialsCache(clientName);
 
@@ -600,8 +610,12 @@ export async function runSelfServeAccountingSetup({
     summary.directorExcludedFromCos = true;
     summary.staffDefaultDeliveryPct = 100;
 
+    const { data: freshAccCl } = await sb.from("clients").select("metadata").eq("id", clientId).maybeSingle();
+    const baseAccMeta = freshAccCl?.metadata && typeof freshAccCl.metadata === "object"
+      ? freshAccCl.metadata
+      : (clientRow.metadata || {});
     const nextMeta = {
-      ...(clientRow.metadata || {}),
+      ...baseAccMeta,
       accountingBackfillCompletedAt: new Date().toISOString(),
     };
     const { error: metaErr } = await sb.from("clients").update({ metadata: nextMeta }).eq("id", clientId);
@@ -626,7 +640,7 @@ export async function listCrmContainersForSelfServe({ clientRow, tool }) {
     return { tool: cleanTool, items: [] };
   }
   const clientName = clientRow.client_name;
-  const masterSheetId = clientRow.master_sheet_id || "";
+  const masterSheetId = clientRow.master_sheet_id || `sb-master-${clientRow.normalized_key}`;
   const normTool = normalizeIntegrationToolKey(cleanTool);
   if (!isCrmPickerTool(normTool)) {
     return { tool: normTool || cleanTool, items: [] };
@@ -647,7 +661,14 @@ export async function listCrmContainersForSelfServe({ clientRow, tool }) {
   }
   return {
     tool: normTool,
+    primaryLabel: res.primaryLabel || "",
+    secondaryLabel: res.secondaryLabel || "",
+    allowAllOption: false,
     items: (Array.isArray(res.items) ? res.items : []).map((it) => ({
+      id: String(it.id),
+      name: String(it.name || it.id),
+    })),
+    secondaryItems: (Array.isArray(res.secondaryItems) ? res.secondaryItems : []).map((it) => ({
       id: String(it.id),
       name: String(it.name || it.id),
     })),
@@ -769,8 +790,12 @@ export async function applySelfServeCrm({
   await recalculateClientPureRelational({ clientId, clientName, persist: true }).catch(() => null);
   invalidateClientRelationalFinancialsCache(clientName);
 
+  const { data: freshCrmCl } = await sb.from("clients").select("metadata").eq("id", clientId).maybeSingle();
+  const baseCrmMeta = freshCrmCl?.metadata && typeof freshCrmCl.metadata === "object"
+    ? freshCrmCl.metadata
+    : (clientRow.metadata || {});
   const nextMeta = {
-    ...(clientRow.metadata || {}),
+    ...baseCrmMeta,
     crmDrives: safeDrives,
     crmSetupCompletedAt: new Date().toISOString(),
   };
@@ -786,19 +811,46 @@ export async function finalizeSelfServeGoLive({ clientRow, userEmail = "SelfServ
   const clientId = clientRow.id;
   const clientName = clientRow.client_name;
   const nowIso = new Date().toISOString();
-  const isSandboxTest = clientRow.metadata?.isSandboxTest === true;
+
+  const { data: freshCl } = await sb.from("clients").select("metadata").eq("id", clientId).maybeSingle();
+  const freshMeta = freshCl?.metadata && typeof freshCl.metadata === "object"
+    ? freshCl.metadata
+    : (clientRow.metadata || {});
+  const isSandboxTest = freshMeta.isSandboxTest === true;
+
+  let hasCompletedAccounting = Boolean(freshMeta.accountingBackfillCompletedAt);
+  if (!hasCompletedAccounting) {
+    const { data: doneRun } = await sb
+      .from("onboarding_ingestion_runs")
+      .select("id")
+      .eq("client_id", clientId)
+      .eq("phase", "accounting_backfill")
+      .eq("status", "completed")
+      .limit(1)
+      .maybeSingle();
+    hasCompletedAccounting = Boolean(doneRun?.id);
+  }
+  if (!hasCompletedAccounting) {
+    throw createHttpError_("Please complete your accounting import before launching your workspace.", 400);
+  }
 
   await recalculateClientPureRelational({ clientId, clientName, persist: true });
   invalidateClientRelationalFinancialsCache(clientName);
 
+  const hasCrm = Boolean(
+    freshMeta.crmTool &&
+    freshMeta.crmTool !== "None" &&
+    freshMeta.crmDrives !== "NA" &&
+    (freshMeta.crmSetupCompletedAt || freshMeta.sandboxCrmConnected)
+  );
   const nextMeta = {
-    ...(clientRow.metadata || {}),
+    ...freshMeta,
     setupMode: false,
     pulseLive: true,
     tier1CompletedAt: nowIso,
     goLiveBy: userEmail,
+    ...(hasCrm ? {} : { crmTool: "None", crmDrives: "NA" }),
   };
-  const hasCrm = Boolean(nextMeta.crmTool && nextMeta.crmTool !== "None" && nextMeta.crmDrives !== "NA");
   const { error: clientErr } = await sb
     .from("clients")
     .update({ metadata: nextMeta, updated_at: nowIso })
@@ -822,6 +874,7 @@ export async function finalizeSelfServeGoLive({ clientRow, userEmail = "SelfServ
     .from("tenant_key_info")
     .update({
       automation_config: { ...prevAuto, frequencies: nextFreqs },
+      ...(hasCrm ? {} : { crm_tool: "None", crm_drives: "NA" }),
       updated_at: nowIso,
     })
     .eq("client_id", clientId);
@@ -859,8 +912,8 @@ export async function finalizeSelfServeGoLive({ clientRow, userEmail = "SelfServ
         setupMode: false,
         pulseLive: true,
         accountingTool: nextMeta.accountingTool || "None",
-        crmTool: nextMeta.crmTool || "None",
-        crmDrives: nextMeta.crmDrives || "Pipeline",
+        crmTool: hasCrm ? (nextMeta.crmTool || "None") : "None",
+        crmDrives: hasCrm ? (nextMeta.crmDrives || "Pipeline") : "NA",
         updatedAt: nowIso,
       })
     ).catch(() => { });

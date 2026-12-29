@@ -16,6 +16,7 @@ import {
   isUserAuthorizedForClient,
   isReadOnlySession,
   assertSetupClientSheetBinding,
+  canAccessPma,
 } from "../../../../services/userPermissions.js";
 import {
   resolveLiveSessionUser,
@@ -123,7 +124,7 @@ export default async function handler(req, res) {
     return res.status(connectGate.status || 403).json({ error: connectGate.error });
   }
 
-  const sanitizedRedirectBack = sanitizeRedirectUrl(redirectBack, "/pma");
+  const sanitizedRedirectBack = sanitizeRedirectUrl(redirectBack, canAccessPma(sessionUser) ? "/pma" : "/pulse");
 
   try {
     if ((!resolvedMasterSheetId || !resolvedClientSheetId) && resolvedClientName) {

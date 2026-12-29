@@ -2,7 +2,7 @@ import { installSheetIdBoundary } from "../../../services/sheetTokenService.js";
 import { resolveLiveSessionUser, checkRateLimit, getTrustedClientIp } from "../../../services/authService.js";
 import { getSheetsClient, withRetry, getSheetTitles } from "../../../services/sheetsClient.js";
 import { resolveAuthorizedApiTenant, canViewSalariesAndDividends } from "../../../services/userPermissions.js";
-import { assertClientPortalLive } from "../../../services/setupService.js";
+import { assertClientPortalLive, assertPortalBudgetAllowed } from "../../../services/setupService.js";
 import { isSupabaseControlPlaneActive } from "../../../services/supabaseClient.js";
 import { resolvePortalCache } from "../../../services/cacheService.js";
 import { assertTrustedOrigin, sanitizeSpreadsheetTerms } from "../../../utils/helpers.js";
@@ -635,6 +635,16 @@ export default async function handler(req, res) {
   const clientSheetId = auth.clientSheetId;
   const liveGate = await assertClientPortalLive(sessionUser, auth.clientName || clientName, res);
   if (!liveGate.allowed) return;
+  const budgetGate = await assertPortalBudgetAllowed(sessionUser, {
+    clientId: auth.clientId || rawClientId,
+    clientName: auth.clientName || clientName,
+  });
+  if (!budgetGate.allowed) {
+    return res.status(budgetGate.status || 403).json({
+      success: false,
+      error: budgetGate.error || "Budget functionality is not enabled for this workspace.",
+    });
+  }
 
   res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate");
 

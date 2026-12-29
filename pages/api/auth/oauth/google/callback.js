@@ -137,14 +137,14 @@ export default async function handler(req, res) {
 
     // Strictly verify OIDC id_token claims, nonce, and issuer returned by Google
     if (!tokenData.id_token) {
-      res.redirect(`${authBasePath}?auth_error=invalid_identity_token`);
+      res.redirect(`${authBasePath}?${inviteTokenParam}auth_error=invalid_identity_token`);
       return;
     }
     let idClaims = null;
     try {
       const parts = String(tokenData.id_token).split(".");
       if (parts.length !== 3) {
-        res.redirect(`${authBasePath}?auth_error=invalid_identity_token`);
+        res.redirect(`${authBasePath}?${inviteTokenParam}auth_error=invalid_identity_token`);
         return;
       }
       idClaims = JSON.parse(Buffer.from(parts[1], "base64url").toString("utf8"));
@@ -162,11 +162,11 @@ export default async function handler(req, res) {
         !idClaims.nonce ||
         !safeCompareSecret(String(idClaims.nonce), String(cookieNonce))
       ) {
-        res.redirect(`${authBasePath}?auth_error=invalid_identity_token`);
+        res.redirect(`${authBasePath}?${inviteTokenParam}auth_error=invalid_identity_token`);
         return;
       }
     } catch {
-      res.redirect(`${authBasePath}?auth_error=invalid_identity_token`);
+      res.redirect(`${authBasePath}?${inviteTokenParam}auth_error=invalid_identity_token`);
       return;
     }
 
@@ -175,7 +175,7 @@ export default async function handler(req, res) {
       redirect: "manual",
     });
     if (userRes.status >= 300 && userRes.status < 400) {
-      res.redirect(`${authBasePath}?auth_error=failed_to_fetch_user_profile`);
+      res.redirect(`${authBasePath}?${inviteTokenParam}auth_error=failed_to_fetch_user_profile`);
       return;
     }
 
@@ -187,7 +187,7 @@ export default async function handler(req, res) {
       (idClaims.sub && userData.sub && idClaims.sub !== userData.sub)
     ) {
       console.error("❌ Failed to fetch verified Google userinfo:", { status: userRes.status, verified: userData?.email_verified });
-      res.redirect(`${authBasePath}?auth_error=failed_to_fetch_user_profile`);
+      res.redirect(`${authBasePath}?${inviteTokenParam}auth_error=failed_to_fetch_user_profile`);
       return;
     }
 
@@ -198,7 +198,11 @@ export default async function handler(req, res) {
     const clientIp = getTrustedClientIp(req);
 
     // Explicit delegated setup invite handshake (never leaks into closed login flow)
-    if (!isMobileFlow && statePayload?.intent === "invite" && statePayload?.inviteTokenHash) {
+    if (!isMobileFlow && statePayload?.intent === "invite") {
+      if (!statePayload?.inviteTokenHash) {
+        res.redirect(`/signup/invite?${inviteTokenParam}invite_error=invalid_token`);
+        return;
+      }
       const inviteRes = await completeOnboardingInviteOAuthCallback({
         email,
         name: displayName,
@@ -219,7 +223,14 @@ export default async function handler(req, res) {
         res.redirect("/signup?auth_error=rate_limited");
         return;
       }
-      const existingUser = await getUserByEmail(email, null, getCanonicalAcSheetId(), true).catch(() => null);
+      let existingUser;
+      try {
+        existingUser = await getUserByEmail(email, null, getCanonicalAcSheetId(), true, { throwOnDirectoryError: true });
+      } catch (dirErr) {
+        console.warn("[google/callback] signup directory lookup failed:", dirErr?.message || dirErr);
+        res.redirect("/signup?auth_error=temporarily_unavailable");
+        return;
+      }
       if (existingUser) {
         if (existingUser.status === "Suspended") {
           res.redirect("/signup?auth_error=suspended");

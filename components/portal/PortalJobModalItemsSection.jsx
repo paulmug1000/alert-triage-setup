@@ -14,6 +14,7 @@ export default function PortalJobModalItemsSection({ ctx }) {
   const {
     addExpense,
     addInvoice,
+    canAssignAccounting: canAssignAccountingProp,
     canManageAdvanced,
     candidateTargetJobs,
     clientId,
@@ -87,6 +88,8 @@ export default function PortalJobModalItemsSection({ ctx }) {
     updateInvoice,
     varItemMonthFilter,
   } = ctx;
+
+  const canAssignAccounting = Boolean(canAssignAccountingProp ?? canManageAdvanced);
 
   return (
     <>
@@ -421,7 +424,7 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                       Change send dates
                                     </button>
                                   )}
-                                {!isReadOnly && canManageAdvanced && hasAccounting && editingJob.type === "Confirmed" && (
+                                {!isReadOnly && canAssignAccounting && hasAccounting && editingJob.type === "Confirmed" && (
                                   <button
                                     type="button"
                                     onClick={() => isPersistedEditingJob && setAssignModalType("invoice")}
@@ -885,7 +888,7 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                   <div style={{ fontSize: "var(--pma-text-base, 13px)", fontWeight: 700, color: "#0f172a" }}>
                                     Total: {currencySymbol}{formatSummaryNum(inv.totalAmount)}
                                   </div>
-                                  {!isReadOnly && canManageAdvanced && (() => {
+                                  {!isReadOnly && canAssignAccounting && (() => {
                                     const compIdx = inv.receivedTranches?.[0]?.originalIndex ?? inv.balanceTranche?.originalIndex ?? 0;
                                     const firstSlot = (editingJob.invoices || [])[compIdx] || {};
                                     return (
@@ -1335,7 +1338,7 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                 <div style={{ fontSize: "var(--pma-text-base, 13px)", fontWeight: 700, color: "#0f172a" }}>
                                   Total: {currencySymbol}{formatSummaryNum(parseMoney(inv.amount, thousandsSeparator))}
                                 </div>
-                                {!isReadOnly && (!isLocked || canManageAdvanced) && (
+                                {!isReadOnly && (!isLocked || canAssignAccounting) && (
                                   <button
                                     type="button"
                                     onClick={() => {
@@ -1962,7 +1965,7 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                       </>
                                     );
                                   })()}
-                                  {!isReadOnly && canManageAdvanced && hasAccounting && editingJob.type === "Confirmed" && (
+                                  {!isReadOnly && canAssignAccounting && hasAccounting && editingJob.type === "Confirmed" && (
                                     <button
                                       type="button"
                                       onClick={() => isPersistedEditingJob && setAssignModalType("directCost")}
@@ -2438,7 +2441,7 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                   <div style={{ fontSize: "var(--pma-text-base, 13px)", fontWeight: 700, color: "#0f172a" }}>
                                     Total: {currencySymbol}{formatSummaryNum(exp.totalAmount)}
                                   </div>
-                                  {!isReadOnly && canManageAdvanced && (() => {
+                                  {!isReadOnly && canAssignAccounting && (() => {
                                     const compIdx = exp.paidTranches?.[0]?.originalIndex ?? exp.balanceTranche?.originalIndex ?? 0;
                                     const firstSlot = (editingJob.directExpenses || [])[compIdx] || {};
                                     const slotIndices = [
@@ -2909,7 +2912,7 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                 <div style={{ fontSize: "var(--pma-text-base, 13px)", fontWeight: 700, color: "#0f172a" }}>
                                   Total: {currencySymbol}{formatSummaryNum(parseMoney(exp.amount, thousandsSeparator))}
                                 </div>
-                                {!isReadOnly && (!isActual || canManageAdvanced) && (
+                                {!isReadOnly && (!isActual || canAssignAccounting) && (
                                   <button
                                     type="button"
                                     onClick={() => {

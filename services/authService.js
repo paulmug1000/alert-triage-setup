@@ -201,7 +201,7 @@ const _rateLimitFallbackStore = new Map();
 const _authRateLimitFallbackStore = new Map();
 
 function checkMemoryRateLimit_(key, maxRequests, windowSecs, cleanBucket = "") {
-  const isAuthBucket = /^(?:auth|otp|sso|oauth|pwd_|account_security|mobile[-_])/i.test(cleanBucket);
+  const isAuthBucket = /^(?:auth|otp|sso|oauth|pwd_|account_security|mobile[-_]|onboarding[-_])/i.test(cleanBucket);
   const store = isAuthBucket ? _authRateLimitFallbackStore : _rateLimitFallbackStore;
   const now = Date.now();
   const windowMs = Math.max(1, Math.trunc(windowSecs)) * 1000;
@@ -795,7 +795,8 @@ export async function createSessionForVerifiedEmail(email, res, provider = "OAut
     isReadOnly
   });
 
-  // Sign JWT session and set HTTP-only cookie
+  // Sign JWT session and set HTTP-only cookie first (keep pma_session at Set-Cookie[0]),
+  // then expire any stale pre-workspace signup ticket cookie
   const minIssuedAtSec = Math.trunc(Number(options?.minIssuedAtSec) || 0);
   const payload = mintSessionCookie(res, {
     email: user.email,
@@ -806,6 +807,7 @@ export async function createSessionForVerifiedEmail(email, res, provider = "OAut
     isReadOnly,
     minIssuedAtSec,
   });
+  clearSignupTicketCookie(res);
 
   return {
     success: true,
@@ -1233,9 +1235,10 @@ export async function verifyCallbackSessionInitiator(req, res, statePayload, opt
   if (expectedEmail && String(liveUser.email || "").toLowerCase().trim() !== expectedEmail) {
     return { ok: false, error: "OAuth callback session does not match initiating user." };
   }
-  if (isReadOnlySession(liveUser) || liveUser.isSenior || liveUser.role === "Senior (Restricted)") {
+  if (isReadOnlySession(liveUser)) {
     return { ok: false, error: "Insufficient permissions to complete integration OAuth callback." };
   }
+  const isSeniorUser = Boolean(liveUser.isSenior || liveUser.role === "Senior (Restricted)");
   if (statePayload?.mode === "advisor" && !liveUser.isAdmin) {
     return { ok: false, error: "Admin privileges required to update central advisor integration." };
   }
@@ -1244,6 +1247,22 @@ export async function verifyCallbackSessionInitiator(req, res, statePayload, opt
     return { ok: false, error: "No longer authorized for target client." };
   }
   const resolvedTool = String(options?.tool || statePayload?.tool || "").trim();
+  if (isSeniorUser) {
+    if (!resolvedTool || !targetClient || statePayload?.mode === "advisor") {
+      return { ok: false, error: "Insufficient permissions to complete integration OAuth callback." };
+    }
+    const { assertPortalClientIntegrationConnectAllowed } = await import("./setupService.js");
+    const connectAllowed = await assertPortalClientIntegrationConnectAllowed(liveUser, {
+      clientName: targetClient,
+      masterSheetId: statePayload?.masterSheetId || "",
+      clientSheetId: statePayload?.clientSheetId || "",
+      tool: resolvedTool,
+    });
+    if (!connectAllowed.allowed) {
+      return { ok: false, error: connectAllowed.error || "Insufficient permissions to connect this integration." };
+    }
+    return { ok: true, user: liveUser };
+  }
   if (resolvedTool && targetClient && !liveUser.isAdmin && liveUser.role !== "ClientManager") {
     const { assertPortalClientIntegrationConnectAllowed } = await import("./setupService.js");
     const connectAllowed = await assertPortalClientIntegrationConnectAllowed(liveUser, {
@@ -1285,6 +1304,9 @@ const SIGNUP_TICKET_MAX_AGE_SECS = 30 * 60; // 30 minutes
  */
 export function mintSignupTicketCookie(res, { email, name = "", provider = "Google", isSandboxTester = false }) {
   const cleanEmail = String(email || "").toLowerCase().trim();
+  if (!cleanEmail || !cleanEmail.includes("@")) {
+    throw new Error("A valid email address is required to mint a signup ticket.");
+  }
   const payload = {
     jti: crypto.randomUUID(),
     tokenType: "signup_ticket",
@@ -1322,16 +1344,46 @@ export function readSignupTicketFromReq(req) {
     if (!decoded || typeof decoded !== "object" || decoded.tokenType !== "signup_ticket" || !decoded.email) {
       return null;
     }
+    const jti = String(decoded.jti || "");
+    if (jti && isRevokedJtiLocal(jti)) {
+      return null;
+    }
     return {
-      jti: String(decoded.jti || ""),
+      jti,
       email: String(decoded.email).toLowerCase().trim(),
       name: String(decoded.name || "").trim(),
       provider: String(decoded.provider || "Google").trim(),
       isSandboxTester: Boolean(decoded.isSandboxTester),
+      iat: Number(decoded.iat || 0),
+      exp: Number(decoded.exp || 0),
     };
   } catch {
     return null;
   }
+}
+
+export async function revokeRequestSignupTicketJti(req) {
+  const ticket = readSignupTicketFromReq(req);
+  if (!ticket?.jti) return false;
+  recordRevokedJtiLocal(ticket.jti, Math.max(60, (ticket.exp || 0) - Math.floor(Date.now() / 1000) || SIGNUP_TICKET_MAX_AGE_SECS));
+  await revokeSessionJti(ticket.jti, ticket.exp || null).catch(() => {});
+  return true;
+}
+
+export async function resolveLiveSignupTicket(req, res = null) {
+  const ticket = readSignupTicketFromReq(req);
+  if (!ticket) return null;
+  try {
+    const [jtiRevoked, userRevokedAt] = await Promise.all([
+      ticket.jti ? isSessionJtiRevoked(ticket.jti) : Promise.resolve(false),
+      getEffectiveUserRevokedAt(ticket.email),
+    ]);
+    if (jtiRevoked || (userRevokedAt && ticket.iat && userRevokedAt >= ticket.iat)) {
+      if (res) clearSignupTicketCookie(res);
+      return null;
+    }
+  } catch { }
+  return ticket;
 }
 
 export function clearSignupTicketCookie(res) {
@@ -1352,8 +1404,10 @@ export function clearSignupTicketCookie(res) {
   }
 }
 
-export async function issueSessionForCreatedSelfServeUser(res, { email, provider = "Google", clientIp = "-" }) {
+export async function issueSessionForCreatedSelfServeUser(res, { email, provider = "Google", clientIp = "-", req = null }) {
+  if (req) await revokeRequestSignupTicketJti(req).catch(() => {});
+  const created = await createSessionForVerifiedEmail(email, res, provider, undefined, clientIp);
   clearSignupTicketCookie(res);
-  return await createSessionForVerifiedEmail(email, res, provider, undefined, clientIp);
+  return created;
 }
 

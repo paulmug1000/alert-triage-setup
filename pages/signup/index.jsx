@@ -3,6 +3,7 @@ import Head from "next/head";
 import Image from "next/image";
 import Link from "next/link";
 import { useRouter } from "next/router";
+import { isNativeCapacitorApp, getCapacitorPlugin, callCapacitorMethod } from "../../utils/capacitorBridge";
 
 function GoogleIcon() {
   return (
@@ -44,7 +45,7 @@ function friendlyAuthError(code) {
   if (c === "access_denied" || c === "oauth_denied") {
     return "Sign-in was cancelled. Please try again whenever you are ready.";
   }
-  if (c === "unverified_email") {
+  if (c === "unverified_email" || c === "unverified_email_domain") {
     return "Your account email address could not be verified by the provider. Please try a verified work account.";
   }
   if (c === "account_disabled" || c === "suspended") {
@@ -83,6 +84,33 @@ export default function SelfServeSignupPage({
   useEffect(() => {
     setMode(initialMode);
   }, [initialMode]);
+
+  useEffect(() => {
+    setError(friendlyAuthError(authError));
+  }, [authError]);
+
+  useEffect(() => {
+    setEnableSandbox(Boolean(isSandboxTester));
+  }, [isSandboxTester]);
+
+  const handleOAuthStart = async (url) => {
+    if (isNativeCapacitorApp()) {
+      const Browser = getCapacitorPlugin("Browser");
+      if (Browser && typeof Browser.open === "function") {
+        try {
+          await callCapacitorMethod(Browser, "open", {
+            url: window.location.href,
+            toolbarColor: "#0047AB",
+          });
+          return;
+        } catch {
+          setError("We could not open the sign-in window. Please try again.");
+          return;
+        }
+      }
+    }
+    window.location.assign(url);
+  };
 
   const loadTestWorkspaces = useCallback(async () => {
     if (!isAdmin) return;
@@ -203,7 +231,6 @@ export default function SelfServeSignupPage({
       <Head>
         <title>Create your Pulse account</title>
         <meta name="robots" content="noindex, nofollow" />
-        <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover" />
       </Head>
 
       <div
@@ -220,7 +247,7 @@ export default function SelfServeSignupPage({
           style={{
             background: "#0047AB",
             color: "#ffffff",
-            padding: "14px 24px",
+            padding: "calc(14px + env(safe-area-inset-top, 0px)) calc(24px + env(safe-area-inset-right, 0px)) 14px calc(24px + env(safe-area-inset-left, 0px))",
             display: "flex",
             alignItems: "center",
             justifyContent: "space-between",
@@ -369,7 +396,7 @@ export default function SelfServeSignupPage({
                 <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
                   <button
                     type="button"
-                    onClick={() => window.location.assign("/api/auth/oauth/microsoft?intent=signup&next=%2Fsignup")}
+                    onClick={() => handleOAuthStart("/api/auth/oauth/microsoft?intent=signup&next=%2Fsignup")}
                     style={{
                       display: "flex",
                       alignItems: "center",
@@ -393,7 +420,7 @@ export default function SelfServeSignupPage({
 
                   <button
                     type="button"
-                    onClick={() => window.location.assign("/api/auth/oauth/google?intent=signup&next=%2Fsignup")}
+                    onClick={() => handleOAuthStart("/api/auth/oauth/google?intent=signup&next=%2Fsignup")}
                     style={{
                       display: "flex",
                       alignItems: "center",
@@ -429,7 +456,7 @@ export default function SelfServeSignupPage({
                     lineHeight: 1.5,
                   }}
                 >
-                  <div>Supports UK businesses reporting in GBP using Xero or QuickBooks Online.</div>
+                  <div>Supports UK businesses reporting in GBP using Xero, QuickBooks Online, FreeAgent, or Sage Accounting.</div>
                   <div>
                     Already have an account?{" "}
                     <Link href="/pulse" style={{ color: "#0047AB", fontWeight: 600, textDecoration: "none" }}>
@@ -540,7 +567,7 @@ export default function SelfServeSignupPage({
                       onChange={(e) => setCompanyName(e.target.value)}
                       placeholder="e.g. Northstar Digital Ltd"
                       autoFocus
-                      maxLength={80}
+                      maxLength={100}
                       required
                       style={{
                         width: "100%",
@@ -846,7 +873,7 @@ export async function getServerSideProps(context) {
   context.res.setHeader("X-Robots-Tag", "noindex, nofollow");
   context.res.setHeader("Cache-Control", "private, no-store");
 
-  const [{ getSsrLiveSessionUser }, { readSignupTicketFromReq }, { getSupabaseAdmin, isSupabaseConfigured }] =
+  const [{ getSsrLiveSessionUser }, { resolveLiveSignupTicket }, { getSupabaseAdmin, isSupabaseConfigured }] =
     await Promise.all([
       import("../../services/ssrSession"),
       import("../../services/authService"),
@@ -854,7 +881,7 @@ export async function getServerSideProps(context) {
     ]);
 
   const sessionUser = await getSsrLiveSessionUser(context.req, context.res).catch(() => null);
-  const ticket = readSignupTicketFromReq(context.req);
+  const ticket = await resolveLiveSignupTicket(context.req).catch(() => null);
   const authError = typeof context.query?.auth_error === "string" ? context.query.auth_error : "";
 
   if (ticket && (!sessionUser || ticket.isSandboxTester)) {
@@ -889,14 +916,24 @@ export async function getServerSideProps(context) {
           if (ids.length > 0) {
             const { data: clRows } = await sb
               .from("clients")
-              .select("id, client_name, metadata")
+              .select("id, client_name, status, metadata")
               .in("id", ids)
               .limit(20);
-            existingClients = (clRows || []).map((c) => ({
-              clientId: c.id,
-              clientName: c.client_name,
-              inSetup: c.metadata?.setupMode === true && c.metadata?.pulseLive !== true,
-            }));
+            const assignedList = Array.isArray(sessionUser.assignedClients)
+              ? sessionUser.assignedClients.map((n) => String(n || "").trim().toLowerCase())
+              : [];
+            existingClients = (clRows || [])
+              .filter((c) => {
+                const st = String(c?.metadata?.statusOverride || c?.status || "live").trim().toLowerCase();
+                if (["inactive", "archived", "suspended"].includes(st)) return false;
+                if (sessionUser.isAdmin) return true;
+                return assignedList.includes(String(c?.client_name || "").trim().toLowerCase());
+              })
+              .map((c) => ({
+                clientId: c.id,
+                clientName: c.client_name,
+                inSetup: c.metadata?.setupMode === true && c.metadata?.pulseLive !== true,
+              }));
           }
         }
       } catch {

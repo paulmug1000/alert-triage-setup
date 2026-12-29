@@ -1,22 +1,30 @@
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect, useCallback, useRef } from "react";
 import Head from "next/head";
 import Link from "next/link";
 import { useRouter } from "next/router";
 import OnboardingWizardShell from "../../components/onboarding/OnboardingWizardShell";
 import OnboardingAccountingStep from "../../components/onboarding/OnboardingAccountingStep";
 import OnboardingCrmStep from "../../components/onboarding/OnboardingCrmStep";
+import {
+  isNativeCapacitorApp,
+  closeNativeBrowser,
+  cleanupMobileSessionOnLogout,
+} from "../../utils/capacitorBridge";
 
 export default function PulseOnboardingPage({
   initialUserEmail = "",
   initialClientName = "",
   initialClientId = "",
+  initialError = "",
 }) {
   const router = useRouter();
   const [state, setState] = useState(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState("");
+  const [loading, setLoading] = useState(!initialError);
+  const [error, setError] = useState(initialError || "");
   const [activeStep, setActiveStep] = useState(2); // 2 = accounting, 3 = crm
   const [oauthReturnEvent, setOauthReturnEvent] = useState(null);
+  const initialStepEvaluatedRef = useRef(false);
+  const loadSeqRef = useRef(0);
 
   const clientQueryParam = typeof router.query?.client === "string" ? router.query.client : initialClientName;
   const requestedStep = typeof router.query?.step === "string" ? router.query.step.toLowerCase() : "";
@@ -26,7 +34,15 @@ export default function PulseOnboardingPage({
   );
 
   const loadState = useCallback(async () => {
-    const qs = initialClientId
+    if (initialError && !clientQueryParam && !initialClientId) {
+      setLoading(false);
+      return;
+    }
+    const useInitialId = Boolean(
+      initialClientId &&
+      (!clientQueryParam || clientQueryParam.trim().toLowerCase() === initialClientName.trim().toLowerCase())
+    );
+    const qs = useInitialId
       ? `clientId=${encodeURIComponent(initialClientId)}`
       : clientQueryParam
         ? `clientName=${encodeURIComponent(clientQueryParam)}`
@@ -36,26 +52,29 @@ export default function PulseOnboardingPage({
       setLoading(false);
       return;
     }
+    const seq = ++loadSeqRef.current;
     try {
       const res = await fetch(`/api/onboarding/state?${qs}`);
       const data = await res.json();
+      if (seq !== loadSeqRef.current) return;
       if (!res.ok || !data?.success) {
         throw new Error(data?.error || "Could not load onboarding workspace.");
       }
       setState(data.state);
       setError("");
     } catch (err) {
+      if (seq !== loadSeqRef.current) return;
       setError(err?.message || "Could not load onboarding workspace.");
     } finally {
-      setLoading(false);
+      if (seq === loadSeqRef.current) setLoading(false);
     }
-  }, [initialClientId, clientQueryParam]);
+  }, [initialError, initialClientId, initialClientName, clientQueryParam]);
 
   useEffect(() => {
     loadState();
   }, [loadState]);
 
-  // Capture OAuth return params & explicit ?step=crm|accounting once
+  // Capture OAuth return params & explicit ?step=crm|accounting
   useEffect(() => {
     if (!router.isReady || typeof window === "undefined") return;
     const p = new URLSearchParams(window.location.search);
@@ -68,6 +87,7 @@ export default function PulseOnboardingPage({
     const tool = p.get("tool") || p.get("integration") || "";
     const status = p.get("status") || "";
     if (tool && status) {
+      closeNativeBrowser().catch(() => {});
       setOauthReturnEvent({
         tool: tool.toLowerCase(),
         status: status.toLowerCase(),
@@ -82,17 +102,21 @@ export default function PulseOnboardingPage({
       } else {
         setActiveStep(2);
       }
-      ["tool", "integration", "status", "message", "error", "error_description", "account", "portal", "tenant", "org", "modal", "url"].forEach((k) =>
-        p.delete(k)
-      );
+      [
+        "tool", "integration", "status", "message", "error", "error_description",
+        "account", "portal", "tenant", "org", "modal", "url",
+        "code", "state", "realmId", "session_state", "business_id",
+      ].forEach((k) => p.delete(k));
       const nextQs = p.toString();
       window.history.replaceState({}, "", `${window.location.pathname}${nextQs ? `?${nextQs}` : ""}`);
+      loadState();
     }
-  }, [router.isReady]);
+  }, [router.isReady, router.asPath, loadState]);
 
-  // Automatically land on step 3 once accounting is complete (unless explicitly visiting ?step=accounting or returning from accounting OAuth)
+  // Automatically land on step 3 once on initial load when accounting is already complete
   useEffect(() => {
-    if (!state) return;
+    if (!state || initialStepEvaluatedRef.current) return;
+    initialStepEvaluatedRef.current = true;
     if (requestedStep === "accounting") return;
     if (state?.runs?.accounting_backfill?.status === "completed" && !oauthReturnEvent) {
       setActiveStep((prev) => (prev === 2 ? 3 : prev));
@@ -103,7 +127,13 @@ export default function PulseOnboardingPage({
     try {
       await fetch("/api/auth/logout", { method: "POST" });
     } catch { }
-    window.location.assign("/signup");
+    try {
+      await cleanupMobileSessionOnLogout();
+    } catch { }
+    try {
+      if (typeof window !== "undefined") window.sessionStorage?.clear();
+    } catch { }
+    window.location.assign(isNativeCapacitorApp() ? "/pulse" : "/signup");
   };
 
   return (
@@ -111,15 +141,14 @@ export default function PulseOnboardingPage({
       <Head>
         <title>{state?.clientName ? `Set up ${state.clientName} | Pulse` : "Set up your workspace | Pulse"}</title>
         <meta name="robots" content="noindex, nofollow" />
-        <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover" />
       </Head>
 
       <OnboardingWizardShell
-        clientName={state?.clientName || clientQueryParam}
+        clientName={state?.clientName || (!error ? clientQueryParam : "")}
         userEmail={initialUserEmail}
         isSandboxTest={Boolean(state?.isSandboxTest)}
         activeStep={activeStep}
-        onSelectStep={setActiveStep}
+        onSelectStep={state?.pulseLive ? null : setActiveStep}
         onLogout={handleLogout}
       >
         {loading ? (
@@ -192,9 +221,14 @@ export async function getServerSideProps(context) {
   context.res.setHeader("X-Robots-Tag", "noindex, nofollow");
   context.res.setHeader("Cache-Control", "private, no-store");
 
-  const [{ getSsrLiveSessionUser }, { findInProgressSelfServeWorkspaceForUser }] = await Promise.all([
+  const [
+    { getSsrLiveSessionUser },
+    { findInProgressSelfServeWorkspaceForUser, canUserManageSelfServeOnboarding },
+    { resolveClientRecordByName },
+  ] = await Promise.all([
     import("../../services/ssrSession"),
     import("../../services/workspaceMembershipService"),
+    import("../../services/userPermissions"),
   ]);
 
   const sessionUser = await getSsrLiveSessionUser(context.req, context.res).catch(() => null);
@@ -209,15 +243,33 @@ export async function getServerSideProps(context) {
 
   let initialClientName = typeof context.query?.client === "string" ? context.query.client.trim() : "";
   let initialClientId = "";
+  let initialError = "";
   if (!initialClientName) {
-    const pendingWs = await findInProgressSelfServeWorkspaceForUser(sessionUser.email).catch(() => null);
+    const pendingWs = await findInProgressSelfServeWorkspaceForUser(sessionUser.email, sessionUser).catch(() => null);
     if (pendingWs) {
       initialClientName = pendingWs.client_name;
       initialClientId = pendingWs.id;
     }
+  } else {
+    const rec = await resolveClientRecordByName(initialClientName).catch(() => null);
+    if (!rec?.clientId) {
+      initialClientName = "";
+      initialError = "This workspace could not be found or you do not have access to it.";
+    } else {
+      const access = await canUserManageSelfServeOnboarding(sessionUser, rec.clientId, {
+        allowReadOnly: true,
+      }).catch(() => ({ allowed: false, clientRow: null }));
+      if (!access?.allowed) {
+        initialClientName = "";
+        initialError = "You do not have access to this workspace.";
+      } else {
+        initialClientName = access.clientRow?.client_name || initialClientName;
+        initialClientId = access.clientRow?.id || rec.clientId;
+      }
+    }
   }
 
-  if (!initialClientName) {
+  if (!initialClientName && !initialError) {
     return {
       redirect: {
         destination: "/signup",
@@ -231,6 +283,7 @@ export async function getServerSideProps(context) {
       initialUserEmail: sessionUser.email || "",
       initialClientName,
       initialClientId,
+      initialError,
     },
   };
 }

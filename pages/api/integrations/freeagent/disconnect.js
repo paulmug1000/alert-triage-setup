@@ -18,6 +18,7 @@ import {
   matchesClientName,
   canAccessPma,
 } from "../../../../services/userPermissions.js";
+import { canUserDisconnectClientIntegration } from "../../../../services/setupService.js";
 import { assertTrustedOrigin } from "../../../../utils/helpers.js";
 import { resolveSupabaseSheetContext } from "../../../../services/masterEngineService.js";
 import { persistMasterAccountingOrgIdDirect } from "../../../../services/tenantKeyInfoService.js";
@@ -43,9 +44,6 @@ export default async function handler(req, res) {
   }
   if (sessionUser.role === "Senior (Restricted)" || sessionUser.isSenior) {
     return res.status(403).json({ error: "Forbidden: Senior (Restricted) users cannot disconnect integrations." });
-  }
-  if (!canAccessPma(sessionUser)) {
-    return res.status(403).json({ error: "Forbidden: Only PMA staff can disconnect active integrations." });
   }
 
   const { clientId: rawClientId = "", clientKey, clientName, masterSheetId: rawMasterSheetId } = req.body || {};
@@ -83,6 +81,17 @@ export default async function handler(req, res) {
     }
     targetClient = bindAuth.clientName || targetClient;
     masterSheetId = masterSheetId || bindAuth.masterSheetId || "";
+  }
+
+  if (!canAccessPma(sessionUser)) {
+    const allowedDisconnect = await canUserDisconnectClientIntegration(sessionUser, {
+      clientId: reqClientId,
+      clientName: targetClient,
+      tool: "freeagent",
+    });
+    if (!allowedDisconnect) {
+      return res.status(403).json({ error: "Forbidden: Only PMA staff or self-serve workspace owners can disconnect this integration." });
+    }
   }
 
   try {

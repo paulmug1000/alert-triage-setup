@@ -394,7 +394,7 @@ test("Cat146.4: /api/portal/salaries enforces GET role redaction and POST statut
   assert.equal(resAdm.statusCode, 200);
   assert.equal(resAdm.body?.success, true);
 
-  // POST action=save_statutory_recovery_actual: ClientUser 403, ClientManager & Admin 200
+  // POST action=save_statutory_recovery_actual: Senior (Restricted) & Read-Only OTP 403; ClientUser, ClientManager & Admin 200
   const statRecovBody = {
     action: "save_statutory_recovery_actual",
     clientId: f.clientId,
@@ -404,22 +404,24 @@ test("Cat146.4: /api/portal/salaries enforces GET role redaction and POST statut
     source: "manual",
   };
 
-  const { req: reqStatClient, res: resStatClient } = createMockReqRes({
-    method: "POST",
-    body: statRecovBody,
-    sessionUser: { ...users.clientUser },
-  });
-  await portalSalariesHandler(reqStatClient, resStatClient);
-  assert.equal(resStatClient.statusCode, 403);
+  for (const blockedUser of [users.senior, users.clientOtp]) {
+    const { req: reqBlocked, res: resBlocked } = createMockReqRes({
+      method: "POST",
+      body: statRecovBody,
+      sessionUser: { ...blockedUser },
+    });
+    await portalSalariesHandler(reqBlocked, resBlocked);
+    assert.equal(resBlocked.statusCode, 403, `Expected 403 for ${blockedUser.email}`);
+  }
 
-  for (const mgrOrAdmin of [users.manager, users.admin]) {
+  for (const allowedUser of [users.clientUser, users.manager, users.admin]) {
     const { req, res } = createMockReqRes({
       method: "POST",
       body: statRecovBody,
-      sessionUser: { ...mgrOrAdmin },
+      sessionUser: { ...allowedUser },
     });
     await portalSalariesHandler(req, res);
-    assert.equal(res.statusCode, 200, `Unexpected status for ${mgrOrAdmin.email}: ${JSON.stringify(res.body)}`);
+    assert.equal(res.statusCode, 200, `Unexpected status for ${allowedUser.email}: ${JSON.stringify(res.body)}`);
     assert.equal(res.body?.success, true);
     assert.equal(res.body?.amount, 425);
   }

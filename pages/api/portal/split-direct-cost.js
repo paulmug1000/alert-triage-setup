@@ -3,9 +3,9 @@ import { getSheetsClient } from "../../../services/sheetsClient.js";
 import {
   resolveAuthorizedApiTenant,
   isReadOnlySession,
-  canAccessPma,
   installSheetIdBoundary,
 } from "../../../services/userPermissions.js";
+import { canUserSelfManageAccountingOnWorkspace } from "../../../services/workspaceMembershipService.js";
 import { assertClientPortalLive } from "../../../services/setupService.js";
 import { isSupabaseConfigured, isSupabaseControlPlaneActive } from "../../../services/supabaseClient.js";
 import {
@@ -31,12 +31,6 @@ export default async function handler(req, res) {
     return res.status(403).json({
       success: false,
       error: "Pulse is read-only when logged in with a one-time password.",
-    });
-  }
-  if (!canAccessPma(sessionUser)) {
-    return res.status(403).json({
-      success: false,
-      error: "Only admins and client managers can split supplier bills across targets.",
     });
   }
 
@@ -90,6 +84,17 @@ export default async function handler(req, res) {
     const verifiedName = auth.clientName || clientName || "";
     const liveGate = await assertClientPortalLive(sessionUser, verifiedName, res);
     if (!liveGate.allowed) return;
+
+    const allowedSplit = await canUserSelfManageAccountingOnWorkspace(sessionUser, {
+      clientId: auth.clientId || clientId,
+      clientName: verifiedName,
+    });
+    if (!allowedSplit) {
+      return res.status(403).json({
+        success: false,
+        error: "Only admins, client managers, or self-serve workspace members can split supplier bills across targets.",
+      });
+    }
 
     if (!auth.clientId || !isSupabaseConfigured()) {
       return res.status(400).json({

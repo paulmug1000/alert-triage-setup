@@ -1,11 +1,12 @@
 import {
   resolveLiveSessionUser,
-  readSignupTicketFromReq,
+  resolveLiveSignupTicket,
   issueSessionForCreatedSelfServeUser,
   checkRateLimit,
   getTrustedClientIp,
 } from "../../../services/authService.js";
 import { installApi500TelemetryHook } from "../../../services/apiErrorTelemetryService.js";
+import { installSheetIdBoundary } from "../../../services/sheetTokenService.js";
 import { isReadOnlySession } from "../../../services/userPermissions.js";
 import { createSelfServeWorkspace } from "../../../services/selfServeOnboardingService.js";
 import { assertTrustedOrigin, sanitizeSpreadsheetTerms } from "../../../utils/helpers.js";
@@ -24,8 +25,11 @@ export default async function handler(req, res) {
     return res.status(429).json({ success: false, error: "Too many workspace creation attempts. Please wait a few minutes." });
   }
 
-  const ticket = readSignupTicketFromReq(req);
+  const ticket = await resolveLiveSignupTicket(req, res);
   const sessionUser = await resolveLiveSessionUser(req, res).catch(() => null);
+  if (sessionUser) {
+    installSheetIdBoundary(req, res, sessionUser);
+  }
 
   let ownerEmail = "";
   let ownerName = "";
@@ -51,6 +55,11 @@ export default async function handler(req, res) {
     });
   }
 
+  const userRl = await checkRateLimit("onboarding-create-ws-user", ownerEmail, 10, 600);
+  if (!userRl.allowed) {
+    return res.status(429).json({ success: false, error: "Too many workspace creation attempts. Please wait a few minutes." });
+  }
+
   const { companyName, isSandboxTest = false } = req.body || {};
 
   try {
@@ -68,6 +77,7 @@ export default async function handler(req, res) {
         email: ownerEmail,
         provider,
         clientIp,
+        req,
       });
     }
 
@@ -80,9 +90,13 @@ export default async function handler(req, res) {
     });
   } catch (err) {
     const status = Number.isInteger(err?.statusCode) ? err.statusCode : 500;
+    const safeMsg =
+      isAdmin || status < 500
+        ? sanitizeSpreadsheetTerms(err?.message || "Could not create workspace.")
+        : "Could not create workspace. Please try again.";
     return res.status(status).json({
       success: false,
-      error: sanitizeSpreadsheetTerms(err?.message || "Could not create workspace."),
+      error: safeMsg,
     });
   }
 }

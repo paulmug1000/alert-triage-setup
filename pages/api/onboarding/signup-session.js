@@ -1,6 +1,7 @@
 import {
   resolveLiveSessionUser,
-  readSignupTicketFromReq,
+  resolveLiveSignupTicket,
+  revokeRequestSignupTicketJti,
   clearSignupTicketCookie,
   checkRateLimit,
   getTrustedClientIp,
@@ -14,13 +15,7 @@ export default async function handler(req, res) {
   res.setHeader("Cache-Control", "private, no-store");
   res.setHeader("X-Robots-Tag", "noindex, nofollow");
 
-  if (req.method === "DELETE") {
-    if (!assertTrustedOrigin(req, res)) return;
-    clearSignupTicketCookie(res);
-    return res.status(200).json({ success: true });
-  }
-
-  if (req.method !== "GET") {
+  if (req.method !== "DELETE" && req.method !== "GET") {
     return res.status(405).json({ success: false, error: "Method not allowed." });
   }
 
@@ -29,7 +24,14 @@ export default async function handler(req, res) {
     return res.status(429).json({ success: false, error: "Too many requests. Please retry shortly." });
   }
 
-  const ticket = readSignupTicketFromReq(req);
+  if (req.method === "DELETE") {
+    if (!assertTrustedOrigin(req, res)) return;
+    await revokeRequestSignupTicketJti(req).catch(() => {});
+    clearSignupTicketCookie(res);
+    return res.status(200).json({ success: true });
+  }
+
+  const ticket = await resolveLiveSignupTicket(req, res);
   const sessionUser = await resolveLiveSessionUser(req, res).catch(() => null);
 
   if (ticket && (!sessionUser || ticket.isSandboxTester)) {
@@ -46,7 +48,7 @@ export default async function handler(req, res) {
   }
 
   if (sessionUser) {
-    const pendingWs = await findInProgressSelfServeWorkspaceForUser(sessionUser.email).catch(() => null);
+    const pendingWs = await findInProgressSelfServeWorkspaceForUser(sessionUser.email, sessionUser).catch(() => null);
     return res.status(200).json({
       success: true,
       mode: "session",

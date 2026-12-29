@@ -386,7 +386,8 @@ test("Cat148.4: Unified Batch 2 & 3 UI & PMA wrappers enforce role gating, hide 
 
   const portalJobs = (fs.readFileSync(path.join(process.cwd(), "components/portal/PortalJobsView.jsx"), "utf8") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/portal/PortalJobEditModal.jsx"), "utf8") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/portal/PortalJobModalItemsSection.jsx"), "utf8"));
   assert.ok(
-    portalJobs.includes("{!isReadOnly && canManageAdvanced && hasAccounting && editingJob.type === \"Confirmed\""),
-    "PortalJobsView must gate accounting Assign invoice / Assign direct cost buttons to canManageAdvanced"
+    portalJobs.includes("const canAssignAccounting = Boolean(") &&
+      portalJobs.includes("{!isReadOnly && canAssignAccounting && hasAccounting && editingJob.type === \"Confirmed\""),
+    "PortalJobsView must gate accounting Assign invoice / Assign direct cost buttons to canAssignAccounting"
   );
 });

@@ -4,9 +4,10 @@ import { getSheetsClient } from "../../../services/sheetsClient.js";
 import {
   resolveAuthorizedApiTenant,
   isReadOnlySession,
-  canAccessPma,
 } from "../../../services/userPermissions.js";
+import { canUserSelfManageAccountingOnWorkspace } from "../../../services/workspaceMembershipService.js";
 import { assertClientPortalLive } from "../../../services/setupService.js";
+import { isSupabaseControlPlaneActive } from "../../../services/supabaseClient.js";
 import {
   getAccountingCatalog,
   refreshAccountingCatalogSource,
@@ -31,10 +32,10 @@ export default async function handler(req, res) {
     return res.status(401).json({ success: false, error: "Unauthorized: Active session required" });
   }
   installSheetIdBoundary(req, res, sessionUser);
-  if (isReadOnlySession(sessionUser) || !canAccessPma(sessionUser)) {
+  if (isReadOnlySession(sessionUser)) {
     return res.status(403).json({
       success: false,
-      error: "Forbidden: Only Admins and Client Managers can access accounting assignment feeds.",
+      error: "Forbidden: Read-only sessions cannot access accounting assignment feeds.",
     });
   }
 
@@ -49,16 +50,10 @@ export default async function handler(req, res) {
     force = false,
   } = req.body || {};
 
-  if (action !== "get" && action !== "refresh") {
-    return res.status(400).json({ success: false, error: "Invalid action. Must be 'get' or 'refresh'." });
-  }
-  if (itemType !== "invoice" && itemType !== "directCost") {
-    return res.status(400).json({ success: false, error: "Invalid itemType. Must be 'invoice' or 'directCost'." });
-  }
-
-  const rlMax = action === "refresh" ? 20 : 60;
+  const rlAction = action === "refresh" ? "refresh" : "get";
+  const rlMax = rlAction === "refresh" ? 20 : 60;
   const rl = await checkRateLimit(
-    `portal-acct-catalog-${action}`,
+    `portal-acct-catalog-${rlAction}`,
     sessionUser.email || getTrustedClientIp(req),
     rlMax,
     60
@@ -70,24 +65,26 @@ export default async function handler(req, res) {
     });
   }
 
-  if (action === "refresh" && isReadOnlySession(sessionUser)) {
-    return res.status(403).json({
-      success: false,
-      error: "Forbidden: Read-only sessions cannot refresh accounting feeds.",
-    });
-  }
-
   if (!String(reqClientId || "").trim() && !String(rawClientSheetId || "").trim()) {
     return res.status(400).json({ success: false, error: "Valid clientId is required" });
   }
 
-  const sheets = await getSheetsClient();
-  const auth = await resolveAuthorizedApiTenant(sessionUser, {
+  let sheets = null;
+  let auth = await resolveAuthorizedApiTenant(sessionUser, {
     clientId: reqClientId,
     clientSheetId: rawClientSheetId,
     clientName,
-    sheets,
+    sheets: null,
   });
+  if (!auth.authorized && auth.status === 403 && !(await isSupabaseControlPlaneActive().catch(() => false))) {
+    sheets = await getSheetsClient();
+    auth = await resolveAuthorizedApiTenant(sessionUser, {
+      clientId: reqClientId,
+      clientSheetId: rawClientSheetId,
+      clientName,
+      sheets,
+    });
+  }
   if (!auth.authorized) {
     return res.status(auth.status || 403).json({
       success: false,
@@ -99,6 +96,24 @@ export default async function handler(req, res) {
   const verifiedClientName = auth.clientName;
   const liveGate = await assertClientPortalLive(sessionUser, verifiedClientName, res);
   if (!liveGate.allowed) return;
+
+  const allowedAccounting = await canUserSelfManageAccountingOnWorkspace(sessionUser, {
+    clientId: auth.clientId || reqClientId,
+    clientName: verifiedClientName,
+  });
+  if (!allowedAccounting) {
+    return res.status(403).json({
+      success: false,
+      error: "Forbidden: Only Admins, Client Managers, or self-serve workspace members can access accounting assignment feeds.",
+    });
+  }
+
+  if (action !== "get" && action !== "refresh") {
+    return res.status(400).json({ success: false, error: "Invalid action. Must be 'get' or 'refresh'." });
+  }
+  if (itemType !== "invoice" && itemType !== "directCost") {
+    return res.status(400).json({ success: false, error: "Invalid itemType. Must be 'invoice' or 'directCost'." });
+  }
 
   const isSysAdmin = Boolean(
     !sessionUser.isReadOnly && (sessionUser.isAdmin || sessionUser.role === "Admin")

@@ -200,6 +200,7 @@ export async function getAllClients(sheets, sessionUser = { isAdmin: true }, byp
               sheetBridgeMode: c.metadata?.sheet_bridge_mode || "off",
               phase9CalcMode: "pure_relational",
               gridStorageRetired: true,
+              isSandboxTest: Boolean(c.metadata?.isSandboxTest === true),
               mgmtReportsFolderUrl: String(c.metadata?.mgmtReportsFolderUrl || "").trim(),
             };
             clientsArray.push(item);

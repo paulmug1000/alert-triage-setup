@@ -1469,6 +1469,7 @@ export function EditExpenseCategoryModal({
   clientId = "",
   clientName = "",
   fyStartYm = "",
+  hasCash = true,
   isSysAdmin = false,
   onClose,
   onSaved,
@@ -1731,16 +1732,18 @@ export function EditExpenseCategoryModal({
             Categories with 0% appear under non-delivery overheads; above 0% counts toward delivery costs.
           </p>
 
-          <CashTimingVatSection
-            vatApplicable={vatInput}
-            cashScheduleMode={cashScheduleMode}
-            cashScheduleConfig={cashScheduleConfig}
-            effectiveVatPctInput={effectiveVatPctInput}
-            fyStartYm={fyStartYm}
-            onChangeMode={setCashScheduleMode}
-            onChangeConfig={setCashScheduleConfig}
-            onChangeEffectiveVatPct={setEffectiveVatPctInput}
-          />
+          {hasCash !== false && (
+            <CashTimingVatSection
+              vatApplicable={vatInput}
+              cashScheduleMode={cashScheduleMode}
+              cashScheduleConfig={cashScheduleConfig}
+              effectiveVatPctInput={effectiveVatPctInput}
+              fyStartYm={fyStartYm}
+              onChangeMode={setCashScheduleMode}
+              onChangeConfig={setCashScheduleConfig}
+              onChangeEffectiveVatPct={setEffectiveVatPctInput}
+            />
+          )}
 
           {error && (
             <div style={{ padding: "8px 10px", borderRadius: "6px", background: "#fef2f2", border: "1px solid #fecaca", color: "#b91c1c", fontSize: "var(--pma-text-sm, 12px)" }}>

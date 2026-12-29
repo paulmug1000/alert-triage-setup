@@ -45,9 +45,13 @@ export default async function handler(req, res) {
       : "";
   const rawIntent = typeof req.query?.intent === "string" ? req.query.intent.trim().toLowerCase() : "";
   const intent = rawIntent === "signup" || rawIntent === "invite" ? rawIntent : "";
-  const rawInviteToken = typeof req.query?.invite_token === "string" ? req.query.invite_token.trim() : "";
+  const rawInviteToken = typeof req.query?.invite_token === "string" ? req.query.invite_token.trim().toLowerCase() : "";
+  if (intent === "invite" && !isMobile && !/^[a-f0-9]{64}$/.test(rawInviteToken)) {
+    res.redirect("/signup/invite?invite_error=invalid_token");
+    return;
+  }
   const inviteTokenHash =
-    intent === "invite" && /^[a-f0-9]{64}$/i.test(rawInviteToken)
+    intent === "invite" && /^[a-f0-9]{64}$/.test(rawInviteToken)
       ? crypto.createHash("sha256").update(rawInviteToken, "utf8").digest("hex")
       : "";
   const signedState = createSignedOAuthState({

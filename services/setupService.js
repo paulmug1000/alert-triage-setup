@@ -22,7 +22,7 @@ import { getIntegrationStatus, INTEGRATIONS_STATUS_CACHE_KEY, invalidateIntegrat
 import { getSheetsClient, getDriveClient, withRetry, extractSheetIdFromUrl, sanitizeFormulaInput, getServiceAccountPoolEmails, getPrimaryRawGoogleClients } from "./sheetsClient.js";
 import { ensureOutboundOnlyTabProtections } from "./sheetBridge/sheetBridgeProtectionService.js";
 import { logPmaActivity, DEFAULT_AC_SHEET_ID } from "./pmaLogger.js";
-import { isUserAuthorizedForClient, isPulseOnlyUser, canAccessPma, resolveMasterSheetIdByClientName, resolveClientSheetIdByClientName, unwrapSheetId } from "./userPermissions.js";
+import { isUserAuthorizedForClient, isPulseOnlyUser, canAccessPma, resolveMasterSheetIdByClientName, resolveClientSheetIdByClientName, unwrapSheetId, isUuidString } from "./userPermissions.js";
 import { clearAllClientsMemoryCache } from "./workspaces.js";
 import { clearSsrClientsMemoryCache } from "./ssrSession.js";
 import {
@@ -1055,11 +1055,15 @@ export async function getClientSetupStatusForPortal({ clientName = undefined, ma
   const tier2Dismissed = Boolean(dbMeta?.tier2Dismissed === true);
   let canManageOnboarding = false;
   if (selfServeEdition && sessionUser && dbClientId) {
-    try {
-      const access = await canUserManageSelfServeOnboarding(sessionUser, dbClientId);
-      canManageOnboarding = Boolean(access?.allowed);
-    } catch (_) {
-      canManageOnboarding = false;
+    if (sessionUser.isAdmin && !sessionUser.isReadOnly) {
+      canManageOnboarding = true;
+    } else {
+      try {
+        const access = await canUserManageSelfServeOnboarding(sessionUser, dbClientId);
+        canManageOnboarding = Boolean(access?.allowed);
+      } catch (_) {
+        canManageOnboarding = false;
+      }
     }
   }
 
@@ -3051,13 +3055,15 @@ export async function provisionNewClientSystem({
     ? Math.round((applicableCompletedCount / applicableTasksCount) * 100)
     : 0;
 
-  // 9b. Seed Default EoM Tasks for this client into Supabase EoM state
-  console.log(`  📋 Seeding Default EoM tasks for "${cleanClientName}"...`);
-  try {
-    const { applyDefaultEomTasksToClient_ } = await import("./eomTools.js");
-    await applyDefaultEomTasksToClient_(sheets, DEFAULT_AC_SHEET_ID, cleanClientName);
-  } catch (eomSeedErr) {
-    console.warn("EoM default tasks seed note:", eomSeedErr.message);
+  // 9b. Seed Default EoM Tasks for this client into Supabase EoM state (skip sandbox test workspaces)
+  if (!isSandboxTest) {
+    console.log(`  📋 Seeding Default EoM tasks for "${cleanClientName}"...`);
+    try {
+      const { applyDefaultEomTasksToClient_ } = await import("./eomTools.js");
+      await applyDefaultEomTasksToClient_(sheets, DEFAULT_AC_SHEET_ID, cleanClientName);
+    } catch (eomSeedErr) {
+      console.warn("EoM default tasks seed note:", eomSeedErr.message);
+    }
   }
 
   // 10. Persist to Redis & Supabase
@@ -3085,62 +3091,76 @@ export async function provisionNewClientSystem({
     updatedAt: now,
     updatedBy: userEmail
   };
-  await redisClient.set(getSetupRedisKey(cleanClientName), JSON.stringify(setupConfigRecord)).catch(() => { });
-  await redisClient.del(getChecklistRedisKey(cleanClientName)).catch(() => { });
-
   let provisionedClientId = "";
   if (isSupabaseConfigured()) {
     try {
       const sb = getSupabaseAdmin();
-      const { data: insertedClient, error: clientUpsertErr } = await sb
-        .from("clients")
-        .upsert({
-          client_name: cleanClientName,
-          normalized_key: norm,
-          status: "live",
-          client_sheet_id: clientSheetId,
-          client_sheet_url: clientUrl,
-          master_sheet_id: masterSheetId,
-          recon_sheet_id: reconSheetId,
-          drive_folder_id: folderId,
-          metadata: {
-            setupMode: true,
-            requestConnections: hasSelectedTools,
-            folderUrl,
-            accountingTool: safeAccountingTool,
-            crmTool: safeCrmTool,
-            crmDrives: safeCrmDrives,
-            phase9_calc_mode: "pure_relational",
-            grid_storage_retired: true,
-            sheet_bridge_mode: needsClientSheet ? "live" : "off",
-            bridge_codec_mode: "direct_sql",
-            stage1_read_mode: "pure_entity",
-            stage2_write_mode: "pure_entity",
-            stage3_automator_mode: "pure_entity",
-            ...(isSelfServe
-              ? {
-                  selfServeEdition: true,
-                  onboardingSource: "self_serve",
-                  cashflowEnabled: false,
-                  isSandboxTest: Boolean(isSandboxTest),
-                  tier2Checklist: {
-                    topLineMode: false,
-                    categoriesAndContractors: false,
-                    teamAndDelivery: false,
-                    retainersAndBudget: false,
-                    crmRefinement: false,
-                  },
-                }
-              : {}),
-          },
-        }, { onConflict: "normalized_key" })
-        .select("id")
-        .maybeSingle();
+      const clientRowPayload = {
+        client_name: cleanClientName,
+        normalized_key: norm,
+        status: "live",
+        client_sheet_id: clientSheetId,
+        client_sheet_url: clientUrl,
+        master_sheet_id: masterSheetId,
+        recon_sheet_id: reconSheetId,
+        drive_folder_id: folderId,
+        metadata: {
+          setupMode: true,
+          requestConnections: hasSelectedTools,
+          folderUrl,
+          accountingTool: safeAccountingTool,
+          crmTool: safeCrmTool,
+          crmDrives: safeCrmDrives,
+          phase9_calc_mode: "pure_relational",
+          grid_storage_retired: true,
+          sheet_bridge_mode: needsClientSheet ? "live" : "off",
+          bridge_codec_mode: "direct_sql",
+          stage1_read_mode: "pure_entity",
+          stage2_write_mode: "pure_entity",
+          stage3_automator_mode: "pure_entity",
+          ...(isSelfServe
+            ? {
+                selfServeEdition: true,
+                onboardingSource: "self_serve",
+                cashflowEnabled: false,
+                isSandboxTest: Boolean(isSandboxTest),
+                tier2Checklist: {
+                  topLineMode: false,
+                  categoriesAndContractors: false,
+                  teamAndDelivery: false,
+                  retainersAndBudget: false,
+                  crmRefinement: false,
+                },
+              }
+            : {}),
+        },
+      };
+      let insertedClient = null;
+      let clientUpsertErr = null;
+      if (isSelfServe) {
+        const { data: insData, error: insErr } = await sb.from("clients").insert(clientRowPayload).select("id").maybeSingle();
+        insertedClient = insData;
+        clientUpsertErr = insErr;
+      } else {
+        const { data: upsData, error: upsErr } = await sb.from("clients").upsert(clientRowPayload, { onConflict: "normalized_key" }).select("id").maybeSingle();
+        insertedClient = upsData;
+        clientUpsertErr = upsErr;
+      }
 
       if (clientUpsertErr) {
+        if (isSelfServe && (clientUpsertErr.code === "23505" || /duplicate key/i.test(String(clientUpsertErr.message || "")))) {
+          throw Object.assign(
+            new Error(`A workspace named "${cleanClientName}" already exists. Please add a differentiator (for example, "${cleanClientName} UK").`),
+            { statusCode: 409 }
+          );
+        }
         console.warn("⚠️ Supabase clients upsert warning:", clientUpsertErr.message);
       }
       provisionedClientId = insertedClient?.id || "";
+
+      // Write setup Redis cache AFTER atomic DB client insert succeeds
+      await redisClient.set(getSetupRedisKey(cleanClientName), JSON.stringify(setupConfigRecord)).catch(() => { });
+      await redisClient.del(getChecklistRedisKey(cleanClientName)).catch(() => { });
 
       console.log(`  🗄️ Seeding pure-relational PostgreSQL workspace for "${cleanClientName}"...`);
       await seedNewClientTemplatesToSupabase(sheets, {
@@ -3260,7 +3280,7 @@ export function normalizeIntegrationToolKey(tool = "") {
 
 /**
  * Enforces feature-level access for Portal cashflow & taxes routes.
- * Staff (`canAccessPma`) always pass; `isPulseOnlyUser` callers receive 403
+ * Staff (`canAccessPma`) always pass; non-PMA callers receive 403
  * when the feature flag is explicitly disabled (`"No"`).
  */
 export async function assertPortalCashOrTaxesAllowed(
@@ -3273,16 +3293,20 @@ export async function assertPortalCashOrTaxesAllowed(
   if (canAccessPma(sessionUser)) {
     return { allowed: true };
   }
-  if (!isPulseOnlyUser(sessionUser) || !isSupabaseConfigured()) {
+  if (!isSupabaseConfigured()) {
     return { allowed: true };
   }
   try {
     const sb = getSupabaseAdmin();
-    if (!sb) return { allowed: true };
+    if (!sb) {
+      return { allowed: false, status: 503, error: "Unable to verify workspace feature permissions." };
+    }
     const { loadTenantKeyInfo } = await import("./tenantKeyInfoService.js");
     const target = clientId || clientName;
-    if (!target) return { allowed: true };
-    const tki = await loadTenantKeyInfo(target, { supabase: sb }).catch(() => null);
+    if (!target) {
+      return { allowed: false, status: 403, error: "Workspace context required." };
+    }
+    const tki = await loadTenantKeyInfo(target, { supabase: sb });
     const flags = tki?.portal_feature_flags && typeof tki.portal_feature_flags === "object"
       ? tki.portal_feature_flags
       : {};
@@ -3297,8 +3321,127 @@ export async function assertPortalCashOrTaxesAllowed(
         return { allowed: false, status: 403, error: "Taxes view is not enabled for this workspace." };
       }
     }
-  } catch { }
+  } catch {
+    return { allowed: false, status: 503, error: "Unable to verify workspace feature permissions." };
+  }
   return { allowed: true };
+}
+
+/**
+ * Enforces workspace-level access for Portal budget functionality.
+ * Self-serve workspaces (`metadata.selfServeEdition === true`) never have budget access
+ * (for any user). Managed workspaces honor `portal_feature_flags.showBudget` for non-PMA users.
+ */
+export async function assertPortalBudgetAllowed(
+  sessionUser,
+  { clientId = "", clientName = "" } = {}
+) {
+  if (!sessionUser) {
+    return { allowed: false, status: 401, error: "Unauthorized: Active session required." };
+  }
+  if (!isSupabaseConfigured()) {
+    return { allowed: true };
+  }
+  try {
+    const sb = getSupabaseAdmin();
+    if (!sb) {
+      return { allowed: false, status: 503, error: "Unable to verify workspace feature permissions." };
+    }
+
+    let resolvedClientId = String(clientId || "").trim();
+    let clientMeta = null;
+
+    if (resolvedClientId && isUuidString(resolvedClientId)) {
+      const { data: clRow } = await sb
+        .from("clients")
+        .select("id, metadata")
+        .eq("id", resolvedClientId)
+        .maybeSingle();
+      if (clRow) {
+        resolvedClientId = clRow.id;
+        clientMeta = clRow.metadata && typeof clRow.metadata === "object" ? clRow.metadata : {};
+      }
+    }
+    if (!clientMeta && clientName) {
+      const norm = normalizeKey(clientName);
+      if (norm) {
+        const { data: clRow } = await sb
+          .from("clients")
+          .select("id, metadata")
+          .eq("normalized_key", norm)
+          .maybeSingle();
+        if (clRow) {
+          resolvedClientId = clRow.id || resolvedClientId;
+          clientMeta = clRow.metadata && typeof clRow.metadata === "object" ? clRow.metadata : {};
+        }
+      }
+    }
+
+    if (clientMeta?.selfServeEdition === true) {
+      return {
+        allowed: false,
+        status: 403,
+        error: "Budget functionality is not enabled for this workspace.",
+      };
+    }
+
+    if (canAccessPma(sessionUser)) {
+      return { allowed: true };
+    }
+
+    const { loadTenantKeyInfo } = await import("./tenantKeyInfoService.js");
+    const target = (isUuidString(resolvedClientId) ? resolvedClientId : "") || clientName;
+    if (!target) {
+      return { allowed: false, status: 403, error: "Workspace context required." };
+    }
+    const tki = await loadTenantKeyInfo(target, { supabase: sb });
+    const flags = tki?.portal_feature_flags && typeof tki.portal_feature_flags === "object"
+      ? tki.portal_feature_flags
+      : {};
+    const budFlag = String(flags.showBudget ?? "Yes").trim().toLowerCase();
+    if (budFlag === "no" || budFlag === "false") {
+      return {
+        allowed: false,
+        status: 403,
+        error: "Budget view is not enabled for this workspace.",
+      };
+    }
+  } catch {
+    return { allowed: false, status: 503, error: "Unable to verify workspace feature permissions." };
+  }
+  return { allowed: true };
+}
+
+/**
+ * Authorizes disconnecting a client integration: PMA staff always pass;
+ * self-serve workspace owners & scope-matched collaborators may disconnect
+ * integrations on their own self-serve workspace (never advisor grants).
+ */
+export async function canUserDisconnectClientIntegration(
+  sessionUser,
+  { clientId = "", clientName = "", tool = "" } = {}
+) {
+  if (!sessionUser || sessionUser.isReadOnly) return false;
+  if (canAccessPma(sessionUser)) return true;
+  const normTool = normalizeIntegrationToolKey(tool);
+  if (!normTool) return false;
+  const isAccTool = ["xero", "quickbooks", "freeagent", "sage"].includes(normTool);
+  try {
+    const { resolveClientRecordByName } = await import("./userPermissions.js");
+    const { canUserManageSelfServeOnboarding } = await import("./workspaceMembershipService.js");
+    let targetClientId = isUuidString(clientId) ? clientId : "";
+    if (!targetClientId && clientName) {
+      const rec = await resolveClientRecordByName(clientName).catch(() => null);
+      targetClientId = rec?.clientId || "";
+    }
+    if (!targetClientId) return false;
+    const access = await canUserManageSelfServeOnboarding(sessionUser, targetClientId, {
+      requiredScope: isAccTool ? "accounting" : "crm",
+    });
+    return Boolean(access?.allowed && access?.isSelfServe);
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -3347,7 +3490,10 @@ export async function assertPortalClientIntegrationConnectAllowed(
     const { canUserManageSelfServeOnboarding } = await import("./workspaceMembershipService.js");
     const rec = await resolveClientRecordByName(clientName).catch(() => null);
     if (rec?.clientId) {
-      const access = await canUserManageSelfServeOnboarding(sessionUser, rec.clientId);
+      const isAccTool = ["xero", "quickbooks", "freeagent", "sage"].includes(normTool);
+      const access = await canUserManageSelfServeOnboarding(sessionUser, rec.clientId, {
+        requiredScope: isAccTool ? "accounting" : "crm",
+      });
       if (access.allowed && access.isSelfServe) {
         return { allowed: true };
       }

@@ -8,7 +8,7 @@ const CONTRACTOR_MATCH_RE =
   /\b(sub-?contractors?|freelancers?|freelance(?:\s+work|\s+costs?|\s+staff|\s+design|\s+dev(?:elopers?)?)?|contractors?|contract\s+(?:staff|labour|labor|costs?)|outsourced\s+(?:delivery|staff|services?|work|labour|labor)|external\s+(?:contractors?|freelancers?|developers?|designers?|delivery)|associates?)\b/i;
 
 const CONTRACTOR_EXCLUDE_RE =
-  /\b(salaries|salary|wages|employers?\s*'?s?\s*ni|employers?\s*'?s?\s*nic|national\s+insurance|pension|directors?|staff\s+(?:welfare|training|entertainment)|recruitment|accountancy|accounting|bookkeeping|audit|legal|solicitors?|insurance|bank\s+fees?|stripe\s+fees?|software|hosting|subscriptions?|rent|rates|travel|marketing|advertising|depreciation|amortisation|amortization|corporation\s+tax|dividends?)\b/i;
+  /\b(salaries|salary|wages|employers?\s*'?s?\s*ni|employers?\s*'?s?\s*nic|national\s+insurance|pension|directors?|staff\s+(?:welfare|training|entertainment)|recruitment|accountancy|accounting|bookkeeping|audit|legal|solicitors?|insurance|bank\s+fees?|stripe\s+fees?|software|hosting|subscriptions?|rent|rates|travel|marketing|advertising|depreciation|amortisation|amortization|corporation\s+tax|dividends?|sales|revenue|income|turnover|fees?\s+received|recharges?|rebills?|billable\s+expenses?\s+income)\b/i;
 
 const AMBIGUOUS_DIRECT_COST_RE =
   /\b(direct\s+(?:costs?|delivery|expenses?)|cost\s+of\s+(?:sales|goods\s+sold)|production\s+costs?|external\s+(?:partners?|costs?|support)|third[\s-]*party\s+(?:costs?|suppliers?)|delivery\s+costs?|agency\s+costs?)\b/i;

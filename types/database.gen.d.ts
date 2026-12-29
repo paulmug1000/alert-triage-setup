@@ -286,6 +286,7 @@ export interface ClientWorkspaceMembershipsRow {
   id: string;
   invited_by: string;
   membership_role: string;
+  onboarding_scope: string;
   updated_at: string;
   user_email: string;
 }

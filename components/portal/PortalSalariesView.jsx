@@ -220,6 +220,7 @@ export default function PortalSalariesView({
   showKpis = true,
   showQuickSumBar = true,
   surface = "portal",
+  hasBudget = true,
   matrixData: propMatrixData = null,
   matrixLoading: propMatrixLoading = false,
   onRefreshMatrix = null,
@@ -238,7 +239,7 @@ export default function PortalSalariesView({
   const isSysAdmin = Boolean(!isReadOnly && (user?.isAdmin || userRole === "Admin" || isAdmin));
   const canEnterFormula = Boolean(isAdmin && surface !== "portal");
   const isClientManager = Boolean(!isReadOnly && userRole === "ClientManager");
-  const canManagePayroll = Boolean(!isReadOnly && (isSysAdmin || isClientManager));
+  const canManagePayroll = Boolean(!isReadOnly && !isSeniorRestricted);
   const salariesData = data?.salaries;
   const outgoingsData = data?.outgoings;
 
@@ -389,6 +390,7 @@ export default function PortalSalariesView({
           clientName,
           employeeAmount: ea,
           month,
+          surface,
         });
         toast(`Reverted ${ea.name} (${month.label}) to automatic salary calculation.`, "success");
         setCellBreakdown(null);
@@ -398,7 +400,7 @@ export default function PortalSalariesView({
         toast.error(isSysAdmin ? msg : sanitizeSpreadsheetTerms(msg));
       }
     },
-    [canManagePayroll, clientId, clientName, isSysAdmin, refreshAllSalaryData]
+    [canManagePayroll, clientId, clientName, isSysAdmin, refreshAllSalaryData, surface]
   );
 
   useEffect(() => {
@@ -4273,6 +4275,7 @@ export default function PortalSalariesView({
           isSysAdmin={isSysAdmin}
           mode="live"
           surface={surface}
+          hasBudget={hasBudget}
           budgetSyncMeta={effectiveMatrixData?.budgetSyncMeta || null}
         />
       )}
@@ -4314,7 +4317,7 @@ export default function PortalSalariesView({
         />
       )}
 
-      {/* One-Off Payroll Bonuses Modal (Admin & ClientManager) */}
+      {/* One-Off Payroll Bonuses Modal (All non-Senior, non-read-only users) */}
       {canManagePayroll && (
         <OneOffBonusesModal
           isOpen={oneOffBonusesOpen}
@@ -4324,6 +4327,8 @@ export default function PortalSalariesView({
           months={effectiveMatrixData?.months || []}
           currencySymbol={currencySymbol}
           isSysAdmin={isSysAdmin}
+          surface={surface}
+          hasBudget={hasBudget}
           onSaved={refreshAllSalaryData}
         />
       )}
@@ -4357,6 +4362,7 @@ export default function PortalSalariesView({
         salariesData={effectiveMatrixData}
         currencySymbol={currencySymbol}
         isSysAdmin={isSysAdmin}
+        surface={surface}
         canManagePayroll={canManagePayroll}
         actualsConfig={canManagePayroll ? actualsConfig : null}
         forecastConfig={canManagePayroll ? forecastConfig : null}

@@ -1668,12 +1668,12 @@ export async function dispatchDueNativeMasterSyncs({
     const shouldRunUpdate = (freqStr, lastIso) => {
       if (!freqStr) return false;
       const freq = String(freqStr).toLowerCase().trim();
-      const validKeywords = ["24", "week", "month", "hr", "min"];
+      const validKeywords = ["24", "daily", "week", "month", "hr", "min"];
       if (!validKeywords.some((key) => freq.includes(key))) return false;
       if (!lastIso) return true;
       const lastRunDate = new Date(lastIso);
       if (Number.isNaN(lastRunDate.getTime())) return true;
-      const isScheduled = freq.includes("24") || freq.includes("week") || freq.includes("month");
+      const isScheduled = freq.includes("24") || freq.includes("daily") || freq.includes("week") || freq.includes("month");
       if (isScheduled) {
         const nowUk = fmtUkParts(nowDate);
         if (nowUk.hour < 2) return false;

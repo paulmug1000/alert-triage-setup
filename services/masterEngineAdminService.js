@@ -3452,7 +3452,7 @@ export async function seedNewClientTemplatesToSupabase(
 
   const derived = computeDerivedKeyInfoFields({
     fy_start_date: effectiveFyStart,
-    vat_quarters: "Mar/Jun/Sep/Dec",
+    vat_quarters: "Jan-Mar, Apr-Jun, Jul-Sep, Oct-Dec",
     revenue_or_income_mode: "Revenue",
     direct_costs_mode: "Contractors",
   });
@@ -3476,8 +3476,8 @@ export async function seedNewClientTemplatesToSupabase(
       thousands_separator: ",",
       invoice_method: "Whole",
       corp_tax_deadline: derived.corp_tax_deadline || "",
-      vat_quarters: "Mar/Jun/Sep/Dec",
-      vat_payment_months: "Feb/May/Aug/Nov",
+      vat_quarters: "Jan-Mar, Apr-Jun, Jul-Sep, Oct-Dec",
+      vat_payment_months: derived.vat_payment_months || "Feb, May, Aug, Nov, Feb",
       vat_payment_scheme: "Accrual",
       vat_rate: 0.2,
       tax_payment_method: "Standard",
@@ -3526,7 +3526,7 @@ export async function seedNewClientTemplatesToSupabase(
             showStaffCostsRatio: "Yes",
             showCashMenu: "No",
             showTaxes: "No",
-            showBudget: "Yes",
+            showBudget: "No",
             showCashflowChart: "No",
             showLast12MonthsChart: "Yes",
             showTrendlines: "Yes",

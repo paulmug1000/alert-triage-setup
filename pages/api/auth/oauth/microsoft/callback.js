@@ -138,7 +138,7 @@ export default async function handler(req, res) {
 
     if (!tokenData.id_token) {
       console.error("❌ Microsoft token response missing id_token");
-      res.redirect(`${authBasePath}?auth_error=missing_identity_token`);
+      res.redirect(`${authBasePath}?${inviteTokenParam}auth_error=missing_identity_token`);
       return;
     }
 
@@ -164,7 +164,7 @@ export default async function handler(req, res) {
       idClaims.iss !== `https://login.microsoftonline.com/${idClaims.tid.trim()}/v2.0` ||
       !safeCompareSecret(String(idClaims.nonce || ""), String(cookieNonce))
     ) {
-      res.redirect(`${authBasePath}?auth_error=invalid_identity_token`);
+      res.redirect(`${authBasePath}?${inviteTokenParam}auth_error=invalid_identity_token`);
       return;
     }
 
@@ -177,7 +177,7 @@ export default async function handler(req, res) {
 
     if (explicitlyUnverified) {
       console.error("❌ Explicitly unverified Microsoft email domain claim:", { tid: idClaims.tid, xms_edov: idClaims.xms_edov });
-      res.redirect(`${authBasePath}?auth_error=unverified_email_domain`);
+      res.redirect(`${authBasePath}?${inviteTokenParam}auth_error=unverified_email_domain`);
       return;
     }
 
@@ -192,14 +192,14 @@ export default async function handler(req, res) {
       redirect: "manual",
     });
     if (graphRes.status >= 300 && graphRes.status < 400) {
-      res.redirect(`${authBasePath}?auth_error=failed_to_fetch_user_profile`);
+      res.redirect(`${authBasePath}?${inviteTokenParam}auth_error=failed_to_fetch_user_profile`);
       return;
     }
 
     const graphUser = await graphRes.json();
     if (!graphRes.ok) {
       console.error("❌ Failed to fetch Microsoft Graph user:", { status: graphRes.status });
-      res.redirect(`${authBasePath}?auth_error=failed_to_fetch_user_profile`);
+      res.redirect(`${authBasePath}?${inviteTokenParam}auth_error=failed_to_fetch_user_profile`);
       return;
     }
 
@@ -209,7 +209,7 @@ export default async function handler(req, res) {
       String(idClaims.oid).trim().toLowerCase() !== String(graphUser.id).trim().toLowerCase()
     ) {
       console.error("❌ Microsoft identity mismatch between id_token oid and Graph user id");
-      res.redirect(`${authBasePath}?auth_error=invalid_identity_token`);
+      res.redirect(`${authBasePath}?${inviteTokenParam}auth_error=invalid_identity_token`);
       return;
     }
 
@@ -221,7 +221,7 @@ export default async function handler(req, res) {
     // Always block B2B Guest / external UPNs even if preferred_username shadows a victim domain
     if (graphUserType === "guest" || graphUpn.includes("#ext#") || preferredUsername.includes("#ext#")) {
       console.error("❌ Blocked external or B2B guest Microsoft identity:", { tid: idClaims.tid, userType: graphUserType });
-      res.redirect(`${authBasePath}?auth_error=unverified_email_domain`);
+      res.redirect(`${authBasePath}?${inviteTokenParam}auth_error=unverified_email_domain`);
       return;
     }
 
@@ -247,7 +247,7 @@ export default async function handler(req, res) {
 
     if (!email || !email.includes("@")) {
       console.error("❌ Unverified or missing email in Microsoft profile:", { tid: idClaims.tid, xms_edov: idClaims.xms_edov });
-      res.redirect(`${authBasePath}?auth_error=unverified_email_domain`);
+      res.redirect(`${authBasePath}?${inviteTokenParam}auth_error=unverified_email_domain`);
       return;
     }
 
@@ -257,7 +257,11 @@ export default async function handler(req, res) {
     const clientIp = getTrustedClientIp(req);
 
     // Explicit delegated setup invite handshake (never leaks into closed login flow)
-    if (!isMobileFlow && statePayload?.intent === "invite" && statePayload?.inviteTokenHash) {
+    if (!isMobileFlow && statePayload?.intent === "invite") {
+      if (!statePayload?.inviteTokenHash) {
+        res.redirect(`/signup/invite?${inviteTokenParam}invite_error=invalid_token`);
+        return;
+      }
       const inviteRes = await completeOnboardingInviteOAuthCallback({
         email,
         name: displayName,
@@ -278,7 +282,14 @@ export default async function handler(req, res) {
         res.redirect("/signup?auth_error=rate_limited");
         return;
       }
-      const existingUser = await getUserByEmail(email, null, getCanonicalAcSheetId(), true).catch(() => null);
+      let existingUser;
+      try {
+        existingUser = await getUserByEmail(email, null, getCanonicalAcSheetId(), true, { throwOnDirectoryError: true });
+      } catch (dirErr) {
+        console.warn("[microsoft/callback] signup directory lookup failed:", dirErr?.message || dirErr);
+        res.redirect("/signup?auth_error=temporarily_unavailable");
+        return;
+      }
       if (existingUser) {
         if (existingUser.status === "Suspended") {
           res.redirect("/signup?auth_error=suspended");

@@ -6,6 +6,7 @@ import { isReadOnlySession } from "../../../services/userPermissions.js";
 import { canUserManageSelfServeOnboarding } from "../../../services/workspaceMembershipService.js";
 import { runSelfServeAccountingSetup } from "../../../services/selfServeOnboardingService.js";
 import { getSupabaseAdmin } from "../../../services/supabaseClient.js";
+import { redisClient } from "../../../services/redisClient.js";
 import { assertTrustedOrigin, sanitizeSpreadsheetTerms } from "../../../utils/helpers.js";
 
 export const config = {
@@ -36,7 +37,9 @@ export default async function handler(req, res) {
     return res.status(400).json({ success: false, error: "clientId is required." });
   }
 
-  const access = await canUserManageSelfServeOnboarding(sessionUser, String(clientId).trim());
+  const access = await canUserManageSelfServeOnboarding(sessionUser, String(clientId).trim(), {
+    requiredScope: "accounting",
+  });
   if (!access.allowed || !access.clientRow) {
     return res.status(access.status || 403).json({ success: false, error: "Access denied for this workspace." });
   }
@@ -54,7 +57,30 @@ export default async function handler(req, res) {
       return res.status(200).json({ success: true, run: runResult });
     }
 
-    // Live Xero/QuickBooks backfill runs in the background via waitUntil so refreshes never interrupt it
+    // Live accounting backfill uses a single-flight lock + background waitUntil so refreshes or double-submits never duplicate jobs
+    const lockKey = `pulse:lock:onboarding:acc-run:${access.clientRow.id}`;
+    let acquiredRedisLock = false;
+    try {
+      if (redisClient?.isOpen) {
+        const setRes = await redisClient.set(lockKey, "1", { NX: true, EX: 330 });
+        if (setRes !== "OK") {
+          return res.status(202).json({
+            success: true,
+            started: false,
+            alreadyRunning: true,
+            run: { status: "running", current_stage: "Checking your organisation settings" },
+          });
+        }
+        acquiredRedisLock = true;
+      }
+    } catch { }
+
+    const releaseLock_ = async () => {
+      if (acquiredRedisLock && redisClient?.isOpen) {
+        await redisClient.del(lockKey).catch(() => {});
+      }
+    };
+
     const sb = getSupabaseAdmin();
     let placeholderRun = null;
     if (sb) {
@@ -74,6 +100,7 @@ export default async function handler(req, res) {
         const startedMs = Date.parse(existingRunning.started_at || existingRunning.created_at || "");
         const ageMs = Number.isFinite(startedMs) ? Date.now() - startedMs : 0;
         if (ageMs < 6 * 60 * 1000) {
+          await releaseLock_();
           return res.status(202).json({
             success: true,
             started: false,
@@ -109,6 +136,15 @@ export default async function handler(req, res) {
         .select("*")
         .maybeSingle();
       if (insRunErr) {
+        if (insRunErr.code === "23505") {
+          await releaseLock_();
+          return res.status(202).json({
+            success: true,
+            started: false,
+            alreadyRunning: true,
+            run: { status: "running", current_stage: "Checking your organisation settings" },
+          });
+        }
         console.warn("[onboarding/accounting-run] insert placeholder warning:", insRunErr.message);
       }
       placeholderRun = insRun || null;
@@ -118,7 +154,7 @@ export default async function handler(req, res) {
       clientRow: access.clientRow,
       manualRevenueAccounts: Array.isArray(manualRevenueAccounts) ? manualRevenueAccounts.slice(0, 50) : [],
       existingRunId: placeholderRun?.id || null,
-    });
+    }).finally(() => releaseLock_());
     try {
       waitUntil(bgPromise);
     } catch {
@@ -133,7 +169,9 @@ export default async function handler(req, res) {
   } catch (err) {
     return res.status(500).json({
       success: false,
-      error: sanitizeSpreadsheetTerms(err?.message || "Could not start accounting setup."),
+      error: sessionUser.isAdmin
+        ? sanitizeSpreadsheetTerms(err?.message || "Could not start accounting setup.")
+        : "Could not start accounting setup. Please try again.",
     });
   }
 }

@@ -99,6 +99,7 @@ export default function PortalDirectCostsView({
   onNavigateToJob,
   isReadOnly = false,
   isAdmin = false,
+  canSelfManageAccounting = false,
   syncUrl = true,
   useViewportTop = false,
   viewInJobsLabel = "View in jobs →",
@@ -121,7 +122,14 @@ export default function PortalDirectCostsView({
   const viewSlug = isContractorsSection ? "contractors" : "passthrough";
   const sectionTitle = isContractorsSection ? "Job-based contractors" : "Pass-through costs";
   const isSysAdmin = Boolean(!isReadOnly && (isAdmin || user?.isAdmin || user?.role === "Admin"));
-  const canAssignDirectCosts = Boolean(!isReadOnly && (isSysAdmin || user?.role === "ClientManager"));
+  const isSeniorUser = Boolean(
+    user?.isSenior ||
+      user?.role === "Senior (Restricted)" ||
+      String(user?.role || "").toLowerCase().includes("senior")
+  );
+  const canAssignDirectCosts = Boolean(
+    !isReadOnly && !isSeniorUser && (isSysAdmin || user?.role === "ClientManager" || canSelfManageAccounting)
+  );
 
   const popstateTick = usePortalPopstateTick();
   const hydrateKey = String(popstateTick);

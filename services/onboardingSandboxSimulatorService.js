@@ -17,6 +17,11 @@ import { invalidateAllClientsRedisKeys, invalidatePmaClientCache } from "./cache
 import { invalidatePortalLiveGateCache } from "./setupService.js";
 import { loadTenantConnectorConfig, patchTenantConnectorConfig } from "./stage6SchemaStatus.js";
 import { invalidateClientRelationalMasterCache } from "./relationalMasterService.js";
+import { invalidateSheetContextCache } from "./masterEngineCore.js";
+import { deleteIntegrationTokens } from "./vaultService.js";
+import { recordUserRevokedAt } from "./sessionRevocationStore.js";
+import { deleteUserPasswordCredentials } from "./passwordAuthService.js";
+import { revokeAllUserMobileDeviceSessions } from "./mobileAuthService.js";
 import { clearAllClientsMemoryCache } from "./workspaces.js";
 import { clearSsrClientsMemoryCache } from "./ssrSession.js";
 import { invalidateUsersCache, getAllUsers, getCanonicalAcSheetId } from "./userPermissions.js";
@@ -403,6 +408,15 @@ export async function applySandboxAccountingFixtures({
         ...existingAutoCfg,
         frequencies: { invoices: "", crm: "", expenses: "" },
       },
+      portal_feature_flags: {
+        ...(existingTki?.portal_feature_flags && typeof existingTki.portal_feature_flags === "object"
+          ? existingTki.portal_feature_flags
+          : {}),
+        showCashMenu: "No",
+        showTaxes: "No",
+        showBudget: "No",
+        showCashflowChart: "No",
+      },
       start_month_pattern: {
         fyStartPatternA: derived.e2 ?? null,
         fyStartPatternB: derived.f2 ?? null,
@@ -542,36 +556,7 @@ export async function applySandboxAccountingFixtures({
     invoices: fx.projectInvoices,
   });
 
-  // 6. Seed FY1 Budget baseline lines for expenses & contractors
-  const { error: delBudErr } = await sb.from("pulse_budget_items").delete().eq("client_id", clientId);
-  if (delBudErr) console.warn("[sandbox] delete budget warning:", delBudErr.message);
-  const fyStartYm = buildIsoMonthStr_(fx.fyStartDate);
-  const budRows = [
-    ...fx.contractors.map((c, idx) => ({
-      client_id: clientId,
-      client_name: clientName,
-      fy_start_ym: fyStartYm,
-      section: "contractor",
-      name: c.name,
-      monthly_values: fyMonthValues(c.monthly),
-      monthly_ym_values: fyMonthValues(c.monthly),
-      sort_order: idx + 1,
-    })),
-    ...fx.expenses.map((ex, idx) => ({
-      client_id: clientId,
-      client_name: clientName,
-      fy_start_ym: fyStartYm,
-      section: "expense",
-      name: ex.name,
-      monthly_values: fyMonthValues(ex.monthly),
-      monthly_ym_values: fyMonthValues(ex.monthly),
-      sort_order: 20 + idx,
-    })),
-  ];
-  const { error: budErr } = await sb.from("pulse_budget_items").insert(budRows);
-  if (budErr) console.warn("[sandbox] insert budget warning:", budErr.message);
-
-  // 7. Recalculate real statements via pureRelationalCalcEngine
+  // 6. Recalculate real statements via pureRelationalCalcEngine (no budget items seeded for self-serve workspaces)
   invalidateTenantKeyInfoCache(clientName, clientId);
   await recalculateClientPureRelational({ clientId, clientName, persist: true });
 
@@ -818,7 +803,7 @@ export async function seedSandboxCrmDeals({ clientRow, crmTool = "HubSpot", boar
 /**
  * Safely deletes a self-serve test workspace (and optionally strips that workspace
  * from an owner's `assigned_clients` / deletes a synthetic `@sandbox.pulsedashboard.local` user).
- * Strictly refuses to delete any workspace where `metadata.selfServeEdition !== true`.
+ * Strictly refuses to delete any workspace unless `metadata.selfServeEdition === true` AND `metadata.isSandboxTest === true`.
  */
 export async function resetAndDeleteSelfServeTestWorkspace({ clientId, removeTestOwnerIfEmpty = true }) {
   if (!isSupabaseConfigured()) throw new Error("Supabase is not configured.");
@@ -833,18 +818,69 @@ export async function resetAndDeleteSelfServeTestWorkspace({ clientId, removeTes
   if (error || !clientRow) {
     throw new Error("Workspace not found.");
   }
-  if (clientRow.metadata?.selfServeEdition !== true) {
-    throw createHttpError_("Only self-serve workspaces can be removed via the test reset action.", 403);
+  assertWorkspaceIsSandboxTest(clientRow);
+
+  // Collect associated member and invited emails before deleting dependent rows
+  const [{ data: memberships }, { data: invites }, { data: integrationRows }] = await Promise.all([
+    sb.from("client_workspace_memberships").select("user_email").eq("client_id", clientId),
+    sb.from("workspace_onboarding_invites").select("invited_email").eq("client_id", clientId),
+    sb.from("tenant_integrations").select("tool").eq("client_id", clientId),
+  ]);
+  const memberEmailSet = new Set();
+  for (const m of Array.isArray(memberships) ? memberships : []) {
+    const e = String(m.user_email || "").toLowerCase().trim();
+    if (e) memberEmailSet.add(e);
+  }
+  const inviteSandboxEmails = new Set();
+  for (const inv of Array.isArray(invites) ? invites : []) {
+    const e = String(inv.invited_email || "").toLowerCase().trim();
+    if (e && e.endsWith("@sandbox.pulsedashboard.local")) {
+      inviteSandboxEmails.add(e);
+      memberEmailSet.add(e);
+    }
+  }
+  const memberEmails = Array.from(memberEmailSet);
+
+  // Purge Vault / Redis-cached integration tokens for every tool linked to this sandbox workspace
+  const integrationTools = new Set(
+    (Array.isArray(integrationRows) ? integrationRows : [])
+      .map((r) => String(r.tool || "").trim().toLowerCase())
+      .filter(Boolean)
+  );
+  if (clientRow.normalized_key && sb) {
+    const { data: byKeyRows } = await sb
+      .from("tenant_integrations")
+      .select("tool")
+      .eq("client_key", clientRow.normalized_key);
+    for (const r of Array.isArray(byKeyRows) ? byKeyRows : []) {
+      const t = String(r.tool || "").trim().toLowerCase();
+      if (t) integrationTools.add(t);
+    }
+  }
+  for (const tool of integrationTools) {
+    await deleteIntegrationTokens({
+      clientKey: clientRow.client_name,
+      masterSheetId: clientRow.master_sheet_id || "",
+      tool,
+    }).catch((err) => {
+      console.warn(`[sandboxReset] deleteIntegrationTokens(${tool}) warning:`, err?.message || err);
+    });
   }
 
-  // Find associated owners before deleting cascade memberships
-  const { data: memberships } = await sb
-    .from("client_workspace_memberships")
-    .select("user_email")
-    .eq("client_id", clientId);
-  const memberEmails = Array.isArray(memberships)
-    ? memberships.map((m) => String(m.user_email || "").toLowerCase().trim()).filter(Boolean)
-    : [];
+  // Clean up client_name-keyed dependent records
+  for (const tbl of [
+    "eom_cycles_and_tasks",
+    "activity_logs",
+    "alert_memory",
+    "pma_tasks",
+    "ai_usage_logs",
+  ]) {
+    if (!clientRow.client_name) continue;
+    const { error: delNameErr } = await sb.from(tbl).delete().eq("client_name", clientRow.client_name);
+    if (delNameErr) {
+      console.warn(`[sandboxReset] ${tbl} delete note:`, delNameErr.message);
+    }
+  }
 
   // Clean up dependent records in safe order (clients ON DELETE CASCADE handles FKs in live Postgres)
   for (const tbl of [
@@ -899,9 +935,12 @@ export async function resetAndDeleteSelfServeTestWorkspace({ clientId, removeTes
     );
     const isSyntheticSandbox = email.endsWith("@sandbox.pulsedashboard.local");
     if (removeTestOwnerIfEmpty && remaining.length === 0 && isSyntheticSandbox) {
+      await recordUserRevokedAt(email).catch(() => { });
+      await deleteUserPasswordCredentials(email).catch(() => { });
+      await revokeAllUserMobileDeviceSessions(email).catch(() => { });
       const { error: delUserErr } = await sb.from("users").delete().eq("email", email);
       if (delUserErr) console.warn("[sandboxReset] delete user warning:", delUserErr.message);
-    } else {
+    } else if (!inviteSandboxEmails.has(email) || u) {
       const { error: updUserErr } = await sb
         .from("users")
         .update({ assigned_clients: remaining })
@@ -914,6 +953,8 @@ export async function resetAndDeleteSelfServeTestWorkspace({ clientId, removeTes
   try {
     invalidatePortalLiveGateCache(clientRow.client_name);
     invalidateTenantKeyInfoCache(clientRow.client_name, clientId);
+    invalidateSheetContextCache();
+    invalidateClientRelationalMasterCache(clientRow.client_name);
     await invalidateUsersCache();
     clearAllClientsMemoryCache();
     clearSsrClientsMemoryCache();

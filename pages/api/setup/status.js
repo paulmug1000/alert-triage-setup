@@ -14,8 +14,12 @@ import { getSheetsClient } from "../../../services/sheetsClient.js";
 import { isSupabaseControlPlaneActive } from "../../../services/supabaseClient.js";
 import { getClientSetupStatusForPortal } from "../../../services/setupService.js";
 import { installSheetIdBoundary } from "../../../services/sheetTokenService.js";
+import { installApi500TelemetryHook } from "../../../services/apiErrorTelemetryService.js";
+import { sanitizeSpreadsheetTerms } from "../../../utils/helpers.js";
 
 export default async function handler(req, res) {
+  installApi500TelemetryHook(req, res);
+  res.setHeader("Cache-Control", "private, no-store");
   if (req.method !== "GET") {
     return res.status(405).json({ success: false, error: "Method not allowed" });
   }
@@ -47,7 +51,12 @@ export default async function handler(req, res) {
       sheets,
     });
     if (!bindAuth.authorized) {
-      return res.status(bindAuth.status || 403).json({ success: false, error: bindAuth.error || "Access denied to this client." });
+      return res.status(bindAuth.status || 403).json({
+        success: false,
+        error: sessionUser.isAdmin
+          ? (bindAuth.error || "Access denied to this client.")
+          : sanitizeSpreadsheetTerms(bindAuth.error || "Access denied to this client."),
+      });
     }
     clientName = bindAuth.clientName || clientName;
     masterSheetId = masterSheetId || bindAuth.masterSheetId || "";

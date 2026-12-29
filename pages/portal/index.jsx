@@ -1707,11 +1707,18 @@ export default function PortalPage({
       if (!clientStorageHydrated && readPendingStoredPortalClient(user, router.query, selectedClient.clientId)) {
         return;
       }
-      if (!budgetData && !loadingBudget && !budgetError) {
+      const isSelfServeActive = Boolean(
+        selectedClient?.selfServeEdition || setupStatus?.selfServeEdition || payload?.clientInfo?.selfServeEdition
+      );
+      if (isSelfServeActive) return;
+      const payloadBudgetOk = payload
+        ? Boolean(isAdminOrManager || (payload.clientInfo?.hasBudget ?? payload.hasBudget))
+        : false;
+      if (payloadBudgetOk && !budgetData && !loadingBudget && !budgetError) {
         fetchBudget(selectedClient, false);
       }
     }
-  }, [activeView, selectedClient, clientStorageHydrated, user, router.query, budgetData, loadingBudget, budgetError, fetchBudget]);
+  }, [activeView, selectedClient, setupStatus?.selfServeEdition, payload, isAdminOrManager, clientStorageHydrated, user, router.query, budgetData, loadingBudget, budgetError, fetchBudget]);
 
   // For Scenarios and Commissions, ensure key data is loaded so job details & modals open instantaneously
   useEffect(() => {
@@ -2127,7 +2134,12 @@ export default function PortalPage({
         [
           () => {
             const s = dataStateRef.current;
-            if ((clientHasBudget || (isAdminOrManager && !activeViewAsClientUser)) && !s.budgetData && !s.loadingBudget && inFlightBudgetClientIdRef.current !== cid) {
+            const isSelfServePrefetch = Boolean(
+              client?.selfServeEdition ||
+                setupStatus?.selfServeEdition ||
+                pl?.clientInfo?.selfServeEdition
+            );
+            if (!isSelfServePrefetch && (clientHasBudget || (isAdminOrManager && !activeViewAsClientUser)) && !s.budgetData && !s.loadingBudget && inFlightBudgetClientIdRef.current !== cid) {
               return fetchBudget(client, false, true);
             }
             return null;
@@ -2311,6 +2323,7 @@ export default function PortalPage({
     fetchSalariesMatrix,
     fetchNbDetail,
     fetchLeadSourceAnalysis,
+    setupStatus?.selfServeEdition,
   ]);
 
   const refreshLoadedSiblingDatasets = useCallback((activeClient, primarySet = new Set()) => {
@@ -2382,7 +2395,10 @@ export default function PortalPage({
 
   const handleRefreshBudget = () => {
     const activeClient = selectedClientRef.current || selectedClient;
-    if (activeClient) {
+    const isSelfServeActive = Boolean(
+      activeClient?.selfServeEdition || setupStatus?.selfServeEdition || payload?.clientInfo?.selfServeEdition
+    );
+    if (activeClient && !isSelfServeActive && hasBudget) {
       if (activeClient.clientId && typeof invalidateCachedClientData === "function") {
         invalidateCachedClientData(activeClient.clientId, ["budget", "portal_budget"]);
       }
@@ -2416,7 +2432,11 @@ export default function PortalPage({
       fetchPerformance(client, shouldBypass, true);
     }
     if (["cash", "cashBreakdown", "scenarios"].includes(currentView)) {
-      fetchCashflow(client, shouldBypass, true);
+      const sCash = dataStateRef.current;
+      const clientHasCash = sCash.payload ? Boolean(sCash.payload.clientInfo?.hasCash ?? sCash.payload.hasCash) : true;
+      if (clientHasCash) {
+        fetchCashflow(client, shouldBypass, true);
+      }
     }
     if (["month", "dashboard", "ytd", "cash", "jobs", "commissions", "contractors", "expenses", "salaries", "dividends", "nbtofind", "cashBreakdown", "scenarios", "perfBreakdown", "viewBudget", "budgetVariance"].includes(currentView)) {
       fetchKeyData(client, shouldBypass, true);
@@ -2428,7 +2448,13 @@ export default function PortalPage({
       fetchDirectCosts(client, shouldBypass, true);
     }
     if (["viewBudget", "budgetVariance"].includes(currentView)) {
-      fetchBudget(client, shouldBypass, true);
+      const s = dataStateRef.current;
+      const isSelfServeActive = Boolean(
+        client?.selfServeEdition || setupStatus?.selfServeEdition || s.payload?.clientInfo?.selfServeEdition
+      );
+      if (!isSelfServeActive && s.payload && Boolean(isAdminOrManager || (s.payload.clientInfo?.hasBudget ?? s.payload.hasBudget))) {
+        fetchBudget(client, shouldBypass, true);
+      }
     }
     if (currentView === "leadSourceAnalysis") {
       fetchLeadSourceAnalysis(client, shouldBypass, true);
@@ -2445,7 +2471,7 @@ export default function PortalPage({
     if (currentView === "taxes" && shouldBypass) {
       setTaxesReloadTick((t) => t + 1);
     }
-  }, [fetchPayload, fetchPerformance, fetchCashflow, fetchKeyData, fetchInvoices, fetchDirectCosts, fetchBudget, fetchLeadSourceAnalysis, fetchSalariesMatrix, fetchNbDetail, isSeniorRestricted]);
+  }, [fetchPayload, fetchPerformance, fetchCashflow, fetchKeyData, fetchInvoices, fetchDirectCosts, fetchBudget, fetchLeadSourceAnalysis, fetchSalariesMatrix, fetchNbDetail, isSeniorRestricted, isAdminOrManager, setupStatus?.selfServeEdition]);
 
   // 60-Second Background Auto-Refresh (matching original GAS WebApp REFRESH_INTERVAL = 60000)
   // Pauses background polling when browser tab is hidden/minimized and refreshes immediately on refocus.
@@ -3266,6 +3292,7 @@ export default function PortalPage({
 
   const shouldRedirectToSelfServeOnboarding = Boolean(
     selectedClient?.clientName &&
+    !realIsAdminOrManager &&
     !isPreviewSetup &&
     setupStatus?.setupMode === true &&
     setupStatus?.pulseLive !== true &&
@@ -3278,8 +3305,28 @@ export default function PortalPage({
     router.replace(`/pulse/onboarding?client=${encodeURIComponent(selectedClient.clientName)}`);
   }, [shouldRedirectToSelfServeOnboarding, selectedClient?.clientName, router]);
 
-  const clientHasBudgetFlag = payload ? Boolean(payload.clientInfo?.hasBudget ?? payload.hasBudget) : true;
-  const hasBudget = Boolean(isAdminOrManager || clientHasBudgetFlag);
+  const isSelfServeWorkspace = Boolean(
+    selectedClient?.selfServeEdition ||
+      setupStatus?.selfServeEdition ||
+      payload?.clientInfo?.selfServeEdition
+  );
+  const canSelfManageAccounting = Boolean(
+    !isReadOnly &&
+      !isSeniorRestricted &&
+      (isAdminOrManager ||
+        (isSelfServeWorkspace &&
+          (realIsAdminOrManager ||
+            selectedClient?.canSelfManageAccounting ||
+            setupStatus?.canManageOnboarding)))
+  );
+  const clientHasBudgetFlag = isSelfServeWorkspace
+    ? false
+    : payload
+      ? Boolean(payload.clientInfo?.hasBudget ?? payload.hasBudget)
+      : false;
+  const hasBudget = isSelfServeWorkspace
+    ? false
+    : Boolean(isAdminOrManager || (payload ? clientHasBudgetFlag : true));
   const hasCash = payload ? Boolean(payload.clientInfo?.hasCash ?? payload.hasCash) : true;
   const hasLeadSourceAnalysis = payload
     ? Boolean(payload.clientInfo?.hasLeadSourceAnalysis ?? payload.hasLeadSourceAnalysis)
@@ -3420,10 +3467,10 @@ export default function PortalPage({
 
   // Guard budget views when client does not have budget enabled
   useEffect(() => {
-    if (payload && !hasBudget && (activeView === "viewBudget" || activeView === "budgetVariance")) {
+    if ((isSelfServeWorkspace || payload) && !hasBudget && (activeView === "viewBudget" || activeView === "budgetVariance")) {
       fallbackViewToMonth();
     }
-  }, [payload, hasBudget, activeView, fallbackViewToMonth]);
+  }, [isSelfServeWorkspace, payload, hasBudget, activeView, fallbackViewToMonth]);
 
   // Guard cash views when client does not have cash enabled (KeyInfo!B144 !== 'Yes')
   useEffect(() => {
@@ -3721,7 +3768,7 @@ export default function PortalPage({
             fetchPayload(activeClient, true);
             fetchPerformance(activeClient, true);
             fetchKeyData(activeClient, true);
-            refreshLoadedSiblingDatasets(activeClient, new Set(["performance", "keyData"]));
+            refreshLoadedSiblingDatasets(activeClient, new Set(["payload", "performance", "keyData"]));
           }
         }}
         oauthEvent={oauthEvent}
@@ -3836,8 +3883,8 @@ export default function PortalPage({
                   if (activeClient) {
                     fetchPerformance(activeClient, true);
                     fetchKeyData(activeClient, true);
-                    fetchCashflow(activeClient, true);
-                    refreshLoadedSiblingDatasets(activeClient, new Set(["performance", "keyData", "cashflow"]));
+                    if (hasCash) fetchCashflow(activeClient, true);
+                    refreshLoadedSiblingDatasets(activeClient, new Set(hasCash ? ["performance", "keyData", "cashflow"] : ["performance", "keyData"]));
                   }
                 },
               },
@@ -4066,6 +4113,7 @@ export default function PortalPage({
                   }}
                   isReadOnly={isReadOnly}
                   isAdmin={effectiveIsSysAdmin}
+                  canSelfManageAccounting={canSelfManageAccounting}
                   isSeniorRestricted={isSeniorRestricted}
                   commissionsEnabled={commissionsEnabled}
                   onCommissionsChanged={() => {
@@ -4092,6 +4140,7 @@ export default function PortalPage({
                   viewInJobsLabel="Open job →"
                   isReadOnly={isReadOnly}
                   isAdmin={effectiveIsSysAdmin}
+                  canSelfManageAccounting={canSelfManageAccounting}
                   user={portalUser}
                   isSeniorRestricted={isSeniorRestricted}
                   hasCash={hasCash}
@@ -4122,6 +4171,7 @@ export default function PortalPage({
                   viewInJobsLabel="Open job →"
                   isReadOnly={isReadOnly}
                   isAdmin={effectiveIsSysAdmin}
+                  canSelfManageAccounting={canSelfManageAccounting}
                   hasCash={hasCash}
                   user={portalUser}
                 />
@@ -4149,6 +4199,7 @@ export default function PortalPage({
                   hasCash={hasCash}
                   user={portalUser}
                   isAdmin={effectiveIsSysAdmin}
+                  canSelfManageAccounting={canSelfManageAccounting}
                 />
               )}
 
@@ -4188,6 +4239,7 @@ export default function PortalPage({
                   isReadOnly={isReadOnly}
                   user={portalUser}
                   isAdmin={effectiveIsSysAdmin}
+                  hasBudget={hasBudget}
                   isSeniorRestricted={isSeniorRestricted}
                   initialExpandDividends={salariesExpandDividendsNonce > 0}
                   initialExpandDividendsNonce={salariesExpandDividendsNonce}
@@ -4602,7 +4654,9 @@ export async function getServerSideProps(context) {
             clientName: parsedSetup?.clientName || candidateClientName,
             sessionUser,
           });
+          const staffCanAccessPma = canSsrUserAccessPma(sessionUser);
           if (
+            !staffCanAccessPma &&
             !isPreview &&
             rawSetupStatus?.setupMode === true &&
             rawSetupStatus?.pulseLive !== true &&
@@ -4616,7 +4670,6 @@ export async function getServerSideProps(context) {
               },
             };
           }
-          const staffCanAccessPma = canSsrUserAccessPma(sessionUser);
           if (!staffCanAccessPma && rawSetupStatus?.pulseLive === true) {
             initialSetupStatus = { ...rawSetupStatus, setupMode: false };
             initialSetupClient = null;

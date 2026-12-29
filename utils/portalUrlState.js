@@ -372,6 +372,8 @@ export function syncPortalViewParams(expectedView, updates) {
 
 const TRANSIENT_AUTH_PARAMS = new Set([
   "auth_error",
+  "invite_error",
+  "expected",
   "email",
   "provider",
   "code",

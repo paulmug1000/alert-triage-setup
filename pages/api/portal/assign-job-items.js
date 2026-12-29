@@ -5,10 +5,11 @@ import {
   resolveAuthorizedApiTenant,
   isReadOnlySession,
   isPulseOnlyUser,
-  canAccessPma,
   getCanonicalAcSheetId,
 } from "../../../services/userPermissions.js";
+import { canUserSelfManageAccountingOnWorkspace } from "../../../services/workspaceMembershipService.js";
 import { assertClientPortalLive } from "../../../services/setupService.js";
+import { isSupabaseControlPlaneActive } from "../../../services/supabaseClient.js";
 import {
   batchAssignOrUnassignJobItems,
   moveAccountingItemToJob,
@@ -105,27 +106,63 @@ export default async function handler(req, res) {
     keepManualPlaceholders = false,
   } = req.body || {};
 
-  const canAssignAccountingItems = Boolean(!isReadOnlySession(sessionUser) && canAccessPma(sessionUser));
-  if ((action === "batch_assign" || action === "move") && !canAssignAccountingItems) {
-    return res.status(403).json({
-      success: false,
-      error: "Forbidden: Only Admins and Client Managers can assign or move accounting items.",
+  if (!String(reqClientId || "").trim() && !String(rawClientSheetId || "").trim()) {
+    return res.status(400).json({ success: false, error: "Valid clientId is required" });
+  }
+
+  let sheets = null;
+  let auth = await resolveAuthorizedApiTenant(sessionUser, {
+    clientId: reqClientId,
+    clientSheetId: rawClientSheetId,
+    clientName,
+    sheets: null,
+  });
+  if (!auth.authorized && auth.status === 403 && !(await isSupabaseControlPlaneActive().catch(() => false))) {
+    sheets = await getSheetsClient();
+    auth = await resolveAuthorizedApiTenant(sessionUser, {
+      clientId: reqClientId,
+      clientSheetId: rawClientSheetId,
+      clientName,
+      sheets,
     });
   }
-  if (action === "move_slot" && !canAssignAccountingItems) {
-    const itemPayload = itemType === "invoice" ? invoice : expense;
-    const isManualPlaceholder =
-      itemType === "invoice"
-        ? isPlaceholderInvoice(itemPayload?.ref, itemPayload?.status)
-        : isPlaceholderExpense(
-            itemPayload?.appId,
-            itemPayload?.desc || itemPayload?.description,
-            itemPayload?.status
-          );
-    if (!isManualPlaceholder) {
+  if (!auth.authorized) {
+    return res.status(auth.status || 403).json({
+      success: false,
+      error: sessionUser?.isAdmin ? auth.error : sanitizeSpreadsheetTerms(auth.error || "Access denied."),
+    });
+  }
+
+  const unwrapped = auth.clientSheetId;
+  const verifiedClientName = auth.clientName;
+  const liveGate = await assertClientPortalLive(sessionUser, verifiedClientName, res);
+  if (!liveGate.allowed) return;
+
+  const canAssignAccountingItems = await canUserSelfManageAccountingOnWorkspace(sessionUser, {
+    clientId: auth.clientId || reqClientId,
+    clientName: verifiedClientName,
+  });
+  if (!canAssignAccountingItems) {
+    if (action === "move_slot" && (itemType === "invoice" || itemType === "directCost")) {
+      const itemPayload = itemType === "invoice" ? invoice : expense;
+      const isManualPlaceholder =
+        itemType === "invoice"
+          ? isPlaceholderInvoice(itemPayload?.ref, itemPayload?.status)
+          : isPlaceholderExpense(
+              itemPayload?.appId,
+              itemPayload?.desc || itemPayload?.description,
+              itemPayload?.status
+            );
+      if (!isManualPlaceholder) {
+        return res.status(403).json({
+          success: false,
+          error: "Forbidden: Only Admins, Client Managers, or self-serve workspace members can move accounting items.",
+        });
+      }
+    } else {
       return res.status(403).json({
         success: false,
-        error: "Forbidden: Only Admins and Client Managers can move accounting items.",
+        error: "Forbidden: Only Admins, Client Managers, or self-serve workspace members can assign or move accounting items.",
       });
     }
   }
@@ -150,29 +187,6 @@ export default async function handler(req, res) {
       return res.status(400).json({ success: false, error: `Too many items in a single batch (maximum ${maxBatch}).` });
     }
   }
-
-  if (!String(reqClientId || "").trim() && !String(rawClientSheetId || "").trim()) {
-    return res.status(400).json({ success: false, error: "Valid clientId is required" });
-  }
-
-  const sheets = await getSheetsClient();
-  const auth = await resolveAuthorizedApiTenant(sessionUser, {
-    clientId: reqClientId,
-    clientSheetId: rawClientSheetId,
-    clientName,
-    sheets,
-  });
-  if (!auth.authorized) {
-    return res.status(auth.status || 403).json({
-      success: false,
-      error: sessionUser?.isAdmin ? auth.error : sanitizeSpreadsheetTerms(auth.error || "Access denied."),
-    });
-  }
-
-  const unwrapped = auth.clientSheetId;
-  const verifiedClientName = auth.clientName;
-  const liveGate = await assertClientPortalLive(sessionUser, verifiedClientName, res);
-  if (!liveGate.allowed) return;
 
   const isSysAdmin = Boolean(
     !sessionUser.isReadOnly && (sessionUser.isAdmin || sessionUser.role === "Admin")

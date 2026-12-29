@@ -1,20 +1,29 @@
 import React, { useState, useEffect, useCallback, useRef } from "react";
 import { useMobileVisualViewport, getSafeAreaOverlayPadding } from "../../hooks/useMobileVisualViewport";
 import { useModalEscape } from "../../hooks/useModalEscape";
+import { navigateToIntegrationConnect } from "../../utils/capacitorBridge";
+import { sanitizeSpreadsheetTerms } from "../../utils/helpers";
 
 const SANDBOX_PRESET_OPTIONS = [
-  { id: "clean_uk_agency", label: "Clean UK agency", desc: "GBP, Accrual VAT, 12 months history, retainers, team, and contractors." },
+  { id: "clean_uk_agency", label: "Clean UK agency", desc: "GBP, accrual VAT, 12 months history, retainers, team, and contractors." },
   { id: "multi_org_xero", label: "Multi-organisation Xero", desc: "Tests the inline organisation picker before ingestion runs." },
   { id: "vague_coa", label: "Vague chart of accounts", desc: "Triggers the fallback revenue account selector." },
-  { id: "flat_rate_vat", label: "Flat Rate VAT scheme", desc: "Tests the friendly unsupported VAT scheme blocker." },
+  { id: "flat_rate_vat", label: "Flat rate VAT scheme", desc: "Tests the friendly unsupported VAT scheme blocker." },
   { id: "usd_currency", label: "Non-GBP (USD) company", desc: "Tests the early access UK/GBP currency blocker." },
+];
+
+const ACCOUNTING_PROVIDERS = [
+  { name: "Xero", label: "Xero", subtitle: "Read-only historical P&L, invoices, and bills." },
+  { name: "QuickBooks", label: "QuickBooks Online", subtitle: "Read-only historical P&L, invoices, and bills." },
+  { name: "FreeAgent", label: "FreeAgent", subtitle: "Read-only historical P&L, invoices, and bills." },
+  { name: "Sage", label: "Sage Accounting", subtitle: "Read-only historical P&L, invoices, and bills." },
 ];
 
 const CHECKPOINT_LABELS = [
   { key: "preflight", label: "Checking organisation settings, financial year, and VAT basis" },
   { key: "coa_and_categories", label: "Mapping revenue, staff, director, and contractor categories" },
   { key: "historical_pl_and_invoices", label: "Downloading historical P&L and invoices" },
-  { key: "team_contractors_and_budget", label: "Building team costs, contractor forecast, and initial budget" },
+  { key: "team_contractors_and_budget", label: "Building team costs, overheads, and contractor forecast" },
 ];
 
 function StatusIcon({ state }) {
@@ -54,17 +63,23 @@ export default function OnboardingAccountingStep({
   const clientName = state?.clientName || "";
   const isSandboxTest = Boolean(state?.isSandboxTest);
   const accRun = state?.runs?.accounting_backfill || null;
-  const mobileViewport = useMobileVisualViewport(true);
+  const [sandboxModalTool, setSandboxModalTool] = useState("");
+  const mobileViewport = useMobileVisualViewport(Boolean(sandboxModalTool));
 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [sandboxModalTool, setSandboxModalTool] = useState("");
   const [selectedPreset, setSelectedPreset] = useState("clean_uk_agency");
 
-  // Multi-org picker state
+  // Multi-org picker state (Xero and Sage)
   const [orgItems, setOrgItems] = useState([]);
   const [selectedOrgId, setSelectedOrgId] = useState("");
+  const [loadingOrgs, setLoadingOrgs] = useState(false);
   const [needsOrgPick, setNeedsOrgPick] = useState(Boolean(state?.accountingTenantSelectionRequired));
+  const orgTool =
+    oauthReturnEvent?.tool === "sage" || String(state?.accountingTool || "").toLowerCase() === "sage"
+      ? "sage"
+      : "xero";
+  const orgToolLabel = orgTool === "sage" ? "Sage" : "Xero";
 
   // Manual revenue fallback picker
   const [selectedRevAccounts, setSelectedRevAccounts] = useState([]);
@@ -83,6 +98,7 @@ export default function OnboardingAccountingStep({
 
   const runAccountingBackfill = useCallback(
     async ({ sandboxPreset = "", manualRevenueAccounts = [] } = {}) => {
+      autoRunTriggeredRef.current = true;
       setBusy(true);
       setError("");
       try {
@@ -109,33 +125,47 @@ export default function OnboardingAccountingStep({
     [clientId, onStateChanged]
   );
 
-  const loadOrgOptions = useCallback(async () => {
+  const loadOrgOptions = useCallback(async (toolOverride) => {
+    const activeTool = toolOverride || orgTool;
+    setLoadingOrgs(true);
     try {
-      const res = await fetch(`/api/onboarding/select-org?clientId=${encodeURIComponent(clientId)}&tool=xero`);
+      const res = await fetch(`/api/onboarding/select-org?clientId=${encodeURIComponent(clientId)}&tool=${encodeURIComponent(activeTool)}`);
       const data = await res.json();
-      if (data?.success && Array.isArray(data.items) && data.items.length > 0) {
+      if (res.ok && data?.success && Array.isArray(data.items) && data.items.length > 0) {
         setOrgItems(data.items);
         setSelectedOrgId((prev) => prev || data.items[0].id);
         setNeedsOrgPick(true);
+      } else {
+        setOrgItems([]);
+        setNeedsOrgPick(false);
+        setError(data?.error || `No organisations were returned from ${activeTool === "sage" ? "Sage" : "Xero"}. Please reconnect or choose another provider.`);
       }
-    } catch { }
-  }, [clientId]);
+    } catch {
+      setOrgItems([]);
+      setNeedsOrgPick(false);
+      setError(`Could not load ${activeTool === "sage" ? "Sage" : "Xero"} organisations. Please try again.`);
+    } finally {
+      setLoadingOrgs(false);
+    }
+  }, [clientId, orgTool]);
 
   // Load org options if tenant selection is required or OAuth returned tenant_selection_required
   useEffect(() => {
     if (state?.accountingTenantSelectionRequired || oauthReturnEvent?.status === "tenant_selection_required") {
       setNeedsOrgPick(true);
-      loadOrgOptions();
+      loadOrgOptions(orgTool);
     }
-  }, [state?.accountingTenantSelectionRequired, oauthReturnEvent?.status, loadOrgOptions]);
+  }, [state?.accountingTenantSelectionRequired, oauthReturnEvent?.status, orgTool, loadOrgOptions]);
 
   // Surface OAuth cancel / error feedback clearly
   useEffect(() => {
     if (!oauthReturnEvent) return;
     if (oauthReturnEvent.status === "denied") {
-      setError("Authorisation was cancelled. Select Xero or QuickBooks whenever you are ready.");
+      setError("Authorisation was cancelled. Select your accounting software whenever you are ready.");
     } else if (oauthReturnEvent.status === "error") {
-      setError(oauthReturnEvent.message || "Could not complete accounting connection. Please try again.");
+      setError(
+        sanitizeSpreadsheetTerms(oauthReturnEvent.message || "Could not complete accounting connection. Please try again.")
+      );
     }
   }, [oauthReturnEvent]);
 
@@ -162,27 +192,57 @@ export default function OnboardingAccountingStep({
     runAccountingBackfill,
   ]);
 
-  // Poll while accounting backfill is running in background
+  // Poll with chained non-overlapping timeouts while accounting backfill is running
   useEffect(() => {
-    if (accRun?.status !== "running") return;
-    const id = setInterval(() => {
-      onStateChanged?.();
-    }, 2500);
-    return () => clearInterval(id);
+    if (accRun?.status !== "running") return undefined;
+    let cancelled = false;
+    let timerId = null;
+
+    const scheduleNext = () => {
+      if (cancelled) return;
+      timerId = setTimeout(async () => {
+        if (cancelled) return;
+        if (typeof document === "undefined" || !document.hidden) {
+          try {
+            await onStateChanged?.();
+          } catch { }
+        }
+        scheduleNext();
+      }, 2500);
+    };
+
+    scheduleNext();
+    return () => {
+      cancelled = true;
+      if (timerId) clearTimeout(timerId);
+    };
   }, [accRun?.status, onStateChanged]);
 
   const handleSelectTool = async (toolLabel) => {
+    if (busy) return;
+    setBusy(true);
     setError("");
     const toolKey = toolLabel.toLowerCase();
     try {
-      await fetch("/api/onboarding/state", {
+      const res = await fetch("/api/onboarding/state", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ clientId, accountingTool: toolLabel }),
       });
-    } catch { }
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.success) {
+        setError(data?.error || "Could not save your accounting software selection. Please try again.");
+        setBusy(false);
+        return;
+      }
+    } catch {
+      setError("Could not save your accounting software selection. Please try again.");
+      setBusy(false);
+      return;
+    }
 
     if (isSandboxTest) {
+      setBusy(false);
       setSandboxModalTool(toolLabel);
       return;
     }
@@ -195,7 +255,11 @@ export default function OnboardingAccountingStep({
       mode: "dedicated",
       redirectBack,
     });
-    window.location.assign(`/api/integrations/${encodeURIComponent(toolKey)}/connect?${qs.toString()}`);
+    try {
+      await navigateToIntegrationConnect(`/api/integrations/${encodeURIComponent(toolKey)}/connect?${qs.toString()}`);
+    } finally {
+      setBusy(false);
+    }
   };
 
   const handleConfirmSandboxAccounting = async () => {
@@ -243,9 +307,10 @@ export default function OnboardingAccountingStep({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           clientId,
-          tool: "xero",
-          tenantId: selectedOrgId,
-          tenantName: matched?.name || "",
+          tool: orgTool,
+          ...(orgTool === "sage"
+            ? { businessId: selectedOrgId, companyName: matched?.name || "" }
+            : { tenantId: selectedOrgId, tenantName: matched?.name || "" }),
         }),
       });
       const data = await res.json();
@@ -299,18 +364,33 @@ export default function OnboardingAccountingStep({
   };
 
   const handleRevokeInvite = async (inviteId) => {
+    setError("");
     try {
-      await fetch("/api/onboarding/invite", {
+      const res = await fetch("/api/onboarding/invite", {
         method: "DELETE",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ clientId, inviteId }),
       });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.success) {
+        setError(data?.error || "Could not revoke invitation.");
+        return;
+      }
       await onStateChanged?.();
-    } catch { }
+    } catch {
+      setError("Could not revoke invitation.");
+    }
   };
 
   const checkpoints = accRun?.checkpoints_json && typeof accRun.checkpoints_json === "object" ? accRun.checkpoints_json : {};
   const summary = accRun?.summary_json && typeof accRun.summary_json === "object" ? accRun.summary_json : {};
+  const candidateAccountNames = Array.from(
+    new Set(
+      (Array.isArray(summary.candidateAccounts) ? summary.candidateAccounts : [])
+        .map((acct) => (typeof acct === "string" ? acct : String(acct?.name || acct?.Name || "")).trim())
+        .filter(Boolean)
+    )
+  );
   const accInvites = (state?.invites || []).filter((i) => i.scope === "connect_accounting" || i.scope === "full_setup");
   const isCompleted = accRun?.status === "completed";
   const isRunning = accRun?.status === "running" || (busy && !sandboxModalTool && !needsOrgPick);
@@ -343,14 +423,19 @@ export default function OnboardingAccountingStep({
           </div>
         )}
 
-        {/* Multi-organisation picker */}
+        {/* Multi-organisation picker (Xero and Sage) */}
+        {needsOrgPick && loadingOrgs && orgItems.length === 0 && (
+          <div style={{ marginBottom: "20px", padding: "16px", borderRadius: "10px", background: "#eff6ff", border: "1px solid #bfdbfe", fontSize: "13px", color: "#1e40af" }}>
+            Loading available {orgToolLabel} organisations...
+          </div>
+        )}
         {needsOrgPick && orgItems.length > 0 && (
           <div style={{ marginBottom: "20px", padding: "16px", borderRadius: "10px", background: "#eff6ff", border: "1px solid #bfdbfe" }}>
             <div style={{ fontSize: "14px", fontWeight: 700, color: "#1e3a8a", marginBottom: "4px" }}>
-              Select your Xero organisation
+              Select your {orgToolLabel} organisation
             </div>
             <p style={{ margin: "0 0 12px 0", fontSize: "12.5px", color: "#1e40af" }}>
-              Your Xero login has access to multiple organisations. Choose the one for <strong>{clientName}</strong>.
+              Your {orgToolLabel} login has access to multiple organisations. Choose the one for <strong>{clientName}</strong>.
             </p>
             <div style={{ display: "flex", flexDirection: "column", gap: "8px", marginBottom: "14px" }}>
               {orgItems.map((org) => (
@@ -371,7 +456,7 @@ export default function OnboardingAccountingStep({
                 >
                   <input
                     type="radio"
-                    name="xero-org"
+                    name={`${orgTool}-org`}
                     checked={selectedOrgId === org.id}
                     onChange={() => setSelectedOrgId(org.id)}
                   />
@@ -402,10 +487,7 @@ export default function OnboardingAccountingStep({
         {/* Provider selection cards */}
         {!isCompleted && !isRunning && !needsOrgPick && (
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: "12px" }}>
-            {[
-              { name: "Xero", subtitle: "Read-only historical P&L, invoices, and bills." },
-              { name: "QuickBooks", label: "QuickBooks Online", subtitle: "Read-only historical P&L, invoices, and bills." },
-            ].map((provider) => (
+            {ACCOUNTING_PROVIDERS.map((provider) => (
               <div
                 key={provider.name}
                 style={{
@@ -503,9 +585,7 @@ export default function OnboardingAccountingStep({
               {accRun?.error_message_safe}
             </p>
             <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))", gap: "8px", marginBottom: "14px", maxHeight: "220px", overflowY: "auto" }}>
-              {(Array.isArray(summary.candidateAccounts) ? summary.candidateAccounts : []).map((acct) => {
-                const name = typeof acct === "string" ? acct : String(acct?.name || acct?.Name || "");
-                if (!name) return null;
+              {candidateAccountNames.map((name) => {
                 const checked = selectedRevAccounts.includes(name);
                 return (
                   <label
@@ -756,12 +836,17 @@ export default function OnboardingAccountingStep({
         <div
           style={{
             position: "fixed",
-            inset: 0,
+            top: mobileViewport ? `${mobileViewport.offsetTop}px` : 0,
+            left: 0,
+            right: 0,
+            bottom: mobileViewport ? "auto" : 0,
+            height: mobileViewport ? `${mobileViewport.height}px` : undefined,
             background: "rgba(15, 23, 42, 0.55)",
             display: "flex",
             alignItems: "center",
             justifyContent: "center",
             padding: getSafeAreaOverlayPadding(mobileViewport),
+            boxSizing: "border-box",
             zIndex: 1050,
           }}
         >
@@ -772,7 +857,7 @@ export default function OnboardingAccountingStep({
             style={{
               width: "100%",
               maxWidth: "480px",
-              maxHeight: mobileViewport ? "88dvh" : "86vh",
+              maxHeight: mobileViewport ? "100%" : "min(90dvh, 100%)",
               overflowY: "auto",
               background: "#ffffff",
               borderRadius: "12px",

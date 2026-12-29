@@ -130,10 +130,26 @@ export async function resolveAccountingToolAuth(clientName, masterSheetId) {
       const { loadTenantKeyInfo } = await import("./tenantKeyInfoService.js");
       const tki = await loadTenantKeyInfo(cInfo.clientId, { includeConnectorState: false }).catch(() => null);
       const prefTool = String(tki?.accounting_tool || "").trim().toLowerCase();
-      if (prefTool.includes("quick")) candidateTools = ["quickbooks", "xero", "freeagent", "sage"];
-      else if (prefTool.includes("freeagent")) candidateTools = ["freeagent", "xero", "quickbooks", "sage"];
-      else if (prefTool.includes("sage")) candidateTools = ["sage", "xero", "quickbooks", "freeagent"];
-      else if (prefTool.includes("xero")) candidateTools = ["xero", "quickbooks", "freeagent", "sage"];
+      let isSelfServeTenant = false;
+      try {
+        const { getSupabaseAdmin } = await import("./supabaseClient.js");
+        const sb = getSupabaseAdmin();
+        if (sb) {
+          const { data: clRow } = await sb.from("clients").select("metadata").eq("id", cInfo.clientId).maybeSingle();
+          isSelfServeTenant = clRow?.metadata?.selfServeEdition === true;
+        }
+      } catch { }
+      if (isSelfServeTenant && prefTool && prefTool !== "none" && prefTool !== "na") {
+        if (prefTool.includes("quick")) candidateTools = ["quickbooks"];
+        else if (prefTool.includes("freeagent")) candidateTools = ["freeagent"];
+        else if (prefTool.includes("sage")) candidateTools = ["sage"];
+        else if (prefTool.includes("xero")) candidateTools = ["xero"];
+      } else {
+        if (prefTool.includes("quick")) candidateTools = ["quickbooks", "xero", "freeagent", "sage"];
+        else if (prefTool.includes("freeagent")) candidateTools = ["freeagent", "xero", "quickbooks", "sage"];
+        else if (prefTool.includes("sage")) candidateTools = ["sage", "xero", "quickbooks", "freeagent"];
+        else if (prefTool.includes("xero")) candidateTools = ["xero", "quickbooks", "freeagent", "sage"];
+      }
     }
   } catch { }
 

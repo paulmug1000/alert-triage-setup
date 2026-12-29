@@ -9,7 +9,7 @@ import { buildExcelAuthUrl, discoverSharePointTenantId } from "../../../../servi
 import { getIntegrationTokens } from "../../../../services/vaultService.js";
 import { resolveLiveSessionUser, createSignedOAuthState, getTrustedClientIp, checkRateLimit, appendResponseCookies } from "../../../../services/authService.js";
 import { getSheetsClient } from "../../../../services/sheetsClient.js";
-import { isUserAuthorizedForClient, isReadOnlySession, assertSetupClientSheetBinding, matchesClientName } from "../../../../services/userPermissions.js";
+import { isUserAuthorizedForClient, isReadOnlySession, assertSetupClientSheetBinding, matchesClientName, canAccessPma } from "../../../../services/userPermissions.js";
 import { sanitizeRedirectUrl, resolveCanonicalOAuthHost, assertTrustedOrigin, assertTrustedOAuthConnectNavigation, sanitizeSpreadsheetTerms } from "../../../../utils/helpers.js";
 import { assertPortalClientIntegrationConnectAllowed } from "../../../../services/setupService.js";
 import { resolveSupabaseSheetContext, isVirtualSupabaseSheetId } from "../../../../services/masterEngineService.js";
@@ -98,7 +98,7 @@ export default async function handler(req, res) {
     return res.status(connectGate.status || 403).json({ error: connectGate.error });
   }
 
-  const sanitizedRedirectBack = sanitizeRedirectUrl(redirectBack, "/pma");
+  const sanitizedRedirectBack = sanitizeRedirectUrl(redirectBack, canAccessPma(sessionUser) ? "/pma" : "/pulse");
 
   try {
     const { host, proto } = resolveCanonicalOAuthHost(req);

@@ -3,6 +3,8 @@ import { getSupabaseAdmin, isSupabaseConfigured } from "./supabaseClient.js";
 import {
   isReadOnlySession,
   isUserAuthorizedForClient,
+  canAccessPma,
+  resolveClientRecordByName,
   createOrUpdateUser,
   getAllUsers,
   getCanonicalAcSheetId,
@@ -42,7 +44,7 @@ export function maskEmailHint_(email) {
 }
 
 export function hashOnboardingInviteToken(rawToken) {
-  return crypto.createHash("sha256").update(String(rawToken || "").trim(), "utf8").digest("hex");
+  return crypto.createHash("sha256").update(String(rawToken || "").trim().toLowerCase(), "utf8").digest("hex");
 }
 
 export function generateOnboardingInviteToken() {
@@ -89,32 +91,63 @@ export async function listUserWorkspaceMemberships(userEmail) {
   return Array.isArray(data) ? data : [];
 }
 
-export async function upsertWorkspaceMembership({ clientId, userEmail, membershipRole = "owner", invitedBy = "" }) {
+const INACTIVE_CLIENT_STATUSES = new Set(["inactive", "archived", "suspended"]);
+
+export function isInactiveClientRow_(clientRow) {
+  const eff = String(clientRow?.metadata?.statusOverride || clientRow?.status || "live").trim().toLowerCase();
+  return INACTIVE_CLIENT_STATUSES.has(eff);
+}
+
+export async function upsertWorkspaceMembership({
+  clientId,
+  userEmail,
+  membershipRole = "owner",
+  onboardingScope = "full_setup",
+  invitedBy = "",
+  preserveExistingOwner = true,
+}) {
   const cleanEmail = String(userEmail || "").trim().toLowerCase();
   if (!isUuidString(clientId)) throw new Error("Valid clientId UUID is required.");
   if (!cleanEmail || !cleanEmail.includes("@")) throw new Error("Valid userEmail is required.");
-  const role = ["owner", "collaborator", "viewer"].includes(membershipRole) ? membershipRole : "viewer";
+  let role = ["owner", "collaborator", "viewer"].includes(membershipRole) ? membershipRole : "viewer";
+  let scope = ["connect_accounting", "connect_crm", "full_setup"].includes(onboardingScope)
+    ? onboardingScope
+    : "full_setup";
+  if (preserveExistingOwner && role !== "owner") {
+    const existing = await getWorkspaceMembership(clientId, cleanEmail).catch(() => null);
+    if (existing?.membership_role === "owner") {
+      role = "owner";
+      scope = "full_setup";
+    }
+  }
   const sb = getSupabaseAdmin();
   if (!sb) throw new Error("Supabase is not configured.");
-  const { data, error } = await sb
+  const baseRow = {
+    client_id: clientId,
+    user_email: cleanEmail,
+    membership_role: role,
+    invited_by: String(invitedBy || "").trim().toLowerCase(),
+    updated_at: new Date().toISOString(),
+  };
+  let { data, error } = await sb
     .from("client_workspace_memberships")
-    .upsert(
-      {
-        client_id: clientId,
-        user_email: cleanEmail,
-        membership_role: role,
-        invited_by: String(invitedBy || "").trim().toLowerCase(),
-        updated_at: new Date().toISOString(),
-      },
-      { onConflict: "client_id,user_email" }
-    )
+    .upsert({ ...baseRow, onboarding_scope: scope }, { onConflict: "client_id,user_email" })
     .select("*")
     .maybeSingle();
+  if (error && (error.code === "42703" || String(error.message || "").includes("onboarding_scope"))) {
+    const { data: fbData, error: fbError } = await sb
+      .from("client_workspace_memberships")
+      .upsert(baseRow, { onConflict: "client_id,user_email" })
+      .select("*")
+      .maybeSingle();
+    data = fbData;
+    error = fbError;
+  }
   if (error) throw new Error(`Failed saving workspace membership: ${error.message}`);
   return data || null;
 }
 
-export async function findInProgressSelfServeWorkspaceForUser(userEmail) {
+export async function findInProgressSelfServeWorkspaceForUser(userEmail, sessionUser = null) {
   const cleanEmail = String(userEmail || "").trim().toLowerCase();
   if (!cleanEmail || !isSupabaseConfigured()) return null;
   const memberships = await listUserWorkspaceMemberships(cleanEmail).catch(() => []);
@@ -125,32 +158,49 @@ export async function findInProgressSelfServeWorkspaceForUser(userEmail) {
   const clientIds = eligible.map((m) => m.client_id);
   const { data: clients, error } = await sb
     .from("clients")
-    .select("id, client_name, metadata")
+    .select("id, client_name, status, metadata")
     .in("id", clientIds);
   if (error || !Array.isArray(clients)) return null;
-  const match = clients.find(
-    (c) =>
+  const byId = new Map(clients.map((c) => [c.id, c]));
+  for (const id of clientIds) {
+    const c = byId.get(id);
+    if (!c || isInactiveClientRow_(c)) continue;
+    if (sessionUser && !isUserAuthorizedForClient(sessionUser, c.client_name)) continue;
+    if (
       c?.metadata?.selfServeEdition === true &&
       c?.metadata?.setupMode === true &&
       c?.metadata?.pulseLive !== true
-  );
-  return match || null;
+    ) {
+      return c;
+    }
+  }
+  return null;
 }
 
 /**
  * Fail-closed check determining whether `sessionUser` may manage self-serve
  * onboarding / Tier 2 refinement / integrations for `clientId`.
  */
-export async function canUserManageSelfServeOnboarding(sessionUser, clientId) {
-  if (!sessionUser || isReadOnlySession(sessionUser)) {
-    return { allowed: false, status: 401, membershipRole: "", isSelfServe: false, isSandboxTest: false, clientRow: null };
+export async function canUserManageSelfServeOnboarding(
+  sessionUser,
+  clientId,
+  { allowReadOnly = false, requiredScope = "" } = {}
+) {
+  if (!sessionUser) {
+    return { allowed: false, status: 401, membershipRole: "", onboardingScope: "", isSelfServe: false, isSandboxTest: false, clientRow: null };
   }
-  if (!isUuidString(clientId) || !isSupabaseConfigured()) {
-    return { allowed: false, status: 403, membershipRole: "", isSelfServe: false, isSandboxTest: false, clientRow: null };
+  if (!allowReadOnly && isReadOnlySession(sessionUser)) {
+    return { allowed: false, status: 403, membershipRole: "", onboardingScope: "", isSelfServe: false, isSandboxTest: false, clientRow: null };
+  }
+  if (!isUuidString(clientId)) {
+    return { allowed: false, status: 400, membershipRole: "", onboardingScope: "", isSelfServe: false, isSandboxTest: false, clientRow: null };
+  }
+  if (!isSupabaseConfigured()) {
+    return { allowed: false, status: 503, membershipRole: "", onboardingScope: "", isSelfServe: false, isSandboxTest: false, clientRow: null };
   }
   const sb = getSupabaseAdmin();
   if (!sb) {
-    return { allowed: false, status: 503, membershipRole: "", isSelfServe: false, isSandboxTest: false, clientRow: null };
+    return { allowed: false, status: 503, membershipRole: "", onboardingScope: "", isSelfServe: false, isSandboxTest: false, clientRow: null };
   }
   const { data: clientRow, error } = await sb
     .from("clients")
@@ -158,33 +208,83 @@ export async function canUserManageSelfServeOnboarding(sessionUser, clientId) {
     .eq("id", clientId)
     .maybeSingle();
   if (error || !clientRow) {
-    return { allowed: false, status: 403, membershipRole: "", isSelfServe: false, isSandboxTest: false, clientRow: null };
+    return { allowed: false, status: 403, membershipRole: "", onboardingScope: "", isSelfServe: false, isSandboxTest: false, clientRow: null };
   }
   const meta = clientRow.metadata && typeof clientRow.metadata === "object" ? clientRow.metadata : {};
   const isSelfServe = meta.selfServeEdition === true;
   const isSandboxTest = meta.isSandboxTest === true;
 
   if (sessionUser.isAdmin && !isReadOnlySession(sessionUser)) {
-    return { allowed: true, status: 200, membershipRole: "admin", isSelfServe, isSandboxTest, clientRow };
+    return { allowed: true, status: 200, membershipRole: "admin", onboardingScope: "full_setup", isSelfServe, isSandboxTest, clientRow };
+  }
+  if (isInactiveClientRow_(clientRow)) {
+    return { allowed: false, status: 403, membershipRole: "", onboardingScope: "", isSelfServe, isSandboxTest, clientRow };
   }
   if (!isSelfServe) {
-    return { allowed: false, status: 403, membershipRole: "", isSelfServe: false, isSandboxTest, clientRow };
+    return { allowed: false, status: 403, membershipRole: "", onboardingScope: "", isSelfServe: false, isSandboxTest, clientRow };
   }
   if (!isUserAuthorizedForClient(sessionUser, clientRow.client_name)) {
-    return { allowed: false, status: 403, membershipRole: "", isSelfServe, isSandboxTest, clientRow };
+    return { allowed: false, status: 403, membershipRole: "", onboardingScope: "", isSelfServe, isSandboxTest, clientRow };
   }
   const membership = await getWorkspaceMembership(clientId, sessionUser.email);
   if (membership && (membership.membership_role === "owner" || membership.membership_role === "collaborator")) {
+    const onboardingScope =
+      membership.membership_role === "owner"
+        ? "full_setup"
+        : String(membership.onboarding_scope || "full_setup").trim();
+    if (requiredScope === "owner_only" && membership.membership_role !== "owner") {
+      return { allowed: false, status: 403, membershipRole: membership.membership_role, onboardingScope, isSelfServe, isSandboxTest, clientRow };
+    }
+    if (requiredScope === "accounting" && onboardingScope !== "full_setup" && onboardingScope !== "connect_accounting") {
+      return { allowed: false, status: 403, membershipRole: membership.membership_role, onboardingScope, isSelfServe, isSandboxTest, clientRow };
+    }
+    if (requiredScope === "crm" && onboardingScope !== "full_setup" && onboardingScope !== "connect_crm") {
+      return { allowed: false, status: 403, membershipRole: membership.membership_role, onboardingScope, isSelfServe, isSandboxTest, clientRow };
+    }
+    if (requiredScope === "full_setup" && onboardingScope !== "full_setup") {
+      return { allowed: false, status: 403, membershipRole: membership.membership_role, onboardingScope, isSelfServe, isSandboxTest, clientRow };
+    }
     return {
       allowed: true,
       status: 200,
       membershipRole: membership.membership_role,
+      onboardingScope,
       isSelfServe,
       isSandboxTest,
       clientRow,
     };
   }
-  return { allowed: false, status: 403, membershipRole: membership?.membership_role || "", isSelfServe, isSandboxTest, clientRow };
+  return { allowed: false, status: 403, membershipRole: membership?.membership_role || "", onboardingScope: "", isSelfServe, isSandboxTest, clientRow };
+}
+
+/**
+ * Authorizes accounting assignment & invoice-to-job creation inside Pulse Portal:
+ * - Always blocks read-only OTP and Senior (Restricted) sessions.
+ * - Allows Admin / ClientManager on all workspaces (`canAccessPma`).
+ * - Allows verified self-serve workspace `owner` and `collaborator` members
+ *   strictly on self-serve workspaces (`metadata.selfServeEdition === true`).
+ */
+export async function canUserSelfManageAccountingOnWorkspace(
+  sessionUser,
+  { clientId = "", clientName = "" } = {}
+) {
+  if (!sessionUser || isReadOnlySession(sessionUser)) return false;
+  const isSenior = Boolean(
+    sessionUser.isSenior ||
+      sessionUser.role === "Senior (Restricted)" ||
+      String(sessionUser.role || "").toLowerCase().includes("senior")
+  );
+  if (isSenior) return false;
+  if (canAccessPma(sessionUser)) return true;
+
+  let targetClientId = String(clientId || "").trim();
+  if (!targetClientId && clientName) {
+    const rec = await resolveClientRecordByName(clientName).catch(() => null);
+    targetClientId = rec?.clientId || "";
+  }
+  if (!targetClientId) return false;
+  const access = await canUserManageSelfServeOnboarding(sessionUser, targetClientId);
+  return Boolean(access?.allowed && access?.isSelfServe);
 }
 
 export async function getInvitePreviewByRawToken(rawToken) {
@@ -212,17 +312,19 @@ export async function getInvitePreviewByRawToken(rawToken) {
   }
   const { data: client } = await sb
     .from("clients")
-    .select("client_name, metadata")
+    .select("client_name, status, metadata")
     .eq("id", invite.client_id)
     .maybeSingle();
-  if (!client) return { found: false, reason: "not_found" };
+  if (!client || isInactiveClientRow_(client)) return { found: false, reason: "not_found" };
   return {
     found: true,
     workspaceName: client.client_name,
     isSandboxTest: Boolean(client.metadata?.isSandboxTest === true),
     invitedEmail: invite.invited_email,
+    maskedInvitedEmail: maskEmailHint_(invite.invited_email),
     invitedName: invite.invited_name || "",
     invitedByEmail: invite.invited_by_email,
+    maskedInvitedByEmail: maskEmailHint_(invite.invited_by_email),
     scope: invite.scope,
     expiresAt: invite.expires_at,
   };
@@ -241,8 +343,9 @@ export async function completeOnboardingInviteOAuthCallback({
   res = null,
   clientIp = "-",
 }) {
-  const tokenQs = isValidRawInviteToken(rawInviteToken)
-    ? `token=${encodeURIComponent(rawInviteToken)}&`
+  const cleanRawToken = typeof rawInviteToken === "string" ? rawInviteToken.trim().toLowerCase() : "";
+  const tokenQs = isValidRawInviteToken(cleanRawToken)
+    ? `token=${encodeURIComponent(cleanRawToken)}&`
     : "";
   const rl = await checkRateLimit("oauth-invite-accept", clientIp || email, 15, 900);
   if (!rl.allowed) {
@@ -282,17 +385,41 @@ export async function completeOnboardingInviteOAuthCallback({
 
   const { data: client } = await sb
     .from("clients")
-    .select("id, client_name, metadata")
+    .select("id, client_name, status, metadata")
     .eq("id", invite.client_id)
     .maybeSingle();
-  if (!client) {
+  if (!client || isInactiveClientRow_(client)) {
     return { ok: false, redirect: `/signup/invite?${tokenQs}invite_error=not_found` };
   }
 
-  const existingUsers = await getAllUsers(null, getCanonicalAcSheetId(), true).catch(() => []);
+  let existingUsers;
+  try {
+    existingUsers = await getAllUsers(null, getCanonicalAcSheetId(), true, { throwOnDirectoryError: true });
+  } catch (dirErr) {
+    console.warn("[workspaceMembershipService] directory read failed during invite accept:", dirErr?.message || dirErr);
+    return { ok: false, redirect: `/signup/invite?${tokenQs}invite_error=unavailable` };
+  }
   const existing = existingUsers.find((u) => u.email === cleanEmail);
   if (existing && existing.status === "Suspended") {
     return { ok: false, redirect: `/signup/invite?${tokenQs}invite_error=suspended` };
+  }
+
+  // Atomically claim the pending invite BEFORE mutating users or memberships
+  const claimIso = new Date().toISOString();
+  const { data: claimed, error: claimErr } = await sb
+    .from("workspace_onboarding_invites")
+    .update({
+      status: "accepted",
+      accepted_at: claimIso,
+      accepted_by_email: cleanEmail,
+    })
+    .eq("id", invite.id)
+    .eq("status", "pending")
+    .gt("expires_at", claimIso)
+    .select("id")
+    .maybeSingle();
+  if (claimErr || !claimed) {
+    return { ok: false, redirect: `/signup/invite?${tokenQs}invite_error=revoked` };
   }
 
   const targetRole = existing?.role || "ClientUser";
@@ -318,22 +445,22 @@ export async function completeOnboardingInviteOAuthCallback({
     clientId: client.id,
     userEmail: cleanEmail,
     membershipRole: "collaborator",
+    onboardingScope: invite.scope || "connect_accounting",
     invitedBy: invite.invited_by_email,
+    preserveExistingOwner: true,
   });
-
-  const { error: acceptErr } = await sb
-    .from("workspace_onboarding_invites")
-    .update({
-      status: "accepted",
-      accepted_at: new Date().toISOString(),
-      accepted_by_email: cleanEmail,
-    })
-    .eq("id", invite.id);
-  if (acceptErr) throw new Error(`Failed updating invite status: ${acceptErr.message}`);
 
   const sessionRes = await createSessionForVerifiedEmail(cleanEmail, res, provider, undefined, clientIp);
   if (!sessionRes.success) {
-    return { ok: false, redirect: "/signup/invite?invite_error=session_failed" };
+    if (sessionRes.transient) {
+      const { error: revertErr } = await sb
+        .from("workspace_onboarding_invites")
+        .update({ status: "pending", accepted_at: null, accepted_by_email: null })
+        .eq("id", invite.id)
+        .eq("status", "accepted");
+      if (revertErr) console.warn("[workspaceMembershipService] revert invite warning:", revertErr.message);
+    }
+    return { ok: false, redirect: `/signup/invite?${tokenQs}invite_error=session_failed` };
   }
 
   const isLive = client.metadata?.pulseLive === true && client.metadata?.setupMode !== true;

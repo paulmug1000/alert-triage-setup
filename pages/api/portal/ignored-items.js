@@ -7,6 +7,7 @@ import {
 import { getSheetsClient } from "../../../services/sheetsClient.js";
 import { isSupabaseControlPlaneActive } from "../../../services/supabaseClient.js";
 import { resolveAuthorizedApiTenant, isReadOnlySession } from "../../../services/userPermissions.js";
+import { canUserSelfManageAccountingOnWorkspace } from "../../../services/workspaceMembershipService.js";
 import { assertClientPortalLive } from "../../../services/setupService.js";
 import { resolveSupabaseSheetContext } from "../../../services/masterEngineService.js";
 import {
@@ -35,13 +36,6 @@ export default async function handler(req, res) {
 
   installSheetIdBoundary(req, res, sessionUser);
   const isAdmin = Boolean(sessionUser.isAdmin || sessionUser.role === "Admin");
-  const isAllowedRole = Boolean(isAdmin || sessionUser.role === "ClientManager");
-  if (!isAllowedRole) {
-    return res.status(403).json({
-      success: false,
-      error: "Only administrators and client managers can manage ignored items.",
-    });
-  }
 
   if (req.method === "POST" && isReadOnlySession(sessionUser)) {
     return res.status(403).json({
@@ -97,6 +91,17 @@ export default async function handler(req, res) {
   const verifiedClientName = auth.clientName || clientName;
   const liveGate = await assertClientPortalLive(sessionUser, verifiedClientName, res);
   if (!liveGate.allowed) return;
+
+  const allowedIgnored = await canUserSelfManageAccountingOnWorkspace(sessionUser, {
+    clientId: auth.clientId || reqClientId,
+    clientName: verifiedClientName,
+  });
+  if (!allowedIgnored) {
+    return res.status(403).json({
+      success: false,
+      error: "Only administrators, client managers, or self-serve workspace members can manage ignored items.",
+    });
+  }
 
   const sbCtx = await resolveSupabaseSheetContext({
     spreadsheetId: auth.clientSheetId,

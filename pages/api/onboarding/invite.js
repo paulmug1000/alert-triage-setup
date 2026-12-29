@@ -2,16 +2,21 @@ import { getSharedMailTransporter } from "../../../services/mailTransport.js";
 import { resolveLiveSessionUser, checkRateLimit, getTrustedClientIp } from "../../../services/authService.js";
 import { installApi500TelemetryHook } from "../../../services/apiErrorTelemetryService.js";
 import { installSheetIdBoundary } from "../../../services/sheetTokenService.js";
-import { isReadOnlySession } from "../../../services/userPermissions.js";
+import { isReadOnlySession, isUuidString } from "../../../services/userPermissions.js";
 import {
   canUserManageSelfServeOnboarding,
   generateOnboardingInviteToken,
+  getWorkspaceMembership,
 } from "../../../services/workspaceMembershipService.js";
 import { getSupabaseAdmin } from "../../../services/supabaseClient.js";
 import { assertTrustedOrigin, resolveCanonicalOAuthHost, sanitizeSpreadsheetTerms } from "../../../utils/helpers.js";
 
 const EMAIL_RE = /^[^\s@<>",;]+@[^\s@<>",;]+\.[^\s@<>",;]+$/;
 const ALLOWED_SCOPES = new Set(["connect_accounting", "connect_crm", "full_setup"]);
+
+function stripHeaderControls_(str) {
+  return String(str || "").replace(/[\r\n\t]+/g, " ").trim();
+}
 
 function escapeHtml_(str) {
   return String(str || "")
@@ -51,7 +56,9 @@ export default async function handler(req, res) {
   const clientId = String(src.clientId || "").trim();
   if (!clientId) return res.status(400).json({ success: false, error: "clientId is required." });
 
-  const access = await canUserManageSelfServeOnboarding(sessionUser, clientId);
+  const access = await canUserManageSelfServeOnboarding(sessionUser, clientId, {
+    requiredScope: req.method === "GET" ? "" : "owner_only",
+  });
   if (!access.allowed || !access.clientRow) {
     return res.status(access.status || 403).json({ success: false, error: "Access denied for this workspace." });
   }
@@ -73,14 +80,33 @@ export default async function handler(req, res) {
 
     if (req.method === "DELETE") {
       const inviteId = String(req.body?.inviteId || "").trim();
-      if (!inviteId) return res.status(400).json({ success: false, error: "inviteId is required." });
-      const { error } = await sb
+      if (!isUuidString(inviteId)) {
+        return res.status(400).json({ success: false, error: "Valid inviteId is required." });
+      }
+      const { data: revokedRow, error } = await sb
         .from("workspace_onboarding_invites")
         .update({ status: "revoked", updated_at: new Date().toISOString() })
         .eq("id", inviteId)
         .eq("client_id", clientId)
-        .eq("status", "pending");
+        .eq("status", "pending")
+        .select("id")
+        .maybeSingle();
       if (error) throw new Error(error.message);
+      if (!revokedRow) {
+        const { data: existingInv } = await sb
+          .from("workspace_onboarding_invites")
+          .select("status")
+          .eq("id", inviteId)
+          .eq("client_id", clientId)
+          .maybeSingle();
+        if (existingInv?.status === "accepted") {
+          return res.status(409).json({
+            success: false,
+            error: "This invitation has already been accepted and cannot be revoked.",
+          });
+        }
+        return res.status(404).json({ success: false, error: "Pending invitation not found." });
+      }
       return res.status(200).json({ success: true });
     }
 
@@ -89,9 +115,36 @@ export default async function handler(req, res) {
     const scopeRaw = String(req.body?.scope || "connect_accounting").trim();
     const scope = ALLOWED_SCOPES.has(scopeRaw) ? scopeRaw : "connect_accounting";
 
-    if (!EMAIL_RE.test(invitedEmail)) {
+    if (!EMAIL_RE.test(invitedEmail) || invitedEmail.length > 254) {
       return res.status(400).json({ success: false, error: "Please enter a valid email address." });
     }
+    if (invitedEmail === String(sessionUser.email || "").toLowerCase().trim()) {
+      return res.status(409).json({ success: false, error: "You cannot invite your own account to this workspace." });
+    }
+    const existingMember = await getWorkspaceMembership(clientId, invitedEmail).catch(() => null);
+    if (existingMember?.membership_role === "owner") {
+      return res.status(409).json({ success: false, error: "That email address is already an owner of this workspace." });
+    }
+
+    const { data: pendingRows } = await sb
+      .from("workspace_onboarding_invites")
+      .select("id, invited_email")
+      .eq("client_id", clientId)
+      .eq("status", "pending")
+      .limit(20);
+    const otherPendingCount = (pendingRows || []).filter((r) => String(r.invited_email || "").toLowerCase() !== invitedEmail).length;
+    if (otherPendingCount >= 15) {
+      return res.status(429).json({ success: false, error: "Too many pending invitations for this workspace. Please revoke unused invitations first." });
+    }
+
+    // Revoke any earlier pending invitation for the same (client, email) so revoking the latest cannot be bypassed
+    const { error: revOldErr } = await sb
+      .from("workspace_onboarding_invites")
+      .update({ status: "revoked", updated_at: new Date().toISOString() })
+      .eq("client_id", clientId)
+      .eq("invited_email", invitedEmail)
+      .eq("status", "pending");
+    if (revOldErr) console.warn("[onboarding/invite] revoke earlier pending invite warning:", revOldErr.message);
 
     const { rawToken, tokenHash } = generateOnboardingInviteToken();
     const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
@@ -104,7 +157,7 @@ export default async function handler(req, res) {
         invited_name: invitedName,
         token_hash: tokenHash,
         scope,
-        invited_by_email: sessionUser.email,
+        invited_by_email: String(sessionUser.email || "").toLowerCase().trim(),
         status: "pending",
         expires_at: expiresAt,
       })
@@ -125,21 +178,24 @@ export default async function handler(req, res) {
     const emailUser = process.env.PMA_EMAIL_USER || "pulse@pulsedashboard.co.uk";
     const emailPass = process.env.PMA_EMAIL_APP_PASSWORD;
     let emailSent = false;
+    const isSyntheticRecipient = invitedEmail.endsWith("@sandbox.pulsedashboard.local");
 
-    if (emailPass) {
+    if (emailPass && !access.isSandboxTest && !isSyntheticRecipient) {
       try {
         const transporter = getSharedMailTransporter({ user: emailUser, pass: emailPass });
+        const safeSender = stripHeaderControls_(sessionUser.name || sessionUser.email);
+        const safeWorkspace = stripHeaderControls_(workspaceName);
         await transporter.sendMail({
           from: `"Pulse" <${emailUser}>`,
           replyTo: sessionUser.email,
           to: invitedEmail,
-          subject: `${sessionUser.name || sessionUser.email} invited you to ${scopeLabel} for ${workspaceName}`,
-          text: `Hello${invitedName ? ` ${invitedName}` : ""},\n\n${sessionUser.name || sessionUser.email} has invited you to ${scopeLabel} for ${workspaceName} in Pulse.\n\nAccept your invitation here:\n${acceptUrl}\n\nThis link expires in 7 days and requires signing in with ${invitedEmail} via Google or Microsoft.\n\nThanks,\nThe Pulse Team`,
+          subject: `${safeSender} invited you to ${scopeLabel} for ${safeWorkspace}`,
+          text: `Hello${invitedName ? ` ${invitedName}` : ""},\n\n${safeSender} has invited you to ${scopeLabel} for ${safeWorkspace} in Pulse.\n\nAccept your invitation here:\n${acceptUrl}\n\nThis link expires in 7 days and requires signing in with ${invitedEmail} via Google or Microsoft.\n\nThanks,\nThe Pulse team`,
           html: `
             <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; max-width: 600px; margin: 0 auto; padding: 24px; color: #1e293b;">
               <h2 style="color: #0047AB; margin-top: 0;">You have been invited to Pulse</h2>
               <p style="font-size: 14px; line-height: 1.6;">Hello${invitedName ? ` ${escapeHtml_(invitedName)}` : ""},</p>
-              <p style="font-size: 14px; line-height: 1.6;"><strong>${escapeHtml_(sessionUser.name || sessionUser.email)}</strong> has invited you to ${escapeHtml_(scopeLabel)} for <strong>${escapeHtml_(workspaceName)}</strong>.</p>
+              <p style="font-size: 14px; line-height: 1.6;"><strong>${escapeHtml_(safeSender)}</strong> has invited you to ${escapeHtml_(scopeLabel)} for <strong>${escapeHtml_(safeWorkspace)}</strong>.</p>
               <p style="margin: 24px 0;">
                 <a href="${escapeHtml_(acceptUrl)}" style="display: inline-block; background: #0047AB; color: #ffffff; text-decoration: none; padding: 11px 20px; border-radius: 8px; font-weight: 600; font-size: 14px;">Accept invitation</a>
               </p>
@@ -155,7 +211,7 @@ export default async function handler(req, res) {
 
     const canRevealSandboxLink =
       access.isSandboxTest &&
-      (Boolean(sessionUser.isAdmin) || String(sessionUser.email || "").endsWith("@sandbox.pulsedashboard.local"));
+      (Boolean(sessionUser.isAdmin) || isSyntheticRecipient);
 
     return res.status(200).json({
       success: true,
@@ -166,7 +222,9 @@ export default async function handler(req, res) {
   } catch (err) {
     return res.status(500).json({
       success: false,
-      error: sanitizeSpreadsheetTerms(err?.message || "Could not process invitation."),
+      error: sessionUser.isAdmin
+        ? sanitizeSpreadsheetTerms(err?.message || "Could not process invitation.")
+        : "Could not process invitation. Please try again.",
     });
   }
 }

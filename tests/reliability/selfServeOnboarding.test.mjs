@@ -1,5 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
 
 import { resetOfflineHarness, createMockReqRes } from "./helpers/offline-harness.mjs";
 import {
@@ -17,13 +19,15 @@ import {
   assertWorkspaceIsSandboxTest,
   resetAndDeleteSelfServeTestWorkspace,
 } from "../../services/onboardingSandboxSimulatorService.js";
-import { assertPortalCashOrTaxesAllowed } from "../../services/setupService.js";
+import { assertPortalCashOrTaxesAllowed, assertPortalBudgetAllowed } from "../../services/setupService.js";
+import { isValidFrequency } from "../../services/triageShared.js";
 import {
   completeOnboardingInviteOAuthCallback,
   hashOnboardingInviteToken,
   maskEmailHint_,
 } from "../../services/workspaceMembershipService.js";
-import { invalidateUsersCache } from "../../services/userPermissions.js";
+import { invalidateUsersCache, clearUserPermissionsClientMappingCache } from "../../services/userPermissions.js";
+import { invalidateSheetContextCache, invalidateMasterEngineCache } from "../../services/masterEngineCore.js";
 import { clearAllClientsMemoryCache } from "../../services/workspaces.js";
 import { clearSsrClientsMemoryCache } from "../../services/ssrSession.js";
 import { invalidatePortalLiveGateCache } from "../../services/setupService.js";
@@ -46,7 +50,24 @@ import portalClientsHandler from "../../pages/api/portal/clients.js";
 import portalPayloadHandler from "../../pages/api/portal/payload.js";
 import portalCashHandler from "../../pages/api/portal/cash.js";
 import portalTaxesHandler from "../../pages/api/portal/taxes.js";
+import portalBudgetHandler from "../../pages/api/portal/budget.js";
+import portalSalariesHandler from "../../pages/api/portal/salaries.js";
+import portalSalaryBonusesHandler from "../../pages/api/portal/salary-bonuses.js";
+import portalAccountingCatalogHandler from "../../pages/api/portal/accounting-catalog.js";
+import portalIgnoredItemsHandler from "../../pages/api/portal/ignored-items.js";
+import portalSplitDirectCostHandler from "../../pages/api/portal/split-direct-cost.js";
+import portalNbToFindHandler from "../../pages/api/portal/nbtofind.js";
+import portalMakingUpCosHandler from "../../pages/api/portal/making-up-cos.js";
+import portalBookingAdjustmentsHandler from "../../pages/api/portal/booking-adjustments.js";
 import logoutHandler from "../../pages/api/auth/logout.js";
+import { saveIntegrationTokens } from "../../services/vaultService.js";
+import {
+  createSelfServeWorkspace,
+  runSelfServeAccountingSetup,
+  inspectSelfServeCrm,
+  applySelfServeCrm,
+  finalizeSelfServeGoLive,
+} from "../../services/selfServeOnboardingService.js";
 
 test.after(async () => {
   try {
@@ -81,6 +102,9 @@ function extractCookiePair(setCookieVal, cookieName) {
 
 function resetAllCaches() {
   invalidateUsersCache();
+  clearUserPermissionsClientMappingCache();
+  invalidateSheetContextCache();
+  invalidateMasterEngineCache();
   clearAllClientsMemoryCache();
   clearSsrClientsMemoryCache();
   invalidatePortalLiveGateCache();
@@ -229,6 +253,63 @@ test("assertPortalCashOrTaxesAllowed enforces cashflow-disabled guard for non-ad
     { clientId: "non-existent-test-id", feature: "cash" }
   );
   assert.equal(adminRes.allowed, true);
+
+  const clientId = "77777777-7777-4777-8777-777777777777";
+  resetOfflineHarness({
+    supabaseSeed: {
+      clients: [
+        {
+          id: clientId,
+          client_name: "Flagged Self Serve Co",
+          normalized_key: "flagged_self_serve_co",
+          status: "live",
+          metadata: { selfServeEdition: true, cashflowEnabled: false },
+        },
+      ],
+      tenant_key_info: [
+        {
+          client_id: clientId,
+          client_name: "Flagged Self Serve Co",
+          normalized_key: "flagged_self_serve_co",
+          portal_feature_flags: { showCashMenu: "No", showTaxes: "No", showBudget: "No" },
+        },
+      ],
+    },
+    supabaseOptions: { strictSchema: true },
+    redisOpen: true,
+    controlPlaneSource: "supabase",
+  });
+  const nonAdminUser = {
+    email: "member@flagged.co.uk",
+    role: "ClientUser",
+    isAdmin: false,
+    isSenior: false,
+    isClientUser: true,
+    isReadOnly: false,
+    assignedClients: ["Flagged Self Serve Co"],
+  };
+  const cashDenied = await assertPortalCashOrTaxesAllowed(nonAdminUser, {
+    clientId,
+    clientName: "Flagged Self Serve Co",
+    feature: "cash",
+  });
+  assert.equal(cashDenied.allowed, false);
+  assert.equal(cashDenied.status, 403);
+
+  const taxesDenied = await assertPortalCashOrTaxesAllowed(nonAdminUser, {
+    clientId,
+    clientName: "Flagged Self Serve Co",
+    feature: "taxes",
+  });
+  assert.equal(taxesDenied.allowed, false);
+  assert.equal(taxesDenied.status, 403);
+
+  const budgetDenied = await assertPortalBudgetAllowed(nonAdminUser, {
+    clientId,
+    clientName: "Flagged Self Serve Co",
+  });
+  assert.equal(budgetDenied.allowed, false);
+  assert.equal(budgetDenied.status, 403);
 });
 
 test("E2E Dry Run 1: full happy-path founder lifecycle through real API routes (strictSchema)", async () => {
@@ -289,8 +370,10 @@ test("E2E Dry Run 1: full happy-path founder lifecycle through real API routes (
   const { data: tkiRow } = await supabase.from("tenant_key_info").select("*").eq("client_id", clientId).maybeSingle();
   assert.equal(tkiRow.portal_feature_flags.showCashMenu, "No");
   assert.equal(tkiRow.portal_feature_flags.showTaxes, "No");
+  assert.equal(tkiRow.portal_feature_flags.showBudget, "No");
   assert.equal(tkiRow.portal_feature_flags.showCashflowChart, "No");
   assert.equal(tkiRow.automation_config.crm.pipelineAddJobsToConf, "No");
+  assert.equal(tkiRow.vat_quarters, "Jan-Mar, Apr-Jun, Jul-Sep, Oct-Dec");
 
   const { data: schedRow } = await supabase.from("sync_schedules").select("*").eq("client_id", clientId).maybeSingle();
   assert.equal(schedRow.automation_enabled, false);
@@ -405,6 +488,10 @@ test("E2E Dry Run 1: full happy-path founder lifecycle through real API routes (
     tkiAfterAcc.contractor_categories.some((c) => /freelance|subcontract/i.test(c)),
     `Expected contractor category, got: ${JSON.stringify(tkiAfterAcc.contractor_categories)}`
   );
+  assert.equal(tkiAfterAcc.portal_feature_flags.showBudget, "No");
+
+  const { data: sbxBudRows } = await supabase.from("pulse_budget_items").select("id").eq("client_id", clientId);
+  assert.equal(sbxBudRows.length, 0, "Self-serve sandbox workspace must not seed budget items");
 
   const { data: preCrmConfJobs } = await supabase
     .from("pulse_jobs")
@@ -501,7 +588,15 @@ test("E2E Dry Run 1: full happy-path founder lifecycle through real API routes (
   assert.equal(livePayloadCall.res.statusCode, 200, JSON.stringify(livePayloadCall.res.body));
   assert.equal(livePayloadCall.res.body.payload.clientInfo.hasCash, false);
   assert.equal(livePayloadCall.res.body.payload.clientInfo.hasTaxes, false);
-  assert.equal(livePayloadCall.res.body.payload.clientInfo.hasBudget, true);
+  assert.equal(livePayloadCall.res.body.payload.clientInfo.hasBudget, false);
+
+  const budgetBlocked = createMockReqRes({
+    method: "GET",
+    query: { clientId, clientName },
+    sessionUser: founderSession,
+  });
+  await portalBudgetHandler(budgetBlocked.req, budgetBlocked.res);
+  assert.equal(budgetBlocked.res.statusCode, 403);
 
   const cashBlocked = createMockReqRes({
     method: "GET",
@@ -548,7 +643,17 @@ test("E2E Dry Run 1: full happy-path founder lifecycle through real API routes (
   assert.equal(refTeam.res.statusCode, 200);
 
   const { data: updatedEmp } = await supabase.from("pulse_employees").select("delivery_pct").eq("id", staffEmp.id).maybeSingle();
-  assert.equal(Number(updatedEmp.delivery_pct), 60);
+  assert.equal(Number(updatedEmp.delivery_pct), 0.6);
+
+  const refGetAfter = createMockReqRes({
+    method: "GET",
+    query: { clientId },
+    sessionUser: founderSession,
+  });
+  await refineHandler(refGetAfter.req, refGetAfter.res);
+  assert.equal(refGetAfter.res.statusCode, 200);
+  const staffEmpAfter = refGetAfter.res.body.employees.find((e) => e.id === staffEmp.id);
+  assert.equal(Number(staffEmpAfter.deliveryPct), 60);
 
   const refDismiss = createMockReqRes({
     method: "POST",
@@ -759,13 +864,13 @@ test("E2E Dry Run 2: collision 409, blockers, vague CoA fallback, delegated invi
 
 test("Self-serve second-sweep regressions: real user preservation, canonical VAT, sandbox cron isolation, invite redirects, logout & accounting double-submit guard", async () => {
   const { supabase } = resetOfflineHarness({
-    strictSchema: true,
-    seed: {
+    supabaseOptions: { strictSchema: true },
+    supabaseSeed: {
       users: [
         {
           id: "u-admin-s2",
           email: ADMIN_SESSION.email,
-          name: ADMIN_SESSION.name,
+          full_name: ADMIN_SESSION.name,
           role: "Admin",
           status: "Active",
           assigned_clients: ["*"],
@@ -774,7 +879,7 @@ test("Self-serve second-sweep regressions: real user preservation, canonical VAT
         {
           id: "u-real-alice",
           email: "alice@realagency.co.uk",
-          name: "Alice Founder",
+          full_name: "Alice Founder",
           role: "ClientUser",
           status: "Active",
           assigned_clients: [],
@@ -782,6 +887,8 @@ test("Self-serve second-sweep regressions: real user preservation, canonical VAT
         },
       ],
     },
+    redisOpen: true,
+    controlPlaneSource: "supabase",
   });
   await invalidateUsersCache();
   clearAllClientsMemoryCache();
@@ -916,21 +1023,23 @@ test("Self-serve second-sweep regressions: real user preservation, canonical VAT
 
   // Attach a synthetic sandbox user too, so we verify BOTH branches of S2-1
   const syntheticEmail = "sandbox-founder-deadbeef@sandbox.pulsedashboard.local";
-  await supabase.from("users").insert({
+  const { error: synthInsErr } = await supabase.from("users").insert({
     id: "u-synth-s2",
     email: syntheticEmail,
-    name: "Sandbox Founder",
+    full_name: "Sandbox Founder",
     role: "ClientUser",
     status: "Active",
     assigned_clients: [clientName],
     daily_alerts_email: "No",
   });
-  await supabase.from("client_workspace_memberships").insert({
+  assert.equal(synthInsErr, null, `Synthetic user insert failed: ${synthInsErr?.message || ""}`);
+  const { error: synthMemErr } = await supabase.from("client_workspace_memberships").insert({
     client_id: clientId,
     user_email: syntheticEmail,
     membership_role: "owner",
     invited_by: ADMIN_SESSION.email,
   });
+  assert.equal(synthMemErr, null, `Synthetic membership insert failed: ${synthMemErr?.message || ""}`);
 
   // S2-1: Deleting the sandbox workspace removes synthetic user, but preserves real user alice@realagency.co.uk!
   await resetAndDeleteSelfServeTestWorkspace({ clientId, removeTestOwnerIfEmpty: true });
@@ -985,4 +1094,818 @@ test("Self-serve second-sweep regressions: real user preservation, canonical VAT
   assert.equal(dupRunCall.res.body.started, false);
   assert.equal(dupRunCall.res.body.alreadyRunning, true);
   assert.equal(dupRunCall.res.body.run.id, activeRun.id);
+});
+
+test("E2E Dry Run 4: live non-sandbox mocked-HTTP Xero + HubSpot orchestration (strictSchema)", async () => {
+  resetAllCaches();
+  const { supabase } = resetOfflineHarness({
+    supabaseSeed: makeSeedAdmin(),
+    supabaseOptions: { strictSchema: true },
+    redisOpen: true,
+    controlPlaneSource: "supabase",
+  });
+
+  const wsCall = createMockReqRes({
+    method: "POST",
+    body: { companyName: "Live Mocked Agency Ltd", isSandboxTest: false },
+    sessionUser: ADMIN_SESSION,
+  });
+  await createWorkspaceHandler(wsCall.req, wsCall.res);
+  assert.equal(wsCall.res.statusCode, 200, JSON.stringify(wsCall.res.body));
+  const { clientId, clientName } = wsCall.res.body;
+
+  const { data: clientRow } = await supabase.from("clients").select("*").eq("id", clientId).maybeSingle();
+  const masterSheetId = clientRow.master_sheet_id;
+  await supabase
+    .from("clients")
+    .update({
+      metadata: { ...clientRow.metadata, accountingTool: "Xero", crmTool: "HubSpot", crmDrives: "Pipeline" },
+    })
+    .eq("id", clientId);
+  await supabase
+    .from("tenant_key_info")
+    .update({ accounting_tool: "Xero", crm_tool: "HubSpot", crm_drives: "Pipeline" })
+    .eq("client_id", clientId);
+
+  const prevEncKey = process.env.INTEGRATION_ENCRYPTION_KEY;
+  process.env.INTEGRATION_ENCRYPTION_KEY = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+  const farFuture = Date.now() + 3600 * 1000;
+  await saveIntegrationTokens({
+    clientKey: clientName,
+    clientName,
+    masterSheetId,
+    tool: "xero",
+    tokens: {
+      accessToken: "mock-xero-access",
+      refreshToken: "mock-xero-refresh",
+      expiresAt: farFuture,
+      tenantId: "11111111-1111-4111-8111-111111111111",
+    },
+    metadata: {
+      tenantId: "11111111-1111-4111-8111-111111111111",
+      tenantName: "Live Mocked Agency Ltd",
+      authorizedByPulseEmail: ADMIN_SESSION.email,
+    },
+  });
+  await saveIntegrationTokens({
+    clientKey: clientName,
+    clientName,
+    masterSheetId,
+    tool: "hubspot",
+    tokens: {
+      accessToken: "mock-hubspot-access",
+      refreshToken: "mock-hubspot-refresh",
+      expiresAt: farFuture,
+    },
+    metadata: {
+      portalId: "999888777",
+      authorizedByPulseEmail: ADMIN_SESSION.email,
+    },
+  });
+
+  const makeJsonRes = (body, status = 200) =>
+    new Response(JSON.stringify(body), {
+      status,
+      headers: { "Content-Type": "application/json" },
+    });
+
+  const todayIso = new Date().toISOString().slice(0, 10);
+  const lastMonthDate = new Date();
+  lastMonthDate.setUTCMonth(lastMonthDate.getUTCMonth() - 1);
+  const invDate = lastMonthDate.toISOString().slice(0, 10);
+
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (input) => {
+    const url = typeof input === "string" ? input : input?.url || "";
+    if (url.includes("api.xero.com/api.xro/2.0/Organisation")) {
+      return makeJsonRes({
+        Organisations: [
+          {
+            Name: "Live Mocked Agency Ltd",
+            BaseCurrency: "GBP",
+            FinancialYearEndDay: 31,
+            FinancialYearEndMonth: 3,
+            SalesTaxBasis: "ACCRUAL",
+            SalesTaxPeriod: "QUARTERLY1",
+          },
+        ],
+      });
+    }
+    if (url.includes("api.xero.com/api.xro/2.0/Accounts")) {
+      return makeJsonRes({
+        Accounts: [
+          { AccountID: "a-200", Code: "200", Name: "Sales Revenue", Class: "REVENUE", Type: "SALES", Status: "ACTIVE" },
+          { AccountID: "a-310", Code: "310", Name: "Freelancers & Subcontractors", Class: "EXPENSE", Type: "DIRECTCOSTS", Status: "ACTIVE" },
+          { AccountID: "a-400", Code: "400", Name: "Salaries & Wages", Class: "EXPENSE", Type: "OVERHEADS", Status: "ACTIVE" },
+          { AccountID: "a-405", Code: "405", Name: "Directors Remuneration", Class: "EXPENSE", Type: "OVERHEADS", Status: "ACTIVE" },
+          { AccountID: "a-420", Code: "420", Name: "Software & Subscriptions", Class: "EXPENSE", Type: "OVERHEADS", Status: "ACTIVE" },
+        ],
+      });
+    }
+    if (url.includes("api.xero.com/api.xro/2.0/Reports/ProfitAndLoss")) {
+      return makeJsonRes({
+        Reports: [
+          {
+            Rows: [
+              {
+                RowType: "Header",
+                Cells: [{ Value: "" }, { Value: "Apr 2026" }],
+              },
+              {
+                RowType: "Section",
+                Title: "Income",
+                Rows: [{ RowType: "Row", Cells: [{ Value: "Sales Revenue" }, { Value: "50000" }] }],
+              },
+              {
+                RowType: "Section",
+                Title: "Less Cost of Sales",
+                Rows: [{ RowType: "Row", Cells: [{ Value: "Freelancers & Subcontractors" }, { Value: "8000" }] }],
+              },
+              {
+                RowType: "Section",
+                Title: "Less Operating Expenses",
+                Rows: [
+                  { RowType: "Row", Cells: [{ Value: "Salaries & Wages" }, { Value: "12000" }] },
+                  { RowType: "Row", Cells: [{ Value: "Directors Remuneration" }, { Value: "5000" }] },
+                  { RowType: "Row", Cells: [{ Value: "Software & Subscriptions" }, { Value: "1000" }] },
+                ],
+              },
+            ],
+          },
+        ],
+      });
+    }
+    if (url.includes("api.xero.com/api.xro/2.0/Reports/BalanceSheet")) {
+      return makeJsonRes({ Reports: [{ Rows: [] }] });
+    }
+    if (url.includes("api.xero.com/api.xro/2.0/Invoices")) {
+      if (url.includes("ACCPAY")) {
+        return makeJsonRes({ Invoices: [] });
+      }
+      return makeJsonRes({
+        Invoices: [
+          {
+            InvoiceID: "inv-live-1",
+            InvoiceNumber: "INV-1001",
+            Type: "ACCREC",
+            Status: "AUTHORISED",
+            DateString: `${invDate}T00:00:00`,
+            DueDateString: `${todayIso}T00:00:00`,
+            Contact: { Name: "Northstar Retail" },
+            CurrencyCode: "GBP",
+            SubTotal: 15000,
+            TotalTax: 3000,
+            Total: 18000,
+            LineItems: [{ Description: "Brand Strategy Sprint", Quantity: 1, UnitAmount: 15000, LineAmount: 15000, AccountCode: "200" }],
+          },
+        ],
+      });
+    }
+    if (url.includes("api.xero.com/api.xro/2.0/CreditNotes")) {
+      return makeJsonRes({ CreditNotes: [] });
+    }
+    if (url.includes("api.xero.com/api.xro/2.0/BankTransactions")) {
+      return makeJsonRes({ BankTransactions: [] });
+    }
+    if (url.includes("api.xero.com/api.xro/2.0/ManualJournals")) {
+      return makeJsonRes({ ManualJournals: [] });
+    }
+    if (url.includes("api.hubapi.com/crm/v3/properties/deals")) {
+      return makeJsonRes({
+        results: [
+          { name: "dealname", label: "Deal Name", type: "string" },
+          { name: "amount", label: "Amount", type: "number" },
+          { name: "dealstage", label: "Deal Stage", type: "enumeration", options: [{ value: "qualified", label: "Qualified" }, { value: "closedwon", label: "Closed Won" }, { value: "closedlost", label: "Closed Lost" }] },
+          { name: "closedate", label: "Close Date", type: "datetime" },
+        ],
+      });
+    }
+    if (url.includes("api.hubapi.com/crm/v3/pipelines/deals")) {
+      return makeJsonRes({
+        results: [
+          {
+            id: "default",
+            label: "Sales Pipeline",
+            stages: [
+              { id: "qualified", label: "Qualified", metadata: { probability: "0.5" } },
+              { id: "closedwon", label: "Closed Won", metadata: { probability: "1.0" } },
+              { id: "closedlost", label: "Closed Lost", metadata: { probability: "0.0" } },
+            ],
+          },
+        ],
+      });
+    }
+    if (url.includes("api.hubapi.com/crm/v3/objects/deals/search")) {
+      return makeJsonRes({
+        results: [
+          {
+            id: "hs-1",
+            properties: {
+              dealname: "Q1 Digital Campaign",
+              amount: "22000",
+              dealstage: "qualified",
+              closedate: `${todayIso}T00:00:00.000Z`,
+              hs_deal_stage_probability: "0.5",
+            },
+            associations: {},
+          },
+        ],
+      });
+    }
+    throw new Error(`Unexpected mocked fetch URL: ${url}`);
+  };
+
+  try {
+    const { data: refreshedClient } = await supabase.from("clients").select("*").eq("id", clientId).maybeSingle();
+    const accResult = await runSelfServeAccountingSetup({
+      clientRow: refreshedClient,
+      sandboxPreset: "",
+    });
+    assert.equal(accResult.status, "completed", JSON.stringify(accResult));
+
+    const { data: tkiLive } = await supabase.from("tenant_key_info").select("*").eq("client_id", clientId).maybeSingle();
+    assert.equal(tkiLive.vat_quarters, "Jan-Mar, Apr-Jun, Jul-Sep, Oct-Dec");
+    assert.equal(tkiLive.portal_feature_flags.showBudget, "No");
+    assert.equal(tkiLive.portal_feature_flags.showCashMenu, "No");
+    assert.equal(tkiLive.portal_feature_flags.showTaxes, "No");
+
+    const { data: budRows } = await supabase.from("pulse_budget_items").select("id").eq("client_id", clientId);
+    assert.equal(budRows.length, 0, "Live self-serve onboarding must not seed budget items");
+
+    const { data: postAccClient } = await supabase.from("clients").select("*").eq("id", clientId).maybeSingle();
+    const crmInspection = await inspectSelfServeCrm({ clientRow: postAccClient });
+    assert.equal(crmInspection.totalRecordsAnalysed, 1);
+
+    await applySelfServeCrm({
+      clientRow: postAccClient,
+      fieldMappings: crmInspection.fieldMappings,
+      jobDefinitions: crmInspection.jobDefinitions,
+      crmDrives: "Pipeline",
+    });
+
+    const { data: preLiveClient } = await supabase.from("clients").select("*").eq("id", clientId).maybeSingle();
+    const liveRes = await finalizeSelfServeGoLive({
+      clientRow: preLiveClient,
+      userEmail: ADMIN_SESSION.email,
+    });
+    assert.equal(liveRes.live, true);
+
+    const { data: schedLive } = await supabase
+      .from("sync_schedules")
+      .select("automation_enabled, inv_freq, crm_freq, exp_freq")
+      .eq("client_id", clientId)
+      .maybeSingle();
+    assert.equal(schedLive.automation_enabled, true);
+    assert.equal(schedLive.inv_freq, "Daily");
+    assert.equal(schedLive.crm_freq, "Daily");
+    assert.equal(schedLive.exp_freq, "Daily");
+  } finally {
+    globalThis.fetch = origFetch;
+    if (prevEncKey === undefined) delete process.env.INTEGRATION_ENCRYPTION_KEY;
+    else process.env.INTEGRATION_ENCRYPTION_KEY = prevEncKey;
+  }
+});
+
+test("E2E Dry Run 5: post-Go-Live ClientUser API permission matrix (self-serve vs managed)", async () => {
+  resetAllCaches();
+  const { supabase } = resetOfflineHarness({
+    supabaseSeed: {
+      users: [
+        ...makeSeedAdmin().users,
+        {
+          id: "u-ss-owner",
+          email: "owner@selfserve.co.uk",
+          full_name: "SS Owner",
+          role: "ClientUser",
+          assigned_clients: ["SelfServe Perm Co"],
+          status: "Active",
+          daily_alerts_email: "No",
+        },
+        {
+          id: "u-mgd-user",
+          email: "user@managed.co.uk",
+          full_name: "Managed User",
+          role: "ClientUser",
+          assigned_clients: ["Managed Perm Co"],
+          status: "Active",
+          daily_alerts_email: "No",
+        },
+      ],
+    },
+    supabaseOptions: { strictSchema: true },
+    redisOpen: true,
+    controlPlaneSource: "supabase",
+  });
+
+  // Create live self-serve workspace owned by owner@selfserve.co.uk
+  const ssWsCall = createMockReqRes({
+    method: "POST",
+    body: { companyName: "SelfServe Perm Co", isSandboxTest: true },
+    sessionUser: ADMIN_SESSION,
+  });
+  await createWorkspaceHandler(ssWsCall.req, ssWsCall.res);
+  assert.equal(ssWsCall.res.statusCode, 200);
+  const ssClientId = ssWsCall.res.body.clientId;
+  const ssClientName = ssWsCall.res.body.clientName;
+
+  await supabase.from("client_workspace_memberships").insert({
+    client_id: ssClientId,
+    user_email: "owner@selfserve.co.uk",
+    membership_role: "owner",
+    invited_by: ADMIN_SESSION.email,
+  });
+  await accountingRunHandler(
+    createMockReqRes({
+      method: "POST",
+      body: { clientId: ssClientId, sandboxPreset: "clean_uk_agency" },
+      sessionUser: ADMIN_SESSION,
+    }).req,
+    createMockReqRes({ method: "POST" }).res
+  );
+  await goLiveHandler(
+    createMockReqRes({
+      method: "POST",
+      body: { clientId: ssClientId },
+      sessionUser: ADMIN_SESSION,
+    }).req,
+    createMockReqRes({ method: "POST" }).res
+  );
+
+  const ssOwnerSession = {
+    email: "owner@selfserve.co.uk",
+    name: "SS Owner",
+    role: "ClientUser",
+    assignedClients: [ssClientName],
+    isAdmin: false,
+    isSenior: false,
+    isClientUser: true,
+    isReadOnly: false,
+    authProvider: "Google",
+  };
+
+  // Seed managed live workspace directly in Supabase
+  const mgdClientId = "22222222-2222-4222-8222-222222222222";
+  await supabase.from("clients").insert({
+    id: mgdClientId,
+    client_name: "Managed Perm Co",
+    normalized_key: "managed_perm_co",
+    status: "live",
+    client_sheet_id: "sb-client-managed_perm_co",
+    master_sheet_id: "sb-master-managed_perm_co",
+    metadata: {
+      setupMode: false,
+      pulseLive: true,
+      selfServeEdition: false,
+      phase9_calc_mode: "pure_relational",
+      sheet_bridge_mode: "off",
+    },
+  });
+  await supabase.from("tenant_key_info").insert({
+    client_id: mgdClientId,
+    client_name: "Managed Perm Co",
+    normalized_key: "managed_perm_co",
+    fy_start_date: "2026-04-01",
+    fy_count: 3,
+    revenue_or_income_mode: "Revenue",
+    direct_costs_mode: "Contractors",
+    accounting_tool: "Xero",
+    crm_tool: "None",
+    crm_drives: "NA",
+    primary_currency: "GBP",
+    currency_symbol: "£",
+    vat_quarters: "Jan-Mar, Apr-Jun, Jul-Sep, Oct-Dec",
+    vat_payment_months: "Feb, May, Aug, Nov, Feb",
+    vat_payment_scheme: "Accrual",
+    vat_rate: 0.2,
+    paye_cycle: "Monthly",
+    portal_feature_flags: { showBudget: "Yes", showCashMenu: "Yes", showTaxes: "Yes" },
+  });
+  await supabase.from("pulse_employees").insert({
+    client_id: mgdClientId,
+    client_name: "Managed Perm Co",
+    employee_name: "Sam Managed",
+    role_title: "Designer",
+    fte: 1,
+    fte_salary: 45000,
+    delivery_pct: 100,
+    pension_pct: "3%",
+    start_date: "2025-04-01",
+    sort_order: 1,
+  });
+
+  const mgdUserSession = {
+    email: "user@managed.co.uk",
+    name: "Managed User",
+    role: "ClientUser",
+    assignedClients: ["Managed Perm Co"],
+    isAdmin: false,
+    isSenior: false,
+    isClientUser: true,
+    isReadOnly: false,
+    authProvider: "Google",
+  };
+
+  resetAllCaches();
+
+  // --- Self-serve Owner Checks ---
+  // 1) Salaries: add, forecast override, bonuses batch/delete, delete employee -> 200
+  const ssAddEmp = createMockReqRes({
+    method: "POST",
+    body: {
+      action: "add_employee",
+      clientId: ssClientId,
+      clientName: ssClientName,
+      employeeData: { name: "New Hire", role: "Developer", fteSalary: "50000", fte: "1", startDate: "2026-04-01", deliveryPct: "100%" },
+    },
+    sessionUser: ssOwnerSession,
+  });
+  await portalSalariesHandler(ssAddEmp.req, ssAddEmp.res);
+  assert.equal(ssAddEmp.res.statusCode, 200, JSON.stringify(ssAddEmp.res.body));
+  const addedEmpUuid = ssAddEmp.res.body.employeeUuid;
+  assert.ok(addedEmpUuid);
+
+  const ssForecast = createMockReqRes({
+    method: "POST",
+    body: {
+      action: "save_forecast_override",
+      clientId: ssClientId,
+      clientName: ssClientName,
+      employeeUuid: addedEmpUuid,
+      employeeName: "New Hire",
+      monthKeys: ["2026-12"],
+      salaryAmount: "4500",
+    },
+    sessionUser: ssOwnerSession,
+  });
+  await portalSalariesHandler(ssForecast.req, ssForecast.res);
+  assert.equal(ssForecast.res.statusCode, 200, JSON.stringify(ssForecast.res.body));
+
+  const ssBonusGet = createMockReqRes({
+    method: "GET",
+    query: { clientId: ssClientId, clientName: ssClientName },
+    sessionUser: ssOwnerSession,
+  });
+  await portalSalaryBonusesHandler(ssBonusGet.req, ssBonusGet.res);
+  assert.equal(ssBonusGet.res.statusCode, 200, JSON.stringify(ssBonusGet.res.body));
+  assert.equal(ssBonusGet.res.body.budgetFyContext, null, "Self-serve bonuses must omit budget context");
+
+  const ssBonusSave = createMockReqRes({
+    method: "POST",
+    body: {
+      action: "save_bonuses_batch",
+      clientId: ssClientId,
+      clientName: ssClientName,
+      monthKey: "2026-12",
+      label: "Year-end bonus",
+      source: "manual",
+      entries: [{ employeeId: addedEmpUuid, amount: 1500, note: "Great work" }],
+    },
+    sessionUser: ssOwnerSession,
+  });
+  await portalSalaryBonusesHandler(ssBonusSave.req, ssBonusSave.res);
+  assert.equal(ssBonusSave.res.statusCode, 200, JSON.stringify(ssBonusSave.res.body));
+
+  const savedBatchId = ssBonusSave.res.body.batchId || null;
+  const savedBonusId = ssBonusSave.res.body.bonuses?.[0]?.id || null;
+  if (savedBonusId || savedBatchId) {
+    const ssBonusDel = createMockReqRes({
+      method: "POST",
+      body: {
+        action: "delete_bonus",
+        clientId: ssClientId,
+        clientName: ssClientName,
+        ...(savedBonusId ? { bonusId: savedBonusId } : { batchId: savedBatchId }),
+      },
+      sessionUser: ssOwnerSession,
+    });
+    await portalSalaryBonusesHandler(ssBonusDel.req, ssBonusDel.res);
+    assert.equal(ssBonusDel.res.statusCode, 200, JSON.stringify(ssBonusDel.res.body));
+  }
+
+  const ssDelEmp = createMockReqRes({
+    method: "POST",
+    body: { action: "delete_employee", clientId: ssClientId, clientName: ssClientName, employeeUuid: addedEmpUuid },
+    sessionUser: ssOwnerSession,
+  });
+  await portalSalariesHandler(ssDelEmp.req, ssDelEmp.res);
+  assert.equal(ssDelEmp.res.statusCode, 200, JSON.stringify(ssDelEmp.res.body));
+
+  // 2) Budget -> 403
+  const ssBudget = createMockReqRes({
+    method: "GET",
+    query: { clientId: ssClientId, clientName: ssClientName },
+    sessionUser: ssOwnerSession,
+  });
+  await portalBudgetHandler(ssBudget.req, ssBudget.res);
+  assert.equal(ssBudget.res.statusCode, 403);
+
+  // 3) Accounting assignment routes -> allowed (not 403)
+  const ssCatalog = createMockReqRes({
+    method: "POST",
+    body: { action: "get", clientId: ssClientId, clientName: ssClientName, itemType: "invoice" },
+    sessionUser: ssOwnerSession,
+  });
+  await portalAccountingCatalogHandler(ssCatalog.req, ssCatalog.res);
+  assert.equal(ssCatalog.res.statusCode, 200, JSON.stringify(ssCatalog.res.body));
+
+  const ssIgnored = createMockReqRes({
+    method: "GET",
+    query: { clientId: ssClientId, clientName: ssClientName },
+    sessionUser: ssOwnerSession,
+  });
+  await portalIgnoredItemsHandler(ssIgnored.req, ssIgnored.res);
+  assert.equal(ssIgnored.res.statusCode, 200, JSON.stringify(ssIgnored.res.body));
+
+  const ssSplit = createMockReqRes({
+    method: "GET",
+    query: { clientId: ssClientId, clientName: ssClientName, externalAppId: "bill-123" },
+    sessionUser: ssOwnerSession,
+  });
+  await portalSplitDirectCostHandler(ssSplit.req, ssSplit.res);
+  assert.notEqual(ssSplit.res.statusCode, 403, `Self-serve owner should pass auth on split-direct-cost, got ${ssSplit.res.statusCode}`);
+
+  // 4) NB to Find, Making up CoS, Booking Adjustments -> 403
+  const ssNb = createMockReqRes({
+    method: "POST",
+    body: { clientId: ssClientId, clientName: ssClientName, mode: "custom" },
+    sessionUser: ssOwnerSession,
+  });
+  await portalNbToFindHandler(ssNb.req, ssNb.res);
+  assert.equal(ssNb.res.statusCode, 403);
+
+  const ssCos = createMockReqRes({
+    method: "POST",
+    body: { clientId: ssClientId, clientName: ssClientName, targetPct: 10 },
+    sessionUser: ssOwnerSession,
+  });
+  await portalMakingUpCosHandler(ssCos.req, ssCos.res);
+  assert.equal(ssCos.res.statusCode, 403);
+
+  const ssBook = createMockReqRes({
+    method: "GET",
+    query: { clientId: ssClientId, clientName: ssClientName },
+    sessionUser: ssOwnerSession,
+  });
+  await portalBookingAdjustmentsHandler(ssBook.req, ssBook.res);
+  assert.equal(ssBook.res.statusCode, 403);
+
+  // --- Managed ClientUser Checks ---
+  // 1) Salaries & bonuses -> 200 (Dec 19 regression fixed for ALL client users)
+  const mgdAddEmp = createMockReqRes({
+    method: "POST",
+    body: {
+      action: "add_employee",
+      clientId: mgdClientId,
+      clientName: "Managed Perm Co",
+      employeeData: { name: "Managed Hire", role: "Designer", fteSalary: "42000", fte: "1", startDate: "2026-04-01", deliveryPct: "80%" },
+    },
+    sessionUser: mgdUserSession,
+  });
+  await portalSalariesHandler(mgdAddEmp.req, mgdAddEmp.res);
+  assert.equal(mgdAddEmp.res.statusCode, 200, JSON.stringify(mgdAddEmp.res.body));
+  const mgdEmpUuid = mgdAddEmp.res.body.employeeUuid;
+  assert.ok(mgdEmpUuid);
+
+  const mgdForecast = createMockReqRes({
+    method: "POST",
+    body: {
+      action: "save_forecast_override",
+      clientId: mgdClientId,
+      clientName: "Managed Perm Co",
+      employeeUuid: mgdEmpUuid,
+      employeeName: "Managed Hire",
+      monthKeys: ["2026-12"],
+      salaryAmount: "3600",
+    },
+    sessionUser: mgdUserSession,
+  });
+  await portalSalariesHandler(mgdForecast.req, mgdForecast.res);
+  assert.equal(mgdForecast.res.statusCode, 200, JSON.stringify(mgdForecast.res.body));
+
+  const mgdBonusGet = createMockReqRes({
+    method: "GET",
+    query: { clientId: mgdClientId, clientName: "Managed Perm Co" },
+    sessionUser: mgdUserSession,
+  });
+  await portalSalaryBonusesHandler(mgdBonusGet.req, mgdBonusGet.res);
+  assert.equal(mgdBonusGet.res.statusCode, 200, JSON.stringify(mgdBonusGet.res.body));
+
+  // 2) Accounting assignment routes remain 403 for managed ClientUser
+  const mgdCatalog = createMockReqRes({
+    method: "POST",
+    body: { action: "get", clientId: mgdClientId, clientName: "Managed Perm Co", itemType: "invoice" },
+    sessionUser: mgdUserSession,
+  });
+  await portalAccountingCatalogHandler(mgdCatalog.req, mgdCatalog.res);
+  assert.equal(mgdCatalog.res.statusCode, 403);
+
+  const mgdIgnored = createMockReqRes({
+    method: "GET",
+    query: { clientId: mgdClientId, clientName: "Managed Perm Co" },
+    sessionUser: mgdUserSession,
+  });
+  await portalIgnoredItemsHandler(mgdIgnored.req, mgdIgnored.res);
+  assert.equal(mgdIgnored.res.statusCode, 403);
+
+  const mgdSplit = createMockReqRes({
+    method: "GET",
+    query: { clientId: mgdClientId, clientName: "Managed Perm Co", externalAppId: "bill-123" },
+    sessionUser: mgdUserSession,
+  });
+  await portalSplitDirectCostHandler(mgdSplit.req, mgdSplit.res);
+  assert.equal(mgdSplit.res.statusCode, 403);
+});
+
+test("Self-serve sweep 3 regressions: Daily sync, sandbox delete/invite guards, workspace name validation, 4 accounting + 13 CRM tools, Sage select-org, refine salary redaction, UI wiring", async () => {
+  // 1. "Daily" sync frequency accepted by both triageShared and masterSyncEngine
+  assert.equal(isValidFrequency("Daily"), true);
+  assert.equal(isValidFrequency("daily"), true);
+  const mseSrc = fs.readFileSync(path.resolve("services/masterSyncEngine.js"), "utf8");
+  assert.ok(mseSrc.includes('const validKeywords = ["24", "daily",'), "masterSyncEngine validKeywords must include daily");
+  assert.ok(mseSrc.includes('freq.includes("daily")'), "masterSyncEngine isScheduled/getFreqIntervalMs must include daily");
+
+  resetAllCaches();
+  const { supabase } = resetOfflineHarness({
+    supabaseSeed: makeSeedAdmin(),
+    supabaseOptions: { strictSchema: true },
+    redisOpen: true,
+    controlPlaneSource: "supabase",
+  });
+
+  // 2. createSelfServeWorkspace rejects commas, asterisks, and reserved names
+  for (const badName of ["Acme, Ltd", "Acme * Co", "Advisor", "Central Advisor Account", "Admin"]) {
+    await assert.rejects(
+      () =>
+        createSelfServeWorkspace({
+          ownerEmail: "bad@example.co.uk",
+          ownerName: "Bad Test",
+          companyName: badName,
+          isSandboxTest: false,
+        }),
+      (err) => err?.statusCode === 400,
+      `Expected 400 for invalid workspace name: ${badName}`
+    );
+  }
+
+  // 3. resetAndDeleteSelfServeTestWorkspace strictly refuses non-sandbox self-serve workspaces
+  const liveWs = await createSelfServeWorkspace({
+    ownerEmail: "founder-live@example.co.uk",
+    ownerName: "Live Founder",
+    companyName: "Protected Live SelfServe Ltd",
+    isSandboxTest: false,
+  });
+  await assert.rejects(
+    () => resetAndDeleteSelfServeTestWorkspace({ clientId: liveWs.clientId }),
+    (err) => err?.statusCode === 403
+  );
+
+  // 4. simulate_accept_invite blocks Admin / PMA staff target accounts
+  const sbWs = await createSelfServeWorkspace({
+    ownerEmail: "sandbox-founder-12345678@sandbox.pulsedashboard.local",
+    ownerName: "Sandbox Founder",
+    companyName: "Sandbox Guard Test Ltd",
+    isSandboxTest: true,
+  });
+  const staffToken = "a".repeat(64);
+  const { error: staffInvErr } = await supabase.from("workspace_onboarding_invites").insert({
+    client_id: sbWs.clientId,
+    invited_email: ADMIN_SESSION.email,
+    invited_name: "Admin Target",
+    scope: "connect_accounting",
+    token_hash: hashOnboardingInviteToken(staffToken),
+    invited_by_email: "sandbox-founder-12345678@sandbox.pulsedashboard.local",
+    status: "pending",
+    expires_at: new Date(Date.now() + 86400 * 1000).toISOString(),
+  });
+  assert.equal(staffInvErr, null, staffInvErr?.message || "");
+  const simStaffCall = createMockReqRes({
+    method: "POST",
+    body: { action: "simulate_accept_invite", token: staffToken },
+    sessionUser: ADMIN_SESSION,
+  });
+  await sandboxHandler(simStaffCall.req, simStaffCall.res);
+  assert.equal(simStaffCall.res.statusCode, 403);
+
+  // 5. /api/onboarding/state accepts ALL 4 accounting tools and ALL 13 CRM tools
+  const accTools = ["Xero", "QuickBooks", "FreeAgent", "Sage"];
+  const crmTools = [
+    "HubSpot", "Pipedrive", "Monday", "Capsule", "Close", "ClickUp",
+    "Zoho", "Attio", "Notion", "Airtable", "Asana", "Google Sheet", "Excel",
+  ];
+  for (const accountingTool of accTools) {
+    const call = createMockReqRes({
+      method: "POST",
+      body: { clientId: sbWs.clientId, accountingTool },
+      sessionUser: ADMIN_SESSION,
+    });
+    await onboardingStateHandler(call.req, call.res);
+    assert.equal(call.res.statusCode, 200, `Expected 200 for accountingTool=${accountingTool}: ${JSON.stringify(call.res.body)}`);
+    assert.equal(call.res.body.state.accountingTool, accountingTool);
+  }
+  for (const crmTool of crmTools) {
+    const call = createMockReqRes({
+      method: "POST",
+      body: { clientId: sbWs.clientId, crmTool },
+      sessionUser: ADMIN_SESSION,
+    });
+    await onboardingStateHandler(call.req, call.res);
+    assert.equal(call.res.statusCode, 200, `Expected 200 for crmTool=${crmTool}: ${JSON.stringify(call.res.body)}`);
+    assert.equal(call.res.body.state.crmTool, crmTool);
+  }
+
+  // 6. /api/onboarding/select-org supports Sage multi-org selection
+  const prevEncKey = process.env.INTEGRATION_ENCRYPTION_KEY;
+  process.env.INTEGRATION_ENCRYPTION_KEY = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+  try {
+    await saveIntegrationTokens({
+      clientKey: sbWs.clientName,
+      clientName: sbWs.clientName,
+      masterSheetId: sbWs.masterSheetId,
+      tool: "sage",
+      tokens: {
+        accessToken: "mock-sage-access",
+        refreshToken: "mock-sage-refresh",
+        expiresAt: Date.now() + 3600 * 1000,
+      },
+      metadata: {
+        availableTenants: [
+          { tenantId: "sage-biz-001", tenantName: "Sage Alpha Ltd" },
+          { tenantId: "sage-biz-002", tenantName: "Sage Beta Ltd" },
+        ],
+        authorizedByPulseEmail: ADMIN_SESSION.email,
+      },
+    });
+    const sagePickCall = createMockReqRes({
+      method: "POST",
+      body: { clientId: sbWs.clientId, tool: "sage", businessId: "sage-biz-002", companyName: "Sage Beta Ltd" },
+      sessionUser: ADMIN_SESSION,
+    });
+    await selectOrgHandler(sagePickCall.req, sagePickCall.res);
+    assert.equal(sagePickCall.res.statusCode, 200, JSON.stringify(sagePickCall.res.body));
+    assert.equal(sagePickCall.res.body.tenantName, "Sage Beta Ltd");
+  } finally {
+    if (prevEncKey === undefined) delete process.env.INTEGRATION_ENCRYPTION_KEY;
+    else process.env.INTEGRATION_ENCRYPTION_KEY = prevEncKey;
+  }
+
+  // 7. refine.js redacts fteSalary for Senior (Restricted) while still returning 0..100 deliveryPct
+  const { data: empInserted, error: empInsErr } = await supabase
+    .from("pulse_employees")
+    .insert({
+      client_id: sbWs.clientId,
+      employee_name: "Restricted Check Emp",
+      fte_salary: 55000,
+      delivery_pct: 0.75,
+      raw_scalars: { "2": "55000", "6": "75%" },
+      metadata: { isDirector: false },
+    })
+    .select("id")
+    .maybeSingle();
+  assert.equal(empInsErr, null, empInsErr?.message || "");
+  assert.ok(empInserted?.id);
+  const seniorSession = {
+    email: "senior-viewer@sandbox.pulsedashboard.local",
+    name: "Senior Viewer",
+    role: "Senior (Restricted)",
+    assignedClients: [sbWs.clientName],
+    isAdmin: false,
+    isSenior: true,
+    isClientUser: false,
+    isReadOnly: false,
+  };
+  await supabase.from("client_workspace_memberships").insert({
+    client_id: sbWs.clientId,
+    user_email: seniorSession.email,
+    membership_role: "collaborator",
+    onboarding_scope: "full_setup",
+    invited_by: ADMIN_SESSION.email,
+  });
+  const refSeniorGet = createMockReqRes({
+    method: "GET",
+    query: { clientId: sbWs.clientId },
+    sessionUser: seniorSession,
+  });
+  await refineHandler(refSeniorGet.req, refSeniorGet.res);
+  assert.equal(refSeniorGet.res.statusCode, 200);
+  assert.equal(refSeniorGet.res.body.canViewSalaries, false);
+  const foundEmp = refSeniorGet.res.body.employees.find((e) => e.id === empInserted.id);
+  assert.equal(foundEmp?.deliveryPct, 75);
+  assert.equal(foundEmp?.fteSalary, null);
+
+  // 8. Static source checks: UI renders all 4 accounting + all 13 CRM tools and uses navigateToIntegrationConnect
+  const accUiPath = path.resolve("components/onboarding/OnboardingAccountingStep.jsx");
+  const crmUiPath = path.resolve("components/onboarding/OnboardingCrmStep.jsx");
+  const accSrc = fs.readFileSync(accUiPath, "utf8");
+  const crmSrc = fs.readFileSync(crmUiPath, "utf8");
+  assert.ok(accSrc.includes("navigateToIntegrationConnect"), "OnboardingAccountingStep must use navigateToIntegrationConnect");
+  for (const label of ["Xero", "QuickBooks Online", "FreeAgent", "Sage Accounting"]) {
+    assert.ok(accSrc.includes(label), `OnboardingAccountingStep missing provider: ${label}`);
+  }
+  assert.ok(crmSrc.includes("navigateToIntegrationConnect"), "OnboardingCrmStep must use navigateToIntegrationConnect");
+  for (const label of [
+    "HubSpot", "Pipedrive", "Monday.com", "Capsule", "Close", "ClickUp",
+    "Zoho CRM", "Attio", "Airtable", "Notion", "Asana", "Google Sheet", "Microsoft Excel",
+  ]) {
+    assert.ok(crmSrc.includes(label), `OnboardingCrmStep missing provider: ${label}`);
+  }
 });

@@ -1,6 +1,6 @@
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect, useCallback, useRef } from "react";
 import Link from "next/link";
-import { useMobileVisualViewport, getSafeAreaOverlayPadding } from "../../hooks/useMobileVisualViewport";
+import { useMobileVisualViewport, scrollFieldIntoViewOnMobile, getSafeAreaOverlayPadding } from "../../hooks/useMobileVisualViewport";
 import { useModalEscape } from "../../hooks/useModalEscape";
 
 export default function Tier2RefinementDrawer({
@@ -12,6 +12,8 @@ export default function Tier2RefinementDrawer({
   onUpdated = null,
 }) {
   const mobileViewport = useMobileVisualViewport(isOpen);
+  const bodyRef = useRef(null);
+  const loadSeqRef = useRef(0);
   const [loading, setLoading] = useState(false);
   const [savingSection, setSavingSection] = useState("");
   const [error, setError] = useState("");
@@ -29,6 +31,7 @@ export default function Tier2RefinementDrawer({
 
   const loadData = useCallback(async () => {
     if (!clientId && !clientName) return;
+    const seq = ++loadSeqRef.current;
     setLoading(true);
     setError("");
     try {
@@ -37,6 +40,7 @@ export default function Tier2RefinementDrawer({
         : `clientName=${encodeURIComponent(clientName)}`;
       const res = await fetch(`/api/onboarding/refine?${qs}`);
       const json = await res.json();
+      if (seq !== loadSeqRef.current) return;
       if (!res.ok || !json?.success) {
         throw new Error(json?.error || "Could not load setup options.");
       }
@@ -47,9 +51,10 @@ export default function Tier2RefinementDrawer({
       setEmployeesDraft(Array.isArray(json.employees) ? json.employees : []);
       setCrmDrives(json.crmDrives === "PipeAndConf" ? "PipeAndConf" : "Pipeline");
     } catch (err) {
+      if (seq !== loadSeqRef.current) return;
       setError(err?.message || "Could not load setup options.");
     } finally {
-      setLoading(false);
+      if (seq === loadSeqRef.current) setLoading(false);
     }
   }, [clientId, clientName]);
 
@@ -105,11 +110,17 @@ export default function Tier2RefinementDrawer({
     checklist.crmRefinement,
   ].filter(Boolean).length;
 
-  const coaList = Array.isArray(data?.chartOfAccounts)
-    ? data.chartOfAccounts
-        .map((item) => (typeof item === "string" ? item : String(item?.name || item?.Name || "").trim()))
-        .filter(Boolean)
-    : [];
+  const canViewSalaries = data?.canViewSalaries !== false;
+  const coaList = Array.from(
+    new Set([
+      ...(Array.isArray(data?.chartOfAccounts)
+        ? data.chartOfAccounts
+            .map((item) => (typeof item === "string" ? item : String(item?.name || item?.Name || "").trim()))
+            .filter(Boolean)
+        : []),
+      ...selectedContractors.map((c) => String(c || "").trim()).filter(Boolean),
+    ])
+  );
 
   const updateEmployeeField = (id, field, val) => {
     setEmployeesDraft((prev) => prev.map((e) => (e.id === id ? { ...e, [field]: val } : e)));
@@ -136,12 +147,17 @@ export default function Tier2RefinementDrawer({
     <div
       style={{
         position: "fixed",
-        inset: 0,
+        top: mobileViewport ? `${mobileViewport.offsetTop}px` : 0,
+        left: 0,
+        right: 0,
+        bottom: mobileViewport ? "auto" : 0,
+        height: mobileViewport ? `${mobileViewport.height}px` : undefined,
         background: "rgba(15, 23, 42, 0.5)",
         display: "flex",
         justifyContent: "flex-end",
         zIndex: 1050,
         padding: getSafeAreaOverlayPadding(mobileViewport, 0, 0),
+        boxSizing: "border-box",
       }}
       onClick={onClose}
     >
@@ -153,11 +169,13 @@ export default function Tier2RefinementDrawer({
         style={{
           width: "100%",
           maxWidth: "520px",
-          height: mobileViewport ? "100dvh" : "100vh",
+          height: "100%",
+          maxHeight: "100%",
           background: "#f8fafc",
           boxShadow: "-8px 0 32px rgba(15, 23, 42, 0.2)",
           display: "flex",
           flexDirection: "column",
+          overflow: "hidden",
         }}
       >
         {/* Header */}
@@ -201,7 +219,11 @@ export default function Tier2RefinementDrawer({
         </div>
 
         {/* Body */}
-        <div style={{ flex: 1, overflowY: "auto", padding: "16px 20px", display: "flex", flexDirection: "column", gap: "14px" }}>
+        <div
+          ref={bodyRef}
+          onFocusCapture={(e) => scrollFieldIntoViewOnMobile(e.target, bodyRef.current)}
+          style={{ flex: 1, minHeight: 0, overflowY: "auto", overflowX: "hidden", padding: "16px 20px", display: "flex", flexDirection: "column", gap: "14px" }}
+        >
           {error && (
             <div role="alert" style={{ padding: "10px 12px", borderRadius: "8px", background: "#fef2f2", border: "1px solid #fecaca", color: "#b91c1c", fontSize: "12.5px" }}>
               {error}
@@ -342,8 +364,31 @@ export default function Tier2RefinementDrawer({
                   </div>
                 ) : (
                   <div style={{ display: "flex", flexDirection: "column", gap: "8px", marginBottom: "10px" }}>
+                    <div
+                      style={{
+                        display: "grid",
+                        gridTemplateColumns: canViewSalaries ? "1fr 96px 76px" : "1fr 76px",
+                        gap: "8px",
+                        fontSize: "11px",
+                        fontWeight: 700,
+                        color: "#64748b",
+                      }}
+                    >
+                      <span>Team member</span>
+                      {canViewSalaries && <span>Salary (£)</span>}
+                      <span>Delivery (%)</span>
+                    </div>
                     {employeesDraft.map((emp) => (
-                      <div key={emp.id} style={{ display: "grid", gridTemplateColumns: "1fr 90px 72px", gap: "8px", alignItems: "center", fontSize: "12.5px" }}>
+                      <div
+                        key={emp.id}
+                        style={{
+                          display: "grid",
+                          gridTemplateColumns: canViewSalaries ? "1fr 96px 76px" : "1fr 76px",
+                          gap: "8px",
+                          alignItems: "center",
+                          fontSize: "12.5px",
+                        }}
+                      >
                         <div style={{ minWidth: 0 }}>
                           <div style={{ fontWeight: 600, color: "#0f172a", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                             {emp.name}
@@ -352,23 +397,25 @@ export default function Tier2RefinementDrawer({
                             <span style={{ fontSize: "10.5px", color: "#64748b" }}>Director (non-CoS)</span>
                           )}
                         </div>
-                        <input
-                          type="number"
-                          min="0"
-                          step="100"
-                          aria-label={`${emp.name} annual salary`}
-                          value={emp.fteSalary}
-                          onChange={(e) => updateEmployeeField(emp.id, "fteSalary", e.target.value)}
-                          style={{ padding: "5px 7px", fontSize: "12.5px", border: "1px solid #cbd5e1", borderRadius: "6px" }}
-                        />
+                        {canViewSalaries && (
+                          <input
+                            type="number"
+                            min="0"
+                            step="100"
+                            aria-label={`${emp.name} annual salary`}
+                            value={emp.fteSalary ?? ""}
+                            onChange={(e) => updateEmployeeField(emp.id, "fteSalary", e.target.value)}
+                            style={{ width: "100%", minWidth: 0, boxSizing: "border-box", padding: "5px 7px", fontSize: "12.5px", border: "1px solid #cbd5e1", borderRadius: "6px" }}
+                          />
+                        )}
                         <input
                           type="number"
                           min="0"
                           max="100"
                           aria-label={`${emp.name} delivery percentage`}
-                          value={emp.deliveryPct}
+                          value={emp.deliveryPct ?? ""}
                           onChange={(e) => updateEmployeeField(emp.id, "deliveryPct", e.target.value)}
-                          style={{ padding: "5px 7px", fontSize: "12.5px", border: "1px solid #cbd5e1", borderRadius: "6px" }}
+                          style={{ width: "100%", minWidth: 0, boxSizing: "border-box", padding: "5px 7px", fontSize: "12.5px", border: "1px solid #cbd5e1", borderRadius: "6px" }}
                         />
                       </div>
                     ))}
@@ -383,11 +430,13 @@ export default function Tier2RefinementDrawer({
                       {
                         employees: employeesDraft.map((e) => ({
                           id: e.id,
-                          fteSalary: Number(e.fteSalary) || 0,
-                          deliveryPct: Number(e.deliveryPct) || 0,
+                          ...(canViewSalaries ? { fteSalary: Math.max(0, Number(e.fteSalary) || 0) } : {}),
+                          deliveryPct: Math.min(100, Math.max(0, Number(e.deliveryPct) || 0)),
                         })),
                       },
-                      "Team salaries and delivery percentages saved."
+                      canViewSalaries
+                        ? "Team salaries and delivery percentages saved."
+                        : "Team delivery percentages saved."
                     )
                   }
                   style={{ padding: "7px 14px", borderRadius: "7px", border: "none", background: "#0047AB", color: "#fff", fontSize: "12.5px", fontWeight: 600, cursor: "pointer" }}
@@ -396,14 +445,14 @@ export default function Tier2RefinementDrawer({
                 </button>
               </div>
 
-              {/* 4. Retainers & FY budget */}
+              {/* 4. Retainers */}
               <div style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "10px", padding: "14px 16px" }}>
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", marginBottom: "6px" }}>
-                  <div style={{ fontSize: "13.5px", fontWeight: 700, color: "#0f172a" }}>4. Recurring retainers &amp; FY budget</div>
-                  {renderBadge(checklist.retainersAndBudget)}
+                  <div style={{ fontSize: "13.5px", fontWeight: 700, color: "#0f172a" }}>4. Recurring retainers</div>
+                  {renderBadge(Boolean(checklist.retainersReviewed || checklist.retainersAndBudget))}
                 </div>
                 <p style={{ margin: "0 0 10px 0", fontSize: "12px", color: "#64748b" }}>
-                  {Array.isArray(data?.retainers) ? `${data.retainers.length} recurring retainer series detected.` : "Review your recurring retainers and initial financial year budget."}
+                  {Array.isArray(data?.retainers) ? `${data.retainers.length} recurring retainer series detected.` : "Review your detected recurring retainers in Jobs."}
                 </p>
                 <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
                   {onNavigateView && (
@@ -418,22 +467,10 @@ export default function Tier2RefinementDrawer({
                       Review jobs &amp; retainers
                     </button>
                   )}
-                  {onNavigateView && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onNavigateView("viewBudget");
-                        onClose?.();
-                      }}
-                      style={{ padding: "7px 12px", borderRadius: "7px", border: "1px solid #cbd5e1", background: "#fff", fontSize: "12px", fontWeight: 600, cursor: "pointer" }}
-                    >
-                      Review FY budget
-                    </button>
-                  )}
                   <button
                     type="button"
                     disabled={Boolean(savingSection)}
-                    onClick={() => saveSection("retainers_and_budget", {}, "Retainers and budget marked reviewed.")}
+                    onClick={() => saveSection("retainers_reviewed", {}, "Retainers marked reviewed.")}
                     style={{ padding: "7px 12px", borderRadius: "7px", border: "none", background: "#0047AB", color: "#fff", fontSize: "12px", fontWeight: 600, cursor: "pointer" }}
                   >
                     Mark reviewed

@@ -52,6 +52,9 @@ const FILTER_ORDER_METHODS = new Set([
 
 const SERVER_ONLY_IMPORTS = [
   "supabaseClient",
+  "workspaceMembershipService",
+  "selfServeOnboardingService",
+  "onboardingSandboxSimulatorService",
   "relationalFinancialViewHelper",
   "relationalReconService",
   "relationalReconLiveService",
@@ -1264,6 +1267,7 @@ export const STAGE7D_PURE_CORE_NO_SHEETS_FILES = [
   "pages/api/pma/vat.js",
   "services/authService.js",
   "services/vaultService.js",
+  "services/workspaceMembershipService.js",
   "services/connectionNotifier.js",
   "services/userPermissions.js",
   "services/portalDataService.js",

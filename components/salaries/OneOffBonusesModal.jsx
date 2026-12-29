@@ -100,8 +100,11 @@ export default function OneOffBonusesModal({
   initialTab = "add",
   currencySymbol = "£",
   isSysAdmin = false,
+  surface = "pma",
+  hasBudget = true,
   onSaved,
 }) {
+  const bonusesApiUrl = surface === "portal" ? "/api/portal/salary-bonuses" : "/api/pma/salary-bonuses";
   const mobileViewport = useMobileVisualViewport(true);
   const fileInputRef = useRef(null);
   const [activeTab, setActiveTab] = useState("add"); // "add" | "existing"
@@ -186,7 +189,7 @@ export default function OneOffBonusesModal({
           clientName: String(selectedClient.clientName || ""),
           ...(ym ? { monthKey: ym } : {}),
         });
-        const res = await fetch(`/api/pma/salary-bonuses?${qs.toString()}`);
+        const res = await fetch(`${bonusesApiUrl}?${qs.toString()}`);
         const d = await res.json();
         if (!res.ok || !d.success) {
           throw new Error(d.error || "Failed to load one-off bonuses.");
@@ -202,7 +205,7 @@ export default function OneOffBonusesModal({
         setLoadingList(false);
       }
     },
-    [selectedClient, clientId, targetMonthKey, initialMonthKey, selectableMonths, safeErr]
+    [selectedClient, clientId, targetMonthKey, initialMonthKey, selectableMonths, safeErr, bonusesApiUrl]
   );
 
   useEffect(() => {
@@ -317,7 +320,7 @@ export default function OneOffBonusesModal({
       const ym = ymOverride || targetMonthKey;
       if (!selectedClient || !ym || !Array.isArray(rowsToPreview) || rowsToPreview.length === 0) return;
       try {
-        const res = await fetch("/api/pma/salary-bonuses", {
+        const res = await fetch(bonusesApiUrl, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -343,7 +346,7 @@ export default function OneOffBonusesModal({
         // Fallback already populated client-side
       }
     },
-    [selectedClient, clientId, targetMonthKey, enrichRowsClientSide, previewContext]
+    [selectedClient, clientId, targetMonthKey, enrichRowsClientSide, previewContext, bonusesApiUrl]
   );
 
   const handleMonthChange = async (nextYm) => {
@@ -425,7 +428,7 @@ export default function OneOffBonusesModal({
       setErrorMsg("");
       setInfoMsg("");
       try {
-        const res = await fetch("/api/pma/salary-bonuses", {
+        const res = await fetch(bonusesApiUrl, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -461,7 +464,7 @@ export default function OneOffBonusesModal({
         setExtracting(false);
       }
     },
-    [selectedClient, clientId, targetMonthKey, bonusLabel, enrichRowsClientSide, previewContext, safeErr]
+    [selectedClient, clientId, targetMonthKey, bonusLabel, enrichRowsClientSide, previewContext, safeErr, bonusesApiUrl]
   );
 
   const handleFileInput = useCallback(
@@ -772,7 +775,7 @@ export default function OneOffBonusesModal({
     setSaving(true);
     setErrorMsg("");
     try {
-      const res = await fetch("/api/pma/salary-bonuses", {
+      const res = await fetch(bonusesApiUrl, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -785,7 +788,8 @@ export default function OneOffBonusesModal({
           entries: activeCommitSummary.entries,
           aliasesToSave: activeCommitSummary.aliasesToSave,
           alsoApplyToBudget: Boolean(
-            alsoApplyToBudget &&
+            hasBudget &&
+              alsoApplyToBudget &&
               budgetFyContext?.matchingFy &&
               !budgetFyContext.matchingFy.locked &&
               !budgetFyContext.matchingFy.liveSyncEnabled
@@ -819,7 +823,7 @@ export default function OneOffBonusesModal({
     setPullBudLoading(true);
     setErrorMsg("");
     try {
-      const res = await fetch("/api/pma/salary-bonuses", {
+      const res = await fetch(bonusesApiUrl, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -864,7 +868,7 @@ export default function OneOffBonusesModal({
     setPullBudApplying(true);
     setErrorMsg("");
     try {
-      const res = await fetch("/api/pma/salary-bonuses", {
+      const res = await fetch(bonusesApiUrl, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -894,7 +898,7 @@ export default function OneOffBonusesModal({
     setSaving(true);
     setErrorMsg("");
     try {
-      const res = await fetch("/api/pma/salary-bonuses", {
+      const res = await fetch(bonusesApiUrl, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -926,7 +930,7 @@ export default function OneOffBonusesModal({
     setSaving(true);
     setErrorMsg("");
     try {
-      const res = await fetch("/api/pma/salary-bonuses", {
+      const res = await fetch(bonusesApiUrl, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -1081,6 +1085,7 @@ export default function OneOffBonusesModal({
                   </span>
                 )}
               </button>
+              {hasBudget && (
               <button
                 type="button"
                 onClick={() => {
@@ -1102,6 +1107,7 @@ export default function OneOffBonusesModal({
               >
                 Pull from budget
               </button>
+              )}
             </div>
 
             <button
@@ -2158,7 +2164,7 @@ export default function OneOffBonusesModal({
               </div>
 
               <div style={{ display: "flex", gap: "12px", alignItems: "center", flexWrap: "wrap" }}>
-                {budgetFyContext?.matchingFy && !budgetFyContext.matchingFy.locked && !budgetFyContext.matchingFy.liveSyncEnabled && (
+                {hasBudget && budgetFyContext?.matchingFy && !budgetFyContext.matchingFy.locked && !budgetFyContext.matchingFy.liveSyncEnabled && (
                   <label style={{ display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "var(--pma-text-sm, 12.5px)", color: "#334155", cursor: "pointer" }}>
                     <input
                       type="checkbox"

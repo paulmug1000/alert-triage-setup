@@ -14,10 +14,11 @@ export const getEmpKey = (emp, idx = 0) =>
   emp?.employeeUuid || (emp?.sheetRow ? `row_${emp.sheetRow}` : `idx_${emp?.employeeIndex ?? emp?.index ?? idx}`);
 
 /**
- * Clears a single employee-month forecast override via /api/pma/salaries.
+ * Clears a single employee-month forecast override via /api/portal/salaries or /api/pma/salaries.
  */
-export async function resetSalaryForecastOverrideRequest({ clientId, clientName, employeeAmount, month }) {
-  const res = await fetch("/api/pma/salaries", {
+export async function resetSalaryForecastOverrideRequest({ clientId, clientName, employeeAmount, month, surface = "pma" }) {
+  const endpoint = surface === "portal" ? "/api/portal/salaries" : "/api/pma/salaries";
+  const res = await fetch(endpoint, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -93,6 +94,7 @@ export default function SalariesPayrollModals({
   salariesData = null,
   currencySymbol = "£",
   isSysAdmin = false,
+  surface = "pma",
   canManagePayroll = false,
   actualsConfig = null, // { month, focusEmployee }
   forecastConfig = null, // { month, employee }
@@ -108,6 +110,8 @@ export default function SalariesPayrollModals({
   onOpenOneOffBonuses,
   onSaved,
 }) {
+  const salariesApiUrl = surface === "portal" ? "/api/portal/salaries" : "/api/pma/salaries";
+  const adjustmentsApiUrl = surface === "portal" ? "/api/portal/salaries" : "/api/pma/salary-adjustments";
   const mobileViewport = useMobileVisualViewport(true);
   const allMonths = useMemo(() => salariesData?.months || [], [salariesData?.months]);
   const [formulaOverridePrompt, setFormulaOverridePrompt] = useState(null);
@@ -218,7 +222,7 @@ export default function SalariesPayrollModals({
     setSavingActuals(true);
     setActualsError("");
     try {
-      const res = await fetch("/api/pma/salaries", {
+      const res = await fetch(salariesApiUrl, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -323,7 +327,7 @@ export default function SalariesPayrollModals({
     setSavingForecast(true);
     setForecastError("");
     try {
-      const res = await fetch("/api/pma/salaries", {
+      const res = await fetch(salariesApiUrl, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -404,7 +408,7 @@ export default function SalariesPayrollModals({
     setCopyingMonth(true);
     setCopyError("");
     try {
-      const res = await fetch("/api/pma/salaries", {
+      const res = await fetch(salariesApiUrl, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -498,7 +502,7 @@ export default function SalariesPayrollModals({
     }
     setEaSaving(true);
     try {
-      const res = await fetch("/api/pma/salaries", {
+      const res = await fetch(salariesApiUrl, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -538,7 +542,7 @@ export default function SalariesPayrollModals({
     }
     setEaSaving(true);
     try {
-      const res = await fetch("/api/pma/salaries", {
+      const res = await fetch(salariesApiUrl, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -577,7 +581,7 @@ export default function SalariesPayrollModals({
     }
     setStatRecovSaving(true);
     try {
-      const res = await fetch("/api/pma/salary-adjustments", {
+      const res = await fetch(adjustmentsApiUrl, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -618,7 +622,7 @@ export default function SalariesPayrollModals({
     }
     setPsSaving(true);
     try {
-      const res = await fetch("/api/pma/salaries", {
+      const res = await fetch(salariesApiUrl, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({

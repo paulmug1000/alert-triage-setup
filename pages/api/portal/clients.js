@@ -71,6 +71,7 @@ export default async function handler(req, res) {
                 if (!clientSheetId && !masterSheetId) continue;
                 const metaSetupMode = Boolean(c?.metadata?.setupMode);
                 const metaPulseLive = !metaSetupMode || Boolean(c?.metadata?.pulseLive);
+                const metaSelfServe = c?.metadata?.selfServeEdition === true;
                 fresh.push({
                   clientId: c.id,
                   clientName,
@@ -78,6 +79,7 @@ export default async function handler(req, res) {
                   masterSheetId,
                   _metaSetupMode: metaSetupMode,
                   _metaPulseLive: metaPulseLive,
+                  _metaSelfServe: metaSelfServe,
                 });
               }
             }
@@ -232,15 +234,57 @@ export default async function handler(req, res) {
     const staffCanAccessPma = canAccessPma(sessionUser);
     const sysAdmin = isSysAdminUser(sessionUser);
     const hideSheetIds = !sysAdmin || isPulseOnlyUser(sessionUser);
+    const isSeniorCaller = Boolean(
+      sessionUser.isSenior ||
+        sessionUser.role === "Senior (Restricted)" ||
+        String(sessionUser.role || "").toLowerCase().includes("senior")
+    );
+    let selfServeMembershipByClientId = new Map();
+    if (
+      !staffCanAccessPma &&
+      !isSeniorCaller &&
+      !sessionUser.isReadOnly &&
+      authorizedClients.some((c) => c._metaSelfServe || c.selfServeEdition)
+    ) {
+      try {
+        const { listUserWorkspaceMemberships } = await import("../../../services/workspaceMembershipService.js");
+        const memberships = await listUserWorkspaceMemberships(sessionUser.email);
+        for (const m of memberships || []) {
+          if (m?.client_id && (m.membership_role === "owner" || m.membership_role === "collaborator")) {
+            selfServeMembershipByClientId.set(String(m.client_id), m.membership_role);
+          }
+        }
+      } catch { }
+    }
     const safeClients = authorizedClients.map((c, idx) => {
-      const { _metaSetupMode, _metaPulseLive, ...cleanClient } = c;
+      const { _metaSetupMode, _metaPulseLive, _metaSelfServe, ...cleanClient } = c;
       const rawSetupMode = Boolean(setupFlags[idx]?.setupMode);
       const pulseLive = setupFlags[idx] ? Boolean(setupFlags[idx].pulseLive) : !rawSetupMode;
       const setupMode = staffCanAccessPma ? rawSetupMode : (rawSetupMode && !pulseLive);
       const setupStatus = setupStatuses[idx] || null;
+      const selfServeEdition = Boolean(_metaSelfServe || cleanClient.selfServeEdition || setupStatus?.selfServeEdition);
+      const canSelfManageAccounting = Boolean(
+        !sessionUser.isReadOnly &&
+          !isSeniorCaller &&
+          (staffCanAccessPma ||
+            (selfServeEdition && selfServeMembershipByClientId.has(String(cleanClient.clientId || ""))))
+      );
       return hideSheetIds
-        ? { clientId: cleanClient.clientId, clientName: cleanClient.clientName, setupMode, pulseLive, ...(setupStatus ? { setupStatus } : {}) }
-        : { ...cleanClient, setupMode, pulseLive, ...(setupStatus ? { setupStatus } : {}) };
+        ? {
+            clientId: cleanClient.clientId,
+            clientName: cleanClient.clientName,
+            setupMode,
+            pulseLive,
+            ...(selfServeEdition ? { selfServeEdition: true, canSelfManageAccounting } : {}),
+            ...(setupStatus ? { setupStatus } : {}),
+          }
+        : {
+            ...cleanClient,
+            setupMode,
+            pulseLive,
+            ...(selfServeEdition ? { selfServeEdition: true, canSelfManageAccounting } : {}),
+            ...(setupStatus ? { setupStatus } : {}),
+          };
     });
 
     return res.status(200).json({

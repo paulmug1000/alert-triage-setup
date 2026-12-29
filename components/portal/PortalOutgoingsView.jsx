@@ -289,6 +289,7 @@ export default function PortalOutgoingsView({
   isPassThroughMode = false,
   isReadOnly = false,
   isAdmin = false,
+  canSelfManageAccounting = false,
   embedded = false,
   controlledSelectedYear = null,
   onControlledSelectYear = null,
@@ -322,8 +323,16 @@ export default function PortalOutgoingsView({
     user?.role !== "ClientManager" &&
     (isAdmin || user?.isAdmin || user?.role === "Admin")
   );
+  const isSeniorUser = Boolean(
+    user?.isSenior ||
+      user?.role === "Senior (Restricted)" ||
+      String(user?.role || "").toLowerCase().includes("senior")
+  );
   const canManageExpenses = Boolean(!isReadOnly && (isSysAdmin || user?.role === "ClientManager"));
-  const canManageContractors = canManageExpenses;
+  const canManageMakingUpCos = canManageExpenses;
+  const canManageContractors = Boolean(
+    !isReadOnly && !isSeniorUser && (canManageExpenses || canSelfManageAccounting)
+  );
   const appGlobals = useOptionalAppGlobals();
   const getCachedClientData = appGlobals?.getCachedClientData;
   const setCachedClientData = appGlobals?.setCachedClientData;
@@ -4217,6 +4226,8 @@ export default function PortalOutgoingsView({
     canDragContractors,
     canManageContractors,
     canManageExpenses,
+    canManageMakingUpCos,
+    canSelfManageAccounting,
     category,
     checkPlaceholderAndExecutePlacement,
     clientId,

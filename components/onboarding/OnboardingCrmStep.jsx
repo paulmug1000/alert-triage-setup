@@ -2,6 +2,8 @@ import React, { useState, useEffect, useCallback, useRef } from "react";
 import dynamic from "next/dynamic";
 import { useMobileVisualViewport, getSafeAreaOverlayPadding } from "../../hooks/useMobileVisualViewport";
 import { useModalEscape } from "../../hooks/useModalEscape";
+import { navigateToIntegrationConnect } from "../../utils/capacitorBridge";
+import { sanitizeSpreadsheetTerms } from "../../utils/helpers";
 
 const GoogleSheetLinkModal = dynamic(() => import("../integrations/GoogleSheetLinkModal"), { ssr: false });
 const ExcelLinkModal = dynamic(() => import("../integrations/ExcelLinkModal"), { ssr: false });
@@ -26,12 +28,17 @@ const CRM_PROVIDERS = [
   { key: "capsule", label: "Capsule", apiName: "Capsule", desc: "Sales opportunities" },
   { key: "close", label: "Close", apiName: "Close", desc: "Sales pipeline" },
   { key: "clickup", label: "ClickUp", apiName: "ClickUp", desc: "View-based pipeline", needsContainer: true },
+  { key: "zoho", label: "Zoho CRM", apiName: "Zoho", desc: "Deals & sales stages" },
+  { key: "attio", label: "Attio", apiName: "Attio", desc: "Records & deal lists" },
+  { key: "airtable", label: "Airtable", apiName: "Airtable", desc: "Bases & pipeline tables" },
+  { key: "notion", label: "Notion", apiName: "Notion", desc: "Pipeline databases" },
+  { key: "asana", label: "Asana", apiName: "Asana", desc: "Projects & deal boards" },
   { key: "googlesheet", label: "Google Sheet", apiName: "Google Sheet", desc: "Your external sales sheet", isExternalSheet: true },
   { key: "excel", label: "Microsoft Excel", apiName: "Excel", desc: "Your external Excel file", isExternalExcel: true },
 ];
 
 const SANDBOX_CRM_PRESETS = [
-  { id: "crm_happy_path", label: "Standard CRM pipeline (18 deals)", desc: "Seeds realistic UK opportunities with Won, Lost, and open stages." },
+  { id: "crm_happy_path", label: "Standard CRM pipeline (18 deals)", desc: "Seeds realistic UK opportunities with won, lost, and open stages." },
   { id: "crm_monday_boards", label: "Monday.com board picker", desc: "Tests selecting a Monday.com board before inspecting stages." },
   { id: "crm_clickup_views", label: "ClickUp view picker", desc: "Tests selecting a ClickUp view before inspecting stages." },
 ];
@@ -46,7 +53,6 @@ export default function OnboardingCrmStep({
   const clientId = state?.clientId || "";
   const clientName = state?.clientName || "";
   const isSandboxTest = Boolean(state?.isSandboxTest);
-  const mobileViewport = useMobileVisualViewport(true);
 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -59,10 +65,12 @@ export default function OnboardingCrmStep({
   const [crmPickerTool, setCrmPickerTool] = useState("");
   const [crmPickerAccount, setCrmPickerAccount] = useState("");
   const handledOauthEventRef = useRef("");
+  const autoInspectedKeyRef = useRef("");
 
   // Sandbox modal
   const [sandboxModalTool, setSandboxModalTool] = useState(null);
   const [selectedPreset, setSelectedPreset] = useState("crm_happy_path");
+  const mobileViewport = useMobileVisualViewport(Boolean(sandboxModalTool));
 
   // Monday/ClickUp container picker
   const [containers, setContainers] = useState([]);
@@ -158,12 +166,13 @@ export default function OnboardingCrmStep({
       return;
     }
     if (st === "error") {
+      const safeErr = sanitizeSpreadsheetTerms(oauthReturnEvent.message || "Could not complete CRM connection. Please try again.");
       if (t === "excel" && oauthReturnEvent.url) {
         setExcelInitialUrl(oauthReturnEvent.url);
-        setExcelInitialError(oauthReturnEvent.message || "Could not link Excel file.");
+        setExcelInitialError(safeErr || "Could not link Excel file.");
         setExcelOpen(true);
       }
-      setError(oauthReturnEvent.message || "Could not complete CRM connection. Please try again.");
+      setError(safeErr);
       return;
     }
     if (t === "googlesheet" && (st === "oauth_authorized" || oauthReturnEvent.modal === "picker")) {
@@ -180,23 +189,72 @@ export default function OnboardingCrmStep({
     if (st === "success") {
       if (t === "monday" || t === "clickup") {
         loadContainers(t);
-      } else if (CRM_PROVIDERS.some((p) => p.key === t)) {
+      } else {
         inspectCrm();
       }
     }
   }, [oauthReturnEvent, loadContainers, inspectCrm]);
 
+  // Auto-inspect already-connected CRM (e.g. after page reload or collaborator OAuth connection)
+  useEffect(() => {
+    const toolName = String(state?.crmTool || "").trim();
+    if (
+      !state?.crmConnected ||
+      !toolName ||
+      toolName === "None" ||
+      inspection ||
+      busy ||
+      error ||
+      crmPickerTool ||
+      googleSheetOpen ||
+      excelOpen ||
+      containers.length > 0
+    ) {
+      return;
+    }
+    const key = `${clientId}|${toolName.toLowerCase()}`;
+    if (autoInspectedKeyRef.current === key) return;
+    autoInspectedKeyRef.current = key;
+    inspectCrm();
+  }, [
+    state?.crmConnected,
+    state?.crmTool,
+    clientId,
+    inspection,
+    busy,
+    error,
+    crmPickerTool,
+    googleSheetOpen,
+    excelOpen,
+    containers.length,
+    inspectCrm,
+  ]);
+
   const handleChooseProvider = async (provider) => {
+    if (busy) return;
+    setBusy(true);
     setError("");
+    autoInspectedKeyRef.current = "";
     try {
-      await fetch("/api/onboarding/state", {
+      const res = await fetch("/api/onboarding/state", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ clientId, crmTool: provider.apiName }),
       });
-    } catch { }
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.success) {
+        setError(data?.error || "Could not save your CRM selection. Please try again.");
+        setBusy(false);
+        return;
+      }
+    } catch {
+      setError("Could not save your CRM selection. Please try again.");
+      setBusy(false);
+      return;
+    }
 
     if (isSandboxTest) {
+      setBusy(false);
       setSandboxModalTool(provider);
       setSelectedPreset(
         provider.key === "monday"
@@ -209,15 +267,17 @@ export default function OnboardingCrmStep({
     }
 
     if (provider.isExternalSheet) {
+      setBusy(false);
       setGoogleSheetOpen(true);
       return;
     }
     if (provider.isExternalExcel) {
+      setBusy(false);
       setExcelOpen(true);
       return;
     }
 
-    const redirectBack = `/pulse/onboarding?client=${encodeURIComponent(clientName)}`;
+    const redirectBack = `/pulse/onboarding?client=${encodeURIComponent(clientName)}&step=crm`;
     const qs = new URLSearchParams({
       clientId,
       clientName,
@@ -225,7 +285,11 @@ export default function OnboardingCrmStep({
       mode: "dedicated",
       redirectBack,
     });
-    window.location.assign(`/api/integrations/${encodeURIComponent(provider.key)}/connect?${qs.toString()}`);
+    try {
+      await navigateToIntegrationConnect(`/api/integrations/${encodeURIComponent(provider.key)}/connect?${qs.toString()}`);
+    } finally {
+      setBusy(false);
+    }
   };
 
   const handleConfirmSandboxCrm = async () => {
@@ -233,12 +297,12 @@ export default function OnboardingCrmStep({
     setBusy(true);
     setError("");
     try {
-      if (selectedPreset === "crm_monday_boards" || sandboxModalTool.key === "monday") {
+      if (selectedPreset === "crm_monday_boards") {
         setSandboxModalTool(null);
         await loadContainers("monday");
         return;
       }
-      if (selectedPreset === "crm_clickup_views" || sandboxModalTool.key === "clickup") {
+      if (selectedPreset === "crm_clickup_views") {
         setSandboxModalTool(null);
         await loadContainers("clickup");
         return;
@@ -272,6 +336,7 @@ export default function OnboardingCrmStep({
     setBusy(true);
     setError("");
     try {
+      const matched = containers.find((c) => c.id === selectedContainerId);
       const res = await fetch("/api/onboarding/select-org", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -279,6 +344,7 @@ export default function OnboardingCrmStep({
           clientId,
           tool: containerTool,
           containerId: selectedContainerId,
+          containerName: matched?.name || "",
         }),
       });
       const data = await res.json();
@@ -286,16 +352,26 @@ export default function OnboardingCrmStep({
         throw new Error(data?.error || "Could not save selection.");
       }
       if (isSandboxTest) {
-        await fetch("/api/onboarding/sandbox", {
+        const simCrmTool =
+          containerTool === "monday"
+            ? "Monday"
+            : containerTool === "clickup"
+              ? "ClickUp"
+              : CRM_PROVIDERS.find((p) => p.key === containerTool)?.apiName || "HubSpot";
+        const simRes = await fetch("/api/onboarding/sandbox", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             action: "simulate_crm_connect",
             clientId,
-            crmTool: containerTool === "monday" ? "Monday" : "ClickUp",
+            crmTool: simCrmTool,
             boardOrViewId: selectedContainerId,
           }),
         });
+        const simData = await simRes.json().catch(() => ({}));
+        if (!simRes.ok || !simData?.success) {
+          throw new Error(simData?.error || "Could not simulate CRM connection.");
+        }
       }
       setContainers([]);
       setContainerTool("");
@@ -349,6 +425,7 @@ export default function OnboardingCrmStep({
     setBusy(true);
     setError("");
     try {
+      const nextCrmDrives = isAlreadyLive && state?.crmDrives === "PipeAndConf" ? "PipeAndConf" : "Pipeline";
       const applyRes = await fetch("/api/onboarding/crm-setup", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -357,7 +434,7 @@ export default function OnboardingCrmStep({
           action: "apply",
           fieldMappings,
           jobDefinitions,
-          crmDrives: "Pipeline",
+          crmDrives: nextCrmDrives,
         }),
       });
       const applyData = await applyRes.json();
@@ -435,8 +512,30 @@ export default function OnboardingCrmStep({
     });
   };
 
+  const handleRevokeInvite = async (inviteId) => {
+    setError("");
+    try {
+      const res = await fetch("/api/onboarding/invite", {
+        method: "DELETE",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ clientId, inviteId }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.success) {
+        setError(data?.error || "Could not revoke invitation.");
+        return;
+      }
+      await onStateChanged?.();
+    } catch {
+      setError("Could not revoke invitation.");
+    }
+  };
+
   const uniqueStatuses = Array.isArray(inspection?.uniqueStatusOptions) ? inspection.uniqueStatusOptions : [];
-  const availableHeaders = Array.isArray(inspection?.availableHeaders) ? inspection.availableHeaders : [];
+  const availableHeaders = Array.from(
+    new Set((Array.isArray(inspection?.availableHeaders) ? inspection.availableHeaders : []).filter(Boolean))
+  );
+  const crmInvites = (state?.invites || []).filter((i) => i.scope === "connect_crm" || i.scope === "full_setup");
   const wonList = parseCsvStatuses(jobDefinitions?.confirmedStatus);
   const lostList = parseCsvStatuses(jobDefinitions?.pipelineExcludedStatuses);
   const redirectBack = `/pulse/onboarding?client=${encodeURIComponent(clientName)}&step=crm`;
@@ -461,7 +560,7 @@ export default function OnboardingCrmStep({
             onClick={onBackToAccounting}
             style={{ background: "transparent", border: "none", color: "#0047AB", fontSize: "12.5px", fontWeight: 600, cursor: "pointer", padding: 0 }}
           >
-            Back to accounting summary
+            {isAlreadyLive ? "Back to Pulse dashboard" : "Back to accounting summary"}
           </button>
         </div>
         <p style={{ margin: "0 0 18px 0", fontSize: "13.5px", lineHeight: 1.55, color: "#475569" }}>
@@ -640,12 +739,17 @@ export default function OnboardingCrmStep({
                           value={String(item.crmField || "")}
                           onChange={(e) =>
                             setFieldMappings((prev) =>
-                              (Array.isArray(prev) ? prev : []).map((f) =>
-                                f.key === item.key ? { ...f, crmField: e.target.value } : f
-                              )
+                              (Array.isArray(prev) ? prev : []).map((f) => {
+                                if (f.key !== item.key) return f;
+                                const nextField = e.target.value;
+                                if (f.key === "projectRetainer" || f.key === "endDate") {
+                                  return { ...f, crmField: nextField, formatRule: "" };
+                                }
+                                return { ...f, crmField: nextField };
+                              })
                             )
                           }
-                          style={{ width: "100%", padding: "6px 8px", fontSize: "12.5px", borderRadius: "6px", border: "1px solid #cbd5e1", background: "#ffffff" }}
+                          style={{ width: "100%", minWidth: 0, boxSizing: "border-box", padding: "6px 8px", fontSize: "12.5px", borderRadius: "6px", border: "1px solid #cbd5e1", background: "#ffffff" }}
                         >
                           <option value="">Not mapped</option>
                           {availableHeaders.map((h) => (
@@ -742,6 +846,27 @@ export default function OnboardingCrmStep({
                 )}
               </div>
             )}
+
+            {crmInvites.length > 0 && (
+              <div style={{ marginTop: "12px", display: "flex", flexDirection: "column", gap: "6px" }}>
+                {crmInvites.map((inv) => (
+                  <div key={inv.id} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", fontSize: "12px", color: "#475569", padding: "6px 8px", borderRadius: "6px", background: "#f8fafc" }}>
+                    <span>
+                      <strong>{inv.invited_email}</strong> · {inv.status}
+                    </span>
+                    {inv.status === "pending" && (
+                      <button
+                        type="button"
+                        onClick={() => handleRevokeInvite(inv.id)}
+                        style={{ background: "transparent", border: "none", color: "#b91c1c", fontSize: "12px", fontWeight: 600, cursor: "pointer" }}
+                      >
+                        Revoke
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         )}
       </div>
@@ -814,12 +939,17 @@ export default function OnboardingCrmStep({
         <div
           style={{
             position: "fixed",
-            inset: 0,
+            top: mobileViewport ? `${mobileViewport.offsetTop}px` : 0,
+            left: 0,
+            right: 0,
+            bottom: mobileViewport ? "auto" : 0,
+            height: mobileViewport ? `${mobileViewport.height}px` : undefined,
             background: "rgba(15, 23, 42, 0.55)",
             display: "flex",
             alignItems: "center",
             justifyContent: "center",
             padding: getSafeAreaOverlayPadding(mobileViewport),
+            boxSizing: "border-box",
             zIndex: 1050,
           }}
         >
@@ -830,7 +960,7 @@ export default function OnboardingCrmStep({
             style={{
               width: "100%",
               maxWidth: "460px",
-              maxHeight: mobileViewport ? "88dvh" : "86vh",
+              maxHeight: mobileViewport ? "100%" : "min(90dvh, 100%)",
               overflowY: "auto",
               background: "#ffffff",
               borderRadius: "12px",

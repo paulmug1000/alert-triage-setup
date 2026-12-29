@@ -243,9 +243,9 @@ test("Cat151.4: Contractors Making up CoS zero months is aligned inside the tabl
 
   const portalOut = readRel("components/portal/PortalOutgoingsView.jsx");
   assert.ok(
-    portalOut.includes("canManageContractors && makingUpCosRow.targetPct > 0") &&
+    portalOut.includes("canManageMakingUpCos && makingUpCosRow.targetPct > 0") &&
       portalOut.includes("<MakingUpCosZeroMonthsTableRow") &&
-      portalOut.includes("canManageContractors && !(makingUpCosRow?.targetPct > 0)"),
+      portalOut.includes("canManageMakingUpCos && !(makingUpCosRow?.targetPct > 0)"),
     "PortalOutgoingsView must render zero-months table sub-row only when targetPct > 0"
   );
 

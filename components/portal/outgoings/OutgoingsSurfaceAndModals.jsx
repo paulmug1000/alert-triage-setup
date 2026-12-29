@@ -41,6 +41,8 @@ export function OutgoingsSurfaceAndModals({ ctx }) {
     bulkCopySaving,
     canManageContractors,
     canManageExpenses,
+    canManageMakingUpCos,
+    canSelfManageAccounting,
     category,
     checkPlaceholderAndExecutePlacement,
     clientId,
@@ -422,7 +424,7 @@ export function OutgoingsSurfaceAndModals({ ctx }) {
               </button>
             )}
 
-            {showMonthlyContractorsSection && category === "contractors" && (
+            {hasCash && showMonthlyContractorsSection && category === "contractors" && (
               <ApPaymentRunSchedulePill
                 clientId={clientId || ""}
                 clientName={clientName || ""}
@@ -1050,6 +1052,7 @@ export function OutgoingsSurfaceAndModals({ ctx }) {
               ) : (
                 <PortalDirectCostsView
                   mode="contractors"
+                  hasCash={hasCash}
                   isStackedBelowMonthly={false}
                   hideHeaderActions={true}
                   hideTitleBar={true}
@@ -1104,6 +1107,7 @@ export function OutgoingsSurfaceAndModals({ ctx }) {
                   onNavigateToJob={onNavigateToJob}
                   isReadOnly={isReadOnly}
                   isAdmin={isAdmin}
+                  canSelfManageAccounting={canSelfManageAccounting}
                   user={user}
                   syncUrl={surface === "portal"}
                   useViewportTop={surface === "pma"}
@@ -1503,7 +1507,7 @@ export function OutgoingsSurfaceAndModals({ ctx }) {
                   )}
                   <div className="portal-table-scroll-hint">Scroll sideways to view all months →</div>
                   {renderTableSection(visibleItemsList, "Contractors", true, false)}
-                  {canManageContractors && !(makingUpCosRow?.targetPct > 0) && (
+                  {canManageMakingUpCos && !(makingUpCosRow?.targetPct > 0) && (
                     <MakingUpCosAdminBar
                       clientId={clientId}
                       clientName={clientName}
@@ -1523,7 +1527,7 @@ export function OutgoingsSurfaceAndModals({ ctx }) {
                     {renderContractorsSwitcher()}
                   </div>
                 )}
-                {canManageContractors && !(makingUpCosRow?.targetPct > 0) && (
+                {canManageMakingUpCos && !(makingUpCosRow?.targetPct > 0) && (
                   <MakingUpCosAdminBar
                     clientId={clientId}
                     clientName={clientName}
@@ -1669,10 +1673,17 @@ export function OutgoingsSurfaceAndModals({ ctx }) {
           allBlocks={contractorModalConfig.allBlocks}
           clientId={clientId}
           clientName={clientName}
+          hasCash={hasCash}
           isReadOnly={isReadOnly}
           isMonthLocked={Boolean(contractorModalConfig.isMonthLocked)}
           canManageBills={canManageContractors}
           availableMonths={availableContractorMonthsForModal}
+          jobsList={
+            Array.isArray(directCostsJobsById ? Object.values(directCostsJobsById) : null) &&
+            Object.values(directCostsJobsById).length > 0
+              ? Object.values(directCostsJobsById)
+              : undefined
+          }
           onReturnToInbox={canManageContractors ? handleReturnContractorBillToInbox : null}
           onMoveMonth={canManageContractors ? handleMoveContractorBillMonth : null}
           onTimingMutated={async () => {
@@ -1863,6 +1874,7 @@ export function OutgoingsSurfaceAndModals({ ctx }) {
           clientId={clientId}
           clientName={clientName}
           fyStartYm={activeFyStartYm}
+          hasCash={hasCash}
           isSysAdmin={isSysAdmin}
           onClose={() => setEditingExpenseCategory(null)}
           onSaved={(updated) => {

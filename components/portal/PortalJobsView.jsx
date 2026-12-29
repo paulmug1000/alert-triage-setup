@@ -136,6 +136,7 @@ export default function PortalJobsView({
   user = null,
   isAdmin: isAdminProp = false,
   isSysAdmin: isSysAdminProp = false,
+  canSelfManageAccounting = false,
   sheetBridgeMode = "live",
   embedded = false,
   syncUrl = true,
@@ -154,8 +155,16 @@ export default function PortalJobsView({
   const isSysAdmin = Boolean(
     !isReadOnly && (user?.role === "Admin" || (user ? user?.isAdmin && user?.role !== "ClientManager" : isSysAdminProp))
   );
+  const isSeniorUser = Boolean(
+    user?.isSenior ||
+      user?.role === "Senior (Restricted)" ||
+      String(user?.role || "").toLowerCase().includes("senior")
+  );
   const canManageAdvanced = Boolean(
     !isReadOnly && (isSysAdmin || user?.role === "ClientManager" || isAdminProp)
+  );
+  const canAssignAccounting = Boolean(
+    !isReadOnly && !isSeniorUser && (canManageAdvanced || canSelfManageAccounting)
   );
   const externalSheetLinkingEnabled = Boolean(data?.externalSheetLinkingEnabled);
   const invoiceNumberFormatting = String(data?.invoiceNumberFormatting || data?.clientInfo?.invoiceNumberFormatting || "Full").trim() || "Full";
@@ -1147,6 +1156,7 @@ export default function PortalJobsView({
       (!editJobUuid && !editRowNumber) ||
       editType !== "Confirmed" ||
       !hasAccounting ||
+      !canAssignAccounting ||
       isReadOnly ||
       !clientId
     ) {
@@ -1187,7 +1197,7 @@ export default function PortalJobsView({
     return () => {
       cancelled = true;
     };
-  }, [editRowNumber, editJobUuid, editType, editJobName, editClient, editProjectCode, editProjectRetainer, editIsVariableRetainerSeries, editStartDate, editEndDate, hasAccounting, isReadOnly, clientId, clientName]);
+  }, [editRowNumber, editJobUuid, editType, editJobName, editClient, editProjectCode, editProjectRetainer, editIsVariableRetainerSeries, editStartDate, editEndDate, hasAccounting, canAssignAccounting, isReadOnly, clientId, clientName]);
 
   const parseDate = (dateVal) => {
     if (!dateVal) return null;
@@ -4454,6 +4464,7 @@ export default function PortalJobsView({
     buildPortalCommissionDealTarget,
     bulkMoveSearch,
     bulkMoveTargetJobKey,
+    canAssignAccounting,
     canManageAdvanced,
     canShowCrmSync,
     candidateTargetJobs,

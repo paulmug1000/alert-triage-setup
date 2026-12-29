@@ -38,7 +38,10 @@ export default async function handler(req, res) {
   const clientId = String(src.clientId || "").trim();
   if (!clientId) return res.status(400).json({ success: false, error: "clientId is required." });
 
-  const access = await canUserManageSelfServeOnboarding(sessionUser, clientId);
+  const access = await canUserManageSelfServeOnboarding(sessionUser, clientId, {
+    allowReadOnly: req.method === "GET",
+    requiredScope: "crm",
+  });
   if (!access.allowed || !access.clientRow) {
     return res.status(access.status || 403).json({ success: false, error: "Access denied for this workspace." });
   }
@@ -54,23 +57,43 @@ export default async function handler(req, res) {
     if (action === "skip") {
       const sb = getSupabaseAdmin();
       if (!sb) return res.status(503).json({ success: false, error: "Database unavailable." });
+      const { data: freshCl } = await sb.from("clients").select("metadata").eq("id", clientId).maybeSingle();
+      const baseMeta = freshCl?.metadata && typeof freshCl.metadata === "object" ? freshCl.metadata : (access.clientRow.metadata || {});
+      const nowIso = new Date().toISOString();
       const nextMeta = {
-        ...(access.clientRow.metadata || {}),
+        ...baseMeta,
         crmTool: "None",
         crmDrives: "NA",
         crmSkipped: true,
-        crmSetupCompletedAt: new Date().toISOString(),
+        crmSetupCompletedAt: null,
       };
       const { error: clErr } = await sb
         .from("clients")
-        .update({ metadata: nextMeta, updated_at: new Date().toISOString() })
+        .update({ metadata: nextMeta, updated_at: nowIso })
         .eq("id", clientId);
       if (clErr) throw new Error(clErr.message);
+      const { data: existingTkiRow } = await sb
+        .from("tenant_key_info")
+        .select("automation_config")
+        .eq("client_id", clientId)
+        .maybeSingle();
+      const prevAuto = existingTkiRow?.automation_config && typeof existingTkiRow.automation_config === "object" ? existingTkiRow.automation_config : {};
+      const prevFreqs = prevAuto.frequencies && typeof prevAuto.frequencies === "object" ? prevAuto.frequencies : {};
       const { error: tkiErr } = await sb
         .from("tenant_key_info")
-        .update({ crm_tool: "None", crm_drives: "NA", updated_at: new Date().toISOString() })
+        .update({
+          crm_tool: "None",
+          crm_drives: "NA",
+          automation_config: { ...prevAuto, frequencies: { ...prevFreqs, crm: "" } },
+          updated_at: nowIso,
+        })
         .eq("client_id", clientId);
       if (tkiErr) console.warn("[onboarding/crm-setup] skip tki warning:", tkiErr.message);
+      const { error: schedErr } = await sb
+        .from("sync_schedules")
+        .update({ crm_freq: "", updated_at: nowIso })
+        .eq("client_id", clientId);
+      if (schedErr) console.warn("[onboarding/crm-setup] skip sync_schedules warning:", schedErr.message);
       if (access.isSandboxTest) {
         const { error: delCrmErr } = await sb.from("crm_deals_raw").delete().eq("client_id", clientId);
         if (delCrmErr) console.warn("[onboarding/crm-setup] sandbox crm_deals_raw cleanup warning:", delCrmErr.message);
@@ -83,10 +106,23 @@ export default async function handler(req, res) {
       return res.status(200).json({ success: true, skipped: true });
     }
 
+    const boundedMappings = Array.isArray(fieldMappings)
+      ? fieldMappings.slice(0, 50)
+      : fieldMappings && typeof fieldMappings === "object"
+        ? Object.fromEntries(Object.entries(fieldMappings).slice(0, 50))
+        : {};
+    const boundedJobDefs = jobDefinitions && typeof jobDefinitions === "object" && !Array.isArray(jobDefinitions)
+      ? Object.fromEntries(
+          Object.entries(jobDefinitions)
+            .slice(0, 30)
+            .map(([k, v]) => [k, typeof v === "string" ? v.slice(0, 4000) : v])
+        )
+      : {};
+
     const applied = await applySelfServeCrm({
       clientRow: access.clientRow,
-      fieldMappings,
-      jobDefinitions,
+      fieldMappings: boundedMappings,
+      jobDefinitions: boundedJobDefs,
       crmDrives,
       userEmail: sessionUser.email,
     });
@@ -94,7 +130,9 @@ export default async function handler(req, res) {
   } catch (err) {
     return res.status(500).json({
       success: false,
-      error: sanitizeSpreadsheetTerms(err?.message || "Could not complete CRM setup."),
+      error: sessionUser.isAdmin
+        ? sanitizeSpreadsheetTerms(err?.message || "Could not complete CRM setup.")
+        : "Could not complete CRM setup. Please try again.",
     });
   }
 }

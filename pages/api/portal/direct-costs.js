@@ -3,6 +3,7 @@ import { resolveLiveSessionUser, checkRateLimit, getTrustedClientIp } from "../.
 import { getSheetsClient } from "../../../services/sheetsClient.js";
 import { isSupabaseControlPlaneActive } from "../../../services/supabaseClient.js";
 import { resolveAuthorizedApiTenant } from "../../../services/userPermissions.js";
+import { canUserSelfManageAccountingOnWorkspace } from "../../../services/workspaceMembershipService.js";
 import { assertClientPortalLive } from "../../../services/setupService.js";
 import { resolvePortalCache } from "../../../services/cacheService.js";
 import { buildPortalDirectCostsPayload } from "../../../services/portalDirectCostsService.js";
@@ -91,7 +92,10 @@ export default async function handler(req, res) {
         }),
     });
 
-    const canManageIgnored = Boolean(sessionUser.isAdmin || sessionUser.role === "Admin" || sessionUser.role === "ClientManager");
+    const canManageIgnored = await canUserSelfManageAccountingOnWorkspace(sessionUser, {
+      clientId: auth.clientId || reqClientId,
+      clientName: verifiedClientName,
+    });
     const responseData = canManageIgnored
       ? result.data
       : { ...result.data, ignoredItems: [] };

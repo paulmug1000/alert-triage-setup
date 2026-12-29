@@ -2,6 +2,7 @@ import React, { useState } from "react";
 import Head from "next/head";
 import Image from "next/image";
 import Link from "next/link";
+import { isNativeCapacitorApp, getCapacitorPlugin, callCapacitorMethod } from "../../utils/capacitorBridge";
 
 function GoogleIcon() {
   return (
@@ -40,6 +41,18 @@ function getErrorCopy(inviteError, expectedEmail) {
       ? `This invitation was sent to ${expectedEmail}. Please sign in with that exact email address to continue.`
       : "The account you signed in with does not match the email address on this invitation.";
   }
+  if (inviteError === "unverified_email" || inviteError === "unverified_email_domain") {
+    return "Your email address could not be verified by the sign-in provider. Please try again with a verified account.";
+  }
+  if (inviteError === "state_mismatch") {
+    return "Your sign-in session expired. Please try again.";
+  }
+  if (inviteError === "token_exchange_failed" || inviteError === "oauth_callback_failed" || inviteError === "session_failed") {
+    return "We could not complete sign-in with the provider. Please try again.";
+  }
+  if (inviteError === "temporarily_unavailable") {
+    return "Pulse is temporarily unavailable. Please wait a moment and try again.";
+  }
   if (inviteError === "expired") return "This invitation link has expired. Please ask the workspace owner to send a new one.";
   if (inviteError === "revoked") return "This invitation link has been revoked by the workspace owner.";
   if (inviteError === "accepted") return "This invitation has already been accepted. You can sign in directly to Pulse.";
@@ -61,6 +74,25 @@ export default function SignupInvitePage({
   const encodedToken = encodeURIComponent(token);
   const encodedNext = encodeURIComponent("/pulse/onboarding");
   const displayError = inviteError || (!invite?.found ? reason : "");
+
+  const handleOAuthStart = async (url) => {
+    if (isNativeCapacitorApp()) {
+      const Browser = getCapacitorPlugin("Browser");
+      if (Browser && typeof Browser.open === "function") {
+        try {
+          await callCapacitorMethod(Browser, "open", {
+            url: window.location.href,
+            toolbarColor: "#0047AB",
+          });
+          return;
+        } catch {
+          setSimError("We could not open the sign-in window. Please try again.");
+          return;
+        }
+      }
+    }
+    window.location.assign(url);
+  };
 
   const handleSimulateAccept = async () => {
     setSimulating(true);
@@ -87,7 +119,6 @@ export default function SignupInvitePage({
       <Head>
         <title>Accept Pulse invitation</title>
         <meta name="robots" content="noindex, nofollow" />
-        <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover" />
       </Head>
 
       <div
@@ -104,7 +135,7 @@ export default function SignupInvitePage({
           style={{
             background: "#0047AB",
             color: "#ffffff",
-            padding: "14px 24px",
+            padding: "calc(14px + env(safe-area-inset-top, 0px)) calc(24px + env(safe-area-inset-right, 0px)) 14px calc(24px + env(safe-area-inset-left, 0px))",
             display: "flex",
             alignItems: "center",
             justifyContent: "space-between",
@@ -150,7 +181,7 @@ export default function SignupInvitePage({
                   Join {invite.workspaceName}
                 </h1>
                 <p style={{ margin: "0 0 18px 0", fontSize: "13.5px", lineHeight: 1.55, color: "#475569" }}>
-                  <strong>{invite.invitedByEmail}</strong> invited you to {getScopeDescription(invite.scope)} for{" "}
+                  <strong>{invite.maskedInvitedByEmail || "A workspace owner"}</strong> invited you to {getScopeDescription(invite.scope)} for{" "}
                   <strong>{invite.workspaceName}</strong> in Pulse.
                 </p>
 
@@ -165,14 +196,14 @@ export default function SignupInvitePage({
                     color: "#334155",
                   }}
                 >
-                  Please sign in using <strong>{invite.invitedEmail}</strong> to accept this invitation.
+                  Please sign in using <strong>{invite.maskedInvitedEmail || "the invited email address"}</strong> to accept this invitation.
                 </div>
 
                 <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
                   <button
                     type="button"
                     onClick={() =>
-                      window.location.assign(`/api/auth/oauth/microsoft?intent=invite&invite_token=${encodedToken}&next=${encodedNext}`)
+                      handleOAuthStart(`/api/auth/oauth/microsoft?intent=invite&invite_token=${encodedToken}&next=${encodedNext}`)
                     }
                     style={{
                       display: "flex",
@@ -197,7 +228,7 @@ export default function SignupInvitePage({
                   <button
                     type="button"
                     onClick={() =>
-                      window.location.assign(`/api/auth/oauth/google?intent=invite&invite_token=${encodedToken}&next=${encodedNext}`)
+                      handleOAuthStart(`/api/auth/oauth/google?intent=invite&invite_token=${encodedToken}&next=${encodedNext}`)
                     }
                     style={{
                       display: "flex",
@@ -284,7 +315,7 @@ export default function SignupInvitePage({
                     <button
                       type="button"
                       onClick={() =>
-                        window.location.assign(`/api/auth/oauth/microsoft?intent=invite&invite_token=${encodedToken}&next=${encodedNext}`)
+                        handleOAuthStart(`/api/auth/oauth/microsoft?intent=invite&invite_token=${encodedToken}&next=${encodedNext}`)
                       }
                       style={{
                         display: "flex",
@@ -308,7 +339,7 @@ export default function SignupInvitePage({
                     <button
                       type="button"
                       onClick={() =>
-                        window.location.assign(`/api/auth/oauth/google?intent=invite&invite_token=${encodedToken}&next=${encodedNext}`)
+                        handleOAuthStart(`/api/auth/oauth/google?intent=invite&invite_token=${encodedToken}&next=${encodedNext}`)
                       }
                       style={{
                         display: "flex",
@@ -393,13 +424,31 @@ export async function getServerSideProps(context) {
     (sessionUser.isAdmin || String(sessionUser.email || "").toLowerCase().endsWith("@sandbox.pulsedashboard.local"))
   );
 
+  const safeInvite = preview?.found
+    ? {
+        found: true,
+        workspaceName: preview.workspaceName || "",
+        scope: preview.scope || "connect_accounting",
+        isSandboxTest: Boolean(preview.isSandboxTest),
+        maskedInvitedEmail: preview.maskedInvitedEmail || "",
+        maskedInvitedByEmail: preview.maskedInvitedByEmail || "",
+      }
+    : null;
+
+  const safeExpectedEmail =
+    preview?.found && preview?.maskedInvitedEmail
+      ? preview.maskedInvitedEmail
+      : expectedEmail && expectedEmail.includes("***")
+        ? expectedEmail
+        : "";
+
   return {
     props: {
       token,
-      invite: preview?.found ? preview : null,
+      invite: safeInvite,
       reason: preview?.found ? "" : preview?.reason || "invalid",
       inviteError,
-      expectedEmail: expectedEmail || (preview?.found ? preview.invitedEmail : ""),
+      expectedEmail: safeExpectedEmail,
       canSimulateSandboxAccept,
     },
   };

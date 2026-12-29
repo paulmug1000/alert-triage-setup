@@ -24,6 +24,7 @@ import {
   normalizeIntegrationToolKey,
 } from "../../../services/setupService.js";
 import { getIntegrationTokens } from "../../../services/vaultService.js";
+import { canUserManageSelfServeOnboarding } from "../../../services/workspaceMembershipService.js";
 import {
   isCrmPickerTool,
   listCrmSourcesForClient,
@@ -119,6 +120,7 @@ export default async function handler(req, res) {
     }
 
     // Non-PMA grant-owner check: prevent another client user from hijacking a different user's OAuth grant
+    // (Self-serve workspace owners & collaborators may select/save sources on their shared workspace grant.)
     if (!canAccessPma(sessionUser)) {
       const existingGrant = await getIntegrationTokens({
         clientKey,
@@ -128,10 +130,17 @@ export default async function handler(req, res) {
       const grantOwner = String(existingGrant?.metadata?.authorizedByPulseEmail || "").toLowerCase().trim();
       const callerEmail = String(sessionUser.email || "").toLowerCase().trim();
       if (grantOwner && callerEmail !== grantOwner) {
-        return res.status(403).json({
-          success: false,
-          error: "Please authorise with your own account before configuring this integration.",
-        });
+        let isSelfServeMember = false;
+        if (boundClientId) {
+          const access = await canUserManageSelfServeOnboarding(sessionUser, boundClientId).catch(() => null);
+          isSelfServeMember = Boolean(access?.allowed && access?.isSelfServe);
+        }
+        if (!isSelfServeMember) {
+          return res.status(403).json({
+            success: false,
+            error: "Please authorise with your own account before configuring this integration.",
+          });
+        }
       }
     }
   } catch (authErr) {

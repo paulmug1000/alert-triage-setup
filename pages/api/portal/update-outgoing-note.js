@@ -6,9 +6,9 @@ import {
   resolveAuthorizedApiTenant,
   isUuidString,
   isReadOnlySession,
-  canAccessPma,
   getCanonicalAcSheetId,
 } from "../../../services/userPermissions.js";
+import { canUserSelfManageAccountingOnWorkspace } from "../../../services/workspaceMembershipService.js";
 import { assertClientPortalLive } from "../../../services/setupService.js";
 import { assertSeniorOutgoingsMutationAllowed } from "../../../services/outgoingFyVisibilityService.js";
 import { handleUpdateOutgoingNote, parseOutgoingsNoteParts_ } from "../../../services/workspaces.js";
@@ -252,7 +252,10 @@ export default async function handler(req, res) {
         }
       }
 
-      const canManageAccountingBills = Boolean(!isReadOnlySession(sessionUser) && canAccessPma(sessionUser));
+      const canManageAccountingBills = await canUserSelfManageAccountingOnWorkspace(sessionUser, {
+        clientId: auth.clientId || reqClientId,
+        clientName: verifiedClientName,
+      });
 
       if (Array.isArray(blocks) && !canManageAccountingBills) {
         for (const nb of blocks) {

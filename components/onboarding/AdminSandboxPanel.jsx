@@ -54,7 +54,7 @@ export default function AdminSandboxPanel({ isAdmin = false }) {
         throw new Error(data?.error || "Could not launch sandbox test persona.");
       }
       window.open(data.redirectTo || "/signup?step=workspace", "_blank", "noopener,noreferrer");
-      setNotice(`Launched isolated test persona (${data.personaEmail}) in a new tab.`);
+      setNotice(`Launched isolated test persona (${data.personaEmail}) in a new tab. Note: creating the persona workspace switches the active session in this browser profile.`);
     } catch (err) {
       setError(err?.message || "Could not launch sandbox test persona.");
     } finally {
@@ -106,7 +106,10 @@ export default function AdminSandboxPanel({ isAdmin = false }) {
             Test the hidden <code>/signup</code> flow and Tier 1 / Tier 2 onboarding with simulated UK accounting and CRM datasets.
           </p>
         </div>
-        <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
+        <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center" }}>
+          <span style={{ fontSize: "11.5px", color: "#64748b", width: "100%", textAlign: "right" }}>
+            Launching a test persona switches the active session in this browser profile when the workspace is created.
+          </span>
           <Link
             href="/signup"
             target="_blank"
@@ -211,30 +214,36 @@ export default function AdminSandboxPanel({ isAdmin = false }) {
                       Open wizard
                     </Link>
                     <Link
-                      href={`/pulse?client=${encodeURIComponent(ws.clientName)}`}
+                      href={`/pulse?client=${encodeURIComponent(ws.clientName)}${ws.pulseLive ? "" : "&preview=setup"}`}
                       target="_blank"
                       rel="noopener noreferrer"
                       style={{ color: "#334155", fontWeight: 600, textDecoration: "none", marginRight: "10px", fontSize: "12px" }}
                     >
                       Open Pulse
                     </Link>
-                    {confirmDeleteId === ws.id ? (
-                      <button
-                        type="button"
-                        disabled={Boolean(busy)}
-                        onClick={() => handleDeleteWorkspace(ws.id)}
-                        style={{ padding: "4px 8px", fontSize: "11.5px", fontWeight: 600, color: "#fff", background: "#b91c1c", border: "1px solid #b91c1c", borderRadius: "6px", cursor: "pointer" }}
-                      >
-                        {busy === `del:${ws.id}` ? "Deleting..." : "Confirm delete"}
-                      </button>
+                    {ws.isSandboxTest === true ? (
+                      confirmDeleteId === ws.id ? (
+                        <button
+                          type="button"
+                          disabled={Boolean(busy)}
+                          onClick={() => handleDeleteWorkspace(ws.id)}
+                          style={{ padding: "4px 8px", fontSize: "11.5px", fontWeight: 600, color: "#fff", background: "#b91c1c", border: "1px solid #b91c1c", borderRadius: "6px", cursor: "pointer" }}
+                        >
+                          {busy === `del:${ws.id}` ? "Deleting..." : "Confirm delete"}
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteId(ws.id)}
+                          style={{ padding: "4px 8px", fontSize: "11.5px", fontWeight: 600, color: "#b91c1c", background: "#fef2f2", border: "1px solid #fecaca", borderRadius: "6px", cursor: "pointer" }}
+                        >
+                          Delete test workspace
+                        </button>
+                      )
                     ) : (
-                      <button
-                        type="button"
-                        onClick={() => setConfirmDeleteId(ws.id)}
-                        style={{ padding: "4px 8px", fontSize: "11.5px", fontWeight: 600, color: "#b91c1c", background: "#fef2f2", border: "1px solid #fecaca", borderRadius: "6px", cursor: "pointer" }}
-                      >
-                        Delete test workspace
-                      </button>
+                      <span style={{ fontSize: "11.5px", color: "#64748b", fontWeight: 500 }}>
+                        Protected live workspace
+                      </span>
                     )}
                   </td>
                 </tr>

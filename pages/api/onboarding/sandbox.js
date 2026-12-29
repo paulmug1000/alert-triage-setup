@@ -6,7 +6,8 @@ import {
   getTrustedClientIp,
 } from "../../../services/authService.js";
 import { installApi500TelemetryHook } from "../../../services/apiErrorTelemetryService.js";
-import { isReadOnlySession } from "../../../services/userPermissions.js";
+import { isReadOnlySession, getAllUsers, getCanonicalAcSheetId, canAccessPma } from "../../../services/userPermissions.js";
+import { installSheetIdBoundary } from "../../../services/sheetTokenService.js";
 import {
   canUserManageSelfServeOnboarding,
   isValidRawInviteToken,
@@ -43,6 +44,7 @@ export default async function handler(req, res) {
   if (!sessionUser || isReadOnlySession(sessionUser)) {
     return res.status(401).json({ success: false, error: "Active authenticated session required." });
   }
+  installSheetIdBoundary(req, res, sessionUser);
 
   const isAdmin = Boolean(sessionUser.isAdmin && sessionUser.role === "Admin");
   const isSandboxTester = String(sessionUser.email || "").toLowerCase().endsWith("@sandbox.pulsedashboard.local");
@@ -95,6 +97,7 @@ export default async function handler(req, res) {
       const { data: clients, error } = await sb
         .from("clients")
         .select("id, client_name, metadata, created_at")
+        .contains("metadata", { selfServeEdition: true })
         .order("created_at", { ascending: false })
         .limit(100);
       if (error) throw new Error(error.message);
@@ -190,6 +193,29 @@ export default async function handler(req, res) {
       if (clientRow.metadata?.selfServeEdition !== true || clientRow.metadata?.isSandboxTest !== true) {
         return res.status(403).json({ success: false, error: "Simulated invite acceptance is strictly restricted to sandbox test workspaces." });
       }
+      const access = await canUserManageSelfServeOnboarding(sessionUser, invite.client_id);
+      if (!access.allowed || !access.isSandboxTest) {
+        return res.status(403).json({ success: false, error: "Forbidden: you cannot accept invitations for this workspace." });
+      }
+      const invitedEmailNorm = String(invite.invited_email || "").toLowerCase().trim();
+      if (!isAdmin && !invitedEmailNorm.endsWith("@sandbox.pulsedashboard.local")) {
+        return res.status(403).json({ success: false, error: "Simulated invite acceptance is restricted to sandbox email addresses." });
+      }
+      let allUsers;
+      try {
+        allUsers = await getAllUsers(null, getCanonicalAcSheetId(), true, { throwOnDirectoryError: true });
+      } catch {
+        return res.status(503).json({ success: false, error: "User directory is temporarily unavailable." });
+      }
+      const targetUser = (Array.isArray(allUsers) ? allUsers : []).find(
+        (u) => String(u?.email || "").toLowerCase().trim() === invitedEmailNorm
+      );
+      if (targetUser && canAccessPma(targetUser)) {
+        return res.status(403).json({ success: false, error: "Simulated invite acceptance cannot target PMA staff accounts." });
+      }
+      if (!isAdmin && targetUser && !String(targetUser.email || "").toLowerCase().endsWith("@sandbox.pulsedashboard.local")) {
+        return res.status(403).json({ success: false, error: "Simulated invite acceptance is restricted to sandbox accounts." });
+      }
       const accepted = await completeOnboardingInviteOAuthCallback({
         email: invite.invited_email,
         name: invite.invited_name || "Sandbox Collaborator",
@@ -217,6 +243,9 @@ export default async function handler(req, res) {
     return res.status(400).json({ success: false, error: `Unknown sandbox action: ${action}` });
   } catch (err) {
     const status = Number.isInteger(err?.statusCode) ? err.statusCode : 500;
-    return res.status(status).json({ success: false, error: err?.message || "Sandbox operation failed." });
+    const msg = status < 500 || isAdmin
+      ? (err?.message || "Sandbox operation failed.")
+      : "Sandbox operation failed.";
+    return res.status(status).json({ success: false, error: msg });
   }
 }

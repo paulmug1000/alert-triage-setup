@@ -1282,7 +1282,8 @@ export async function getExcludedClientNamesSet({ bypassCache = false } = {}) {
         eff === "archived" ||
         eff === "suspended" ||
         eff === "setup" ||
-        isSetup
+        isSetup ||
+        c?.metadata?.isSandboxTest === true
       ) {
         excluded.add(lowerName);
       }
@@ -1420,6 +1421,7 @@ export function isValidFrequency(freq) {
   if (!freq || typeof freq !== "string") return false;
   const s = freq.trim();
   if (s.startsWith("#") || s.toLowerCase().includes("loading") || s.toLowerCase().includes("error") || s.toLowerCase().includes("ref")) return false;
+  if (/^daily$/i.test(s)) return true;
   return /^\d+\s*(?:hr|hrs|min|mins|day|days)$/i.test(s);
 }
 

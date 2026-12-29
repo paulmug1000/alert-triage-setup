@@ -4,6 +4,7 @@ import Spinner from "../Spinner";
 import DateInput from "../DateInput";
 import { useMobileVisualViewport, scrollFieldIntoViewOnMobile, getSafeAreaOverlayPadding } from "../../hooks/useMobileVisualViewport";
 import { useModalEscape } from "../../hooks/useModalEscape";
+import { useAuth } from "../../hooks/useAuth";
 import { parseMoney } from "../../services/deepDiveHelper";
 import {
   isPlaceholderExpense,
@@ -91,6 +92,7 @@ export default function ContractorExpenseModal({
   allBlocks = [],
   clientId,
   clientName,
+  hasCash = true,
   isReadOnly = false,
   isMonthLocked = false,
   canManageBills = false,
@@ -124,6 +126,11 @@ export default function ContractorExpenseModal({
   const mobileViewport = useMobileVisualViewport(Boolean(isOpen && contractor));
   const bodyRef = useRef(null);
   const initialSnapshotRef = useRef("");
+  const { user: authUser } = useAuth();
+  const canUseTriage = Boolean(
+    !authUser?.isReadOnly &&
+      (authUser?.isAdmin || authUser?.role === "Admin" || authUser?.role === "ClientManager")
+  );
   const [loadedJobsList, setLoadedJobsList] = useState([]);
 
   React.useEffect(() => {
@@ -131,29 +138,43 @@ export default function ContractorExpenseModal({
     if (!isOpen || isNew || !canManageBills || (!clientId && !clientName)) return;
     let cancelled = false;
     const controller = new AbortController();
-    fetch("/api/triage", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      signal: controller.signal,
-      body: JSON.stringify({
-        action: "get_direct_costs_jobs",
-        clientId: clientId || "",
-        clientName: clientName || "",
-        showAll: true,
-      }),
-    })
-      .then((res) => (res.ok ? res.json() : null))
-      .then((json) => {
-        if (!cancelled && json?.success && Array.isArray(json.jobs)) {
-          setLoadedJobsList(json.jobs);
-        }
+    if (canUseTriage) {
+      fetch("/api/triage", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        signal: controller.signal,
+        body: JSON.stringify({
+          action: "get_direct_costs_jobs",
+          clientId: clientId || "",
+          clientName: clientName || "",
+          showAll: true,
+        }),
       })
-      .catch(() => {});
+        .then((res) => (res.ok ? res.json() : null))
+        .then((json) => {
+          if (!cancelled && json?.success && Array.isArray(json.jobs)) {
+            setLoadedJobsList(json.jobs);
+          }
+        })
+        .catch(() => {});
+    } else if (clientId) {
+      fetch(`/api/portal/key-data?clientId=${encodeURIComponent(clientId)}&clientName=${encodeURIComponent(clientName || "")}`, {
+        signal: controller.signal,
+      })
+        .then((res) => (res.ok ? res.json() : null))
+        .then((json) => {
+          const confirmed = json?.data?.jobs?.confirmed || json?.jobs?.confirmed || [];
+          if (!cancelled && Array.isArray(confirmed)) {
+            setLoadedJobsList(confirmed);
+          }
+        })
+        .catch(() => {});
+    }
     return () => {
       cancelled = true;
       controller.abort();
     };
-  }, [isOpen, isNew, canManageBills, clientId, clientName, propJobsList]);
+  }, [isOpen, isNew, canManageBills, canUseTriage, clientId, clientName, propJobsList]);
 
   const effectiveJobsList = Array.isArray(propJobsList) && propJobsList.length > 0 ? propJobsList : loadedJobsList;
 
@@ -870,7 +891,7 @@ export default function ContractorExpenseModal({
             </div>
           </div>
 
-          {!isNew && !isPlaceholder && !isPaid && !isCommissionManaged && Boolean(currentAppId && String(currentAppId).trim()) && (
+          {hasCash !== false && !isNew && !isPlaceholder && !isPaid && !isCommissionManaged && Boolean(currentAppId && String(currentAppId).trim()) && (
             <DirectCostPaymentTimingSection
               clientId={clientId || ""}
               clientName={clientName || ""}
@@ -908,7 +929,7 @@ export default function ContractorExpenseModal({
             />
           )}
 
-          {!isNew && !isPlaceholder && !isCommissionManaged && Boolean((item?.contractorEntryUuid || item?.entryId || item?.id) || (currentAppId && String(currentAppId).trim())) && (
+          {hasCash !== false && !isNew && !isPlaceholder && !isCommissionManaged && Boolean((item?.contractorEntryUuid || item?.entryId || item?.id) || (currentAppId && String(currentAppId).trim())) && (
             <PaymentTranchesSection
               domain="ap_contractor_entry"
               clientId={clientId || ""}

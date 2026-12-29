@@ -4,11 +4,12 @@ import {
   verifyUserAuthorizedForSheet,
   resolveAuthorizedApiTenant,
   isReadOnlySession,
-  canAccessPma,
   getCanonicalAcSheetId,
   installSheetIdBoundary,
 } from "../../../services/userPermissions.js";
+import { canUserSelfManageAccountingOnWorkspace } from "../../../services/workspaceMembershipService.js";
 import { assertClientPortalLive } from "../../../services/setupService.js";
+import { isSupabaseControlPlaneActive } from "../../../services/supabaseClient.js";
 import { flushImmediateAndScheduleBackgroundClientRecomputes } from "../../../services/masterEngineService.js";
 import { handleCreateJobFromInvoice } from "../../../services/workspacesJobsService.js";
 import { assertTrustedOrigin, sanitizeSpreadsheetTerms } from "../../../utils/helpers.js";
@@ -29,12 +30,6 @@ export default async function handler(req, res) {
       error: "Pulse is read-only when logged in with a one-time password.",
     });
   }
-  if (!canAccessPma(sessionUser)) {
-    return res.status(403).json({
-      success: false,
-      error: "Forbidden: Only Admins and Client Managers can create jobs from accounting items.",
-    });
-  }
 
   installSheetIdBoundary(req, res, sessionUser);
 
@@ -45,10 +40,10 @@ export default async function handler(req, res) {
 
   const isPortalAdmin = Boolean(!sessionUser?.isReadOnly && (sessionUser?.isAdmin || sessionUser?.role === "Admin"));
   const { clientId: reqClientId = "", clientSheetId = "", masterSheetId = "", clientName, invoice } = req.body || {};
-  if ((!String(reqClientId || "").trim() && !String(clientSheetId || "").trim()) || !invoice) {
+  if (!String(reqClientId || "").trim() && !String(clientSheetId || "").trim()) {
     return res.status(400).json({
       success: false,
-      error: isPortalAdmin ? "Missing required clientId/clientSheetId or invoice payload." : "Missing required job creation details.",
+      error: isPortalAdmin ? "Missing required clientId/clientSheetId." : "Missing required workspace identifier.",
     });
   }
 
@@ -68,14 +63,24 @@ export default async function handler(req, res) {
 
   let flushClientName = "";
   try {
-    const sheets = await getSheetsClient();
-    const tenantAuth = await resolveAuthorizedApiTenant(sessionUser, {
+    let sheets = null;
+    let tenantAuth = await resolveAuthorizedApiTenant(sessionUser, {
       clientId: reqClientId,
       clientSheetId,
       masterSheetId,
       clientName,
-      sheets,
+      sheets: null,
     });
+    if (!tenantAuth.authorized && tenantAuth.status === 403 && !(await isSupabaseControlPlaneActive().catch(() => false))) {
+      sheets = await getSheetsClient();
+      tenantAuth = await resolveAuthorizedApiTenant(sessionUser, {
+        clientId: reqClientId,
+        clientSheetId,
+        masterSheetId,
+        clientName,
+        sheets,
+      });
+    }
     if (!tenantAuth.authorized) {
       return res.status(tenantAuth.status || 403).json({
         success: false,
@@ -85,8 +90,18 @@ export default async function handler(req, res) {
 
     const resolvedClientSheetId = tenantAuth.clientSheetId;
     const verifiedClientName = tenantAuth.clientName || clientName || "";
-    flushClientName = verifiedClientName || "";
+    const canCreateJob = await canUserSelfManageAccountingOnWorkspace(sessionUser, {
+      clientId: tenantAuth.clientId || reqClientId,
+      clientName: verifiedClientName,
+    });
+    if (!canCreateJob) {
+      return res.status(403).json({
+        success: false,
+        error: "Forbidden: Only Admins, Client Managers, or self-serve workspace members can create jobs from accounting items.",
+      });
+    }
     if (String(clientSheetId || "").trim()) {
+      sheets = sheets || (await getSheetsClient());
       const auth = await verifyUserAuthorizedForSheet(sessionUser, clientSheetId, verifiedClientName, sheets);
       if (!auth.authorized) {
         return res.status(auth.status || 403).json({
@@ -98,6 +113,15 @@ export default async function handler(req, res) {
 
     const liveGate = await assertClientPortalLive(sessionUser, verifiedClientName, res);
     if (!liveGate.allowed) return;
+
+    if (!invoice) {
+      return res.status(400).json({
+        success: false,
+        error: isPortalAdmin ? "Missing required invoice payload." : "Missing required job creation details.",
+      });
+    }
+
+    flushClientName = verifiedClientName || "";
 
     req.body.clientSheetId = resolvedClientSheetId;
     if (tenantAuth.masterSheetId) req.body.masterSheetId = tenantAuth.masterSheetId;

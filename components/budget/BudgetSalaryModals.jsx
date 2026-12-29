@@ -965,6 +965,7 @@ export function SalaryIncreasesModal({
   isSysAdmin = false,
   mode = "budget", // "budget" | "live"
   surface = "pma", // "pma" | "portal"
+  hasBudget = true,
   fyIdx = 0,
   fyStartYm = "",
   fyLabel = "",
@@ -1261,7 +1262,7 @@ export function SalaryIncreasesModal({
   };
 
   const loadPullPreview = async (requestedFyStartYm = "") => {
-    if (!selectedClient || pullLoading) return;
+    if (!selectedClient || pullLoading || (isLiveMode && !hasBudget)) return;
     setPullPanelOpen(true);
     setPullLoading(true);
     setPullError("");
@@ -1550,6 +1551,7 @@ export function SalaryIncreasesModal({
               <h4 style={{ margin: 0, fontSize: "var(--pma-text-base, 13.5px)", fontWeight: 700, color: "#1e293b" }}>
                 Active increase rules ({localRules.length})
               </h4>
+              {(!isLiveMode || hasBudget) && (
               <button
                 type="button"
                 onClick={handleOpenPullPanel}
@@ -1567,6 +1569,7 @@ export function SalaryIncreasesModal({
               >
                 {isLiveMode ? "Pull from budget" : "Pull from live salaries"}
               </button>
+              )}
             </div>
 
             {pullPanelOpen && (
@@ -2052,7 +2055,7 @@ export function SalaryIncreasesModal({
                 <span>Also apply to live salaries</span>
               </label>
             )}
-            {isLiveMode && !isPortalSurface && (budgetSyncMeta?.availableFys || []).length > 0 && (
+            {isLiveMode && !isPortalSurface && hasBudget && (budgetSyncMeta?.availableFys || []).length > 0 && (
               <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
                 <label style={{ display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "var(--pma-text-sm, 12.5px)", color: "#334155", cursor: "pointer" }}>
                   <input

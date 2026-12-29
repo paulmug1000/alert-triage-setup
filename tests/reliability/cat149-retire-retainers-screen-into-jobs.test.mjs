@@ -149,7 +149,8 @@ test("Cat149.5: PortalJobsView enforces Stage 7B forbidden-token ban and exposes
 
   const salariesApiSrc = readRel("pages/api/portal/salaries.js");
   assert.ok(
-    salariesApiSrc.includes("!isReadPreview && (isReadOnlySession(sessionUser) || !canAccessPma(sessionUser))"),
-    "POST /api/portal/salaries must gate all mutating actions to Admins and Client Managers"
+    salariesApiSrc.includes("if (isSenior)") &&
+      salariesApiSrc.includes("!isReadPreview && isReadOnlySession(sessionUser)"),
+    "POST /api/portal/salaries must block Senior (Restricted) and read-only OTP sessions while allowing non-Senior ClientUsers"
   );
 });

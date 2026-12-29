@@ -8,7 +8,7 @@ import { resolveLiveSessionUser, getTrustedClientIp, checkRateLimit } from "../.
 import { isUserAuthorizedForClient, assertSetupClientSheetBinding, isReadOnlySession, matchesClientName, resolveMasterSheetIdByClientName, canAccessPma } from "../../../../services/userPermissions.js";
 import { getSheetsClient, withRetry } from "../../../../services/sheetsClient.js";
 import { deleteIntegrationTokens, invalidateIntegrationsCache } from "../../../../services/vaultService.js";
-import { updateClientChecklistTask } from "../../../../services/setupService.js";
+import { updateClientChecklistTask, canUserDisconnectClientIntegration } from "../../../../services/setupService.js";
 import { redisClient } from "../../../../services/redisClient.js";
 import { assertTrustedOrigin, sanitizeSpreadsheetTerms } from "../../../../utils/helpers.js";
 import { resolveSupabaseSheetContext } from "../../../../services/masterEngineService.js";
@@ -35,9 +35,6 @@ export default async function handler(req, res) {
   }
   if (sessionUser.role === "Senior (Restricted)" || sessionUser.isSenior) {
     return res.status(403).json({ success: false, error: "Forbidden: Senior (Restricted) users cannot disconnect integrations." });
-  }
-  if (!canAccessPma(sessionUser)) {
-    return res.status(403).json({ success: false, error: "Forbidden: Only PMA staff can disconnect active integrations." });
   }
 
   const { clientId: rawClientId = "", pulseClientId: rawPulseClientId = "", clientKey, clientName, masterSheetId } = req.body || {};
@@ -67,6 +64,16 @@ export default async function handler(req, res) {
       return res.status(bindAuth.status || 403).json({ success: false, error: bindAuth.error || "Access denied to this client." });
     }
     const verifiedClientName = bindAuth.clientName || targetClient;
+    if (!canAccessPma(sessionUser)) {
+      const allowedDisconnect = await canUserDisconnectClientIntegration(sessionUser, {
+        clientId: bindAuth.clientId || reqClientId,
+        clientName: verifiedClientName,
+        tool: "excel",
+      });
+      if (!allowedDisconnect) {
+        return res.status(403).json({ success: false, error: "Forbidden: Only PMA staff or self-serve workspace owners can disconnect this integration." });
+      }
+    }
     targetClient = verifiedClientName || targetClient;
     const resolvedMasterSheetId = masterSheetId || bindAuth.masterSheetId || (await resolveMasterSheetIdByClientName(sheets, verifiedClientName));
 

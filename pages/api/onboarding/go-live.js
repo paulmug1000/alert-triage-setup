@@ -34,7 +34,9 @@ export default async function handler(req, res) {
     return res.status(400).json({ success: false, error: "clientId is required." });
   }
 
-  const access = await canUserManageSelfServeOnboarding(sessionUser, String(clientId).trim());
+  const access = await canUserManageSelfServeOnboarding(sessionUser, String(clientId).trim(), {
+    requiredScope: "accounting",
+  });
   if (!access.allowed || !access.clientRow) {
     return res.status(access.status || 403).json({ success: false, error: "Access denied for this workspace." });
   }
@@ -46,9 +48,13 @@ export default async function handler(req, res) {
     });
     return res.status(200).json({ success: true, ...result });
   } catch (err) {
-    return res.status(500).json({
+    const status = Number.isInteger(err?.statusCode) && err.statusCode >= 400 && err.statusCode < 600 ? err.statusCode : 500;
+    return res.status(status).json({
       success: false,
-      error: sanitizeSpreadsheetTerms(err?.message || "Could not launch workspace."),
+      error:
+        sessionUser.isAdmin || status < 500
+          ? sanitizeSpreadsheetTerms(err?.message || "Could not launch workspace.")
+          : "Could not launch workspace. Please try again.",
     });
   }
 }

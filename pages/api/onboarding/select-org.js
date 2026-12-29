@@ -7,7 +7,9 @@ import { getIntegrationTokens, saveIntegrationTokens } from "../../../services/v
 import { persistMasterAccountingOrgIdDirect, invalidateTenantKeyInfoCache } from "../../../services/tenantKeyInfoService.js";
 import { resolveSupabaseSheetContext } from "../../../services/masterEngineService.js";
 import { saveClientSettings } from "../../../services/clientSettingsService.js";
-import { saveCrmSourceSelection } from "../../../services/crmSourcePickerService.js";
+import { saveCrmSourceSelection, isCrmPickerTool } from "../../../services/crmSourcePickerService.js";
+import { assertValidSageBusinessId } from "../../../services/sageService.js";
+import { normalizeIntegrationToolKey } from "../../../services/setupService.js";
 import { listCrmContainersForSelfServe } from "../../../services/selfServeOnboardingService.js";
 import { SANDBOX_MULTI_ORGS } from "../../../services/onboardingSandboxSimulatorService.js";
 import { getSupabaseAdmin } from "../../../services/supabaseClient.js";
@@ -39,9 +41,13 @@ export default async function handler(req, res) {
   const src = req.method === "GET" ? req.query || {} : req.body || {};
   const clientId = String(src.clientId || "").trim();
   const tool = String(src.tool || "xero").trim().toLowerCase();
+  const isAccountingOrgTool = tool === "xero" || tool === "sage";
   if (!clientId) return res.status(400).json({ success: false, error: "clientId is required." });
 
-  const access = await canUserManageSelfServeOnboarding(sessionUser, clientId);
+  const access = await canUserManageSelfServeOnboarding(sessionUser, clientId, {
+    allowReadOnly: req.method === "GET",
+    requiredScope: req.method === "POST" ? (isAccountingOrgTool ? "accounting" : "crm") : "",
+  });
   if (!access.allowed || !access.clientRow) {
     return res.status(access.status || 403).json({ success: false, error: "Access denied for this workspace." });
   }
@@ -59,22 +65,22 @@ export default async function handler(req, res) {
 
   try {
     if (req.method === "GET") {
-      if (tool === "xero") {
+      if (isAccountingOrgTool) {
         if (access.isSandboxTest && clientRow.metadata?.sandboxMultiOrgPending) {
           return res.status(200).json({
             success: true,
-            tool: "xero",
+            tool,
             items: SANDBOX_MULTI_ORGS.map((o) => ({ id: o.tenantId, name: o.tenantName })),
           });
         }
-        const rec = await getIntegrationTokens({ clientKey: clientName, masterSheetId, tool: "xero" });
+        const rec = await getIntegrationTokens({ clientKey: clientName, masterSheetId, tool });
         if (!rec || rec.isSharedGrant) {
-          return res.status(200).json({ success: true, tool: "xero", items: [] });
+          return res.status(200).json({ success: true, tool, items: [] });
         }
         const avail = Array.isArray(rec.metadata?.availableTenants) ? rec.metadata.availableTenants : [];
         return res.status(200).json({
           success: true,
-          tool: "xero",
+          tool,
           items: avail.map((t) => ({ id: String(t.tenantId || t.id || ""), name: String(t.tenantName || t.name || t.tenantId || "") })),
         });
       }
@@ -83,12 +89,34 @@ export default async function handler(req, res) {
       return res.status(200).json({ success: true, ...containers });
     }
 
-    const { tenantId = "", tenantName = "", containerId = "", containerName = "" } = req.body || {};
+    const {
+      tenantId = "",
+      tenantName = "",
+      businessId = "",
+      companyName = "",
+      containerId = "",
+      containerName = "",
+      secondaryContainerId = "",
+      secondaryContainerName = "",
+    } = req.body || {};
 
-    if (tool === "xero") {
-      const cleanTenantId = String(tenantId || "").trim();
-      if (!XERO_UUID_RE.test(cleanTenantId)) {
+    if (isAccountingOrgTool) {
+      const cleanTenantId = String(tenantId || businessId || "").trim();
+      const cleanTenantName = String(tenantName || companyName || "").trim();
+      if (tool === "xero" && !XERO_UUID_RE.test(cleanTenantId)) {
         return res.status(400).json({ success: false, error: "Please select a valid Xero organisation." });
+      }
+      if (tool === "sage") {
+        if (!cleanTenantId) {
+          return res.status(400).json({ success: false, error: "Please select a valid Sage business." });
+        }
+        if (!access.isSandboxTest) {
+          try {
+            assertValidSageBusinessId(cleanTenantId);
+          } catch {
+            return res.status(400).json({ success: false, error: "Please select a valid Sage business." });
+          }
+        }
       }
       if (access.isSandboxTest && clientRow.metadata?.sandboxMultiOrgPending) {
         const matched = SANDBOX_MULTI_ORGS.find((o) => o.tenantId.toLowerCase() === cleanTenantId.toLowerCase());
@@ -97,11 +125,13 @@ export default async function handler(req, res) {
         }
         const sb = getSupabaseAdmin();
         if (sb) {
+          const { data: freshCl } = await sb.from("clients").select("metadata").eq("id", clientId).maybeSingle();
+          const baseMeta = freshCl?.metadata && typeof freshCl.metadata === "object" ? freshCl.metadata : (clientRow.metadata || {});
           const { error } = await sb
             .from("clients")
             .update({
               metadata: {
-                ...(clientRow.metadata || {}),
+                ...baseMeta,
                 sandboxMultiOrgPending: false,
                 sandboxSelectedTenantId: matched.tenantId,
                 sandboxSelectedTenantName: matched.tenantName,
@@ -114,44 +144,55 @@ export default async function handler(req, res) {
         return res.status(200).json({ success: true, tenantId: matched.tenantId, tenantName: matched.tenantName });
       }
 
-      const rec = await getIntegrationTokens({ clientKey: clientName, masterSheetId, tool: "xero" });
+      const rec = await getIntegrationTokens({ clientKey: clientName, masterSheetId, tool });
       if (!rec || !rec.tokens || rec.isSharedGrant) {
-        return res.status(403).json({ success: false, error: "No dedicated Xero connection found for this workspace." });
+        return res.status(403).json({
+          success: false,
+          error: `No dedicated ${tool === "sage" ? "Sage" : "Xero"} connection found for this workspace.`,
+        });
       }
       const avail = Array.isArray(rec.metadata?.availableTenants) ? rec.metadata.availableTenants : [];
       const match = avail.find((t) => String(t?.tenantId || t?.id || "").toLowerCase() === cleanTenantId.toLowerCase());
       if (!match) {
-        return res.status(403).json({ success: false, error: "Selected organisation is not authorised on your Xero connection." });
+        return res.status(403).json({
+          success: false,
+          error: `Selected organisation is not authorised on your ${tool === "sage" ? "Sage" : "Xero"} connection.`,
+        });
       }
+      const chosenName = String(cleanTenantName || match.tenantName || match.name || cleanTenantId);
       await saveIntegrationTokens({
         clientKey: clientName,
         clientName,
         masterSheetId,
-        tool: "xero",
+        tool,
         tokens: rec.tokens,
         metadata: {
           ...(rec.metadata || {}),
           isSharedGrant: false,
           status: "connected",
           tenantId: cleanTenantId,
-          tenantName: String(tenantName || match.tenantName || cleanTenantId),
+          tenantName: chosenName,
+          ...(tool === "sage" ? { businessId: cleanTenantId, companyName: chosenName } : {}),
         },
       });
       const sbCtx = await resolveSupabaseSheetContext({ clientName, spreadsheetId: masterSheetId }).catch(() => null);
       if (sbCtx?.clientId) {
-        await persistMasterAccountingOrgIdDirect(sbCtx, { xeroTenantId: cleanTenantId });
+        await persistMasterAccountingOrgIdDirect(
+          sbCtx,
+          tool === "sage" ? { sageBusinessId: cleanTenantId } : { xeroTenantId: cleanTenantId }
+        );
       }
       await invalidateSetupCache_();
-      return res.status(200).json({ success: true, tenantId: cleanTenantId, tenantName: match.tenantName || cleanTenantId });
+      return res.status(200).json({ success: true, tenantId: cleanTenantId, tenantName: chosenName });
     }
 
     const cleanContainerId = String(containerId || "").trim();
     if (!cleanContainerId) {
-      return res.status(400).json({ success: false, error: "Please select a board or view." });
+      return res.status(400).json({ success: false, error: "Please select a board, list, or view." });
     }
-    if (tool.includes("monday") || tool.includes("clickup")) {
-      const normalizedCrmTool = tool.includes("monday") ? "monday" : "clickup";
-      if (access.isSandboxTest) {
+    const normalizedCrmTool = normalizeIntegrationToolKey(tool);
+    if (isCrmPickerTool(normalizedCrmTool)) {
+      if (access.isSandboxTest && (normalizedCrmTool === "monday" || normalizedCrmTool === "clickup")) {
         await saveClientSettings({
           clientName,
           masterSheetId,
@@ -159,7 +200,7 @@ export default async function handler(req, res) {
             crm:
               normalizedCrmTool === "monday"
                 ? { mondayBoardId: cleanContainerId }
-                : { clickUpViewId: cleanContainerId },
+                : { clickUpViewId: cleanContainerId, clickUpListId: cleanContainerId },
           },
         });
       } else {
@@ -170,6 +211,8 @@ export default async function handler(req, res) {
           tool: normalizedCrmTool,
           primaryId: cleanContainerId,
           primaryName: String(containerName || "").trim(),
+          secondaryId: String(secondaryContainerId || "").trim(),
+          secondaryName: String(secondaryContainerName || "").trim(),
           userEmail: sessionUser.email || "SelfServeOwner",
         });
       }
@@ -180,7 +223,9 @@ export default async function handler(req, res) {
   } catch (err) {
     return res.status(500).json({
       success: false,
-      error: sanitizeSpreadsheetTerms(err?.message || "Could not update organisation selection."),
+      error: sessionUser.isAdmin
+        ? sanitizeSpreadsheetTerms(err?.message || "Could not update organisation selection.")
+        : "Could not update organisation selection. Please try again.",
     });
   }
 }

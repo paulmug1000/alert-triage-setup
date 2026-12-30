@@ -128,7 +128,6 @@ export default function App({ Component, pageProps }) {
           box-sizing: border-box;
         }
         html {
-          overflow-y: auto;
           overflow-x: clip;
         }
         @media (hover: hover) and (pointer: fine) {

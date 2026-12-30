@@ -24,10 +24,8 @@ import {
   fetchFreeAgentCostTransactions_,
   fetchFreeAgentInvoicesRows_,
 } from "./freeagentAccountingPullService.js";
-import {
-  fetchSageCostTransactions_,
-  fetchSageInvoicesRows_,
-} from "./sageAccountingPullService.js";
+import { fetchSageCostTransactions_, fetchSageInvoicesRows_ } from "./sageAccountingPullService.js";
+import { fetchAndMapXeroSupplierCreditCostRows_, fetchAndMapQBSupplierCreditCostRows_ } from "./utils/supplierCreditPullHelpers.js";
 
 if (typeof window !== "undefined") {
   throw new Error("SECURITY VIOLATION: services/nativeAccountingPullService.js must never run in browser code.");
@@ -2779,6 +2777,7 @@ async function fetchXeroCostTransactions_({
   };
 
   const fetchAllExpenses = true;
+  const fetchedXeroBillIds = new Set();
 
   // 1. ACCPAY Bills (include open/part-paid historical bills via Status=="AUTHORISED" to match DirComp lookback parity)
   let page = 1;
@@ -2800,6 +2799,7 @@ async function fetchXeroCostTransactions_({
     const invoices = invResp.json?.Invoices || [];
     if (invoices.length > 0) {
       for (const inv of invoices) {
+        if (inv?.InvoiceID) fetchedXeroBillIds.add(String(inv.InvoiceID).trim());
         for (const line of inv.LineItems || []) {
           const shouldInclude = fetchAllExpenses
             ? accountNameMap.has(line.AccountCode)
@@ -2926,6 +2926,8 @@ async function fetchXeroCostTransactions_({
       keepFetching = false;
     }
   }
+
+  allRows.push(...(await fetchAndMapXeroSupplierCreditCostRows_({ fetchedBillIdSet: fetchedXeroBillIds, accountNameMap, targetCodes, fetchAllExpenses, xeroCutoffDtExpr, headers, timeZone, legacyParentIds, rowMetaWeakMap, fetchXeroWithRetry: fetchXeroWithRetry_, parseXeroAmounts, resolveCostLineId: resolveCostLineId_, formatDateYmdTz: formatDateYmdTz_, parseDateSafe: parseDateSafe_, fetchImpl, sleepImpl: sleeper })));
 
   // 2. SPEND BankTransactions
   page = 1;
@@ -3238,6 +3240,7 @@ async function fetchQBCostTransactions_({
 
   const paymentDatesMap = new Map();
   const fetchAllExpenses = true;
+  const fetchedXeroBillIds = new Set();
 
   const getPaymentIdsFromBills = (bills) => {
     const ids = [];
@@ -3622,6 +3625,7 @@ async function fetchQBCostTransactions_({
 
   const deposits = await queryPaginatedQbEntity("Deposit");
   processQBLines(deposits, "Deposit");
+  allRows.push(...(await fetchAndMapQBSupplierCreditCostRows_({ bills, billsById, queryPaginatedQbEntity, accountMap, itemExpenseAccountMap, taxCodeRateMap, targetCodes, fetchAllExpenses, cutoffYmd, legacyParentIds, rowMetaWeakMap, formatQBStableLineId: formatQBStableLineId_, resolveCostLineId: resolveCostLineId_ })));
 
   return makeIdsUnique_(allRows, rowMetaWeakMap, metaByExternalId);
 }
@@ -3913,7 +3917,7 @@ export async function pullNativeAccountingDirectCosts(ctx, options = {}) {
     if (statusLower && statusLower !== "paid" && statusLower !== "voided" && statusLower !== "deleted") {
       return true;
     }
-    if (Number(row[12]) > 0.005) return true;
+    if (Math.abs(Number(row[12])) > 0.005) return true;
     if (row[9]) {
       const paidDt = new Date(row[9]);
       if (!Number.isNaN(paidDt.getTime()) && paidDt >= cutoffDate) return true;

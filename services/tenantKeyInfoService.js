@@ -2397,6 +2397,7 @@ export function patchMasterGridsFromTenantKeyInfo(
         "Client mismatch?",
         "Job name mismatch?",
         "Revenue mismatch?",
+        "Direct costs mismatch?",
         "Start date mismatch?",
         "End date mismatch?",
         "% likel. mismatch",
@@ -2406,25 +2407,30 @@ export function patchMasterGridsFromTenantKeyInfo(
         "Client mismatch?",
         "Job name mismatch?",
         "Revenue mismatch?",
+        "Direct costs mismatch?",
         "Start date mismatch?",
         "End date mismatch?",
       ];
       const defaultCrmPipeLabels = [
+        "Missing job?",
         "Client mismatch?",
         "Job name mismatch?",
         "Revenue mismatch?",
+        "Direct costs mismatch?",
         "Start date mismatch?",
         "End date mismatch?",
         "% likel. mismatch",
       ];
       const defaultCrmConfLabels = [
+        "Missing job?",
         "Client mismatch?",
         "Job name mismatch?",
         "Revenue mismatch?",
+        "Direct costs mismatch?",
         "Start date mismatch?",
         "End date mismatch?",
       ];
-      const patchRuleList = (startR1, nameCol, gasCol, pmaCol, list, defaultLabels) => {
+      const patchRuleList = (startR1, nameCol, gasCol, pmaCol, list, defaultLabels, defaultMissingGas = "Include") => {
         if (Array.isArray(list) && list.length > 0) {
           list.slice(0, 8).forEach((rule, idx) => {
             if (rule?.label) setGridCell1_(dcaGrid, startR1 + idx, nameCol, rule.label);
@@ -2434,15 +2440,16 @@ export function patchMasterGridsFromTenantKeyInfo(
         } else if (Array.isArray(defaultLabels)) {
           defaultLabels.forEach((lbl, idx) => {
             ensureDcaLabel_(startR1 + idx, nameCol, lbl);
-            ensureDcaLabel_(startR1 + idx, gasCol, "Include");
+            const fallbackGas = /missing\s*job/i.test(lbl) ? defaultMissingGas : "Include";
+            ensureDcaLabel_(startR1 + idx, gasCol, fallbackGas);
             ensureDcaLabel_(startR1 + idx, pmaCol, "Include");
           });
         }
       };
-      patchRuleList(59, "A", "B", "C", rules.dashPipe, defaultDashPipeLabels);
-      patchRuleList(59, "D", "E", "F", rules.dashConf, defaultDashConfLabels);
-      patchRuleList(72, "A", "B", "C", rules.crmPipe, defaultCrmPipeLabels);
-      patchRuleList(72, "D", "E", "F", rules.crmConf, defaultCrmConfLabels);
+      patchRuleList(59, "A", "B", "C", rules.dashPipe, defaultDashPipeLabels, "Include");
+      patchRuleList(59, "D", "E", "F", rules.dashConf, defaultDashConfLabels, "Include");
+      patchRuleList(72, "A", "B", "C", rules.crmPipe, defaultCrmPipeLabels, "Exclude");
+      patchRuleList(72, "D", "E", "F", rules.crmConf, defaultCrmConfLabels, "Exclude");
     }
   }
 

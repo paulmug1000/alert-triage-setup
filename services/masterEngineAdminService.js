@@ -3599,7 +3599,7 @@ export async function seedNewClientTemplatesToSupabase(
         crm: {
           monthsToCompare: "6",
           monthsForOthers: "6",
-          pipelineAddJobsToConf: isSelfServe ? "No" : "Yes",
+          pipelineAddJobsToConf: "Yes",
         },
       },
       key_info_extra: {

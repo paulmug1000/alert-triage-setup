@@ -108,7 +108,7 @@ export default async function handler(req, res) {
     const stateToken = createSignedOAuthState(statePayload);
 
     const isProd = process.env.NODE_ENV === "production";
-    const cookieOptions = `Path=/api/integrations/google-sheet; HttpOnly; SameSite=Lax; Max-Age=900${isProd ? "; Secure" : ""}`;
+    const cookieOptions = `Path=/api/integrations; HttpOnly; SameSite=Lax; Max-Age=900${isProd ? "; Secure" : ""}`;
 
     appendResponseCookies(res, `pulse_gsheet_nonce=${nonce}; ${cookieOptions}`);
 

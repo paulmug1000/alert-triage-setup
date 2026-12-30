@@ -111,7 +111,8 @@ export default function ClosedMonthDateChangeAlertCard({
                 style={{
                   display: "flex",
                   justifyContent: "space-between",
-                  gap: "12px",
+                  flexWrap: "wrap",
+                  gap: "4px 12px",
                   color: "#475569",
                   fontVariantNumeric: "tabular-nums",
                 }}

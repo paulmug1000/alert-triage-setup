@@ -4,6 +4,8 @@ import { installSheetIdBoundary } from "../../../services/sheetTokenService.js";
 import { resolveClientRecordByName, isReadOnlySession, isUuidString, canViewSalariesAndDividends, matchesClientName } from "../../../services/userPermissions.js";
 import { canUserManageSelfServeOnboarding } from "../../../services/workspaceMembershipService.js";
 import { loadTenantKeyInfo, invalidateTenantKeyInfoCache } from "../../../services/tenantKeyInfoService.js";
+import { loadTenantConnectorConfig } from "../../../services/stage6SchemaStatus.js";
+import { buildSelfServeCrmAutomationConfig } from "../../../services/selfServeOnboardingService.js";
 import { saveClientSettings } from "../../../services/clientSettingsService.js";
 import { recalculateClientPureRelational } from "../../../services/calcEngine/pureRelationalCalcEngine.js";
 import { invalidatePmaClientCache } from "../../../services/cacheService.js";
@@ -220,10 +222,24 @@ export default async function handler(req, res) {
       nextChecklist.retainersAndBudget = true;
     } else if (section === "crm_refinement") {
       const safeDrives = payload.crmDrives === "PipeAndConf" ? "PipeAndConf" : "Pipeline";
+      const [tkiBeforeRefine, connCfg] = await Promise.all([
+        loadTenantKeyInfo(clientId, { supabase: sb, bypassCache: true }).catch(() => null),
+        loadTenantConnectorConfig({ clientId, clientName: resolvedName }, { supabase: sb }).catch(() => null),
+      ]);
+      const nextCrmAuto = buildSelfServeCrmAutomationConfig({
+        prevCrm: tkiBeforeRefine?.automation_config?.crm || {},
+        crmDrives: safeDrives,
+        crmFieldMappings: tkiBeforeRefine?.crm_field_mappings || null,
+        availableCrmHeaders: connCfg?.crm_raw_headers || null,
+        pipelineAddJobsToConf: "Yes",
+      });
       await saveClientSettings({
         clientName: resolvedName,
         masterSheetId,
-        settings: { crm: { crmDrives: safeDrives } },
+        settings: {
+          crm: { crmDrives: safeDrives },
+          automation: { crm: nextCrmAuto },
+        },
       });
       const { data: freshForCrm } = await sb.from("clients").select("metadata").eq("id", clientId).maybeSingle();
       const freshCrmMeta = freshForCrm?.metadata && typeof freshForCrm.metadata === "object" ? freshForCrm.metadata : prevMeta;
@@ -235,7 +251,11 @@ export default async function handler(req, res) {
         Boolean(freshCrmMeta.crmSetupCompletedAt)
       ) {
         const nowIso = new Date().toISOString();
-        const existingTki = await loadTenantKeyInfo(clientId, { supabase: sb, includeConnectorState: false }).catch(() => null);
+        const existingTki = await loadTenantKeyInfo(clientId, {
+          supabase: sb,
+          bypassCache: true,
+          includeConnectorState: false,
+        }).catch(() => null);
         const prevAuto = existingTki?.automation_config && typeof existingTki.automation_config === "object" ? existingTki.automation_config : {};
         const prevFreqs = prevAuto.frequencies && typeof prevAuto.frequencies === "object" ? prevAuto.frequencies : {};
         const { error: tkiCrmErr } = await sb

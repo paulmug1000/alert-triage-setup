@@ -444,7 +444,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                     const anySelected = groupKeys.some(k => bulkSelected.has(k));
                     return (
                       <div key={type} style={{ marginBottom: "20px" }}>
-                        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: "10px" }}>
+                        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: "8px", marginBottom: "10px" }}>
                           <h3 style={{ fontSize: "var(--pma-text-md, 14px)", fontWeight: "bold", color: "#1976d2", margin: 0, display: "flex", alignItems: "center" }}>
                             <span>{getGroupSectionHeader(type, groupAlerts)}</span>
                             {isAdmin && clientHasManager && ADMIN_ONLY_ALERT_TYPES.has(type) && <AdminBadge show={clientHasManager} />}
@@ -467,9 +467,9 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                           {(() => {
                             if (isInvoiceType) {
                               const renderGroup = (alerts, label, globalOffset) => alerts.length === 0 ? null : (
-                                <div key={label} style={{ marginBottom: "16px", width: "100%" }}>
+                                <div key={label} style={{ marginBottom: "16px", width: "100%", minWidth: 0, maxWidth: "100%" }}>
                                   <div style={{ fontSize: "var(--pma-text-xs, 11px)", fontWeight: "700", color: "#888", textTransform: "uppercase", letterSpacing: "0.05em", padding: "6px 0 6px" }}>{label}</div>
-                                  <div style={{ display: "flex", flexDirection: "column", gap: 0, marginBottom: "-10px", width: "100%" }}>
+                                  <div style={{ display: "flex", flexDirection: "column", gap: 0, marginBottom: "-10px", width: "100%", minWidth: 0, maxWidth: "100%" }}>
                                     {alerts.map((alert, localIdx) => {
                                       const selKey = getDiscrepancyAlertIdentityKey(alert, globalOffset + localIdx);
                                       const isChecked = bulkSelected.has(selKey);
@@ -489,7 +489,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                                 style={{ display: "flex", alignItems: "flex-start", gap: "12px", padding: "14px 16px", border: `1px solid ${isChecked ? "#7c3aed" : "#cbd5e1"}`, borderRadius: "8px", cursor: "pointer", backgroundColor: isChecked ? "#ede9fe" : "#fff", fontSize: "var(--pma-text-base, 13px)", width: "100%", boxSizing: "border-box", ...cardExitStyle }}
                                               >
                                                 <input type="checkbox" checked={isChecked} onChange={() => { }} style={{ marginTop: "3px", accentColor: "#7c3aed", flexShrink: 0 }} />
-                                                <div style={{ flex: 1, width: "100%" }}>{renderAlertContent(alert)}</div>
+                                                <div style={{ flex: 1, minWidth: 0 }}>{renderAlertContent(alert)}</div>
                                                 {badge}
                                               </div>
                                             ) : (
@@ -549,7 +549,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                         style={{ display: "flex", alignItems: "flex-start", gap: "12px", padding: "14px 16px", border: `1px solid ${isChecked ? "#7c3aed" : "#cbd5e1"}`, borderRadius: "8px", cursor: "pointer", backgroundColor: isChecked ? "#ede9fe" : "#fff", fontSize: "var(--pma-text-base, 13px)", width: "100%", boxSizing: "border-box", ...cardExitStyle }}
                                       >
                                         <input type="checkbox" checked={isChecked} onChange={() => { }} style={{ marginTop: "3px", accentColor: "#7c3aed", flexShrink: 0 }} />
-                                        <div style={{ flex: 1, width: "100%" }}>{renderAlertContent(alert)}</div>
+                                        <div style={{ flex: 1, minWidth: 0 }}>{renderAlertContent(alert)}</div>
                                         {badge}
                                       </div>
                                     ) : (
@@ -718,8 +718,10 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                       justifyContent: "space-between",
                                       flexWrap: "wrap",
                                       gap: "8px",
+                                      minWidth: 0,
+                                      overflowWrap: "anywhere",
                                     }}>
-                                      <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap", minWidth: 0 }}>
+                                      <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap", minWidth: 0, overflowWrap: "anywhere" }}>
                                         {infoBulkMode && (
                                           <input type="checkbox" checked={isBulkSelected} onChange={() => {
                                             setInfoBulkSelected(prev => {
@@ -1008,7 +1010,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                     const allGroupSelected = groupKeys.length > 0 && groupKeys.every(k => proactiveBulkSelected.has(k));
                     return (
                       <div key={type} style={{ marginBottom: "20px" }}>
-                        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px", margin: "0 0 10px 0" }}>
+                        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: "8px", margin: "0 0 10px 0" }}>
                           <h3 style={{ fontSize: "var(--pma-text-md, 14px)", fontWeight: "bold", color: "#1976d2", margin: 0, display: "flex", alignItems: "center" }}>
                             <span>{PROACTIVE_TYPE_LABELS[type] || type || "Proactive alert"}</span>
                             {isAdmin && clientHasManager && ADMIN_ONLY_ALERT_TYPES.has(type) && <AdminBadge show={clientHasManager} />}
@@ -1060,7 +1062,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                         Select for bulk action
                                       </label>
                                     )}
-                                    <div className="pma-alert-card-title" style={{ fontWeight: "600", fontSize: "var(--pma-text-md, 14px)", color: "#0f172a", marginBottom: "2px", display: "flex", alignItems: "center" }}>
+                                    <div className="pma-alert-card-title" style={{ fontWeight: "600", fontSize: "var(--pma-text-md, 14px)", color: "#0f172a", marginBottom: "2px", display: "flex", alignItems: "center", flexWrap: "wrap", gap: "6px", minWidth: 0, overflowWrap: "anywhere", wordBreak: "break-word" }}>
                                       <span>{getProactiveCardTitle(alert, isAdmin)}</span>
                                       {isAdmin && clientHasManager && ADMIN_ONLY_ALERT_TYPES.has(alert.alertType) && <AdminBadge show={clientHasManager} />}
                                     </div>
@@ -1543,13 +1545,13 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                               </span>
                                             </div>
                                           )}
-                                          <div style={{ whiteSpace: "pre-line" }}>
+                                          <div style={{ whiteSpace: "pre-line", wordBreak: "break-word", overflowWrap: "anywhere" }}>
                                             {parsed.basicLines.map(l => (l.match(/^\s*/)?.[0] || "") + sanitizeSpreadsheetTerms(l.trim())).join("\n")}
                                           </div>
 
                                           {parsed.hasMoreDetails && (
                                             <div style={{ marginTop: "6px" }}>
-                                              <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+                                              <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: "8px" }}>
                                                 <button
                                                   type="button"
                                                   className="triage-btn"
@@ -1725,7 +1727,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                       return (
                                         <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#555", display: "flex", flexDirection: "column", gap: "4px", marginTop: "2px", marginBottom: "4px" }}>
                                           {plSectionType && (
-                                            <div style={{ display: "flex", alignItems: "center", gap: "6px", marginTop: "2px", marginBottom: "2px" }}>
+                                            <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: "6px", marginTop: "2px", marginBottom: "2px" }}>
                                               <strong style={{ color: "#374151" }}>P&L section:</strong>
                                               <span style={{
                                                 display: "inline-block",
@@ -1763,7 +1765,10 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                                 border: "1px solid #c4b5fd",
                                                 backgroundColor: "#fff",
                                                 color: "#1f2937",
-                                                minWidth: "260px",
+                                                minWidth: 0,
+                                                width: "min(280px, 100%)",
+                                                maxWidth: "100%",
+                                                boxSizing: "border-box",
                                                 cursor: "pointer"
                                               }}
                                             >
@@ -2067,14 +2072,14 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                                 </div>
                                                 <div style={{ display: "flex", flexDirection: "column", gap: "2px", fontSize: "var(--pma-text-xs, 11px)" }}>
                                                   {(split.retainerLines || []).map((ln, idx) => (
-                                                    <div key={`ret-${idx}`} style={{ display: "flex", justifyContent: "space-between", gap: "12px", color: "#1e40af" }}>
-                                                      <span>{ln.description || "Retainer fee"} <em>(retainer)</em></span>
+                                                    <div key={`ret-${idx}`} style={{ display: "flex", justifyContent: "space-between", flexWrap: "wrap", gap: "4px 12px", color: "#1e40af" }}>
+                                                      <span style={{ minWidth: 0, overflowWrap: "anywhere" }}>{ln.description || "Retainer fee"} <em>(retainer)</em></span>
                                                       <strong>£{Number(ln.amount || 0).toFixed(2)}</strong>
                                                     </div>
                                                   ))}
                                                   {(split.extraLines || []).map((ln, idx) => (
-                                                    <div key={`ext-${idx}`} style={{ display: "flex", justifyContent: "space-between", gap: "12px", color: "#b45309" }}>
-                                                      <span>{ln.description || "Extra item"} <em>(extra ad-hoc)</em></span>
+                                                    <div key={`ext-${idx}`} style={{ display: "flex", justifyContent: "space-between", flexWrap: "wrap", gap: "4px 12px", color: "#b45309" }}>
+                                                      <span style={{ minWidth: 0, overflowWrap: "anywhere" }}>{ln.description || "Extra item"} <em>(extra ad-hoc)</em></span>
                                                       <strong>£{Number(ln.amount || 0).toFixed(2)}</strong>
                                                     </div>
                                                   ))}
@@ -2320,14 +2325,14 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                               </div>
                                               <div style={{ display: "flex", flexDirection: "column", gap: "2px", fontSize: "var(--pma-text-xs, 11px)" }}>
                                                 {(split.retainerLines || []).map((ln, idx) => (
-                                                  <div key={`b-ret-${idx}`} style={{ display: "flex", justifyContent: "space-between", gap: "12px", color: "#1e40af" }}>
-                                                    <span>{ln.description || "Retainer fee"} <em>(retainer)</em></span>
+                                                  <div key={`b-ret-${idx}`} style={{ display: "flex", justifyContent: "space-between", flexWrap: "wrap", gap: "4px 12px", color: "#1e40af" }}>
+                                                    <span style={{ minWidth: 0, overflowWrap: "anywhere" }}>{ln.description || "Retainer fee"} <em>(retainer)</em></span>
                                                     <strong>£{Number(ln.amount || 0).toFixed(2)}</strong>
                                                   </div>
                                                 ))}
                                                 {(split.extraLines || []).map((ln, idx) => (
-                                                  <div key={`b-ext-${idx}`} style={{ display: "flex", justifyContent: "space-between", gap: "12px", color: "#b45309" }}>
-                                                    <span>{ln.description || "Extra item"} <em>(extra ad-hoc)</em></span>
+                                                  <div key={`b-ext-${idx}`} style={{ display: "flex", justifyContent: "space-between", flexWrap: "wrap", gap: "4px 12px", color: "#b45309" }}>
+                                                    <span style={{ minWidth: 0, overflowWrap: "anywhere" }}>{ln.description || "Extra item"} <em>(extra ad-hoc)</em></span>
                                                     <strong>£{Number(ln.amount || 0).toFixed(2)}</strong>
                                                   </div>
                                                 ))}
@@ -2389,7 +2394,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                           {(md.transition1 || md.transition2) && (
                                             <div style={{ marginTop: "4px" }}>
                                               <strong>Conflicting transitions:</strong>
-                                              <div style={{ fontFamily: "monospace", fontSize: "var(--pma-text-xs, 11px)", color: "#0369a1", backgroundColor: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: "4px", padding: "6px 8px", marginTop: "2px" }}>
+                                              <div style={{ fontFamily: "monospace", fontSize: "var(--pma-text-xs, 11px)", color: "#0369a1", backgroundColor: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: "4px", padding: "6px 8px", marginTop: "2px", whiteSpace: "pre-wrap", wordBreak: "break-word", overflowWrap: "anywhere" }}>
                                                 {md.transition1 && <div>1. {md.transition1}</div>}
                                                 {md.transition2 && <div>2. {md.transition2}</div>}
                                               </div>
@@ -2670,7 +2675,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                             >
                                               {isBusy ? "Saving..." : `Zero out for ${monthLabel || "month"}`}
                                             </button>
-                                            <div style={{ display: "flex", alignItems: "center", gap: "4px" }}>
+                                            <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: "4px" }}>
                                               <DateInput
                                                 outputFormat="iso"
                                                 value={chosenStart}

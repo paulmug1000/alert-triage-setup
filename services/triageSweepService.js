@@ -1045,7 +1045,9 @@ export async function readInvCompAlerts(sheets, spreadsheetId, cachedData = null
           ];
 
           const invMetaIndexRel = Array.isArray(cachedInvFromApp)
-            ? buildInvFromAppMetaMap(cachedInvFromApp, invFormatRuleRel)
+            ? buildInvFromAppMetaMap(cachedInvFromApp, invFormatRuleRel, {
+                accountingTool: tki?.accounting_tool || "",
+              })
             : null;
           const dbInvById = new Map();
           const exactDbInvMap = new Map();
@@ -1157,7 +1159,10 @@ export async function readInvCompAlerts(sheets, spreadsheetId, cachedData = null
                 exactDbInvMap.get(invNo.toLowerCase()) ||
                 matchInvoiceRowByNumberAndRule(dbInvRes.data, invFormatRuleRel, invNo);
               if (matchedDb) {
-                const detail = normalizeAccountingInvoiceDbRow(matchedDb);
+                const detail = normalizeAccountingInvoiceDbRow(matchedDb, {
+                  accountingTool: tki?.accounting_tool || "",
+                  baseCurrency: tki?.primary_currency || "GBP",
+                });
                 invMeta = {
                   rechargedAmountGbp: detail?.rechargedAmountGbp || 0,
                   lineItems: (detail?.lineItems || []).map((li) => ({

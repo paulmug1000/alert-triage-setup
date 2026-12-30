@@ -66,6 +66,31 @@ const GLOBAL_STYLES = `
     box-sizing: border-box;
     font-family: var(--font-pulse-sans);
   }
+  .alert-selection-card {
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+    box-sizing: border-box;
+  }
+  .pma-alert-exit-wrapper {
+    grid-template-columns: minmax(0, 1fr);
+    min-width: 0;
+    max-width: 100%;
+  }
+  .pma-alert-card,
+  .non-admin-alert-card {
+    min-width: 0;
+    max-width: 100%;
+    box-sizing: border-box;
+    overflow-wrap: anywhere;
+  }
+  .pma-alert-card-title,
+  .pma-alert-card-body,
+  .pma-alert-card-line {
+    min-width: 0;
+    max-width: 100%;
+    overflow-wrap: anywhere;
+  }
   @media (max-width: 768px) {
     .pma-page-container,
     .pma-salaries-page-container,
@@ -145,6 +170,10 @@ const GLOBAL_STYLES = `
     }
     .pma-alerts-top-tabs-help {
       padding: 0 0 0 2px !important;
+    }
+    .pma-proactive-fin-table th,
+    .pma-proactive-fin-table td {
+      padding: 5px 7px !important;
     }
   }
   @media (max-width: 768px) and (orientation: portrait) {

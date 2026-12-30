@@ -1165,7 +1165,7 @@ export default function TriageAnalysisView({
           const fullName = getFlagName(key, alert);
           return (
             <div className="pma-alert-detail-banner" style={{ ...styles.alertMetadata, fontSize: "var(--pma-text-lg, 15px)", fontWeight: "600", padding: "14px", marginBottom: "16px", color: "#1d4ed8", backgroundColor: "#eff6ff", borderLeft: "4px solid #3b82f6" }}>
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "6px" }}>
                 <span>{fullName}</span>
                 {(alert.firstSeen || alert.lastSeen) && (
                   <span style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#3b82f6", fontWeight: "500", opacity: 0.8 }}>
@@ -2164,7 +2164,7 @@ export default function TriageAnalysisView({
                       <div style={{ fontSize: "var(--pma-text-lg, 16px)", fontWeight: "700", color: "#5b21b6", marginBottom: "10px" }}>
                         Possible actions
                       </div>
-                      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(240px, 1fr))", gap: "12px" }}>
+                      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(240px, 100%), 1fr))", gap: "12px" }}>
                         {/* Option 1: Create Job in Pulse */}
                         <div style={{ background: "#ffffff", border: "1.5px solid #7c3aed", borderRadius: "8px", padding: "14px", display: "flex", flexDirection: "column", justifyContent: "space-between" }}>
                           <div>
@@ -3029,7 +3029,7 @@ export default function TriageAnalysisView({
                               <div style={{ fontSize: "var(--pma-text-lg, 16px)", fontWeight: "700", color: "#334155", marginBottom: "10px" }}>
                                 Other actions
                               </div>
-                              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(240px, 1fr))", gap: "12px" }}>
+                              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(240px, 100%), 1fr))", gap: "12px" }}>
                                 {(() => {
                                   const expDirectCostsMode = alert?.directCostsMode || clientInfo?.directCostsMode || selectedClient?.directCostsMode || "Contractors";
                                   const isPassThroughAlert = alert?.flagType === "passThroughDashboardDiscr" || alert?.expenseCategoryType === "passthrough";
@@ -4049,7 +4049,7 @@ export default function TriageAnalysisView({
                       </div>
                     )}
                     <div style={{ height: "1px", background: "#e2e8f0", margin: "4px 0" }} />
-                    <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "8px" }}>
+                    <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr) minmax(0, 1fr)", gap: "8px" }}>
                       <div>
                         <span style={{ color: "#64748b", fontSize: "var(--pma-text-sm, 12px)" }}>Invoice #:</span>
                         <div style={{ fontWeight: "600", color: "#0f172a" }}>#{placementPrompt.invoiceNo || "N/A"}</div>
@@ -4092,7 +4092,7 @@ export default function TriageAnalysisView({
                       </div>
                     )}
                     <div style={{ height: "1px", background: "#e2e8f0", margin: "4px 0" }} />
-                    <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "8px" }}>
+                    <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr) minmax(0, 1fr)", gap: "8px" }}>
                       <div style={{ gridColumn: "span 2" }}>
                         <span style={{ color: "#64748b", fontSize: "var(--pma-text-sm, 12px)" }}>Description:</span>
                         <div style={{ fontWeight: "600", color: "#0f172a" }}>{placementPrompt.description || "N/A"}</div>
@@ -4237,7 +4237,7 @@ export default function TriageAnalysisView({
                       </span>
                     </div>
                     <div style={{ height: "1px", background: "#e2e8f0", margin: "4px 0" }} />
-                    <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "8px" }}>
+                    <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr) minmax(0, 1fr)", gap: "8px" }}>
                       <div style={{ gridColumn: "span 2" }}>
                         <span style={{ color: "#64748b", fontSize: "var(--pma-text-sm, 12px)" }}>Description:</span>
                         <div style={{ fontWeight: "600", color: "#0f172a" }}>{placementPrompt.description || "N/A"}</div>

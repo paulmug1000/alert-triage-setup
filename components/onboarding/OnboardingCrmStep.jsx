@@ -686,7 +686,7 @@ export default function OnboardingCrmStep({
               <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: "12px" }}>
                 <div style={{ padding: "12px", borderRadius: "8px", background: "#f8fafc", border: "1px solid #e2e8f0" }}>
                   <div style={{ fontSize: "12.5px", fontWeight: 700, color: "#0f172a", marginBottom: "8px" }}>
-                    Won stages (excluded from open pipeline)
+                    Won stages (promote pipeline deals to confirmed)
                   </div>
                   <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
                     {uniqueStatuses.map((st) => (

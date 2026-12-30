@@ -205,7 +205,7 @@ export default function IgnoredAlertsView({
                       }}
                     >
                       {badge}
-                <div style={{ flex: 1 }}>
+                <div style={{ flex: 1, minWidth: 0, overflowWrap: "anywhere" }}>
                   <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap", marginBottom: "4px" }}>
                     <span style={{ fontSize: "var(--pma-text-xs, 11px)", fontWeight: "600", padding: "2px 8px", borderRadius: "999px", background: "#eff6ff", color: "#1d4ed8", border: "1px solid #bfdbfe" }}>
                       {getReadableType(a)}

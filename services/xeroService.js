@@ -382,11 +382,13 @@ export function parseXeroDate(val, dateString) {
  * @param {string} params.tenantId
  * @param {string} params.accountId Xero Bank Account ID (GUID)
  * @param {string} [params.accountCurrency]
+ * @param {string} [params.baseCurrency]
+ * @param {Map<string, string>|Record<string, string>|null} [params.accountCurrencyById]
  * @param {string} params.startDate YYYY-MM-DD
  * @param {string} params.endDate YYYY-MM-DD
  * @returns {Promise<Array<Object>>} Normalized bank transaction objects
  */
-export async function fetchXeroAccountTransactions({ accessToken, tenantId, accountId, accountCurrency = "GBP", startDate, endDate }) {
+export async function fetchXeroAccountTransactions({ accessToken, tenantId, accountId, accountCurrency = "GBP", baseCurrency = "GBP", accountCurrencyById = null, startDate, endDate }) {
   if (!accessToken || !tenantId || !accountId) {
     throw new Error("Missing accessToken, tenantId, or accountId for fetchXeroAccountTransactions");
   }
@@ -412,6 +414,7 @@ export async function fetchXeroAccountTransactions({ accessToken, tenantId, acco
   const XERO_PAGE_SIZE = 100;
   const MAX_XERO_PAGES = 20;
   const seenSourceIds = new Set();
+  const transferBaseRateByBtId = new Map();
 
   // 1. Fetch direct Spend/Receive Bank Transactions (paginated so Xero returns full LineItems)
   try {
@@ -426,8 +429,11 @@ export async function fetchXeroAccountTransactions({ accessToken, tenantId, acco
       const batch = btData?.BankTransactions || [];
       batch.forEach(tx => {
         if (tx.Status === "DELETED") return;
-        // Skip transfer transactions: they are retrieved with full from/to account context by BankTransfers below
-        if (String(tx.Type || "").toUpperCase().includes("TRANSFER")) return;
+        if (String(tx.Type || "").toUpperCase().includes("TRANSFER")) {
+          const xfBtRate = parseFloat(tx.CurrencyRate);
+          if (tx.BankTransactionID && Number.isFinite(xfBtRate) && xfBtRate > 0) transferBaseRateByBtId.set(String(tx.BankTransactionID), xfBtRate);
+          return;
+        }
         if (tx.BankTransactionID) {
           if (seenSourceIds.has(tx.BankTransactionID)) return;
           seenSourceIds.add(tx.BankTransactionID);
@@ -517,30 +523,7 @@ export async function fetchXeroAccountTransactions({ accessToken, tenantId, acco
           particulars = `Credit note ${invoiceNum} payment`;
         }
 
-        // Convert multi-currency payments to correct equivalent GBP amount:
-        // 1. In Xero, p.BankAmount is the actual monetary impact in the bank account's currency (read-only).
-        //    p.Amount is in the currency of the invoice being paid.
-        // 2. If the bank account is GBP (base currency), p.BankAmount is the exact GBP cash received/paid.
-        // 3. If the bank account itself is foreign, convert using p.CurrencyRate (Foreign / Rate = Base).
-        const isBaseAccount = !accountCurrency || String(accountCurrency).toUpperCase() === "GBP";
-        const rawBankAmt = p.BankAmount != null && p.BankAmount !== "" ? parseFloat(p.BankAmount) : null;
-        const rawInvAmt = parseFloat(p.Amount) || 0;
-        const fxRate = parseFloat(p.CurrencyRate);
-        let total = 0;
-
-        if (rawBankAmt != null && !isNaN(rawBankAmt)) {
-          if (isBaseAccount) {
-            total = Math.abs(rawBankAmt);
-          } else if (fxRate && !isNaN(fxRate) && fxRate > 0 && fxRate !== 1) {
-            total = Math.round((Math.abs(rawBankAmt) / fxRate) * 100) / 100;
-          } else {
-            total = Math.abs(rawBankAmt);
-          }
-        } else if (fxRate && !isNaN(fxRate) && fxRate > 0 && fxRate !== 1) {
-          total = Math.round((Math.abs(rawInvAmt) / fxRate) * 100) / 100;
-        } else {
-          total = Math.abs(rawInvAmt);
-        }
+        const total = computeXeroPaymentBaseAmount_(p, accountCurrency, baseCurrency);
 
         let sourceType = "xero_supplier_payment";
         if (isCustomerInvoicePayment) sourceType = "xero_customer_payment";
@@ -618,12 +601,14 @@ export async function fetchXeroAccountTransactions({ accessToken, tenantId, acco
         }
 
         const rawDate = parseXeroDate(xf.Date, xf.DateString);
-        let total = Math.abs(parseFloat(xf.Amount) || 0);
-        const fxRate = parseFloat(xf.CurrencyRate);
-        if (isTo && fxRate && !isNaN(fxRate) && fxRate > 0 && fxRate !== 1) {
-          // In Xero BankTransfers, Amount is in FromBankAccount currency, and CurrencyRate is From -> To conversion rate
-          total = Math.round((total * fxRate) * 100) / 100;
-        }
+        const lookupCurr = (id) => (accountCurrencyById instanceof Map ? accountCurrencyById.get(id) : accountCurrencyById?.[id]) || "";
+        const total = computeXeroBankTransferBaseAmount_(xf, {
+          baseCurrency,
+          fromCurrency: lookupCurr(fromId) || (isFrom ? accountCurrency : ""),
+          toCurrency: lookupCurr(toId) || (isTo ? accountCurrency : ""),
+          transferBaseRateByBtId,
+          isToFallback: isTo,
+        });
         const otherAccountName = isFrom ? (xf.ToBankAccount?.Name || "Other Account") : (xf.FromBankAccount?.Name || "Other Account");
 
         results.push({
@@ -797,23 +782,64 @@ function isInternalPotTransfer_(fromNameRaw, toNameRaw) {
   );
 }
 
-function computeXeroPaymentBaseAmount_(p, accountCurrency = "GBP") {
-  const isBaseAccount = !accountCurrency || String(accountCurrency).toUpperCase() === "GBP";
-  const rawBankAmt = p.BankAmount != null && p.BankAmount !== "" ? parseFloat(p.BankAmount) : null;
-  const rawInvAmt = parseFloat(p.Amount) || 0;
-  const fxRate = parseFloat(p.CurrencyRate);
+export function computeXeroPaymentBaseAmount_(p, accountCurrency = "GBP", baseCurrency = "GBP") {
+  const normBase = String(baseCurrency || "GBP").trim().toUpperCase() || "GBP";
+  const normAcct = String(accountCurrency || normBase).trim().toUpperCase() || normBase;
+  const isBaseAccount = normAcct === normBase;
+  const rawBankAmt = p?.BankAmount != null && p?.BankAmount !== "" ? parseFloat(p.BankAmount) : null;
+  const rawInvAmt = parseFloat(p?.Amount) || 0;
+  const fxRate = parseFloat(p?.CurrencyRate);
+  const docObj = p?.CreditNote || p?.Invoice || p?.Prepayment || p?.Overpayment || null;
+  const docCurr = String(docObj?.CurrencyCode || "").trim().toUpperCase();
 
-  if (rawBankAmt != null && !isNaN(rawBankAmt)) {
-    if (isBaseAccount) return Math.abs(rawBankAmt);
-    if (fxRate && !isNaN(fxRate) && fxRate > 0 && fxRate !== 1) {
+  if (isBaseAccount && rawBankAmt != null && !Number.isNaN(rawBankAmt)) {
+    return Math.round(Math.abs(rawBankAmt) * 100) / 100;
+  }
+  if (Math.abs(rawInvAmt) > 0) {
+    if (docCurr && docCurr === normBase) return Math.round(Math.abs(rawInvAmt) * 100) / 100;
+    if (fxRate && !Number.isNaN(fxRate) && fxRate > 0 && fxRate !== 1) {
+      return Math.round((Math.abs(rawInvAmt) / fxRate) * 100) / 100;
+    }
+    return Math.round(Math.abs(rawInvAmt) * 100) / 100;
+  }
+  if (rawBankAmt != null && !Number.isNaN(rawBankAmt)) {
+    if (fxRate && !Number.isNaN(fxRate) && fxRate > 0 && fxRate !== 1) {
       return Math.round((Math.abs(rawBankAmt) / fxRate) * 100) / 100;
     }
-    return Math.abs(rawBankAmt);
+    return Math.round(Math.abs(rawBankAmt) * 100) / 100;
   }
-  if (fxRate && !isNaN(fxRate) && fxRate > 0 && fxRate !== 1) {
-    return Math.round((Math.abs(rawInvAmt) / fxRate) * 100) / 100;
+  return 0;
+}
+
+export function computeXeroBankTransferBaseAmount_(
+  xf,
+  { baseCurrency = "GBP", fromCurrency = "", toCurrency = "", transferBaseRateByBtId = null, isToFallback = false } = {}
+) {
+  const normBase = String(baseCurrency || "GBP").trim().toUpperCase() || "GBP";
+  const normFrom = String(fromCurrency || xf?.FromBankAccount?.CurrencyCode || "").trim().toUpperCase();
+  const normTo = String(toCurrency || xf?.ToBankAccount?.CurrencyCode || "").trim().toUpperCase();
+  const rawAmt = Math.abs(parseFloat(xf?.Amount) || 0);
+  const fxRate = parseFloat(xf?.CurrencyRate);
+
+  if (normFrom && normFrom === normBase) return Math.round(rawAmt * 100) / 100;
+  if (normTo && normTo === normBase) {
+    return fxRate && !Number.isNaN(fxRate) && fxRate > 0
+      ? Math.round((rawAmt * fxRate) * 100) / 100
+      : Math.round(rawAmt * 100) / 100;
   }
-  return Math.abs(rawInvAmt);
+  const fromBtId = String(xf?.FromBankTransactionID || "").trim();
+  const toBtId = String(xf?.ToBankTransactionID || "").trim();
+  const rFrom = fromBtId && transferBaseRateByBtId instanceof Map ? transferBaseRateByBtId.get(fromBtId) : null;
+  if (rFrom && Number.isFinite(rFrom) && rFrom > 0) return Math.round((rawAmt / rFrom) * 100) / 100;
+  const rTo = toBtId && transferBaseRateByBtId instanceof Map ? transferBaseRateByBtId.get(toBtId) : null;
+  if (rTo && Number.isFinite(rTo) && rTo > 0) {
+    const toNative = fxRate && !Number.isNaN(fxRate) && fxRate > 0 ? rawAmt * fxRate : rawAmt;
+    return Math.round((toNative / rTo) * 100) / 100;
+  }
+  if (isToFallback && !normFrom && !normTo && fxRate && !Number.isNaN(fxRate) && fxRate > 0 && fxRate !== 1) {
+    return Math.round((rawAmt * fxRate) * 100) / 100;
+  }
+  return Math.round(rawAmt * 100) / 100;
 }
 
 /**
@@ -1142,6 +1168,7 @@ export async function fetchXeroTaxReserveInflows({
   fromDate,
   toDate,
   taxReserveAccounts = [],
+  baseCurrency = "GBP",
 }) {
   if (!accessToken || !tenantId) {
     throw new Error("Missing accessToken or tenantId for fetchXeroTaxReserveInflows");
@@ -1218,12 +1245,12 @@ export async function fetchXeroTaxReserveInflows({
       if (!isTaxReserveMatch_(toId, toName)) continue;
       if (isTaxReserveMatch_(fromId, fromName)) continue;
 
-      let amt = Math.abs(parseFloat(xf?.Amount) || 0);
-      const fxRate = parseFloat(xf?.CurrencyRate);
-      if (fxRate && !isNaN(fxRate) && fxRate > 0 && fxRate !== 1) {
-        amt = amt * fxRate;
-      }
-      amt = round2_(amt);
+      const amt = round2_(computeXeroBankTransferBaseAmount_(xf, {
+        baseCurrency,
+        fromCurrency: bankCurrencyById.get(fromId) || "",
+        toCurrency: bankCurrencyById.get(toId) || "",
+        isToFallback: true,
+      }));
       if (amt < 0.01) continue;
 
       const transferDate = normalizeXeroIsoDate_(xf?.Date, xf?.DateString) || fromDate;
@@ -1245,15 +1272,18 @@ export async function fetchXeroTaxReserveInflows({
   };
 
   const interestAccountCodes = new Set();
+  const bankCurrencyById = new Map();
   const fetchInterestAccountCodes = async () => {
     try {
-      const acctWhere = 'Type=="REVENUE"||Type=="OTHERINCOME"';
+      const acctWhere = 'Type=="BANK"||Type=="REVENUE"||Type=="OTHERINCOME"';
       const url = `https://api.xero.com/api.xro/2.0/Accounts?where=${encodeURIComponent(acctWhere)}`;
       const res = await fetchXeroWithRetry_(url, { method: "GET", headers }, "Xero Interest Accounts");
       if (!res.ok) return;
       const data = await res.json();
       for (const acc of data?.Accounts || []) {
-        if (/interest/i.test(String(acc?.Name || ""))) {
+        if (String(acc?.Type || "").toUpperCase() === "BANK" && acc?.AccountID && acc?.CurrencyCode) {
+          bankCurrencyById.set(String(acc.AccountID).trim(), String(acc.CurrencyCode).trim().toUpperCase());
+        } else if (/interest/i.test(String(acc?.Name || ""))) {
           const code = String(acc?.Code || "").trim().toLowerCase();
           if (code) interestAccountCodes.add(code);
         }
@@ -1290,7 +1320,9 @@ export async function fetchXeroTaxReserveInflows({
           continue;
         }
 
-        const amt = round2_(Math.abs(parseFloat(bt?.Total) || 0));
+        const rawBtAmt = Math.abs(parseFloat(bt?.Total) || 0);
+        const btFxRate = parseFloat(bt?.CurrencyRate);
+        const amt = round2_(btFxRate && !Number.isNaN(btFxRate) && btFxRate > 0 && btFxRate !== 1 ? rawBtAmt / btFxRate : rawBtAmt);
         if (amt < 0.01) continue;
 
         const transferDate = normalizeXeroIsoDate_(bt?.Date, bt?.DateString) || fromDate;

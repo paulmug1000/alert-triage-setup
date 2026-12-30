@@ -1451,12 +1451,25 @@ function getEffectiveMissingInCrmRule_(repo, alertAcc, stageName) {
       };
     }
   }
-  const gasAction = String(alertAcc.getA1(isConf ? "E72" : "B72") || "Exclude").trim();
-  const pmaAction = String(alertAcc.getA1(isConf ? "F72" : "C72") || "Include").trim();
+  const nameCol = isConf ? "D" : "A";
+  const gasCol = isConf ? "E" : "B";
+  const pmaCol = isConf ? "F" : "C";
+  for (let r = 72; r <= 79; r++) {
+    const lbl = String(alertAcc.getA1(`${nameCol}${r}`) || "").trim();
+    if (/missing\s*job/i.test(lbl)) {
+      const gasAction = String(alertAcc.getA1(`${gasCol}${r}`) || "Exclude").trim();
+      const pmaAction = String(alertAcc.getA1(`${pmaCol}${r}`) || "Include").trim();
+      return {
+        gasAction,
+        pmaAction,
+        raiseInfoAlert: pmaAction.toLowerCase() !== "ignore",
+      };
+    }
+  }
   return {
-    gasAction,
-    pmaAction,
-    raiseInfoAlert: pmaAction.toLowerCase() !== "ignore",
+    gasAction: "Exclude",
+    pmaAction: "Include",
+    raiseInfoAlert: true,
   };
 }
 
@@ -2353,6 +2366,11 @@ function processInstantConfirmedJobsPure_({
 
   const tkiCrmCfg = repo.tenantKeyInfo?.automation_config?.crm || null;
   const tkiInvCfg = repo.tenantKeyInfo?.automation_config?.invoices || null;
+  const preOnboardingWonSet = new Set(
+    (Array.isArray(tkiCrmCfg?.preOnboardingWonCodes) ? tkiCrmCfg.preOnboardingWonCodes : [])
+      .map((c) => String(c || "").trim().toUpperCase())
+      .filter(Boolean)
+  );
   const monthsBack =
     readNonNegIntOpt(tkiCrmCfg?.monthsToCompare, readNonNegIntOpt(alertAcc.getA1("B55"), 0)) ?? 0;
   const retainerDay =
@@ -2495,6 +2513,9 @@ function processInstantConfirmedJobsPure_({
     }
 
     if (!inPipe && !inConf) {
+      if (preOnboardingWonSet.has(codeUpper)) {
+        continue;
+      }
       const nextSort = repo.pipelineJobs.reduce((mx, j) => Math.max(mx, Number(j.sort_order) || 0), -1) + 1;
       const newPipeJob = {
         id: repo.newUuid(),
@@ -3194,6 +3215,7 @@ export async function runPureCrmSequenceDirect(
   let entityWriteSucceeded = false;
   let recomputeOnlyError = false;
   let crmDirtyJobTabs = [];
+  let latestConfirmedDealCodes = new Set();
   const isAutomatedRun =
     !userEmail ||
     userEmail === "System" ||
@@ -3409,6 +3431,9 @@ export async function runPureCrmSequenceDirect(
           entityInputs,
           crmOverridesByCode: overridesOverride !== undefined ? overridesOverride : activeCrmOverridesByCode,
         });
+        if (domainRes?.confirmedDealCodes instanceof Set) {
+          latestConfirmedDealCodes = domainRes.confirmedDealCodes;
+        }
 
         workingCrmListGrid = serializeCrmTab_(domainRes, "CRMList", {
           CRMList: workingCrmListGrid,
@@ -3946,6 +3971,7 @@ export async function runPureCrmSequenceDirect(
     dcaGrid: alertGrid,
     keyInfoGrid,
     crmListGrid: workingCrmListGrid,
+    confirmedDealCodes: Array.from(latestConfirmedDealCodes),
     tki: tki || repo.tenantKeyInfo || null,
   };
 }

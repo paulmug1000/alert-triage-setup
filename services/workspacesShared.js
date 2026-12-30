@@ -1033,11 +1033,12 @@ export async function handleGetInvoicesInbox(req, res, sheets) {
       try {
         const supabase = getSupabaseAdmin();
         if (supabase) {
-          const [cfgData, allLocks, invDisc, ignoredInvRows] = await Promise.all([
+          const [cfgData, allLocks, invDisc, ignoredInvRows, tkiRel] = await Promise.all([
             loadTenantConnectorConfig(sbCtx, { supabase }).catch(() => null),
             readRelationalSequenceLocksForClient(sbCtx, { supabase }),
             loadRelationalDiscrepancies(sbCtx, { domain: "inv", side: "app_vs_pulse", onlyFlagged: true }),
             loadIgnoredAccountingItemsForClient(sbCtx.clientId, { itemType: "invoice", supabase }).catch(() => []),
+            loadTenantKeyInfo(sbCtx.clientId).catch(() => null),
           ]);
 
           if (allLocks.invoice?.locked) {
@@ -1089,7 +1090,7 @@ export async function handleGetInvoicesInbox(req, res, sheets) {
               const clean = String(invoiceNo || "").trim().toLowerCase().replace(/^#/, "");
               const matched = exactInvMap.get(clean) || matchInvoiceRowByNumberAndRule(dbInvRows, invFormatRule, invoiceNo);
               if (!matched) return null;
-              const detail = normalizeAccountingInvoiceDbRow(matched);
+              const detail = normalizeAccountingInvoiceDbRow(matched, { accountingTool: tkiRel?.accounting_tool || "", baseCurrency: tkiRel?.primary_currency || "GBP" });
               return detail
                 ? {
                   rechargedAmountGbp: detail.rechargedAmountGbp || 0,
@@ -1157,11 +1158,12 @@ export async function handleGetInvoicesInbox(req, res, sheets) {
         const supabase = getSupabaseAdmin();
         if (supabase) {
           const { loadPersistedOrEvaluateMasterComparisonTab } = await import("./nativeMasterComparisonService.js");
-          const [cfgData2, allLocks, invCompGrid, ignoredInvRows2] = await Promise.all([
+          const [cfgData2, allLocks, invCompGrid, ignoredInvRows2, tkiNat] = await Promise.all([
             loadTenantConnectorConfig(sbCtx, { supabase }).catch(() => null),
             readRelationalSequenceLocksForClient(sbCtx, { supabase }),
             loadPersistedOrEvaluateMasterComparisonTab(sbCtx, "InvComp"),
             loadIgnoredAccountingItemsForClient(sbCtx.clientId, { itemType: "invoice", supabase }).catch(() => []),
+            loadTenantKeyInfo(sbCtx.clientId).catch(() => null),
           ]);
 
           if (allLocks.invoice?.locked) {
@@ -1218,7 +1220,7 @@ export async function handleGetInvoicesInbox(req, res, sheets) {
                 const clean = String(invoiceNo || "").trim().toLowerCase().replace(/^#/, "");
                 const matched = exactInvMap.get(clean) || matchInvoiceRowByNumberAndRule(dbInvRows, invFormatRule, invoiceNo);
                 if (!matched) return null;
-                const detail = normalizeAccountingInvoiceDbRow(matched);
+                const detail = normalizeAccountingInvoiceDbRow(matched, { accountingTool: tkiNat?.accounting_tool || "", baseCurrency: tkiNat?.primary_currency || "GBP" });
                 return detail
                   ? {
                     rechargedAmountGbp: detail.rechargedAmountGbp || 0,
@@ -1420,7 +1422,8 @@ export async function fetchInvoiceDetailsForClient({
         }
 
         if (matchedRow) {
-          const detail = normalizeAccountingInvoiceDbRow(matchedRow);
+          const tkiDet = await loadTenantKeyInfo(sbCtx.clientId).catch(() => null);
+          const detail = normalizeAccountingInvoiceDbRow(matchedRow, { accountingTool: tkiDet?.accounting_tool || "", baseCurrency: tkiDet?.primary_currency || "GBP" });
           const payload = {
             success: true,
             foundInAccounting: Boolean(detail),

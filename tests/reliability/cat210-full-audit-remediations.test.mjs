@@ -37,7 +37,7 @@ test("Cat210.1 (C-1/C-2/H-2): QB AcctNum format, multi-line proportional baseDue
     "fetchQBCostTransactions_ must proportionally allocate baseDue/basePaid across multi-line bills"
   );
   assert.ok(
-    pullSrc.includes('statusLower !== "paid"') && pullSrc.includes("Number(row[12]) > 0.005"),
+    pullSrc.includes('statusLower !== "paid"') && pullSrc.includes("Math.abs(Number(row[12])) > 0.005"),
     "pullNativeAccountingDirectCosts must retain open/unpaid/recently-paid historical bills"
   );
   const outgSyncSrc = readRel("services/nativeOutgoingsSyncService.js");

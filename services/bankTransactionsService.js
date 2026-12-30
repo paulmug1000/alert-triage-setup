@@ -302,6 +302,7 @@ export async function fetchClientReconciledBankTransactions({
   let trackedAccountNames = prefetchedContext?.trackedAccountNames;
   let trackedNonCashAccountNames = prefetchedContext?.trackedNonCashAccountNames;
   let taxReserveAccountNames = prefetchedContext?.taxReserveAccountNames instanceof Set ? prefetchedContext.taxReserveAccountNames : new Set();
+  let xeroBaseCurrencyLocal = prefetchedContext?.baseCurrency || "GBP";
   if (!Array.isArray(trackedAccountNames) || !Array.isArray(trackedNonCashAccountNames)) {
     const useRelationalKeyInfo = Boolean(
       sbCtx?.clientId &&
@@ -318,6 +319,9 @@ export async function fetchClientReconciledBankTransactions({
         const { loadTenantKeyInfo } = await import("./tenantKeyInfoService.js");
         const tki = await loadTenantKeyInfo(sbCtx.clientId);
         if (tki) {
+          const baseCurrency = String(tki?.primary_currency || "GBP").trim().toUpperCase() || "GBP";
+          if (prefetchedContext) prefetchedContext.baseCurrency = baseCurrency;
+          xeroBaseCurrencyLocal = baseCurrency;
           const taxReserveExcl = Array.isArray(tki?.key_info_extra?.trackedTaxReserveAccounts)
             ? tki.key_info_extra.trackedTaxReserveAccounts
             : [];
@@ -532,6 +536,8 @@ export async function fetchClientReconciledBankTransactions({
       return matchAccountListStrict_(acc, trackedAccountNames);
     });
 
+    const xeroCurrencyById = new Map((allXeroAccounts || []).map((a) => [String(a?.id || "").trim(), String(a?.currency || "").trim().toUpperCase()]));
+    const baseCurrency = prefetchedContext?.baseCurrency || xeroBaseCurrencyLocal || "GBP";
     // Query transactions for each matched cash account
     for (const acc of matchedAccounts) {
       const accTxns = await withXeroRetry((tok) => fetchXeroAccountTransactions({
@@ -539,6 +545,8 @@ export async function fetchClientReconciledBankTransactions({
         tenantId,
         accountId: acc.id,
         accountCurrency: acc.currency,
+        baseCurrency,
+        accountCurrencyById: xeroCurrencyById,
         startDate,
         endDate
       }));
@@ -563,6 +571,8 @@ export async function fetchClientReconciledBankTransactions({
         tenantId,
         accountId: acc.id,
         accountCurrency: acc.currency,
+        baseCurrency,
+        accountCurrencyById: xeroCurrencyById,
         startDate,
         endDate
       }));

@@ -8,7 +8,7 @@ import {
   exchangeGoogleSheetCodeForTokens
 } from "../../../../services/googleSheetService.js";
 import { saveIntegrationTokens, getIntegrationTokens } from "../../../../services/vaultService.js";
-import { verifySignedOAuthState, safeCompareSecret, verifyCallbackSessionInitiator, getTrustedClientIp, checkRateLimit } from "../../../../services/authService.js";
+import { verifySignedOAuthState, safeCompareSecret, verifyCallbackSessionInitiator, getTrustedClientIp, checkRateLimit, appendResponseCookies } from "../../../../services/authService.js";
 import { sanitizeRedirectUrl, resolveCanonicalOAuthHost, sanitizeSpreadsheetTerms } from "../../../../utils/helpers.js";
 import { recordApi500Event } from "../../../../services/apiErrorTelemetryService.js";
 import { resolveSupabaseSheetContext } from "../../../../services/masterEngineService.js";
@@ -57,8 +57,11 @@ export default async function handler(req, res) {
   const savedNonce = cookies.pulse_gsheet_nonce;
 
   const isProd = process.env.NODE_ENV === "production";
-  const clearCookieOptions = `Path=/api/integrations/google-sheet; HttpOnly; SameSite=Lax; Max-Age=0${isProd ? "; Secure" : ""}`;
-  res.setHeader("Set-Cookie", `pulse_gsheet_nonce=; ${clearCookieOptions}`);
+  const secureFlag = isProd ? "; Secure" : "";
+  appendResponseCookies(res, [
+    `pulse_gsheet_nonce=; Path=/api/integrations; HttpOnly; SameSite=Lax; Max-Age=0${secureFlag}`,
+    `pulse_gsheet_nonce=; Path=/api/integrations/google-sheet; HttpOnly; SameSite=Lax; Max-Age=0${secureFlag}`,
+  ]);
 
   const isNonceValid = Boolean(
     savedNonce && statePayload?.nonce && safeCompareSecret(String(statePayload.nonce), String(savedNonce))

@@ -127,6 +127,7 @@ export default function AnimatedAlertExitWrapper({
       data-alert-exit-phase={exitState?.phase || undefined}
       style={{
         display: "grid",
+        gridTemplateColumns: "minmax(0, 1fr)",
         gridTemplateRows: isCollapsing ? "0fr" : "1fr",
         opacity: isCollapsing ? 0 : 1,
         transform: isCollapsing ? "translateX(28px)" : "none",
@@ -134,14 +135,20 @@ export default function AnimatedAlertExitWrapper({
           "grid-template-rows 300ms cubic-bezier(0.4, 0, 0.2, 1), opacity 260ms ease, transform 280ms cubic-bezier(0.4, 0, 0.2, 1)",
         pointerEvents: isExiting ? "none" : "auto",
         width: "100%",
+        minWidth: 0,
+        maxWidth: "100%",
+        boxSizing: "border-box",
       }}
     >
-      <div style={{ minHeight: 0, overflow: isCollapsing ? "hidden" : "visible" }}>
+      <div style={{ minHeight: 0, minWidth: 0, maxWidth: "100%", overflow: isCollapsing ? "hidden" : "visible" }}>
         <div
           style={{
             paddingBottom: gapPx > 0 ? `${gapPx}px` : 0,
             position: "relative",
             width: "100%",
+            minWidth: 0,
+            maxWidth: "100%",
+            boxSizing: "border-box",
           }}
         >
           {typeof children === "function" ? (

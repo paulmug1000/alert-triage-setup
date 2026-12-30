@@ -328,8 +328,8 @@ export default function ProactiveJobQuickActions({
               Split extra to ad-hoc project
               {primaryInvoiceRef ? ` (${primaryInvoiceRef}: £${defaultRetainerKeep.toFixed(2)} retainer + £${defaultExtraAmt.toFixed(2)} extra)` : ""}
             </div>
-            <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-              <label style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#334155", display: "inline-flex", alignItems: "center", gap: "4px" }}>
+            <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap", minWidth: 0, maxWidth: "100%" }}>
+              <label style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#334155", display: "inline-flex", alignItems: "center", flexWrap: "wrap", gap: "4px", minWidth: 0, maxWidth: "100%" }}>
                 Project name:
                 <input
                   type="text"
@@ -337,17 +337,17 @@ export default function ProactiveJobQuickActions({
                   onChange={(e) => setSplitJobName(e.target.value)}
                   disabled={isBusy}
                   maxLength={120}
-                  style={{ fontSize: "var(--pma-text-sm, 11px)", padding: "3px 6px", border: "1px solid #cbd5e1", borderRadius: "4px", width: "180px", backgroundColor: "#ffffff" }}
+                  style={{ fontSize: "var(--pma-text-sm, 11px)", padding: "3px 6px", border: "1px solid #cbd5e1", borderRadius: "4px", width: "min(180px, 100%)", minWidth: 0, maxWidth: "100%", boxSizing: "border-box", backgroundColor: "#ffffff" }}
                 />
               </label>
-              <label style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#334155", display: "inline-flex", alignItems: "center", gap: "4px" }}>
+              <label style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#334155", display: "inline-flex", alignItems: "center", flexWrap: "wrap", gap: "4px", minWidth: 0, maxWidth: "100%" }}>
                 Month:
                 <input
                   type="month"
                   value={splitMonthYm}
                   onChange={(e) => setSplitMonthYm(e.target.value)}
                   disabled={isBusy}
-                  style={{ fontSize: "var(--pma-text-sm, 11px)", padding: "2px 6px", border: "1px solid #cbd5e1", borderRadius: "4px", backgroundColor: "#ffffff" }}
+                  style={{ fontSize: "var(--pma-text-sm, 11px)", padding: "2px 6px", border: "1px solid #cbd5e1", borderRadius: "4px", minWidth: 0, maxWidth: "100%", boxSizing: "border-box", backgroundColor: "#ffffff" }}
                 />
               </label>
             </div>

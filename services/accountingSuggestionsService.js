@@ -1489,8 +1489,8 @@ export async function suggestCategoryMappings({ clientName, masterSheetId, isAdm
   // 2. CoS staff costs (Crucially includes Salaries, Wages, Employers NI, Staff Pension, Freelancers)
   const cosStaffPattern = /\b(salaries|salary|wages|direct wages|employers ni|employer ni|employer's ni|employers nic|employer's nic|employers national insurance|national insurance|staff pension|pension contributions?|pensions?(?:\s+costs?)?|subcontractors?|sub-contractors?|freelancers?|freelance(?:\s+work)?|contractor wages|direct labour|direct labor)\b/i;
 
-  // 3. Non-CoS staff costs (Overhead staff expenses: training, welfare, directors remuneration)
-  const nonCosStaffPattern = /\b(staff training|staff welfare|staff entertainment|recruitment|recruitment fees|directors'? remuneration|directors'? salaries|director salaries)\b/i;
+  // 3. Non-CoS staff costs (Overhead staff expenses: training, welfare, directors remuneration/salaries)
+  const nonCosStaffPattern = /\b(staff training|staff welfare|staff entertainment|recruitment|recruitment fees|director(?:'s|s'|s)?\s+(?:remuneration|salar(?:y|ies)))\b/i;
 
   // 4. Revenue (excludes bare "fees" so Bank Fees / Stripe Fees / Accountancy fees don't false-match)
   const revenuePattern = /\b(sales|revenue|fee income|turnover|client fees?|retainer fees?|consulting fees?|service fees?|management fees?|agency fees?|billable revenue|subscription income|retainers?)\b/i;
@@ -1531,10 +1531,10 @@ export async function suggestCategoryMappings({ clientName, masterSheetId, isAdm
 
     if (entry.isStructural || isIgnoredByName) {
       suggested.ignore.push(cat);
-    } else if (cosStaffPattern.test(withoutCode) || cosStaffPattern.test(clean)) {
-      suggested.cosStaffCosts.push(cat);
     } else if (nonCosStaffPattern.test(withoutCode) || nonCosStaffPattern.test(clean)) {
       suggested.nonCosStaffCosts.push(cat);
+    } else if (cosStaffPattern.test(withoutCode) || cosStaffPattern.test(clean)) {
+      suggested.cosStaffCosts.push(cat);
     } else if (corpTaxPattern.test(withoutCode) || corpTaxPattern.test(clean)) {
       suggested.corporationTax.push(cat);
     } else if (depreciationPattern.test(withoutCode) || depreciationPattern.test(clean)) {

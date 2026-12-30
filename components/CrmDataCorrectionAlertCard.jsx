@@ -162,8 +162,8 @@ export default function CrmDataCorrectionAlertCard({
         )}
       </div>
 
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))", gap: "8px", marginTop: "2px" }}>
-        <div style={{ background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: "6px", padding: "8px 10px" }}>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(210px, 100%), 1fr))", gap: "8px", marginTop: "2px", minWidth: 0, maxWidth: "100%" }}>
+        <div style={{ background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: "6px", padding: "8px 10px", minWidth: 0, overflowWrap: "anywhere" }}>
           <div style={{ fontSize: "var(--pma-text-xs, 11px)", fontWeight: "700", color: "#64748b", marginBottom: "4px" }}>Received from {crmTool}</div>
           {(hasDateIssue || rawValues.startDate || rawValues.endDate) && (
             <div><strong>Dates:</strong> {formatRawDateDisplay(rawValues.startDate)} to {formatRawDateDisplay(rawValues.endDate)}</div>
@@ -179,7 +179,7 @@ export default function CrmDataCorrectionAlertCard({
           )}
         </div>
 
-        <div style={{ background: isPausedClosed ? "#fef2f2" : "#f0f9ff", border: `1px solid ${isPausedClosed ? "#fecaca" : "#bae6fd"}`, borderRadius: "6px", padding: "8px 10px" }}>
+        <div style={{ background: isPausedClosed ? "#fef2f2" : "#f0f9ff", border: `1px solid ${isPausedClosed ? "#fecaca" : "#bae6fd"}`, borderRadius: "6px", padding: "8px 10px", minWidth: 0, overflowWrap: "anywhere" }}>
           <div style={{ fontSize: "var(--pma-text-xs, 11px)", fontWeight: "700", color: isPausedClosed ? "#991b1b" : "#0369a1", marginBottom: "4px" }}>
             {isPausedClosed
               ? (existingValues ? "Kept in Pulse (paused)" : "Proposed dates (paused)")

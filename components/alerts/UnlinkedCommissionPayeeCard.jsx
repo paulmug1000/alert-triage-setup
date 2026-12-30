@@ -233,7 +233,7 @@ export default function UnlinkedCommissionPayeeCard({
         <div style={{ background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: "6px", padding: "7px 10px", display: "flex", flexDirection: "column", gap: "3px" }}>
           {deals.slice(0, 5).map((d, idx) => (
             <div key={d.commissionId || idx} style={{ display: "flex", justifyContent: "space-between", gap: "10px", fontSize: "var(--pma-text-xs, 11.5px)" }}>
-              <span style={{ color: "#1e293b", fontWeight: 500 }}>
+              <span style={{ color: "#1e293b", fontWeight: 500, minWidth: 0, overflowWrap: "anywhere" }}>
                 {d.customerName ? `${d.customerName} — ` : ""}{d.jobName || "Untitled job"}
                 <span style={{ color: "#64748b", fontWeight: 400 }}> ({d.tabType === "pipeline" ? "Pipeline" : "Confirmed"})</span>
               </span>
@@ -290,7 +290,7 @@ export default function UnlinkedCommissionPayeeCard({
                   }
                 }}
                 disabled={saving}
-                style={{ minWidth: "220px", padding: "5px 8px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-sm, 12px)", background: "#ffffff" }}
+                style={{ minWidth: 0, flex: "1 1 200px", width: "min(260px, 100%)", maxWidth: "100%", boxSizing: "border-box", padding: "5px 8px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-sm, 12px)", background: "#ffffff" }}
               >
                 <option value="">Select existing external payee...</option>
                 {savedEps.length > 0 && (
@@ -319,7 +319,7 @@ export default function UnlinkedCommissionPayeeCard({
                 value={selectedEmployeeId}
                 onChange={(e) => setSelectedEmployeeId(e.target.value)}
                 disabled={saving}
-                style={{ minWidth: "220px", padding: "5px 8px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-sm, 12px)", background: "#ffffff" }}
+                style={{ minWidth: 0, flex: "1 1 200px", width: "min(260px, 100%)", maxWidth: "100%", boxSizing: "border-box", padding: "5px 8px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-sm, 12px)", background: "#ffffff" }}
               >
                 <option value="">Select existing employee...</option>
                 {employees.map((emp) => (
@@ -336,13 +336,13 @@ export default function UnlinkedCommissionPayeeCard({
                   onChange={(e) => setNewContractorName(e.target.value)}
                   placeholder="External payee name"
                   disabled={saving}
-                  style={{ minWidth: "180px", padding: "5px 8px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-sm, 12px)", background: "#ffffff" }}
+                  style={{ minWidth: 0, flex: "1 1 180px", maxWidth: "100%", boxSizing: "border-box", padding: "5px 8px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-sm, 12px)", background: "#ffffff" }}
                 />
                 <select
                   value={selectedCostType}
                   onChange={(e) => setSelectedCostType(e.target.value)}
                   disabled={saving}
-                  style={{ padding: "5px 8px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-sm, 12px)", background: "#ffffff" }}
+                  style={{ minWidth: 0, maxWidth: "100%", boxSizing: "border-box", padding: "5px 8px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-sm, 12px)", background: "#ffffff" }}
                 >
                   <option value="delivery">Other costs - delivery</option>
                   <option value="non_delivery">Other costs - non-delivery</option>
@@ -352,7 +352,7 @@ export default function UnlinkedCommissionPayeeCard({
                     value={selectedExpenseItemId}
                     onChange={(e) => setSelectedExpenseItemId(e.target.value)}
                     disabled={saving}
-                    style={{ padding: "5px 8px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-sm, 12px)", background: "#ffffff" }}
+                    style={{ minWidth: 0, maxWidth: "100%", boxSizing: "border-box", padding: "5px 8px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-sm, 12px)", background: "#ffffff" }}
                   >
                     <option value="">Default expense category</option>
                     {expenseCategories.map((c) => (
@@ -364,7 +364,7 @@ export default function UnlinkedCommissionPayeeCard({
                   value={newContractorVat}
                   onChange={(e) => setNewContractorVat(e.target.value)}
                   disabled={saving}
-                  style={{ padding: "5px 8px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-sm, 12px)", background: "#ffffff" }}
+                  style={{ minWidth: 0, maxWidth: "100%", boxSizing: "border-box", padding: "5px 8px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-sm, 12px)", background: "#ffffff" }}
                 >
                   <option value="No">VAT: No</option>
                   <option value="Yes">VAT: Yes</option>

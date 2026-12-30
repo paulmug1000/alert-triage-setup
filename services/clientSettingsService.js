@@ -2847,6 +2847,18 @@ async function saveClientSettingsRelational_({
         monthsToCompare: nextCrmMtc,
         monthsForOthers: nextCrmMtc,
         ...(crmA.pipelineAddJobsToConf !== undefined ? { pipelineAddJobsToConf: sTrim(crmA.pipelineAddJobsToConf) } : {}),
+        ...(Array.isArray(crmA.preOnboardingWonCodes)
+          ? {
+              preOnboardingWonCodes: Array.from(
+                new Set(
+                  crmA.preOnboardingWonCodes
+                    .slice(0, 5000)
+                    .map((c) => sTrim(c).toUpperCase())
+                    .filter(Boolean)
+                )
+              ),
+            }
+          : {}),
         ...(crmA.rules ? {
           rules: {
             dashPipe: mergeRuleList(prevRules.dashPipe, crmA.rules.dashPipe),

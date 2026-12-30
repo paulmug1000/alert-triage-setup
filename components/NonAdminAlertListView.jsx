@@ -614,7 +614,7 @@ export default function NonAdminAlertListView({
   };
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: "24px" }}>
+    <div style={{ display: "flex", flexDirection: "column", gap: "24px", minWidth: 0, maxWidth: "100%" }}>
       {/* 1. Actionable Groups */}
       {Object.keys(groupedAlerts).map((type) => {
         const groupAlerts = groupedAlerts[type];
@@ -634,11 +634,11 @@ export default function NonAdminAlertListView({
                     .filter(a => (a.summary?.status || "").toLowerCase() !== "draft")
                     .sort((a, b) => parseInt(a.summary?.invoiceNo || 0) - parseInt(b.summary?.invoiceNo || 0));
                   const renderSubList = (alerts, label) => alerts.length === 0 ? null : (
-                    <div key={label} style={{ marginBottom: "16px", width: "100%" }}>
+                    <div key={label} style={{ marginBottom: "16px", width: "100%", minWidth: 0, maxWidth: "100%" }}>
                       <div style={{ fontSize: "var(--pma-text-xs, 11px)", fontWeight: "700", color: "#888", textTransform: "uppercase", letterSpacing: "0.05em", padding: "6px 0 6px" }}>
                         {label}
                       </div>
-                      <div style={{ display: "flex", flexDirection: "column", gap: 0, marginBottom: "-10px", width: "100%" }}>
+                      <div style={{ display: "flex", flexDirection: "column", gap: 0, marginBottom: "-10px", width: "100%", minWidth: 0, maxWidth: "100%" }}>
                         {alerts.map((alert, idx) => {
                           const selKey = getDiscrepancyAlertIdentityKey(alert, idx);
                           const exitState = getAlertExitState(exitingAlerts || exitingAlertKeys, alert, selKey);
@@ -968,7 +968,7 @@ export default function NonAdminAlertListView({
                               if (!jobTarget || !onViewJob) return null;
                               return (
                                 <button
-                                  className="triage-btn pma-alert-card"
+                                  className="triage-btn"
                                   onClick={() => onViewJob(jobTarget)}
                                   style={{ ...styles.buttonSecondary, fontSize: "var(--pma-text-sm, 12px)", padding: "4px 12px", color: "#0284c7", borderColor: "#bae6fd" }}
                                   title={jobTarget.isOutgoings ? "View overhead expense details" : "View and edit job details in pop-up"}
@@ -1020,7 +1020,7 @@ export default function NonAdminAlertListView({
                                       onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") openAlertNotesModal?.(na, false, true); }}
                                       style={{
                                         fontSize: "var(--pma-text-xs, 11.5px)", color: "#4338ca", background: "#f5f3ff", border: "1px solid #e0e7ff",
-                                        borderRadius: "5px", padding: "2px 8px", cursor: "pointer", maxWidth: "320px",
+                                        borderRadius: "5px", padding: "2px 8px", cursor: "pointer", maxWidth: "min(320px, 100%)", minWidth: 0, boxSizing: "border-box",
                                         overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap",
                                       }}
                                       title={sanitizeSpreadsheetTerms(stripRowInfo(latestNote.text || ""))}
@@ -1085,7 +1085,7 @@ export default function NonAdminAlertListView({
         const allGroupSelected = groupKeys.length > 0 && groupKeys.every(k => proactiveBulkSelected.has(k));
         return (
           <div key={`proactive-${type}`}>
-            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px", margin: "0 0 10px 0" }}>
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: "8px", margin: "0 0 10px 0" }}>
               <h3 style={{ fontSize: "var(--pma-text-md, 14px)", fontWeight: "bold", color: "#1976d2", margin: 0 }}>
                 {PROACTIVE_TYPE_LABELS[type] || type || "Proactive alert"}
               </h3>
@@ -1618,13 +1618,13 @@ export default function NonAdminAlertListView({
                                   </span>
                                 </div>
                               )}
-                              <div style={{ whiteSpace: "pre-line" }}>
+                              <div style={{ whiteSpace: "pre-line", wordBreak: "break-word", overflowWrap: "anywhere" }}>
                                 {parsed.basicLines.map(l => (l.match(/^\s*/)?.[0] || "") + sanitizeSpreadsheetTerms(l.trim())).join("\n")}
                               </div>
 
                               {parsed.hasMoreDetails && (
                                 <div style={{ marginTop: "6px" }}>
-                                  <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+                                  <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: "8px" }}>
                                     <button
                                       type="button"
                                       className="triage-btn"
@@ -1810,7 +1810,7 @@ export default function NonAdminAlertListView({
                           return (
                             <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#555", display: "flex", flexDirection: "column", gap: "4px", marginTop: "2px", marginBottom: "4px" }}>
                               {plSectionType && (
-                                <div style={{ display: "flex", alignItems: "center", gap: "6px", marginTop: "2px", marginBottom: "2px" }}>
+                                <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: "6px", marginTop: "2px", marginBottom: "2px" }}>
                                   <strong style={{ color: "#374151" }}>P&L section:</strong>
                                   <span style={{
                                     display: "inline-block",
@@ -1848,7 +1848,8 @@ export default function NonAdminAlertListView({
                                     border: "1px solid #c4b5fd",
                                     backgroundColor: "#fff",
                                     color: "#1f2937",
-                                    minWidth: "200px",
+                                    minWidth: 0,
+                                    width: "min(280px, 100%)",
                                     maxWidth: "100%",
                                     boxSizing: "border-box",
                                     cursor: "pointer"
@@ -1860,7 +1861,7 @@ export default function NonAdminAlertListView({
                                 </select>
 
                                 <button
-                                  className="triage-btn pma-alert-card"
+                                  className="triage-btn"
                                   onClick={() => handleApplyPLClassification(alert)}
                                   disabled={isApplying || Boolean(user?.isReadOnly)}
                                   style={{
@@ -2155,14 +2156,14 @@ export default function NonAdminAlertListView({
                                     </div>
                                     <div style={{ display: "flex", flexDirection: "column", gap: "2px", fontSize: "var(--pma-text-xs, 11px)" }}>
                                       {(split.retainerLines || []).map((ln, idx) => (
-                                        <div key={`na-ret-${idx}`} style={{ display: "flex", justifyContent: "space-between", gap: "12px", color: "#1e40af" }}>
-                                          <span>{ln.description || "Retainer fee"} <em>(retainer)</em></span>
+                                        <div key={`na-ret-${idx}`} style={{ display: "flex", justifyContent: "space-between", flexWrap: "wrap", gap: "4px 12px", color: "#1e40af" }}>
+                                          <span style={{ minWidth: 0, overflowWrap: "anywhere" }}>{ln.description || "Retainer fee"} <em>(retainer)</em></span>
                                           <strong>£{Number(ln.amount || 0).toFixed(2)}</strong>
                                         </div>
                                       ))}
                                       {(split.extraLines || []).map((ln, idx) => (
-                                        <div key={`na-ext-${idx}`} style={{ display: "flex", justifyContent: "space-between", gap: "12px", color: "#b45309" }}>
-                                          <span>{ln.description || "Extra item"} <em>(extra ad-hoc)</em></span>
+                                        <div key={`na-ext-${idx}`} style={{ display: "flex", justifyContent: "space-between", flexWrap: "wrap", gap: "4px 12px", color: "#b45309" }}>
+                                          <span style={{ minWidth: 0, overflowWrap: "anywhere" }}>{ln.description || "Extra item"} <em>(extra ad-hoc)</em></span>
                                           <strong>£{Number(ln.amount || 0).toFixed(2)}</strong>
                                         </div>
                                       ))}
@@ -2668,7 +2669,7 @@ export default function NonAdminAlertListView({
                                 >
                                   {isBusy ? "Saving..." : `Zero out for ${monthLabel || "month"}`}
                                 </button>
-                                <div style={{ display: "flex", alignItems: "center", gap: "4px" }}>
+                                <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: "4px" }}>
                                   <DateInput
                                     outputFormat="iso"
                                     value={chosenStart}
@@ -3061,7 +3062,7 @@ export default function NonAdminAlertListView({
                                       onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") openAlertNotesModal?.(alert, true, false); }}
                                       style={{
                                         fontSize: "var(--pma-text-xs, 11.5px)", color: "#4338ca", background: "#f5f3ff", border: "1px solid #e0e7ff",
-                                        borderRadius: "5px", padding: "2px 8px", cursor: "pointer", maxWidth: "320px",
+                                        borderRadius: "5px", padding: "2px 8px", cursor: "pointer", maxWidth: "min(320px, 100%)", minWidth: 0, boxSizing: "border-box",
                                         overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap",
                                       }}
                                       title={sanitizeSpreadsheetTerms(stripRowInfo(latestNote.text || ""))}

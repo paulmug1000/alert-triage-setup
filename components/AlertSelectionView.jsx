@@ -334,6 +334,8 @@ export default function AlertSelectionView({
           alignItems: "center",
           gap: "8px",
           flexWrap: "wrap",
+          minWidth: 0,
+          maxWidth: "100%",
           pointerEvents: stopProp ? "auto" : undefined,
         }}
       >
@@ -375,7 +377,9 @@ export default function AlertSelectionView({
               borderRadius: "5px",
               padding: "2px 8px",
               cursor: "pointer",
-              maxWidth: "420px",
+              maxWidth: "min(420px, 100%)",
+              minWidth: 0,
+              boxSizing: "border-box",
               overflow: "hidden",
               textOverflow: "ellipsis",
               whiteSpace: "nowrap",
@@ -2633,7 +2637,7 @@ export default function AlertSelectionView({
       const isPipeline = ft === "crmPipeAppDiscr";
       const isMismatch = alert.subType === "field_mismatch";
       return (
-        <div className="pma-alert-card-body" style={{ pointerEvents: "none", width: "100%" }}>
+        <div className="pma-alert-card-body" style={{ pointerEvents: "none", width: "100%", minWidth: 0, maxWidth: "100%", overflowWrap: "anywhere" }}>
           <div className="pma-alert-card-title" style={{ fontWeight: "600", fontSize: "var(--pma-text-md, 14px)", color: "#0f172a", display: "flex", alignItems: "flex-start", justifyContent: "space-between", flexWrap: "wrap", gap: "6px", wordBreak: "break-word" }}>
             <span style={{ wordBreak: "break-word", flex: "1 1 auto" }}>{client}{job ? ` - ${job}` : ""}</span>
             {isAdmin && clientHasManager && ADMIN_ONLY_ALERT_TYPES.has(ft) && <AdminBadge show={clientHasManager} />}
@@ -2670,7 +2674,7 @@ export default function AlertSelectionView({
       const isPipeline = ft === "crmPipeDashDiscr";
       const mismatchFields = alert.mismatchFields || [];
       return (
-        <div className="pma-alert-card-body" style={{ pointerEvents: "none", width: "100%" }}>
+        <div className="pma-alert-card-body" style={{ pointerEvents: "none", width: "100%", minWidth: 0, maxWidth: "100%", overflowWrap: "anywhere" }}>
           <div className="pma-alert-card-title" style={{ fontWeight: "600", fontSize: "var(--pma-text-md, 14px)", color: "#0f172a", display: "flex", alignItems: "flex-start", justifyContent: "space-between", flexWrap: "wrap", gap: "6px", wordBreak: "break-word" }}>
             <span style={{ wordBreak: "break-word", flex: "1 1 auto" }}>{client}{job ? ` - ${job}` : ""}</span>
             {isAdmin && clientHasManager && ADMIN_ONLY_ALERT_TYPES.has(ft) && <AdminBadge show={clientHasManager} />}
@@ -2730,7 +2734,7 @@ export default function AlertSelectionView({
       const activeMismatches = flags.map((v, i) => String(v || "").trim() === "1" && invFlagNames[i] ? invFlagNames[i] : null).filter(Boolean);
 
       return (
-        <div className="pma-alert-card-body" style={{ pointerEvents: "none", width: "100%" }}>
+        <div className="pma-alert-card-body" style={{ pointerEvents: "none", width: "100%", minWidth: 0, maxWidth: "100%", overflowWrap: "anywhere" }}>
           <div className="pma-alert-card-title" style={{ fontWeight: "600", fontSize: "var(--pma-text-md, 14px)", color: "#0f172a", display: "flex", alignItems: "flex-start", justifyContent: "space-between", flexWrap: "wrap", gap: "6px", wordBreak: "break-word" }}>
             <span style={{ wordBreak: "break-word", flex: "1 1 auto" }}>{title}</span>
             {isAdmin && clientHasManager && ADMIN_ONLY_ALERT_TYPES.has(ft) && <AdminBadge show={clientHasManager} />}
@@ -2907,7 +2911,7 @@ export default function AlertSelectionView({
       const expSourceInfo = getExpenseSourceTypeInfo(alert, alert.accountingTool);
 
       return (
-        <div className="pma-alert-card-body" style={{ pointerEvents: "none", width: "100%" }}>
+        <div className="pma-alert-card-body" style={{ pointerEvents: "none", width: "100%", minWidth: 0, maxWidth: "100%", overflowWrap: "anywhere" }}>
           <div className="pma-alert-card-title" style={{ fontWeight: "600", fontSize: "var(--pma-text-md, 14px)", color: "#0f172a", display: "flex", alignItems: "flex-start", justifyContent: "space-between", flexWrap: "wrap", gap: "6px", wordBreak: "break-word" }}>
             <span style={{ wordBreak: "break-word", flex: "1 1 auto" }}>{title}</span>
             {expSourceInfo.isNonBill && (
@@ -3029,7 +3033,7 @@ export default function AlertSelectionView({
     }
 
     return (
-      <div className="pma-alert-card-body" style={{ pointerEvents: "none", width: "100%" }}>
+      <div className="pma-alert-card-body" style={{ pointerEvents: "none", width: "100%", minWidth: 0, maxWidth: "100%", overflowWrap: "anywhere" }}>
         <div className="pma-alert-card-title" style={{ fontWeight: "600", fontSize: "var(--pma-text-md, 14px)", color: "#0f172a", display: "flex", alignItems: "flex-start", justifyContent: "space-between", flexWrap: "wrap", gap: "6px", wordBreak: "break-word" }}>
           <span style={{ wordBreak: "break-word", flex: "1 1 auto" }}>{getAlertSummary(alert)}</span>
           {isAdmin && clientHasManager && ADMIN_ONLY_ALERT_TYPES.has(ft) && <AdminBadge show={clientHasManager} />}

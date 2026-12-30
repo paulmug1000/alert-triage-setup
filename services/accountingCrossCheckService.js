@@ -36,11 +36,8 @@ import {
   pullNativeProfitAndLoss,
   pullHistoricalMonthsProfitAndLossArchive,
 } from "./nativeAccountingPullService.js";
-import {
-  isInvalidPlExpenseLabel,
-  normalizePlCategoryKey,
-  CASHFLOW_ONLY_RECON_CATEGORIES,
-} from "./utils/plCategoryHelpers.js";
+import { isInvalidPlExpenseLabel, normalizePlCategoryKey, CASHFLOW_ONLY_RECON_CATEGORIES } from "./utils/plCategoryHelpers.js";
+import { computeHistoricalArAsOfMonthEnd } from "./utils/historicalArCrossCheckHelper.js";
 import { isActiveClientRow, isPlaceholderInvoice, mapWithConcurrency } from "../utils/helpers.js";
 import { colIdxForMonth36, evalSafeArithmeticFormula_ } from "./calcEngine/outgoingsCalc.js";
 import { computeSalariesRollups } from "./calcEngine/salariesCalc.js";
@@ -2724,35 +2721,9 @@ export async function evaluateClientAccountingCrossCheck(
     const pulseBankTotal = hasPulseBank ? round2_(pulseBankRec.total_balance) : null;
     const pulseDividends = round2_(outgDivByYm[ym] || 0);
 
-    // Compute AR as of month_end from accounting_invoices linked/matching Pulse (FX-converted)
+    // Compute AR as of month_end from accounting_invoices linked/matching Pulse (FX-converted with CN allocation timing)
     const monthEndIso = lastDayOfYm_(ym);
-    let pulseArEstimated = 0;
-    for (const ai of acctInvoices || []) {
-      const st = String(ai.status || "").trim().toUpperCase();
-      if (st === "DRAFT" || st === "DELETED" || st === "VOIDED" || st === "SUBMITTED") continue;
-      const issIso = parseToIsoDate_(ai.issue_date);
-      if (!issIso || issIso > monthEndIso) continue;
-      const paidIso = parseToIsoDate_(ai.fully_paid_date);
-      if (!paidIso || paidIso > monthEndIso) {
-        const payList = Array.isArray(ai.payments) ? ai.payments : [];
-        let rawOutstanding;
-        if (payList.length > 0) {
-          let settledByMonthEnd = 0;
-          for (const p of payList) {
-            const pIso = parseToIsoDate_(p?.date || p?.Date || p?.paymentDate || p?.PaymentDate);
-            if (pIso && pIso <= monthEndIso) {
-              settledByMonthEnd = round2_(settledByMonthEnd + Math.abs(toNum_(p?.amount ?? p?.Amount)));
-            }
-          }
-          const totAbs = Math.abs(toNum_(ai.total));
-          rawOutstanding = Math.max(0, round2_(totAbs - settledByMonthEnd));
-        } else {
-          rawOutstanding = Math.abs(toNum_(ai.amount_due)) > 0.005 && !paidIso ? ai.amount_due : ai.total;
-        }
-        const signedOut = signedAcctInvAmount_(rawOutstanding, ai);
-        pulseArEstimated = round2_(pulseArEstimated + convertInvoiceAmountToHome_(signedOut, ai, isQbTool));
-      }
-    }
+    const pulseArEstimated = computeHistoricalArAsOfMonthEnd(acctInvoices, monthEndIso, { isQbTool });
 
     const vatScheduleNet = round2_(toNum_(vatRows[isAccrualVat ? 8 : 22]?.[calIdx]));
     const vatActualRec = vatActualByYm[ym] || null;

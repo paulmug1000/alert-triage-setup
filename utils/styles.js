@@ -25,6 +25,31 @@ export const GLOBAL_STYLES = `
     box-sizing: border-box;
     font-family: var(--font-pulse-sans);
   }
+  .alert-selection-card {
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+    box-sizing: border-box;
+  }
+  .pma-alert-exit-wrapper {
+    grid-template-columns: minmax(0, 1fr);
+    min-width: 0;
+    max-width: 100%;
+  }
+  .pma-alert-card,
+  .non-admin-alert-card {
+    min-width: 0;
+    max-width: 100%;
+    box-sizing: border-box;
+    overflow-wrap: anywhere;
+  }
+  .pma-alert-card-title,
+  .pma-alert-card-body,
+  .pma-alert-card-line {
+    min-width: 0;
+    max-width: 100%;
+    overflow-wrap: anywhere;
+  }
   @media (max-width: 768px) {
     .pma-page-container,
     .pma-salaries-page-container,
@@ -93,6 +118,10 @@ export const GLOBAL_STYLES = `
     }
     .pma-alerts-top-tabs-help {
       padding: 0 0 0 2px !important;
+    }
+    .pma-proactive-fin-table th,
+    .pma-proactive-fin-table td {
+      padding: 5px 7px !important;
     }
   }
   @media (max-width: 768px) and (orientation: portrait) {
@@ -193,7 +222,7 @@ export const styles = {
   modalTextarea: { width: "100%", border: "1px solid #cbd5e1", borderRadius: "6px", padding: "10px", fontSize: "var(--pma-text-input, 13px)", fontFamily: "inherit", resize: "vertical", minHeight: "80px", boxSizing: "border-box" },
   modalButtons: { display: "flex", gap: "10px", marginTop: "16px", justifyContent: "flex-end" },
   ignoreButton: { background: "#ea580c", color: "white", border: "none", borderRadius: "6px", padding: "9px 18px", fontWeight: "600", fontSize: "var(--pma-text-base, 13px)", cursor: "pointer" },
-  ignoredAlertCard: { background: "#fff7ed", border: "1px solid #fed7aa", borderRadius: "8px", padding: "14px 16px", marginBottom: "10px", display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "12px" },
+  ignoredAlertCard: { background: "#fff7ed", border: "1px solid #fed7aa", borderRadius: "8px", padding: "14px 16px", marginBottom: "10px", display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "12px", flexWrap: "wrap", width: "100%", maxWidth: "100%", minWidth: 0, boxSizing: "border-box" },
   ignoredAlertMeta: { fontSize: "var(--pma-text-sm, 12px)", color: "#64748b", marginTop: "4px" },
   unignoreButton: { background: "#0047AB", color: "white", border: "none", borderRadius: "6px", padding: "6px 14px", fontWeight: "600", fontSize: "var(--pma-text-sm, 12px)", cursor: "pointer", whiteSpace: "nowrap", flexShrink: 0 },
   linkButton: { background: "none", border: "none", color: "#0047AB", fontSize: "var(--pma-text-base, 13px)", cursor: "pointer", padding: "0", textDecoration: "underline" },

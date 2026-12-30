@@ -506,7 +506,9 @@ export default function SnoozedAlertsTabView({
               placeholder="Search client, alert, person, or note..."
               style={{
                 flex: "1 1 220px",
-                minWidth: "180px",
+                minWidth: 0,
+                maxWidth: "100%",
+                boxSizing: "border-box",
                 fontSize: "var(--pma-text-input, 13px)",
                 padding: "6px 10px",
                 border: "1px solid #cbd5e1",
@@ -555,7 +557,9 @@ export default function SnoozedAlertsTabView({
                   borderRadius: "6px",
                   background: "#ffffff",
                   color: "#334155",
-                  maxWidth: "200px",
+                  maxWidth: "min(200px, 100%)",
+                  minWidth: 0,
+                  boxSizing: "border-box",
                 }}
               >
                 <option value="all">All clients</option>
@@ -578,7 +582,9 @@ export default function SnoozedAlertsTabView({
                   borderRadius: "6px",
                   background: "#ffffff",
                   color: "#334155",
-                  maxWidth: "220px",
+                  maxWidth: "min(220px, 100%)",
+                  minWidth: 0,
+                  boxSizing: "border-box",
                 }}
               >
                 <option value="all">All alert types</option>
@@ -745,6 +751,11 @@ export default function SnoozedAlertsTabView({
                         display: "flex",
                         flexDirection: "column",
                         gap: "8px",
+                        width: "100%",
+                        maxWidth: "100%",
+                        minWidth: 0,
+                        boxSizing: "border-box",
+                        overflowWrap: "anywhere",
                         ...cardExitStyle,
                       }}
                     >

@@ -61,6 +61,9 @@ import portalMakingUpCosHandler from "../../pages/api/portal/making-up-cos.js";
 import portalBookingAdjustmentsHandler from "../../pages/api/portal/booking-adjustments.js";
 import logoutHandler from "../../pages/api/auth/logout.js";
 import { saveIntegrationTokens } from "../../services/vaultService.js";
+import { suggestCategoryMappings } from "../../services/accountingSuggestionsService.js";
+import { resolveSupabaseSheetContext } from "../../services/masterEngineService.js";
+import { runNativeCrmSequenceDirect } from "../../services/nativeCrmAutomatorService.js";
 import {
   createSelfServeWorkspace,
   runSelfServeAccountingSetup,
@@ -372,7 +375,9 @@ test("E2E Dry Run 1: full happy-path founder lifecycle through real API routes (
   assert.equal(tkiRow.portal_feature_flags.showTaxes, "No");
   assert.equal(tkiRow.portal_feature_flags.showBudget, "No");
   assert.equal(tkiRow.portal_feature_flags.showCashflowChart, "No");
-  assert.equal(tkiRow.automation_config.crm.pipelineAddJobsToConf, "No");
+  assert.equal(tkiRow.automation_config.crm.pipelineAddJobsToConf, "Yes");
+  assert.equal(tkiRow.automation_config.invoices.handlingMethod, "Look for slot");
+  assert.equal(tkiRow.automation_config.expenses.handlingMethod, "Look for slot");
   assert.equal(tkiRow.vat_quarters, "Jan-Mar, Apr-Jun, Jul-Sep, Oct-Dec");
 
   const { data: schedRow } = await supabase.from("sync_schedules").select("*").eq("client_id", clientId).maybeSingle();
@@ -553,6 +558,23 @@ test("E2E Dry Run 1: full happy-path founder lifecycle through real API routes (
   assert.ok(!postCrmPipeJobs.some((j) => /Marlow Outdoors|Compass East|Brightleaf Education/i.test(j.customer_name)));
   assert.ok(!postCrmPipeJobs.some((j) => /Beaker Brewing|Tomahawk Properties/i.test(j.customer_name)));
   assert.equal(postCrmConfJobs.length, confirmedBeforeCrmCount, "Tier 1 Pipeline-only CRM must NOT duplicate Closed Won deals onto Confirmed");
+
+  const { data: tkiAfterCrm } = await supabase.from("tenant_key_info").select("automation_config").eq("client_id", clientId).maybeSingle();
+  assert.equal(tkiAfterCrm.automation_config.crm.pipelineAddJobsToConf, "Yes");
+  const preWon = tkiAfterCrm.automation_config.crm.preOnboardingWonCodes || [];
+  for (const wonCode of ["SBX-DEAL-110", "SBX-DEAL-111", "SBX-DEAL-117"]) {
+    assert.ok(preWon.includes(wonCode), `Expected preOnboardingWonCodes to include ${wonCode}, got ${JSON.stringify(preWon)}`);
+  }
+  const crmPipeMissingRule = (tkiAfterCrm.automation_config.crm.rules?.crmPipe || []).find((r) => /missing\s*job/i.test(r?.label || ""));
+  assert.deepEqual(
+    crmPipeMissingRule && { gasAction: crmPipeMissingRule.gasAction, pmaAction: crmPipeMissingRule.pmaAction },
+    { gasAction: "Include", pmaAction: "Ignore" }
+  );
+  const crmPipeProdLineRule = (tkiAfterCrm.automation_config.crm.rules?.crmPipe || []).find((r) => /product\s*line/i.test(r?.label || ""));
+  assert.deepEqual(
+    crmPipeProdLineRule && { gasAction: crmPipeProdLineRule.gasAction, pmaAction: crmPipeProdLineRule.pmaAction },
+    { gasAction: "Ignore", pmaAction: "Ignore" }
+  );
 
   // 6. Go-Live immediately clears setup gate & caches and unlocks Portal (with cash/taxes blocked 403)
   const goLiveCall = createMockReqRes({
@@ -1908,4 +1930,228 @@ test("Self-serve sweep 3 regressions: Daily sync, sandbox delete/invite guards, 
   ]) {
     assert.ok(crmSrc.includes(label), `OnboardingCrmStep missing provider: ${label}`);
   }
+});
+
+test("Self-serve v3.202: directors' salaries stay non-CoS, won pipeline deals auto-promote, pre-onboarding won do not duplicate, and removed open deals auto-delete", async () => {
+  resetAllCaches();
+  const { supabase } = resetOfflineHarness({
+    supabaseSeed: makeSeedAdmin(),
+    supabaseOptions: { strictSchema: true },
+    redisOpen: true,
+    controlPlaneSource: "supabase",
+  });
+
+  // Create isolated sandbox workspace
+  const wsCall = createMockReqRes({
+    method: "POST",
+    body: { companyName: "CRM Lifecycle Agency Ltd", isSandboxTest: true },
+    sessionUser: ADMIN_SESSION,
+  });
+  await createWorkspaceHandler(wsCall.req, wsCall.res);
+  assert.equal(wsCall.res.statusCode, 200);
+  const clientId = wsCall.res.body.clientId;
+  const clientName = wsCall.res.body.clientName;
+  const masterSheetId = `sb-master-${clientName.toLowerCase().replace(/[^a-z0-9_-]/g, "_")}`;
+
+  // 1) Director salary category classification: nonCosStaffPattern runs before cosStaffPattern
+  await supabase
+    .from("tenant_key_info")
+    .update({
+      chart_of_accounts: [
+        { name: "470 - Directors' Salaries", code: "470", type: "OVERHEADS" },
+        { name: "471 - Director's Salary", code: "471", type: "OVERHEADS" },
+        { name: "477 - Staff Salaries", code: "477", type: "OVERHEADS" },
+        { name: "478 - Directors' Remuneration", code: "478", type: "OVERHEADS" },
+      ],
+      pl_categories: [
+        "470 - Directors' Salaries",
+        "471 - Director's Salary",
+        "477 - Staff Salaries",
+        "478 - Directors' Remuneration",
+      ],
+    })
+    .eq("client_id", clientId);
+  invalidateTenantKeyInfoCache(clientId);
+
+  const catRes = await suggestCategoryMappings({ clientName, masterSheetId, isAdmin: true });
+  assert.ok(catRes.suggested.nonCosStaffCosts.includes("470 - Directors' Salaries"));
+  assert.ok(catRes.suggested.nonCosStaffCosts.includes("471 - Director's Salary"));
+  assert.ok(catRes.suggested.nonCosStaffCosts.includes("478 - Directors' Remuneration"));
+  assert.ok(catRes.suggested.cosStaffCosts.includes("477 - Staff Salaries"));
+  assert.ok(!catRes.suggested.cosStaffCosts.includes("470 - Directors' Salaries"));
+  assert.ok(!catRes.suggested.cosStaffCosts.includes("471 - Director's Salary"));
+
+  // 2) Full accounting + CRM onboarding + Go-Live
+  await accountingRunHandler(
+    createMockReqRes({
+      method: "POST",
+      body: { clientId, sandboxPreset: "clean_uk_agency" },
+      sessionUser: ADMIN_SESSION,
+    }).req,
+    createMockReqRes({ method: "POST" }).res
+  );
+  await sandboxHandler(
+    createMockReqRes({
+      method: "POST",
+      body: { action: "simulate_crm_connect", clientId, crmTool: "HubSpot", preset: "crm_happy_path" },
+      sessionUser: ADMIN_SESSION,
+    }).req,
+    createMockReqRes({ method: "POST" }).res
+  );
+  const inspectRes = createMockReqRes({
+    method: "GET",
+    query: { clientId },
+    sessionUser: ADMIN_SESSION,
+  });
+  await crmSetupHandler(inspectRes.req, inspectRes.res);
+  assert.equal(inspectRes.res.statusCode, 200);
+
+  const applyRes = createMockReqRes({
+    method: "POST",
+    body: {
+      clientId,
+      action: "apply",
+      fieldMappings: inspectRes.res.body.fieldMappings,
+      jobDefinitions: inspectRes.res.body.jobDefinitions,
+      crmDrives: "Pipeline",
+    },
+    sessionUser: ADMIN_SESSION,
+  });
+  await crmSetupHandler(applyRes.req, applyRes.res);
+  assert.equal(applyRes.res.statusCode, 200);
+
+  await goLiveHandler(
+    createMockReqRes({
+      method: "POST",
+      body: { clientId },
+      sessionUser: ADMIN_SESSION,
+    }).req,
+    createMockReqRes({ method: "POST" }).res
+  );
+
+  // Confirm baseline counts before Day-2 CRM mutations
+  const { data: baseConfJobs } = await supabase
+    .from("pulse_jobs")
+    .select("id, project_code")
+    .eq("client_id", clientId)
+    .eq("tab_type", "confirmed");
+  const { data: basePipeJobs } = await supabase
+    .from("pulse_jobs")
+    .select("id, project_code, customer_name")
+    .eq("client_id", clientId)
+    .eq("tab_type", "pipeline");
+  assert.ok(basePipeJobs.some((j) => j.project_code === "SBX-DEAL-100"));
+  assert.ok(basePipeJobs.some((j) => j.project_code === "SBX-DEAL-102"));
+
+  // 3) Simulate Day-2 CRM changes:
+  //    a) SBX-DEAL-100 (Verdant Sustainability) moves from Proposal Sent (60%) -> Closed Won (100%)
+  //    b) SBX-DEAL-102 (Hartwell Watches) is deleted from CRM
+  //    c) SBX-DEAL-999 (brand-new post-onboarding deal) lands straight at Closed Won (100%)
+  const { data: d100 } = await supabase
+    .from("crm_deals_raw")
+    .select("*")
+    .eq("client_id", clientId)
+    .eq("project_code", "SBX-DEAL-100")
+    .maybeSingle();
+  assert.ok(d100);
+  const nextRaw100 = [...(d100.raw_row || [])];
+  nextRaw100[7] = "100";
+  nextRaw100[8] = "Closed Won";
+  await supabase
+    .from("crm_deals_raw")
+    .update({
+      likelihood: "100",
+      status: "Closed Won",
+      raw_row: nextRaw100,
+      raw_payload: { ...(d100.raw_payload || {}), Probability: "100", "Deal stage": "Closed Won" },
+    })
+    .eq("id", d100.id);
+
+  await supabase
+    .from("crm_deals_raw")
+    .delete()
+    .eq("client_id", clientId)
+    .eq("project_code", "SBX-DEAL-102");
+
+  const now = new Date();
+  const nextMonth = new Date(now.getFullYear(), now.getMonth() + 1, 1);
+  const nextMonthEnd = new Date(now.getFullYear(), now.getMonth() + 3, 28);
+  const fmtIso = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  const start999 = fmtIso(nextMonth);
+  const end999 = fmtIso(nextMonthEnd);
+  const todayIso = fmtIso(now);
+  await supabase.from("crm_deals_raw").insert({
+    client_id: clientId,
+    client_name: clientName,
+    sheet_row_num: 99,
+    source_record_key: "SBX-DEAL-999",
+    external_id: "SBX-DEAL-999",
+    company_name: "Post-Launch Client Ltd",
+    deal_name: "Brand New Won Project",
+    project_code: "SBX-DEAL-999",
+    revenue: 18000,
+    direct_costs: 0,
+    start_date: start999,
+    end_date: end999,
+    likelihood: "100",
+    status: "Closed Won",
+    lead_source: "Referral",
+    date_added: todayIso,
+    sort_order: 99,
+    raw_row: ["Post-Launch Client Ltd", "Brand New Won Project", "SBX-DEAL-999", "18000", "0", start999, end999, "100", "Closed Won", "Referral"],
+    crm_list_row: ["Post-Launch Client Ltd", "Brand New Won Project", "SBX-DEAL-999", 18000, 0, start999, end999, 1, "Closed Won", "Project", "Referral", todayIso, "", "Yes", ""],
+    raw_payload: {
+      Client: "Post-Launch Client Ltd",
+      "Deal name": "Brand New Won Project",
+      "Deal ID": "SBX-DEAL-999",
+      Amount: "18000",
+      "Direct costs": "0",
+      "Start date": start999,
+      "End date": end999,
+      Probability: "100",
+      "Deal stage": "Closed Won",
+      "Lead source": "Referral",
+    },
+  });
+
+  invalidateClientRelationalMasterCache(clientName);
+  invalidateTenantKeyInfoCache(clientId);
+  const ctx = await resolveSupabaseSheetContext({ clientId, clientName });
+  const day2Res = await runNativeCrmSequenceDirect(ctx, {
+    skipPull: true,
+    allowCrmSwingOverride: true,
+    userEmail: "SelfServeDay2Test",
+  });
+  assert.equal(day2Res.success, true, JSON.stringify(day2Res));
+
+  const { data: day2ConfJobs } = await supabase
+    .from("pulse_jobs")
+    .select("id, project_code, customer_name")
+    .eq("client_id", clientId)
+    .eq("tab_type", "confirmed");
+  const { data: day2PipeJobs } = await supabase
+    .from("pulse_jobs")
+    .select("id, project_code, copied_to_confirmed, likelihood_pct")
+    .eq("client_id", clientId)
+    .eq("tab_type", "pipeline");
+
+  // Pre-existing won deals MUST NOT duplicate onto Confirmed
+  for (const preWonCode of ["SBX-DEAL-110", "SBX-DEAL-111", "SBX-DEAL-117"]) {
+    assert.ok(!day2ConfJobs.some((j) => j.project_code === preWonCode), `Pre-onboarding won deal ${preWonCode} must not duplicate onto Confirmed`);
+  }
+
+  // Promoted pipeline deal SBX-DEAL-100 & brand-new won deal SBX-DEAL-999 MUST be in Confirmed and copied_to_confirmed='Yes' in Pipeline
+  assert.ok(day2ConfJobs.some((j) => j.project_code === "SBX-DEAL-100"), "SBX-DEAL-100 must auto-promote to Confirmed");
+  assert.ok(day2ConfJobs.some((j) => j.project_code === "SBX-DEAL-999"), "SBX-DEAL-999 must auto-create as Confirmed");
+  assert.equal(day2ConfJobs.length, baseConfJobs.length + 2, `Expected exactly +2 Confirmed jobs, got ${day2ConfJobs.length - baseConfJobs.length}`);
+
+  const pipe100 = day2PipeJobs.find((j) => j.project_code === "SBX-DEAL-100");
+  assert.ok(pipe100, "Promoted 100% Pipeline row SBX-DEAL-100 must remain in Pipeline history");
+  assert.equal(String(pipe100.copied_to_confirmed || "").toLowerCase(), "yes");
+  const pipe999 = day2PipeJobs.find((j) => j.project_code === "SBX-DEAL-999");
+  assert.ok(pipe999, "Instant-won Pipeline row SBX-DEAL-999 must exist in Pipeline");
+  assert.equal(String(pipe999.copied_to_confirmed || "").toLowerCase(), "yes");
+
+  // Removed open pipeline deal SBX-DEAL-102 MUST be auto-deleted from Pulse
+  assert.ok(!day2PipeJobs.some((j) => j.project_code === "SBX-DEAL-102"), "Removed open pipeline deal SBX-DEAL-102 must be auto-deleted from Pulse");
 });

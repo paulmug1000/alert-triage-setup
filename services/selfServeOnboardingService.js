@@ -52,6 +52,9 @@ import {
   hasLinkedCrmSourceConfig,
 } from "./crmSourcePickerService.js";
 import { resolveSupabaseSheetContext } from "./masterEngineService.js";
+import { loadTenantConnectorConfig } from "./stage6SchemaStatus.js";
+import { applyCrmPreset } from "../utils/automationPresets.js";
+import { applyUnifiedCrmStageRuleEdit } from "../utils/crmSyncPermissions.js";
 import { pullNativeCrmDeals } from "./nativeCrmPullService.js";
 import { runNativeCrmSequenceDirect } from "./nativeCrmAutomatorService.js";
 import { invalidateAllClientsRedisKeys, invalidatePmaClientCache } from "./cacheService.js";
@@ -720,6 +723,70 @@ export async function inspectSelfServeCrm({ clientRow }) {
   };
 }
 
+/**
+ * Builds the canonical self-serve CRM automation config:
+ * - Starts from `clean_pipeline_protected_confirmed` (auto-syncs mapped Pipeline fields, marks unmapped fields Ignore|Ignore).
+ * - Sets Pipeline missingInCrm to Include|Ignore (auto-deletes open Pipeline deals removed from CRM without PMA alerts).
+ * - When `crmDrives === "PipeAndConf"`, sets Confirmed missingInCrm and revenue/directCosts/projectRetainer to Ignore|Ignore
+ *   so Confirmed figures stay protected without stranding items in an unreachable PMA Triage queue.
+ */
+export function buildSelfServeCrmAutomationConfig({
+  prevCrm = {},
+  crmDrives = "Pipeline",
+  crmFieldMappings = null,
+  availableCrmHeaders = null,
+  pipelineAddJobsToConf = "Yes",
+  preOnboardingWonCodes = undefined,
+} = {}) {
+  let next = applyCrmPreset(prevCrm, "clean_pipeline_protected_confirmed", {
+    crmDrives,
+    crmFieldMappings,
+    availableCrmHeaders,
+    isJobCosting: false,
+  });
+
+  next.rules = applyUnifiedCrmStageRuleEdit(next.rules, {
+    stageName: "Pipeline",
+    crmDrives,
+    target: "missingInCrm",
+    nextPair: "Include|Ignore",
+  });
+
+  if (crmDrives === "PipeAndConf") {
+    next.rules = applyUnifiedCrmStageRuleEdit(next.rules, {
+      stageName: "Confirmed",
+      crmDrives,
+      target: "missingInCrm",
+      nextPair: "Ignore|Ignore",
+    });
+    for (const [fieldKey, storedLabel] of [
+      ["revenue", "Revenue mismatch?"],
+      ["directCosts", "Direct costs mismatch?"],
+      ["projectRetainer", "Project / retainer mismatch?"],
+    ]) {
+      next.rules = applyUnifiedCrmStageRuleEdit(next.rules, {
+        stageName: "Confirmed",
+        crmDrives,
+        target: "field",
+        fieldKey,
+        storedLabel,
+        nextPair: "Ignore|Ignore",
+        side: "both",
+      });
+    }
+  }
+
+  const prevCrmObj = /** @type {Record<string, any>} */ (prevCrm && typeof prevCrm === "object" ? prevCrm : {});
+  return {
+    ...prevCrmObj,
+    ...next,
+    monthsToCompare: String(prevCrmObj.monthsToCompare || "6"),
+    monthsForOthers: String(prevCrmObj.monthsForOthers || "6"),
+    pipelineAddJobsToConf,
+    ...(preOnboardingWonCodes !== undefined ? { preOnboardingWonCodes } : {}),
+  };
+}
+
 export async function applySelfServeCrm({
   clientRow,
   fieldMappings,
@@ -742,6 +809,20 @@ export async function applySelfServeCrm({
     jobDefinitions,
   });
 
+  const [freshTkiBeforeSeq, connCfg] = await Promise.all([
+    loadTenantKeyInfo(clientId, { supabase: sb, bypassCache: true }).catch(() => null),
+    loadTenantConnectorConfig({ clientId, clientName }, { supabase: sb }).catch(() => null),
+  ]);
+
+  const preSeqCrmAuto = buildSelfServeCrmAutomationConfig({
+    prevCrm: freshTkiBeforeSeq?.automation_config?.crm || {},
+    crmDrives: safeDrives,
+    crmFieldMappings: freshTkiBeforeSeq?.crm_field_mappings || fieldMappings,
+    availableCrmHeaders: connCfg?.crm_raw_headers || null,
+    pipelineAddJobsToConf: safeDrives === "Pipeline" ? "No" : "Yes",
+    preOnboardingWonCodes: [],
+  });
+
   await saveClientSettings({
     clientName,
     masterSheetId,
@@ -749,13 +830,17 @@ export async function applySelfServeCrm({
       crm: {
         crmDrives: safeDrives,
       },
+      automation: {
+        crm: preSeqCrmAuto,
+      },
     },
   });
 
   const ctx = await resolveSupabaseSheetContext({ clientName }).catch(() => null);
+  let seqRes = null;
   if (ctx) {
     try {
-      const seqRes = await runNativeCrmSequenceDirect(ctx, {
+      seqRes = await runNativeCrmSequenceDirect(ctx, {
         skipPull: Boolean(isSandbox),
         allowCrmSwingOverride: true,
         userEmail,
@@ -767,9 +852,33 @@ export async function applySelfServeCrm({
       console.warn("[selfServeOnboarding] CRM sequence warning:", seqErr?.message || seqErr);
     }
   }
+
+  const preOnboardingWonCodes =
+    safeDrives === "Pipeline"
+      ? (Array.isArray(seqRes?.confirmedDealCodes) ? seqRes.confirmedDealCodes : [])
+      : [];
+
+  await saveClientSettings({
+    clientName,
+    masterSheetId,
+    settings: {
+      automation: {
+        crm: {
+          ...preSeqCrmAuto,
+          pipelineAddJobsToConf: "Yes",
+          preOnboardingWonCodes,
+        },
+      },
+    },
+  });
+
   const isAlreadyLive = clientRow.metadata?.pulseLive === true;
   if (!isSandbox && isAlreadyLive) {
-    const existingTki = await loadTenantKeyInfo(clientId, { supabase: sb, includeConnectorState: false }).catch(() => null);
+    const existingTki = await loadTenantKeyInfo(clientId, {
+      supabase: sb,
+      bypassCache: true,
+      includeConnectorState: false,
+    }).catch(() => null);
     const prevAuto = existingTki?.automation_config && typeof existingTki.automation_config === "object" ? existingTki.automation_config : {};
     const prevFreqs = prevAuto.frequencies && typeof prevAuto.frequencies === "object" ? prevAuto.frequencies : {};
     const nowIso = new Date().toISOString();

@@ -61,7 +61,9 @@ export function useMobileVisualViewport(enabled = true, breakpointPx = 768) {
       const nextWidth = Math.round(vv ? vv.width : window.innerWidth);
       const nextOffsetTop = Math.max(0, Math.round(vv ? vv.offsetTop : 0));
       const nextIsLandscape = nextWidth > nextHeight && nextHeight <= 540;
-      const nextIsKeyboardOpen = Boolean(vv && window.innerHeight - vv.height > 120);
+      const vvScale = vv && typeof vv.scale === "number" && vv.scale > 0 ? vv.scale : 1;
+      const isUnzoomed = Math.abs(vvScale - 1) < 0.05;
+      const nextIsKeyboardOpen = Boolean(vv && isUnzoomed && window.innerHeight - vv.height > 120);
       setViewport((prev) => {
         if (
           prev &&

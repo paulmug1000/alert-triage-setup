@@ -22,6 +22,7 @@
  */
 
 import { getSupabaseAdmin, isSupabaseConfigured } from "./supabaseClient.js";
+import { loadTenantKeyInfo } from "./tenantKeyInfoService.js";
 import { resolveAccountingToolAuth } from "./accountingSuggestionsService.js";
 import { refreshStoredIntegrationToken } from "./vaultService.js";
 import { fetchXeroTaxReserveInflows, refreshXeroTokens } from "./xeroService.js";
@@ -398,6 +399,8 @@ export async function loadClientTaxPotTransfers({
         } else {
           accountingTool = isXero ? "Xero" : isQb ? "QuickBooks" : isFreeAgent ? "FreeAgent" : "Sage";
           const fromDate = `${addMonthsToYm_(cleanAsOfYm, 1)}-01`;
+          const tkiTaxBase = cleanClientId ? await loadTenantKeyInfo(cleanClientId).catch(() => null) : null;
+          const xeroBaseCurrency = String(tkiTaxBase?.primary_currency || "GBP").trim().toUpperCase() || "GBP";
           const runFetch_ = async (activeAuth) => {
             if (isXero) {
               return fetchXeroTaxReserveInflows({
@@ -406,6 +409,7 @@ export async function loadClientTaxPotTransfers({
                 fromDate,
                 toDate: cleanTodayIso,
                 taxReserveAccounts: configuredTaxReserveAccounts,
+                baseCurrency: xeroBaseCurrency,
               });
             }
             if (isQb) {

@@ -1351,6 +1351,19 @@ export async function saveSalaryForecastOverrideDirect({
   const bonusMonthsToResync = [];
   let notesChanged = false;
   const currencySymbol = String(tki?.currency_symbol || "£").trim() || "£";
+  const prevMonthlyYmOverrides =
+    existing?.monthly_ym_overrides && typeof existing.monthly_ym_overrides === "object"
+      ? { ...existing.monthly_ym_overrides }
+      : {};
+  const existingFieldFormulas =
+    existing?.field_formulas && typeof existing.field_formulas === "object" ? existing.field_formulas : {};
+  const existingFieldNotes =
+    existing?.field_notes && typeof existing.field_notes === "object" ? existing.field_notes : {};
+  const outOfWindowSemUpdates = {};
+  const outOfWindowSemDeletes = [];
+  const outOfWindowFormulaDeletes = [];
+  const outOfWindowNoteUpdates = {};
+  const outOfWindowNoteDeletes = [];
 
   for (const ym of dedupedMonthKeys) {
     const mInfo = fyCalendar?.monthByYm?.get(ym) || null;
@@ -1360,7 +1373,7 @@ export async function saveSalaryForecastOverrideDirect({
         : Number.isInteger(mInfo?.index)
           ? 11 + mInfo.index * 7
           : undefined;
-    if (!Number.isInteger(startColIdx) || startColIdx < 11 || startColIdx + 6 > 263 || !mInfo) {
+    if (!mInfo) {
       if (isSingleMonth) {
         const err = new Error(`Month ${ym} is outside the forecast window.`);
         err.statusCode = 400;
@@ -1370,14 +1383,24 @@ export async function saveSalaryForecastOverrideDirect({
       continue;
     }
 
-    salLookup = cloneSalariesLookupWithMonth_(salLookup, startColIdx, ym);
+    const inSheetWindow = Number.isInteger(startColIdx) && startColIdx >= 11 && startColIdx + 6 <= 263;
+    if (inSheetWindow) {
+      salLookup = cloneSalariesLookupWithMonth_(salLookup, startColIdx, ym);
+    }
 
-    const hasExistingOv = SALARIES_FORECAST_SUBCOL_KEYS.some((_, k) => {
-      const colKey = String(startColIdx + k);
-      const v = monthlyOverrides[colKey];
-      const f = customFormulas[colKey];
-      return (v !== undefined && v !== null && String(v).trim() !== "") || (typeof f === "string" && f.trim().startsWith("="));
-    });
+    const hasExistingOv = inSheetWindow
+      ? SALARIES_FORECAST_SUBCOL_KEYS.some((_, k) => {
+          const colKey = String(startColIdx + k);
+          const v = monthlyOverrides[colKey];
+          const f = customFormulas[colKey];
+          return (v !== undefined && v !== null && String(v).trim() !== "") || (typeof f === "string" && f.trim().startsWith("="));
+        })
+      : SALARIES_FORECAST_SUBCOL_KEYS.some((sk) => {
+          const semK = `${ym}:${sk}`;
+          const v = prevMonthlyYmOverrides[semK];
+          const f = existingFieldFormulas[semK];
+          return (v !== undefined && v !== null && String(v).trim() !== "") || (typeof f === "string" && f.trim().startsWith("="));
+        });
     const isExistingFcOv = Object.prototype.hasOwnProperty.call(forecastMap, ym);
 
     if (hasExistingOv && !isExistingFcOv) {
@@ -1419,11 +1442,18 @@ export async function saveSalaryForecastOverrideDirect({
         bonusMonthsToResync.push(ym);
         updatedMonths.push(ym);
       } else {
-        for (let k = 0; k < 7; k++) {
-          const colIdx = startColIdx + k;
-          applyNormalizedCellWrite_(monthlyOverrides, customFormulas, String(colIdx), "Salaries", r0, colIdx, "", {
-            preserveFormulaEscape: true,
-          });
+        if (inSheetWindow) {
+          for (let k = 0; k < 7; k++) {
+            const colIdx = startColIdx + k;
+            applyNormalizedCellWrite_(monthlyOverrides, customFormulas, String(colIdx), "Salaries", r0, colIdx, "", {
+              preserveFormulaEscape: true,
+            });
+          }
+        } else {
+          for (const sk of SALARIES_FORECAST_SUBCOL_KEYS) {
+            outOfWindowSemDeletes.push(`${ym}:${sk}`);
+            outOfWindowFormulaDeletes.push(`${ym}:${sk}`);
+          }
         }
         delete forecastMap[ym];
         updatedMonths.push(ym);
@@ -1438,26 +1468,41 @@ export async function saveSalaryForecastOverrideDirect({
         tki?.payroll_tax_tables || {},
         mInfo.ukTaxYearCode
       );
-      for (let k = 0; k < 7; k++) {
-        const colIdx = startColIdx + k;
-        applyNormalizedCellWrite_(monthlyOverrides, customFormulas, String(colIdx), "Salaries", r0, colIdx, amounts7[k], {
-          preserveFormulaEscape: true,
-        });
+      if (inSheetWindow) {
+        for (let k = 0; k < 7; k++) {
+          const colIdx = startColIdx + k;
+          applyNormalizedCellWrite_(monthlyOverrides, customFormulas, String(colIdx), "Salaries", r0, colIdx, amounts7[k], {
+            preserveFormulaEscape: true,
+          });
+        }
+      } else {
+        for (let k = 0; k < 7; k++) {
+          const semK = `${ym}:${SALARIES_FORECAST_SUBCOL_KEYS[k]}`;
+          outOfWindowSemUpdates[semK] = amounts7[k];
+          outOfWindowFormulaDeletes.push(semK);
+        }
       }
       if (hasActiveBonus) {
         const bonusItemsList = Array.isArray(curMeta.bonusItems) && curMeta.bonusItems.length > 0
           ? curMeta.bonusItems
           : [{ amount: bonusAmt, label: "One-off bonus", note: "" }];
-        const prevNote = String(cellNotes[String(startColIdx)] || "");
+        const prevNote = inSheetWindow
+          ? String(cellNotes[String(startColIdx)] || "")
+          : String(existingFieldNotes[`${ym}:salary`] || "");
         const cleanedPrev = stripManagedAdjustmentNoteLines(prevNote);
         const nextNote = composeBonusCellNote(cleanedPrev, {
           baseSalary: roundedSalary,
           bonusItems: bonusItemsList,
           currencySymbol,
         });
-        if (nextNote) cellNotes[String(startColIdx)] = nextNote;
-        else delete cellNotes[String(startColIdx)];
-        if (nextNote !== prevNote) notesChanged = true;
+        if (inSheetWindow) {
+          if (nextNote) cellNotes[String(startColIdx)] = nextNote;
+          else delete cellNotes[String(startColIdx)];
+          if (nextNote !== prevNote) notesChanged = true;
+        } else {
+          if (nextNote) outOfWindowNoteUpdates[`${ym}:salary`] = nextNote;
+          else outOfWindowNoteDeletes.push(`${ym}:salary`);
+        }
 
         forecastMap[ym] = {
           salary: amounts7[0],
@@ -1471,12 +1516,19 @@ export async function saveSalaryForecastOverrideDirect({
           updatedBy: String(sessionUserEmail || "").trim(),
         };
       } else {
-        const prevNote = String(cellNotes[String(startColIdx)] || "");
+        const prevNote = inSheetWindow
+          ? String(cellNotes[String(startColIdx)] || "")
+          : String(existingFieldNotes[`${ym}:salary`] || "");
         const cleanedNote = stripManagedAdjustmentNoteLines(stripManagedBonusNoteLines(prevNote));
         if (cleanedNote !== prevNote) {
-          if (cleanedNote) cellNotes[String(startColIdx)] = cleanedNote;
-          else delete cellNotes[String(startColIdx)];
-          notesChanged = true;
+          if (inSheetWindow) {
+            if (cleanedNote) cellNotes[String(startColIdx)] = cleanedNote;
+            else delete cellNotes[String(startColIdx)];
+            notesChanged = true;
+          } else {
+            if (cleanedNote) outOfWindowNoteUpdates[`${ym}:salary`] = cleanedNote;
+            else outOfWindowNoteDeletes.push(`${ym}:salary`);
+          }
         }
         forecastMap[ym] = {
           salary: amounts7[0],
@@ -1527,21 +1579,29 @@ export async function saveSalaryForecastOverrideDirect({
     tabName: "Salaries",
     colToYm: salLookup.colToKey,
   });
+  let nextMonthlyYmOverrides = mergePreservedOutOfWindowSalariesYmMap_(
+    existing?.monthly_ym_overrides,
+    convertSalariesColMapToSemanticMap(monthlyOverrides, salLookup),
+    salLookup.baseYmToCol
+  );
+  for (const delK of outOfWindowSemDeletes) delete nextMonthlyYmOverrides[delK];
+  nextMonthlyYmOverrides = { ...nextMonthlyYmOverrides, ...outOfWindowSemUpdates };
+  const nextFieldFormulas = { ...(split.fieldFormulas || {}) };
+  for (const delK of outOfWindowFormulaDeletes) delete nextFieldFormulas[delK];
+  const nextFieldNotes = { ...(split.fieldNotes || {}) };
+  for (const delK of outOfWindowNoteDeletes) delete nextFieldNotes[delK];
+  Object.assign(nextFieldNotes, outOfWindowNoteUpdates);
 
   const { data: updatedEmpRow, error } = await supabase
     .from("pulse_employees")
     .update({
       monthly_overrides: monthlyOverrides,
-      monthly_ym_overrides: mergePreservedOutOfWindowSalariesYmMap_(
-        existing?.monthly_ym_overrides,
-        convertSalariesColMapToSemanticMap(monthlyOverrides, salLookup),
-        salLookup.baseYmToCol
-      ),
+      monthly_ym_overrides: nextMonthlyYmOverrides,
       raw_scalars: rawScalars,
       custom_formulas: customFormulas,
       cell_notes: cellNotes,
-      field_formulas: split.fieldFormulas,
-      field_notes: split.fieldNotes,
+      field_formulas: nextFieldFormulas,
+      field_notes: nextFieldNotes,
     })
     .eq("id", existing.id)
     .eq("client_id", sbCtx.clientId)
@@ -1673,24 +1733,32 @@ export async function saveSalaryAmountOverrideDirect({
     throw new Error("sheetRow must be between 4 and 53.");
   }
 
-  const ymLookups = await loadClientYmLookups_(sbCtx, supabase);
+  const [ymLookups, tki] = await Promise.all([
+    loadClientYmLookups_(sbCtx, supabase),
+    loadTenantKeyInfo(sbCtx.clientId, { supabase }).catch(() => null),
+  ]);
+  const fyCalendar = computeDualFyCalendars(tki)?.pulseFyCalendar || computeFyCalendar(tki?.fy_start_date);
   const cleanMonthKey = monthKey ? String(monthKey).trim() : "";
+  const isValidYmKey = Boolean(cleanMonthKey && YM_KEY_RE.test(cleanMonthKey));
+  const mInfoFromYm = isValidYmKey ? fyCalendar?.monthByYm?.get(cleanMonthKey) || null : null;
   const resolvedFromYm =
-    cleanMonthKey && /^\d{4}-\d{2}$/.test(cleanMonthKey) && ymLookups.Salaries.baseYmToCol.has(cleanMonthKey)
+    isValidYmKey && ymLookups.Salaries.baseYmToCol.has(cleanMonthKey)
       ? ymLookups.Salaries.baseYmToCol.get(cleanMonthKey)
       : NaN;
   const startColIdx = !Number.isNaN(resolvedFromYm)
     ? resolvedFromYm
-    : colLetterToNum(String(colLetterStart || "").trim().toUpperCase()) - 1;
-  if (
-    Number.isNaN(startColIdx) ||
-    startColIdx < 11 ||
-    (startColIdx - 11) % 7 !== 0 ||
-    !Array.isArray(amounts) ||
-    amounts.length < 1 ||
-    amounts.length > 7 ||
-    startColIdx + amounts.length - 1 > 263
-  ) {
+    : colLetterStart
+      ? colLetterToNum(String(colLetterStart || "").trim().toUpperCase()) - 1
+      : NaN;
+  const amountsValid = Array.isArray(amounts) && amounts.length >= 1 && amounts.length <= 7;
+  const inSheetWindow =
+    amountsValid &&
+    Number.isInteger(startColIdx) &&
+    startColIdx >= 11 &&
+    (startColIdx - 11) % 7 === 0 &&
+    startColIdx + amounts.length - 1 <= 263;
+  const isOutOfWindowYm = amountsValid && !inSheetWindow && isValidYmKey && Boolean(mInfoFromYm);
+  if (!inSheetWindow && !isOutOfWindowYm) {
     throw new Error("Invalid salary override column range.");
   }
 
@@ -1741,21 +1809,42 @@ export async function saveSalaryAmountOverrideDirect({
     ymLookup: ymLookups.Salaries,
   });
   const r0 = !Number.isNaN(rowNum) && rowNum >= 4 ? rowNum - 1 : 3;
-  const resolvedYm = cleanMonthKey || ymLookups.Salaries.baseColToYm.get(startColIdx) || null;
+  const resolvedYm = cleanMonthKey || (!isOutOfWindowYm ? ymLookups.Salaries.baseColToYm.get(startColIdx) : null) || null;
+  const prevMonthlyYmOverrides =
+    existing?.monthly_ym_overrides && typeof existing.monthly_ym_overrides === "object"
+      ? { ...existing.monthly_ym_overrides }
+      : {};
+  const existingFieldFormulas =
+    existing?.field_formulas && typeof existing.field_formulas === "object" ? { ...existing.field_formulas } : {};
+  const existingFieldNotes =
+    existing?.field_notes && typeof existing.field_notes === "object" ? { ...existing.field_notes } : {};
 
   const candidateEdits = [];
   for (let i = 0; i < amounts.length; i++) {
-    const colIdx = startColIdx + i;
     const rawV = sanitizeFormulaInput(amounts[i] === null || amounts[i] === undefined ? "" : amounts[i]);
-    candidateEdits.push({
-      rowNum: r0 + 1,
-      colIdx0: colIdx,
-      colLetter: colIdxToLetter_(colIdx),
-      fieldName: `${existing.employee_name || employeeName || `Salary row ${r0 + 1}`} (${resolvedYm || colIdxToLetter_(colIdx)})`,
-      existingFormula: customFormulas[String(colIdx)] || "",
-      incomingVal: rawV,
-      existingVal: monthlyOverrides[String(colIdx)] ?? "",
-    });
+    if (isOutOfWindowYm) {
+      const semK = `${resolvedYm}:${SALARIES_FORECAST_SUBCOL_KEYS[i]}`;
+      candidateEdits.push({
+        rowNum: r0 + 1,
+        colIdx0: -1,
+        colLetter: "",
+        fieldName: `${existing.employee_name || employeeName || `Salary row ${r0 + 1}`} (${resolvedYm})`,
+        existingFormula: existingFieldFormulas[semK] || "",
+        incomingVal: rawV,
+        existingVal: prevMonthlyYmOverrides[semK] ?? "",
+      });
+    } else {
+      const colIdx = startColIdx + i;
+      candidateEdits.push({
+        rowNum: r0 + 1,
+        colIdx0: colIdx,
+        colLetter: colIdxToLetter_(colIdx),
+        fieldName: `${existing.employee_name || employeeName || `Salary row ${r0 + 1}`} (${resolvedYm || colIdxToLetter_(colIdx)})`,
+        existingFormula: customFormulas[String(colIdx)] || "",
+        incomingVal: rawV,
+        existingVal: monthlyOverrides[String(colIdx)] ?? "",
+      });
+    }
   }
   const { conflicts: formulaConflicts, overridesToRecord, warningResponse } =
     detectNonJobExternalFormulaConflicts_({
@@ -1768,18 +1857,43 @@ export async function saveSalaryAmountOverrideDirect({
   }
 
   const hasNonEmptyActual = amounts.some((a) => a !== null && a !== undefined && String(a).trim() !== "");
-  for (let i = 0; i < amounts.length; i++) {
-    const colIdx = startColIdx + i;
-    const rawV = sanitizeFormulaInput(amounts[i] === null || amounts[i] === undefined ? "" : amounts[i]);
-    applyNormalizedCellWrite_(monthlyOverrides, customFormulas, String(colIdx), "Salaries", r0, colIdx, rawV, { preserveFormulaEscape: true });
-  }
+  const outOfWindowSemUpdates = {};
+  const outOfWindowSemDeletes = [];
+  const outOfWindowFormulaDeletes = [];
+  const outOfWindowNoteUpdates = {};
+  const outOfWindowNoteDeletes = [];
   let bonusNoteCleared = false;
-  if (resolvedYm && hasNonEmptyActual && cellNotes[String(startColIdx)]) {
-    const stripped = stripManagedAdjustmentNoteLines(stripManagedBonusNoteLines(cellNotes[String(startColIdx)]));
-    if (stripped !== String(cellNotes[String(startColIdx)])) {
-      bonusNoteCleared = true;
-      if (stripped) cellNotes[String(startColIdx)] = stripped;
-      else delete cellNotes[String(startColIdx)];
+  if (isOutOfWindowYm) {
+    for (let i = 0; i < amounts.length; i++) {
+      const semK = `${resolvedYm}:${SALARIES_FORECAST_SUBCOL_KEYS[i]}`;
+      const rawV = sanitizeFormulaInput(amounts[i] === null || amounts[i] === undefined ? "" : amounts[i]);
+      if (rawV === "") {
+        outOfWindowSemDeletes.push(semK);
+      } else {
+        outOfWindowSemUpdates[semK] = rawV;
+      }
+      outOfWindowFormulaDeletes.push(semK);
+    }
+    if (resolvedYm && hasNonEmptyActual && existingFieldNotes[`${resolvedYm}:salary`]) {
+      const stripped = stripManagedAdjustmentNoteLines(stripManagedBonusNoteLines(existingFieldNotes[`${resolvedYm}:salary`]));
+      if (stripped !== String(existingFieldNotes[`${resolvedYm}:salary`])) {
+        if (stripped) outOfWindowNoteUpdates[`${resolvedYm}:salary`] = stripped;
+        else outOfWindowNoteDeletes.push(`${resolvedYm}:salary`);
+      }
+    }
+  } else {
+    for (let i = 0; i < amounts.length; i++) {
+      const colIdx = startColIdx + i;
+      const rawV = sanitizeFormulaInput(amounts[i] === null || amounts[i] === undefined ? "" : amounts[i]);
+      applyNormalizedCellWrite_(monthlyOverrides, customFormulas, String(colIdx), "Salaries", r0, colIdx, rawV, { preserveFormulaEscape: true });
+    }
+    if (resolvedYm && hasNonEmptyActual && cellNotes[String(startColIdx)]) {
+      const stripped = stripManagedAdjustmentNoteLines(stripManagedBonusNoteLines(cellNotes[String(startColIdx)]));
+      if (stripped !== String(cellNotes[String(startColIdx)])) {
+        bonusNoteCleared = true;
+        if (stripped) cellNotes[String(startColIdx)] = stripped;
+        else delete cellNotes[String(startColIdx)];
+      }
     }
   }
   const existingFcMap = readForecastOverrideMonths_(existing.raw_scalars);
@@ -1802,21 +1916,29 @@ export async function saveSalaryAmountOverrideDirect({
     tabName: "Salaries",
     colToYm: ymLookups.Salaries.colToKey,
   });
+  let nextMonthlyYmOverrides = mergePreservedOutOfWindowSalariesYmMap_(
+    existing?.monthly_ym_overrides,
+    convertSalariesColMapToSemanticMap(monthlyOverrides, ymLookups.Salaries),
+    ymLookups.Salaries.baseYmToCol
+  );
+  for (const delK of outOfWindowSemDeletes) delete nextMonthlyYmOverrides[delK];
+  nextMonthlyYmOverrides = { ...nextMonthlyYmOverrides, ...outOfWindowSemUpdates };
+  const nextFieldFormulas = { ...(split.fieldFormulas || {}) };
+  for (const delK of outOfWindowFormulaDeletes) delete nextFieldFormulas[delK];
+  const nextFieldNotes = { ...(split.fieldNotes || {}) };
+  for (const delK of outOfWindowNoteDeletes) delete nextFieldNotes[delK];
+  Object.assign(nextFieldNotes, outOfWindowNoteUpdates);
 
   const { error } = await supabase
     .from("pulse_employees")
     .update({
       monthly_overrides: monthlyOverrides,
-      monthly_ym_overrides: mergePreservedOutOfWindowSalariesYmMap_(
-        existing?.monthly_ym_overrides,
-        convertSalariesColMapToSemanticMap(monthlyOverrides, ymLookups.Salaries),
-        ymLookups.Salaries.baseYmToCol
-      ),
+      monthly_ym_overrides: nextMonthlyYmOverrides,
       ...(rawScalarsUpdate ? { raw_scalars: rawScalarsUpdate } : {}),
       custom_formulas: customFormulas,
       cell_notes: cellNotes,
-      field_formulas: split.fieldFormulas,
-      field_notes: split.fieldNotes,
+      field_formulas: nextFieldFormulas,
+      field_notes: nextFieldNotes,
     })
     .eq("id", existing.id)
     .eq("client_id", sbCtx.clientId);
@@ -1949,12 +2071,14 @@ export async function saveSalaryActualsBatchDirect({
         ? colFromCal
         : colFromLetter;
 
-  if (
-    !Number.isInteger(startColIdx) ||
-    startColIdx < 11 ||
-    (startColIdx - 11) % 7 !== 0 ||
-    startColIdx + 6 > 263
-  ) {
+  const inSheetWindow =
+    Number.isInteger(startColIdx) &&
+    startColIdx >= 11 &&
+    (startColIdx - 11) % 7 === 0 &&
+    startColIdx + 6 <= 263;
+  const isOutOfWindowYm = !inSheetWindow && Boolean(cleanMonthKey && YM_KEY_RE.test(cleanMonthKey) && mInfo);
+
+  if (!inSheetWindow && !isOutOfWindowYm) {
     const err = new Error("Invalid month selection for salary actuals.");
     err.statusCode = 400;
     throw err;
@@ -1962,10 +2086,10 @@ export async function saveSalaryActualsBatchDirect({
 
   const resolvedYm =
     (cleanMonthKey && YM_KEY_RE.test(cleanMonthKey) ? cleanMonthKey : null) ||
-    salLookup.baseColToYm.get(startColIdx) ||
+    (!isOutOfWindowYm ? salLookup.baseColToYm.get(startColIdx) : null) ||
     mInfo?.ym ||
     null;
-  if (resolvedYm) {
+  if (resolvedYm && inSheetWindow) {
     salLookup = cloneSalariesLookupWithMonth_(salLookup, startColIdx, resolvedYm);
   }
 
@@ -2055,19 +2179,40 @@ export async function saveSalaryActualsBatchDirect({
     });
     const effRowNum = Number(existing.sheet_row_num);
     const r0 = Number.isInteger(effRowNum) && effRowNum >= 4 ? effRowNum - 1 : 3;
+    const prevMonthlyYmOverrides =
+      existing?.monthly_ym_overrides && typeof existing.monthly_ym_overrides === "object"
+        ? { ...existing.monthly_ym_overrides }
+        : {};
+    const existingFieldFormulas =
+      existing?.field_formulas && typeof existing.field_formulas === "object" ? { ...existing.field_formulas } : {};
+    const existingFieldNotes =
+      existing?.field_notes && typeof existing.field_notes === "object" ? { ...existing.field_notes } : {};
 
     for (let i = 0; i < 7; i++) {
-      const colIdx = startColIdx + i;
       const rawV = sanitizeFormulaInput(normalizedAmounts[i]);
-      allCandidateEdits.push({
-        rowNum: r0 + 1,
-        colIdx0: colIdx,
-        colLetter: colIdxToLetter_(colIdx),
-        fieldName: `${existing.employee_name || entry.employeeName || `Salary row ${r0 + 1}`} (${resolvedYm || colIdxToLetter_(colIdx)})`,
-        existingFormula: customFormulas[String(colIdx)] || "",
-        incomingVal: rawV,
-        existingVal: monthlyOverrides[String(colIdx)] ?? "",
-      });
+      if (isOutOfWindowYm) {
+        const semK = `${resolvedYm}:${SALARIES_FORECAST_SUBCOL_KEYS[i]}`;
+        allCandidateEdits.push({
+          rowNum: r0 + 1,
+          colIdx0: -1,
+          colLetter: "",
+          fieldName: `${existing.employee_name || entry.employeeName || `Salary row ${r0 + 1}`} (${resolvedYm})`,
+          existingFormula: existingFieldFormulas[semK] || "",
+          incomingVal: rawV,
+          existingVal: prevMonthlyYmOverrides[semK] ?? "",
+        });
+      } else {
+        const colIdx = startColIdx + i;
+        allCandidateEdits.push({
+          rowNum: r0 + 1,
+          colIdx0: colIdx,
+          colLetter: colIdxToLetter_(colIdx),
+          fieldName: `${existing.employee_name || entry.employeeName || `Salary row ${r0 + 1}`} (${resolvedYm || colIdxToLetter_(colIdx)})`,
+          existingFormula: customFormulas[String(colIdx)] || "",
+          incomingVal: rawV,
+          existingVal: monthlyOverrides[String(colIdx)] ?? "",
+        });
+      }
     }
 
     prepared.push({
@@ -2075,8 +2220,10 @@ export async function saveSalaryActualsBatchDirect({
       isClear,
       normalizedAmounts,
       monthlyOverrides,
+      prevMonthlyYmOverrides,
       customFormulas,
       cellNotes,
+      existingFieldNotes,
       r0,
     });
   }
@@ -2098,7 +2245,11 @@ export async function saveSalaryActualsBatchDirect({
   let bonusNotesCleared = false;
   const empUpdatePayloads = [];
   let stripAdjFn = null;
-  if (prepared.some((p) => !p.isClear && p.cellNotes[String(startColIdx)])) {
+  const hasNoteToStrip = prepared.some((p) =>
+    !p.isClear &&
+    (isOutOfWindowYm ? Boolean(p.existingFieldNotes[`${resolvedYm}:salary`]) : Boolean(p.cellNotes[String(startColIdx)]))
+  );
+  if (hasNoteToStrip) {
     try {
       const adjMod = await import("./employeeAdjustmentsService.js");
       stripAdjFn = adjMod.stripManagedAdjustmentNoteLines || null;
@@ -2106,23 +2257,49 @@ export async function saveSalaryActualsBatchDirect({
   }
 
   for (const item of prepared) {
-    const { existing, isClear, normalizedAmounts, monthlyOverrides, customFormulas, cellNotes, r0 } = item;
-    for (let i = 0; i < 7; i++) {
-      const colIdx = startColIdx + i;
-      const rawV = sanitizeFormulaInput(normalizedAmounts[i]);
-      applyNormalizedCellWrite_(monthlyOverrides, customFormulas, String(colIdx), "Salaries", r0, colIdx, rawV, {
-        preserveFormulaEscape: true,
-      });
-    }
-    if (!isClear) {
-      settledEmpIds.push(existing.id);
-      if (cellNotes[String(startColIdx)]) {
-        let stripped = stripManagedBonusNoteLines(cellNotes[String(startColIdx)]);
-        if (stripAdjFn) stripped = stripAdjFn(stripped);
-        if (stripped !== String(cellNotes[String(startColIdx)])) {
-          bonusNotesCleared = true;
-          if (stripped) cellNotes[String(startColIdx)] = stripped;
-          else delete cellNotes[String(startColIdx)];
+    const { existing, isClear, normalizedAmounts, monthlyOverrides, customFormulas, cellNotes, existingFieldNotes, r0 } = item;
+    const outOfWindowSemUpdates = {};
+    const outOfWindowSemDeletes = [];
+    const outOfWindowFormulaDeletes = [];
+    const outOfWindowNoteUpdates = {};
+    const outOfWindowNoteDeletes = [];
+    if (isOutOfWindowYm) {
+      for (let i = 0; i < 7; i++) {
+        const semK = `${resolvedYm}:${SALARIES_FORECAST_SUBCOL_KEYS[i]}`;
+        const rawV = sanitizeFormulaInput(normalizedAmounts[i]);
+        if (rawV === "") outOfWindowSemDeletes.push(semK);
+        else outOfWindowSemUpdates[semK] = rawV;
+        outOfWindowFormulaDeletes.push(semK);
+      }
+      if (!isClear) {
+        settledEmpIds.push(existing.id);
+        if (existingFieldNotes[`${resolvedYm}:salary`]) {
+          let stripped = stripManagedBonusNoteLines(existingFieldNotes[`${resolvedYm}:salary`]);
+          if (stripAdjFn) stripped = stripAdjFn(stripped);
+          if (stripped !== String(existingFieldNotes[`${resolvedYm}:salary`])) {
+            if (stripped) outOfWindowNoteUpdates[`${resolvedYm}:salary`] = stripped;
+            else outOfWindowNoteDeletes.push(`${resolvedYm}:salary`);
+          }
+        }
+      }
+    } else {
+      for (let i = 0; i < 7; i++) {
+        const colIdx = startColIdx + i;
+        const rawV = sanitizeFormulaInput(normalizedAmounts[i]);
+        applyNormalizedCellWrite_(monthlyOverrides, customFormulas, String(colIdx), "Salaries", r0, colIdx, rawV, {
+          preserveFormulaEscape: true,
+        });
+      }
+      if (!isClear) {
+        settledEmpIds.push(existing.id);
+        if (cellNotes[String(startColIdx)]) {
+          let stripped = stripManagedBonusNoteLines(cellNotes[String(startColIdx)]);
+          if (stripAdjFn) stripped = stripAdjFn(stripped);
+          if (stripped !== String(cellNotes[String(startColIdx)])) {
+            bonusNotesCleared = true;
+            if (stripped) cellNotes[String(startColIdx)] = stripped;
+            else delete cellNotes[String(startColIdx)];
+          }
         }
       }
     }
@@ -2148,22 +2325,30 @@ export async function saveSalaryActualsBatchDirect({
       tabName: "Salaries",
       colToYm: salLookup.colToKey,
     });
+    let nextMonthlyYmOverrides = mergePreservedOutOfWindowSalariesYmMap_(
+      existing?.monthly_ym_overrides,
+      convertSalariesColMapToSemanticMap(monthlyOverrides, salLookup),
+      salLookup.baseYmToCol
+    );
+    for (const delK of outOfWindowSemDeletes) delete nextMonthlyYmOverrides[delK];
+    nextMonthlyYmOverrides = { ...nextMonthlyYmOverrides, ...outOfWindowSemUpdates };
+    const nextFieldFormulas = { ...(split.fieldFormulas || {}) };
+    for (const delK of outOfWindowFormulaDeletes) delete nextFieldFormulas[delK];
+    const nextFieldNotes = { ...(split.fieldNotes || {}) };
+    for (const delK of outOfWindowNoteDeletes) delete nextFieldNotes[delK];
+    Object.assign(nextFieldNotes, outOfWindowNoteUpdates);
 
     empUpdatePayloads.push({
       id: existing.id,
       isClear,
       payload: {
         monthly_overrides: monthlyOverrides,
-        monthly_ym_overrides: mergePreservedOutOfWindowSalariesYmMap_(
-          existing?.monthly_ym_overrides,
-          convertSalariesColMapToSemanticMap(monthlyOverrides, salLookup),
-          salLookup.baseYmToCol
-        ),
+        monthly_ym_overrides: nextMonthlyYmOverrides,
         ...(rawScalarsUpdate ? { raw_scalars: rawScalarsUpdate } : {}),
         custom_formulas: customFormulas,
         cell_notes: cellNotes,
-        field_formulas: split.fieldFormulas,
-        field_notes: split.fieldNotes,
+        field_formulas: nextFieldFormulas,
+        field_notes: nextFieldNotes,
       },
     });
   }
@@ -2287,14 +2472,20 @@ export async function copySalaryMonthDirect({
   const isValidSalaryColStart = (col) =>
     Number.isInteger(col) && col >= 11 && (col - 11) % 7 === 0 && col + 6 <= 263;
 
-  if (!isValidSalaryColStart(sourceStartCol) || !isValidSalaryColStart(targetStartCol)) {
+  const sourceInWindow = isValidSalaryColStart(sourceStartCol);
+  const targetInWindow = isValidSalaryColStart(targetStartCol);
+  const sourceValid = sourceInWindow || Boolean(fyCalendar?.monthByYm?.get(cleanSource));
+  const targetValid = targetInWindow || Boolean(fyCalendar?.monthByYm?.get(cleanTarget));
+
+  if (!sourceValid || !targetValid) {
     const err = new Error("Source or target month is outside the supported salary window.");
     err.statusCode = 400;
     throw err;
   }
 
-  let effectiveLookup = cloneSalariesLookupWithMonth_(baseLookup, sourceStartCol, cleanSource);
-  effectiveLookup = cloneSalariesLookupWithMonth_(effectiveLookup, targetStartCol, cleanTarget);
+  let effectiveLookup = baseLookup;
+  if (sourceInWindow) effectiveLookup = cloneSalariesLookupWithMonth_(effectiveLookup, sourceStartCol, cleanSource);
+  if (targetInWindow) effectiveLookup = cloneSalariesLookupWithMonth_(effectiveLookup, targetStartCol, cleanTarget);
 
   const prepared = [];
   const allCandidateEdits = [];
@@ -2314,25 +2505,33 @@ export async function copySalaryMonthDirect({
       entityType: "employee",
       ymLookup: effectiveLookup,
     });
+    const prevMonthlyYmOverrides =
+      emp?.monthly_ym_overrides && typeof emp.monthly_ym_overrides === "object" ? { ...emp.monthly_ym_overrides } : {};
+    const existingFieldFormulas =
+      emp?.field_formulas && typeof emp.field_formulas === "object" ? emp.field_formulas : {};
+    const existingFieldNotes =
+      emp?.field_notes && typeof emp.field_notes === "object" ? emp.field_notes : {};
 
     let hasSourceActual = false;
     const sourceValues = [];
     for (let i = 0; i < 7; i++) {
-      const sCol = sourceStartCol + i;
-      const rawVal = monthlyOverrides[String(sCol)];
+      const semSrcK = `${cleanSource}:${SALARIES_FORECAST_SUBCOL_KEYS[i]}`;
+      const rawVal = sourceInWindow ? monthlyOverrides[String(sourceStartCol + i)] : prevMonthlyYmOverrides[semSrcK];
+      const rawForm = sourceInWindow ? customFormulas[String(sourceStartCol + i)] : existingFieldFormulas[semSrcK];
       const hasVal = rawVal !== undefined && rawVal !== null && String(rawVal).trim() !== "";
-      const hasFormula = Boolean(customFormulas[String(sCol)] && String(customFormulas[String(sCol)]).trim() !== "");
+      const hasFormula = Boolean(rawForm && String(rawForm).trim() !== "");
       if (hasVal || hasFormula) hasSourceActual = true;
       sourceValues.push(hasVal ? rawVal : "");
     }
 
     let hasTargetActual = false;
     for (let i = 0; i < 7; i++) {
-      const tCol = targetStartCol + i;
-      const rawVal = monthlyOverrides[String(tCol)];
+      const semTgtK = `${cleanTarget}:${SALARIES_FORECAST_SUBCOL_KEYS[i]}`;
+      const rawVal = targetInWindow ? monthlyOverrides[String(targetStartCol + i)] : prevMonthlyYmOverrides[semTgtK];
+      const rawForm = targetInWindow ? customFormulas[String(targetStartCol + i)] : existingFieldFormulas[semTgtK];
       if (
         (rawVal !== undefined && rawVal !== null && String(rawVal).trim() !== "") ||
-        (customFormulas[String(tCol)] && String(customFormulas[String(tCol)]).trim() !== "")
+        (rawForm && String(rawForm).trim() !== "")
       ) {
         hasTargetActual = true;
         break;
@@ -2353,17 +2552,30 @@ export async function copySalaryMonthDirect({
       : ["", "", "", "", "", "", ""];
 
     for (let i = 0; i < 7; i++) {
-      const tCol = targetStartCol + i;
       const rawV = sanitizeFormulaInput(targetValues[i]);
-      allCandidateEdits.push({
-        rowNum: r0 + 1,
-        colIdx0: tCol,
-        colLetter: colIdxToLetter_(tCol),
-        fieldName: `${emp.employee_name || `Salary row ${r0 + 1}`} (${cleanTarget})`,
-        existingFormula: customFormulas[String(tCol)] || "",
-        incomingVal: rawV,
-        existingVal: monthlyOverrides[String(tCol)] ?? "",
-      });
+      if (targetInWindow) {
+        const tCol = targetStartCol + i;
+        allCandidateEdits.push({
+          rowNum: r0 + 1,
+          colIdx0: tCol,
+          colLetter: colIdxToLetter_(tCol),
+          fieldName: `${emp.employee_name || `Salary row ${r0 + 1}`} (${cleanTarget})`,
+          existingFormula: customFormulas[String(tCol)] || "",
+          incomingVal: rawV,
+          existingVal: monthlyOverrides[String(tCol)] ?? "",
+        });
+      } else {
+        const semTgtK = `${cleanTarget}:${SALARIES_FORECAST_SUBCOL_KEYS[i]}`;
+        allCandidateEdits.push({
+          rowNum: r0 + 1,
+          colIdx0: -1,
+          colLetter: "",
+          fieldName: `${emp.employee_name || `Salary row ${r0 + 1}`} (${cleanTarget})`,
+          existingFormula: existingFieldFormulas[semTgtK] || "",
+          incomingVal: rawV,
+          existingVal: prevMonthlyYmOverrides[semTgtK] ?? "",
+        });
+      }
     }
 
     prepared.push({
@@ -2373,6 +2585,7 @@ export async function copySalaryMonthDirect({
       monthlyOverrides,
       customFormulas,
       cellNotes,
+      existingFieldNotes,
       r0,
     });
   }
@@ -2396,22 +2609,47 @@ export async function copySalaryMonthDirect({
   const settledEmpIds = [];
   let bonusNotesCleared = false;
   for (const item of prepared) {
-    const { existing, isClear, targetValues, monthlyOverrides, customFormulas, cellNotes, r0 } = item;
-    for (let i = 0; i < 7; i++) {
-      const colIdx = targetStartCol + i;
-      const rawV = sanitizeFormulaInput(targetValues[i]);
-      applyNormalizedCellWrite_(monthlyOverrides, customFormulas, String(colIdx), "Salaries", r0, colIdx, rawV, {
-        preserveFormulaEscape: true,
-      });
-    }
-    if (!isClear) {
-      settledEmpIds.push(existing.id);
-      if (cellNotes[String(targetStartCol)]) {
-        const stripped = stripManagedAdjustmentNoteLines(stripManagedBonusNoteLines(cellNotes[String(targetStartCol)]));
-        if (stripped !== String(cellNotes[String(targetStartCol)])) {
-          bonusNotesCleared = true;
-          if (stripped) cellNotes[String(targetStartCol)] = stripped;
-          else delete cellNotes[String(targetStartCol)];
+    const { existing, isClear, targetValues, monthlyOverrides, customFormulas, cellNotes, existingFieldNotes, r0 } = item;
+    const outOfWindowSemUpdates = {};
+    const outOfWindowSemDeletes = [];
+    const outOfWindowFormulaDeletes = [];
+    const outOfWindowNoteUpdates = {};
+    const outOfWindowNoteDeletes = [];
+    if (targetInWindow) {
+      for (let i = 0; i < 7; i++) {
+        const colIdx = targetStartCol + i;
+        const rawV = sanitizeFormulaInput(targetValues[i]);
+        applyNormalizedCellWrite_(monthlyOverrides, customFormulas, String(colIdx), "Salaries", r0, colIdx, rawV, {
+          preserveFormulaEscape: true,
+        });
+      }
+      if (!isClear) {
+        settledEmpIds.push(existing.id);
+        if (cellNotes[String(targetStartCol)]) {
+          const stripped = stripManagedAdjustmentNoteLines(stripManagedBonusNoteLines(cellNotes[String(targetStartCol)]));
+          if (stripped !== String(cellNotes[String(targetStartCol)])) {
+            bonusNotesCleared = true;
+            if (stripped) cellNotes[String(targetStartCol)] = stripped;
+            else delete cellNotes[String(targetStartCol)];
+          }
+        }
+      }
+    } else {
+      for (let i = 0; i < 7; i++) {
+        const semTgtK = `${cleanTarget}:${SALARIES_FORECAST_SUBCOL_KEYS[i]}`;
+        const rawV = sanitizeFormulaInput(targetValues[i]);
+        if (rawV === "") outOfWindowSemDeletes.push(semTgtK);
+        else outOfWindowSemUpdates[semTgtK] = rawV;
+        outOfWindowFormulaDeletes.push(semTgtK);
+      }
+      if (!isClear) {
+        settledEmpIds.push(existing.id);
+        if (existingFieldNotes[`${cleanTarget}:salary`]) {
+          const stripped = stripManagedAdjustmentNoteLines(stripManagedBonusNoteLines(existingFieldNotes[`${cleanTarget}:salary`]));
+          if (stripped !== String(existingFieldNotes[`${cleanTarget}:salary`])) {
+            if (stripped) outOfWindowNoteUpdates[`${cleanTarget}:salary`] = stripped;
+            else outOfWindowNoteDeletes.push(`${cleanTarget}:salary`);
+          }
         }
       }
     }
@@ -2437,21 +2675,29 @@ export async function copySalaryMonthDirect({
       tabName: "Salaries",
       colToYm: effectiveLookup.colToKey,
     });
+    let nextMonthlyYmOverrides = mergePreservedOutOfWindowSalariesYmMap_(
+      existing?.monthly_ym_overrides,
+      convertSalariesColMapToSemanticMap(monthlyOverrides, effectiveLookup),
+      effectiveLookup.baseYmToCol
+    );
+    for (const delK of outOfWindowSemDeletes) delete nextMonthlyYmOverrides[delK];
+    nextMonthlyYmOverrides = { ...nextMonthlyYmOverrides, ...outOfWindowSemUpdates };
+    const nextFieldFormulas = { ...(split.fieldFormulas || {}) };
+    for (const delK of outOfWindowFormulaDeletes) delete nextFieldFormulas[delK];
+    const nextFieldNotes = { ...(split.fieldNotes || {}) };
+    for (const delK of outOfWindowNoteDeletes) delete nextFieldNotes[delK];
+    Object.assign(nextFieldNotes, outOfWindowNoteUpdates);
 
     const { error } = await supabase
       .from("pulse_employees")
       .update({
         monthly_overrides: monthlyOverrides,
-        monthly_ym_overrides: mergePreservedOutOfWindowSalariesYmMap_(
-          existing?.monthly_ym_overrides,
-          convertSalariesColMapToSemanticMap(monthlyOverrides, effectiveLookup),
-          effectiveLookup.baseYmToCol
-        ),
+        monthly_ym_overrides: nextMonthlyYmOverrides,
         ...(rawScalarsUpdate ? { raw_scalars: rawScalarsUpdate } : {}),
         custom_formulas: customFormulas,
         cell_notes: cellNotes,
-        field_formulas: split.fieldFormulas,
-        field_notes: split.fieldNotes,
+        field_formulas: nextFieldFormulas,
+        field_notes: nextFieldNotes,
       })
       .eq("id", existing.id)
       .eq("client_id", sbCtx.clientId);

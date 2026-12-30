@@ -51,7 +51,7 @@ import {
 } from "../utils/alertExitAnimation";
 import { toast } from "../utils/toastManager";
 import { formatMoney as formatMoneyUtil, parseMoney as parseMoneyUtil } from "../utils/formatMoney";
-import { ADMIN_ONLY_ALERT_TYPES, KNOWN_PROACTIVE_ALERT_TYPES, INFO_ALERT_TYPE_ORDER, PROACTIVE_ALERT_TYPE_ORDER, ALERT_PRIORITY_TIERS, ALERT_PRIORITY_META, getAlertPriorityTier, computeSnoozePresetIso, formatSnoozePresetShortDate, recordRecentCustomSnooze, formatAlertNoteDate, groupAlertsDeterministically, getProactiveAlertBulkKey, stripRowInfo, sanitizeSpreadsheetTerms, parseRetroactiveOutgoingsDetail, parseUnreceivedExpensesDetail, parseStaleExpenseDetail, parseInfoAlertDetail, getInfoCardTitle, getProactiveCardTitle, filterAnalysisResultsForAlert, getNoActionAnalysisBanner, getCleanPLCategoryName, getAlertJobTarget, formatSeenTimestamp, formatLikelihood, parseRevenueMismatchDetail, parseDirectCostsMismatchDetail, toInputDateFormat, parseSheetDate, toSheetDateFormat, isNoEndDateSentinel, formatJobEndDateDisplay, isStaleInvoiceSuppressedByRetainerAlert, isCreditNoteAlert, isPlaceholderExpense, getExpenseSourceTypeInfo, formatSignedGbp } from "../utils/helpers";
+import { ADMIN_ONLY_ALERT_TYPES, KNOWN_PROACTIVE_ALERT_TYPES, INFO_ALERT_TYPE_ORDER, PROACTIVE_ALERT_TYPE_ORDER, ALERT_PRIORITY_TIERS, ALERT_PRIORITY_META, getAlertPriorityTier, computeSnoozePresetIso, formatSnoozePresetShortDate, recordRecentCustomSnooze, formatAlertNoteDate, groupAlertsDeterministically, getProactiveAlertBulkKey, stripRowInfo, sanitizeSpreadsheetTerms, parseRetroactiveOutgoingsDetail, parseUnreceivedExpensesDetail, parseStaleExpenseDetail, parseInfoAlertDetail, getInfoCardTitle, getProactiveCardTitle, filterAnalysisResultsForAlert, getNoActionAnalysisBanner, getCleanPLCategoryName, getAlertJobTarget, formatSeenTimestamp, formatLikelihood, parseRevenueMismatchDetail, parseDirectCostsMismatchDetail, toInputDateFormat, parseSheetDate, toSheetDateFormat, isNoEndDateSentinel, formatJobEndDateDisplay, isStaleInvoiceSuppressedByRetainerAlert, isCreditNoteAlert, isPlaceholderExpense, getExpenseSourceTypeInfo } from "../utils/helpers";
 import { AlertSelectionSurfaceSection } from "./alerts/AlertSelectionSurfaceSection";
 
 const RICH_NOACTION_FLAG_GROUP = {
@@ -1215,8 +1215,8 @@ export default function AlertSelectionView({
     const clientInfo = getClientInfoForAlert(alert);
     const targetClientId = clientInfo?.clientId || selectedClient?.clientId || alert?.pulseClientId || alert?.clientId || "";
     const targetClientName = clientInfo?.clientName || alert?.clientName || selectedClient?.clientName || "";
-    const pipelineJobUuid = md.pipelineJobUuid || alert.pipelineJobUuid || "";
-    const jobUuid = md.jobUuid || alert.jobUuid || "";
+    const pipelineJobUuid = md?.pipelineJobUuid || alert?.pipelineJobUuid || md?.jobUuid || alert?.jobUuid || null;
+    const jobUuid = md?.jobUuid || alert?.jobUuid || "";
     if ((!md.pipelineRow && !pipelineJobUuid && !jobUuid) || (!targetClientId && !targetClientName)) {
       console.error("Cannot mark pipeline copied: missing pipeline job identity or client identity");
       toast.error("Cannot mark as copied: missing job or client identity.");
@@ -1232,7 +1232,7 @@ export default function AlertSelectionView({
           ...(targetClientId ? { clientId: targetClientId } : {}),
           clientName: targetClientName,
           ...(md.pipelineRow ? { pipelineRow: md.pipelineRow } : {}),
-          ...(pipelineJobUuid ? { pipelineJobUuid } : {}),
+          pipelineJobUuid: pipelineJobUuid || null,
           ...(jobUuid ? { jobUuid } : {}),
         }),
       });
@@ -2827,7 +2827,7 @@ export default function AlertSelectionView({
               <span>Amount: {formattedAmt}{vatLabel}</span>
               {Math.abs(detectedRech) > 0.005 && (
                 <span style={{ fontSize: "var(--pma-text-2xs, 10.5px)", fontWeight: "600", background: "#dbeafe", color: "#1d4ed8", padding: "1px 6px", borderRadius: "10px" }}>
-                  Incl. {formatSignedGbp(detectedRech, { useCommas: true })} recharged
+                  Incl. {detectedRech > 0 ? `+${fmtAlertMoney2(detectedRech)}` : fmtAlertMoney2(detectedRech)} recharged
                 </span>
               )}
             </div>

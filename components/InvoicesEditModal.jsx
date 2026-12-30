@@ -5,6 +5,7 @@ import { useModalEscape } from "../hooks/useModalEscape";
 import Spinner from "./Spinner";
 import DeferredSearchInput from "./DeferredSearchInput";
 import { stripCurrency, isPlaceholderInvoice, isDraftInvoice, isFixedScheduleRetainer, hasActiveAccountingIntegration, INVOICE_STATUS_OPTIONS, canonicalizeInvoiceStatus, calculatePaymentDate, sanitizeSpreadsheetTerms, getRetainerRowMonthLabel, formatInvoiceRefForDisplay } from "../utils/helpers";
+import { formatMoney } from "../utils/formatMoney";
 import InvoiceCostMonthControl from "./InvoiceCostMonthControl";
 import { extractSplitMonths } from "../services/splitHelper";
 import { useAuth } from "../hooks/useAuth";
@@ -61,6 +62,18 @@ export default function InvoicesEditModal({
   const [periodRevInput, setPeriodRevInput] = useState("");
 
   // Accounting integration status and locking
+  const resolvedClientMeta = useMemo(() => {
+    const clientName = invoicesClient?.clientName || invoicesClient?.name || jobClient || editSlot?.jobClient;
+    if (!clientName || !allClientsMap) return null;
+    return allClientsMap[clientName] || Object.values(allClientsMap).find(c => String(c.clientName || "").toLowerCase() === String(clientName).toLowerCase()) || null;
+  }, [invoicesClient, jobClient, editSlot?.jobClient, allClientsMap]);
+  const currencySymbol = invoicesClient?.currencySymbol || job?.currencySymbol || resolvedClientMeta?.currencySymbol || "£";
+  const thousandsSeparator = invoicesClient?.thousandsSeparator || job?.thousandsSeparator || resolvedClientMeta?.thousandsSeparator || (currencySymbol === "€" ? "." : ",");
+  const fmtMoney2 = useCallback(
+    (val) => formatMoney(Number(val) || 0, 2, currencySymbol, thousandsSeparator),
+    [currencySymbol, thousandsSeparator]
+  );
+
   const hasAccounting = useMemo(() => {
     if (propHasAccountingIntegration) return true;
     if (invoicesClient?.hasAccountingIntegration) return true;
@@ -68,17 +81,13 @@ export default function InvoicesEditModal({
     if (job?.hasAccountingIntegration) return true;
     if (editSlot?.hasAccountingIntegration) return true;
 
-    const clientName = invoicesClient?.clientName || invoicesClient?.name || jobClient || editSlot?.jobClient;
-    if (clientName && allClientsMap) {
-      const match = allClientsMap[clientName] || Object.values(allClientsMap).find(c => String(c.clientName || "").toLowerCase() === String(clientName).toLowerCase());
-      if (match?.hasAccountingIntegration) return true;
-      if (hasActiveAccountingIntegration(match?.accountingTool)) return true;
-    }
+    if (resolvedClientMeta?.hasAccountingIntegration) return true;
+    if (hasActiveAccountingIntegration(resolvedClientMeta?.accountingTool)) return true;
 
     if (propHasAccountingIntegration !== undefined) return Boolean(propHasAccountingIntegration);
     if (invoicesClient?.hasAccountingIntegration !== undefined) return Boolean(invoicesClient.hasAccountingIntegration);
     return false;
-  }, [propHasAccountingIntegration, invoicesClient, job, editSlot, jobClient, allClientsMap]);
+  }, [propHasAccountingIntegration, invoicesClient, job, editSlot, resolvedClientMeta]);
 
   const initialIsPlaceholder = useMemo(() => {
     return isPlaceholderInvoice(slot?.ref, slot?.status);
@@ -559,7 +568,7 @@ export default function InvoicesEditModal({
         const splitEntries = extractSplitMonths(costMonth);
         const splitSum = splitEntries.reduce((s, e) => s + (Number(e.amount) || 0), 0);
         if (Math.abs(splitSum - Math.abs(ofWhichNum)) > 0.02) {
-          alert(`Split cost months (£${splitSum.toFixed(2)}) must add up to the invoice recharged amount (£${Math.abs(ofWhichNum).toFixed(2)}).`);
+          alert(`Split cost months (${fmtMoney2(splitSum)}) must add up to the invoice recharged amount (${fmtMoney2(Math.abs(ofWhichNum))}).`);
           return;
         }
       }
@@ -1174,7 +1183,7 @@ export default function InvoicesEditModal({
               Update job recharged expenses to match?
             </div>
             <div style={{ fontSize: "var(--pma-text-sm, 12.5px)", color: "#334155", lineHeight: "1.5", marginBottom: "12px" }}>
-              Saving this invoice gives total invoice recharged expenses of <strong>£{rechargedPrompt.newRecharged.toFixed(2)}</strong>, which does not match the job&apos;s current recharged expenses total of <strong>£{rechargedPrompt.currentRecharged.toFixed(2)}</strong>.
+              Saving this invoice gives total invoice recharged expenses of <strong>{fmtMoney2(rechargedPrompt.newRecharged)}</strong>, which does not match the job&apos;s current recharged expenses total of <strong>{fmtMoney2(rechargedPrompt.currentRecharged)}</strong>.
             </div>
             <div style={{ display: "flex", justifyContent: "flex-end", flexWrap: "wrap", gap: "8px" }}>
               <button
@@ -1191,7 +1200,7 @@ export default function InvoicesEditModal({
                 disabled={saving}
                 style={{ padding: "6px 12px", background: "#f1f5f9", border: "1px solid #cbd5e1", borderRadius: "5px", fontSize: "var(--pma-text-sm, 12px)", fontWeight: "600", cursor: "pointer", color: "#334155" }}
               >
-                Update job recharged to £{rechargedPrompt.newRecharged.toFixed(2)} (keep fee revenue at £{rechargedPrompt.currentRevenue.toFixed(2)})
+                Update job recharged to {fmtMoney2(rechargedPrompt.newRecharged)} (keep fee revenue at {fmtMoney2(rechargedPrompt.currentRevenue)})
               </button>
               {rechargedPrompt.onConfirmAdjustBoth && (
                 <button
@@ -1200,7 +1209,7 @@ export default function InvoicesEditModal({
                   disabled={saving}
                   style={{ padding: "6px 14px", background: "#0284c7", border: "none", borderRadius: "5px", fontSize: "var(--pma-text-sm, 12px)", fontWeight: "600", color: "#ffffff", cursor: "pointer" }}
                 >
-                  Update recharged to £{rechargedPrompt.newRecharged.toFixed(2)} and fee revenue to £{rechargedPrompt.adjustedFeeRevenue.toFixed(2)}
+                  Update recharged to {fmtMoney2(rechargedPrompt.newRecharged)} and fee revenue to {fmtMoney2(rechargedPrompt.adjustedFeeRevenue)}
                 </button>
               )}
             </div>
@@ -1222,25 +1231,25 @@ export default function InvoicesEditModal({
             <div style={{ fontSize: "var(--pma-text-sm, 12.5px)", color: "#334155", lineHeight: "1.5", marginBottom: "12px" }}>
               {revenuePrompt.type === "full_revenue_match" ? (
                 <>
-                  This invoice currently makes up the full fee revenue of this job (<strong>£{revenuePrompt.currentRevenue.toFixed(2)}</strong>). Updating it changes the fee revenue portion to <strong>£{revenuePrompt.newJobRevenue.toFixed(2)}</strong>.
-                  <br />Would you like to update the job&apos;s revenue to <strong>£{revenuePrompt.newJobRevenue.toFixed(2)}</strong> to match?
+                  This invoice currently makes up the full fee revenue of this job (<strong>{fmtMoney2(revenuePrompt.currentRevenue)}</strong>). Updating it changes the fee revenue portion to <strong>{fmtMoney2(revenuePrompt.newJobRevenue)}</strong>.
+                  <br />Would you like to update the job&apos;s revenue to <strong>{fmtMoney2(revenuePrompt.newJobRevenue)}</strong> to match?
                 </>
               ) : revenuePrompt.type === "fixed_retainer_move" ? (
                 <>
-                  Moving this invoice to <strong>&ldquo;{revenuePrompt.targetJobName}&rdquo; ({revenuePrompt.periodLabel})</strong> sets the {revenuePrompt.periodLabel} fee to <strong>£{revenuePrompt.projectedTotal.toFixed(2)}</strong>, which differs from the expected <strong>£{revenuePrompt.currentRevenue.toFixed(2)}</strong>.
+                  Moving this invoice to <strong>&ldquo;{revenuePrompt.targetJobName}&rdquo; ({revenuePrompt.periodLabel})</strong> sets the {revenuePrompt.periodLabel} fee to <strong>{fmtMoney2(revenuePrompt.projectedTotal)}</strong>, which differs from the expected <strong>{fmtMoney2(revenuePrompt.currentRevenue)}</strong>.
                 </>
               ) : revenuePrompt.type === "var_retainer_move" ? (
                 <>
-                  Moving this invoice to <strong>&ldquo;{revenuePrompt.targetJobName}&rdquo; ({revenuePrompt.periodLabel})</strong> takes {revenuePrompt.periodLabel} revenue to <strong>£{revenuePrompt.projectedTotal.toFixed(2)}</strong>, compared with the current <strong>£{revenuePrompt.currentRevenue.toFixed(2)}</strong>.
+                  Moving this invoice to <strong>&ldquo;{revenuePrompt.targetJobName}&rdquo; ({revenuePrompt.periodLabel})</strong> takes {revenuePrompt.periodLabel} revenue to <strong>{fmtMoney2(revenuePrompt.projectedTotal)}</strong>, compared with the current <strong>{fmtMoney2(revenuePrompt.currentRevenue)}</strong>.
                 </>
               ) : revenuePrompt.type === "move" ? (
                 <>
-                  Moving this invoice brings total invoiced on <strong>&ldquo;{revenuePrompt.targetJobName}&rdquo;</strong> to <strong>£{revenuePrompt.projectedTotal.toFixed(2)}</strong>, which exceeds its current revenue of <strong>£{revenuePrompt.currentRevenue.toFixed(2)}</strong>.
+                  Moving this invoice brings total invoiced on <strong>&ldquo;{revenuePrompt.targetJobName}&rdquo;</strong> to <strong>{fmtMoney2(revenuePrompt.projectedTotal)}</strong>, which exceeds its current revenue of <strong>{fmtMoney2(revenuePrompt.currentRevenue)}</strong>.
                   <br />Would you like to increase the job&apos;s revenue to match?
                 </>
               ) : (
                 <>
-                  Saving this invoice brings total invoiced on this job to <strong>£{revenuePrompt.projectedTotal.toFixed(2)}</strong>, which exceeds its current revenue of <strong>£{revenuePrompt.currentRevenue.toFixed(2)}</strong>.
+                  Saving this invoice brings total invoiced on this job to <strong>{fmtMoney2(revenuePrompt.projectedTotal)}</strong>, which exceeds its current revenue of <strong>{fmtMoney2(revenuePrompt.currentRevenue)}</strong>.
                   <br />Would you like to increase the job&apos;s revenue to match?
                 </>
               )}
@@ -1276,7 +1285,7 @@ export default function InvoicesEditModal({
                   {revenuePrompt.type === "full_revenue_match"
                     ? "Yes, update revenue"
                     : revenuePrompt.type === "fixed_retainer_move"
-                      ? `Update ongoing fee to £${revenuePrompt.impliedMonthlyRate.toFixed(2)}/mo`
+                      ? `Update ongoing fee to ${fmtMoney2(revenuePrompt.impliedMonthlyRate)}/mo`
                       : revenuePrompt.type === "var_retainer_move"
                         ? `Update ${revenuePrompt.periodLabel} revenue`
                         : "Yes, increase revenue"}
@@ -1324,7 +1333,7 @@ export default function InvoicesEditModal({
         ) : movingInvoice ? (
           <div>
             <div style={{ fontSize: "var(--pma-text-base, 13px)", color: "#475569", marginBottom: "12px" }}>
-              Select a new destination job for invoice <strong>#{displayInvNo}</strong> (£{parseFloat(amount || 0).toFixed(2)}):
+              Select a new destination job for invoice <strong>#{displayInvNo}</strong> ({fmtMoney2(parseFloat(amount || 0))}):
             </div>
 
             <div style={{ marginBottom: "12px" }}>
@@ -1389,7 +1398,7 @@ export default function InvoicesEditModal({
                       </div>
                       <div style={{ textAlign: "right" }}>
                         <div style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: "600", color: "#0f172a" }}>
-                          {rev > 0 ? `£${rev.toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : "—"}
+                          {rev > 0 ? fmtMoney2(rev) : "—"}
                         </div>
                         <div style={{ fontSize: "var(--pma-text-2xs, 10.5px)", color: "#64748b" }}>Revenue</div>
                       </div>
@@ -1452,7 +1461,7 @@ export default function InvoicesEditModal({
                     </span>
                   </div>
                   <div style={{ fontWeight: 600, color: "#0f172a" }}>
-                    Total: £{partPaidOverview.totalAmount.toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                    Total: {fmtMoney2(partPaidOverview.totalAmount)}
                   </div>
                 </div>
 
@@ -1477,7 +1486,7 @@ export default function InvoicesEditModal({
                       return (
                         <div key={idx} style={{ display: "flex", justifyContent: "space-between", color: "#334155" }}>
                           <span>
-                            ✓ Payment {idx + 1}: <strong>£{amt.toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong>
+                            ✓ Payment {idx + 1}: <strong>{fmtMoney2(amt)}</strong>
                             {s.daysToPay && (
                               <span style={{ color: "#64748b" }}> · Paid in {s.daysToPay}d</span>
                             )}
@@ -1494,7 +1503,7 @@ export default function InvoicesEditModal({
                     <div>
                       <span style={{ color: "#166534", fontWeight: 600 }}>✓ Received: </span>
                       <strong style={{ color: "#0f172a" }}>
-                        £{partPaidOverview.receivedAmount.toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                        {fmtMoney2(partPaidOverview.receivedAmount)}
                       </strong>
                       {partPaidOverview.receivedSlots[0]?.daysToPay && (
                         <span style={{ color: "#64748b" }}> ({partPaidOverview.receivedSlots[0].daysToPay}d to pay)</span>
@@ -1503,7 +1512,7 @@ export default function InvoicesEditModal({
                     <div>
                       <span style={{ color: "#b45309", fontWeight: 600 }}>⏳ Balance: </span>
                       <strong style={{ color: "#0f172a" }}>
-                        £{partPaidOverview.balanceAmount.toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                        {fmtMoney2(partPaidOverview.balanceAmount)}
                       </strong>
                       {partPaidOverview.isCurrentBalance ? (
                         <span style={{ color: "#0284c7", fontWeight: 600 }}>{isAdmin ? " (this slot)" : " (this entry)"}</span>
@@ -1549,7 +1558,7 @@ export default function InvoicesEditModal({
                     onClick={() => doUpdatePeriodRevenue({ newAmount: 0 })}
                     style={{ padding: "4px 10px", borderRadius: "5px", border: "1px solid #cbd5e1", background: "#ffffff", color: "#334155", fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: "600", cursor: "pointer" }}
                   >
-                    Pause (£0.00)
+                    Pause ({fmtMoney2(0)})
                   </button>
                   {fixedRetainerPeriodRevCtx.isOverridden && (
                     <button
@@ -1675,7 +1684,7 @@ export default function InvoicesEditModal({
               </div>
               <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "10px" }}>
                 <div>
-                  <label style={labelStyle}>Amount (£)</label>
+                  <label style={labelStyle}>Amount ({currencySymbol})</label>
                   <input
                     style={{
                       ...inputStyle,
@@ -1869,7 +1878,7 @@ export default function InvoicesEditModal({
                     Of which recharged (excl. VAT)
                   </label>
                   <span style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b" }}>
-                    Job recharged expenses: £{jobRecharged.toFixed(2)} · Other invoices: £{otherSlotsStats.otherNonAutoRechgd.toFixed(2)}
+                    Job recharged expenses: {fmtMoney2(jobRecharged)} · Other invoices: {fmtMoney2(otherSlotsStats.otherNonAutoRechgd)}
                   </span>
                 </div>
                 <input
@@ -1889,7 +1898,7 @@ export default function InvoicesEditModal({
                       totalAmount={Math.abs(parseFloat(ofWhichRechgd) || 0)}
                       invoiceSentDate={sentDate}
                       jobStartDate={job?.rows?.[0]?.startDate || ""}
-                      currencySymbol={invoicesClient?.currencySymbol || "£"}
+                      currencySymbol={currencySymbol}
                       disabled={saving}
                       compact={true}
                     />

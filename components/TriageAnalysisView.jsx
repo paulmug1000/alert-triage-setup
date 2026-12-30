@@ -7,7 +7,13 @@ import { useAppGlobals } from "../hooks/useAppGlobals";
 import { useTasks } from "../contexts/TaskContext";
 import { useAuth } from "../hooks/useAuth";
 import { MODAL_ESCAPE_PRIORITY, useModalEscape } from "../hooks/useModalEscape";
-import { stripRowInfo, cleanUserFacingText, sanitizeSpreadsheetTerms, formatSeenTimestamp, isPlaceholderExpense, isPlaceholderInvoice, parseSheetDate, validateDateRange, isNoEndDateSentinel, formatJobEndDateDisplay, isCreditNoteAlert, getExpenseSourceTypeInfo, formatSignedGbp, normalizeMissingInvoiceLineItems, formatOutgoingsAssignmentMonth } from "../utils/helpers";
+import {
+  useMobileVisualViewport,
+  getSafeAreaOverlayPadding,
+  scrollFieldIntoViewOnMobile,
+} from "../hooks/useMobileVisualViewport";
+import { formatMoney } from "../utils/formatMoney";
+import { stripRowInfo, cleanUserFacingText, sanitizeSpreadsheetTerms, formatSeenTimestamp, isPlaceholderExpense, isPlaceholderInvoice, parseSheetDate, validateDateRange, isNoEndDateSentinel, formatJobEndDateDisplay, isCreditNoteAlert, getExpenseSourceTypeInfo, normalizeMissingInvoiceLineItems, formatOutgoingsAssignmentMonth } from "../utils/helpers";
 import JobMatchCard, { buildJobsFromRows } from "./JobMatchCard";
 import ExploreJobsModal from "./ExploreJobsModal";
 import OutgoingsContractorPickerModal from "./OutgoingsContractorPickerModal";
@@ -112,6 +118,14 @@ export default function TriageAnalysisView({
   const [isSavingPlacement, setIsSavingPlacement] = useState(false);
   const [outgoingsOptionPrompt, setOutgoingsOptionPrompt] = useState(null);
   const [revenueMatchPromptModal, setRevenueMatchPromptModal] = useState(null);
+  const hasAnyInlineModalOpen = Boolean(
+    showIgnoreModal ||
+    outgoingsOptionPrompt ||
+    revenueMatchPromptModal ||
+    (placementPrompt && placementPrompt.type !== "invoice") ||
+    confirmJobModal
+  );
+  const mobileViewport = useMobileVisualViewport(hasAnyInlineModalOpen);
   const [isCheckingCell, setIsCheckingCell] = useState(false);
   const [activeOptionIdx, setActiveOptionIdx] = useState(null);
   const [manualSplitExpandedByAlert, setManualSplitExpandedByAlert] = useState({});
@@ -235,6 +249,21 @@ export default function TriageAnalysisView({
   const targetClientId = clientInfo?.clientId || selectedClient?.clientId || alert?.pulseClientId || alert?.clientId || "";
   const targetClientName = selectedClient?.clientName || clientInfo?.clientName || alert?.clientName || "";
   const hasTargetClient = Boolean(targetClientId || targetClientName);
+  const activeCurrencySymbol =
+    clientInfo?.currencySymbol || selectedClient?.currencySymbol || alert?.currencySymbol || "£";
+  const activeThousandsSeparator =
+    clientInfo?.thousandsSeparator ||
+    selectedClient?.thousandsSeparator ||
+    alert?.thousandsSeparator ||
+    (activeCurrencySymbol === "€" ? "." : ",");
+  const fmtClientMoney = (val, decimals = 2) =>
+    formatMoney(Number(val) || 0, decimals, activeCurrencySymbol, activeThousandsSeparator);
+  const fmtSignedClientMoney = (val, { showPlus = false } = {}) => {
+    const rounded = Math.round((Number(val) || 0) * 100) / 100;
+    if (Math.abs(rounded) < 0.005) return fmtClientMoney(0, 2);
+    const formatted = fmtClientMoney(rounded, 2);
+    return showPlus && rounded > 0 ? `+${formatted}` : formatted;
+  };
   const alertFlags = alert?.data?.flags || [];
   const isExpenseType = alert?.type === "expense" || alert?.flagType === "expenseDashboardDiscr" || alert?.flagType === "contractorsDashboardDiscr" || alert?.flagType === "passThroughDashboardDiscr" || alert?.sheetName === "DirComp";
   const expSourceInfo = isExpenseType ? getExpenseSourceTypeInfo(alert, alert?.accountingTool) : null;
@@ -675,7 +704,7 @@ export default function TriageAnalysisView({
 
       setOutgoingsPickerOpen(false);
       setPlacementPrompt(null);
-      await handleResolveAlertAfterPlacement(alert, `Placed expense of £${amt.toFixed(2)} on contractor ${contractor.name} (${month.label})`);
+      await handleResolveAlertAfterPlacement(alert, `Placed expense of ${fmtClientMoney(amt, 2)} on contractor ${contractor.name} (${month.label})`);
     } catch (err) {
       const msg = isSysAdmin ? err.message : sanitizeSpreadsheetTerms(err.message || "Failed to place expense");
       setAcceptError(`Error placing expense: ${msg}`);
@@ -875,8 +904,8 @@ export default function TriageAnalysisView({
         const expDesc = placementPrompt.createNewRow
           ? `Added new direct cost entry for expense on ${placementPrompt.jobName}`
           : (placementPrompt.isRetainer && placementPrompt.slotLabel && !isPlaceholderExpense(placementPrompt.slotLabel) && !placementPrompt.slotLabel.toLowerCase().includes("cost") && !placementPrompt.slotLabel.toLowerCase().includes("placeholder")
-            ? `Placed expense of £${placementPrompt.amount} on ${placementPrompt.jobName} (${placementPrompt.slotLabel})`
-            : `Placed expense of £${placementPrompt.amount} on ${placementPrompt.jobName}`);
+            ? `Placed expense of ${fmtClientMoney(placementPrompt.amount, 2)} on ${placementPrompt.jobName} (${placementPrompt.slotLabel})`
+            : `Placed expense of ${fmtClientMoney(placementPrompt.amount, 2)} on ${placementPrompt.jobName}`);
         await handleResolveAlertAfterPlacement(alert, expDesc);
       } else if (placementPrompt.type === "expense_contractor") {
         const newBlock = {
@@ -910,7 +939,7 @@ export default function TriageAnalysisView({
 
         setPlacementPrompt(null);
         setOutgoingsPickerOpen(false);
-        await handleResolveAlertAfterPlacement(alert, `Placed expense of £${placementPrompt.amount} on contractor ${placementPrompt.contractorName} (${placementPrompt.monthLabel})`);
+        await handleResolveAlertAfterPlacement(alert, `Placed expense of ${fmtClientMoney(placementPrompt.amount, 2)} on contractor ${placementPrompt.contractorName} (${placementPrompt.monthLabel})`);
       }
     } catch (err) {
       const msg = isSysAdmin ? err.message : sanitizeSpreadsheetTerms(err.message || "Failed to place item");
@@ -1276,7 +1305,7 @@ export default function TriageAnalysisView({
                     <div><strong>Transaction type:</strong> {expSourceInfo.label}</div>
                   )}
                   {alert.summary.description && <div><strong>Description:</strong> {alert.summary.description}</div>}
-                  <div><strong>Amount:</strong> £{alert.summary.amount.toFixed(2)}{(() => {
+                  <div><strong>Amount:</strong> {fmtClientMoney(alert.summary.amount, 2)}{(() => {
                     const vat = parseFloat(String(alert.summary.vatAmount || "0").replace(/[£$€,\s]/g, "")) || 0;
                     return vat > 0 ? " +VAT" : " (no VAT)";
                   })()}</div>
@@ -1342,10 +1371,10 @@ export default function TriageAnalysisView({
                       </button>
                     )}
                   </div>
-                  <div><strong>Amount:</strong> {formatSignedGbp(alert.summary.amount, { useCommas: false })}{alert.summary.vatIncluded && Math.abs(alert.summary.vatIncluded) > 0.005 ? " +VAT" : " (no VAT)"}</div>
+                  <div><strong>Amount:</strong> {fmtClientMoney(alert.summary.amount, 2)}{alert.summary.vatIncluded && Math.abs(alert.summary.vatIncluded) > 0.005 ? " +VAT" : " (no VAT)"}</div>
                   {(Math.abs(alert.summary.rechargedAmount || 0) > 0.005 || Math.abs(alert.detectedRechargedAmount || 0) > 0.005) && (
                     <div>
-                      <strong>Detected recharged expenses:</strong> {formatSignedGbp(alert.summary.rechargedAmount || alert.detectedRechargedAmount || 0, { useCommas: false })}
+                      <strong>Detected recharged expenses:</strong> {fmtClientMoney(alert.summary.rechargedAmount || alert.detectedRechargedAmount || 0, 2)}
                     </div>
                   )}
                   <div><strong>Client:</strong> {alert.summary.client}</div>
@@ -1373,7 +1402,7 @@ export default function TriageAnalysisView({
                 const n = typeof val === "number" ? val : parseFloat(String(val).replace(/[£$€,\s]/g, ""));
                 return Number.isFinite(n) ? n : 0;
               };
-              const fmtMoney = (val) => formatSignedGbp(val, { useCommas: true });
+              const fmtMoney = (val) => fmtClientMoney(val, 2);
 
               if (alert.type === "expense") {
                 const expFlagNames = ["Missing cost", "Duplicate app ID", "Description mismatch", "Amount mismatch", "VAT mismatch", "Rec date mismatch", "Pay date mismatch", "Status mismatch"];
@@ -1483,7 +1512,7 @@ export default function TriageAnalysisView({
                       backgroundColor: isDiff ? "#fef2f2" : "transparent",
                     }}
                   >
-                    {isDiff ? formatSignedGbp(diff, { showPlus: true, useCommas: true }) : "£0.00"}
+                    {isDiff ? fmtSignedClientMoney(diff, { showPlus: true }) : fmtClientMoney(0, 2)}
                   </td>
                 );
               };
@@ -1555,7 +1584,7 @@ export default function TriageAnalysisView({
                 fontSize: "var(--pma-text-xs, 11px)",
                 fontWeight: "700"
               }}>
-                {`${rechargedDiagnosis.rechargedDiff >= 0 ? "+" : "-"}£${Math.abs(rechargedDiagnosis.rechargedDiff || 0).toFixed(2)}`}
+                {fmtSignedClientMoney(rechargedDiagnosis.rechargedDiff || 0, { showPlus: true })}
               </span>
             </div>
             <div style={{ fontSize: "var(--pma-text-base, 13px)", marginTop: "6px", lineHeight: "1.5" }}>
@@ -1563,13 +1592,13 @@ export default function TriageAnalysisView({
             </div>
             <div style={{ display: "flex", flexWrap: "wrap", gap: "8px", marginTop: "10px", fontSize: "var(--pma-text-sm, 12px)" }}>
               <span style={{ background: "#ffffff", border: "1px solid #bae6fd", borderRadius: "6px", padding: "4px 10px", color: "#0369a1" }}>
-                <strong>Fee revenue matched:</strong> £{Number(rechargedDiagnosis.accountingFee || 0).toFixed(2)}
+                <strong>Fee revenue matched:</strong> {fmtClientMoney(rechargedDiagnosis.accountingFee || 0, 2)}
               </span>
               <span style={{ background: "#ffffff", border: "1px solid #bae6fd", borderRadius: "6px", padding: "4px 10px", color: "#334155" }}>
-                <strong>Pulse recharged:</strong> £{Number(rechargedDiagnosis.pulseRecharged || 0).toFixed(2)}
+                <strong>Pulse recharged:</strong> {fmtClientMoney(rechargedDiagnosis.pulseRecharged || 0, 2)}
               </span>
               <span style={{ background: "#ffffff", border: "1px solid #bae6fd", borderRadius: "6px", padding: "4px 10px", color: "#0f172a" }}>
-                <strong>Invoice recharged:</strong> £{Number(rechargedDiagnosis.accountingRecharged || 0).toFixed(2)}
+                <strong>Invoice recharged:</strong> {fmtClientMoney(rechargedDiagnosis.accountingRecharged || 0, 2)}
               </span>
             </div>
             {Array.isArray(rechargedDiagnosis.rechargedLines) && rechargedDiagnosis.rechargedLines.length > 0 && (
@@ -1584,7 +1613,7 @@ export default function TriageAnalysisView({
                         {li.description || "Recharged expense"}
                         {li.accountName ? <span style={{ color: "#64748b" }}> ({li.accountName})</span> : null}
                       </span>
-                      <span style={{ fontWeight: "600", whiteSpace: "nowrap" }}>£{Number(li.amountGbp || 0).toFixed(2)}</span>
+                      <span style={{ fontWeight: "600", whiteSpace: "nowrap" }}>{fmtClientMoney(li.amountGbp || 0, 2)}</span>
                     </div>
                   ))}
                 </div>
@@ -1649,10 +1678,10 @@ export default function TriageAnalysisView({
                             {item.job || item.jobName || "(No job name)"}
                             {(item.client || item.clientName) && <div style={{ fontSize: "var(--pma-text-2xs, 10px)", color: "#6b7280", fontWeight: "normal" }}>{item.client || item.clientName}</div>}
                           </td>
-                          <td style={{ padding: "6px 8px", textAlign: "right" }}>{formatSignedGbp(item.netAmount || 0, { useCommas: false })}</td>
-                          {hasRechargedInBreakdown && <td style={{ padding: "6px 8px", textAlign: "right", color: "#0369a1" }}>{formatSignedGbp(item.rechargedAmount || 0, { useCommas: false })}</td>}
-                          <td style={{ padding: "6px 8px", textAlign: "right" }}>{formatSignedGbp(item.vatAmount || 0, { useCommas: false })}</td>
-                          <td style={{ padding: "6px 8px", textAlign: "right", fontWeight: "600" }}>{formatSignedGbp(item.grossAmount || 0, { useCommas: false })}</td>
+                          <td style={{ padding: "6px 8px", textAlign: "right" }}>{fmtClientMoney(item.netAmount || 0, 2)}</td>
+                          {hasRechargedInBreakdown && <td style={{ padding: "6px 8px", textAlign: "right", color: "#0369a1" }}>{fmtClientMoney(item.rechargedAmount || 0, 2)}</td>}
+                          <td style={{ padding: "6px 8px", textAlign: "right" }}>{fmtClientMoney(item.vatAmount || 0, 2)}</td>
+                          <td style={{ padding: "6px 8px", textAlign: "right", fontWeight: "600" }}>{fmtClientMoney(item.grossAmount || 0, 2)}</td>
                           <td style={{ padding: "6px 8px", color: "#4b5563" }}>{item.sentDate || "-"}</td>
                           <td style={{ padding: "6px 8px" }}>
                             <span style={{ fontSize: "var(--pma-text-2xs, 10px)", padding: "1px 5px", borderRadius: "3px", background: "#f3f4f6", color: "#374151" }}>
@@ -1666,36 +1695,36 @@ export default function TriageAnalysisView({
                       <tr style={{ background: "#fff7ed", fontWeight: "700", borderTop: "1.5px solid #fed7aa", color: "#9a3412" }}>
                         <td style={{ padding: "6px 8px" }}>Pulse total ({spreadsheetItems.length} items):</td>
                         <td style={{ padding: "6px 8px", textAlign: "right" }}>
-                          {formatSignedGbp(spreadsheetItems.reduce((s, it) => s + (Number(it.netAmount) || 0), 0), { useCommas: false })}
+                          {fmtClientMoney(spreadsheetItems.reduce((s, it) => s + (Number(it.netAmount) || 0), 0), 2)}
                         </td>
                         {hasRechargedInBreakdown && (
                           <td style={{ padding: "6px 8px", textAlign: "right" }}>
-                            {formatSignedGbp(spreadsheetItems.reduce((s, it) => s + (Number(it.rechargedAmount) || 0), 0), { useCommas: false })}
+                            {fmtClientMoney(spreadsheetItems.reduce((s, it) => s + (Number(it.rechargedAmount) || 0), 0), 2)}
                           </td>
                         )}
                         <td style={{ padding: "6px 8px", textAlign: "right" }}>
-                          {formatSignedGbp(spreadsheetItems.reduce((s, it) => s + (Number(it.vatAmount) || 0), 0), { useCommas: false })}
+                          {fmtClientMoney(spreadsheetItems.reduce((s, it) => s + (Number(it.vatAmount) || 0), 0), 2)}
                         </td>
                         <td style={{ padding: "6px 8px", textAlign: "right" }}>
-                          {formatSignedGbp(spreadsheetItems.reduce((s, it) => s + (Number(it.grossAmount) || 0), 0), { useCommas: false })}
+                          {fmtClientMoney(spreadsheetItems.reduce((s, it) => s + (Number(it.grossAmount) || 0), 0), 2)}
                         </td>
                         <td colSpan={2}></td>
                       </tr>
                       <tr style={{ background: "#eff6ff", fontWeight: "700", borderTop: "1px solid #bfdbfe", color: "#1e40af" }}>
                         <td style={{ padding: "6px 8px" }}>{accountingLabel} total:</td>
                         <td style={{ padding: "6px 8px", textAlign: "right" }}>
-                          {formatSignedGbp(parseFloat(String(alert.data?.accounting?.[3] || "0").replace(/,/g, "")) || alert.summary?.amount || 0, { useCommas: false })}
+                          {fmtClientMoney(parseFloat(String(alert.data?.accounting?.[3] || "0").replace(/,/g, "")) || alert.summary?.amount || 0, 2)}
                         </td>
                         {hasRechargedInBreakdown && (
                           <td style={{ padding: "6px 8px", textAlign: "right" }}>
-                            {formatSignedGbp(rechargedDiagnosis?.accountingRecharged ?? alert.summary?.rechargedAmount ?? alert.detectedRechargedAmount ?? 0, { useCommas: false })}
+                            {fmtClientMoney(rechargedDiagnosis?.accountingRecharged ?? alert.summary?.rechargedAmount ?? alert.detectedRechargedAmount ?? 0, 2)}
                           </td>
                         )}
                         <td style={{ padding: "6px 8px", textAlign: "right" }}>
-                          {formatSignedGbp(parseFloat(String(alert.data?.accounting?.[4] || "0").replace(/,/g, "")) || 0, { useCommas: false })}
+                          {fmtClientMoney(parseFloat(String(alert.data?.accounting?.[4] || "0").replace(/,/g, "")) || 0, 2)}
                         </td>
                         <td style={{ padding: "6px 8px", textAlign: "right" }}>
-                          {formatSignedGbp(parseFloat(String(alert.data?.accounting?.[2] || "0").replace(/,/g, "")) || 0, { useCommas: false })}
+                          {fmtClientMoney(parseFloat(String(alert.data?.accounting?.[2] || "0").replace(/,/g, "")) || 0, 2)}
                         </td>
                         <td colSpan={2}></td>
                       </tr>
@@ -1794,9 +1823,9 @@ export default function TriageAnalysisView({
                                 </>
                               )}
                             </td>
-                            <td style={{ padding: "6px 8px", textAlign: "right" }}>£{Number(item.netAmount || 0).toFixed(2)}</td>
-                            <td style={{ padding: "6px 8px", textAlign: "right" }}>£{Number(item.vatAmount || 0).toFixed(2)}</td>
-                            <td style={{ padding: "6px 8px", textAlign: "right", fontWeight: "600" }}>£{Number(item.grossAmount || 0).toFixed(2)}</td>
+                            <td style={{ padding: "6px 8px", textAlign: "right" }}>{fmtClientMoney(item.netAmount || 0, 2)}</td>
+                            <td style={{ padding: "6px 8px", textAlign: "right" }}>{fmtClientMoney(item.vatAmount || 0, 2)}</td>
+                            <td style={{ padding: "6px 8px", textAlign: "right", fontWeight: "600" }}>{fmtClientMoney(item.grossAmount || 0, 2)}</td>
                             <td style={{ padding: "6px 8px", color: "#4b5563" }}>{item.recDate || "-"}</td>
                             <td style={{ padding: "6px 8px", color: "#4b5563" }}>{item.payDate || "-"}</td>
                             <td style={{ padding: "6px 8px" }}>
@@ -1811,21 +1840,21 @@ export default function TriageAnalysisView({
                         <tr style={{ background: "#fff7ed", fontWeight: "700", borderTop: "1.5px solid #fed7aa", color: "#9a3412" }}>
                           <td style={{ padding: "6px 8px" }}>Pulse total ({expenseSpreadsheetItems.length} entries):</td>
                           <td style={{ padding: "6px 8px", textAlign: "right" }}>
-                            £{expenseSpreadsheetItems.reduce((s, it) => s + (Number(it.netAmount) || 0), 0).toFixed(2)}
+                            {fmtClientMoney(expenseSpreadsheetItems.reduce((s, it) => s + (Number(it.netAmount) || 0), 0), 2)}
                           </td>
                           <td style={{ padding: "6px 8px", textAlign: "right" }}>
-                            £{expenseSpreadsheetItems.reduce((s, it) => s + (Number(it.vatAmount) || 0), 0).toFixed(2)}
+                            {fmtClientMoney(expenseSpreadsheetItems.reduce((s, it) => s + (Number(it.vatAmount) || 0), 0), 2)}
                           </td>
                           <td style={{ padding: "6px 8px", textAlign: "right" }}>
-                            £{expenseSpreadsheetItems.reduce((s, it) => s + (Number(it.grossAmount) || 0), 0).toFixed(2)}
+                            {fmtClientMoney(expenseSpreadsheetItems.reduce((s, it) => s + (Number(it.grossAmount) || 0), 0), 2)}
                           </td>
                           <td colSpan={3}></td>
                         </tr>
                         <tr style={{ background: "#eff6ff", fontWeight: "700", borderTop: "1px solid #bfdbfe", color: "#1e40af" }}>
                           <td style={{ padding: "6px 8px" }}>Accounting total:</td>
-                          <td style={{ padding: "6px 8px", textAlign: "right" }}>£{expAccNet.toFixed(2)}</td>
-                          <td style={{ padding: "6px 8px", textAlign: "right" }}>£{expAccVat.toFixed(2)}</td>
-                          <td style={{ padding: "6px 8px", textAlign: "right" }}>£{expAccGross.toFixed(2)}</td>
+                          <td style={{ padding: "6px 8px", textAlign: "right" }}>{fmtClientMoney(expAccNet, 2)}</td>
+                          <td style={{ padding: "6px 8px", textAlign: "right" }}>{fmtClientMoney(expAccVat, 2)}</td>
+                          <td style={{ padding: "6px 8px", textAlign: "right" }}>{fmtClientMoney(expAccGross, 2)}</td>
                           <td colSpan={3}></td>
                         </tr>
                       </tfoot>
@@ -1886,7 +1915,7 @@ export default function TriageAnalysisView({
                 const clean = String(val).replace(/[£$€,\s]/g, "");
                 const num = parseFloat(clean);
                 if (isNaN(num)) return String(val);
-                return "£" + num.toLocaleString("en-GB", { minimumFractionDigits: Number.isInteger(num) ? 0 : 2, maximumFractionDigits: 2 });
+                return fmtClientMoney(num, Number.isInteger(num) ? 0 : 2);
               };
 
               const formatLikelihood = (val) => {
@@ -2293,7 +2322,7 @@ export default function TriageAnalysisView({
                           job: j.jobName || j.job || m.jobName || m.job || alertObj?.summary?.jobName || "",
                           projectCode: j.projectCode || m.projectCode || "",
                           revenue: (j.revenue && j.revenue !== "0") ? j.revenue : (m.revenue || opt?.slotBreakdown?.correctedTotal || alertObj?.summary?.amount || ""),
-                          directCosts: (j.directCosts && j.directCosts !== "0") ? j.directCosts : (m.directCosts || "£0"),
+                          directCosts: (j.directCosts && j.directCosts !== "0") ? j.directCosts : (m.directCosts || `${activeCurrencySymbol}0`),
                           rechargedExpenses: j.rechargedExpenses || m.rechargedExpenses || "",
                           projectRetainer: j.projectRetainer || j.type || m.projectRetainer || m.type || "",
                           type: j.projectRetainer || j.type || m.projectRetainer || m.type || "",
@@ -3475,8 +3504,37 @@ export default function TriageAnalysisView({
 
       {/* Ignore reason modal */}
       {showIgnoreModal && (
-          <div style={styles.modalOverlay} onClick={(e) => { if (e.target === e.currentTarget) setShowIgnoreModal(false); }}>
-            <div style={styles.modalCard}>
+          <div
+            style={{
+              ...styles.modalOverlay,
+              ...(mobileViewport
+                ? {
+                    top: `${mobileViewport.offsetTop}px`,
+                    height: `${mobileViewport.height}px`,
+                    bottom: "auto",
+                    padding: getSafeAreaOverlayPadding(mobileViewport, 12),
+                    alignItems: "stretch",
+                    overflowY: "auto",
+                  }
+                : { alignItems: "center" }),
+            }}
+            onClick={(e) => { if (e.target === e.currentTarget) setShowIgnoreModal(false); }}
+          >
+            <div
+              onFocusCapture={(e) => scrollFieldIntoViewOnMobile(e.target, e.currentTarget)}
+              style={{
+                ...styles.modalCard,
+                ...(mobileViewport
+                  ? {
+                      maxHeight: `${Math.max(240, mobileViewport.height - 24)}px`,
+                      overflowY: "auto",
+                      margin: "auto 0",
+                      width: "100%",
+                      boxSizing: "border-box",
+                    }
+                  : {}),
+              }}
+            >
               <h3 style={styles.modalTitle}>Ignore alert</h3>
               <p style={styles.modalSubtitle}>
                 This alert will be hidden from all future triage runs unless its underlying data changes.
@@ -3656,20 +3714,34 @@ export default function TriageAnalysisView({
                 backdropFilter: "blur(2px)",
                 zIndex: 2000,
                 display: "flex",
-                alignItems: "center",
+                alignItems: mobileViewport ? "stretch" : "center",
                 justifyContent: "center",
-                padding: "calc(20px + env(safe-area-inset-top, 0px)) calc(20px + env(safe-area-inset-right, 0px)) calc(20px + env(safe-area-inset-bottom, 0px)) calc(20px + env(safe-area-inset-left, 0px))", boxSizing: "border-box"
+                padding: getSafeAreaOverlayPadding(mobileViewport, 12, 20),
+                boxSizing: "border-box",
+                ...(mobileViewport
+                  ? {
+                      top: `${mobileViewport.offsetTop}px`,
+                      height: `${mobileViewport.height}px`,
+                      bottom: "auto",
+                      overflowY: "auto",
+                    }
+                  : {}),
               }}
               onClick={(e) => {
                 if (e.target === e.currentTarget) setOutgoingsOptionPrompt(null);
               }}
             >
               <div
+                onFocusCapture={(e) => scrollFieldIntoViewOnMobile(e.target, e.currentTarget)}
                 style={{
                   background: "#ffffff",
                   borderRadius: "12px",
                   padding: "24px",
-                  width: "min(92vw, 500px)",
+                  width: mobileViewport ? "100%" : "min(92vw, 500px)",
+                  maxHeight: mobileViewport ? `${Math.max(240, mobileViewport.height - 24)}px` : undefined,
+                  overflowY: mobileViewport ? "auto" : undefined,
+                  margin: mobileViewport ? "auto 0" : undefined,
+                  boxSizing: "border-box",
                   boxShadow: "0 25px 60px rgba(0,0,0,0.3)"
                 }}
               >
@@ -3677,8 +3749,8 @@ export default function TriageAnalysisView({
                   Placeholder exists
                 </h3>
                 <p style={{ margin: "0 0 16px", fontSize: "var(--pma-text-base, 13px)", color: "#475569", lineHeight: "1.5" }}>
-                  This month already contains a placeholder / gap of <strong>£{totalManual.toFixed(2)}</strong>.<br />
-                  You are placing 1 expense totaling <strong>£{expAmount.toFixed(2)}</strong> against <strong>{contractorName}</strong> ({monthLabel}).<br /><br />
+                  This month already contains a placeholder / gap of <strong>{fmtClientMoney(totalManual, 2)}</strong>.<br />
+                  You are placing 1 expense totaling <strong>{fmtClientMoney(expAmount, 2)}</strong> against <strong>{contractorName}</strong> ({monthLabel}).<br /><br />
                   Would you like to replace it, keep both, or use up part of the estimate?
                 </p>
                 <div style={{ display: "flex", gap: "10px", justifyContent: "flex-end", flexWrap: "wrap" }}>
@@ -3744,32 +3816,58 @@ export default function TriageAnalysisView({
           const jobLabel = prompt?.jobName || "this job";
           return (
             <div style={{
-              position: "fixed", inset: 0, background: "rgba(15, 23, 42, 0.55)",
-              zIndex: 10002, display: "flex", alignItems: "center", justifyContent: "center", padding: "calc(16px + env(safe-area-inset-top, 0px)) calc(16px + env(safe-area-inset-right, 0px)) calc(16px + env(safe-area-inset-bottom, 0px)) calc(16px + env(safe-area-inset-left, 0px))", boxSizing: "border-box"
+              position: "fixed",
+              inset: 0,
+              background: "rgba(15, 23, 42, 0.55)",
+              zIndex: 10002,
+              display: "flex",
+              alignItems: mobileViewport ? "stretch" : "center",
+              justifyContent: "center",
+              padding: getSafeAreaOverlayPadding(mobileViewport, 12, 16),
+              boxSizing: "border-box",
+              ...(mobileViewport
+                ? {
+                    top: `${mobileViewport.offsetTop}px`,
+                    height: `${mobileViewport.height}px`,
+                    bottom: "auto",
+                    overflowY: "auto",
+                  }
+                : {}),
             }}>
-              <div style={{
-                background: "#ffffff", borderRadius: "10px", maxWidth: "490px", width: "100%",
-                padding: "24px", boxShadow: "0 20px 25px -5px rgba(0,0,0,0.1), 0 10px 10px -5px rgba(0,0,0,0.04)",
-                border: "1px solid #e2e8f0"
-              }}>
+              <div
+                onFocusCapture={(e) => scrollFieldIntoViewOnMobile(e.target, e.currentTarget)}
+                style={{
+                  background: "#ffffff",
+                  borderRadius: "10px",
+                  maxWidth: "490px",
+                  width: "100%",
+                  padding: "24px",
+                  maxHeight: mobileViewport ? `${Math.max(240, mobileViewport.height - 24)}px` : undefined,
+                  overflowY: mobileViewport ? "auto" : undefined,
+                  margin: mobileViewport ? "auto 0" : undefined,
+                  boxSizing: "border-box",
+                  boxShadow: "0 20px 25px -5px rgba(0,0,0,0.1), 0 10px 10px -5px rgba(0,0,0,0.04)",
+                  border: "1px solid #e2e8f0"
+                }}
+              >
                 <h3 style={{ margin: "0 0 12px", fontSize: "var(--pma-text-lg, 16px)", fontWeight: "700", color: "#0f172a" }}>
                   Update job revenue to match?
                 </h3>
                 <p style={{ margin: "0 0 16px", fontSize: "var(--pma-text-base, 13px)", color: "#475569", lineHeight: "1.5" }}>
                   {prompt?.isMultiInvoiceJob ? (
                     <>
-                      Job <strong>&ldquo;{jobLabel}&rdquo;</strong> currently has revenue <strong>£{curRev.toFixed(2)}</strong>, with <strong>£{(Number(prompt?.otherRealFeeTotal) || 0).toFixed(2)}</strong> already invoiced on other entries.<br />
-                      Updating invoice{invRefLabel} from <strong>£{oldAmt.toFixed(2)}</strong> to <strong>£{newAmt.toFixed(2)}</strong>
-                      {rechAmt > 0 ? <> (less £{rechAmt.toFixed(2)} recharged)</> : null} takes total invoiced fee to <strong>£{nextRev.toFixed(2)}</strong>.<br /><br />
-                      Would you like to update the job&apos;s revenue to <strong>£{nextRev.toFixed(2)}</strong> to match?
+                      Job <strong>&ldquo;{jobLabel}&rdquo;</strong> currently has revenue <strong>{fmtClientMoney(curRev, 2)}</strong>, with <strong>{fmtClientMoney(Number(prompt?.otherRealFeeTotal) || 0, 2)}</strong> already invoiced on other entries.<br />
+                      Updating invoice{invRefLabel} from <strong>{fmtClientMoney(oldAmt, 2)}</strong> to <strong>{fmtClientMoney(newAmt, 2)}</strong>
+                      {rechAmt > 0 ? <> (less {fmtClientMoney(rechAmt, 2)} recharged)</> : null} takes total invoiced fee to <strong>{fmtClientMoney(nextRev, 2)}</strong>.<br /><br />
+                      Would you like to update the job&apos;s revenue to <strong>{fmtClientMoney(nextRev, 2)}</strong> to match?
                     </>
                   ) : (
                     <>
-                      Invoice{invRefLabel} currently makes up the full fee revenue of <strong>&ldquo;{jobLabel}&rdquo;</strong> (<strong>£{curRev.toFixed(2)}</strong>
-                      {rechAmt > 0 ? `, plus £${rechAmt.toFixed(2)} recharged` : ""}).<br />
-                      You are updating the invoice amount from <strong>£{oldAmt.toFixed(2)}</strong> to <strong>£{newAmt.toFixed(2)}</strong>
-                      {rechAmt > 0 ? <> (new fee portion: <strong>£{nextRev.toFixed(2)}</strong>)</> : null}.<br /><br />
-                      Would you like to update the job&apos;s revenue to <strong>£{nextRev.toFixed(2)}</strong> to match?
+                      Invoice{invRefLabel} currently makes up the full fee revenue of <strong>&ldquo;{jobLabel}&rdquo;</strong> (<strong>{fmtClientMoney(curRev, 2)}</strong>
+                      {rechAmt > 0 ? `, plus ${fmtClientMoney(rechAmt, 2)} recharged` : ""}).<br />
+                      You are updating the invoice amount from <strong>{fmtClientMoney(oldAmt, 2)}</strong> to <strong>{fmtClientMoney(newAmt, 2)}</strong>
+                      {rechAmt > 0 ? <> (new fee portion: <strong>{fmtClientMoney(nextRev, 2)}</strong>)</> : null}.<br /><br />
+                      Would you like to update the job&apos;s revenue to <strong>{fmtClientMoney(nextRev, 2)}</strong> to match?
                     </>
                   )}
                 </p>
@@ -3796,7 +3894,7 @@ export default function TriageAnalysisView({
                     }}
                     style={{ padding: "8px 16px", background: "#f8fafc", border: "1px solid #cbd5e1", borderRadius: "6px", cursor: "pointer", fontSize: "var(--pma-text-base, 13px)", fontWeight: "600", color: "#334155" }}
                   >
-                    No, keep revenue at £{curRev.toFixed(2)}
+                    No, keep revenue at {fmtClientMoney(curRev, 2)}
                   </button>
                   <button
                     type="button"
@@ -3808,7 +3906,7 @@ export default function TriageAnalysisView({
                     }}
                     style={{ padding: "8px 16px", background: "#0284c7", color: "#ffffff", border: "none", borderRadius: "6px", cursor: "pointer", fontSize: "var(--pma-text-base, 13px)", fontWeight: "600" }}
                   >
-                    Yes, update revenue to £{nextRev.toFixed(2)}
+                    Yes, update revenue to {fmtClientMoney(nextRev, 2)}
                   </button>
                 </div>
               </div>
@@ -3855,14 +3953,42 @@ export default function TriageAnalysisView({
         )}
         {placementPrompt && placementPrompt.type !== "invoice" && (
           <div
-            style={{ ...styles.modalOverlay, zIndex: 1200 }}
+            style={{
+              ...styles.modalOverlay,
+              zIndex: 1200,
+              ...(mobileViewport
+                ? {
+                    top: `${mobileViewport.offsetTop}px`,
+                    height: `${mobileViewport.height}px`,
+                    bottom: "auto",
+                    padding: getSafeAreaOverlayPadding(mobileViewport, 12),
+                    alignItems: "stretch",
+                    overflowY: "auto",
+                  }
+                : { alignItems: "center" }),
+            }}
             onClick={(e) => {
               if (e.target === e.currentTarget && !isSavingPlacement) {
                 setPlacementPrompt(null);
               }
             }}
           >
-            <div style={{ ...styles.modalCard, maxWidth: "520px" }}>
+            <div
+              onFocusCapture={(e) => scrollFieldIntoViewOnMobile(e.target, e.currentTarget)}
+              style={{
+                ...styles.modalCard,
+                maxWidth: "520px",
+                ...(mobileViewport
+                  ? {
+                      maxHeight: `${Math.max(240, mobileViewport.height - 24)}px`,
+                      overflowY: "auto",
+                      margin: "auto 0",
+                      width: "100%",
+                      boxSizing: "border-box",
+                    }
+                  : {}),
+              }}
+            >
               <div style={{ display: "flex", alignItems: "center", gap: "10px", marginBottom: "12px" }}>
                 <span style={{ fontSize: "24px" }}>
                   {placementPrompt.type === "invoice" ? "INV" : placementPrompt.type === "expense_contractor" ? "CON" : "EXP"}
@@ -3919,7 +4045,7 @@ export default function TriageAnalysisView({
                     {/* Notice only if replacing an existing real invoice (never for placeholders) */}
                     {placementPrompt.slot && (placementPrompt.slot.ref || (placementPrompt.slot.amount && parseFloat(placementPrompt.slot.amount) > 0)) && !isPlaceholderInvoice(placementPrompt.slot.ref, placementPrompt.slot.status) && (
                       <div style={{ padding: "6px 10px", background: "#fffbeb", border: "1px solid #fef3c7", borderRadius: "6px", fontSize: "var(--pma-text-sm, 12px)", color: "#92400e" }}>
-                        <strong>Notice:</strong> This entry currently has invoice #{placementPrompt.slot.ref || "(no number)"} (£{parseFloat(placementPrompt.slot.amount || 0).toLocaleString()}). Confirming will update this entry with the incoming invoice details.
+                        <strong>Notice:</strong> This entry currently has invoice #{placementPrompt.slot.ref || "(no number)"} ({fmtClientMoney(parseFloat(placementPrompt.slot.amount || 0), 2)}). Confirming will update this entry with the incoming invoice details.
                       </div>
                     )}
                     <div style={{ height: "1px", background: "#e2e8f0", margin: "4px 0" }} />
@@ -3930,7 +4056,7 @@ export default function TriageAnalysisView({
                       </div>
                       <div>
                         <span style={{ color: "#64748b", fontSize: "var(--pma-text-sm, 12px)" }}>Amount:</span>
-                        <div style={{ fontWeight: "700", color: "#16a34a" }}>£{parseFloat(placementPrompt.amount || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</div>
+                        <div style={{ fontWeight: "700", color: "#16a34a" }}>{fmtClientMoney(parseFloat(placementPrompt.amount || 0), 2)}</div>
                       </div>
                       <div>
                         <span style={{ color: "#64748b", fontSize: "var(--pma-text-sm, 12px)" }}>Sent date:</span>
@@ -3962,7 +4088,7 @@ export default function TriageAnalysisView({
                     {/* Notice only if replacing an existing real expense (never for placeholders) */}
                     {placementPrompt.slot && (placementPrompt.slot.description || (placementPrompt.slot.amount && parseFloat(placementPrompt.slot.amount) > 0)) && !isPlaceholderExpense(placementPrompt.slot?.transactionId || placementPrompt.slot?.appId, placementPrompt.slot?.description, placementPrompt.slot?.status) && (
                       <div style={{ padding: "6px 10px", background: "#fffbeb", border: "1px solid #fef3c7", borderRadius: "6px", fontSize: "var(--pma-text-sm, 12px)", color: "#92400e" }}>
-                        <strong>Notice:</strong> This entry currently has {placementPrompt.slot.description || "an expense"} (£{parseFloat(placementPrompt.slot.amount || 0).toLocaleString()}). Confirming will update this entry with the incoming expense.
+                        <strong>Notice:</strong> This entry currently has {placementPrompt.slot.description || "an expense"} ({fmtClientMoney(parseFloat(placementPrompt.slot.amount || 0), 2)}). Confirming will update this entry with the incoming expense.
                       </div>
                     )}
                     <div style={{ height: "1px", background: "#e2e8f0", margin: "4px 0" }} />
@@ -3973,7 +4099,7 @@ export default function TriageAnalysisView({
                       </div>
                       <div>
                         <span style={{ color: "#64748b", fontSize: "var(--pma-text-sm, 12px)" }}>Amount:</span>
-                        <div style={{ fontWeight: "700", color: "#dc2626" }}>£{parseFloat(placementPrompt.amount || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</div>
+                        <div style={{ fontWeight: "700", color: "#dc2626" }}>{fmtClientMoney(parseFloat(placementPrompt.amount || 0), 2)}</div>
                       </div>
                       <div>
                         <span style={{ color: "#64748b", fontSize: "var(--pma-text-sm, 12px)" }}>Date:</span>
@@ -4012,7 +4138,7 @@ export default function TriageAnalysisView({
                               : `Direct cost exceeds ${re.periodLabel} budget`}
                           </div>
                           <div>
-                            {`Committed for ${re.periodLabel}: £${re.projectedTotal.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} vs budget £${re.currentBudget.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}
+                            {`Committed for ${re.periodLabel}: ${fmtClientMoney(re.projectedTotal, 2)} vs budget ${fmtClientMoney(re.currentBudget, 2)}`}
                           </div>
                           <label style={{ display: "flex", alignItems: "flex-start", gap: "7px", cursor: "pointer", color: "#0f172a" }}>
                             <input
@@ -4024,8 +4150,8 @@ export default function TriageAnalysisView({
                             />
                             <span>
                               {isUnderrun
-                                ? `Keep ${re.periodLabel} budget at £${re.currentBudget.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} (leave £${re.remainingPlaceholderIfKept.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} placeholder)`
-                                : `Keep ${re.periodLabel} budget at £${re.currentBudget.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}
+                                ? `Keep ${re.periodLabel} budget at ${fmtClientMoney(re.currentBudget, 2)} (leave ${fmtClientMoney(re.remainingPlaceholderIfKept, 2)} placeholder)`
+                                : `Keep ${re.periodLabel} budget at ${fmtClientMoney(re.currentBudget, 2)}`}
                             </span>
                           </label>
                           <label style={{ display: "flex", alignItems: "flex-start", gap: "7px", cursor: "pointer", color: "#0f172a" }}>
@@ -4038,8 +4164,8 @@ export default function TriageAnalysisView({
                             />
                             <span>
                               {isUnderrun
-                                ? `Set ${re.periodLabel} budget to £${re.projectedTotal.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} (no more bills expected)`
-                                : `Update ${re.periodLabel} budget to £${re.projectedTotal.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}
+                                ? `Set ${re.periodLabel} budget to ${fmtClientMoney(re.projectedTotal, 2)} (no more bills expected)`
+                                : `Update ${re.periodLabel} budget to ${fmtClientMoney(re.projectedTotal, 2)}`}
                             </span>
                           </label>
                         </div>
@@ -4066,7 +4192,7 @@ export default function TriageAnalysisView({
                             Direct costs exceed job budget
                           </div>
                           <div>
-                            {`Committed direct costs: £${po.projectedTotal.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} vs budget £${po.currentBudget.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}
+                            {`Committed direct costs: ${fmtClientMoney(po.projectedTotal, 2)} vs budget ${fmtClientMoney(po.currentBudget, 2)}`}
                           </div>
                           <label style={{ display: "flex", alignItems: "flex-start", gap: "7px", cursor: "pointer", color: "#0f172a" }}>
                             <input
@@ -4077,7 +4203,7 @@ export default function TriageAnalysisView({
                               style={{ marginTop: "2px", accentColor: "#2563eb" }}
                             />
                             <span>
-                              {`Increase job direct costs budget to £${po.projectedTotal.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}
+                              {`Increase job direct costs budget to ${fmtClientMoney(po.projectedTotal, 2)}`}
                             </span>
                           </label>
                           <label style={{ display: "flex", alignItems: "flex-start", gap: "7px", cursor: "pointer", color: "#0f172a" }}>
@@ -4089,7 +4215,7 @@ export default function TriageAnalysisView({
                               style={{ marginTop: "2px", accentColor: "#2563eb" }}
                             />
                             <span>
-                              {`Keep job direct costs budget at £${po.currentBudget.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}
+                              {`Keep job direct costs budget at ${fmtClientMoney(po.currentBudget, 2)}`}
                             </span>
                           </label>
                         </div>
@@ -4118,7 +4244,7 @@ export default function TriageAnalysisView({
                       </div>
                       <div>
                         <span style={{ color: "#64748b", fontSize: "var(--pma-text-sm, 12px)" }}>Amount:</span>
-                        <div style={{ fontWeight: "700", color: "#dc2626" }}>£{parseFloat(placementPrompt.amount || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</div>
+                        <div style={{ fontWeight: "700", color: "#dc2626" }}>{fmtClientMoney(parseFloat(placementPrompt.amount || 0), 2)}</div>
                       </div>
                       <div>
                         <span style={{ color: "#64748b", fontSize: "var(--pma-text-sm, 12px)" }}>Date:</span>
@@ -4180,14 +4306,41 @@ export default function TriageAnalysisView({
         {/* Confirm Job Creation Dialog */}
         {confirmJobModal && (
           <div
-            style={styles.modalOverlay}
+            style={{
+              ...styles.modalOverlay,
+              ...(mobileViewport
+                ? {
+                    top: `${mobileViewport.offsetTop}px`,
+                    height: `${mobileViewport.height}px`,
+                    bottom: "auto",
+                    padding: getSafeAreaOverlayPadding(mobileViewport, 12),
+                    alignItems: "stretch",
+                    overflowY: "auto",
+                  }
+                : { alignItems: "center" }),
+            }}
             onClick={(e) => {
               if (e.target === e.currentTarget && !isSavingPlacement) {
                 setConfirmJobModal(null);
               }
             }}
           >
-            <div style={{ ...styles.modalCard, maxWidth: "520px" }}>
+            <div
+              onFocusCapture={(e) => scrollFieldIntoViewOnMobile(e.target, e.currentTarget)}
+              style={{
+                ...styles.modalCard,
+                maxWidth: "520px",
+                ...(mobileViewport
+                  ? {
+                      maxHeight: `${Math.max(240, mobileViewport.height - 24)}px`,
+                      overflowY: "auto",
+                      margin: "auto 0",
+                      width: "100%",
+                      boxSizing: "border-box",
+                    }
+                  : {}),
+              }}
+            >
               <div style={{ display: "flex", alignItems: "center", gap: "10px", marginBottom: "12px" }}>
                 <span style={{ fontSize: "24px" }}>+</span>
                 <div>
@@ -4223,13 +4376,13 @@ export default function TriageAnalysisView({
                     <div>
                       <span style={{ color: "#64748b", fontSize: "var(--pma-text-sm, 12px)" }}>Revenue:</span>
                       <div style={{ fontWeight: "700", color: "#16a34a" }}>
-                        £{parseFloat(confirmJobModal.revenue || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                        {fmtClientMoney(parseFloat(confirmJobModal.revenue || 0), 2)}
                       </div>
                     </div>
                     <div>
                       <span style={{ color: "#64748b", fontSize: "var(--pma-text-sm, 12px)" }}>Direct costs:</span>
                       <div style={{ fontWeight: "700", color: "#dc2626" }}>
-                        £{parseFloat(confirmJobModal.directCosts || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                        {fmtClientMoney(parseFloat(confirmJobModal.directCosts || 0), 2)}
                       </div>
                     </div>
                     {confirmJobModal.startDate && (

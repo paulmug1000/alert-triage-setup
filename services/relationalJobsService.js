@@ -2671,6 +2671,7 @@ async function runSingleReconcilePass_(ctx, targetTabs, options = {}) {
           existingJobs: tabExistingJobsLocal,
           existingPeriods: existingPeriodsForTab || [],
           existingSeries,
+          tenantKeyInfo: bridgeTki,
         });
         const preservedSeriesIds = new Set(
           (mod.jobs || []).map((j) => j?._preservedRetainerSeriesId).filter(Boolean)

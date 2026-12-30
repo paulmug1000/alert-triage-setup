@@ -5,6 +5,8 @@ import { useModalEscape } from "../hooks/useModalEscape";
 import Spinner from "./Spinner";
 import { ExpenseDetailsContent } from "./ExpenseDetailsModal";
 import { useAuth } from "../hooks/useAuth";
+import { useOptionalAppGlobals } from "../hooks/useAppGlobals";
+import { formatMoney } from "../utils/formatMoney";
 import { isPlaceholderExpense, toSheetDateFormat, toInputDateFormat, isValidCalendarIsoDate, MIN_INPUT_DATE, MAX_INPUT_DATE } from "../utils/helpers";
 
 const STATUS_COLOURS = {
@@ -191,6 +193,14 @@ export default function OutgoingsEditModal({ editCellData, outgoingsData, client
   const isReadOnly = Boolean(auth?.user?.isReadOnly);
   const { contractor, colLetter, monthLabel } = editCellData;
   const resolvedClient = client || editCellData?.client || null;
+  const appGlobals = useOptionalAppGlobals();
+  const resolvedClientName = resolvedClient?.clientName || resolvedClient?.name || outgoingsData?.clientName || "";
+  const clientFromMap = resolvedClientName && appGlobals?.allClientsMap
+    ? (appGlobals.allClientsMap[resolvedClientName] || Object.values(appGlobals.allClientsMap).find((c) => String(c?.clientName || "").trim().toLowerCase() === String(resolvedClientName).trim().toLowerCase()))
+    : null;
+  const currencySymbol = resolvedClient?.currencySymbol || outgoingsData?.currencySymbol || clientFromMap?.currencySymbol || "£";
+  const thousandsSeparator = resolvedClient?.thousandsSeparator || outgoingsData?.thousandsSeparator || clientFromMap?.thousandsSeparator || (currencySymbol === "€" ? "." : ",");
+  const fmtMoney2 = (val) => formatMoney(Number(val) || 0, 2, currencySymbol, thousandsSeparator);
   const mobileViewport = useMobileVisualViewport(Boolean(true));
   const bodyRef = useRef(null);
   const initialCell = contractor.cells?.[colLetter] || {};
@@ -613,7 +623,7 @@ export default function OutgoingsEditModal({ editCellData, outgoingsData, client
         {blocks.length === 0 && Math.abs(initialCellValue) > 0.001 ? (
           <div style={{ marginBottom: "14px", padding: "12px 14px", background: "#eef2ff", borderRadius: "8px", border: "1px solid #c7d2fe", fontSize: "var(--pma-text-sm, 12px)", color: "#312e81" }}>
             <div style={{ fontWeight: 700, fontSize: "var(--pma-text-base, 13px)", marginBottom: "4px" }}>
-              Unitemised amount: £{initialCellValue.toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+              Unitemised amount: {fmtMoney2(initialCellValue)}
             </div>
             <div style={{ color: "#3730a3", lineHeight: 1.45, marginBottom: "10px" }}>
               {isAdmin
@@ -646,7 +656,7 @@ export default function OutgoingsEditModal({ editCellData, outgoingsData, client
                 cursor: "pointer",
               }}
             >
-              Convert to placeholder (£{initialCellValue.toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 })})
+              Convert to placeholder ({fmtMoney2(initialCellValue)})
             </button>
           </div>
         ) : blocks.length === 0 ? (
@@ -660,14 +670,13 @@ export default function OutgoingsEditModal({ editCellData, outgoingsData, client
             blocks.reduce((s, b) => s + (parseFloat(String(b.amount ?? "").replace(/[£$€,\s]/g, "")) || 0), 0) * 100
           ) / 100;
           if (Math.abs(initialCellValue - blocksTotal) <= mismatchTolerance) return null;
-          const fmtGBP = (n) => n.toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
           if (syncCellToEntries) {
             return (
               <div style={{ marginBottom: "14px", padding: "10px 14px", background: "#f0fdf4", borderRadius: "8px", border: "1px solid #86efac", fontSize: "var(--pma-text-sm, 12px)", color: "#166534", display: "flex", alignItems: "center", justifyContent: "space-between", gap: "10px", flexWrap: "wrap" }}>
                 <div style={{ fontWeight: 600 }}>
                   {isAdmin
-                    ? `Outgoings cell value will be updated from £${fmtGBP(initialCellValue)} to £${fmtGBP(blocksTotal)} when you save.`
-                    : `Forecast total will be updated from £${fmtGBP(initialCellValue)} to £${fmtGBP(blocksTotal)} when you save.`}
+                    ? `Outgoings cell value will be updated from ${fmtMoney2(initialCellValue)} to ${fmtMoney2(blocksTotal)} when you save.`
+                    : `Forecast total will be updated from ${fmtMoney2(initialCellValue)} to ${fmtMoney2(blocksTotal)} when you save.`}
                 </div>
                 <button
                   type="button"
@@ -711,16 +720,16 @@ export default function OutgoingsEditModal({ editCellData, outgoingsData, client
           const syncPlaceholderLabel = hasLockedBlocks
             ? (targetRemainder > 0.005
               ? (hasEditablePlaceholder
-                ? `Adjust placeholder to £${fmtGBP(targetRemainder)} (match £${fmtGBP(initialCellValue)})`
-                : `Add £${fmtGBP(targetRemainder)} placeholder to match £${fmtGBP(initialCellValue)}`)
-              : `Remove placeholder to match £${fmtGBP(initialCellValue)}`)
-            : `Sync placeholder to £${fmtGBP(initialCellValue)}`;
+                ? `Adjust placeholder to ${fmtMoney2(targetRemainder)} (match ${fmtMoney2(initialCellValue)})`
+                : `Add ${fmtMoney2(targetRemainder)} placeholder to match ${fmtMoney2(initialCellValue)}`)
+              : `Remove placeholder to match ${fmtMoney2(initialCellValue)}`)
+            : `Sync placeholder to ${fmtMoney2(initialCellValue)}`;
           return (
             <div style={{ marginBottom: "14px", padding: "10px 14px", background: "#fffbeb", borderRadius: "8px", border: "1px solid #f59e0b", fontSize: "var(--pma-text-sm, 12px)", color: "#92400e" }}>
               <div style={{ fontWeight: 700, marginBottom: "4px" }}>
                 {isAdmin
-                  ? `Amount mismatch: Outgoings cell value is £${fmtGBP(initialCellValue)} while itemised entries total £${fmtGBP(blocksTotal)}.`
-                  : `Amount mismatch: Forecast total is £${fmtGBP(initialCellValue)} while itemised entries total £${fmtGBP(blocksTotal)}.`}
+                  ? `Amount mismatch: Outgoings cell value is ${fmtMoney2(initialCellValue)} while itemised entries total ${fmtMoney2(blocksTotal)}.`
+                  : `Amount mismatch: Forecast total is ${fmtMoney2(initialCellValue)} while itemised entries total ${fmtMoney2(blocksTotal)}.`}
               </div>
               <div style={{ display: "flex", flexWrap: "wrap", gap: "8px", marginTop: "8px" }}>
                 <button
@@ -742,8 +751,8 @@ export default function OutgoingsEditModal({ editCellData, outgoingsData, client
                   }}
                 >
                   {isAdmin
-                    ? `Update cell value to £${fmtGBP(blocksTotal)}`
-                    : `Update forecast total to £${fmtGBP(blocksTotal)}`}
+                    ? `Update cell value to ${fmtMoney2(blocksTotal)}`
+                    : `Update forecast total to ${fmtMoney2(blocksTotal)}`}
                 </button>
                 {canSyncToCell && (
                   <button
@@ -1041,7 +1050,7 @@ export default function OutgoingsEditModal({ editCellData, outgoingsData, client
                       }}
                       title={lockTooltip}
                     >
-                      £{curBlockAmt.toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                      {fmtMoney2(curBlockAmt)}
                     </div>
                   ) : (
                     <input
@@ -1190,7 +1199,7 @@ export default function OutgoingsEditModal({ editCellData, outgoingsData, client
             <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "10px", marginBottom: "10px" }}>
               <div>
                 <label style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#475569", display: "block", marginBottom: "3px", fontWeight: "600" }}>
-                  Amount (£) *
+                  Amount ({currencySymbol}) *
                 </label>
                 <input
                   type="number"

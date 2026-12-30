@@ -9,7 +9,8 @@ import { useTools } from "../hooks/useTools";
 import { eomWorkMonthToTargetMonth, sanitizeSpreadsheetTerms } from "../utils/helpers";
 import { createBoundedMap } from "../utils/boundedLruMap";
 import { reconcileConfiguredAndSavedBankAccounts } from "../utils/bankAccountMatchHelpers";
-import { useAppGlobals } from "../hooks/useAppGlobals";
+import { useOptionalAppGlobals } from "../hooks/useAppGlobals";
+import { formatMoney } from "../utils/formatMoney";
 import { useTriage } from "../contexts/TriageContext";
 import { useAuth } from "../hooks/useAuth";
 import { MODAL_ESCAPE_PRIORITY, useModalEscape } from "../hooks/useModalEscape";
@@ -110,6 +111,7 @@ export default function ToolsView({
   onSelectSubView
 }) {
   const { sessionId, computeAlertCheckCount, isLoading, startTriage } = useTriage();
+  const { allClientsMap } = useOptionalAppGlobals();
   const auth = useAuth();
   const isAdmin = isAdminProp !== undefined ? isAdminProp : (!auth?.user?.isReadOnly && !!(auth?.user?.isAdmin || auth?.user?.role === "Admin"));
   const isReadOnly = Boolean(auth?.user?.isReadOnly);
@@ -1848,10 +1850,24 @@ export default function ToolsView({
       .finally(() => setEomClientTasksLoading(false));
   };
 
+  const activeCurrencyClientName = eomDetailClient || eomCashflowReconClient || activeReconClient || managedClient?.clientName || "";
+  const activeCurrencyClientMeta = activeCurrencyClientName && allClientsMap
+    ? (allClientsMap[activeCurrencyClientName] || Object.values(allClientsMap).find((c) => String(c?.clientName || "").trim().toLowerCase() === String(activeCurrencyClientName).trim().toLowerCase()))
+    : null;
+  const activeCurrencySymbol =
+    (activeCurrencyClientName && eomCurrencySymbolByClient?.[activeCurrencyClientName]) ||
+    activeCurrencyClientMeta?.currencySymbol ||
+    managedClient?.currencySymbol ||
+    "£";
+  const activeThousandsSeparator =
+    activeCurrencyClientMeta?.thousandsSeparator ||
+    managedClient?.thousandsSeparator ||
+    (activeCurrencySymbol === "€" ? "." : ",");
   const fmtCurrency = (val) => {
-    if (val === null || val === undefined || isNaN(val)) return "£0.00";
-    const num = Number(val);
-    return `${num < 0 ? "-" : ""}£${Math.abs(num).toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+    if (val === null || val === undefined || isNaN(val)) {
+      return formatMoney(0, 2, activeCurrencySymbol, activeThousandsSeparator);
+    }
+    return formatMoney(Number(val), 2, activeCurrencySymbol, activeThousandsSeparator);
   };
 
   return (

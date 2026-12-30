@@ -428,3 +428,237 @@ export function mapAccountingInvoiceRowsDirectHelper(
 
   return { accountingTool, items, byKey };
 }
+
+/**
+ * Fail-safe wrapper initializing the locked bookings baseline (`0088`) on a newly
+ * created Confirmed job row without failing the parent job write if the schema is
+ * unapplied or temporarily unavailable.
+ */
+export async function initConfirmedJobBookingsSafe({
+  supabase,
+  sbCtx,
+  jobId,
+  preloadedJob = null,
+  sessionUser = null,
+  sourceOrigin = "pma",
+  bookingOptions = null,
+}) {
+  void sessionUser;
+  void sourceOrigin;
+  void bookingOptions;
+  if (!supabase || !sbCtx?.clientId || !jobId) return null;
+  if (preloadedJob && String(preloadedJob.tab_type || "").trim().toLowerCase() !== "confirmed") return null;
+  try {
+    if (!preloadedJob) {
+      const { data: row, error } = await supabase
+        .from("pulse_jobs")
+        .select("id, tab_type")
+        .eq("client_id", sbCtx.clientId)
+        .eq("id", jobId)
+        .maybeSingle();
+      if (error || !row?.id || String(row.tab_type || "").trim().toLowerCase() !== "confirmed") return null;
+    }
+    const [{ loadTenantKeyInfo }, { initializeConfirmedJobBookingsBaseline }] = await Promise.all([
+      import("../tenantKeyInfoService.js"),
+      import("../bookingAdjustmentsService.js"),
+    ]);
+    const tki = (await loadTenantKeyInfo(sbCtx.clientId, { supabase }).catch(() => null)) || {};
+    return await initializeConfirmedJobBookingsBaseline({
+      supabase,
+      sbCtx,
+      jobId,
+      tenantKeyInfo: tki,
+      preloadedJob,
+    });
+  } catch (err) {
+    console.warn("[jobSlotMoveMetaHelpers] initConfirmedJobBookingsSafe warning:", err?.message || err);
+    return null;
+  }
+}
+
+/**
+ * Fail-safe pre-mutation bookings snapshot capture for Confirmed jobs.
+ * Returns `{ tki, beforeSnapshot }` or `null`.
+ */
+export async function captureConfirmedJobBookingsBeforeSafe({ supabase, clientId, job, tabName = "" }) {
+  if (!supabase || !clientId || !job?.id) return null;
+  const isConfirmed =
+    String(tabName || "").trim().toLowerCase() === "confirmed" ||
+    String(job.tab_type || "").trim().toLowerCase() === "confirmed";
+  if (!isConfirmed) return null;
+  try {
+    const [{ loadTenantKeyInfo }, { captureJobBookingSnapshot }] = await Promise.all([
+      import("../tenantKeyInfoService.js"),
+      import("../bookingAdjustmentsService.js"),
+    ]);
+    const tki = (await loadTenantKeyInfo(clientId, { supabase }).catch(() => null)) || {};
+    const beforeSnapshot = await captureJobBookingSnapshot(supabase, clientId, job.id, {
+      tenantKeyInfo: tki,
+      preloadedJob: job,
+    });
+    return beforeSnapshot ? { tki, beforeSnapshot } : null;
+  } catch (err) {
+    console.warn("[jobSlotMoveMetaHelpers] captureConfirmedJobBookingsBeforeSafe warning:", err?.message || err);
+    return null;
+  }
+}
+
+/**
+ * Fail-safe pre-delete snapshot capture for Confirmed variable retainer series
+ * (captures the full N-month series via `captureVariableRetainerSeriesSnapshot`,
+ * falling back to aggregating `seriesJobs` for legacy untagged rows).
+ */
+export async function captureConfirmedSeriesBookingsBeforeSafe({
+  supabase,
+  clientId,
+  retainerSeriesId = null,
+  seriesJobs = [],
+  fallbackJob = null,
+}) {
+  if (!supabase || !clientId) return null;
+  try {
+    const [{ loadTenantKeyInfo }, { captureVariableRetainerSeriesSnapshot, captureJobBookingSnapshot }] =
+      await Promise.all([
+        import("../tenantKeyInfoService.js"),
+        import("../bookingAdjustmentsService.js"),
+      ]);
+    const tki = (await loadTenantKeyInfo(clientId, { supabase }).catch(() => null)) || {};
+    let beforeSnapshot = null;
+    if (retainerSeriesId) {
+      beforeSnapshot = await captureVariableRetainerSeriesSnapshot(supabase, clientId, retainerSeriesId, {
+        tenantKeyInfo: tki,
+      });
+    }
+    if (!beforeSnapshot && Array.isArray(seriesJobs) && seriesJobs.length > 0) {
+      const [{ extractJobBookingsMeta }, { isNoEndDateSentinel }, { parseBookingDateIso }] = await Promise.all([
+        import("../bookingAdjustmentsSchemaStatus.js"),
+        import("../../utils/helpers.js"),
+        import("../../utils/bookingAdjustmentsEngine.js"),
+      ]);
+      const sorted = [...seriesJobs].sort((a, b) =>
+        String(a?.start_date || "").localeCompare(String(b?.start_date || ""))
+      );
+      const anchor = sorted[0];
+      const meta = extractJobBookingsMeta(anchor);
+      const r2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
+      let totalRev = 0;
+      let totalInc = 0;
+      let hasNoEnd = false;
+      let latestEnd = "";
+      for (const r of sorted) {
+        const rev = Number(r?.revenue) || 0;
+        const dc = Number(r?.direct_costs) || 0;
+        totalRev = r2(totalRev + rev);
+        totalInc = r2(totalInc + (rev - dc));
+        if (r?.no_end_date || isNoEndDateSentinel(r?.end_date)) hasNoEnd = true;
+        const endIso = parseBookingDateIso(r?.end_date);
+        if (endIso && endIso > latestEnd) latestEnd = endIso;
+      }
+      beforeSnapshot = {
+        jobId: anchor.id,
+        retainerSeriesId: anchor.retainer_series_id || retainerSeriesId || null,
+        tabType: "confirmed",
+        customerName: String(anchor.customer_name || "").trim(),
+        jobName: String(anchor.job_name || "").trim(),
+        jobType: "Retainer",
+        isRetainer: true,
+        isProject: false,
+        isNoEnd: hasNoEnd,
+        leadSource: String(anchor.lead_source || "").trim(),
+        dateConfirmed: String(anchor.date_confirmed || "").trim(),
+        startDate: String(anchor.start_date || "").trim(),
+        endDate: hasNoEnd ? "2050-12-31" : latestEnd,
+        revenue: totalRev,
+        income: totalInc,
+        months: sorted.length,
+        excludeFromBookings: sorted.some((r) => extractJobBookingsMeta(r).excludeFromBookings),
+        excludeFromBookingsReason: meta.excludeFromBookingsReason,
+        hasBaseline: meta.hasBaseline,
+        baselineRevenue: meta.baselineRevenue,
+        baselineIncome: meta.baselineIncome,
+        baselineMonths: meta.baselineMonths,
+        extraFields: anchor.extra_fields && typeof anchor.extra_fields === "object" ? { ...anchor.extra_fields } : {},
+      };
+    }
+    if (!beforeSnapshot && fallbackJob?.id) {
+      beforeSnapshot = await captureJobBookingSnapshot(supabase, clientId, fallbackJob.id, {
+        tenantKeyInfo: tki,
+        preloadedJob: fallbackJob,
+      });
+    }
+    return beforeSnapshot ? { tki, beforeSnapshot } : null;
+  } catch (err) {
+    console.warn("[jobSlotMoveMetaHelpers] captureConfirmedSeriesBookingsBeforeSafe warning:", err?.message || err);
+    return null;
+  }
+}
+
+/**
+ * Fail-safe post-mutation bookings delta reconciler for Confirmed jobs.
+ */
+export async function reconcileConfirmedJobBookingsAfterSafe({
+  supabase,
+  sbCtx,
+  jobId,
+  captured,
+  sessionUser = null,
+  sourceOrigin = "pma",
+  bookingOptions = null,
+  skipCacheAndDirty = false,
+}) {
+  if (!captured?.beforeSnapshot || !jobId || !supabase || !sbCtx?.clientId) return null;
+  try {
+    const { reconcileJobBookingAfterMutation } = await import("../bookingAdjustmentsService.js");
+    return await reconcileJobBookingAfterMutation({
+      supabase,
+      sbCtx,
+      beforeSnapshot: captured.beforeSnapshot,
+      afterJobId: jobId,
+      tenantKeyInfo: captured.tki || {},
+      sessionUser,
+      sourceOrigin,
+      bookingOptions,
+      skipCacheAndDirty,
+    });
+  } catch (err) {
+    console.warn("[jobSlotMoveMetaHelpers] reconcileConfirmedJobBookingsAfterSafe warning:", err?.message || err);
+    return null;
+  }
+}
+
+/**
+ * Fail-safe post-delete bookings reconciler for deleted Confirmed jobs or variable
+ * retainer series. Returns `true` when reconciliation ran without error.
+ */
+export async function reconcileDeletedConfirmedJobOrSeriesSafe({
+  supabase,
+  sbCtx,
+  beforeSnapshot,
+  tenantKeyInfo = null,
+  sessionUser = null,
+  sourceOrigin = "pma",
+  bookingOptions = null,
+  skipCacheAndDirty = false,
+}) {
+  if (!beforeSnapshot || !supabase || !sbCtx?.clientId) return false;
+  try {
+    const { reconcileJobBookingOnDelete } = await import("../bookingAdjustmentsService.js");
+    const tki = tenantKeyInfo
+      ? tenantKeyInfo
+      : (await (await import("../tenantKeyInfoService.js")).loadTenantKeyInfo(sbCtx.clientId, { supabase }).catch(() => null)) || {};
+    await reconcileJobBookingOnDelete({
+      supabase,
+      sbCtx,
+      beforeSnapshot,
+      tenantKeyInfo: tki,
+      sessionUser,
+      sourceOrigin,
+      bookingOptions,
+      skipCacheAndDirty,
+    });
+    return true;
+  } catch (err) {
+    console.warn("[jobSlotMoveMetaHelpers] reconcileDeletedConfirmedJobOrSeriesSafe warning:", err?.message || err);
+    return false;
+  }
+}

@@ -177,6 +177,13 @@ export function CashflowWorkbenchSurfaceSection({ ctx }) {
     [canViewSalaries]
   );
 
+  const visibleCategoryFilterOptions = useMemo(
+    () => (canViewSalaries ? categoryFilterOptions : categoryFilterOptions.filter((c) => !["Salaries", "Dividends"].includes(c))),
+    [canViewSalaries, categoryFilterOptions]
+  );
+
+  const formatReconCatLabel = (cat) => (!isAdmin && cat === "Outgoings" ? "Expenses & contractors" : cat);
+
   return (
 
     <div style={{ width: "100%", maxWidth: "100%", boxSizing: "border-box", display: "flex", flexDirection: "column", gap: "14px" }}>
@@ -198,8 +205,8 @@ export function CashflowWorkbenchSurfaceSection({ ctx }) {
           </div>
           <button
             type="button"
-            onClick={() => handleDismissAllNew(false)}
-            disabled={dismissingNew}
+            onClick={() => !isReadOnly && handleDismissAllNew(false)}
+            disabled={isReadOnly || dismissingNew}
             style={{
               padding: "4px 10px",
               background: "#ffffff",
@@ -208,7 +215,8 @@ export function CashflowWorkbenchSurfaceSection({ ctx }) {
               borderRadius: "5px",
               fontSize: "11px",
               fontWeight: "700",
-              cursor: dismissingNew ? "wait" : "pointer",
+              cursor: isReadOnly ? "not-allowed" : (dismissingNew ? "wait" : "pointer"),
+              opacity: isReadOnly ? 0.6 : 1,
               display: "flex",
               alignItems: "center",
               gap: "4px"
@@ -241,21 +249,24 @@ export function CashflowWorkbenchSurfaceSection({ ctx }) {
           </p>
           <button
             type="button"
+            disabled={isReadOnly}
             onClick={() => {
+              if (isReadOnly) return;
               setGuidedStep(1);
               setGuidedCashAccountIdx(0);
               setIsGuidedSetupOpen(true);
             }}
             style={{
               padding: "10px 24px",
-              background: "#0284c7",
+              background: isReadOnly ? "#94a3b8" : "#0284c7",
               color: "#ffffff",
               border: "none",
               borderRadius: "8px",
               fontSize: "14px",
               fontWeight: "600",
-              cursor: "pointer",
-              boxShadow: "0 2px 4px rgba(2, 132, 199, 0.2)"
+              cursor: isReadOnly ? "not-allowed" : "pointer",
+              opacity: isReadOnly ? 0.65 : 1,
+              boxShadow: isReadOnly ? "none" : "0 2px 4px rgba(2, 132, 199, 0.2)"
             }}
           >
             Get started
@@ -322,9 +333,9 @@ export function CashflowWorkbenchSurfaceSection({ ctx }) {
                       }}
                     >
                       <option value="ALL">All categories ({bankTxns.length})</option>
-                      {categoryFilterOptions.map(cat => (
+                      {visibleCategoryFilterOptions.map(cat => (
                         <option key={cat} value={cat}>
-                          {cat} ({catCounts[cat] || 0})
+                          {formatReconCatLabel(cat)} ({catCounts[cat] || 0})
                         </option>
                       ))}
                     </select>
@@ -444,6 +455,7 @@ export function CashflowWorkbenchSurfaceSection({ ctx }) {
                     <tbody>
                       {filteredTxns.map((tx, idx) => {
                         const currentCat = getResolvedCategory(tx);
+                        const isRestrictedCat = !canViewSalaries && (currentCat === "Salaries" || currentCat === "Dividends");
                         const catStyle = CATEGORY_COLORS[currentCat] || CATEGORY_COLORS.Outgoings;
                         const isUnrecon = tx.isReconciled === false;
                         const rowAccount = tx.accountName || defaultAccount;
@@ -477,14 +489,16 @@ export function CashflowWorkbenchSurfaceSection({ ctx }) {
                                 {isUnrecon && (
                                   <button
                                     type="button"
-                                    onClick={() => handlePromptDeleteUnrecon(tx)}
-                                    title="Remove unreconciled item"
+                                    disabled={isReadOnly}
+                                    onClick={() => !isReadOnly && handlePromptDeleteUnrecon(tx)}
+                                    title={isReadOnly ? "Read-only session" : "Remove unreconciled item"}
                                     style={{
                                       marginTop: "2px",
                                       background: "transparent",
                                       border: "none",
-                                      color: "#dc2626",
-                                      cursor: "pointer",
+                                      color: isReadOnly ? "#94a3b8" : "#dc2626",
+                                      cursor: isReadOnly ? "not-allowed" : "pointer",
+                                      opacity: isReadOnly ? 0.5 : 1,
                                       padding: "1px 4px",
                                       fontSize: "11px",
                                       fontWeight: "700",
@@ -494,7 +508,7 @@ export function CashflowWorkbenchSurfaceSection({ ctx }) {
                                       justifyContent: "center",
                                       lineHeight: 1
                                     }}
-                                    onMouseEnter={e => e.currentTarget.style.backgroundColor = "#fee2e2"}
+                                    onMouseEnter={e => { if (!isReadOnly) e.currentTarget.style.backgroundColor = "#fee2e2"; }}
                                     onMouseLeave={e => e.currentTarget.style.backgroundColor = "transparent"}
                                   >
                                     ✕
@@ -547,7 +561,8 @@ export function CashflowWorkbenchSurfaceSection({ ctx }) {
                                   <div style={{ display: "flex", alignItems: "center", gap: "3px" }}>
                                     <select
                                       value={tx.plCategory || ""}
-                                      onChange={e => handleUnreconCategoryChange(tx, e.target.value)}
+                                      disabled={isReadOnly}
+                                      onChange={e => !isReadOnly && handleUnreconCategoryChange(tx, e.target.value)}
                                       title="Assign category"
                                       style={{
                                         flex: 1,
@@ -560,7 +575,8 @@ export function CashflowWorkbenchSurfaceSection({ ctx }) {
                                         background: tx.plCategory ? "#f0fdf4" : "#ffffff",
                                         color: tx.plCategory ? "#166534" : "#334155",
                                         fontWeight: tx.plCategory ? "600" : "400",
-                                        cursor: "pointer",
+                                        cursor: isReadOnly ? "not-allowed" : "pointer",
+                                        opacity: isReadOnly ? 0.65 : 1,
                                         overflow: "hidden",
                                         textOverflow: "ellipsis",
                                         whiteSpace: "nowrap"
@@ -574,7 +590,8 @@ export function CashflowWorkbenchSurfaceSection({ ctx }) {
                                     </select>
                                     <button
                                       type="button"
-                                      onClick={() => handleUnreconVatToggle(tx)}
+                                      disabled={isReadOnly}
+                                      onClick={() => !isReadOnly && handleUnreconVatToggle(tx)}
                                       title="Toggle whether VAT applies to this expense"
                                       style={{
                                         padding: "2px 4px",
@@ -584,7 +601,8 @@ export function CashflowWorkbenchSurfaceSection({ ctx }) {
                                         border: "1px solid #cbd5e1",
                                         background: tx.vatApplies === "Yes" ? "#dcfce7" : "#f1f5f9",
                                         color: tx.vatApplies === "Yes" ? "#166534" : "#475569",
-                                        cursor: "pointer",
+                                        cursor: isReadOnly ? "not-allowed" : "pointer",
+                                        opacity: isReadOnly ? 0.65 : 1,
                                         whiteSpace: "nowrap",
                                         flexShrink: 0
                                       }}
@@ -597,15 +615,17 @@ export function CashflowWorkbenchSurfaceSection({ ctx }) {
                                 )}
                               </td>
                               <td style={{ padding: "6px 4px", textAlign: "right", color: "#b91c1c", fontWeight: parseAmount(tx.outAmount) > 0 ? "600" : "400", whiteSpace: "nowrap", width: "58px" }}>
-                                {formatAmount2DP(tx.outAmount)}
+                                {isRestrictedCat ? <span title="Restricted category">—</span> : formatAmount2DP(tx.outAmount)}
                               </td>
                               <td style={{ padding: "6px 4px", textAlign: "right", color: "#15803d", fontWeight: parseAmount(tx.inAmount) > 0 ? "600" : "400", whiteSpace: "nowrap", width: "58px" }}>
-                                {formatAmount2DP(tx.inAmount)}
+                                {isRestrictedCat ? <span title="Restricted category">—</span> : formatAmount2DP(tx.inAmount)}
                               </td>
                               <td style={{ padding: "6px 4px", width: "95px" }}>
                                 <select
                                   value={currentCat}
-                                  onChange={e => handleCategoryChange(tx, e.target.value)}
+                                  disabled={isReadOnly || isRestrictedCat}
+                                  onChange={e => !isReadOnly && !isRestrictedCat && handleCategoryChange(tx, e.target.value)}
+                                  title={isRestrictedCat ? "Restricted category — locked" : undefined}
                                   style={{
                                     padding: "2px 2px",
                                     fontSize: "9.5px",
@@ -614,15 +634,20 @@ export function CashflowWorkbenchSurfaceSection({ ctx }) {
                                     background: catStyle.bg,
                                     color: catStyle.color,
                                     border: `1px solid ${catStyle.border}`,
-                                    cursor: "pointer",
+                                    cursor: (isReadOnly || isRestrictedCat) ? "not-allowed" : "pointer",
+                                    opacity: (isReadOnly || isRestrictedCat) ? 0.72 : 1,
                                     width: "100%",
                                     overflow: "hidden",
                                     textOverflow: "ellipsis"
                                   }}
                                 >
-                                  {visibleReconCategories.map(c => (
-                                    <option key={c} value={c}>{c}</option>
-                                  ))}
+                                  {isRestrictedCat ? (
+                                    <option value={currentCat}>{currentCat}</option>
+                                  ) : (
+                                    visibleReconCategories.map(c => (
+                                      <option key={c} value={c}>{formatReconCatLabel(c)}</option>
+                                    ))
+                                  )}
                                   {currentCat === "[Split]" && (
                                     <option value="[Split]">
                                       Split ({Array.isArray(tx.splits) && tx.splits.length >= 2 ? `${tx.splits.length} lines` : "multiple"})
@@ -683,14 +708,16 @@ export function CashflowWorkbenchSurfaceSection({ ctx }) {
                                 <div>{formatDateDMmmYy(u.date)}</div>
                                 <button
                                   type="button"
-                                  onClick={() => handlePromptDeleteUnrecon(u)}
-                                  title="Remove unreconciled item"
+                                  disabled={isReadOnly}
+                                  onClick={() => !isReadOnly && handlePromptDeleteUnrecon(u)}
+                                  title={isReadOnly ? "Read-only session" : "Remove unreconciled item"}
                                   style={{
                                     marginTop: "2px",
                                     background: "transparent",
                                     border: "none",
-                                    color: "#dc2626",
-                                    cursor: "pointer",
+                                    color: isReadOnly ? "#94a3b8" : "#dc2626",
+                                    cursor: isReadOnly ? "not-allowed" : "pointer",
+                                    opacity: isReadOnly ? 0.5 : 1,
                                     padding: "1px 4px",
                                     fontSize: "11px",
                                     fontWeight: "700",
@@ -700,7 +727,7 @@ export function CashflowWorkbenchSurfaceSection({ ctx }) {
                                     justifyContent: "center",
                                     lineHeight: 1
                                   }}
-                                  onMouseEnter={e => e.currentTarget.style.backgroundColor = "#fee2e2"}
+                                  onMouseEnter={e => { if (!isReadOnly) e.currentTarget.style.backgroundColor = "#fee2e2"; }}
                                   onMouseLeave={e => e.currentTarget.style.backgroundColor = "transparent"}
                                 >
                                   ✕
@@ -747,7 +774,8 @@ export function CashflowWorkbenchSurfaceSection({ ctx }) {
                                 <div style={{ display: "flex", alignItems: "center", gap: "4px" }}>
                                   <select
                                     value={u.plCategory || ""}
-                                    onChange={e => handleUnreconCategoryChange(u, e.target.value)}
+                                    disabled={isReadOnly}
+                                    onChange={e => !isReadOnly && handleUnreconCategoryChange(u, e.target.value)}
                                     title="Assign P&L category"
                                     style={{
                                       flex: 1,
@@ -759,7 +787,8 @@ export function CashflowWorkbenchSurfaceSection({ ctx }) {
                                       background: u.plCategory ? "#f0fdf4" : "#ffffff",
                                       color: u.plCategory ? "#166534" : "#334155",
                                       fontWeight: u.plCategory ? "600" : "400",
-                                      cursor: "pointer"
+                                      cursor: isReadOnly ? "not-allowed" : "pointer",
+                                      opacity: isReadOnly ? 0.65 : 1
                                     }}
                                   >
                                     <option value=""></option>
@@ -770,7 +799,8 @@ export function CashflowWorkbenchSurfaceSection({ ctx }) {
                                   </select>
                                   <button
                                     type="button"
-                                    onClick={() => handleUnreconVatToggle(u)}
+                                    disabled={isReadOnly}
+                                    onClick={() => !isReadOnly && handleUnreconVatToggle(u)}
                                     title="Toggle whether VAT applies to this expense"
                                     style={{
                                       padding: "2px 4px",
@@ -780,7 +810,8 @@ export function CashflowWorkbenchSurfaceSection({ ctx }) {
                                       border: "1px solid #cbd5e1",
                                       background: u.vatApplies === "Yes" ? "#dcfce7" : "#f1f5f9",
                                       color: u.vatApplies === "Yes" ? "#166534" : "#475569",
-                                      cursor: "pointer",
+                                      cursor: isReadOnly ? "not-allowed" : "pointer",
+                                      opacity: isReadOnly ? 0.65 : 1,
                                       whiteSpace: "nowrap",
                                       flexShrink: 0
                                     }}
@@ -858,16 +889,18 @@ export function CashflowWorkbenchSurfaceSection({ ctx }) {
                     return (
                       <button
                         type="button"
+                        disabled={isReadOnly}
                         onClick={(e) => {
                           e.stopPropagation();
+                          if (isReadOnly) return;
                           onOpenNote(row, cell);
                         }}
-                        title={hasNote ? `Note: ${cell.note}` : (isAdmin ? "Add cell note" : "Add note")}
+                        title={hasNote ? `Note: ${cell.note}` : (isReadOnly ? "Read-only session" : (isAdmin ? "Add cell note" : "Add note"))}
                         style={{
                           background: hasNote ? "#fef3c7" : "transparent",
                           border: hasNote ? "1px solid #fde68a" : "none",
                           borderRadius: "4px",
-                          cursor: "pointer",
+                          cursor: isReadOnly ? "default" : "pointer",
                           padding: hasNote ? "1px 4px" : "1px 2px",
                           fontSize: "11px",
                           color: hasNote ? "#b45309" : "#cbd5e1",
@@ -875,7 +908,7 @@ export function CashflowWorkbenchSurfaceSection({ ctx }) {
                           alignItems: "center",
                           lineHeight: 1,
                           flexShrink: 0,
-                          opacity: hasNote ? 1 : 0.45
+                          opacity: hasNote ? 1 : (isReadOnly ? 0.25 : 0.45)
                         }}
                       >
                         {hasNote ? "Note" : "+"}
@@ -895,8 +928,10 @@ export function CashflowWorkbenchSurfaceSection({ ctx }) {
                     return (
                       <button
                         type="button"
+                        disabled={isReadOnly}
                         onClick={(e) => {
                           e.stopPropagation();
+                          if (isReadOnly) return;
                           onOpenOffsetModal({
                             baseRow,
                             adjRow,
@@ -906,10 +941,10 @@ export function CashflowWorkbenchSurfaceSection({ ctx }) {
                             combinedElem
                           });
                         }}
-                        title={hasNextOffset
+                        title={isReadOnly ? "Read-only session" : (hasNextOffset
                           ? `${nextColObj.label || nextShortLabel} adjustment: ${nextAdjCell?.v || formatGBP(nextAdjVal)}${nextAdjCell?.note ? `\nNote: ${nextAdjCell.note}` : ""}\nClick to edit or clear ${nextShortLabel} offset`
                           : `Carry over or reverse this adjustment in ${nextColObj.label || nextShortLabel}`
-                        }
+                        )}
                         style={{
                           padding: "2px 6px",
                           borderRadius: "4px",
@@ -919,7 +954,8 @@ export function CashflowWorkbenchSurfaceSection({ ctx }) {
                           fontSize: "8.5px",
                           fontWeight: "700",
                           fontStyle: "normal",
-                          cursor: "pointer",
+                          cursor: isReadOnly ? "not-allowed" : "pointer",
+                          opacity: isReadOnly ? 0.6 : 1,
                           display: "inline-flex",
                           alignItems: "center",
                           gap: "3px",
@@ -951,18 +987,19 @@ export function CashflowWorkbenchSurfaceSection({ ctx }) {
                           {onRequestMatchAll && (
                             <button
                               type="button"
-                              onClick={onRequestMatchAll}
-                              disabled={matchingActuals}
-                              title="Reconciles all target month cashflow categories against the bank transaction totals and marks items resolved"
+                              onClick={() => !isReadOnly && onRequestMatchAll()}
+                              disabled={isReadOnly || matchingActuals}
+                              title={isReadOnly ? "Read-only session" : "Reconciles all target month cashflow categories against the bank transaction totals and marks items resolved"}
                               style={{
                                 padding: "6px 12px",
-                                background: "#15803d",
+                                background: isReadOnly ? "#94a3b8" : "#15803d",
                                 color: "#ffffff",
                                 border: "none",
                                 borderRadius: "6px",
                                 fontSize: "11.5px",
                                 fontWeight: "700",
-                                cursor: matchingActuals ? "default" : "pointer",
+                                cursor: (isReadOnly || matchingActuals) ? "not-allowed" : "pointer",
+                                opacity: isReadOnly ? 0.65 : 1,
                                 display: "inline-flex",
                                 alignItems: "center",
                                 gap: "6px",
@@ -1122,8 +1159,8 @@ export function CashflowWorkbenchSurfaceSection({ ctx }) {
                                         {onToggleResolved && (
                                           <button
                                             type="button"
-                                            onClick={() => onToggleResolved(corpBaseCell)}
-                                            disabled={resolvingCellKey === `${corpBaseCell?.rowKey ?? corpBaseCell?.sheetRow}_${corpBaseCell?.colIdx}`}
+                                            onClick={() => !isReadOnly && onToggleResolved(corpBaseCell)}
+                                            disabled={isReadOnly || resolvingCellKey === `${corpBaseCell?.rowKey ?? corpBaseCell?.sheetRow}_${corpBaseCell?.colIdx}`}
                                             style={{
                                               padding: "2px 6px",
                                               borderRadius: "4px",
@@ -1133,7 +1170,8 @@ export function CashflowWorkbenchSurfaceSection({ ctx }) {
                                               fontSize: "8.5px",
                                               fontWeight: "700",
                                               textTransform: "uppercase",
-                                              cursor: "pointer"
+                                              cursor: isReadOnly ? "not-allowed" : "pointer",
+                                              opacity: isReadOnly ? 0.6 : 1
                                             }}
                                           >
                                             {corpBaseCell?.isResolved ? "Resolved" : "Resolve"}
@@ -1154,17 +1192,17 @@ export function CashflowWorkbenchSurfaceSection({ ctx }) {
                                         {renderInlineNoteBtn(elem.corpAdjRow, corpAdjCell)}
                                       </div>
                                       <span
-                                        onClick={() => onStartEdit && onStartEdit(elem.corpAdjRow, corpAdjCell)}
-                                        title="Click to edit corporation tax adjustment"
+                                        onClick={() => !isReadOnly && onStartEdit && onStartEdit(elem.corpAdjRow, corpAdjCell)}
+                                        title={isReadOnly ? "Read-only session" : "Click to edit corporation tax adjustment"}
                                         style={{
                                           display: "inline-block",
                                           minWidth: "74px",
                                           textAlign: "right",
                                           padding: "2px 7px",
-                                          background: "#ffffff",
+                                          background: isReadOnly ? "#f8fafc" : "#ffffff",
                                           border: "1px solid #cbd5e1",
                                           borderRadius: "4px",
-                                          cursor: "pointer",
+                                          cursor: isReadOnly ? "default" : "pointer",
                                           fontVariantNumeric: "tabular-nums",
                                           fontSize: "11px",
                                           color: "#334155",
@@ -1185,8 +1223,8 @@ export function CashflowWorkbenchSurfaceSection({ ctx }) {
                                         {onToggleResolved && (
                                           <button
                                             type="button"
-                                            onClick={() => onToggleResolved(vatBaseCell)}
-                                            disabled={resolvingCellKey === `${vatBaseCell?.rowKey ?? vatBaseCell?.sheetRow}_${vatBaseCell?.colIdx}`}
+                                            onClick={() => !isReadOnly && onToggleResolved(vatBaseCell)}
+                                            disabled={isReadOnly || resolvingCellKey === `${vatBaseCell?.rowKey ?? vatBaseCell?.sheetRow}_${vatBaseCell?.colIdx}`}
                                             style={{
                                               padding: "2px 6px",
                                               borderRadius: "4px",
@@ -1196,7 +1234,8 @@ export function CashflowWorkbenchSurfaceSection({ ctx }) {
                                               fontSize: "8.5px",
                                               fontWeight: "700",
                                               textTransform: "uppercase",
-                                              cursor: "pointer"
+                                              cursor: isReadOnly ? "not-allowed" : "pointer",
+                                              opacity: isReadOnly ? 0.6 : 1
                                             }}
                                           >
                                             {vatBaseCell?.isResolved ? "Resolved" : "Resolve"}
@@ -1226,9 +1265,9 @@ export function CashflowWorkbenchSurfaceSection({ ctx }) {
                                         {onUseCombinedTransferRecon && (
                                           <button
                                             type="button"
-                                            onClick={() => onUseCombinedTransferRecon(elem, targetCol)}
-                                            disabled={applyingRecon}
-                                            title="Reconcile combined Corporation tax + VAT against Transfer total"
+                                            onClick={() => !isReadOnly && onUseCombinedTransferRecon(elem, targetCol)}
+                                            disabled={isReadOnly || applyingRecon}
+                                            title={isReadOnly ? "Read-only session" : "Reconcile combined Corporation tax + VAT against Transfer total"}
                                             style={{
                                               padding: "2px 6px",
                                               borderRadius: "4px",
@@ -1238,7 +1277,8 @@ export function CashflowWorkbenchSurfaceSection({ ctx }) {
                                               fontSize: "8.5px",
                                               fontWeight: "700",
                                               textTransform: "uppercase",
-                                              cursor: applyingRecon ? "default" : "pointer",
+                                              cursor: (isReadOnly || applyingRecon) ? "not-allowed" : "pointer",
+                                              opacity: isReadOnly ? 0.6 : 1,
                                               display: "inline-flex",
                                               alignItems: "center",
                                               gap: "3px"
@@ -1250,17 +1290,17 @@ export function CashflowWorkbenchSurfaceSection({ ctx }) {
                                         )}
                                       </div>
                                       <span
-                                        onClick={() => onStartEdit && onStartEdit(elem.vatAdjRow, vatAdjCell)}
-                                        title="Click to edit VAT / transfer adjustment"
+                                        onClick={() => !isReadOnly && onStartEdit && onStartEdit(elem.vatAdjRow, vatAdjCell)}
+                                        title={isReadOnly ? "Read-only session" : "Click to edit VAT / transfer adjustment"}
                                         style={{
                                           display: "inline-block",
                                           minWidth: "74px",
                                           textAlign: "right",
                                           padding: "2px 7px",
-                                          background: "#ffffff",
+                                          background: isReadOnly ? "#f8fafc" : "#ffffff",
                                           border: "1px solid #cbd5e1",
                                           borderRadius: "4px",
-                                          cursor: "pointer",
+                                          cursor: isReadOnly ? "default" : "pointer",
                                           fontVariantNumeric: "tabular-nums",
                                           fontSize: "11px",
                                           color: "#334155",
@@ -1492,8 +1532,8 @@ export function CashflowWorkbenchSurfaceSection({ ctx }) {
                                         {onToggleResolved && (
                                           <button
                                             type="button"
-                                            onClick={() => onToggleResolved(baseCell)}
-                                            disabled={resolvingCellKey === `${baseCell?.rowKey ?? baseCell?.sheetRow}_${baseCell?.colIdx}`}
+                                            onClick={() => !isReadOnly && onToggleResolved(baseCell)}
+                                            disabled={isReadOnly || resolvingCellKey === `${baseCell?.rowKey ?? baseCell?.sheetRow}_${baseCell?.colIdx}`}
                                             style={{
                                               padding: "2px 6px",
                                               borderRadius: "4px",
@@ -1503,7 +1543,8 @@ export function CashflowWorkbenchSurfaceSection({ ctx }) {
                                               fontSize: "8.5px",
                                               fontWeight: "700",
                                               textTransform: "uppercase",
-                                              cursor: "pointer"
+                                              cursor: isReadOnly ? "not-allowed" : "pointer",
+                                              opacity: isReadOnly ? 0.6 : 1
                                             }}
                                           >
                                             {baseCell?.isResolved ? "Resolved" : "Resolve"}
@@ -1531,9 +1572,9 @@ export function CashflowWorkbenchSurfaceSection({ ctx }) {
                                         {onUseReconFigures && (
                                           <button
                                             type="button"
-                                            onClick={() => onUseReconFigures(elem.baseRow, baseCell)}
-                                            disabled={applyingRecon}
-                                            title={isReconUsed ? "Recon actual figure is currently applied" : `Apply recon actual for ${elem.title}`}
+                                            onClick={() => !isReadOnly && onUseReconFigures(elem.baseRow, baseCell)}
+                                            disabled={isReadOnly || applyingRecon}
+                                            title={isReadOnly ? "Read-only session" : (isReconUsed ? "Recon actual figure is currently applied" : `Apply recon actual for ${elem.title}`)}
                                             style={{
                                               padding: "2px 6px",
                                               borderRadius: "4px",
@@ -1543,7 +1584,8 @@ export function CashflowWorkbenchSurfaceSection({ ctx }) {
                                               fontSize: "8.5px",
                                               fontWeight: "700",
                                               textTransform: "uppercase",
-                                              cursor: applyingRecon ? "default" : "pointer",
+                                              cursor: (isReadOnly || applyingRecon) ? "not-allowed" : "pointer",
+                                              opacity: isReadOnly ? 0.6 : 1,
                                               display: "inline-flex",
                                               alignItems: "center",
                                               gap: "3px"
@@ -1556,8 +1598,9 @@ export function CashflowWorkbenchSurfaceSection({ ctx }) {
                                         {showAddFxNoteBtn && (
                                           <button
                                             type="button"
-                                            onClick={() => onApplyVarianceNote(elem.baseRow, elem.adjRow, adjCell)}
-                                            title="Save FX / settlement explanation note to this adjustment"
+                                            disabled={isReadOnly}
+                                            onClick={() => !isReadOnly && onApplyVarianceNote(elem.baseRow, elem.adjRow, adjCell)}
+                                            title={isReadOnly ? "Read-only session" : "Save FX / settlement explanation note to this adjustment"}
                                             style={{
                                               padding: "2px 5px",
                                               borderRadius: "4px",
@@ -1566,7 +1609,8 @@ export function CashflowWorkbenchSurfaceSection({ ctx }) {
                                               color: "#92400e",
                                               fontSize: "8.5px",
                                               fontWeight: "700",
-                                              cursor: "pointer",
+                                              cursor: isReadOnly ? "not-allowed" : "pointer",
+                                              opacity: isReadOnly ? 0.6 : 1,
                                               whiteSpace: "nowrap"
                                             }}
                                           >
@@ -1575,17 +1619,17 @@ export function CashflowWorkbenchSurfaceSection({ ctx }) {
                                         )}
                                       </div>
                                       <span
-                                        onClick={() => onStartEdit && onStartEdit(elem.adjRow, adjCell)}
-                                        title="Click to edit adjustment"
+                                        onClick={() => !isReadOnly && onStartEdit && onStartEdit(elem.adjRow, adjCell)}
+                                        title={isReadOnly ? "Read-only session" : "Click to edit adjustment"}
                                         style={{
                                           display: "inline-block",
                                           minWidth: "74px",
                                           textAlign: "right",
                                           padding: "2px 7px",
-                                          background: "#ffffff",
+                                          background: isReadOnly ? "#f8fafc" : "#ffffff",
                                           border: "1px solid #cbd5e1",
                                           borderRadius: "4px",
-                                          cursor: "pointer",
+                                          cursor: isReadOnly ? "default" : "pointer",
                                           fontVariantNumeric: "tabular-nums",
                                           fontSize: "11px",
                                           color: "#334155",
@@ -1697,17 +1741,17 @@ export function CashflowWorkbenchSurfaceSection({ ctx }) {
                                     {renderInlineNoteBtn(row, cell)}
                                     {elem.isAdjustment ? (
                                       <span
-                                        onClick={() => onStartEdit && onStartEdit(row, cell)}
-                                        title="Click to edit adjustment"
+                                        onClick={() => !isReadOnly && onStartEdit && onStartEdit(row, cell)}
+                                        title={isReadOnly ? "Read-only session" : "Click to edit adjustment"}
                                         style={{
                                           display: "inline-block",
                                           minWidth: "74px",
                                           textAlign: "right",
                                           padding: "2px 7px",
-                                          background: "#ffffff",
+                                          background: isReadOnly ? "#f8fafc" : "#ffffff",
                                           border: "1px solid #cbd5e1",
                                           borderRadius: "4px",
-                                          cursor: "pointer",
+                                          cursor: isReadOnly ? "default" : "pointer",
                                           fontVariantNumeric: "tabular-nums",
                                           fontSize: "11px",
                                           color: "#334155",
@@ -2027,8 +2071,8 @@ export function CashflowWorkbenchSurfaceSection({ ctx }) {
                         <span style={{ color: "#475569", fontWeight: "600" }}>Statement platform{isAdmin ? " (DA1)" : ""}:</span>
                         <select
                           value={da1Platform}
-                          onChange={e => handleUpdateDa1Platform(e.target.value)}
-                          disabled={updatingDa1}
+                          onChange={e => !isReadOnly && handleUpdateDa1Platform(e.target.value)}
+                          disabled={isReadOnly || updatingDa1}
                           style={{
                             padding: "3px 6px",
                             borderRadius: "4px",
@@ -2049,25 +2093,27 @@ export function CashflowWorkbenchSurfaceSection({ ctx }) {
 
                   {uploadMode === "file" ? (
                     <div
-                      onDragOver={(e) => { e.preventDefault(); setIsDragOver(true); }}
+                      onDragOver={(e) => { e.preventDefault(); if (!isReadOnly) setIsDragOver(true); }}
                       onDragLeave={() => setIsDragOver(false)}
-                      onDrop={handleDropFile}
+                      onDrop={(e) => { if (!isReadOnly) handleDropFile(e); else e.preventDefault(); }}
                       style={{
                         border: `2px dashed ${isDragOver ? "#0284c7" : "#cbd5e1"}`,
                         borderRadius: "10px",
                         padding: "40px 20px",
                         textAlign: "center",
                         background: isDragOver ? "#f0f9ff" : "#f8fafc",
-                        cursor: "pointer",
+                        cursor: isReadOnly ? "not-allowed" : "pointer",
+                        opacity: isReadOnly ? 0.6 : 1,
                         transition: "all 0.15s"
                       }}
-                      onClick={() => document.getElementById("recon-file-input")?.click()}
+                      onClick={() => { if (!isReadOnly) document.getElementById("recon-file-input")?.click(); }}
                     >
                       <input
                         id="recon-file-input"
                         type="file"
                         accept=".xlsx,.xls,.csv"
-                        onChange={handleFileUpload}
+                        disabled={isReadOnly}
+                        onChange={(e) => { if (!isReadOnly) handleFileUpload(e); }}
                         style={{ display: "none" }}
                       />
                       
@@ -2105,8 +2151,8 @@ export function CashflowWorkbenchSurfaceSection({ ctx }) {
                       />
                       <div style={{ display: "flex", justifyContent: "flex-end", marginTop: "10px" }}>
                         <button
-                          onClick={handleParsePaste}
-                          disabled={pasteParsing || !pasteRawText.trim()}
+                          onClick={() => !isReadOnly && handleParsePaste()}
+                          disabled={isReadOnly || pasteParsing || !pasteRawText.trim()}
                           style={{
                             padding: "8px 18px",
                             background: "#0284c7",
@@ -2495,16 +2541,18 @@ export function CashflowWorkbenchSurfaceSection({ ctx }) {
                 {parsedPreview && (
                   <button
                     type="button"
-                    onClick={handleApplyUnreconciled}
+                    disabled={isReadOnly}
+                    onClick={() => !isReadOnly && handleApplyUnreconciled()}
                     style={{
                       padding: "7px 18px",
-                      background: "#166534",
+                      background: isReadOnly ? "#94a3b8" : "#166534",
                       color: "#ffffff",
                       border: "none",
                       borderRadius: "6px",
                       fontSize: "12px",
                       fontWeight: "700",
-                      cursor: "pointer",
+                      cursor: isReadOnly ? "not-allowed" : "pointer",
+                      opacity: isReadOnly ? 0.6 : 1,
                       boxShadow: "0 1px 2px rgba(0,0,0,0.05)"
                     }}
                   >
@@ -2837,8 +2885,8 @@ export function CashflowWorkbenchSurfaceSection({ ctx }) {
                   <div style={{ display: "flex", alignItems: "center", gap: "12px", marginTop: "10px", flexWrap: "wrap" }}>
                     <button
                       type="button"
-                      onClick={handleFetchApiTxns}
-                      disabled={fetchingApi}
+                      onClick={() => !isReadOnly && handleFetchApiTxns()}
+                      disabled={isReadOnly || fetchingApi}
                       style={{
                         padding: "10px 20px",
                         background: "#0284c7",
@@ -3383,7 +3431,8 @@ export function CashflowWorkbenchSurfaceSection({ ctx }) {
                                     <div style={{ display: "flex", alignItems: "center", gap: "4px" }}>
                                       <select
                                         value={u.plCategory || ""}
-                                        onChange={e => handleUnreconCategoryChange(u, e.target.value)}
+                                        disabled={isReadOnly}
+                                        onChange={e => !isReadOnly && handleUnreconCategoryChange(u, e.target.value)}
                                         title="Assign P&L category"
                                         style={{
                                           flex: 1,
@@ -3422,7 +3471,8 @@ export function CashflowWorkbenchSurfaceSection({ ctx }) {
                                       )}
                                       <button
                                         type="button"
-                                        onClick={() => handleUnreconVatToggle(u)}
+                                        disabled={isReadOnly}
+                                        onClick={() => !isReadOnly && handleUnreconVatToggle(u)}
                                         title="Toggle whether VAT applies to this expense"
                                         style={{
                                           padding: "2px 5px",
@@ -3432,7 +3482,8 @@ export function CashflowWorkbenchSurfaceSection({ ctx }) {
                                           border: "1px solid #cbd5e1",
                                           background: u.vatApplies === "Yes" ? "#dcfce7" : "#f1f5f9",
                                           color: u.vatApplies === "Yes" ? "#166534" : "#475569",
-                                          cursor: "pointer",
+                                          cursor: isReadOnly ? "not-allowed" : "pointer",
+                                          opacity: isReadOnly ? 0.65 : 1,
                                           whiteSpace: "nowrap",
                                           flexShrink: 0
                                         }}
@@ -3473,6 +3524,7 @@ export function CashflowWorkbenchSurfaceSection({ ctx }) {
                           {reviewTxns.map((t, idx) => {
                             const isUnrecon = t.isReconciled === false;
                             const currentCat = t.category || t.suggestedCategory || (t.outAmount > 0 ? "Outgoings" : "Revenue");
+                            const isRestrictedCat = !canViewSalaries && (currentCat === "Salaries" || currentCat === "Dividends");
                             const catStyle = CATEGORY_COLORS[currentCat] || { bg: "#f1f5f9", color: "#475569", border: "#cbd5e1" };
 
                             return (
@@ -3525,14 +3577,16 @@ export function CashflowWorkbenchSurfaceSection({ ctx }) {
                                   whiteSpace: "nowrap",
                                   color: parseAmount(t.outAmount) > 0 ? "#b91c1c" : "#15803d"
                                 }}>
-                                  {formatAmount2DP(t.outAmount || t.inAmount || t.amount)}
+                                  {isRestrictedCat ? <span title="Restricted category">—</span> : formatAmount2DP(t.outAmount || t.inAmount || t.amount)}
                                 </td>
                                 <td style={{ padding: "6px 8px" }}>
                                   <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
                                     <div style={{ display: "flex", alignItems: "center", gap: "4px" }}>
                                       <select
                                         value={currentCat}
-                                        onChange={e => handleCategoryChange(t, e.target.value)}
+                                        disabled={isReadOnly || isRestrictedCat}
+                                        onChange={e => !isReadOnly && !isRestrictedCat && handleCategoryChange(t, e.target.value)}
+                                        title={isRestrictedCat ? "Restricted category — locked" : undefined}
                                         style={{
                                           padding: "3px 6px",
                                           fontSize: "11px",
@@ -3541,14 +3595,19 @@ export function CashflowWorkbenchSurfaceSection({ ctx }) {
                                           background: catStyle.bg,
                                           color: catStyle.color,
                                           border: `1px solid ${catStyle.border}`,
-                                          cursor: "pointer",
+                                          cursor: (isReadOnly || isRestrictedCat) ? "not-allowed" : "pointer",
+                                          opacity: (isReadOnly || isRestrictedCat) ? 0.72 : 1,
                                           flex: 1,
                                           minWidth: 0
                                         }}
                                       >
-                                        {visibleReconCategories.map(c => (
-                                          <option key={c} value={c}>{c}</option>
-                                        ))}
+                                        {isRestrictedCat ? (
+                                          <option value={currentCat}>{currentCat}</option>
+                                        ) : (
+                                          visibleReconCategories.map(c => (
+                                            <option key={c} value={c}>{formatReconCatLabel(c)}</option>
+                                          ))
+                                        )}
                                         {currentCat === "[Split]" && (
                                           <option value="[Split]">
                                             Split ({Array.isArray(t.splits) && t.splits.length >= 2 ? `${t.splits.length} lines` : "multiple"})
@@ -3579,7 +3638,8 @@ export function CashflowWorkbenchSurfaceSection({ ctx }) {
                                       <div style={{ display: "flex", alignItems: "center", gap: "4px" }}>
                                         <select
                                           value={t.plCategory || ""}
-                                          onChange={e => handleUnreconCategoryChange(t, e.target.value)}
+                                          disabled={isReadOnly}
+                                          onChange={e => !isReadOnly && handleUnreconCategoryChange(t, e.target.value)}
                                           title="Assign category"
                                           style={{
                                             flex: 1,
@@ -3599,7 +3659,8 @@ export function CashflowWorkbenchSurfaceSection({ ctx }) {
                                         </select>
                                         <button
                                           type="button"
-                                          onClick={() => handleUnreconVatToggle(t)}
+                                          disabled={isReadOnly}
+                                          onClick={() => !isReadOnly && handleUnreconVatToggle(t)}
                                           title="Toggle whether VAT applies to this expense"
                                           style={{
                                             padding: "2px 5px",
@@ -3609,7 +3670,8 @@ export function CashflowWorkbenchSurfaceSection({ ctx }) {
                                             border: "1px solid #cbd5e1",
                                             background: t.vatApplies === "Yes" ? "#dcfce7" : "#f1f5f9",
                                             color: t.vatApplies === "Yes" ? "#166534" : "#475569",
-                                            cursor: "pointer",
+                                            cursor: isReadOnly ? "not-allowed" : "pointer",
+                                            opacity: isReadOnly ? 0.65 : 1,
                                             whiteSpace: "nowrap"
                                           }}
                                         >
@@ -3668,18 +3730,18 @@ export function CashflowWorkbenchSurfaceSection({ ctx }) {
 
                     <button
                       type="button"
-                      onClick={handleFinishGuidedSetup}
-                      disabled={isFinishingGuided || unassignedOutgoingsCount > 0}
+                      onClick={() => !isReadOnly && handleFinishGuidedSetup()}
+                      disabled={isReadOnly || isFinishingGuided || unassignedOutgoingsCount > 0}
                       style={{
                         padding: "8px 22px",
-                        background: (isFinishingGuided || unassignedOutgoingsCount > 0) ? "#94a3b8" : "#0284c7",
+                        background: (isReadOnly || isFinishingGuided || unassignedOutgoingsCount > 0) ? "#94a3b8" : "#0284c7",
                         color: "#ffffff",
                         border: "none",
                         borderRadius: "6px",
                         fontSize: "13px",
                         fontWeight: "600",
-                        cursor: (isFinishingGuided || unassignedOutgoingsCount > 0) ? "not-allowed" : "pointer",
-                        boxShadow: (isFinishingGuided || unassignedOutgoingsCount > 0) ? "none" : "0 2px 4px rgba(2, 132, 199, 0.2)",
+                        cursor: (isReadOnly || isFinishingGuided || unassignedOutgoingsCount > 0) ? "not-allowed" : "pointer",
+                        boxShadow: (isReadOnly || isFinishingGuided || unassignedOutgoingsCount > 0) ? "none" : "0 2px 4px rgba(2, 132, 199, 0.2)",
                         display: "inline-flex",
                         alignItems: "center",
                         gap: "8px"

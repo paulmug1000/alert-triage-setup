@@ -6,6 +6,7 @@ import DeferredSearchInput from "./DeferredSearchInput";
 import { sanitizeSpreadsheetTerms } from "../utils/helpers";
 import { parseMoney } from "../utils/formatMoney";
 import { useModalEscape, MODAL_ESCAPE_PRIORITY } from "../hooks/useModalEscape";
+import { useAuth } from "../hooks/useAuth";
 import { performTransactionsUpdate } from "../services/reconTransactionsMerge";
 import { toast, dismissToast } from "../utils/toastManager";
 import {
@@ -695,6 +696,12 @@ export default function CashflowWorkbenchView({
   matchingActuals = false,
   isRefreshing = false
 }) {
+  const auth = useAuth();
+  const canViewSalaries = Boolean(
+    !auth?.user?.isSenior &&
+      auth?.user?.role !== "Senior (Restricted)" &&
+      auth?.user?.canViewSalariesAndDividends !== false
+  );
   const [bankTxns, setBankTxns] = useState([]);
   const [unreconItems, setUnreconItems] = useState([]);
   const [filterCategory, setFilterCategory] = useState("ALL");
@@ -2763,6 +2770,7 @@ export default function CashflowWorkbenchView({
     applyingReconRow,
     applyingSalariesNote,
     bankTxns,
+    canViewSalaries,
     cashAccounts,
     catCounts,
     categoryFilterOptions,

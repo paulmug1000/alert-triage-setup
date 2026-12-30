@@ -1,6 +1,8 @@
 import React, { useMemo, useState } from "react";
 import Spinner from "./Spinner";
 import { sanitizeSpreadsheetTerms } from "../utils/helpers";
+import { formatMoney } from "../utils/formatMoney";
+import { useOptionalAppGlobals } from "../hooks/useAppGlobals";
 
 const CLASSIFICATION_OPTIONS = [
   { value: "delivery_expense", label: "Delivery expense (other costs of sale)" },
@@ -16,10 +18,9 @@ const CLASSIFICATION_OPTIONS = [
   { value: "ignore", label: "Ignore entirely" },
 ];
 
-function formatGBPAmount(num) {
+function formatAmount(num, currencySymbol = "£", thousandsSeparator = ",") {
   const n = typeof num === "number" && Number.isFinite(num) ? num : 0;
-  const sign = n < 0 ? "-" : "";
-  return `${sign}£${Math.abs(n).toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  return formatMoney(n, 2, currencySymbol, thousandsSeparator);
 }
 
 function resolveDefaultClassification(cat) {
@@ -57,7 +58,22 @@ export default function UnmappedPlCategoriesBanner({
   isAdmin = false,
   bannerId = "",
   onCategoryClassified,
+  currencySymbol = undefined,
+  thousandsSeparator = undefined,
 }) {
+  const appGlobals = useOptionalAppGlobals();
+  const clientMeta = useMemo(() => {
+    const map = appGlobals?.allClientsMap;
+    if (!clientName || !map) return null;
+    if (map[clientName]) return map[clientName];
+    const targetLower = String(clientName).trim().toLowerCase();
+    return Object.values(map).find((c) => String(c?.clientName || "").trim().toLowerCase() === targetLower) || null;
+  }, [appGlobals?.allClientsMap, clientName]);
+  const resolvedCurrencySymbol = currencySymbol || clientMeta?.currencySymbol || "£";
+  const resolvedThousandsSeparator =
+    thousandsSeparator || clientMeta?.thousandsSeparator || (resolvedCurrencySymbol === "€" ? "." : ",");
+  const fmtAmt = (num) => formatAmount(num, resolvedCurrencySymbol, resolvedThousandsSeparator);
+
   const [selectedClassifications, setSelectedClassifications] = useState({});
   const [applyingCategory, setApplyingCategory] = useState(null);
   const [feedbackByCategory, setFeedbackByCategory] = useState({});
@@ -81,13 +97,13 @@ export default function UnmappedPlCategoriesBanner({
 
       if (Math.abs(targetHeldTotal) >= 0.005) {
         return {
-          text: `${formatGBPAmount(targetHeldTotal)} held in ${targetMonthLabel}`,
+          text: `${formatAmount(targetHeldTotal, resolvedCurrencySymbol, resolvedThousandsSeparator)} held in ${targetMonthLabel}`,
           urgent: true,
         };
       }
       if (anyOtherMonthNonZero) {
         return {
-          text: `£0.00 in ${targetMonthLabel} (held in other months)`,
+          text: `${formatAmount(0, resolvedCurrencySymbol, resolvedThousandsSeparator)} in ${targetMonthLabel} (held in other months)`,
           urgent: false,
         };
       }
@@ -113,7 +129,7 @@ export default function UnmappedPlCategoriesBanner({
     const displayTotal = Math.round((hasRelevant ? relevantTotal : fallbackTotal) * 100) / 100;
     if (Math.abs(displayTotal) >= 0.005) {
       return {
-        text: `${formatGBPAmount(displayTotal)} held${hasRelevant ? " in selected months" : " across P&L"}`,
+        text: `${formatAmount(displayTotal, resolvedCurrencySymbol, resolvedThousandsSeparator)} held${hasRelevant ? " in selected months" : " across P&L"}`,
         urgent: true,
       };
     }
@@ -121,7 +137,7 @@ export default function UnmappedPlCategoriesBanner({
       text: "No P&L costs yet",
       urgent: false,
     };
-  }, [categories, targetMonthLabel, highlightedSet]);
+  }, [categories, targetMonthLabel, highlightedSet, resolvedCurrencySymbol, resolvedThousandsSeparator]);
 
   if (!Array.isArray(categories) || categories.length === 0) {
     return null;
@@ -290,7 +306,7 @@ export default function UnmappedPlCategoriesBanner({
                 gap: "12px",
               }}
             >
-              {/* Left: Category name, P&L section, held £ amounts */}
+              {/* Left: Category name, P&L section, held amounts */}
               <div style={{ display: "flex", flexDirection: "column", gap: "4px", minWidth: "240px", flex: "1 1 300px" }}>
                 <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
                   <span style={{ fontSize: "13px", fontWeight: "700", color: "#1e293b" }}>
@@ -324,15 +340,15 @@ export default function UnmappedPlCategoriesBanner({
                         }}
                       >
                         {cat.hasTargetMonthAmount
-                          ? `${formatGBPAmount(cat.targetMonthAmount)} held in ${targetMonthLabel}`
-                          : `£0.00 in ${targetMonthLabel}`}
+                          ? `${fmtAmt(cat.targetMonthAmount)} held in ${targetMonthLabel}`
+                          : `${fmtAmt(0)} in ${targetMonthLabel}`}
                       </span>
                       {otherMonths.length > 0 && (
                         <span style={{ color: "#64748b" }}>
                           {otherMonths.length > 0 ? "• Also in " : ""}
                           {otherMonths
                             .slice(0, 3)
-                            .map((m) => `${m.label}: ${formatGBPAmount(m.amount)}`)
+                            .map((m) => `${m.label}: ${fmtAmt(m.amount)}`)
                             .join(", ")}
                           {otherMonths.length > 3 ? ` + ${otherMonths.length - 3} more` : ""}
                         </span>
@@ -351,7 +367,7 @@ export default function UnmappedPlCategoriesBanner({
                             }}
                           >
                             {idx > 0 ? ", " : ""}
-                            {m.label}: {formatGBPAmount(m.amount)}
+                            {m.label}: {fmtAmt(m.amount)}
                           </span>
                         );
                       })}

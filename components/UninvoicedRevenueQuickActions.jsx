@@ -1,6 +1,8 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useMemo } from "react";
 import { canUserOverrideCrm } from "../utils/crmSyncPermissions";
-import { sanitizeSpreadsheetTerms, formatSignedGbp } from "../utils/helpers";
+import { sanitizeSpreadsheetTerms } from "../utils/helpers";
+import { formatMoney } from "../utils/formatMoney";
+import { useOptionalAppGlobals } from "../hooks/useAppGlobals";
 
 export default function UninvoicedRevenueQuickActions({
   alert,
@@ -11,9 +13,25 @@ export default function UninvoicedRevenueQuickActions({
   user = null,
   onResolved,
   onUpdated = undefined,
+  currencySymbol = undefined,
+  thousandsSeparator = undefined,
 }) {
   const m = alert?.metadata || {};
   const isReadOnly = Boolean(user?.isReadOnly);
+  const appGlobals = useOptionalAppGlobals();
+  const effectiveClientName = alert?.clientName || clientName;
+  const clientMeta = useMemo(() => {
+    const map = appGlobals?.allClientsMap;
+    if (!effectiveClientName || !map) return null;
+    if (map[effectiveClientName]) return map[effectiveClientName];
+    const targetLower = String(effectiveClientName).trim().toLowerCase();
+    return Object.values(map).find((c) => String(c?.clientName || "").trim().toLowerCase() === targetLower) || null;
+  }, [appGlobals?.allClientsMap, effectiveClientName]);
+  const resolvedCurrencySymbol =
+    currencySymbol || m.currencySymbol || alert?.currencySymbol || clientMeta?.currencySymbol || "£";
+  const resolvedThousandsSeparator =
+    thousandsSeparator || m.thousandsSeparator || alert?.thousandsSeparator || clientMeta?.thousandsSeparator || (resolvedCurrencySymbol === "€" ? "." : ",");
+  const fmtAmt = (val) => formatMoney(Number(val) || 0, 2, resolvedCurrencySymbol, resolvedThousandsSeparator);
 
   const feeRevenue = parseFloat(m.feeRevenue ?? alert?.feeRevenue ?? m.revenue ?? alert?.revenue ?? 0) || 0;
   const rechargedExpenses = parseFloat(m.rechargedExpenses ?? alert?.rechargedExpenses ?? 0) || 0;
@@ -121,7 +139,7 @@ export default function UninvoicedRevenueQuickActions({
       if (data.resolved) {
         setStatusMsg({
           type: "success",
-          text: `Revenue updated to ${formatSignedGbp(data.feeRevenue, { useCommas: true })} — alert resolved.`,
+          text: `Revenue updated to ${fmtAmt(data.feeRevenue)} — alert resolved.`,
         });
         if (alert?.alertKey) {
           fetch("/api/triage", {
@@ -135,7 +153,7 @@ export default function UninvoicedRevenueQuickActions({
               ...(clientId ? { clientId } : {}),
               clientName: alert?.clientName || clientName,
               sessionId: sessionId || "",
-              resolution: `Adjusted revenue to £${Number(data.feeRevenue || 0).toFixed(2)}`,
+              resolution: `Adjusted revenue to ${fmtAmt(data.feeRevenue)}`,
             }),
           }).catch(() => {});
           if (sessionId) {
@@ -158,7 +176,7 @@ export default function UninvoicedRevenueQuickActions({
       } else {
         setStatusMsg({
           type: "success",
-          text: `Revenue updated to ${formatSignedGbp(data.feeRevenue, { useCommas: true })} (${formatSignedGbp(data.uninvoicedAmount, { useCommas: true })} uninvoiced remaining).`,
+          text: `Revenue updated to ${fmtAmt(data.feeRevenue)} (${fmtAmt(data.uninvoicedAmount)} uninvoiced remaining).`,
         });
         if (typeof onUpdated === "function") {
           onUpdated(alert, data);
@@ -189,13 +207,13 @@ export default function UninvoicedRevenueQuickActions({
 
   const primaryLabel = isFixedRetainerPeriod
     ? totalInvoiced > 0.005
-      ? `Cap ${periodLabel} fee at ${formatSignedGbp(feeInvoiced, { useCommas: true })}`
-      : `Set ${periodLabel} fee to £0.00`
+      ? `Cap ${periodLabel} fee at ${fmtAmt(feeInvoiced)}`
+      : `Set ${periodLabel} fee to ${fmtAmt(0)}`
     : totalInvoiced > 0.005
       ? hasUninvoicedRecharged
-        ? `Match budget to invoiced (${formatSignedGbp(totalInvoiced, { useCommas: true })})`
-        : `Match revenue to invoiced (${formatSignedGbp(feeInvoiced, { useCommas: true })})`
-      : "Set revenue to £0.00";
+        ? `Match budget to invoiced (${fmtAmt(totalInvoiced)})`
+        : `Match revenue to invoiced (${fmtAmt(feeInvoiced)})`
+      : `Set revenue to ${fmtAmt(0)}`;
 
   const isBusy = Boolean(busyMode);
 
@@ -265,7 +283,7 @@ export default function UninvoicedRevenueQuickActions({
           >
             {busyMode === "match_fee"
               ? "Updating..."
-              : `Match fee only (${formatSignedGbp(feeInvoiced, { useCommas: true })})`}
+              : `Match fee only (${fmtAmt(feeInvoiced)})`}
           </button>
         )}
 
@@ -279,7 +297,7 @@ export default function UninvoicedRevenueQuickActions({
           }}
         >
           <span style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#475569", fontWeight: "500" }}>
-            {showRechargedInput ? "Fee (£):" : "Custom (£):"}
+            {showRechargedInput ? `Fee (${resolvedCurrencySymbol}):` : `Custom (${resolvedCurrencySymbol}):`}
           </span>
           <input
             type="number"
@@ -302,7 +320,7 @@ export default function UninvoicedRevenueQuickActions({
           {showRechargedInput && (
             <>
               <span style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#475569", fontWeight: "500" }}>
-                Recharged (£):
+                Recharged ({resolvedCurrencySymbol}):
               </span>
               <input
                 type="number"

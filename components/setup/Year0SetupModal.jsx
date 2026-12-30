@@ -11,11 +11,13 @@ import {
 import { handleAlwaysRenderedGridKeyDown } from "../../utils/spreadsheetNav";
 import { parseLocaleNumberInput, sanitizeSpreadsheetTerms } from "../../utils/helpers";
 
-function formatMoney(val, currency = "GBP") {
+function formatMoney(val, currency = "GBP", thousandsSeparator = null) {
   const num = Number(val) || 0;
   const symbol = currency === "USD" ? "$" : currency === "EUR" ? "€" : "£";
+  const sep = thousandsSeparator || (currency === "EUR" ? "." : ",");
+  const locale = sep === "." ? "de-DE" : "en-GB";
   const abs = Math.abs(num);
-  const formatted = abs.toLocaleString("en-GB", {
+  const formatted = abs.toLocaleString(locale, {
     minimumFractionDigits: 0,
     maximumFractionDigits: 0,
   });
@@ -251,6 +253,8 @@ export default function Year0SetupModal({
     }
   };
 
+  const sep = data?.thousandsSeparator || (data?.currency === "EUR" ? "." : ",");
+
   // Compute live P&L metrics across all 12 months
   const computed = useMemo(
     () =>
@@ -261,8 +265,9 @@ export default function Year0SetupModal({
         revAdjInputs,
         cosAdjInputs,
         ohAdjInputs,
+        thousandsSeparator: sep,
       }),
-    [data, deliveryPct, dividendInputs, revAdjInputs, cosAdjInputs, ohAdjInputs]
+    [data, deliveryPct, dividendInputs, revAdjInputs, cosAdjInputs, ohAdjInputs, sep]
   );
 
   const currentSnap = JSON.stringify({
@@ -371,7 +376,7 @@ export default function Year0SetupModal({
           whiteSpace: "nowrap",
         }}
       >
-        {formatMoney(totalValue, currency)}
+        {formatMoney(totalValue, currency, sep)}
       </td>
     </tr>
   );
@@ -617,11 +622,11 @@ export default function Year0SetupModal({
                     </td>
                     {computed.baseRev.map((val, idx) => (
                       <td key={idx} style={{ padding: "8px", textAlign: "right", color: "#334155" }}>
-                        {formatMoney(val, currency)}
+                        {formatMoney(val, currency, sep)}
                       </td>
                     ))}
                     <td style={{ padding: "8px 12px", textAlign: "right", fontWeight: 600, color: "#0F172A", borderLeft: "1px solid #E2E8F0" }}>
-                      {formatMoney(computed.totals.baseRev, currency)}
+                      {formatMoney(computed.totals.baseRev, currency, sep)}
                     </td>
                   </tr>
 
@@ -633,11 +638,11 @@ export default function Year0SetupModal({
                         </td>
                         {line.monthly.map((v, idx) => (
                           <td key={idx} style={{ padding: "5px 8px", textAlign: "right", fontSize: "11px" }}>
-                            {formatMoney(v, currency)}
+                            {formatMoney(v, currency, sep)}
                           </td>
                         ))}
                         <td style={{ padding: "5px 12px", textAlign: "right", fontSize: "11px", borderLeft: "1px solid #E2E8F0" }}>
-                          {formatMoney(line.total, currency)}
+                          {formatMoney(line.total, currency, sep)}
                         </td>
                       </tr>
                     ))}
@@ -660,11 +665,11 @@ export default function Year0SetupModal({
                     </td>
                     {computed.revenueTotal.map((val, idx) => (
                       <td key={idx} style={{ padding: "9px 8px", textAlign: "right", fontWeight: 700, color: "#1E3A8A" }}>
-                        {formatMoney(val, currency)}
+                        {formatMoney(val, currency, sep)}
                       </td>
                     ))}
                     <td style={{ padding: "9px 12px", textAlign: "right", fontWeight: 700, color: "#1E3A8A", borderLeft: "1px solid #BFDBFE" }}>
-                      {formatMoney(computed.totals.revenue, currency)}
+                      {formatMoney(computed.totals.revenue, currency, sep)}
                     </td>
                   </tr>
 
@@ -686,12 +691,12 @@ export default function Year0SetupModal({
                           const baseCosMonth = (computed.baseCosStaff[idx] || 0) + (computed.baseCosOther[idx] || 0) + (computed.cosDiv[idx] || 0);
                           return (
                             <td key={idx} style={{ padding: "8px", textAlign: "right", color: "#334155" }}>
-                              {formatMoney(baseCosMonth, currency)}
+                              {formatMoney(baseCosMonth, currency, sep)}
                             </td>
                           );
                         })}
                         <td style={{ padding: "8px 12px", textAlign: "right", fontWeight: 600, color: "#0F172A", borderLeft: "1px solid #E2E8F0" }}>
-                          {formatMoney(computed.totals.cosTotal - computed.totals.cosAdj, currency)}
+                          {formatMoney(computed.totals.cosTotal - computed.totals.cosAdj, currency, sep)}
                         </td>
                       </tr>
 
@@ -704,11 +709,11 @@ export default function Year0SetupModal({
                               </td>
                               {line.monthly.map((v, idx) => (
                                 <td key={idx} style={{ padding: "5px 8px", textAlign: "right", fontSize: "11px" }}>
-                                  {formatMoney(v, currency)}
+                                  {formatMoney(v, currency, sep)}
                                 </td>
                               ))}
                               <td style={{ padding: "5px 12px", textAlign: "right", fontSize: "11px", borderLeft: "1px solid #E2E8F0" }}>
-                                {formatMoney(line.total, currency)}
+                                {formatMoney(line.total, currency, sep)}
                               </td>
                             </tr>
                           ))}
@@ -719,11 +724,11 @@ export default function Year0SetupModal({
                               </td>
                               {computed.cosDiv.map((v, idx) => (
                                 <td key={idx} style={{ padding: "5px 8px", textAlign: "right", fontSize: "11px", fontWeight: 600 }}>
-                                  {formatMoney(v, currency)}
+                                  {formatMoney(v, currency, sep)}
                                 </td>
                               ))}
                               <td style={{ padding: "5px 12px", textAlign: "right", fontSize: "11px", fontWeight: 600, borderLeft: "1px solid #E2E8F0" }}>
-                                {formatMoney(computed.totals.cosDiv, currency)}
+                                {formatMoney(computed.totals.cosDiv, currency, sep)}
                               </td>
                             </tr>
                           )}
@@ -748,11 +753,11 @@ export default function Year0SetupModal({
                         </td>
                         {computed.cosTotal.map((val, idx) => (
                           <td key={idx} style={{ padding: "8px", textAlign: "right", fontWeight: 700, color: "#1E293B" }}>
-                            {formatMoney(val, currency)}
+                            {formatMoney(val, currency, sep)}
                           </td>
                         ))}
                         <td style={{ padding: "8px 12px", textAlign: "right", fontWeight: 700, color: "#1E293B", borderLeft: "1px solid #CBD5E1" }}>
-                          {formatMoney(computed.totals.cosTotal, currency)}
+                          {formatMoney(computed.totals.cosTotal, currency, sep)}
                         </td>
                       </tr>
 
@@ -762,11 +767,11 @@ export default function Year0SetupModal({
                         </td>
                         {computed.grossProfit.map((val, idx) => (
                           <td key={idx} style={{ padding: "9px 8px", textAlign: "right", fontWeight: 700, color: val < 0 ? "#B91C1C" : "#065F46" }}>
-                            {formatMoney(val, currency)}
+                            {formatMoney(val, currency, sep)}
                           </td>
                         ))}
                         <td style={{ padding: "9px 12px", textAlign: "right", fontWeight: 700, color: computed.totals.grossProfit < 0 ? "#B91C1C" : "#065F46", borderLeft: "1px solid #A7F3D0" }}>
-                          {formatMoney(computed.totals.grossProfit, currency)}
+                          {formatMoney(computed.totals.grossProfit, currency, sep)}
                         </td>
                       </tr>
                     </>
@@ -792,12 +797,12 @@ export default function Year0SetupModal({
                         (computed.baseOhOther[idx] || 0);
                       return (
                         <td key={idx} style={{ padding: "8px", textAlign: "right", color: "#334155" }}>
-                          {formatMoney(baseOhMonth, currency)}
+                          {formatMoney(baseOhMonth, currency, sep)}
                         </td>
                       );
                     })}
                     <td style={{ padding: "8px 12px", textAlign: "right", fontWeight: 600, color: "#0F172A", borderLeft: "1px solid #E2E8F0" }}>
-                      {formatMoney(computed.totals.overheadsTotal - computed.totals.ohAdj, currency)}
+                      {formatMoney(computed.totals.overheadsTotal - computed.totals.ohAdj, currency, sep)}
                     </td>
                   </tr>
 
@@ -810,11 +815,11 @@ export default function Year0SetupModal({
                           </td>
                           {line.monthly.map((v, idx) => (
                             <td key={idx} style={{ padding: "5px 8px", textAlign: "right", fontSize: "11px" }}>
-                              {formatMoney(v, currency)}
+                              {formatMoney(v, currency, sep)}
                             </td>
                           ))}
                           <td style={{ padding: "5px 12px", textAlign: "right", fontSize: "11px", borderLeft: "1px solid #E2E8F0" }}>
-                            {formatMoney(line.total, currency)}
+                            {formatMoney(line.total, currency, sep)}
                           </td>
                         </tr>
                       ))}
@@ -825,11 +830,11 @@ export default function Year0SetupModal({
                           </td>
                           {computed.nonCosDiv.map((v, idx) => (
                             <td key={idx} style={{ padding: "5px 8px", textAlign: "right", fontSize: "11px", fontWeight: 600 }}>
-                              {formatMoney(v, currency)}
+                              {formatMoney(v, currency, sep)}
                             </td>
                           ))}
                           <td style={{ padding: "5px 12px", textAlign: "right", fontSize: "11px", fontWeight: 600, borderLeft: "1px solid #E2E8F0" }}>
-                            {formatMoney(computed.totals.nonCosDiv, currency)}
+                            {formatMoney(computed.totals.nonCosDiv, currency, sep)}
                           </td>
                         </tr>
                       )}
@@ -854,11 +859,11 @@ export default function Year0SetupModal({
                     </td>
                     {computed.overheadsTotal.map((val, idx) => (
                       <td key={idx} style={{ padding: "8px", textAlign: "right", fontWeight: 700, color: "#1E293B" }}>
-                        {formatMoney(val, currency)}
+                        {formatMoney(val, currency, sep)}
                       </td>
                     ))}
                     <td style={{ padding: "8px 12px", textAlign: "right", fontWeight: 700, color: "#1E293B", borderLeft: "1px solid #CBD5E1" }}>
-                      {formatMoney(computed.totals.overheadsTotal, currency)}
+                      {formatMoney(computed.totals.overheadsTotal, currency, sep)}
                     </td>
                   </tr>
 
@@ -869,11 +874,11 @@ export default function Year0SetupModal({
                     </td>
                     {computed.operatingProfit.map((val, idx) => (
                       <td key={idx} style={{ padding: "10px 8px", textAlign: "right", fontWeight: 700, color: val < 0 ? "#FCA5A5" : "#6EE7B7" }}>
-                        {formatMoney(val, currency)}
+                        {formatMoney(val, currency, sep)}
                       </td>
                     ))}
                     <td style={{ padding: "10px 12px", textAlign: "right", fontWeight: 700, color: computed.totals.operatingProfit < 0 ? "#FCA5A5" : "#6EE7B7", borderLeft: "1px solid #334155" }}>
-                      {formatMoney(computed.totals.operatingProfit, currency)}
+                      {formatMoney(computed.totals.operatingProfit, currency, sep)}
                     </td>
                   </tr>
 
@@ -1041,8 +1046,8 @@ export default function Year0SetupModal({
                               </span>
                             </div>
                             <div style={{ fontSize: "11.5px", color: "#475569", marginTop: "2px" }}>
-                              Year 0 net movement: <strong>{formatMoney(cand.annualTotal, currency)}</strong>
-                              {hasMovement ? ` (avg ${formatMoney(cand.monthlyAverage, currency)}/mo)` : " (no in-year movement recorded)"}
+                              Year 0 net movement: <strong>{formatMoney(cand.annualTotal, currency, sep)}</strong>
+                              {hasMovement ? ` (avg ${formatMoney(cand.monthlyAverage, currency, sep)}/mo)` : " (no in-year movement recorded)"}
                             </div>
                           </div>
 
@@ -1119,7 +1124,7 @@ export default function Year0SetupModal({
         >
           <div style={{ fontSize: "12px", color: "#64748B" }}>
             {computed.totals.dividends > 0
-              ? `Dividends split: ${formatMoney(computed.totals.cosDiv, currency)} delivery (${deliveryPct || 0}%) · ${formatMoney(computed.totals.nonCosDiv, currency)} non-delivery`
+              ? `Dividends split: ${formatMoney(computed.totals.cosDiv, currency, sep)} delivery (${deliveryPct || 0}%) · ${formatMoney(computed.totals.nonCosDiv, currency, sep)} non-delivery`
               : "Enter monthly dividends in lieu of salary or category adjustments above, then save."}
           </div>
           <div style={{ display: "flex", gap: "10px" }}>

@@ -5,15 +5,14 @@ import {
   matchStaffPayrollToBankTxns,
   buildSalariesVarianceNote,
 } from "../utils/salariesReconHelpers";
+import { formatMoney } from "../utils/formatMoney";
+import { useOptionalAppGlobals } from "../hooks/useAppGlobals";
 
-function formatGBP(num) {
-  if (num == null || Number.isNaN(Number(num))) return "£0.00";
-  const n = Number(num);
-  const sign = n < 0 ? "-" : "";
-  return `${sign}£${Math.abs(n).toLocaleString("en-GB", {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  })}`;
+function formatAmount(num, currencySymbol = "£", thousandsSeparator = ",") {
+  if (num == null || Number.isNaN(Number(num))) {
+    return formatMoney(0, 2, currencySymbol, thousandsSeparator);
+  }
+  return formatMoney(Number(num), 2, currencySymbol, thousandsSeparator);
 }
 
 export default function SalariesBreakdownDrawer({
@@ -36,7 +35,24 @@ export default function SalariesBreakdownDrawer({
   applyingSalariesNote = false,
   compact = false,
   showSumAttrs = false,
+  clientName = "",
+  currencySymbol = undefined,
+  thousandsSeparator = undefined,
 }) {
+  const appGlobals = useOptionalAppGlobals();
+  const clientMeta = useMemo(() => {
+    const map = appGlobals?.allClientsMap;
+    if (!clientName || !map) return null;
+    if (map[clientName]) return map[clientName];
+    const targetLower = String(clientName).trim().toLowerCase();
+    return Object.values(map).find((c) => String(c?.clientName || "").trim().toLowerCase() === targetLower) || null;
+  }, [appGlobals?.allClientsMap, clientName]);
+  const resolvedCurrencySymbol =
+    currencySymbol || clientMeta?.currencySymbol || (!clientName ? appGlobals?.managedClient?.currencySymbol : null) || "£";
+  const resolvedThousandsSeparator =
+    thousandsSeparator || clientMeta?.thousandsSeparator || (!clientName ? appGlobals?.managedClient?.thousandsSeparator : null) || (resolvedCurrencySymbol === "€" ? "." : ",");
+  const fmtAmt = (num) => formatAmount(num, resolvedCurrencySymbol, resolvedThousandsSeparator);
+
   const [copiedNote, setCopiedNote] = useState(false);
 
   const elementData = useMemo(
@@ -121,7 +137,7 @@ export default function SalariesBreakdownDrawer({
             color: item.isAdjustment ? "#64748b" : "#1e293b",
           }}
         >
-          {formatGBP(item.pulse)}
+          {fmtAmt(item.pulse)}
         </td>
         <td
           {...(showSumAttrs && hasTx ? { "data-sum-key": `recon_sal:${item.key}:tx`, "data-sum-value": item.tx } : {})}
@@ -132,7 +148,7 @@ export default function SalariesBreakdownDrawer({
             color: hasTx ? "#1e293b" : "#94a3b8",
           }}
         >
-          {hasTx ? formatGBP(item.tx) : "—"}
+          {hasTx ? fmtAmt(item.tx) : "—"}
         </td>
         <td
           {...(showSumAttrs && hasDiff ? { "data-sum-key": `recon_sal:${item.key}:diff`, "data-sum-value": diffVal } : {})}
@@ -150,7 +166,7 @@ export default function SalariesBreakdownDrawer({
               : "#2563eb",
           }}
         >
-          {hasDiff ? formatGBP(diffVal) : "—"}
+          {hasDiff ? fmtAmt(diffVal) : "—"}
         </td>
         <td style={{ padding: compact ? "6px 10px" : "7px 12px", textAlign: "center" }}>
           {item.isProfitShare ? (
@@ -304,7 +320,7 @@ export default function SalariesBreakdownDrawer({
           }}
         >
           <table
-            {...(showSumAttrs ? { "data-sum-currency": "£", "data-sum-thousands": ",", "data-sum-decimals": "2" } : {})}
+            {...(showSumAttrs ? { "data-sum-currency": resolvedCurrencySymbol, "data-sum-thousands": resolvedThousandsSeparator, "data-sum-decimals": "2" } : {})}
             style={{ width: "100%", borderCollapse: "collapse", fontSize: "var(--pma-text-xs, 11px)" }}
           >
             <thead>
@@ -380,7 +396,7 @@ export default function SalariesBreakdownDrawer({
                   lineHeight: "1.45",
                 }}
               >
-                This month includes <strong>{formatGBP(psForecastAmt)}</strong> of forecast{srcFyLabel ? ` ${srcFyLabel}` : ""} profit share payment in addition to regular payroll. Individual employee take-home figures below reflect payroll entries only; actual bonus disbursements appear in bank salary payments.
+                This month includes <strong>{fmtAmt(psForecastAmt)}</strong> of forecast{srcFyLabel ? ` ${srcFyLabel}` : ""} profit share payment in addition to regular payroll. Individual employee take-home figures below reflect payroll entries only; actual bonus disbursements appear in bank salary payments.
               </div>
             )}
             {Math.abs(psForecastAmt) < 0.01 && psReleasedAmt > 0 && (
@@ -395,7 +411,7 @@ export default function SalariesBreakdownDrawer({
                   lineHeight: "1.45",
                 }}
               >
-                {srcFyLabel ? `${srcFyLabel} profit share` : "Profit share"} (<strong>{formatGBP(psReleasedAmt)}</strong>) is settled via actual payroll this month. A {formatGBP(psReleasedAmt)} profit share accrual release offsets P&amp;L staff costs so profit is not double-counted.
+                {srcFyLabel ? `${srcFyLabel} profit share` : "Profit share"} (<strong>{fmtAmt(psReleasedAmt)}</strong>) is settled via actual payroll this month. A {fmtAmt(psReleasedAmt)} profit share accrual release offsets P&amp;L staff costs so profit is not double-counted.
               </div>
             )}
 
@@ -428,7 +444,7 @@ export default function SalariesBreakdownDrawer({
                 </div>
               ) : (
                 <table
-                  {...(showSumAttrs ? { "data-sum-currency": "£", "data-sum-thousands": ",", "data-sum-decimals": "2" } : {})}
+                  {...(showSumAttrs ? { "data-sum-currency": resolvedCurrencySymbol, "data-sum-thousands": resolvedThousandsSeparator, "data-sum-decimals": "2" } : {})}
                   style={{ width: "100%", borderCollapse: "collapse", fontSize: "var(--pma-text-xs, 11px)" }}
                 >
                   <thead>
@@ -459,9 +475,9 @@ export default function SalariesBreakdownDrawer({
                               fontVariantNumeric: "tabular-nums",
                               color: "#334155",
                             }}
-                            title={`Gross: £${Number(s.gross || 0).toFixed(2)} - PAYE: £${Number(s.paye || 0).toFixed(2)} - Ee NICs: £${Number(s.eeNics || 0).toFixed(2)} - Pension: £${Number(s.eePension || 0).toFixed(2)} - Student loan: £${Number(s.studLoan || 0).toFixed(2)}`}
+                            title={`Gross: ${fmtAmt(s.gross || 0)} - PAYE: ${fmtAmt(s.paye || 0)} - Ee NICs: ${fmtAmt(s.eeNics || 0)} - Pension: ${fmtAmt(s.eePension || 0)} - Student loan: ${fmtAmt(s.studLoan || 0)}`}
                           >
-                            {formatGBP(s.expectedNet)}
+                            {fmtAmt(s.expectedNet)}
                           </td>
                           <td
                             {...(showSumAttrs ? { "data-sum-key": `recon_staff:${idx}:bank`, "data-sum-value": s.bankPaid } : {})}
@@ -472,7 +488,7 @@ export default function SalariesBreakdownDrawer({
                               color: "#334155",
                             }}
                           >
-                            {formatGBP(s.bankPaid)}
+                            {fmtAmt(s.bankPaid)}
                           </td>
                           <td
                             {...(showSumAttrs ? { "data-sum-key": `recon_staff:${idx}:diff`, "data-sum-value": s.diff } : {})}
@@ -484,7 +500,7 @@ export default function SalariesBreakdownDrawer({
                               color: isMatch ? "#16a34a" : s.diff < 0 ? "#dc2626" : "#2563eb",
                             }}
                           >
-                            {formatGBP(s.diff)}
+                            {fmtAmt(s.diff)}
                           </td>
                           <td style={{ padding: compact ? "5px 8px" : "6px 10px", textAlign: "center" }}>
                             <span

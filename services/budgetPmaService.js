@@ -857,7 +857,14 @@ export function planBudgetExpenseRowReorder_({
       .map((r) => Number(r.sheet_row_num))
       .filter((rn) => Number.isInteger(rn) && rn >= 149 && rn <= 251);
     const pinnedSlots = [...pinnedRows].sort((a, b) => a - b);
+    const maxPinnedExpRow = Math.max(
+      251,
+      ...(existingRows || [])
+        .map((r) => Number(r?.sheet_row_num))
+        .filter((rn) => Number.isInteger(rn) && rn >= 149 && rn <= 251)
+    );
     let pinnedCursor = 0;
+    let unpinnedCursor = 0;
     const updates = [];
     for (let i = 0; i < matched.length; i++) {
       const existing = matched[i];
@@ -877,7 +884,7 @@ export function planBudgetExpenseRowReorder_({
           });
         }
       } else {
-        const nextSortOrder = 1000 + i;
+        const nextSortOrder = maxPinnedExpRow + 1 + unpinnedCursor++;
         if (Number(existing.sort_order) !== nextSortOrder) {
           updates.push({
             id: existing.id,
@@ -992,12 +999,17 @@ export async function reorderBudgetExpenseRows({
     await persistBudgetItemUpdates(supabase, sbCtx.clientId, {
       toUpdate: updates.map(({ id, patch }) => ({ id, patch })),
     });
-    await recordAuthorizedBridgeRowReorder(supabase, sbCtx.clientId, {
-      tabName: "Budget",
-      minRow0: 148,
-      maxRow0: 250,
-      reason: "budget_expense_reorder",
-    });
+    const hasPinnedRowMove = updates.some(
+      (u) => Number.isInteger(u.fromRow) && Number.isInteger(u.toRow) && u.fromRow !== u.toRow
+    );
+    if (hasPinnedRowMove) {
+      await recordAuthorizedBridgeRowReorder(supabase, sbCtx.clientId, {
+        tabName: "Budget",
+        minRow0: 148,
+        maxRow0: 250,
+        reason: "budget_expense_reorder",
+      });
+    }
 await commitDirectRelationalProjectionToEngine_(sbCtx, ["Budget"], {
       deferBackgroundRecompute: true,
       deferComparisonRecompute: true,
@@ -1053,7 +1065,14 @@ export function planBudgetSalaryRowReorder_({
       .map((r) => Number(r.sheet_row_num))
       .filter((rn) => Number.isInteger(rn) && rn >= 58 && rn <= 112);
     const pinnedSlots = [...pinnedRows].sort((a, b) => a - b);
+    const maxPinnedSalRow = Math.max(
+      112,
+      ...(existingRows || [])
+        .map((r) => Number(r?.sheet_row_num))
+        .filter((rn) => Number.isInteger(rn) && rn >= 58 && rn <= 112)
+    );
     let pinnedCursor = 0;
+    let unpinnedCursor = 0;
     const updates = [];
     for (let i = 0; i < matched.length; i++) {
       const existing = matched[i];
@@ -1073,7 +1092,7 @@ export function planBudgetSalaryRowReorder_({
           });
         }
       } else {
-        const nextSortOrder = 1000 + i;
+        const nextSortOrder = maxPinnedSalRow + 1 + unpinnedCursor++;
         if (Number(existing.sort_order) !== nextSortOrder) {
           updates.push({
             id: existing.id,
@@ -1352,12 +1371,14 @@ export async function reorderBudgetSalaryRows({
       }
     }
 
-    await recordAuthorizedBridgeRowReorder(supabase, sbCtx.clientId, {
-      tabName: "Budget",
-      minRow0: 57,
-      maxRow0: 111,
-      reason: "budget_salary_reorder",
-    });
+    if (rowMoveMap.size > 0) {
+      await recordAuthorizedBridgeRowReorder(supabase, sbCtx.clientId, {
+        tabName: "Budget",
+        minRow0: 57,
+        maxRow0: 111,
+        reason: "budget_salary_reorder",
+      });
+    }
 await commitDirectRelationalProjectionToEngine_(sbCtx, ["Budget"], {
       deferBackgroundRecompute: true,
       deferComparisonRecompute: true,
@@ -2124,7 +2145,7 @@ export async function previewPullLatestEmployees({
   const perFyEnabled = isBudgetPerFyEnabled(budItems, perFyCtx?.nbRow?.budget_rollups || null);
   const fyCtx = resolveBudgetFyContext_(ymLookups, { fyIdx: selectedFyIdx, fyStartYm });
   const fyIdx = fyCtx.cleanFyIdx;
-  const cal = tki?.fy_start_date ? computeFyCalendar(tki.fy_start_date, { fyCount: 3 }) : null;
+  const cal = tki?.fy_start_date ? computeFyCalendar(tki.fy_start_date, { fyCount: Math.max(3, fyIdx + 1) }) : null;
   const fyStartMonth = cal?.months?.[fyIdx * 12] || null;
   const fyStartSerial = fyStartMonth?.startSerial ?? null;
   const fyStartDateFormatted = fyStartSerial ? formatBudgetDateDMmmYy(fyStartSerial) : "";
@@ -2832,8 +2853,12 @@ export async function previewPullCurrentExpenses({
     const matched = budgetByNorm.get(normalizeBudgetCategoryName(name)) || null;
     const existingMonthly = matched
       ? (() => {
+          if (fyCtx.isBeyondBridgeWindow) {
+            const mvYm = matched.monthly_ym_values && typeof matched.monthly_ym_values === "object" ? matched.monthly_ym_values : {};
+            return fyCtx.monthYms.map((ym) => round2(parseNumericOrDefault_(mvYm[ym], 0)));
+          }
           const mv = resolveSemanticMonthlyColMap_(matched, "monthly_ym_values", "monthly_values", ymLookups.Budget.ymToCol);
-          const startCol = fyIdx === 0 ? 6 : fyIdx === 1 ? 21 : 36;
+          const startCol = fyCtx.startCol;
           return Array.from({ length: 12 }, (_, mIdx) => round2(parseNumericOrDefault_(mv[String(startCol + mIdx)], 0)));
         })()
       : new Array(12).fill(0);
@@ -2852,17 +2877,21 @@ export async function previewPullCurrentExpenses({
   }
 
   const pulledNormSet = new Set(items.map((it) => normalizeBudgetCategoryName(it.name)).filter(Boolean));
-  const targetStartCol = fyIdx === 0 ? 6 : fyIdx === 1 ? 21 : 36;
+  const targetStartCol = fyCtx.startCol;
   const unlistedWithBudget = [];
   const unnamedWithBudget = [];
   for (const b of scopedExpenseRows) {
     const rn = Number(b.sheet_row_num);
     const bName = String(b.name || "").trim();
-    const mv = resolveSemanticMonthlyColMap_(b, "monthly_ym_values", "monthly_values", ymLookups.Budget.ymToCol);
+    const mvYm = b.monthly_ym_values && typeof b.monthly_ym_values === "object" ? b.monthly_ym_values : {};
+    const mv = fyCtx.isBeyondBridgeWindow
+      ? null
+      : resolveSemanticMonthlyColMap_(b, "monthly_ym_values", "monthly_values", ymLookups.Budget.ymToCol);
     let curAnnualTotal = 0;
     let hasTargetNonZero = false;
     for (let m = 0; m < 12; m++) {
-      const val = parseNumericOrDefault_(mv[String(targetStartCol + m)], 0);
+      const rawV = fyCtx.isBeyondBridgeWindow ? mvYm[fyCtx.monthYms[m]] : mv[String(targetStartCol + m)];
+      const val = parseNumericOrDefault_(rawV, 0);
       curAnnualTotal += val;
       if (Math.abs(val) > 0.005) hasTargetNonZero = true;
     }
@@ -3020,7 +3049,7 @@ export async function previewPullPrevFyActualExpenses({
     }
   }
 
-  const cal = tki?.fy_start_date ? computeFyCalendar(tki.fy_start_date, { fyCount: 3 }) : null;
+  const cal = tki?.fy_start_date ? computeFyCalendar(tki.fy_start_date, { fyCount: Math.max(3, fyIdx + 1) }) : null;
   const targetEndYear = cal?.months?.[fyIdx * 12 + 11]?.year ?? null;
   const targetFyLabel = targetEndYear ? `FY${String(targetEndYear).slice(-2)}` : `FY${fyIdx + 1}`;
   let prevFyLabel = "";
@@ -3298,7 +3327,8 @@ export async function previewPullPrevFyActualExpenses({
     }
 
     const seenNorms = new Set();
-    const startOutgCol = prevFyIdx === 0 ? 6 : 21;
+    const prevFyBeyondBridge = prevFyIdx >= 3;
+    const startOutgCol = prevFyBeyondBridge ? null : (prevFyIdx === 0 ? 6 : prevFyIdx === 1 ? 21 : 36);
     const outgRowsList = outgRes.data || [];
     const row225Item = outgRowsList.find(
       (it) =>
@@ -3310,7 +3340,12 @@ export async function previewPullPrevFyActualExpenses({
         Number(it?.sheet_row_num) === 226 ||
         /^recharged expenses recovery$/i.test(String(it?.name || "").trim())
     );
-    const row225Map = row225Item
+    const readOutgMonth_ = (item, map, mIdx) => {
+      if (!item) return "";
+      if (prevFyBeyondBridge) return item.monthly_ym_amounts?.[prevFyMonths[mIdx]?.ym];
+      return map?.[String(startOutgCol + mIdx)];
+    };
+    const row225Map = row225Item && !prevFyBeyondBridge
       ? resolveSemanticMonthlyColMap_(
           row225Item,
           "monthly_ym_amounts",
@@ -3318,7 +3353,7 @@ export async function previewPullPrevFyActualExpenses({
           ymLookups.Outgoings.ymToCol
         )
       : {};
-    const row226Map = row226Item
+    const row226Map = row226Item && !prevFyBeyondBridge
       ? resolveSemanticMonthlyColMap_(
           row226Item,
           "monthly_ym_amounts",
@@ -3327,8 +3362,8 @@ export async function previewPullPrevFyActualExpenses({
         )
       : {};
     rechargedMonthly = Array.from({ length: 12 }, (_, mIdx) => {
-      const r225 = parseNumericOrDefault_(row225Map[String(startOutgCol + mIdx)], 0);
-      const r226 = parseNumericOrDefault_(row226Map[String(startOutgCol + mIdx)], 0);
+      const r225 = parseNumericOrDefault_(readOutgMonth_(row225Item, row225Map, mIdx), 0);
+      const r226 = parseNumericOrDefault_(readOutgMonth_(row226Item, row226Map, mIdx), 0);
       return round2(-(r225 + r226));
     });
     rechargedCompletedTotal = round2(
@@ -3356,10 +3391,12 @@ export async function previewPullPrevFyActualExpenses({
       if (!name || /^recharged expenses/i.test(name) || isSystemManagedCommissionExpenseLabel(name) || name.toLowerCase() === "hide") continue;
       seenNorms.add(norm);
 
-      const amtMap = resolveSemanticMonthlyColMap_(exp, "monthly_ym_amounts", "monthly_amounts", ymLookups.Outgoings.ymToCol);
+      const amtMap = prevFyBeyondBridge
+        ? {}
+        : resolveSemanticMonthlyColMap_(exp, "monthly_ym_amounts", "monthly_amounts", ymLookups.Outgoings.ymToCol);
       const plEntry = plByNorm.get(norm) || null;
       const monthlyBreakdown = Array.from({ length: 12 }, (_, mIdx) => {
-        const colVal = amtMap[String(startOutgCol + mIdx)];
+        const colVal = readOutgMonth_(exp, amtMap, mIdx);
         if (colVal !== undefined && colVal !== null && String(colVal).trim() !== "") {
           return round2(parseNumericOrDefault_(colVal, 0));
         }
@@ -3417,17 +3454,21 @@ export async function previewPullPrevFyActualExpenses({
   }
 
   const pulledNormSet = new Set(rawCategories.map((c) => normalizeBudgetCategoryName(c.name)).filter(Boolean));
-  const targetStartCol = fyIdx === 0 ? 6 : fyIdx === 1 ? 21 : 36;
+  const targetStartCol = fyCtx.startCol;
   const unlistedWithBudget = [];
   const unnamedWithBudget = [];
   for (const b of scopedExpenseRows) {
     const rn = Number(b.sheet_row_num);
     const bName = String(b.name || "").trim();
-    const mv = resolveSemanticMonthlyColMap_(b, "monthly_ym_values", "monthly_values", ymLookups.Budget.ymToCol);
+    const mvYm = b.monthly_ym_values && typeof b.monthly_ym_values === "object" ? b.monthly_ym_values : {};
+    const mv = fyCtx.isBeyondBridgeWindow
+      ? null
+      : resolveSemanticMonthlyColMap_(b, "monthly_ym_values", "monthly_values", ymLookups.Budget.ymToCol);
     let curAnnualTotal = 0;
     let hasTargetNonZero = false;
     for (let m = 0; m < 12; m++) {
-      const val = parseNumericOrDefault_(mv[String(targetStartCol + m)], 0);
+      const rawV = fyCtx.isBeyondBridgeWindow ? mvYm[fyCtx.monthYms[m]] : mv[String(targetStartCol + m)];
+      const val = parseNumericOrDefault_(rawV, 0);
       curAnnualTotal += val;
       if (Math.abs(val) > 0.005) hasTargetNonZero = true;
     }

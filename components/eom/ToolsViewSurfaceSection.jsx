@@ -315,12 +315,12 @@ export default function ToolsViewSurfaceSection({
             <div onFocusCapture={(e) => scrollFieldIntoViewOnMobile(e.target, e.currentTarget)} style={{ ...styles.modalCard, maxHeight: noteletVp ? "100%" : "min(90dvh, 100%)", overflowY: "auto", WebkitOverflowScrolling: "touch" }}>
               <h3 style={styles.modalTitle}>Month-specific note</h3>
               <p style={styles.modalSubtitle}>Applies only to {eomEditingNotelet.clientName} for {monthLabel}.</p>
-              <textarea value={eomNoteletDraft} onChange={e => setEomNoteletDraft(e.target.value)}
+              <textarea value={eomNoteletDraft} readOnly={isReadOnly} onChange={e => !isReadOnly && setEomNoteletDraft(e.target.value)}
                 placeholder="e.g. Waiting on client for X..." style={styles.modalTextarea} autoFocus />
               <div style={styles.modalButtons}>
                 <button className="triage-btn" onClick={() => setEomEditingNotelet(null)} disabled={eomNoteletSaving} style={styles.buttonSecondary}>Cancel</button>
-                <button className="triage-btn" onClick={handleEomSaveNotelet} disabled={eomNoteletSaving}
-                  style={{ background: "#0066cc", color: "white", border: "none", borderRadius: "6px", padding: "9px 18px", fontWeight: "600", fontSize: "13px", cursor: eomNoteletSaving ? "default" : "pointer", opacity: eomNoteletSaving ? 0.7 : 1, display: "inline-flex", alignItems: "center", gap: "6px" }}>
+                <button className="triage-btn" onClick={() => !isReadOnly && handleEomSaveNotelet()} disabled={isReadOnly || eomNoteletSaving}
+                  style={{ background: isReadOnly ? "#94a3b8" : "#0066cc", color: "white", border: "none", borderRadius: "6px", padding: "9px 18px", fontWeight: "600", fontSize: "13px", cursor: (isReadOnly || eomNoteletSaving) ? "not-allowed" : "pointer", opacity: (isReadOnly || eomNoteletSaving) ? 0.65 : 1, display: "inline-flex", alignItems: "center", gap: "6px" }}>
                   {eomNoteletSaving ? <><Spinner size={12} color="#fff" /> Saving...</> : "Save note"}
                 </button>
               </div>
@@ -337,8 +337,8 @@ export default function ToolsViewSurfaceSection({
               &quot;{eomDeactivateConfirm.name}&quot; will stop appearing on {eomDetailClient}&apos;s checklist. It won&apos;t be deleted - you can reactivate it later from the inactive tasks list.
             </p>
             <div style={{ display: "flex", gap: "10px", marginTop: "14px" }}>
-              <button disabled={eomActionBusy === `toggle_${eomDeactivateConfirm.taskId}`} onClick={() => handleEomToggleTaskActive(eomDeactivateConfirm)}
-                style={{ padding: "8px 16px", background: "#dc2626", color: "#fff", border: "none", borderRadius: "6px", cursor: eomActionBusy === `toggle_${eomDeactivateConfirm.taskId}` ? "default" : "pointer", opacity: eomActionBusy === `toggle_${eomDeactivateConfirm.taskId}` ? 0.7 : 1, fontSize: "13px", fontWeight: "600", display: "inline-flex", alignItems: "center", gap: "6px" }}>
+              <button disabled={isReadOnly || eomActionBusy === `toggle_${eomDeactivateConfirm.taskId}`} onClick={() => !isReadOnly && handleEomToggleTaskActive(eomDeactivateConfirm)}
+                style={{ padding: "8px 16px", background: isReadOnly ? "#94a3b8" : "#dc2626", color: "#fff", border: "none", borderRadius: "6px", cursor: (isReadOnly || eomActionBusy === `toggle_${eomDeactivateConfirm.taskId}`) ? "not-allowed" : "pointer", opacity: (isReadOnly || eomActionBusy === `toggle_${eomDeactivateConfirm.taskId}`) ? 0.65 : 1, fontSize: "13px", fontWeight: "600", display: "inline-flex", alignItems: "center", gap: "6px" }}>
                 {eomActionBusy === `toggle_${eomDeactivateConfirm.taskId}` ? <><Spinner size={12} color="#fff" /> Stopping...</> : "Stop tracking"}
               </button>
               <button disabled={eomActionBusy === `toggle_${eomDeactivateConfirm.taskId}`} onClick={() => setEomDeactivateConfirm(null)}
@@ -715,13 +715,14 @@ export default function ToolsViewSurfaceSection({
                   return (
                     <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
                       <button
-                        onClick={() => { setEomEditingNotelet({ taskId, clientName: c.clientName }); setEomNoteletDraft(noteletText || ""); }}
-                        title={hasNotelet ? noteletText : "Add month-specific note"}
+                        disabled={isReadOnly}
+                        onClick={() => { if (!isReadOnly) { setEomEditingNotelet({ taskId, clientName: c.clientName }); setEomNoteletDraft(noteletText || ""); } }}
+                        title={hasNotelet ? noteletText : (isReadOnly ? "Read-only session" : "Add month-specific note")}
                         style={{
                           background: hasNotelet ? "#ffeb3b" : "none",
                           border: hasNotelet ? "1px solid #fbc02d" : "1px solid transparent",
-                          borderRadius: "6px", cursor: "pointer", padding: "4px 6px", fontSize: "15px",
-                          opacity: hasNotelet ? 1 : 0.4, color: hasNotelet ? "#f57f17" : "#999",
+                          borderRadius: "6px", cursor: isReadOnly ? "default" : "pointer", padding: "4px 6px", fontSize: "15px",
+                          opacity: hasNotelet ? 1 : (isReadOnly ? 0.25 : 0.4), color: hasNotelet ? "#f57f17" : "#999",
                           boxShadow: hasNotelet ? "0 2px 4px rgba(0,0,0,0.15)" : "none",
                           transition: "all 0.2s"
                         }}>
@@ -729,9 +730,10 @@ export default function ToolsViewSurfaceSection({
                       </button>
                       <div style={{ display: "flex", gap: "4px" }}>
                         {options.map(([val, label, color]) => (
-                          <button key={val} onClick={() => handleEomStatusChange(taskId, val, c.clientName)}
+                          <button key={val} disabled={isReadOnly} onClick={() => !isReadOnly && handleEomStatusChange(taskId, val, c.clientName)}
                             style={{
-                              padding: "3px 9px", fontSize: "11px", borderRadius: "5px", cursor: "pointer",
+                              padding: "3px 9px", fontSize: "11px", borderRadius: "5px", cursor: isReadOnly ? "not-allowed" : "pointer",
+                              opacity: isReadOnly && current !== val ? 0.6 : 1,
                               border: `1px solid ${current === val ? color : "#ddd"}`,
                               background: current === val ? color : "#fff",
                               color: current === val ? "#fff" : "#666", fontWeight: current === val ? "600" : "400"
@@ -775,11 +777,11 @@ export default function ToolsViewSurfaceSection({
                     <div style={{ background: "#fff", borderRadius: "10px", border: "1px solid #e0e0e0" }}>
                       {cTasks.map((t, i) => (
                         <div key={t.taskId}
-                          draggable
-                          onDragStart={() => setEomDraggedTaskId(t.taskId)}
-                          onDragOver={e => { e.preventDefault(); if (eomDragOverTaskId !== t.taskId) setEomDragOverTaskId(t.taskId); }}
+                          draggable={!isReadOnly}
+                          onDragStart={() => !isReadOnly && setEomDraggedTaskId(t.taskId)}
+                          onDragOver={e => { if (isReadOnly) return; e.preventDefault(); if (eomDragOverTaskId !== t.taskId) setEomDragOverTaskId(t.taskId); }}
                           onDragLeave={() => setEomDragOverTaskId(prev => prev === t.taskId ? null : prev)}
-                          onDrop={e => { e.preventDefault(); persistEomTaskOrder(eomDraggedTaskId, t.taskId, c.clientName); setEomDraggedTaskId(null); setEomDragOverTaskId(null); }}
+                          onDrop={e => { if (isReadOnly) return; e.preventDefault(); persistEomTaskOrder(eomDraggedTaskId, t.taskId, c.clientName); setEomDraggedTaskId(null); setEomDragOverTaskId(null); }}
                           onDragEnd={() => { setEomDraggedTaskId(null); setEomDragOverTaskId(null); }}
                           style={{
                             padding: "8px 18px", borderTop: i > 0 ? "1px solid #f0f0f0" : "none",
@@ -787,19 +789,19 @@ export default function ToolsViewSurfaceSection({
                             opacity: eomDraggedTaskId === t.taskId ? 0.4 : 1
                           }}>
                           <div className="eom-task-row" style={{ display: "flex", alignItems: "flex-start", gap: "14px" }}>
-                            <div title="Drag to reorder" style={{ cursor: "grab", color: "#ccc", fontSize: "14px", lineHeight: "20px", userSelect: "none" }}>⠿</div>
+                            <div title={isReadOnly ? "Read-only session" : "Drag to reorder"} style={{ cursor: isReadOnly ? "default" : "grab", color: "#ccc", fontSize: "14px", lineHeight: "20px", userSelect: "none", opacity: isReadOnly ? 0.4 : 1 }}>⠿</div>
                             <div className="eom-task-main" style={{ flex: 1, fontSize: "13px", fontWeight: "600", color: "#1a1a1a" }}>
-                              {eomEditingNameFor === t.taskId ? (
+                              {eomEditingNameFor === t.taskId && !isReadOnly ? (
                                 <div style={{ display: "flex", gap: "6px", alignItems: "center" }}>
                                   <input value={eomNameDraft} onChange={e => setEomNameDraft(e.target.value)} autoFocus
                                     style={{ flex: 1, padding: "4px 7px", border: "1px solid #ddd", borderRadius: "5px", fontSize: "13px", fontWeight: "600" }} />
-                                  <button onClick={() => handleEomSaveName(t, c.clientName)} style={{ padding: "4px 9px", background: "#0066cc", color: "#fff", border: "none", borderRadius: "5px", cursor: "pointer", fontSize: "11px", fontWeight: "600" }}>Save</button>
+                                  <button disabled={isReadOnly} onClick={() => !isReadOnly && handleEomSaveName(t, c.clientName)} style={{ padding: "4px 9px", background: "#0066cc", color: "#fff", border: "none", borderRadius: "5px", cursor: "pointer", fontSize: "11px", fontWeight: "600" }}>Save</button>
                                   <button onClick={() => setEomEditingNameFor("")} style={{ padding: "4px 9px", background: "none", border: "1px solid #ddd", borderRadius: "5px", cursor: "pointer", fontSize: "11px" }}>Cancel</button>
                                 </div>
                               ) : (
-                                <span onClick={t.templateId ? undefined : () => { setEomEditingNameFor(t.taskId); setEomNameDraft(t.name); }}
-                                  title={t.templateId ? (isAdmin ? "Shared template - edit via Manage templates" : "Shared task") : "Click to rename"}
-                                  style={{ cursor: t.templateId ? "default" : "pointer" }}>
+                                <span onClick={(isReadOnly || t.templateId) ? undefined : () => { setEomEditingNameFor(t.taskId); setEomNameDraft(t.name); }}
+                                  title={t.templateId ? (isAdmin ? "Shared template - edit via Manage templates" : "Shared task") : (isReadOnly ? "Read-only session" : "Click to rename")}
+                                  style={{ cursor: (isReadOnly || t.templateId) ? "default" : "pointer" }}>
                                   {isAdmin ? t.name : sanitizeSpreadsheetTerms(t.name)}
                                 </span>
                               )}
@@ -846,35 +848,35 @@ export default function ToolsViewSurfaceSection({
                                 const [ty, tm] = (targetKey || "").split("-").map(Number);
                                 const targetLabel = ty ? new Date(ty, tm - 1, 1).toLocaleDateString("en-GB", { month: "short", year: "numeric" }) : "";
                                 return (
-                                  <button onClick={() => handleEomMarkActual(t.taskId, c.clientName)} disabled={eomMarkActualRunning === t.taskId}
-                                    title={isAdmin ? `Writes "Actual" to the ${targetLabel} column on the Performance tab` : `Marks ${targetLabel} as Actual in Performance`}
+                                  <button onClick={() => !isReadOnly && handleEomMarkActual(t.taskId, c.clientName)} disabled={isReadOnly || eomMarkActualRunning === t.taskId}
+                                    title={isReadOnly ? "Read-only session" : (isAdmin ? `Writes "Actual" to the ${targetLabel} column on the Performance tab` : `Marks ${targetLabel} as Actual in Performance`)}
                                     className="eom-task-action-btn"
                                     style={{
                                       marginLeft: "8px", padding: "2px 8px", background: "#eef4ff", border: "1px solid #cfe0ff", borderRadius: "10px",
-                                      color: "#0066cc", cursor: eomMarkActualRunning === t.taskId ? "default" : "pointer", fontSize: "10px", fontWeight: "600"
+                                      color: "#0066cc", cursor: (isReadOnly || eomMarkActualRunning === t.taskId) ? "not-allowed" : "pointer", opacity: isReadOnly ? 0.55 : 1, fontSize: "10px", fontWeight: "600"
                                     }}>
                                     {eomMarkActualRunning === t.taskId ? "Marking..." : `Mark ${targetLabel} actual`}
                                   </button>
                                 );
                               })()}
                               {t.linkedFunction === "mark_nb_exclude" && (
-                                <button onClick={() => handleOpenNbExcludeModal(t.taskId, c.clientName)}
-                                  title={isAdmin ? "Mark month(s) to NOT include new business to find on the NBtoFind tab" : "Mark month(s) to exclude new business to find"}
+                                <button disabled={isReadOnly} onClick={() => !isReadOnly && handleOpenNbExcludeModal(t.taskId, c.clientName)}
+                                  title={isReadOnly ? "Read-only session" : (isAdmin ? "Mark month(s) to NOT include new business to find on the NBtoFind tab" : "Mark month(s) to exclude new business to find")}
                                   className="eom-task-action-btn"
                                   style={{
                                     marginLeft: "8px", padding: "2px 8px", background: "#eef4ff", border: "1px solid #cfe0ff", borderRadius: "10px",
-                                    color: "#0066cc", cursor: "pointer", fontSize: "10px", fontWeight: "600"
+                                    color: "#0066cc", cursor: isReadOnly ? "not-allowed" : "pointer", opacity: isReadOnly ? 0.55 : 1, fontSize: "10px", fontWeight: "600"
                                   }}>
                                   Exclude NB to find
                                 </button>
                               )}
                               {t.linkedFunction === "create_backup" && (
-                                <button onClick={() => handleEomCreateBackup(t.taskId, c.clientName)} disabled={eomBackupRunning === t.taskId}
-                                  title={isAdmin ? `Makes a full backup of the current snapshot` : `Creates a snapshot backup of the current Dashboard`}
+                                <button onClick={() => !isReadOnly && handleEomCreateBackup(t.taskId, c.clientName)} disabled={isReadOnly || eomBackupRunning === t.taskId}
+                                  title={isReadOnly ? "Read-only session" : (isAdmin ? `Makes a full backup of the current snapshot` : `Creates a snapshot backup of the current Dashboard`)}
                                   className="eom-task-action-btn"
                                   style={{
                                     marginLeft: "8px", padding: "2px 8px", background: "#eef4ff", border: "1px solid #cfe0ff", borderRadius: "10px",
-                                    color: "#0066cc", cursor: eomBackupRunning === t.taskId ? "default" : "pointer", fontSize: "10px", fontWeight: "600"
+                                    color: "#0066cc", cursor: (isReadOnly || eomBackupRunning === t.taskId) ? "not-allowed" : "pointer", opacity: isReadOnly ? 0.55 : 1, fontSize: "10px", fontWeight: "600"
                                   }}>
                                   {eomBackupRunning === t.taskId ? "Creating..." : "Create backup"}
                                 </button>
@@ -930,17 +932,17 @@ export default function ToolsViewSurfaceSection({
                             </div>
                           </div>
                           {(eomExpandedNotesFor.has(t.taskId) || eomEditingNotesFor === t.taskId) && (
-                            eomEditingNotesFor === t.taskId ? (
+                            eomEditingNotesFor === t.taskId && !isReadOnly ? (
                               <div style={{ marginTop: "8px", display: "flex", gap: "8px" }}>
                                 <input value={eomNotesDraft} onChange={e => setEomNotesDraft(e.target.value)} placeholder="Client-specific notes..."
                                   style={{ flex: 1, padding: "5px 8px", border: "1px solid #ddd", borderRadius: "5px", fontSize: "12px" }} />
-                                <button onClick={() => handleEomSaveNotes(t, c.clientName)} style={{ padding: "5px 10px", background: "#0066cc", color: "#fff", border: "none", borderRadius: "5px", cursor: "pointer", fontSize: "11px" }}>Save</button>
+                                <button disabled={isReadOnly} onClick={() => !isReadOnly && handleEomSaveNotes(t, c.clientName)} style={{ padding: "5px 10px", background: "#0066cc", color: "#fff", border: "none", borderRadius: "5px", cursor: "pointer", fontSize: "11px" }}>Save</button>
                                 <button onClick={() => setEomEditingNotesFor("")} style={{ padding: "5px 10px", background: "none", border: "1px solid #ddd", borderRadius: "5px", cursor: "pointer", fontSize: "11px" }}>Cancel</button>
                               </div>
                             ) : (
-                              <div onClick={() => { setEomEditingNotesFor(t.taskId); setEomNotesDraft(t.clientNotes || ""); }}
-                                style={{ marginTop: "6px", fontSize: "12px", color: t.clientNotes ? "#666" : "#bbb", cursor: "pointer" }}>
-                                {t.clientNotes || "+ add note"}
+                              <div onClick={() => { if (!isReadOnly) { setEomEditingNotesFor(t.taskId); setEomNotesDraft(t.clientNotes || ""); } }}
+                                style={{ marginTop: "6px", fontSize: "12px", color: t.clientNotes ? "#666" : "#bbb", cursor: isReadOnly ? "default" : "pointer" }}>
+                                {t.clientNotes || (isReadOnly ? "No notes" : "+ add note")}
                               </div>
                             )
                           )}
@@ -1453,13 +1455,14 @@ export default function ToolsViewSurfaceSection({
           return (
             <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
               <button
-                onClick={() => { setEomEditingNotelet({ taskId, clientName: eomDetailClient }); setEomNoteletDraft(noteletText || ""); }}
-                title={hasNotelet ? noteletText : "Add month-specific note"}
+                disabled={isReadOnly}
+                onClick={() => { if (!isReadOnly) { setEomEditingNotelet({ taskId, clientName: eomDetailClient }); setEomNoteletDraft(noteletText || ""); } }}
+                title={hasNotelet ? noteletText : (isReadOnly ? "Read-only session" : "Add month-specific note")}
                 style={{
                   background: hasNotelet ? "#ffeb3b" : "none",
                   border: hasNotelet ? "1px solid #fbc02d" : "1px solid transparent",
-                  borderRadius: "6px", cursor: "pointer", padding: "4px 6px", fontSize: "15px",
-                  opacity: hasNotelet ? 1 : 0.4, color: hasNotelet ? "#f57f17" : "#999",
+                  borderRadius: "6px", cursor: isReadOnly ? "default" : "pointer", padding: "4px 6px", fontSize: "15px",
+                  opacity: hasNotelet ? 1 : (isReadOnly ? 0.25 : 0.4), color: hasNotelet ? "#f57f17" : "#999",
                   boxShadow: hasNotelet ? "0 2px 4px rgba(0,0,0,0.15)" : "none",
                   transition: "all 0.2s"
                 }}>
@@ -1467,9 +1470,10 @@ export default function ToolsViewSurfaceSection({
               </button>
               <div style={{ display: "flex", gap: "4px" }}>
                 {options.map(([val, label, color]) => (
-                  <button key={val} onClick={() => handleEomStatusChange(taskId, val)}
+                  <button key={val} disabled={isReadOnly} onClick={() => !isReadOnly && handleEomStatusChange(taskId, val)}
                     style={{
-                      padding: "3px 9px", fontSize: "11px", borderRadius: "5px", cursor: "pointer",
+                      padding: "3px 9px", fontSize: "11px", borderRadius: "5px", cursor: isReadOnly ? "not-allowed" : "pointer",
+                      opacity: isReadOnly && current !== val ? 0.6 : 1,
                       border: `1px solid ${current === val ? color : "#ddd"}`,
                       background: current === val ? color : "#fff",
                       color: current === val ? "#fff" : "#666", fontWeight: current === val ? "600" : "400"
@@ -1603,11 +1607,11 @@ export default function ToolsViewSurfaceSection({
             <div style={{ background: "#fff", borderRadius: "10px", border: "1px solid #e0e0e0", marginBottom: "16px" }}>
               {activeTasks.map((t, i) => (
                 <div key={t.taskId}
-                  draggable
-                  onDragStart={() => setEomDraggedTaskId(t.taskId)}
-                  onDragOver={e => { e.preventDefault(); if (eomDragOverTaskId !== t.taskId) setEomDragOverTaskId(t.taskId); }}
+                  draggable={!isReadOnly}
+                  onDragStart={() => !isReadOnly && setEomDraggedTaskId(t.taskId)}
+                  onDragOver={e => { if (isReadOnly) return; e.preventDefault(); if (eomDragOverTaskId !== t.taskId) setEomDragOverTaskId(t.taskId); }}
                   onDragLeave={() => setEomDragOverTaskId(prev => prev === t.taskId ? null : prev)}
-                  onDrop={e => { e.preventDefault(); persistEomTaskOrder(eomDraggedTaskId, t.taskId); setEomDraggedTaskId(null); setEomDragOverTaskId(null); }}
+                  onDrop={e => { if (isReadOnly) return; e.preventDefault(); persistEomTaskOrder(eomDraggedTaskId, t.taskId); setEomDraggedTaskId(null); setEomDragOverTaskId(null); }}
                   onDragEnd={() => { setEomDraggedTaskId(null); setEomDragOverTaskId(null); }}
                   style={{
                     padding: "8px 18px", borderTop: i > 0 ? "1px solid #f0f0f0" : "none",
@@ -1615,21 +1619,21 @@ export default function ToolsViewSurfaceSection({
                     opacity: eomDraggedTaskId === t.taskId ? 0.4 : 1
                   }}>
                   <div className="eom-task-row" style={{ display: "flex", alignItems: "flex-start", gap: "14px" }}>
-                    <div title="Drag to reorder" style={{ cursor: "grab", color: "#ccc", fontSize: "14px", lineHeight: "20px", userSelect: "none" }}>⠿</div>
+                    <div title={isReadOnly ? "Read-only session" : "Drag to reorder"} style={{ cursor: isReadOnly ? "default" : "grab", color: "#ccc", fontSize: "14px", lineHeight: "20px", userSelect: "none", opacity: isReadOnly ? 0.4 : 1 }}>⠿</div>
                     <div className="eom-task-main" style={{ flex: 1, fontSize: "13px", fontWeight: "600", color: "#1a1a1a" }}>
-                      {eomEditingNameFor === t.taskId ? (
+                      {eomEditingNameFor === t.taskId && !isReadOnly ? (
                         <div style={{ display: "flex", gap: "6px", alignItems: "center" }}>
                           <input value={eomNameDraft} onChange={e => setEomNameDraft(e.target.value)} autoFocus
                             style={{ flex: 1, padding: "4px 7px", border: "1px solid #ddd", borderRadius: "5px", fontSize: "13px", fontWeight: "600" }} />
-                          <button disabled={eomActionBusy === `name_${t.taskId}`} onClick={() => handleEomSaveName(t)} style={{ padding: "4px 9px", background: "#0066cc", color: "#fff", border: "none", borderRadius: "5px", cursor: eomActionBusy === `name_${t.taskId}` ? "default" : "pointer", opacity: eomActionBusy === `name_${t.taskId}` ? 0.7 : 1, fontSize: "11px", fontWeight: "600", display: "inline-flex", alignItems: "center", gap: "4px" }}>
+                          <button disabled={isReadOnly || eomActionBusy === `name_${t.taskId}`} onClick={() => !isReadOnly && handleEomSaveName(t)} style={{ padding: "4px 9px", background: "#0066cc", color: "#fff", border: "none", borderRadius: "5px", cursor: eomActionBusy === `name_${t.taskId}` ? "default" : "pointer", opacity: eomActionBusy === `name_${t.taskId}` ? 0.7 : 1, fontSize: "11px", fontWeight: "600", display: "inline-flex", alignItems: "center", gap: "4px" }}>
                             {eomActionBusy === `name_${t.taskId}` ? <><Spinner size={10} color="#fff" /> Saving...</> : "Save"}
                           </button>
                           <button disabled={eomActionBusy === `name_${t.taskId}`} onClick={() => setEomEditingNameFor("")} style={{ padding: "4px 9px", background: "none", border: "1px solid #ddd", borderRadius: "5px", cursor: "pointer", fontSize: "11px" }}>Cancel</button>
                         </div>
                       ) : (
-                        <span onClick={t.templateId ? undefined : () => { setEomEditingNameFor(t.taskId); setEomNameDraft(t.name); }}
-                          title={t.templateId ? (isAdmin ? "Shared template - edit via Manage templates" : "Shared task") : "Click to rename"}
-                          style={{ cursor: t.templateId ? "default" : "pointer" }}>
+                        <span onClick={(isReadOnly || t.templateId) ? undefined : () => { setEomEditingNameFor(t.taskId); setEomNameDraft(t.name); }}
+                          title={t.templateId ? (isAdmin ? "Shared template - edit via Manage templates" : "Shared task") : (isReadOnly ? "Read-only session" : "Click to rename")}
+                          style={{ cursor: (isReadOnly || t.templateId) ? "default" : "pointer" }}>
                           {isAdmin ? t.name : sanitizeSpreadsheetTerms(t.name)}
                         </span>
                       )}
@@ -1676,35 +1680,35 @@ export default function ToolsViewSurfaceSection({
                         const [ty, tm] = (targetKey || "").split("-").map(Number);
                         const targetLabel = ty ? new Date(ty, tm - 1, 1).toLocaleDateString("en-GB", { month: "short", year: "numeric" }) : "";
                         return (
-                          <button onClick={() => handleEomMarkActual(t.taskId)} disabled={eomMarkActualRunning === t.taskId}
-                            title={isAdmin ? `Writes "Actual" to the ${targetLabel} column on the Performance tab` : `Marks ${targetLabel} as Actual in Performance`}
+                          <button onClick={() => !isReadOnly && handleEomMarkActual(t.taskId)} disabled={isReadOnly || eomMarkActualRunning === t.taskId}
+                            title={isReadOnly ? "Read-only session" : (isAdmin ? `Writes "Actual" to the ${targetLabel} column on the Performance tab` : `Marks ${targetLabel} as Actual in Performance`)}
                             className="eom-task-action-btn"
                             style={{
                               marginLeft: "8px", padding: "2px 8px", background: "#eef4ff", border: "1px solid #cfe0ff", borderRadius: "10px",
-                              color: "#0066cc", cursor: eomMarkActualRunning === t.taskId ? "default" : "pointer", fontSize: "10px", fontWeight: "600"
+                              color: "#0066cc", cursor: (isReadOnly || eomMarkActualRunning === t.taskId) ? "not-allowed" : "pointer", opacity: isReadOnly ? 0.55 : 1, fontSize: "10px", fontWeight: "600"
                             }}>
                             {eomMarkActualRunning === t.taskId ? "Marking..." : `Mark ${targetLabel} actual`}
                           </button>
                         );
                       })()}
                       {t.linkedFunction === "mark_nb_exclude" && (
-                        <button onClick={() => handleOpenNbExcludeModal(t.taskId, eomDetailClient)}
-                          title={isAdmin ? "Mark month(s) to NOT include new business to find on the NBtoFind tab" : "Mark month(s) to exclude new business to find"}
+                        <button disabled={isReadOnly} onClick={() => !isReadOnly && handleOpenNbExcludeModal(t.taskId, eomDetailClient)}
+                          title={isReadOnly ? "Read-only session" : (isAdmin ? "Mark month(s) to NOT include new business to find on the NBtoFind tab" : "Mark month(s) to exclude new business to find")}
                           className="eom-task-action-btn"
                           style={{
                             marginLeft: "8px", padding: "2px 8px", background: "#eef4ff", border: "1px solid #cfe0ff", borderRadius: "10px",
-                            color: "#0066cc", cursor: "pointer", fontSize: "10px", fontWeight: "600"
+                            color: "#0066cc", cursor: isReadOnly ? "not-allowed" : "pointer", opacity: isReadOnly ? 0.55 : 1, fontSize: "10px", fontWeight: "600"
                           }}>
                           Exclude NB to find
                         </button>
                       )}
                       {t.linkedFunction === "create_backup" && (
-                        <button onClick={() => handleEomCreateBackup(t.taskId)} disabled={eomBackupRunning === t.taskId}
-                          title={isAdmin ? `Makes a full backup of the current snapshot` : "Creates a snapshot backup of the client dashboard"}
+                        <button onClick={() => !isReadOnly && handleEomCreateBackup(t.taskId)} disabled={isReadOnly || eomBackupRunning === t.taskId}
+                          title={isReadOnly ? "Read-only session" : (isAdmin ? `Makes a full backup of the current snapshot` : "Creates a snapshot backup of the client dashboard")}
                           className="eom-task-action-btn"
                           style={{
                             marginLeft: "8px", padding: "2px 8px", background: "#eef4ff", border: "1px solid #cfe0ff", borderRadius: "10px",
-                            color: "#0066cc", cursor: eomBackupRunning === t.taskId ? "default" : "pointer", fontSize: "10px", fontWeight: "600"
+                            color: "#0066cc", cursor: (isReadOnly || eomBackupRunning === t.taskId) ? "not-allowed" : "pointer", opacity: isReadOnly ? 0.55 : 1, fontSize: "10px", fontWeight: "600"
                           }}>
                           {eomBackupRunning === t.taskId ? "Creating..." : "Create backup"}
                         </button>
@@ -1757,24 +1761,26 @@ export default function ToolsViewSurfaceSection({
                         }}>
                         {eomExpandedNotesFor.has(t.taskId) ? "−" : "+"}
                       </button>
-                      <button onClick={() => setEomDeactivateConfirm(t)} title="Stop tracking this task for this client"
-                        style={{ background: "none", border: "none", color: "#bbb", cursor: "pointer", fontSize: "12px", padding: "3px" }}>✕</button>
+                      {!isReadOnly && (
+                        <button onClick={() => setEomDeactivateConfirm(t)} title="Stop tracking this task for this client"
+                          style={{ background: "none", border: "none", color: "#bbb", cursor: "pointer", fontSize: "12px", padding: "3px" }}>✕</button>
+                      )}
                     </div>
                   </div>
                   {(eomExpandedNotesFor.has(t.taskId) || eomEditingNotesFor === t.taskId) && (
-                    eomEditingNotesFor === t.taskId ? (
+                    eomEditingNotesFor === t.taskId && !isReadOnly ? (
                       <div style={{ marginTop: "8px", display: "flex", gap: "8px" }}>
                         <input value={eomNotesDraft} onChange={e => setEomNotesDraft(e.target.value)} placeholder="Client-specific notes..."
                           style={{ flex: 1, padding: "5px 8px", border: "1px solid #ddd", borderRadius: "5px", fontSize: "12px" }} />
-                        <button disabled={eomActionBusy === `notes_${t.taskId}`} onClick={() => handleEomSaveNotes(t)} style={{ padding: "5px 10px", background: "#0066cc", color: "#fff", border: "none", borderRadius: "5px", cursor: eomActionBusy === `notes_${t.taskId}` ? "default" : "pointer", opacity: eomActionBusy === `notes_${t.taskId}` ? 0.7 : 1, fontSize: "11px", display: "inline-flex", alignItems: "center", gap: "4px" }}>
+                        <button disabled={isReadOnly || eomActionBusy === `notes_${t.taskId}`} onClick={() => !isReadOnly && handleEomSaveNotes(t)} style={{ padding: "5px 10px", background: "#0066cc", color: "#fff", border: "none", borderRadius: "5px", cursor: eomActionBusy === `notes_${t.taskId}` ? "default" : "pointer", opacity: eomActionBusy === `notes_${t.taskId}` ? 0.7 : 1, fontSize: "11px", display: "inline-flex", alignItems: "center", gap: "4px" }}>
                           {eomActionBusy === `notes_${t.taskId}` ? <><Spinner size={10} color="#fff" /> Saving...</> : "Save"}
                         </button>
                         <button disabled={eomActionBusy === `notes_${t.taskId}`} onClick={() => setEomEditingNotesFor("")} style={{ padding: "5px 10px", background: "none", border: "1px solid #ddd", borderRadius: "5px", cursor: "pointer", fontSize: "11px" }}>Cancel</button>
                       </div>
                     ) : (
-                      <div onClick={() => { setEomEditingNotesFor(t.taskId); setEomNotesDraft(t.clientNotes || ""); }}
-                        style={{ marginTop: "6px", fontSize: "12px", color: t.clientNotes ? "#666" : "#bbb", cursor: "pointer" }}>
-                        {t.clientNotes || "+ add note"}
+                      <div onClick={() => { if (!isReadOnly) { setEomEditingNotesFor(t.taskId); setEomNotesDraft(t.clientNotes || ""); } }}
+                        style={{ marginTop: "6px", fontSize: "12px", color: t.clientNotes ? "#666" : "#bbb", cursor: isReadOnly ? "default" : "pointer" }}>
+                        {t.clientNotes || (isReadOnly ? "No notes" : "+ add note")}
                       </div>
                     )
                   )}
@@ -1784,8 +1790,9 @@ export default function ToolsViewSurfaceSection({
                 <div style={{ padding: "24px 20px", fontSize: "13px", color: "#666", textAlign: "center" }}>
                   <div style={{ marginBottom: "10px" }}>No tasks assigned yet for {eomDetailClient}.</div>
                   <button
-                    onClick={() => handleApplyDefaultTasksToClient(eomDetailClient)}
-                    style={{ padding: "6px 14px", background: "#f0fdf4", border: "1px solid #bbf7d0", color: "#166534", borderRadius: "6px", cursor: "pointer", fontSize: "12px", fontWeight: "600" }}
+                    disabled={isReadOnly}
+                    onClick={() => !isReadOnly && handleApplyDefaultTasksToClient(eomDetailClient)}
+                    style={{ padding: "6px 14px", background: isReadOnly ? "#f1f5f9" : "#f0fdf4", border: `1px solid ${isReadOnly ? "#cbd5e1" : "#bbf7d0"}`, color: isReadOnly ? "#94a3b8" : "#166534", borderRadius: "6px", cursor: isReadOnly ? "not-allowed" : "pointer", fontSize: "12px", fontWeight: "600" }}
                   >
                     Apply default EoM tasks
                   </button>
@@ -1799,7 +1806,7 @@ export default function ToolsViewSurfaceSection({
                 {inactiveTasks.map(t => (
                   <div key={t.taskId} style={{ display: "flex", justifyContent: "space-between", padding: "6px 0", color: "#aaa" }}>
                     <span>{isAdmin ? t.name : sanitizeSpreadsheetTerms(t.name)}</span>
-                    <button disabled={eomActionBusy === `toggle_${t.taskId}`} onClick={() => handleEomToggleTaskActive(t)} style={{ background: "none", border: "none", color: "#0066cc", cursor: eomActionBusy === `toggle_${t.taskId}` ? "default" : "pointer", fontSize: "11px", display: "inline-flex", alignItems: "center", gap: "4px" }}>
+                    <button disabled={isReadOnly || eomActionBusy === `toggle_${t.taskId}`} onClick={() => !isReadOnly && handleEomToggleTaskActive(t)} style={{ background: "none", border: "none", color: isReadOnly ? "#94a3b8" : "#0066cc", cursor: (isReadOnly || eomActionBusy === `toggle_${t.taskId}`) ? "not-allowed" : "pointer", fontSize: "11px", display: "inline-flex", alignItems: "center", gap: "4px" }}>
                       {eomActionBusy === `toggle_${t.taskId}` ? <><Spinner size={10} /> Reactivating...</> : "Reactivate"}
                     </button>
                   </div>
@@ -1807,14 +1814,15 @@ export default function ToolsViewSurfaceSection({
               </details>
             )}
 
+            {!isReadOnly && (
             <div style={{ background: "#fff", borderRadius: "10px", border: "1px solid #e0e0e0", padding: "14px 18px" }}>
               {!eomAddTaskMode ? (
                 <div style={{ display: "flex", gap: "8px" }}>
-                  <button onClick={() => setEomAddTaskMode("template")} style={{ padding: "6px 12px", background: "#fff", border: "1px solid #ddd", borderRadius: "6px", cursor: "pointer", fontSize: "12px" }}>
+                  <button disabled={isReadOnly} onClick={() => !isReadOnly && setEomAddTaskMode("template")} style={{ padding: "6px 12px", background: "#fff", border: "1px solid #ddd", borderRadius: "6px", cursor: isReadOnly ? "not-allowed" : "pointer", fontSize: "12px" }}>
                     {isAdmin ? "+ Add from template library" : "+ Add from default tasks"}
                   </button>
                   {isAdmin && (
-                    <button onClick={() => setEomAddTaskMode("custom")} style={{ padding: "6px 12px", background: "#fff", border: "1px solid #ddd", borderRadius: "6px", cursor: "pointer", fontSize: "12px" }}>
+                    <button disabled={isReadOnly} onClick={() => !isReadOnly && setEomAddTaskMode("custom")} style={{ padding: "6px 12px", background: "#fff", border: "1px solid #ddd", borderRadius: "6px", cursor: isReadOnly ? "not-allowed" : "pointer", fontSize: "12px" }}>
                       + Add custom task
                     </button>
                   )}
@@ -1882,8 +1890,8 @@ export default function ToolsViewSurfaceSection({
                   <input value={eomNewTaskNotes} onChange={e => setEomNewTaskNotes(e.target.value)} placeholder="Notes (optional)"
                     style={{ width: "100%", padding: "7px 10px", border: "1px solid #ddd", borderRadius: "6px", fontSize: "13px", marginBottom: "10px", boxSizing: "border-box" }} />
                   <div style={{ display: "flex", gap: "8px" }}>
-                    <button disabled={eomAddTaskSaving} onClick={handleEomAddTask}
-                      style={{ padding: "6px 14px", background: "#0066cc", color: "#fff", border: "none", borderRadius: "6px", cursor: eomAddTaskSaving ? "default" : "pointer", opacity: eomAddTaskSaving ? 0.7 : 1, fontSize: "12px", fontWeight: "600", display: "inline-flex", alignItems: "center", gap: "5px" }}>
+                    <button disabled={isReadOnly || eomAddTaskSaving} onClick={() => !isReadOnly && handleEomAddTask()}
+                      style={{ padding: "6px 14px", background: isReadOnly ? "#94a3b8" : "#0066cc", color: "#fff", border: "none", borderRadius: "6px", cursor: (isReadOnly || eomAddTaskSaving) ? "not-allowed" : "pointer", opacity: (isReadOnly || eomAddTaskSaving) ? 0.7 : 1, fontSize: "12px", fontWeight: "600", display: "inline-flex", alignItems: "center", gap: "5px" }}>
                       {eomAddTaskSaving ? <><Spinner size={11} color="#fff" /> Saving...</> : "Add"}
                     </button>
                     <button disabled={eomAddTaskSaving} onClick={() => { setEomAddTaskMode(""); setEomNewTaskTemplateId(""); setEomNewTaskName(""); setEomNewTaskNotes(""); setEomCreatingNewTemplate(false); setEomNewTemplateName(""); }}
@@ -1894,6 +1902,7 @@ export default function ToolsViewSurfaceSection({
                 </div>
               )}
             </div>
+            )}
           </div>
         );
       })()}
@@ -1911,19 +1920,20 @@ export default function ToolsViewSurfaceSection({
             <div style={{ marginBottom: "14px" }}>
               <label style={{ fontSize: "12px", color: "#666", display: "block", marginBottom: "4px", fontWeight: "600" }}>Payroll documents</label>
               <input type="file" multiple accept=".pdf,image/*,.xlsx,.xls,.csv"
-                onChange={e => { handleToolsFilesSelect(e.target.files, "payroll"); e.target.value = ""; }}
+                disabled={isReadOnly}
+                onChange={e => { if (!isReadOnly) { handleToolsFilesSelect(e.target.files, "payroll"); } e.target.value = ""; }}
                 style={{ width: "100%", fontSize: "13px" }} />
             </div>
 
             {payrollFiles.length > 0 && (
               <div style={{ display: "flex", gap: "10px", alignItems: "center", marginBottom: "6px", flexWrap: "wrap" }}>
                 <button
-                  disabled={!readyToStart || toolsBatchRunning}
-                  onClick={startToolsBatch}
+                  disabled={isReadOnly || !readyToStart || toolsBatchRunning}
+                  onClick={() => !isReadOnly && startToolsBatch()}
                   style={{
-                    padding: "8px 20px", background: (!readyToStart || toolsBatchRunning) ? "#ccc" : "#0066cc",
+                    padding: "8px 20px", background: (isReadOnly || !readyToStart || toolsBatchRunning) ? "#ccc" : "#0066cc",
                     color: "#fff", border: "none", borderRadius: "6px",
-                    cursor: (!readyToStart || toolsBatchRunning) ? "default" : "pointer", fontSize: "13px", fontWeight: "600"
+                    cursor: (isReadOnly || !readyToStart || toolsBatchRunning) ? "not-allowed" : "pointer", fontSize: "13px", fontWeight: "600"
                   }}>
                   {toolsBatchRunning ? <><Spinner color="#fff" /> Processing...</> : "Process all"}
                 </button>
@@ -1946,10 +1956,10 @@ export default function ToolsViewSurfaceSection({
               <div style={{ fontSize: "14px", fontWeight: "700", color: "#1a1a1a", marginBottom: "8px" }}>{f.fileName}</div>
 
               {(f.convertStatus === "converting" || f.convertStatus === "pending") && (
-                <div style={{ fontSize: "13px", color: "#666" }}><Spinner /> {f.convertMsg || "Preparing..."}</div>
+                <div style={{ fontSize: "13px", color: "#666" }}><Spinner /> {cleanErr(f.convertMsg || "Preparing...")}</div>
               )}
               {f.convertStatus === "error" && (
-                <div style={{ fontSize: "13px", color: "#dc2626" }}>{f.convertMsg}</div>
+                <div style={{ fontSize: "13px", color: "#dc2626" }}>{cleanErr(f.convertMsg)}</div>
               )}
 
               {f.convertStatus === "ready" && (
@@ -1967,7 +1977,7 @@ export default function ToolsViewSurfaceSection({
                   )}
                   {f.detectStatus === "ambiguous" && f.processStatus === "pending" && (
                     <div style={{ fontSize: "13px", color: "#b45309", background: "#fffbeb", border: "1px solid #fde68a", borderRadius: "6px", padding: "6px 10px", marginBottom: "8px" }}>
-                      Couldn&apos;t work out the client automatically{f.ambiguousInfo?.error ? ` (${f.ambiguousInfo.error})` : ""} - please select it below.
+                      Couldn&apos;t work out the client automatically{f.ambiguousInfo?.error ? ` (${cleanErr(f.ambiguousInfo.error)})` : ""} - please select it below.
                       {f.ambiguousInfo?.candidateScores?.length > 0 && (
                         <div style={{ marginTop: "4px", fontSize: "12px", color: "#92400e" }}>
                           Closest guesses: {f.ambiguousInfo.candidateScores.map(s => `${s.clientName} (${s.overlap} matching name${s.overlap !== 1 ? "s" : ""})`).join(", ")}
@@ -1978,7 +1988,7 @@ export default function ToolsViewSurfaceSection({
 
                   {f.processStatus === "pending" && (
                     <div style={{ marginBottom: "6px" }}>
-                      <select value={f.client} onChange={e => updateToolsFile(f.id, { client: e.target.value })}
+                      <select value={f.client} disabled={isReadOnly} onChange={e => !isReadOnly && updateToolsFile(f.id, { client: e.target.value })}
                         style={{ width: "100%", padding: "7px 10px", border: `1px solid ${f.detectStatus === "ambiguous" && !f.client ? "#fbbf24" : "#ddd"}`, borderRadius: "6px", fontSize: "13px", boxSizing: "border-box" }}>
                         <option value="">Select a client...</option>
                         {(allOutgoingsClients || []).map(c => (
@@ -1989,7 +1999,7 @@ export default function ToolsViewSurfaceSection({
                   )}
 
                   {f.processStatus === "processing" && (
-                    <div style={{ fontSize: "13px", color: "#666" }}><Spinner /> {f.processMsg}</div>
+                    <div style={{ fontSize: "13px", color: "#666" }}><Spinner /> {cleanErr(f.processMsg)}</div>
                   )}
 
                   {f.processStatus === "confirm_period" && f.pendingConfirm && (
@@ -1999,12 +2009,12 @@ export default function ToolsViewSurfaceSection({
                         Would you like to apply this data to the most recent period: <strong>{f.pendingConfirm.fallback}</strong>?
                       </div>
                       <div style={{ display: "flex", gap: "10px" }}>
-                        <button onClick={() => processOneToolsFile(f.id, f.pendingConfirm.fallback)}
-                          style={{ padding: "6px 14px", background: "#198754", color: "#fff", border: "none", borderRadius: "6px", cursor: "pointer", fontSize: "12px", fontWeight: "600" }}>
+                        <button disabled={isReadOnly} onClick={() => !isReadOnly && processOneToolsFile(f.id, f.pendingConfirm.fallback)}
+                          style={{ padding: "6px 14px", background: isReadOnly ? "#94a3b8" : "#198754", color: "#fff", border: "none", borderRadius: "6px", cursor: isReadOnly ? "not-allowed" : "pointer", fontSize: "12px", fontWeight: "600" }}>
                           Yes, apply
                         </button>
-                        <button onClick={() => updateToolsFile(f.id, { processStatus: "error", pendingConfirm: null, processMsg: "Cancelled - please check the document and try again." })}
-                          style={{ padding: "6px 14px", background: "#dc3545", color: "#fff", border: "none", borderRadius: "6px", cursor: "pointer", fontSize: "12px", fontWeight: "600" }}>
+                        <button disabled={isReadOnly} onClick={() => !isReadOnly && updateToolsFile(f.id, { processStatus: "error", pendingConfirm: null, processMsg: "Cancelled - please check the document and try again." })}
+                          style={{ padding: "6px 14px", background: isReadOnly ? "#94a3b8" : "#dc3545", color: "#fff", border: "none", borderRadius: "6px", cursor: isReadOnly ? "not-allowed" : "pointer", fontSize: "12px", fontWeight: "600" }}>
                           Cancel
                         </button>
                       </div>
@@ -2012,7 +2022,7 @@ export default function ToolsViewSurfaceSection({
                   )}
 
                   {f.processStatus === "error" && (
-                    <div style={{ fontSize: "13px", color: "#dc2626" }}>{f.processMsg}</div>
+                    <div style={{ fontSize: "13px", color: "#dc2626" }}>{cleanErr(f.processMsg)}</div>
                   )}
 
                   {(f.processStatus === "complete" || f.processStatus === "action_required") && f.result && (() => {
@@ -2089,38 +2099,38 @@ export default function ToolsViewSurfaceSection({
                                     step="0.01"
                                     min="0"
                                     value={rawInput}
-                                    disabled={isBusy}
+                                    disabled={isReadOnly || isBusy}
                                     onChange={(e) => setPsReleaseInputs(prev => ({ ...prev, [f.id]: e.target.value }))}
                                     style={{ width: "120px", padding: "4px 8px", border: "none", fontSize: "12px", fontWeight: "600", color: "#0f172a", outline: "none" }}
                                   />
                                 </div>
                                 <button
                                   type="button"
-                                  disabled={isBusy}
-                                  onClick={() => runPsRelease({ clear: false })}
-                                  style={{ padding: "5px 12px", background: "#2563eb", color: "#fff", border: "none", borderRadius: "5px", cursor: isBusy ? "default" : "pointer", fontSize: "12px", fontWeight: "600", opacity: isBusy ? 0.65 : 1 }}
+                                  disabled={isReadOnly || isBusy}
+                                  onClick={() => !isReadOnly && runPsRelease({ clear: false })}
+                                  style={{ padding: "5px 12px", background: isReadOnly ? "#94a3b8" : "#2563eb", color: "#fff", border: "none", borderRadius: "5px", cursor: (isReadOnly || isBusy) ? "not-allowed" : "pointer", fontSize: "12px", fontWeight: "600", opacity: isBusy ? 0.65 : 1 }}
                                 >
                                   {isBusy ? "Saving..." : (isApplied ? "Update release" : "Apply accrual release")}
                                 </button>
                                 {isApplied && (
                                   <button
                                     type="button"
-                                    disabled={isBusy}
-                                    onClick={() => runPsRelease({ clear: true })}
-                                    style={{ padding: "5px 10px", background: "#fff", color: "#b91c1c", border: "1px solid #fca5a5", borderRadius: "5px", cursor: isBusy ? "default" : "pointer", fontSize: "12px", fontWeight: "600" }}
+                                    disabled={isReadOnly || isBusy}
+                                    onClick={() => !isReadOnly && runPsRelease({ clear: true })}
+                                    style={{ padding: "5px 10px", background: "#fff", color: isReadOnly ? "#94a3b8" : "#b91c1c", border: "1px solid #fca5a5", borderRadius: "5px", cursor: (isReadOnly || isBusy) ? "not-allowed" : "pointer", fontSize: "12px", fontWeight: "600" }}
                                   >
                                     Remove
                                   </button>
                                 )}
                                 <button
                                   type="button"
-                                  disabled={isBusy}
-                                  onClick={() => dismissPayrollProfitSharePrompt(f.id)}
-                                  style={{ padding: "5px 10px", background: "#fff", color: "#475569", border: "1px solid #cbd5e1", borderRadius: "5px", cursor: isBusy ? "default" : "pointer", fontSize: "12px", fontWeight: "600" }}
+                                  disabled={isReadOnly || isBusy}
+                                  onClick={() => !isReadOnly && dismissPayrollProfitSharePrompt(f.id)}
+                                  style={{ padding: "5px 10px", background: "#fff", color: "#475569", border: "1px solid #cbd5e1", borderRadius: "5px", cursor: (isReadOnly || isBusy) ? "not-allowed" : "pointer", fontSize: "12px", fontWeight: "600" }}
                                 >
                                   Skip
                                 </button>
-                                {errText && <span style={{ fontSize: "12px", color: "#dc2626", fontWeight: "600" }}>{errText}</span>}
+                                {errText && <span style={{ fontSize: "12px", color: "#dc2626", fontWeight: "600" }}>{cleanErr(errText)}</span>}
                               </div>
                             </div>
                           );
@@ -2179,28 +2189,29 @@ export default function ToolsViewSurfaceSection({
                                     step="0.01"
                                     min="0"
                                     value={rawInput}
-                                    disabled={isBusy}
+                                    disabled={isReadOnly || isBusy}
                                     onChange={(e) => setEaInputs(prev => ({ ...prev, [f.id]: e.target.value }))}
                                     style={{ width: "120px", padding: "4px 8px", border: "none", fontSize: "12px", fontWeight: "600", color: "#0f172a", outline: "none" }}
                                   />
                                 </div>
                                 <button
                                   type="button"
-                                  disabled={isBusy}
-                                  onClick={() => runEaSave(rawInput, { clear: false })}
-                                  style={{ padding: "5px 12px", background: "#2563eb", color: "#fff", border: "none", borderRadius: "5px", cursor: isBusy ? "default" : "pointer", fontSize: "12px", fontWeight: "600", opacity: isBusy ? 0.65 : 1 }}
+                                  disabled={isReadOnly || isBusy}
+                                  onClick={() => !isReadOnly && runEaSave(rawInput, { clear: false })}
+                                  style={{ padding: "5px 12px", background: isReadOnly ? "#94a3b8" : "#2563eb", color: "#fff", border: "none", borderRadius: "5px", cursor: (isReadOnly || isBusy) ? "not-allowed" : "pointer", fontSize: "12px", fontWeight: "600", opacity: isBusy ? 0.65 : 1 }}
                                 >
                                   {isBusy ? "Saving..." : (isApplied ? "Update" : "Save actual EA")}
                                 </button>
                                 {!isApplied && (
                                   <button
                                     type="button"
-                                    disabled={isBusy}
+                                    disabled={isReadOnly || isBusy}
                                     onClick={() => {
+                                      if (isReadOnly) return;
                                       setEaInputs(prev => ({ ...prev, [f.id]: "0.00" }));
                                       runEaSave(0, { clear: false });
                                     }}
-                                    style={{ padding: "5px 10px", background: "#fff", color: "#0f172a", border: "1px solid #cbd5e1", borderRadius: "5px", cursor: isBusy ? "default" : "pointer", fontSize: "12px", fontWeight: "600" }}
+                                    style={{ padding: "5px 10px", background: "#fff", color: isReadOnly ? "#94a3b8" : "#0f172a", border: "1px solid #cbd5e1", borderRadius: "5px", cursor: (isReadOnly || isBusy) ? "not-allowed" : "pointer", fontSize: "12px", fontWeight: "600" }}
                                   >
                                     Set to £0 (not claimed)
                                   </button>
@@ -2208,22 +2219,22 @@ export default function ToolsViewSurfaceSection({
                                 {isApplied && (
                                   <button
                                     type="button"
-                                    disabled={isBusy}
-                                    onClick={() => runEaSave(0, { clear: true })}
-                                    style={{ padding: "5px 10px", background: "#fff", color: "#b91c1c", border: "1px solid #fca5a5", borderRadius: "5px", cursor: isBusy ? "default" : "pointer", fontSize: "12px", fontWeight: "600" }}
+                                    disabled={isReadOnly || isBusy}
+                                    onClick={() => !isReadOnly && runEaSave(0, { clear: true })}
+                                    style={{ padding: "5px 10px", background: "#fff", color: isReadOnly ? "#94a3b8" : "#b91c1c", border: "1px solid #fca5a5", borderRadius: "5px", cursor: (isReadOnly || isBusy) ? "not-allowed" : "pointer", fontSize: "12px", fontWeight: "600" }}
                                   >
                                     Revert to modelled
                                   </button>
                                 )}
                                 <button
                                   type="button"
-                                  disabled={isBusy}
-                                  onClick={() => dismissPayrollEaPrompt(f.id)}
-                                  style={{ padding: "5px 10px", background: "#fff", color: "#475569", border: "1px solid #cbd5e1", borderRadius: "5px", cursor: isBusy ? "default" : "pointer", fontSize: "12px", fontWeight: "600" }}
+                                  disabled={isReadOnly || isBusy}
+                                  onClick={() => !isReadOnly && dismissPayrollEaPrompt(f.id)}
+                                  style={{ padding: "5px 10px", background: "#fff", color: "#475569", border: "1px solid #cbd5e1", borderRadius: "5px", cursor: (isReadOnly || isBusy) ? "not-allowed" : "pointer", fontSize: "12px", fontWeight: "600" }}
                                 >
                                   {isApplied ? "Dismiss" : "Keep modelled"}
                                 </button>
-                                {errText && <span style={{ fontSize: "12px", color: "#dc2626", fontWeight: "600" }}>{errText}</span>}
+                                {errText && <span style={{ fontSize: "12px", color: "#dc2626", fontWeight: "600" }}>{cleanErr(errText)}</span>}
                               </div>
                             </div>
                           );
@@ -2311,17 +2322,17 @@ export default function ToolsViewSurfaceSection({
                                               <div style={{ display: "flex", gap: "6px", alignItems: "center" }}>
                                                 <button
                                                   type="button"
-                                                  disabled={Boolean(reconcilingCommKey)}
-                                                  onClick={() => runCommAction(inst.id, { markPaidIds: [inst.id] })}
-                                                  style={{ padding: "3px 9px", background: "#16a34a", color: "#fff", border: "none", borderRadius: "5px", cursor: reconcilingCommKey ? "default" : "pointer", fontSize: "11px", fontWeight: "600", opacity: isInstBusy ? 0.65 : 1 }}
+                                                  disabled={isReadOnly || Boolean(reconcilingCommKey)}
+                                                  onClick={() => !isReadOnly && runCommAction(inst.id, { markPaidIds: [inst.id] })}
+                                                  style={{ padding: "3px 9px", background: isReadOnly ? "#94a3b8" : "#16a34a", color: "#fff", border: "none", borderRadius: "5px", cursor: (isReadOnly || reconcilingCommKey) ? "not-allowed" : "pointer", fontSize: "11px", fontWeight: "600", opacity: isInstBusy ? 0.65 : 1 }}
                                                 >
                                                   Mark paid
                                                 </button>
                                                 <button
                                                   type="button"
-                                                  disabled={Boolean(reconcilingCommKey)}
-                                                  onClick={() => runCommAction(inst.id, { deferIds: [inst.id], deferToYm: cp.nextMonthYm })}
-                                                  style={{ padding: "3px 9px", background: "#ffffff", color: "#334155", border: "1px solid #cbd5e1", borderRadius: "5px", cursor: reconcilingCommKey ? "default" : "pointer", fontSize: "11px", fontWeight: "600", opacity: isInstBusy ? 0.65 : 1 }}
+                                                  disabled={isReadOnly || Boolean(reconcilingCommKey)}
+                                                  onClick={() => !isReadOnly && runCommAction(inst.id, { deferIds: [inst.id], deferToYm: cp.nextMonthYm })}
+                                                  style={{ padding: "3px 9px", background: "#ffffff", color: isReadOnly ? "#94a3b8" : "#334155", border: "1px solid #cbd5e1", borderRadius: "5px", cursor: (isReadOnly || reconcilingCommKey) ? "not-allowed" : "pointer", fontSize: "11px", fontWeight: "600", opacity: isInstBusy ? 0.65 : 1 }}
                                                 >
                                                   Defer to {cp.nextMonthLabel}
                                                 </button>
@@ -2338,9 +2349,9 @@ export default function ToolsViewSurfaceSection({
                                 {allUnsettledIds.length > 0 && (
                                   <button
                                     type="button"
-                                    disabled={Boolean(reconcilingCommKey)}
-                                    onClick={() => runCommAction("bulk", { markPaidIds: allUnsettledIds })}
-                                    style={{ padding: "5px 12px", background: "#2563eb", color: "#fff", border: "none", borderRadius: "5px", cursor: reconcilingCommKey ? "default" : "pointer", fontSize: "12px", fontWeight: "600", opacity: reconcilingCommKey === `${f.id}:bulk` ? 0.65 : 1 }}
+                                    disabled={isReadOnly || Boolean(reconcilingCommKey)}
+                                    onClick={() => !isReadOnly && runCommAction("bulk", { markPaidIds: allUnsettledIds })}
+                                    style={{ padding: "5px 12px", background: isReadOnly ? "#94a3b8" : "#2563eb", color: "#fff", border: "none", borderRadius: "5px", cursor: (isReadOnly || reconcilingCommKey) ? "not-allowed" : "pointer", fontSize: "12px", fontWeight: "600", opacity: reconcilingCommKey === `${f.id}:bulk` ? 0.65 : 1 }}
                                   >
                                     {reconcilingCommKey === `${f.id}:bulk` ? "Updating..." : "Mark all paid"}
                                   </button>
@@ -2348,22 +2359,22 @@ export default function ToolsViewSurfaceSection({
                                 {allUnsettledIds.length > 1 && (
                                   <button
                                     type="button"
-                                    disabled={Boolean(reconcilingCommKey)}
-                                    onClick={() => runCommAction("bulk", { deferIds: allUnsettledIds, deferToYm: cp.nextMonthYm })}
-                                    style={{ padding: "5px 10px", background: "#fff", color: "#334155", border: "1px solid #cbd5e1", borderRadius: "5px", cursor: reconcilingCommKey ? "default" : "pointer", fontSize: "12px", fontWeight: "600" }}
+                                    disabled={isReadOnly || Boolean(reconcilingCommKey)}
+                                    onClick={() => !isReadOnly && runCommAction("bulk", { deferIds: allUnsettledIds, deferToYm: cp.nextMonthYm })}
+                                    style={{ padding: "5px 10px", background: "#fff", color: isReadOnly ? "#94a3b8" : "#334155", border: "1px solid #cbd5e1", borderRadius: "5px", cursor: (isReadOnly || reconcilingCommKey) ? "not-allowed" : "pointer", fontSize: "12px", fontWeight: "600" }}
                                   >
                                     Defer all unpaid to {cp.nextMonthLabel}
                                   </button>
                                 )}
                                 <button
                                   type="button"
-                                  disabled={Boolean(reconcilingCommKey)}
-                                  onClick={() => dismissPayrollCommissionsPrompt(f.id)}
-                                  style={{ padding: "5px 10px", background: "#fff", color: "#475569", border: "1px solid #cbd5e1", borderRadius: "5px", cursor: reconcilingCommKey ? "default" : "pointer", fontSize: "12px", fontWeight: "600" }}
+                                  disabled={isReadOnly || Boolean(reconcilingCommKey)}
+                                  onClick={() => !isReadOnly && dismissPayrollCommissionsPrompt(f.id)}
+                                  style={{ padding: "5px 10px", background: "#fff", color: "#475569", border: "1px solid #cbd5e1", borderRadius: "5px", cursor: (isReadOnly || reconcilingCommKey) ? "not-allowed" : "pointer", fontSize: "12px", fontWeight: "600" }}
                                 >
                                   Skip
                                 </button>
-                                {errText && <span style={{ fontSize: "12px", color: "#dc2626", fontWeight: "600" }}>{errText}</span>}
+                                {errText && <span style={{ fontSize: "12px", color: "#dc2626", fontWeight: "600" }}>{cleanErr(errText)}</span>}
                               </div>
                             </div>
                           );
@@ -2441,9 +2452,9 @@ export default function ToolsViewSurfaceSection({
                                     <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap", marginTop: "8px" }}>
                                       <button
                                         type="button"
-                                        disabled={isBusy}
-                                        onClick={() => runResolve("zero_out")}
-                                        style={{ padding: "5px 11px", background: "#dc2626", color: "#fff", border: "none", borderRadius: "5px", cursor: isBusy ? "default" : "pointer", fontSize: "12px", fontWeight: "600", opacity: isBusy ? 0.65 : 1 }}
+                                        disabled={isReadOnly || isBusy}
+                                        onClick={() => !isReadOnly && runResolve("zero_out")}
+                                        style={{ padding: "5px 11px", background: isReadOnly ? "#94a3b8" : "#dc2626", color: "#fff", border: "none", borderRadius: "5px", cursor: (isReadOnly || isBusy) ? "not-allowed" : "pointer", fontSize: "12px", fontWeight: "600", opacity: isBusy ? 0.65 : 1 }}
                                       >
                                         {isBusy ? "Saving..." : `Zero out for ${f.result.targetMonthStr}`}
                                       </button>
@@ -2451,28 +2462,28 @@ export default function ToolsViewSurfaceSection({
                                         <DateInput
                                           outputFormat="iso"
                                           value={chosenStart}
-                                          disabled={isBusy}
+                                          disabled={isReadOnly || isBusy}
                                           onChange={e => setForecastStartDates(prev => ({ ...prev, [empKey]: e.target.value }))}
                                           style={{ width: "auto", padding: "4px 6px", border: "1px solid #cbd5e1", borderRadius: "5px", fontSize: "12px", color: "#1e293b" }}
                                         />
                                         <button
                                           type="button"
-                                          disabled={isBusy || !chosenStart}
-                                          onClick={() => runResolve("update_start_date")}
-                                          style={{ padding: "5px 11px", background: "#0369a1", color: "#fff", border: "none", borderRadius: "5px", cursor: (isBusy || !chosenStart) ? "default" : "pointer", fontSize: "12px", fontWeight: "600", opacity: (isBusy || !chosenStart) ? 0.65 : 1 }}
+                                          disabled={isReadOnly || isBusy || !chosenStart}
+                                          onClick={() => !isReadOnly && runResolve("update_start_date")}
+                                          style={{ padding: "5px 11px", background: isReadOnly ? "#94a3b8" : "#0369a1", color: "#fff", border: "none", borderRadius: "5px", cursor: (isReadOnly || isBusy || !chosenStart) ? "not-allowed" : "pointer", fontSize: "12px", fontWeight: "600", opacity: (isBusy || !chosenStart) ? 0.65 : 1 }}
                                         >
                                           Move start date
                                         </button>
                                       </div>
                                       <button
                                         type="button"
-                                        disabled={isBusy}
-                                        onClick={() => runResolve("keep_forecast")}
-                                        style={{ padding: "5px 11px", background: "#fff", color: "#475569", border: "1px solid #cbd5e1", borderRadius: "5px", cursor: isBusy ? "default" : "pointer", fontSize: "12px", fontWeight: "600", opacity: isBusy ? 0.65 : 1 }}
+                                        disabled={isReadOnly || isBusy}
+                                        onClick={() => !isReadOnly && runResolve("keep_forecast")}
+                                        style={{ padding: "5px 11px", background: "#fff", color: isReadOnly ? "#94a3b8" : "#475569", border: "1px solid #cbd5e1", borderRadius: "5px", cursor: (isReadOnly || isBusy) ? "not-allowed" : "pointer", fontSize: "12px", fontWeight: "600", opacity: isBusy ? 0.65 : 1 }}
                                       >
                                         Keep on forecast
                                       </button>
-                                      {errText && <span style={{ fontSize: "12px", color: "#dc2626", fontWeight: "600" }}>{errText}</span>}
+                                      {errText && <span style={{ fontSize: "12px", color: "#dc2626", fontWeight: "600" }}>{cleanErr(errText)}</span>}
                                     </div>
                                   </div>
                                 );
@@ -2717,19 +2728,19 @@ export default function ToolsViewSurfaceSection({
             <div style={{ marginBottom: "14px" }}>
               <label style={{ fontSize: "12px", color: "#666", display: "block", marginBottom: "4px", fontWeight: "600" }}>Time report documents</label>
               <input type="file" multiple accept=".pdf,image/*,.xlsx,.xls,.csv"
-                onChange={e => { handleToolsFilesSelect(e.target.files, "time"); e.target.value = ""; }}
+                onChange={e => { if (!isReadOnly) { handleToolsFilesSelect(e.target.files, "time"); } e.target.value = ""; }}
                 style={{ width: "100%", fontSize: "13px" }} />
             </div>
 
             {timeFiles.length > 0 && (
               <div style={{ display: "flex", gap: "10px", alignItems: "center", marginBottom: "6px", flexWrap: "wrap" }}>
                 <button
-                  disabled={!readyToStart || toolsBatchRunning}
-                  onClick={startToolsBatch}
+                  disabled={isReadOnly || !readyToStart || toolsBatchRunning}
+                  onClick={() => !isReadOnly && startToolsBatch()}
                   style={{
-                    padding: "8px 20px", background: (!readyToStart || toolsBatchRunning) ? "#ccc" : "#0066cc",
+                    padding: "8px 20px", background: (isReadOnly || !readyToStart || toolsBatchRunning) ? "#ccc" : "#0066cc",
                     color: "#fff", border: "none", borderRadius: "6px",
-                    cursor: (!readyToStart || toolsBatchRunning) ? "default" : "pointer", fontSize: "13px", fontWeight: "600"
+                    cursor: (isReadOnly || !readyToStart || toolsBatchRunning) ? "not-allowed" : "pointer", fontSize: "13px", fontWeight: "600"
                   }}>
                   {toolsBatchRunning ? <><Spinner color="#fff" /> Processing...</> : "Process all"}
                 </button>
@@ -2750,10 +2761,10 @@ export default function ToolsViewSurfaceSection({
               <div style={{ fontSize: "14px", fontWeight: "700", color: "#1a1a1a", marginBottom: "8px" }}>{f.fileName}</div>
 
               {(f.convertStatus === "converting" || f.convertStatus === "pending") && (
-                <div style={{ fontSize: "13px", color: "#666" }}><Spinner /> {f.convertMsg || "Preparing..."}</div>
+                <div style={{ fontSize: "13px", color: "#666" }}><Spinner /> {cleanErr(f.convertMsg || "Preparing...")}</div>
               )}
               {f.convertStatus === "error" && (
-                <div style={{ fontSize: "13px", color: "#dc2626" }}>{f.convertMsg}</div>
+                <div style={{ fontSize: "13px", color: "#dc2626" }}>{cleanErr(f.convertMsg)}</div>
               )}
 
               {f.convertStatus === "ready" && (
@@ -2771,7 +2782,7 @@ export default function ToolsViewSurfaceSection({
                   )}
                   {f.detectStatus === "ambiguous" && f.processStatus === "pending" && (
                     <div style={{ fontSize: "13px", color: "#b45309", background: "#fffbeb", border: "1px solid #fde68a", borderRadius: "6px", padding: "6px 10px", marginBottom: "8px" }}>
-                      Couldn&apos;t work out the client automatically{f.ambiguousInfo?.error ? ` (${f.ambiguousInfo.error})` : ""} - please select it below.
+                      Couldn&apos;t work out the client automatically{f.ambiguousInfo?.error ? ` (${cleanErr(f.ambiguousInfo.error)})` : ""} - please select it below.
                       {f.ambiguousInfo?.candidateScores?.length > 0 && (
                         <div style={{ marginTop: "4px", fontSize: "12px", color: "#92400e" }}>
                           Closest guesses: {f.ambiguousInfo.candidateScores.map(s => `${s.clientName} (${s.overlap} matching name${s.overlap !== 1 ? "s" : ""})`).join(", ")}
@@ -2782,7 +2793,7 @@ export default function ToolsViewSurfaceSection({
 
                   {f.processStatus === "pending" && (
                     <div style={{ marginBottom: "6px" }}>
-                      <select value={f.client} onChange={e => updateToolsFile(f.id, { client: e.target.value })}
+                      <select value={f.client} disabled={isReadOnly} onChange={e => !isReadOnly && updateToolsFile(f.id, { client: e.target.value })}
                         style={{ width: "100%", padding: "7px 10px", border: `1px solid ${f.detectStatus === "ambiguous" && !f.client ? "#fbbf24" : "#ddd"}`, borderRadius: "6px", fontSize: "13px", boxSizing: "border-box" }}>
                         <option value="">Select a client...</option>
                         {(allOutgoingsClients || []).map(c => (
@@ -2793,7 +2804,7 @@ export default function ToolsViewSurfaceSection({
                   )}
 
                   {f.processStatus === "processing" && (
-                    <div style={{ fontSize: "13px", color: "#666" }}><Spinner /> {f.processMsg}</div>
+                    <div style={{ fontSize: "13px", color: "#666" }}><Spinner /> {cleanErr(f.processMsg)}</div>
                   )}
 
                   {f.processStatus === "confirm_period" && f.pendingConfirm && (
@@ -2803,12 +2814,12 @@ export default function ToolsViewSurfaceSection({
                         Would you like to apply this data to the most recent period: <strong>{f.pendingConfirm.fallback}</strong>?
                       </div>
                       <div style={{ display: "flex", gap: "10px" }}>
-                        <button onClick={() => processOneToolsFile(f.id, f.pendingConfirm.fallback)}
-                          style={{ padding: "6px 14px", background: "#198754", color: "#fff", border: "none", borderRadius: "6px", cursor: "pointer", fontSize: "12px", fontWeight: "600" }}>
+                        <button disabled={isReadOnly} onClick={() => !isReadOnly && processOneToolsFile(f.id, f.pendingConfirm.fallback)}
+                          style={{ padding: "6px 14px", background: isReadOnly ? "#94a3b8" : "#198754", color: "#fff", border: "none", borderRadius: "6px", cursor: isReadOnly ? "not-allowed" : "pointer", fontSize: "12px", fontWeight: "600" }}>
                           Yes, apply
                         </button>
-                        <button onClick={() => updateToolsFile(f.id, { processStatus: "error", pendingConfirm: null, processMsg: "Cancelled - please check the document and try again." })}
-                          style={{ padding: "6px 14px", background: "#dc3545", color: "#fff", border: "none", borderRadius: "6px", cursor: "pointer", fontSize: "12px", fontWeight: "600" }}>
+                        <button disabled={isReadOnly} onClick={() => !isReadOnly && updateToolsFile(f.id, { processStatus: "error", pendingConfirm: null, processMsg: "Cancelled - please check the document and try again." })}
+                          style={{ padding: "6px 14px", background: isReadOnly ? "#94a3b8" : "#dc3545", color: "#fff", border: "none", borderRadius: "6px", cursor: isReadOnly ? "not-allowed" : "pointer", fontSize: "12px", fontWeight: "600" }}>
                           Cancel
                         </button>
                       </div>
@@ -2816,7 +2827,7 @@ export default function ToolsViewSurfaceSection({
                   )}
 
                   {f.processStatus === "error" && (
-                    <div style={{ fontSize: "13px", color: "#dc2626" }}>{f.processMsg}</div>
+                    <div style={{ fontSize: "13px", color: "#dc2626" }}>{cleanErr(f.processMsg)}</div>
                   )}
 
                   {f.processStatus === "complete" && f.result && (
@@ -2877,15 +2888,15 @@ export default function ToolsViewSurfaceSection({
               </p>
 
               <div style={{ marginBottom: "16px", display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-                <button onClick={handleLoadBankAccounts} disabled={eomBankAccountsLoading || eomCashAutofetching}
-                  style={{ padding: "6px 14px", background: "#fff", border: "1px solid #ddd", borderRadius: "6px", cursor: eomBankAccountsLoading ? "default" : "pointer", fontSize: "12px", color: "#666" }}>
+                <button onClick={() => !isReadOnly && handleLoadBankAccounts()} disabled={isReadOnly || eomBankAccountsLoading || eomCashAutofetching}
+                  style={{ padding: "6px 14px", background: "#fff", border: "1px solid #ddd", borderRadius: "6px", cursor: (isReadOnly || eomBankAccountsLoading) ? "not-allowed" : "pointer", fontSize: "12px", color: isReadOnly ? "#94a3b8" : "#666" }}>
                   {eomBankAccountsLoading ? <><Spinner /> Refreshing...</> : "Refresh bank accounts"}
                 </button>
                 <button
                   type="button"
-                  onClick={handleAutofetchCashBalances}
-                  disabled={eomCashAutofetching || eomCashBatchSaving || eomCashEligibleClients.length === 0}
-                  style={{ padding: "6px 14px", background: "#eff6ff", border: "1px solid #bfdbfe", borderRadius: "6px", cursor: eomCashAutofetching ? "wait" : "pointer", fontSize: "12px", fontWeight: "600", color: "#1d4ed8", display: "inline-flex", alignItems: "center", gap: "6px" }}
+                  onClick={() => !isReadOnly && handleAutofetchCashBalances()}
+                  disabled={isReadOnly || eomCashAutofetching || eomCashBatchSaving || eomCashEligibleClients.length === 0}
+                  style={{ padding: "6px 14px", background: isReadOnly ? "#f1f5f9" : "#eff6ff", border: `1px solid ${isReadOnly ? "#cbd5e1" : "#bfdbfe"}`, borderRadius: "6px", cursor: (isReadOnly || eomCashAutofetching) ? "not-allowed" : "pointer", fontSize: "12px", fontWeight: "600", color: isReadOnly ? "#94a3b8" : "#1d4ed8", display: "inline-flex", alignItems: "center", gap: "6px" }}
                 >
                   {eomCashAutofetching ? <><Spinner size={12} color="#1d4ed8" /> Auto-fetching balances...</> : "Auto-fetch balances"}
                 </button>
@@ -2900,7 +2911,7 @@ export default function ToolsViewSurfaceSection({
               )}
               {eomBankAccountsLoadResult && (
                 eomBankAccountsLoadResult.error ? (
-                  <div style={{ marginBottom: "12px", fontSize: "12px", color: "#dc2626" }}>Refresh failed: {eomBankAccountsLoadResult.error}</div>
+                  <div style={{ marginBottom: "12px", fontSize: "12px", color: "#dc2626" }}>Refresh failed: {cleanErr(eomBankAccountsLoadResult.error)}</div>
                 ) : (
                   <div style={{ marginBottom: "12px", fontSize: "12px", color: "#166534" }}>
                     Loaded {eomBankAccountsLoadResult.accountsLoaded} account{eomBankAccountsLoadResult.accountsLoaded !== 1 ? "s" : ""} across {eomBankAccountsLoadResult.clientsProcessed} client{eomBankAccountsLoadResult.clientsProcessed !== 1 ? "s" : ""}
@@ -2919,16 +2930,16 @@ export default function ToolsViewSurfaceSection({
               </div>
 
               <div style={{ marginBottom: "16px", display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
-                <button onClick={startCashFlow} disabled={remaining === 0 || eomCashBatchSaving}
-                  style={{ padding: "8px 20px", background: remaining === 0 ? "#ccc" : "#0066cc", color: "#fff", border: "none", borderRadius: "6px", cursor: remaining === 0 ? "default" : "pointer", fontSize: "13px", fontWeight: "600" }}>
+                <button onClick={() => !isReadOnly && startCashFlow()} disabled={isReadOnly || remaining === 0 || eomCashBatchSaving}
+                  style={{ padding: "8px 20px", background: (isReadOnly || remaining === 0) ? "#ccc" : "#0066cc", color: "#fff", border: "none", borderRadius: "6px", cursor: (isReadOnly || remaining === 0) ? "not-allowed" : "pointer", fontSize: "13px", fontWeight: "600" }}>
                   {remaining === 0 ? "All clients entered" : `Start entry (${remaining} remaining)`}
                 </button>
                 {cleanPendingCount > 0 && (
                   <button
                     type="button"
-                    onClick={handleApproveAllCleanCashBalances}
-                    disabled={eomCashBatchSaving}
-                    style={{ padding: "8px 16px", background: "#16a34a", color: "#fff", border: "none", borderRadius: "6px", cursor: eomCashBatchSaving ? "wait" : "pointer", fontSize: "13px", fontWeight: "600", display: "inline-flex", alignItems: "center", gap: "6px" }}
+                    onClick={() => !isReadOnly && handleApproveAllCleanCashBalances()}
+                    disabled={isReadOnly || eomCashBatchSaving}
+                    style={{ padding: "8px 16px", background: isReadOnly ? "#94a3b8" : "#16a34a", color: "#fff", border: "none", borderRadius: "6px", cursor: (isReadOnly || eomCashBatchSaving) ? "not-allowed" : "pointer", fontSize: "13px", fontWeight: "600", display: "inline-flex", alignItems: "center", gap: "6px" }}
                   >
                     {eomCashBatchSaving ? <><Spinner size={12} color="#fff" /> Saving...</> : `Approve all clean balances (${cleanPendingCount})`}
                   </button>
@@ -3006,6 +3017,7 @@ export default function ToolsViewSurfaceSection({
         const verifiedMatchedCount = Object.values(matchedByAccount).filter((info) => info.isVerifiedReconciled).length;
         const unverifiedMatchedCount = matchedCount - verifiedMatchedCount;
         const handleApplyAllFromAccounting = () => {
+          if (isReadOnly) return;
           eomCashEntryDirtyRef.current = true;
           setEomCashEntryAmounts((prev) => {
             const next = { ...prev };
@@ -3125,16 +3137,17 @@ export default function ToolsViewSurfaceSection({
                     {!isClientFetching && toolLabel && verifiedMatchedCount >= 2 && (
                       <button
                         type="button"
-                        onClick={handleApplyAllFromAccounting}
+                        disabled={isReadOnly}
+                        onClick={() => !isReadOnly && handleApplyAllFromAccounting()}
                         style={{
                           padding: "3px 10px",
-                          background: "#eff6ff",
-                          border: "1px solid #bfdbfe",
+                          background: isReadOnly ? "#f1f5f9" : "#eff6ff",
+                          border: `1px solid ${isReadOnly ? "#cbd5e1" : "#bfdbfe"}`,
                           borderRadius: "999px",
-                          color: "#1d4ed8",
+                          color: isReadOnly ? "#94a3b8" : "#1d4ed8",
                           fontSize: "11px",
                           fontWeight: 600,
-                          cursor: "pointer",
+                          cursor: isReadOnly ? "not-allowed" : "pointer",
                         }}
                       >
                         Use all reconciled from {toolLabel}
@@ -3222,7 +3235,9 @@ export default function ToolsViewSurfaceSection({
                             </span>
                             <button
                               type="button"
+                              disabled={isReadOnly}
                               onClick={() => {
+                                if (isReadOnly) return;
                                 eomCashEntryDirtyRef.current = true;
                                 setEomCashEntryAmounts((prev) => {
                                   const next = { ...prev };
@@ -3239,10 +3254,10 @@ export default function ToolsViewSurfaceSection({
                                 background: "none",
                                 border: "none",
                                 padding: "0 4px",
-                                color: "#b91c1c",
+                                color: isReadOnly ? "#94a3b8" : "#b91c1c",
                                 fontSize: "11px",
                                 fontWeight: 600,
-                                cursor: "pointer",
+                                cursor: isReadOnly ? "not-allowed" : "pointer",
                               }}
                             >
                               Remove
@@ -3276,7 +3291,9 @@ export default function ToolsViewSurfaceSection({
                         <div style={{ display: "inline-flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
                           <button
                             type="button"
+                            disabled={isReadOnly}
                             onClick={() => {
+                              if (isReadOnly) return;
                               eomCashEntryDirtyRef.current = true;
                               setEomCashEntryAmounts(prev => ({ ...prev, [accountName]: String(matchedInfo.primaryVal) }));
                             }}
@@ -3285,7 +3302,8 @@ export default function ToolsViewSurfaceSection({
                               borderRadius: "999px",
                               fontSize: "11px",
                               fontWeight: 600,
-                              cursor: "pointer",
+                              cursor: isReadOnly ? "not-allowed" : "pointer",
+                              opacity: isReadOnly ? 0.65 : 1,
                               background: isPrimaryApplied
                                 ? "#dcfce7"
                                 : (matchedInfo.isVerifiedReconciled ? "#eff6ff" : "#fffbeb"),
@@ -3306,7 +3324,9 @@ export default function ToolsViewSurfaceSection({
                           {matchedInfo.hasDiffLedger && (
                             <button
                               type="button"
+                              disabled={isReadOnly}
                               onClick={() => {
+                                if (isReadOnly) return;
                                 eomCashEntryDirtyRef.current = true;
                                 setEomCashEntryAmounts(prev => ({ ...prev, [accountName]: String(matchedInfo.ledgerVal) }));
                               }}
@@ -3315,7 +3335,8 @@ export default function ToolsViewSurfaceSection({
                                 borderRadius: "999px",
                                 fontSize: "11px",
                                 fontWeight: 500,
-                                cursor: "pointer",
+                                cursor: isReadOnly ? "not-allowed" : "pointer",
+                                opacity: isReadOnly ? 0.65 : 1,
                                 background: isLedgerApplied ? "#dcfce7" : "#f8fafc",
                                 border: `1px solid ${isLedgerApplied ? "#86efac" : "#cbd5e1"}`,
                                 color: isLedgerApplied ? "#166534" : "#475569",
@@ -3330,12 +3351,14 @@ export default function ToolsViewSurfaceSection({
                       ) : null)}
                     </div>
                     <input type="number" step="0.01" value={eomCashEntryAmounts[accountName]}
+                      disabled={isReadOnly}
                       onChange={e => {
+                        if (isReadOnly) return;
                         eomCashEntryDirtyRef.current = true;
                         setEomCashEntryAmounts(prev => ({ ...prev, [accountName]: e.target.value }));
                       }}
                       placeholder="0.00"
-                      style={{ width: "100%", padding: "8px 10px", border: "1px solid #ddd", borderRadius: "6px", fontSize: "var(--pma-text-input, 13px)", boxSizing: "border-box" }} />
+                      style={{ width: "100%", padding: "8px 10px", border: "1px solid #ddd", borderRadius: "6px", fontSize: "var(--pma-text-input, 13px)", boxSizing: "border-box", background: isReadOnly ? "#f8fafc" : "#ffffff" }} />
                     {enteredVsLedgerDiff !== null && toolLabel && (
                       <div style={{
                         marginTop: "4px",
@@ -3380,8 +3403,8 @@ export default function ToolsViewSurfaceSection({
             {eomCashSaveStatus === "error" && <div style={{ color: "#dc2626", fontSize: "13px", marginBottom: "12px" }}>{cleanErr(eomCashSaveError)}</div>}
 
             <div className="eom-cash-buttons" style={{ display: "flex", gap: "10px" }}>
-              <button disabled={eomCashSaveStatus === "saving"} onClick={handleCashSave}
-                style={{ padding: "8px 20px", background: eomCashSaveStatus === "saving" ? "#ccc" : "#0066cc", color: "#fff", border: "none", borderRadius: "6px", cursor: eomCashSaveStatus === "saving" ? "default" : "pointer", fontSize: "13px", fontWeight: "600" }}>
+              <button disabled={isReadOnly || eomCashSaveStatus === "saving"} onClick={() => !isReadOnly && handleCashSave()}
+                style={{ padding: "8px 20px", background: (isReadOnly || eomCashSaveStatus === "saving") ? "#ccc" : "#0066cc", color: "#fff", border: "none", borderRadius: "6px", cursor: (isReadOnly || eomCashSaveStatus === "saving") ? "not-allowed" : "pointer", fontSize: "13px", fontWeight: "600" }}>
                 {eomCashSaveStatus === "saving" ? "Saving..." : "Save" + (isFlow ? " and continue" : "")}
               </button>
               {isFlow && (

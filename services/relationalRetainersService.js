@@ -34,6 +34,11 @@ import { allocateSheetRowsAtomic, applyA1BatchToVirtualGrid_, applyNormalizedCel
 import { isJobCostingStyle, getJobCostingRowFormulasLetterMap, isNoEndDateSentinel, NO_END_DATE_SHEET_VALUE, isPlaceholderInvoice, isPlaceholderExpense, stripSheetTextEscape, canonicalizeInvoiceStatus, canonicalizeExpenseStatus, parseVariableRetainerTag, formatVariableRetainerTag, formatVarRetainerMonthJobName, computeInclusiveRetainerMonths, toSheetDateFormat, ALLOWED_JOB_ADDED_SOURCES, buildJobAddedMeta, normalizePeriodDirectCostOverridesMap, normalizePeriodRevenueOverridesMap } from "../utils/helpers.js";
 import { PROTOTYPE_KEYS, buildVarSeriesKey_, deleteJobsAndChildrenDirect_, isPureRelationalCtx_, loadConfirmedRetainerContextDirect_, loadRetainerEntityTabMeta_, nonFormulaStr_, normText_, parseNonNegDays_, parseValidRowNum_, parseYmKeyFromDateObj_, projectSingleConfirmedRetainerGrid_, repackConfirmedAndSyncBridgeSafely_, safeDateCell_, safeMoneyCell_, syncFixedRetainerPeriodsAndSeriesDirect_, syncPureRetainerJobSemanticFormulasDirect_ } from "./relationalRetainersShared.js";
 import { buildJobInvoiceLineIdsDbPatch, checkInvoiceLineAllocationsSchemaStatus, extractJobInvoiceLineIds } from "./invoiceLineAllocationsSchemaStatus.js";
+import {
+  initConfirmedJobBookingsSafe,
+  captureConfirmedJobBookingsBeforeSafe,
+  reconcileConfirmedJobBookingsAfterSafe,
+} from "./utils/jobSlotMoveMetaHelpers.js";
 
 // FIXED RETAINER DIRECT WRITERS (100% VERBATIM SERVICES/RETAINERS.JS PARITY)
 // ============================================================================
@@ -4007,6 +4012,9 @@ export async function applyRetainerSplitInvoiceDirect({
   jobUuid = null,
   retainerSeriesId = null,
   retainerPeriodId = null,
+  sessionUser = null,
+  sourceOrigin = "pma",
+  bookingOptions = null,
 }) {
   const parsedMissingRow = missingRowNum !== null && missingRowNum !== undefined && missingRowNum !== "" ? parseInt(missingRowNum, 10) : null;
   if (!clientSheetId || difference === undefined) {
@@ -4078,6 +4086,7 @@ export async function applyRetainerSplitInvoiceDirect({
   if (splitMode === "recharged_expense" && diffNum > 0) {
     const fullInvoiceAmt = Math.round((parseFloat(String(altAmount)) || standardMonthlyNum + diffNum) * 100) / 100;
     const cleanCostMonth = String(costMonth || "").trim();
+    const beforeSplitOrig = await captureConfirmedJobBookingsBeforeSafe({ supabase, clientId: sbCtx.clientId, job, tabName: "Confirmed" });
 
     const reconcRes = await reconcileAndPersistJobSlotsDirect_({
       sbCtx,
@@ -4113,6 +4122,16 @@ export async function applyRetainerSplitInvoiceDirect({
       expenses: reconcRes.persistedExps,
     });
     await syncJobBridgeLayoutAfterDirectWrite(supabase, sbCtx, { tabName: "Confirmed", jobId: job.id, repackSlots: false });
+    await reconcileConfirmedJobBookingsAfterSafe({
+      supabase,
+      sbCtx,
+      jobId: job.id,
+      captured: beforeSplitOrig,
+      sessionUser,
+      sourceOrigin,
+      bookingOptions,
+      skipCacheAndDirty: true,
+    });
     await commitDirectRelationalProjectionToEngine_(sbCtx, ["Confirmed"], { deferComparisonRecompute: true });
 
     return {
@@ -4158,6 +4177,7 @@ export async function applyRetainerSplitInvoiceDirect({
     }
   }
 
+  const beforeSplitOrig = await captureConfirmedJobBookingsBeforeSafe({ supabase, clientId: sbCtx.clientId, job, tabName: "Confirmed" });
   const reconcMissingRes = await reconcileAndPersistJobSlotsDirect_({
     sbCtx,
     supabase,
@@ -4201,6 +4221,16 @@ export async function applyRetainerSplitInvoiceDirect({
     expenses: reconcMissingRes.persistedExps,
   });
   await syncJobBridgeLayoutAfterDirectWrite(supabase, sbCtx, { tabName: "Confirmed", jobId: job.id, repackSlots: false });
+  await reconcileConfirmedJobBookingsAfterSafe({
+    supabase,
+    sbCtx,
+    jobId: job.id,
+    captured: beforeSplitOrig,
+    sessionUser,
+    sourceOrigin,
+    bookingOptions,
+    skipCacheAndDirty: true,
+  });
 
   if (parsedExistingRow) {
     let exJob = preResolvedExJob;
@@ -4215,6 +4245,7 @@ export async function applyRetainerSplitInvoiceDirect({
     }
     if (exJob?.id) {
       const exIsJc = Boolean(exJob.is_job_costing) || ctx.isJobCosting;
+      const beforeExBooking = await captureConfirmedJobBookingsBeforeSafe({ supabase, clientId: sbCtx.clientId, job: exJob, tabName: "Confirmed" });
       const reconcExRes = await reconcileAndPersistJobSlotsDirect_({
         sbCtx,
         supabase,
@@ -4279,6 +4310,16 @@ export async function applyRetainerSplitInvoiceDirect({
         ]);
       }
       await syncJobBridgeLayoutAfterDirectWrite(supabase, sbCtx, { tabName: "Confirmed", jobId: exJob.id, repackSlots: false });
+      await reconcileConfirmedJobBookingsAfterSafe({
+        supabase,
+        sbCtx,
+        jobId: exJob.id,
+        captured: beforeExBooking,
+        sessionUser,
+        sourceOrigin,
+        bookingOptions,
+        skipCacheAndDirty: true,
+      });
       const { propagateCommissionsForRetainerSplit } = await import("./commissionsService.js");
       await propagateCommissionsForRetainerSplit({
         supabase,
@@ -4452,6 +4493,15 @@ export async function applyRetainerSplitInvoiceDirect({
   await syncPureRetainerJobSemanticFormulasDirect_(supabase, sbCtx, {
     tabName: "Confirmed",
     jobIds: [insertedExtraJob.id],
+  });
+  await initConfirmedJobBookingsSafe({
+    supabase,
+    sbCtx,
+    jobId: insertedExtraJob.id,
+    preloadedJob: insertedExtraJob,
+    sessionUser,
+    sourceOrigin,
+    bookingOptions,
   });
   await syncJobBridgeLayoutAfterDirectWrite(supabase, sbCtx, { tabName: "Confirmed", jobId: insertedExtraJob.id, repackSlots: false });
   {

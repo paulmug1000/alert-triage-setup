@@ -25,7 +25,7 @@ import { flushImmediateAndScheduleBackgroundClientRecomputes, resolveSupabaseShe
 import { resolveAuthoritativeJobAnchor } from "../../../services/relationalJobsService.js";
 import { deleteJobDirect, deleteVariableRetainerSeriesDirect } from "../../../services/relationalWorkspaceService.js";
 import { reopenUnassignedAlertsInMemory } from "../../../services/alertState.js";
-import { captureJobBookingSnapshot, reconcileJobBookingOnDelete } from "../../../services/bookingAdjustmentsService.js";
+import { captureJobBookingSnapshot, captureVariableRetainerSeriesSnapshot, reconcileJobBookingOnDelete } from "../../../services/bookingAdjustmentsService.js";
 import { getSupabaseAdmin } from "../../../services/supabaseClient.js";
 import { loadTenantKeyInfo } from "../../../services/tenantKeyInfoService.js";
 
@@ -125,10 +125,23 @@ export default async function handler(req, res) {
         .maybeSingle();
       if (rowLookup?.id) resolvedJobUuidForBooking = rowLookup.id;
     }
-    const beforeDelBookingSnap =
-      delSb && auth?.clientId && expectedTabCanonical === "Confirmed" && resolvedJobUuidForBooking
-        ? await captureJobBookingSnapshot(delSb, auth.clientId, resolvedJobUuidForBooking, { tenantKeyInfo: delTki || {} }).catch(() => null)
-        : null;
+    let beforeDelBookingSnap = null;
+    if (delSb && auth?.clientId && expectedTabCanonical === "Confirmed" && resolvedJobUuidForBooking) {
+      if (Boolean(isVariableRetainerSeries)) {
+        const { data: vrRow } = await delSb
+          .from("pulse_jobs")
+          .select("retainer_series_id")
+          .eq("client_id", auth.clientId)
+          .eq("id", resolvedJobUuidForBooking)
+          .maybeSingle();
+        if (vrRow?.retainer_series_id) {
+          beforeDelBookingSnap = await captureVariableRetainerSeriesSnapshot(delSb, auth.clientId, vrRow.retainer_series_id, { tenantKeyInfo: delTki || {} }).catch(() => null);
+        }
+      }
+      if (!beforeDelBookingSnap) {
+        beforeDelBookingSnap = await captureJobBookingSnapshot(delSb, auth.clientId, resolvedJobUuidForBooking, { tenantKeyInfo: delTki || {} }).catch(() => null);
+      }
+    }
     if (!Boolean(isVariableRetainerSeries)) {
       const directDel = await deleteJobDirect({
         clientSheetId,
@@ -139,6 +152,9 @@ export default async function handler(req, res) {
         ...(allowAdminCrmOverride ? { checkCrmGuard: false } : { checkCrmGuard: true }),
         expectedEndClientName: endClientName || "",
         expectedJobName: jobName || "",
+        sessionUser,
+        sourceOrigin: "portal",
+        bookingOptions,
       });
       if (directDel?.blockedByCrmGuard) {
         const rawBlocked = directDel.error || "Cannot delete a CRM-linked job directly.";
@@ -156,7 +172,7 @@ export default async function handler(req, res) {
       }
       if (directDel?.handled) {
         directHandled = true;
-        if (beforeDelBookingSnap && delSb && auth?.clientId) {
+        if (!directDel.bookingReconciled && beforeDelBookingSnap && delSb && auth?.clientId) {
           await reconcileJobBookingOnDelete({
             supabase: delSb,
             sbCtx: { clientId: auth.clientId, clientName: verifiedClientName, clientSheetId, masterSheetId: directDel.masterSheetId || "" },
@@ -229,6 +245,9 @@ export default async function handler(req, res) {
           seriesName: seriesName || jobName || "",
           endClientName: endClientName || "",
           ...(allowAdminCrmOverride ? { checkCrmGuard: false } : { checkCrmGuard: true }),
+          sessionUser,
+          sourceOrigin: "portal",
+          bookingOptions,
         });
         if (directVarDel?.blockedByCrmGuard) {
           const rawBlocked = directVarDel.error || "Cannot delete a CRM-linked retainer directly.";
@@ -245,7 +264,7 @@ export default async function handler(req, res) {
           if (directVarDel.notFound) {
             return res.status(404).json({ success: false, error: "Variable retainer job not found." });
           }
-          if (beforeDelBookingSnap && delSb && auth?.clientId) {
+          if (!directVarDel.bookingReconciled && beforeDelBookingSnap && delSb && auth?.clientId) {
             await reconcileJobBookingOnDelete({
               supabase: delSb,
               sbCtx: { clientId: auth.clientId, clientName: verifiedClientName, clientSheetId, masterSheetId: directVarDel.masterSheetId || "" },
@@ -549,6 +568,17 @@ export default async function handler(req, res) {
         clientName: verifiedClientName || clientName || "",
         spreadsheetId: clientSheetId,
       }).catch(() => null);
+      if (beforeDelBookingSnap && delSb && auth?.clientId) {
+        await reconcileJobBookingOnDelete({
+          supabase: delSb,
+          sbCtx: { clientId: auth.clientId, clientName: verifiedClientName, clientSheetId, masterSheetId: delVarSbCtx?.masterSheetId || "" },
+          beforeSnapshot: beforeDelBookingSnap,
+          tenantKeyInfo: delTki || {},
+          sessionUser,
+          sourceOrigin: "portal",
+          bookingOptions,
+        }).catch(() => {});
+      }
       await flushImmediateAndScheduleBackgroundClientRecomputes(sheets, verifiedClientName || clientName || "").catch(() => { });
       await invalidatePmaClientCache(clientSheetId, delVarSbCtx?.masterSheetId || null, ["jobs", "invoices", "outgoings", "retainers", "cash", "views"]).catch(() => { });
       if (expectedTabCanonical === "Confirmed" && (verifiedClientName || clientName)) {
@@ -791,6 +821,17 @@ export default async function handler(req, res) {
       clientName: verifiedClientName || clientName || "",
       spreadsheetId: clientSheetId,
     }).catch(() => null);
+    if (beforeDelBookingSnap && delSb && auth?.clientId) {
+      await reconcileJobBookingOnDelete({
+        supabase: delSb,
+        sbCtx: { clientId: auth.clientId, clientName: verifiedClientName, clientSheetId, masterSheetId: delSbCtx?.masterSheetId || "" },
+        beforeSnapshot: beforeDelBookingSnap,
+        tenantKeyInfo: delTki || {},
+        sessionUser,
+        sourceOrigin: "portal",
+        bookingOptions,
+      }).catch(() => {});
+    }
     await flushImmediateAndScheduleBackgroundClientRecomputes(sheets, verifiedClientName || clientName || "").catch(() => { });
     await invalidatePmaClientCache(clientSheetId, delSbCtx?.masterSheetId || null, ["jobs", "invoices", "outgoings", "retainers", "cash", "views"]).catch(() => { });
     if (expectedTabCanonical === "Confirmed" && (verifiedClientName || clientName)) {

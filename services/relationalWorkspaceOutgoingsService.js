@@ -2670,15 +2670,8 @@ export async function checkOutgoingsCellDirect({
   const supabase = getSupabaseAdmin();
   const ymLookups = await loadClientYmLookups_(sbCtx, supabase);
   const colIdx = ymLookups.Outgoings.ymToCol.get(ymKey);
-  if (colIdx === undefined || !OUTGOINGS_MONTHLY_COL_SET.has(colIdx)) {
-    return {
-      handled: true,
-      success: true,
-      found: false,
-      error: `Month column not found for ${ymKey}`,
-    };
-  }
-  const colLetter = colIdxToLetter_(colIdx);
+  const isOutOfWindowYm = colIdx === undefined || !OUTGOINGS_MONTHLY_COL_SET.has(colIdx);
+  const colLetter = isOutOfWindowYm ? "" : colIdxToLetter_(colIdx);
 
   const { data: rows13All, error } = await fetchAllPagedRows((from, to) =>
     supabase
@@ -2699,13 +2692,19 @@ export async function checkOutgoingsCellDirect({
   }
 
   const sheetRow = matched.sheet_row_num != null && Number.isInteger(Number(matched.sheet_row_num)) ? Number(matched.sheet_row_num) : null;
-  const matchedMonthly = resolveSemanticMonthlyColMap_(matched, "monthly_ym_amounts", "monthly_amounts", ymLookups.Outgoings.ymToCol);
+  const matchedMonthly = isOutOfWindowYm
+    ? {}
+    : resolveSemanticMonthlyColMap_(matched, "monthly_ym_amounts", "monthly_amounts", ymLookups.Outgoings.ymToCol);
   const { cellNotes: matchedNotes } = hydrateEntityFormulasAndNotes_(matched, {
     entityType: "outgoing_item",
     ymLookup: ymLookups.Outgoings,
   });
-  const existingValue = parseNumericOrDefault_(matchedMonthly?.[String(colIdx)], 0);
-  const existingNote = String(matchedNotes?.[String(colIdx)] || "");
+  const existingValue = isOutOfWindowYm
+    ? parseNumericOrDefault_(matched.monthly_ym_amounts?.[ymKey], 0)
+    : parseNumericOrDefault_(matchedMonthly?.[String(colIdx)], 0);
+  const existingNote = isOutOfWindowYm
+    ? String(matched.field_notes?.[`ym:${ymKey}`] || matched.field_notes?.[`note:${ymKey}`] || matched.cell_notes?.[`ym:${ymKey}`] || "")
+    : String(matchedNotes?.[String(colIdx)] || "");
   const { topNote, blocks } = parseOutgoingsNotePartsLocal_(existingNote);
   const placeholderBlocks = blocks.filter((b) => isPlaceholderExpense(b.appId, b.description, b.status));
   const totalManual = placeholderBlocks.reduce((sum, b) => sum + (parseFloat(String(b.amount)) || 0), 0);
@@ -2930,8 +2929,8 @@ export async function updateOutgoingNoteDirect({
     ymLookup: ymLookups.Outgoings,
   });
   if (isOutOfWindowYm) {
-    if (noteStr) notesMap[`ym:${resolvedPeriodYm}`] = noteStr;
-    else delete notesMap[`ym:${resolvedPeriodYm}`];
+    delete notesMap[`ym:${resolvedPeriodYm}`];
+    delete notesMap[`note:${resolvedPeriodYm}`];
   } else {
     if (noteStr) notesMap[String(colIdx)] = noteStr;
     else delete notesMap[String(colIdx)];
@@ -3181,10 +3180,31 @@ export async function updateOutgoingNotesBatchDirect({
   // Pre-validate & deduplicate resolved updates BEFORE any DB inserts (no partial leaks!)
   const resolvedQueueMap = new Map();
   const pendingMissingRows = new Map();
+  let extendedFyYmSet = null;
+  const hasCandidateOutOfWindowYm = validUpdates.some((u) => {
+    const ym = String(u.periodYm || "").trim();
+    if (!/^\d{4}-\d{2}$/.test(ym)) return false;
+    const c = resolveMonthlyColIdx_(ym, ymLookups.Outgoings.ymToCol);
+    return Number.isNaN(c) || !OUTGOINGS_MONTHLY_COL_SET.has(c);
+  });
+  if (hasCandidateOutOfWindowYm) {
+    const [{ computeDualFyCalendars }, tkiBatch] = await Promise.all([
+      import("./tenantKeyInfoService.js"),
+      loadTenantKeyInfo(sbCtx.clientId, { supabase }).catch(() => null),
+    ]);
+    const pulseCal = computeDualFyCalendars(tkiBatch)?.pulseFyCalendar || null;
+    extendedFyYmSet = pulseCal?.monthByYm ? new Set(pulseCal.monthByYm.keys()) : new Set();
+  }
 
   for (const u of validUpdates) {
-    const colIdx = resolveMonthlyColIdx_(u.periodYm || u.colLetter, ymLookups.Outgoings.ymToCol);
-    if (Number.isNaN(colIdx) || !OUTGOINGS_MONTHLY_COL_SET.has(colIdx)) continue;
+    const cleanPeriodYm = /^\d{4}-\d{2}$/.test(String(u.periodYm || "").trim()) ? String(u.periodYm).trim() : "";
+    const colIdx = resolveMonthlyColIdx_(cleanPeriodYm || u.colLetter, ymLookups.Outgoings.ymToCol);
+    const isOutOfWindowYm = Boolean(
+      cleanPeriodYm &&
+      (Number.isNaN(colIdx) || !OUTGOINGS_MONTHLY_COL_SET.has(colIdx)) &&
+      extendedFyYmSet?.has(cleanPeriodYm)
+    );
+    if (!isOutOfWindowYm && (Number.isNaN(colIdx) || !OUTGOINGS_MONTHLY_COL_SET.has(colIdx))) continue;
 
     let rec = null;
     const uIdStr = String(u.outgoingItemUuid || "").trim();
@@ -3203,6 +3223,7 @@ export async function updateOutgoingNotesBatchDirect({
         ? Number(rec.sheet_row_num)
         : parsedFallbackRow;
     if (!Number.isInteger(effRowNum) && !rec?.id) continue;
+    if (isOutOfWindowYm && !rec?.id) continue;
 
     if (Number.isInteger(effRowNum)) {
       if (!canViewSalaries && ((effRowNum >= 115 && effRowNum <= 123) || (effRowNum >= 230 && effRowNum <= 238))) {
@@ -3227,8 +3248,15 @@ export async function updateOutgoingNotesBatchDirect({
       pendingMissingRows.set(effRowNum, u.contractorName || "");
     }
 
-    const dedupeKey = `${rec?.id || `r:${effRowNum}`}:${colIdx}`;
-    resolvedQueueMap.set(dedupeKey, { u, colIdx, rec, effRowNum: Number.isInteger(effRowNum) ? effRowNum : null });
+    const dedupeKey = `${rec?.id || `r:${effRowNum}`}:${isOutOfWindowYm ? `ym:${cleanPeriodYm}` : colIdx}`;
+    resolvedQueueMap.set(dedupeKey, {
+      u,
+      colIdx: isOutOfWindowYm ? null : colIdx,
+      periodYm: isOutOfWindowYm ? cleanPeriodYm : (ymLookups.Outgoings.colToYm.get(colIdx) || cleanPeriodYm || ""),
+      isOutOfWindowYm,
+      rec,
+      effRowNum: Number.isInteger(effRowNum) ? effRowNum : null,
+    });
   }
 
   for (const [missingRowNum, fallbackName] of pendingMissingRows.entries()) {
@@ -3244,9 +3272,10 @@ export async function updateOutgoingNotesBatchDirect({
   const batchPrevAppIds = [];
   const batchAssignedAppIds = [];
   let appliedCount = 0;
+  let hasInWindowUpdate = false;
 
   for (const entry of resolvedQueueMap.values()) {
-    const { u, colIdx, effRowNum } = entry;
+    const { u, colIdx, periodYm, isOutOfWindowYm, effRowNum } = entry;
     const rec = entry.rec || byRow.get(effRowNum) || null;
     if (!rec?.id) continue;
 
@@ -3259,8 +3288,12 @@ export async function updateOutgoingNotesBatchDirect({
       st = {
         rec,
         monthly_amounts: resolveSemanticMonthlyColMap_(rec, "monthly_ym_amounts", "monthly_amounts", ymLookups.Outgoings.ymToCol),
+        monthly_ym_amounts: rec.monthly_ym_amounts && typeof rec.monthly_ym_amounts === "object" ? { ...rec.monthly_ym_amounts } : {},
         custom_formulas: hydratedFormulas,
         cell_notes: hydratedNotes,
+        outOfWindowYmUpdates: {},
+        outOfWindowYmDeletes: [],
+        outOfWindowNotes: {},
       };
       touched.set(rec.id, st);
     }
@@ -3272,7 +3305,7 @@ export async function updateOutgoingNotesBatchDirect({
       return isPl && (!b.recDate || !b.payDate);
     });
     if (needsDateBackfill) {
-      const resolvedYm = ymLookups.Outgoings.colToYm.get(colIdx) || "";
+      const resolvedYm = periodYm || (colIdx !== null ? ymLookups.Outgoings.colToYm.get(colIdx) || "" : "");
       const hStr = formatOutgoingsHeaderLabel_(headerRow, colIdx, resolvedYm);
       const est = computeOutgoingsDefaultDates_(hStr, rec.invoice_timing || "Curr", rec.payment_timing || "Curr");
       if (est.rec || est.pay) {
@@ -3285,7 +3318,9 @@ export async function updateOutgoingNotesBatchDirect({
       }
     }
 
-    const prevCellNote = String(st.cell_notes?.[String(colIdx)] || "");
+    const prevCellNote = isOutOfWindowYm
+      ? String(rec.field_notes?.[`ym:${periodYm}`] || rec.field_notes?.[`note:${periodYm}`] || st.cell_notes?.[`ym:${periodYm}`] || "")
+      : String(st.cell_notes?.[String(colIdx)] || "");
     if (prevCellNote) {
       for (const pb of parseOutgoingsNotePartsLocal_(prevCellNote).blocks || []) {
         const prevId = String(pb?.appId || /** @type {any} */ (pb)?.transactionId || "").trim();
@@ -3301,34 +3336,44 @@ export async function updateOutgoingNotesBatchDirect({
     const cellTotal =
       Math.round(resolvedBlocks.reduce((sum, b) => sum + (parseFloat(b?.amount) || 0), 0) * 100) / 100;
 
-    const r0Write = Number.isInteger(effRowNum) ? effRowNum - 1 : 12;
-    const colKey = String(colIdx);
-    const existingFormula = String(st.custom_formulas?.[colKey] || "").trim();
-    const existingRawVal = st.monthly_amounts?.[colKey];
-    const existingNum =
-      typeof existingRawVal === "number"
-        ? existingRawVal
-        : parseFloat(String(existingRawVal ?? "").replace(/[£$€,\s]/g, ""));
-    const shouldPreserveFormula =
-      existingFormula.startsWith("=") &&
-      Number.isFinite(existingNum) &&
-      Math.abs(existingNum - cellTotal) < 0.005;
-    if (!shouldPreserveFormula) {
-      applyNormalizedCellWrite_(st.monthly_amounts, st.custom_formulas, colKey, "Outgoings", r0Write, colIdx, cellTotal || "");
+    if (isOutOfWindowYm) {
+      if (cellTotal) st.outOfWindowYmUpdates[periodYm] = cellTotal;
+      else st.outOfWindowYmDeletes.push(periodYm);
+      st.outOfWindowNotes[periodYm] = noteStr || null;
+      delete st.cell_notes[`ym:${periodYm}`];
+      delete st.cell_notes[`note:${periodYm}`];
+    } else {
+      const r0Write = Number.isInteger(effRowNum) ? effRowNum - 1 : 12;
+      const colKey = String(colIdx);
+      const existingFormula = String(st.custom_formulas?.[colKey] || "").trim();
+      const existingRawVal = st.monthly_amounts?.[colKey];
+      const existingNum =
+        typeof existingRawVal === "number"
+          ? existingRawVal
+          : parseFloat(String(existingRawVal ?? "").replace(/[£$€,\s]/g, ""));
+      const shouldPreserveFormula =
+        existingFormula.startsWith("=") &&
+        Number.isFinite(existingNum) &&
+        Math.abs(existingNum - cellTotal) < 0.005;
+      if (!shouldPreserveFormula) {
+        applyNormalizedCellWrite_(st.monthly_amounts, st.custom_formulas, colKey, "Outgoings", r0Write, colIdx, cellTotal || "");
+      }
+      if (noteStr) st.cell_notes[String(colIdx)] = noteStr;
+      else delete st.cell_notes[String(colIdx)];
+      hasInWindowUpdate = true;
     }
-    if (noteStr) st.cell_notes[String(colIdx)] = noteStr;
-    else delete st.cell_notes[String(colIdx)];
 
     if ((Number.isInteger(effRowNum) && effRowNum >= 13 && effRowNum <= 111) || rec.section === "contractor" || rec.section === "making_up_cos") {
       entryPayloads.push({
         outgoingItemId: rec.id,
         rowNum: Number.isInteger(effRowNum) ? effRowNum : null,
-        colIdx,
+        colIdx: isOutOfWindowYm ? null : colIdx,
+        periodYm,
         noteStr,
         customFormula: "",
       });
     }
-    if ((Number.isInteger(effRowNum) && effRowNum >= 13 && effRowNum <= 110) || rec.section === "contractor") {
+    if (!isOutOfWindowYm && ((Number.isInteger(effRowNum) && effRowNum >= 13 && effRowNum <= 110) || rec.section === "contractor")) {
       touchedCosColIndices.add(colIdx);
     }
     appliedCount++;
@@ -3347,16 +3392,29 @@ export async function updateOutgoingNotesBatchDirect({
         tabName: "Outgoings",
         colToYm: ymLookups.Outgoings.colToYm,
       });
+      const nextMonthlyYmAmounts = mergePreservedOutOfWindowYmMap_(
+        st.monthly_ym_amounts,
+        convertColMapToYmMap(st.monthly_amounts, ymLookups.Outgoings.colToYm),
+        ymLookups.Outgoings.ymToCol
+      );
+      for (const delYm of st.outOfWindowYmDeletes) delete nextMonthlyYmAmounts[delYm];
+      Object.assign(nextMonthlyYmAmounts, st.outOfWindowYmUpdates);
+      const nextFieldNotes = { ...(split.fieldNotes || {}) };
+      for (const [ym, noteVal] of Object.entries(st.outOfWindowNotes)) {
+        if (noteVal) nextFieldNotes[`ym:${ym}`] = noteVal;
+        else delete nextFieldNotes[`ym:${ym}`];
+        delete nextFieldNotes[`note:${ym}`];
+      }
       const { error } = await supabase
         .from("pulse_outgoing_items")
         .update({
           monthly_amounts: st.monthly_amounts,
-          monthly_ym_amounts: mergePreservedOutOfWindowYmMap_(st.rec.monthly_ym_amounts, convertColMapToYmMap(st.monthly_amounts, ymLookups.Outgoings.colToYm), ymLookups.Outgoings.ymToCol),
+          monthly_ym_amounts: nextMonthlyYmAmounts,
           fy_totals: computeOutgoingFyTotals_(st.monthly_amounts, st.rec?.fy_totals, st.rec?.sheet_row_num),
           custom_formulas: st.custom_formulas,
           cell_notes: st.cell_notes,
           field_formulas: split.fieldFormulas,
-          field_notes: split.fieldNotes,
+          field_notes: nextFieldNotes,
         })
         .eq("id", st.rec.id)
         .eq("client_id", sbCtx.clientId);
@@ -3379,8 +3437,8 @@ export async function updateOutgoingNotesBatchDirect({
   if (appliedCount > 0) {
     if (!didRunCosProjection || cosNoteChanged) {
       await commitDirectRelationalProjectionToEngine_(sbCtx, ["Outgoings", "OutgNotes"], {
-        notesChangedTabs: ["Outgoings"],
-        allowClearAllNotesTabs: ["Outgoings"],
+        notesChangedTabs: hasInWindowUpdate ? ["Outgoings"] : [],
+        allowClearAllNotesTabs: hasInWindowUpdate ? ["Outgoings"] : [],
         skipPrimaryRelationalInputsSync: true,
         deferComparisonRecompute: true,
         ...(didRunCosProjection ? { skipPureRelationalRecalc: true } : {}),
@@ -4048,6 +4106,7 @@ export async function updatePartPaidDateDirect({
     let rowNum = NaN;
     let colIdx = NaN;
     let resolvedUuid = outgoingItemUuid || null;
+    let resolvedPeriodYm = /^\d{4}-\d{2}$/.test(String(periodYm || "").trim()) ? String(periodYm).trim() : "";
 
     if (outgoingItemUuid) {
       const anchor = await resolveAuthoritativeInputAnchor({
@@ -4059,8 +4118,8 @@ export async function updatePartPaidDateDirect({
       if (anchor?.rowNum) rowNum = anchor.rowNum;
       if (anchor?.entityUuid) resolvedUuid = anchor.entityUuid;
     }
-    if (periodYm) {
-      colIdx = resolveMonthlyColIdx_(periodYm, ymLookups.Outgoings.ymToCol);
+    if (resolvedPeriodYm) {
+      colIdx = resolveMonthlyColIdx_(resolvedPeriodYm, ymLookups.Outgoings.ymToCol);
     }
     if (cellCoord) {
       const coordMatch = String(cellCoord).trim().match(/^([A-Z]{1,2})(\d{1,3})$/i);
@@ -4088,6 +4147,9 @@ export async function updatePartPaidDateDirect({
         if (Number.isNaN(rowNum) && ceMatch.sheet_row_num !== null && ceMatch.sheet_row_num !== undefined && ceMatch.sheet_row_num !== "" && Number.isInteger(Number(ceMatch.sheet_row_num))) {
           rowNum = Number(ceMatch.sheet_row_num);
         }
+        if (ceMatch.period_ym && !resolvedPeriodYm && /^\d{4}-\d{2}$/.test(String(ceMatch.period_ym).trim())) {
+          resolvedPeriodYm = String(ceMatch.period_ym).trim();
+        }
         if (Number.isNaN(colIdx) && ceMatch.period_ym) {
           colIdx = resolveMonthlyColIdx_(ceMatch.period_ym, ymLookups.Outgoings.ymToCol);
         }
@@ -4097,8 +4159,12 @@ export async function updatePartPaidDateDirect({
       }
     }
     const hasValidUuid = Boolean(resolvedUuid && UUID_REGEX.test(resolvedUuid));
-    if (Number.isNaN(colIdx) || !OUTGOINGS_MONTHLY_COL_SET.has(colIdx) || (!hasValidUuid && (Number.isNaN(rowNum) || rowNum < 12 || rowNum > 228))) {
+    const isOutOfWindowYm = Boolean(resolvedPeriodYm && hasValidUuid && (Number.isNaN(colIdx) || !OUTGOINGS_MONTHLY_COL_SET.has(colIdx)));
+    if (!isOutOfWindowYm && (Number.isNaN(colIdx) || !OUTGOINGS_MONTHLY_COL_SET.has(colIdx) || (!hasValidUuid && (Number.isNaN(rowNum) || rowNum < 12 || rowNum > 228)))) {
       throw new Error(`Invalid Outgoings row/column for part-paid date update`);
+    }
+    if (!resolvedPeriodYm && !isOutOfWindowYm) {
+      resolvedPeriodYm = ymLookups.Outgoings.colToYm.get(colIdx) || "";
     }
 
     const isPureEntityPartPaid = resolveStage2WriteMode_(sbCtx) === "pure_entity";
@@ -4126,7 +4192,9 @@ export async function updatePartPaidDateDirect({
       entityType: "outgoing_item",
       ymLookup: ymLookups.Outgoings,
     });
-    const currentNote = String(notesMap[String(colIdx)] || "");
+    const currentNote = isOutOfWindowYm
+      ? String(item.field_notes?.[`ym:${resolvedPeriodYm}`] || item.field_notes?.[`note:${resolvedPeriodYm}`] || notesMap[`ym:${resolvedPeriodYm}`] || "")
+      : String(notesMap[String(colIdx)] || "");
     let updatedNote = currentNote;
     if (appId && updatedNote.includes(appId)) {
       const blocks = updatedNote.split(/(?=\{App ID:)/i);
@@ -4149,7 +4217,12 @@ export async function updatePartPaidDateDirect({
       updatedNote = `${updatedNote}\n\n[${timestamp}]: Expected pay date adjusted to ${formattedNewDate} by ${userEmail || "user"}.`;
     }
 
-    notesMap[String(colIdx)] = updatedNote;
+    if (isOutOfWindowYm) {
+      delete notesMap[`ym:${resolvedPeriodYm}`];
+      delete notesMap[`note:${resolvedPeriodYm}`];
+    } else {
+      notesMap[String(colIdx)] = updatedNote;
+    }
     const split = splitEntityFormulasAndNotes({
       entityType: "outgoing_item",
       record: {
@@ -4161,6 +4234,12 @@ export async function updatePartPaidDateDirect({
       tabName: "Outgoings",
       colToYm: ymLookups.Outgoings.colToYm,
     });
+    const nextFieldNotes = { ...(split.fieldNotes || {}) };
+    if (isOutOfWindowYm) {
+      if (updatedNote) nextFieldNotes[`ym:${resolvedPeriodYm}`] = updatedNote;
+      else delete nextFieldNotes[`ym:${resolvedPeriodYm}`];
+      delete nextFieldNotes[`note:${resolvedPeriodYm}`];
+    }
 
     const { error: updErr } = await supabase
       .from("pulse_outgoing_items")
@@ -4168,7 +4247,7 @@ export async function updatePartPaidDateDirect({
         cell_notes: notesMap,
         custom_formulas: itemFormulas,
         field_formulas: split.fieldFormulas,
-        field_notes: split.fieldNotes,
+        field_notes: nextFieldNotes,
       })
       .eq("id", item.id)
       .eq("client_id", sbCtx.clientId);
@@ -4179,14 +4258,14 @@ export async function updatePartPaidDateDirect({
         supabase,
         sbCtx,
         ymLookups,
-        [{ outgoingItemId: item.id, rowNum: Number.isInteger(rowNum) ? rowNum : null, colIdx, noteStr: updatedNote, customFormula: "" }],
+        [{ outgoingItemId: item.id, rowNum: Number.isInteger(rowNum) ? rowNum : null, colIdx: isOutOfWindowYm ? null : colIdx, periodYm: resolvedPeriodYm, noteStr: updatedNote, customFormula: "" }],
         headerRow
       );
     }
 
     await commitDirectRelationalProjectionToEngine_(sbCtx, ["Outgoings", "OutgNotes"], {
-      notesChangedTabs: ["Outgoings"],
-      allowClearAllNotesTabs: ["Outgoings"],
+      notesChangedTabs: isOutOfWindowYm ? [] : ["Outgoings"],
+      allowClearAllNotesTabs: isOutOfWindowYm ? [] : ["Outgoings"],
       skipPrimaryRelationalInputsSync: true,
       deferComparisonRecompute: true,
     });
@@ -4194,7 +4273,8 @@ export async function updatePartPaidDateDirect({
     return {
       handled: true,
       itemType: "expense",
-      cellCoord: Number.isInteger(rowNum) ? `${colIdxToLetter_(colIdx)}${rowNum}` : null,
+      cellCoord: !isOutOfWindowYm && Number.isInteger(rowNum) ? `${colIdxToLetter_(colIdx)}${rowNum}` : null,
+      periodYm: resolvedPeriodYm || null,
       clientName: sbCtx.clientName,
       masterSheetId: sbCtx.masterSheetId,
     };

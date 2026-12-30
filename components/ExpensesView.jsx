@@ -593,6 +593,8 @@ export default function ExpensesView({
           clientName={selectedClient.clientName || ""}
           currencySymbol={keyData?.currencySymbol || selectedClient?.currencySymbol || "£"}
           initialTab={yeModalInitialTab}
+          isReadOnly={isReadOnly}
+          isSysAdmin={isSysAdmin}
           onSaved={() => {
             loadYeJournalSummary();
             handleRefresh?.();

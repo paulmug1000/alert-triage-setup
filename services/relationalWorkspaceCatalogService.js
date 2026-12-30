@@ -19,6 +19,11 @@ import {
   scanOutgoingsContractorsMapExpanded,
   applySalaryTableRowWrites,
   mapAccountingInvoiceRowsDirectHelper,
+  initConfirmedJobBookingsSafe,
+  captureConfirmedJobBookingsBeforeSafe,
+  captureConfirmedSeriesBookingsBeforeSafe,
+  reconcileConfirmedJobBookingsAfterSafe,
+  reconcileDeletedConfirmedJobOrSeriesSafe,
 } from "./utils/jobSlotMoveMetaHelpers.js";
 import {
   isJobCostingStyle,
@@ -844,6 +849,8 @@ export async function moveInvoiceToJobDirect({
   const formattedSentDate = invoice.sentDate ? (toSheetDateFormat(invoice.sentDate) || invoice.sentDate) : "";
 
   const isSameJobMove = srcResolved.job.id === tgtResolved.job.id;
+  const beforeInvSrcBooking = !isSameJobMove && isConfTab ? await captureConfirmedJobBookingsBeforeSafe({ supabase, clientId: sbCtx.clientId, job: srcResolved.job, tabName: effectiveTab }) : null;
+  const beforeInvTgtBooking = isConfTab ? await captureConfirmedJobBookingsBeforeSafe({ supabase, clientId: sbCtx.clientId, job: tgtResolved.job, tabName: effectiveTab }) : null;
 
   if (isSameJobMove) {
     const reconcRes = await reconcileAndPersistJobSlotsDirect_({
@@ -949,6 +956,7 @@ export async function moveInvoiceToJobDirect({
     });
 
     if (!reconcRes?.handled) return { handled: false };
+    await reconcileConfirmedJobBookingsAfterSafe({ supabase, sbCtx, jobId: reconcRes.job.id, captured: beforeInvTgtBooking });
     const m = reconcRes.mutRes || {};
     const realParent = parseValidSheetRow_(reconcRes.job.sheet_row_num);
     const rowDelta = realParent !== null ? realParent - 2 : 0;
@@ -1130,6 +1138,10 @@ export async function moveInvoiceToJobDirect({
     ...(resolveStage2WriteMode_(sbCtx) === "pure_entity" ? { onlyCrossJobFormulas: true, editedJobId: tgtReconcRes.job.id } : {}),
     ...(tgtReconcRes.notesDidChange || srcReconcRes?.notesDidChange ? { notesChangedTabs: [effectiveTab], allowClearAllNotesTabs: [effectiveTab] } : {}),
   });
+  await Promise.all([
+    reconcileConfirmedJobBookingsAfterSafe({ supabase, sbCtx, jobId: tgtReconcRes.job.id, captured: beforeInvTgtBooking }),
+    reconcileConfirmedJobBookingsAfterSafe({ supabase, sbCtx, jobId: srcReconcRes?.job?.id || srcResolved.job.id, captured: beforeInvSrcBooking }),
+  ]);
 
   // Re-fetch post-commit targetJob coordinate in case source repack shifted rows
   const { data: freshTgtJob } = await supabase
@@ -1289,6 +1301,8 @@ export async function moveExpenseToJobDirect({
   };
 
   const isSameJobMove = srcResolved.job.id === tgtResolved.job.id;
+  const beforeExpSrcBooking = !isSameJobMove && effectiveTab === "Confirmed" ? await captureConfirmedJobBookingsBeforeSafe({ supabase, clientId: sbCtx.clientId, job: srcResolved.job, tabName: effectiveTab }) : null;
+  const beforeExpTgtBooking = effectiveTab === "Confirmed" ? await captureConfirmedJobBookingsBeforeSafe({ supabase, clientId: sbCtx.clientId, job: tgtResolved.job, tabName: effectiveTab }) : null;
 
   if (isSameJobMove) {
     const reconcRes = await reconcileAndPersistJobSlotsDirect_({
@@ -1339,6 +1353,7 @@ export async function moveExpenseToJobDirect({
     });
 
     if (!reconcRes?.handled) return { handled: false };
+    await reconcileConfirmedJobBookingsAfterSafe({ supabase, sbCtx, jobId: reconcRes.job.id, captured: beforeExpTgtBooking });
     const m = reconcRes.mutRes || {};
     const realParent = parseValidSheetRow_(reconcRes.job.sheet_row_num) ?? 2;
     const { placeholderAdjustment, normalizedSlots } = remapNormResForResponse_(reconcRes.normRes, realParent, 2);
@@ -1529,6 +1544,10 @@ export async function moveExpenseToJobDirect({
     ...(resolveStage2WriteMode_(sbCtx) === "pure_entity" ? { onlyCrossJobFormulas: true, editedJobId: tgtReconcRes.job.id } : {}),
     ...(tgtReconcRes.notesDidChange || srcReconcRes?.notesDidChange ? { notesChangedTabs: [effectiveTab], allowClearAllNotesTabs: [effectiveTab] } : {}),
   });
+  await Promise.all([
+    reconcileConfirmedJobBookingsAfterSafe({ supabase, sbCtx, jobId: tgtReconcRes.job.id, captured: beforeExpTgtBooking }),
+    reconcileConfirmedJobBookingsAfterSafe({ supabase, sbCtx, jobId: srcReconcRes?.job?.id || srcResolved.job.id, captured: beforeExpSrcBooking }),
+  ]);
 
   const { data: freshTgtJob } = await supabase
     .from("pulse_jobs")
@@ -1867,7 +1886,7 @@ export async function createJobFromInvoiceDirect({
     field_notes: invSplit.fieldNotes,
   });
   if (invErr) throw new Error(`Failed inserting initial invoice on new job: ${invErr.message}`);
-
+  await initConfirmedJobBookingsSafe({ supabase, sbCtx, jobId: insertedJob.id, preloadedJob: insertedJob });
   await syncJobBridgeLayoutAfterDirectWrite(supabase, sbCtx, { tabName: "Confirmed", jobId: insertedJob.id, repackSlots: true });
   let createFromInvCommitRes = null;
   if (!skipCommit) {
@@ -2485,6 +2504,7 @@ export async function batchAssignOrUnassignJobItemsDirect({
   const unassignedExpenseIds = [];
 
 
+  const beforeBatchBooking = await captureConfirmedJobBookingsBeforeSafe({ supabase, clientId: sbCtx.clientId, job: matchedJob, tabName: "Confirmed" });
   const reconcRes = await reconcileAndPersistJobSlotsDirect_({
     sbCtx,
     supabase,
@@ -2732,6 +2752,7 @@ export async function batchAssignOrUnassignJobItemsDirect({
   });
 
   if (!reconcRes?.handled) return { handled: false };
+  await reconcileConfirmedJobBookingsAfterSafe({ supabase, sbCtx, jobId: reconcRes.job.id, captured: beforeBatchBooking });
   if (itemType === "invoice" && reconcRes.mutRes?.assignedSlotMeta?.length > 0) {
     const persistedInvsList = Array.isArray(reconcRes.persistedInvs) ? reconcRes.persistedInvs : [];
     const normRefKey_ = (v) => String(v || "").replace(/^#/, "").trim().toLowerCase();
@@ -3018,6 +3039,10 @@ export async function moveAccountingItemToJobDirect({
       } catch { /* non-blocking lookup */ }
     }
 
+    const [beforeMoveTgtBooking, beforeMoveSrcBooking] = await Promise.all([
+      captureConfirmedJobBookingsBeforeSafe({ supabase, clientId: sbCtx.clientId, job: matchedTargetJob, tabName: "Confirmed" }),
+      captureConfirmedJobBookingsBeforeSafe({ supabase, clientId: sbCtx.clientId, job: primarySourceJobRow, tabName: "Confirmed" }),
+    ]);
     const tgtReconcRes = await reconcileAndPersistJobSlotsDirect_({
       sbCtx,
       supabase,
@@ -3125,6 +3150,10 @@ export async function moveAccountingItemToJobDirect({
       ...(resolveStage2WriteMode_(sbCtx) === "pure_entity" ? { onlyCrossJobFormulas: true, editedJobId: tgtReconcRes.job.id } : {}),
       ...(tgtReconcRes.notesDidChange || srcReconcRes?.notesDidChange ? { notesChangedTabs: ["Confirmed"], allowClearAllNotesTabs: ["Confirmed"] } : {}),
     });
+    await Promise.all([
+      reconcileConfirmedJobBookingsAfterSafe({ supabase, sbCtx, jobId: tgtReconcRes.job.id, captured: beforeMoveTgtBooking }),
+      reconcileConfirmedJobBookingsAfterSafe({ supabase, sbCtx, jobId: srcReconcRes?.job?.id || primarySourceJobRow.id, captured: beforeMoveSrcBooking }),
+    ]);
 
     const realParent = parseValidSheetRow_(tgtReconcRes.job.sheet_row_num) ?? 2;
     const virtualRowsGrid = tgtReconcRes.mutRes?.valuesGridRef || [];
@@ -3217,6 +3246,7 @@ export async function moveAccountingItemToJobDirect({
     })();
 
     // Step 1: Write destination Confirmed slot FIRST so Outgoings is never wiped if target write fails
+    const beforeOutgTgtBooking = await captureConfirmedJobBookingsBeforeSafe({ supabase, clientId: sbCtx.clientId, job: matchedTargetJob, tabName: "Confirmed" });
     const tgtReconcRes = await reconcileAndPersistJobSlotsDirect_({
       sbCtx,
       supabase,
@@ -3375,6 +3405,7 @@ export async function moveAccountingItemToJobDirect({
       deferComparisonRecompute: true,
       ...(resolveStage2WriteMode_(sbCtx) === "pure_entity" ? { onlyCrossJobFormulas: true, editedJobId: tgtReconcRes.job.id } : {}),
     });
+    await reconcileConfirmedJobBookingsAfterSafe({ supabase, sbCtx, jobId: tgtReconcRes.job.id, captured: beforeOutgTgtBooking });
 
     const realParent = parseValidSheetRow_(tgtReconcRes.job.sheet_row_num) ?? 2;
     const virtualRowsGrid = tgtReconcRes.mutRes?.valuesGridRef || [];
@@ -3450,6 +3481,10 @@ export async function deleteJobDirect({
   expectedProjectCode = "",
   allowFixedRetainerWithGuard = false,
   allowSingleVariableRetainerRow = true,
+  sessionUser = null,
+  sourceOrigin = "pma",
+  bookingOptions = null,
+  skipBookingReconcile = false,
 }) {
   const sbCtx = await resolveDirectWriteContext_({ spreadsheetId: clientSheetId, clientName });
   if (!isDirectRelationalWriteEnabled(sbCtx, "jobs")) return { handled: false };
@@ -3664,6 +3699,7 @@ export async function deleteJobDirect({
     }
   }
 
+  const beforeDelJobBooking = !skipBookingReconcile && jobEffectiveTab === "Confirmed" ? await captureConfirmedJobBookingsBeforeSafe({ supabase, clientId: sbCtx.clientId, job, tabName: jobEffectiveTab }) : null;
   await bumpCrossInstanceTabRevision_(sbCtx.clientName, "client", jobEffectiveTab).catch(() => { });
 
   const childDelResults = await Promise.all([
@@ -3741,6 +3777,7 @@ export async function deleteJobDirect({
       for (const t of cRes.dirtyDomains) if (t && !delJobTabs.includes(t)) delJobTabs.push(t);
     }
   } catch { }
+  const bookingReconciled = beforeDelJobBooking ? await reconcileDeletedConfirmedJobOrSeriesSafe({ supabase, sbCtx, beforeSnapshot: beforeDelJobBooking.beforeSnapshot, tenantKeyInfo: beforeDelJobBooking.tki, sessionUser, sourceOrigin, bookingOptions, skipCacheAndDirty: true }) : false;
   const delJobCommitRes = await commitDirectRelationalProjectionToEngine_(sbCtx, delJobTabs, { deferComparisonRecompute: true });
   const unassignedExpenses = [];
   for (const exp of expRows || []) {
@@ -3771,6 +3808,7 @@ export async function deleteJobDirect({
     jobName: job.job_name || "",
     unassignedInvoices,
     unassignedExpenses,
+    bookingReconciled,
     didInvalidateCache: Boolean(delJobCommitRes?.didInvalidateCache),
     clientName: sbCtx.clientName,
     masterSheetId: sbCtx.masterSheetId,
@@ -3786,6 +3824,10 @@ export async function deleteVariableRetainerSeriesDirect({
   seriesName = "",
   endClientName = "",
   checkCrmGuard = false,
+  sessionUser = null,
+  sourceOrigin = "pma",
+  bookingOptions = null,
+  skipBookingReconcile = false,
 }) {
   const sbCtx = await resolveDirectWriteContext_({ spreadsheetId: clientSheetId, clientName });
   if (!isDirectRelationalWriteEnabled(sbCtx, "jobs")) return { handled: false };
@@ -3958,6 +4000,7 @@ export async function deleteVariableRetainerSeriesDirect({
     }
   }
 
+  const beforeDelSeriesBooking = !skipBookingReconcile ? await captureConfirmedSeriesBookingsBeforeSafe({ supabase, clientId: sbCtx.clientId, retainerSeriesId: targetSeriesId, seriesJobs, fallbackJob: seriesJobs[0] }) : null;
   await bumpCrossInstanceTabRevision_(sbCtx.clientName, "client", "Confirmed").catch(() => { });
 
   const childDelResults = await Promise.all([
@@ -4028,10 +4071,12 @@ export async function deleteVariableRetainerSeriesDirect({
       for (const t of cRes.dirtyDomains) if (t && !delSerTabs.includes(t)) delSerTabs.push(t);
     }
   } catch { }
+  const bookingReconciled = beforeDelSeriesBooking ? await reconcileDeletedConfirmedJobOrSeriesSafe({ supabase, sbCtx, beforeSnapshot: beforeDelSeriesBooking.beforeSnapshot, tenantKeyInfo: beforeDelSeriesBooking.tki, sessionUser, sourceOrigin, bookingOptions, skipCacheAndDirty: true }) : false;
   await commitDirectRelationalProjectionToEngine_(sbCtx, delSerTabs, { deferComparisonRecompute: true });
   return {
     handled: true,
     success: true,
+    bookingReconciled,
     clearedRowsCount: rowsToClear.length > 0 ? rowsToClear.length : totalLogicalRows,
     rowsToClear: rowsToClear.sort((a, b) => a - b),
     seriesJobIds,

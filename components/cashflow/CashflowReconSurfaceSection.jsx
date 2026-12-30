@@ -472,18 +472,19 @@ export function CashflowReconSurfaceSection({ ctx }) {
                   <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap", justifyContent: "flex-end" }}>
                     <button
                       type="button"
-                      onClick={workbenchActions.onUpdateBankTransactions}
-                      disabled={workbenchActions.disabled}
-                      title="Check accounting bank feeds for new, updated, or deleted transactions"
+                      onClick={() => !isReadOnly && workbenchActions.onUpdateBankTransactions()}
+                      disabled={isReadOnly || workbenchActions.disabled}
+                      title={isReadOnly ? "Read-only session" : "Check accounting bank feeds for new, updated, or deleted transactions"}
                       style={{
                         padding: "5px 10px",
                         background: "#f8fafc",
-                        color: "#0369a1",
+                        color: isReadOnly ? "#94a3b8" : "#0369a1",
                         border: "1px solid #cbd5e1",
                         borderRadius: "6px",
                         fontSize: "11.5px",
                         fontWeight: "600",
-                        cursor: workbenchActions.disabled ? "default" : "pointer",
+                        cursor: (isReadOnly || workbenchActions.disabled) ? "not-allowed" : "pointer",
+                        opacity: isReadOnly ? 0.6 : 1,
                         display: "inline-flex",
                         alignItems: "center",
                         gap: "5px",
@@ -497,18 +498,19 @@ export function CashflowReconSurfaceSection({ ctx }) {
                     {workbenchActions.canAddUnreconciled && (
                       <button
                         type="button"
-                        onClick={workbenchActions.onAddUnreconciled}
-                        disabled={workbenchActions.disabled}
-                        title="Upload or paste unreconciled statement lines for a cash or non-cash account"
+                        onClick={() => !isReadOnly && workbenchActions.onAddUnreconciled()}
+                        disabled={isReadOnly || workbenchActions.disabled}
+                        title={isReadOnly ? "Read-only session" : "Upload or paste unreconciled statement lines for a cash or non-cash account"}
                         style={{
                           padding: "5px 10px",
                           background: "#f8fafc",
-                          color: "#0369a1",
+                          color: isReadOnly ? "#94a3b8" : "#0369a1",
                           border: "1px solid #cbd5e1",
                           borderRadius: "6px",
                           fontSize: "11.5px",
                           fontWeight: "600",
-                          cursor: workbenchActions.disabled ? "default" : "pointer",
+                          cursor: (isReadOnly || workbenchActions.disabled) ? "not-allowed" : "pointer",
+                          opacity: isReadOnly ? 0.6 : 1,
                           display: "inline-flex",
                           alignItems: "center",
                           gap: "5px",
@@ -543,18 +545,19 @@ export function CashflowReconSurfaceSection({ ctx }) {
 
                     <button
                       type="button"
-                      onClick={workbenchActions.onRestartMonth}
-                      disabled={workbenchActions.disabled}
-                      title="Clear all transaction and unreconciled data and restart guided setup"
+                      onClick={() => !isReadOnly && workbenchActions.onRestartMonth()}
+                      disabled={isReadOnly || workbenchActions.disabled}
+                      title={isReadOnly ? "Read-only session" : "Clear all transaction and unreconciled data and restart guided setup"}
                       style={{
                         padding: "5px 10px",
                         background: "#f8fafc",
-                        color: "#0369a1",
+                        color: isReadOnly ? "#94a3b8" : "#0369a1",
                         border: "1px solid #cbd5e1",
                         borderRadius: "6px",
                         fontSize: "11.5px",
                         fontWeight: "600",
-                        cursor: workbenchActions.disabled ? "default" : "pointer",
+                        cursor: (isReadOnly || workbenchActions.disabled) ? "not-allowed" : "pointer",
+                        opacity: isReadOnly ? 0.6 : 1,
                         display: "inline-flex",
                         alignItems: "center",
                         gap: "5px",
@@ -1257,9 +1260,9 @@ export function CashflowReconSurfaceSection({ ctx }) {
                                                 <div style={{ display: "inline-flex", alignItems: "center", gap: "4px", flexShrink: 0 }}>
                                                   {renderNoteButton(elem.corpBaseRow, corpBaseCell)}
                                                   <button
-                                                    onClick={() => handleToggleResolved(corpBaseCell, getReconRowKey(elem.corpBaseRow))}
-                                                    disabled={resolvingCellKey === `${getReconRowKey(elem.corpBaseRow)}_${corpBaseCell?.colIdx}`}
-                                                    title={corpBaseCell?.isResolved ? "Un-mark resolved" : "Mark resolved"}
+                                                    onClick={() => !isReadOnly && handleToggleResolved(corpBaseCell, getReconRowKey(elem.corpBaseRow))}
+                                                    disabled={isReadOnly || resolvingCellKey === `${getReconRowKey(elem.corpBaseRow)}_${corpBaseCell?.colIdx}`}
+                                                    title={isReadOnly ? "Read-only session" : (corpBaseCell?.isResolved ? "Un-mark resolved" : "Mark resolved")}
                                                     style={{
                                                       padding: "2px 7px",
                                                       borderRadius: "4px",
@@ -1269,7 +1272,8 @@ export function CashflowReconSurfaceSection({ ctx }) {
                                                       fontSize: "9px",
                                                       fontWeight: "700",
                                                       textTransform: "uppercase",
-                                                      cursor: resolvingCellKey === `${getReconRowKey(elem.corpBaseRow)}_${corpBaseCell?.colIdx}` ? "wait" : "pointer",
+                                                      cursor: isReadOnly ? "not-allowed" : (resolvingCellKey === `${getReconRowKey(elem.corpBaseRow)}_${corpBaseCell?.colIdx}` ? "wait" : "pointer"),
+                                                      opacity: isReadOnly ? 0.6 : 1,
                                                       flexShrink: 0,
                                                       display: "inline-flex",
                                                       alignItems: "center",
@@ -1315,13 +1319,14 @@ export function CashflowReconSurfaceSection({ ctx }) {
                                                   {nextCol && (
                                                     <button
                                                       type="button"
-                                                      onClick={() => handleOpenOffsetModal({
+                                                      disabled={isReadOnly}
+                                                      onClick={() => !isReadOnly && handleOpenOffsetModal({
                                                         baseRow: elem.corpBaseRow,
                                                         adjRow: elem.corpAdjRow,
                                                         title: "Corporation tax transfer",
                                                         mappedItemType: "corporation_tax"
                                                       })}
-                                                      title={`Offset corporation tax transfer in ${nextCol.label}`}
+                                                      title={isReadOnly ? "Read-only session" : `Offset corporation tax transfer in ${nextCol.label}`}
                                                       style={{
                                                         padding: "2px 6px",
                                                         borderRadius: "4px",
@@ -1330,7 +1335,8 @@ export function CashflowReconSurfaceSection({ ctx }) {
                                                         color: "#475569",
                                                         fontSize: "9px",
                                                         fontWeight: "700",
-                                                        cursor: "pointer"
+                                                        cursor: isReadOnly ? "not-allowed" : "pointer",
+                                                        opacity: isReadOnly ? 0.6 : 1
                                                       }}
                                                     >
                                                       ⇄ {(nextCol.label || "Next").split(" ")[0]}
@@ -1338,17 +1344,17 @@ export function CashflowReconSurfaceSection({ ctx }) {
                                                   )}
                                                 </div>
                                                 <span
-                                                  onClick={() => handleStartEdit(elem.corpAdjRow, corpAdjCell)}
-                                                  title="Click to edit corporation tax adjustment"
+                                                  onClick={() => !isReadOnly && handleStartEdit(elem.corpAdjRow, corpAdjCell)}
+                                                  title={isReadOnly ? "Read-only session" : "Click to edit corporation tax adjustment"}
                                                   style={{
                                                     display: "inline-block",
                                                     minWidth: "80px",
                                                     textAlign: "right",
                                                     padding: "3px 8px",
-                                                    background: "#ffffff",
+                                                    background: isReadOnly ? "#f8fafc" : "#ffffff",
                                                     border: "1px solid #cbd5e1",
                                                     borderRadius: "4px",
-                                                    cursor: "pointer",
+                                                    cursor: isReadOnly ? "default" : "pointer",
                                                     fontVariantNumeric: "tabular-nums",
                                                     fontSize: "11px",
                                                     color: "#334155",
@@ -1365,17 +1371,17 @@ export function CashflowReconSurfaceSection({ ctx }) {
                                               <div style={{ display: "inline-flex", alignItems: "center", gap: "6px", flexShrink: 0 }}>
                                                 {renderNoteButton(elem.corpAdjRow, corpAdjCell)}
                                                 <span
-                                                  onClick={() => handleStartEdit(elem.corpAdjRow, corpAdjCell)}
-                                                  title="Click to edit adjustment"
+                                                  onClick={() => !isReadOnly && handleStartEdit(elem.corpAdjRow, corpAdjCell)}
+                                                  title={isReadOnly ? "Read-only session" : "Click to edit adjustment"}
                                                   style={{
                                                     display: "inline-block",
                                                     minWidth: "80px",
                                                     textAlign: "right",
                                                     padding: "3px 8px",
-                                                    background: "#ffffff",
+                                                    background: isReadOnly ? "#f8fafc" : "#ffffff",
                                                     border: "1px solid #cbd5e1",
                                                     borderRadius: "4px",
-                                                    cursor: "pointer",
+                                                    cursor: isReadOnly ? "default" : "pointer",
                                                     fontVariantNumeric: "tabular-nums",
                                                     fontSize: "11px",
                                                     color: "#334155",
@@ -1409,9 +1415,9 @@ export function CashflowReconSurfaceSection({ ctx }) {
                                                 <div style={{ display: "inline-flex", alignItems: "center", gap: "4px", flexShrink: 0 }}>
                                                   {renderNoteButton(elem.vatBaseRow, vatBaseCell)}
                                                   <button
-                                                    onClick={() => handleToggleResolved(vatBaseCell, getReconRowKey(elem.vatBaseRow))}
-                                                    disabled={resolvingCellKey === `${getReconRowKey(elem.vatBaseRow)}_${vatBaseCell?.colIdx}`}
-                                                    title={vatBaseCell?.isResolved ? "Un-mark resolved" : "Mark resolved"}
+                                                    onClick={() => !isReadOnly && handleToggleResolved(vatBaseCell, getReconRowKey(elem.vatBaseRow))}
+                                                    disabled={isReadOnly || resolvingCellKey === `${getReconRowKey(elem.vatBaseRow)}_${vatBaseCell?.colIdx}`}
+                                                    title={isReadOnly ? "Read-only session" : (vatBaseCell?.isResolved ? "Un-mark resolved" : "Mark resolved")}
                                                     style={{
                                                       padding: "2px 7px",
                                                       borderRadius: "4px",
@@ -1421,7 +1427,8 @@ export function CashflowReconSurfaceSection({ ctx }) {
                                                       fontSize: "9px",
                                                       fontWeight: "700",
                                                       textTransform: "uppercase",
-                                                      cursor: resolvingCellKey === `${getReconRowKey(elem.vatBaseRow)}_${vatBaseCell?.colIdx}` ? "wait" : "pointer",
+                                                      cursor: isReadOnly ? "not-allowed" : (resolvingCellKey === `${getReconRowKey(elem.vatBaseRow)}_${vatBaseCell?.colIdx}` ? "wait" : "pointer"),
+                                                      opacity: isReadOnly ? 0.6 : 1,
                                                       flexShrink: 0,
                                                       display: "inline-flex",
                                                       alignItems: "center",
@@ -1470,9 +1477,9 @@ export function CashflowReconSurfaceSection({ ctx }) {
                                                     return (
                                                       <button
                                                         type="button"
-                                                        onClick={() => handleUseCombinedTransferRecon(elem, col)}
-                                                        disabled={applyingRecon}
-                                                        title={isReconUsed ? "Tax transfer reconciliation applied — click to adjust split" : "Split and reconcile combined Corporation tax & VAT against bank transfer total"}
+                                                        onClick={() => !isReadOnly && handleUseCombinedTransferRecon(elem, col)}
+                                                        disabled={isReadOnly || applyingRecon}
+                                                        title={isReadOnly ? "Read-only session" : (isReconUsed ? "Tax transfer reconciliation applied — click to adjust split" : "Split and reconcile combined Corporation tax & VAT against bank transfer total")}
                                                         style={{
                                                           padding: "2px 7px",
                                                           borderRadius: "4px",
@@ -1482,8 +1489,8 @@ export function CashflowReconSurfaceSection({ ctx }) {
                                                           fontSize: "9px",
                                                           fontWeight: "700",
                                                           textTransform: "uppercase",
-                                                          cursor: applyingRecon ? "default" : "pointer",
-                                                          opacity: isThisRowApplying ? 0.7 : 1,
+                                                          cursor: (isReadOnly || applyingRecon) ? "not-allowed" : "pointer",
+                                                          opacity: isReadOnly ? 0.6 : (isThisRowApplying ? 0.7 : 1),
                                                           flexShrink: 0,
                                                           display: "inline-flex",
                                                           alignItems: "center",
@@ -1498,8 +1505,9 @@ export function CashflowReconSurfaceSection({ ctx }) {
                                                   {nextCol && Math.abs(combinedTransferTxVal || 0) < 0.01 && Math.abs(corpTotal + vatTotal) >= 0.05 && (
                                                     <button
                                                       type="button"
-                                                      onClick={() => handleUseCombinedTransferRecon(elem, col, { defaultMissed: true })}
-                                                      title={`Defer missed ${col.label} VAT and corporation tax transfers separately to ${nextCol.label}`}
+                                                      disabled={isReadOnly}
+                                                      onClick={() => !isReadOnly && handleUseCombinedTransferRecon(elem, col, { defaultMissed: true })}
+                                                      title={isReadOnly ? "Read-only session" : `Defer missed ${col.label} VAT and corporation tax transfers separately to ${nextCol.label}`}
                                                       style={{
                                                         padding: "2px 6px",
                                                         borderRadius: "4px",
@@ -1508,7 +1516,8 @@ export function CashflowReconSurfaceSection({ ctx }) {
                                                         color: "#92400e",
                                                         fontSize: "9px",
                                                         fontWeight: "700",
-                                                        cursor: "pointer"
+                                                        cursor: isReadOnly ? "not-allowed" : "pointer",
+                                                        opacity: isReadOnly ? 0.6 : 1
                                                       }}
                                                     >
                                                       Missed transfer
@@ -1517,13 +1526,14 @@ export function CashflowReconSurfaceSection({ ctx }) {
                                                   {nextCol && (
                                                     <button
                                                       type="button"
-                                                      onClick={() => handleOpenOffsetModal({
+                                                      disabled={isReadOnly}
+                                                      onClick={() => !isReadOnly && handleOpenOffsetModal({
                                                         baseRow: elem.vatBaseRow,
                                                         adjRow: elem.vatAdjRow,
                                                         title: "VAT transfer",
                                                         mappedItemType: "vat"
                                                       })}
-                                                      title={`Offset VAT transfer in ${nextCol.label}`}
+                                                      title={isReadOnly ? "Read-only session" : `Offset VAT transfer in ${nextCol.label}`}
                                                       style={{
                                                         padding: "2px 6px",
                                                         borderRadius: "4px",
@@ -1532,7 +1542,8 @@ export function CashflowReconSurfaceSection({ ctx }) {
                                                         color: "#475569",
                                                         fontSize: "9px",
                                                         fontWeight: "700",
-                                                        cursor: "pointer"
+                                                        cursor: isReadOnly ? "not-allowed" : "pointer",
+                                                        opacity: isReadOnly ? 0.6 : 1
                                                       }}
                                                     >
                                                       ⇄ {(nextCol.label || "Next").split(" ")[0]}
@@ -1540,17 +1551,17 @@ export function CashflowReconSurfaceSection({ ctx }) {
                                                   )}
                                                 </div>
                                                 <span
-                                                  onClick={() => handleStartEdit(elem.vatAdjRow, vatAdjCell)}
-                                                  title="Click to edit VAT / transfer adjustment"
+                                                  onClick={() => !isReadOnly && handleStartEdit(elem.vatAdjRow, vatAdjCell)}
+                                                  title={isReadOnly ? "Read-only session" : "Click to edit VAT / transfer adjustment"}
                                                   style={{
                                                     display: "inline-block",
                                                     minWidth: "80px",
                                                     textAlign: "right",
                                                     padding: "3px 8px",
-                                                    background: "#ffffff",
+                                                    background: isReadOnly ? "#f8fafc" : "#ffffff",
                                                     border: "1px solid #cbd5e1",
                                                     borderRadius: "4px",
-                                                    cursor: "pointer",
+                                                    cursor: isReadOnly ? "default" : "pointer",
                                                     fontVariantNumeric: "tabular-nums",
                                                     fontSize: "11px",
                                                     color: "#334155",
@@ -1567,17 +1578,17 @@ export function CashflowReconSurfaceSection({ ctx }) {
                                               <div style={{ display: "inline-flex", alignItems: "center", gap: "6px", flexShrink: 0 }}>
                                                 {renderNoteButton(elem.vatAdjRow, vatAdjCell)}
                                                 <span
-                                                  onClick={() => handleStartEdit(elem.vatAdjRow, vatAdjCell)}
-                                                  title="Click to edit adjustment"
+                                                  onClick={() => !isReadOnly && handleStartEdit(elem.vatAdjRow, vatAdjCell)}
+                                                  title={isReadOnly ? "Read-only session" : "Click to edit adjustment"}
                                                   style={{
                                                     display: "inline-block",
                                                     minWidth: "80px",
                                                     textAlign: "right",
                                                     padding: "3px 8px",
-                                                    background: "#ffffff",
+                                                    background: isReadOnly ? "#f8fafc" : "#ffffff",
                                                     border: "1px solid #cbd5e1",
                                                     borderRadius: "4px",
-                                                    cursor: "pointer",
+                                                    cursor: isReadOnly ? "default" : "pointer",
                                                     fontVariantNumeric: "tabular-nums",
                                                     fontSize: "11px",
                                                     color: "#334155",
@@ -1909,9 +1920,9 @@ export function CashflowReconSurfaceSection({ ctx }) {
                                                 <div style={{ display: "inline-flex", alignItems: "center", gap: "4px", flexShrink: 0 }}>
                                                   {renderNoteButton(elem.baseRow, baseCell)}
                                                   <button
-                                                    onClick={() => handleToggleResolved(baseCell, getReconRowKey(elem.baseRow))}
-                                                    disabled={resolvingCellKey === `${getReconRowKey(elem.baseRow)}_${baseCell?.colIdx}`}
-                                                    title={baseCell?.isResolved ? "Un-mark resolved" : "Mark resolved"}
+                                                    onClick={() => !isReadOnly && handleToggleResolved(baseCell, getReconRowKey(elem.baseRow))}
+                                                    disabled={isReadOnly || resolvingCellKey === `${getReconRowKey(elem.baseRow)}_${baseCell?.colIdx}`}
+                                                    title={isReadOnly ? "Read-only session" : (baseCell?.isResolved ? "Un-mark resolved" : "Mark resolved")}
                                                     style={{
                                                       padding: "2px 7px",
                                                       borderRadius: "4px",
@@ -1921,7 +1932,8 @@ export function CashflowReconSurfaceSection({ ctx }) {
                                                       fontSize: "9px",
                                                       fontWeight: "700",
                                                       textTransform: "uppercase",
-                                                      cursor: resolvingCellKey === `${getReconRowKey(elem.baseRow)}_${baseCell?.colIdx}` ? "wait" : "pointer",
+                                                      cursor: isReadOnly ? "not-allowed" : (resolvingCellKey === `${getReconRowKey(elem.baseRow)}_${baseCell?.colIdx}` ? "wait" : "pointer"),
+                                                      opacity: isReadOnly ? 0.6 : 1,
                                                       flexShrink: 0,
                                                       display: "inline-flex",
                                                       alignItems: "center",
@@ -2115,9 +2127,9 @@ export function CashflowReconSurfaceSection({ ctx }) {
                                                   );
                                                   return (
                                                     <button
-                                                      onClick={() => handleUseReconFigures(elem.baseRow, elem.baseRow.cells[cIndex])}
-                                                      disabled={applyingRecon}
-                                                      title={isReconUsed ? "Recon actual figure is currently applied" : `Apply recon actual for ${elem.title}`}
+                                                      onClick={() => !isReadOnly && handleUseReconFigures(elem.baseRow, elem.baseRow.cells[cIndex])}
+                                                      disabled={isReadOnly || applyingRecon}
+                                                      title={isReadOnly ? "Read-only session" : (isReconUsed ? "Recon actual figure is currently applied" : `Apply recon actual for ${elem.title}`)}
                                                       style={{
                                                         padding: "2px 7px",
                                                         borderRadius: "4px",
@@ -2127,8 +2139,8 @@ export function CashflowReconSurfaceSection({ ctx }) {
                                                         fontSize: "9px",
                                                         fontWeight: "700",
                                                         textTransform: "uppercase",
-                                                        cursor: applyingRecon ? "default" : "pointer",
-                                                        opacity: isThisRowApplying ? 0.7 : 1,
+                                                        cursor: (isReadOnly || applyingRecon) ? "not-allowed" : "pointer",
+                                                        opacity: isReadOnly ? 0.6 : (isThisRowApplying ? 0.7 : 1),
                                                         flexShrink: 0,
                                                         display: "inline-flex",
                                                         alignItems: "center",
@@ -2143,13 +2155,14 @@ export function CashflowReconSurfaceSection({ ctx }) {
                                                 {nextCol && (
                                                   <button
                                                     type="button"
-                                                    onClick={() => handleOpenOffsetModal({
+                                                    disabled={isReadOnly}
+                                                    onClick={() => !isReadOnly && handleOpenOffsetModal({
                                                       baseRow: elem.baseRow,
                                                       adjRow: elem.adjRow,
                                                       title: elem.title,
                                                       mappedItemType: elem.mappedItemType
                                                     })}
-                                                    title={`Offset in ${nextCol.label}`}
+                                                    title={isReadOnly ? "Read-only session" : `Offset in ${nextCol.label}`}
                                                     style={{
                                                       padding: "2px 6px",
                                                       borderRadius: "4px",
@@ -2158,7 +2171,8 @@ export function CashflowReconSurfaceSection({ ctx }) {
                                                       color: "#475569",
                                                       fontSize: "9px",
                                                       fontWeight: "700",
-                                                      cursor: "pointer"
+                                                      cursor: isReadOnly ? "not-allowed" : "pointer",
+                                                      opacity: isReadOnly ? 0.6 : 1
                                                     }}
                                                   >
                                                     ⇄ {(nextCol.label || "Next").split(" ")[0]}
@@ -2168,17 +2182,17 @@ export function CashflowReconSurfaceSection({ ctx }) {
 
                                               {/* Thin Grey Input Box for Adjustment */}
                                               <span
-                                                onClick={() => handleStartEdit(elem.adjRow, adjCell)}
-                                                title="Click to edit adjustment"
+                                                onClick={() => !isReadOnly && handleStartEdit(elem.adjRow, adjCell)}
+                                                title={isReadOnly ? "Read-only session" : "Click to edit adjustment"}
                                                 style={{
                                                   display: "inline-block",
                                                   minWidth: "80px",
                                                   textAlign: "right",
                                                   padding: "3px 8px",
-                                                  background: "#ffffff",
+                                                  background: isReadOnly ? "#f8fafc" : "#ffffff",
                                                   border: "1px solid #cbd5e1",
                                                   borderRadius: "4px",
-                                                  cursor: "pointer",
+                                                  cursor: isReadOnly ? "default" : "pointer",
                                                   fontVariantNumeric: "tabular-nums",
                                                   fontSize: "11px",
                                                   color: "#334155",
@@ -2195,17 +2209,17 @@ export function CashflowReconSurfaceSection({ ctx }) {
                                             <div style={{ display: "inline-flex", alignItems: "center", gap: "6px", flexShrink: 0 }}>
                                               {renderNoteButton(elem.adjRow, adjCell, col)}
                                               <span
-                                                onClick={() => handleStartEdit(elem.adjRow, adjCell)}
-                                                title="Click to edit adjustment"
+                                                onClick={() => !isReadOnly && handleStartEdit(elem.adjRow, adjCell)}
+                                                title={isReadOnly ? "Read-only session" : "Click to edit adjustment"}
                                                 style={{
                                                   display: "inline-block",
                                                   minWidth: "80px",
                                                   textAlign: "right",
                                                   padding: "3px 8px",
-                                                  background: "#ffffff",
+                                                  background: isReadOnly ? "#f8fafc" : "#ffffff",
                                                   border: "1px solid #cbd5e1",
                                                   borderRadius: "4px",
-                                                  cursor: "pointer",
+                                                  cursor: isReadOnly ? "default" : "pointer",
                                                   fontVariantNumeric: "tabular-nums",
                                                   fontSize: "11px",
                                                   color: "#334155",

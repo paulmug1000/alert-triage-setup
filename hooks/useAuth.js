@@ -28,6 +28,57 @@ function stripResetTokenFromUrl() {
   } catch { }
 }
 
+function purgeStaleUserLocalCachesIfSwitched(nextEmailRaw, nextUser = null) {
+  if (typeof window === "undefined") return false;
+  const nextEmail = String(nextEmailRaw || "").trim().toLowerCase();
+  if (!nextEmail) return false;
+  let switched = false;
+  try {
+    const lastAuthEmail = String(localStorage.getItem("pulse_last_auth_email") || "").trim().toLowerCase();
+    let storedUserEmail = "";
+    try {
+      const prevRaw = localStorage.getItem("pma_user");
+      storedUserEmail = prevRaw ? String(JSON.parse(prevRaw)?.email || "").trim().toLowerCase() : "";
+    } catch { }
+    const hasMismatch =
+      (lastAuthEmail && lastAuthEmail !== nextEmail) ||
+      (storedUserEmail && storedUserEmail !== nextEmail);
+    if (hasMismatch) {
+      switched = true;
+      [localStorage, sessionStorage].forEach((store) => {
+        for (let i = store.length - 1; i >= 0; i--) {
+          const key = store.key(i);
+          if (
+            key &&
+            (key.startsWith("pulse_cached_") ||
+              key.startsWith("pulse_portal_") ||
+              key.startsWith("pulse_activity_") ||
+              key === "pma_managed_client")
+          ) {
+            store.removeItem(key);
+          }
+        }
+      });
+      if (nextUser && typeof nextUser === "object") {
+        localStorage.setItem("pma_user", JSON.stringify(nextUser));
+      } else {
+        localStorage.removeItem("pma_user");
+      }
+    }
+    localStorage.setItem("pulse_last_auth_email", nextEmail);
+    if (switched && nextUser && typeof nextUser === "object") {
+      try {
+        window.dispatchEvent(
+          new CustomEvent("pulse:session-state-changed", {
+            detail: { authenticated: true, checking: false, user: nextUser },
+          })
+        );
+      } catch { }
+    }
+  } catch { }
+  return switched;
+}
+
 export function useAuth(initialUser = null, initialResetToken = "", initialResetMeta = null) {
   const hasUrlAuthError =
     typeof window !== "undefined" &&
@@ -106,20 +157,8 @@ export function useAuth(initialUser = null, initialResetToken = "", initialReset
       window.__PULSE_SESSION_USER__ = nextUser;
       window.__PULSE_AUTH_STATE__ = { authenticated: true, checking: false, user: nextUser };
     }
+    purgeStaleUserLocalCachesIfSwitched(nextUser?.email, nextUser);
     try {
-      const prevRaw = localStorage.getItem("pma_user");
-      const prevEmail = prevRaw ? String(JSON.parse(prevRaw)?.email || "").trim().toLowerCase() : "";
-      const nextEmail = String(nextUser?.email || "").trim().toLowerCase();
-      if (prevEmail && nextEmail && prevEmail !== nextEmail) {
-        [localStorage, sessionStorage].forEach((store) => {
-          for (let i = store.length - 1; i >= 0; i--) {
-            const key = store.key(i);
-            if (key && (key.startsWith("pulse_cached_") || key.startsWith("pulse_portal_") || key.startsWith("pulse_activity_"))) {
-              store.removeItem(key);
-            }
-          }
-        });
-      }
       localStorage.removeItem("pma_token");
       localStorage.setItem("pma_user", JSON.stringify(nextUser));
     } catch { }
@@ -163,6 +202,7 @@ export function useAuth(initialUser = null, initialResetToken = "", initialReset
       if (res.ok) {
         const data = await res.json().catch(() => null);
         if (data && data.authenticated && data.user) {
+          purgeStaleUserLocalCachesIfSwitched(data.user?.email, data.user);
           if (typeof window !== "undefined") window.__PULSE_SESSION_USER__ = data.user;
           setUser(data.user);
           setIsAuthenticated(true);
@@ -185,6 +225,7 @@ export function useAuth(initialUser = null, initialResetToken = "", initialReset
       if (triageRes.ok) {
         const triageData = await triageRes.json();
         if (triageData.authenticated && triageData.user) {
+          purgeStaleUserLocalCachesIfSwitched(triageData.user?.email, triageData.user);
           if (typeof window !== "undefined") window.__PULSE_SESSION_USER__ = triageData.user;
           setUser(triageData.user);
           setIsAuthenticated(true);
@@ -204,7 +245,9 @@ export function useAuth(initialUser = null, initialResetToken = "", initialReset
   }, []);
 
   useEffect(() => {
-    if (!hydratedUser && !hasUrlAuthError) {
+    if (hydratedUser?.email) {
+      purgeStaleUserLocalCachesIfSwitched(hydratedUser.email, hydratedUser);
+    } else if (!hydratedUser && !hasUrlAuthError) {
       checkSession();
     }
   }, [checkSession, hydratedUser, hasUrlAuthError]);
@@ -616,6 +659,7 @@ export function useAuth(initialUser = null, initialResetToken = "", initialReset
       if (typeof window !== "undefined") window.__PULSE_SESSION_USER__ = null;
       localStorage.removeItem("pma_token");
       localStorage.removeItem("pma_user");
+      localStorage.removeItem("pulse_last_auth_email");
       localStorage.removeItem("pulse_access_token");
       localStorage.removeItem("pma_managed_client");
       localStorage.removeItem("pulse_portal_client");

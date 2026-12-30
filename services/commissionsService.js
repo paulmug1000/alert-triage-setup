@@ -3016,7 +3016,18 @@ async function syncCommissionCashAdjustments_({
         .eq("client_id", clientId)
         .neq("created_by", "commission_auto")
         .limit(1);
-      const clientHasComposableItems = !probeErr && Array.isArray(probeItems) && probeItems.length > 0;
+      const hasComposableCommissionBulletNote = existingRows.some((r) => {
+        const rNum = Number(r?.sheet_row_num);
+        if (rNum !== 9 && rNum !== 17) return false;
+        const note = String(r?.cell_note || "");
+        return (
+          /[•*]\s*Commission payout timing adjustment/i.test(note) &&
+          !/\[Auto Commission Cash:/i.test(note)
+        );
+      });
+      const clientHasComposableItems =
+        (!probeErr && Array.isArray(probeItems) && probeItems.length > 0) ||
+        hasComposableCommissionBulletNote;
       if (clientHasComposableItems) {
         const { recompileClientCashCells } = await import("./cashAdjustmentsService.js");
         const { parseLegacyCashAdjustmentRowToVirtualItem } = await import(

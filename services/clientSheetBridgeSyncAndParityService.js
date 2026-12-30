@@ -55,6 +55,10 @@ export async function recordAndAlertQuarantinedBridgeFormulaErrors_(
       .order("id", { ascending: true })
       .range(from, to)
   );
+  if (existingRes?.error) {
+    console.warn("[recordAndAlertQuarantinedBridgeFormulaErrors_] Failed loading existing alerts:", existingRes.error?.message || existingRes.error);
+    return { activeCount: 0, resolvedCount: 0 };
+  }
   const existingQuarantineRows = (existingRes?.data || []).filter((row) => {
     const meta = row?.payload?.metadata;
     return (

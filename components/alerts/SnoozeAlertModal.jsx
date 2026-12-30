@@ -20,6 +20,7 @@ import { styles } from "../../utils/styles";
 import { formatSnoozeFeedback } from "../../utils/alertExitAnimation";
 import { getDiscrepancyAlertIdentityKey, alertsShareIdentity, buildAlertRemovalIds } from "../../utils/alertIdentityKeys";
 import { toast } from "../../utils/toastManager";
+import { writeScopedLocalCache } from "../../utils/pmaClientCacheStore";
 
 export default function SnoozeAlertModal({ onSnoozeUpdated }) {
   const mobileViewport = useMobileVisualViewport(true);
@@ -424,9 +425,7 @@ export default function SnoozeAlertModal({ onSnoozeUpdated }) {
             const counts = {};
             remaining.forEach(a => { const cName = a.clientName || a.metadata?.endClientName || a.metadata?.clientName; if (cName) counts[cName] = (counts[cName] || 0) + 1; });
             setProactiveCountsByClient(counts);
-            try {
-              localStorage.setItem("pulse_cached_proactive_alerts", JSON.stringify(remaining));
-            } catch { }
+            writeScopedLocalCache("pulse_cached_proactive_alerts", user, remaining);
             return remaining;
           });
 

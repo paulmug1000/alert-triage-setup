@@ -1352,18 +1352,19 @@ export async function previewPullLiveTemporaryAdjustments({
     ).catch(() => ({ data: null })),
   ]);
 
+  // bridge-36m-only: primary lookup uses 3-FY bridge columns G/V/AK; falls back to fyCalendar for FY4+
   const fyStartYms = [6, 21, 36].map((c) => String(ymLookups?.Budget?.colToYm?.get(c) || "").trim());
   const cleanIdx = Number.isInteger(Number(fyIdx)) ? Math.max(0, Math.min(9, Number(fyIdx))) : 0;
-  const resolvedFyStartYm =
-    YM_RE.test(String(fyStartYm || "").trim())
-      ? String(fyStartYm).trim()
-      : fyStartYms[cleanIdx] || "";
 
   const perFyEnabled = isBudgetPerFyEnabled(budItems, nbRes?.data?.budget_rollups || null);
   const prevFyCount = Math.max(3, Number(tki?.fy_count || tki?.key_info_extra?.fy_count || cleanIdx + 1 || 3) || 3);
   const fyCalendar =
     computeDualFyCalendars(tki)?.pulseFyCalendar ||
     computeFyCalendar(tki?.fy_start_date, { fyCount: prevFyCount });
+  const resolvedFyStartYm =
+    YM_RE.test(String(fyStartYm || "").trim())
+      ? String(fyStartYm).trim()
+      : fyStartYms[cleanIdx] || fyCalendar?.months?.[cleanIdx * 12]?.ym || "";
   const fyIdxInCal = resolvedFyStartYm
     ? (fyCalendar?.months || []).findIndex((m) => m.ym === resolvedFyStartYm)
     : cleanIdx * 12;

@@ -2,6 +2,7 @@ import { useMobileVisualViewport, scrollFieldIntoViewOnMobile, getSafeAreaOverla
 import React, { useState, useEffect, useRef } from "react";
 import { useModalEscape } from "../../hooks/useModalEscape";
 import { navigateToIntegrationConnect } from "../../utils/capacitorBridge";
+import { sanitizeSpreadsheetTerms } from "../../utils/sanitizeSpreadsheetTerms";
 
 export default function ExcelLinkModal({
   isOpen,
@@ -12,6 +13,7 @@ export default function ExcelLinkModal({
   currentConfig = undefined,
   onSuccess,
   isClientView = false,
+  isSysAdmin = false,
   redirectBack = "/pma?nav=integrations",
   initialError = null,
   initialUrl = ""
@@ -252,7 +254,7 @@ export default function ExcelLinkModal({
       }
     } catch (err) {
       if (seq !== inspectSeqRef.current) return;
-      setError(err.message);
+      setError(isSysAdmin ? err.message : sanitizeSpreadsheetTerms(err.message));
     } finally {
       if (seq === inspectSeqRef.current) setInspecting(false);
     }
@@ -321,7 +323,7 @@ export default function ExcelLinkModal({
       onSuccess?.(linkData);
       onClose();
     } catch (err) {
-      setError(err.message);
+      setError(isSysAdmin ? err.message : sanitizeSpreadsheetTerms(err.message));
     } finally {
       setLinking(false);
     }
@@ -390,7 +392,7 @@ export default function ExcelLinkModal({
       onSuccess?.(data);
       onClose();
     } catch (err) {
-      setError(err.message);
+      setError(isSysAdmin ? err.message : sanitizeSpreadsheetTerms(err.message));
     } finally {
       setLinking(false);
     }

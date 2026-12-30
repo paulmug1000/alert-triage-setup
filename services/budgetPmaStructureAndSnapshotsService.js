@@ -2366,6 +2366,7 @@ export async function saveClientTargets({
     }
   }
 
+  // bridge-36m-only: 3-FY Google Sheet Bridge NBtoFind columns (G/V/AK); cleanFyStartYm is appended below
   const activeFyStartYms = [6, 21, 36]
     .map((c) => nbtfColToYm.get(c))
     .filter((ym) => ym && ISO_YM_RE.test(ym));

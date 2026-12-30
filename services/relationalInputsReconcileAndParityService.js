@@ -1155,6 +1155,7 @@ async function runSingleInputReconcilePass_(ctx, targetTabs, options = {}) {
         const cfg = normalizeTargetsConfig(nextBudRollupsForNb.targetsConfig);
         const colToYmMap = nbLookups.NBtoFind.colToYm;
         const fyStartYms = [];
+        // bridge-36m-only: reconciles 3-FY Google Sheet Bridge NBtoFind YEAR_MONTH_BANDS (G/V/AK)
         for (const bandStart of [6, 21, 36]) {
           const fyYm = colToYmMap instanceof Map ? colToYmMap.get(bandStart) : "";
           if (fyYm && ISO_YM_RE.test(fyYm)) fyStartYms.push(fyYm);

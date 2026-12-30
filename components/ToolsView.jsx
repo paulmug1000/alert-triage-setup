@@ -733,9 +733,9 @@ export default function ToolsView({
         else setEomManagerError(templatesD.error || "Failed to load templates");
         if (tasksD.success) setEomManagerClientTasks(tasksD.tasks || []);
       })
-      .catch(e => setEomManagerError(e.message))
+      .catch(e => setEomManagerError(sanitizeErr(e?.message, "Failed to load templates")))
       .finally(() => setEomManagerLoading(false));
-  }, [setEomManagerClientTasks, setEomManagerError, setEomManagerLoading, setEomManagerTemplates]);
+  }, [setEomManagerClientTasks, setEomManagerError, setEomManagerLoading, setEomManagerTemplates, sanitizeErr]);
 
   const handleLoadBankAccounts = () => {
     fetchLiveBankAccounts({ showLoading: true });
@@ -1536,7 +1536,7 @@ export default function ToolsView({
         if (d.success) { setEomEditingNotesFor(""); reloadEomClientTasks(); }
         else setEomClientTasksError(d.error || "Failed to save notes");
       })
-      .catch(e => setEomClientTasksError(e.message))
+      .catch(e => setEomClientTasksError(sanitizeErr(e?.message, "Failed to save notes")))
       .finally(() => setEomActionBusy(""));
   };
 
@@ -1555,7 +1555,7 @@ export default function ToolsView({
         if (d.success) { setEomEditingNameFor(""); reloadEomClientTasks(); }
         else setEomClientTasksError(d.error || "Failed to save name");
       })
-      .catch(e => setEomClientTasksError(e.message))
+      .catch(e => setEomClientTasksError(sanitizeErr(e?.message, "Failed to save name")))
       .finally(() => setEomActionBusy(""));
   };
 
@@ -1599,7 +1599,7 @@ export default function ToolsView({
         if (d.success) reloadEomClientTasks();
         else setEomClientTasksError(d.error || "Failed to update task");
       })
-      .catch(e => setEomClientTasksError(e.message))
+      .catch(e => setEomClientTasksError(sanitizeErr(e?.message, "Failed to update task")))
       .finally(() => {
         setEomActionBusy("");
         setEomDeactivateConfirm(null);
@@ -1714,7 +1714,7 @@ export default function ToolsView({
         if (d.success) setEomDefaultTasks(d.defaultTasks || []);
         else setEomDefaultTasksError(d.error || "Failed to load default tasks");
       })
-      .catch(e => setEomDefaultTasksError(e.message))
+      .catch(e => setEomDefaultTasksError(sanitizeErr(e?.message, "Failed to load default tasks")))
       .finally(() => setEomDefaultTasksLoading(false));
   };
 
@@ -1740,7 +1740,7 @@ export default function ToolsView({
           setEomDefaultTasksError(d.error || "Failed to save default task");
         }
       })
-      .catch(e => setEomDefaultTasksError(e.message))
+      .catch(e => setEomDefaultTasksError(sanitizeErr(e?.message, "Failed to save default task")))
       .finally(() => setEomActionBusy(""));
   };
 
@@ -1759,7 +1759,7 @@ export default function ToolsView({
         if (d.success) loadDefaultTasks();
         else setEomDefaultTasksError(d.error || "Failed to delete default task");
       })
-      .catch(e => setEomDefaultTasksError(e.message))
+      .catch(e => setEomDefaultTasksError(sanitizeErr(e?.message, "Failed to delete default task")))
       .finally(() => setEomActionBusy(""));
   };
 
@@ -1791,7 +1791,7 @@ export default function ToolsView({
           setEomDefaultTasksError(d.error || "Failed to add default task");
         }
       })
-      .catch(e => setEomDefaultTasksError(e.message))
+      .catch(e => setEomDefaultTasksError(sanitizeErr(e?.message, "Failed to add default task")))
       .finally(() => setEomAddingDefaultTaskSaving(false));
   };
 
@@ -1806,7 +1806,7 @@ export default function ToolsView({
         if (d.success) loadDefaultTasks();
         else setEomDefaultTasksError(d.error || "Failed to seed default tasks");
       })
-      .catch(e => setEomDefaultTasksError(e.message))
+      .catch(e => setEomDefaultTasksError(sanitizeErr(e?.message, "Failed to seed default tasks")))
       .finally(() => setEomDefaultTasksLoading(false));
   };
 
@@ -1846,7 +1846,7 @@ export default function ToolsView({
           setEomClientTasksError(d.error || "Failed to apply default tasks");
         }
       })
-      .catch(e => setEomClientTasksError(e.message))
+      .catch(e => setEomClientTasksError(sanitizeErr(e?.message, "Failed to apply default tasks")))
       .finally(() => setEomClientTasksLoading(false));
   };
 

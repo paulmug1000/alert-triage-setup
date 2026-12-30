@@ -3612,7 +3612,11 @@ export async function syncClientCommissionsBeforeRecalc(supabase, clientId, { cl
           .eq("client_id", clientId)
           .in("sheet_row_num", [9, 17]).order("id", { ascending: true })
       );
-      hasPrevCashAdj = (cashFastRes.data || []).some((r) => AUTO_COMM_CASH_NOTE_RE.test(String(r?.cell_note || "")));
+      if (cashFastRes?.error) {
+        hasPrevCashAdj = false;
+      } else {
+        hasPrevCashAdj = (cashFastRes?.data || []).some((r) => AUTO_COMM_CASH_NOTE_RE.test(String(r?.cell_note || "")));
+      }
     } catch {
       hasPrevCashAdj = false;
     }

@@ -5,6 +5,109 @@ function isValidCacheKeyPart(val) {
 }
 
 /**
+ * @param {any} email
+ * @returns {string}
+ */
+function normalizeCacheOwnerEmail(email) {
+  return String(email || "").trim().toLowerCase();
+}
+
+/**
+ * @param {any} sessionUser
+ * @returns {boolean}
+ */
+function isFullSysAdminUser(sessionUser) {
+  return Boolean(
+    sessionUser &&
+      !sessionUser.isReadOnly &&
+      (sessionUser.isAdmin || sessionUser.role === "Admin")
+  );
+}
+
+/**
+ * Reads a user-scoped JSON envelope from `window.localStorage`.
+ * Removes the key and returns `null` when unauthenticated, legacy bare payload
+ * lacks `ownerEmail`, `ownerEmail` mismatches, or `requireSysAdminMatch` fails.
+ *
+ * @param {string} storageKey
+ * @param {{ email?: string | null, isAdmin?: boolean | null, role?: string | null, isReadOnly?: boolean | null } | null | undefined} sessionUser
+ * @param {{ requireSysAdminMatch?: boolean }} [options]
+ * @returns {any}
+ */
+export function readScopedLocalCache(
+  storageKey,
+  sessionUser,
+  { requireSysAdminMatch = false } = {}
+) {
+  if (typeof window === "undefined" || !storageKey) return null;
+  const sessionEmail = normalizeCacheOwnerEmail(sessionUser?.email);
+  if (!sessionEmail) {
+    try {
+      window.localStorage.removeItem(storageKey);
+    } catch { }
+    return null;
+  }
+
+  try {
+    const raw = window.localStorage.getItem(storageKey);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (
+      !parsed ||
+      typeof parsed !== "object" ||
+      Array.isArray(parsed) ||
+      !parsed.ownerEmail
+    ) {
+      window.localStorage.removeItem(storageKey);
+      return null;
+    }
+
+    const ownerEmail = normalizeCacheOwnerEmail(parsed.ownerEmail);
+    const isFullAdmin = isFullSysAdminUser(sessionUser);
+    if (
+      ownerEmail !== sessionEmail ||
+      (requireSysAdminMatch && Boolean(parsed.isSysAdmin) !== isFullAdmin)
+    ) {
+      window.localStorage.removeItem(storageKey);
+      return null;
+    }
+
+    return parsed.data;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Writes a user-scoped JSON envelope (`{ v: 1, ownerEmail, isSysAdmin, savedAt, data }`)
+ * to `window.localStorage`. Safely no-ops and returns `false` without `sessionUser.email`.
+ *
+ * @param {string} storageKey
+ * @param {{ email?: string | null, isAdmin?: boolean | null, role?: string | null, isReadOnly?: boolean | null } | null | undefined} sessionUser
+ * @param {any} data
+ * @returns {boolean}
+ */
+export function writeScopedLocalCache(storageKey, sessionUser, data) {
+  if (typeof window === "undefined" || !storageKey) return false;
+  const ownerEmail = normalizeCacheOwnerEmail(sessionUser?.email);
+  if (!ownerEmail) return false;
+
+  try {
+    const envelope = {
+      v: 1,
+      ownerEmail,
+      isSysAdmin: isFullSysAdminUser(sessionUser),
+      savedAt: Date.now(),
+      data,
+    };
+    window.localStorage.setItem(storageKey, JSON.stringify(envelope));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Creates a bounded per-client in-memory cache store with monotonic invalidation
  * epochs so stale in-flight prefetches that began before a mutation cannot
  * repopulate cleared caches when they resolve later.

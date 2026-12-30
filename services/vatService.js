@@ -504,6 +504,7 @@ export async function fetchVatData(clientName, clientSheetId, bypassCache = fals
             const fyMonths = Array.isArray(tki?.fyCalendar?.months) ? tki.fyCalendar.months : [];
             if (fyMonths.length > 0) {
               while (formattedRows.length < 29) formattedRows.push([]);
+              // bridge-36m-only: synthesizes 3-FY Google Sheet Bridge VAT headers (G/V/AK)
               const fyStarts = [6, 21, 36];
               const fyTotals = [19, 34, 49];
               for (let f = 0; f < 3; f++) {

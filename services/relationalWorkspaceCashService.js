@@ -164,6 +164,7 @@ export async function saveNBToFindSettingsDirect({
     updated++;
   }
 
+  // bridge-36m-only: default 3-FY Google Sheet Bridge NBtoFind columns (G/V/AK) when fyStartYm is omitted
   const activeFyStartYms = [6, 21, 36]
     .map((c) => nbtfColToYm.get(c))
     .filter((ym) => ym && ISO_YM_RE.test(ym));
@@ -524,6 +525,7 @@ export async function saveNBToFindMonthlyValuesDirect({
       ? JSON.parse(JSON.stringify(existing.budget_rollups))
       : {};
     const targetsConfig = normalizeTargetsConfig(prevRoll.targetsConfig);
+    // bridge-36m-only: maps 3-FY Google Sheet Bridge NBtoFind columns (G/V/AK) on row 10 edits
     const activeFyStartYms = [6, 21, 36]
       .map((c) => nbtfColToYm.get(c))
       .filter((ym) => ym && ISO_YM_RE.test(ym));

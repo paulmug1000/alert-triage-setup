@@ -2632,6 +2632,7 @@ export async function handleEomAddZeroBudgetCategory(req, res, sheets) {
         } else {
           // Category already exists in Budget!A150:A250 -> populate ONLY blank month cells with £0 (preserving existing values/formulas untouched)
           const r = budgetRows[targetRow - 150] || [];
+          // bridge-36m-only: writes £0 defaults to 3-FY Google Sheet Budget!G:R, V:AG, AK:AV ranges
           for (const startIdx of [6, 21, 36]) {
             for (let k = 0; k < 12; k++) {
               const cIdx = startIdx + k;

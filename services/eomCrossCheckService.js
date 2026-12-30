@@ -24,6 +24,7 @@ import { checkEmployeeAdjustmentsSchemaStatus } from "./employeeAdjustmentsSchem
 import { loadIgnoredAccountingItemsForClient } from "./ignoredAccountingItemsService.js";
 import { buildIgnoredItemsLookup, findIgnoredAccountingItemMatch } from "../utils/ignoredAccountingItemsHelpers.js";
 import { normalizeDirectCostAppIdKey } from "../utils/portalDirectCostsHelpers.js";
+import { toHomeCurrencyFromStoredDbColumn } from "../utils/accountingFx.js";
 import { normalizePlCategoryKey } from "./utils/plCategoryHelpers.js";
 import { computeSalariesRollups } from "./calcEngine/salariesCalc.js";
 import { colIdxForMonth36, evalSafeArithmeticFormula_ } from "./calcEngine/outgoingsCalc.js";
@@ -755,10 +756,12 @@ function safeQuery_(promiseLike, fallback = { data: [] }) {
 
 function convertDirectCostAmountToHome_(rawAmt, dc, isQbTool = false) {
   const amt = toNum_(rawAmt);
-  if (!isQbTool) return round2_(amt);
-  const rateRaw = parseFloat(dc?.currency_rate);
-  const rate = Number.isFinite(rateRaw) && rateRaw > 0 ? rateRaw : 1;
-  return round2_(amt * rate);
+  return toHomeCurrencyFromStoredDbColumn(amt, {
+    table: "accounting_direct_costs",
+    column: "net_amount",
+    tool: isQbTool ? "quickbooks" : "xero",
+    rate: dc?.currency_rate,
+  });
 }
 
 function enrichPayrollEmployeeBreakdown_(salariesResult, targetYm, isSysAdmin) {

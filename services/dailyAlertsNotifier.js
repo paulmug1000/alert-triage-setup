@@ -2283,7 +2283,11 @@ async function runFullActiveClientsParityCheck_({
                 .order("id", { ascending: true })
                 .range(from, to)
             );
-            if (Array.isArray(discChunkRes?.data)) discMetaRowsAll.push(...discChunkRes.data);
+            if (discChunkRes?.error) {
+              console.warn("[checkAndNotifyClientParity] Failed loading pulse_discrepancies meta chunk:", discChunkRes.error?.message || discChunkRes.error);
+            } else if (Array.isArray(discChunkRes?.data)) {
+              discMetaRowsAll.push(...discChunkRes.data);
+            }
           }
         }
         const todayUtcPrefix = new Date().toISOString().slice(0, 10);

@@ -3,7 +3,7 @@ import React, { useState, useEffect, useCallback, useMemo, useRef } from "react"
 import Spinner from "./Spinner";
 import ReportStyleEditorModal from "./ReportStyleEditorModal";
 import { useModalEscape, MODAL_ESCAPE_PRIORITY } from "../hooks/useModalEscape";
-import { eomWorkMonthToTargetMonth, toSafeExternalHref } from "../utils/helpers";
+import { eomWorkMonthToTargetMonth, sanitizeSpreadsheetTerms, toSafeExternalHref } from "../utils/helpers";
 import { CHART_SPEAKER_NOTE_CODES } from "../config/mgmtRepChartCodes";
 import { toast, dismissToast } from "../utils/toastManager";
 
@@ -267,11 +267,11 @@ export default function ReportingTab({
     } catch (err) {
       if (loadReqSeqRef.current !== reqSeq) return;
       console.error("Error loading reporting data:", err);
-      setError(err.message);
+      setError(isAdmin ? err.message : sanitizeSpreadsheetTerms(err.message));
     } finally {
       if (loadReqSeqRef.current === reqSeq) setLoading(false);
     }
-  }, [eomMonthKey, selectedReportMonthKey]);
+  }, [eomMonthKey, selectedReportMonthKey, isAdmin]);
 
   useEffect(() => {
     loadReportingData(false);
@@ -1131,7 +1131,7 @@ export default function ReportingTab({
       });
     } catch (err) {
       console.error("Error loading overhead expenses:", err);
-      setOverheadError(err.message);
+      setOverheadError(isAdmin ? err.message : sanitizeSpreadsheetTerms(err.message));
     } finally {
       setOverheadLoading(false);
     }
@@ -1167,7 +1167,7 @@ export default function ReportingTab({
     } catch (err) {
       if (seq !== overheadPreviewSeqRef.current) return;
       console.error("Error updating overhead preview:", err);
-      setOverheadError(err.message);
+      setOverheadError(isAdmin ? err.message : sanitizeSpreadsheetTerms(err.message));
     } finally {
       if (seq === overheadPreviewSeqRef.current) {
         setOverheadPreviewing(false);
@@ -1280,7 +1280,7 @@ export default function ReportingTab({
       });
     } catch (err) {
       console.error("Error adding £0 budget category:", err);
-      setOverheadError(err.message);
+      setOverheadError(isAdmin ? err.message : sanitizeSpreadsheetTerms(err.message));
     } finally {
       setAddingBudgetCategory(null);
     }
@@ -1343,7 +1343,7 @@ export default function ReportingTab({
       setOverheadModalClient(null);
     } catch (err) {
       console.error("Error confirming overhead expenses:", err);
-      setOverheadError(err.message);
+      setOverheadError(isAdmin ? err.message : sanitizeSpreadsheetTerms(err.message));
     } finally {
       setOverheadConfirming(false);
     }
@@ -1407,7 +1407,7 @@ export default function ReportingTab({
       }
     } catch (err) {
       console.error("Error loading narrative workbench:", err);
-      setNarrativeError(err.message);
+      setNarrativeError(isAdmin ? err.message : sanitizeSpreadsheetTerms(err.message));
     } finally {
       setNarrativeLoading(false);
     }
@@ -1574,7 +1574,7 @@ export default function ReportingTab({
       });
     } catch (err) {
       console.error("Error generating slide narrative:", err);
-      setNarrativeError(err.message);
+      setNarrativeError(isAdmin ? err.message : sanitizeSpreadsheetTerms(err.message));
     } finally {
       setGeneratingSlideNum(null);
     }
@@ -1660,7 +1660,7 @@ export default function ReportingTab({
       });
     } catch (err) {
       console.error("Error batch drafting narrative:", err);
-      setNarrativeError(err.message);
+      setNarrativeError(isAdmin ? err.message : sanitizeSpreadsheetTerms(err.message));
     } finally {
       setGeneratingSlideNum(null);
       setBatchDraftProgress(null);
@@ -1721,7 +1721,7 @@ export default function ReportingTab({
       });
     } catch (err) {
       console.error("Error saving narrative drafts:", err);
-      setNarrativeError(err.message);
+      setNarrativeError(isAdmin ? err.message : sanitizeSpreadsheetTerms(err.message));
     } finally {
       setNarrativeSaving(false);
     }
@@ -1815,7 +1815,7 @@ export default function ReportingTab({
       });
     } catch (err) {
       console.error("Error applying narrative to deck:", err);
-      setNarrativeError(err.message);
+      setNarrativeError(isAdmin ? err.message : sanitizeSpreadsheetTerms(err.message));
     } finally {
       setNarrativeApplying(false);
     }
@@ -1845,7 +1845,7 @@ export default function ReportingTab({
       if (!data.success) throw new Error(data.error || "Failed to load report preview");
       setReportPreviewData(data);
     } catch (err) {
-      setReportPreviewError(err.message);
+      setReportPreviewError(isAdmin ? err.message : sanitizeSpreadsheetTerms(err.message));
     } finally {
       setReportPreviewLoading(false);
     }

@@ -3502,7 +3502,9 @@ export async function handleAnalyzeAlert(req, res, sheets) {
           const totalManual = manualSlots.reduce((s, sl) => s + sl.amt, 0);
           if (amtToleranceFn(totalManual)) {
             const firstSlot = manualSlots[0];
-            const alreadyMatched = slotMatches.some(m => m.rowNum === firstSlot.sheetRow && m.slotNum === firstSlot.slotNum);
+            const alreadyMatched = slotMatches.some(
+              (m) => firstSlot.sheetRow != null && m.rowNum === firstSlot.sheetRow && m.slotNum === firstSlot.slotNum
+            );
             if (!alreadyMatched) {
               const dateOk = dateWithinTolerance(firstSlot.slotDate);
               slotMatches.push({
@@ -4263,7 +4265,7 @@ Return a JSON array of options. Each option: optionId, title, matchType (existin
 
       if (isJobTotalMatch) {
         for (const s of job.nonRealSlots) {
-          if (s.sheetRow === targetSlot.sheetRow && s.slotNum === targetSlot.slotNum) continue;
+          if (targetSlot.sheetRow != null && s.sheetRow === targetSlot.sheetRow && s.slotNum === targetSlot.slotNum) continue;
           if (s.isManual || s.amt > 0) {
             const clearCols = [s.amtCol, s.refCol, s.sentCol, s.daysCol, s.statusCol, s.rechCol, s.cmCol].filter(Boolean);
             recActions.push(clearCols.map((c) => `write "" to ${c}${s.sheetRow}`).join(", "));

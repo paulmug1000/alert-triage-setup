@@ -19,7 +19,8 @@
 import fs from "node:fs";
 import path from "node:path";
 
-const ROUND2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
+import { compareCalcResultsZeroDrift } from "./lib/cliSafetyHarness.mjs";
+
 const DRIFT_TOL = 0.01;
 
 function loadEnvLocalIfNeeded() {
@@ -48,35 +49,7 @@ function loadEnvLocalIfNeeded() {
 }
 
 function compareCalcResults(before, after) {
-  let maxDiff = 0;
-  let worstMetric = "";
-  const cmpVec = (label, a, b) => {
-    if (!Array.isArray(a) || !Array.isArray(b)) return;
-    const len = Math.max(a.length, b.length);
-    for (let i = 0; i < len; i++) {
-      const va = Number(a[i]) || 0;
-      const vb = Number(b[i]) || 0;
-      const d = Math.abs(va - vb);
-      if (d > maxDiff) {
-        maxDiff = d;
-        worstMetric = `${label}[${i}]: ${va.toFixed(2)} -> ${vb.toFixed(2)}`;
-      }
-    }
-  };
-  for (const [scope, bObj, aObj] of [
-    ["perf", before?.performanceResult?.rows || {}, after?.performanceResult?.rows || {}],
-    ["dash", before?.dashboardResult?.rows || {}, after?.dashboardResult?.rows || {}],
-    ["cash", before?.cashResult?.rows || {}, after?.cashResult?.rows || {}],
-    ["vat", before?.vatResult?.rows || {}, after?.vatResult?.rows || {}],
-    ["outg", before?.outgoingsResult || {}, after?.outgoingsResult || {}],
-  ]) {
-    for (const k of Object.keys({ ...bObj, ...aObj })) {
-      if (Array.isArray(bObj[k]) && Array.isArray(aObj[k]) && typeof (bObj[k][0] ?? aObj[k][0]) !== "object") {
-        cmpVec(`${scope}.${k}`, bObj[k], aObj[k]);
-      }
-    }
-  }
-  return { maxDiff: ROUND2(maxDiff), worstMetric, ok: maxDiff <= DRIFT_TOL };
+  return compareCalcResultsZeroDrift(before, after, { tolerance: DRIFT_TOL });
 }
 
 function parseYmFromDateText(val) {

@@ -1,10 +1,11 @@
-import React, { useState, useEffect, useCallback, useMemo, useRef } from "react";
+import React, { useState, useEffect, useCallback, useMemo } from "react";
 import Spinner from "./Spinner";
 import DeferredSearchInput from "./DeferredSearchInput";
 import { ScenarioSnapshotCard } from "./portal/PulseNotesDrawer";
 import { getEntityTypeDisplayLabel, getPortalViewForNote } from "../utils/pulseNotesKeys";
 import { sanitizeSpreadsheetTerms } from "../utils/helpers";
 import { useAuth } from "../hooks/useAuth";
+import { useClientScopedRequest } from "../hooks/useClientScopedRequest";
 
 function formatUkDateTime(iso) {
   if (!iso) return "";
@@ -45,8 +46,6 @@ export default function ClientNotesView({
   const isReadOnly = Boolean(user?.isReadOnly);
   const isSysAdmin = Boolean(!isReadOnly && (user?.isAdmin || user?.role === "Admin"));
   const cleanErr = useCallback((m) => (isSysAdmin ? String(m || "") : sanitizeSpreadsheetTerms(String(m || ""))), [isSysAdmin]);
-  const notesReqSeqRef = useRef(0);
-  const notesAbortRef = useRef(null);
 
   const [statusFilter, setStatusFilter] = useState("open"); // "open" | "replied" | "resolved" | "all"
   const [selectedClientFilter, setSelectedClientFilter] = useState("");
@@ -62,6 +61,13 @@ export default function ClientNotesView({
 
   const effectiveClient = managedClient?.clientName || selectedClientFilter;
 
+  const { beginRequest, invalidate } = useClientScopedRequest(effectiveClient, {
+    onReset: () => {
+      setNotes([]);
+      setError("");
+    },
+  });
+
   useEffect(() => {
     if (initialNoteId) {
       setActiveNoteId(initialNoteId);
@@ -70,14 +76,7 @@ export default function ClientNotesView({
   }, [initialNoteId]);
 
   const loadNotes = useCallback(async () => {
-    const reqSeq = ++notesReqSeqRef.current;
-    if (notesAbortRef.current) {
-      try {
-        notesAbortRef.current.abort();
-      } catch { }
-    }
-    const controller = new AbortController();
-    notesAbortRef.current = controller;
+    const req = beginRequest();
     setLoading(true);
     setError("");
     try {
@@ -88,9 +87,9 @@ export default function ClientNotesView({
       if (effectiveClient) qs.set("clientName", effectiveClient);
       if (searchTerm.trim()) qs.set("search", searchTerm.trim());
 
-      const res = await fetch(`/api/pma/notes?${qs.toString()}`, { signal: controller.signal });
+      const res = await fetch(`/api/pma/notes?${qs.toString()}`, { signal: req.signal });
       const data = await res.json();
-      if (reqSeq !== notesReqSeqRef.current) return;
+      if (!req.isCurrent()) return;
       if (!data.success) {
         throw new Error(data.error || "Failed to load client notes");
       }
@@ -100,29 +99,21 @@ export default function ClientNotesView({
         onNotesCountChange?.(Number(data.counts.open || 0));
       }
     } catch (err) {
-      if (err?.name === "AbortError" || reqSeq !== notesReqSeqRef.current) return;
+      if (err?.name === "AbortError" || !req.isCurrent()) return;
       setError(cleanErr(err.message || "Unable to load client notes"));
     } finally {
-      if (reqSeq === notesReqSeqRef.current) {
+      if (req.isCurrent()) {
         setLoading(false);
       }
-      if (notesAbortRef.current === controller) {
-        notesAbortRef.current = null;
-      }
     }
-  }, [statusFilter, effectiveClient, searchTerm, onNotesCountChange, cleanErr]);
+  }, [statusFilter, effectiveClient, searchTerm, onNotesCountChange, cleanErr, beginRequest]);
 
   useEffect(() => {
     loadNotes();
     return () => {
-      if (notesAbortRef.current) {
-        try {
-          notesAbortRef.current.abort();
-        } catch { }
-        notesAbortRef.current = null;
-      }
+      invalidate();
     };
-  }, [loadNotes]);
+  }, [loadNotes, invalidate]);
 
   const sortedClientOptions = useMemo(() => {
     return (clients || [])

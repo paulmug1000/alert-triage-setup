@@ -32,6 +32,7 @@ import {
 } from "./lib/sqlAndRpcStaticGuards.mjs";
 import { buildDatabaseDtsContent } from "./generate-supabase-types.mjs";
 import { runCheckJsTypeGuards } from "./lib/checkJsTypeGuards.mjs";
+import { scanAstSweepPreventionGuards } from "./lib/astSweepPreventionGuards.mjs";
 
 const FILTER_ORDER_METHODS = new Set([
   "eq",
@@ -1943,6 +1944,7 @@ export function validateMigrationsSecurityDefinerSearchPath(appRoot, schema) {
     }
   }
 
+  const rawMigSqlByFile = new Map(migrations.map((mg) => [mg.fileName, mg.sql]));
   for (const fnName of schema.functions.keys()) {
     const ovMap = fnState.get(fnName);
     if (!ovMap) continue;
@@ -1954,6 +1956,28 @@ export function validateMigrationsSecurityDefinerSearchPath(appRoot, schema) {
           line: 1,
           message: `Live SECURITY DEFINER function "public.${fnName}(${sig})" lacks a pinned SET search_path clause.`,
         });
+      }
+      const migNum = parseInt(String(meta?.fileName || "").slice(0, 4), 10);
+      if (meta && meta.isSecDef && Number.isFinite(migNum) && migNum >= 92) {
+        const migSql = rawMigSqlByFile.get(meta.fileName) || "";
+        const revokeRe = new RegExp(`REVOKE\\s+ALL\\s+ON\\s+FUNCTION\\s+(?:public\\.)?"?${fnName}"?\\b[\\s\\S]{0,600}FROM\\s+[^;]*PUBLIC`, "i");
+        const grantRe = new RegExp(`GRANT\\s+EXECUTE\\s+ON\\s+FUNCTION\\s+(?:public\\.)?"?${fnName}"?\\b[\\s\\S]{0,600}TO\\s+[^;]*service_role`, "i");
+        if (!revokeRe.test(migSql)) {
+          violations.push({
+            rule: "MIGRATION_SECDEF_MISSING_REVOKE_PUBLIC",
+            file: `supabase/migrations/${meta.fileName}`,
+            line: 1,
+            message: `SECURITY DEFINER function "public.${fnName}(${sig})" must REVOKE ALL FROM PUBLIC, anon, authenticated.`,
+          });
+        }
+        if (!grantRe.test(migSql)) {
+          violations.push({
+            rule: "MIGRATION_SECDEF_MISSING_GRANT_SERVICE_ROLE",
+            file: `supabase/migrations/${meta.fileName}`,
+            line: 1,
+            message: `SECURITY DEFINER function "public.${fnName}(${sig})" must explicitly GRANT EXECUTE TO service_role.`,
+          });
+        }
       }
     }
   }
@@ -2195,6 +2219,7 @@ export function runStaticStageGuards({ skipTypes = false, quiet = false } = {}) 
   const astRes = scanAstCallAndReturnShapes(appRoot, { fileCache, astCache });
   violations.push(...astRes.violations);
   violations.push(...scanUncheckedSupabaseMutations(appRoot, { fileCache, astCache, dirCache }));
+  violations.push(...scanAstSweepPreventionGuards(appRoot, { fileCache, astCache }));
 
   // Verify auto-generated Supabase DB row types match migrations verbatim
   const dbTypesPath = path.join(appRoot, "types", "database.gen.d.ts");

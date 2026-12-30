@@ -234,6 +234,7 @@ export function buildClientTargetsViewPayload({
   const fyMonthYms = [];
   const fyStartYms = [];
   const row0 = Array.isArray(matrix?.[0]) ? matrix[0] : [];
+  // bridge-36m-only: 3-FY Google Sheet Bridge matrix column starts (G/V/AK)
   const fyStartCols = [6, 21, 36];
   for (let f = 0; f < 3; f++) {
     const cfg = fyConfigs?.[f];
@@ -434,6 +435,7 @@ async function rebuildBudgetViewPayload(sbCtx, cleanClientId, cleanMasterId) {
     rollups: relBundle?.rollups || {},
     inputsBundle: relBundle,
   });
+  // bridge-36m-only: 3-FY Google Sheet Bridge Budget FY start columns (G/V/AK) for commission suggestions
   const fyStartYms = [6, 21, 36].map((c) => String(ymLookups?.Budget?.colToYm?.get(c) || "").trim());
   const payrollTaxTables =
     tki?.payroll_tax_tables && typeof tki.payroll_tax_tables === "object" ? tki.payroll_tax_tables : {};
@@ -608,6 +610,7 @@ function addMonthsToIsoYm_(ym, deltaMonths = 0) {
 }
 
 export function resolveBudgetFyContext_(ymLookups, { fyIdx = null, fyStartYm = "" } = {}) {
+  // bridge-36m-only: 3-FY Google Sheet Bridge anchor columns (G/V/AK); extends to 10 FYs below when needed
   const bridgeFyStartYms = [6, 21, 36].map((c) => String(ymLookups?.Budget?.colToYm?.get(c) || "").trim());
   const cleanReqYmRaw = /^\d{4}-\d{2}$/.test(String(fyStartYm || "").trim())
     ? String(fyStartYm).trim()

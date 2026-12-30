@@ -325,6 +325,7 @@ export async function getSalariesData({ clientName, masterSheetId, clientSheetId
               }
             }
             if (!hasOutHdr && fyMonths.length > 0) {
+              // bridge-36m-only: synthesizes 3-FY Google Sheet Bridge Outgoings headers (G/V/AK)
               const fyStarts = [6, 21, 36];
               const fyTotals = [19, 34, 49];
               for (let f = 0; f < 3; f++) {
@@ -2999,6 +3000,7 @@ export async function saveLiveSalaryIncreaseRules({
         : { rowCount: 260, rows: {} };
     const budLocks = normalizeBudgetLocksByFy(prevBudRollups.budgetLocksByFy);
     const budSyncs = normalizeBudgetSalarySyncByFy(prevBudRollups.salarySyncByFy);
+    // bridge-36m-only: default 3-FY Google Sheet Bridge Budget columns (G/V/AK) when target FYs omitted
     const budFyYms = [6, 21, 36]
       .map((c) => String(budLookups?.Budget?.colToYm?.get(c) || "").trim())
       .filter((y) => /^\d{4}-\d{2}$/.test(y));

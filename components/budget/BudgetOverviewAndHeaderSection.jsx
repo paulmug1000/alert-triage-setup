@@ -1250,7 +1250,12 @@ export function BudgetOverviewAndHeaderSection({ ctx }) {
                                   displayValue={displayVal}
                                   editableOpts={opts}
                                   isHighlighted={true}
-                                  isSelected={selectedExpCell?.sheetRow === r.sheetRow && selectedExpCell?.colIdx === cIdx}
+                                  isSelected={
+                                    (selectedExpCell?.budgetItemUuid && r?.id
+                                      ? selectedExpCell.budgetItemUuid === r.id
+                                      : r?.sheetRow != null && selectedExpCell?.sheetRow === r.sheetRow) &&
+                                    selectedExpCell?.colIdx === cIdx
+                                  }
                                   isInFillRange={isOvFillTarget}
                                   align="right"
                                   note={cellNote}

@@ -2043,6 +2043,7 @@ export async function listClientCarryoverMap(supabase, clientId) {
         .order("id", { ascending: true })
         .range(from, to)
     );
+    if (allRes?.error) return map;
     const otherCountByPair = new Map();
     const otherSumByPair = new Map();
     for (const row of allRes?.data || []) {

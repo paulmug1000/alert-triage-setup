@@ -2,6 +2,7 @@ import { useMobileVisualViewport, scrollFieldIntoViewOnMobile, getSafeAreaOverla
 import React, { useState, useEffect, useCallback, useRef } from "react";
 import { useModalEscape } from "../../hooks/useModalEscape";
 import { navigateToIntegrationConnect } from "../../utils/capacitorBridge";
+import { sanitizeSpreadsheetTerms } from "../../utils/sanitizeSpreadsheetTerms";
 
 let gapiLoadingPromise = null;
 
@@ -68,6 +69,7 @@ export default function GoogleSheetLinkModal({
   currentConfig = undefined,
   onSuccess,
   isClientView = false,
+  isSysAdmin = false,
   redirectBack = "/pma?nav=integrations",
   connectedAccount = "",
   autoOpenPicker = false
@@ -261,11 +263,11 @@ export default function GoogleSheetLinkModal({
       }
     } catch (err) {
       if (seq !== inspectSeqRef.current) return;
-      setError(err.message);
+      setError(isSysAdmin ? err.message : sanitizeSpreadsheetTerms(err.message));
     } finally {
       if (seq === inspectSeqRef.current) setInspecting(false);
     }
-  }, [url, selectedTab, headerRowNum, resolvedClientId, resolvedClientName, selectedSheetTitle]);
+  }, [url, selectedTab, headerRowNum, resolvedClientId, resolvedClientName, selectedSheetTitle, isSysAdmin]);
 
   const handleOpenPicker = useCallback(async () => {
     setError(null);
@@ -353,11 +355,11 @@ export default function GoogleSheetLinkModal({
         }, 30);
       }
     } catch (err) {
-      setError(err.message || "Failed to open Google Drive picker.");
+      setError(isSysAdmin ? (err.message || "Failed to open Google Drive picker.") : sanitizeSpreadsheetTerms(err.message || "Failed to open Google Drive picker."));
     } finally {
       setOpeningPicker(false);
     }
-  }, [resolvedClientId, resolvedClientName, isClientView, handleInspect]);
+  }, [resolvedClientId, resolvedClientName, isClientView, handleInspect, isSysAdmin]);
 
   // Preload Google Picker script in background when modal opens and user is connected
   useEffect(() => {
@@ -437,7 +439,7 @@ export default function GoogleSheetLinkModal({
       await onSuccess?.(data);
       onClose();
     } catch (err) {
-      setError(err.message);
+      setError(isSysAdmin ? err.message : sanitizeSpreadsheetTerms(err.message));
     } finally {
       setLinking(false);
     }
@@ -501,7 +503,7 @@ export default function GoogleSheetLinkModal({
       await onSuccess?.(linkData);
       onClose();
     } catch (err) {
-      setError(err.message);
+      setError(isSysAdmin ? err.message : sanitizeSpreadsheetTerms(err.message));
     } finally {
       setLinking(false);
     }

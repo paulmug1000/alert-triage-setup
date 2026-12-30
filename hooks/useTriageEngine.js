@@ -17,6 +17,7 @@ import {
 import { toast, dismissToast } from "../utils/toastManager";
 import { alertsShareIdentity, getDiscrepancyAlertIdentityKey } from "../utils/alertIdentityKeys";
 import { useAlertExitMap, useTriageCardExit } from "./useAlertExitMap";
+import { readScopedLocalCache, writeScopedLocalCache } from "../utils/pmaClientCacheStore";
 
 export function useTriageEngine({
   screen,
@@ -181,8 +182,8 @@ export function useTriageEngine({
     if (typeof window !== "undefined") {
       try {
         if (!user) return [];
-        const stored = localStorage.getItem("pulse_cached_clients_with_flags");
-        return stored ? scopeClients(JSON.parse(stored)) : [];
+        const stored = readScopedLocalCache("pulse_cached_clients_with_flags", user);
+        return Array.isArray(stored) ? scopeClients(stored) : [];
       } catch { return []; }
     }
     return [];
@@ -223,8 +224,8 @@ export function useTriageEngine({
     if (typeof window !== "undefined") {
       try {
         if (!user) return [];
-        const stored = localStorage.getItem("pulse_cached_proactive_alerts");
-        return stored ? scopeProactive(JSON.parse(stored)) : [];
+        const stored = readScopedLocalCache("pulse_cached_proactive_alerts", user);
+        return Array.isArray(stored) ? scopeProactive(stored) : [];
       } catch { return []; }
     }
     return [];
@@ -233,9 +234,9 @@ export function useTriageEngine({
     if (typeof window !== "undefined") {
       try {
         if (!user) return {};
-        const stored = localStorage.getItem("pulse_cached_proactive_alerts");
+        const stored = readScopedLocalCache("pulse_cached_proactive_alerts", user);
         if (stored) {
-          const parsed = scopeProactive(JSON.parse(stored));
+          const parsed = scopeProactive(stored);
           if (Array.isArray(parsed)) {
             const counts = {};
             parsed.forEach(a => { if (a?.clientName) counts[a.clientName] = (counts[a.clientName] || 0) + 1; });
@@ -250,7 +251,7 @@ export function useTriageEngine({
   const [proactiveLoadedAt, setProactiveLoadedAt] = useState(() => {
     if (typeof window !== "undefined") {
       try {
-        return user && localStorage.getItem("pulse_cached_clients_with_flags") ? Date.now() : 0;
+        return user && readScopedLocalCache("pulse_cached_clients_with_flags", user) ? Date.now() : 0;
       } catch { return 0; }
     }
     return 0;
@@ -303,10 +304,8 @@ export function useTriageEngine({
     setProactiveLoadedAt(Date.now());
     const scopedFlags = scopeClients(preData.clientsWithFlags || []);
     setClientsWithFlags(scopedFlags);
-    try {
-      localStorage.setItem("pulse_cached_clients_with_flags", JSON.stringify(scopedFlags));
-      localStorage.setItem("pulse_cached_proactive_alerts", JSON.stringify(scopedProactiveAlerts));
-    } catch { }
+    writeScopedLocalCache("pulse_cached_clients_with_flags", user, scopedFlags);
+    writeScopedLocalCache("pulse_cached_proactive_alerts", user, scopedProactiveAlerts);
     setAcknowledgedNoAction(new Set());
     setProcessedAlerts(new Set());
 
@@ -331,22 +330,18 @@ export function useTriageEngine({
     }
     setTriageComplete(true);
     onRefreshTasks?.();
-  }, [scopeProactive, scopeClients, onRefreshTasks, setScreen, screen]);
+  }, [scopeProactive, scopeClients, onRefreshTasks, setScreen, screen, user]);
 
   // Keep localStorage cache synchronized whenever clientsWithFlags or proactiveAlerts update after initial load
   useEffect(() => {
     if (!triageComplete) return;
-    try {
-      localStorage.setItem("pulse_cached_clients_with_flags", JSON.stringify(clientsWithFlags || []));
-    } catch { }
-  }, [triageComplete, clientsWithFlags]);
+    writeScopedLocalCache("pulse_cached_clients_with_flags", user, clientsWithFlags || []);
+  }, [triageComplete, clientsWithFlags, user]);
 
   useEffect(() => {
     if (!triageComplete) return;
-    try {
-      localStorage.setItem("pulse_cached_proactive_alerts", JSON.stringify(proactiveAlerts || []));
-    } catch { }
-  }, [triageComplete, proactiveAlerts]);
+    writeScopedLocalCache("pulse_cached_proactive_alerts", user, proactiveAlerts || []);
+  }, [triageComplete, proactiveAlerts, user]);
 
   const pollRefreshStatus = useCallback(async (isBackground = false) => {
     const isBg = isBackground === true;
@@ -596,10 +591,8 @@ export function useTriageEngine({
         setProactiveLoadedAt(Date.now());
         const scopedFlags = scopeClients(preData.clientsWithFlags || []);
         setClientsWithFlags(scopedFlags);
-        try {
-          localStorage.setItem("pulse_cached_clients_with_flags", JSON.stringify(scopedFlags));
-          localStorage.setItem("pulse_cached_proactive_alerts", JSON.stringify(scopedProactiveAlerts));
-        } catch { }
+        writeScopedLocalCache("pulse_cached_clients_with_flags", user, scopedFlags);
+        writeScopedLocalCache("pulse_cached_proactive_alerts", user, scopedProactiveAlerts);
 
         if (preData.noActionAnalysisResults && Object.keys(preData.noActionAnalysisResults).length > 0) {
           const raw = preData.noActionAnalysisResults;
@@ -1570,9 +1563,7 @@ export function useTriageEngine({
         });
         setProactiveAlerts(scopedProactive);
         setProactiveCountsByClient(pCounts);
-        try {
-          localStorage.setItem("pulse_cached_proactive_alerts", JSON.stringify(scopedProactive));
-        } catch { }
+        writeScopedLocalCache("pulse_cached_proactive_alerts", user, scopedProactive);
       }
       setProactiveLoadedAt(Date.now());
     } catch (err) {

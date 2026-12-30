@@ -1481,6 +1481,7 @@ export function healPoisonedSalaryRuleCellsForRow_({
   });
   const nextCf = { ...customFormulas };
   const candidateCosts = collectCandidateRuleCosts_(row, [prevRules, cleanedRules], taxTable, ymLookup.colToYm);
+  // bridge-36m-only: maps row.fy_start_ym to 3-FY Google Sheet Bridge columns G/V/AK
   const fyStartYms = [6, 21, 36].map((c) => String(ymLookup?.colToYm?.get(c) || "").trim());
   const rowFyIdx = row?.fy_start_ym ? fyStartYms.indexOf(String(row.fy_start_ym).trim()) : -1;
   const isRowPerFy = rowFyIdx >= 0;

@@ -1092,6 +1092,52 @@ export function run() {
 
   const responseKeyMismatches = scanUiResponseKeyMismatches(uiFiles, getResolvedRoute, getRouteContract, uiSrcCache);
 
+  // 6. Sweep-prevention UI security & scoping guards (Tier-1 hard zero)
+  const SYSADMIN_ONLY_ERROR_UI = new Set([
+    "components/AdminRelationalInspectorModal.jsx",
+    "components/AdminWorkbookInspectorModal.jsx",
+    "components/ClientRegistryCard.jsx",
+    "components/UserManagementCard.jsx",
+  ]);
+  const SCOPED_CACHE_HELPERS = new Set([
+    "utils/pmaClientCacheStore.js",
+  ]);
+  const rawNonAdminUiErrorHits = [];
+  const unscopedCachedLocalStorageHits = [];
+  const broadenedIsAdminWithoutSysAdminHits = [];
+
+  for (const f of uiFiles) {
+    const rel = path.relative(APP_ROOT, f).replace(/\\/g, "/");
+    const src = uiSrcCache.get(f) ?? fs.readFileSync(f, "utf8");
+    const lines = src.split(/\r?\n/);
+
+    if (rel.startsWith("components/") && !SYSADMIN_ONLY_ERROR_UI.has(rel)) {
+      for (let li = 0; li < lines.length; li++) {
+        const ln = lines[li];
+        if (/\b(?:set[A-Z][a-zA-Z0-9_]*Error|setError|toast\.error)\(\s*(?:err|error|e)\??\.message\s*\)/.test(ln)) {
+          rawNonAdminUiErrorHits.push({ file: rel, line: li + 1, text: ln.trim().slice(0, 140) });
+        }
+      }
+    }
+
+    if (!SCOPED_CACHE_HELPERS.has(rel)) {
+      for (let li = 0; li < lines.length; li++) {
+        const ln = lines[li];
+        if (/localStorage\.(?:getItem|setItem)\(\s*["']pulse_cached_/.test(ln)) {
+          // Allow pages/portal/index.jsx scoped envelope read/remove verified against ownerEmail
+          if (rel === "pages/portal/index.jsx" && /envRaw|ownerEmail/.test(lines.slice(li, li + 8).join(" "))) {
+            continue;
+          }
+          unscopedCachedLocalStorageHits.push({ file: rel, line: li + 1, text: ln.trim().slice(0, 140) });
+        }
+      }
+    }
+
+    if (rel.startsWith("components/") && /const\s+isAdmin\s*=[\s\S]{0,160}ClientManager/.test(src) && !/\bisSysAdmin\b/.test(src)) {
+      broadenedIsAdminWithoutSysAdminHits.push({ file: rel });
+    }
+  }
+
   const out = {
     generatedAt: new Date().toISOString(),
     uiFilesScanned: uiFiles.length,
@@ -1106,6 +1152,9 @@ export function run() {
     mutationWithoutRefreshHints,
     portalSpreadLeaks,
     pmaSpreadLeaks,
+    rawNonAdminUiErrorHits,
+    unscopedCachedLocalStorageHits,
+    broadenedIsAdminWithoutSysAdminHits,
   };
 
   const outFile = path.join(APP_ROOT, "scratch/track5-ui-api-report.json");
@@ -1123,6 +1172,9 @@ export function run() {
   console.log(`Mutations without refresh/state hints: ${mutationWithoutRefreshHints.length}`);
   console.log(`Portal spreadsheet-jargon literal hits: ${portalSpreadLeaks.length}`);
   console.log(`PMA non-admin spreadsheet-jargon hits: ${pmaSpreadLeaks.length}`);
+  console.log(`Raw non-admin UI err.message hits: ${rawNonAdminUiErrorHits.length}`);
+  console.log(`Unscoped pulse_cached_* localStorage hits: ${unscopedCachedLocalStorageHits.length}`);
+  console.log(`Broadened isAdmin w/o isSysAdmin hits: ${broadenedIsAdminWithoutSysAdminHits.length}`);
   if (missingRoutes.length > 0) console.log("Missing routes:", missingRoutes);
   if (methodMismatches.length > 0) console.log("Method mismatches:", methodMismatches);
   if (actionMismatches.length > 0) console.log("Action mismatches:", actionMismatches);
@@ -1131,6 +1183,9 @@ export function run() {
   if (retiredFieldHits.length > 0) console.log("Retired backup refs:", retiredFieldHits);
   if (portalSpreadLeaks.length > 0) console.log("Portal leaks:", portalSpreadLeaks);
   if (pmaSpreadLeaks.length > 0) console.log("PMA non-admin leaks:", pmaSpreadLeaks);
+  if (rawNonAdminUiErrorHits.length > 0) console.log("Raw non-admin UI err.message hits:", rawNonAdminUiErrorHits);
+  if (unscopedCachedLocalStorageHits.length > 0) console.log("Unscoped pulse_cached_* localStorage hits:", unscopedCachedLocalStorageHits);
+  if (broadenedIsAdminWithoutSysAdminHits.length > 0) console.log("Broadened isAdmin w/o isSysAdmin hits:", broadenedIsAdminWithoutSysAdminHits);
   console.log(`Report written to: ${outFile}`);
 
   if (
@@ -1142,7 +1197,10 @@ export function run() {
     retiredFieldHits.length > 0 ||
     mutationWithoutRefreshHints.length > 0 ||
     portalSpreadLeaks.length > 0 ||
-    pmaSpreadLeaks.length > 0
+    pmaSpreadLeaks.length > 0 ||
+    rawNonAdminUiErrorHits.length > 0 ||
+    unscopedCachedLocalStorageHits.length > 0 ||
+    broadenedIsAdminWithoutSysAdminHits.length > 0
   ) {
     process.exitCode = 1;
   }

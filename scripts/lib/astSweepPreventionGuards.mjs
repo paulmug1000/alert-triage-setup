@@ -1,0 +1,434 @@
+/**
+ * ============================================================================
+ * SWEEP PREVENTION AST & RATCHET GUARDS
+ * (`scripts/lib/astSweepPreventionGuards.mjs`)
+ * ============================================================================
+ * Enforces structural rules derived from the 24h / 48h / 2-week / 8-week
+ * line-by-line code audits (~450+ verified findings):
+ *
+ *   Hard-zero rules (must always be 0 violations):
+ *     1. UNGUARDED_SHEET_ROW_EQUALITY   — `.sheetRow === x.sheetRow` w/o null/>0 guard
+ *     2. DATE_INPUT_SYNTHETIC_EVENT_TRAP — `<DateInput onChange={(val) => ...}>` w/o
+ *                                          `outputFormat="iso"` or `.target` access
+ *     3. FETCH_ALL_PAGED_ROWS_SHAPE_MISUSE — `const x = await fetchAllPagedRows(...)`
+ *                                            treated as Array or missing `.error` check
+ *     4. UNANNOTATED_36M_BRIDGE_ARRAY   — `[6, 21, 36]` outside `services/sheetBridge/`
+ *                                         missing `// bridge-36m-only: <reason>`
+ *
+ *   Ratchet rules (0 on new files, zero growth allowed on grandfathered files):
+ *     5. NEW_FILE_MAX_LINES_EXCEEDED    — <= 1,500 lines for new files;
+ *                                         <= min(4999, baseline + 50) for legacy
+ *     6. INLINE_CURRENCY_STRIP_REGEX    — `.replace(/[£$€,\s]/g, "")`
+ *     7. HARDCODED_EN_GB_LOCALE_FORMAT  — `.toLocaleString("en-GB", ...)`
+ * ============================================================================
+ */
+
+import fs from "node:fs";
+import path from "node:path";
+import ts from "typescript";
+
+export const NEW_FILE_MAX_LINES = 1500;
+export const LEGACY_GROWTH_ALLOWANCE = 50;
+export const LEGACY_HARD_CEILING = 4999;
+
+const SCAN_DIRS = ["components", "pages", "services", "utils", "hooks", "contexts", "scripts"];
+const SCAN_EXTS = new Set([".js", ".jsx", ".mjs"]);
+
+const SHEET_ROW_EQ_RE = /\.(sheetRow|rowNum|sheet_row_num)\s*===\s*[a-zA-Z0-9_?.]+\.(sheetRow|rowNum|sheet_row_num)\b/;
+const SHEET_ROW_GUARD_RE = /!= null|!== null|> 0|>= 1|>= 2|Number\.isInteger|positive/i;
+const INLINE_CURRENCY_STRIP_RE = /\.replace\(\s*\/\[[^\]]*[£$€][^\]]*\]\/g\s*,\s*""\s*\)/g;
+const HARDCODED_EN_GB_RE = /\.toLocaleString\(\s*["']en-GB["']/g;
+const BRIDGE_ARRAY_36M_RE = /\[\s*6\s*,\s*21\s*,\s*36\s*\]/;
+
+const BASELINE_PATH_REL = "scripts/lib/sweepGuardRatchetBaseline.json";
+
+/**
+ * Walk JS/JSX/MJS files recursively under `dirAbs`.
+ * @param {string} dirAbs
+ * @param {string[]} [out]
+ * @returns {string[]}
+ */
+function walkSourceFiles(dirAbs, out = []) {
+  if (!fs.existsSync(dirAbs)) return out;
+  for (const entry of fs.readdirSync(dirAbs, { withFileTypes: true })) {
+    const full = path.join(dirAbs, entry.name);
+    if (entry.isDirectory()) {
+      if (entry.name === "node_modules" || entry.name === ".next") continue;
+      walkSourceFiles(full, out);
+    } else if (SCAN_EXTS.has(path.extname(entry.name))) {
+      out.push(full);
+    }
+  }
+  return out;
+}
+
+/**
+ * Strip JS line/block comments lightly for regex metrics so comment examples don't fire.
+ * @param {string} line
+ * @returns {string}
+ */
+function stripSingleLineComment(line) {
+  const idx = line.indexOf("//");
+  if (idx === -1) return line;
+  // Preserve URLs like https:// or regex literals containing //
+  if (idx > 0 && line[idx - 1] === ":") return line;
+  return line.slice(0, idx);
+}
+
+/**
+ * Count regex matches across non-comment lines of `src`.
+ * @param {string} src
+ * @param {RegExp} globalRe
+ * @returns {number}
+ */
+export function countCodeMatches(src, globalRe) {
+  let total = 0;
+  const lines = String(src || "").split(/\r?\n/);
+  for (const raw of lines) {
+    const trimmed = raw.trim();
+    if (trimmed.startsWith("//") || trimmed.startsWith("*") || trimmed.startsWith("/*")) continue;
+    globalRe.lastIndex = 0;
+    const m = raw.match(globalRe);
+    if (m) total += m.length;
+  }
+  return total;
+}
+
+/**
+ * Load optional TypeScript SourceFile from cache or parse on demand.
+ * @param {string} absPath
+ * @param {string} src
+ * @param {Map<string, ts.SourceFile> | null} astCache
+ * @returns {ts.SourceFile}
+ */
+function getOrParseAst(absPath, src, astCache) {
+  if (astCache?.has(absPath)) return astCache.get(absPath);
+  const kind = absPath.endsWith(".jsx") ? ts.ScriptKind.JSX : ts.ScriptKind.JS;
+  const sf = ts.createSourceFile(absPath, src, ts.ScriptTarget.Latest, true, kind);
+  astCache?.set(absPath, sf);
+  return sf;
+}
+
+/**
+ * Check whether an AST node subtree references `<ident>.target` or `<ident>?.target`.
+ * @param {ts.Node} root
+ * @param {string} identName
+ * @returns {boolean}
+ */
+function subtreeReadsTarget(root, identName) {
+  let found = false;
+  const visit = (node) => {
+    if (found) return;
+    if (
+      ts.isPropertyAccessExpression(node) &&
+      node.name.text === "target" &&
+      ts.isIdentifier(node.expression) &&
+      node.expression.text === identName
+    ) {
+      found = true;
+      return;
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(root);
+  return found;
+}
+
+/**
+ * Scan `<DateInput ... />` elements for the 1-arg `onChange={(val) => ...}` trap
+ * where `outputFormat="iso"` is missing and `val.target` is never accessed.
+ * @param {ts.SourceFile} sf
+ * @param {string} relPath
+ * @returns {Array<{ rule: string, file: string, line: number, message: string }>}
+ */
+export function scanDateInputSyntheticEventTraps(sf, relPath) {
+  /** @type {Array<{ rule: string, file: string, line: number, message: string }>} */
+  const violations = [];
+  const checkAttrs = (tagNameNode, attributes) => {
+    if (!ts.isIdentifier(tagNameNode) || tagNameNode.text !== "DateInput") return;
+    let hasOutputFormat = false;
+    /** @type {ts.JsxAttribute | null} */
+    let onChangeAttr = null;
+    for (const prop of attributes.properties) {
+      if (!ts.isJsxAttribute(prop) || !ts.isIdentifier(prop.name)) continue;
+      if (prop.name.text === "outputFormat") hasOutputFormat = true;
+      if (prop.name.text === "onChange") onChangeAttr = prop;
+    }
+    if (hasOutputFormat || !onChangeAttr?.initializer || !ts.isJsxExpression(onChangeAttr.initializer)) {
+      return;
+    }
+    const expr = onChangeAttr.initializer.expression;
+    if (!expr || !(ts.isArrowFunction(expr) || ts.isFunctionExpression(expr))) return;
+    if (expr.parameters.length !== 1) return;
+    const p0 = expr.parameters[0];
+    if (!ts.isIdentifier(p0.name)) return;
+    const paramName = p0.name.text;
+    if (subtreeReadsTarget(expr.body, paramName)) return;
+    const line = sf.getLineAndCharacterOfPosition(onChangeAttr.getStart(sf)).line + 1;
+    violations.push({
+      rule: "DATE_INPUT_SYNTHETIC_EVENT_TRAP",
+      file: relPath,
+      line,
+      message: `<DateInput> omits outputFormat="iso" and uses 1-arg onChange(${paramName}) without reading ${paramName}.target; first argument is a SyntheticEvent.`,
+    });
+  };
+
+  const visit = (node) => {
+    if (ts.isJsxSelfClosingElement(node)) {
+      checkAttrs(node.tagName, node.attributes);
+    } else if (ts.isJsxOpeningElement(node)) {
+      checkAttrs(node.tagName, node.attributes);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
+  return violations;
+}
+
+/**
+ * Scan `const x = await fetchAllPagedRows(...)` (direct assignment, not `.then(...)`)
+ * for Array misuse (`Array.isArray(x)`, `x.length`, `x.map`, etc.) or missing `x.error` checks.
+ * @param {ts.SourceFile} sf
+ * @param {string} src
+ * @param {string} relPath
+ * @returns {Array<{ rule: string, file: string, line: number, message: string }>}
+ */
+export function scanFetchAllPagedRowsShapeMisuse(sf, src, relPath) {
+  /** @type {Array<{ rule: string, file: string, line: number, message: string }>} */
+  const violations = [];
+  const lines = src.split(/\r?\n/);
+
+  const isAwaitFetchAllPagedCall = (init) => {
+    if (!init || !ts.isAwaitExpression(init)) return false;
+    const expr = init.expression;
+    if (!ts.isCallExpression(expr)) return false;
+    return ts.isIdentifier(expr.expression) && expr.expression.text === "fetchAllPagedRows";
+  };
+
+  const visit = (node) => {
+    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && isAwaitFetchAllPagedCall(node.initializer)) {
+      const varName = node.name.text;
+      const lineIdx = sf.getLineAndCharacterOfPosition(node.getStart(sf)).line;
+      const prevLine = lineIdx > 0 ? lines[lineIdx - 1] : "";
+      const curLine = lines[lineIdx] || "";
+      if (/paged-error-ok:/i.test(prevLine) || /paged-error-ok:/i.test(curLine)) {
+        return;
+      }
+
+      // Inspect enclosing block/statement tail after this declaration
+      /** @type {ts.Node | undefined} */
+      let scopeBlock = node.parent;
+      while (scopeBlock && !ts.isBlock(scopeBlock) && !ts.isSourceFile(scopeBlock)) {
+        scopeBlock = scopeBlock.parent;
+      }
+      if (!scopeBlock) return;
+      const declPos = node.getEnd();
+      const tailText = src.slice(declPos, Math.min(scopeBlock.getEnd(), declPos + 1500));
+
+      const arrayMisuseRe = new RegExp(
+        `Array\\.isArray\\(\\s*${varName}\\s*\\)|\\b${varName}\\.(?:length|map|filter|forEach|some|every|find|slice)\\b`
+      );
+      const errCheckRe = new RegExp(`\\b${varName}\\??\\.error\\b`);
+      if (arrayMisuseRe.test(tailText)) {
+        violations.push({
+          rule: "FETCH_ALL_PAGED_ROWS_SHAPE_MISUSE",
+          file: relPath,
+          line: lineIdx + 1,
+          message: `"${varName}" receives { data, error } from fetchAllPagedRows() — never treat it as an Array.`,
+        });
+      } else if (!errCheckRe.test(tailText)) {
+        violations.push({
+          rule: "FETCH_ALL_PAGED_ROWS_SHAPE_MISUSE",
+          file: relPath,
+          line: lineIdx + 1,
+          message: `"${varName}" receives { data, error } from fetchAllPagedRows() without checking "${varName}.error".`,
+        });
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
+  return violations;
+}
+
+/**
+ * Scan line-level hard-zero rules on a single file.
+ * @param {string} src
+ * @param {string} relPath
+ * @returns {Array<{ rule: string, file: string, line: number, message: string }>}
+ */
+export function scanSweepLineRules(src, relPath) {
+  /** @type {Array<{ rule: string, file: string, line: number, message: string }>} */
+  const violations = [];
+  const lines = String(src || "").split(/\r?\n/);
+  const isSheetBridge = relPath.startsWith("services/sheetBridge/");
+  const isGuardSelf =
+    relPath === "scripts/lib/astSweepPreventionGuards.mjs" ||
+    relPath === "scripts/check-stage-static-guards.mjs";
+  if (isGuardSelf) return violations;
+
+  for (let i = 0; i < lines.length; i++) {
+    const raw = lines[i];
+    const trimmed = raw.trim();
+    if (trimmed.startsWith("//") || trimmed.startsWith("*") || trimmed.startsWith("/*")) continue;
+    const code = stripSingleLineComment(raw);
+    const prev = i > 0 ? lines[i - 1] : "";
+
+    if (SHEET_ROW_EQ_RE.test(code) && !SHEET_ROW_GUARD_RE.test(code) && !/sheet-row-eq-ok:/i.test(`${prev} ${raw}`)) {
+      violations.push({
+        rule: "UNGUARDED_SHEET_ROW_EQUALITY",
+        file: relPath,
+        line: i + 1,
+        message: "Unguarded sheetRow/rowNum equality can falsely collide on overflow rows (null === null). Prefer entity UUID or guard `!= null` / `> 0`.",
+      });
+    }
+
+    if (
+      !isSheetBridge &&
+      BRIDGE_ARRAY_36M_RE.test(code) &&
+      !/bridge-36m-only:/i.test(raw) &&
+      !/bridge-36m-only:/i.test(prev)
+    ) {
+      violations.push({
+        rule: "UNANNOTATED_36M_BRIDGE_ARRAY",
+        file: relPath,
+        line: i + 1,
+        message: "Hardcoded `[6, 21, 36]` outside `services/sheetBridge/`. Derive FY bands from `fyCount`/`fyCalendar`, or annotate `// bridge-36m-only: <reason>`.",
+      });
+    }
+  }
+  return violations;
+}
+
+/**
+ * Compute ratchet metrics snapshot for generating `sweepGuardRatchetBaseline.json`.
+ * @param {string} appRoot
+ * @returns {{ generatedAt: string, newFileMaxLines: number, maxLinesByFile: Record<string, number>, inlineCurrencyStripByFile: Record<string, number>, enGbLocaleByFile: Record<string, number> }}
+ */
+export function buildSweepGuardRatchetBaseline(appRoot) {
+  /** @type {Record<string, number>} */
+  const maxLinesByFile = {};
+  /** @type {Record<string, number>} */
+  const inlineCurrencyStripByFile = {};
+  /** @type {Record<string, number>} */
+  const enGbLocaleByFile = {};
+
+  for (const relDir of SCAN_DIRS) {
+    const absDir = path.join(appRoot, relDir);
+    for (const absPath of walkSourceFiles(absDir)) {
+      const relPath = path.relative(appRoot, absPath).replace(/\\/g, "/");
+      const src = fs.readFileSync(absPath, "utf8");
+      const lines = src.split(/\r?\n/).length;
+      if (lines > NEW_FILE_MAX_LINES) {
+        maxLinesByFile[relPath] = lines;
+      }
+      const stripCount = countCodeMatches(src, INLINE_CURRENCY_STRIP_RE);
+      if (stripCount > 0) inlineCurrencyStripByFile[relPath] = stripCount;
+      const enGbCount = countCodeMatches(src, HARDCODED_EN_GB_RE);
+      if (enGbCount > 0) enGbLocaleByFile[relPath] = enGbCount;
+    }
+  }
+
+  const sortKeys = (obj) => Object.fromEntries(Object.keys(obj).sort().map((k) => [k, obj[k]]));
+  return {
+    generatedAt: new Date().toISOString().slice(0, 10),
+    newFileMaxLines: NEW_FILE_MAX_LINES,
+    maxLinesByFile: sortKeys(maxLinesByFile),
+    inlineCurrencyStripByFile: sortKeys(inlineCurrencyStripByFile),
+    enGbLocaleByFile: sortKeys(enGbLocaleByFile),
+  };
+}
+
+/**
+ * Run all AST, line-level, and ratchet sweep-prevention guards across `appRoot`.
+ * @param {string} appRoot
+ * @param {{ fileCache?: Map<string, { src: string }> | null, astCache?: Map<string, ts.SourceFile> | null, baselineOverride?: any }} [options]
+ * @returns {Array<{ rule: string, file: string, line: number, message: string }>}
+ */
+export function scanAstSweepPreventionGuards(appRoot, { fileCache = null, astCache = null, baselineOverride = null } = {}) {
+  /** @type {Array<{ rule: string, file: string, line: number, message: string }>} */
+  const violations = [];
+
+  let baseline = baselineOverride;
+  if (!baseline) {
+    const bp = path.join(appRoot, BASELINE_PATH_REL);
+    baseline = fs.existsSync(bp) ? JSON.parse(fs.readFileSync(bp, "utf8")) : null;
+  }
+
+  const maxLinesBase = baseline?.maxLinesByFile || {};
+  const stripBase = baseline?.inlineCurrencyStripByFile || {};
+  const enGbBase = baseline?.enGbLocaleByFile || {};
+
+  for (const relDir of SCAN_DIRS) {
+    const absDir = path.join(appRoot, relDir);
+    for (const absPath of walkSourceFiles(absDir)) {
+      const relPath = path.relative(appRoot, absPath).replace(/\\/g, "/");
+      if (relPath === "scripts/lib/astSweepPreventionGuards.mjs") continue;
+
+      const src = fileCache?.has(absPath) ? fileCache.get(absPath).src : fs.readFileSync(absPath, "utf8");
+      const lineCount = src.split(/\r?\n/).length;
+
+      // 1. Line-level hard-zero rules
+      violations.push(...scanSweepLineRules(src, relPath));
+
+      // 2. AST hard-zero rules
+      const needsDateInputAst = relPath.endsWith(".jsx") && src.includes("<DateInput");
+      const needsPagedAst = src.includes("fetchAllPagedRows");
+      if (needsDateInputAst || needsPagedAst) {
+        const sf = getOrParseAst(absPath, src, astCache);
+        if (needsDateInputAst) {
+          violations.push(...scanDateInputSyntheticEventTraps(sf, relPath));
+        }
+        if (needsPagedAst && relPath !== "scripts/lib/cliSafetyHarness.mjs") {
+          violations.push(...scanFetchAllPagedRowsShapeMisuse(sf, src, relPath));
+        }
+      }
+
+      // 3. Ratchet rules (skip if baseline unavailable)
+      if (baseline) {
+        const hasBaseLines = Object.prototype.hasOwnProperty.call(maxLinesBase, relPath);
+        if (!hasBaseLines && lineCount > NEW_FILE_MAX_LINES) {
+          violations.push({
+            rule: "NEW_FILE_MAX_LINES_EXCEEDED",
+            file: relPath,
+            line: lineCount,
+            message: `New/unbaselined file "${relPath}" has ${lineCount} lines (exceeds ${NEW_FILE_MAX_LINES}-line cap for new files — split into cohesive modules).`,
+          });
+        } else if (hasBaseLines) {
+          const cap = Math.min(LEGACY_HARD_CEILING, Number(maxLinesBase[relPath]) + LEGACY_GROWTH_ALLOWANCE);
+          if (lineCount > cap) {
+            violations.push({
+              rule: "NEW_FILE_MAX_LINES_EXCEEDED",
+              file: relPath,
+              line: lineCount,
+              message: `Legacy file "${relPath}" grew to ${lineCount} lines (ratchet cap: ${cap} from baseline ${maxLinesBase[relPath]} — extract helpers instead of growing).`,
+            });
+          }
+        }
+
+        const stripCount = countCodeMatches(src, INLINE_CURRENCY_STRIP_RE);
+        const stripCap = Number(stripBase[relPath] || 0);
+        if (stripCount > stripCap) {
+          violations.push({
+            rule: "INLINE_CURRENCY_STRIP_REGEX",
+            file: relPath,
+            line: 1,
+            message: `"${relPath}" has ${stripCount} inline currency-strip regex(es) (ratchet cap: ${stripCap}). Use parseMoney / stripCurrency instead.`,
+          });
+        }
+
+        const enGbCount = countCodeMatches(src, HARDCODED_EN_GB_RE);
+        const enGbCap = Number(enGbBase[relPath] || 0);
+        if (enGbCount > enGbCap) {
+          violations.push({
+            rule: "HARDCODED_EN_GB_LOCALE_FORMAT",
+            file: relPath,
+            line: 1,
+            message: `"${relPath}" has ${enGbCount} hardcoded .toLocaleString("en-GB") call(s) (ratchet cap: ${enGbCap}). Use formatMoney instead.`,
+          });
+        }
+      }
+    }
+  }
+  return violations;
+}

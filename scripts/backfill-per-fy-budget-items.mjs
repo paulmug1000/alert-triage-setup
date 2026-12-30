@@ -85,6 +85,7 @@ const {
 const { sanitizeFormulaInput } = await import("../utils/helpers.js");
 const { redisClient } = await import("../services/redisClient.js");
 
+// bridge-36m-only: one-off backfill splitting legacy 36-month bridge columns (G/V/AK) into per-FY items
 const FY_MONTH_START_COLS = [6, 21, 36];
 
 function extractFyMonthMapsForBand_(row, fyIdx, ymLookups) {

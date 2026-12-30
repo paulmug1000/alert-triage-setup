@@ -73,6 +73,7 @@ import {
   redactIntegrationsStatusForUser,
 } from "../utils/helpers";
 import { stripRawSheetFieldsFromClient } from "../utils/sanitizeSpreadsheetTerms";
+import { readScopedLocalCache, writeScopedLocalCache } from "../utils/pmaClientCacheStore";
 
 function isSysAdminUser_(u) {
   return Boolean(u && !u.isReadOnly && (u.isAdmin || u.role === "Admin"));
@@ -80,37 +81,6 @@ function isSysAdminUser_(u) {
 
 function stripRawSheetFieldsFromClient_(c) {
   return stripRawSheetFieldsFromClient(c);
-}
-
-function writeScopedCache_(key, data, u) {
-  if (typeof window === "undefined") return;
-  const ownerEmail = String(u?.email || "").trim().toLowerCase();
-  if (!ownerEmail) return;
-  try {
-    localStorage.setItem(key, JSON.stringify({ ownerEmail, isSysAdmin: isSysAdminUser_(u), data }));
-  } catch { }
-}
-
-function readScopedCache_(key, u) {
-  if (typeof window === "undefined") return null;
-  const ownerEmail = String(u?.email || "").trim().toLowerCase();
-  if (!ownerEmail) return null;
-  try {
-    const raw = localStorage.getItem(key);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw);
-    if (!parsed || typeof parsed !== "object" || !parsed.ownerEmail) {
-      localStorage.removeItem(key);
-      return null;
-    }
-    if (String(parsed.ownerEmail).trim().toLowerCase() !== ownerEmail) {
-      localStorage.removeItem(key);
-      return null;
-    }
-    return parsed.data;
-  } catch {
-    return null;
-  }
 }
 import { AppGlobalsProvider, useAppGlobals } from "../hooks/useAppGlobals";
 import { useTriageEngine } from "../hooks/useTriageEngine";
@@ -822,7 +792,7 @@ function TriageSystemContent({
     if (initialIntegrations && Array.isArray(initialIntegrations.allClients) && initialIntegrations.allClients.length > 0) {
       return initialIntegrations;
     }
-    const cached = readScopedCache_("pulse_cached_integrations_data", user);
+    const cached = readScopedLocalCache("pulse_cached_integrations_data", user);
     if (cached && typeof cached === "object") {
       return redactIntegrationsStatusForUser(cached, user, { allowPmaDetails: true });
     }
@@ -830,7 +800,7 @@ function TriageSystemContent({
   });
 
   const [cachedIntegrationsAttentionCount, setCachedIntegrationsAttentionCount] = useState(() => {
-    const stored = readScopedCache_("pulse_cached_integrations_badge", user);
+    const stored = readScopedLocalCache("pulse_cached_integrations_badge", user);
     const parsed = stored != null ? parseInt(String(stored), 10) : 0;
     return Number.isFinite(parsed) ? parsed : 0;
   });
@@ -842,7 +812,7 @@ function TriageSystemContent({
       if (data.success && Array.isArray(data.allClients)) {
         const payload = { allClients: data.allClients, sharedXero: data.sharedXero || null };
         setIntegrationsRawData(payload);
-        writeScopedCache_("pulse_cached_integrations_data", payload, userRef.current);
+        writeScopedLocalCache("pulse_cached_integrations_data", userRef.current, payload);
       }
     } catch (e) {
       console.warn("triage: failed to fetch integration statuses for badge", e);
@@ -851,12 +821,12 @@ function TriageSystemContent({
 
   const handleIntegrationsStatusRefresh = useCallback((payload) => {
     setIntegrationsRawData(payload);
-    writeScopedCache_("pulse_cached_integrations_data", payload, userRef.current);
+    writeScopedLocalCache("pulse_cached_integrations_data", userRef.current, payload);
   }, []);
 
   useEffect(() => {
     if (initialIntegrations && Array.isArray(initialIntegrations.allClients) && initialIntegrations.allClients.length > 0) {
-      writeScopedCache_("pulse_cached_integrations_data", initialIntegrations, user);
+      writeScopedLocalCache("pulse_cached_integrations_data", user, initialIntegrations);
       return;
     }
     if (isAuthenticated && user?.email) {
@@ -874,7 +844,7 @@ function TriageSystemContent({
       managedClient?.clientName
     );
     if (typeof window !== "undefined" && !managedClient) {
-      writeScopedCache_("pulse_cached_integrations_badge", count, user);
+      writeScopedLocalCache("pulse_cached_integrations_badge", user, count);
     }
     return count;
   }, [integrationsRawData, managedClient, cachedIntegrationsAttentionCount, user]);
@@ -978,7 +948,7 @@ function TriageSystemContent({
     if (Array.isArray(initialClients) && initialClients.length > 0) {
       return initialClients;
     }
-    const parsed = readScopedCache_("pulse_cached_all_clients", user);
+    const parsed = readScopedLocalCache("pulse_cached_all_clients", user);
     if (Array.isArray(parsed)) {
       const canSeeRaw = isSysAdminUser_(user);
       return user
@@ -1266,10 +1236,10 @@ function TriageSystemContent({
   useEffect(() => {
     if (Array.isArray(initialClients) && initialClients.length > 0) {
       const canSeeRaw = isSysAdminUser_(user);
-      writeScopedCache_(
+      writeScopedLocalCache(
         "pulse_cached_all_clients",
-        canSeeRaw ? initialClients : initialClients.map(stripRawSheetFieldsFromClient_),
-        user
+        user,
+        canSeeRaw ? initialClients : initialClients.map(stripRawSheetFieldsFromClient_)
       );
       if (setAllClientsMap) {
         const map = {};
@@ -1298,10 +1268,10 @@ function TriageSystemContent({
           setAllOutgoingsClients(data.clients);
           const curUser = userRef.current;
           const canSeeRaw = isSysAdminUser_(curUser);
-          writeScopedCache_(
+          writeScopedLocalCache(
             "pulse_cached_all_clients",
-            canSeeRaw ? data.clients : data.clients.map(stripRawSheetFieldsFromClient_),
-            curUser
+            curUser,
+            canSeeRaw ? data.clients : data.clients.map(stripRawSheetFieldsFromClient_)
           );
           if (data.clientsMap && setAllClientsMap) {
             setAllClientsMap(data.clientsMap);
@@ -1320,7 +1290,7 @@ function TriageSystemContent({
       .catch(e => {
         console.error("get_all_clients error:", e);
         const curUser = userRef.current;
-        const parsed = readScopedCache_("pulse_cached_all_clients", curUser);
+        const parsed = readScopedLocalCache("pulse_cached_all_clients", curUser);
         if (Array.isArray(parsed) && parsed.length > 0) {
           const canSeeRaw = isSysAdminUser_(curUser);
           const filtered = curUser

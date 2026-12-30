@@ -29,6 +29,7 @@
 
 import crypto from "node:crypto";
 import { toCanonicalForeignPerHomeRateFromFreeAgent } from "../utils/accountingProviderRegistry.js";
+import { clampCreditNoteDueAndPaid } from "../utils/accountingFx.js";
 import {
   extractFreeAgentIdFromUrl,
   fetchFreeAgentAllBankExplanations,
@@ -611,16 +612,10 @@ export async function fetchFreeAgentCostTransactions_({
     const currCode = String(bill?.currency || "GBP").trim().toUpperCase() || "GBP";
     const totalNative = num_(bill?.total_value, 0);
     const rawDue = num_(bill?.due_value, totalNative);
-    const dueNative = status === "PAID"
-      ? 0
-      : totalNative < 0
-        ? Math.min(0, rawDue)
-        : Math.max(0, rawDue);
-    const paidNative = status === "PAID"
-      ? totalNative
-      : totalNative < 0
-        ? Math.min(0, round2_(totalNative - dueNative))
-        : Math.max(0, round2_(totalNative - dueNative));
+    const { amountDue: dueNative, amountPaid: paidNative } =
+      status === "PAID"
+        ? clampCreditNoteDueAndPaid(totalNative, 0)
+        : clampCreditNoteDueAndPaid(totalNative, rawDue);
     const hasAttachments = Boolean(bill?.attachment?.url);
 
     const rawItems = Array.isArray(bill?.bill_items) && bill.bill_items.length > 0

@@ -915,6 +915,7 @@ export async function getClientViewData({ clientSheetId, masterSheetId, tab, byp
         };
       });
 
+      // bridge-36m-only: 3-FY Google Sheet Bridge Budget FY start columns (G/V/AK) for commission suggestions
       const fyStartYms = [6, 21, 36].map((startCol, idx) =>
         String(
           budgetYmLookups?.Budget?.colToYm?.get(startCol) ||

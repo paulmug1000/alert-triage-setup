@@ -219,7 +219,11 @@ test("cat260.8 mobile CI Node 24, MainActivity callback intent, Help context sha
   }
 
   const globals = fs.readFileSync(path.join(APP_ROOT, "hooks/useAppGlobals.js"), "utf8");
+  const cacheStore = fs.readFileSync(path.join(APP_ROOT, "utils/pmaClientCacheStore.js"), "utf8");
   assert.ok(globals.includes("purgeClientCacheStore"), "Expected purgeClientCacheStore in useAppGlobals.js");
   assert.ok(globals.includes("pulse:session-state-changed"), "Expected session-state listener in useAppGlobals.js");
-  assert.ok(globals.includes("parsed.ownerEmail"), "Expected ownerEmail check on pulse_cached_all_clients envelope");
+  assert.ok(globals.includes("readScopedLocalCache"), "Expected readScopedLocalCache in useAppGlobals.js");
+  assert.ok(globals.includes("requireSysAdminMatch: true"), "Expected requireSysAdminMatch: true on pulse_cached_all_clients");
+  assert.ok(cacheStore.includes("!parsed.ownerEmail"), "Expected ownerEmail presence check in pmaClientCacheStore.js");
+  assert.ok(cacheStore.includes("ownerEmail !== sessionEmail"), "Expected ownerEmail equality check in pmaClientCacheStore.js");
 });

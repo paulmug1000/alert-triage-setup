@@ -257,7 +257,10 @@ export async function captureJobBookingSnapshot(
         .eq("job_id", effJobId)
         .order("period_index", { ascending: true })
         .range(from, to)
-    ).catch(() => ({ data: [] }));
+    ).catch((err) => ({ data: [], error: err }));
+    if (pRes?.error) {
+      console.warn("[bookingAdjustments] Failed loading retainer periods:", pRes.error?.message || pRes.error);
+    }
     periods = Array.isArray(pRes?.data) ? pRes.data : [];
   }
   if (isRet && series === null && job.retainer_series_id) {

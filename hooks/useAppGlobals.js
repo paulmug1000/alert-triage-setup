@@ -1,5 +1,5 @@
 import React, { createContext, useContext, useState, useEffect, useRef, useCallback, useMemo } from "react";
-import { createPmaClientCacheStore } from "../utils/pmaClientCacheStore";
+import { createPmaClientCacheStore, readScopedLocalCache } from "../utils/pmaClientCacheStore";
 import {
   broadcastClientDataChanged,
   subscribeClientDataChanged,
@@ -24,44 +24,30 @@ export function AppGlobalsProvider({ children }) {
   const [allClientsMap, setAllClientsMap] = useState(() => {
     if (typeof window !== "undefined") {
       try {
-        const stored = localStorage.getItem("pulse_cached_all_clients");
-        if (stored) {
-          const parsed = JSON.parse(stored);
-          const sessionUser = window.__PULSE_SESSION_USER__ || null;
-          const sessionEmail = String(sessionUser?.email || "").trim().toLowerCase();
+        const sessionUser = window.__PULSE_SESSION_USER__ || null;
+        const list = readScopedLocalCache("pulse_cached_all_clients", sessionUser, {
+          requireSysAdminMatch: true,
+        });
+        if (Array.isArray(list) && list.length > 0) {
           const isFullAdmin = Boolean(sessionUser?.isAdmin || sessionUser?.role === "Admin");
-          let list = null;
-          if (parsed && typeof parsed === "object" && !Array.isArray(parsed) && Array.isArray(parsed.data)) {
-            const ownerEmail = String(parsed.ownerEmail || "").trim().toLowerCase();
-            if (!sessionEmail || ownerEmail !== sessionEmail || Boolean(parsed.isSysAdmin) !== isFullAdmin) {
-              localStorage.removeItem("pulse_cached_all_clients");
-              return {};
-            }
-            list = parsed.data;
-          } else if (Array.isArray(parsed)) {
+          const missingUuid = list.some((c) => !c?.clientId || !UUID_KEY_RE.test(String(c.clientId).trim()));
+          if (missingUuid) {
             localStorage.removeItem("pulse_cached_all_clients");
             return {};
           }
-          if (Array.isArray(list) && list.length > 0) {
-            const missingUuid = list.some((c) => !c?.clientId || !UUID_KEY_RE.test(String(c.clientId).trim()));
-            if (missingUuid) {
-              localStorage.removeItem("pulse_cached_all_clients");
-              return {};
+          const assignedSet = Array.isArray(sessionUser?.assignedClients)
+            ? new Set(sessionUser.assignedClients.map((n) => String(n || "").trim().toLowerCase()))
+            : null;
+          const hasWildcard = Boolean(assignedSet?.has("*"));
+          const map = {};
+          for (const c of list) {
+            if (!c?.clientName) continue;
+            if (sessionUser && !isFullAdmin && !hasWildcard) {
+              if (!assignedSet?.has(String(c.clientName).trim().toLowerCase())) continue;
             }
-            const assignedSet = Array.isArray(sessionUser?.assignedClients)
-              ? new Set(sessionUser.assignedClients.map((n) => String(n || "").trim().toLowerCase()))
-              : null;
-            const hasWildcard = Boolean(assignedSet?.has("*"));
-            const map = {};
-            for (const c of list) {
-              if (!c?.clientName) continue;
-              if (sessionUser && !isFullAdmin && !hasWildcard) {
-                if (!assignedSet?.has(String(c.clientName).trim().toLowerCase())) continue;
-              }
-              map[c.clientName] = c;
-            }
-            return map;
+            map[c.clientName] = c;
           }
+          return map;
         }
       } catch { }
     }

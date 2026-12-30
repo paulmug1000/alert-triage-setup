@@ -53,6 +53,7 @@ import { toast } from "../utils/toastManager";
 import { formatMoney as formatMoneyUtil, parseMoney as parseMoneyUtil } from "../utils/formatMoney";
 import { ADMIN_ONLY_ALERT_TYPES, KNOWN_PROACTIVE_ALERT_TYPES, INFO_ALERT_TYPE_ORDER, PROACTIVE_ALERT_TYPE_ORDER, ALERT_PRIORITY_TIERS, ALERT_PRIORITY_META, getAlertPriorityTier, computeSnoozePresetIso, formatSnoozePresetShortDate, recordRecentCustomSnooze, formatAlertNoteDate, groupAlertsDeterministically, getProactiveAlertBulkKey, stripRowInfo, sanitizeSpreadsheetTerms, parseRetroactiveOutgoingsDetail, parseUnreceivedExpensesDetail, parseStaleExpenseDetail, parseInfoAlertDetail, getInfoCardTitle, getProactiveCardTitle, filterAnalysisResultsForAlert, getNoActionAnalysisBanner, getCleanPLCategoryName, getAlertJobTarget, formatSeenTimestamp, formatLikelihood, parseRevenueMismatchDetail, parseDirectCostsMismatchDetail, toInputDateFormat, parseSheetDate, toSheetDateFormat, isNoEndDateSentinel, formatJobEndDateDisplay, isStaleInvoiceSuppressedByRetainerAlert, isCreditNoteAlert, isPlaceholderExpense, getExpenseSourceTypeInfo } from "../utils/helpers";
 import { AlertSelectionSurfaceSection } from "./alerts/AlertSelectionSurfaceSection";
+import { writeScopedLocalCache } from "../utils/pmaClientCacheStore";
 
 const RICH_NOACTION_FLAG_GROUP = {
   crmCopiedConfChecked: "crm",
@@ -534,9 +535,7 @@ export default function AlertSelectionView({
         if (cName) counts[cName] = (counts[cName] || 0) + 1;
       });
       setProactiveCountsByClient(counts);
-      try {
-        localStorage.setItem("pulse_cached_proactive_alerts", JSON.stringify(list));
-      } catch { }
+      writeScopedLocalCache("pulse_cached_proactive_alerts", currentUser, list);
     };
 
     let ackFailed = false;
@@ -671,9 +670,7 @@ export default function AlertSelectionView({
             if (cName) counts[cName] = (counts[cName] || 0) + 1;
           });
           setProactiveCountsByClient(counts);
-          try {
-            localStorage.setItem("pulse_cached_proactive_alerts", JSON.stringify(remaining));
-          } catch { }
+          writeScopedLocalCache("pulse_cached_proactive_alerts", currentUser, remaining);
           const remainingClientProactive = remaining.filter(a => a.clientName === selectedClient?.clientName);
           const infoDone = clientNoActionAlerts.every(na => isNoActionResolved(na) || isStaleInvoiceSuppressedByRetainerAlert(na, remainingClientProactive));
           if (selectedClient && clientAlerts.length === 0 && infoDone && remainingClientProactive.length === 0) {
@@ -2196,9 +2193,7 @@ export default function AlertSelectionView({
           if (cName) counts[cName] = (counts[cName] || 0) + 1;
         });
         setProactiveCountsByClient(counts);
-        try {
-          localStorage.setItem("pulse_cached_proactive_alerts", JSON.stringify(remaining));
-        } catch { }
+        writeScopedLocalCache("pulse_cached_proactive_alerts", currentUser, remaining);
         const remainingClientProactive = remaining.filter(a => a.clientName === selectedClient?.clientName);
         const remainingProactiveCount = remainingClientProactive.length;
 
@@ -2339,9 +2334,7 @@ export default function AlertSelectionView({
               if (cName) counts[cName] = (counts[cName] || 0) + 1;
             });
             setProactiveCountsByClient(counts);
-            try {
-              localStorage.setItem("pulse_cached_proactive_alerts", JSON.stringify(remaining));
-            } catch { }
+            writeScopedLocalCache("pulse_cached_proactive_alerts", currentUser, remaining);
             const remainingClientProactive = remaining.filter(a => a.clientName === selectedClient?.clientName);
             const remainingProactiveCount = remainingClientProactive.length;
 
@@ -2560,9 +2553,7 @@ export default function AlertSelectionView({
               if (cName) counts[cName] = (counts[cName] || 0) + 1;
             });
             setProactiveCountsByClient(counts);
-            try {
-              localStorage.setItem("pulse_cached_proactive_alerts", JSON.stringify(remaining));
-            } catch { }
+            writeScopedLocalCache("pulse_cached_proactive_alerts", currentUser, remaining);
             const remainingClientProactive = remaining.filter(a => a.clientName === selectedClient?.clientName);
             const infoDone = clientNoActionAlerts.every(na => isNoActionResolved(na) || isStaleInvoiceSuppressedByRetainerAlert(na, remainingClientProactive));
             if (clientAlerts.length === 0 && infoDone && remainingClientProactive.length === 0) {

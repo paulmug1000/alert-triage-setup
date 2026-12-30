@@ -766,7 +766,7 @@ async function run() {
   void cacheDelRes;
   await Promise.all([
     invalidateTenantKeyInfoCache(BTB_CLIENT_ID),
-    invalidatePmaClientCache(BTB_CLIENT_ID, BTB_CLIENT_NAME),
+    invalidatePmaClientCache(BTB_CLIENT_SHEET_ID, null, ["all"]),
   ]);
   clearPortalFeatureFlagsMemoryCache(BTB_CLIENT_ID);
 

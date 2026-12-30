@@ -107,7 +107,7 @@ export async function assertSeniorOutgoingsMutationAllowed(
   }
 
   const supabase = injectedSb || getSupabaseAdmin();
-  if (!supabase) return { allowed: true };
+  if (!supabase) return { allowed: false, status: 500, error: "Database unavailable while verifying permissions." };
 
   const cleanSheetId = unwrapSheetId(clientSheetId) || extractSheetIdFromUrl(clientSheetId) || "";
   const sbCtx = await resolveSupabaseSheetContext({
@@ -115,38 +115,61 @@ export async function assertSeniorOutgoingsMutationAllowed(
     clientName: String(clientName || "").trim(),
     spreadsheetId: cleanSheetId,
   }).catch(() => null);
-  if (!sbCtx?.clientId) return { allowed: true };
+  if (!sbCtx?.clientId) {
+    return { allowed: false, status: 403, error: "Unable to verify workspace permissions." };
+  }
+
+  const isRestrictedOutgoingRow_ = (row) => {
+    if (!row) return false;
+    if (String(row.section || "").trim().toLowerCase() === "dividend") return true;
+    const rn = Number(row.sheet_row_num);
+    if (Number.isInteger(rn) && ((rn >= 60 && rn <= 77) || (rn >= 113 && rn <= 119))) return true;
+    return (
+      isRestrictedPayrollOrDividendCategory(row.name) ||
+      isRestrictedPayrollOrDividendCategory(row.category_name)
+    );
+  };
 
   if (cleanItemUuid && UUID_REGEX.test(cleanItemUuid)) {
-    const { data: itemRow } = await supabase
+    const { data: itemRow, error: itemErr } = await supabase
       .from("pulse_outgoing_items")
-      .select("id, name, category_name")
+      .select("id, section, name, category_name, sheet_row_num")
       .eq("client_id", sbCtx.clientId)
       .eq("id", cleanItemUuid)
       .maybeSingle();
-    if (
-      itemRow &&
-      (isRestrictedPayrollOrDividendCategory(itemRow.name) ||
-        isRestrictedPayrollOrDividendCategory(itemRow.category_name))
-    ) {
+    if (itemErr) {
+      return { allowed: false, status: 500, error: "Failed verifying category permissions." };
+    }
+    if (!itemRow) {
+      return { allowed: false, status: 404, error: "Target outgoing item not found." };
+    }
+    if (isRestrictedOutgoingRow_(itemRow)) {
       return {
         allowed: false,
         status: 403,
         error: "Forbidden: Senior users cannot modify salaries or dividends.",
       };
     }
-  } else if (hasRow) {
-    const { data: itemRows } = await supabase
+  }
+  if (hasRow) {
+    if ((parsedRow >= 60 && parsedRow <= 77) || (parsedRow >= 113 && parsedRow <= 119)) {
+      return {
+        allowed: false,
+        status: 403,
+        error: "Forbidden: Senior users cannot modify salaries or dividends.",
+      };
+    }
+    const { data: itemRows, error: rowErr } = await supabase
       .from("pulse_outgoing_items")
-      .select("id, name, category_name")
+      .select("id, section, name, category_name, sheet_row_num")
       .eq("client_id", sbCtx.clientId)
       .eq("sheet_row_num", parsedRow)
       .limit(5);
+    if (rowErr) {
+      return { allowed: false, status: 500, error: "Failed verifying category permissions." };
+    }
     for (const row of itemRows || []) {
-      if (
-        isRestrictedPayrollOrDividendCategory(row.name) ||
-        isRestrictedPayrollOrDividendCategory(row.category_name)
-      ) {
+      if (isRestrictedOutgoingRow_(row)) {
         return {
           allowed: false,
           status: 403,
@@ -157,17 +180,16 @@ export async function assertSeniorOutgoingsMutationAllowed(
   }
 
   if (cleanCatUuid && UUID_REGEX.test(cleanCatUuid)) {
-    const { data: catRow } = await supabase
+    const { data: catRow, error: catErr } = await supabase
       .from("pulse_outgoing_items")
-      .select("id, name, category_name")
+      .select("id, section, name, category_name, sheet_row_num")
       .eq("client_id", sbCtx.clientId)
       .eq("id", cleanCatUuid)
       .maybeSingle();
-    if (
-      catRow &&
-      (isRestrictedPayrollOrDividendCategory(catRow.name) ||
-        isRestrictedPayrollOrDividendCategory(catRow.category_name))
-    ) {
+    if (catErr) {
+      return { allowed: false, status: 500, error: "Failed verifying category permissions." };
+    }
+    if (isRestrictedOutgoingRow_(catRow)) {
       return {
         allowed: false,
         status: 403,

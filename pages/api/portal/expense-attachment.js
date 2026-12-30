@@ -1,7 +1,7 @@
 import { installSheetIdBoundary } from "../../../services/sheetTokenService.js";
 import { resolveLiveSessionUser, checkRateLimit, getTrustedClientIp } from "../../../services/authService.js";
 import { getSheetsClient } from "../../../services/sheetsClient.js";
-import { resolveAuthorizedApiTenant } from "../../../services/userPermissions.js";
+import { resolveAuthorizedApiTenant, canViewSalariesAndDividends } from "../../../services/userPermissions.js";
 import { assertClientPortalLive } from "../../../services/setupService.js";
 import { fetchExpenseAttachmentBinaryForClient } from "../../../services/workspaces.js";
 import { buildSafeAttachmentHeaders_ } from "../../../services/expenseDetailsService.js";
@@ -97,6 +97,7 @@ export default async function handler(req, res) {
       clientName: verifiedClientName,
       expenseId: cleanExpId,
       attachmentId: cleanAttId,
+      canViewSalaries: canViewSalariesAndDividends(sessionUser),
     });
     if (!result.ok) {
       return res.status(result.status || 400).json({

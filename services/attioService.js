@@ -64,10 +64,18 @@ export async function exchangeAttioCodeForTokens({ code, redirectUri, customClie
     throw new Error("Attio OAuth endpoint returned an unexpected redirect.");
   }
 
-  const data = await res.json();
+  const rawText = await res.text();
+  let data = {};
+  try {
+    data = rawText ? JSON.parse(rawText) : {};
+  } catch {
+    data = {};
+  }
   if (!res.ok) {
-    const errorMsg = data.message || data.error_description || data.error || JSON.stringify(data);
-    throw new Error(`Attio token exchange failed: ${errorMsg}`);
+    const errorMsg = data.message || data.error_description || data.error || rawText.slice(0, 200) || `HTTP ${res.status}`;
+    const err = new Error(`Attio token exchange failed (HTTP ${res.status}): ${errorMsg}`);
+    err.status = res.status;
+    throw err;
   }
 
   return {
@@ -105,10 +113,18 @@ export async function refreshAttioTokens(refreshToken, customClientId = undefine
     throw new Error("Attio OAuth endpoint returned an unexpected redirect.");
   }
 
-  const data = await res.json();
+  const rawText = await res.text();
+  let data = {};
+  try {
+    data = rawText ? JSON.parse(rawText) : {};
+  } catch {
+    data = {};
+  }
   if (!res.ok) {
-    const errorMsg = data.message || data.error_description || data.error || JSON.stringify(data);
-    throw new Error(`Attio token refresh failed: ${errorMsg}`);
+    const errorMsg = data.message || data.error_description || data.error || rawText.slice(0, 200) || `HTTP ${res.status}`;
+    const err = new Error(`Attio token refresh failed (HTTP ${res.status}): ${errorMsg}`);
+    err.status = res.status;
+    throw err;
   }
 
   return {

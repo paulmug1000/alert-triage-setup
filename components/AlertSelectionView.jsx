@@ -1141,8 +1141,11 @@ export default function AlertSelectionView({
           action: "resolve_salary_forecast_mismatch",
           ...(targetClientId ? { clientId: targetClientId } : {}),
           clientName,
-          sheetRow: m.sheetRow || alert.sheetRow,
+          ...((m.sheetRow || alert.sheetRow) ? { sheetRow: m.sheetRow || alert.sheetRow } : {}),
+          ...((m.employeeUuid || alert.employeeUuid) ? { employeeUuid: m.employeeUuid || alert.employeeUuid } : {}),
+          employeeName: m.employeeName || alert.employeeName || alert.jobName || "",
           colStartLetter: m.colStartLetter || alert.colStartLetter,
+          ...((m.monthKey || alert.monthKey) ? { monthKey: m.monthKey || alert.monthKey } : {}),
           monthLabel: m.monthLabel || alert.monthLabel,
           resolutionAction,
           newStartDate: chosenStartDate,
@@ -1186,7 +1189,7 @@ export default function AlertSelectionView({
         });
       }, 250);
     } catch (err) {
-      setSalaryForecastMsg(prev => ({ ...prev, [alertKey]: `Error: ${err.message}` }));
+      setSalaryForecastMsg(prev => ({ ...prev, [alertKey]: `Error: ${isAdmin ? err.message : sanitizeSpreadsheetTerms(err.message || "Failed to update salary forecast item")}` }));
     } finally {
       setResolvingSalaryForecast(prev => ({ ...prev, [alertKey]: false }));
     }
@@ -1199,11 +1202,14 @@ export default function AlertSelectionView({
     const clientInfo = getClientInfoForAlert(alert);
     const targetClientId = clientInfo?.clientId || selectedClient?.clientId || alert?.pulseClientId || alert?.clientId || "";
     const targetClientName = clientInfo?.clientName || alert?.clientName || selectedClient?.clientName || "";
-    if (!md.pipelineRow || (!targetClientId && !targetClientName)) {
-      console.error("Cannot mark pipeline copied: missing pipelineRow or client identity");
+    const pipelineJobUuid = md.pipelineJobUuid || alert.pipelineJobUuid || "";
+    const jobUuid = md.jobUuid || alert.jobUuid || "";
+    if ((!md.pipelineRow && !pipelineJobUuid && !jobUuid) || (!targetClientId && !targetClientName)) {
+      console.error("Cannot mark pipeline copied: missing pipeline job identity or client identity");
+      toast.error("Cannot mark as copied: missing job or client identity.");
       return;
     }
-    const overlapKey = alert.alertKey || alert.rowIndex || md.pipelineRow;
+    const overlapKey = alert.alertKey || alert.rowIndex || pipelineJobUuid || jobUuid || md.pipelineRow;
     setMarkingOverlapId(overlapKey);
     try {
       const res = await fetch("/api/triage", {
@@ -1212,15 +1218,18 @@ export default function AlertSelectionView({
           action: "mark_pipeline_copied",
           ...(targetClientId ? { clientId: targetClientId } : {}),
           clientName: targetClientName,
-          pipelineRow: md.pipelineRow,
+          ...(md.pipelineRow ? { pipelineRow: md.pipelineRow } : {}),
+          ...(pipelineJobUuid ? { pipelineJobUuid } : {}),
+          ...(jobUuid ? { jobUuid } : {}),
         }),
       });
       const data = await res.json();
       if (!data.success) {
         console.error(`❌ mark_pipeline_copied failed: ${data.error}`);
+        toast.error(isAdmin ? (data.error || "Failed to mark job as copied to confirmed.") : sanitizeSpreadsheetTerms(data.error || "Failed to mark job as copied to confirmed."));
         return;
       }
-      console.log(`✅ Marked Pipeline row ${md.pipelineRow} as copied to confirmed`);
+      console.log(`✅ Marked Pipeline row ${md.pipelineRow || pipelineJobUuid || jobUuid} as copied to confirmed`);
 
       if (alert.alertKey) {
         try {
@@ -1230,7 +1239,7 @@ export default function AlertSelectionView({
               action: "resolve_proactive_alert",
               alertKey: alert.alertKey,
               ...(targetClientId ? { clientId: targetClientId } : {}),
-              clientName: selectedClient?.clientName,
+              clientName: targetClientName,
               sessionId,
               resolution: "Marked \"Copied to confirmed?\" = Yes in Pipeline"
             }),
@@ -1245,6 +1254,7 @@ export default function AlertSelectionView({
       });
     } catch (err) {
       console.error("Failed to mark pipeline copied:", err);
+      toast.error(isAdmin ? (err?.message || "Failed to mark job as copied to confirmed.") : sanitizeSpreadsheetTerms(err?.message || "Failed to mark job as copied to confirmed."));
     } finally {
       setMarkingOverlapId(null);
     }

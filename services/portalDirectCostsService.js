@@ -854,6 +854,22 @@ export async function buildPortalDirectCostsPayload({
   const trByCeId = tranchesBundleRes?.byContractorEntryId instanceof Map ? tranchesBundleRes.byContractorEntryId : new Map();
   const attachTrSummary = (row, trList) => {
     if (!Array.isArray(trList) || trList.length === 0) return row;
+    const allSlotUuids = Array.from(
+      new Set([
+        row?.primaryExpenseUuid,
+        ...(Array.isArray(row?.attachedJobs)
+          ? row.attachedJobs.flatMap((aj) => [
+              aj?.expenseUuid,
+              ...(Array.isArray(aj?.slotUuids) ? aj.slotUuids : []),
+            ])
+          : []),
+      ].filter(Boolean))
+    );
+    const isMultiSlot =
+      Boolean(row?.isMultiJobSplit) ||
+      allSlotUuids.length > 1 ||
+      (Array.isArray(row?.attachedJobs) && row.attachedJobs.length > 1) ||
+      String(row?.status || "").toLowerCase().includes("part-paid");
     const settledLegs = trList.filter(isSettledTranche);
     const openLegs = trList.filter((t) => !isSettledTranche(t));
     const paidNet = Math.round(settledLegs.reduce((s, t) => s + (Number(t.amount_net) || 0), 0) * 100) / 100;
@@ -872,6 +888,15 @@ export async function buildPortalDirectCostsPayload({
     const nextOpenDate = nextOpenLeg
       ? String(nextOpenLeg.override_payment_date || nextOpenLeg.expected_or_paid_date || "").trim()
       : "";
+    if (isMultiSlot) {
+      return {
+        ...row,
+        ...(nextOpenDate && Object.prototype.hasOwnProperty.call(row, "paymentDate") ? { paymentDate: nextOpenDate } : {}),
+        paymentTranches: trList,
+        trancheCount: trList.length,
+        openTrancheCount: openLegs.length,
+      };
+    }
     const derivedStatus = openLegs.length === 0 && settledLegs.length > 0
       ? "Paid"
       : settledLegs.length > 0 && openLegs.length > 0

@@ -29,6 +29,17 @@ export default function AddExpenseModal({
   const mobileViewport = useMobileVisualViewport(true);
   const bodyRef = useRef(null);
 
+  React.useEffect(() => {
+    setName("");
+    setVat("Yes");
+    setDeliveryPct("0");
+    setCashScheduleMode("follow_pnl");
+    setCashScheduleConfig({});
+    setEffectiveVatPctInput("");
+    setError(null);
+    setIsSubmitting(false);
+  }, [clientId, fyStartYm]);
+
   const hasUnsavedChanges =
     name !== "" ||
     deliveryPct !== "0" ||

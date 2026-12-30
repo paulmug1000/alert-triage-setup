@@ -2,6 +2,18 @@ import { useState, useCallback, useEffect, useRef } from "react";
 
 const STORAGE_KEY_PREFIX = "pulse_activity_swr_v1:";
 
+function getScopedActivityStoragePrefix() {
+  if (typeof window === "undefined") return STORAGE_KEY_PREFIX;
+  try {
+    const raw = localStorage.getItem("pma_user");
+    const parsed = raw ? JSON.parse(raw) : window.__PULSE_SESSION_USER__;
+    const email = String(parsed?.email || "").trim().toLowerCase();
+    const role = String(parsed?.role || "").trim().toLowerCase();
+    if (email) return `${STORAGE_KEY_PREFIX}${email}:${role}:`;
+  } catch { }
+  return "";
+}
+
 function hasRenderableEvents(data, clientScope = "ALL") {
   if (!data || typeof data !== "object") return false;
   if (clientScope && clientScope !== "ALL") {
@@ -104,7 +116,8 @@ export function useActivity(allOutgoingsClients) {
   const [activityData, setActivityData] = useState(() => {
     if (typeof window === "undefined") return { clients: {}, allEvents: [], cachedAt: null };
     try {
-      const saved = localStorage.getItem(`${STORAGE_KEY_PREFIX}ALL:normal`);
+      const prefix = getScopedActivityStoragePrefix();
+      const saved = prefix ? localStorage.getItem(`${prefix}ALL:normal`) : null;
       if (saved) {
         const parsed = JSON.parse(saved);
         if (parsed && (parsed.allEvents?.length > 0 || Object.keys(parsed.clients || {}).length > 0)) {
@@ -143,8 +156,9 @@ export function useActivity(allOutgoingsClients) {
   useEffect(() => {
     if (selectedEventTypeRef.current && selectedEventTypeRef.current !== "all") return;
     try {
-      const storageKey = `${STORAGE_KEY_PREFIX}${selectedClient}:${includeRoutine ? "routine" : "normal"}`;
-      const saved = localStorage.getItem(storageKey);
+      const prefix = getScopedActivityStoragePrefix();
+      const storageKey = prefix ? `${prefix}${selectedClient}:${includeRoutine ? "routine" : "normal"}` : "";
+      const saved = storageKey ? localStorage.getItem(storageKey) : null;
       if (saved) {
         const parsed = JSON.parse(saved);
         if (parsed && (parsed.allEvents?.length > 0 || Object.keys(parsed.clients || {}).length > 0)) {
@@ -246,9 +260,12 @@ export function useActivity(allOutgoingsClients) {
         if (targetEventType === "all") {
           try {
             if (updatedData) {
-              const storageKey = `${STORAGE_KEY_PREFIX}${targetClient}:${targetRoutine ? "routine" : "normal"}`;
-              const compactSnapshot = prepareCompactActivitySnapshot(updatedData, targetClient);
-              localStorage.setItem(storageKey, JSON.stringify(compactSnapshot));
+              const prefix = getScopedActivityStoragePrefix();
+              if (prefix) {
+                const storageKey = `${prefix}${targetClient}:${targetRoutine ? "routine" : "normal"}`;
+                const compactSnapshot = prepareCompactActivitySnapshot(updatedData, targetClient);
+                localStorage.setItem(storageKey, JSON.stringify(compactSnapshot));
+              }
             }
           } catch {
             // Local storage quota or unavailable fallback

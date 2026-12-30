@@ -30,8 +30,12 @@ import {
   isYes_,
   normalizeLikelihoodPct_,
   parseDateToExcelSerial,
+  resolveFullPrecisionAmount_,
   toNum_,
 } from "./calcEngine/jobVectors.js";
+import { evaluateSemanticFormula } from "./semanticFormulaService.js";
+import { loadClientRetainerRateTiersBundle } from "./retainerLifecycleSchemaStatus.js";
+import { computeScheduledBookedTotalsForJob } from "../utils/bookingAdjustmentsEngine.js";
 import {
   NO_LEAD_SOURCE_KEY,
   NO_LEAD_SOURCE_LABEL,
@@ -289,6 +293,9 @@ export function computeOpenPipelineSnapshotFromJobs({
   pipelineJobs = [],
   tenantKeyInfo = /** @type {Record<string, any>} */ ({}),
   asOfDate = null,
+  retainerPeriodsByJobId = null,
+  retainerRateTiersBySeriesId = null,
+  seriesById = null,
 } = {}) {
   const todaySerial =
     asOfDate !== null && asOfDate !== undefined
@@ -308,6 +315,9 @@ export function computeOpenPipelineSnapshotFromJobs({
     String(tenantKeyInfo?.revenue_or_income_mode || "Revenue").trim().toLowerCase() === "income"
       ? "Income"
       : "Revenue";
+  const primaryCurrency = String(
+    tenantKeyInfo?.primary_currency || tenantKeyInfo?.key_info_extra?.currencyCode || "GBP"
+  ).trim().toUpperCase();
 
   const items = [];
   let projectCount = 0;
@@ -335,8 +345,56 @@ export function computeOpenPipelineSnapshotFromJobs({
     // 0% likelihood deals are marked Lost / dormant and excluded from open pipeline totals.
     if (!Number.isFinite(likelihoodPct) || likelihoodPct <= 0.0001) continue;
 
-    const revenue = toNum_(job.revenue, 0);
-    const directCosts = toNum_(job.direct_costs, 0);
+    const baseRevenue = resolveFullPrecisionAmount_(
+      job.revenue,
+      job.field_formulas?.revenue,
+      job.raw_scalars,
+      0,
+      0,
+      job.semantic_formulas?._exact?.revenue
+    );
+    const baseDirectCosts = resolveFullPrecisionAmount_(
+      job.direct_costs,
+      job.field_formulas?.direct_costs,
+      job.raw_scalars,
+      1,
+      0,
+      job.semantic_formulas?._exact?.direct_costs
+    );
+    const resolveSemAmt_ = (field, fallback) => {
+      const sem = job.semantic_formulas?.[field];
+      if (typeof sem !== "string" || !sem.trim().startsWith("=")) return fallback;
+      const ev = evaluateSemanticFormula(
+        sem,
+        (refKey) => {
+          const ks = String(refKey || "");
+          if (ks.startsWith("keyinfo.")) {
+            const k = ks.slice(8);
+            if (!PROTOTYPE_KEYS.has(k) && tenantKeyInfo && Object.prototype.hasOwnProperty.call(tenantKeyInfo, k)) {
+              const raw = tenantKeyInfo[k];
+              return raw === "" || raw === null || raw === undefined ? 0 : Number.isFinite(Number(raw)) ? Number(raw) : raw;
+            }
+            return 0;
+          }
+          if (ks.startsWith("job.")) {
+            const f = ks.slice(4);
+            if (!PROTOTYPE_KEYS.has(f) && job && Object.prototype.hasOwnProperty.call(job, f)) {
+              const raw = job[f];
+              return raw === "" || raw === null || raw === undefined ? 0 : Number.isFinite(Number(raw)) ? Number(raw) : raw;
+            }
+            return 0;
+          }
+          return 0;
+        },
+        { strictNoSheetCoords: false }
+      );
+      return ev?.ok && typeof ev.value === "number" && Number.isFinite(ev.value) ? ev.value : fallback;
+    };
+    const jobCurrency = String(job.currency_code || job.raw_scalars?.currencyCode || "").trim().toUpperCase();
+    const rawJobFx = Number(job.fx_rate ?? job.exchange_rate ?? job.currency_rate ?? job.raw_scalars?.exchangeRate ?? job.raw_scalars?.fxRate);
+    const fxMult = jobCurrency && jobCurrency !== primaryCurrency && Number.isFinite(rawJobFx) && rawJobFx > 0 ? rawJobFx : 1;
+    const revenue = resolveSemAmt_("revenue", baseRevenue) * fxMult;
+    const directCosts = resolveSemAmt_("direct_costs", baseDirectCosts) * fxMult;
     const income = revenue - directCosts;
 
     const alSerial = parseDateToExcelSerial(job.start_date);
@@ -357,11 +415,41 @@ export function computeOpenPipelineSnapshotFromJobs({
     });
 
     const esMonths = parentDates.esMonths || 0;
-    const contractMonths = isProject ? 0 : (isNoEnd ? noEndDateRetainerMonths : esMonths);
+    let contractMonths = isProject ? 0 : (isNoEnd ? noEndDateRetainerMonths : esMonths);
+    let itemUnweightedRev = round2_(isProject ? revenue : revenue * contractMonths);
+    let itemUnweightedInc = round2_(isProject ? income : income * contractMonths);
 
-    const itemUnweightedRev = round2_(isProject ? revenue : revenue * contractMonths);
+    if (!isProject) {
+      const jSeries = seriesById instanceof Map && job.retainer_series_id ? seriesById.get(job.retainer_series_id) || null : null;
+      const jPeriods = retainerPeriodsByJobId instanceof Map && job.id ? retainerPeriodsByJobId.get(job.id) || [] : [];
+      const jTiers =
+        retainerRateTiersBySeriesId instanceof Map && job.retainer_series_id
+          ? retainerRateTiersBySeriesId.get(job.retainer_series_id) || []
+          : Array.isArray(jSeries?.metadata?._rateTiers)
+            ? jSeries.metadata._rateTiers
+            : [];
+      const hasCustomOverrideOrSchedule =
+        jPeriods.length > 0 ||
+        jTiers.length > 0 ||
+        Boolean(job.extra_fields?._periodRevenueOverrides && Object.keys(job.extra_fields._periodRevenueOverrides).length > 0) ||
+        Boolean(job.extra_fields?._periodDirectCostOverrides && Object.keys(job.extra_fields._periodDirectCostOverrides).length > 0);
+      if (hasCustomOverrideOrSchedule) {
+        const scheduled = computeScheduledBookedTotalsForJob({
+          job,
+          periods: jPeriods,
+          rateTiers: jTiers,
+          series: jSeries,
+          tenantKeyInfo,
+          isPipeline: true,
+          asOfDate,
+        });
+        itemUnweightedRev = round2_(scheduled.revenue);
+        itemUnweightedInc = round2_(scheduled.income);
+        contractMonths = scheduled.months;
+      }
+    }
+
     const itemWeightedRev = round2_(itemUnweightedRev * likelihoodPct);
-    const itemUnweightedInc = round2_(isProject ? income : income * contractMonths);
     const itemWeightedInc = round2_(itemUnweightedInc * likelihoodPct);
 
     if (Math.abs(itemUnweightedRev) < 0.005 && Math.abs(itemUnweightedInc) < 0.005) continue;
@@ -436,11 +524,62 @@ export function computeOpenPipelineSnapshotFromJobs({
   };
 }
 
+async function fetchPipelineRetainerContext_(supabase, clientId, pipelineJobs = []) {
+  const seriesById = new Map();
+  const retainerPeriodsByJobId = new Map();
+  if (!supabase || !clientId || !Array.isArray(pipelineJobs) || pipelineJobs.length === 0) {
+    return { seriesById, retainerPeriodsByJobId, retainerRateTiersBySeriesId: new Map() };
+  }
+  const jobIds = Array.from(new Set(pipelineJobs.map((j) => j?.id).filter(Boolean)));
+  const seriesIds = Array.from(new Set(pipelineJobs.map((j) => j?.retainer_series_id).filter(Boolean)));
+  const [serRes, perRes] = await Promise.all([
+    seriesIds.length > 0
+      ? fetchAllPagedRows((from, to) =>
+          supabase
+            .from("pulse_retainer_series")
+            .select("*")
+            .eq("client_id", clientId)
+            .in("id", seriesIds)
+            .order("id", { ascending: true })
+            .range(from, to)
+        ).catch(() => ({ data: [] }))
+      : Promise.resolve({ data: [] }),
+    jobIds.length > 0
+      ? fetchAllPagedRows((from, to) =>
+          supabase
+            .from("pulse_retainer_periods")
+            .select("*")
+            .eq("client_id", clientId)
+            .in("job_id", jobIds)
+            .order("period_index", { ascending: true })
+            .range(from, to)
+        ).catch(() => ({ data: [] }))
+      : Promise.resolve({ data: [] }),
+  ]);
+  for (const s of serRes?.data || []) {
+    if (s?.id) seriesById.set(s.id, s);
+  }
+  for (const p of perRes?.data || []) {
+    if (!p?.job_id) continue;
+    if (!retainerPeriodsByJobId.has(p.job_id)) retainerPeriodsByJobId.set(p.job_id, []);
+    retainerPeriodsByJobId.get(p.job_id).push(p);
+  }
+  const tiersBundle = await loadClientRetainerRateTiersBundle(supabase, clientId, {
+    retainerSeries: [...seriesById.values()],
+  }).catch(() => ({ tiersBySeriesId: new Map() }));
+  return {
+    seriesById,
+    retainerPeriodsByJobId,
+    retainerRateTiersBySeriesId:
+      tiersBundle?.tiersBySeriesId instanceof Map ? tiersBundle.tiersBySeriesId : new Map(),
+  };
+}
+
 async function fetchPaginatedPipelineJobs_(supabase, clientId) {
   const out = [];
   const PAGE = 1000;
   const cols =
-    "id, client_id, tab_type, customer_name, job_name, project_code, lead_owner, date_confirmed, lead_source, revenue, direct_costs, job_type, product_line, start_date, end_date, no_end_date, likelihood_pct, copied_to_confirmed";
+    "id, client_id, tab_type, retainer_series_id, customer_name, job_name, project_code, lead_owner, date_confirmed, lead_source, revenue, direct_costs, job_type, product_line, start_date, end_date, no_end_date, likelihood_pct, copied_to_confirmed, raw_scalars, field_formulas, semantic_formulas, extra_fields";
   for (let from = 0; ; from += PAGE) {
     const { data, error } = await supabase
       .from("pulse_jobs")
@@ -593,9 +732,11 @@ export async function captureClientWeeklyPipelineSnapshot({
     pipelineInFyWeighted: 0,
   }));
 
+  const retCtx = await fetchPipelineRetainerContext_(supabase, clientId, pipelineJobs);
   const computed = computeOpenPipelineSnapshotFromJobs({
     pipelineJobs,
     tenantKeyInfo: tki || {},
+    ...retCtx,
   });
 
   if (dryRun) {
@@ -955,10 +1096,12 @@ export async function loadClientPipelineTrendsPayload({
   const currentWeekMondayYmd = resolveIsoMondayYmd(londonNow.ymd);
 
   // 1. Live "Current" open pipeline computed in memory from canonical pipelineJobs
+  const liveRetCtx = await fetchPipelineRetainerContext_(supabase, clientId, pipelineJobs);
   const liveComputed = computeOpenPipelineSnapshotFromJobs({
     pipelineJobs,
     tenantKeyInfo,
     asOfDate: londonNow.ymd,
+    ...liveRetCtx,
   });
 
   const liveItems = liveComputed.items.map((it) =>

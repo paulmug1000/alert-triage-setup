@@ -58,6 +58,26 @@ const VALID_DOMAINS = new Set(["ar_invoice", "ap_job_expense", "ap_contractor_en
 const PROTOTYPE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 const ROUND2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
 
+function isCreditNoteAcctRow_(acct) {
+  if (!acct) return false;
+  const invType = String(acct.invoice_type || acct.record_kind || acct.source_type || "").trim().toUpperCase();
+  if (invType === "ACCRECCREDIT" || invType === "ACCPAYCREDIT" || invType === "CREDITMEMO" || invType === "CREDIT_NOTE" || invType === "CREDITNOTE") {
+    return true;
+  }
+  const totalVal = Number(acct.total ?? acct.gross_amount ?? 0);
+  return Number.isFinite(totalVal) && totalVal < -0.005;
+}
+
+function isPartPaidSubSlotStatus_(statusStr) {
+  const s = String(statusStr || "").trim().toLowerCase();
+  return s.includes("part-paid (received)") || s.includes("part-paid (paid)") || s.includes("part-paid (balance)");
+}
+
+function isSettledPartPaidSubSlotStatus_(statusStr) {
+  const s = String(statusStr || "").trim().toLowerCase();
+  return s.includes("part-paid (received)") || s.includes("part-paid (paid)");
+}
+
 function isYesFlag(val) {
   const s = String(val ?? "").trim().toLowerCase();
   return s === "yes" || s === "y" || s === "true" || s === "1";
@@ -135,7 +155,7 @@ async function loadParentAndAccounting(supabase, clientId, domain, { jobInvoiceI
     }
     if (!parent) return { parent: null, acct: null, vatApplicable: true };
     let acct = null;
-    const baseAcctCols = "id, invoice_number, status, sub_total, tax_total, total, amount_paid, amount_due, fully_paid_date, due_date";
+    const baseAcctCols = "id, invoice_number, status, invoice_type, record_kind, sub_total, tax_total, total, amount_paid, amount_due, fully_paid_date, due_date";
     const acctCols = status.acctInvoicesPaymentsReady ? `${baseAcctCols}, payments` : baseAcctCols;
     if (parent.accounting_invoice_id) {
       const { data } = await supabase.from("accounting_invoices").select(acctCols).eq("client_id", clientId).eq("id", parent.accounting_invoice_id).maybeSingle();
@@ -178,7 +198,7 @@ async function loadParentAndAccounting(supabase, clientId, domain, { jobInvoiceI
     }
     if (!parent) return { parent: null, acct: null, vatApplicable: true };
     let acct = null;
-    const baseAcctCols = "id, external_id, status, net_amount, vat_amount, gross_amount, amount_paid, amount_due, paid_date, due_date, bill_details";
+    const baseAcctCols = "id, external_id, status, source_type, net_amount, vat_amount, gross_amount, amount_paid, amount_due, paid_date, due_date, bill_details";
     const acctCols = status.acctDirectCostsPaymentsReady ? `${baseAcctCols}, payments` : baseAcctCols;
     if (parent.accounting_direct_cost_id) {
       const { data } = await supabase.from("accounting_direct_costs").select(acctCols).eq("client_id", clientId).eq("id", parent.accounting_direct_cost_id).maybeSingle();
@@ -341,6 +361,7 @@ export async function getEntityPaymentTranches({
     });
   } else if (
     acct &&
+    !isPartPaidSubSlotStatus_(parent.status) &&
     Number(acct.amount_paid) > 0.01 &&
     Number(acct.amount_due) > 0.01 &&
     String(acct.status || "").toUpperCase() !== "PAID"
@@ -466,6 +487,9 @@ export async function saveEntityPaymentTranches({
   if (stLower === "paid" || stLower === "complete") {
     throw new Error("Cannot modify payment instalments on a fully paid item.");
   }
+  if (isSettledPartPaidSubSlotStatus_(stLower)) {
+    throw new Error("Cannot modify payment instalments on a part-paid received or paid entry.");
+  }
   const extUpper = String(parent.external_app_id || parent.invoice_ref || "").trim().toUpperCase();
   if (extUpper.startsWith("PLACE-COMM-")) {
     throw new Error("Cannot split system-managed commission entries.");
@@ -473,6 +497,9 @@ export async function saveEntityPaymentTranches({
 
   const parentNet = ROUND2(Number(parent.amount) || 0);
   const parentRech = domain === "ar_invoice" ? ROUND2(Number(parent.of_which_recharged) || 0) : 0;
+  if (parentNet < -0.005 || isCreditNoteAcctRow_(acct)) {
+    throw new Error("Payment instalments cannot be configured on credit notes.");
+  }
   if (Math.abs(parentNet) < 0.01) {
     throw new Error("Cannot configure instalments for a zero-value item.");
   }
@@ -627,13 +654,27 @@ export async function saveEntityPaymentTranches({
   };
 
   // Precompute parent row timing patch so Migration 0081 commits tranches + parent atomically
+  const isClearOrEmptyOpen =
+    mode === "clear" ||
+    mode === "reset" ||
+    !Array.isArray(nextNormalized.tranches) ||
+    nextNormalized.tranches.every((t) => isSettledTranche(t));
+  const defaultTenantDays = Number.isFinite(Number(tki?.default_days_to_pay))
+    ? Math.max(0, Math.round(Number(tki.default_days_to_pay)))
+    : 30;
+  const acctDueYmd = normalizePaymentDateYmd(acct?.due_date || "");
   const nextPayYmd = nextNormalized.nextOpenDateYmd || "";
   let parentPatch = null;
   const syncTabs = [];
   if (domain === "ar_invoice") {
-    if (nextPayYmd) {
-      const sendYmd = normalizePaymentDateYmd(parent.send_date);
-      const nextDays = sendYmd ? Math.max(0, Math.round(diffDaysYmd(sendYmd, nextPayYmd))) : Number(parent.days_to_pay) || 30;
+    const sendYmd = normalizePaymentDateYmd(parent.send_date);
+    const effectiveYmd = nextPayYmd || (isClearOrEmptyOpen ? acctDueYmd : "");
+    const nextDays = effectiveYmd && sendYmd
+      ? Math.max(0, Math.round(diffDaysYmd(sendYmd, effectiveYmd)))
+      : isClearOrEmptyOpen
+        ? defaultTenantDays
+        : null;
+    if (nextDays !== null) {
       const nextRawCells = Array.isArray(parent.raw_cells) ? [...parent.raw_cells] : [];
       if (nextRawCells.length > 0) {
         while (nextRawCells.length <= 3) nextRawCells.push("");
@@ -646,9 +687,14 @@ export async function saveEntityPaymentTranches({
     }
     syncTabs.push(String(parent?.jobTabType || parent?.tab_type || "").toLowerCase() === "pipeline" ? "Pipeline" : "Confirmed");
   } else if (domain === "ap_job_expense") {
-    if (nextPayYmd) {
-      const recYmd = normalizePaymentDateYmd(parent.received_date);
-      const nextDays = recYmd ? Math.max(0, Math.round(diffDaysYmd(recYmd, nextPayYmd))) : Number(parent.days_to_pay) || 30;
+    const recYmd = normalizePaymentDateYmd(parent.received_date);
+    const effectiveYmd = nextPayYmd || (isClearOrEmptyOpen ? acctDueYmd : "");
+    const nextDays = effectiveYmd && recYmd
+      ? Math.max(0, Math.round(diffDaysYmd(recYmd, effectiveYmd)))
+      : isClearOrEmptyOpen
+        ? defaultTenantDays
+        : null;
+    if (nextDays !== null) {
       const nextRawCells = Array.isArray(parent.raw_cells) ? [...parent.raw_cells] : [];
       if (nextRawCells.length > 0) {
         while (nextRawCells.length <= 4) nextRawCells.push("");
@@ -661,8 +707,15 @@ export async function saveEntityPaymentTranches({
     }
     syncTabs.push(String(parent?.jobTabType || parent?.tab_type || "").toLowerCase() === "pipeline" ? "Pipeline" : "Confirmed");
   } else {
-    if (nextPayYmd) {
-      const sheetPay = toSheetDateFormat(nextPayYmd) || nextPayYmd;
+    const effectivePayYmd =
+      nextPayYmd ||
+      (isClearOrEmptyOpen
+        ? acctDueYmd ||
+          addDaysYmd(normalizePaymentDateYmd(parent.received_date), defaultTenantDays) ||
+          normalizePaymentDateYmd(parent.payment_date || "")
+        : "");
+    if (effectivePayYmd) {
+      const sheetPay = toSheetDateFormat(effectivePayYmd) || effectivePayYmd;
       parentPatch = {
         payment_date: sheetPay,
         raw_block: updateRawBlockPayDate(parent.raw_block, sheetPay),

@@ -66,6 +66,9 @@ export async function handleAssignExpenseToJob(req, res, sheets) {
   if (!clientSheetId || expenseList.length === 0) {
     return res.status(400).json({ success: false, error: "Missing clientSheetId or expense" });
   }
+  if (expenseList.length > 50) {
+    return res.status(400).json({ success: false, error: "Too many expenses in batch (max 50)." });
+  }
   if (!createNewRow && !jobUuid && !expenseUuid && (!rowNum || !slotNum)) {
     return res.status(400).json({ success: false, error: "Missing rowNum or slotNum" });
   }
@@ -104,7 +107,9 @@ export async function handleAssignExpenseToJob(req, res, sheets) {
         }
       }
     }
-    if (!createNewRow && (!rowNum || !slotNum)) {
+    const hasRelExpId = Boolean(jobUuid || expenseUuid);
+    if (hasRelExpId && !slotNum) slotNum = 1;
+    if (!createNewRow && !hasRelExpId && (!rowNum || !slotNum)) {
       return res.status(400).json({ success: false, error: "Missing rowNum or slotNum" });
     }
 
@@ -1153,7 +1158,9 @@ export async function handleAssignInvoiceToJob(req, res, sheets) {
         }
       }
     }
-    if (!createNewRow && (!rowNum || !slotNum)) {
+    const hasRelInvId = Boolean(jobUuid || invoiceUuid);
+    if (hasRelInvId && !slotNum) slotNum = 1;
+    if (!createNewRow && !hasRelInvId && (!rowNum || !slotNum)) {
       console.error(`❌ PMA handleAssignInvoiceToJob: Missing rowNum (${rowNum}) or slotNum (${slotNum}) after UUID lookup`);
       return res.status(400).json({ success: false, error: "Missing rowNum or slotNum" });
     }
@@ -3553,7 +3560,7 @@ export async function handleUpdateInvoiceSlot(req, res, sheets) {
           }).catch(() => null);
           if (sbCtxOverride?.clientId) {
             await updateInvoicePaymentTiming({
-              sessionUser: req.user || { email: "PMA user" },
+              sessionUser: req._liveSessionUser || req.user || { email: "PMA user" },
               clientId: sbCtxOverride.clientId,
               clientSheetId: sheetIdClean,
               clientName: tenantClient,

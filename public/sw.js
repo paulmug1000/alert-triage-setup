@@ -42,12 +42,21 @@ self.addEventListener("fetch", (event) => {
 
   if (req.mode === "navigate") {
     event.respondWith(
-      fetch(req).catch(() => caches.match("/offline.html"))
+      fetch(req).catch(async () => {
+        const offlineResp = await caches.match("/offline.html");
+        return (
+          offlineResp ||
+          new Response("Offline", {
+            status: 503,
+            headers: { "Content-Type": "text/plain; charset=utf-8" },
+          })
+        );
+      })
     );
     return;
   }
 
-  if (PRECACHE_ASSETS.includes(url.pathname)) {
+  if (url.origin === self.location.origin && PRECACHE_ASSETS.includes(url.pathname)) {
     event.respondWith(
       caches.match(req).then((cached) => cached || fetch(req))
     );

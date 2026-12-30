@@ -1968,6 +1968,7 @@ export interface TenantKeyInfoRow {
   making_up_cos_pct: number;
   no_end_date_retainer_months: number;
   normalized_key: string;
+  opening_cash_balance: number | null;
   overhead_mappings: any;
   passthrough_categories: any;
   paye_cycle: string;

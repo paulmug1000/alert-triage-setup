@@ -20,11 +20,28 @@ export function toYear0InputStrings(arr) {
   });
 }
 
-export function parseYear0InputsToNumbers(arr) {
+export function parseYear0InputsToNumbers(arr, thousandsSeparator = ",") {
   return Array.from({ length: 12 }, (_, i) => {
     const raw = String(arr?.[i] ?? "").trim();
     if (!raw) return 0;
-    const parsed = parseFloat(raw.replace(/[£$€,\s]/g, ""));
+    const isParenNeg = raw.startsWith("(") && raw.endsWith(")");
+    let cleaned = raw.replace(/[£$€\s()]/g, "");
+    if (!cleaned || cleaned === "-") return 0;
+    if (cleaned.includes(".") && cleaned.includes(",")) {
+      if (cleaned.lastIndexOf(",") > cleaned.lastIndexOf(".")) {
+        cleaned = cleaned.replace(/\./g, "").replace(",", ".");
+      } else {
+        cleaned = cleaned.replace(/,/g, "");
+      }
+    } else if (cleaned.includes(",") && !cleaned.includes(".")) {
+      cleaned = /^-?\d+,\d{1,2}$/.test(cleaned)
+        ? cleaned.replace(",", ".")
+        : cleaned.replace(/,/g, "");
+    } else if (thousandsSeparator === "." && /^-?\d{1,3}(?:\.\d{3})+$/.test(cleaned)) {
+      cleaned = cleaned.replace(/\./g, "");
+    }
+    if (isParenNeg && !cleaned.startsWith("-")) cleaned = `-${cleaned}`;
+    const parsed = parseFloat(cleaned);
     return Number.isFinite(parsed) ? roundYear0(parsed) : 0;
   });
 }

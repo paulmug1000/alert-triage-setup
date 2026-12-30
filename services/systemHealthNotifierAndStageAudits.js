@@ -9,6 +9,7 @@ import { SYSTEM_VERSION } from "../config/version.js";
 import { synthesizeAccountingInvoiceRow, synthesizeDirectCostRow, synthesizePlLineRow, synthesizeCrmDealRow, synthesizeTimeEntryRow } from "./relationalMasterService.js";
 import { toSerialOrNull } from "./utils/sheetPrimitives.js";
 import { WATCHDOG_STATE_KEY, buildWatchdogEmailHtml_, collectAndPersistSystemIntegrityTelemetry, getSystemHealthSummary, isTransientBridgeNetworkError_, parseTimestampMs_ } from "./systemHealthWatchdog.js";
+import { mutateSystemConfigJsonbWithLock } from "./systemConfig.js";
 
 if (typeof window !== "undefined") {
   throw new Error("systemHealthWatchdog is server-only.");
@@ -258,21 +259,22 @@ export async function checkAndNotifySystemHealth({
   const shouldPersist = persistState !== null ? Boolean(persistState) : !dryRunEmail;
   if (sb && shouldPersist) {
     try {
-      const { error: wdStateErr } = await sb.from("system_config").upsert({
-        key: WATCHDOG_STATE_KEY,
-        value: {
+      await mutateSystemConfigJsonbWithLock(
+        sb,
+        WATCHDOG_STATE_KEY,
+        (prev) => ({
+          ...(prev && typeof prev === "object" ? prev : {}),
           lastCheckedAt: nowIso,
           healthy: summary.healthy,
           activeIncidents: nextActiveIncidents,
           transientCounts: nextTransientCounts,
           pendingResolvedTitles: nextPendingResolvedTitles,
-        },
-        description: "Deduplication and cooldown state for Pulse system health watchdog alerts",
-        updated_by: "System (Cron)",
-      });
-      if (wdStateErr) {
-        console.warn("[checkAndNotifySystemHealth] Failed persisting watchdog state:", wdStateErr.message);
-      }
+        }),
+        {
+          description: "Deduplication and cooldown state for Pulse system health watchdog alerts",
+          updatedBy: "System (Cron)",
+        }
+      );
     } catch (err) {
       console.warn("[checkAndNotifySystemHealth] Failed persisting watchdog state:", err.message);
     }

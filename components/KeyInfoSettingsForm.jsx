@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import Spinner from "./Spinner";
 import { AUTOMATION_FREQUENCY_OPTIONS, sanitizeSpreadsheetTerms } from "../utils/helpers";
 import InvoiceNumberFormattingControl from "./setup/InvoiceNumberFormattingControl";
@@ -51,9 +51,31 @@ export default function KeyInfoSettingsForm({ clientId, clientName, onSaved, isA
   const [crmFrequency, setCrmFrequency] = useState("");
   const [expensesFrequency, setExpensesFrequency] = useState("");
 
+  const reqSeqRef = useRef(0);
+
   useEffect(() => {
-    if (!clientId && !clientName) return;
-    let isMounted = true;
+    const reqSeq = ++reqSeqRef.current;
+    setStartDate("");
+    setVatQuarters("Jan-Mar, Apr-Jun, Jul-Sep, Oct-Dec");
+    setVatMonths("Feb, May, Aug, Nov, Feb");
+    setVatScheme("Accrual");
+    setVatRate("20%");
+    setPayeCycle("Monthly");
+    setRevenueFocus("Revenue");
+    setInvoiceMethod("Whole");
+    setDirectCostsMode("Contractors");
+    setProfitShare("0%");
+    setContractorMethod("Notes metadata");
+    setRechargedExpensesDeliveryPct("100%");
+    setInvoiceNumberFormatting("StripPre");
+    setSampleInvoiceNumbers([]);
+    setInvoicesFrequency("");
+    setCrmFrequency("");
+    setExpensesFrequency("");
+    if (!clientId && !clientName) {
+      setLoading(false);
+      return;
+    }
     setLoading(true);
 
     const qs = new URLSearchParams({
@@ -63,44 +85,40 @@ export default function KeyInfoSettingsForm({ clientId, clientName, onSaved, isA
     fetch(`/api/setup/keyinfo?${qs.toString()}`)
       .then((res) => res.json())
       .then((data) => {
-        if (!isMounted) return;
+        if (reqSeqRef.current !== reqSeq) return;
         if (data.success && data.settings) {
           const s = data.settings;
-          if (s.startDate) setStartDate(s.startDate);
-          if (s.vatQuarters) {
+          setStartDate(s.startDate ?? "");
+          if (s.vatQuarters != null && s.vatQuarters !== "") {
             setVatQuarters(s.vatQuarters);
             setVatMonths(deriveVatMonthsFromQuarters(s.vatQuarters) || s.vatMonths || "");
-          } else if (s.vatMonths) {
+          } else if (s.vatMonths != null) {
             setVatMonths(s.vatMonths);
           }
-          if (s.vatScheme) setVatScheme(s.vatScheme);
-          if (s.vatRate) setVatRate(s.vatRate);
-          if (s.payeCycle) setPayeCycle(s.payeCycle);
-          if (s.revenueFocus) setRevenueFocus(s.revenueFocus);
-          if (s.invoiceMethod) setInvoiceMethod(s.invoiceMethod);
-          if (s.directCostsMode) setDirectCostsMode(s.revenueFocus === "Income" ? "Pass-through" : s.directCostsMode);
-          if (s.profitShare) setProfitShare(s.profitShare);
-          if (s.contractorMethod) {
+          if (s.vatScheme != null && s.vatScheme !== "") setVatScheme(s.vatScheme);
+          if (s.vatRate != null && s.vatRate !== "") setVatRate(String(s.vatRate));
+          if (s.payeCycle != null && s.payeCycle !== "") setPayeCycle(s.payeCycle);
+          if (s.revenueFocus != null && s.revenueFocus !== "") setRevenueFocus(s.revenueFocus);
+          if (s.invoiceMethod != null && s.invoiceMethod !== "") setInvoiceMethod(s.invoiceMethod);
+          if (s.directCostsMode != null && s.directCostsMode !== "") setDirectCostsMode(s.revenueFocus === "Income" ? "Pass-through" : s.directCostsMode);
+          if (s.profitShare != null && s.profitShare !== "") setProfitShare(String(s.profitShare));
+          if (s.contractorMethod != null && s.contractorMethod !== "") {
             setContractorMethod(String(s.contractorMethod).toLowerCase().includes("cell") ? "Cell values" : "Notes metadata");
           }
-          if (s.rechargedExpensesDeliveryPct) setRechargedExpensesDeliveryPct(s.rechargedExpensesDeliveryPct);
-          if (s.invoiceNumberFormatting) setInvoiceNumberFormatting(s.invoiceNumberFormatting);
+          if (s.rechargedExpensesDeliveryPct != null && s.rechargedExpensesDeliveryPct !== "") setRechargedExpensesDeliveryPct(String(s.rechargedExpensesDeliveryPct));
+          if (s.invoiceNumberFormatting != null && s.invoiceNumberFormatting !== "") setInvoiceNumberFormatting(s.invoiceNumberFormatting);
           if (Array.isArray(s.sampleInvoiceNumbers)) setSampleInvoiceNumbers(s.sampleInvoiceNumbers);
-          if (s.invoicesFrequency !== undefined) setInvoicesFrequency(s.invoicesFrequency);
-          if (s.crmFrequency !== undefined) setCrmFrequency(s.crmFrequency);
-          if (s.expensesFrequency !== undefined) setExpensesFrequency(s.expensesFrequency);
+          if (s.invoicesFrequency !== undefined) setInvoicesFrequency(s.invoicesFrequency ?? "");
+          if (s.crmFrequency !== undefined) setCrmFrequency(s.crmFrequency ?? "");
+          if (s.expensesFrequency !== undefined) setExpensesFrequency(s.expensesFrequency ?? "");
         }
       })
       .catch((err) => {
-        if (isMounted) console.error("Error loading KeyInfo settings:", err);
+        if (reqSeqRef.current === reqSeq) console.error("Error loading KeyInfo settings:", err);
       })
       .finally(() => {
-        if (isMounted) setLoading(false);
+        if (reqSeqRef.current === reqSeq) setLoading(false);
       });
-
-    return () => {
-      isMounted = false;
-    };
   }, [clientId, clientName]);
 
   const handleSave = async (e) => {

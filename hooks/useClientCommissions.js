@@ -74,14 +74,16 @@ export function useClientCommissions({
   );
 
   useEffect(() => {
-    if (lastClientRef.current !== scopeKey) {
+    if (lastClientRef.current !== scopeKey || !enabled || !cleanClientId) {
       lastClientRef.current = scopeKey;
+      reqIdRef.current += 1;
       const cached =
         enabled && cleanClientId && typeof getCachedClientData === "function"
           ? getCachedClientData(cleanClientId, cacheType)?.data || null
           : null;
       setDataState(cached);
       setError(null);
+      setLoading(false);
     }
   }, [scopeKey, enabled, cleanClientId, cacheType, getCachedClientData]);
 
@@ -199,7 +201,11 @@ export function useClientCommissions({
   );
 
   useEffect(() => {
-    if (!enabled || !cleanClientId) return;
+    if (!enabled || !cleanClientId) {
+      reqIdRef.current += 1;
+      setLoading(false);
+      return;
+    }
     reload();
   }, [enabled, cleanClientId, reload]);
 

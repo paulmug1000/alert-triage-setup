@@ -141,11 +141,11 @@ export default function ScenariosView({
   });
 
   const createEmptyRawInputs = () => ({
-    rev: new Array(12).fill(""),
-    delStaff: new Array(12).fill(""),
-    delExp: new Array(12).fill(""),
-    nonDelStaff: new Array(12).fill(""),
-    nonDelExp: new Array(12).fill(""),
+    rev: new Array(12).fill(undefined),
+    delStaff: new Array(12).fill(undefined),
+    delExp: new Array(12).fill(undefined),
+    nonDelStaff: new Array(12).fill(undefined),
+    nonDelExp: new Array(12).fill(undefined),
   });
 
   // Adjustments state stored per financial year (matching WebApp.html getScenarioAdjs)
@@ -661,7 +661,7 @@ export default function ScenariosView({
       });
       const json = await res.json();
       if (!res.ok || !json?.success) {
-        setScenarioError(json?.error || "Unable to save scenario.");
+        setScenarioError(sanitizeSpreadsheetTerms(json?.error || "Unable to save scenario."));
         return false;
       }
       if (json.scenario?.id) {
@@ -671,7 +671,7 @@ export default function ScenariosView({
       await loadSavedScenarios({ bypassCache: true });
       return true;
     } catch (err) {
-      setScenarioError(err?.message || "Unable to save scenario.");
+      setScenarioError(sanitizeSpreadsheetTerms(err?.message || "Unable to save scenario."));
       return false;
     } finally {
       setSavingScenario(false);
@@ -687,7 +687,7 @@ export default function ScenariosView({
       const res = await fetch(`/api/portal/scenarios?${qs.toString()}`, { method: "DELETE" });
       const json = await res.json();
       if (!res.ok || !json?.success) {
-        setScenarioError(json?.error || "Unable to delete scenario.");
+        setScenarioError(sanitizeSpreadsheetTerms(json?.error || "Unable to delete scenario."));
         return;
       }
       if (activeScenarioId === scId) {
@@ -696,7 +696,7 @@ export default function ScenariosView({
       toast.success("Scenario deleted.", { id: "portal-scenarios" });
       await loadSavedScenarios({ bypassCache: true });
     } catch (err) {
-      setScenarioError(err?.message || "Unable to delete scenario.");
+      setScenarioError(sanitizeSpreadsheetTerms(err?.message || "Unable to delete scenario."));
     } finally {
       setSavingScenario(false);
     }
@@ -2797,7 +2797,9 @@ export default function ScenariosView({
                             rawStr !== undefined
                               ? rawStr
                               : manualAdjs[adjRow.key][mIdx]
-                                ? String(manualAdjs[adjRow.key][mIdx])
+                                ? thousandsSeparator === "."
+                                  ? String(manualAdjs[adjRow.key][mIdx]).replace(".", ",")
+                                  : String(manualAdjs[adjRow.key][mIdx])
                                 : "";
                           return (
                             <td key={mIdx} style={{ padding: "3px 3px", background: isAct ? "#f4f7fa" : "#ffffff" }}>

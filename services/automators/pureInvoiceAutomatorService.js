@@ -3946,6 +3946,8 @@ function pushMatchedInvoicesOnRepo_(repo, { alertGrid = undefined, keyInfoGrid =
         const anchorDate = srcSentDate || nowDate;
         const startStr = formatShortDateLocal_(new Date(anchorDate.getFullYear(), anchorDate.getMonth(), 1));
         const endStr = formatShortDateLocal_(new Date(anchorDate.getFullYear(), anchorDate.getMonth() + 1, 0));
+        const rechAmt = round2_(Number(invoiceData.rechargedAmount) || 0);
+        const jobNetRev = rechAmt > 0.005 ? round2_(srcNet - rechAmt) : round2_(srcNet);
         const newJobId = repo.newUuid();
         const newJob = {
           id: newJobId,
@@ -3966,9 +3968,9 @@ function pushMatchedInvoicesOnRepo_(repo, { alertGrid = undefined, keyInfoGrid =
           job_type: "Project",
           product_line: "",
           vat_applicable: Math.abs(srcVat) > 0.01 ? "Yes" : "No",
-          revenue: round2_(srcNet),
+          revenue: jobNetRev,
           direct_costs: 0,
-          recharged_expenses: 0,
+          recharged_expenses: rechAmt > 0.005 ? rechAmt : 0,
           start_date: startStr,
           end_date: endStr,
           no_end_date: false,
@@ -3995,7 +3997,7 @@ function pushMatchedInvoicesOnRepo_(repo, { alertGrid = undefined, keyInfoGrid =
         });
         repo.upsertJob("Confirmed", newJob);
 
-        let daysVal = defaultDays;
+        let daysVal = null;
         if (srcStatus.toLowerCase() === "paid" && srcSentDate && srcPaidDate) {
           daysVal = Math.max(0, Number(calculateDaysBetween_(srcSentDate, srcPaidDate)) || 0);
         }
@@ -4003,11 +4005,12 @@ function pushMatchedInvoicesOnRepo_(repo, { alertGrid = undefined, keyInfoGrid =
           inv.amount = round2_(srcNet);
           inv.invoice_ref = canonicalRef;
           inv.send_date = sentStr;
-          inv.days_to_pay = daysVal;
+          inv.of_which_recharged = rechAmt > 0.005 ? rechAmt : 0;
           inv.status = srcStatus;
           if (matchedAcctRec?.id) inv.accounting_invoice_id = matchedAcctRec.id;
           const allLineIds = getNonZeroLineItems_(invoiceData.lineItems).map((l) => l.lineId).filter(Boolean);
           if (allLineIds.length > 0) applyJobInvoiceLineIdsToMemory(inv, allLineIds);
+          applyResolvedTimingToSlot_(inv, daysVal);
         });
 
         ({ map: locMap, byAcctId: locByAcctId } = buildLocMaps());

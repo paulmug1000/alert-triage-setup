@@ -337,33 +337,43 @@ export async function allocateSupplierBillAcrossTargets({
     legNetSum = ROUND2(legNetSum + netAmt);
   }
 
-  // Check existing placements if NOT replacing them
+  // Check existing placements if NOT replacing them (include unlinked placeholders matching external_app_id)
+  const quotedExtId = canonicalExtId
+    ? `"${canonicalExtId.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`
+    : "";
+  const matchAcctOrUnlinkedExt_ = (q) =>
+    quotedExtId
+      ? q.or(`accounting_direct_cost_id.eq.${acctRow.id},and(accounting_direct_cost_id.is.null,external_app_id.eq.${quotedExtId})`)
+      : q.eq("accounting_direct_cost_id", acctRow.id);
   const [exJobExpRes, exContrRes, exAllocRes] = await Promise.all([
     fetchAllPagedRows((from, to) =>
-      supabase
-        .from("pulse_job_expenses")
-        .select("id, job_id, amount, external_app_id, accounting_direct_cost_id, field_notes")
-        .eq("client_id", cid)
-        .eq("accounting_direct_cost_id", acctRow.id)
+      matchAcctOrUnlinkedExt_(
+        supabase
+          .from("pulse_job_expenses")
+          .select("id, job_id, amount, external_app_id, accounting_direct_cost_id, field_notes")
+          .eq("client_id", cid)
+      )
         .order("id", { ascending: true })
         .range(from, to)
     ),
     fetchAllPagedRows((from, to) =>
-      supabase
-        .from("pulse_contractor_entries")
-        .select("id, outgoing_item_id, period_ym, amount, external_app_id, accounting_direct_cost_id")
-        .eq("client_id", cid)
-        .eq("accounting_direct_cost_id", acctRow.id)
+      matchAcctOrUnlinkedExt_(
+        supabase
+          .from("pulse_contractor_entries")
+          .select("id, outgoing_item_id, period_ym, amount, external_app_id, accounting_direct_cost_id")
+          .eq("client_id", cid)
+      )
         .order("id", { ascending: true })
         .range(from, to)
     ),
     status.allocationsTableReady
       ? fetchAllPagedRows((from, to) =>
-          supabase
-            .from("pulse_direct_cost_allocations")
-            .select("id, target_domain, net_amount, outgoing_item_id, period_ym, job_expense_id, contractor_entry_id")
-            .eq("client_id", cid)
-            .eq("accounting_direct_cost_id", acctRow.id)
+          matchAcctOrUnlinkedExt_(
+            supabase
+              .from("pulse_direct_cost_allocations")
+              .select("id, target_domain, net_amount, outgoing_item_id, period_ym, job_expense_id, contractor_entry_id")
+              .eq("client_id", cid)
+          )
             .order("id", { ascending: true })
             .range(from, to)
         )
@@ -889,13 +899,14 @@ export async function allocateSupplierBillAcrossTargets({
         touchedTabs.add("OutgNotes");
       }
       if (status.allocationsTableReady && existingAllocRows.length > 0) {
+        const delAllocIds = existingAllocRows.map((r) => r.id).filter(Boolean);
         const { error: delAllocErr } = await supabase
           .from("pulse_direct_cost_allocations")
           .delete()
           .eq("client_id", cid)
-          .eq("accounting_direct_cost_id", acctRow.id);
+          .in("id", delAllocIds);
         if (delAllocErr) throw new Error(`Failed clearing previous allocation records: ${delAllocErr.message}`);
-        deletedPrevAllocIds.push(...existingAllocRows.map((r) => r.id));
+        deletedPrevAllocIds.push(...delAllocIds);
       }
     }
 

@@ -1552,7 +1552,7 @@ async function run() {
   // 9. Cache invalidation & Google Sheet Bridge flush
   await Promise.all([
     invalidateTenantKeyInfoCache(BTB_CLIENT_ID),
-    invalidatePmaClientCache(BTB_CLIENT_ID, BTB_CLIENT_NAME),
+    invalidatePmaClientCache(BTB_CLIENT_ID, null, ["all"]),
     del2TierCache(`pma:commissions:${BTB_CLIENT_ID}`).catch(() => {}),
   ]);
   clearPortalFeatureFlagsMemoryCache(BTB_CLIENT_ID);

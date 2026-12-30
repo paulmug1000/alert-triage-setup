@@ -376,7 +376,7 @@ export async function syncJobBridgeLayoutAfterDirectWrite(
       .eq("client_id", ctx.clientId)
       .eq("tab_type", tabType)
       .neq("id", job.id)
-      .gte("sheet_row_num", oldRowNum)
+      .gt("sheet_row_num", oldRowNum)
       .lte("sheet_row_num", oldRowNum + newChildCount)
       .order("sheet_row_num", { ascending: true })
       .limit(1),
@@ -387,7 +387,7 @@ export async function syncJobBridgeLayoutAfterDirectWrite(
       .eq("tab_name", effectiveTab)
       .eq("entity_type", "job")
       .neq("entity_id", job.id)
-      .gte("sheet_row_num", oldRowNum)
+      .gt("sheet_row_num", oldRowNum)
       .lte("sheet_row_num", oldRowNum + newChildCount)
       .order("sheet_row_num", { ascending: true })
       .limit(1),
@@ -445,11 +445,14 @@ export async function syncJobBridgeLayoutAfterDirectWrite(
   }
 
   const jobSplit = splitEntityFormulasAndNotes({ entityType: "job", record: job, tabName: effectiveTab });
+  const jobLayoutRow = layoutByKey.get(`job:${job.id}`);
   const jobChanged =
     Number(job.sheet_row_num || 0) !== oldRowNum ||
     Number(job.sheet_child_row_count || 0) !== newChildCount ||
     JSON.stringify(job.field_formulas || {}) !== JSON.stringify(jobSplit.fieldFormulas) ||
-    JSON.stringify(job.field_notes || {}) !== JSON.stringify(jobSplit.fieldNotes);
+    JSON.stringify(job.field_notes || {}) !== JSON.stringify(jobSplit.fieldNotes) ||
+    JSON.stringify(jobLayoutRow?.sheet_cell_formulas || {}) !== JSON.stringify(jobSplit.sheetCellFormulas) ||
+    JSON.stringify(jobLayoutRow?.sheet_cell_notes || {}) !== JSON.stringify(jobSplit.sheetCellNotes);
   if (jobChanged) {
     const { error: jUpdErr } = await supabase
       .from("pulse_jobs")

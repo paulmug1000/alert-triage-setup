@@ -11,6 +11,7 @@ export function stripRowInfo(text) {
     .replace(/\s*\(\s*(?:(?:exp(?:ense)?|inv(?:oice)?)\s*)?slots?\s*\d+,\s*(?:Confirmed|Pipeline|Outgoings)?\s*(?:sheet\s+|tab\s+)?rows?\s+\d+\s*\)/gi, "")
     .replace(/\(\s*(?:Confirmed|Pipeline|Outgoings)?\s*(?:sheet\s+|tab\s+)?rows?\s+\d+\s*[-–—:]\s*/gi, "(")
     .replace(/\s*\(\s*(?:(?:exp(?:ense)?|inv(?:oice)?)\s*)?slots?\s*\d+\s*\)/gi, "")
+    .replace(/\s*\(\s*Outgoings\s+Cells?\s+[A-Z]{1,3}\d+\s*\)/gi, "")
     .replace(/\s*\(\s*cells?\s+[A-Z]{1,3}\d+\s*\)/gi, "")
     .replace(/\s*\(\s*(?:Confirmed|Pipeline|Outgoings)?\s*(?:sheet\s+|tab\s+)?rows?\s+\d+(?:\s*[-–—]\s*\d+)?\s*\)/gi, "")
     .replace(/\(\s*(?:sheet\s+)?rows?\s+\d+,\s*/gi, "(")

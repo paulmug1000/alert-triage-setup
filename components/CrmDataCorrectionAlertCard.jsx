@@ -2,7 +2,7 @@ import React, { useState, useEffect } from "react";
 import DateInput from "./DateInput";
 import Spinner from "./Spinner";
 import TruncatedCode from "./TruncatedCode";
-import { NO_END_DATE_SHEET_VALUE, isNoEndDateSentinel, validateDateRange } from "../utils/helpers";
+import { NO_END_DATE_SHEET_VALUE, isNoEndDateSentinel, validateDateRange, sanitizeSpreadsheetTerms } from "../utils/helpers";
 
 export default function CrmDataCorrectionAlertCard({
   alert,
@@ -10,8 +10,11 @@ export default function CrmDataCorrectionAlertCard({
   styles,
   busyMode = null,
   feedback = null,
+  canAct = true,
+  isSysAdmin = false,
   onResolve,
 }) {
+  const cleanMsg = (txt) => (isSysAdmin ? String(txt ?? "") : sanitizeSpreadsheetTerms(String(txt ?? "")));
   const m = alert?.metadata || {};
   const crmTool = m.crmTool || alert?.crmTool || "CRM";
   const endClientName = m.endClientName || alert?.endClientName || "";
@@ -219,7 +222,7 @@ export default function CrmDataCorrectionAlertCard({
           color: isPausedClosed ? "#9f1239" : "#92400e",
           lineHeight: "1.45",
         }}>
-          {reason} Update the deal in {crmTool} when possible so both systems stay aligned.
+          {cleanMsg(reason)} Update the deal in {crmTool} when possible so both systems stay aligned.
         </div>
       )}
 
@@ -232,7 +235,7 @@ export default function CrmDataCorrectionAlertCard({
           color: (localError || feedback?.type === "error") ? "#991b1b" : "#92400e",
           lineHeight: "1.4",
         }}>
-          {localError || feedback?.text}
+          {cleanMsg(localError || feedback?.text)}
         </div>
       )}
 
@@ -373,7 +376,7 @@ export default function CrmDataCorrectionAlertCard({
         </div>
       )}
 
-      {(hasDateIssue || isPausedClosed) && (
+      {canAct && (hasDateIssue || isPausedClosed) && (
       <div style={{ marginTop: "4px", paddingTop: "8px", borderTop: "1px solid #e2e8f0", display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
         {hasDateIssue && !editingDates && (
           <button

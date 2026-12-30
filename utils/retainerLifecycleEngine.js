@@ -274,8 +274,11 @@ export function readRetainerPeriodLifecycle(periodRow) {
   const rateTierId = (hasTypedTier ? periodRow.rate_tier_id : metaLc?.rateTierId ?? metaLc?.rate_tier_id) || null;
 
   const hasTypedOverride = Boolean(periodRow && Object.prototype.hasOwnProperty.call(periodRow, "is_manual_override"));
+  const wholePeriodManualOverride = Boolean(
+    hasTypedOverride ? periodRow.is_manual_override : (metaLc?.isManualOverride ?? metaLc?.is_manual_override)
+  );
   const isManualOverride = Boolean(
-    (hasTypedOverride ? periodRow.is_manual_override : (metaLc?.isManualOverride ?? metaLc?.is_manual_override)) ||
+    wholePeriodManualOverride ||
       periodRow?.metadata?.revenueOverridden === true ||
       periodRow?.metadata?.directCostOverridden === true
   );
@@ -285,7 +288,7 @@ export function readRetainerPeriodLifecycle(periodRow) {
     (hasTypedGroup ? periodRow.billing_group_key : (metaLc?.billingGroupKey ?? metaLc?.billing_group_key)) || ""
   ).trim();
 
-  return { rateTierId, periodStatus, isManualOverride, billingGroupKey };
+  return { rateTierId, periodStatus, isManualOverride, wholePeriodManualOverride, billingGroupKey };
 }
 
 /**
@@ -439,9 +442,10 @@ export function compileRetainerContractTimeline({
       hasPausedPeriods = true;
     } else if (status === "closed_pin" || isManualOverride) {
       if (existing) {
-        const hasExplicitRev = existing.metadata?.revenueOverridden === true || lc.isManualOverride || status === "closed_pin";
-        const hasExplicitDc = existing.metadata?.directCostOverridden === true || lc.isManualOverride || status === "closed_pin";
-        if (hasExplicitRev && (Number(existing.revenue) > 0 || lc.isManualOverride || status === "closed_pin")) {
+        const hasWholeOverride = Boolean(lc.wholePeriodManualOverride);
+        const hasExplicitRev = existing.metadata?.revenueOverridden === true || hasWholeOverride || status === "closed_pin";
+        const hasExplicitDc = existing.metadata?.directCostOverridden === true || hasWholeOverride || status === "closed_pin";
+        if (hasExplicitRev && (Number(existing.revenue) > 0 || hasWholeOverride || status === "closed_pin")) {
           effRev = ROUND2(toNum(existing.revenue, tierRev));
         }
         if (hasExplicitDc) {

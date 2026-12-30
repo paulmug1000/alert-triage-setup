@@ -296,6 +296,7 @@ export async function loadClientBookingAdjustmentsBundle(
     schemaReady: status.schemaReady,
     adjustmentsTableReady: status.adjustmentsTableReady,
     jobColsReady: status.jobColsReady,
+    transientError,
     adjustments,
     adjustmentsByJobId,
     adjustmentsBySeriesId,

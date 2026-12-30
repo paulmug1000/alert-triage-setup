@@ -185,8 +185,11 @@ export default function GuidedCashflowReconView({
     }
   }, [allOutgoingsClients, eomMonthKey, effectiveMonthKey, fmtErr]);
 
+  const bankReconReqSeqRef = useRef(0);
+
   const loadBankReconStatus = useCallback(async ({ forceRefresh = false } = {}) => {
     if (!selectedClient || !effectiveMonthKey) return;
+    const seq = ++bankReconReqSeqRef.current;
     setBankReconLoading(true);
     try {
       const resp = await fetch("/api/triage", {
@@ -200,6 +203,7 @@ export default function GuidedCashflowReconView({
         }),
       });
       const json = await resp.json().catch(() => ({}));
+      if (seq !== bankReconReqSeqRef.current) return;
       if (resp.ok && json.success) {
         const match = (json.results || []).find(
           (r) => r?.clientName?.toLowerCase() === selectedClient.toLowerCase()
@@ -209,7 +213,7 @@ export default function GuidedCashflowReconView({
     } catch {
       // Non-fatal
     } finally {
-      setBankReconLoading(false);
+      if (seq === bankReconReqSeqRef.current) setBankReconLoading(false);
     }
   }, [selectedClient, effectiveMonthKey, currentClientInfo?.clientId]);
 

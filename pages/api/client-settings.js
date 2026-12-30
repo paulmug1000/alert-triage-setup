@@ -216,7 +216,7 @@ export default async function handler(req, res) {
       settings,
       resetKpiToParent,
       action
-    } = req.body;
+    } = req.body && typeof req.body === "object" ? req.body : {};
     const clientName = bindAuth.clientName || req.body?.clientName || "";
     const masterSheetId = req.body?.masterSheetId || bindAuth.masterSheetId || (bindAuth.clientId ? `ws_${bindAuth.clientId}` : "");
     const clientSheetId = req.body?.clientSheetId || bindAuth.clientSheetId || (bindAuth.clientId ? `ws_${bindAuth.clientId}` : "");

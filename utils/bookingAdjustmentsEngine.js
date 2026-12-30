@@ -83,7 +83,19 @@ function toNum_(val, fallback = 0, thousandsSeparator = ",") {
   let cleaned = String(val ?? "").replace(/[£$€\s]/g, "").trim();
   if (!cleaned) return fallback;
   if (thousandsSeparator === ".") {
-    cleaned = cleaned.replace(/\./g, "").replace(/,/g, ".");
+    if (cleaned.includes(".") && cleaned.includes(",")) {
+      if (cleaned.lastIndexOf(",") > cleaned.lastIndexOf(".")) {
+        cleaned = cleaned.replace(/\./g, "").replace(/,/g, ".");
+      } else {
+        cleaned = cleaned.replace(/,/g, "");
+      }
+    } else if (cleaned.includes(",")) {
+      cleaned = /^-?\d+,\d{1,2}$/.test(cleaned)
+        ? cleaned.replace(",", ".")
+        : cleaned.replace(/,/g, "");
+    } else if (/^-?\d{1,3}(?:\.\d{3})+$/.test(cleaned)) {
+      cleaned = cleaned.replace(/\./g, "");
+    }
   } else {
     cleaned = cleaned.replace(/,/g, "");
   }
@@ -611,6 +623,7 @@ export function computeScheduledBookedTotalsForJob({
  *   afterSnapshot: any,
  *   tenantKeyInfo?: any,
  *   editContext?: { kind?: string, tierMonthlyRevDelta?: number, tierMonthlyIncDelta?: number },
+ *   cumulativeBooked?: { revenue?: number, income?: number, months?: number } | null,
  *   treatAsCorrection?: boolean,
  *   todayYmd?: string,
  * }} params
@@ -620,6 +633,7 @@ export function computeConfirmedBookingEditDelta({
   afterSnapshot,
   tenantKeyInfo = {},
   editContext = null,
+  cumulativeBooked = null,
   treatAsCorrection = false,
   todayYmd = getLondonTodayYmd(),
 }) {
@@ -730,9 +744,22 @@ export function computeConfirmedBookingEditDelta({
       }
     } else {
       // Finite -> Finite OR Rolling -> Finite
-      revDelta = ROUND2(toNum_(after.revenue, 0) - toNum_(before.revenue, 0));
-      incDelta = ROUND2(toNum_(after.income, 0) - toNum_(before.income, 0));
-      monthsDelta = aMonths - bMonths;
+      const useCumulativeBase =
+        bNoEnd &&
+        !aNoEnd &&
+        cumulativeBooked &&
+        typeof cumulativeBooked === "object" &&
+        Number.isFinite(Number(cumulativeBooked.revenue));
+      const baseRev = useCumulativeBase ? Number(cumulativeBooked.revenue) : toNum_(before.revenue, 0);
+      const baseInc = useCumulativeBase && Number.isFinite(Number(cumulativeBooked.income))
+        ? Number(cumulativeBooked.income)
+        : toNum_(before.income, 0);
+      const baseMonths = useCumulativeBase && Number.isFinite(Number(cumulativeBooked.months))
+        ? Math.max(0, Math.trunc(Number(cumulativeBooked.months)))
+        : bMonths;
+      revDelta = ROUND2(toNum_(after.revenue, 0) - baseRev);
+      incDelta = ROUND2(toNum_(after.income, 0) - baseInc);
+      monthsDelta = aMonths - baseMonths;
       const bPaused = Math.trunc(Number(before.pausedCount) || 0);
       const aPaused = Math.trunc(Number(after.pausedCount) || 0);
       const primaryD = isIncomeMode ? incDelta : revDelta;

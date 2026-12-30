@@ -66,10 +66,18 @@ export async function exchangeAsanaCodeForTokens({ code, redirectUri, customClie
     throw new Error("Asana OAuth endpoint returned an unexpected redirect.");
   }
 
-  const data = await res.json();
+  const rawText = await res.text();
+  let data = {};
+  try {
+    data = rawText ? JSON.parse(rawText) : {};
+  } catch {
+    data = {};
+  }
   if (!res.ok) {
-    const errorMsg = data.error_description || data.error || data.message || JSON.stringify(data);
-    throw new Error(`Asana token exchange failed: ${errorMsg}`);
+    const errorMsg = data.error_description || data.error || data.message || rawText.slice(0, 200) || `HTTP ${res.status}`;
+    const err = new Error(`Asana token exchange failed (HTTP ${res.status}): ${errorMsg}`);
+    err.status = res.status;
+    throw err;
   }
 
   return {
@@ -106,10 +114,18 @@ export async function refreshAsanaTokens(refreshToken, customClientId = undefine
     throw new Error("Asana OAuth endpoint returned an unexpected redirect.");
   }
 
-  const data = await res.json();
+  const rawText = await res.text();
+  let data = {};
+  try {
+    data = rawText ? JSON.parse(rawText) : {};
+  } catch {
+    data = {};
+  }
   if (!res.ok) {
-    const errorMsg = data.error_description || data.error || data.message || JSON.stringify(data);
-    throw new Error(`Asana token refresh failed: ${errorMsg}`);
+    const errorMsg = data.error_description || data.error || data.message || rawText.slice(0, 200) || `HTTP ${res.status}`;
+    const err = new Error(`Asana token refresh failed (HTTP ${res.status}): ${errorMsg}`);
+    err.status = res.status;
+    throw err;
   }
 
   return {

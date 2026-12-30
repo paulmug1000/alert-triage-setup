@@ -72,6 +72,7 @@ export async function checkMobileSchemaStatus(
 
   let deviceSessionsReady = false;
   let pushDevicesReady = false;
+  let cacheable = true;
 
   try {
     const [sessRes, pushRes] = await Promise.all([
@@ -86,9 +87,13 @@ export async function checkMobileSchemaStatus(
     ]);
     deviceSessionsReady = !sessRes?.error;
     pushDevicesReady = !pushRes?.error;
+    if ((sessRes?.error && !isMissingMobileSchemaError(sessRes.error)) || (pushRes?.error && !isMissingMobileSchemaError(pushRes.error))) {
+      cacheable = false;
+    }
   } catch {
     deviceSessionsReady = false;
     pushDevicesReady = false;
+    cacheable = false;
   }
 
   const status = {
@@ -96,8 +101,10 @@ export async function checkMobileSchemaStatus(
     deviceSessionsReady,
     pushDevicesReady,
   };
-  _cachedStatus = status;
-  _cachedAt = now;
-  _cachedSb = supabase;
+  if (cacheable) {
+    _cachedStatus = status;
+    _cachedAt = now;
+    _cachedSb = supabase;
+  }
   return status;
 }

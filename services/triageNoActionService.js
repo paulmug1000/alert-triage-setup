@@ -17,7 +17,7 @@ import {
 import { getSessionUser } from "./authService.js";
 import { verifyUserAuthorizedForSheet, getCanonicalAcSheetId } from "./userPermissions.js";
 import { checkOutgoingsCellDirect } from "./relationalWorkspaceService.js";
-import { readAutoUpdatesClientRows_, hasNonZeroMoney_, PRECOMPUTED_KEY, writePrecomputedCache } from "./triageShared.js";
+import { readAutoUpdatesClientRows_, hasNonZeroMoney_, PRECOMPUTED_KEY, readPrecomputedCache, writePrecomputedCache, writePrecomputedClientShard, normalizePrecomputedClientSlug, PRECOMPUTED_CLIENT_PREFIX } from "./triageShared.js";
 
 const AUTOLOG_LOGICAL_LINE_START_RE = /^(?:\[|•|Updated\b|Created\b|Copied\b|Converted\b|Deleted\b|Removed\b|Skipped\b|Matched\b|Adjusted\b|No\s+(?:new|updates|changes))/i;
 
@@ -2714,11 +2714,10 @@ export async function handleAnalyzeNoActionFlag(req, res, initialSheets) {
             });
           }
           if (!redisClient?.isOpen) await redisClient.connect();
-          const rawPrecomputed = await redisClient.get(PRECOMPUTED_KEY);
-          const precomputed = rawPrecomputed ? JSON.parse(rawPrecomputed) : null;
+          const precomputed = await readPrecomputedCache({ onlyClientNames: [clientName] });
           if (precomputed && Array.isArray(precomputed.noActionAlerts)) {
             let updatedCache = false;
-            precomputed.noActionAlerts = precomputed.noActionAlerts.map(na => {
+            const nextNoActionAlerts = precomputed.noActionAlerts.map((na) => {
               if (na.clientName === clientName && na.flagType === flagType && String(na.flagDetail || "").trim() === String(targetLine).trim()) {
                 updatedCache = true;
                 return { ...na, analysisResult: responsePayload };
@@ -2726,10 +2725,37 @@ export async function handleAnalyzeNoActionFlag(req, res, initialSheets) {
               return na;
             });
             if (updatedCache) {
-              if (matchRow?.fingerprintHash && precomputed.noActionAnalysisResults) {
-                precomputed.noActionAnalysisResults[`${clientName}___${matchRow.fingerprintHash}`] = responsePayload;
+              const slug = normalizePrecomputedClientSlug(clientName);
+              const rawShard = await redisClient.get(`${PRECOMPUTED_CLIENT_PREFIX}${slug}`).catch(() => null);
+              if (rawShard) {
+                let parsedShard = null;
+                try { parsedShard = JSON.parse(rawShard); } catch { parsedShard = null; }
+                if (parsedShard && typeof parsedShard === "object") {
+                  const nextAnalysis = { ...(parsedShard.noActionAnalysisResults || {}) };
+                  if (matchRow?.fingerprintHash) {
+                    nextAnalysis[`${clientName}___${matchRow.fingerprintHash}`] = responsePayload;
+                  }
+                  await writePrecomputedClientShard(clientName, {
+                    ...parsedShard,
+                    noActionAlerts: nextNoActionAlerts.filter((na) => na.clientName === clientName),
+                    noActionAnalysisResults: nextAnalysis,
+                  });
+                }
+              } else {
+                const rawLegacy = await redisClient.get(PRECOMPUTED_KEY).catch(() => null);
+                const legacyObj = rawLegacy ? JSON.parse(rawLegacy) : null;
+                if (legacyObj && Array.isArray(legacyObj.noActionAlerts)) {
+                  legacyObj.noActionAlerts = legacyObj.noActionAlerts.map((na) =>
+                    na.clientName === clientName && na.flagType === flagType && String(na.flagDetail || "").trim() === String(targetLine).trim()
+                      ? { ...na, analysisResult: responsePayload }
+                      : na
+                  );
+                  if (matchRow?.fingerprintHash && legacyObj.noActionAnalysisResults) {
+                    legacyObj.noActionAnalysisResults[`${clientName}___${matchRow.fingerprintHash}`] = responsePayload;
+                  }
+                  await writePrecomputedCache(legacyObj);
+                }
               }
-              await writePrecomputedCache(precomputed);
             }
           }
         } catch (cacheUpdateErr) {

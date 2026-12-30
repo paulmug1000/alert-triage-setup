@@ -106,6 +106,8 @@ export default function SupabaseBackupManagerPanel({
   }, []);
 
   const backupsReqSeqRef = useRef(0);
+  const activeClientNameRef = useRef(activeClientName);
+  activeClientNameRef.current = activeClientName;
   const loadBackups = useCallback(
     async (overrideClient, overrideAllClients) => {
       const reqSeq = ++backupsReqSeqRef.current;
@@ -124,14 +126,14 @@ export default function SupabaseBackupManagerPanel({
           }),
         });
         const data = await res.json();
-        if (backupsReqSeqRef.current !== reqSeq) return;
+        if (backupsReqSeqRef.current !== reqSeq || (!allFlag && activeClientNameRef.current !== targetClient)) return;
         if (data.success) {
           applyBackupResponse(data);
         } else {
           onFeedback?.({ type: "error", text: data.error || "Could not load backups." });
         }
       } catch (err) {
-        if (backupsReqSeqRef.current !== reqSeq) return;
+        if (backupsReqSeqRef.current !== reqSeq || (!allFlag && activeClientNameRef.current !== targetClient)) return;
         onFeedback?.({ type: "error", text: err?.message || "Could not load backups." });
       } finally {
         if (backupsReqSeqRef.current === reqSeq) setLoading(false);
@@ -165,6 +167,7 @@ export default function SupabaseBackupManagerPanel({
   }, [targetRole, roleTabsList, targetTabName]);
 
   const handleCreateSnapshot = async () => {
+    const reqClient = activeClientName;
     setCreating(true);
     if (onFeedback) onFeedback(null);
     try {
@@ -173,13 +176,14 @@ export default function SupabaseBackupManagerPanel({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "create_backup",
-          clientName: activeClientName,
+          clientName: reqClient,
           label: snapshotLabel,
           allClients: showAllClients,
           automationCommanderSheetId,
         }),
       });
       const data = await res.json();
+      if (!showAllClients && activeClientNameRef.current !== reqClient) return;
       if (data.success) {
         applyBackupResponse(data);
         setSnapshotLabel("");
@@ -187,13 +191,14 @@ export default function SupabaseBackupManagerPanel({
         if (onFeedback) {
           onFeedback({
             type: "success",
-            text: `Created cloud snapshot for ${activeClientName} (${s.masterTabCount || 0} master, ${s.reconTabCount || 0} recon, ${s.clientTabCount || 0} client tabs · ${formatBytes(s.compressedBytes)} compressed).`,
+            text: `Created cloud snapshot for ${reqClient} (${s.masterTabCount || 0} master, ${s.reconTabCount || 0} recon, ${s.clientTabCount || 0} client tabs · ${formatBytes(s.compressedBytes)} compressed).`,
           });
         }
       } else if (onFeedback) {
         onFeedback({ type: "error", text: data.error || "Could not create snapshot." });
       }
     } catch (err) {
+      if (!showAllClients && activeClientNameRef.current !== reqClient) return;
       if (onFeedback) onFeedback({ type: "error", text: err.message });
     } finally {
       setCreating(false);

@@ -229,6 +229,6 @@ test("Cat257.5: PortalJobsSurfaceSection forwards every PortalJobEditModal & Por
   assert.match(setupSrc, /if\s*\(!setupMode\s*&&\s*newVal\)/);
   assert.match(setupSrc, /const savedVal = Boolean\(data\.config\.requestConnections\);/);
   assert.match(setupSrc, /const requestConnDisabled = savingLifecycle \|\| !setupMode \|\| isAllOAuthConnected;/);
-  assert.match(setupSrc, /disabled=\{requestConnDisabled\}/);
+  assert.match(setupSrc, /disabled=\{requestConnDisabled(?:\s*\|\|\s*isReadOnly)?\}/);
   assert.match(setupSrc, /Enable setup mode first to request tool connections from client users\./);
 });

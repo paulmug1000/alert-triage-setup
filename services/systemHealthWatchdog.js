@@ -42,6 +42,7 @@ import {
 } from "./cashflowInvariantsService.js";
 import { auditPhase12Stage4InputsAndBudgetIntegrity, auditPhase12Stage5MasterAndAutomatorsIntegrity, auditPhase12Stage6ReconIntegrity, auditPhase12Stage7EomAndSetupIntegrity, auditPhase12Stage8FirewallAndBridgeHealth } from "./systemHealthNotifierAndStageAudits.js";
 import { isActiveClientRow } from "../utils/helpers.js";
+import { mutateSystemConfigJsonbWithLock } from "./systemConfig.js";
 
 if (typeof window !== "undefined") {
   throw new Error("systemHealthWatchdog is server-only.");
@@ -268,13 +269,6 @@ export async function recordCircuitBreakerTripTelemetry({
   try {
     const sb = getSupabaseAdmin();
     if (!sb) return null;
-    const { data: existingRow } = await sb
-      .from("system_config")
-      .select("value")
-      .eq("key", CIRCUIT_BREAKER_TELEMETRY_KEY)
-      .maybeSingle();
-    const prev = existingRow?.value && typeof existingRow.value === "object" ? existingRow.value : {};
-    const prevEvents = Array.isArray(prev.recentTrips) ? prev.recentTrips : [];
     const nowIso = new Date().toISOString();
     const nextEvent = {
       at: nowIso,
@@ -283,21 +277,23 @@ export async function recordCircuitBreakerTripTelemetry({
       tabName: String(tabName || "").trim(),
       reason: String(reason || "").trim().slice(0, 220),
     };
-    const nextValue = {
-      lastTripAt: nowIso,
-      totalTrips: (Number(prev.totalTrips) || 0) + 1,
-      recentTrips: [nextEvent, ...prevEvents].slice(0, 25),
-    };
-    const { error: cbErr } = await sb.from("system_config").upsert({
-      key: CIRCUIT_BREAKER_TELEMETRY_KEY,
-      value: nextValue,
-      description: "Tracks pre-write circuit-breaker trips and fail-closed automator/bridge aborts",
-      updated_by: "System (Watchdog)",
-    });
-    if (cbErr) {
-      console.warn("[SystemHealthWatchdog] Failed recording circuit-breaker telemetry:", cbErr.message);
-      return null;
-    }
+    const nextValue = await mutateSystemConfigJsonbWithLock(
+      sb,
+      CIRCUIT_BREAKER_TELEMETRY_KEY,
+      (existingVal) => {
+        const prev = existingVal && typeof existingVal === "object" ? existingVal : {};
+        const prevEvents = Array.isArray(prev.recentTrips) ? prev.recentTrips : [];
+        return {
+          lastTripAt: nowIso,
+          totalTrips: (Number(prev.totalTrips) || 0) + 1,
+          recentTrips: [nextEvent, ...prevEvents].slice(0, 25),
+        };
+      },
+      {
+        description: "Tracks pre-write circuit-breaker trips and fail-closed automator/bridge aborts",
+        updatedBy: "System (Watchdog)",
+      }
+    );
     invalidateSystemHealthCache();
     return nextValue;
   } catch (err) {
@@ -2769,13 +2765,6 @@ export async function recordSweepRunTelemetry({
     const sb = getSupabaseAdmin();
     if (!sb) return null;
 
-    const { data: existingRow } = await sb
-      .from("system_config")
-      .select("value")
-      .eq("key", SWEEP_TELEMETRY_KEY)
-      .maybeSingle();
-
-    const prev = existingRow?.value && typeof existingRow.value === "object" ? existingRow.value : {};
     const nowIso = new Date().toISOString();
     const errs = Number(errorsCount) || 0;
     const checked = Number(clientsChecked) || 0;
@@ -2783,32 +2772,32 @@ export async function recordSweepRunTelemetry({
     const isFullClean = Boolean(completedFullSweep) && errs === 0 && (expected === 0 || checked >= expected);
     const isIncomplete = Boolean(completedFullSweep) && expected > 0 && checked < expected;
 
-    const nextValue = {
-      lastRunAt: nowIso,
-      lastRunStartedAt: new Date(parseTimestampMs_(startedAt) || Date.now()).toISOString(),
-      lastFullSuccessAt: isFullClean ? nowIso : (prev.lastFullSuccessAt || null),
-      lastRunClientsChecked: checked,
-      lastRunExpectedClients: expected,
-      lastRunCompletedFull: Boolean(completedFullSweep),
-      lastRunErrorsCount: errs,
-      lastRunErrorDetails: Array.isArray(errorDetails) ? errorDetails.slice(0, 15) : [],
-      lastCategoriesRun: String(categoriesRun || ""),
-      consecutiveErrorRuns: errs > 0 ? (Number(prev.consecutiveErrorRuns) || 0) + 1 : 0,
-      consecutiveIncompleteRuns: isIncomplete
-        ? (Number(prev.consecutiveIncompleteRuns) || 0) + 1
-        : (completedFullSweep ? 0 : (Number(prev.consecutiveIncompleteRuns) || 0)),
-    };
-
-    const { error: swErr } = await sb.from("system_config").upsert({
-      key: SWEEP_TELEMETRY_KEY,
-      value: nextValue,
-      description: "Tracks alert sweep completion counts, client errors, and consecutive failure streaks",
-      updated_by: "System (Sweep)",
-    });
-    if (swErr) {
-      console.warn("[SystemHealthWatchdog] Failed recording sweep telemetry:", swErr.message);
-      return null;
-    }
+    const nextValue = await mutateSystemConfigJsonbWithLock(
+      sb,
+      SWEEP_TELEMETRY_KEY,
+      (existingVal) => {
+        const prev = existingVal && typeof existingVal === "object" ? existingVal : {};
+        return {
+          lastRunAt: nowIso,
+          lastRunStartedAt: new Date(parseTimestampMs_(startedAt) || Date.now()).toISOString(),
+          lastFullSuccessAt: isFullClean ? nowIso : (prev.lastFullSuccessAt || null),
+          lastRunClientsChecked: checked,
+          lastRunExpectedClients: expected,
+          lastRunCompletedFull: Boolean(completedFullSweep),
+          lastRunErrorsCount: errs,
+          lastRunErrorDetails: Array.isArray(errorDetails) ? errorDetails.slice(0, 15) : [],
+          lastCategoriesRun: String(categoriesRun || ""),
+          consecutiveErrorRuns: errs > 0 ? (Number(prev.consecutiveErrorRuns) || 0) + 1 : 0,
+          consecutiveIncompleteRuns: isIncomplete
+            ? (Number(prev.consecutiveIncompleteRuns) || 0) + 1
+            : (completedFullSweep ? 0 : (Number(prev.consecutiveIncompleteRuns) || 0)),
+        };
+      },
+      {
+        description: "Tracks alert sweep completion counts, client errors, and consecutive failure streaks",
+        updatedBy: "System (Sweep)",
+      }
+    );
 
     invalidateSystemHealthCache();
     return nextValue;

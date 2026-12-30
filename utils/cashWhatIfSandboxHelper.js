@@ -96,27 +96,30 @@ function lookupCustomerHabitStat(statsByCustomer, customerName) {
   return null;
 }
 
+function toFiniteOrNull(v) {
+  if (v === null || v === undefined || v === "") return null;
+  const n = Number(v);
+  return Number.isFinite(n) ? n : null;
+}
+
 function resolveCandidateAmountForMode(inv, mode = "weighted") {
   const clean = String(mode || "weighted").trim().toLowerCase();
   if (clean === "confirmed") {
-    return Number.isFinite(Number(inv.confirmedGrossAmount))
-      ? Number(inv.confirmedGrossAmount)
-      : inv.isPipeline
-        ? 0
-        : Number(inv.grossAmount) || 0;
+    const conf = toFiniteOrNull(inv.confirmedGrossAmount);
+    return conf !== null ? conf : inv.isPipeline ? 0 : Number(inv.grossAmount) || 0;
   }
   if (clean === "high_prob" || clean === "full_plan_high_prob") {
-    return Number.isFinite(Number(inv.highProbGrossAmount))
-      ? Number(inv.highProbGrossAmount)
+    const hp = toFiniteOrNull(inv.highProbGrossAmount);
+    return hp !== null
+      ? hp
       : inv.isPipeline
         ? inv.isHighProb
           ? Number(inv.unweightedGrossAmount ?? inv.grossAmount) || 0
           : 0
         : Number(inv.grossAmount) || 0;
   }
-  return Number.isFinite(Number(inv.weightedGrossAmount))
-    ? Number(inv.weightedGrossAmount)
-    : Number(inv.grossAmount) || 0;
+  const w = toFiniteOrNull(inv.weightedGrossAmount);
+  return w !== null ? w : Number(inv.grossAmount) || 0;
 }
 
 /**
@@ -184,7 +187,7 @@ export function extractSandboxCandidateInvoices({
         periodYm: inv.periodYm || String(inv.expectedDateYmd || "").slice(0, 7),
         ...(inv.baselineMonthlyYm ? { baselineMonthlyYm: String(inv.baselineMonthlyYm) } : {}),
         ...(inv.baselineWeeklyDateYmd ? { baselineWeeklyDateYmd: String(inv.baselineWeeklyDateYmd) } : {}),
-        assumedDaysToPay: Number.isFinite(Number(inv.assumedDaysToPay)) ? Number(inv.assumedDaysToPay) : defaultDaysToPay,
+        assumedDaysToPay: toFiniteOrNull(inv.assumedDaysToPay) ?? defaultDaysToPay,
         grossAmount: round2(modeAmt),
         confirmedGrossAmount: round2(Number(inv.confirmedGrossAmount) || 0),
         weightedGrossAmount: round2(Number(inv.weightedGrossAmount) || 0),
@@ -193,7 +196,7 @@ export function extractSandboxCandidateInvoices({
         isHighProb: Boolean(inv.isHighProb),
         hasActiveOverride: Boolean(inv.hasActiveOverride),
         paymentDateSource: inv.paymentDateSource || "terms",
-        termsDaysToPay: Number.isFinite(Number(inv.termsDaysToPay)) ? Number(inv.termsDaysToPay) : undefined,
+        termsDaysToPay: toFiniteOrNull(inv.termsDaysToPay) ?? undefined,
         ...(inv.termsDueDateYmd ? { termsDueDateYmd: String(inv.termsDueDateYmd) } : {}),
         ...(inv.predictedPaymentDateYmd ? { predictedPaymentDateYmd: String(inv.predictedPaymentDateYmd) } : {}),
         ...(inv.jobTarget && typeof inv.jobTarget === "object" ? { jobTarget: inv.jobTarget } : {}),
@@ -246,7 +249,7 @@ export function extractSandboxCandidateInvoices({
           sendDateYmd: evt.sendDateYmd || "",
           expectedDateYmd: evt.dateYmd,
           periodYm: String(evt.dateYmd || "").slice(0, 7),
-          assumedDaysToPay: Number.isFinite(Number(evt.assumedDaysToPay)) ? Number(evt.assumedDaysToPay) : defaultDaysToPay,
+          assumedDaysToPay: toFiniteOrNull(evt.assumedDaysToPay) ?? defaultDaysToPay,
           grossAmount: amt,
           confirmedGrossAmount: isPipe ? 0 : amt,
           weightedGrossAmount: amt,
@@ -255,12 +258,12 @@ export function extractSandboxCandidateInvoices({
           isHighProb: !isPipe || (Number(evt.rawLikelihoodPct) || 0) >= 75,
           hasActiveOverride: Boolean(evt.hasActiveOverride),
           paymentDateSource: evt.paymentDateSource || "terms",
-          ...(Number.isFinite(Number(evt.termsDaysToPay)) ? { termsDaysToPay: Number(evt.termsDaysToPay) } : {}),
+          ...(toFiniteOrNull(evt.termsDaysToPay) !== null ? { termsDaysToPay: toFiniteOrNull(evt.termsDaysToPay) } : {}),
           ...(evt.termsDueDateYmd ? { termsDueDateYmd: String(evt.termsDueDateYmd) } : {}),
           ...(evt.predictedPaymentDateYmd ? { predictedPaymentDateYmd: String(evt.predictedPaymentDateYmd) } : {}),
           ...(evt.jobTarget && typeof evt.jobTarget === "object" ? { jobTarget: evt.jobTarget } : {}),
-          ...(Number.isFinite(Number(evt.netAmount)) ? { netAmount: round2(evt.netAmount) } : {}),
-          ...(Number.isFinite(Number(evt.vatAmount)) ? { vatAmount: round2(evt.vatAmount) } : {}),
+          ...(toFiniteOrNull(evt.netAmount) !== null ? { netAmount: round2(toFiniteOrNull(evt.netAmount)) } : {}),
+          ...(toFiniteOrNull(evt.vatAmount) !== null ? { vatAmount: round2(toFiniteOrNull(evt.vatAmount)) } : {}),
           ...(typeof evt.vatApplicable === "boolean" ? { vatApplicable: evt.vatApplicable } : {}),
           ...(evt.status ? { status: String(evt.status) } : {}),
           ...(evt.overrideNote ? { overrideNote: String(evt.overrideNote) } : {}),
@@ -336,9 +339,9 @@ export function buildTermsComparisonShiftsMap(
   for (const inv of candidateInvoices || []) {
     if (!inv?.id) continue;
     if (inv.hasActiveOverride || inv.paymentDateSource === "override") continue;
-    const assumed = Number(inv.assumedDaysToPay);
-    const terms = Number(inv.termsDaysToPay);
-    if (!Number.isFinite(assumed) || !Number.isFinite(terms)) continue;
+    const assumed = toFiniteOrNull(inv.assumedDaysToPay);
+    const terms = toFiniteOrNull(inv.termsDaysToPay);
+    if (assumed === null || terms === null) continue;
     const rawDelta = Math.round(terms) - Math.round(assumed);
     if (rawDelta === 0) continue;
     matchedCount++;
@@ -585,8 +588,8 @@ export function applyWhatIfSandboxToWeekly({
               ...(inv.overrideNote ? { overrideNote: String(inv.overrideNote) } : {}),
               ...(inv.status ? { status: String(inv.status) } : {}),
               ...(inv.jobTarget && typeof inv.jobTarget === "object" ? { jobTarget: inv.jobTarget } : {}),
-              ...(Number.isFinite(Number(inv.netAmount)) ? { netAmount: round2(inv.netAmount) } : {}),
-              ...(Number.isFinite(Number(inv.vatAmount)) ? { vatAmount: round2(inv.vatAmount) } : {}),
+              ...(toFiniteOrNull(inv.netAmount) !== null ? { netAmount: round2(toFiniteOrNull(inv.netAmount)) } : {}),
+              ...(toFiniteOrNull(inv.vatAmount) !== null ? { vatAmount: round2(toFiniteOrNull(inv.vatAmount)) } : {}),
               ...(typeof inv.vatApplicable === "boolean" ? { vatApplicable: inv.vatApplicable } : {}),
               isPipeline: Boolean(inv.isPipeline),
               isSandboxShifted: true,

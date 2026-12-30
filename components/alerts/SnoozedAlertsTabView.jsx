@@ -123,8 +123,11 @@ export default function SnoozedAlertsTabView({
     [isAdmin]
   );
 
+  const loadSeqRef = useRef(0);
+
   const loadSnoozed = useCallback(
     async (silent = false) => {
+      const reqSeq = ++loadSeqRef.current;
       try {
         if (!silent) setLoading(true);
         setError("");
@@ -138,6 +141,7 @@ export default function SnoozedAlertsTabView({
           body: JSON.stringify(payload),
         });
         const data = await res.json().catch(() => ({}));
+        if (loadSeqRef.current !== reqSeq) return;
         if (!res.ok || !data?.success) {
           throw new Error(data?.error || "Failed to load snoozed alerts.");
         }
@@ -147,9 +151,10 @@ export default function SnoozedAlertsTabView({
           setSnoozedTaskCount?.(list.length);
         }
       } catch (err) {
+        if (loadSeqRef.current !== reqSeq) return;
         setError(cleanText(err?.message || "Failed to load snoozed alerts."));
       } finally {
-        if (!silent) setLoading(false);
+        if (loadSeqRef.current === reqSeq && !silent) setLoading(false);
       }
     },
     [managedClient?.clientName, setSnoozedTaskCount, cleanText]

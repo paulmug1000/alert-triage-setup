@@ -1069,9 +1069,17 @@ export default async function handler(req, res) {
               expiresIn = refreshed.expiresIn;
               companyInfo = await getFreeAgentCompanyInfo(accessToken);
             } catch (refErr) {
-              if (isOAuthReconnectError(refErr)) {
-                await markIntegrationReconnectRequired({ clientKey: record.clientKey, tool: "freeagent", error: refErr.message });
+              if (!isOAuthReconnectError(refErr)) {
+                return res.status(503).json({
+                  success: false,
+                  verified: false,
+                  status: 503,
+                  error: `Temporary FreeAgent token refresh failure (${refErr.message}). Please retry shortly.`,
+                  reconnectRequired: false,
+                  transient: true
+                });
               }
+              await markIntegrationReconnectRequired({ clientKey: record.clientKey, tool: "freeagent", error: refErr.message });
               return res.status(401).json({
                 success: false,
                 verified: false,
@@ -1139,9 +1147,17 @@ export default async function handler(req, res) {
               expiresIn = refreshed.expiresIn;
               bizInfo = await getSageBusinessInfo(accessToken, { businessId: record.tenantId || "" });
             } catch (refErr) {
-              if (isOAuthReconnectError(refErr)) {
-                await markIntegrationReconnectRequired({ clientKey: record.clientKey, tool: "sage", error: refErr.message });
+              if (!isOAuthReconnectError(refErr)) {
+                return res.status(503).json({
+                  success: false,
+                  verified: false,
+                  status: 503,
+                  error: `Temporary Sage token refresh failure (${refErr.message}). Please retry shortly.`,
+                  reconnectRequired: false,
+                  transient: true
+                });
               }
+              await markIntegrationReconnectRequired({ clientKey: record.clientKey, tool: "sage", error: refErr.message });
               return res.status(401).json({
                 success: false,
                 verified: false,
@@ -1224,9 +1240,17 @@ export default async function handler(req, res) {
               });
             } catch (refErr) {
               console.error(`🚨 Token Broker: Close emergency refresh failed:`, refErr.message);
-              if (isOAuthReconnectError(refErr)) {
-                await markIntegrationReconnectRequired({ clientKey: record.clientKey, tool: "close", error: refErr.message });
+              if (!isOAuthReconnectError(refErr)) {
+                return res.status(503).json({
+                  success: false,
+                  verified: false,
+                  status: 503,
+                  error: `Temporary Close token refresh failure (${refErr.message}). Please retry shortly.`,
+                  reconnectRequired: false,
+                  transient: true
+                });
               }
+              await markIntegrationReconnectRequired({ clientKey: record.clientKey, tool: "close", error: refErr.message });
               return res.status(401).json({
                 success: false,
                 verified: false,
@@ -1363,9 +1387,17 @@ export default async function handler(req, res) {
               });
             } catch (refErr) {
               console.error(`🚨 Token Broker: Capsule emergency refresh failed:`, refErr.message);
-              if (isOAuthReconnectError(refErr)) {
-                await markIntegrationReconnectRequired({ clientKey: record.clientKey, tool: "capsule", error: refErr.message });
+              if (!isOAuthReconnectError(refErr)) {
+                return res.status(503).json({
+                  success: false,
+                  verified: false,
+                  status: 503,
+                  error: `Temporary Capsule token refresh failure (${refErr.message}). Please retry shortly.`,
+                  reconnectRequired: false,
+                  transient: true
+                });
               }
+              await markIntegrationReconnectRequired({ clientKey: record.clientKey, tool: "capsule", error: refErr.message });
               return res.status(401).json({
                 success: false,
                 verified: false,
@@ -1450,9 +1482,17 @@ export default async function handler(req, res) {
               });
             } catch (refErr) {
               console.error(`🚨 Token Broker: Pipedrive emergency refresh failed:`, refErr.message);
-              if (isOAuthReconnectError(refErr)) {
-                await markIntegrationReconnectRequired({ clientKey: record.clientKey, tool: "pipedrive", error: refErr.message });
+              if (!isOAuthReconnectError(refErr)) {
+                return res.status(503).json({
+                  success: false,
+                  verified: false,
+                  status: 503,
+                  error: `Temporary Pipedrive token refresh failure (${refErr.message}). Please retry shortly.`,
+                  reconnectRequired: false,
+                  transient: true
+                });
               }
+              await markIntegrationReconnectRequired({ clientKey: record.clientKey, tool: "pipedrive", error: refErr.message });
               return res.status(401).json({
                 success: false,
                 verified: false,
@@ -1543,9 +1583,17 @@ export default async function handler(req, res) {
               });
             } catch (refErr) {
               console.error(`🚨 Token Broker: Monday emergency refresh failed:`, refErr.message);
-              if (isOAuthReconnectError(refErr)) {
-                await markIntegrationReconnectRequired({ clientKey: record.clientKey, tool: "monday", error: refErr.message });
+              if (!isOAuthReconnectError(refErr)) {
+                return res.status(503).json({
+                  success: false,
+                  verified: false,
+                  status: 503,
+                  error: `Temporary Monday.com token refresh failure (${refErr.message}). Please retry shortly.`,
+                  reconnectRequired: false,
+                  transient: true
+                });
               }
+              await markIntegrationReconnectRequired({ clientKey: record.clientKey, tool: "monday", error: refErr.message });
               return res.status(401).json({
                 success: false,
                 verified: false,
@@ -1637,9 +1685,17 @@ export default async function handler(req, res) {
               });
             } catch (refErr) {
               console.error(`🚨 Token Broker: HubSpot emergency refresh failed:`, refErr.message);
-              if (isOAuthReconnectError(refErr)) {
-                await markIntegrationReconnectRequired({ clientKey: record.clientKey, tool: "hubspot", error: refErr.message });
+              if (!isOAuthReconnectError(refErr)) {
+                return res.status(503).json({
+                  success: false,
+                  verified: false,
+                  status: 503,
+                  error: `Temporary HubSpot token refresh failure (${refErr.message}). Please retry shortly.`,
+                  reconnectRequired: false,
+                  transient: true
+                });
               }
+              await markIntegrationReconnectRequired({ clientKey: record.clientKey, tool: "hubspot", error: refErr.message });
               return res.status(401).json({
                 success: false,
                 verified: false,
@@ -1729,9 +1785,17 @@ export default async function handler(req, res) {
               });
             } catch (refErr) {
               console.error(`🚨 Token Broker: Google Sheet emergency refresh failed:`, refErr.message);
-              if (isOAuthReconnectError(refErr)) {
-                await markIntegrationReconnectRequired({ clientKey: record.clientKey, tool: "googlesheet", error: refErr.message });
+              if (!isOAuthReconnectError(refErr)) {
+                return res.status(503).json({
+                  success: false,
+                  verified: false,
+                  status: 503,
+                  error: `Temporary Google Sheet token refresh failure (${refErr.message}). Please retry shortly.`,
+                  reconnectRequired: false,
+                  transient: true
+                });
               }
+              await markIntegrationReconnectRequired({ clientKey: record.clientKey, tool: "googlesheet", error: refErr.message });
               return res.status(401).json({
                 success: false,
                 verified: false,
@@ -1816,9 +1880,17 @@ export default async function handler(req, res) {
               });
             } catch (refErr) {
               console.error(`🚨 Token Broker: Excel emergency refresh failed:`, refErr.message);
-              if (isOAuthReconnectError(refErr)) {
-                await markIntegrationReconnectRequired({ clientKey: record.clientKey, tool: "excel", error: refErr.message });
+              if (!isOAuthReconnectError(refErr)) {
+                return res.status(503).json({
+                  success: false,
+                  verified: false,
+                  status: 503,
+                  error: `Temporary Excel token refresh failure (${refErr.message}). Please retry shortly.`,
+                  reconnectRequired: false,
+                  transient: true
+                });
               }
+              await markIntegrationReconnectRequired({ clientKey: record.clientKey, tool: "excel", error: refErr.message });
               return res.status(401).json({
                 success: false,
                 verified: false,
@@ -1891,9 +1963,17 @@ export default async function handler(req, res) {
                 redirect: "manual",
               });
             } catch (refErr) {
-              if (isOAuthReconnectError(refErr)) {
-                await markIntegrationReconnectRequired({ clientKey: record.clientKey, tool: "attio", error: refErr.message });
+              if (!isOAuthReconnectError(refErr)) {
+                return res.status(503).json({
+                  success: false,
+                  verified: false,
+                  status: 503,
+                  error: `Temporary Attio token refresh failure (${refErr.message}). Please retry shortly.`,
+                  reconnectRequired: false,
+                  transient: true,
+                });
               }
+              await markIntegrationReconnectRequired({ clientKey: record.clientKey, tool: "attio", error: refErr.message });
               return res.status(401).json({
                 success: false,
                 verified: false,
@@ -1973,9 +2053,17 @@ export default async function handler(req, res) {
                 redirect: "manual",
               });
             } catch (refErr) {
-              if (isOAuthReconnectError(refErr)) {
-                await markIntegrationReconnectRequired({ clientKey: record.clientKey, tool: "zoho", error: refErr.message });
+              if (!isOAuthReconnectError(refErr)) {
+                return res.status(503).json({
+                  success: false,
+                  verified: false,
+                  status: 503,
+                  error: `Temporary Zoho CRM token refresh failure (${refErr.message}). Please retry shortly.`,
+                  reconnectRequired: false,
+                  transient: true,
+                });
               }
+              await markIntegrationReconnectRequired({ clientKey: record.clientKey, tool: "zoho", error: refErr.message });
               return res.status(401).json({
                 success: false,
                 verified: false,
@@ -2052,9 +2140,17 @@ export default async function handler(req, res) {
                 redirect: "manual",
               });
             } catch (refErr) {
-              if (isOAuthReconnectError(refErr)) {
-                await markIntegrationReconnectRequired({ clientKey: record.clientKey, tool: "notion", error: refErr.message });
+              if (!isOAuthReconnectError(refErr)) {
+                return res.status(503).json({
+                  success: false,
+                  verified: false,
+                  status: 503,
+                  error: `Temporary Notion token refresh failure (${refErr.message}). Please retry shortly.`,
+                  reconnectRequired: false,
+                  transient: true,
+                });
               }
+              await markIntegrationReconnectRequired({ clientKey: record.clientKey, tool: "notion", error: refErr.message });
               return res.status(401).json({
                 success: false,
                 verified: false,
@@ -2129,9 +2225,17 @@ export default async function handler(req, res) {
                 redirect: "manual",
               });
             } catch (refErr) {
-              if (isOAuthReconnectError(refErr)) {
-                await markIntegrationReconnectRequired({ clientKey: record.clientKey, tool: "airtable", error: refErr.message });
+              if (!isOAuthReconnectError(refErr)) {
+                return res.status(503).json({
+                  success: false,
+                  verified: false,
+                  status: 503,
+                  error: `Temporary Airtable token refresh failure (${refErr.message}). Please retry shortly.`,
+                  reconnectRequired: false,
+                  transient: true,
+                });
               }
+              await markIntegrationReconnectRequired({ clientKey: record.clientKey, tool: "airtable", error: refErr.message });
               return res.status(401).json({
                 success: false,
                 verified: false,
@@ -2206,9 +2310,17 @@ export default async function handler(req, res) {
                 redirect: "manual",
               });
             } catch (refErr) {
-              if (isOAuthReconnectError(refErr)) {
-                await markIntegrationReconnectRequired({ clientKey: record.clientKey, tool: "asana", error: refErr.message });
+              if (!isOAuthReconnectError(refErr)) {
+                return res.status(503).json({
+                  success: false,
+                  verified: false,
+                  status: 503,
+                  error: `Temporary Asana token refresh failure (${refErr.message}). Please retry shortly.`,
+                  reconnectRequired: false,
+                  transient: true,
+                });
               }
+              await markIntegrationReconnectRequired({ clientKey: record.clientKey, tool: "asana", error: refErr.message });
               return res.status(401).json({
                 success: false,
                 verified: false,

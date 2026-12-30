@@ -3462,10 +3462,11 @@ export async function applyExternalSheetJobUpdatesDirect({
  */
 export async function applyBlankCodePipelineMatchesDirect({
   clientSheetId,
+  clientId = null,
   clientName = "",
   matches = [],
 }) {
-  const sbCtx = await resolveDirectWriteContext_({ spreadsheetId: clientSheetId, clientName });
+  const sbCtx = await resolveDirectWriteContext_({ spreadsheetId: clientSheetId, clientName, clientId });
   if (!isDirectRelationalWriteEnabled(sbCtx, "jobs")) return { handled: false };
 
   const supabase = getSupabaseAdmin();

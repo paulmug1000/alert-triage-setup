@@ -396,7 +396,10 @@ function buildHighProbPipelineSeries({
     if (rec) {
       cashIn[i] = round2(Number(rec.cashIn) || 0);
       dcOut[i] = round2(Number(rec.directCostsOut) || 0);
-      deltas[i] = round2(Number(rec.netDelta) || cashIn[i] + dcOut[i]);
+      const rawNetDelta = rec.netDelta !== null && rec.netDelta !== undefined && rec.netDelta !== "" && Number.isFinite(Number(rec.netDelta))
+        ? Number(rec.netDelta)
+        : cashIn[i] + dcOut[i];
+      deltas[i] = round2(rawNetDelta);
     }
     const inclOnlySum = sumScopedMonthlyAdjustments_(adjItemsByMonth, ym, (s) => s === "incl_only");
     const exclOnlySum = sumScopedMonthlyAdjustments_(adjItemsByMonth, ym, (s) => s === "excl_only");
@@ -455,7 +458,11 @@ function buildNbOverlayVectors(slicedData, monthKeys, currencySymbol, thousandsS
       nbIn[i] = round2(Number(nb.series.nb_cash_in?.[srcIdx]) || 0);
       nbDc[i] = round2(Number(nb.series.nb_direct_costs_out?.[srcIdx]) || 0);
       nbVat[i] = round2(Number(nb.series.nb_vat_delta?.[srcIdx]) || 0);
-      deltas[i] = round2(Number(nb.series.nb_net_cash_delta?.[srcIdx]) || nbIn[i] + nbDc[i] + nbVat[i]);
+      const rawNbNet = nb.series.nb_net_cash_delta?.[srcIdx];
+      const effNbNet = rawNbNet !== null && rawNbNet !== undefined && rawNbNet !== "" && Number.isFinite(Number(rawNbNet))
+        ? Number(rawNbNet)
+        : nbIn[i] + nbDc[i] + nbVat[i];
+      deltas[i] = round2(effNbNet);
     }
     const nbOnlyAdj = sumScopedMonthlyAdjustments_(adjItemsByMonth, ym, (s) => s === "nb_only");
     if (Math.abs(nbOnlyAdj) > 0.005) {
@@ -511,7 +518,14 @@ export function computeCashBasisSeries({
   const cleanPipeBasis = String(pipelineBasisKey || "weighted").trim().toLowerCase();
   const monthKeys = Array.isArray(slicedData?.rollingMonthKeys) ? slicedData.rollingMonthKeys : [];
   const n = monthKeys.length;
-  const actualMask = Array.from({ length: n }, (_, i) => i === 0 && hasActualClosingForLatest);
+  const actualClosingByRow =
+    slicedData?.actualClosingByMonth ||
+    (Array.isArray(slicedData?.actualClosingValues) ? slicedData.actualClosingValues : null);
+  const actualMask = Array.from({ length: n }, (_, i) => {
+    if (i === 0 && hasActualClosingForLatest) return true;
+    const raw = Array.isArray(actualClosingByRow) ? actualClosingByRow[i] : actualClosingByRow?.[monthKeys[i]];
+    return raw !== null && raw !== undefined && String(raw).trim() !== "";
+  });
 
   if (cleanBasis === "confirmed") {
     return {
@@ -1019,12 +1033,18 @@ export function buildWeeklyRunningBalanceRows(week, { reserveThreshold = null } 
     };
   });
 
-  const closingBalance = Number.isFinite(Number(week?.closingBalance))
-    ? round2(Number(week.closingBalance))
-    : running;
+  const rawClosing = week?.closingBalance;
+  const closingBalance =
+    rawClosing !== null && rawClosing !== undefined && rawClosing !== "" && Number.isFinite(Number(rawClosing))
+      ? round2(Number(rawClosing))
+      : running;
 
   if (rows.length > 0) {
-    const metaLow = Number(week?.lowestDailyBalance);
+    const rawLow = week?.lowestDailyBalance;
+    const metaLow =
+      rawLow !== null && rawLow !== undefined && rawLow !== "" && Number.isFinite(Number(rawLow))
+        ? Number(rawLow)
+        : NaN;
     const hasMetaLow = Number.isFinite(metaLow) && metaLow < openingBalance - 0.005;
     let targetRow = null;
 

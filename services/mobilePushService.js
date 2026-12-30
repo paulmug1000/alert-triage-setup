@@ -65,7 +65,7 @@ function normalizePemKey(raw) {
 }
 
 function isLikelyApnsHexToken(token) {
-  return /^[a-f0-9]{64}$/i.test(String(token || "").trim());
+  return /^(?:[a-f0-9]{2}){32,100}$/i.test(String(token || "").trim());
 }
 
 async function readRedisUserPushMap(normEmail) {
@@ -252,16 +252,21 @@ export async function setMobilePushDeviceEnabled({ email, pushToken = "", enable
   if (sb) {
     const schema = await checkMobileSchemaStatus(sb);
     if (schema.pushDevicesReady) {
+      const patch = {
+        notifications_enabled: isEnabled,
+        last_seen_at: nowIso,
+      };
+      if (cleanToken && isValidPushToken(cleanToken) && isEnabled) {
+        patch.disabled_at = null;
+      }
       let q = sb
         .from("mobile_push_devices")
-        .update({
-          notifications_enabled: isEnabled,
-          disabled_at: null,
-          last_seen_at: nowIso,
-        })
+        .update(patch)
         .eq("user_email", normEmail);
       if (cleanToken && isValidPushToken(cleanToken)) {
         q = q.eq("push_token", cleanToken);
+      } else {
+        q = q.is("disabled_at", null);
       }
       const { error } = await q;
       if (!error) return { updated: true, enabled: isEnabled };
@@ -493,6 +498,10 @@ async function sendViaApns(device, { title, body, data }) {
       }
     };
     const client = http2.connect(host);
+    client.setTimeout(10_000, () => {
+      try { client.close(); } catch { }
+      done({ sent: false, reason: "timeout" });
+    });
     client.on("error", () => {
       try { client.close(); } catch { }
       done({ sent: false });
@@ -506,6 +515,11 @@ async function sendViaApns(device, { title, body, data }) {
       "apns-push-type": "alert",
       "apns-priority": "10",
       "content-type": "application/json",
+    });
+    req.setTimeout(10_000, () => {
+      try { req.close(); } catch { }
+      try { client.close(); } catch { }
+      done({ sent: false, reason: "timeout" });
     });
 
     let statusCode = 0;
@@ -581,8 +595,10 @@ export async function sendMobilePushToUsers(
   for (const device of devices) {
     try {
       let res = { sent: false };
-      if (device.platform === "ios" && isLikelyApnsHexToken(device.push_token) && hasApns) {
-        res = await sendViaApns(device, { title: safeTitle, body: safeBody, data });
+      if (device.platform === "ios" && isLikelyApnsHexToken(device.push_token)) {
+        if (hasApns) {
+          res = await sendViaApns(device, { title: safeTitle, body: safeBody, data });
+        }
       } else if (hasFcm) {
         res = await sendViaFcm(device, { title: safeTitle, body: safeBody, data });
       }

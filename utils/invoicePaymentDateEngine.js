@@ -102,27 +102,23 @@ export function normalizePaymentDateYmd(raw) {
     return "";
   }
 
+  const formatValidYmd_ = (y, mo, d) => {
+    if (!(y >= 1990 && y <= 2100 && mo >= 1 && mo <= 12 && d >= 1 && d <= 31)) return "";
+    const dt = new Date(Date.UTC(y, mo - 1, d));
+    if (dt.getUTCFullYear() !== y || dt.getUTCMonth() + 1 !== mo || dt.getUTCDate() !== d) return "";
+    return `${y}-${String(mo).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
+  };
+
   const iso = /^(\d{4})[\/\-](\d{1,2})[\/\-](\d{1,2})/.exec(s);
   if (iso) {
-    const y = Number(iso[1]);
-    const mo = Number(iso[2]);
-    const d = Number(iso[3]);
-    if (y >= 1990 && y <= 2100 && mo >= 1 && mo <= 12 && d >= 1 && d <= 31) {
-      return `${y}-${String(mo).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
-    }
-    return "";
+    return formatValidYmd_(Number(iso[1]), Number(iso[2]), Number(iso[3]));
   }
 
   const uk = /^(\d{1,2})\/(\d{1,2})\/(\d{2,4})$/.exec(s);
   if (uk) {
     let y = Number(uk[3]);
     if (y < 100) y += 2000;
-    const mo = Number(uk[2]);
-    const d = Number(uk[1]);
-    if (y >= 1990 && y <= 2100 && mo >= 1 && mo <= 12 && d >= 1 && d <= 31) {
-      return `${y}-${String(mo).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
-    }
-    return "";
+    return formatValidYmd_(y, Number(uk[2]), Number(uk[1]));
   }
 
   const dmy = /^(\d{1,2})[\s\-\/]([a-zA-Z]{3,9})[\s\-\/](\d{2,4})$/.exec(s);
@@ -134,11 +130,7 @@ export function normalizePaymentDateYmd(raw) {
     const mo = months[dmy[2].toLowerCase()];
     let y = Number(dmy[3]);
     if (y < 100) y += 2000;
-    const d = Number(dmy[1]);
-    if (mo !== undefined && y >= 1990 && y <= 2100 && d >= 1 && d <= 31) {
-      return `${y}-${String(mo + 1).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
-    }
-    return "";
+    return mo !== undefined ? formatValidYmd_(y, mo + 1, Number(dmy[1])) : "";
   }
 
   const parsed = Date.parse(s);

@@ -35,6 +35,7 @@ import { loadTenantKeyInfo } from "./tenantKeyInfoService.js";
 import { isCrmPickerTool, hasLinkedCrmSourceConfig, describeConfiguredCrmSource } from "./crmSourcePickerService.js";
 import { canUserManageSelfServeOnboarding } from "./workspaceMembershipService.js";
 import { SAGE_ACCOUNTING_UI_ENABLED } from "../utils/accountingProviderRegistry.js";
+import { mutateSystemConfigJsonbWithLock } from "./systemConfig.js";
 
 export const TRACKER_SHEET_ID = "1tx4rRD55-W53-B9Z_kMAJjXMf0nrIE9CCczYXFR84co";
 export const REPORTING_CONTROL_SHEET_ID = "1uAJS6ZWn0o-GPU9Ea3DIVU9nzQoRnXrMfmBcQYHNJ_s";
@@ -1503,20 +1504,20 @@ export async function getSetupProcessTemplate(sheets, forceRefresh = false) {
         };
         if (norm.changed) {
           try {
-            const { error: catSyncErr } = await sb.from("system_config").upsert({
-              key: SETUP_PROCESS_TEMPLATE_CONFIG_KEY,
-              value: {
-                ...cfgRow.value,
+            await mutateSystemConfigJsonbWithLock(
+              sb,
+              SETUP_PROCESS_TEMPLATE_CONFIG_KEY,
+              (prev) => ({
+                ...(prev && typeof prev === "object" ? prev : cfgRow.value),
                 phases: templateData.phases,
                 tasks: templateData.tasks,
                 updatedAt: new Date().toISOString(),
-              },
-              description: "Client onboarding setup phases and task checklist catalog",
-              updated_by: "System (Catalog Sync)",
-            });
-            if (catSyncErr) {
-              console.warn("Supabase setup_process_template catalog sync warning:", catSyncErr.message);
-            }
+              }),
+              {
+                description: "Client onboarding setup phases and task checklist catalog",
+                updatedBy: "System (Catalog Sync)",
+              }
+            );
           } catch (catErr) {
             console.warn("Supabase setup_process_template catalog sync warning:", catErr?.message || catErr);
           }

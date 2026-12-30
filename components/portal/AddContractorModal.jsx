@@ -35,6 +35,21 @@ export default function AddContractorModal({
   const mobileViewport = useMobileVisualViewport(true);
   const bodyRef = useRef(null);
 
+  React.useEffect(() => {
+    const nextVat = initialVat
+      ? (String(initialVat).trim().toLowerCase().startsWith("n") ? "No" : "Yes")
+      : "Yes";
+    setName(String(initialName || ""));
+    setCategoryName(defaultCategoryName || "");
+    setVat(nextVat);
+    setInvoiceTiming("Curr");
+    setPaymentTiming("Next");
+    setWorkType("delivery");
+    setCustomDeliveryPct("50");
+    setError(null);
+    setIsSubmitting(false);
+  }, [clientId, initialName, initialVat, defaultCategoryName]);
+
   const hasUnsavedChanges =
     name !== String(initialName || "") ||
     categoryName !== (defaultCategoryName || "") ||
@@ -321,7 +336,7 @@ export default function AddContractorModal({
             )}
 
             {/* VAT Status & Work Type */}
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "12px" }}>
+            <div style={{ display: "grid", gridTemplateColumns: mobileViewport ? "1fr" : "1fr 1fr", gap: "12px" }}>
               <div>
                 <label style={labelStyle}>VAT status</label>
                 <select value={vat} onChange={(e) => setVat(e.target.value)} style={selectStyle}>
@@ -372,7 +387,7 @@ export default function AddContractorModal({
             </div>
 
             {/* Invoicing Timing & Payment Timing */}
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "12px" }}>
+            <div style={{ display: "grid", gridTemplateColumns: mobileViewport ? "1fr" : "1fr 1fr", gap: "12px" }}>
               <div>
                 <label style={labelStyle}>Expected invoice timing</label>
                 <select

@@ -1,7 +1,7 @@
 import { installSheetIdBoundary } from "../../../services/sheetTokenService.js";
 import { resolveLiveSessionUser, checkRateLimit, getTrustedClientIp } from "../../../services/authService.js";
 import { getSheetsClient } from "../../../services/sheetsClient.js";
-import { resolveAuthorizedApiTenant } from "../../../services/userPermissions.js";
+import { resolveAuthorizedApiTenant, canViewSalariesAndDividends } from "../../../services/userPermissions.js";
 import { assertClientPortalLive } from "../../../services/setupService.js";
 import { fetchExpenseDetailsForClient } from "../../../services/workspaces.js";
 import {
@@ -100,6 +100,7 @@ export default async function handler(req, res) {
       description: String(description || "").trim(),
       bypassCache: Boolean(bypassCache),
       isAdmin: isSysAdmin,
+      canViewSalaries: canViewSalariesAndDividends(sessionUser),
     });
     if (!payload.success) {
       return res.status(payload.status || 400).json({

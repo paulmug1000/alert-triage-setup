@@ -726,10 +726,10 @@ function buildSubjectKey_(src, alertType, category, fks, effectiveClientName, en
     }
 
     case "part_paid": {
-      const kind = normStr_(meta.kind || src.kind || (String(src.alertKey || "").includes("|expense|") ? "expense" : "invoice"));
+      const kind = normStr_(meta.kind || meta.itemType || src.kind || src.itemType || (String(src.alertKey || "").includes("|expense|") ? "expense" : "invoice"));
       const entityId = fks.job_invoice_id || fks.job_expense_id || fks.contractor_entry_id || fks.accounting_invoice_id || fks.accounting_direct_cost_id;
       if (entityId) return `part_paid:${kind}:${entityId}`;
-      const ref = normRef_(meta.invoiceNo || src.invoiceNo || meta.invoiceRef || src.invoiceRef || meta.appId || src.appId || "");
+      const ref = normRef_(meta.invoiceNo || src.invoiceNo || meta.invoiceRef || src.invoiceRef || meta.rawRef || src.rawRef || meta.appId || src.appId || "");
       if (ref) return `part_paid:${kind}:${ref}`;
       return `part_paid_key:${sha16_(stripClientNameSegment_(src.legacyAlertKey || src.alertKey || summaryText, effectiveClientName))}`;
     }

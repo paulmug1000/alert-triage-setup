@@ -532,6 +532,8 @@ async function resolveAndValidateAccountingFks_(
   const invIdByRef = new Map();
   const liveCostIds = new Set();
   const costIdByExt = new Map();
+  let invLookupOk = needInvLookup;
+  let expLookupOk = needExpLookup;
 
   await Promise.all([
     needInvLookup
@@ -544,7 +546,11 @@ async function resolveAndValidateAccountingFks_(
               .eq("record_kind", "invoice")
               .order("id", { ascending: true })
               .range(from, from + 999);
-            if (error || !Array.isArray(data) || data.length === 0) break;
+            if (error) {
+              invLookupOk = false;
+              break;
+            }
+            if (!Array.isArray(data) || data.length === 0) break;
             for (const r of data) {
               if (!r?.id) continue;
               liveInvIds.add(r.id);
@@ -559,7 +565,7 @@ async function resolveAndValidateAccountingFks_(
             }
             if (data.length < 1000) break;
           }
-        })().catch(() => {})
+        })().catch(() => { invLookupOk = false; })
       : Promise.resolve(),
     needExpLookup
       ? (async () => {
@@ -570,7 +576,11 @@ async function resolveAndValidateAccountingFks_(
               .eq("client_id", clientId)
               .order("id", { ascending: true })
               .range(from, from + 999);
-            if (error || !Array.isArray(data) || data.length === 0) break;
+            if (error) {
+              expLookupOk = false;
+              break;
+            }
+            if (!Array.isArray(data) || data.length === 0) break;
             for (const r of data) {
               if (!r?.id) continue;
               liveCostIds.add(r.id);
@@ -579,51 +589,55 @@ async function resolveAndValidateAccountingFks_(
             }
             if (data.length < 1000) break;
           }
-        })().catch(() => {})
+        })().catch(() => { expLookupOk = false; })
       : Promise.resolve(),
   ]);
 
-  for (const inv of invoicesToSave) {
-    const ref = String(inv?.invoice_ref ?? "").trim();
-    if (!ref || isAutoInvoicePlaceholderRef(ref)) {
-      inv.accounting_invoice_id = null;
-      continue;
-    }
-    const existingValid = inv.accounting_invoice_id && liveInvIds.has(inv.accounting_invoice_id);
-    if (!existingValid) {
-      const key = normalizeInvRefKey_(ref, invFormatRule);
-      const rawLower = ref.toLowerCase();
-      const rawNoZero = rawLower.replace(/^0+(?=\d)/, "");
-      inv.accounting_invoice_id =
-        invIdByRef.get(rawLower) ||
-        invIdByRef.get(rawNoZero) ||
-        invIdByRef.get(key) ||
-        invIdByRef.get(key.replace(/^0+(?=\d)/, "")) ||
-        null;
-    }
-  }
-
-  for (const exp of expensesToSave) {
-    const appId = String(exp?.external_app_id ?? "").trim();
-    if (!appId || isAutoExpensePlaceholderId(appId)) {
-      exp.accounting_direct_cost_id = null;
-      continue;
-    }
-    const existingValid = exp.accounting_direct_cost_id && liveCostIds.has(exp.accounting_direct_cost_id);
-    if (!existingValid) {
-      exp.accounting_direct_cost_id = costIdByExt.get(appId.toLowerCase()) || null;
+  if (invLookupOk) {
+    for (const inv of invoicesToSave) {
+      const ref = String(inv?.invoice_ref ?? "").trim();
+      if (!ref || isAutoInvoicePlaceholderRef(ref)) {
+        inv.accounting_invoice_id = null;
+        continue;
+      }
+      const existingValid = inv.accounting_invoice_id && liveInvIds.has(inv.accounting_invoice_id);
+      if (!existingValid) {
+        const key = normalizeInvRefKey_(ref, invFormatRule);
+        const rawLower = ref.toLowerCase();
+        const rawNoZero = rawLower.replace(/^0+(?=\d)/, "");
+        inv.accounting_invoice_id =
+          invIdByRef.get(rawLower) ||
+          invIdByRef.get(rawNoZero) ||
+          invIdByRef.get(key) ||
+          invIdByRef.get(key.replace(/^0+(?=\d)/, "")) ||
+          null;
+      }
     }
   }
 
-  for (const ce of contractorEntriesToSave) {
-    const appId = String(ce?.external_app_id ?? "").trim();
-    if (!appId || isAutoExpensePlaceholderId(appId)) {
-      ce.accounting_direct_cost_id = null;
-      continue;
+  if (expLookupOk) {
+    for (const exp of expensesToSave) {
+      const appId = String(exp?.external_app_id ?? "").trim();
+      if (!appId || isAutoExpensePlaceholderId(appId)) {
+        exp.accounting_direct_cost_id = null;
+        continue;
+      }
+      const existingValid = exp.accounting_direct_cost_id && liveCostIds.has(exp.accounting_direct_cost_id);
+      if (!existingValid) {
+        exp.accounting_direct_cost_id = costIdByExt.get(appId.toLowerCase()) || null;
+      }
     }
-    const existingValid = ce.accounting_direct_cost_id && liveCostIds.has(ce.accounting_direct_cost_id);
-    if (!existingValid) {
-      ce.accounting_direct_cost_id = costIdByExt.get(appId.toLowerCase()) || null;
+
+    for (const ce of contractorEntriesToSave) {
+      const appId = String(ce?.external_app_id ?? "").trim();
+      if (!appId || isAutoExpensePlaceholderId(appId)) {
+        ce.accounting_direct_cost_id = null;
+        continue;
+      }
+      const existingValid = ce.accounting_direct_cost_id && liveCostIds.has(ce.accounting_direct_cost_id);
+      if (!existingValid) {
+        ce.accounting_direct_cost_id = costIdByExt.get(appId.toLowerCase()) || null;
+      }
     }
   }
 }

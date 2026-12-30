@@ -558,13 +558,55 @@ async function materializeCompiledSchedule_(supabase, sbCtx, state, nextRawTiers
     };
   });
 
-  // Replace/upsert periods cleanly for this job
+  // Replace/upsert periods safely for this job (avoiding (job_id, period_index) vs (job_id, period_ym) 23505 collisions on start-month shifts)
+  const keptYms = new Set(periodPayloads.map((p) => String(p.period_ym || "").trim()).filter(Boolean));
+  const existingPeriodRows = Array.isArray(state.periods) ? state.periods : [];
+  const obsoletePeriods = existingPeriodRows.filter((p) => p?.id && !keptYms.has(String(p.period_ym || "").trim()));
+  if (obsoletePeriods.length > 0) {
+    const obsIds = obsoletePeriods.map((p) => p.id);
+    const { error: obsInvErr } = await supabase
+      .from("pulse_job_invoices")
+      .delete()
+      .eq("client_id", sbCtx.clientId)
+      .eq("job_id", jobRow.id)
+      .eq("is_placeholder", true)
+      .in("retainer_period_id", obsIds);
+    if (obsInvErr) throw new Error(`Failed clearing obsolete period placeholder invoices: ${obsInvErr.message}`);
+    const { error: obsExpErr } = await supabase
+      .from("pulse_job_expenses")
+      .delete()
+      .eq("client_id", sbCtx.clientId)
+      .eq("job_id", jobRow.id)
+      .eq("is_placeholder", true)
+      .in("retainer_period_id", obsIds);
+    if (obsExpErr) throw new Error(`Failed clearing obsolete period placeholder expenses: ${obsExpErr.message}`);
+    const { error: obsPerErr } = await supabase
+      .from("pulse_retainer_periods")
+      .delete()
+      .eq("client_id", sbCtx.clientId)
+      .eq("job_id", jobRow.id)
+      .in("id", obsIds);
+    if (obsPerErr) throw new Error(`Failed clearing obsolete retainer periods: ${obsPerErr.message}`);
+  }
+  const survivingIds = existingPeriodRows
+    .filter((p) => p?.id && keptYms.has(String(p.period_ym || "").trim()))
+    .map((p) => p.id);
+  if (survivingIds.length > 0) {
+    for (const ep of existingPeriodRows.filter((p) => survivingIds.includes(p?.id))) {
+      const { error: shiftErr } = await supabase
+        .from("pulse_retainer_periods")
+        .update({ period_index: Number(ep.period_index || 0) + 10000 })
+        .eq("client_id", sbCtx.clientId)
+        .eq("id", ep.id);
+      if (shiftErr) throw new Error(`Failed preparing retainer period reindex: ${shiftErr.message}`);
+    }
+  }
   const upsertedPeriods = [];
   for (let i = 0; i < periodPayloads.length; i += 200) {
     const chunk = periodPayloads.slice(i, i + 200);
     const { data: upData, error: upErr } = await supabase
       .from("pulse_retainer_periods")
-      .upsert(chunk, { onConflict: "job_id,period_index" })
+      .upsert(chunk, { onConflict: "job_id,period_ym" })
       .select("*");
     if (upErr) throw new Error(`Failed saving retainer periods: ${upErr.message}`);
     if (Array.isArray(upData)) upsertedPeriods.push(...upData);
@@ -1309,7 +1351,53 @@ export async function consolidateLegacyVariableRetainerInPlace({
   const combinedBookedInc = ROUND2(sortedSibs.reduce((s, r) => s + ((Number(r?.revenue) || 0) - (Number(r?.direct_costs) || 0)), 0));
   const combinedBookedMonths = sortedSibs.length;
 
+  const sibYmById = new Map();
+  for (const sib of sortedSibs) {
+    if (sib?.id) {
+      const ym = parseJobDateToYmdParts(sib.start_date)?.ym || String(sib.retainer_period_ym || "").trim();
+      if (/^\d{4}-\d{2}$/.test(ym)) sibYmById.set(sib.id, ym);
+    }
+  }
+  const preMigInvYmById = new Map();
+  const preMigExpYmById = new Map();
   if (redundantIds.length > 0) {
+    const allSibIds = sortedSibs.map((s) => s.id).filter(Boolean);
+    const loadPagedChildren_ = async (tableName, selectCols) => {
+      const rows = [];
+      const PAGE = 1000;
+      for (let from = 0; ; from += PAGE) {
+        const { data, error } = await supabase
+          .from(tableName)
+          .select(selectCols)
+          .eq("client_id", sbCtx.clientId)
+          .in("job_id", allSibIds)
+          .order("id", { ascending: true })
+          .range(from, from + PAGE - 1);
+        if (error) throw new Error(`Failed loading ${tableName}: ${error.message}`);
+        if (Array.isArray(data) && data.length > 0) rows.push(...data);
+        if (!Array.isArray(data) || data.length < PAGE) break;
+      }
+      return rows;
+    };
+    const [preInvs, preExps] = await Promise.all([
+      loadPagedChildren_("pulse_job_invoices", "id, job_id, is_placeholder, send_date"),
+      loadPagedChildren_("pulse_job_expenses", "id, job_id, is_placeholder, received_date"),
+    ]);
+    for (const r of preInvs || []) {
+      const ym = sibYmById.get(r.job_id) || parseJobDateToYmdParts(r.send_date)?.ym || "";
+      if (r?.id && ym) preMigInvYmById.set(r.id, ym);
+    }
+    for (const r of preExps || []) {
+      const ym = sibYmById.get(r.job_id) || parseJobDateToYmdParts(r.received_date)?.ym || "";
+      if (r?.id && ym) preMigExpYmById.set(r.id, ym);
+    }
+    // Remove legacy unlinked placeholders before migrating real children onto anchorJob
+    const [{ error: delPreInvErr }, { error: delPreExpErr }] = await Promise.all([
+      supabase.from("pulse_job_invoices").delete().eq("client_id", sbCtx.clientId).eq("is_placeholder", true).in("job_id", allSibIds),
+      supabase.from("pulse_job_expenses").delete().eq("client_id", sbCtx.clientId).eq("is_placeholder", true).in("job_id", allSibIds),
+    ]);
+    if (delPreInvErr) throw new Error(`Failed removing placeholder invoices: ${delPreInvErr.message}`);
+    if (delPreExpErr) throw new Error(`Failed removing placeholder expenses: ${delPreExpErr.message}`);
     for (const [tableName, fkCol] of [
       ["pulse_job_invoices", "job_id"],
       ["pulse_job_expenses", "job_id"],
@@ -1367,6 +1455,48 @@ export async function consolidateLegacyVariableRetainerInPlace({
   const compiled = await materializeCompiledSchedule_(supabase, sbCtx, freshState, freshState.rawTiers, {
     forceUnifiedAnchor: true,
   });
+  // Bind migrated real invoices/expenses to their matching compiled period_id & row_offset, then re-reconcile placeholders
+  const { data: postPeriods } = await supabase
+    .from("pulse_retainer_periods")
+    .select("id, period_ym, period_index")
+    .eq("client_id", sbCtx.clientId)
+    .eq("job_id", anchorJob.id);
+  const pByYm = new Map((postPeriods || []).map((p) => [String(p.period_ym || "").trim(), p]));
+  let reboundAny = false;
+  const invSlotCounts = new Map();
+  for (const [invId, ym] of preMigInvYmById.entries()) {
+    const p = pByYm.get(ym);
+    if (!p) continue;
+    const slotIdx = invSlotCounts.get(ym) || 0;
+    invSlotCounts.set(ym, slotIdx + 1);
+    const { error: bindErr } = await supabase
+      .from("pulse_job_invoices")
+      .update({ retainer_period_id: p.id, row_offset: Number(p.period_index) + 1, slot_index: slotIdx, slot_order: slotIdx })
+      .eq("client_id", sbCtx.clientId)
+      .eq("job_id", anchorJob.id)
+      .eq("id", invId);
+    if (!bindErr) reboundAny = true;
+  }
+  const expSlotCounts = new Map();
+  for (const [expId, ym] of preMigExpYmById.entries()) {
+    const p = pByYm.get(ym);
+    if (!p) continue;
+    const slotIdx = expSlotCounts.get(ym) || 0;
+    expSlotCounts.set(ym, slotIdx + 1);
+    const { error: bindErr } = await supabase
+      .from("pulse_job_expenses")
+      .update({ retainer_period_id: p.id, row_offset: Number(p.period_index) + 1, slot_index: slotIdx, slot_order: slotIdx })
+      .eq("client_id", sbCtx.clientId)
+      .eq("job_id", anchorJob.id)
+      .eq("id", expId);
+    if (!bindErr) reboundAny = true;
+  }
+  if (reboundAny) {
+    const reboundState = await loadRetainerState_(supabase, sbCtx, { jobId: anchorJob.id, retainerSeriesId: seriesRow.id });
+    await materializeCompiledSchedule_(supabase, sbCtx, reboundState, reboundState.rawTiers, {
+      forceUnifiedAnchor: true,
+    });
+  }
 
   if (String(anchorJob.tab_type || "").toLowerCase() === "confirmed" && combinedBookedMonths > 0) {
     await initializeConfirmedJobBookingsBaseline({

@@ -1,6 +1,7 @@
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect, useCallback, useRef } from "react";
 import Spinner from "../Spinner";
 import { toast, dismissToast } from "../../utils/toastManager";
+import { sanitizeSpreadsheetTerms } from "../../utils/helpers";
 
 function ProgressiveCategoryDropdowns({
   items,
@@ -101,7 +102,10 @@ export default function ManualCategoryTrackingPanel({
     toast[t](next.message, { id: "setup-manual-category" });
   }, []);
 
+  const reqSeqRef = useRef(0);
+
   const loadSettings = useCallback(async () => {
+    const reqSeq = ++reqSeqRef.current;
     if (!clientName && !clientId) {
       setLoading(false);
       return;
@@ -112,6 +116,7 @@ export default function ManualCategoryTrackingPanel({
         `/api/client-settings?clientName=${encodeURIComponent(clientName)}${clientId ? `&clientId=${encodeURIComponent(clientId)}` : ""}`
       );
       const data = await res.json();
+      if (reqSeqRef.current !== reqSeq) return;
       if (!res.ok || !data.success) {
         throw new Error(data.error || "Failed to load Chart of Accounts settings.");
       }
@@ -125,11 +130,12 @@ export default function ManualCategoryTrackingPanel({
         (cust.revenueFocus || "Revenue") === "Income" || cust.directCostsMode === "Pass-through"
       );
     } catch (err) {
-      setFeedback({ type: "error", message: err.message });
+      if (reqSeqRef.current !== reqSeq) return;
+      setFeedback({ type: "error", message: isAdmin ? err.message : sanitizeSpreadsheetTerms(err.message || "Failed to load Chart of Accounts settings.") });
     } finally {
-      setLoading(false);
+      if (reqSeqRef.current === reqSeq) setLoading(false);
     }
-  }, [clientId, clientName, setFeedback]);
+  }, [clientId, clientName, isAdmin, setFeedback]);
 
   useEffect(() => {
     loadSettings();
@@ -169,7 +175,7 @@ export default function ManualCategoryTrackingPanel({
         });
       }
     } catch (err) {
-      setFeedback({ type: "error", message: err.message });
+      setFeedback({ type: "error", message: isAdmin ? err.message : sanitizeSpreadsheetTerms(err.message || "Failed to pull chart of accounts.") });
     } finally {
       setPulling(false);
     }
@@ -212,7 +218,7 @@ export default function ManualCategoryTrackingPanel({
       });
       if (onSaved) onSaved();
     } catch (err) {
-      setFeedback({ type: "error", message: err.message });
+      setFeedback({ type: "error", message: isAdmin ? err.message : sanitizeSpreadsheetTerms(err.message || "Failed to save manual categories.") });
     } finally {
       setSaving(false);
     }

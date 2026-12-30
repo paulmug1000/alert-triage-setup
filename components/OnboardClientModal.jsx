@@ -2,11 +2,11 @@ import { useMobileVisualViewport, scrollFieldIntoViewOnMobile, getSafeAreaOverla
 import React, { useState, useEffect, useCallback, useRef } from "react";
 import Spinner from "./Spinner";
 import DeferredSearchInput from "./DeferredSearchInput";
-import { toSafeExternalHref, buildConnectionEmailContent } from "../utils/helpers";
+import { toSafeExternalHref, buildConnectionEmailContent, sanitizeSpreadsheetTerms } from "../utils/helpers";
 import { useModalEscape } from "../hooks/useModalEscape";
 
-export default function OnboardClientModal({ isOpen, onClose, onClientCreated, onGoToChecklist }) {
-  const mobileViewport = useMobileVisualViewport(true);
+export default function OnboardClientModal({ isOpen, onClose, onClientCreated, onGoToChecklist, isAdmin = true }) {
+  const mobileViewport = useMobileVisualViewport(Boolean(isOpen));
   const [clientName, setClientName] = useState("");
   const [createClientGoogleSheet, setCreateClientGoogleSheet] = useState(true);
   const [accountingTool, setAccountingTool] = useState("None");
@@ -210,7 +210,7 @@ export default function OnboardClientModal({ isOpen, onClose, onClientCreated, o
       }
     } catch (err) {
       console.error("Provisioning error:", err);
-      setError(err.message);
+      setError(isAdmin ? err.message : sanitizeSpreadsheetTerms(err.message || "Provisioning failed."));
     } finally {
       setLoading(false);
     }
@@ -264,7 +264,7 @@ export default function OnboardClientModal({ isOpen, onClose, onClientCreated, o
         finishOnboardingToChecklist(createdData);
       }
     } catch (err) {
-      setError(err.message);
+      setError(isAdmin ? err.message : sanitizeSpreadsheetTerms(err.message || "Failed to add client user."));
     } finally {
       setSavingClientUser(false);
     }
@@ -301,7 +301,7 @@ export default function OnboardClientModal({ isOpen, onClose, onClientCreated, o
       }
       finishOnboardingToChecklist(createdData);
     } catch (err) {
-      setError(err.message);
+      setError(isAdmin ? err.message : sanitizeSpreadsheetTerms(err.message || "Failed to send email."));
     } finally {
       setSendingEmail(false);
     }

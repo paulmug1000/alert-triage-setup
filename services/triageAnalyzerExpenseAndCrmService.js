@@ -748,7 +748,7 @@ export async function analyzeExpenseDiscrepancyBranch({
             contractorsList = (cfgRanges[2]?.values || []).map(r => String(r?.[0] || "").trim()).filter(Boolean);
             passThroughList = (cfgRanges[3]?.values || []).map(r => String(r?.[0] || "").trim()).filter(Boolean);
           }
-          expDirectCostsMode = revFocus.toLowerCase() === "income" ? "Contractors" : (rawDcMode === "Pass-through" ? "Pass-through" : "Contractors");
+          expDirectCostsMode = revFocus.toLowerCase() === "income" ? "Pass-through" : (rawDcMode === "Pass-through" ? "Pass-through" : "Contractors");
           const classified = classifyExpenseCategory(alert.data?.accounting?.[4] || alert.summary?.accountName || "", contractorsList, passThroughList, expDirectCostsMode);
           expCategoryType = classified.expenseCategoryType;
           if (!alert.flagType || alert.flagType === "expenseDashboardDiscr" || alert.flagType === "expense") {

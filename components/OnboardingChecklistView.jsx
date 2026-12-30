@@ -74,8 +74,9 @@ export default function OnboardingChecklistView({
   onSetupModeToggled,
   onClientsChanged
 }) {
+  const isReadOnly = Boolean(user?.isReadOnly);
   const isUserAdmin = Boolean(
-    !user?.isReadOnly && (user?.isAdmin || user?.role === "Admin") && user?.role !== "ClientManager"
+    !isReadOnly && (user?.isAdmin || user?.role === "Admin") && user?.role !== "ClientManager"
   );
 
   const [loading, setLoading] = useState(true);
@@ -656,7 +657,7 @@ export default function OnboardingChecklistView({
       }
       if (onClientsChanged) onClientsChanged();
     } catch (err) {
-      setFeedback({ type: "error", message: err.message });
+      setFeedback({ type: "error", message: isUserAdmin ? err.message : sanitizeSpreadsheetTerms(err.message || "Failed to confirm tools.") });
     } finally {
       setConfirmingTools(false);
     }
@@ -700,7 +701,7 @@ export default function OnboardingChecklistView({
         onSetupModeToggled({ setupMode: checklist?.setupMode ?? true, pulseLive: checklist?.pulseLive ?? false });
       }
     } catch (err) {
-      setFeedback({ type: "error", message: err.message });
+      setFeedback({ type: "error", message: isUserAdmin ? err.message : sanitizeSpreadsheetTerms(err.message || "Failed to send connection request email.") });
     } finally {
       setSendingInviteEmail(false);
     }
@@ -738,7 +739,7 @@ export default function OnboardingChecklistView({
         throw new Error(data.error || "Failed to end setup mode.");
       }
     } catch (err) {
-      setFeedback({ type: "error", message: err.message });
+      setFeedback({ type: "error", message: isUserAdmin ? err.message : sanitizeSpreadsheetTerms(err.message || "Failed to end setup mode.") });
     } finally {
       setCompletingSetup(false);
     }
@@ -814,7 +815,7 @@ export default function OnboardingChecklistView({
                 <select
                   value={toolAcc}
                   onChange={(e) => setToolAcc(e.target.value)}
-                  disabled={confirmingTools}
+                  disabled={confirmingTools || isReadOnly}
                   style={{ width: "100%", padding: "8px 10px", borderRadius: "6px", border: "1px solid #CBD5E1", fontSize: "13px", background: "#FFFFFF", color: "#1E293B", boxSizing: "border-box" }}
                 >
                   <option value="None">None</option>
@@ -836,7 +837,7 @@ export default function OnboardingChecklistView({
                     setToolCrm(next);
                     if (next === "None") setToolCrmDrives("NA");
                   }}
-                  disabled={confirmingTools}
+                  disabled={confirmingTools || isReadOnly}
                   style={{ width: "100%", padding: "8px 10px", borderRadius: "6px", border: "1px solid #CBD5E1", fontSize: "13px", background: "#FFFFFF", color: "#1E293B", boxSizing: "border-box" }}
                 >
                   <option value="None">None</option>
@@ -864,7 +865,7 @@ export default function OnboardingChecklistView({
                   <select
                     value={toolCrmDrives}
                     onChange={(e) => setToolCrmDrives(e.target.value)}
-                    disabled={confirmingTools}
+                    disabled={confirmingTools || isReadOnly}
                     style={{ width: "100%", padding: "8px 10px", borderRadius: "6px", border: "1px solid #CBD5E1", fontSize: "13px", background: "#FFFFFF", color: "#1E293B", boxSizing: "border-box" }}
                   >
                     <option value="NA">NA</option>
@@ -878,7 +879,7 @@ export default function OnboardingChecklistView({
             <div style={{ display: "flex", justifyContent: "flex-end" }}>
               <button
                 type="submit"
-                disabled={confirmingTools}
+                disabled={confirmingTools || isReadOnly}
                 style={{
                   padding: "8px 18px",
                   borderRadius: "6px",
@@ -887,7 +888,7 @@ export default function OnboardingChecklistView({
                   color: "#FFFFFF",
                   fontSize: "12.5px",
                   fontWeight: "700",
-                  cursor: confirmingTools ? "wait" : "pointer",
+                  cursor: (confirmingTools || isReadOnly) ? "not-allowed" : "pointer",
                   display: "inline-flex",
                   alignItems: "center",
                   gap: "6px",
@@ -919,7 +920,7 @@ export default function OnboardingChecklistView({
                     setInviteContactName(chosen?.name || "");
                     setInviteBodyDirty(false);
                   }}
-                  style={{ width: "100%", padding: "7px 10px", borderRadius: "6px", border: "1px solid #CBD5E1", fontSize: "12.5px", background: "#FFFFFF", boxSizing: "border-box" }}
+                  style={{ width: "100%", padding: "7px 10px", borderRadius: "6px", border: "1px solid #CBD5E1", fontSize: "13px", background: "#FFFFFF", boxSizing: "border-box" }}
                 >
                   {inviteContacts.map((c) => (
                     <option key={c.email} value={c.email}>
@@ -1045,6 +1046,7 @@ export default function OnboardingChecklistView({
                 {isUserAdmin ? "Master sheet KeyInfo settings form" : "Core financial settings"}
               </span>
               <KeyInfoSettingsForm
+                key={effectiveClientId || clientName}
                 clientId={effectiveClientId}
                 clientName={clientName}
                 isAdmin={isUserAdmin}

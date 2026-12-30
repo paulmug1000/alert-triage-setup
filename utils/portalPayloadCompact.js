@@ -12,6 +12,8 @@
  * ============================================================================
  */
 
+import { getExpenseSourceTypeInfo } from "./helpers.js";
+
 const INVOICE_STATIC_ATTACHED_JOB_KEYS = [
   "statsKey",
   "seriesKey",
@@ -199,8 +201,9 @@ function buildInvoiceSearchText_(inv, attachedJobs) {
 
 function buildDirectCostSearchText_(it, attachedJobs) {
   const jobNamesJoined = attachedJobs.map((aj) => aj?.displayJobName || aj?.jobName).filter(Boolean).join(", ");
-  const isNonBill = Boolean(it?.sourceTypeInfo?.isNonBill || it?.isNonBill);
-  const srcLabel = it?.sourceTypeInfo?.label || "";
+  const derivedSrcInfo = it?.sourceTypeInfo || (it?.sourceType ? getExpenseSourceTypeInfo(it.sourceType) : null);
+  const isNonBill = Boolean(derivedSrcInfo?.isNonBill || it?.isNonBill);
+  const srcLabel = derivedSrcInfo?.label || "";
   return [
     it?.isPlaceholder ? (it?.isAutoPlaceholder ? "placeholder - auto" : "placeholder - manual") : "",
     it?.supplier || "",

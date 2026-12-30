@@ -236,7 +236,9 @@ export default function ReportingTab({
   }, [clients, showConfiguredOnly]);
 
   // Load reporting data
+  const loadReqSeqRef = useRef(0);
   const loadReportingData = useCallback(async (preserveSelection = false) => {
+    const reqSeq = ++loadReqSeqRef.current;
     setLoading(true);
     setError("");
     try {
@@ -250,6 +252,7 @@ export default function ReportingTab({
         })
       });
       const data = await resp.json();
+      if (loadReqSeqRef.current !== reqSeq) return;
       if (!data.success) {
         throw new Error(data.error || "Failed to load reporting data");
       }
@@ -262,10 +265,11 @@ export default function ReportingTab({
         setSelectedClients(new Set());
       }
     } catch (err) {
+      if (loadReqSeqRef.current !== reqSeq) return;
       console.error("Error loading reporting data:", err);
       setError(err.message);
     } finally {
-      setLoading(false);
+      if (loadReqSeqRef.current === reqSeq) setLoading(false);
     }
   }, [eomMonthKey, selectedReportMonthKey]);
 

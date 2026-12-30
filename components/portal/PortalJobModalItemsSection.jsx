@@ -347,13 +347,14 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                 {editingJob.isVariableRetainerSeries && Array.isArray(editingJob.varMonthForecasts) && editingJob.varMonthForecasts.length > 0 && (() => {
                                   const curYm = String(todayYmd || "").slice(0, 7);
                                   const curMonthEntry = editingJob.varMonthForecasts.find((mf) => mf.monthKey === curYm) || null;
-                                  const isCurActive = Boolean(curMonthEntry && String(varItemMonthFilter) === String(curMonthEntry.rowNumber));
+                                  const curMonthId = curMonthEntry ? String(curMonthEntry.jobUuid || curMonthEntry.monthKey || curMonthEntry.rowNumber || "") : "";
+                                  const isCurActive = Boolean(curMonthId && String(varItemMonthFilter) === curMonthId);
                                   return (
                                     <>
                                       {curMonthEntry && (
                                         <button
                                           type="button"
-                                          onClick={() => setVarItemMonthFilter(isCurActive ? "all" : String(curMonthEntry.rowNumber))}
+                                          onClick={() => setVarItemMonthFilter(isCurActive ? "all" : curMonthId)}
                                           style={{
                                             padding: "3px 8px",
                                             borderRadius: "5px",
@@ -383,11 +384,14 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                         }}
                                       >
                                         <option value="all">All months</option>
-                                        {editingJob.varMonthForecasts.map((mf) => (
-                                          <option key={mf.rowNumber} value={String(mf.rowNumber)}>
-                                            {mf.monthLabel}
-                                          </option>
-                                        ))}
+                                        {editingJob.varMonthForecasts.map((mf) => {
+                                          const mfId = String(mf.jobUuid || mf.monthKey || mf.rowNumber || "");
+                                          return (
+                                            <option key={mfId} value={mfId}>
+                                              {mf.monthLabel}
+                                            </option>
+                                          );
+                                        })}
                                       </select>
                                     </>
                                   );
@@ -709,10 +713,11 @@ export default function PortalJobModalItemsSection({ ctx }) {
                       {groupInvoicesForDisplay(editingJob.invoices || [])
                         .filter((inv) => {
                           if (!editingJob.isVariableRetainerSeries || !varItemMonthFilter || varItemMonthFilter === "all") return true;
-                          const itemRow = inv.isComposite
-                            ? (inv.receivedTranches?.[0]?.monthRowNumber ?? inv.balanceTranche?.monthRowNumber)
-                            : inv.monthRowNumber;
-                          return String(itemRow || "") === String(varItemMonthFilter);
+                          const src = inv.isComposite
+                            ? (inv.receivedTranches?.[0] ?? inv.balanceTranche)
+                            : inv;
+                          const itemKey = String(src?.monthJobUuid || src?.monthKey || src?.monthRowNumber || "");
+                          return itemKey === String(varItemMonthFilter);
                         })
                         .map((inv, displayIdx) => {
                         if (inv.isComposite) {
@@ -1257,11 +1262,13 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                 )}
                                 {editingJob.isVariableRetainerSeries && Array.isArray(editingJob.varMonthForecasts) && editingJob.varMonthForecasts.length > 0 && (
                                   <select
-                                    value={String(inv.monthRowNumber || "")}
+                                    value={String(inv.monthJobUuid || inv.monthKey || inv.monthRowNumber || "")}
                                     disabled={isReadOnly || isLocked}
                                     title={isLocked ? "Synced from accounting software" : "Month for this invoice"}
                                     onChange={(e) => {
-                                      const picked = editingJob.varMonthForecasts.find((m) => String(m.rowNumber) === e.target.value);
+                                      const picked = editingJob.varMonthForecasts.find(
+                                        (m) => String(m.jobUuid || m.monthKey || m.rowNumber || "") === e.target.value
+                                      );
                                       if (!picked) return;
                                       setEditingJob((prev) => {
                                         if (!prev) return prev;
@@ -1269,6 +1276,7 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                         nextInvs[idx] = {
                                           ...nextInvs[idx],
                                           monthRowNumber: picked.rowNumber,
+                                          monthJobUuid: picked.jobUuid || null,
                                           monthKey: picked.monthKey,
                                           monthLabel: picked.monthLabel,
                                         };
@@ -1286,11 +1294,14 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                       cursor: (isReadOnly || isLocked) ? "not-allowed" : "pointer",
                                     }}
                                   >
-                                    {editingJob.varMonthForecasts.map((mf) => (
-                                      <option key={mf.rowNumber} value={String(mf.rowNumber)}>
-                                        {mf.monthLabel}
-                                      </option>
-                                    ))}
+                                    {editingJob.varMonthForecasts.map((mf) => {
+                                      const mfId = String(mf.jobUuid || mf.monthKey || mf.rowNumber || "");
+                                      return (
+                                        <option key={mfId} value={mfId}>
+                                          {mf.monthLabel}
+                                        </option>
+                                      );
+                                    })}
                                   </select>
                                 )}
                               </div>
@@ -1920,13 +1931,14 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                   {editingJob.isVariableRetainerSeries && Array.isArray(editingJob.varMonthForecasts) && editingJob.varMonthForecasts.length > 0 && (() => {
                                     const curYm = String(todayYmd || "").slice(0, 7);
                                     const curMonthEntry = editingJob.varMonthForecasts.find((mf) => mf.monthKey === curYm) || null;
-                                    const isCurActive = Boolean(curMonthEntry && String(varItemMonthFilter) === String(curMonthEntry.rowNumber));
+                                    const curMonthId = curMonthEntry ? String(curMonthEntry.jobUuid || curMonthEntry.monthKey || curMonthEntry.rowNumber || "") : "";
+                                    const isCurActive = Boolean(curMonthId && String(varItemMonthFilter) === curMonthId);
                                     return (
                                       <>
                                         {curMonthEntry && (
                                           <button
                                             type="button"
-                                            onClick={() => setVarItemMonthFilter(isCurActive ? "all" : String(curMonthEntry.rowNumber))}
+                                            onClick={() => setVarItemMonthFilter(isCurActive ? "all" : curMonthId)}
                                             style={{
                                               padding: "3px 8px",
                                               borderRadius: "5px",
@@ -1956,11 +1968,14 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                           }}
                                         >
                                           <option value="all">All months</option>
-                                          {editingJob.varMonthForecasts.map((mf) => (
-                                            <option key={mf.rowNumber} value={String(mf.rowNumber)}>
-                                              {mf.monthLabel}
-                                            </option>
-                                          ))}
+                                          {editingJob.varMonthForecasts.map((mf) => {
+                                            const mfId = String(mf.jobUuid || mf.monthKey || mf.rowNumber || "");
+                                            return (
+                                              <option key={mfId} value={mfId}>
+                                                {mf.monthLabel}
+                                              </option>
+                                            );
+                                          })}
                                         </select>
                                       </>
                                     );
@@ -2262,10 +2277,11 @@ export default function PortalJobModalItemsSection({ ctx }) {
                       {groupExpensesForDisplay(editingJob.directExpenses || [])
                         .filter((exp) => {
                           if (!editingJob.isVariableRetainerSeries || !varItemMonthFilter || varItemMonthFilter === "all") return true;
-                          const itemRow = exp.isComposite
-                            ? (exp.paidTranches?.[0]?.monthRowNumber ?? exp.balanceTranche?.monthRowNumber)
-                            : exp.monthRowNumber;
-                          return String(itemRow || "") === String(varItemMonthFilter);
+                          const src = exp.isComposite
+                            ? (exp.paidTranches?.[0] ?? exp.balanceTranche)
+                            : exp;
+                          const itemKey = String(src?.monthJobUuid || src?.monthKey || src?.monthRowNumber || "");
+                          return itemKey === String(varItemMonthFilter);
                         })
                         .map((exp, displayIdx) => {
                         if (exp.isComposite) {
@@ -2830,11 +2846,13 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                 )}
                                 {editingJob.isVariableRetainerSeries && Array.isArray(editingJob.varMonthForecasts) && editingJob.varMonthForecasts.length > 0 && (
                                   <select
-                                    value={String(exp.monthRowNumber || "")}
+                                    value={String(exp.monthJobUuid || exp.monthKey || exp.monthRowNumber || "")}
                                     disabled={isReadOnly || isActual}
                                     title={isActual ? "Synced from accounting software" : "Month for this direct cost"}
                                     onChange={(e) => {
-                                      const picked = editingJob.varMonthForecasts.find((m) => String(m.rowNumber) === e.target.value);
+                                      const picked = editingJob.varMonthForecasts.find(
+                                        (m) => String(m.jobUuid || m.monthKey || m.rowNumber || "") === e.target.value
+                                      );
                                       if (!picked) return;
                                       setEditingJob((prev) => {
                                         if (!prev) return prev;
@@ -2842,6 +2860,7 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                         nextExps[idx] = {
                                           ...nextExps[idx],
                                           monthRowNumber: picked.rowNumber,
+                                          monthJobUuid: picked.jobUuid || null,
                                           monthKey: picked.monthKey,
                                           monthLabel: picked.monthLabel,
                                         };
@@ -2859,11 +2878,14 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                       cursor: (isReadOnly || isActual) ? "not-allowed" : "pointer",
                                     }}
                                   >
-                                    {editingJob.varMonthForecasts.map((mf) => (
-                                      <option key={mf.rowNumber} value={String(mf.rowNumber)}>
-                                        {mf.monthLabel}
-                                      </option>
-                                    ))}
+                                    {editingJob.varMonthForecasts.map((mf) => {
+                                      const mfId = String(mf.jobUuid || mf.monthKey || mf.rowNumber || "");
+                                      return (
+                                        <option key={mfId} value={mfId}>
+                                          {mf.monthLabel}
+                                        </option>
+                                      );
+                                    })}
                                   </select>
                                 )}
                               </div>

@@ -422,13 +422,21 @@ export async function resolveAuthoritativeSlotItemAnchor({
       err.statusCode = 409;
       throw err;
     }
-    const { data: linkedJobs } = await supabase
-      .from("pulse_jobs")
-      .select("id, sheet_row_num, sheet_child_row_count, retainer_period_ym, start_date")
-      .eq("client_id", ctx.clientId)
-      .eq("retainer_series_id", series.id)
-      .order("sheet_row_num", { ascending: true });
-    const firstJob = (linkedJobs || [])[0] || null;
+    const linkedJobs = [];
+    for (let from = 0; ; from += 1000) {
+      const { data: ljPage, error: ljErr } = await supabase
+        .from("pulse_jobs")
+        .select("id, sheet_row_num, sheet_child_row_count, retainer_period_ym, start_date")
+        .eq("client_id", ctx.clientId)
+        .eq("retainer_series_id", series.id)
+        .order("sheet_row_num", { ascending: true })
+        .range(from, from + 999);
+      if (ljErr) throw new Error(`Failed loading linked retainer jobs: ${ljErr.message}`);
+      if (!Array.isArray(ljPage) || ljPage.length === 0) break;
+      linkedJobs.push(...ljPage);
+      if (ljPage.length < 1000) break;
+    }
+    const firstJob = linkedJobs[0] || null;
     const parentRowNum =
       parseValidSheetRow_(firstJob?.sheet_row_num) ??
       parseValidSheetRow_(series.metadata?.sheetRowNum) ??

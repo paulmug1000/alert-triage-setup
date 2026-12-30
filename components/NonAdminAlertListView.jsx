@@ -1944,21 +1944,23 @@ export default function NonAdminAlertListView({
                                     <button
                                       type="button"
                                       className="triage-btn"
-                                      disabled={!!busyMode}
+                                      disabled={Boolean(user?.isReadOnly) || !canUserOverrideCrm(user) || !!busyMode}
                                       onClick={() => handleResolveCrmSyncBlock(alert, "retry")}
-                                      style={{ ...styles.buttonSecondary, fontSize: "var(--pma-text-sm, 12px)", padding: "5px 12px", opacity: busyMode ? 0.65 : 1 }}
+                                      style={{ ...styles.buttonSecondary, fontSize: "var(--pma-text-sm, 12px)", padding: "5px 12px", opacity: (Boolean(user?.isReadOnly) || !canUserOverrideCrm(user) || busyMode) ? 0.65 : 1 }}
                                     >
                                       {busyMode === "retry" ? <><Spinner size={12} /> Retrying...</> : "Retry sync"}
                                     </button>
-                                    <button
-                                      type="button"
-                                      className="triage-btn"
-                                      disabled={!!busyMode}
-                                      onClick={() => setConfirmOverrideCrmKey(blkKey)}
-                                      style={{ padding: "6px 12px", background: "#d97706", color: "#fff", border: "none", borderRadius: "6px", cursor: busyMode ? "default" : "pointer", fontSize: "var(--pma-text-sm, 12px)", fontWeight: "600", opacity: busyMode ? 0.65 : 1 }}
-                                    >
-                                      Override &amp; run sync
-                                    </button>
+                                    {canUserOverrideCrm(user) && !user?.isReadOnly && (
+                                      <button
+                                        type="button"
+                                        className="triage-btn"
+                                        disabled={!!busyMode}
+                                        onClick={() => setConfirmOverrideCrmKey(blkKey)}
+                                        style={{ padding: "6px 12px", background: "#d97706", color: "#fff", border: "none", borderRadius: "6px", cursor: busyMode ? "default" : "pointer", fontSize: "var(--pma-text-sm, 12px)", fontWeight: "600", opacity: busyMode ? 0.65 : 1 }}
+                                      >
+                                        Override &amp; run sync
+                                      </button>
+                                    )}
                                   </>
                                 ) : (
                                   <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap", width: "100%", backgroundColor: "#fffbeb", border: "1px solid #fde68a", borderRadius: "6px", padding: "8px 10px" }}>
@@ -1999,6 +2001,8 @@ export default function NonAdminAlertListView({
                               styles={styles}
                               busyMode={resolvingCrmCorrection[corrKey]}
                               feedback={crmCorrectionFeedback[corrKey]}
+                              canAct={canUserOverrideCrm(user) && !user?.isReadOnly}
+                              isSysAdmin={false}
                               onResolve={handleResolveCrmDataCorrection}
                             />
                           );
@@ -2015,7 +2019,7 @@ export default function NonAdminAlertListView({
                               styles={styles}
                               busyMode={resolvingCrmOverride[ovKey]}
                               feedback={crmOverrideFeedback[ovKey]}
-                              canAct={canUserOverrideCrm(user)}
+                              canAct={canUserOverrideCrm(user) && !user?.isReadOnly}
                               onResolve={handleResolveCrmOverride}
                             />
                           );

@@ -952,8 +952,13 @@ function TriageSystemContent({
     if (typeof window !== "undefined") {
       try {
         const stored = localStorage.getItem("pulse_cached_all_clients");
-        return stored ? JSON.parse(stored) : [];
-      } catch { return []; }
+        if (stored) {
+          const parsed = JSON.parse(stored);
+          if (Array.isArray(parsed)) {
+            return user ? parsed.filter((c) => isUserAuthorizedForClient(user, c?.clientName)) : [];
+          }
+        }
+      } catch { }
     }
     return [];
   });
@@ -1246,6 +1251,8 @@ function TriageSystemContent({
     }
   }, [initialClients, setAllClientsMap]);
 
+  const userRef = useRef(user);
+  userRef.current = user;
   const loadClients = useCallback((force = false) => {
     if (!force && clientsLoadedRef.current) return;
     if (clientsLoadingRef.current) return;
@@ -1283,7 +1290,8 @@ function TriageSystemContent({
           if (stored) {
             const parsed = JSON.parse(stored);
             if (Array.isArray(parsed) && parsed.length > 0) {
-              setAllOutgoingsClients(parsed);
+              const filtered = userRef.current ? parsed.filter((c) => isUserAuthorizedForClient(userRef.current, c?.clientName)) : [];
+              setAllOutgoingsClients(filtered);
               setAllClientsLoaded(true);
             }
           }

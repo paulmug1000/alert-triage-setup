@@ -37,7 +37,7 @@ import {
   VALID_DC_PHASING_MODES,
   VALID_RECOGNITION_MODES,
 } from "../utils/jobRecognitionScheduleEngine.js";
-import { parseVariableRetainerTag, sanitizeSpreadsheetTerms } from "../utils/helpers.js";
+import { escapeIlikeExact, parseVariableRetainerTag, sanitizeSpreadsheetTerms } from "../utils/helpers.js";
 
 if (typeof window !== "undefined") {
   throw new Error(
@@ -455,9 +455,53 @@ export async function saveJobRecognitionSchedule({
     (r) => (r?.revenue_mode ?? r?.revenueMode) === "closed_pin" || (r?.direct_cost_mode ?? r?.directCostMode) === "closed_pin"
   );
 
+  const prevRecMode = String(jobRow.recognition_mode || "straight_line").trim().toLowerCase();
+  const prevDcMode = String(jobRow.direct_cost_phasing_mode || "follow_revenue").trim().toLowerCase();
+  const hasClosedDeliveryMonths = Boolean(
+    reconciledThroughYm && months.some((m) => m?.periodYm && m.periodYm <= reconciledThroughYm)
+  );
+  const priorBaselineCompiled =
+    hasClosedDeliveryMonths && !allowUnlock
+      ? compileJobRecognitionSchedule({
+          months,
+          scheduleRows: existingRows,
+          totalRevenue: Number(jobRow.revenue) || 0,
+          totalDirectCosts: Number(jobRow.direct_costs) || 0,
+          recognitionMode: prevRecMode,
+          directCostPhasingMode: prevDcMode,
+          reconciledThroughYm,
+          spreadMethod,
+        })
+      : null;
+  const priorBaselineByYm = new Map(
+    (priorBaselineCompiled?.months || []).map((m) => [m.periodYm, m])
+  );
+
   let nextRows = [];
   if (isClear) {
-    if (!allowUnlock && hasExistingClosedPins) {
+    if (!allowUnlock && hasClosedDeliveryMonths) {
+      const pinnedClosed = [];
+      for (const m of months) {
+        const ym = m?.periodYm || "";
+        if (!ym || ym > reconciledThroughYm) continue;
+        const prev = existingByYm.get(ym);
+        const base = priorBaselineByYm.get(ym);
+        pinnedClosed.push({
+          periodYm: ym,
+          revenueMode: "closed_pin",
+          revenueAmount: Number(prev?.revenue_amount ?? prev?.revenueAmount ?? base?.revenueAmount ?? 0),
+          milestonePct: 0,
+          milestoneLabel: String(prev?.milestone_label ?? prev?.milestoneLabel ?? ""),
+          directCostMode: "closed_pin",
+          directCostAmount: Number(prev?.direct_cost_amount ?? prev?.directCostAmount ?? base?.directCostAmount ?? 0),
+          lockedAt: prev?.locked_at ?? prev?.lockedAt ?? new Date().toISOString(),
+          lockedBy: String(prev?.locked_by ?? prev?.lockedBy ?? actor),
+          notes: String(prev?.notes ?? ""),
+        });
+      }
+      nextRows = pinnedClosed;
+      nextRecMode = "custom_schedule";
+    } else if (!allowUnlock && hasExistingClosedPins) {
       nextRows = existingRows.filter(
         (r) => (r?.revenue_mode ?? r?.revenueMode) === "closed_pin" || (r?.direct_cost_mode ?? r?.directCostMode) === "closed_pin"
       );
@@ -473,30 +517,37 @@ export async function saveJobRecognitionSchedule({
       if (YM_RE.test(ym)) incomingByYm.set(ym, r);
     }
     const allYms = new Set([...incomingByYm.keys(), ...existingByYm.keys()]);
+    if (hasClosedDeliveryMonths && !allowUnlock) {
+      for (const m of months) {
+        if (m?.periodYm && m.periodYm <= reconciledThroughYm) allYms.add(m.periodYm);
+      }
+    }
+    const scheduleOrModeChanged =
+      nextRecMode !== prevRecMode || nextDcMode !== prevDcMode || incomingByYm.size > 0;
     for (const ym of [...allYms].sort()) {
       const prev = existingByYm.get(ym);
       const inc = incomingByYm.get(ym);
+      const base = priorBaselineByYm.get(ym);
       const isClosed = Boolean(reconciledThroughYm && ym <= reconciledThroughYm);
       const prevPinnedRev = (prev?.revenue_mode ?? prev?.revenueMode) === "closed_pin";
       const prevPinnedDc = (prev?.direct_cost_mode ?? prev?.directCostMode) === "closed_pin";
 
-      if (isClosed && !allowUnlock && (prevPinnedRev || prevPinnedDc || nextRecMode === "custom_schedule")) {
-        // B02a-F6: Prevent switching straight_line -> custom_schedule from silently mutating closed months
-        const defaultSlRev = prevPinnedRev
-          ? Number(prev?.revenue_amount ?? prev?.revenueAmount ?? 0)
-          : (prev ? Number(inc?.revenueAmount ?? inc?.revenue_amount ?? 0) : null);
-        const defaultSlDc = prevPinnedDc
-          ? Number(prev?.direct_cost_amount ?? prev?.directCostAmount ?? 0)
-          : (prev ? Number(inc?.directCostAmount ?? inc?.direct_cost_amount ?? 0) : null);
-        if (prev && (prevPinnedRev || prevPinnedDc)) {
+      if (isClosed && !allowUnlock && (prev || scheduleOrModeChanged)) {
+        if (prev) {
+          const lockedRevAmt = prevPinnedRev
+            ? Number(prev?.revenue_amount ?? prev?.revenueAmount ?? 0)
+            : Number(base?.revenueAmount ?? prev?.revenue_amount ?? prev?.revenueAmount ?? 0);
+          const lockedDcAmt = prevPinnedDc
+            ? Number(prev?.direct_cost_amount ?? prev?.directCostAmount ?? 0)
+            : Number(base?.directCostAmount ?? prev?.direct_cost_amount ?? prev?.directCostAmount ?? 0);
           nextRows.push({
             periodYm: ym,
-            revenueMode: prevPinnedRev ? "closed_pin" : String(inc?.revenueMode ?? inc?.revenue_mode ?? "auto"),
-            revenueAmount: defaultSlRev ?? 0,
+            revenueMode: "closed_pin",
+            revenueAmount: lockedRevAmt,
             milestonePct: 0,
             milestoneLabel: String(inc?.milestoneLabel ?? prev?.milestone_label ?? ""),
-            directCostMode: prevPinnedDc ? "closed_pin" : String(inc?.directCostMode ?? inc?.direct_cost_mode ?? "follow_revenue"),
-            directCostAmount: defaultSlDc ?? 0,
+            directCostMode: "closed_pin",
+            directCostAmount: lockedDcAmt,
             lockedAt: prev?.locked_at ?? prev?.lockedAt ?? nowIso,
             lockedBy: String(prev?.locked_by ?? prev?.lockedBy ?? actor),
             notes: String(inc?.notes ?? prev?.notes ?? ""),
@@ -505,6 +556,21 @@ export async function saveJobRecognitionSchedule({
         }
         if (!prev && inc) {
           throw new Error(`Month ${ym} is closed. Admin/ClientManager unlock is required to override closed months.`);
+        }
+        if (!prev && !inc && base) {
+          nextRows.push({
+            periodYm: ym,
+            revenueMode: "closed_pin",
+            revenueAmount: Number(base.revenueAmount ?? 0),
+            milestonePct: 0,
+            milestoneLabel: "",
+            directCostMode: "closed_pin",
+            directCostAmount: Number(base.directCostAmount ?? 0),
+            lockedAt: nowIso,
+            lockedBy: actor,
+            notes: "Closed month preserved",
+          });
+          continue;
         }
       }
       if (!inc) continue;
@@ -592,9 +658,10 @@ export async function saveJobRecognitionSchedule({
     }).catch(() => {});
   }
 
+  const dirtyDomain = String(jobRow.tab_type || "confirmed").toLowerCase() === "pipeline" ? "pipeline" : "confirmed";
   try {
     await markClientRelationalInputsDirty(cid).catch(() => {});
-    await recalculateClientPureRelational({ clientId: cid, clientName: resolvedName, persist: true, dirtyDomains: ["confirmed"] });
+    await recalculateClientPureRelational({ clientId: cid, clientName: resolvedName, persist: true, dirtyDomains: [dirtyDomain] });
   } finally {
     await invalidatePmaClientCache(sbCtx.clientSheetId || cid, sbCtx.masterSheetId || null, [
       "jobs",
@@ -1304,7 +1371,7 @@ export async function handleResolveClosedMonthDateChange(req, res, sheets) {
         )
         .eq("client_id", sbCtx.clientId)
         .eq("tab_type", "confirmed")
-        .ilike("project_code", code)
+        .ilike("project_code", escapeIlikeExact(code))
         .limit(2);
       if (mErr) throw new Error(mErr.message);
       if (Array.isArray(matchRows) && matchRows.length > 0) jobRow = matchRows[0];

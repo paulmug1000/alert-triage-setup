@@ -672,10 +672,12 @@ export async function reconcileClientUnpaidInvoiceEffectiveDates({
         .from("accounting_invoices")
         .select(acctSelectCols)
         .eq("client_id", cid)
-        .eq("record_kind", "invoice")
         .order("id", { ascending: true })
     ),
   ]);
+  if (jobsRes?.error) throw new Error(`Failed loading jobs for payment date reconciliation: ${jobsRes.error.message}`);
+  if (invsRes?.error) throw new Error(`Failed loading job invoices for payment date reconciliation: ${invsRes.error.message}`);
+  if (acctsRes?.error) throw new Error(`Failed loading accounting invoices for payment date reconciliation: ${acctsRes.error.message}`);
 
   const jobById = new Map((jobsRes?.data || []).map((j) => [j.id, j]));
   const acctById = new Map((acctsRes?.data || []).map((a) => [a.id, a]));

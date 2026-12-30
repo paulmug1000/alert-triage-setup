@@ -107,6 +107,7 @@ export default function OneOffBonusesModal({
   const bonusesApiUrl = surface === "portal" ? "/api/portal/salary-bonuses" : "/api/pma/salary-bonuses";
   const mobileViewport = useMobileVisualViewport(Boolean(isOpen));
   const fileInputRef = useRef(null);
+  const reqSeqRef = useRef(0);
   const [activeTab, setActiveTab] = useState("add"); // "add" | "existing"
   const [inputMode, setInputMode] = useState("import"); // "import" | "manual"
   const [targetMonthKey, setTargetMonthKey] = useState("");
@@ -179,7 +180,8 @@ export default function OneOffBonusesModal({
 
   const fetchBonusData = useCallback(
     async (ymOverride = null) => {
-      if (!selectedClient) return;
+      if (!selectedClient) return null;
+      const reqSeq = ++reqSeqRef.current;
       const ym = ymOverride || targetMonthKey || initialMonthKey || selectableMonths[0]?.isoMonth || "";
       setLoadingList(true);
       setErrorMsg("");
@@ -191,6 +193,7 @@ export default function OneOffBonusesModal({
         });
         const res = await fetch(`${bonusesApiUrl}?${qs.toString()}`);
         const d = await res.json();
+        if (reqSeqRef.current !== reqSeq) return null;
         if (!res.ok || !d.success) {
           throw new Error(d.error || "Failed to load one-off bonuses.");
         }
@@ -199,10 +202,13 @@ export default function OneOffBonusesModal({
         setBatches(Array.isArray(d.batches) ? d.batches : []);
         setPreviewContext(d.previewContext || null);
         setBudgetFyContext(d.budgetFyContext || null);
+        return d.previewContext || null;
       } catch (err) {
+        if (reqSeqRef.current !== reqSeq) return null;
         setErrorMsg(safeErr(err?.message || "Failed to load one-off bonuses."));
+        return null;
       } finally {
-        setLoadingList(false);
+        if (reqSeqRef.current === reqSeq) setLoadingList(false);
       }
     },
     [selectedClient, clientId, targetMonthKey, initialMonthKey, selectableMonths, safeErr, bonusesApiUrl]
@@ -236,7 +242,7 @@ export default function OneOffBonusesModal({
     setErrorMsg("");
     setInfoMsg("");
     fetchBonusData(defaultYm);
-  }, [isOpen]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [isOpen, clientId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const enrichRowsClientSide = useCallback(
     (rowsInput, ctxOverride = null) => {
@@ -316,9 +322,10 @@ export default function OneOffBonusesModal({
   );
 
   const runServerPreview = useCallback(
-    async (rowsToPreview, ymOverride = null) => {
+    async (rowsToPreview, ymOverride = null, ctxOverride = null) => {
       const ym = ymOverride || targetMonthKey;
       if (!selectedClient || !ym || !Array.isArray(rowsToPreview) || rowsToPreview.length === 0) return;
+      const reqSeq = ++reqSeqRef.current;
       try {
         const res = await fetch(bonusesApiUrl, {
           method: "POST",
@@ -338,9 +345,10 @@ export default function OneOffBonusesModal({
           }),
         });
         const d = await res.json();
+        if (reqSeqRef.current !== reqSeq) return;
         if (res.ok && d.success) {
           if (d.previewContext) setPreviewContext(d.previewContext);
-          setReviewRows(enrichRowsClientSide(d.rows || [], d.previewContext || previewContext));
+          setReviewRows(enrichRowsClientSide(d.rows || [], d.previewContext || ctxOverride || previewContext));
         }
       } catch {
         // Fallback already populated client-side
@@ -352,9 +360,9 @@ export default function OneOffBonusesModal({
   const handleMonthChange = async (nextYm) => {
     setTargetMonthKey(nextYm);
     setErrorMsg("");
-    await fetchBonusData(nextYm);
+    const freshCtx = await fetchBonusData(nextYm);
     if (reviewRows.length > 0) {
-      await runServerPreview(reviewRows, nextYm);
+      await runServerPreview(reviewRows, nextYm, freshCtx);
     }
   };
 
@@ -1801,7 +1809,7 @@ export default function OneOffBonusesModal({
                 </div>
               )}
             </>
-          ) : (
+          ) : activeTab === "existing" ? (
             /* Existing Bonuses Tab */
             <div>
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "12px", gap: "10px", flexWrap: "wrap" }}>
@@ -2022,7 +2030,7 @@ export default function OneOffBonusesModal({
                 </div>
               )}
             </div>
-          )}
+          ) : null}
 
           {activeTab === "pull_budget" && (
             <div style={{ display: "flex", flexDirection: "column", gap: "12px" }}>

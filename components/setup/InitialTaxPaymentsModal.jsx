@@ -1,7 +1,7 @@
 import { useMobileVisualViewport, scrollFieldIntoViewOnMobile, getSafeAreaOverlayPadding } from "../../hooks/useMobileVisualViewport";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import Spinner from "../Spinner";
-import { calculateUkTieredCorpTax } from "../../utils/helpers";
+import { calculateUkTieredCorpTax, parseLocaleNumberInput } from "../../utils/helpers";
 import { useModalEscape } from "../../hooks/useModalEscape";
 import { deriveCalendarFyLabelFromEndYm } from "../../utils/fyLabelHelper";
 
@@ -9,9 +9,9 @@ function round2(n) {
   return Math.round((Number(n) || 0) * 100) / 100;
 }
 
-function parseNum(raw) {
+function parseNum(raw, thousandsSeparator = ",") {
   if (raw === "" || raw === null || raw === undefined) return 0;
-  const parsed = parseFloat(String(raw).replace(/[£$€,\s]/g, ""));
+  const parsed = parseLocaleNumberInput(raw, thousandsSeparator);
   return Number.isFinite(parsed) ? round2(parsed) : 0;
 }
 
@@ -34,7 +34,7 @@ export default function InitialTaxPaymentsModal({
   onClose,
   onCompleted,
 }) {
-  const mobileViewport = useMobileVisualViewport(true);
+  const mobileViewport = useMobileVisualViewport(Boolean(isOpen));
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState(null);

@@ -193,8 +193,9 @@ export default function ReconStep2TransactionsTable({
 
   const combinedRows = useMemo(() => {
     const rec = (bankTxns || [])
-      .filter((t) => t && t.isReconciled !== false && !t.unreconRowNum && t.source !== "unreconciled_pasted")
-      .map((t, idx) => ({ ...t, _uid: `rec_${t.rowNum ?? idx}`, _kind: "reconciled", _origIdx: idx }));
+      .map((t, origIdx) => ({ t, origIdx }))
+      .filter(({ t }) => t && t.isReconciled !== false && !t.unreconRowNum && t.source !== "unreconciled_pasted")
+      .map(({ t, origIdx }) => ({ ...t, _uid: `rec_${t.rowNum ?? origIdx}`, _kind: "reconciled", _origIdx: origIdx }));
     const unrec = (unreconItems || []).map((u, idx) => ({
       ...u,
       _uid: `unrec_${u.id ?? idx}`,
@@ -338,7 +339,7 @@ export default function ReconStep2TransactionsTable({
     try {
       if (row._kind === "reconciled") {
         const nextBank = (bankTxns || []).map((t, idx) =>
-          idx === row._origIdx ? { ...t, category: nextCategory, cashflowCategory: nextCategory } : t
+          idx === row._origIdx ? { ...t, category: nextCategory, cashflowCategory: nextCategory, splits: [] } : t
         );
         const resp = await fetch("/api/triage", {
           method: "POST",
@@ -369,7 +370,7 @@ export default function ReconStep2TransactionsTable({
         onTxnsUpdated?.(nextBank, unreconItems || []);
       } else {
         const nextUnrecon = (unreconItems || []).map((u, idx) =>
-          idx === row._origIdx ? applyCashflowCategoryToUnrecon(u, nextCategory) : u
+          idx === row._origIdx ? { ...applyCashflowCategoryToUnrecon(u, nextCategory), splits: [] } : u
         );
         const resp = await fetch("/api/triage", {
           method: "POST",
@@ -605,7 +606,8 @@ export default function ReconStep2TransactionsTable({
   };
 
   const newHighlightCount = (bankTxns || []).filter((t) => t?.isNew).length;
-  const allVisibleSelected = visibleRows.length > 0 && visibleRows.every((r) => selectedUids.has(r._uid));
+  const selectableVisibleRows = visibleRows.filter((r) => r._kind !== "non_cash");
+  const allVisibleSelected = selectableVisibleRows.length > 0 && selectableVisibleRows.every((r) => selectedUids.has(r._uid));
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: "14px" }}>
@@ -849,9 +851,10 @@ export default function ReconStep2TransactionsTable({
                   <input
                     type="checkbox"
                     checked={allVisibleSelected}
+                    disabled={selectableVisibleRows.length === 0}
                     onChange={(e) => {
                       if (e.target.checked) {
-                        setSelectedUids(new Set(visibleRows.map((r) => r._uid)));
+                        setSelectedUids(new Set(selectableVisibleRows.map((r) => r._uid)));
                       } else {
                         setSelectedUids(new Set());
                       }
@@ -892,18 +895,20 @@ export default function ReconStep2TransactionsTable({
                       }}
                     >
                       <td style={{ padding: "8px 10px" }}>
-                        <input
-                          type="checkbox"
-                          checked={selectedUids.has(row._uid)}
-                          onChange={(e) => {
-                            setSelectedUids((prev) => {
-                              const next = new Set(prev);
-                              if (e.target.checked) next.add(row._uid);
-                              else next.delete(row._uid);
-                              return next;
-                            });
-                          }}
-                        />
+                        {row._kind !== "non_cash" && (
+                          <input
+                            type="checkbox"
+                            checked={selectedUids.has(row._uid)}
+                            onChange={(e) => {
+                              setSelectedUids((prev) => {
+                                const next = new Set(prev);
+                                if (e.target.checked) next.add(row._uid);
+                                else next.delete(row._uid);
+                                return next;
+                              });
+                            }}
+                          />
+                        )}
                       </td>
                       <td style={{ padding: "8px 10px", whiteSpace: "nowrap", color: "#334155" }}>
                         {formatDateDMmmYy(row.date) || "—"}

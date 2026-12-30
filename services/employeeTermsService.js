@@ -27,6 +27,7 @@ import {
 } from "./employeeTermsAndDividendsSchemaStatus.js";
 import { syncAlignedBudgetSalariesFromLive } from "./budgetSalarySyncService.js";
 import { loadTenantKeyInfo } from "./tenantKeyInfoService.js";
+import { checkPhase12Stage2SchemaStatus } from "./phase12SchemaStatus.js";
 import { invalidatePmaClientCache } from "./cacheService.js";
 import { sanitizeFormulaInput } from "./userPermissions.js";
 import {
@@ -80,11 +81,15 @@ async function resolveCtx_({ clientId = "", clientName = "" }) {
 export async function listClientEmployeeTerms({ clientId, clientName = "" }) {
   const sbCtx = await resolveCtx_({ clientId, clientName });
   const supabase = getSupabaseAdmin();
+  const phase12Status = await checkPhase12Stage2SchemaStatus({ supabase }).catch(() => ({
+    employeesMetadataReady: false,
+  }));
+  const empSelectCols = phase12Status?.employeesMetadataReady
+    ? "id, employee_name, role_title, fte_salary, fte, start_date, end_date, delivery_pct, student_loan_plan, pension_pct, raw_scalars, metadata"
+    : "id, employee_name, role_title, fte_salary, fte, start_date, end_date, delivery_pct, student_loan_plan, pension_pct, raw_scalars";
   const { data: employees, error: empErr } = await supabase
     .from("pulse_employees")
-    .select(
-      "id, employee_name, role_title, fte_salary, fte, start_date, end_date, delivery_pct, student_loan_plan, pension_pct, raw_scalars, metadata"
-    )
+    .select(empSelectCols)
     .eq("client_id", sbCtx.clientId)
     .order("sort_order", { ascending: true })
     .range(0, 999);
@@ -417,6 +422,17 @@ export async function saveEmployeeTerm({
   }
 
   try {
+    const { syncEmployeeOneOffBonusesToEmployees_ } = await import("./employeeBonusesService.js");
+    await syncEmployeeOneOffBonusesToEmployees_({
+      supabase,
+      sbCtx,
+      targetEmployeeIds: [employeeId],
+    });
+  } catch (bonusErr) {
+    console.warn(`[employeeTermsService] Bonus Employer NI resync warning: ${bonusErr?.message || bonusErr}`);
+  }
+
+  try {
     await commitDirectRelationalProjectionToEngine_(sbCtx, ["Salaries"], {
       deferComparisonRecompute: true,
     });
@@ -530,6 +546,17 @@ export async function deleteEmployeeTerm({
   }
 
   try {
+    const { syncEmployeeOneOffBonusesToEmployees_ } = await import("./employeeBonusesService.js");
+    await syncEmployeeOneOffBonusesToEmployees_({
+      supabase,
+      sbCtx,
+      targetEmployeeIds: [employeeId],
+    });
+  } catch (bonusErr) {
+    console.warn(`[employeeTermsService] Bonus Employer NI resync warning: ${bonusErr?.message || bonusErr}`);
+  }
+
+  try {
     await commitDirectRelationalProjectionToEngine_(sbCtx, ["Salaries"], {
       deferComparisonRecompute: true,
     });
@@ -614,6 +641,7 @@ export async function saveEmployeeNiSettings({
   }
 
   let nextTerms = [];
+  const cutoffYmd = new Date().toISOString().slice(0, 10);
   if (schemaSt.termsTableReady) {
     const { data: exTerms, error: exErr } = await supabase
       .from("pulse_employee_terms")
@@ -631,20 +659,25 @@ export async function saveEmployeeNiSettings({
           director_appointed_date: cleanAppDate,
         })
         .eq("client_id", sbCtx.clientId)
-        .eq("employee_id", employeeId);
+        .eq("employee_id", employeeId)
+        .or(`effective_to_date.eq.,effective_to_date.gte.${cutoffYmd}`);
       if (updTermsErr) throw makeErr_(`Failed updating term NI method: ${updTermsErr.message}`, 500);
-      nextTerms = exTerms.map((t) => ({
-        ...t,
-        ni_calculation_method: cleanMethod,
-        director_appointed_date: cleanAppDate,
-      }));
+      nextTerms = exTerms.map((t) => {
+        const effTo = String(t.effective_to_date || "").trim();
+        const shouldUpdate = !effTo || effTo >= cutoffYmd;
+        return shouldUpdate
+          ? { ...t, ni_calculation_method: cleanMethod, director_appointed_date: cleanAppDate }
+          : t;
+      });
     }
   } else if (Array.isArray(emp?.metadata?._employeeTerms)) {
-    nextTerms = emp.metadata._employeeTerms.map((t) => ({
-      ...t,
-      ni_calculation_method: cleanMethod,
-      director_appointed_date: cleanAppDate,
-    }));
+    nextTerms = emp.metadata._employeeTerms.map((t) => {
+      const effTo = String(t.effective_to_date || "").trim();
+      const shouldUpdate = !effTo || effTo >= cutoffYmd;
+      return shouldUpdate
+        ? { ...t, ni_calculation_method: cleanMethod, director_appointed_date: cleanAppDate }
+        : t;
+    });
     empPatch.metadata = { ...(emp.metadata || {}), _employeeTerms: nextTerms };
   }
 
@@ -660,6 +693,17 @@ export async function saveEmployeeNiSettings({
       clientName: sbCtx.clientName,
       userEmail: String(sessionUser?.email || "user"),
     });
+  }
+
+  try {
+    const { syncEmployeeOneOffBonusesToEmployees_ } = await import("./employeeBonusesService.js");
+    await syncEmployeeOneOffBonusesToEmployees_({
+      supabase,
+      sbCtx,
+      targetEmployeeIds: [employeeId],
+    });
+  } catch (bonusErr) {
+    console.warn(`[employeeTermsService] Bonus Employer NI resync warning: ${bonusErr?.message || bonusErr}`);
   }
 
   try {

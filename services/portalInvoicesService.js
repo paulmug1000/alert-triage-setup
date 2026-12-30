@@ -296,14 +296,38 @@ export async function buildPortalInvoicesPayload({
   });
   const tranchesByInvId = tranchesBundleRes?.byInvoiceId instanceof Map ? tranchesBundleRes.byInvoiceId : new Map();
   const enrichedInvoices = invoices.map((inv) => {
+    const allSlotUuids = Array.from(
+      new Set([
+        inv?.primaryInvoiceUuid,
+        ...(Array.isArray(inv?.attachedJobs) ? inv.attachedJobs.flatMap((aj) => [aj?.invoiceUuid, ...(Array.isArray(aj?.slotUuids) ? aj.slotUuids : [])]) : []),
+      ].filter(Boolean))
+    );
     const trList = inv?.primaryInvoiceUuid ? tranchesByInvId.get(inv.primaryInvoiceUuid) : null;
     if (!Array.isArray(trList) || trList.length === 0) return inv;
+    const isMultiSlot =
+      allSlotUuids.length > 1 ||
+      (Array.isArray(inv?.attachedJobs) && inv.attachedJobs.length > 1) ||
+      String(inv?.status || "").toLowerCase().includes("part-paid");
     const settledLegs = trList.filter(isSettledTranche);
     const openLegs = trList.filter((t) => !isSettledTranche(t));
     const paidNet = Math.round(settledLegs.reduce((s, t) => s + (Number(t.amount_net) || 0), 0) * 100) / 100;
     const balNet = Math.round(openLegs.reduce((s, t) => s + (Number(t.amount_net) || 0), 0) * 100) / 100;
     const paidGross = Math.round(settledLegs.reduce((s, t) => s + (Number(t.amount_gross ?? (Number(t.amount_net) || 0) + (Number(t.amount_vat) || 0)) || 0), 0) * 100) / 100;
     const balGross = Math.round(openLegs.reduce((s, t) => s + (Number(t.amount_gross ?? (Number(t.amount_net) || 0) + (Number(t.amount_vat) || 0)) || 0), 0) * 100) / 100;
+    const nextOpenLeg = [...openLegs]
+      .sort((a, b) => String(a.override_payment_date || a.expected_or_paid_date || "9999-99-99").localeCompare(String(b.override_payment_date || b.expected_or_paid_date || "9999-99-99")))[0] || null;
+    const nextOpenDate = nextOpenLeg
+      ? String(nextOpenLeg.override_payment_date || nextOpenLeg.expected_or_paid_date || "").trim()
+      : "";
+    if (isMultiSlot) {
+      return {
+        ...inv,
+        paymentDate: nextOpenDate || inv.paymentDate,
+        paymentTranches: trList,
+        trancheCount: trList.length,
+        openTrancheCount: openLegs.length,
+      };
+    }
     const totalGross = Math.max(0, Math.round((paidGross + balGross) * 100) / 100);
     const totalNet = Math.max(0, Math.round((paidNet + balNet) * 100) / 100);
     const pctPaid = totalNet > 0.005
@@ -311,11 +335,6 @@ export async function buildPortalInvoicesPayload({
       : totalGross > 0.005
         ? Math.max(0, Math.min(100, Math.round((paidGross / totalGross) * 100)))
         : 0;
-    const nextOpenLeg = [...openLegs]
-      .sort((a, b) => String(a.override_payment_date || a.expected_or_paid_date || "9999-99-99").localeCompare(String(b.override_payment_date || b.expected_or_paid_date || "9999-99-99")))[0] || null;
-    const nextOpenDate = nextOpenLeg
-      ? String(nextOpenLeg.override_payment_date || nextOpenLeg.expected_or_paid_date || "").trim()
-      : "";
     const derivedStatus = openLegs.length === 0 && settledLegs.length > 0
       ? "Paid"
       : settledLegs.length > 0 && openLegs.length > 0
@@ -330,7 +349,7 @@ export async function buildPortalInvoicesPayload({
       percentPaid: pctPaid,
       paymentTranches: trList,
       trancheCount: trList.length,
-      openTrancheCount: trList.filter((t) => !isSettledTranche(t)).length,
+      openTrancheCount: openLegs.length,
       paidNetAmount: paidNet,
       balanceNetAmount: balNet,
     };

@@ -87,7 +87,8 @@ export async function getClientDirectorDividends({ clientId, clientName = "" }) 
   const bundle = await loadClientDirectorDividendsBundle(supabase, sbCtx.clientId, {
     outgoingItems: outRes.data || [],
   });
-  const fyCal = tki?.fy_start_date ? computeFyCalendar(tki.fy_start_date, { fyCount: 3 }) : null;
+  const fyCount = Math.max(3, Number(tki?.fy_count || tki?.key_info_extra?.fy_count || 3) || 3);
+  const fyCal = tki?.fy_start_date ? computeFyCalendar(tki.fy_start_date, { fyCount }) : null;
   const horizonYms = (fyCal?.months || []).map((m) => m.ym).filter(Boolean);
   const compiled = compileDirectorDividendSchedules({
     schedules: bundle.schedules,
@@ -148,7 +149,8 @@ export async function compileAndPersistDirectorDividendsToOutgoings({
   const bundle = await loadClientDirectorDividendsBundle(supabase, sbCtx.clientId, {
     outgoingItems: outRows,
   });
-  const fyCal = tki?.fy_start_date ? computeFyCalendar(tki.fy_start_date, { fyCount: 3 }) : null;
+  const fyCount = Math.max(3, Number(tki?.fy_count || tki?.key_info_extra?.fy_count || 3) || 3);
+  const fyCal = tki?.fy_start_date ? computeFyCalendar(tki.fy_start_date, { fyCount }) : null;
   const horizonYms = (fyCal?.months || []).map((m) => m.ym).filter(Boolean);
   const compiled = compileDirectorDividendSchedules({
     schedules: bundle.schedules,
@@ -239,7 +241,11 @@ export async function compileAndPersistDirectorDividendsToOutgoings({
     };
 
     if (exRow?.id) {
-      const { error } = await supabase.from("pulse_outgoing_items").update(payload).eq("id", exRow.id);
+      const { error } = await supabase
+        .from("pulse_outgoing_items")
+        .update(payload)
+        .eq("client_id", sbCtx.clientId)
+        .eq("id", exRow.id);
       if (error) throw makeErr_(`Failed updating Outgoings dividend row ${rowNum}: ${error.message}`, 500);
     } else if (spec) {
       const { error } = await supabase.from("pulse_outgoing_items").insert(payload);
@@ -252,7 +258,11 @@ export async function compileAndPersistDirectorDividendsToOutgoings({
     if (compiled.row119) {
       await persistRow_(119, ex119, compiled.row119);
     } else if (ex119?.id) {
-      const { error: delErr } = await supabase.from("pulse_outgoing_items").delete().eq("id", ex119.id);
+      const { error: delErr } = await supabase
+        .from("pulse_outgoing_items")
+        .delete()
+        .eq("client_id", sbCtx.clientId)
+        .eq("id", ex119.id);
       if (delErr) throw makeErr_(`Failed clearing dividend row 119: ${delErr.message}`, 500);
     }
   } else {
@@ -267,7 +277,11 @@ export async function compileAndPersistDirectorDividendsToOutgoings({
       });
     }
     if (ex119?.id) {
-      const { error: delErr } = await supabase.from("pulse_outgoing_items").delete().eq("id", ex119.id);
+      const { error: delErr } = await supabase
+        .from("pulse_outgoing_items")
+        .delete()
+        .eq("client_id", sbCtx.clientId)
+        .eq("id", ex119.id);
       if (delErr) throw makeErr_(`Failed clearing dividend row 119: ${delErr.message}`, 500);
     }
   }
@@ -368,7 +382,8 @@ export async function saveDirectorDividendSchedule({
     checkEmployeeTermsAndDividendsSchemaStatus({ supabase }),
     loadTenantKeyInfo(sbCtx.clientId, { supabase }).catch(() => null),
   ]);
-  const fyCal = tki?.fy_start_date ? computeFyCalendar(tki.fy_start_date, { fyCount: 3 }) : null;
+  const fyCount = Math.max(3, Number(tki?.fy_count || tki?.key_info_extra?.fy_count || 3) || 3);
+  const fyCal = tki?.fy_start_date ? computeFyCalendar(tki.fy_start_date, { fyCount }) : null;
   const horizonYms = (fyCal?.months || []).map((m) => m.ym).filter(Boolean);
 
   const resolvedItemsInput = (() => {
@@ -529,6 +544,7 @@ export async function saveDirectorDividendSchedule({
       const { error: updErr } = await supabase
         .from("pulse_outgoing_items")
         .update({ raw_scalars: rawScalars })
+        .eq("client_id", sbCtx.clientId)
         .eq("id", ex118.id);
       if (updErr) throw makeErr_(`Failed saving fallback dividend schedule: ${updErr.message}`, 500);
     } else {
@@ -670,6 +686,7 @@ export async function saveDirectorDividendItemCell({
     const { error: updErr } = await supabase
       .from("pulse_outgoing_items")
       .update({ raw_scalars: rawScalars })
+      .eq("client_id", sbCtx.clientId)
       .eq("id", ex118.id);
     if (updErr) throw makeErr_(`Failed saving fallback dividend cell: ${updErr.message}`, 500);
   }
@@ -723,6 +740,7 @@ export async function deleteDirectorDividendSchedule({
       const { error: updErr } = await supabase
         .from("pulse_outgoing_items")
         .update({ raw_scalars: rawScalars })
+        .eq("client_id", sbCtx.clientId)
         .eq("id", ex118.id);
       if (updErr) throw makeErr_(`Failed deleting fallback dividend schedule: ${updErr.message}`, 500);
     }
@@ -769,6 +787,17 @@ export async function syncSingleDirectorScheduleFromOutgoingsRow118_({ supabase,
     console.warn(`[directorDividendsService] Single-schedule delivery_pct sync warning: ${schedUpdErr.message}`);
   }
 
+  const { data: existingItems } = await supabase
+    .from("pulse_director_dividend_items")
+    .select("id, period_ym, status, delivery_pct, notes")
+    .eq("client_id", sbCtx.clientId)
+    .eq("schedule_id", sched.id)
+    .range(0, 500);
+  const existingByYm = new Map();
+  for (const it of Array.isArray(existingItems) ? existingItems : []) {
+    if (it?.period_ym) existingByYm.set(String(it.period_ym), it);
+  }
+
   const monthlyYm = outgoingRow118.monthly_ym_amounts || {};
   const upserts = [];
   const positiveYms = new Set();
@@ -777,22 +806,18 @@ export async function syncSingleDirectorScheduleFromOutgoingsRow118_({ supabase,
     const amt = round2(Number(String(rawVal ?? 0).replace(/[£$€,\s]/g, "")) || 0);
     if (amt <= 0) continue;
     positiveYms.add(ym);
+    const prev = existingByYm.get(ym);
     upserts.push({
       client_id: sbCtx.clientId,
       client_name: sbCtx.clientName,
       schedule_id: sched.id,
       period_ym: ym,
       amount: amt,
-      delivery_pct: Number(delPct.toFixed(6)),
-      status: "planned",
+      delivery_pct: prev?.delivery_pct !== undefined && prev?.delivery_pct !== null ? Number(prev.delivery_pct) : Number(delPct.toFixed(6)),
+      status: prev?.status && VALID_DIVIDEND_STATUSES.has(String(prev.status).toLowerCase()) ? String(prev.status).toLowerCase() : "planned",
+      notes: typeof prev?.notes === "string" ? prev.notes : "",
     });
   }
-  const { data: existingItems } = await supabase
-    .from("pulse_director_dividend_items")
-    .select("id, period_ym, status")
-    .eq("client_id", sbCtx.clientId)
-    .eq("schedule_id", sched.id)
-    .range(0, 500);
   const deleteIds = (Array.isArray(existingItems) ? existingItems : [])
     .filter((it) => it?.id && YM_RE.test(String(it.period_ym || "")) && !positiveYms.has(String(it.period_ym)))
     .map((it) => it.id);

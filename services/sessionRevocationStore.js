@@ -169,6 +169,13 @@ export async function getEffectiveUserRevokedAt(email) {
       latest = dbTs;
       setBoundedEntry(_l1UserRevokedAt, norm, latest, MAX_L1_USER_REVOKED_AT);
     }
+  } else {
+    // Also fold in the 30s-cached DB revocation state so a Redis write timeout after a prior revocation still converges.
+    const cachedDbTs = await getDbUserRevokedAt(norm);
+    if (Number.isFinite(cachedDbTs) && cachedDbTs > latest) {
+      latest = cachedDbTs;
+      setBoundedEntry(_l1UserRevokedAt, norm, latest, MAX_L1_USER_REVOKED_AT);
+    }
   }
 
   return latest;

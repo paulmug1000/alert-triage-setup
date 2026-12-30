@@ -906,7 +906,7 @@ async function run() {
     await del2TierCache(`pma:commissions:${c.clientId}`);
     await Promise.all([
       invalidateTenantKeyInfoCache(c.clientId),
-      invalidatePmaClientCache(c.clientId, c.clientName),
+      invalidatePmaClientCache(c.sheetId || c.clientId, null, ["all"]),
     ]);
     clearPortalFeatureFlagsMemoryCache(c.clientId);
 

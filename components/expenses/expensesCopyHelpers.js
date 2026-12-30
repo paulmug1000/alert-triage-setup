@@ -36,13 +36,17 @@ export const normalizeExpensesPayload = (payload) => {
   return { ...payload, fyConfigs, expenses };
 };
 
-export const parseNum = (val) => {
+export const parseNum = (val, thousandsSeparator = ",") => {
   if (val === null || val === undefined || val === "") return 0;
   if (typeof val === "number") return isNaN(val) ? 0 : val;
   const s = String(val).trim();
   if (!s || s === "-" || s === "£-" || s === "$-" || s === "€-") return 0;
   const isNeg = (s.startsWith("(") && s.endsWith(")")) || s.startsWith("-");
-  const cleaned = s.replace(/[£$€,\s()]/g, "");
+  const stripped = s.replace(/[£$€\s()]/g, "");
+  const cleaned =
+    thousandsSeparator === "."
+      ? stripped.replace(/\./g, "").replace(/,/g, ".")
+      : stripped.replace(/,/g, "");
   const num = parseFloat(cleaned);
   if (isNaN(num)) return 0;
   return isNeg ? -Math.abs(num) : num;
@@ -83,24 +87,31 @@ export const normalizeTxnCategoryName = (s) =>
     .trim()
     .toLowerCase();
 
-export const formatCurrency = (val, currencySymbol = "£") => {
+export const formatCurrency = (val, currencySymbol = "£", thousandsSeparator = ",") => {
   const sym = currencySymbol || "£";
+  const locale = thousandsSeparator === "." ? "de-DE" : "en-GB";
   if (val === null || val === undefined || val === "") return `${sym}0`;
   const s = String(val).trim();
   if (!s || s === "-" || s === "£-" || s === "$-" || s === "€-" || s === "—") return `${sym}0`;
   if (/^-?[£$€]/.test(s) || /^\([£$€]/.test(s)) return s;
-  const num = parseFloat(s.replace(/[£$€,\s]/g, ""));
+  const stripped = s.replace(/[£$€\s]/g, "");
+  const cleaned =
+    thousandsSeparator === "."
+      ? stripped.replace(/\./g, "").replace(/,/g, ".")
+      : stripped.replace(/,/g, "");
+  const num = parseFloat(cleaned);
   if (isNaN(num)) return s;
   const rounded = Math.round(num);
-  if (rounded < 0) return `-${sym}` + Math.abs(rounded).toLocaleString("en-GB");
-  return sym + rounded.toLocaleString("en-GB");
+  if (rounded < 0) return `-${sym}` + Math.abs(rounded).toLocaleString(locale);
+  return sym + rounded.toLocaleString(locale);
 };
 
-export const formatMoneyRounded = (num, currencySymbol = "£") => {
+export const formatMoneyRounded = (num, currencySymbol = "£", thousandsSeparator = ",") => {
   const sym = currencySymbol || "£";
+  const locale = thousandsSeparator === "." ? "de-DE" : "en-GB";
   const rounded = Math.round(Number(num) || 0);
-  if (rounded < 0) return `-${sym}` + Math.abs(rounded).toLocaleString("en-GB");
-  return sym + rounded.toLocaleString("en-GB");
+  if (rounded < 0) return `-${sym}` + Math.abs(rounded).toLocaleString(locale);
+  return sym + rounded.toLocaleString(locale);
 };
 
 export const formatCompactMonthHeader = (label) => {

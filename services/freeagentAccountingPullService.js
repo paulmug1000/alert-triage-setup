@@ -937,7 +937,7 @@ export async function fetchFreeAgentCostTransactions_({
 
     for (let ei = 0; ei < entries.length; ei++) {
       const je = entries[ei];
-      const catEntry = je?.category ? categoriesData.byUrl.get(String(je.category).trim()) : null;
+      const catEntry = lookupFreeAgentCat_(categoriesData, je?.category);
       if (!shouldIncludeCat(catEntry)) continue;
 
       const debitVal = round2_(num_(je?.debit_value, 0));

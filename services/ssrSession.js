@@ -447,11 +447,30 @@ async function loadClientsArrayFromSupabaseFallback_() {
     if (!(await isSupabaseControlPlaneActive())) return null;
     const sb = getSupabaseAdmin();
     if (!sb) return null;
-    const [{ data: sbClients }, { data: kiRows }] = await Promise.all([
-      sb.from("clients").select("*").order("client_name", { ascending: true }),
-      sb.from("tenant_key_info").select("client_name, normalized_key, revenue_or_income_mode, direct_costs_mode, accounting_tool, crm_tool, crm_drives, invoice_method, uneven_split"),
+    const loadPagedTable_ = async (tableName, selectCols, orderCol) => {
+      const PAGE_SIZE = 1000;
+      const MAX_PAGES = 5;
+      const out = [];
+      for (let page = 0; page < MAX_PAGES; page++) {
+        const from = page * PAGE_SIZE;
+        let q = sb.from(tableName).select(selectCols);
+        if (orderCol) q = q.order(orderCol, { ascending: true });
+        const { data, error } = await q.range(from, from + PAGE_SIZE - 1);
+        if (error) return { data: null, error };
+        if (Array.isArray(data) && data.length > 0) out.push(...data);
+        if (!Array.isArray(data) || data.length < PAGE_SIZE) break;
+      }
+      return { data: out, error: null };
+    };
+    const [{ data: sbClients, error: sbClientsErr }, { data: kiRows, error: kiErr }] = await Promise.all([
+      loadPagedTable_("clients", "*", "client_name"),
+      loadPagedTable_(
+        "tenant_key_info",
+        "client_name, normalized_key, revenue_or_income_mode, direct_costs_mode, accounting_tool, crm_tool, crm_drives, invoice_method, uneven_split",
+        "normalized_key"
+      ),
     ]);
-    if (!Array.isArray(sbClients) || sbClients.length === 0) return null;
+    if (sbClientsErr || kiErr || !Array.isArray(sbClients) || sbClients.length === 0) return null;
     const kiByNorm = new Map();
     const kiByName = new Map();
     for (const k of kiRows || []) {

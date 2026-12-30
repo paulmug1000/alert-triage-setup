@@ -23,6 +23,9 @@ import {
 import { usePortalPopstateTick } from "../../hooks/usePortalPopstateTick";
 import { useClientCommissions } from "../../hooks/useClientCommissions";
 import { useModalEscape, MODAL_ESCAPE_PRIORITY } from "../../hooks/useModalEscape";
+import { useMobileVisualViewport, scrollFieldIntoViewOnMobile, getSafeAreaOverlayPadding } from "../../hooks/useMobileVisualViewport";
+
+const EMPTY_EMPLOYEE_TERMS = Object.freeze([]);
 import { SalaryIncreasesModal } from "../budget/BudgetSalaryModals";
 import TemporaryAdjustmentsModal from "../salaries/TemporaryAdjustmentsModal";
 import EmployeeCareerTermsModal from "../salaries/EmployeeCareerTermsModal";
@@ -589,6 +592,8 @@ export default function PortalSalariesView({
   const isDraggingFillRef = useRef(false);
   const latestDragRangeRef = useRef(null);
   const pendingDirectSavesRef = useRef(0);
+  const addEmpBodyRef = useRef(null);
+  const addEmpMobileViewport = useMobileVisualViewport(Boolean(addEmployeeOpen));
   const [pendingDirectSavesCount, setPendingDirectSavesCount] = useState(0);
   const refreshDebounceTimerRef = useRef(null);
   const applyDirectSalaryChangesRef = useRef(null);
@@ -597,8 +602,8 @@ export default function PortalSalariesView({
   const { data: commissionsData } = useClientCommissions({
     clientId,
     clientName,
-    surface: "portal",
-    enabled: Boolean(clientId),
+    surface: surface === "pma" ? "pma" : "portal",
+    enabled: Boolean(clientId && !isSeniorRestricted),
   });
 
   const employeeCommissionInfoMap = useMemo(() => {
@@ -1032,7 +1037,7 @@ export default function PortalSalariesView({
       for (const ch of rawChanges) {
         const emp = ch?.emp || allEmployees.find((e) => e.empKey === ch?.empKey);
         const colIdx = Number(ch?.colIdx);
-        if (!emp || !Number.isInteger(colIdx) || colIdx < 0 || colIdx >= headers.length) continue;
+        if (!emp || emp?.isSystemCommissionRow || !Number.isInteger(colIdx) || colIdx < 0 || colIdx >= headers.length) continue;
         let bucket = groupedByEmp.get(emp.empKey);
         if (!bucket) {
           bucket = { emp, prevCells: [...emp.cells], nextCells: [...emp.cells] };
@@ -1177,7 +1182,7 @@ export default function PortalSalariesView({
     } catch (err) {
       console.error("Direct save salaries error:", err);
       applyOptimisticSnapshots(rowSnapshots, true);
-      setSaveError(isAdmin ? (err?.message || "Failed to save salaries.") : sanitizeSpreadsheetTerms(err?.message || "Failed to save salaries."));
+      setSaveError(isSysAdmin ? (err?.message || "Failed to save salaries.") : sanitizeSpreadsheetTerms(err?.message || "Failed to save salaries."));
       return false;
     } finally {
       setSavingRowKeys((prev) => {
@@ -1197,7 +1202,6 @@ export default function PortalSalariesView({
     headers.length,
     showGridNotice,
     canEnterFormula,
-    isAdmin,
     isSysAdmin,
     thousandsSeparator,
     currencySymbol,
@@ -1256,7 +1260,7 @@ export default function PortalSalariesView({
     selectAllOnOpen = true,
     caretAtEnd = false,
   } = {}) => {
-    if (isReadOnly || isEditing || !emp || colIdx < 0 || colIdx >= headers.length) return;
+    if (isReadOnly || isEditing || !emp || emp?.isSystemCommissionRow || colIdx < 0 || colIdx >= headers.length) return;
     const curDisplay = formatSalaryCellDisplay(emp, colIdx);
     let seedVal = curDisplay;
     if (initialText !== null) {
@@ -1398,14 +1402,14 @@ export default function PortalSalariesView({
       startCol,
       rowCount: displayedEmployees.length,
       colCount: headers.length,
-      isEditable: () => true,
+      isEditable: (r) => !displayedEmployees[r]?.isSystemCommissionRow,
     });
 
     const changes = [];
     let skippedInvalid = 0;
     for (const t of targets) {
       const emp = displayedEmployees[t.row];
-      if (!emp) continue;
+      if (!emp || emp?.isSystemCommissionRow) continue;
       const norm = normalizeSalaryGridValue(t.col, t.rawValue, {
         currencySymbol,
         thousandsSeparator,
@@ -1519,14 +1523,14 @@ export default function PortalSalariesView({
       startCol,
       rowCount: displayedEmployees.length,
       colCount: headers.length,
-      isEditable: () => true,
+      isEditable: (r) => !displayedEmployees[r]?.isSystemCommissionRow,
     });
 
     const updates = [];
     let skippedInvalid = 0;
     for (const t of targets) {
       const emp = displayedEmployees[t.row];
-      if (!emp) continue;
+      if (!emp || emp?.isSystemCommissionRow) continue;
       const norm = normalizeSalaryGridValue(t.col, t.rawValue, {
         currencySymbol,
         thousandsSeparator,
@@ -1560,7 +1564,7 @@ export default function PortalSalariesView({
   ]);
 
   const handleDragFillMouseDown = useCallback((e, emp, rowIdx, colIdx) => {
-    if (isReadOnly || rowIdx === undefined || rowIdx < 0) return;
+    if (isReadOnly || emp?.isSystemCommissionRow || rowIdx === undefined || rowIdx < 0) return;
     const constraints = resolveSalaryDragConstraints(colIdx);
     if (!constraints.allowed) return;
     e.stopPropagation();
@@ -1617,7 +1621,7 @@ export default function PortalSalariesView({
       const { targets } = buildDragFillTargets(finalRange, {
         rowCount: displayedEmployees.length,
         colCount: headers.length,
-        isEditable: (_, c) => c > 0,
+        isEditable: (r, c) => c > 0 && !displayedEmployees[r]?.isSystemCommissionRow,
       });
       if (targets.length === 0) return;
 
@@ -1731,7 +1735,7 @@ export default function PortalSalariesView({
 
       if (isReadOnly || curRowIdx === undefined) return;
       const emp = displayedEmployees[curRowIdx];
-      if (!emp) return;
+      if (!emp || emp?.isSystemCommissionRow) return;
       const cIdx = activeCell.colIdx;
 
       if (e.key === "Enter" || e.key === "F2") {
@@ -1790,7 +1794,7 @@ export default function PortalSalariesView({
           return;
         }
         if (cIdx === 2) {
-          if (/^[0-9.]$/.test(e.key) || e.key === currencySymbol || (isAdmin && e.key === "=")) {
+          if (/^[0-9.]$/.test(e.key) || e.key === currencySymbol || (canEnterFormula && e.key === "=")) {
             e.preventDefault();
             startInlineSalaryEdit(emp, cIdx, {
               initialText: e.key === currencySymbol ? "" : e.key,
@@ -1863,7 +1867,7 @@ export default function PortalSalariesView({
     showGridNotice,
     currencySymbol,
     thousandsSeparator,
-    isAdmin,
+    canEnterFormula,
     formatSalaryCellDisplay,
     applyPasteToActiveCell,
   ]);
@@ -1891,6 +1895,7 @@ export default function PortalSalariesView({
       const entityWrites = [];
 
       allEmployees.forEach((emp) => {
+        if (emp?.isSystemCommissionRow) return;
         const edits = editValues[emp.empKey];
         if (!edits) return;
 
@@ -1983,7 +1988,7 @@ export default function PortalSalariesView({
       if (onRefresh) onRefresh();
     } catch (err) {
       console.error("Save salaries error:", err);
-      setSaveError(sanitizeSpreadsheetTerms(err?.message || "An error occurred while saving salaries."));
+      setSaveError(isSysAdmin ? (err?.message || "An error occurred while saving salaries.") : sanitizeSpreadsheetTerms(err?.message || "An error occurred while saving salaries."));
     } finally {
       setIsSaving(false);
     }
@@ -2048,7 +2053,7 @@ export default function PortalSalariesView({
       onRefresh?.();
     } catch (err) {
       setAddEmployeeError(
-        isAdmin ? err?.message || "Failed to add employee." : sanitizeSpreadsheetTerms(err?.message || "Failed to add employee.")
+        isSysAdmin ? err?.message || "Failed to add employee." : sanitizeSpreadsheetTerms(err?.message || "Failed to add employee.")
       );
     } finally {
       setAddingEmployee(false);
@@ -2080,7 +2085,7 @@ export default function PortalSalariesView({
       onRefresh?.();
     } catch (err) {
       setDeleteEmployeeError(
-        isAdmin ? err?.message || "Failed to remove employee." : sanitizeSpreadsheetTerms(err?.message || "Failed to remove employee.")
+        isSysAdmin ? err?.message || "Failed to remove employee." : sanitizeSpreadsheetTerms(err?.message || "Failed to remove employee.")
       );
     } finally {
       setDeletingEmployee(false);
@@ -2124,7 +2129,7 @@ export default function PortalSalariesView({
     return (
       <PortalErrorCard
         title="Unable to load salaries data"
-        error={isAdmin ? error : sanitizeSpreadsheetTerms(error)}
+        error={isSysAdmin ? error : sanitizeSpreadsheetTerms(error)}
         onRetry={onRefresh}
       />
     );
@@ -3237,7 +3242,7 @@ export default function PortalSalariesView({
                             data-portal-salaries-active={isActiveBox ? "true" : undefined}
                             {...sumProps}
                             onClick={() => {
-                              if (isEditing || isInlineEditingBox) return;
+                              if (isEditing || isInlineEditingBox || emp?.isSystemCommissionRow) return;
                               const wasActive = isActiveBox;
                               setActiveCell({ empKey: emp.empKey, colIdx: cIdx });
                               if (wasActive && !isReadOnly) {
@@ -3245,7 +3250,7 @@ export default function PortalSalariesView({
                               }
                             }}
                             onDoubleClick={() => {
-                              if (isEditing || isReadOnly) return;
+                              if (isEditing || isReadOnly || emp?.isSystemCommissionRow) return;
                               setActiveCell({ empKey: emp.empKey, colIdx: cIdx });
                               startInlineSalaryEdit(emp, cIdx);
                             }}
@@ -3964,25 +3969,34 @@ export default function PortalSalariesView({
           onClick={() => !addingEmployee && setAddEmployeeOpen(false)}
           style={{
             position: "fixed",
-            inset: 0,
+            top: addEmpMobileViewport ? `${addEmpMobileViewport.offsetTop}px` : 0,
+            left: 0,
+            right: 0,
+            bottom: addEmpMobileViewport ? "auto" : 0,
+            height: addEmpMobileViewport ? `${addEmpMobileViewport.height}px` : undefined,
             background: "rgba(15, 23, 42, 0.55)",
             display: "flex",
-            alignItems: "center",
+            alignItems: addEmpMobileViewport ? "stretch" : "center",
             justifyContent: "center",
             zIndex: 9999,
-            padding: "calc(16px + env(safe-area-inset-top, 0px)) calc(16px + env(safe-area-inset-right, 0px)) calc(16px + env(safe-area-inset-bottom, 0px)) calc(16px + env(safe-area-inset-left, 0px))", boxSizing: "border-box",
+            padding: getSafeAreaOverlayPadding(addEmpMobileViewport, 8, 16),
+            boxSizing: "border-box",
+            overscrollBehavior: "contain",
           }}
         >
           <div
+            ref={addEmpBodyRef}
+            onFocusCapture={(e) => scrollFieldIntoViewOnMobile(e.target, addEmpBodyRef.current)}
             onClick={(e) => e.stopPropagation()}
             style={{
               background: "#ffffff",
               borderRadius: "10px",
               boxShadow: "0 20px 35px rgba(0, 0, 0, 0.22)",
               width: "100%",
-              maxWidth: "520px",
-              maxHeight: "min(90vh, 100%)",
+              maxWidth: addEmpMobileViewport ? "100%" : "520px",
+              maxHeight: addEmpMobileViewport ? "100%" : "min(90vh, 100%)",
               overflowY: "auto",
+              overscrollBehavior: "contain",
               border: "1px solid #cbd5e1",
             }}
           >
@@ -4290,9 +4304,10 @@ export default function PortalSalariesView({
           surface={surface}
           employee={termsModalEmp}
           initialTerms={
-            effectiveMatrixData?.employeeTermsByEmployeeId?.[termsModalEmp?.employeeUuid] || []
+            effectiveMatrixData?.employeeTermsByEmployeeId?.[termsModalEmp?.employeeUuid] || EMPTY_EMPLOYEE_TERMS
           }
           currencySymbol={currencySymbol}
+          thousandsSeparator={thousandsSeparator}
           hasBudget={hasBudget}
           isReadOnly={isReadOnly}
           onSaved={refreshAllSalaryData}
@@ -4362,6 +4377,7 @@ export default function PortalSalariesView({
         clientName={clientName}
         salariesData={effectiveMatrixData}
         currencySymbol={currencySymbol}
+        thousandsSeparator={thousandsSeparator}
         isSysAdmin={isSysAdmin}
         surface={surface}
         canManagePayroll={canManagePayroll}
@@ -4458,7 +4474,7 @@ export default function PortalSalariesView({
                 padding: "9px 12px",
                 borderRadius: "8px",
                 border: "1px solid #cbd5e1",
-                fontSize: "14px",
+                fontSize: "var(--pma-text-input, 13px)",
                 background: "#f8fafc",
                 color: "#0f172a",
                 fontFamily: "inherit",

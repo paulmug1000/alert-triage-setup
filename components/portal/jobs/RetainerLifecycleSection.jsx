@@ -9,9 +9,10 @@ import {
   resolveDefaultStretchLeadSource,
 } from "../../../utils/bookingAdjustmentsEngine";
 
-function fmtMoney(val, symbol = "£") {
+function fmtMoney(val, symbol = "£", thousandsSep = ",") {
   const n = Number(val) || 0;
-  const abs = Math.abs(n).toLocaleString("en-GB", {
+  const locale = thousandsSep === "." ? "de-DE" : "en-GB";
+  const abs = Math.abs(n).toLocaleString(locale, {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
   });
@@ -47,6 +48,7 @@ export default function RetainerLifecycleSection({
   retainerSeriesId = "",
   isPipeline = false,
   currencySymbol = "£",
+  thousandsSeparator = ",",
   canUnlockClosedMonths = false,
   canManageBookings = false,
   leadSourceOptions = [],
@@ -527,8 +529,8 @@ export default function RetainerLifecycleSection({
                           {formatYmShortLabel(t.effectiveFromYm)}
                           {t.effectiveToYm ? ` – ${formatYmShortLabel(t.effectiveToYm)}` : " onwards"}
                         </td>
-                        <td style={{ padding: "5px 6px", fontWeight: 600 }}>{fmtMoney(t.monthlyRevenue, currencySymbol)}</td>
-                        <td style={{ padding: "5px 6px" }}>{fmtMoney(t.monthlyDirectCosts, currencySymbol)}</td>
+                        <td style={{ padding: "5px 6px", fontWeight: 600 }}>{fmtMoney(t.monthlyRevenue, currencySymbol, thousandsSeparator)}</td>
+                        <td style={{ padding: "5px 6px" }}>{fmtMoney(t.monthlyDirectCosts, currencySymbol, thousandsSeparator)}</td>
                         <td style={{ padding: "5px 6px" }}>
                           {cadenceLabel(t.billingIntervalMonths)} ({timingLabel(t.billingTiming)})
                         </td>
@@ -726,19 +728,19 @@ export default function RetainerLifecycleSection({
                           {isEditing ? (
                             <input type="number" step="0.01" min="0" value={editRev} onChange={(e) => setEditRev(e.target.value)} style={{ ...inputStyle, width: "86px" }} />
                           ) : (
-                            fmtMoney(p.monthlyRevenue, currencySymbol)
+                            fmtMoney(p.monthlyRevenue, currencySymbol, thousandsSeparator)
                           )}
                         </td>
                         <td style={{ padding: "4px 6px" }}>
                           {isEditing ? (
                             <input type="number" step="0.01" min="0" value={editDc} onChange={(e) => setEditDc(e.target.value)} style={{ ...inputStyle, width: "86px" }} />
                           ) : (
-                            fmtMoney(p.monthlyDirectCosts, currencySymbol)
+                            fmtMoney(p.monthlyDirectCosts, currencySymbol, thousandsSeparator)
                           )}
                         </td>
                         <td style={{ padding: "4px 6px", color: "#475569", whiteSpace: "nowrap" }}>
                           {p.billingGroupKey
-                            ? (p.isBillingAnchorMonth ? `Anchor ${fmtMoney(p.expectedGroupInvoiceNet, currencySymbol)}` : "Grouped")
+                            ? (p.isBillingAnchorMonth ? `Anchor ${fmtMoney(p.expectedGroupInvoiceNet, currencySymbol, thousandsSeparator)}` : "Grouped")
                             : (p.invoiceRefs?.[0] || (p.expectsInvoice ? "Scheduled" : "—"))}
                         </td>
                         <td style={{ padding: "4px 6px", textAlign: "right", whiteSpace: "nowrap" }}>

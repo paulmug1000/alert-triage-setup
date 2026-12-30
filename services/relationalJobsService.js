@@ -679,35 +679,36 @@ export function buildLiveJobCalcsLookupFromBundle(bundle, tabName = "Confirmed",
 
   for (const v of vectors || []) {
     if (!v?.jobId) continue;
+    const va = /** @type {any} */ (v);
     if (!v.isChildRow) {
       byJobOffset.set(`${v.jobId}:0`, {
-        144: v.eoRev,
-        145: v.epInc,
-        146: v.eqSerial,
-        147: v.erSerial,
-        148: v.esMonths,
-        149: v.etRevPm,
-        150: v.euIncPm,
-        152: v.ewCostPm,
-        253: v.hasSplit,
-        254: v.totalDays,
-        257: v.ixOrigMonths,
-        258: v.iyOrigBaseRev,
-        259: v.izOrigBaseInc,
-        260: v.totalFlatMonths,
+        144: va.eoRev,
+        145: va.epInc,
+        146: va.eqSerial,
+        147: va.erSerial,
+        148: va.esMonths,
+        149: va.etRevPm,
+        150: va.euIncPm,
+        152: va.ewCostPm,
+        253: va.hasSplit,
+        254: va.totalDays,
+        257: va.ixOrigMonths,
+        258: va.iyOrigBaseRev,
+        259: va.izOrigBaseInc,
+        260: va.totalFlatMonths,
       });
     } else {
       const childCols = {
-        146: v.eqSerial,
-        147: v.erSerial,
-        148: v.esMonths,
-        149: v.etRevPm,
-        150: v.euIncPm,
-        152: v.ewCostPm,
+        146: va.eqSerial,
+        147: va.erSerial,
+        148: va.esMonths,
+        149: va.etRevPm,
+        150: va.euIncPm,
+        152: va.ewCostPm,
       };
       byJobOffset.set(`${v.jobId}:${v.rowOffset}`, childCols);
-      if (v.periodId) {
-        byJobPeriodId.set(`${v.jobId}:${v.periodId}`, childCols);
+      if (va.periodId) {
+        byJobPeriodId.set(`${v.jobId}:${va.periodId}`, childCols);
       }
     }
   }

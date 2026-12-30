@@ -113,7 +113,7 @@ test("Cat219 W2: Structural invariants for Vault bypassL1, sequence locks, cron 
   // B05a-04: cron onlyMasterSync uses atomic NX lock + Lua compare-and-delete token release
   const cronSrc = readSrc("pages/api/cron.js");
   assert.match(cronSrc, /redisClient\.set\(key, token, \{ NX: true, EX: ttlSecs \}\)/);
-  assert.match(cronSrc, /acquireCronInflightLock_\(MASTER_SYNC_INFLIGHT_KEY, 180\)/);
+  assert.match(cronSrc, /acquireCronInflightLock_\(MASTER_SYNC_INFLIGHT_KEY, 330\)/);
   assert.match(cronSrc, /releaseCronInflightLock_\(MASTER_SYNC_INFLIGHT_KEY, lockToken\)/);
 
   // B05b-06: masterSyncEngine aligns 360_000 recovery lease & stamps last_crm_run after recompute

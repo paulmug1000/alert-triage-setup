@@ -10,7 +10,15 @@ import {
   getCurrencySymbol,
   getThousandsSeparator,
 } from "../../services/deepDiveHelper";
-import { downloadCsv } from "../../utils/helpers";
+import { downloadCsv, sanitizeSpreadsheetTerms } from "../../utils/helpers";
+import { toast } from "../../utils/toastManager";
+
+function getPopoverItemFilterBucket(item, metric) {
+  if (metric === "reductions") {
+    return item?.reasonCode || item?.reason_code || item?.leadSourceKey || NO_LEAD_SOURCE_KEY;
+  }
+  return item?.leadSourceKey || NO_LEAD_SOURCE_KEY;
+}
 import {
   buildAvailableEndMonths,
   buildLeadSourceWindowView,
@@ -201,7 +209,7 @@ function BreakdownTablePopover({
     const q = searchTerm.trim().toLowerCase();
     const filtered = raw.filter((item) => {
       if (popover?.kind === "month" && sourceFilter !== "all") {
-        const filterKey = metric === "reductions" ? (item.reasonCode || item.reason_code || item.leadSourceKey) : item.leadSourceKey;
+        const filterKey = getPopoverItemFilterBucket(item, metric);
         if (filterKey !== sourceFilter) return false;
       }
       if (!q) return true;
@@ -252,6 +260,8 @@ function BreakdownTablePopover({
     setIgnoringKey(key);
     try {
       await onIgnoreItem(it);
+    } catch (err) {
+      toast.error(sanitizeSpreadsheetTerms(err?.message || "Could not ignore item."));
     } finally {
       setIgnoringKey("");
     }
@@ -1693,6 +1703,9 @@ export default function LeadSourceAnalysisView({
       setTrendHoveredCat(null);
       if (hadPrev) {
         setSelectedEndYm(null);
+        setTrendBreakdown("total");
+        setTrendWeighting("weighted");
+        setTrendWeeks(26);
         setTrendPlFilter("all");
         setTrendSourceFilter("all");
       }

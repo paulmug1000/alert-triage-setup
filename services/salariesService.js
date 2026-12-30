@@ -977,7 +977,9 @@ export async function getSalariesData({ clientName, masterSheetId, clientSheetId
           !isActual && isoMonth && commMapOv && Object.prototype.hasOwnProperty.call(commMapOv, isoMonth)
             ? commMapOv[isoMonth]
             : null;
-        const commAmtOv = commEntryOv ? Math.round((Number(commEntryOv.totalCommission) || 0) * 100) / 100 : 0;
+        const commAmtOv = commEntryOv
+          ? Math.round((Number(commEntryOv.totalCommission ?? commEntryOv.commissionAmount) || 0) * 100) / 100
+          : 0;
         const commBaseOv = commAmtOv > 0 ? Math.round((Number(commEntryOv.baseSalary) || 0) * 100) / 100 : 0;
         const hasCommOv = commAmtOv > 0;
         const fcOvEntryOv = !isActual && isoMonth && fcOvMap ? fcOvMap[isoMonth] : null;

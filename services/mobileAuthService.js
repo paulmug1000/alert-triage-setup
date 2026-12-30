@@ -489,9 +489,42 @@ export async function refreshMobileDeviceSession({
       ? record.auth_provider
       : "EmailOTP";
 
+  // Atomically claim & revoke Supabase refresh token (CAS) before minting replacement to prevent concurrent replay
+  let claimedInSupabase = false;
+  if (storage === "supabase") {
+    const sb = getSupabaseAdmin();
+    if (sb) {
+      const nowIso = new Date().toISOString();
+      const { data: claimed, error: claimErr } = await sb
+        .from("mobile_device_sessions")
+        .update({ revoked_at: nowIso })
+        .eq("token_hash", oldHash)
+        .is("revoked_at", null)
+        .gt("expires_at", nowIso)
+        .select("token_hash")
+        .maybeSingle();
+      if (claimErr) {
+        return { success: false, transient: true, message: "Unable to verify device session. Please try again." };
+      }
+      if (!claimed) {
+        return { success: false, unauthorized: true, message: "Device session has been revoked or already rotated." };
+      }
+      claimedInSupabase = true;
+    }
+  }
+
   const authResult = await sessionCreator(normEmail, res, storedProvider, undefined, clientIp);
   if (!authResult?.success) {
-    if (authResult?.unauthorized) {
+    if (claimedInSupabase && authResult?.transient) {
+      const sb = getSupabaseAdmin();
+      if (sb) {
+        const { error: rollbackErr } = await sb
+          .from("mobile_device_sessions")
+          .update({ revoked_at: null })
+          .eq("token_hash", oldHash);
+        if (rollbackErr) console.warn("[mobileAuth] rollback failed:", rollbackErr.message);
+      }
+    } else if (!claimedInSupabase && authResult?.unauthorized) {
       await markDeviceHashRevoked(oldHash, storage).catch(() => { });
     }
     return {
@@ -510,8 +543,9 @@ export async function refreshMobileDeviceSession({
     deviceName: record.device_name,
   });
 
-  // Revoke previous refresh token AFTER session creation & replacement enrollment succeed
-  await markDeviceHashRevoked(oldHash, storage).catch(() => { });
+  if (!claimedInSupabase) {
+    await markDeviceHashRevoked(oldHash, storage).catch(() => { });
+  }
 
   return {
     success: true,

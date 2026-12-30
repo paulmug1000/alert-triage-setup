@@ -725,10 +725,11 @@ export async function collectAndPersistAlertsBurnInTelemetry({
     return low === "apptest" || low === "ayefour design" || low === "ayefour" || low.startsWith("apptest ");
   };
   const prodResults = (report.parityReport.results || []).filter((r) => !isTestParityClient_(r?.clientName));
-  const prodMismatchCount = prodResults.filter((r) => !r.matched && !r.error).length;
-  const prodErrorCount = prodResults.filter((r) => Boolean(r.error)).length;
+  const shadowProdResults = prodResults.filter((r) => !r.preMigration && !r.pendingShadowActivation);
+  const prodMismatchCount = shadowProdResults.filter((r) => !r.matched && !r.error).length;
+  const prodErrorCount = shadowProdResults.filter((r) => Boolean(r.error)).length;
   const sampleMismatches = [];
-  for (const r of prodResults) {
+  for (const r of shadowProdResults) {
     if (!r.matched || r.error) {
       sampleMismatches.push({
         clientName: r.clientName,
@@ -752,14 +753,14 @@ export async function collectAndPersistAlertsBurnInTelemetry({
 
   const nextTelemetry = computeBurnInStreakSummary_(prevTelemetry, {
     evaluatedAt: nowIso,
-    shadowClientsChecked: prodResults.length,
+    shadowClientsChecked: shadowProdResults.length,
     mismatchClientsCount: prodMismatchCount,
     errorClientsCount: prodErrorCount,
     sampleMismatches,
   });
 
   const failedCount = prodMismatchCount + prodErrorCount;
-  const uncappedAdditionsTotal = (report.parityReport.results || []).reduce(
+  const uncappedAdditionsTotal = shadowProdResults.reduce(
     (sum, r) => sum + (Number(r?.uncappedAdditionsCount) || 0),
     0
   );
@@ -770,9 +771,9 @@ export async function collectAndPersistAlertsBurnInTelemetry({
   };
   let cachedOptionsRowsTotal = 0;
   let semanticOptionRowsTotal = 0;
-  if (schema.alertsTableReady && schema.cachedOptionsReady && report.shadowClientsChecked > 0) {
+  if (schema.alertsTableReady && schema.cachedOptionsReady && shadowProdResults.length > 0) {
     try {
-      const checkedClientIds = (report.parityReport.results || [])
+      const checkedClientIds = shadowProdResults
         .map((r) => r?.clientId)
         .filter(Boolean);
       const selectOpts = "cached_options_json";
@@ -873,10 +874,10 @@ export async function collectAndPersistAlertsBurnInTelemetry({
         }).catch(() => {});
       }
     }
-  } else if (failedCount === 0 && report.shadowClientsChecked > 0) {
+  } else if (failedCount === 0 && shadowProdResults.length > 0) {
     if (prevFp && prevEmailAt) {
       emailSubject = "Pulse alerts shadow parity: all parity issues resolved";
-      const intro = `All ${report.shadowClientsChecked} active shadow client(s) now match between legacy alert memory and relational pulse_alerts. The 21-day burn-in streak is now ${nextTelemetry.consecutiveCleanDays}/${nextTelemetry.requiredCleanDays} clean day(s).`;
+      const intro = `All ${shadowProdResults.length} active shadow client(s) now match between legacy alert memory and relational pulse_alerts. The 21-day burn-in streak is now ${nextTelemetry.consecutiveCleanDays}/${nextTelemetry.requiredCleanDays} clean day(s).`;
       const emailText = `${intro}\n\nTrigger: ${triggerSource}\nChecked at: ${nowIso}\nOpen Pulse Management Area: ${appUrl}/pma`;
       const emailHtml = buildAlertsParityEmailHtml_({
         title: "Pulse alerts shadow parity recovered",
@@ -885,7 +886,7 @@ export async function collectAndPersistAlertsBurnInTelemetry({
           {
             severity: "ok",
             heading: "All active shadow clients matched",
-            detail: `Clients checked: ${report.shadowClientsChecked}. Mismatches: 0. Errors: 0. Schema 0062 cached options: ${schema.cachedOptionsReady ? "ready" : "fallback"}.`,
+            detail: `Clients checked: ${shadowProdResults.length}. Mismatches: 0. Errors: 0. Schema 0062 cached options: ${schema.cachedOptionsReady ? "ready" : "fallback"}.`,
           },
         ],
         triggerSource,
@@ -910,7 +911,7 @@ export async function collectAndPersistAlertsBurnInTelemetry({
           user: "Pulse System",
           action: "Alerts Shadow Parity Resolved",
           summary: emailSubject,
-          details: { triggerSource, checkedAt: nowIso, shadowClientsChecked: report.shadowClientsChecked },
+          details: { triggerSource, checkedAt: nowIso, shadowClientsChecked: shadowProdResults.length },
         }).catch(() => {});
       }
     }
@@ -924,7 +925,7 @@ export async function collectAndPersistAlertsBurnInTelemetry({
       value: {
         ...nextTelemetry,
         triggerSource,
-        shadowClientsChecked: report.shadowClientsChecked,
+        shadowClientsChecked: shadowProdResults.length,
         uncappedAdditionsTotal,
         cachedOptionsRowsTotal,
         semanticOptionRowsTotal,
@@ -947,14 +948,14 @@ export async function collectAndPersistAlertsBurnInTelemetry({
   return {
     skipped: false,
     ...nextTelemetry,
-    shadowClientsChecked: report.shadowClientsChecked,
+    shadowClientsChecked: shadowProdResults.length,
     uncappedAdditionsTotal,
     cachedOptionsRowsTotal,
     semanticOptionRowsTotal,
     schemaStatus,
     systemVersion: SYSTEM_VERSION,
-    mismatchClientsCount: report.parityReport.mismatchClientsCount,
-    errorClientsCount: report.parityReport.errorClientsCount,
+    mismatchClientsCount: prodMismatchCount,
+    errorClientsCount: prodErrorCount,
     emailed,
     emailSubject,
   };

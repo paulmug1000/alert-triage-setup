@@ -495,15 +495,19 @@ export async function checkDeletedExpensesFromEntities_(
       const isVarRet = isVariableRetainerJob_(job);
       const jobTypeLabel = isRet ? "Retainer" : "Project";
       for (const exp of job.allExpenses) {
-        if (!exp.externalAppId || expIndex.has(exp.externalAppId)) continue;
-        expIndex.set(exp.externalAppId, {
+        if (!exp.externalAppId) continue;
+        const entry = {
           foundRow: exp.effectiveRowNum || job.baseRow || null,
           foundSlot: exp.slotNum,
+          jobUuid: job.id || null,
+          jobExpenseUuid: exp.id || null,
           jobType: jobTypeLabel,
           isRetainer: isRet,
           isVariableRetainer: isVarRet,
           isFixedRetainerPeriod: Boolean(isFixedRet && exp.rowOffset > 0),
-        });
+        };
+        if (!expIndex.has(exp.externalAppId)) expIndex.set(exp.externalAppId, []);
+        expIndex.get(exp.externalAppId).push(entry);
       }
     }
 
@@ -520,41 +524,57 @@ export async function checkDeletedExpensesFromEntities_(
       const recDateStr = recDateValid
         ? `${String(recDateObj.getDate()).padStart(2, "0")}-${MONTHS_SHORT[recDateObj.getMonth()]}-${String(recDateObj.getFullYear()).slice(-2)}`
         : String(recDateRaw || "(unknown)");
-      const hit = expIndex.get(appId) || null;
-      const foundRow = hit?.foundRow ?? null;
-      const foundSlot = hit?.foundSlot ?? null;
-      const isOutgoings = !foundRow && jobClientD.toLowerCase() === "outgoings";
+      const hits = expIndex.get(appId) || [];
+      const targets = hits.length > 0 ? hits : [null];
+      const isMultiSlot = hits.length > 1;
 
-      alerts.push({
-        alertType: "deleted_expense",
-        alertKey: `deleted_expense|${clientName}|${appId}`,
-        heading: "Expense reference no longer found in accounting system",
-        detail: `Expense ${appId} (${jobClientD}${jobNameD ? ` - ${jobNameD}` : ""})${description ? `, ${description}` : ""}, received ${recDateStr}${grossAmount > 0 ? `, £${grossAmount.toFixed(2)}` : ""}${foundRow ? " in Pulse" : ""} but no longer appears in the accounting system. It may have been deleted or voided - check ${toolLabelExp} directly.`,
-        jobName: jobNameD,
-        endClientName: jobClientD,
-        confirmedRow: foundRow || "",
-        slotNum: foundSlot || null,
-        stableJobKey: appId,
-        description,
-        amount: grossAmount || "",
-        recDate: recDateStr,
-        isOutgoings,
-        accountingTool: toolLabelExp,
-        ...(hit ? { jobType: hit.jobType, isRetainer: hit.isRetainer, ...(hit.isVariableRetainer ? { isVariableRetainer: true } : {}), ...(hit.isFixedRetainerPeriod ? { isFixedRetainerPeriod: true } : {}) } : {}),
-        metadata: {
-          expRef: appId,
-          confirmedRow: foundRow || null,
-          slotNum: foundSlot || null,
-          endClientName: jobClientD,
+      for (const hit of targets) {
+        const foundRow = hit?.foundRow ?? null;
+        const foundSlot = hit?.foundSlot ?? null;
+        const jobUuid = hit?.jobUuid || null;
+        const jobExpenseUuid = hit?.jobExpenseUuid || null;
+        const isOutgoings = !foundRow && jobClientD.toLowerCase() === "outgoings";
+        const alertKey = isMultiSlot && jobExpenseUuid
+          ? `deleted_expense|${clientName}|${appId}|${jobExpenseUuid}`
+          : `deleted_expense|${clientName}|${appId}`;
+
+        alerts.push({
+          alertType: "deleted_expense",
+          alertKey,
+          appId,
+          ...(jobUuid ? { jobUuid } : {}),
+          ...(jobExpenseUuid ? { jobExpenseUuid } : {}),
+          heading: "Expense reference no longer found in accounting system",
+          detail: `Expense ${appId} (${jobClientD}${jobNameD ? ` - ${jobNameD}` : ""})${description ? `, ${description}` : ""}, received ${recDateStr}${grossAmount > 0 ? `, £${grossAmount.toFixed(2)}` : ""}${foundRow ? " in Pulse" : ""} but no longer appears in the accounting system. It may have been deleted or voided - check ${toolLabelExp} directly.`,
           jobName: jobNameD,
+          endClientName: jobClientD,
+          confirmedRow: foundRow || "",
+          slotNum: foundSlot || null,
+          stableJobKey: appId,
           description,
           amount: grossAmount || "",
           recDate: recDateStr,
           isOutgoings,
           accountingTool: toolLabelExp,
           ...(hit ? { jobType: hit.jobType, isRetainer: hit.isRetainer, ...(hit.isVariableRetainer ? { isVariableRetainer: true } : {}), ...(hit.isFixedRetainerPeriod ? { isFixedRetainerPeriod: true } : {}) } : {}),
-        },
-      });
+          metadata: {
+            appId,
+            expRef: appId,
+            ...(jobUuid ? { jobUuid } : {}),
+            ...(jobExpenseUuid ? { jobExpenseUuid } : {}),
+            confirmedRow: foundRow || null,
+            slotNum: foundSlot || null,
+            endClientName: jobClientD,
+            jobName: jobNameD,
+            description,
+            amount: grossAmount || "",
+            recDate: recDateStr,
+            isOutgoings,
+            accountingTool: toolLabelExp,
+            ...(hit ? { jobType: hit.jobType, isRetainer: hit.isRetainer, ...(hit.isVariableRetainer ? { isVariableRetainer: true } : {}), ...(hit.isFixedRetainerPeriod ? { isFixedRetainerPeriod: true } : {}) } : {}),
+          },
+        });
+      }
     }
   } catch { /* parity safe */ }
   return alerts;
@@ -899,6 +919,8 @@ export function checkUnreceivedExpensesFromEntities_(clientName, sharedData) {
           alertKey: `unreceived_expenses|${clientName}|${job.customerName || ""}|${stableKey}|unrec:${unreceived.toFixed(2)}|budget:${directCostsAmt.toFixed(2)}|ph:${placeholderCount}`,
           legacyAlertKey: `unreceived_expenses|${clientName}|${job.customerName || ""}|${stableKey}`,
           stableJobKey: stableKey,
+          ...(job.id ? { jobUuid: job.id } : {}),
+          ...(job.startDateRaw ? { startDate: String(job.startDateRaw) } : {}),
           jobType: isVarRet ? "Retainer" : "Project",
           isRetainer: isVarRet,
           recognitionSource: "job_budget",
@@ -923,6 +945,8 @@ export function checkUnreceivedExpensesFromEntities_(clientName, sharedData) {
             endClientName: job.customerName,
             projectCode: job.projectCode,
             confirmedRow: job.baseRow,
+            ...(job.id ? { jobUuid: job.id } : {}),
+            ...(job.startDateRaw ? { startDate: String(job.startDateRaw) } : {}),
             jobType: isVarRet ? "Retainer" : "Project",
             isRetainer: isVarRet,
             recognitionSource: "job_budget",
@@ -1309,7 +1333,7 @@ export function checkPartPaidBalancesFromEntities_(clientName, clientSheetId, ma
             alertKey: `part_paid_balance|${clientName}|expense|${cellCoord}|${appId || "part"}`,
             legacyAlertKey: `part_paid_balance|${clientName}|expense|${cellCoord}`,
             heading: "Part-paid expense balance",
-            detail: `${contractor} (Outgoings Cell ${cellCoord}): expense ${appId || ""}${totalAmountStr ? ` (total £${totalAmountStr})` : ""} has an unpaid balance of £${amount.toFixed(2)}. Projected payment date: ${payDateRaw || "estimated"}.`,
+            detail: `${contractor}${mo.monthHeader || mo.ym ? ` (${mo.monthHeader || mo.ym})` : ""}: expense ${appId || ""}${totalAmountStr ? ` (total £${totalAmountStr})` : ""} has an unpaid balance of £${amount.toFixed(2)}. Projected payment date: ${payDateRaw || "estimated"}.`,
             itemType: "expense",
             clientName,
             endClientName: contractor,

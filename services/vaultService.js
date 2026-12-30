@@ -1546,8 +1546,34 @@ export async function refreshWithConcurrencyLock(lockKey, refreshFn, getLatestTo
  * is invalid, expired, revoked, or otherwise requires interactive re-authorisation.
  */
 export function isOAuthReconnectError(errOrMessage) {
+  const status = Number(errOrMessage?.status || errOrMessage?.statusCode || 0);
+  if (status === 429 || (status >= 500 && status <= 599)) {
+    return false;
+  }
   const msg = String(errOrMessage?.message || errOrMessage || "").toLowerCase();
+  const hasExplicitGrantRevocation =
+    msg.includes("invalid_grant") ||
+    msg.includes("invalid_client") ||
+    msg.includes("revoked") ||
+    msg.includes("consumed");
+  if (!hasExplicitGrantRevocation) {
+    if (
+      /\b(?:http\s*\/?\s*|status\s*:?\s*)(?:429|50[0-4])\b/.test(msg) ||
+      msg.includes("too many requests") ||
+      msg.includes("bad gateway") ||
+      msg.includes("service unavailable") ||
+      msg.includes("gateway timeout") ||
+      msg.includes("econnreset") ||
+      msg.includes("etimedout") ||
+      msg.includes("enotfound") ||
+      msg.includes("fetch failed")
+    ) {
+      return false;
+    }
+  }
   return (
+    status === 401 ||
+    status === 403 ||
     msg.includes("invalid_grant") ||
     msg.includes("invalid_client") ||
     msg.includes("invalid_token") ||

@@ -452,20 +452,35 @@ export default async function handler(req, res) {
       req.body?.forceAlertsParity === true || req.query?.forceAlertsParity === "true"
     );
     const isolatedAlertsParityTask = (async () => {
+      let alertsLockToken = "";
+      let alertsLockHeld = false;
       try {
+        const lockRes = await acquireCronInflightLock_("pma:cron:inflight:alerts_burnin", 330);
+        if (!lockRes.acquired) {
+          console.log("CRON (isolated): Skipping alerts shadow burn-in (another worker already holds lock).");
+          return;
+        }
+        alertsLockHeld = Boolean(lockRes.token);
+        alertsLockToken = lockRes.token;
         if (!skipAlertsParityWait) {
           await waitForQuietWindowBeforeIntegrity_({ maxWaitMs: 15_000 });
         }
         const resAlerts = /** @type {any} */ (await collectAndPersistAlertsBurnInTelemetry({ triggerSource: "cron_isolated" }));
-        await ensureRedisConnected().catch(() => { });
-        if (redisClient?.isOpen) {
-          await redisClient.set(ALERTS_BURNIN_CRON_LAST_KEY, new Date().toISOString(), { EX: 1800 }).catch(() => { });
+        if (!resAlerts?.skipped) {
+          await ensureRedisConnected().catch(() => { });
+          if (redisClient?.isOpen) {
+            await redisClient.set(ALERTS_BURNIN_CRON_LAST_KEY, new Date().toISOString(), { EX: 1800 }).catch(() => { });
+          }
         }
         console.log(
           `CRON (isolated): Alerts shadow burn-in skipped=${Boolean(resAlerts?.skipped)} cleanDays=${resAlerts?.consecutiveCleanDays || 0}/${resAlerts?.requiredCleanDays || 21} shadowClients=${resAlerts?.shadowClientsChecked || 0} mismatches=${resAlerts?.mismatchClientsCount || 0}.`
         );
       } catch (apErr) {
         console.warn("⚠️ CRON (isolated alerts parity) warning:", apErr?.message || apErr);
+      } finally {
+        if (alertsLockHeld && alertsLockToken) {
+          await releaseCronInflightLock_("pma:cron:inflight:alerts_burnin", alertsLockToken);
+        }
       }
     })();
     waitUntil(isolatedAlertsParityTask);
@@ -547,7 +562,7 @@ export default async function handler(req, res) {
           console.log("CRON (isolated): Skipping native master syncs (global Automations toggle is off).");
           return;
         }
-        const lockRes = await acquireCronInflightLock_(MASTER_SYNC_INFLIGHT_KEY, 180);
+        const lockRes = await acquireCronInflightLock_(MASTER_SYNC_INFLIGHT_KEY, 330);
         if (!lockRes.acquired) {
           console.log("CRON (isolated): Skipping native master syncs (another worker already holds MASTER_SYNC_INFLIGHT_KEY).");
           return;
@@ -593,7 +608,7 @@ export default async function handler(req, res) {
           console.log("CRON (isolated): Skipping sheet bridge sweep (global Automations toggle is off).");
           return;
         }
-        const lockRes = await acquireCronInflightLock_(SHEET_BRIDGE_INFLIGHT_KEY, 180);
+        const lockRes = await acquireCronInflightLock_(SHEET_BRIDGE_INFLIGHT_KEY, 330);
         if (!lockRes.acquired) {
           console.log("CRON (isolated): Skipping sheet bridge sweep (another worker already holds SHEET_BRIDGE_INFLIGHT_KEY).");
           return;
@@ -1027,7 +1042,7 @@ export default async function handler(req, res) {
         if (bridgeFallbackNeeded && (await getGlobalExecutionControls({ bypassCache: true })).automationsEnabled) {
           let fallbackBridgeLock = { acquired: true, token: "" };
           try {
-            fallbackBridgeLock = await acquireCronInflightLock_(SHEET_BRIDGE_INFLIGHT_KEY, 180);
+            fallbackBridgeLock = await acquireCronInflightLock_(SHEET_BRIDGE_INFLIGHT_KEY, 330);
             if (!fallbackBridgeLock.acquired) {
               console.log("CRON: Skipping sheet bridge fallback (another worker already holds SHEET_BRIDGE_INFLIGHT_KEY).");
             } else {

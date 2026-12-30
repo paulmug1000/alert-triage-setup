@@ -792,12 +792,12 @@ export async function pushOutgoingsPureEntity(
   const nonOpRollupRows = new Set();
   for (const sec of evalRes.updatedSectionRanges || []) {
     for (let r1 = sec.startRow1; r1 <= sec.endRow1; r1++) {
-      if (r1 >= 126 && r1 <= 224) touchedRows.add(r1);
+      if ((r1 >= 126 && r1 <= 224) || virtualOverflowSectionByRow.has(r1)) touchedRows.add(r1);
       else if (r1 >= 250 && r1 <= 295) nonOpRollupRows.add(r1 - 1);
     }
   }
   for (const nr of evalRes.newRows || []) {
-    if (nr.row >= 126 && nr.row <= 224) touchedRows.add(nr.row);
+    if ((nr.row >= 126 && nr.row <= 224) || virtualOverflowSectionByRow.has(nr.row)) touchedRows.add(nr.row);
     else if (nr.row >= 250 && nr.row <= 295) nonOpRollupRows.add(nr.row - 1);
   }
   if (evalRes.depreciationInitedRow) touchedRows.add(evalRes.depreciationInitedRow);
@@ -1369,6 +1369,8 @@ export async function syncExpenseTransactionBreakdownPureEntity(
 
   /** @type {any[][] | null} */
   let persistedFreshSeed = null;
+  /** @type {string[] | null} */
+  let persistedOverflowQuarantined = null;
   let filteredAutoLogEntries = evalRes.autoLogEntries || [];
 
   if (!dryRun && !repoOverride) {
@@ -1385,21 +1387,34 @@ export async function syncExpenseTransactionBreakdownPureEntity(
         let freshOutRows = [];
 
         if (supabase && ctx.clientId) {
-          const [cfgData, tkiRes, outRes] = await Promise.all([
+          const [cfgData, tkiRes, outRowsPaged] = await Promise.all([
             loadTenantConnectorConfig(ctx, { supabase }).catch(() => null),
             loadTenantKeyInfo(ctx.clientId, { bypassCache: true, supabase }).catch(() => null),
-            supabase
-              .from("pulse_outgoing_items")
-              .select("name, sheet_row_num, section")
-              .eq("client_id", ctx.clientId)
-              .or("section.eq.expense,and(sheet_row_num.gte.126,sheet_row_num.lte.224)")
-              .limit(200),
+            (async () => {
+              const allRows = [];
+              for (let from = 0; ; from += 1000) {
+                const { data, error } = await supabase
+                  .from("pulse_outgoing_items")
+                  .select("name, sheet_row_num, section")
+                  .eq("client_id", ctx.clientId)
+                  .order("id", { ascending: true })
+                  .range(from, from + 999);
+                if (error) {
+                  console.warn("[Pure 3A] pulse_outgoing_items paged read warning:", error.message);
+                  break;
+                }
+                if (!Array.isArray(data) || data.length === 0) break;
+                allRows.push(...data);
+                if (data.length < 1000) break;
+              }
+              return allRows;
+            })(),
           ]);
           if (cfgData?.pl_comp_meta && typeof cfgData.pl_comp_meta === "object") {
             freshPrevMeta = cfgData.pl_comp_meta;
           }
           if (tkiRes) freshTki = tkiRes;
-          if (Array.isArray(outRes?.data)) freshOutRows = outRes.data;
+          freshOutRows = outRowsPaged;
         }
 
         const freshKnownNormSet = new Set();
@@ -1482,6 +1497,7 @@ export async function syncExpenseTransactionBreakdownPureEntity(
         }
 
         persistedFreshSeed = nextSeed;
+        persistedOverflowQuarantined = nextOverflowQuarantined;
         if (seedMutated || overflowMutated) {
           await saveConnectorConfigPatch(ctx, {
             pl_comp_meta: {
@@ -1611,9 +1627,11 @@ export async function syncExpenseTransactionBreakdownPureEntity(
   const quarantinedCategories = extractQuarantinedPLCategoriesWithAmounts({
     plCompGrid: effectivePlComp,
     plCompSeedColsAtoE: effectiveSeed,
-    plCompQuarantinedCategories: Array.isArray(prevMetaForExtract.quarantinedCategories)
-      ? prevMetaForExtract.quarantinedCategories
-      : [],
+    plCompQuarantinedCategories: persistedOverflowQuarantined
+      ? persistedOverflowQuarantined
+      : Array.isArray(prevMetaForExtract.quarantinedCategories)
+        ? prevMetaForExtract.quarantinedCategories
+        : [],
     plFromAppGrid: effectivePlFromApp,
     targetMonthKey,
     clientName: ctx?.clientName || "",

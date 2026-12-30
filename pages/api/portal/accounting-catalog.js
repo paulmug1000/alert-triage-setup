@@ -140,6 +140,16 @@ export default async function handler(req, res) {
       lookbackMonths,
       targetJob,
     });
+    if (!isSysAdmin && catalog && typeof catalog === "object" && Array.isArray(catalog.assignedToOtherJobs)) {
+      return res.status(200).json({
+        ...catalog,
+        assignedToOtherJobs: catalog.assignedToOtherJobs.map((entry) => {
+          if (!entry?.assignedJob || typeof entry.assignedJob !== "object") return entry;
+          const { rowNum: _hiddenRowNum, ...safeAssignedJob } = entry.assignedJob;
+          return { ...entry, assignedJob: safeAssignedJob };
+        }),
+      });
+    }
     return res.status(200).json(catalog);
   } catch (err) {
     console.error(`❌ /api/portal/accounting-catalog (${action}) error:`, err);

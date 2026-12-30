@@ -25,6 +25,7 @@ import { hasTimeCompIncludeColumn_, isTimeCompStaffRowIncluded_ } from "./relati
 import { loadClientBookingAdjustmentsBundle } from "./bookingAdjustmentsSchemaStatus.js";
 import { loadClientRetainerRateTiersBundle } from "./retainerLifecycleSchemaStatus.js";
 import { computeScheduledBookedTotalsForJob, extractJobBookingsMeta } from "../utils/bookingAdjustmentsEngine.js";
+import { evaluateSemanticFormula } from "./semanticFormulaService.js";
 
 if (typeof window !== "undefined") {
   throw new Error("mgmtRepEngine is server-only.");
@@ -1309,17 +1310,21 @@ export async function computeNativeMgmtRepForClient({
     const relCurrencyCode = String(tki?.primary_currency || tki?.key_info_extra?.currencyCode || "GBP").trim().toUpperCase();
     mgmtRepEntities.currencySymbol = relCurrencyCode === "USD" ? "$" : relCurrencyCode === "EUR" ? "€" : "£";
     const allRelJobs = [...(jobsBundle?.jobsByTab?.Confirmed || []), ...(jobsBundle?.jobsByTab?.Pipeline || [])];
+    const relSeriesValues = [...(jobsBundle?.relLookup?.seriesById?.values?.() || [])];
     const [relAdjBundle, relTiersBundle] = await Promise.all([
       loadClientBookingAdjustmentsBundle(sb, ctx.clientId, { jobs: allRelJobs }).catch(() => ({ adjustments: [] })),
-      loadClientRetainerRateTiersBundle(sb, ctx.clientId, { retainerSeries: [] }).catch(() => ({ tiers: [] })),
+      loadClientRetainerRateTiersBundle(sb, ctx.clientId, { retainerSeries: relSeriesValues }).catch(() => ({ tiersBySeriesId: new Map(), tiers: [] })),
     ]);
     relBookingAdjustments = Array.isArray(relAdjBundle?.adjustments) ? relAdjBundle.adjustments : [];
-    const relTiersBySeriesId = new Map();
-    for (const rt of Array.isArray(relTiersBundle?.tiers) ? relTiersBundle.tiers : []) {
-      const sid = rt?.retainer_series_id ?? rt?.retainerSeriesId;
-      if (!sid) continue;
-      if (!relTiersBySeriesId.has(sid)) relTiersBySeriesId.set(sid, []);
-      relTiersBySeriesId.get(sid).push(rt);
+    const relTiersBySeriesId =
+      relTiersBundle?.tiersBySeriesId instanceof Map ? relTiersBundle.tiersBySeriesId : new Map();
+    if (relTiersBySeriesId.size === 0 && Array.isArray(relTiersBundle?.tiers)) {
+      for (const rt of relTiersBundle.tiers) {
+        const sid = rt?.retainer_series_id ?? rt?.retainerSeriesId;
+        if (!sid) continue;
+        if (!relTiersBySeriesId.has(sid)) relTiersBySeriesId.set(sid, []);
+        relTiersBySeriesId.get(sid).push(rt);
+      }
     }
 
     const todaySerial = jobVecMod.getLondonTodaySerial_();
@@ -1343,8 +1348,56 @@ export async function computeNativeMgmtRepForClient({
         if (!jobType) continue;
         const jtLower = jobType.toLowerCase();
         const isProject = jtLower === "project";
-        const revenue = jobVecMod.toNum_(job?.revenue, 0);
-        const directCosts = jobVecMod.toNum_(job?.direct_costs, 0);
+        const baseRevenue = jobVecMod.resolveFullPrecisionAmount_(
+          job?.revenue,
+          job?.field_formulas?.revenue,
+          job?.raw_scalars,
+          0,
+          0,
+          job?.semantic_formulas?._exact?.revenue
+        );
+        const baseDirectCosts = jobVecMod.resolveFullPrecisionAmount_(
+          job?.direct_costs,
+          job?.field_formulas?.direct_costs,
+          job?.raw_scalars,
+          1,
+          0,
+          job?.semantic_formulas?._exact?.direct_costs
+        );
+        const resolveSemAmt_ = (field, fallback) => {
+          const sem = job?.semantic_formulas?.[field];
+          if (typeof sem !== "string" || !sem.trim().startsWith("=")) return fallback;
+          const ev = evaluateSemanticFormula(
+            sem,
+            (refKey) => {
+              const ks = String(refKey || "");
+              if (ks.startsWith("keyinfo.")) {
+                const k = ks.slice(8);
+                if (k !== "__proto__" && k !== "constructor" && k !== "prototype" && tki && Object.prototype.hasOwnProperty.call(tki, k)) {
+                  const raw = tki[k];
+                  return raw === "" || raw === null || raw === undefined ? 0 : Number.isFinite(Number(raw)) ? Number(raw) : raw;
+                }
+                return 0;
+              }
+              if (ks.startsWith("job.")) {
+                const f = ks.slice(4);
+                if (f !== "__proto__" && f !== "constructor" && f !== "prototype" && job && Object.prototype.hasOwnProperty.call(job, f)) {
+                  const raw = job[f];
+                  return raw === "" || raw === null || raw === undefined ? 0 : Number.isFinite(Number(raw)) ? Number(raw) : raw;
+                }
+                return 0;
+              }
+              return 0;
+            },
+            { strictNoSheetCoords: false }
+          );
+          return ev?.ok && typeof ev.value === "number" && Number.isFinite(ev.value) ? ev.value : fallback;
+        };
+        const jobCurrency = String(job?.currency_code || job?.raw_scalars?.currencyCode || "").trim().toUpperCase();
+        const rawJobFx = Number(job?.fx_rate ?? job?.exchange_rate ?? job?.currency_rate ?? job?.raw_scalars?.exchangeRate ?? job?.raw_scalars?.fxRate);
+        const fxMult = jobCurrency && jobCurrency !== relCurrencyCode && Number.isFinite(rawJobFx) && rawJobFx > 0 ? rawJobFx : 1;
+        const revenue = resolveSemAmt_("revenue", baseRevenue) * fxMult;
+        const directCosts = resolveSemAmt_("direct_costs", baseDirectCosts) * fxMult;
         const epInc = revenue - directCosts;
         const alSerial = jobVecMod.parseDateToExcelSerial(job?.start_date);
         const amSerial = jobVecMod.parseDateToExcelSerial(job?.end_date);
@@ -1368,7 +1421,7 @@ export async function computeNativeMgmtRepForClient({
         if (!isPipeline && bMeta.hasBaseline) {
           hmVal = bMeta.baselineIncome ?? hmVal;
           hnVal = bMeta.baselineRevenue ?? hnVal;
-        } else if (isPipeline && !isProject) {
+        } else if (!isProject) {
           const jSeries = job?.retainer_series_id ? jobsBundle?.relLookup?.seriesById?.get(job.retainer_series_id) || null : null;
           const jPeriods = job?.id ? jobsBundle?.retainerPeriodsByJobId?.get(job.id) || [] : [];
           const jTiers = job?.retainer_series_id
@@ -1386,7 +1439,7 @@ export async function computeNativeMgmtRepForClient({
               rateTiers: jTiers,
               series: jSeries,
               tenantKeyInfo: tki || {},
-              isPipeline: true,
+              isPipeline,
             });
             hmVal = sched.income;
             hnVal = sched.revenue;

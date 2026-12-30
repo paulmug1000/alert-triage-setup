@@ -841,7 +841,7 @@ export function resolveCommissionPayoutTiming({
         ? Math.max(1, Math.min(31, Math.trunc(toNum(agreement.timing_cutoff_day, cfg.employeePayrollCutoffDay))))
         : cfg.employeePayrollCutoffDay;
     scheduledYm = triggerDay > cutoff ? addMonthsToYm(triggerYm, 1) : triggerYm;
-  } else if (String(contractorItem?.invoice_timing || "").trim().toLowerCase() === "next") {
+  } else if (agrMode === "inherit" && String(contractorItem?.invoice_timing || "").trim().toLowerCase() === "next") {
     scheduledYm = addMonthsToYm(triggerYm, 1);
   }
 
@@ -860,6 +860,10 @@ export function resolveCommissionPayoutTiming({
     paymentDateYmd = getMonthEndYmd(addMonthsToYm(scheduledYm, 1));
   } else if (cfg.contractorLagDays > 0) {
     paymentDateYmd = addDaysToYmd(cleanTrigger, cfg.contractorLagDays);
+  }
+
+  if (paymentDateYmd.slice(0, 7) < scheduledYm) {
+    paymentDateYmd = getMonthEndYmd(scheduledYm);
   }
 
   return {
@@ -1488,19 +1492,47 @@ export function generateCommissionInstalments({
       }
     }
 
-    const lockedPeriodIds = new Set(lockedExisting.map((inst) => inst?.retainer_period_id).filter(Boolean));
-    const lockedByIndexOnly = new Set(
-      lockedExisting.filter((inst) => !inst?.retainer_period_id).map((inst) => Number(inst?.instalment_index) || 0)
-    );
+    const lockedSumByPeriodId = new Map();
+    const lockedByJobMonth = new Map();
+    const lockedInvoiceIdsByPeriodId = new Map();
+    const lockedInvoiceIdsByJobMonth = new Map();
+    for (const inst of lockedExisting) {
+      const amt = toNum(inst?.unweighted_amount, 0);
+      if (inst?.retainer_period_id) {
+        const pid = String(inst.retainer_period_id);
+        lockedSumByPeriodId.set(pid, round2((lockedSumByPeriodId.get(pid) || 0) + amt));
+        if (inst?.job_invoice_id) {
+          if (!lockedInvoiceIdsByPeriodId.has(pid)) lockedInvoiceIdsByPeriodId.set(pid, new Set());
+          lockedInvoiceIdsByPeriodId.get(pid).add(inst.job_invoice_id);
+        }
+      } else {
+        const tYm = String(toIsoYmdFromAny(inst?.trigger_date, "") || inst?.scheduled_month || "").slice(0, 7);
+        const jIdKey = String(inst?.job_id || job?.id || "");
+        if (jIdKey && tYm) {
+          const jmKey = `${jIdKey}::${tYm}`;
+          lockedByJobMonth.set(jmKey, round2((lockedByJobMonth.get(jmKey) || 0) + amt));
+          if (inst?.job_invoice_id) {
+            if (!lockedInvoiceIdsByJobMonth.has(jmKey)) lockedInvoiceIdsByJobMonth.set(jmKey, new Set());
+            lockedInvoiceIdsByJobMonth.get(jmKey).add(inst.job_invoice_id);
+          }
+        }
+      }
+    }
     const perPeriodTrigger =
       agreement.payment_trigger === "monthly_spread" || agreement.payment_trigger === "custom_split"
         ? "on_client_invoice"
         : agreement.payment_trigger;
 
     for (const per of periodsList) {
-      if (per.periodId && lockedPeriodIds.has(per.periodId)) continue;
-      if (!per.periodId && lockedByIndexOnly.has(per.idx)) continue;
       if (per.amount <= 0) continue;
+      const periodYmKey = String(per.periodLabel || toIsoYmdFromAny(per.startDate, "")).slice(0, 7);
+      const jmKey = `${String(per.jobId || job?.id || "")}::${periodYmKey}`;
+      const lockedPeriodSum = per.periodId
+        ? lockedSumByPeriodId.get(String(per.periodId)) || 0
+        : lockedByJobMonth.get(jmKey) || 0;
+      const openPeriodAmt = round2(per.amount - lockedPeriodSum);
+      if (openPeriodAmt <= 0.005) continue;
+
       const periodJobProxy = {
         ...(job || {}),
         id: per.jobId || job?.id || null,
@@ -1522,12 +1554,45 @@ export function generateCommissionInstalments({
         todayYmd: refToday,
         jobLabel: `${jobLabel} (${per.periodLabel})`,
       });
-      for (const s of periodSlices) {
-        rawSlices.push({
-          ...s,
-          jobId: per.jobId || job?.id || null,
-          retainerPeriodId: per.periodId || null,
-        });
+      if (lockedPeriodSum > 0.005) {
+        const lockedInvIds = per.periodId
+          ? lockedInvoiceIdsByPeriodId.get(String(per.periodId)) || new Set()
+          : lockedInvoiceIdsByJobMonth.get(jmKey) || new Set();
+        const unlockedCandidates =
+          lockedInvIds.size > 0
+            ? periodSlices.filter((s) => !(s.jobInvoiceId && lockedInvIds.has(s.jobInvoiceId)))
+            : [];
+        if (unlockedCandidates.length > 0) {
+          const weights = unlockedCandidates.map((s) => Math.max(0.01, toNum(s.unweightedAmount, 0)));
+          const adjusted = allocatePenniesProportionally(openPeriodAmt, weights);
+          for (let si = 0; si < unlockedCandidates.length; si++) {
+            const s = unlockedCandidates[si];
+            rawSlices.push({
+              ...s,
+              unweightedAmount: adjusted[si] || 0,
+              jobId: per.jobId || job?.id || null,
+              retainerPeriodId: per.periodId || null,
+            });
+          }
+        } else {
+          rawSlices.push({
+            triggerDateYmd: toIsoYmdFromAny(per.startDate, refToday) || refToday,
+            unweightedAmount: openPeriodAmt,
+            status: isPipeline ? "pipeline" : "payable",
+            jobInvoiceId: null,
+            jobId: per.jobId || job?.id || null,
+            retainerPeriodId: per.periodId || null,
+            description: `${jobLabel} (${per.periodLabel}) (Adjustment)`,
+          });
+        }
+      } else {
+        for (const s of periodSlices) {
+          rawSlices.push({
+            ...s,
+            jobId: per.jobId || job?.id || null,
+            retainerPeriodId: per.periodId || null,
+          });
+        }
       }
     }
   } else {

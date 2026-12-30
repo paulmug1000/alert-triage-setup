@@ -21,7 +21,14 @@ import {
 } from "./employeeBonusesSchemaStatus.js";
 import { invokeClaude, wrapUntrustedData } from "./aiGateway.js";
 import { logPmaActivity } from "./pmaLogger.js";
-import { loadTenantKeyInfo, upsertTenantKeyInfo, computeFyCalendar } from "./tenantKeyInfoService.js";
+import { loadTenantKeyInfo, upsertTenantKeyInfo, computeFyCalendar, computeDualFyCalendars } from "./tenantKeyInfoService.js";
+import { loadClientEmployeeTermsBundle } from "./employeeTermsAndDividendsSchemaStatus.js";
+import {
+  normalizeEmployeeTerms,
+  resolveEmployeeMonthlyTermComputation,
+  computeDirectorCumulativeNicForMonth,
+  preseedDirectorTaxYearState,
+} from "../utils/employeeTermsEngine.js";
 import { isEmployeeActiveInMonth } from "./calcEngine/salariesCalc.js";
 import { parseDateToExcelSerial } from "./calcEngine/jobVectors.js";
 import {
@@ -199,13 +206,35 @@ function resolveEmployeeBaseForMonth_(
   curMeta,
   mInfo,
   salaryIncreaseRules = [],
-  { employeeAdjustments = [], tki = null } = {}
+  { employeeAdjustments = [], tki = null, normalizedTerms = null } = {}
 ) {
   const rawScalars = emp.raw_scalars && typeof emp.raw_scalars === "object" ? emp.raw_scalars : {};
   const fteSalaryVal = parseNumericOrDefault_(emp.fte_salary ?? rawScalars["2"], 0);
   const fteVal = parseNumericOrDefault_(emp.fte ?? rawScalars["3"], 1);
   const startSerial = parseDateToExcelSerial(emp.start_date ?? rawScalars["4"]);
   const endSerial = parseDateToExcelSerial(emp.end_date ?? rawScalars["5"]);
+  const rowNum = Number(emp.sheet_row_num);
+  const termComp =
+    mInfo && Array.isArray(normalizedTerms) && normalizedTerms.length > 0
+      ? resolveEmployeeMonthlyTermComputation({
+          emp,
+          normalizedTerms,
+          empStartSerial: startSerial,
+          empEndSerial: endSerial,
+          monthMeta: mInfo,
+          salaryIncreaseRules: Array.isArray(salaryIncreaseRules) ? salaryIncreaseRules : [],
+          sheetRowNum: Number.isInteger(rowNum) ? rowNum : null,
+          isSystemCommissionRow: Boolean(rawScalars?._isSystemCommissionRow),
+        })
+      : null;
+  const termExtras = termComp
+    ? {
+        hasPension: termComp.hasPension,
+        hasStudentLoan: termComp.hasStudentLoan,
+        niCalculationMethod: termComp.niCalculationMethod || "standard",
+        directorAppointedDate: termComp.directorAppointedDate || "",
+      }
+    : null;
 
   const isLegacyManualOverride = Boolean(
     curMeta &&
@@ -221,47 +250,54 @@ function resolveEmployeeBaseForMonth_(
     return {
       baseSalary: round2_(parseNumericOrDefault_(curMeta.manualBaseSalary, 0)),
       baseSource: "manual",
-      effectiveFteSalary: fteSalaryVal,
+      effectiveFteSalary: termComp?.effectiveFteSalary ?? fteSalaryVal,
       appliedRuleIds: [],
       erPensionBaseSalary: null,
       adjustmentMeta: null,
+      termExtras,
     };
   }
   if (isLegacyManualOverride) {
     return {
       baseSalary: round2_(parseNumericOrDefault_(curMeta.salary, 0)),
       baseSource: "manual",
-      effectiveFteSalary: fteSalaryVal,
+      effectiveFteSalary: termComp?.effectiveFteSalary ?? fteSalaryVal,
       appliedRuleIds: [],
       erPensionBaseSalary: null,
       adjustmentMeta: null,
+      termExtras,
     };
   }
 
   const isActive =
-    fteSalaryVal !== 0 &&
-    startSerial !== null &&
-    mInfo &&
-    startSerial <= mInfo.endSerial &&
-    (endSerial === null || (endSerial >= mInfo.startSerial && endSerial >= startSerial));
+    termComp && !termComp.isStandardSingleTerm
+      ? Boolean(termComp.active)
+      : fteSalaryVal !== 0 &&
+        startSerial !== null &&
+        mInfo &&
+        startSerial <= mInfo.endSerial &&
+        (endSerial === null || (endSerial >= mInfo.startSerial && endSerial >= startSerial));
 
   if (!isActive) {
     return {
       baseSalary: 0,
       baseSource: "inactive",
-      effectiveFteSalary: fteSalaryVal,
+      effectiveFteSalary: termComp?.effectiveFteSalary ?? fteSalaryVal,
       appliedRuleIds: [],
       erPensionBaseSalary: null,
       adjustmentMeta: null,
+      termExtras,
     };
   }
 
-  let effectiveFteSal = fteSalaryVal;
-  let hasSalaryIncrease = false;
-  let appliedRuleIds = [];
+  let effectiveFteSal = termComp && !termComp.isStandardSingleTerm ? termComp.effectiveFteSalary : fteSalaryVal;
+  let hasSalaryIncrease = Boolean(termComp && !termComp.isStandardSingleTerm && termComp.hasIncrease);
+  let appliedRuleIds =
+    termComp && !termComp.isStandardSingleTerm
+      ? (termComp.appliedIncreaseRules || []).map((r) => r.id).filter(Boolean)
+      : [];
   const ruleList = Array.isArray(salaryIncreaseRules) ? salaryIncreaseRules : [];
-  if (ruleList.length > 0) {
-    const rowNum = Number(emp.sheet_row_num);
+  if ((!termComp || termComp.isStandardSingleTerm) && ruleList.length > 0) {
     const resolved = resolveEffectiveSalaryForMonth({
       baseEquivSalary: fteSalaryVal,
       employeeId: emp.id,
@@ -284,7 +320,7 @@ function resolveEmployeeBaseForMonth_(
     const adjRes = computeEmployeeAdjustmentForMonth({
       baseFteSalary: fteSalaryVal,
       effectiveFteSalary: effectiveFteSal,
-      fte: fteVal,
+      fte: termComp && !termComp.isStandardSingleTerm ? termComp.effectiveFte : fteVal,
       empStartSerial: startSerial,
       empEndSerial: endSerial,
       monthMeta: mInfo,
@@ -309,8 +345,21 @@ function resolveEmployeeBaseForMonth_(
           statutoryRecoverableGross: adjRes.statutoryRecoverableGross || 0,
           statutoryRecoveryAmount: adjRes.statutoryRecoveryAmount || 0,
         },
+        termExtras,
       };
     }
+  }
+
+  if (termComp && !termComp.isStandardSingleTerm) {
+    return {
+      baseSalary: round2_(termComp.totalGross),
+      baseSource: hasSalaryIncrease ? "salary_rule" : "default",
+      effectiveFteSalary: termComp.effectiveFteSalary,
+      appliedRuleIds,
+      erPensionBaseSalary: termComp.erPensionBaseSalary,
+      adjustmentMeta: null,
+      termExtras,
+    };
   }
 
   if (hasSalaryIncrease) {
@@ -328,6 +377,7 @@ function resolveEmployeeBaseForMonth_(
       appliedRuleIds,
       erPensionBaseSalary: null,
       adjustmentMeta: null,
+      termExtras,
     };
   }
 
@@ -345,6 +395,7 @@ function resolveEmployeeBaseForMonth_(
     appliedRuleIds: [],
     erPensionBaseSalary: null,
     adjustmentMeta: null,
+    termExtras,
   };
 }
 
@@ -446,11 +497,18 @@ export async function syncEmployeeOneOffBonusesToEmployees_({
     adjustmentsByEmpId.get(eid).push(adj);
   }
 
-  const fyCalendar = computeFyCalendar(resolvedTki?.fy_start_date);
+  const fyCalendar =
+    computeDualFyCalendars(resolvedTki)?.pulseFyCalendar ||
+    computeFyCalendar(resolvedTki?.fy_start_date, {
+      fyCount: Math.max(3, Number(resolvedTki?.fy_count || resolvedTki?.key_info_extra?.fy_count || 3) || 3),
+    });
   let salLookup = resolvedLookups?.Salaries;
   if (!salLookup) {
     return { updatedCount: 0, schemaReady: true, notesChanged: false, notesCleared: false };
   }
+  const empTermsBundle = await loadClientEmployeeTermsBundle(sb, sbCtx.clientId, { employees: empList }).catch(() => ({
+    termsByEmployeeId: new Map(),
+  }));
 
   const currencySymbol = String(resolvedTki?.currency_symbol || "£").trim() || "£";
   const bonusesByEmpYm = new Map();
@@ -503,8 +561,91 @@ export async function syncEmployeeOneOffBonusesToEmployees_({
 
     const hasStudentLoan = String(emp.student_loan_plan ?? "").trim().toLowerCase() === "yes";
     const hasPension = String(emp.pension_pct ?? "").trim().toLowerCase() !== "no";
+    const normalizedTerms = normalizeEmployeeTerms(
+      emp,
+      empTermsBundle.termsByEmployeeId.get(empId) || []
+    );
+    const empStartSerial = parseDateToExcelSerial(emp.start_date ?? rawScalars["4"]);
+    const empEndSerial = parseDateToExcelSerial(emp.end_date ?? rawScalars["5"]);
     const rowNum = Number(emp.sheet_row_num);
     const r0 = Number.isInteger(rowNum) && rowNum >= 4 && rowNum <= 53 ? rowNum - 1 : 3;
+
+    const computeBonusAwareAmounts7_ = (grossVal, baseRes, mInfo) => {
+      const effSl = baseRes.termExtras ? baseRes.termExtras.hasStudentLoan : hasStudentLoan;
+      const effPen = baseRes.termExtras ? baseRes.termExtras.hasPension : hasPension;
+      const erPenBase =
+        baseRes.erPensionBaseSalary !== null && baseRes.erPensionBaseSalary !== undefined
+          ? round2_(baseRes.erPensionBaseSalary + Math.max(0, grossVal - baseRes.baseSalary))
+          : null;
+      const amounts7 = buildAutoCalculatedSalaryAmounts_(
+        grossVal,
+        { hasStudentLoan: effSl, hasPension: effPen, erPensionBaseSalary: erPenBase },
+        resolvedTki?.payroll_tax_tables || {},
+        mInfo.ukTaxYearCode || ""
+      );
+      const niMethod = baseRes.termExtras?.niCalculationMethod || "standard";
+      if (niMethod === "ni_exempt") {
+        amounts7[1] = 0;
+        amounts7[2] = 0;
+      } else if (niMethod === "director_annual" || niMethod === "director_alternative") {
+        const resolveTaxTbl = (code) => resolveTaxTable_(resolvedTki?.payroll_tax_tables || {}, code);
+        const firstYm = fyCalendar?.months?.[0]?.ym || mInfo.ym;
+        let nicState = preseedDirectorTaxYearState({
+          emp,
+          normalizedTerms,
+          empStartSerial,
+          empEndSerial,
+          firstMonthYm: firstYm,
+          resolveTaxTableFn: resolveTaxTbl,
+          salaryIncreaseRules: resolvedRules,
+          sheetRowNum: Number.isInteger(rowNum) ? rowNum : null,
+        });
+        const sortedHorizon = fyCalendar?.months || [];
+        let targetNic = null;
+        for (const hm of sortedHorizon) {
+          if (!hm?.ym || hm.ym > mInfo.ym) break;
+          if (hm.ym === mInfo.ym) {
+            targetNic = computeDirectorCumulativeNicForMonth({
+              niCalculationMethod: niMethod,
+              directorAppointedDate: baseRes.termExtras?.directorAppointedDate || "",
+              monthGross: grossVal,
+              monthMeta: hm,
+              taxTable: resolveTaxTbl(hm.ukTaxYearCode || ""),
+              empEndSerial,
+              state: nicState,
+            });
+            break;
+          }
+          const hMeta = forecastMap[hm.ym] || null;
+          const hBonuses = empBonusesByYm?.get(hm.ym) || [];
+          const hBonusTot = round2_(hBonuses.reduce((s, b) => s + (Number(b.amount) || 0), 0));
+          const hBase = resolveEmployeeBaseForMonth_(emp, hMeta, hm, resolvedRules, {
+            employeeAdjustments: adjustmentsByEmpId.get(empId) || [],
+            tki: resolvedTki,
+            normalizedTerms,
+          });
+          const hGross =
+            monthlyOverrides && salLookup?.baseYmToCol?.has(hm.ym) && monthlyOverrides[String(salLookup.baseYmToCol.get(hm.ym))] !== undefined && monthlyOverrides[String(salLookup.baseYmToCol.get(hm.ym))] !== ""
+              ? Number(monthlyOverrides[String(salLookup.baseYmToCol.get(hm.ym))]) || 0
+              : round2_(hBase.baseSalary + hBonusTot);
+          const stepRes = computeDirectorCumulativeNicForMonth({
+            niCalculationMethod: hBase.termExtras?.niCalculationMethod || niMethod,
+            directorAppointedDate: hBase.termExtras?.directorAppointedDate || baseRes.termExtras?.directorAppointedDate || "",
+            monthGross: hGross,
+            monthMeta: hm,
+            taxTable: resolveTaxTbl(hm.ukTaxYearCode || ""),
+            empEndSerial,
+            state: nicState,
+          });
+          nicState = stepRes.nextState;
+        }
+        if (targetNic) {
+          amounts7[1] = round2_(targetNic.ee_nic);
+          amounts7[2] = round2_(targetNic.er_nic);
+        }
+      }
+      return amounts7;
+    };
 
     let empDirty = false;
     const outOfWindowSemUpdates = {};
@@ -516,7 +657,11 @@ export async function syncEmployeeOneOffBonusesToEmployees_({
       if (!mInfo) continue;
 
       const startColIdx =
-        salLookup.baseYmToCol?.get(ym) ?? (Number.isInteger(mInfo?.index) ? 11 + mInfo.index * 7 : undefined);
+        salLookup.baseYmToCol?.size > 0
+          ? salLookup.baseYmToCol.get(ym)
+          : Number.isInteger(mInfo?.index)
+            ? 11 + mInfo.index * 7
+            : undefined;
       const inSheetWindow = Number.isInteger(startColIdx) && startColIdx >= 11 && startColIdx + 6 <= 263;
       if (inSheetWindow) {
         salLookup = cloneSalariesLookupWithMonth_(salLookup, startColIdx, ym);
@@ -543,20 +688,12 @@ export async function syncEmployeeOneOffBonusesToEmployees_({
       const baseRes = resolveEmployeeBaseForMonth_(emp, curMeta, mInfo, resolvedRules, {
         employeeAdjustments: adjustmentsByEmpId.get(empId) || [],
         tki: resolvedTki,
+        normalizedTerms,
       });
-      const adjErPensionBase =
-        baseRes.erPensionBaseSalary !== null && baseRes.erPensionBaseSalary !== undefined
-          ? round2_(baseRes.erPensionBaseSalary + bonusTotal)
-          : null;
 
       if (bonusTotal > 0) {
         const combinedSalary = round2_(baseRes.baseSalary + bonusTotal);
-        const amounts7 = buildAutoCalculatedSalaryAmounts_(
-          combinedSalary,
-          { hasStudentLoan, hasPension, erPensionBaseSalary: adjErPensionBase },
-          resolvedTki?.payroll_tax_tables || {},
-          mInfo.ukTaxYearCode || ""
-        );
+        const amounts7 = computeBonusAwareAmounts7_(combinedSalary, baseRes, mInfo);
         const bonusItemsMeta = bonuses.map((b) => ({
           id: b.id,
           amount: round2_(b.amount),
@@ -653,12 +790,7 @@ export async function syncEmployeeOneOffBonusesToEmployees_({
         }
 
         if (baseRes.baseSource === "manual" || baseRes.baseSource === "salary_rule" || baseRes.baseSource === "temporary_adjustment") {
-          const amounts7 = buildAutoCalculatedSalaryAmounts_(
-            baseRes.baseSalary,
-            { hasStudentLoan, hasPension, erPensionBaseSalary: baseRes.erPensionBaseSalary },
-            resolvedTki?.payroll_tax_tables || {},
-            mInfo.ukTaxYearCode || ""
-          );
+          const amounts7 = computeBonusAwareAmounts7_(baseRes.baseSalary, baseRes, mInfo);
           if (inSheetWindow) {
             for (let k = 0; k < 7; k++) {
               const colIdx = startColIdx + k;
@@ -878,7 +1010,14 @@ export async function getBonusPreviewContextForClient({
     adjustmentsByEmpId.get(eid).push(adj);
   }
 
-  const fyCalendar = computeFyCalendar(tki?.fy_start_date);
+  const fyCalendar =
+    computeDualFyCalendars(tki)?.pulseFyCalendar ||
+    computeFyCalendar(tki?.fy_start_date, {
+      fyCount: Math.max(3, Number(tki?.fy_count || tki?.key_info_extra?.fy_count || 3) || 3),
+    });
+  const empTermsBundle = await loadClientEmployeeTermsBundle(sb, sbCtx.clientId, { employees: empRows }).catch(() => ({
+    termsByEmployeeId: new Map(),
+  }));
   const cleanYm = periodYm && YM_RE.test(String(periodYm).trim()) ? String(periodYm).trim() : "";
   const mInfo = cleanYm ? fyCalendar?.monthByYm?.get(cleanYm) || null : null;
   const taxTable = mInfo ? resolveTaxTable_(tki?.payroll_tax_tables || {}, mInfo.ukTaxYearCode) : null;
@@ -917,9 +1056,14 @@ export async function getBonusPreviewContextForClient({
         ? hydrateEntityFormulasAndNotes_(emp, { entityType: "employee", ymLookup: salLookup })
         : { customFormulas: {} };
       hasActualInMonth = hasEmployeeActualPayrollForYm_(emp, cleanYm, salLookup, monthlyOverrides, customFormulas);
+      const normalizedTerms = normalizeEmployeeTerms(
+        emp,
+        empTermsBundle.termsByEmployeeId.get(String(emp.id)) || []
+      );
       const baseRes = resolveEmployeeBaseForMonth_(emp, curMeta, mInfo, rules, {
         employeeAdjustments: adjustmentsByEmpId.get(String(emp.id)) || [],
         tki,
+        normalizedTerms,
       });
       baseSalary = baseRes.baseSalary;
       isInactiveInMonth = !isEmployeeActiveInMonth(emp, mInfo);
@@ -1150,7 +1294,9 @@ async function resolveBudgetFyContextForBonusYm_(supabase, sbCtx, periodYm = "")
     tki?.bridgeFyCalendar ||
     tki?.fyCalendar ||
     (tki?.sheet_fy_start_date || tki?.fy_start_date
-      ? computeFyCalendar(tki.sheet_fy_start_date || tki.fy_start_date, { fyCount: 3 })
+      ? computeFyCalendar(tki.sheet_fy_start_date || tki.fy_start_date, {
+          fyCount: Math.max(3, Number(tki?.fy_count || tki?.key_info_extra?.fy_count || 3) || 3),
+        })
       : null);
   const hdrRow = rollups?.rows?.["0"] || {};
 

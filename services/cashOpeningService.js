@@ -195,8 +195,11 @@ export async function detectCashOpeningBalances({ clientName, masterSheetId }) {
     }
     for (const adj of adjRows || []) {
       const rn = Number(adj.sheet_row_num);
-      const col = adj.period_ym && ymToCol.has(String(adj.period_ym).trim())
-        ? ymToCol.get(String(adj.period_ym).trim())
+      const rawYm = String(adj.period_ym || "").trim();
+      const hasValidYm = /^\d{4}-\d{2}$/.test(rawYm);
+      if (hasValidYm && !ymToCol.has(rawYm)) continue;
+      const col = hasValidYm
+        ? ymToCol.get(rawYm)
         : Number(adj.sheet_col_idx);
       if (!Number.isInteger(col) || col < 1 || col > 36) continue;
       const val = adj.numeric_value ?? adj.raw_value;

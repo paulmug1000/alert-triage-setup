@@ -483,7 +483,7 @@ export function useOutgoings(assignedAppIds, assignedByClient, setAssignedByClie
       if (latestDirectCostsJobsReqIdRef.current !== reqId) return;
       console.error("loadDirectCostsJobs error:", e);
     } finally {
-      if (!silent && latestDirectCostsJobsReqIdRef.current === reqId) setDirectCostsLoading(false);
+      if (latestDirectCostsJobsReqIdRef.current === reqId) setDirectCostsLoading(false);
     }
   };
 

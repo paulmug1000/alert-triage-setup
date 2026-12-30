@@ -1801,7 +1801,8 @@ await commitDirectRelationalProjectionToEngine_(sbCtx, ["Budget"], {
         .from("pulse_employees")
         .select("id, client_id, sheet_row_num, sort_order, employee_name, role_title, fte_salary, fte, start_date, end_date, delivery_pct, student_loan_plan, pension_pct, monthly_overrides, monthly_forecasts, monthly_effective, monthly_ym_overrides, monthly_ym_forecasts, monthly_ym_effective, raw_scalars, custom_formulas, cell_notes, field_formulas, field_notes")
         .eq("client_id", sbCtx.clientId)
-        .order("sheet_row_num", { ascending: true })
+        .order("sheet_row_num", { ascending: true, nullsFirst: false })
+        .order("sort_order", { ascending: true })
         .range(0, 999),
       supabase
         .from("pulse_nb_to_find")
@@ -1927,9 +1928,10 @@ export async function previewPullLiveSalaryIncreaseRules({
       .maybeSingle(),
     supabase
       .from("pulse_employees")
-      .select("id, sheet_row_num, employee_name, fte_salary, fte, raw_scalars")
+      .select("id, sheet_row_num, sort_order, employee_name, fte_salary, fte, raw_scalars")
       .eq("client_id", sbCtx.clientId)
-      .order("sheet_row_num", { ascending: true })
+      .order("sheet_row_num", { ascending: true, nullsFirst: false })
+      .order("sort_order", { ascending: true })
       .range(0, 999),
     fetchBudgetItemsForClient(supabase, sbCtx.clientId),
     loadClientYmLookups_(sbCtx, supabase),
@@ -2110,7 +2112,8 @@ export async function previewPullLatestEmployees({
       .from("pulse_employees")
       .select("id, sheet_row_num, sort_order, employee_name, fte_salary, fte, pension_pct, start_date, end_date, delivery_pct, raw_scalars")
       .eq("client_id", sbCtx.clientId)
-      .order("sheet_row_num", { ascending: true })
+      .order("sheet_row_num", { ascending: true, nullsFirst: false })
+      .order("sort_order", { ascending: true })
       .range(0, 999),
     fetchBudgetItemsForClient(supabase, sbCtx.clientId),
     loadClientYmLookups_(sbCtx, supabase),
@@ -2134,7 +2137,14 @@ export async function previewPullLatestEmployees({
     perFyEnabled,
   })
     .filter((b) => String(b.name || "").trim() !== "" || Number(b.equiv_salary) > 0)
-    .sort((a, b) => (Number(a.sheet_row_num) || 999) - (Number(b.sheet_row_num) || 999));
+    .sort((a, b) => {
+      const ra = toPositiveRowNum(a?.sheet_row_num);
+      const rb = toPositiveRowNum(b?.sheet_row_num);
+      if (ra !== null && rb !== null && ra !== rb) return ra - rb;
+      if (ra !== null && rb === null) return -1;
+      if (ra === null && rb !== null) return 1;
+      return (Number(a?.sort_order) || 0) - (Number(b?.sort_order) || 0);
+    });
 
   const unmatchedBudgetRows = [...budgetSalaryItems];
   const takeBudgetMatch = (empName) => {

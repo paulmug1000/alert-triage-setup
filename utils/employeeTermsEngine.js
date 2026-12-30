@@ -652,8 +652,8 @@ export function computeDirectorshipProRataFactor(ukTaxYearCode, directorAppointe
   if (appointedSerial > bounds.endSerial) {
     return { factor: 0, weeks: 0, isProRated: true, appointedSerial };
   }
-  const daysRemaining = bounds.endSerial - appointedSerial + 1;
-  const weeks = Math.min(52, Math.max(1, Math.ceil(daysRemaining / 7)));
+  const taxWeek0 = Math.min(51, Math.max(0, Math.floor((appointedSerial - bounds.startSerial) / 7)));
+  const weeks = 52 - taxWeek0;
   return { factor: weeks / 52, weeks, isProRated: weeks < 52, appointedSerial };
 }
 
@@ -1036,7 +1036,7 @@ export function compileDirectorDividendSchedules({
     return true;
   })();
 
-  const singleRowMode = activeSchedules.length <= 1 || allSameBlend;
+  const singleRowMode = activeSchedules.length === 0 || nonZeroYms.length <= 1 || allSameBlend;
   const constantBlendPct =
     nonZeroYms.length > 0
       ? Number((deliveryByYm[nonZeroYms[0]] / totalByYm[nonZeroYms[0]]).toFixed(6))

@@ -129,7 +129,7 @@ export function matchStaffPayrollToBankTxns(staffList = [], bankTransactions = n
     if (tx.matched) return;
     const txText = `${tx.payee} ${tx.desc}`.toLowerCase();
     staff.forEach((s) => {
-      if (s.matched) return;
+      if (tx.matched || s.matched) return;
       const parts = String(s.name || "").split(",").map((p) => p.trim());
       const surname = parts[0] || "";
       const firstname = parts[1] || "";
@@ -166,7 +166,7 @@ export function matchStaffPayrollToBankTxns(staffList = [], bankTransactions = n
     if (tx.matched) return;
     const txText = `${tx.payee} ${tx.desc}`.toLowerCase();
     staff.forEach((s) => {
-      if (s.matched) return;
+      if (tx.matched || s.matched) return;
       if (Math.abs(s.expectedNet - tx.outAmt) <= 0.01) {
         const parts = String(s.name || "").split(",").map((p) => p.trim());
         const firstname = parts[1] || parts[0] || "";
@@ -195,7 +195,7 @@ export function matchStaffPayrollToBankTxns(staffList = [], bankTransactions = n
       txText.includes("payroll");
     if (isGeneric) {
       staff.forEach((s) => {
-        if (s.matched) return;
+        if (tx.matched || s.matched) return;
         if (Math.abs(s.expectedNet - tx.outAmt) <= 1.0) {
           tx.matched = true;
           tx.matchedStaff = s.name;
@@ -212,6 +212,7 @@ export function matchStaffPayrollToBankTxns(staffList = [], bankTransactions = n
     if (tx.matched) return;
     const txText = `${tx.payee} ${tx.desc}`.toLowerCase();
     staff.forEach((s) => {
+      if (tx.matched || s.matched) return;
       const lowerName = String(s.name || "").toLowerCase();
       if (lowerName.includes("eor") || lowerName.includes("rhys")) {
         if (txText.includes("rhys") || txText.includes("leap29")) {

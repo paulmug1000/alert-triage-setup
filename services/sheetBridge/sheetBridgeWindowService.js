@@ -2066,6 +2066,185 @@ function reprojectEntityNotesAndFormulas_({
   return { nextFf, nextFn, nextCellNotes, nextCustomF };
 }
 
+/**
+ * @param {{
+ *   supabase?: any,
+ *   clientId?: string | null,
+ *   clientName?: string,
+ *   targetFirstYm?: string,
+ *   prevDual?: any,
+ *   newDual?: any,
+ *   pulseDm?: number,
+ *   tki?: any,
+ *   prevOriginHist?: Record<string, any>,
+ *   currentOpeningCash?: any,
+ *   writeAnchoredRow?: boolean,
+ * }} params
+ */
+export async function resolveAndApplyReanchorOpeningCash({
+  supabase,
+  clientId,
+  clientName = "",
+  targetFirstYm = "",
+  prevDual = null,
+  newDual = null,
+  pulseDm = 0,
+  tki = null,
+  prevOriginHist = {},
+  currentOpeningCash = null,
+  writeAnchoredRow = true,
+} = {}) {
+  const originHist = prevOriginHist && typeof prevOriginHist === "object" ? { ...prevOriginHist } : {};
+  const fallbackOpen = (() => {
+    const direct = currentOpeningCash ?? tki?.opening_cash_balance ?? tki?.key_info_extra?.opening_cash_balance;
+    return direct !== undefined && direct !== null && direct !== "" && Number.isFinite(Number(direct))
+      ? Math.round(Number(direct) * 100) / 100
+      : null;
+  })();
+  let nextOpeningCash = fallbackOpen;
+  let resolvedFrom = "existing";
+
+  if (!supabase || !clientId) {
+    return { openingCashBalance: nextOpeningCash, prevOriginHist: originHist, resolvedFrom };
+  }
+
+  const effTargetYm = String(targetFirstYm || newDual?.pulseFyCalendar?.fyStartYm || "").trim();
+
+  if (pulseDm > 0 && prevDual?.pulseFyCalendar && effTargetYm) {
+    if (!originHist[prevDual.pulseFyCalendar.fyStartYm]) {
+      originHist[prevDual.pulseFyCalendar.fyStartYm] = {
+        fyStartDate: prevDual.pulseFyCalendar.fyStartIso,
+        openingCashBalance: tki?.opening_cash_balance ?? tki?.key_info_extra?.opening_cash_balance ?? 0,
+      };
+    }
+
+    // 1. Prefer explicit M0 opening balance adjustment (Row 4 / Row 45) at targetFirstYm
+    const { data: adjRows } = await supabase
+      .from("pulse_cash_adjustments")
+      .select("sheet_row_num, numeric_value, raw_value")
+      .eq("client_id", clientId)
+      .eq("period_ym", effTargetYm)
+      .in("sheet_row_num", [4, 45])
+      .limit(10);
+    const adjByRow = new Map((adjRows || []).map((r) => [Number(r.sheet_row_num), r]));
+    const adjR4 = adjByRow.get(4) || adjByRow.get(45) || null;
+    const adjVal = adjR4 ? (adjR4.numeric_value ?? adjR4.raw_value) : null;
+    if (adjVal !== null && adjVal !== undefined && adjVal !== "" && Number.isFinite(Number(adjVal))) {
+      nextOpeningCash = Math.round(Number(adjVal) * 100) / 100;
+      resolvedFrom = "cash_adjustment_m0";
+    } else {
+      // 2. Fall back to closing balance in prevYm from pulse_cashflow_lines (array, map, or fy_months_by_index)
+      const targetIdx = prevDual.pulseFyCalendar.monthByYm?.get(effTargetYm)?.index ?? -1;
+      if (targetIdx > 0) {
+        const prevIdx = targetIdx - 1;
+        const prevYm = prevDual.pulseFyCalendar.months?.[prevIdx]?.ym || "";
+        const pickLineVal_ = (lineRow) => {
+          if (!lineRow) return NaN;
+          const byIdx = lineRow.fy_months_by_index;
+          if (byIdx && typeof byIdx === "object" && !Array.isArray(byIdx)) {
+            const v = byIdx[String(prevIdx)] ?? (prevYm ? byIdx[prevYm] : undefined);
+            if (v !== "" && v !== null && v !== undefined && Number.isFinite(Number(v))) return Number(v);
+          } else if (Array.isArray(byIdx) && byIdx[prevIdx] !== "" && byIdx[prevIdx] !== null && byIdx[prevIdx] !== undefined) {
+            if (Number.isFinite(Number(byIdx[prevIdx]))) return Number(byIdx[prevIdx]);
+          }
+          const mv = lineRow.monthly_values;
+          if (Array.isArray(mv)) {
+            const v = mv[prevIdx];
+            if (v !== "" && v !== null && v !== undefined && Number.isFinite(Number(v))) return Number(v);
+          } else if (mv && typeof mv === "object") {
+            const v = (prevYm ? mv[prevYm] : undefined) ?? mv[String(prevIdx)];
+            if (v !== "" && v !== null && v !== undefined && Number.isFinite(Number(v))) return Number(v);
+          }
+          return NaN;
+        };
+        let cashRows = null;
+        const cRes = await supabase
+          .from("pulse_cashflow_lines")
+          .select("row_index, monthly_values, fy_months_by_index")
+          .eq("client_id", clientId)
+          .in("row_index", [34, 36]);
+        if (cRes.error && String(cRes.error.code || "").toUpperCase() === "42703") {
+          const fbRes = await supabase
+            .from("pulse_cashflow_lines")
+            .select("row_index, monthly_values")
+            .eq("client_id", clientId)
+            .in("row_index", [34, 36]);
+          cashRows = fbRes.data || [];
+        } else {
+          cashRows = cRes.data || [];
+        }
+        const byRow = new Map((cashRows || []).map((r) => [Number(r.row_index), r]));
+        const r36 = pickLineVal_(byRow.get(36));
+        const r34 = pickLineVal_(byRow.get(34));
+        const carried = Number.isFinite(r36) ? r36 : r34;
+        if (Number.isFinite(carried)) {
+          nextOpeningCash = Math.round(carried * 100) / 100;
+          resolvedFrom = Number.isFinite(r36) ? "cashflow_actual_r36" : "cashflow_forecast_r34";
+        }
+      }
+    }
+  } else if (pulseDm < 0 && effTargetYm && originHist[effTargetYm]) {
+    nextOpeningCash = originHist[effTargetYm].openingCashBalance;
+    delete originHist[effTargetYm];
+    resolvedFrom = "origin_history";
+  }
+
+  // Persist opening_cash_balance into key_info_extra (+ top-level column with 42703 fallback)
+  if (nextOpeningCash !== null && Number.isFinite(Number(nextOpeningCash))) {
+    const cleanVal = Math.round(Number(nextOpeningCash) * 100) / 100;
+    const baseExtra =
+      tki?.key_info_extra && typeof tki.key_info_extra === "object"
+        ? { ...tki.key_info_extra }
+        : {};
+    baseExtra.opening_cash_balance = cleanVal;
+    const updPayload = { opening_cash_balance: cleanVal, key_info_extra: baseExtra };
+    let { error: tkiErr } = await supabase
+      .from("tenant_key_info")
+      .update(updPayload)
+      .eq("client_id", clientId);
+    if (tkiErr) {
+      const code = String(tkiErr.code || "").toUpperCase();
+      const msg = String(tkiErr.message || "").toLowerCase();
+      if (code === "42703" || code === "PGRST204" || msg.includes("opening_cash_balance")) {
+        const { error: fbErr } = await supabase
+          .from("tenant_key_info")
+          .update({ key_info_extra: baseExtra })
+          .eq("client_id", clientId);
+        if (fbErr) console.warn(`[resolveAndApplyReanchorOpeningCash] Fallback tki update warning: ${fbErr.message}`);
+      } else {
+        console.warn(`[resolveAndApplyReanchorOpeningCash] tki update warning: ${tkiErr.message}`);
+      }
+    }
+
+    if (writeAnchoredRow && effTargetYm && /^\d{4}-\d{2}$/.test(effTargetYm)) {
+      const { error: upErr } = await supabase
+        .from("pulse_cash_adjustments")
+        .upsert(
+          {
+            client_id: clientId,
+            client_name: clientName || tki?.client_name || "",
+            sheet_row_num: 4,
+            sheet_col_idx: 1,
+            section_key: "primary",
+            semantic_line_key: "primary.opening_cash_balance",
+            period_ym: effTargetYm,
+            line_key: "Opening bank balance",
+            numeric_value: cleanVal,
+            raw_value: cleanVal,
+            formula: "",
+            semantic_formula: "",
+            cell_note: "",
+            updated_at: new Date().toISOString(),
+          },
+          { onConflict: "client_id,section_key,period_ym,semantic_line_key" }
+        );
+      if (upErr) console.warn(`[resolveAndApplyReanchorOpeningCash] M0 cash adj upsert warning: ${upErr.message}`);
+    }
+  }
+
+  return { openingCashBalance: nextOpeningCash, prevOriginHist: originHist, resolvedFrom };
+}
+
 export async function reprojectTenantBridgeInputsForCalendarChange({
   supabase = undefined,
   ctx = undefined,
@@ -2109,9 +2288,56 @@ export async function reprojectTenantBridgeInputsForCalendarChange({
       monthlyColPredicate: (c) => stdMonthlySet.has(c),
     });
     const nextMonthlyAmounts = convertYmMapToColMap(mergedYm, newStdYmToCol);
+    let nextFyTotals = item.fy_totals;
+    if (Number(item.sheet_row_num) === 112 && dm !== 0) {
+      const prevFt = item.fy_totals && typeof item.fy_totals === "object" ? item.fy_totals : {};
+      if (dm % MONTHS_PER_YEAR === 0) {
+        const dyShift = dm / MONTHS_PER_YEAR;
+        const shiftedFt = {};
+        for (const [k, v] of Object.entries(prevFt)) {
+          if (PROTOTYPE_KEYS.has(k)) continue;
+          const idxNum = Number(k);
+          if (idxNum >= 1 && idxNum <= 3) {
+            const targetIdx = idxNum - dyShift;
+            if (targetIdx >= 1 && targetIdx <= 3) shiftedFt[String(targetIdx)] = v;
+          } else {
+            const totColIdx = OUTGOINGS_TOTAL_COLS.indexOf(idxNum);
+            if (totColIdx >= 0) {
+              const targetTotIdx = totColIdx - dyShift;
+              if (targetTotIdx >= 0 && targetTotIdx < OUTGOINGS_TOTAL_COLS.length) {
+                shiftedFt[String(OUTGOINGS_TOTAL_COLS[targetTotIdx])] = v;
+              }
+            } else {
+              shiftedFt[k] = v;
+            }
+          }
+        }
+        nextFyTotals = shiftedFt;
+        for (const tc of OUTGOINGS_TOTAL_COLS) {
+          delete nextCustomF[String(tc)];
+        }
+        const prevCf = item.custom_formulas && typeof item.custom_formulas === "object" ? item.custom_formulas : {};
+        for (let i = 0; i < OUTGOINGS_TOTAL_COLS.length; i++) {
+          const oldTc = OUTGOINGS_TOTAL_COLS[i];
+          const oldF = prevCf[String(oldTc)];
+          if (typeof oldF !== "string" || !oldF.trim().startsWith("=")) continue;
+          const targetIdx = i - dyShift;
+          if (targetIdx < 0 || targetIdx >= OUTGOINGS_TOTAL_COLS.length) continue;
+          const sh = shiftSheetMonthlyFormulaForWindow(oldF, "Outgoings", { deltaMonths: dm });
+          if (sh.inWindow) {
+            nextCustomF[String(OUTGOINGS_TOTAL_COLS[targetIdx])] = sh.shiftedFormula;
+          }
+        }
+      } else {
+        for (const tc of OUTGOINGS_TOTAL_COLS) {
+          delete nextCustomF[String(tc)];
+        }
+      }
+    }
     if (
       Object.keys(mergedYm).length > Object.keys(prevYm).length ||
       JSON.stringify(nextMonthlyAmounts) !== JSON.stringify(item.monthly_amounts || {}) ||
+      JSON.stringify(nextFyTotals || {}) !== JSON.stringify(item.fy_totals || {}) ||
       JSON.stringify(nextFf) !== JSON.stringify(item.field_formulas || {}) ||
       JSON.stringify(nextFn) !== JSON.stringify(item.field_notes || {}) ||
       JSON.stringify(nextCellNotes) !== JSON.stringify(item.cell_notes || {}) ||
@@ -2123,6 +2349,7 @@ export async function reprojectTenantBridgeInputsForCalendarChange({
           .update({
             monthly_ym_amounts: mergedYm,
             monthly_amounts: nextMonthlyAmounts,
+            ...(Number(item.sheet_row_num) === 112 ? { fy_totals: nextFyTotals } : {}),
             field_formulas: nextFf,
             field_notes: nextFn,
             cell_notes: nextCellNotes,

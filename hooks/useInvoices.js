@@ -163,7 +163,7 @@ export function useInvoices(assignedAppIds, initialClient = null) {
       if (latestInboxReqIdRef.current !== reqId) return;
       console.error("loadInvoicesInbox error:", e);
     } finally {
-      if (!silent && latestInboxReqIdRef.current === reqId) setInvoicesInboxLoading(false);
+      if (latestInboxReqIdRef.current === reqId) setInvoicesInboxLoading(false);
     }
   }, [isInvoiceAssigned, getClientKey, getCachedClientData, setCachedClientData, getCacheEpoch, getInFlightPrefetch]);
 
@@ -228,7 +228,7 @@ export function useInvoices(assignedAppIds, initialClient = null) {
       if (latestJobsReqIdRef.current !== reqId) return;
       console.error("loadInvoicesJobs error:", e);
     } finally {
-      if (!silent && latestJobsReqIdRef.current === reqId) setInvoicesJobsLoading(false);
+      if (latestJobsReqIdRef.current === reqId) setInvoicesJobsLoading(false);
     }
   }, [getClientKey, getCachedClientData, setCachedClientData, getCacheEpoch, getInFlightPrefetch]);
 
@@ -304,7 +304,7 @@ export function useInvoices(assignedAppIds, initialClient = null) {
       }
     } finally {
       if (shouldPauseManual) resumeBackgroundPreload?.();
-      if (!silent && latestPortalInvoicesReqIdRef.current === reqId) {
+      if (latestPortalInvoicesReqIdRef.current === reqId) {
         setPortalInvoicesLoading(false);
       }
     }

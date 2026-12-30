@@ -577,6 +577,56 @@ export function scanAstCallAndReturnShapes(
                 });
               }
             }
+
+            // Targeted signature guards for loadTenantKeyInfo & invalidatePmaClientCache
+            const calleeBaseName = label.split("#")[1] || "";
+            if (calleeBaseName === "loadTenantKeyInfo" && args.length >= 1) {
+              const a0 = args[0];
+              if (ts.isIdentifier(a0) && /^(?:sb|supabase|liveSb|adminSb|clientDb)$/i.test(a0.text)) {
+                violations.push({
+                  rule: "AST_CALL_SWAPPED_SUPABASE_ARG",
+                  file,
+                  line,
+                  message: `Calls loadTenantKeyInfo() with Supabase client "${a0.text}" as arg 1; expected (clientIdOrName, { supabase, ... }).`,
+                });
+              }
+              if (args.length >= 2) {
+                const a1 = args[1];
+                const isNonOptionsArg1 =
+                  isPrimitiveLiteral(a1) ||
+                  ts.isArrayLiteralExpression(a1) ||
+                  (ts.isIdentifier(a1) && /(?:Id|Name|Sheet|Key|Email|Slug)$/.test(a1.text)) ||
+                  (ts.isPropertyAccessExpression(a1) && /^(?:id|client_id|clientId|name|client_name|clientName)$/.test(a1.name.text));
+                if (isNonOptionsArg1) {
+                  violations.push({
+                    rule: "AST_CALL_NON_OBJECT_OPTIONS_BAG",
+                    file,
+                    line,
+                    message: `Calls loadTenantKeyInfo() with non-options arg 2; expected options object { supabase, bypassCache, ... }.`,
+                  });
+                }
+              }
+            } else if (calleeBaseName === "invalidatePmaClientCache" && args.length >= 2) {
+              const a1 = args[1];
+              if (ts.isArrayLiteralExpression(a1)) {
+                violations.push({
+                  rule: "AST_CALL_ARITY_SWAP_CACHE_INVALIDATE",
+                  file,
+                  line,
+                  message: `Calls invalidatePmaClientCache(clientSheetId, [...]) with array as arg 2; expected (clientSheetId, masterSheetId, sections).`,
+                });
+              } else if (
+                (ts.isIdentifier(a1) && /(?:Name|CLIENT_NAME)$/i.test(a1.text)) ||
+                (ts.isPropertyAccessExpression(a1) && /^(?:name|client_name|clientName)$/i.test(a1.name.text))
+              ) {
+                violations.push({
+                  rule: "AST_CALL_ARITY_SWAP_CACHE_INVALIDATE",
+                  file,
+                  line,
+                  message: `Calls invalidatePmaClientCache() with client name as arg 2; expected (clientSheetId, masterSheetId, sections).`,
+                });
+              }
+            }
           }
         }
       }

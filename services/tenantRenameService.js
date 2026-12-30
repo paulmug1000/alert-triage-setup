@@ -575,24 +575,37 @@ async function renameKeyedTenantTables_({
   summary.alertMemoryRowsUpdated = alertUpdated;
   summary.tablesUpdated.push("alert_memory");
 
-  // pma_tasks: paginated rename client_name, task_key prefix, and patch clientName/taskKey/alertData inside data_snapshot JSONB
+  // pma_tasks: paginated rename matching client_id OR client_name, task_key prefix, and patch clientName/taskKey/alertData inside data_snapshot JSONB
   let tasksUpdated = 0;
-  let prevTaskFirstId = null;
+  let lastTaskId = null;
   const oldTaskPrefixLower = `${oldClientName.toLowerCase()}||`;
+  const hasClientIdCol = await (async () => {
+    const probe = await sb.from("pma_tasks").select("client_id").limit(1);
+    return !probe?.error;
+  })().catch(() => false);
+  const escFilterVal = (s) => `"${String(s || "").replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
   for (;;) {
-    const { data: taskRows, error: taskReadErr } = await sb
+    let taskQuery = sb
       .from("pma_tasks")
-      .select("id, fingerprint_hash, alert_type, task_key, data_snapshot")
-      .eq("client_name", oldClientName)
+      .select("id, client_name, fingerprint_hash, alert_type, task_key, data_snapshot");
+    if (hasClientIdCol && clientRow.id) {
+      taskQuery = taskQuery.or(`client_id.eq.${clientRow.id},client_name.eq.${escFilterVal(oldClientName)}`);
+    } else {
+      taskQuery = taskQuery.eq("client_name", oldClientName);
+    }
+    if (lastTaskId !== null) {
+      taskQuery = taskQuery.gt("id", lastTaskId);
+    }
+    const { data: taskRows, error: taskReadErr } = await taskQuery
       .order("id", { ascending: true })
       .range(0, 999);
     if (taskReadErr) throw new Error(`Failed reading pma_tasks for rename: ${taskReadErr.message}`);
     if (!Array.isArray(taskRows) || taskRows.length === 0) break;
-    const firstId = taskRows[0]?.id ?? null;
-    if (firstId !== null && firstId === prevTaskFirstId) {
-      throw new Error(`Pagination stalled while renaming pma_tasks for ${oldClientName} (id=${firstId})`);
+    const pageLastId = taskRows[taskRows.length - 1]?.id ?? null;
+    if (pageLastId !== null && pageLastId === lastTaskId) {
+      throw new Error(`Pagination stalled while renaming pma_tasks for ${oldClientName} (id=${pageLastId})`);
     }
-    prevTaskFirstId = firstId;
+    lastTaskId = pageLastId;
     const nameOnlyTaskIds = [];
     const patchedTaskUpdates = [];
     for (const tRow of taskRows) {
@@ -714,6 +727,17 @@ async function renameKeyedTenantTables_({
         continue;
       }
       throw new Error(`Failed to update table ${table} during tenant rename: ${msg}`);
+    }
+    // Also backfill client_id IS NULL log rows matching old client_name (already covered by eq client_name above; explicitly ensure tables with client_id also sweep NULL client_id rows)
+    if (table === "activity_logs" || table === "ai_usage_logs") {
+      const { error: nullLogErr } = await sb
+        .from(table)
+        .update({ client_name: newClientName })
+        .is("client_id", null)
+        .eq("client_name", oldClientName);
+      if (nullLogErr && !/42703|42P01|PGRST205|does not exist|schema cache/i.test(String(nullLogErr.message || ""))) {
+        summary.warnings.push(`${table} null client_id rename warning: ${nullLogErr.message}`);
+      }
     }
     if (!summary.tablesUpdated.includes(table)) summary.tablesUpdated.push(table);
   }
@@ -1124,6 +1148,40 @@ export async function renameTenantClient({
     googleSheetsUpdated: [],
     warnings: [],
   };
+
+  // Pre-verify vault ciphertext readability before mutating any tenant keys/tables
+  {
+    const candidateKeys = [...new Set([oldNormKey, normalizeTenantClientKey(currentName), currentName.toLowerCase()].filter(Boolean))];
+    const [{ data: vById }, { data: vByKey }] = await Promise.all([
+      sb.from("tenant_integrations").select("id, tool, client_key, encrypted_payload").eq("client_id", clientRow.id),
+      sb.from("tenant_integrations").select("id, tool, client_key, encrypted_payload").in("client_key", candidateKeys),
+    ]);
+    const precheckMap = new Map();
+    for (const r of [...(vById || []), ...(vByKey || [])]) {
+      if (r?.id) precheckMap.set(r.id, r);
+    }
+    for (const row of precheckMap.values()) {
+      const cleanTool = normalizeTenantClientKey(row.tool);
+      if (!cleanTool || !row.encrypted_payload) continue;
+      let parsedPayload = {};
+      try {
+        parsedPayload = JSON.parse(row.encrypted_payload);
+      } catch {
+        continue;
+      }
+      if (parsedPayload?.encryptedTokens && !parsedPayload.isSharedGrant) {
+        const oldAadKey = normalizeTenantClientKey(parsedPayload.clientKey || row.client_key || oldNormKey);
+        if (oldAadKey !== newNormKey) {
+          decryptWithCandidates_(parsedPayload.encryptedTokens, cleanTool, [
+            parsedPayload.clientKey,
+            row.client_key,
+            oldNormKey,
+            currentName,
+          ]);
+        }
+      }
+    }
+  }
 
   await renameKeyedTenantTables_({
     sb,

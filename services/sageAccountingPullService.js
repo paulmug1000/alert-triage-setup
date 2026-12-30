@@ -173,7 +173,7 @@ export async function fetchSageInvoicesRows_({
       : formatYmd_(new Date(new Date().getFullYear(), new Date().getMonth() - 14, 1));
   const cutoffMs = cutoffDate instanceof Date && !Number.isNaN(cutoffDate.getTime()) ? cutoffDate.getTime() : 0;
 
-  const [ledgerData, recentInvoices, unpaidInvoices, partPaidInvoices, creditNotes] = await Promise.all([
+  const [ledgerData, recentInvoices, unpaidInvoices, partPaidInvoices, recentCreditNotes, unpaidCreditNotes, partPaidCreditNotes] = await Promise.all([
     fetchSageLedgerAccounts(accessToken, { businessId, fetchImpl, sleepImpl: sleeper }),
     fetchSagePaginated_({
       pathOrUrl: `/sales_invoices?from_date=${encodeURIComponent(fromYmd)}&attributes=all&show_payments_allocations=true`,
@@ -211,7 +211,32 @@ export async function fetchSageInvoicesRows_({
       fetchImpl,
       sleepImpl: sleeper,
     }),
+    fetchSagePaginated_({
+      pathOrUrl: "/sales_credit_notes?status_id=UNPAID&attributes=all&show_payments_allocations=true",
+      accessToken,
+      businessId,
+      perPage: 100,
+      label: "Sage Unpaid SalesCreditNotes",
+      fetchImpl,
+      sleepImpl: sleeper,
+    }),
+    fetchSagePaginated_({
+      pathOrUrl: "/sales_credit_notes?status_id=PART_PAID&attributes=all&show_payments_allocations=true",
+      accessToken,
+      businessId,
+      perPage: 100,
+      label: "Sage PartPaid SalesCreditNotes",
+      fetchImpl,
+      sleepImpl: sleeper,
+    }),
   ]);
+
+  const cnById = new Map();
+  for (const cn of [...recentCreditNotes, ...unpaidCreditNotes, ...partPaidCreditNotes]) {
+    const id = String(cn?.id || "").trim();
+    if (id && !cnById.has(id)) cnById.set(id, cn);
+  }
+  const creditNotes = Array.from(cnById.values());
 
   const invById = new Map();
   for (const inv of [...recentInvoices, ...unpaidInvoices, ...partPaidInvoices]) {
@@ -317,7 +342,7 @@ export async function fetchSageInvoicesRows_({
 
     const datedOn = String(cn?.date || "").slice(0, 10);
     const cnDateMs = datedOn ? Date.parse(datedOn) : NaN;
-    if (cutoffMs > 0 && Number.isFinite(cnDateMs) && cnDateMs < cutoffMs) {
+    if (cutoffMs > 0 && status === "PAID" && Number.isFinite(cnDateMs) && cnDateMs < cutoffMs) {
       continue;
     }
 
@@ -440,7 +465,7 @@ export async function fetchSageCostTransactions_({
       ? formatYmd_(cutoffDate)
       : formatYmd_(new Date(new Date().getFullYear(), new Date().getMonth() - 14, 1));
 
-  const [ledgerData, recentBills, unpaidBills, partPaidBills, purchaseCns, otherPayments, journals] =
+  const [ledgerData, recentBills, unpaidBills, partPaidBills, recentPurchaseCns, unpaidPurchaseCns, partPaidPurchaseCns, otherPayments, journals] =
     await Promise.all([
       fetchSageLedgerAccounts(accessToken, { businessId, fetchImpl, sleepImpl: sleeper }),
       fetchSagePaginated_({
@@ -471,11 +496,29 @@ export async function fetchSageCostTransactions_({
         sleepImpl: sleeper,
       }),
       fetchSagePaginated_({
-        pathOrUrl: `/purchase_credit_notes?from_date=${encodeURIComponent(cutoffYmd)}&attributes=all`,
+        pathOrUrl: `/purchase_credit_notes?from_date=${encodeURIComponent(cutoffYmd)}&attributes=all&show_payments_allocations=true`,
         accessToken,
         businessId,
         perPage: 100,
         label: "Sage PurchaseCreditNotes",
+        fetchImpl,
+        sleepImpl: sleeper,
+      }),
+      fetchSagePaginated_({
+        pathOrUrl: "/purchase_credit_notes?status_id=UNPAID&attributes=all&show_payments_allocations=true",
+        accessToken,
+        businessId,
+        perPage: 100,
+        label: "Sage Unpaid PurchaseCreditNotes",
+        fetchImpl,
+        sleepImpl: sleeper,
+      }),
+      fetchSagePaginated_({
+        pathOrUrl: "/purchase_credit_notes?status_id=PART_PAID&attributes=all&show_payments_allocations=true",
+        accessToken,
+        businessId,
+        perPage: 100,
+        label: "Sage PartPaid PurchaseCreditNotes",
         fetchImpl,
         sleepImpl: sleeper,
       }),
@@ -501,6 +544,13 @@ export async function fetchSageCostTransactions_({
         throw err;
       }),
     ]);
+
+  const pcnById = new Map();
+  for (const pcn of [...recentPurchaseCns, ...unpaidPurchaseCns, ...partPaidPurchaseCns]) {
+    const id = String(pcn?.id || "").trim();
+    if (id && !pcnById.has(id)) pcnById.set(id, pcn);
+  }
+  const purchaseCns = Array.from(pcnById.values());
 
   const shouldIncludeLedger = (laEntry) => {
     if (!laEntry) return false;
@@ -671,7 +721,8 @@ export async function fetchSageCostTransactions_({
     if (!pcnId) continue;
     const rawStatusUpper = String(pcn?.status?.id || pcn?.status_id || "").trim().toUpperCase();
     if (rawStatusUpper === "DRAFT" || rawStatusUpper === "PROFORMA") continue;
-    const status = mapSageBillStatus_(rawStatusUpper, pcn?.outstanding_amount);
+    const pcnDueNativeAbs = Math.abs(num_(pcn?.outstanding_amount, 0));
+    const status = mapSageBillStatus_(rawStatusUpper, pcnDueNativeAbs);
     if (status === "VOIDED") continue;
     const supplier = String(pcn?.contact_name || pcn?.contact?.displayed_as || "").trim();
     const datedOn = String(pcn?.date || "").slice(0, 10);
@@ -679,7 +730,21 @@ export async function fetchSageCostTransactions_({
     const toHome = (v) => round2_(num_(v, 0) / canonicalRate);
     const currCode = String(pcn?.currency?.id || "GBP").trim().toUpperCase() || "GBP";
     const refStr = String(pcn?.vendor_reference || pcn?.reference || pcn?.displayed_as || "").trim();
+    const pcnTotalNativeAbs = Math.abs(num_(pcn?.total_amount, 0));
+    const pcnPaidNativeAbs =
+      pcn?.total_paid !== undefined && pcn?.total_paid !== null
+        ? Math.abs(num_(pcn.total_paid, 0))
+        : (status === "PAID" ? pcnTotalNativeAbs : Math.max(0, round2_(pcnTotalNativeAbs - pcnDueNativeAbs)));
+    const pcnPayments = extractSagePayments_(pcn, canonicalRate);
+    const pcnLatestPaidDate = pcnPayments.reduce(
+      (max, p) => (p.date && p.date > max ? p.date : max),
+      String(pcn?.last_paid || "").slice(0, 10)
+    );
     const rawLines = Array.isArray(pcn?.credit_note_lines) ? pcn.credit_note_lines : [];
+    const pcnLineGrossSum = rawLines.reduce(
+      (s, it) => s + Math.abs(num_(it?.net_amount, 0) + num_(it?.tax_amount, 0)),
+      0
+    ) || pcnTotalNativeAbs || 1;
 
     for (let li = 0; li < rawLines.length; li++) {
       const it = rawLines[li];
@@ -690,6 +755,9 @@ export async function fetchSageCostTransactions_({
       const vatHome = -Math.abs(toHome(it?.tax_amount ?? 0));
       const grossHome = round2_(netHome + vatHome);
       if (Math.abs(grossHome) < 0.005) continue;
+      const share = Math.abs(num_(it?.net_amount, 0) + num_(it?.tax_amount, 0)) / pcnLineGrossSum;
+      const dueHome = status === "PAID" ? 0 : (pcnDueNativeAbs > 0 ? -Math.abs(toHome(pcnDueNativeAbs * share)) : 0);
+      const paidHome = status === "PAID" ? grossHome : (pcnPaidNativeAbs > 0 ? -Math.abs(toHome(pcnPaidNativeAbs * share)) : 0);
       const lineId = `SAGE-PCN-${pcnId}-L${String(it?.id || li + 1).trim()}`;
       const rawDesc = String(it?.description || "Supplier credit note").replace(/[\r\n]+/g, " - ").trim();
       const desc = supplier && !rawDesc.toLowerCase().startsWith(supplier.toLowerCase()) ? `${supplier} (${rawDesc})` : rawDesc;
@@ -704,11 +772,11 @@ export async function fetchSageCostTransactions_({
         laEntry.displayName,
         status,
         lineId,
-        datedOn,
+        status === "PAID" ? (pcnLatestPaidDate || datedOn) : pcnLatestPaidDate,
         currCode,
         canonicalRate,
-        0,
-        grossHome,
+        dueHome,
+        paidHome,
         datedOn,
       ];
       registerRow(rowArr, lineId, {
@@ -729,7 +797,10 @@ export async function fetchSageCostTransactions_({
           currencyRate: canonicalRate,
           subTotalNative: -Math.abs(num_(pcn?.net_amount, 0)),
           taxTotalNative: -Math.abs(num_(pcn?.tax_amount, 0)),
-          totalNative: -Math.abs(num_(pcn?.total_amount, 0)),
+          totalNative: -pcnTotalNativeAbs,
+          amountPaidNative: pcnPaidNativeAbs > 0 ? -pcnPaidNativeAbs : 0,
+          amountDueNative: pcnDueNativeAbs > 0 ? -pcnDueNativeAbs : 0,
+          payments: pcnPayments,
         }),
       });
     }
@@ -926,6 +997,29 @@ export async function fetchSageMonthPlLines_({
   let sumCos = 0;
   let sumExp = 0;
 
+  // Detect colliding nominal account names so distinct P&L accounts stay separate
+  const nameCounts = new Map();
+  for (const la of ledgerAccountsData?.all || []) {
+    if (la?.group !== "INCOME" && la?.group !== "COST_OF_SALES" && la?.group !== "ADMIN_EXPENSES") continue;
+    const key = String(la?.name || "").trim().toLowerCase();
+    if (key) nameCounts.set(key, (nameCounts.get(key) || 0) + 1);
+  }
+  const lineNameCounts = new Map();
+  for (const ln of lines) {
+    const laId = String(ln?.id || ln?.ledger_account?.id || "").trim();
+    const code = String(ln?.nominal_code ?? "").trim();
+    const laEntry =
+      (laId && ledgerAccountsData?.byId?.get(laId)) ||
+      (code && ledgerAccountsData?.byCode?.get(code)) ||
+      null;
+    if (!laEntry) continue;
+    if (laEntry.group !== "INCOME" && laEntry.group !== "COST_OF_SALES" && laEntry.group !== "ADMIN_EXPENSES") continue;
+    const baseTitle = String(ln?.name || laEntry.name || code).trim();
+    if (!baseTitle) continue;
+    const key = baseTitle.toLowerCase();
+    lineNameCounts.set(key, (lineNameCounts.get(key) || 0) + 1);
+  }
+
   for (const ln of lines) {
     const laId = String(ln?.id || ln?.ledger_account?.id || "").trim();
     const code = String(ln?.nominal_code ?? "").trim();
@@ -951,8 +1045,12 @@ export async function fetchSageMonthPlLines_({
       else credit = -netDelta;
     }
 
-    const title = String(ln?.name || laEntry.name || code).trim();
-    if (!title) continue;
+    const rawTitle = String(ln?.name || laEntry.name || code).trim();
+    if (!rawTitle) continue;
+    const normTitle = rawTitle.toLowerCase();
+    const acctCode = code || String(laEntry.code || laEntry.displayCode || "").trim();
+    const collides = (nameCounts.get(normTitle) || 0) > 1 || (lineNameCounts.get(normTitle) || 0) > 1;
+    const title = collides && acctCode && !rawTitle.includes(`(${acctCode})`) ? `${rawTitle} (${acctCode})` : rawTitle;
 
     if (laEntry.group === "INCOME") {
       const val = round2_(credit - debit);
@@ -1105,6 +1203,9 @@ export async function fetchSageBoundaryManualJournals_({
       label: "Sage Boundary Journals",
       fetchImpl,
       sleepImpl,
+    }).catch((err) => {
+      if (err?.status === 403 || err?.status === 404) return [];
+      throw err;
     }),
   ]);
 
@@ -1170,10 +1271,24 @@ export async function fetchSageUnreconciledBankItems_({
   const accounts = await fetchSageBankAccounts(accessToken, { businessId, fetchImpl, sleepImpl });
   const unreconItems = [];
 
+  const bankTransfers = await fetchSagePaginated_({
+    pathOrUrl: `/bank_transfers?to_date=${encodeURIComponent(toDate)}&attributes=all`,
+    accessToken,
+    businessId,
+    perPage: 100,
+    maxPages: 50,
+    label: "Sage Unrecon BankTransfers",
+    fetchImpl,
+    sleepImpl,
+  }).catch((err) => {
+    if (err?.status === 403 || err?.status === 404) return [];
+    throw err;
+  });
+
   for (const acc of accounts) {
     if (acc.status === "ARCHIVED" || !acc.id) continue;
     const qs = `bank_account_id=${encodeURIComponent(acc.id)}&to_date=${encodeURIComponent(toDate)}&attributes=all`;
-    const [otherPayments, contactPayments, bankTransfers] = await Promise.all([
+    const [otherPayments, contactPayments] = await Promise.all([
       fetchSagePaginated_({
         pathOrUrl: `/other_payments?${qs}`,
         accessToken,
@@ -1193,19 +1308,6 @@ export async function fetchSageUnreconciledBankItems_({
         label: `Sage Unrecon ContactPayments (${acc.id})`,
         fetchImpl,
         sleepImpl,
-      }),
-      fetchSagePaginated_({
-        pathOrUrl: `/bank_transfers?to_date=${encodeURIComponent(toDate)}&attributes=all`,
-        accessToken,
-        businessId,
-        perPage: 100,
-        maxPages: 50,
-        label: `Sage Unrecon BankTransfers (${acc.id})`,
-        fetchImpl,
-        sleepImpl,
-      }).catch((err) => {
-        if (err?.status === 403 || err?.status === 404) return [];
-        throw err;
       }),
     ]);
 

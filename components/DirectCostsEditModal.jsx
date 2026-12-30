@@ -409,9 +409,14 @@ export default function DirectCostsEditModal({
       const jobDcBudget =
         parseFloat(String(job.rows?.[0]?.directCosts ?? job.directCosts ?? "0").replace(/[£$€,\s]/g, "")) || 0;
       let otherRealCosts = 0;
+      const currentExpUuid = editSlot.expenseUuid || slot?.expenseUuid || null;
       (job.rows || []).forEach((r) => {
         (r.expenseSlots || []).forEach((sl) => {
-          if (Number(r.rowNum) === Number(rowNum) && Number(sl.slotNum) === Number(slotNum)) return;
+          if (currentExpUuid && sl.expenseUuid) {
+            if (String(sl.expenseUuid) === String(currentExpUuid)) return;
+          } else if (rowNum && Number(r.rowNum) === Number(rowNum) && Number(sl.slotNum) === Number(slotNum)) {
+            return;
+          }
           const slId = String(sl.transactionId || "").trim();
           const slDesc = String(sl.description || "").trim();
           const slStatus = String(sl.status || "").trim();

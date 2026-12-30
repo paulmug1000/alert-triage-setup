@@ -3014,7 +3014,7 @@ export function buildCashSalariesBreakdownNodes({
           empErNic += erNic;
         }
         if (Math.abs(empHmrcGross) >= 0.01) {
-          const val = round2(-Math.abs(empHmrcGross));
+          const val = round2(-empHmrcGross || 0);
           ensureEmp(hmrcEmpMap, empKey, label).monthlyValues[m] = round2(
             ensureEmp(hmrcEmpMap, empKey, label).monthlyValues[m] + val
           );

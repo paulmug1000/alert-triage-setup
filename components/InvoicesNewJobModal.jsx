@@ -23,6 +23,7 @@ export default function InvoicesNewJobModal({
   initialDraft = null,
 }) {
   const auth = /** @type {any} */ (useAuth?.() || {});
+  const isReadOnly = Boolean(auth.user?.isReadOnly);
   const isAdmin = Boolean(surface !== "portal" && !auth.user?.isReadOnly && (auth.user?.isAdmin || auth.user?.role === "Admin"));
   const mobileViewport = useMobileVisualViewport(true);
   const bodyRef = useRef(null);
@@ -616,7 +617,7 @@ export default function InvoicesNewJobModal({
                   }}
                 />
               </div>
-              {(parseFloat(ofWhichRechgd) || 0) > 0 && (
+              {Math.abs(parseFloat(ofWhichRechgd) || 0) > 0.004 && (
                 <InvoiceCostMonthControl
                   value={costMonth}
                   onChange={setCostMonth}
@@ -650,8 +651,8 @@ export default function InvoicesNewJobModal({
         }}>
           <button onClick={close} disabled={saving}
             style={{ padding: "8px 16px", background: "#f5f5f5", border: "1px solid #ddd", borderRadius: "6px", cursor: "pointer", fontSize: "var(--pma-text-base, 13px)" }}>Cancel</button>
-          <button onClick={save} disabled={saving || !jobName.trim()}
-            style={{ padding: "8px 22px", background: saving ? "#4caf50" : "#0066cc", color: "#fff", border: "none", borderRadius: "6px", cursor: saving ? "default" : "pointer", fontSize: "var(--pma-text-base, 13px)", fontWeight: "600", opacity: saving ? 0.8 : 1, display: "inline-flex", alignItems: "center", gap: "6px" }}>
+          <button onClick={save} disabled={isReadOnly || saving || !jobName.trim()}
+            style={{ padding: "8px 22px", background: saving ? "#4caf50" : "#0066cc", color: "#fff", border: "none", borderRadius: "6px", cursor: (isReadOnly || saving) ? "not-allowed" : "pointer", fontSize: "var(--pma-text-base, 13px)", fontWeight: "600", opacity: (isReadOnly || saving) ? 0.65 : 1, display: "inline-flex", alignItems: "center", gap: "6px" }}>
             {saving
               ? <><Spinner size={12} color="#fff" /> Creating...</>
               : stageOnly

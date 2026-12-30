@@ -440,7 +440,7 @@ export default function CashEditView({
       } else {
         // Subsequent months use previous month's actual closing balance if present, else calculated closing balance
         const prevActual = updated[`${CASH_ACTUAL_CLOSING_ROW_KEY}_${c - 1}`]?.formattedValue;
-        if (prevActual && String(prevActual).trim() !== "" && Math.abs(parseNum(prevActual, thousandsSeparator)) > 0.001) {
+        if (prevActual !== null && prevActual !== undefined && String(prevActual).trim() !== "") {
           openingBal = parseNum(prevActual, thousandsSeparator);
         } else {
           openingBal = parseNum(updated[`t1_closing_balance_${c - 1}`]?.formattedValue, thousandsSeparator);

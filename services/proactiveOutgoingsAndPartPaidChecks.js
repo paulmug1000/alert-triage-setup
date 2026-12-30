@@ -2775,7 +2775,7 @@ export async function checkPartPaidBalances_(clientName, clientSheetId, masterSh
               alertKey: `part_paid_balance|${clientName}|expense|${cellCoord}|${appId || "part"}`,
               legacyAlertKey: `part_paid_balance|${clientName}|expense|${cellCoord}`,
               heading: "Part-paid expense balance",
-              detail: `${contractor} (Outgoings Cell ${cellCoord}): expense ${appId || ""}${totalAmountStr ? ` (total £${totalAmountStr})` : ""} has an unpaid balance of £${amount.toFixed(2)}. Projected payment date: ${payDateRaw || "estimated"}.`,
+              detail: `${contractor}${hdrCell ? ` (${hdrCell})` : ""}: expense ${appId || ""}${totalAmountStr ? ` (total £${totalAmountStr})` : ""} has an unpaid balance of £${amount.toFixed(2)}. Projected payment date: ${payDateRaw || "estimated"}.`,
               itemType: "expense",
               clientName,
               endClientName: contractor,

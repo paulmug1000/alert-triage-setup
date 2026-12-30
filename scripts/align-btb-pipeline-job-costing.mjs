@@ -674,7 +674,7 @@ async function run() {
   });
   await Promise.all([
     invalidateTenantKeyInfoCache(BTB_CLIENT_ID),
-    invalidatePmaClientCache(BTB_CLIENT_ID, BTB_CLIENT_NAME),
+    invalidatePmaClientCache(sheetId || BTB_CLIENT_ID, null, ["all"]),
   ]);
   clearPortalFeatureFlagsMemoryCache(BTB_CLIENT_ID);
 

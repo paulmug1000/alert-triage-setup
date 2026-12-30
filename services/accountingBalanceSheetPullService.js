@@ -1328,6 +1328,11 @@ export async function pullNativeBalanceSheetSnapshots(ctx, options = {}) {
     return { success: false, skipped: true, reason: `Unsupported or inactive accounting tool: ${tool || "none"}` };
   }
 
+  const allMonths =
+    Array.isArray(targetMonths) && targetMonths.length > 0
+      ? [...new Set(targetMonths.filter((m) => /^\d{4}-\d{2}$/.test(String(m))))].sort()
+      : buildClosedMonthYmsList_(includeYear0 ? 24 : 12, nowDate);
+
   if (!force && minRefreshIntervalMs > 0) {
     const existing = await loadClientBalanceSheetSnapshots(ctx.clientId, {
       clientName: ctx.clientName,
@@ -1337,7 +1342,12 @@ export async function pullNativeBalanceSheetSnapshots(ctx, options = {}) {
       const ms = r?.pulled_at ? Date.parse(r.pulled_at) : 0;
       return ms > maxMs ? ms : maxMs;
     }, 0);
-    if (newestPulled > 0 && Date.now() - newestPulled < minRefreshIntervalMs && existing.length >= 12) {
+    const existingMonthSet = new Set(
+      existing.map((r) => String(r?.month_key || r?.period_ym || "").trim()).filter(Boolean)
+    );
+    const coversAllMonths =
+      allMonths.length > 0 && allMonths.every((m) => existingMonthSet.has(m));
+    if (newestPulled > 0 && Date.now() - newestPulled < minRefreshIntervalMs && coversAllMonths) {
       return {
         success: true,
         cached: true,
@@ -1372,11 +1382,6 @@ export async function pullNativeBalanceSheetSnapshots(ctx, options = {}) {
             : { xeroTenantId: auth.tenantOrRealmId }
     ).catch(() => { });
   }
-
-  const allMonths =
-    Array.isArray(targetMonths) && targetMonths.length > 0
-      ? [...new Set(targetMonths.filter((m) => /^\d{4}-\d{2}$/.test(String(m))))].sort()
-      : buildClosedMonthYmsList_(includeYear0 ? 24 : 12, nowDate);
 
   // Split into strictly contiguous chunks of <= 12 months so Xero `periods` / QBO monthly columns align 1:1
   const chunks = chunkContiguousMonths_(allMonths, 12);

@@ -111,8 +111,12 @@ export default function CrmSourcePickerModal({
 
   useModalEscape(Boolean(isOpen), handleClose, { isSaving: saving });
 
+  const listReqSeqRef = useRef(0);
+  const secondaryReqSeqRef = useRef(0);
+
   const loadSources = useCallback(async () => {
     if (!isOpen || !cleanTool || (!clientName && !clientId)) return;
+    const reqSeq = ++listReqSeqRef.current;
     setLoading(true);
     setError("");
     setReconnectRequired(false);
@@ -128,6 +132,7 @@ export default function CrmSourcePickerModal({
         }),
       });
       const data = await res.json();
+      if (listReqSeqRef.current !== reqSeq) return;
       if (!res.ok || !data.success) {
         setReconnectRequired(Boolean(data.reconnectRequired));
         setError(data.error || `Could not load options from ${meta.name}.`);
@@ -174,9 +179,10 @@ export default function CrmSourcePickerModal({
         setSecondaryId("");
       }
     } catch (err) {
+      if (listReqSeqRef.current !== reqSeq) return;
       setError(err?.message || `Could not load options from ${meta.name}.`);
     } finally {
-      setLoading(false);
+      if (listReqSeqRef.current === reqSeq) setLoading(false);
     }
   }, [isOpen, cleanTool, clientId, clientName, meta.name]);
 
@@ -197,6 +203,7 @@ export default function CrmSourcePickerModal({
       return;
     }
 
+    const reqSeq = ++secondaryReqSeqRef.current;
     setSecondaryLoading(true);
     try {
       const res = await fetch("/api/integrations/crm-sources", {
@@ -211,6 +218,7 @@ export default function CrmSourcePickerModal({
         }),
       });
       const data = await res.json();
+      if (secondaryReqSeqRef.current !== reqSeq) return;
       if (!res.ok || !data.success) {
         setError(data.error || `Could not load ${secondaryLabel || "secondary options"}.`);
         setSecondaryItems([]);
@@ -224,9 +232,10 @@ export default function CrmSourcePickerModal({
         setSecondaryId(String(nextSec[0].id));
       }
     } catch (err) {
+      if (secondaryReqSeqRef.current !== reqSeq) return;
       setError(err?.message || `Could not load ${secondaryLabel || "secondary options"}.`);
     } finally {
-      setSecondaryLoading(false);
+      if (secondaryReqSeqRef.current === reqSeq) setSecondaryLoading(false);
     }
   };
 

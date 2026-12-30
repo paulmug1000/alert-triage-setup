@@ -226,7 +226,7 @@ export function evaluatePmaContractorWindowRelevance(
   let hasActivity = false;
   for (const band of bands) {
     for (const m of band?.months || []) {
-      const colLetter = m?.colLetter;
+      const colLetter = m?.colLetter || m?.monthKey || m?.isoMonth || m?.ym;
       if (!colLetter) continue;
       if (
         pendingCellKeys instanceof Set &&
@@ -236,7 +236,7 @@ export function evaluatePmaContractorWindowRelevance(
         hasActivity = true;
         break;
       }
-      const cell = contractor?.cells?.[colLetter];
+      const cell = contractor?.cells?.[colLetter] ?? (m?.isoMonth ? contractor?.cells?.[m.isoMonth] : undefined);
       if (!cell) continue;
       if (Array.isArray(cell.blocks) && cell.blocks.length > 0) {
         hasActivity = true;

@@ -1081,6 +1081,32 @@ export async function savePortalJobDirect({
       }
     }
   } else if (wasConfirmed && !isTargetConfirmed && sourceJob?.id) {
+    for (const inv of sourceInvs) {
+      const ref = String(inv.invoice_ref || "").trim();
+      const st = String(inv.status || "").trim();
+      if (!inv.is_placeholder && ref && !isPlaceholderInvoice(ref, st)) {
+        return {
+          handled: true,
+          statusCode: 400,
+          success: false,
+          error: "Cannot move this job back to the pipeline because it has actual invoices or expenses assigned to it. Please reassign or remove them first.",
+        };
+      }
+    }
+    for (const exp of sourceExps) {
+      const desc = String(exp.description || "").trim();
+      const amt = Number(exp.amount || 0);
+      const st = String(exp.status || "").trim();
+      const appId = String(exp.external_app_id || "").trim();
+      if (!exp.is_placeholder && (Math.abs(amt) > 0 || desc || appId) && !isPlaceholderExpense(appId, desc, st)) {
+        return {
+          handled: true,
+          statusCode: 400,
+          success: false,
+          error: "Cannot move this job back to the pipeline because it has actual invoices or expenses assigned to it. Please reassign or remove them first.",
+        };
+      }
+    }
     const code = String(sourceJob.project_code || job.projectCode || "").trim();
     if (code) {
       const { crmTool, crmDrives } = await resolvePortalSaveCrmMeta_();
@@ -2435,6 +2461,26 @@ export async function savePortalJobDirect({
   const runDeferredSheetChangeCleanup_ = async (finalSeriesId = null) => {
     if (!isSheetChange || !sourceJob?.id) return;
     const oldSeriesId = sourceJob.retainer_series_id;
+    if (wasConfirmed && !isTargetConfirmed) {
+      const { captureJobBookingSnapshot: capSnap, reconcileJobBookingOnDelete: recDel } = await import("./bookingAdjustmentsService.js");
+      const bTkiDel = tkiDirect || (await loadTenantKeyInfo(sbCtx.clientId, { supabase }).catch(() => ({})));
+      const delSnap = await capSnap(supabase, sbCtx.clientId, sourceJob.id, {
+        tenantKeyInfo: bTkiDel || {},
+        preloadedJob: sourceJob,
+        preloadedPeriods: sourcePeriods,
+      }).catch(() => null);
+      if (delSnap) {
+        await recDel({
+          supabase,
+          sbCtx,
+          beforeSnapshot: delSnap,
+          tenantKeyInfo: bTkiDel || {},
+          sessionUser: effSessionUser,
+          sourceOrigin: "portal",
+          bookingOptions,
+        }).catch((bErr) => console.warn("[relationalPortalJobsService] unconfirm booking delete warning:", bErr?.message || bErr));
+      }
+    }
     await relinkPulseNotesJobIdDirect_(supabase, sbCtx, sourceJob.id, savedJobId);
     const { relinkCommissionsForJobTransition } = await import("./commissionsService.js");
     await relinkCommissionsForJobTransition({
@@ -2753,6 +2799,53 @@ export async function savePortalJobDirect({
         }
       }
     }
+    // Persist exclude_from_bookings (Admin/CM only) & initialize/reconcile Bookings ledger BEFORE projection commit
+    if (canManageBookingExclusions && (job.excludeFromBookings !== undefined || job.excludeFromBookingsReason !== undefined)) {
+      const baStatus = await checkBookingAdjustmentsSchemaStatus({ supabase }).catch(() => ({ jobColsReady: false }));
+      const { data: exJobRow } = await supabase
+        .from("pulse_jobs")
+        .select("extra_fields")
+        .eq("client_id", sbCtx.clientId)
+        .eq("id", savedJobId)
+        .maybeSingle();
+      const exPatch = buildJobBookingsMetaDbPatch(
+        {
+          ...(job.excludeFromBookings !== undefined ? { excludeFromBookings: Boolean(job.excludeFromBookings) } : {}),
+          ...(job.excludeFromBookingsReason !== undefined ? { excludeFromBookingsReason: String(job.excludeFromBookingsReason || "") } : {}),
+        },
+        { jobColsReady: baStatus.jobColsReady, existingExtraFields: exJobRow?.extra_fields || null }
+      );
+      const { error: exErr } = await supabase
+        .from("pulse_jobs")
+        .update(exPatch)
+        .eq("client_id", sbCtx.clientId)
+        .eq("id", savedJobId);
+      if (exErr) console.warn("[relationalPortalJobsService] exclude_from_bookings update warning:", exErr.message);
+    }
+    if (isTargetConfirmed) {
+      const bTki = tkiDirect || (await loadTenantKeyInfo(sbCtx.clientId, { supabase }).catch(() => ({})));
+      if (isEffectiveNewTarget || isSheetChange || !beforeBookingSnap) {
+        await initializeConfirmedJobBookingsBaseline({
+          supabase,
+          sbCtx,
+          jobId: savedJobId,
+          tenantKeyInfo: bTki || {},
+        }).catch((bErr) => console.warn("[relationalPortalJobsService] booking baseline init warning:", bErr?.message || bErr));
+      } else {
+        await reconcileJobBookingAfterMutation({
+          supabase,
+          sbCtx,
+          beforeSnapshot: beforeBookingSnap,
+          afterJobId: savedJobId,
+          tenantKeyInfo: bTki || {},
+          sessionUser: effSessionUser,
+          sourceOrigin: "portal",
+          bookingOptions,
+          skipCacheAndDirty: true,
+        }).catch((bErr) => console.warn("[relationalPortalJobsService] booking delta reconcile warning:", bErr?.message || bErr));
+      }
+    }
+
     if (isSheetChange || totalChildRowsNeeded !== existingChildCount) {
       await repackClientBridgeLayoutMap(sbCtx, {
         tabNames: isSheetChange ? [expectedSourceTab, sheetName] : [sheetName],
@@ -2780,61 +2873,6 @@ export async function savePortalJobDirect({
     actualChildRows = Array.from({ length: Math.max(0, Number(postJobRow.sheet_child_row_count) || 0) }, (_, idx) => finalParentRow + 1 + idx);
   }
 
-  // Persist exclude_from_bookings (Admin/CM only) & initialize/reconcile Bookings ledger
-  if (canManageBookingExclusions && (job.excludeFromBookings !== undefined || job.excludeFromBookingsReason !== undefined)) {
-    const baStatus = await checkBookingAdjustmentsSchemaStatus({ supabase }).catch(() => ({ jobColsReady: false }));
-    const { data: exJobRow } = await supabase
-      .from("pulse_jobs")
-      .select("extra_fields")
-      .eq("client_id", sbCtx.clientId)
-      .eq("id", savedJobId)
-      .maybeSingle();
-    const exPatch = buildJobBookingsMetaDbPatch(
-      {
-        ...(job.excludeFromBookings !== undefined ? { excludeFromBookings: Boolean(job.excludeFromBookings) } : {}),
-        ...(job.excludeFromBookingsReason !== undefined ? { excludeFromBookingsReason: String(job.excludeFromBookingsReason || "") } : {}),
-      },
-      { jobColsReady: baStatus.jobColsReady, existingExtraFields: exJobRow?.extra_fields || null }
-    );
-    const { error: exErr } = await supabase
-      .from("pulse_jobs")
-      .update(exPatch)
-      .eq("client_id", sbCtx.clientId)
-      .eq("id", savedJobId);
-    if (exErr) console.warn("[relationalPortalJobsService] exclude_from_bookings update warning:", exErr.message);
-  }
-  if (isTargetConfirmed) {
-    const bTki = tkiDirect || (await loadTenantKeyInfo(sbCtx.clientId, { supabase }).catch(() => ({})));
-    if (isEffectiveNewTarget || isSheetChange || !beforeBookingSnap) {
-      await initializeConfirmedJobBookingsBaseline({
-        supabase,
-        sbCtx,
-        jobId: savedJobId,
-        tenantKeyInfo: bTki || {},
-      }).catch((bErr) => console.warn("[relationalPortalJobsService] booking baseline init warning:", bErr?.message || bErr));
-    } else {
-      await reconcileJobBookingAfterMutation({
-        supabase,
-        sbCtx,
-        beforeSnapshot: beforeBookingSnap,
-        afterJobId: savedJobId,
-        tenantKeyInfo: bTki || {},
-        sessionUser: effSessionUser,
-        sourceOrigin: "portal",
-        bookingOptions,
-      }).catch((bErr) => console.warn("[relationalPortalJobsService] booking delta reconcile warning:", bErr?.message || bErr));
-    }
-    if (resolveStage2WriteMode_(sbCtx) === "pure_entity") {
-      const { recalculateClientPureRelational } = await import("./calcEngine/pureRelationalCalcEngine.js");
-      await recalculateClientPureRelational({
-        clientId: sbCtx.clientId,
-        clientName: sbCtx.clientName,
-        persist: true,
-        dirtyDomains: ["confirmed"],
-      }).catch(() => {});
-    }
-  }
-
   // Relink Pulse notes asynchronously (matching save-job.js)
   const oldJobKey =
     !isNewJobFlag && sourceJob
@@ -2842,14 +2880,14 @@ export async function savePortalJobDirect({
         client: sourceJob.customer_name || workingJob.client,
         jobName: sourceJob.job_name || workingJob.jobName,
         projectCode: sourceJob.project_code || "",
-        rowNumber: Number(sourceJob.sheet_row_num),
+        rowNumber: Number(sourceJob.sheet_row_num) > 0 ? Number(sourceJob.sheet_row_num) : sourceJob.id,
       })
       : "";
   const newJobKey = buildJobNoteKey({
     client: workingJob.client,
     jobName: workingJob.jobName,
     projectCode: workingJob.projectCode,
-    rowNumber: finalParentRow,
+    rowNumber: Number(finalParentRow) > 0 ? finalParentRow : savedJobId,
   });
   relinkNotesForJobChange({
     clientName: sbCtx.clientName || workingJob.client || "",
@@ -3212,8 +3250,42 @@ export async function confirmPortalJobDirect({
       };
     }
     const targetVarNoteJobId = varRes.targetActualJobId || varRes.createdJobIds?.[0] || null;
+    const primaryVarJobId = varRes.createdJobIds?.[0] || targetVarNoteJobId;
     try {
       await markPipelineCopiedHelper_();
+      if (primaryVarJobId) {
+        if (pipeJob.exclude_from_bookings || pipeJob.exclude_from_bookings_reason) {
+          const { checkBookingAdjustmentsSchemaStatus, buildJobBookingsMetaDbPatch } = await import("./bookingAdjustmentsSchemaStatus.js");
+          const baStatus = await checkBookingAdjustmentsSchemaStatus({ supabase }).catch(() => ({ jobColsReady: false }));
+          const { data: vJobRow } = await supabase
+            .from("pulse_jobs")
+            .select("extra_fields")
+            .eq("client_id", sbCtx.clientId)
+            .eq("id", primaryVarJobId)
+            .maybeSingle();
+          const exPatch = buildJobBookingsMetaDbPatch(
+            {
+              excludeFromBookings: Boolean(pipeJob.exclude_from_bookings),
+              excludeFromBookingsReason: String(pipeJob.exclude_from_bookings_reason || ""),
+            },
+            { jobColsReady: baStatus.jobColsReady, existingExtraFields: vJobRow?.extra_fields || null }
+          );
+          const { error: vExErr } = await supabase
+            .from("pulse_jobs")
+            .update(exPatch)
+            .eq("client_id", sbCtx.clientId)
+            .eq("id", primaryVarJobId);
+          if (vExErr) console.warn("[relationalPortalJobsService] Branch 1 exclude_from_bookings carry-over warning:", vExErr.message);
+        }
+        const { initializeConfirmedJobBookingsBaseline: initVarPromoBaseline } = await import("./bookingAdjustmentsService.js");
+        const vTki = tkiDirect || (await loadTenantKeyInfo(sbCtx.clientId, { supabase }).catch(() => ({})));
+        await initVarPromoBaseline({
+          supabase,
+          sbCtx,
+          jobId: primaryVarJobId,
+          tenantKeyInfo: vTki || {},
+        }).catch((bErr) => console.warn("[relationalPortalJobsService] Branch 1 booking baseline init warning:", bErr?.message || bErr));
+      }
       if (targetVarNoteJobId) {
         await relinkPulseNotesJobIdDirect_(supabase, sbCtx, pipeJob.id, targetVarNoteJobId);
         const { relinkCommissionsForJobTransition } = await import("./commissionsService.js");
@@ -3346,13 +3418,15 @@ export async function confirmPortalJobDirect({
         });
       }
     }
-    const { data: pipeExps } = await supabase
+    const { data: pipeExps, error: pipeExpsErr } = await supabase
       .from("pulse_job_expenses")
       .select("description, amount, vat_applicable, received_date, days_to_pay, status, external_app_id, row_offset, is_placeholder")
       .eq("client_id", sbCtx.clientId)
       .eq("job_id", pipeJob.id)
       .gte("row_offset", 1)
-      .limit(500);
+      .order("id", { ascending: true })
+      .range(0, 999);
+    if (pipeExpsErr) throw new Error(`Failed loading pipeline retainer expenses: ${pipeExpsErr.message}`);
     for (const exp of pipeExps || []) {
       if (exp?.is_placeholder) continue;
       if (!exp.description && !exp.external_app_id && !(Math.abs(Number(exp.amount) || 0) > 0.005)) continue;

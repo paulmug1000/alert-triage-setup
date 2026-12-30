@@ -170,12 +170,13 @@ async function main() {
   await del2TierCache(`pulse:portal:payload:${ELEVEN_CLIENT_SHEET_ID}*`).catch(() => {});
   await del2TierCache(`pulse:portal:jobs:*${ELEVEN_CLIENT_SHEET_ID}*`).catch(() => {});
 
-  const { data: finalExps } = await supabase
+  const { data: finalExps, error: finalExpsErr } = await supabase
     .from("pulse_job_expenses")
     .select("id, job_id")
     .eq("client_id", ELEVEN_CLIENT_ID)
     .in("job_id", TARGET_JOB_IDS)
     .limit(500);
+  if (finalExpsErr) throw new Error(`Final expense verification query failed: ${finalExpsErr.message}`);
 
   console.log(`\nPost-apply verification:`);
   for (const j of postJobs || []) {

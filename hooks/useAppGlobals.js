@@ -33,9 +33,19 @@ export function AppGlobalsProvider({ children }) {
               localStorage.removeItem("pulse_cached_all_clients");
               return {};
             }
+            const sessionUser = window.__PULSE_SESSION_USER__ || null;
+            const isFullAdmin = Boolean(sessionUser?.isAdmin || sessionUser?.role === "Admin");
+            const assignedSet = Array.isArray(sessionUser?.assignedClients)
+              ? new Set(sessionUser.assignedClients.map((n) => String(n || "").trim().toLowerCase()))
+              : null;
+            const hasWildcard = Boolean(assignedSet?.has("*"));
             const map = {};
             for (const c of list) {
-              if (c.clientName) map[c.clientName] = c;
+              if (!c?.clientName) continue;
+              if (sessionUser && !isFullAdmin && !hasWildcard) {
+                if (!assignedSet?.has(String(c.clientName).trim().toLowerCase())) continue;
+              }
+              map[c.clientName] = c;
             }
             return map;
           }

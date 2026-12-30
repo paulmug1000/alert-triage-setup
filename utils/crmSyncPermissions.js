@@ -585,7 +585,7 @@ const FIELD_RULE_SPEC = Object.freeze({
   client: { regex: /client/i, defaultIdx: 1, pipeOnly: false },
   jobName: { regex: /job\s*name/i, defaultIdx: 2, pipeOnly: false },
   revenue: { regex: /revenue/i, defaultIdx: 3, pipeOnly: false },
-  directCosts: { regex: /direct\s*cost/i, defaultIdx: 4, pipeOnly: false },
+  directCosts: { regex: /(?:direct|external)\s*cost/i, defaultIdx: 4, pipeOnly: false },
   startDate: { regex: /start\s*date/i, defaultIdx: 5, pipeOnly: false },
   endDate: { regex: /end\s*date/i, defaultIdx: 6, pipeOnly: false },
   likelihood: { regex: /likel/i, defaultIdx: 7, pipeOnly: true },

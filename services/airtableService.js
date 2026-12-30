@@ -72,10 +72,18 @@ export async function exchangeAirtableCodeForTokens({
     throw new Error("Airtable OAuth endpoint returned an unexpected redirect.");
   }
 
-  const data = await res.json();
+  const rawText = await res.text();
+  let data = {};
+  try {
+    data = rawText ? JSON.parse(rawText) : {};
+  } catch {
+    data = {};
+  }
   if (!res.ok) {
-    const errorMsg = data.error_description || data.error || data.message || JSON.stringify(data);
-    throw new Error(`Airtable token exchange failed: ${errorMsg}`);
+    const errorMsg = data.error_description || data.error || data.message || rawText.slice(0, 200) || `HTTP ${res.status}`;
+    const err = new Error(`Airtable token exchange failed (HTTP ${res.status}): ${errorMsg}`);
+    err.status = res.status;
+    throw err;
   }
 
   return {
@@ -114,10 +122,18 @@ export async function refreshAirtableTokens(refreshToken, customClientId = undef
     throw new Error("Airtable OAuth endpoint returned an unexpected redirect.");
   }
 
-  const data = await res.json();
+  const rawText = await res.text();
+  let data = {};
+  try {
+    data = rawText ? JSON.parse(rawText) : {};
+  } catch {
+    data = {};
+  }
   if (!res.ok) {
-    const errorMsg = data.error_description || data.error || data.message || JSON.stringify(data);
-    throw new Error(`Airtable token refresh failed: ${errorMsg}`);
+    const errorMsg = data.error_description || data.error || data.message || rawText.slice(0, 200) || `HTTP ${res.status}`;
+    const err = new Error(`Airtable token refresh failed (HTTP ${res.status}): ${errorMsg}`);
+    err.status = res.status;
+    throw err;
   }
 
   return {

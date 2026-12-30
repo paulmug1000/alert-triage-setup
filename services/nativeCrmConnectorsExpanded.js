@@ -260,7 +260,7 @@ async function loadAttioMembersMap_(headers, fetchImpl) {
 async function loadAttioCompaniesMap_(headers, fetchImpl, sleeper) {
   const map = new Map();
   const limit = 500;
-  for (let page = 0; page < 5; page++) {
+  for (let page = 0; page < 50; page++) {
     const res = await fetchConnectorWithRetry_(
       "https://api.attio.com/v2/objects/companies/records/query",
       {
@@ -1428,11 +1428,14 @@ export async function probeExpandedCrmFingerprint_({
     }
     const top = Array.isArray(topRes.data.data) ? topRes.data.data[0] : null;
     const countVal = countRes.ok ? (countRes.data?.count ?? "na") : "na";
+    const pipeFilter = String(crmConn?.zohoPipelineName || "").trim();
     return {
       ok: true,
       tool: "Zoho CRM",
       isSpreadsheetSource: false,
-      fingerprint: `zoho:count=${countVal}:top=${top?.id || "none"}:${top?.Modified_Time || ""}`,
+      fingerprint: pipeFilter
+        ? `zoho:pipe=${pipeFilter}:count=${countVal}:top=${top?.id || "none"}:${top?.Modified_Time || ""}`
+        : `zoho:count=${countVal}:top=${top?.id || "none"}:${top?.Modified_Time || ""}`,
     };
   }
 

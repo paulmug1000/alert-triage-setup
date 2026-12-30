@@ -61,7 +61,7 @@ export default function EomCrossCheckStep1Revenue({
     setShowSyncDetails(false);
     setShowPhasingGroup(false);
     setShowMatchedGroup(false);
-  }, [targetMonthLabel, revenueStep]);
+  }, [resetKey, targetMonthLabel]);
 
   const invoicePlSync = revenueStep?.invoicePlSync || {};
   const comparison = revenueStep?.customerComparison || null;

@@ -1872,6 +1872,7 @@ export function computeOverheadRightTableAndAnalysis_(leftRows = []) {
 
     return {
       sheetRow: r.sheetRow,
+      ...(r.outgoingItemUuid ? { outgoingItemUuid: r.outgoingItemUuid } : {}),
       categoryAnchorKey: r.categoryAnchorKey || parseAndNormalizeOverheadAnchorKey(r.category),
       category: r.category,
       isDelivery: Boolean(r.isDelivery),
@@ -1938,6 +1939,7 @@ export function computeOverheadRightTableAndAnalysis_(leftRows = []) {
       );
       suggestedItems = findSubsetMatchingSum_(uncheckedCandidates, differenceNum).map(r => ({
         sheetRow: r.sheetRow,
+        ...(r.outgoingItemUuid ? { outgoingItemUuid: r.outgoingItemUuid } : {}),
         categoryAnchorKey: r.categoryAnchorKey || parseAndNormalizeOverheadAnchorKey(r.category),
         category: r.category,
         actualNum: r.actualNum,
@@ -1948,6 +1950,7 @@ export function computeOverheadRightTableAndAnalysis_(leftRows = []) {
           .filter(r => Math.abs(Number(r.actualNum) || 0) >= 0.5)
           .map(r => ({
             sheetRow: r.sheetRow,
+            ...(r.outgoingItemUuid ? { outgoingItemUuid: r.outgoingItemUuid } : {}),
             categoryAnchorKey: r.categoryAnchorKey || parseAndNormalizeOverheadAnchorKey(r.category),
             category: r.category,
             actualNum: r.actualNum,
@@ -1961,6 +1964,7 @@ export function computeOverheadRightTableAndAnalysis_(leftRows = []) {
       );
       suggestedItems = findSubsetMatchingSum_(checkedCandidates, Math.abs(differenceNum)).map(r => ({
         sheetRow: r.sheetRow,
+        ...(r.outgoingItemUuid ? { outgoingItemUuid: r.outgoingItemUuid } : {}),
         categoryAnchorKey: r.categoryAnchorKey || parseAndNormalizeOverheadAnchorKey(r.category),
         category: r.category,
         actualNum: r.actualNum,
@@ -1992,6 +1996,7 @@ export function computeOverheadRightTableAndAnalysis_(leftRows = []) {
       checkedDeliveryCount: checkedDeliveryRows.length,
       checkedDeliveryItems: checkedDeliveryRows.map(r => ({
         sheetRow: r.sheetRow,
+        ...(r.outgoingItemUuid ? { outgoingItemUuid: r.outgoingItemUuid } : {}),
         categoryAnchorKey: r.categoryAnchorKey || parseAndNormalizeOverheadAnchorKey(r.category),
         category: r.category,
         actualNum: r.actualNum,

@@ -2,14 +2,15 @@ import { useMobileVisualViewport, getSafeAreaOverlayPadding } from "../../hooks/
 import React, { useEffect, useRef, useState } from "react";
 import Spinner from "../Spinner";
 import { useModalEscape } from "../../hooks/useModalEscape";
+import { parseLocaleNumberInput, sanitizeSpreadsheetTerms } from "../../utils/helpers";
 
 function round2(n) {
   return Math.round((Number(n) || 0) * 100) / 100;
 }
 
-function parseNum(raw) {
+function parseNum(raw, thousandsSeparator = ",") {
   if (raw === "" || raw === null || raw === undefined) return 0;
-  const parsed = parseFloat(String(raw).replace(/[£$€,\s]/g, ""));
+  const parsed = parseLocaleNumberInput(raw, thousandsSeparator);
   return Number.isFinite(parsed) ? round2(parsed) : 0;
 }
 
@@ -32,7 +33,7 @@ export default function CashOpeningModal({
   onClose,
   onCompleted,
 }) {
-  const mobileViewport = useMobileVisualViewport(true);
+  const mobileViewport = useMobileVisualViewport(Boolean(isOpen));
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState(null);
@@ -92,7 +93,8 @@ export default function CashOpeningModal({
       const json = await res.json();
       if (reqId !== reqIdRef.current) return;
       if (!json.success) {
-        setFeedback({ type: "error", message: json.error || "Failed to detect cash opening balances." });
+        const msg = json.error || "Failed to detect cash opening balances.";
+        setFeedback({ type: "error", message: isAdmin ? msg : sanitizeSpreadsheetTerms(msg) });
       } else {
         setData(json);
         const nextEntries = (json.entries || []).map((e) => ({
@@ -106,7 +108,8 @@ export default function CashOpeningModal({
       }
     } catch (err) {
       if (err?.name === "AbortError" || reqId !== reqIdRef.current) return;
-      setFeedback({ type: "error", message: err?.message || "Failed to load cash opening balances." });
+      const msg = err?.message || "Failed to load cash opening balances.";
+      setFeedback({ type: "error", message: isAdmin ? msg : sanitizeSpreadsheetTerms(msg) });
     } finally {
       if (reqId === reqIdRef.current) setLoading(false);
     }
@@ -173,7 +176,7 @@ export default function CashOpeningModal({
           basis,
           accounts: includedAccounts,
           ...(e.targetColLetter ? { targetColLetter: e.targetColLetter, targetRow: e.targetRow } : {}),
-          amount: parseNum(e.amount),
+          amount: parseNum(e.amount, data?.thousandsSeparator || (data?.currency === "EUR" ? "." : ",")),
         };
       });
       const res = await fetch("/api/setup/cash-opening", {
@@ -188,14 +191,16 @@ export default function CashOpeningModal({
       });
       const json = await res.json();
       if (!json.success) {
-        setFeedback({ type: "error", message: json.error || "Failed to save cash opening figures." });
+        const msg = json.error || "Failed to save cash opening figures.";
+        setFeedback({ type: "error", message: isAdmin ? msg : sanitizeSpreadsheetTerms(msg) });
       } else {
         setFeedback({ type: "success", message: "Cash opening figures saved." });
         if (typeof onCompleted === "function") onCompleted(json);
         onClose();
       }
     } catch (err) {
-      setFeedback({ type: "error", message: err?.message || "Failed to save cash opening figures." });
+      const msg = err?.message || "Failed to save cash opening figures.";
+      setFeedback({ type: "error", message: isAdmin ? msg : sanitizeSpreadsheetTerms(msg) });
     } finally {
       setSaving(false);
     }

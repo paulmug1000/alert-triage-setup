@@ -21,9 +21,10 @@ const parseMoney = (val) => {
   return Number.isFinite(n) ? n : 0;
 };
 
-const fmtMoney = (val, symbol = "£") => {
+const formatMoneyWithSep = (val, symbol = "£", thousandsSep = ",") => {
   const num = Number(val) || 0;
-  const absStr = Math.abs(num).toLocaleString("en-GB", {
+  const locale = thousandsSep === "." ? "de-DE" : "en-GB";
+  const absStr = Math.abs(num).toLocaleString(locale, {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
   });
@@ -78,12 +79,17 @@ export default function AssignAccountingItemsModal({
   clientId = "",
   targetJob = null,
   currencySymbol = "£",
+  thousandsSeparator = ",",
   prefetchedCatalog = null,
   onCatalogUpdated,
   onCompleted,
   isAdmin = false,
 }) {
   const { addAssignedAppId, removeAssignedAppId, invalidateCachedClientData } = useOptionalAppGlobals();
+  const fmtMoney = useCallback(
+    (val, symbol = currencySymbol) => formatMoneyWithSep(val, symbol, thousandsSeparator),
+    [currencySymbol, thousandsSeparator]
+  );
   const mobileViewport = useMobileVisualViewport(Boolean(isOpen));
   const bodyRef = useRef(null);
   const isInvoice = itemType === "invoice";

@@ -33,6 +33,42 @@ import { formatInvDetailDate_ } from "./sharedHelpers.js";
 import { escapeIlikeExact, sanitizeSpreadsheetTerms } from "../utils/helpers.js";
 import { resolveMasterSheetIdForClient_ } from "./workspacesShared.js";
 
+const RESTRICTED_EXPENSE_CAT_RE_ = /salar|divid|payroll|wages|remuneration|net pay|director|pension|paye|\bnic\b/i;
+
+function isRestrictedExpenseRowOrText_(row, restrictedNames = new Set()) {
+  if (!row || typeof row !== "object") return false;
+  const acct = String(row.account_name || row.accountName || "").trim();
+  const desc = String(row.description || row.rawDescription || row.reference || "").trim();
+  const cat = String(row.category || row.category_name || "").trim();
+  if (RESTRICTED_EXPENSE_CAT_RE_.test(acct) || RESTRICTED_EXPENSE_CAT_RE_.test(cat)) return true;
+  if (RESTRICTED_EXPENSE_CAT_RE_.test(desc) && /\b(payroll|salary|salaries|dividend|dividends|remuneration|paye|pension|nic|net pay)\b/i.test(desc)) return true;
+  const hay = `${acct} ${desc} ${cat}`.toLowerCase();
+  for (const nm of restrictedNames) {
+    if (nm && nm.length >= 4 && hay.includes(nm)) return true;
+  }
+  return false;
+}
+
+async function loadRestrictedPayrollAndDividendNames_(supabase, clientId) {
+  const names = new Set();
+  if (!supabase || !clientId) return names;
+  try {
+    const [empRes, divRes] = await Promise.all([
+      supabase.from("pulse_employees").select("employee_name").eq("client_id", clientId).limit(500),
+      supabase.from("pulse_outgoing_items").select("name").eq("client_id", clientId).eq("section", "dividend").limit(200),
+    ]);
+    for (const r of empRes?.data || []) {
+      const n = String(r?.employee_name || "").trim().toLowerCase();
+      if (n.length >= 4) names.add(n);
+    }
+    for (const r of divRes?.data || []) {
+      const n = String(r?.name || "").trim().toLowerCase();
+      if (n.length >= 4) names.add(n);
+    }
+  } catch { }
+  return names;
+}
+
 if (typeof window !== "undefined") {
   throw new Error("SECURITY VIOLATION: services/expenseDetailsService.js must never run in browser code.");
 }
@@ -1080,8 +1116,24 @@ async function fetchLiveSageBillAndAttachments_({
   };
 }
 
-function redactPayloadForCaller(payload, isAdmin) {
+function redactPayloadForCaller(payload, isAdmin, canViewSalaries = true, restrictedNames = new Set()) {
   const cloned = structuredClone(payload);
+  if (!canViewSalaries && cloned.detail && typeof cloned.detail === "object") {
+    if (isRestrictedExpenseRowOrText_(cloned.detail, restrictedNames)) {
+      return {
+        success: false,
+        status: 403,
+        error: "Forbidden: You do not have permission to view salary or dividend details.",
+      };
+    }
+    if (Array.isArray(cloned.detail.lineItems) && cloned.detail.lineItems.length > 0) {
+      const filteredLines = cloned.detail.lineItems.filter((li) => !isRestrictedExpenseRowOrText_(li, restrictedNames));
+      if (filteredLines.length !== cloned.detail.lineItems.length) {
+        cloned.detail.lineItems = filteredLines;
+        cloned.detail.parentTotals = null;
+      }
+    }
+  }
   if (isAdmin) return cloned;
   if (cloned.detail && typeof cloned.detail === "object") {
     delete cloned.detail.isSharedXeroGrant;
@@ -1105,6 +1157,7 @@ export async function fetchExpenseDetailsForClient({
   bypassCache = /** @type {boolean | string} */ (false),
   includeLive = true,
   isAdmin = false,
+  canViewSalaries = true,
   _deps = /** @type {Record<string, any>} */ ({}),
 }) {
   const cleanExpId = String(expenseId || "").replace(/^#/, "").trim();
@@ -1143,15 +1196,19 @@ export async function fetchExpenseDetailsForClient({
   const cacheGet = _deps.cacheGet || get2TierCache;
   const cacheSet = _deps.cacheSet || set2TierCache;
 
+  const supabase = _deps.supabase !== undefined ? _deps.supabase : getSupabaseAdmin();
+  const restrictedNames = !canViewSalaries
+    ? await loadRestrictedPayrollAndDividendNames_(supabase, sbCtx?.clientId)
+    : new Set();
+
   const shouldBypassCache = Boolean(bypassCache && String(bypassCache).trim().toLowerCase() !== "false");
   if (cacheKey && !shouldBypassCache && !_deps.skipCache) {
     const cached = await cacheGet(cacheKey);
     if (cached && cached.success) {
-      return redactPayloadForCaller(cached, isAdmin);
+      return redactPayloadForCaller(cached, isAdmin, canViewSalaries, restrictedNames);
     }
   }
 
-  const supabase = _deps.supabase !== undefined ? _deps.supabase : getSupabaseAdmin();
   const { matchedRow, siblingRows, accountingTool } = await resolveClientRowAndSiblings_({
     supabase,
     sheets,
@@ -1272,7 +1329,7 @@ export async function fetchExpenseDetailsForClient({
     detail: detail || null,
   };
   if (cacheKey && !_deps.skipCache) await cacheSet(cacheKey, payload, 60);
-  return redactPayloadForCaller(payload, isAdmin);
+  return redactPayloadForCaller(payload, isAdmin, canViewSalaries, restrictedNames);
 }
 
 export async function fetchExpenseAttachmentBinaryForClient({
@@ -1282,6 +1339,7 @@ export async function fetchExpenseAttachmentBinaryForClient({
   clientName = "",
   expenseId = "",
   attachmentId = "",
+  canViewSalaries = true,
   _deps = /** @type {Record<string, any>} */ ({}),
 }) {
   const cleanExpId = String(expenseId || "").replace(/^#/, "").trim();
@@ -1320,6 +1378,12 @@ export async function fetchExpenseAttachmentBinaryForClient({
 
   if (!matchedRow) {
     return { ok: false, status: 404, error: "Expense record not found for this client." };
+  }
+  if (!canViewSalaries) {
+    const restrictedNames = await loadRestrictedPayrollAndDividendNames_(supabase, sbCtx?.clientId);
+    if (isRestrictedExpenseRowOrText_(matchedRow, restrictedNames)) {
+      return { ok: false, status: 403, error: "Forbidden: You do not have permission to view salary or dividend attachments." };
+    }
   }
 
   const storedBd = normalizeBillDetailsObj(matchedRow.bill_details);

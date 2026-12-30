@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useMemo } from "react";
+import React, { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import Spinner from "./Spinner";
 import {
   BTB_DASHNOS_PARTNERS,
@@ -261,25 +261,33 @@ export default function BtbTasksWorkspace({ onBack }) {
     setS5EmailDirty(false);
   }, [rebuildXeroDraftBillsFromRows]);
 
+  const wsReqSeqRef = useRef(0);
+  const trackerReqSeqRef = useRef(0);
+  const potentialReqSeqRef = useRef(0);
+
   const loadWorkspace = useCallback(async (monthYmOverride = closeMonthYm) => {
+    const reqSeq = ++wsReqSeqRef.current;
     setWsLoading(true);
     setErrorMsg("");
     try {
       const params = new URLSearchParams({ mode: "workspace", monthYm: monthYmOverride });
       const res = await fetch(`/api/pma/btb-tasks?${params.toString()}`);
       const json = await res.json();
+      if (wsReqSeqRef.current !== reqSeq) return;
       if (!res.ok || !json.success) {
         throw new Error(json.error || "Failed to load Beyond the Blueprint workspace.");
       }
       hydrateWorkspaceState(json);
     } catch (err) {
+      if (wsReqSeqRef.current !== reqSeq) return;
       setErrorMsg(err?.message || "Failed to load Beyond the Blueprint workspace.");
     } finally {
-      setWsLoading(false);
+      if (wsReqSeqRef.current === reqSeq) setWsLoading(false);
     }
   }, [closeMonthYm, hydrateWorkspaceState]);
 
   const loadPaymentTracker = useCallback(async (paidFlag = includePaidRecent) => {
+    const reqSeq = ++trackerReqSeqRef.current;
     setTrackerLoading(true);
     setErrorMsg("");
     try {
@@ -289,6 +297,7 @@ export default function BtbTasksWorkspace({ onBack }) {
       });
       const res = await fetch(`/api/pma/btb-tasks?${params.toString()}`);
       const json = await res.json();
+      if (trackerReqSeqRef.current !== reqSeq) return;
       if (!res.ok || !json.success) {
         throw new Error(json.error || "Failed to load BD fees payment tracker.");
       }
@@ -303,13 +312,15 @@ export default function BtbTasksWorkspace({ onBack }) {
       setTrackerSelected(sel);
       setTrackerDraftText(drafts);
     } catch (err) {
+      if (trackerReqSeqRef.current !== reqSeq) return;
       setErrorMsg(err?.message || "Failed to load BD fees payment tracker.");
     } finally {
-      setTrackerLoading(false);
+      if (trackerReqSeqRef.current === reqSeq) setTrackerLoading(false);
     }
   }, [includePaidRecent]);
 
   const loadPotentialInvoices = useCallback(async (ym = potentialMonthYm, includeUninv = includeEndingUninvoiced) => {
+    const reqSeq = ++potentialReqSeqRef.current;
     setPotentialLoading(true);
     setErrorMsg("");
     try {
@@ -320,6 +331,7 @@ export default function BtbTasksWorkspace({ onBack }) {
       });
       const res = await fetch(`/api/pma/btb-tasks?${params.toString()}`);
       const json = await res.json();
+      if (potentialReqSeqRef.current !== reqSeq) return;
       if (!res.ok || !json.success) {
         throw new Error(json.error || "Failed to load potential invoices.");
       }
@@ -327,9 +339,10 @@ export default function BtbTasksWorkspace({ onBack }) {
       setPotentialEmailText(json.emailText || "");
       setPotentialEmailDirty(false);
     } catch (err) {
+      if (potentialReqSeqRef.current !== reqSeq) return;
       setErrorMsg(err?.message || "Failed to load potential invoices.");
     } finally {
-      setPotentialLoading(false);
+      if (potentialReqSeqRef.current === reqSeq) setPotentialLoading(false);
     }
   }, [potentialMonthYm, includeEndingUninvoiced]);
 

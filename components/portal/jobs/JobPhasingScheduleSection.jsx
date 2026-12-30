@@ -4,22 +4,16 @@ import {
   compileJobRecognitionSchedule,
 } from "../../../utils/jobRecognitionScheduleEngine";
 import { sanitizeSpreadsheetTerms } from "../../../utils/helpers";
+import { formatMoney, parseMoney } from "../../../services/deepDiveHelper";
 
 const ROUND2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
 
-function fmtMoney(val, symbol = "£") {
-  const n = Number(val) || 0;
-  const abs = Math.abs(n).toLocaleString("en-GB", {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  });
-  return `${n < 0 ? "-" : ""}${symbol}${abs}`;
+function fmtMoney(val, symbol = "£", thousandsSeparator = ",") {
+  return formatMoney(Number(val) || 0, 2, symbol, thousandsSeparator);
 }
 
-function parseMoneySafe(raw) {
-  if (typeof raw === "number") return Number.isFinite(raw) ? raw : 0;
-  const cleaned = String(raw ?? "").replace(/[£$€,\s]/g, "");
-  const n = Number(cleaned);
+function parseMoneySafe(raw, thousandsSeparator = ",") {
+  const n = parseMoney(raw, thousandsSeparator);
   return Number.isFinite(n) ? n : 0;
 }
 
@@ -41,6 +35,7 @@ export default function JobPhasingScheduleSection({
   originalRevenue = 0,
   originalDirectCosts = 0,
   currencySymbol = "£",
+  thousandsSeparator = ",",
   canUnlockClosedMonths = false,
   isReadOnly = false,
   isRevenueLocked = false,
@@ -69,10 +64,10 @@ export default function JobPhasingScheduleSection({
   const hasId = Boolean((clientId || clientName) && jobUuid);
   const lookupKey = `${clientId}|${clientName}|${jobUuid}`;
 
-  const draftRev = useMemo(() => ROUND2(parseMoneySafe(revenue)), [revenue]);
-  const draftDc = useMemo(() => ROUND2(parseMoneySafe(directCosts)), [directCosts]);
-  const origRev = useMemo(() => ROUND2(parseMoneySafe(originalRevenue)), [originalRevenue]);
-  const origDc = useMemo(() => ROUND2(parseMoneySafe(originalDirectCosts)), [originalDirectCosts]);
+  const draftRev = useMemo(() => ROUND2(parseMoneySafe(revenue, thousandsSeparator)), [revenue, thousandsSeparator]);
+  const draftDc = useMemo(() => ROUND2(parseMoneySafe(directCosts, thousandsSeparator)), [directCosts, thousandsSeparator]);
+  const origRev = useMemo(() => ROUND2(parseMoneySafe(originalRevenue, thousandsSeparator)), [originalRevenue, thousandsSeparator]);
+  const origDc = useMemo(() => ROUND2(parseMoneySafe(originalDirectCosts, thousandsSeparator)), [originalDirectCosts, thousandsSeparator]);
 
   const hydrateSeqRef = useRef(0);
   const hydrate = useCallback(async () => {
@@ -330,7 +325,7 @@ export default function JobPhasingScheduleSection({
             color: "#92400e",
           }}
         >
-          Closed months up to {closedOverlapMonths[closedOverlapMonths.length - 1]?.mmmYyLabel} ({fmtMoney(closedSumRev, currencySymbol)}) stay locked; remaining {fmtMoney(openSumRev, currencySymbol)} spreads across open months.
+          Closed months up to {closedOverlapMonths[closedOverlapMonths.length - 1]?.mmmYyLabel} ({fmtMoney(closedSumRev, currencySymbol, thousandsSeparator)}) stay locked; remaining {fmtMoney(openSumRev, currencySymbol, thousandsSeparator)} spreads across open months.
         </div>
       )}
 
@@ -551,7 +546,7 @@ export default function JobPhasingScheduleSection({
                             ? m.revenueMode === "locked_amount"
                               ? "Pinned"
                               : m.revenueMode === "milestone_pct"
-                                ? `${fmtMoney(m.revenueAmount, currencySymbol)}`
+                                ? `${fmtMoney(m.revenueAmount, currencySymbol, thousandsSeparator)}`
                                 : "Auto"
                             : m.directCostMode === "locked_amount"
                               ? "Pinned"
@@ -610,8 +605,8 @@ export default function JobPhasingScheduleSection({
             <div style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: 600, color: compiled.isValid ? "#166534" : "#b91c1c" }}>
               {compiled.isValid
                 ? activeTab === "revenue"
-                  ? `Allocated ${fmtMoney(compiled.totalAllocatedRevenue, currencySymbol)} of ${fmtMoney(draftRev, currencySymbol)}`
-                  : `Allocated ${fmtMoney(compiled.totalAllocatedDirectCosts, currencySymbol)} of ${fmtMoney(draftDc, currencySymbol)}`
+                  ? `Allocated ${fmtMoney(compiled.totalAllocatedRevenue, currencySymbol, thousandsSeparator)} of ${fmtMoney(draftRev, currencySymbol, thousandsSeparator)}`
+                  : `Allocated ${fmtMoney(compiled.totalAllocatedDirectCosts, currencySymbol, thousandsSeparator)} of ${fmtMoney(draftDc, currencySymbol, thousandsSeparator)}`
                 : compiled.validationError}
             </div>
             {!(activeTab === "revenue" ? revLocked : isReadOnly) && (

@@ -61,11 +61,15 @@
     <div class="brand">PULSE</div>
     <h1>Connection unavailable</h1>
     <p>Pulse will reconnect automatically as soon as your device is back online.</p>
-    <button type="button" onclick="window.location.href='/pma'">Try again</button>
+    <button type="button" onclick="if (window.location.pathname && window.location.pathname !== '/offline.html') { window.location.reload(); } else { window.location.href = '/pma'; }">Try again</button>
   </div>
   <script>
     window.addEventListener("online", function () {
-      window.location.href = "/pma";
+      if (window.location.pathname && window.location.pathname !== "/offline.html") {
+        window.location.reload();
+      } else {
+        window.location.href = "/pma";
+      }
     });
   </script>
 </body>

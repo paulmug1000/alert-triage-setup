@@ -124,6 +124,94 @@ export function isCategoryDue_(categoryEntry) {
   return elapsedMinutes >= categoryEntry.frequencyMinutes;
 }
 
+const _localSysConfigQueues = new Map();
+
+/**
+ * Serializes concurrent read-modify-write updates to a `system_config` JSONB row
+ * using a distributed Redis lock (with in-process queue fallback) + fresh DB read.
+ */
+export async function mutateSystemConfigJsonbWithLock(
+  supabase,
+  key,
+  mutatorFn,
+  { description = "", updatedBy = "System", lockTtlSecs = 10, maxWaitMs = 4000 } = {}
+) {
+  if (!supabase || !key || typeof mutatorFn !== "function") {
+    throw new Error("mutateSystemConfigJsonbWithLock requires supabase, key, and mutatorFn.");
+  }
+  const cleanKey = String(key).trim();
+  const prevChain = _localSysConfigQueues.get(cleanKey) || Promise.resolve();
+  /** @type {(value?: any) => void} */
+  let releaseLocal = () => {};
+  const currentChain = new Promise((res) => { releaseLocal = res; });
+  _localSysConfigQueues.set(cleanKey, prevChain.then(() => currentChain, () => currentChain));
+
+  await prevChain.catch(() => {});
+  const redisLockKey = `pulse:lock:syscfg:${cleanKey}`;
+  const lockToken = crypto.randomUUID();
+  let redisLockHeld = false;
+  try {
+    const deadline = Date.now() + maxWaitMs;
+    while (redisClient?.isOpen && Date.now() < deadline) {
+      try {
+        const ok = await redisClient.set(redisLockKey, lockToken, { NX: true, EX: lockTtlSecs });
+        if (ok) {
+          redisLockHeld = true;
+          break;
+        }
+      } catch {
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 60));
+    }
+
+    const { data: existingRow, error: readErr } = await supabase
+      .from("system_config")
+      .select("value, description")
+      .eq("key", cleanKey)
+      .maybeSingle();
+    if (readErr) {
+      throw new Error(`Failed reading system_config[${cleanKey}]: ${readErr.message}`);
+    }
+    const prevVal = existingRow?.value && typeof existingRow.value === "object" ? existingRow.value : null;
+    const nextVal = await mutatorFn(prevVal);
+    if (nextVal === undefined) {
+      return prevVal;
+    }
+    const { error: upsertErr } = await supabase.from("system_config").upsert(
+      {
+        key: cleanKey,
+        value: nextVal,
+        description: description || existingRow?.description || "",
+        updated_by: updatedBy,
+      },
+      { onConflict: "key" }
+    );
+    if (upsertErr) {
+      throw new Error(`Failed updating system_config[${cleanKey}]: ${upsertErr.message}`);
+    }
+    return nextVal;
+  } finally {
+    if (redisLockHeld && redisClient?.isOpen) {
+      try {
+        if (typeof redisClient.eval === "function") {
+          await redisClient.eval(
+            "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end",
+            { keys: [redisLockKey], arguments: [lockToken] }
+          );
+        } else {
+          const cur = await redisClient.get(redisLockKey);
+          if (cur === lockToken) await redisClient.del(redisLockKey);
+        }
+      } catch { }
+    }
+    if (releaseLocal) releaseLocal();
+    if (_localSysConfigQueues.get(cleanKey) === currentChain) {
+      _localSysConfigQueues.delete(cleanKey);
+    }
+  }
+}
+
 export async function markCategoryChecked_(sheets, automationCommanderSheetId, category, schedule) {
   const nowISO = new Date().toISOString();
   const entry = schedule[category];
@@ -131,24 +219,27 @@ export async function markCategoryChecked_(sheets, automationCommanderSheetId, c
     try {
       const sb = getSupabaseAdmin();
       if (sb) {
-        const updatedSchedule = {
-          ...schedule,
-          [category]: {
-            ...(entry || {}),
-            frequencyMinutes: (entry && entry.frequencyMinutes) || SWEEP_SCHEDULE_DEFAULTS[category] || 30,
-            lastCheckedAt: nowISO,
+        await mutateSystemConfigJsonbWithLock(
+          sb,
+          "sweep_schedule",
+          (prev) => {
+            const base = prev && typeof prev === "object" ? prev : schedule;
+            const prevEntry = base?.[category] || entry || {};
+            return {
+              ...base,
+              [category]: {
+                ...prevEntry,
+                frequencyMinutes: prevEntry.frequencyMinutes || SWEEP_SCHEDULE_DEFAULTS[category] || 30,
+                lastCheckedAt: nowISO,
+              },
+            };
           },
-        };
-        const { error: schedErr } = await sb.from("system_config").upsert({
-          key: "sweep_schedule",
-          value: updatedSchedule,
-          description: "Background alert sweep frequencies and last checked timestamps",
-        });
-        if (schedErr) {
-          console.warn("[markCategoryChecked_] Failed persisting sweep_schedule:", schedErr.message);
-        }
+          { description: "Background alert sweep frequencies and last checked timestamps" }
+        );
       }
-    } catch (_) { }
+    } catch (schedErr) {
+      console.warn("[markCategoryChecked_] Failed persisting sweep_schedule:", schedErr?.message || schedErr);
+    }
   }
 
   if (await isSupabaseControlPlaneActive()) {
@@ -330,9 +421,24 @@ export async function logClaudeUsage_(sheets, automationCommanderSheetId, client
 
   const sb = getSupabaseAdmin();
   if (sb) {
-    const state = await getOrSeedClaudeUsageState_(sheets, acIdClean);
-    state.usageRows = [...(state.usageRows || []), entry].slice(-MAX_CLAUDE_USAGE_ROWS);
-    await saveClaudeUsageState_(sb, state).catch((e) =>
+    const seedState = await getOrSeedClaudeUsageState_(sheets, acIdClean);
+    await mutateSystemConfigJsonbWithLock(
+      sb,
+      CLAUDE_USAGE_STATE_KEY,
+      (prev) => {
+        const base = prev && typeof prev === "object" && prev.config ? prev : seedState;
+        return {
+          config: base.config || seedState.config,
+          usageRows: [...(Array.isArray(base.usageRows) ? base.usageRows : []), entry].slice(-MAX_CLAUDE_USAGE_ROWS),
+          seededAt: base.seededAt || new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+        };
+      },
+      {
+        description: "Claude API budget limits and usage telemetry migrated from ClaudeUsage tab",
+        updatedBy: "System (Claude Usage)",
+      }
+    ).catch((e) =>
       console.warn("[logClaudeUsage_] Failed saving Claude usage telemetry:", e?.message || e)
     );
   }
@@ -566,22 +672,23 @@ export async function handleSaveSweepFrequency(req, res, sheets) {
     if (isSupabaseConfigured()) {
       const sb = getSupabaseAdmin();
       if (sb) {
-        const updatedSchedule = {
-          ...schedule,
-          [normalisedCategory]: {
-            ...(entry || {}),
-            frequencyMinutes: freqNum,
-            lastCheckedAt: entry?.lastCheckedAt || "",
+        await mutateSystemConfigJsonbWithLock(
+          sb,
+          "sweep_schedule",
+          (prev) => {
+            const base = prev && typeof prev === "object" ? prev : schedule;
+            const prevEntry = base?.[normalisedCategory] || entry || {};
+            return {
+              ...base,
+              [normalisedCategory]: {
+                ...prevEntry,
+                frequencyMinutes: freqNum,
+                lastCheckedAt: prevEntry.lastCheckedAt || "",
+              },
+            };
           },
-        };
-        const { error: schedErr } = await sb.from("system_config").upsert({
-          key: "sweep_schedule",
-          value: updatedSchedule,
-          description: "Background alert sweep frequencies and last checked timestamps",
-        });
-        if (schedErr) {
-          throw new Error(`Failed saving sweep_schedule: ${schedErr.message}`);
-        }
+          { description: "Background alert sweep frequencies and last checked timestamps" }
+        );
       }
     }
 

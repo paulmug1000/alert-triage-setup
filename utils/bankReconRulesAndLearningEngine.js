@@ -360,6 +360,13 @@ export function expandSplitTemplateForSignedAmount(parentSignedGrossRaw, templat
       if (staged.length <= 1) return null;
       staged.splice(remainderIdx, 1);
     } else {
+      const remLegDir = String(staged[remainderIdx].leg?.direction || "").trim().toLowerCase();
+      const explicitOpposite =
+        (parentSignedGross > 0 && remLegDir === "outflow") ||
+        (parentSignedGross < 0 && remLegDir === "inflow");
+      if (!explicitOpposite && parentSignedGross !== 0 && (rem > 0) !== (parentSignedGross > 0)) {
+        return null;
+      }
       staged[remainderIdx].gross = rem;
     }
   } else {
@@ -599,6 +606,22 @@ export function evaluateBankReconRules(tx, rules = []) {
     if (actionMode === "split") {
       const expanded = expandSplitTemplateForSignedAmount(signedAmt, rule.split_template || []);
       if (!expanded) continue;
+      if (expanded.length === 1) {
+        const single = expanded[0];
+        return {
+          matched: true,
+          rule,
+          ruleId: rule.id || null,
+          ruleName: String(rule.rule_name || "Rule"),
+          category: String(single.cash_category || "").trim(),
+          plCategory: String(single.pl_category || "").trim(),
+          vatApplies: String(single.vat_applies || "").trim(),
+          splits: null,
+          confidence: 1.0,
+          reason: `Rule: ${rule.rule_name || "Split"} (collapsed single leg)`,
+          provenance: "rule_split_collapsed",
+        };
+      }
       return {
         matched: true,
         rule,

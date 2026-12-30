@@ -1312,8 +1312,8 @@ export default function PortalJobsView({
       })[0] || firstM;
       const meta = lastM.varRetainerMeta || firstM.varRetainerMeta || {};
       const seriesName = meta.seriesName || String(firstM.jobName || "").replace(/\s*-\s*[A-Za-z]{3}\s+\d{4}$/, "").trim();
-      const baseRevNum = Number(meta.baseRev ?? firstM.revNum ?? parseMoney(firstM.revenue)) || 0;
-      const baseDcNum = Number(meta.baseDC ?? firstM.costsNum ?? parseMoney(firstM.directCosts)) || 0;
+      const baseRevNum = Number(meta.baseRev ?? firstM.revNum ?? parseMoney(firstM.revenue, thousandsSeparator)) || 0;
+      const baseDcNum = Number(meta.baseDC ?? firstM.costsNum ?? parseMoney(firstM.directCosts, thousandsSeparator)) || 0;
       const seriesEndDate = meta.noEndDate ? NO_END_DATE_SHEET_VALUE : (meta.endDate || lastM.endDate || "");
       grouped.push({
         ...firstM,
@@ -1741,12 +1741,12 @@ export default function PortalJobsView({
       const getRevVal = (j) => (
         typeof j.revNum === "number" && !isNaN(j.revNum)
           ? j.revNum
-          : (parseMoney(j.revenue) || 0)
+          : (parseMoney(j.revenue, thousandsSeparator) || 0)
       );
       const getCostsVal = (j) => (
         typeof j.costsNum === "number" && !isNaN(j.costsNum)
           ? j.costsNum
-          : (parseMoney(j.directCosts) || 0)
+          : (parseMoney(j.directCosts, thousandsSeparator) || 0)
       );
       const getPortalAddedOrderTs = (j) => {
         const rawTs = j?.addedAt || j?.createdAt;
@@ -1842,7 +1842,7 @@ export default function PortalJobsView({
 
       return list;
     },
-    [sortBy, searchTerm, sortByRelevance, getJobExtraNoteText]
+    [sortBy, searchTerm, sortByRelevance, getJobExtraNoteText, thousandsSeparator]
   );
 
   const { filteredJobs, outsideFilterJobs, outsideFilterSummaryText } = useMemo(() => {
@@ -2762,6 +2762,7 @@ export default function PortalJobsView({
             costMonth: inv.costMonth || "",
             status: inv.status || "",
             monthRowNumber: mr.rowNumber,
+            monthJobUuid: mr.jobUuid || null,
             monthKey: mKey,
             monthLabel: mLabel,
           });
@@ -2774,6 +2775,7 @@ export default function PortalJobsView({
             amount: normalizeAmount(exp.amount),
             status: exp.status || "",
             monthRowNumber: mr.rowNumber,
+            monthJobUuid: mr.jobUuid || null,
             monthKey: mKey,
             monthLabel: mLabel,
           });
@@ -3426,7 +3428,9 @@ export default function PortalJobsView({
     const list = Array.isArray(jobObj?.varMonthForecasts) ? jobObj.varMonthForecasts : [];
     if (list.length === 0) return null;
     if (varItemMonthFilter && varItemMonthFilter !== "all") {
-      const picked = list.find((m) => String(m.rowNumber) === String(varItemMonthFilter));
+      const picked = list.find(
+        (m) => String(m.jobUuid || m.monthKey || m.rowNumber || "") === String(varItemMonthFilter)
+      );
       if (picked) return picked;
     }
     const nowDt = new Date();
@@ -3451,7 +3455,7 @@ export default function PortalJobsView({
             sendDate: "",
             days: defaultInvDays,
             status: "",
-            ...(tm ? { monthRowNumber: tm.rowNumber, monthKey: tm.monthKey, monthLabel: tm.monthLabel } : {}),
+            ...(tm ? { monthRowNumber: tm.rowNumber, monthJobUuid: tm.jobUuid || null, monthKey: tm.monthKey, monthLabel: tm.monthLabel } : {}),
           },
         ],
       };
@@ -3490,7 +3494,7 @@ export default function PortalJobsView({
             recDate: "",
             days: defaultExpDays,
             status: "",
-            ...(tm ? { monthRowNumber: tm.rowNumber, monthKey: tm.monthKey, monthLabel: tm.monthLabel } : {}),
+            ...(tm ? { monthRowNumber: tm.rowNumber, monthJobUuid: tm.jobUuid || null, monthKey: tm.monthKey, monthLabel: tm.monthLabel } : {}),
           },
         ],
       };
@@ -3558,7 +3562,7 @@ export default function PortalJobsView({
       }
     } catch (err) {
       console.error("Confirm job error:", err);
-      setSaveError(err.message || "Failed to confirm job");
+      setSaveError(isSysAdmin ? (err.message || "Failed to confirm job") : sanitizeSpreadsheetTerms(err.message || "Failed to confirm job"));
     } finally {
       setIsConfirming(false);
     }
@@ -3619,7 +3623,7 @@ export default function PortalJobsView({
       if (onRefresh) onRefresh();
     } catch (err) {
       console.error("Unconfirm job error:", err);
-      setSaveError(err.message || "Failed to unconfirm job");
+      setSaveError(isSysAdmin ? (err.message || "Failed to unconfirm job") : sanitizeSpreadsheetTerms(err.message || "Failed to unconfirm job"));
     } finally {
       setIsConfirming(false);
     }
@@ -4197,7 +4201,7 @@ export default function PortalJobsView({
       }
     } catch (err) {
       console.error("Save job error:", err);
-      setSaveError(err.message || "An error occurred while saving.");
+      setSaveError(isSysAdmin ? (err.message || "An error occurred while saving.") : sanitizeSpreadsheetTerms(err.message || "An error occurred while saving."));
     } finally {
       setIsSaving(false);
     }
@@ -4210,15 +4214,15 @@ export default function PortalJobsView({
     const header = [
       "Type",
       "Client",
-      "Job Name",
-      "Project/Retainer",
+      "Job name",
+      "Project/retainer",
       "Revenue",
-      "Direct Costs",
+      "Direct costs",
       "Likelihood",
       "Start date",
       "End date",
-      "Product Line",
-      "Lead Source",
+      "Product line",
+      "Lead source",
     ];
 
     const rowsData = (filteredJobs || []).map((j) => [

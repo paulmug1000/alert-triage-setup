@@ -78,9 +78,22 @@ export function assertValidSageResourceId(id) {
   return clean;
 }
 
+const SAGE_API_ORIGIN = "https://api.accounting.sage.com";
+
 function buildSageUrl_(pathOrUrl) {
   const raw = String(pathOrUrl || "").trim();
-  if (/^https:\/\//i.test(raw)) return raw;
+  if (/^https:\/\//i.test(raw)) {
+    let parsed;
+    try {
+      parsed = new URL(raw);
+    } catch {
+      throw new Error("Invalid Sage API URL.");
+    }
+    if (parsed.origin !== SAGE_API_ORIGIN || parsed.username || parsed.password) {
+      throw new Error("Refusing Sage API request to untrusted origin.");
+    }
+    return parsed.toString();
+  }
   const base = SAGE_API_BASE_URL.replace(/\/+$/, "");
   const rel = raw.startsWith("/") ? raw : `/${raw}`;
   return `${base}${rel}`;
@@ -529,6 +542,13 @@ export async function getSageBusinessInfo(
     const matchedBiz = requestedBiz
       ? availableBusinesses.find((b) => b.tenantId === requestedBiz)
       : null;
+    if (requestedBiz && !matchedBiz) {
+      const mismatchErr = new Error(
+        `Requested Sage business "${requestedBiz}" is not accessible under this authorization.`
+      );
+      mismatchErr.status = 403;
+      throw mismatchErr;
+    }
     const matchedRaw = matchedBiz
       ? rawBizList.find((b) => String(b?.id || "").trim() === matchedBiz.tenantId)
       : rawBizList[0] || null;
@@ -577,7 +597,7 @@ export async function getSageBusinessInfo(
     };
   } catch (err) {
     return {
-      errorStatus: 502,
+      errorStatus: err?.status || 502,
       errorMessage: err?.message || "Sage business verification failed.",
     };
   }
@@ -775,6 +795,13 @@ export async function fetchSageAccountTransactions({
     throw new Error("Invalid startDate or endDate format (expected YYYY-MM-DD).");
   }
 
+  const shouldRethrowSageTxnErr_ = (err) => {
+    const status = Number(err?.status || 0);
+    if (status === 401 || status === 429 || status >= 500) return true;
+    const msg = String(err?.message || "");
+    if (/exceeded\s+\d+-page\s+safety\s+limit/i.test(msg)) return true;
+    return false;
+  };
   const qs = `bank_account_id=${encodeURIComponent(cleanId)}&from_date=${encodeURIComponent(startDate)}&to_date=${encodeURIComponent(endDate)}&attributes=all`;
   const [otherPayments, contactPayments, bankTransfers] = await Promise.all([
     fetchSagePaginated_({
@@ -786,7 +813,10 @@ export async function fetchSageAccountTransactions({
       label: `Sage OtherPayments (${cleanId})`,
       fetchImpl,
       sleepImpl,
-    }).catch(() => []),
+    }).catch((err) => {
+      if (shouldRethrowSageTxnErr_(err)) throw err;
+      return [];
+    }),
     fetchSagePaginated_({
       pathOrUrl: `/contact_payments?${qs}`,
       accessToken,
@@ -796,7 +826,10 @@ export async function fetchSageAccountTransactions({
       label: `Sage ContactPayments (${cleanId})`,
       fetchImpl,
       sleepImpl,
-    }).catch(() => []),
+    }).catch((err) => {
+      if (shouldRethrowSageTxnErr_(err)) throw err;
+      return [];
+    }),
     fetchSagePaginated_({
       pathOrUrl: `/bank_transfers?from_date=${encodeURIComponent(startDate)}&to_date=${encodeURIComponent(endDate)}&attributes=all`,
       accessToken,
@@ -806,7 +839,10 @@ export async function fetchSageAccountTransactions({
       label: `Sage BankTransfers (${cleanId})`,
       fetchImpl,
       sleepImpl,
-    }).catch(() => []),
+    }).catch((err) => {
+      if (shouldRethrowSageTxnErr_(err)) throw err;
+      return [];
+    }),
   ]);
 
   const results = [];

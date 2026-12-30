@@ -724,7 +724,7 @@ export async function getBtbWorkspaceState({ monthYm = "", deadlineText = "" } =
         conversations.quotedRange,
         "Number!A165:F178",
         "DashNos!A14:AK35",
-        "'BD fees'!A1:V600",
+        "'BD fees'!A1:V5000",
       ],
       ["Number!D165:E178", "DashNos!A14:AK35"]
     ),
@@ -1282,14 +1282,14 @@ export async function applyStep3BdFees({
     withRetry(() =>
       rawSheets.spreadsheets.values.get({
         spreadsheetId: ctx.clientSheetId,
-        range: "'BD fees'!A1:V600",
+        range: "'BD fees'!A1:V5000",
         valueRenderOption: "FORMATTED_VALUE",
       })
     ),
     withRetry(() =>
       rawSheets.spreadsheets.values.get({
         spreadsheetId: ctx.clientSheetId,
-        range: "'BD fees'!A1:V600",
+        range: "'BD fees'!A1:V5000",
         valueRenderOption: "FORMULA",
       })
     ),
@@ -1576,7 +1576,7 @@ export async function createXeroWinFeeDraftBills({
       const fmtRes = await withRetry(() =>
         rawSheets.spreadsheets.values.get({
           spreadsheetId: ctx.clientSheetId,
-          range: "'BD fees'!A1:V600",
+          range: "'BD fees'!A1:V5000",
           valueRenderOption: "FORMATTED_VALUE",
         })
       );
@@ -1813,14 +1813,14 @@ export async function getBdFeesPaymentTracker({ includePaidRecent = false } = {}
     withRetry(() =>
       rawSheets.spreadsheets.values.get({
         spreadsheetId: ctx.clientSheetId,
-        range: "'BD fees'!A1:V600",
+        range: "'BD fees'!A1:V5000",
         valueRenderOption: "FORMATTED_VALUE",
       })
     ),
     withRetry(() =>
       rawSheets.spreadsheets.values.get({
         spreadsheetId: ctx.clientSheetId,
-        range: "'BD fees'!A1:V600",
+        range: "'BD fees'!A1:V5000",
         valueRenderOption: "FORMULA",
       })
     ),

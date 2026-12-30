@@ -1,7 +1,8 @@
-import React, { useState, useEffect, useCallback, useMemo } from "react";
+import React, { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import DateInput from "../DateInput";
 import { useModalEscape, MODAL_ESCAPE_PRIORITY } from "../../hooks/useModalEscape";
-import { sanitizeSpreadsheetTerms } from "../../utils/helpers";
+import { useMobileVisualViewport, scrollFieldIntoViewOnMobile, getSafeAreaOverlayPadding } from "../../hooks/useMobileVisualViewport";
+import { sanitizeSpreadsheetTerms, parseLocaleNumberInput } from "../../utils/helpers";
 import { toast } from "../../utils/toastManager";
 
 const CHANGE_TYPE_LABELS = {
@@ -43,7 +44,7 @@ const inputStyle = {
   padding: "6px 8px",
   borderRadius: "6px",
   border: "1px solid #cbd5e1",
-  fontSize: "var(--pma-text-sm, 12.5px)",
+  fontSize: "var(--pma-text-input, 13px)",
   background: "#ffffff",
   color: "#0f172a",
   fontFamily: "inherit",
@@ -57,9 +58,10 @@ const labelStyle = {
   marginBottom: "3px",
 };
 
-function fmtMoney(val, sym = "£") {
+function fmtMoney(val, sym = "£", thousandsSeparator = ",") {
   const n = Number(val) || 0;
-  return `${sym}${n.toLocaleString("en-GB", { minimumFractionDigits: 0, maximumFractionDigits: 2 })}`;
+  const locale = thousandsSeparator === "." ? "de-DE" : "en-GB";
+  return `${sym}${n.toLocaleString(locale, { minimumFractionDigits: 0, maximumFractionDigits: 2 })}`;
 }
 
 function toIsoDate(raw) {
@@ -93,6 +95,7 @@ export default function EmployeeCareerTermsModal({
   employee = null,
   initialTerms = [],
   currencySymbol = "£",
+  thousandsSeparator = ",",
   hasBudget = true,
   isReadOnly = false,
   onSaved,
@@ -125,12 +128,24 @@ export default function EmployeeCareerTermsModal({
     studentLoanPlan: "No",
     note: "",
   });
+  const reqSeqRef = useRef(0);
+  const bodyRef = useRef(null);
+  const initialDraftSnapshotRef = useRef("");
+  const mobileViewport = useMobileVisualViewport(Boolean(isOpen));
+
+  const empUuid = employee?.employeeUuid || employee?.id || "";
+  const empId = empUuid;
+  const hasUnsavedChanges = Boolean(
+    isOpen &&
+      initialDraftSnapshotRef.current &&
+      JSON.stringify(draft) !== initialDraftSnapshotRef.current
+  );
 
   useModalEscape(Boolean(isOpen), onClose, {
     priority: MODAL_ESCAPE_PRIORITY.STANDARD,
+    isSaving: Boolean(saving || savingNi),
+    hasUnsavedChanges,
   });
-
-  const empId = employee?.employeeUuid || employee?.id || "";
   const empName = String(employee?.name || employee?.cells?.[0] || "Employee").trim();
   const empRole = String(employee?.role || employee?.cells?.[1] || "").trim();
   const empSalaryRaw = employee?.fteSalary ?? employee?.cells?.[2] ?? "";
@@ -142,22 +157,28 @@ export default function EmployeeCareerTermsModal({
   const resetDraftToCurrent = useCallback(() => {
     setEditingTermId(null);
     const todayIso = new Date().toISOString().slice(0, 10);
-    setDraft({
+    const parsedSal = parseLocaleNumberInput(empSalaryRaw, thousandsSeparator);
+    const nextDraft = {
       effectiveFromDate: todayIso,
       effectiveToDate: "",
       changeType: "pay_review",
       roleTitle: empRole,
-      fteSalary: String(empSalaryRaw || "").replace(/[£$€,\s]/g, ""),
+      fteSalary: Number.isFinite(parsedSal)
+        ? String(parsedSal)
+        : String(empSalaryRaw || "").replace(/[£$€,\s]/g, ""),
       fte: String(empFteRaw || "1").replace(/\s/g, ""),
       deliveryPct: toPctDisplay(String(empDelRaw || "0").replace(/[%\s,]/g, "")),
       pensionPct: empPenRaw.toLowerCase().startsWith("n") ? "No" : "Yes",
       studentLoanPlan: empSlRaw.toLowerCase().startsWith("y") ? "Yes" : "No",
       note: "",
-    });
-  }, [empRole, empSalaryRaw, empFteRaw, empDelRaw, empPenRaw, empSlRaw]);
+    };
+    initialDraftSnapshotRef.current = JSON.stringify(nextDraft);
+    setDraft(nextDraft);
+  }, [empRole, empSalaryRaw, empFteRaw, empDelRaw, empPenRaw, empSlRaw, thousandsSeparator]);
 
   useEffect(() => {
-    if (!isOpen || !empId) return;
+    if (!isOpen || !empUuid) return;
+    const reqSeq = ++reqSeqRef.current;
     setError("");
     const seed = Array.isArray(initialTerms) ? initialTerms : [];
     setTerms(seed);
@@ -174,9 +195,9 @@ export default function EmployeeCareerTermsModal({
     fetch(`${apiUrl}?${qs.toString()}`)
       .then((r) => r.json())
       .then((json) => {
-        if (cancelled) return;
+        if (cancelled || reqSeqRef.current !== reqSeq) return;
         if (!json?.success) return;
-        const empTerms = json.termsByEmployeeId?.[empId] || [];
+        const empTerms = json.termsByEmployeeId?.[empUuid] || [];
         setTerms(empTerms);
         if (empTerms.length > 0) {
           const latest = empTerms[empTerms.length - 1];
@@ -186,12 +207,12 @@ export default function EmployeeCareerTermsModal({
       })
       .catch(() => {})
       .finally(() => {
-        if (!cancelled) setLoading(false);
+        if (!cancelled && reqSeqRef.current === reqSeq) setLoading(false);
       });
     return () => {
       cancelled = true;
     };
-  }, [isOpen, empId, clientId, clientName, apiUrl, initialTerms, employee, resetDraftToCurrent]);
+  }, [isOpen, clientId, empUuid]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const sortedTerms = useMemo(
     () =>
@@ -257,8 +278,14 @@ export default function EmployeeCareerTermsModal({
             effective_to_date: draft.effectiveToDate,
             change_type: draft.changeType,
             role_title: draft.roleTitle,
-            fte_salary: draft.fteSalary,
-            fte: draft.fte,
+            fte_salary: (() => {
+              const p = parseLocaleNumberInput(draft.fteSalary, thousandsSeparator);
+              return Number.isFinite(p) ? String(p) : draft.fteSalary;
+            })(),
+            fte: (() => {
+              const p = parseLocaleNumberInput(draft.fte, thousandsSeparator);
+              return Number.isFinite(p) ? String(p) : draft.fte;
+            })(),
             delivery_pct: `${draft.deliveryPct}%`,
             pension_pct: draft.pensionPct,
             student_loan_plan: draft.studentLoanPlan,
@@ -286,7 +313,7 @@ export default function EmployeeCareerTermsModal({
 
   const handleEditTerm = (t) => {
     setEditingTermId(t.id);
-    setDraft({
+    const nextDraft = {
       effectiveFromDate: toIsoDate(t.effective_from_date),
       effectiveToDate: toIsoDate(t.effective_to_date),
       changeType: t.change_type || "pay_review",
@@ -297,7 +324,9 @@ export default function EmployeeCareerTermsModal({
       pensionPct: String(t.pension_pct || "Yes").toLowerCase().startsWith("n") ? "No" : "Yes",
       studentLoanPlan: String(t.student_loan_plan || "No").toLowerCase().startsWith("y") ? "Yes" : "No",
       note: t.note || "",
-    });
+    };
+    initialDraftSnapshotRef.current = JSON.stringify(nextDraft);
+    setDraft(nextDraft);
   };
 
   const handleDeleteTerm = async (termId) => {
@@ -340,13 +369,19 @@ export default function EmployeeCareerTermsModal({
       onClick={onClose}
       style={{
         position: "fixed",
-        inset: 0,
+        top: mobileViewport ? `${mobileViewport.offsetTop}px` : 0,
+        left: 0,
+        right: 0,
+        bottom: mobileViewport ? "auto" : 0,
+        height: mobileViewport ? `${mobileViewport.height}px` : undefined,
         background: "rgba(15, 23, 42, 0.55)",
         display: "flex",
-        alignItems: "center",
+        alignItems: mobileViewport ? "stretch" : "center",
         justifyContent: "center",
         zIndex: 10020,
-        padding: "calc(16px + env(safe-area-inset-top, 0px)) calc(16px + env(safe-area-inset-right, 0px)) calc(16px + env(safe-area-inset-bottom, 0px)) calc(16px + env(safe-area-inset-left, 0px))", boxSizing: "border-box",
+        padding: getSafeAreaOverlayPadding(mobileViewport, 8, 16),
+        boxSizing: "border-box",
+        overscrollBehavior: "contain",
       }}
     >
       <div
@@ -355,8 +390,8 @@ export default function EmployeeCareerTermsModal({
           background: "#ffffff",
           borderRadius: "10px",
           width: "100%",
-          maxWidth: "740px",
-          maxHeight: "min(90vh, 100%)",
+          maxWidth: mobileViewport ? "100%" : "740px",
+          maxHeight: mobileViewport ? "100%" : "min(90vh, 100%)",
           display: "flex",
           flexDirection: "column",
           boxShadow: "0 20px 35px rgba(15, 23, 42, 0.25)",
@@ -401,7 +436,11 @@ export default function EmployeeCareerTermsModal({
           </button>
         </div>
 
-        <div style={{ padding: "16px 18px", overflowY: "auto", display: "flex", flexDirection: "column", gap: "16px" }}>
+        <div
+          ref={bodyRef}
+          onFocusCapture={(e) => scrollFieldIntoViewOnMobile(e.target, bodyRef.current)}
+          style={{ padding: "16px 18px", overflowY: "auto", overscrollBehavior: "contain", display: "flex", flexDirection: "column", gap: "16px" }}
+        >
           {error && (
             <div
               style={{
@@ -550,7 +589,7 @@ export default function EmployeeCareerTermsModal({
                         </div>
                         <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#334155", marginTop: "4px" }}>
                           {t.role_title ? `${t.role_title} · ` : ""}
-                          FTE salary {fmtMoney(t.fte_salary, currencySymbol)} · FTE {Number(t.fte || 1)} (actual {fmtMoney(annualActual, currencySymbol)}/yr) · {delPctDisp}% delivery · Pension: {t.pension_pct || "Yes"} · Student loan: {t.student_loan_plan || "No"}
+                          FTE salary {fmtMoney(t.fte_salary, currencySymbol, thousandsSeparator)} · FTE {Number(t.fte || 1)} (actual {fmtMoney(annualActual, currencySymbol, thousandsSeparator)}/yr) · {delPctDisp}% delivery · Pension: {t.pension_pct || "Yes"} · Student loan: {t.student_loan_plan || "No"}
                         </div>
                         {t.note && (
                           <div style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#64748b", marginTop: "2px" }}>

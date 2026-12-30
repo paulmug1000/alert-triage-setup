@@ -8,7 +8,7 @@ const OnboardClientModal = dynamic(() => import("./OnboardClientModal"), { ssr: 
 const OnboardingChecklistView = dynamic(() => import("./OnboardingChecklistView"), { ssr: false });
 const EditSetupProcessView = dynamic(() => import("./EditSetupProcessView"), { ssr: false });
 import { toast, dismissToast } from "../utils/toastManager";
-import { formatAccountingToolDisplay } from "../utils/helpers";
+import { formatAccountingToolDisplay, sanitizeSpreadsheetTerms } from "../utils/helpers";
 
 export default function SetupView({
   allOutgoingsClients = [],
@@ -23,8 +23,9 @@ export default function SetupView({
   onClientsChanged,
   onEditingProcessChange
 }) {
+  const isReadOnly = Boolean(user?.isReadOnly);
   const isUserAdmin = Boolean(
-    !user?.isReadOnly && (isAdmin || user?.isAdmin || user?.role === "Admin") && user?.role !== "ClientManager"
+    !isReadOnly && (isAdmin || user?.isAdmin || user?.role === "Admin") && user?.role !== "ClientManager"
   );
 
   const [activeSheetEditor, setActiveSheetEditor] = useState(null); // 'budget' | 'contractors' | 'outgoings' | null
@@ -135,15 +136,17 @@ export default function SetupView({
       if (data.success && Array.isArray(data.clients)) {
         setOverviewClients(data.clients);
       } else {
-        toast.error(data?.error || "Failed to load client setup overview.", { id: "pma-setup-overview" });
+        const msg = data?.error || "Failed to load client setup overview.";
+        toast.error(isUserAdmin ? msg : sanitizeSpreadsheetTerms(msg), { id: "pma-setup-overview" });
       }
     } catch (err) {
       console.error("Error loading setup overview:", err);
-      toast.error(err?.message || "Failed to load client setup overview.", { id: "pma-setup-overview" });
+      const msg = err?.message || "Failed to load client setup overview.";
+      toast.error(isUserAdmin ? msg : sanitizeSpreadsheetTerms(msg), { id: "pma-setup-overview" });
     } finally {
       setOverviewLoading(false);
     }
-  }, [allOutgoingsClients]);
+  }, [allOutgoingsClients, isUserAdmin]);
 
   useEffect(() => {
     if (!selectedClientName && !managedClient) {
@@ -230,7 +233,7 @@ export default function SetupView({
 
   // Dedicated handlers to toggle and immediately persist setup mode lifecycle
   const handleToggleSetupMode = async (newVal) => {
-    if (!selectedClient) return;
+    if (!selectedClient || isReadOnly) return;
     const prevVal = setupMode;
     setSetupMode(newVal);
     setSavingLifecycle(true);
@@ -270,14 +273,14 @@ export default function SetupView({
     } catch (err) {
       console.error("handleToggleSetupMode error:", err);
       setSetupMode(prevVal);
-      setFeedback({ type: "error", message: err.message });
+      setFeedback({ type: "error", message: isUserAdmin ? err.message : sanitizeSpreadsheetTerms(err.message || "Failed to update setup mode.") });
     } finally {
       setSavingLifecycle(false);
     }
   };
 
   const handleToggleRequestConnections = async (newVal) => {
-    if (!selectedClient) return;
+    if (!selectedClient || isReadOnly) return;
     if (!setupMode && newVal) {
       setRequestConnections(false);
       setFeedback({
@@ -336,7 +339,7 @@ export default function SetupView({
     } catch (err) {
       console.error("handleToggleRequestConnections error:", err);
       setRequestConnections(prevVal);
-      setFeedback({ type: "error", message: err.message });
+      setFeedback({ type: "error", message: isUserAdmin ? err.message : sanitizeSpreadsheetTerms(err.message || "Failed to update request connections setting.") });
     } finally {
       setSavingLifecycle(false);
     }
@@ -345,7 +348,7 @@ export default function SetupView({
   // Handle Save for live client settings
   const handleSave = async (e) => {
     e?.preventDefault();
-    if (!selectedClient) return;
+    if (!selectedClient || isReadOnly) return;
     setSaving(true);
     setFeedback(null);
 
@@ -826,7 +829,7 @@ export default function SetupView({
                   borderRadius: "8px",
                   border: "1px solid #CBD5E1",
                   background: "#FFFFFF",
-                  fontSize: "14px",
+                  fontSize: "13px",
                   fontWeight: "600",
                   color: "#1E293B",
                   minWidth: "200px",
@@ -1023,7 +1026,7 @@ export default function SetupView({
                       fontWeight: "700",
                       fontSize: "14px",
                       color: "#1E293B",
-                      cursor: savingLifecycle ? "not-allowed" : "pointer"
+                      cursor: (savingLifecycle || isReadOnly) ? "not-allowed" : "pointer"
                     }}
                   >
                     Enable setup mode
@@ -1032,9 +1035,9 @@ export default function SetupView({
                     id="setup-mode-toggle"
                     type="checkbox"
                     checked={setupMode}
-                    disabled={savingLifecycle}
+                    disabled={savingLifecycle || isReadOnly}
                     onChange={(e) => handleToggleSetupMode(e.target.checked)}
-                    style={{ width: "18px", height: "18px", cursor: savingLifecycle ? "not-allowed" : "pointer" }}
+                    style={{ width: "18px", height: "18px", cursor: (savingLifecycle || isReadOnly) ? "not-allowed" : "pointer" }}
                   />
                 </div>
                 <p style={{ margin: 0, fontSize: "12px", color: "#64748B", lineHeight: "1.4" }}>
@@ -1070,7 +1073,7 @@ export default function SetupView({
                           fontWeight: "700",
                           fontSize: "14px",
                           color: "#1E293B",
-                          cursor: requestConnDisabled ? "not-allowed" : "pointer"
+                          cursor: (requestConnDisabled || isReadOnly) ? "not-allowed" : "pointer"
                         }}
                       >
                         Request tool connections
@@ -1079,12 +1082,12 @@ export default function SetupView({
                         id="request-conn-toggle"
                         type="checkbox"
                         checked={requestConnections}
-                        disabled={requestConnDisabled}
+                        disabled={requestConnDisabled || isReadOnly}
                         onChange={(e) => handleToggleRequestConnections(e.target.checked)}
                         style={{
                           width: "18px",
                           height: "18px",
-                          cursor: requestConnDisabled ? "not-allowed" : "pointer"
+                          cursor: (requestConnDisabled || isReadOnly) ? "not-allowed" : "pointer"
                         }}
                       />
                     </div>
@@ -1166,8 +1169,9 @@ export default function SetupView({
                       <select
                         id="accounting-tool"
                         value={accountingTool}
+                        disabled={isReadOnly}
                         onChange={(e) => setAccountingTool(e.target.value)}
-                        style={{ width: "100%", padding: "8px 12px", borderRadius: "8px", border: "1px solid #CBD5E1", fontSize: "14px", background: "#FFFFFF", color: "#1E293B" }}
+                        style={{ width: "100%", padding: "8px 12px", borderRadius: "8px", border: "1px solid #CBD5E1", fontSize: "13px", background: "#FFFFFF", color: "#1E293B" }}
                       >
                         <option value="None">None</option>
                         <option value="Xero">Xero</option>
@@ -1203,8 +1207,9 @@ export default function SetupView({
                       <select
                         id="crm-tool"
                         value={crmTool}
+                        disabled={isReadOnly}
                         onChange={(e) => setCrmTool(e.target.value)}
-                        style={{ width: "100%", padding: "8px 12px", borderRadius: "8px", border: "1px solid #CBD5E1", fontSize: "14px", background: "#FFFFFF", color: "#1E293B" }}
+                        style={{ width: "100%", padding: "8px 12px", borderRadius: "8px", border: "1px solid #CBD5E1", fontSize: "13px", background: "#FFFFFF", color: "#1E293B" }}
                       >
                         <option value="None">None</option>
                         <option value="Airtable">Airtable</option>
@@ -1231,8 +1236,9 @@ export default function SetupView({
                       <select
                         id="crm-drives"
                         value={crmDrives}
+                        disabled={isReadOnly}
                         onChange={(e) => setCrmDrives(e.target.value)}
-                        style={{ width: "100%", padding: "8px 12px", borderRadius: "8px", border: "1px solid #CBD5E1", fontSize: "14px", background: "#FFFFFF", color: "#1E293B" }}
+                        style={{ width: "100%", padding: "8px 12px", borderRadius: "8px", border: "1px solid #CBD5E1", fontSize: "13px", background: "#FFFFFF", color: "#1E293B" }}
                       >
                         <option value="NA">NA</option>
                         <option value="Pipeline">Pipeline (Just pipeline)</option>
@@ -1493,6 +1499,7 @@ export default function SetupView({
       {isUserAdmin && (
         <OnboardClientModal
           isOpen={isOnboardModalOpen}
+          isAdmin={isUserAdmin}
           onClose={() => setIsOnboardModalOpen(false)}
           onClientCreated={handleClientProvisioned}
           onGoToChecklist={handleGoToChecklistFromModal}

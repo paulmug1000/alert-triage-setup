@@ -5,7 +5,7 @@ import FormulaOverrideConfirmModal from "../FormulaOverrideConfirmModal";
 import { useModalEscape } from "../../hooks/useModalEscape";
 import { handleAlwaysRenderedGridKeyDown } from "../../utils/spreadsheetNav";
 import { parseSalaryNum, formatSignedCurrency } from "../../utils/salariesPeriodUtils";
-import { sanitizeSpreadsheetTerms } from "../../utils/helpers";
+import { sanitizeSpreadsheetTerms, parseLocaleNumberInput } from "../../utils/helpers";
 import { toast } from "../../utils/toastManager";
 
 export const ACTUAL_FIELD_LABELS = ["Salary", "Ee NICs", "Er NICs", "Stud. loan", "Ee pens.", "Er pens.", "PAYE"];
@@ -44,20 +44,12 @@ const formatEditableAmount = (rawVal) => {
   return rounded === 0 ? "0" : rounded.toFixed(2);
 };
 
-const parseActualInput = (rawStr) => {
+const parseActualInput = (rawStr, thousandsSeparator = ",") => {
   if (rawStr === null || rawStr === undefined) return { ok: true, value: 0 };
   const s = String(rawStr).trim();
   if (!s) return { ok: true, value: 0 };
   if (/^\s*=/.test(s)) return { ok: false, error: "Formulas are not allowed" };
-  const isParenNeg = s.startsWith("(") && s.endsWith(")");
-  let cleaned = s.replace(/[£$€,\s()]/g, "").trim();
-  if (isParenNeg && cleaned && !cleaned.startsWith("-")) {
-    cleaned = `-${cleaned}`;
-  }
-  if (!/^-?\d+(?:\.\d+)?$/.test(cleaned)) {
-    return { ok: false, error: "Enter a valid number" };
-  }
-  const n = Number(cleaned);
+  const n = parseLocaleNumberInput(s, thousandsSeparator);
   if (!Number.isFinite(n) || Math.abs(n) > 10_000_000) {
     return { ok: false, error: "Enter a valid number" };
   }
@@ -93,6 +85,7 @@ export default function SalariesPayrollModals({
   clientName = "",
   salariesData = null,
   currencySymbol = "£",
+  thousandsSeparator = ",",
   isSysAdmin = false,
   surface = "pma",
   canManagePayroll = false,
@@ -205,7 +198,7 @@ export default function SalariesPayrollModals({
       }
       const parsedAmounts = [];
       for (let i = 0; i < 7; i += 1) {
-        const res = parseActualInput(row.values[i]);
+        const res = parseActualInput(row.values[i], thousandsSeparator);
         if (!res.ok) {
           setActualsError(`${row.name} — ${ACTUAL_FIELD_LABELS[i]}: ${res.error}.`);
           return;
@@ -494,9 +487,9 @@ export default function SalariesPayrollModals({
     setSummaryError("");
     let parsedAmt = 0;
     if (!clear) {
-      const clean = String(eaInput || "").replace(/[£$€,\s]/g, "").trim();
-      parsedAmt = Number(clean);
-      if (clean === "" || !Number.isFinite(parsedAmt) || parsedAmt < 0 || parsedAmt > 100_000) {
+      const parsed = parseLocaleNumberInput(eaInput, thousandsSeparator);
+      parsedAmt = parsed;
+      if (String(eaInput || "").trim() === "" || !Number.isFinite(parsedAmt) || parsedAmt < 0 || parsedAmt > 100_000) {
         setSummaryError("Enter an Employment Allowance amount between 0 and 100,000.");
         return;
       }
@@ -534,9 +527,9 @@ export default function SalariesPayrollModals({
     setSummaryError("");
     let parsedAmt = null;
     if (!clear) {
-      const clean = String(eaOpeningInput || "").replace(/[£$€,\s]/g, "").trim();
-      parsedAmt = Number(clean);
-      if (clean === "" || !Number.isFinite(parsedAmt) || parsedAmt < 0 || parsedAmt > 100_000) {
+      const parsed = parseLocaleNumberInput(eaOpeningInput, thousandsSeparator);
+      parsedAmt = parsed;
+      if (String(eaOpeningInput || "").trim() === "" || !Number.isFinite(parsedAmt) || parsedAmt < 0 || parsedAmt > 100_000) {
         setSummaryError("Enter an opening Employment Allowance balance between 0 and 100,000.");
         return;
       }
@@ -573,9 +566,9 @@ export default function SalariesPayrollModals({
     setSummaryError("");
     let parsedAmt = 0;
     if (!clear) {
-      const clean = String(statRecovInput || "").replace(/[£$€,\s]/g, "").trim();
-      parsedAmt = Number(clean);
-      if (clean === "" || !Number.isFinite(parsedAmt) || parsedAmt < 0 || parsedAmt > 1_000_000) {
+      const parsed = parseLocaleNumberInput(statRecovInput, thousandsSeparator);
+      parsedAmt = parsed;
+      if (String(statRecovInput || "").trim() === "" || !Number.isFinite(parsedAmt) || parsedAmt < 0 || parsedAmt > 1_000_000) {
         setSummaryError("Enter a statutory pay recovery amount between 0 and 1,000,000.");
         return;
       }
@@ -614,9 +607,9 @@ export default function SalariesPayrollModals({
     setSummaryError("");
     let parsedAmt = 0;
     if (!clear) {
-      const clean = String(psInput || "").replace(/[£$€,\s]/g, "").trim();
-      parsedAmt = Number(clean);
-      if (!clean || !Number.isFinite(parsedAmt) || parsedAmt < 0 || parsedAmt > 10_000_000) {
+      const parsed = parseLocaleNumberInput(psInput, thousandsSeparator);
+      parsedAmt = parsed;
+      if (!String(psInput || "").trim() || !Number.isFinite(parsedAmt) || parsedAmt < 0 || parsedAmt > 10_000_000) {
         setSummaryError("Enter a valid profit share release amount.");
         return;
       }
@@ -678,7 +671,7 @@ export default function SalariesPayrollModals({
           if (r.isDirty || r.wasAdded) dirtyUpdateCount += 1;
           const rowNums = [0, 0, 0, 0, 0, 0, 0];
           for (let i = 0; i < 7; i += 1) {
-            const p = parseActualInput(r.values[i]);
+            const p = parseActualInput(r.values[i], thousandsSeparator);
             if (!p.ok) {
               if (r.isDirty || r.wasAdded) hasInvalidInputs = true;
             } else {
@@ -799,7 +792,7 @@ export default function SalariesPayrollModals({
                       </tr>
                     ) : (
                       draftRows.map((row, rIdx) => {
-                        const rowVals = row.values.map((v) => parseActualInput(v));
+                        const rowVals = row.values.map((v) => parseActualInput(v, thousandsSeparator));
                         const rowNet = row.isCleared
                           ? 0
                           : (rowVals[0].ok ? rowVals[0].value : 0) -
@@ -855,7 +848,7 @@ export default function SalariesPayrollModals({
                                         });
                                       }}
                                       aria-label={`${row.name} ${ACTUAL_FIELD_LABELS[fIdx]}`}
-                                      style={{ width: "100%", minWidth: "72px", padding: "4px 6px", fontSize: "var(--pma-text-sm, 12px)", fontWeight: fIdx === 0 ? 700 : 500, textAlign: "right", borderRadius: "4px", border: isInvalid ? "1.5px solid #dc2626" : "1px solid #cbd5e1", background: isInvalid ? "#fef2f2" : "#ffffff", color: "#0f172a", boxSizing: "border-box", outline: "none" }}
+                                      style={{ width: "100%", minWidth: "72px", padding: "4px 6px", fontSize: "var(--pma-text-input, 13px)", fontWeight: fIdx === 0 ? 700 : 500, textAlign: "right", borderRadius: "4px", border: isInvalid ? "1.5px solid #dc2626" : "1px solid #cbd5e1", background: isInvalid ? "#fef2f2" : "#ffffff", color: "#0f172a", boxSizing: "border-box", outline: "none" }}
                                       title={isInvalid ? parsedItem.error : undefined}
                                     />
                                   </td>
@@ -934,7 +927,7 @@ export default function SalariesPayrollModals({
                         value={draftActuals.addEmployeeKey}
                         disabled={savingActuals}
                         onChange={(e) => setDraftActuals((prev) => (prev ? { ...prev, addEmployeeKey: e.target.value } : prev))}
-                        style={{ padding: "6px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-sm, 12px)", color: "#334155", background: "#fff", maxWidth: "220px" }}
+                        style={{ padding: "6px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-input, 13px)", color: "#334155", background: "#fff", maxWidth: "220px" }}
                       >
                         <option value="">Add employee...</option>
                         {availableToAdd.map((ea) => {
@@ -1139,7 +1132,7 @@ export default function SalariesPayrollModals({
                       <select
                         value={forecastDraft.endMonthIndex}
                         onChange={(e) => setForecastDraft({ ...forecastDraft, endMonthIndex: parseInt(e.target.value, 10) })}
-                        style={{ padding: "4px 8px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-sm, 12px)", fontWeight: 600, color: "#0f172a", background: "#fff" }}
+                        style={{ padding: "4px 8px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-input, 13px)", fontWeight: 600, color: "#0f172a", background: "#fff" }}
                       >
                         {allMonths.slice(forecastDraft.monthIndex).map((m, offset) => {
                           const idx = forecastDraft.monthIndex + offset;
@@ -1213,7 +1206,7 @@ export default function SalariesPayrollModals({
                 <div>
                   <h3 style={{ margin: 0, fontSize: "var(--pma-text-lg, 16px)", fontWeight: 700 }}>Copy salary data to another month</h3>
                   <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#dbeafe", marginTop: "2px" }}>
-                    Copies Gross salary, NICs, pensions, student loan, and PAYE actuals across all matching staff.
+                    Copies gross salary, NICs, pensions, student loan, and PAYE actuals across all matching staff.
                   </div>
                 </div>
                 <button type="button" disabled={copyingMonth} onClick={() => onCloseCopyMonth?.()} style={{ background: "none", border: "none", color: "#ffffff", fontSize: "var(--pma-text-xl, 18px)", cursor: "pointer" }}>
@@ -1417,7 +1410,7 @@ export default function SalariesPayrollModals({
                     <div style={{ fontSize: "var(--pma-text-md, 14px)", fontWeight: 600, color: "#334155" }}>{sum.employmentAllowanceBf}</div>
                     {canManagePayroll && eaOpeningEditorOpen && (
                       <div style={{ marginTop: "6px", display: "flex", alignItems: "center", gap: "4px", flexWrap: "wrap" }}>
-                        <input type="number" step="0.01" min="0" value={eaOpeningInput} onChange={(e) => setEaOpeningInput(e.target.value)} style={{ width: "80px", padding: "3px 5px", border: "1px solid #cbd5e1", borderRadius: "4px", fontSize: "var(--pma-text-sm, 12px)" }} />
+                        <input type="number" step="0.01" min="0" value={eaOpeningInput} onChange={(e) => setEaOpeningInput(e.target.value)} style={{ width: "80px", padding: "3px 5px", border: "1px solid #cbd5e1", borderRadius: "4px", fontSize: "var(--pma-text-input, 13px)" }} />
                         <button type="button" disabled={eaSaving} onClick={() => submitEaOpeningBalance({ clear: false })} style={{ padding: "3px 7px", fontSize: "var(--pma-text-xs, 11px)", fontWeight: 600, background: "#2563eb", color: "#fff", border: "none", borderRadius: "4px", cursor: "pointer" }}>Save</button>
                         <button type="button" disabled={eaSaving} onClick={() => submitEaOpeningBalance({ clear: true })} style={{ padding: "3px 6px", fontSize: "var(--pma-text-xs, 11px)", color: "#475569", background: "#fff", border: "1px solid #cbd5e1", borderRadius: "4px", cursor: "pointer" }}>Clear</button>
                         <button type="button" onClick={() => setEaOpeningEditorOpen(false)} style={{ padding: "3px 5px", fontSize: "var(--pma-text-xs, 11px)", color: "#64748b", background: "none", border: "none", cursor: "pointer" }}>Cancel</button>
@@ -1447,7 +1440,7 @@ export default function SalariesPayrollModals({
                     <div style={{ fontSize: "var(--pma-text-md, 14px)", fontWeight: 600, color: "#166534" }}>{sum.employmentAllowanceUsage}</div>
                     {canManagePayroll && eaEditorOpen && (
                       <div style={{ marginTop: "6px", display: "flex", alignItems: "center", gap: "4px", flexWrap: "wrap" }}>
-                        <input type="number" step="0.01" min="0" value={eaInput} onChange={(e) => setEaInput(e.target.value)} style={{ width: "80px", padding: "3px 5px", border: "1px solid #cbd5e1", borderRadius: "4px", fontSize: "var(--pma-text-sm, 12px)" }} />
+                        <input type="number" step="0.01" min="0" value={eaInput} onChange={(e) => setEaInput(e.target.value)} style={{ width: "80px", padding: "3px 5px", border: "1px solid #cbd5e1", borderRadius: "4px", fontSize: "var(--pma-text-input, 13px)" }} />
                         <button type="button" disabled={eaSaving} onClick={() => submitEaActual({ clear: false })} style={{ padding: "3px 7px", fontSize: "var(--pma-text-xs, 11px)", fontWeight: 600, background: "#2563eb", color: "#fff", border: "none", borderRadius: "4px", cursor: "pointer" }}>Save</button>
                         {m.eaActualMeta?.isActual && (
                           <button type="button" disabled={eaSaving} onClick={() => submitEaActual({ clear: true })} style={{ padding: "3px 6px", fontSize: "var(--pma-text-xs, 11px)", color: "#475569", background: "#fff", border: "1px solid #cbd5e1", borderRadius: "4px", cursor: "pointer" }}>Revert to modelled</button>
@@ -1480,7 +1473,7 @@ export default function SalariesPayrollModals({
                       <div style={{ fontSize: "var(--pma-text-md, 14px)", fontWeight: 600, color: "#0f766e" }}>{sum.statutoryRecovery || formatSignedCurrency(0, currencySymbol)}</div>
                       {canManagePayroll && statRecovEditorOpen && (
                         <div style={{ marginTop: "6px", display: "flex", alignItems: "center", gap: "4px", flexWrap: "wrap" }}>
-                          <input type="number" step="0.01" min="0" value={statRecovInput} onChange={(e) => setStatRecovInput(e.target.value)} style={{ width: "80px", padding: "3px 5px", border: "1px solid #cbd5e1", borderRadius: "4px", fontSize: "var(--pma-text-sm, 12px)" }} />
+                          <input type="number" step="0.01" min="0" value={statRecovInput} onChange={(e) => setStatRecovInput(e.target.value)} style={{ width: "80px", padding: "3px 5px", border: "1px solid #cbd5e1", borderRadius: "4px", fontSize: "var(--pma-text-input, 13px)" }} />
                           <button type="button" disabled={statRecovSaving} onClick={() => submitStatRecovActual({ clear: false })} style={{ padding: "3px 7px", fontSize: "var(--pma-text-xs, 11px)", fontWeight: 600, background: "#2563eb", color: "#fff", border: "none", borderRadius: "4px", cursor: "pointer" }}>Save</button>
                           {m.statutoryRecoveryMeta?.isActual && (
                             <button type="button" disabled={statRecovSaving} onClick={() => submitStatRecovActual({ clear: true })} style={{ padding: "3px 6px", fontSize: "var(--pma-text-xs, 11px)", color: "#475569", background: "#fff", border: "1px solid #cbd5e1", borderRadius: "4px", cursor: "pointer" }}>Revert to modelled</button>
@@ -1553,7 +1546,7 @@ export default function SalariesPayrollModals({
                     )}
                     {canManagePayroll && (
                       <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-                        <input type="number" step="0.01" min="0" value={psInput} onChange={(e) => setPsInput(e.target.value)} style={{ width: "120px", padding: "5px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-sm, 12px)", fontWeight: 600 }} placeholder="0.00" />
+                        <input type="number" step="0.01" min="0" value={psInput} onChange={(e) => setPsInput(e.target.value)} style={{ width: "120px", padding: "5px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-input, 13px)", fontWeight: 600 }} placeholder="0.00" />
                         <button type="button" disabled={psSaving} onClick={() => submitPsRelease({ clear: false })} style={{ padding: "5px 12px", background: "#2563eb", color: "#fff", border: "none", borderRadius: "6px", fontSize: "var(--pma-text-sm, 12px)", fontWeight: 600, cursor: psSaving ? "wait" : "pointer" }}>
                           {psSaving ? "Saving..." : (monthPs?.releasedInMonth || 0) > 0 ? "Update release" : "Save release"}
                         </button>

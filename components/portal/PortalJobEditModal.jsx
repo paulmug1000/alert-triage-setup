@@ -1287,7 +1287,7 @@ export default function PortalJobEditModal({ ctx }) {
                           disabled={stdRevDisabled}
                           readOnly={stdRevDisabled}
                           title={stdRevTitle}
-                          value={editingJob.revenue || ""}
+                          value={editingJob.revenue ?? ""}
                           onChange={(e) => {
                             if (stdRevDisabled) return;
                             setEditingJob({ ...editingJob, revenue: e.target.value });
@@ -1637,7 +1637,7 @@ export default function PortalJobEditModal({ ctx }) {
                           disabled={stdDcDisabled}
                           readOnly={stdDcDisabled}
                           title={stdDcTitle}
-                          value={editingJob.directCosts || ""}
+                          value={editingJob.directCosts ?? ""}
                           onChange={(e) => {
                             if (stdDcDisabled) return;
                             setEditingJob({ ...editingJob, directCosts: e.target.value });
@@ -1874,11 +1874,12 @@ export default function PortalJobEditModal({ ctx }) {
                     const baseDcVal = parseMoney(editingJob.directCosts, thousandsSeparator) || 0;
                     const isVarJc = Boolean(editingJob.isJobCosting || isClientJobCosting);
                     const hasAnyVarRech = showVarRechargedCol || monthForecasts.some((mf) => (parseFloat(mf.rechargedExpenses) || 0) > 0.005);
-                    const updateMonthForecastField = (rowNum, patch) => {
+                    const getVarMonthId = (m) => (m ? String(m.jobUuid || m.monthKey || m.rowNumber || "") : "");
+                    const updateMonthForecastField = (monthId, patch) => {
                       setEditingJob((prev) => {
                         if (!prev) return prev;
                         const nextList = (prev.varMonthForecasts || []).map((item) =>
-                          item.rowNumber === rowNum ? { ...item, ...patch } : item
+                          getVarMonthId(item) === String(monthId) ? { ...item, ...patch } : item
                         );
                         return { ...prev, varMonthForecasts: nextList };
                       });
@@ -2010,9 +2011,10 @@ export default function PortalJobEditModal({ ctx }) {
                                       ? { background: "#fef3c7", color: "#92400e", border: "1px solid #fde68a" }
                                       : { background: "#f1f5f9", color: "#475569", border: "1px solid #e2e8f0" };
                                   const monthTabName = String(editingJob.type || "").toLowerCase() === "pipeline" ? "Pipeline" : "Confirmed";
+                                  const mfId = getVarMonthId(mf);
                                   return (
                                     <tr
-                                      key={mf.rowNumber}
+                                      key={mfId}
                                       data-current-month={isCurMonthRow ? "true" : undefined}
                                       style={{
                                         borderBottom: "1px solid #f1f5f9",
@@ -2056,7 +2058,7 @@ export default function PortalJobEditModal({ ctx }) {
                                                       nextPatch.directCosts = String(recomputedDc);
                                                       nextPatch.isDcOverridden = Math.abs(recomputedDc - baseDcVal) > 0.005;
                                                     }
-                                                    updateMonthForecastField(mf.rowNumber, nextPatch);
+                                                    updateMonthForecastField(mfId, nextPatch);
                                                   }}
                                                   style={{
                                                     ...formInputStyle,
@@ -2104,7 +2106,7 @@ export default function PortalJobEditModal({ ctx }) {
                                             disabled={isReadOnly}
                                             value={mf.rechargedExpenses ?? "0"}
                                             onChange={(e) =>
-                                              updateMonthForecastField(mf.rowNumber, {
+                                              updateMonthForecastField(mfId, {
                                                 rechargedExpenses: e.target.value,
                                               })
                                             }
@@ -2130,7 +2132,7 @@ export default function PortalJobEditModal({ ctx }) {
                                                   ? (standardChargeOutRate > 0 ? (revN / standardChargeOutRate) * contractorDayRate : 0)
                                                   : (parseFloat(v) || 0);
                                                 const nextDc = Math.round((cN + extN) * 100) / 100;
-                                                updateMonthForecastField(mf.rowNumber, {
+                                                updateMonthForecastField(mfId, {
                                                   contractorCosts: v,
                                                   directCosts: String(nextDc),
                                                   resetToBase: false,
@@ -2155,7 +2157,7 @@ export default function PortalJobEditModal({ ctx }) {
                                                   ? (standardChargeOutRate > 0 ? (revN / standardChargeOutRate) * contractorDayRate : 0)
                                                   : (parseFloat(cStr) || 0);
                                                 const nextDc = Math.round((cN + (parseFloat(v) || 0)) * 100) / 100;
-                                                updateMonthForecastField(mf.rowNumber, {
+                                                updateMonthForecastField(mfId, {
                                                   externalCosts: v,
                                                   directCosts: String(nextDc),
                                                   resetToBase: false,
@@ -2184,7 +2186,7 @@ export default function PortalJobEditModal({ ctx }) {
                                                     if (isDcExtLinked || isVarJc) return;
                                                     const v = e.target.value;
                                                     const vNum = parseFloat(v);
-                                                    updateMonthForecastField(mf.rowNumber, {
+                                                    updateMonthForecastField(mfId, {
                                                       directCosts: v,
                                                       resetToBase: false,
                                                       isDcOverridden: !isNaN(vNum) && Math.abs(vNum - baseDcVal) > 0.005,
@@ -2237,7 +2239,7 @@ export default function PortalJobEditModal({ ctx }) {
                                           return (
                                             <button
                                               type="button"
-                                              onClick={() => updateMonthForecastField(mf.rowNumber, {
+                                              onClick={() => updateMonthForecastField(mfId, {
                                                 ...(!isRevExtLinked ? { revenue: String(baseRevVal), isRevOverridden: false } : {}),
                                                 ...(!isDcExtLinked ? { directCosts: String(baseDcVal), contractorCosts: "", externalCosts: "0", isDcOverridden: false } : {}),
                                                 resetToBase: !isRevExtLinked && !isDcExtLinked,
@@ -2285,6 +2287,7 @@ export default function PortalJobEditModal({ ctx }) {
                         originalRevenue={editingJob.originalRevenue ?? editingJob.revenue ?? 0}
                         originalDirectCosts={editingJob.originalDirectCosts ?? editingJob.directCosts ?? 0}
                         currencySymbol={currencySymbol || "£"}
+                        thousandsSeparator={thousandsSeparator}
                         canUnlockClosedMonths={Boolean(isSysAdmin || canManageAdvanced)}
                         isReadOnly={Boolean(
                           isReadOnly ||
@@ -2542,6 +2545,7 @@ export default function PortalJobEditModal({ ctx }) {
                         retainerSeriesId={editingJob.retainerSeriesId || ""}
                         isPipeline={String(editingJob.type || "").toLowerCase() === "pipeline"}
                         currencySymbol={currencySymbol || "£"}
+                        thousandsSeparator={thousandsSeparator}
                         canUnlockClosedMonths={Boolean(isSysAdmin || canManageAdvanced)}
                         canManageBookings={Boolean(!isReadOnly && (isSysAdmin || canManageAdvanced))}
                         leadSourceOptions={leadSourceOptions}
@@ -3490,13 +3494,16 @@ export default function PortalJobEditModal({ ctx }) {
       )}
 
       {assignModalType && editingJob && (() => {
+        const getAssignMonthId = (m) => (m ? String(m.jobUuid || m.monthKey || m.rowNumber || "") : "");
+        const getAssignItemMonthId = (it) => (it ? String(it.monthJobUuid || it.monthKey || it.monthRowNumber || "") : "");
         const assignTargetMonth = editingJob.isVariableRetainerSeries ? resolveVarTargetMonthMeta(editingJob) : null;
+        const assignTargetMonthId = getAssignMonthId(assignTargetMonth);
         const targetRowNum = assignTargetMonth?.rowNumber || editingJob.rowNumber;
         const scopedInvoices = assignTargetMonth
-          ? (editingJob.invoices || []).filter((inv) => String(inv.monthRowNumber || "") === String(assignTargetMonth.rowNumber))
+          ? (editingJob.invoices || []).filter((inv) => getAssignItemMonthId(inv) === assignTargetMonthId)
           : (editingJob.invoices || []);
         const scopedExpenses = assignTargetMonth
-          ? (editingJob.directExpenses || []).filter((exp) => String(exp.monthRowNumber || "") === String(assignTargetMonth.rowNumber))
+          ? (editingJob.directExpenses || []).filter((exp) => getAssignItemMonthId(exp) === assignTargetMonthId)
           : (editingJob.directExpenses || []);
 
         return (
@@ -3509,6 +3516,7 @@ export default function PortalJobEditModal({ ctx }) {
             clientName={clientName}
             clientId={clientId}
             currencySymbol={currencySymbol}
+            thousandsSeparator={thousandsSeparator}
             prefetchedCatalog={prefetchedCatalogByType[assignModalType] || null}
             onCatalogUpdated={(type, nextCatalog) =>
               setPrefetchedCatalogByType((prev) => ({ ...prev, [type]: nextCatalog }))
@@ -3554,6 +3562,7 @@ export default function PortalJobEditModal({ ctx }) {
                 const monthTag = assignTargetMonth
                   ? {
                       monthRowNumber: assignTargetMonth.rowNumber,
+                      monthJobUuid: assignTargetMonth.jobUuid || null,
                       monthKey: assignTargetMonth.monthKey,
                       monthLabel: assignTargetMonth.monthLabel,
                     }
@@ -3570,7 +3579,7 @@ export default function PortalJobEditModal({ ctx }) {
                   }));
                   if (prev.isVariableRetainerSeries && assignTargetMonth) {
                     const otherInvs = (prev.invoices || []).filter(
-                      (inv) => String(inv.monthRowNumber || "") !== String(assignTargetMonth.rowNumber)
+                      (inv) => getAssignItemMonthId(inv) !== assignTargetMonthId
                     );
                     next.invoices = [...otherInvs, ...mappedUpdated].map((inv, i) => ({ ...inv, num: i + 1 }));
                   } else {
@@ -3589,7 +3598,7 @@ export default function PortalJobEditModal({ ctx }) {
                   }));
                   if (prev.isVariableRetainerSeries && assignTargetMonth) {
                     const otherExps = (prev.directExpenses || []).filter(
-                      (exp) => String(exp.monthRowNumber || "") !== String(assignTargetMonth.rowNumber)
+                      (exp) => getAssignItemMonthId(exp) !== assignTargetMonthId
                     );
                     next.directExpenses = [...otherExps, ...mappedUpdated].map((exp, i) => ({ ...exp, num: i + 1 }));
                   } else {
@@ -3618,7 +3627,7 @@ export default function PortalJobEditModal({ ctx }) {
                 if (prev.isVariableRetainerSeries && assignTargetMonth) {
                   if (res?.updatedRevenue !== undefined || res?.updatedDirectCosts !== undefined) {
                     next.varMonthForecasts = (prev.varMonthForecasts || []).map((mf) => {
-                      if (String(mf.rowNumber) !== String(assignTargetMonth.rowNumber)) return mf;
+                      if (getAssignMonthId(mf) !== assignTargetMonthId) return mf;
                       const updRev = res?.updatedRevenue !== undefined ? String(parseMoney(res.updatedRevenue, thousandsSeparator) || 0) : mf.revenue;
                       const updDc = res?.updatedDirectCosts !== undefined ? String(parseMoney(res.updatedDirectCosts, thousandsSeparator) || 0) : mf.directCosts;
                       return {
@@ -3708,9 +3717,12 @@ export default function PortalJobEditModal({ ctx }) {
             setEditingJob((prev) => {
               if (!prev) return prev;
               const nextLinkVal = savedInfo.removed ? null : (savedInfo.link || { linked: true });
-              if (prev.isVariableRetainerSeries && savedInfo.rowNum) {
+              if (prev.isVariableRetainerSeries && (savedInfo.jobUuid || savedInfo.rowNum)) {
                 const nextMonths = (prev.varMonthForecasts || []).map((mf) => {
-                  if (String(mf.rowNumber) !== String(savedInfo.rowNum)) return mf;
+                  const matches = savedInfo.jobUuid && mf.jobUuid
+                    ? String(mf.jobUuid) === String(savedInfo.jobUuid)
+                    : String(mf.rowNumber) === String(savedInfo.rowNum);
+                  if (!matches) return mf;
                   return {
                     ...mf,
                     externalSheetLinks: {

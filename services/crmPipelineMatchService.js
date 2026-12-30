@@ -213,11 +213,11 @@ export async function scanBlankCodePipelineMatches({ clientName, masterSheetId }
     return sheets;
   };
 
-  if (!cleanMasterId) {
+  if (!cleanMasterId && !(isRelMaster && supaCtx?.clientId)) {
     cleanMasterId = await resolveMasterSheetIdByClientName(await ensureSheets(), cleanClientName);
   }
-  if (!cleanMasterId) {
-    throw new Error(`Could not resolve Master configuration for "${cleanClientName}".`);
+  if (!cleanMasterId && !(isRelMaster && supaCtx?.clientId)) {
+    throw new Error(`Could not resolve workspace configuration for "${cleanClientName}".`);
   }
 
   let crmTool = "None";
@@ -269,8 +269,8 @@ export async function scanBlankCodePipelineMatches({ clientName, masterSheetId }
     crmCompRows = vRanges[3]?.values || [];
   }
 
-  if (!cleanClientId) {
-    throw new Error(`Could not locate Client dashboard sheet for "${cleanClientName}".`);
+  if (!cleanClientId && !(isRelJobs && supaCtx?.clientId)) {
+    throw new Error(`Could not locate Client dashboard workspace for "${cleanClientName}".`);
   }
 
   let rawPipeGrid = [];
@@ -370,7 +370,7 @@ export async function applyBlankCodePipelineMatches({
   const supaCtx = await resolveSupabaseSheetContext({ clientName, spreadsheetId: rawMasterId });
   const cleanClientName = supaCtx?.clientName || clientName;
   let cleanMasterId = supaCtx?.masterSheetId || (rawMasterId && rawMasterId !== "__INVALID_WS_TOKEN__" ? rawMasterId : "");
-  if (!cleanMasterId) {
+  if (!cleanMasterId && !supaCtx?.clientId) {
     cleanMasterId = await resolveMasterSheetIdByClientName(await ensureSheets(), cleanClientName);
   }
   let cleanClientId = supaCtx?.clientSheetId || "";
@@ -387,15 +387,16 @@ export async function applyBlankCodePipelineMatches({
       String(kiResp.data?.values?.[0]?.[0] || "").trim();
   }
 
-  if (!cleanClientId) {
-    throw new Error(`Could not resolve Client sheet ID for "${cleanClientName}".`);
+  if (!cleanClientId && !supaCtx?.clientId) {
+    throw new Error(`Could not resolve workspace ID for "${cleanClientName}".`);
   }
 
   let appliedCount = 0;
   let skipped = [];
 
   const directRes = await applyBlankCodePipelineMatchesDirect({
-    clientSheetId: cleanClientId,
+    clientSheetId: cleanClientId || null,
+    clientId: supaCtx?.clientId || null,
     clientName: cleanClientName,
     matches,
   });

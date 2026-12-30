@@ -3352,6 +3352,8 @@ export function checkPipelineConfirmedOverlapFromEntities_(clientName, sharedDat
         projectCode: cj.projectCode,
         confirmedRow: cj.baseRow,
         pipelineRow: pipeMatch.sheetRow,
+        ...(cj.id ? { jobUuid: cj.id } : {}),
+        ...(pipeMatch.id ? { pipelineJobUuid: pipeMatch.id } : {}),
         likelihood: pipeMatch.likelihood,
         copiedToConf: pipeMatch.copiedToConf,
         jobType: cj.jobType,

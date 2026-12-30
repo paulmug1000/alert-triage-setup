@@ -441,11 +441,35 @@ export async function reconcileJobBookingAfterMutation({
   const treatAsCorrection = Boolean(safeOpts.treatAsCorrection);
   const todayYmd = getLondonTodayYmd();
 
+  // Compute cumulative active booked totals so Rolling -> Finite reconciles conservatively
+  let cumulativeBooked = null;
+  if (beforeSnapshot?.isRetainer && beforeSnapshot?.isNoEnd && !afterSnap?.isNoEnd && beforeSnapshot.hasBaseline) {
+    try {
+      const { data: priorAdjs } = await supabase
+        .from("pulse_booking_adjustments")
+        .select("revenue_delta, income_delta, months_delta")
+        .eq("client_id", sbCtx.clientId)
+        .eq("job_id", targetJobId)
+        .eq("is_ignored", false);
+      if (Array.isArray(priorAdjs)) {
+        const adjRev = priorAdjs.reduce((s, a) => s + (Number(a?.revenue_delta) || 0), 0);
+        const adjInc = priorAdjs.reduce((s, a) => s + (Number(a?.income_delta) || 0), 0);
+        const adjMo = priorAdjs.reduce((s, a) => s + (Number(a?.months_delta) || 0), 0);
+        cumulativeBooked = {
+          revenue: ROUND2((Number(beforeSnapshot.baselineRevenue) || 0) + adjRev),
+          income: ROUND2((Number(beforeSnapshot.baselineIncome) || 0) + adjInc),
+          months: Math.max(0, Math.trunc((Number(beforeSnapshot.baselineMonths) || 0) + adjMo)),
+        };
+      }
+    } catch { }
+  }
+
   const delta = computeConfirmedBookingEditDelta({
     beforeSnapshot,
     afterSnapshot: afterSnap,
     tenantKeyInfo,
     editContext,
+    cumulativeBooked,
     treatAsCorrection,
     todayYmd,
   });

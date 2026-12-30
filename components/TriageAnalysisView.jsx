@@ -45,6 +45,7 @@ export default function TriageAnalysisView({
     effectiveUser?.role !== "ClientManager" &&
     (propIsAdmin === undefined || propIsAdmin === true)
   );
+  const isReadOnly = Boolean(effectiveUser?.isReadOnly);
   const isAdmin = isSysAdmin;
   const { openSnoozeModal, openAlertNotesModal, getAlertNotesForItem, loadClientAlertNotes, setSnoozedTaskCount, refreshTaskCount } = useTasks();
   const {
@@ -508,6 +509,8 @@ export default function TriageAnalysisView({
         isRetainer,
         createNewRow: Boolean(createNewRow),
         tabName: "Confirmed",
+        jobUuid: jobRow.jobUuid || jobRow.rows?.[0]?.jobUuid || "",
+        expenseUuid: slot?.expenseUuid || "",
         amount: amt,
         description: desc,
         date,
@@ -567,6 +570,8 @@ export default function TriageAnalysisView({
         isRetainer,
         createNewRow: Boolean(createNewRow),
         tabName: "Confirmed",
+        jobUuid: jobRow.jobUuid || jobRow.rows?.[0]?.jobUuid || "",
+        invoiceUuid: slot?.invoiceUuid || "",
         invoiceNo: invNo,
         amount: amt,
         sentDate,
@@ -654,13 +659,15 @@ export default function TriageAnalysisView({
           ...(targetClientId ? { clientId: targetClientId } : {}),
           clientName: selectedClient?.clientName || "",
           contractorName: contractor.name,
+          ...(contractor?.outgoingItemUuid || contractor?.id || cell?.outgoingItemUuid ? { outgoingItemUuid: contractor?.outgoingItemUuid || contractor?.id || cell?.outgoingItemUuid } : {}),
+          ...(month?.monthKey || month?.periodYm || cell?.monthKey ? { monthKey: month?.monthKey || month?.periodYm || cell?.monthKey } : {}),
           sheetRow,
           colLetter,
           blocks: updatedBlocks,
         })
       });
       const data = await res.json();
-      if (!data.success) throw new Error(data.error || "Failed to update contractor note in Outgoings");
+      if (!data.success) throw new Error(data.error || (isSysAdmin ? "Failed to update contractor note in Outgoings" : "Failed to update contractor allocation"));
 
       if (addAssignedAppId && newBlock.appId) {
         addAssignedAppId(newBlock.appId, selectedClient?.clientName);
@@ -670,7 +677,8 @@ export default function TriageAnalysisView({
       setPlacementPrompt(null);
       await handleResolveAlertAfterPlacement(alert, `Placed expense of £${amt.toFixed(2)} on contractor ${contractor.name} (${month.label})`);
     } catch (err) {
-      setAcceptError(`Error placing expense: ${err.message}`);
+      const msg = isSysAdmin ? err.message : sanitizeSpreadsheetTerms(err.message || "Failed to place expense");
+      setAcceptError(`Error placing expense: ${msg}`);
     } finally {
       setIsSavingPlacement(false);
     }
@@ -890,20 +898,23 @@ export default function TriageAnalysisView({
             ...(targetClientId ? { clientId: targetClientId } : {}),
             clientName: selectedClient?.clientName || targetClientName,
             contractorName: placementPrompt.contractorName,
+            ...(placementPrompt.outgoingItemUuid ? { outgoingItemUuid: placementPrompt.outgoingItemUuid } : {}),
+            ...(placementPrompt.monthKey ? { monthKey: placementPrompt.monthKey } : {}),
             sheetRow: placementPrompt.sheetRow,
             colLetter: placementPrompt.colLetter,
             blocks: updatedBlocks,
           })
         });
         const data = await res.json();
-        if (!data.success) throw new Error(data.error || "Failed to update contractor note in Outgoings");
+        if (!data.success) throw new Error(data.error || (isSysAdmin ? "Failed to update contractor note in Outgoings" : "Failed to update contractor allocation"));
 
         setPlacementPrompt(null);
         setOutgoingsPickerOpen(false);
         await handleResolveAlertAfterPlacement(alert, `Placed expense of £${placementPrompt.amount} on contractor ${placementPrompt.contractorName} (${placementPrompt.monthLabel})`);
       }
     } catch (err) {
-      setAcceptError(`Error placing item: ${err.message}`);
+      const msg = isSysAdmin ? err.message : sanitizeSpreadsheetTerms(err.message || "Failed to place item");
+      setAcceptError(`Error placing item: ${msg}`);
     } finally {
       setIsSavingPlacement(false);
     }
@@ -2014,7 +2025,8 @@ export default function TriageAnalysisView({
                           jobName: displayJob,
                           projectCode: displayCode || "",
                           tabName: tabLabel,
-                          rowNum: alert.sheetRow || alert.rowNumber || null
+                          rowNum: alert.sheetRow || alert.rowNumber || null,
+                          ...((alert.jobUuid || alert.summary?.jobUuid) ? { jobUuid: alert.jobUuid || alert.summary?.jobUuid } : {})
                         });
                       }}
                       style={{
@@ -2192,7 +2204,8 @@ export default function TriageAnalysisView({
                                 jobName: displayJob,
                                 projectCode: displayCode || "",
                                 tabName: tabLabel,
-                                rowNum: alert.sheetRow || alert.rowNumber || null
+                                rowNum: alert.sheetRow || alert.rowNumber || null,
+                                ...((alert.jobUuid || alert.summary?.jobUuid) ? { jobUuid: alert.jobUuid || alert.summary?.jobUuid } : {})
                               });
                             }}
                             style={{
@@ -2484,6 +2497,7 @@ export default function TriageAnalysisView({
                                     clientName: job.client || selectedClient?.clientName,
                                     jobName: job.jobName,
                                     rowNum: job.rows?.[0]?.rowNum || job.rowNum,
+                                    ...((job.jobUuid || job.rows?.[0]?.jobUuid) ? { jobUuid: job.jobUuid || job.rows?.[0]?.jobUuid } : {}),
                                     tabName: job.tabName || "Confirmed"
                                   });
                                 }}
@@ -2536,6 +2550,7 @@ export default function TriageAnalysisView({
                                         jobName: job.jobName,
                                         projectCode: job.projectCode || fbDetails.projectCode || "",
                                         rowNum: job.rows?.[0]?.rowNum || job.rowNum,
+                                        ...((job.jobUuid || job.rows?.[0]?.jobUuid) ? { jobUuid: job.jobUuid || job.rows?.[0]?.jobUuid } : {}),
                                         tabName: job.tabName || "Pipeline"
                                       });
                                     }}
@@ -2765,6 +2780,7 @@ export default function TriageAnalysisView({
                                             rowNum: targetRowNum,
                                             rowNumber: targetRowNum,
                                             projectCode: targetProjectCode,
+                                            ...((option.jobUuid || option.jobRowsData?.[0]?.jobUuid) ? { jobUuid: option.jobUuid || option.jobRowsData?.[0]?.jobUuid } : {}),
                                             tabName: optTab
                                           });
                                         }}
@@ -2939,7 +2955,7 @@ export default function TriageAnalysisView({
                                       }
                                     }
                                   }}
-                                  disabled={isAccepting || isCheckingCell || Boolean(triageCardExit)}
+                                  disabled={isReadOnly || isAccepting || isCheckingCell || Boolean(triageCardExit)}
                                   style={{
                                     marginTop: "14px",
                                     width: "100%",
@@ -2947,7 +2963,7 @@ export default function TriageAnalysisView({
                                     borderRadius: "6px",
                                     fontSize: "var(--pma-text-md, 14px)",
                                     fontWeight: "600",
-                                    cursor: (isAccepting || isCheckingCell) ? "not-allowed" : "pointer",
+                                    cursor: (isReadOnly || isAccepting || isCheckingCell) ? "not-allowed" : "pointer",
                                     transition: "all 0.15s ease",
                                     display: "flex",
                                     alignItems: "center",
@@ -3036,6 +3052,7 @@ export default function TriageAnalysisView({
                                           <button
                                             type="button"
                                             className="triage-btn"
+                                            disabled={isReadOnly}
                                             onClick={() => setCreateNewJobOpen(true)}
                                             style={{
                                               ...styles.buttonSecondary,
@@ -3066,12 +3083,13 @@ export default function TriageAnalysisView({
                                               <strong style={{ color: "#047857", fontSize: "var(--pma-text-md, 14px)" }}>Place against contractor</strong>
                                             </div>
                                             <p style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#4b5563", margin: "4px 0 12px 0", lineHeight: "1.4" }}>
-                                              {isSysAdmin ? "Place on the Outgoings sheet if this is an agency contractor rather than a direct job cost." : "Allocate to Outgoings if this is an agency contractor rather than a direct job cost."}
+                                              {isSysAdmin ? "Place on the Outgoings sheet if this is an agency contractor rather than a direct job cost." : "Allocate to contractors if this is an agency contractor rather than a direct job cost."}
                                             </p>
                                           </div>
                                           <button
                                             type="button"
                                             className="triage-btn"
+                                            disabled={isReadOnly}
                                             onClick={() => setOutgoingsPickerOpen(true)}
                                             style={{
                                               ...styles.buttonSecondary,
@@ -3110,6 +3128,7 @@ export default function TriageAnalysisView({
                                   <button
                                     type="button"
                                     className="triage-btn"
+                                    disabled={isReadOnly}
                                     onClick={() => setShowIgnoreModal(true)}
                                     style={{
                                       ...styles.buttonSecondary,
@@ -3188,7 +3207,7 @@ export default function TriageAnalysisView({
             Skip alert
           </button>
           <button className="triage-btn"
-            disabled={Boolean(triageCardExit)}
+            disabled={isReadOnly || Boolean(triageCardExit)}
             onClick={() => setShowIgnoreModal(true)}
             style={{ ...styles.buttonSecondary, color: "#c62828", borderColor: "#ef9a9a" }}
           >
@@ -3543,6 +3562,7 @@ export default function TriageAnalysisView({
                 jobName: job.jobName,
                 rowNum: job.rowNum,
                 rowNumber: job.rowNum,
+                ...((job.jobUuid || job.rows?.[0]?.jobUuid) ? { jobUuid: job.jobUuid || job.rows?.[0]?.jobUuid } : {}),
                 tabName: "Confirmed"
               });
             }}

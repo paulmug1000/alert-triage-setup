@@ -227,7 +227,12 @@ export function addMonthsToIsoDate(isoDate, months) {
   const y = Number(m[1]);
   const mo = Number(m[2]) - 1;
   const d = Number(m[3]);
-  const dt = new Date(Date.UTC(y, mo + Math.max(1, Math.trunc(Number(months) || 1)), d - 1));
+  const totalMo = mo + Math.max(1, Math.trunc(Number(months) || 1));
+  const targetY = y + Math.floor(totalMo / 12);
+  const targetMo = ((totalMo % 12) + 12) % 12;
+  const daysInTargetMo = new Date(Date.UTC(targetY, targetMo + 1, 0)).getUTCDate();
+  const clampedDay = Math.min(d, daysInTargetMo);
+  const dt = new Date(Date.UTC(targetY, targetMo, clampedDay) - MS_PER_DAY);
   return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, "0")}-${String(dt.getUTCDate()).padStart(2, "0")}`;
 }
 

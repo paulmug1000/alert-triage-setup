@@ -539,7 +539,7 @@ export default function PushOutgoingsTab({
                   ? (includeUnreconciled
                     ? "Saves selected checkboxes to PLComp!T87:Y87 and runs pushOutgoingsWithPLAddsToClientSheet"
                     : "Saves selected checkboxes to PLComp!F87:K87 and runs pushOutgoingsToClientSheet")
-                  : "Pushes the selected months' P&L figures to Outgoings"
+                  : `Pushes the selected months' P&L figures to ${isAdmin ? "Outgoings" : "Expenses"}`
                 }
                 style={{
                   display: "inline-flex",
@@ -552,7 +552,7 @@ export default function PushOutgoingsTab({
                   borderRadius: "7px",
                   fontWeight: "600",
                   fontSize: "13px",
-                  cursor: (pushingOutgoings || pullingPl || loading || selectedColCount === 0) ? "not-allowed" : "pointer",
+                  cursor: (isReadOnly || pushingOutgoings || pullingPl || loading || selectedColCount === 0) ? "not-allowed" : "pointer",
                   boxShadow: selectedColCount > 0 ? "0 2px 4px rgba(2, 132, 199, 0.25)" : "none",
                   transition: "all 0.15s ease"
                 }}
@@ -922,7 +922,7 @@ export default function PushOutgoingsTab({
                         fontStyle: "italic",
                         color: "#64748b"
                       }}>
-                        {isAdmin ? "Existing Outgoings tab total" : "Existing Outgoings total"}
+                        {isAdmin ? "Existing Outgoings tab total" : "Existing Expenses total"}
                       </td>
                       {(activeData.months || []).map((m, vIdx) => {
                         const selKey = getMonthSelectionKey(m);
@@ -959,7 +959,7 @@ export default function PushOutgoingsTab({
                         color: "#475569",
                         fontWeight: "500"
                       }}>
-                        Difference (P&amp;L − Outgoings)
+                        Difference (P&amp;L − {isAdmin ? "Outgoings" : "Expenses"})
                       </td>
                       {(activeData.months || []).map((m, vIdx) => {
                         const selKey = getMonthSelectionKey(m);
@@ -1133,7 +1133,7 @@ export default function PushOutgoingsTab({
             gap: "12px"
           }}>
             <div style={{ fontSize: "12px", color: "#64748b" }}>
-              Selected <strong>{selectedColCount} of {(activeData.months || []).length}</strong> months to push to {isAdmin ? "client sheet Outgoings" : "Outgoings"} ({includeUnreconciled ? "including unreconciled items" : "not including unreconciled items"}).
+              Selected <strong>{selectedColCount} of {(activeData.months || []).length}</strong> months to push to {isAdmin ? "client sheet Outgoings" : "Expenses"} ({includeUnreconciled ? "including unreconciled items" : "not including unreconciled items"}).
             </div>
 
             <div style={{ display: "flex", gap: "10px" }}>
@@ -1162,7 +1162,7 @@ export default function PushOutgoingsTab({
                   ? (includeUnreconciled
                     ? "Saves selected checkboxes to PLComp!T87:Y87 and runs pushOutgoingsWithPLAddsToClientSheet"
                     : "Saves selected checkboxes to PLComp!F87:K87 and runs pushOutgoingsToClientSheet")
-                  : "Pushes the selected months' P&L figures to Outgoings"
+                  : `Pushes the selected months' P&L figures to ${isAdmin ? "Outgoings" : "Expenses"}`
                 }
                 style={{
                   padding: "7px 16px",
@@ -1172,7 +1172,7 @@ export default function PushOutgoingsTab({
                   color: "#ffffff",
                   fontSize: "12px",
                   fontWeight: "600",
-                  cursor: (pushingOutgoings || pullingPl || loading || selectedColCount === 0) ? "not-allowed" : "pointer"
+                  cursor: (isReadOnly || pushingOutgoings || pullingPl || loading || selectedColCount === 0) ? "not-allowed" : "pointer"
                 }}
               >
                 {pushingOutgoings ? "Pushing..." : `Push selected month(s)${selectedColCount > 0 ? ` (${selectedColCount})` : ""}`}

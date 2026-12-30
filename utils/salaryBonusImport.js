@@ -302,8 +302,21 @@ export function parseBonusAmountNumber(raw) {
   }
   if (str.startsWith("=")) return null;
   const isParenNeg = str.startsWith("(") && str.endsWith(")");
-  let cleaned = str.replace(/[£$€,\s()]/g, "").trim();
+  let cleaned = str.replace(/[£$€\s()]/g, "").trim();
   if (!cleaned || cleaned === "-") return null;
+  if (cleaned.includes(".") && cleaned.includes(",")) {
+    if (cleaned.lastIndexOf(",") > cleaned.lastIndexOf(".")) {
+      cleaned = cleaned.replace(/\./g, "").replace(",", ".");
+    } else {
+      cleaned = cleaned.replace(/,/g, "");
+    }
+  } else if (cleaned.includes(",") && !cleaned.includes(".")) {
+    if (/^-?\d+,\d{1,2}$/.test(cleaned)) {
+      cleaned = cleaned.replace(",", ".");
+    } else {
+      cleaned = cleaned.replace(/,/g, "");
+    }
+  }
   if (isParenNeg && !cleaned.startsWith("-")) cleaned = `-${cleaned}`;
   if (!/^-?\d+(?:\.\d+)?$/.test(cleaned)) return null;
   const num = Number(cleaned);

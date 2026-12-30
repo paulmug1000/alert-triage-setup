@@ -283,7 +283,7 @@ async function main() {
     let clientDiffs = 0;
     const baseInputs = await loadPureRelationalInputs(supabase, client.id);
     const baseRes = runPureRelationalCalculation(baseInputs);
-    const tki = await loadTenantKeyInfo(supabase, client.id).catch(() => null);
+    const tki = await loadTenantKeyInfo(client.id, { supabase }).catch(() => null);
     let dualCal = null;
     if (tki?.fy_start_date) {
       try {
@@ -422,7 +422,11 @@ async function main() {
 
       // 4) Invalidate client caches
       try {
-        await invalidatePmaClientCache(client.id, ["cash", "views", "all"]);
+        await invalidatePmaClientCache(
+          client.client_sheet_id || client.id,
+          client.master_sheet_id || null,
+          ["cash", "views", "all"]
+        );
         if (client.client_sheet_id && redisClient?.isOpen) {
           await redisClient.del(`pulse:portal:cash:${client.client_sheet_id}`).catch(() => {});
         }

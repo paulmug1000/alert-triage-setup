@@ -478,6 +478,10 @@ export default function ContractorExpenseModal({
       !isReadOnlyBlocked &&
       (onReturnToInbox || (onMoveMonth && moveMonthOptions.length > 0))
   );
+  const effectiveVatYes = !String(vat || item?.vat || contractor?.vat || "No")
+    .trim()
+    .toLowerCase()
+    .startsWith("n");
 
   const modalContent = (
     <div
@@ -937,7 +941,7 @@ export default function ContractorExpenseModal({
               contractorEntryId={item?.contractorEntryUuid || item?.entryId || item?.id || null}
               externalAppId={String(currentAppId || "").trim()}
               totalNetAmount={parseMoney(amount || item?.amount || 0, thousandsSeparator)}
-              vatApplicable={Boolean(item?.vatApplicable !== false)}
+              vatApplicable={effectiveVatYes}
               defaultFirstDateYmd={payDate || item?.payDate || ""}
               initialTranches={item?.paymentTranches || null}
               parentStatus={item?.status || ""}
@@ -955,7 +959,7 @@ export default function ContractorExpenseModal({
               externalAppId={String(currentAppId).trim()}
               billNetAmount={parseMoney(amount || item?.amount || 0, thousandsSeparator)}
               currencySymbol={currencySymbol}
-              billVatApplicable={item?.vatApplicable === false ? "No" : "Yes"}
+              billVatApplicable={effectiveVatYes ? "Yes" : "No"}
               billLines={Array.isArray(item?.billLines) ? item.billLines : []}
               jobsList={effectiveJobsList}
               isReadOnly={isReadOnlyBlocked}

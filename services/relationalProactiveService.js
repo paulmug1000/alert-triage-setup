@@ -809,11 +809,14 @@ export async function preloadClientRelationalProactiveBundle(
       )
       : Promise.resolve([]),
     includeJobs
-      ? supabase
-        .from("pulse_retainer_series")
-        .select(RETAINER_SERIES_SELECT_COLS)
-        .eq("client_id", ctx.clientId)
-      : Promise.resolve({ data: [], error: null }),
+      ? fetchAllPages_(() =>
+        supabase
+          .from("pulse_retainer_series")
+          .select(RETAINER_SERIES_SELECT_COLS)
+          .eq("client_id", ctx.clientId)
+          .order("id", { ascending: true })
+      )
+      : Promise.resolve([]),
   ]);
 
   // Wave 2 (6 queries): job slots, layout map, employees, outgoings & contractor entries
@@ -1129,7 +1132,7 @@ export async function preloadClientRelationalProactiveBundle(
       if (!expensesByJobId.has(exp.job_id)) expensesByJobId.set(exp.job_id, []);
       expensesByJobId.get(exp.job_id).push(exp);
     }
-    for (const ser of seriesRowsRes?.data || []) {
+    for (const ser of Array.isArray(seriesRowsRes) ? seriesRowsRes : []) {
       if (ser?.id) seriesById.set(ser.id, ser);
     }
     for (const pin of bridgeLayoutRows || []) {

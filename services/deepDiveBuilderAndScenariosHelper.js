@@ -127,7 +127,10 @@ export function buildDeepDiveData({
     let manualRevAdj = 0;
     if (isScenarioView && scenariosConfig?.scenarioMeta?.adjRev) {
       if (count > 1) {
-        manualRevAdj = scenariosConfig.scenarioMeta.adjRev.reduce((s, v) => s + (Number(v) || 0), 0);
+        const endM = Math.min(12, Math.max(0, monthIndex) + count);
+        manualRevAdj = scenariosConfig.scenarioMeta.adjRev
+          .slice(Math.max(0, monthIndex), endM)
+          .reduce((s, v) => s + (Number(v) || 0), 0);
       } else if (monthIndex >= 0 && monthIndex < 12) {
         manualRevAdj = Number(scenariosConfig.scenarioMeta.adjRev[monthIndex]) || 0;
       }
@@ -1474,14 +1477,16 @@ export function buildDeepDiveData({
           !Array.isArray(arr)
             ? 0
             : count > 1
-              ? arr.reduce((s, v) => s + (Number(v) || 0), 0)
+              ? arr.slice(Math.max(0, monthIndex), Math.min(12, Math.max(0, monthIndex) + count)).reduce((s, v) => s + (Number(v) || 0), 0)
               : (monthIndex >= 0 && monthIndex < 12 ? Number(arr[monthIndex]) || 0 : 0);
         manualExpAdj = readSum(sm.adjDelExp) + readSum(sm.adjNonDelExp);
       } else {
         const adjArr = isDel ? sm.adjDelExp : sm.adjNonDelExp;
         if (adjArr) {
           if (count > 1) {
-            manualExpAdj = adjArr.reduce((s, v) => s + (Number(v) || 0), 0);
+            manualExpAdj = adjArr
+              .slice(Math.max(0, monthIndex), Math.min(12, Math.max(0, monthIndex) + count))
+              .reduce((s, v) => s + (Number(v) || 0), 0);
           } else if (monthIndex >= 0 && monthIndex < 12) {
             manualExpAdj = Number(adjArr[monthIndex]) || 0;
           }
@@ -1520,13 +1525,31 @@ export function buildDeepDiveData({
 
   // 7. Dividends (Performance)
   if (ddType === "dividends") {
+    if (isRestricted) {
+      return {
+        title: "Dividends as salary",
+        period: periodLabel,
+        total: "Restricted",
+        items: [],
+        sections: null,
+        isRestricted: true,
+      };
+    }
     const dividends = keyData.outgoings?.dividends || [];
     const items = dividends
       .map((d) => {
         const allocs = d.rawAllocations?.[yearIndex] || d.allocations?.[yearIndex] || d.rawMonthlyAllocations || d.monthlyAllocations || [];
-        const amt = isFYTotal
-          ? parseMoney(d.totals?.[yearIndex] || 0, keyData?.thousandsSeparator)
-          : parseMoney(allocs[monthIndex] || "0", keyData?.thousandsSeparator);
+        let amt = 0;
+        if (isFYTotal) {
+          amt = parseMoney(d.totals?.[yearIndex] || 0, keyData?.thousandsSeparator);
+        } else if (count > 1) {
+          const endM = Math.min(12, Math.max(0, monthIndex) + count);
+          for (let m = Math.max(0, monthIndex); m < endM; m++) {
+            amt += parseMoney(allocs[m] || "0", keyData?.thousandsSeparator);
+          }
+        } else {
+          amt = parseMoney(allocs[monthIndex] || "0", keyData?.thousandsSeparator);
+        }
         return {
           name: d.name,
           amount: Math.round(amt * 100) / 100,
@@ -1535,7 +1558,7 @@ export function buildDeepDiveData({
       .filter((item) => item.amount > 0);
 
     const totalDivs = items.reduce((s, i) => s + i.amount, 0);
-    const divDrift = Math.round((parseMoney(cellValue) - totalDivs) * 100) / 100;
+    const divDrift = Math.round((parseMoney(cellValue, keyData?.thousandsSeparator) - totalDivs) * 100) / 100;
 
     return {
       title: "Dividends as salary",
@@ -2409,7 +2432,7 @@ export function buildBudgetDeepDiveData({
     if (Math.abs(eaTotal) >= 0.01) {
       sections.push({
         key: "employmentAllowance",
-        title: "Employment Allowance",
+        title: "Employment allowance",
         amount: -eaTotal,
         isAccordion: false,
         items: [],

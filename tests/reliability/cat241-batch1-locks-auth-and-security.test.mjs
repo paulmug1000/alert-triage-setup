@@ -109,7 +109,7 @@ test("Cat241.1: SYSTEM_VERSION >= 3.146 and cron.js enforces atomic NX + Lua tok
   // Verify onlySheetBridge no longer calls raw set(SHEET_BRIDGE_INFLIGHT_KEY, ..., { EX: 180 }) without NX
   const bridgeIdx = cronSrc.indexOf("if (onlySheetBridge)");
   const bridgeSlice = cronSrc.slice(bridgeIdx, bridgeIdx + 2200);
-  assert.match(bridgeSlice, /acquireCronInflightLock_\(SHEET_BRIDGE_INFLIGHT_KEY, 180\)/);
+  assert.match(bridgeSlice, /acquireCronInflightLock_\(SHEET_BRIDGE_INFLIGHT_KEY, 330\)/);
   assert.match(bridgeSlice, /releaseCronInflightLock_\(SHEET_BRIDGE_INFLIGHT_KEY, lockToken\)/);
   assert.doesNotMatch(bridgeSlice, /redisClient\.del\(SHEET_BRIDGE_INFLIGHT_KEY\)/);
 

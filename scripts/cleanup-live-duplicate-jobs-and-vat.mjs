@@ -62,7 +62,7 @@ async function main() {
 
   // 1. Incredibble duplicate Yondr rows 97..111
   const inc = cByName.get("Incredibble");
-  const { data: incDupRows } = await sb
+  const { data: incDupRows, error: incDupErr } = await sb
     .from("pulse_jobs")
     .select("id, sheet_row_num, customer_name, job_name, revenue, direct_costs, start_date, end_date")
     .eq("client_id", inc.id)
@@ -71,11 +71,13 @@ async function main() {
     .lte("sheet_row_num", 111)
     .order("sheet_row_num")
     .limit(100);
-  const { data: incInvs } = await sb
+  if (incDupErr) throw new Error(`Failed loading Incredibble duplicate jobs: ${incDupErr.message}`);
+  const { data: incInvs, error: incInvsErr } = await sb
     .from("pulse_job_invoices")
     .select("job_id, invoice_ref, status")
     .in("job_id", (incDupRows || []).map((r) => r.id))
     .limit(500);
+  if (incInvsErr) throw new Error(`Failed loading Incredibble job invoices: ${incInvsErr.message}`);
 
   const verifiedIncToDelete = [];
   for (const j of incDupRows || []) {
@@ -94,17 +96,19 @@ async function main() {
   const thr = cByName.get("Thrive Recruitment Marketing");
   const thrTargetId = "0fb9a967-d443-4e6c-9b7e-8b3d17be98e7";
   const thrKeepId = "ae6c02b7-9792-42ec-8cc9-64edecf3468d";
-  const { data: thrJobs } = await sb
+  const { data: thrJobs, error: thrJobsErr } = await sb
     .from("pulse_jobs")
     .select("id, sheet_row_num, customer_name, job_name, revenue")
     .eq("client_id", thr.id)
     .in("id", [thrTargetId, thrKeepId])
     .limit(20);
-  const { data: thrInvs } = await sb
+  if (thrJobsErr) throw new Error(`Failed loading Thrive jobs: ${thrJobsErr.message}`);
+  const { data: thrInvs, error: thrInvsErr } = await sb
     .from("pulse_job_invoices")
     .select("job_id, invoice_ref, status")
     .in("job_id", [thrTargetId, thrKeepId])
     .limit(100);
+  if (thrInvsErr) throw new Error(`Failed loading Thrive job invoices: ${thrInvsErr.message}`);
   const thrDelJob = (thrJobs || []).find((j) => j.id === thrTargetId);
   const thrKeepJob = (thrJobs || []).find((j) => j.id === thrKeepId);
   if (!thrDelJob || !thrKeepJob) {

@@ -868,5 +868,5 @@ export function searchClientSettings(query, { isAdmin = false } = {}) {
       .join(" ")
       .toLowerCase();
     return tokens.every((tok) => haystack.includes(tok));
-  });
+  }).map((item) => (isAdmin ? item : { ...item, cellRef: "" }));
 }

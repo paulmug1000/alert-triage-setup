@@ -504,7 +504,9 @@ export async function syncLiveSalaryIncreaseRulesToEmployees_({
     tki ? Promise.resolve(tki) : loadTenantKeyInfo(sbCtx.clientId, { supabase }).catch(() => null),
   ]);
 
-  const fyCalendar = computeFyCalendar(resolvedTki?.fy_start_date);
+  const fyCalendar =
+    computeDualFyCalendars(resolvedTki)?.pulseFyCalendar ||
+    computeFyCalendar(resolvedTki?.fy_start_date);
   let salLookup = resolvedLookups?.Salaries;
   if (!salLookup) return { updatedCount: 0 };
 
@@ -554,20 +556,37 @@ export async function syncLiveSalaryIncreaseRulesToEmployees_({
     }
 
     let empDirty = false;
+    const outOfWindowSemUpdates = {};
+    const outOfWindowSemDeletes = [];
+    const prevMonthlyYmOverrides =
+      emp.monthly_ym_overrides && typeof emp.monthly_ym_overrides === "object" ? { ...emp.monthly_ym_overrides } : {};
 
     for (const ym of [...candidateYms].sort()) {
       const mInfo = fyCalendar?.monthByYm?.get(ym) || null;
-      const startColIdx = salLookup.baseYmToCol?.get(ym) ?? (Number.isInteger(mInfo?.index) ? 11 + mInfo.index * 7 : undefined);
-      if (!Number.isInteger(startColIdx) || startColIdx < 11 || startColIdx + 6 > 263 || !mInfo) continue;
-      salLookup = cloneSalariesLookupWithMonth_(salLookup, startColIdx, ym);
+      if (!mInfo) continue;
+      const startColIdx =
+        salLookup.baseYmToCol?.size > 0
+          ? salLookup.baseYmToCol.get(ym)
+          : Number.isInteger(mInfo?.index)
+            ? 11 + mInfo.index * 7
+            : undefined;
+      const inSheetWindow = Number.isInteger(startColIdx) && startColIdx >= 11 && startColIdx + 6 <= 263;
+      if (inSheetWindow) {
+        salLookup = cloneSalariesLookupWithMonth_(salLookup, startColIdx, ym);
+      }
 
       const curMeta = forecastMap[ym] || null;
-      const hasExistingOv = SALARIES_FORECAST_SUBCOL_KEYS.some((_, k) => {
-        const colKey = String(startColIdx + k);
-        const v = monthlyOverrides[colKey];
-        const f = customFormulas[colKey];
-        return (v !== undefined && v !== null && String(v).trim() !== "") || (typeof f === "string" && f.trim().startsWith("="));
-      });
+      const hasExistingOv = inSheetWindow
+        ? SALARIES_FORECAST_SUBCOL_KEYS.some((_, k) => {
+            const colKey = String(startColIdx + k);
+            const v = monthlyOverrides[colKey];
+            const f = customFormulas[colKey];
+            return (v !== undefined && v !== null && String(v).trim() !== "") || (typeof f === "string" && f.trim().startsWith("="));
+          })
+        : SALARIES_FORECAST_SUBCOL_KEYS.some((sk) => {
+            const v = prevMonthlyYmOverrides[`${ym}:${sk}`];
+            return v !== undefined && v !== null && String(v).trim() !== "";
+          });
 
       // Never overwrite real payroll actuals or manual/commission/one-off-bonus/temporary-adjustment overrides
       if (hasExistingOv && !curMeta) continue;
@@ -610,16 +629,24 @@ export async function syncLiveSalaryIncreaseRulesToEmployees_({
           Math.abs(Number(curMeta?.effectiveFteSalary) - Number(resolved.effectiveSalary)) <= 0.005 &&
           JSON.stringify(curMeta?.appliedRuleIds || []) === JSON.stringify(appliedIds) &&
           amounts7.every((amt, k) => {
-            const curV = Number(monthlyOverrides[String(startColIdx + k)]);
+            const curV = inSheetWindow
+              ? Number(monthlyOverrides[String(startColIdx + k)])
+              : Number(prevMonthlyYmOverrides[`${ym}:${SALARIES_FORECAST_SUBCOL_KEYS[k]}`]);
             return Number.isFinite(curV) && Math.abs(curV - amt) <= 0.005;
           });
 
         if (!alreadyMatches) {
-          for (let k = 0; k < 7; k++) {
-            const colIdx = startColIdx + k;
-            applyNormalizedCellWrite_(monthlyOverrides, customFormulas, String(colIdx), "Salaries", r0, colIdx, amounts7[k], {
-              preserveFormulaEscape: true,
-            });
+          if (inSheetWindow) {
+            for (let k = 0; k < 7; k++) {
+              const colIdx = startColIdx + k;
+              applyNormalizedCellWrite_(monthlyOverrides, customFormulas, String(colIdx), "Salaries", r0, colIdx, amounts7[k], {
+                preserveFormulaEscape: true,
+              });
+            }
+          } else {
+            for (let k = 0; k < 7; k++) {
+              outOfWindowSemUpdates[`${ym}:${SALARIES_FORECAST_SUBCOL_KEYS[k]}`] = amounts7[k];
+            }
           }
           forecastMap[ym] = {
             salary: amounts7[0],
@@ -631,11 +658,17 @@ export async function syncLiveSalaryIncreaseRulesToEmployees_({
           empDirty = true;
         }
       } else if (curMeta?.managedBySalaryRules) {
-        for (let k = 0; k < 7; k++) {
-          const colIdx = startColIdx + k;
-          applyNormalizedCellWrite_(monthlyOverrides, customFormulas, String(colIdx), "Salaries", r0, colIdx, "", {
-            preserveFormulaEscape: true,
-          });
+        if (inSheetWindow) {
+          for (let k = 0; k < 7; k++) {
+            const colIdx = startColIdx + k;
+            applyNormalizedCellWrite_(monthlyOverrides, customFormulas, String(colIdx), "Salaries", r0, colIdx, "", {
+              preserveFormulaEscape: true,
+            });
+          }
+        } else {
+          for (const sk of SALARIES_FORECAST_SUBCOL_KEYS) {
+            outOfWindowSemDeletes.push(`${ym}:${sk}`);
+          }
         }
         delete forecastMap[ym];
         empDirty = true;
@@ -657,11 +690,15 @@ export async function syncLiveSalaryIncreaseRulesToEmployees_({
       colToYm: salLookup.colToKey,
     });
 
-    const nextMonthlyYmOverrides = mergePreservedOutOfWindowSalariesYmMap_(
-      emp.monthly_ym_overrides,
+    let nextMonthlyYmOverrides = mergePreservedOutOfWindowSalariesYmMap_(
+      prevMonthlyYmOverrides,
       convertSalariesColMapToSemanticMap(monthlyOverrides, salLookup),
       salLookup.baseYmToCol
     );
+    for (const delK of outOfWindowSemDeletes) {
+      delete nextMonthlyYmOverrides[delK];
+    }
+    nextMonthlyYmOverrides = { ...nextMonthlyYmOverrides, ...outOfWindowSemUpdates };
 
     const { error: updErr } = await supabase
       .from("pulse_employees")
@@ -859,14 +896,19 @@ export async function saveEmployeeDataDirect({
   if (existing && Object.keys(fcOvMap).length > 0) {
     monthlyOverrides = resolveSemanticSalariesColMap_(existing, "monthly_ym_overrides", "monthly_overrides", salLookup);
     const tki = await loadTenantKeyInfo(sbCtx.clientId, { supabase }).catch(() => null);
-    const fyCalendar = computeFyCalendar(tki?.fy_start_date);
+    const fyCalendar = computeDualFyCalendars(tki)?.pulseFyCalendar || computeFyCalendar(tki?.fy_start_date);
     const hasStudentLoan = nextStudentLoanPlan.toLowerCase() === "yes";
     const hasPension = nextPensionPct.toLowerCase() !== "no";
 
     for (const [ym, meta] of Object.entries(fcOvMap)) {
       if (meta?.managedBySalaryRules) continue;
       const mInfo = fyCalendar?.monthByYm?.get(ym) || null;
-      const startColIdx = salLookup.baseYmToCol.get(ym) ?? (Number.isInteger(mInfo?.index) ? 11 + mInfo.index * 7 : undefined);
+      const startColIdx =
+        salLookup.baseYmToCol.size > 0
+          ? salLookup.baseYmToCol.get(ym)
+          : Number.isInteger(mInfo?.index)
+            ? 11 + mInfo.index * 7
+            : undefined;
       if (!Number.isInteger(startColIdx) || startColIdx < 11) continue;
       salLookup = cloneSalariesLookupWithMonth_(salLookup, startColIdx, ym);
 
@@ -1282,7 +1324,7 @@ export async function saveSalaryForecastOverrideDirect({
     loadClientYmLookups_(sbCtx, supabase),
     loadTenantKeyInfo(sbCtx.clientId, { supabase }),
   ]);
-  const fyCalendar = computeFyCalendar(tki?.fy_start_date);
+  const fyCalendar = computeDualFyCalendars(tki)?.pulseFyCalendar || computeFyCalendar(tki?.fy_start_date);
   let salLookup = ymLookups.Salaries;
 
   const monthlyOverrides = resolveSemanticSalariesColMap_(existing, "monthly_ym_overrides", "monthly_overrides", salLookup);
@@ -1311,7 +1353,12 @@ export async function saveSalaryForecastOverrideDirect({
 
   for (const ym of dedupedMonthKeys) {
     const mInfo = fyCalendar?.monthByYm?.get(ym) || null;
-    const startColIdx = salLookup.baseYmToCol.get(ym) ?? (Number.isInteger(mInfo?.index) ? 11 + mInfo.index * 7 : undefined);
+    const startColIdx =
+      salLookup.baseYmToCol.size > 0
+        ? salLookup.baseYmToCol.get(ym)
+        : Number.isInteger(mInfo?.index)
+          ? 11 + mInfo.index * 7
+          : undefined;
     if (!Number.isInteger(startColIdx) || startColIdx < 11 || startColIdx + 6 > 263 || !mInfo) {
       if (isSingleMonth) {
         const err = new Error(`Month ${ym} is outside the forecast window.`);
@@ -1727,7 +1774,7 @@ export async function saveSalaryAmountOverrideDirect({
   }
   let bonusNoteCleared = false;
   if (resolvedYm && hasNonEmptyActual && cellNotes[String(startColIdx)]) {
-    const stripped = stripManagedBonusNoteLines(cellNotes[String(startColIdx)]);
+    const stripped = stripManagedAdjustmentNoteLines(stripManagedBonusNoteLines(cellNotes[String(startColIdx)]));
     if (stripped !== String(cellNotes[String(startColIdx)])) {
       bonusNoteCleared = true;
       if (stripped) cellNotes[String(startColIdx)] = stripped;
@@ -1866,8 +1913,8 @@ export async function saveSalaryActualsBatchDirect({
   const sbCtx = await resolveDirectWriteContext_({ spreadsheetId: clientSheetId || masterSheetId, clientName });
   if (!isDirectRelationalWriteEnabled(sbCtx, "inputs")) return { handled: false };
 
-  if (!Array.isArray(entries) || entries.length === 0 || entries.length > 50) {
-    const err = new Error("Please provide between 1 and 50 employee actual entries.");
+  if (!Array.isArray(entries) || entries.length === 0 || entries.length > 500) {
+    const err = new Error("Please provide between 1 and 500 employee actual entries.");
     err.statusCode = 400;
     throw err;
   }
@@ -1882,7 +1929,7 @@ export async function saveSalaryActualsBatchDirect({
     throw new Error(`Failed loading client employees: ${empFetchErr.message}`);
   }
 
-  const fyCalendar = computeFyCalendar(tki?.fy_start_date);
+  const fyCalendar = computeDualFyCalendars(tki)?.pulseFyCalendar || computeFyCalendar(tki?.fy_start_date);
   let salLookup = ymLookups.Salaries;
   const cleanMonthKey = monthKey ? String(monthKey).trim() : "";
   const mInfo = cleanMonthKey && YM_KEY_RE.test(cleanMonthKey) ? fyCalendar?.monthByYm?.get(cleanMonthKey) || null : null;
@@ -1891,7 +1938,8 @@ export async function saveSalaryActualsBatchDirect({
     cleanMonthKey && YM_KEY_RE.test(cleanMonthKey) && salLookup.baseYmToCol.has(cleanMonthKey)
       ? salLookup.baseYmToCol.get(cleanMonthKey)
       : undefined;
-  const colFromCal = Number.isInteger(mInfo?.index) ? 11 + mInfo.index * 7 : undefined;
+  const colFromCal =
+    salLookup.baseYmToCol.size === 0 && Number.isInteger(mInfo?.index) ? 11 + mInfo.index * 7 : undefined;
   const colFromLetter = colLetterStart ? colLetterToNum(String(colLetterStart).trim().toUpperCase()) - 1 : NaN;
   const startColIdx =
     Number.isInteger(colFromYm)
@@ -2223,11 +2271,11 @@ export async function copySalaryMonthDirect({
     throw new Error(`Failed loading client employees: ${empFetchErr.message}`);
   }
 
-  const fyCalendar = computeFyCalendar(tki?.fy_start_date);
+  const fyCalendar = computeDualFyCalendars(tki)?.pulseFyCalendar || computeFyCalendar(tki?.fy_start_date);
   const baseLookup = ymLookups.Salaries;
 
   const resolveStartColForYm = (ym) => {
-    if (baseLookup.baseYmToCol.has(ym)) return baseLookup.baseYmToCol.get(ym);
+    if (baseLookup.baseYmToCol.size > 0) return baseLookup.baseYmToCol.get(ym) ?? NaN;
     const mInfo = fyCalendar?.monthByYm?.get(ym) || null;
     if (Number.isInteger(mInfo?.index)) return 11 + mInfo.index * 7;
     return NaN;
@@ -2358,7 +2406,7 @@ export async function copySalaryMonthDirect({
     if (!isClear) {
       settledEmpIds.push(existing.id);
       if (cellNotes[String(targetStartCol)]) {
-        const stripped = stripManagedBonusNoteLines(cellNotes[String(targetStartCol)]);
+        const stripped = stripManagedAdjustmentNoteLines(stripManagedBonusNoteLines(cellNotes[String(targetStartCol)]));
         if (stripped !== String(cellNotes[String(targetStartCol)])) {
           bonusNotesCleared = true;
           if (stripped) cellNotes[String(targetStartCol)] = stripped;

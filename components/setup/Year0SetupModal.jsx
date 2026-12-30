@@ -9,6 +9,7 @@ import {
   computeYear0PnL,
 } from "../../utils/year0Calc";
 import { handleAlwaysRenderedGridKeyDown } from "../../utils/spreadsheetNav";
+import { parseLocaleNumberInput } from "../../utils/helpers";
 
 function formatMoney(val, currency = "GBP") {
   const num = Number(val) || 0;
@@ -28,7 +29,7 @@ export default function Year0SetupModal({
   onClose,
   onCompleted,
 }) {
-  const mobileViewport = useMobileVisualViewport(true);
+  const mobileViewport = useMobileVisualViewport(Boolean(isOpen));
   const [loading, setLoading] = useState(false);
   const [pulling, setPulling] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -157,8 +158,8 @@ export default function Year0SetupModal({
 
   const handleApplyAllDividends = () => {
     const trimmed = String(applyAllDividendsVal || "").trim();
-    const cleaned = trimmed.replace(/[£$€,\s]/g, "");
-    const num = parseFloat(cleaned);
+    const sep = data?.thousandsSeparator || (data?.currency === "EUR" ? "." : ",");
+    const num = parseLocaleNumberInput(trimmed, sep);
     const valStr = trimmed === "" || !Number.isFinite(num) || num === 0 ? "" : String(round2(num));
     setDividendInputs(Array(12).fill(valStr));
   };

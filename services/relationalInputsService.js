@@ -3071,6 +3071,7 @@ async function syncPulseNotesInputIdsForClient_(supabase, clientId) {
           .from("pulse_notes")
           .update(patch)
           .eq("id", n.id)
+          .eq("client_id", clientId)
           .then(({ error }) => {
             if (error) console.warn(`[relationalInputsService] pulse_notes FK backfill warning (${n.id}): ${error.message}`);
           })

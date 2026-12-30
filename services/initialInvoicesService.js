@@ -1178,7 +1178,7 @@ async function fetchFreeAgentInvoicesForWindow(
   const normalized = [];
   for (const inv of allInvoices) {
     const statusLow = String(inv?.status || "").trim().toLowerCase();
-    if (statusLow === "written-off" || statusLow === "cancelled" || statusLow === "deleted" || statusLow === "draft") continue;
+    if (statusLow === "written-off" || statusLow === "cancelled" || statusLow === "deleted" || statusLow === "draft" || statusLow === "scheduled to email") continue;
 
     const sendDate = parseYear0Date(inv?.dated_on);
     if (!sendDate || sendDate < cutoff12m) continue;
@@ -1198,7 +1198,7 @@ async function fetchFreeAgentInvoicesForWindow(
       daysToPay = Math.max(0, Math.round((dueDate.getTime() - sendDate.getTime()) / 86400000));
     }
     const clampedDays = Math.min(365, Math.max(0, daysToPay));
-    const isPaid = statusLow === "paid" || statusLow === "zero value";
+    const isPaid = statusLow === "paid" || statusLow === "zero value" || statusLow === "refunded";
     const status = isPaid ? "Paid" : statusLow === "scheduled to email" ? "Draft" : "Sent";
 
     const sendDateIso = `${sendDate.getFullYear()}-${String(sendDate.getMonth() + 1).padStart(2, "0")}-${String(sendDate.getDate()).padStart(2, "0")}`;
@@ -1309,7 +1309,7 @@ async function fetchFreeAgentContactHistory(auth, contactId, { importMode = "Who
   const results = [];
   for (const inv of invs) {
     const statusLow = String(inv?.status || "").trim().toLowerCase();
-    if (statusLow === "written-off" || statusLow === "cancelled" || statusLow === "deleted" || statusLow === "draft") continue;
+    if (statusLow === "written-off" || statusLow === "cancelled" || statusLow === "deleted" || statusLow === "draft" || statusLow === "scheduled to email") continue;
     const d = parseYear0Date(inv?.dated_on);
     if (!d) continue;
     const sendDateIso = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
@@ -1757,10 +1757,18 @@ export async function importAndAnalyseInitialInvoices({ clientName, masterSheetI
           : await fetchQuickBooksInvoicesForWindow(auth, cutoff12m, defaultDaysToPay, { importMode, invFormatRule });
 
   const annotatedInvoices = rawInvoices.map((inv) => {
-    const refMeta = confirmedMeta.existingRefInfo?.get(inv.invoiceNoKey);
+    const rawKey = String(inv.rawInvoiceNo || "").trim().toLowerCase();
+    const fmtKey = String(inv.invoiceNoKey || inv.invoiceNo || "").trim().toLowerCase();
+    const refMeta =
+      confirmedMeta.existingRefInfo?.get(fmtKey) ||
+      (rawKey ? confirmedMeta.existingRefInfo?.get(rawKey) : undefined);
+    const alreadyOnConfirmed = Boolean(
+      (fmtKey && confirmedMeta.existingRefs.has(fmtKey)) ||
+      (rawKey && confirmedMeta.existingRefs.has(rawKey))
+    );
     return {
       ...inv,
-      alreadyOnConfirmed: confirmedMeta.existingRefs.has(inv.invoiceNoKey),
+      alreadyOnConfirmed,
       existingJobType: refMeta?.jobType || "",
       existingJobName: refMeta?.jobName || "",
     };
@@ -1960,9 +1968,11 @@ export async function createInitialRetainerJobs({
         })
         .filter((inv) => {
           if (!inv || !inv.resolvedRef) return false;
-          const key = inv.resolvedRef.toLowerCase();
-          if (seenRefs.has(key)) return false;
-          seenRefs.add(key);
+          const rawKey = inv.resolvedRef.toLowerCase();
+          const fmtKey = String(inv.invoiceNo || "").replace(/^'/, "").trim().toLowerCase();
+          if (seenRefs.has(rawKey) || (fmtKey && seenRefs.has(fmtKey))) return false;
+          seenRefs.add(rawKey);
+          if (fmtKey) seenRefs.add(fmtKey);
           return true;
         });
 
@@ -2091,7 +2101,7 @@ export async function createInitialRetainerJobs({
           : applyInvFormat(inv.rawInvoiceNo || inv.invoiceNo, invFormatRule);
         return { ...inv, resolvedRef };
       })
-      .filter((inv) => inv && inv.resolvedRef && !meta.existingRefs.has(inv.resolvedRef.toLowerCase()));
+      .filter((inv) => inv && inv.resolvedRef && !meta.existingRefs.has(inv.resolvedRef.toLowerCase()) && !meta.existingRefs.has(String(inv.rawInvoiceNo || "").replace(/^'/, "").trim().toLowerCase()));
 
     provisionedJobs.push({
       parentRowNum: rowNum,
@@ -2211,9 +2221,11 @@ export async function createInitialProjectJobs({
       })
       .filter((inv) => {
         if (!inv || round2(inv.subTotal) <= 0.005 || !inv.resolvedRef) return false;
-        const k = inv.resolvedRef.toLowerCase();
-        if (seenRefs.has(k)) return false;
-        seenRefs.add(k);
+        const rawKey = inv.resolvedRef.toLowerCase();
+        const fmtKey = String(inv.invoiceNo || "").replace(/^'/, "").trim().toLowerCase();
+        if (seenRefs.has(rawKey) || (fmtKey && seenRefs.has(fmtKey))) return false;
+        seenRefs.add(rawKey);
+        if (fmtKey) seenRefs.add(fmtKey);
         return true;
       });
 
@@ -2315,7 +2327,8 @@ export async function createInitialProjectJobs({
         inv &&
         round2(inv.subTotal) > 0.005 &&
         inv.resolvedRef &&
-        !meta.existingRefs.has(inv.resolvedRef.toLowerCase())
+        !meta.existingRefs.has(inv.resolvedRef.toLowerCase()) &&
+        !meta.existingRefs.has(String(inv.rawInvoiceNo || "").replace(/^'/, "").trim().toLowerCase())
     );
 
   if (pending.length === 0) {

@@ -3904,9 +3904,6 @@ export async function runPureCrmSequenceDirect(
     if (!dryRun) {
       if (ctx?.clientId) {
         await persistRollingExecHistory(ctx, "crm", rolling.historyJson, { nowDate }).catch(() => {});
-        if (crmLockHeld) {
-          await releaseSequenceLock(ctx, "crm", nowDate, { lockToken: crmLockToken }).catch(() => { });
-        }
       }
       await syncMasterContextGridsToConfig(ctx, {
         CRMList: workingCrmListGrid,
@@ -3927,6 +3924,9 @@ export async function runPureCrmSequenceDirect(
         ["salaries", "jobs", "invoices", "outgoings", "retainers", "cash", "views"]
       ).catch(() => {});
       await invalidateClientActivityCache(ctx.clientName).catch(() => {});
+      if (ctx?.clientId && crmLockHeld) {
+        await releaseSequenceLock(ctx, "crm", nowDate, { lockToken: crmLockToken }).catch(() => { });
+      }
     }
   }
 

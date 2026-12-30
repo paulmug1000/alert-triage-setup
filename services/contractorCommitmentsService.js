@@ -112,11 +112,33 @@ function normalizeCommitmentRow(row) {
   };
 }
 
+const GENERIC_SUPPLIER_TOKENS = new Set([
+  "ltd", "limited", "llp", "plc", "inc", "corp", "llc", "co", "company",
+  "the", "and", "services", "service", "consulting", "consultant", "contractors",
+  "contractor", "group", "solutions", "agency", "studio", "digital", "media",
+  "creative", "design", "management", "uk", "london", "international",
+]);
+
 function matchesSupplierFuzzy(desc, supplierMatchName) {
-  const needle = String(supplierMatchName || "").trim().toLowerCase();
-  if (!needle) return false;
+  const cleanTokens = (s) =>
+    String(s || "")
+      .toLowerCase()
+      .replace(/[^a-z0-9\s]+/g, " ")
+      .trim()
+      .split(/\s+/)
+      .filter((t) => t.length >= 3 && !GENERIC_SUPPLIER_TOKENS.has(t));
+  const needleTokens = cleanTokens(supplierMatchName);
+  const rawNeedle = String(supplierMatchName || "").trim().toLowerCase();
+  if (!rawNeedle || rawNeedle.length < 4 || needleTokens.length === 0) return false;
   const hay = String(desc || "").trim().toLowerCase();
-  return Boolean(hay && (hay.includes(needle) || needle.includes(hay)));
+  if (!hay) return false;
+  if (hay.includes(rawNeedle)) return true;
+  const hayTokens = new Set(cleanTokens(hay));
+  if (hayTokens.size === 0) return false;
+  const matchCount = needleTokens.filter((t) => hayTokens.has(t)).length;
+  return needleTokens.length === 1
+    ? matchCount === 1 && needleTokens[0].length >= 5
+    : matchCount === needleTokens.length;
 }
 
 async function resolveReconciledThroughYm(supabase, clientId) {
@@ -608,6 +630,13 @@ export async function reconcileClientContractorCommitments({
     };
   }
 
+  const tki = await loadTenantKeyInfo(clientId, { supabase: sb }).catch(() => null);
+  const fyCalendar =
+    tki?.fyCalendar ||
+    (tki?.fy_start_date
+      ? computeFyCalendar(tki.fy_start_date, { fyCount: Math.max(3, Number(tki?.fy_count) || 3) })
+      : null);
+
   let placeholdersCreated = 0;
   let placeholdersUpdated = 0;
   let placeholdersRemoved = 0;
@@ -618,6 +647,7 @@ export async function reconcileClientContractorCommitments({
       clientId,
       clientName,
       outgoingItemId,
+      fyCalendar,
       commitmentsOverride: list,
       dryRun,
     });

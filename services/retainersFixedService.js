@@ -3118,7 +3118,7 @@ export async function provisionRetainerChildRows_(sheets, params = {}) {
     const explicitInterval = Number(invoiceIntervalMonths);
     const provChildAmts = [
       ...existingChildRows.map((cr) => Math.max(0, retParseMoney(cr.row[41]) - retParseMoney(cr.row[46]))).filter((a) => a > 0),
-      ...realInvoicesToPlace.map((ri) => Math.max(0, (ri.amt || 0) - (ri.rechNum || 0))).filter((a) => a > 0),
+      ...realInvoicesToPlace.map((ri) => Math.max(0, (Number(ri.amount) || 0) - retParseMoney(ri.ofWhichRechgd))).filter((a) => a > 0),
     ];
     const intervalMonths =
       Number.isFinite(explicitInterval) && explicitInterval >= 1

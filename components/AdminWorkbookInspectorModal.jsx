@@ -131,9 +131,12 @@ export default function AdminWorkbookInspectorModal({
       setSelectedCell({ r: 0, c: 0 });
       setEditValue(String(initialVal));
     } catch (err) {
+      if ((isExecRole && reqId !== execReqIdRef.current) || (!isExecRole && reqId !== gridReqIdRef.current)) return;
       setError(err.message);
     } finally {
-      setLoading(false);
+      if ((isExecRole && reqId === execReqIdRef.current) || (!isExecRole && reqId === gridReqIdRef.current)) {
+        setLoading(false);
+      }
     }
   };
 

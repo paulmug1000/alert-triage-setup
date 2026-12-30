@@ -435,9 +435,29 @@ async function runSingleInputReconcilePass_(ctx, targetTabs, options = {}) {
           const dualCal = tki?.fy_start_date ? computeDualFyCalendars(tki) : null;
           const fyCal = dualCal?.pulseFyCalendar || dualCal?.bridgeFyCalendar || null;
           if (fyCal?.months?.length) {
+            let empAdjustments = Array.isArray(preloadedBundle?.employeeAdjustments)
+              ? preloadedBundle.employeeAdjustments
+              : [];
+            if (!Array.isArray(preloadedBundle?.employeeAdjustments)) {
+              const adjStatus = await checkEmployeeAdjustmentsSchemaStatus(supabase).catch(() => ({ schemaReady: false }));
+              if (adjStatus?.schemaReady) {
+                const adjRes = /** @type {any} */ (await fetchAllRowsForClient_(
+                  supabase,
+                  "pulse_employee_adjustments",
+                  "id, client_id, scope, employee_id, sheet_row_num, adjustment_type, label, start_date, end_date, enabled, config",
+                  ctx.clientId
+                ).catch(() => ({ data: [] })));
+                const adjList = Array.isArray(adjRes) ? adjRes : (Array.isArray(adjRes?.data) ? adjRes.data : []);
+                empAdjustments = adjList.filter((a) => a && a.scope === "live" && a.enabled !== false);
+              }
+            }
+            const windowOffsetMonths =
+              Number.isInteger(dualCal?.bridgeOffsetYears) ? dualCal.bridgeOffsetYears * 12 : 0;
             const rollups = computeSalariesRollups({
               employees: existing,
               employeeTerms: termRows,
+              employeeAdjustments: empAdjustments,
+              windowOffsetMonths,
               tenantKeyInfo: tki || {},
               fyCalendar: fyCal,
               salaryIncreaseRules: Array.isArray(salRollups?.salaryIncreaseRules) ? salRollups.salaryIncreaseRules : [],

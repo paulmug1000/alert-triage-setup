@@ -554,7 +554,10 @@ export default function ReconStep1BalancesAndFeed({
         }).catch(() => {});
       }
 
-      onTxnsUpdated?.(nextBank, nextUnrecon);
+      const reconciledOnlyNext = (nextBank || []).filter(
+        (t) => t && t.isReconciled !== false && !t.unreconRowNum && t.source !== "unreconciled_pasted"
+      );
+      onTxnsUpdated?.(reconciledOnlyNext, nextUnrecon);
       setFeedSummary(summaryText);
       toast.success(summaryText);
       await onReconRefresh?.();
@@ -717,7 +720,7 @@ export default function ReconStep1BalancesAndFeed({
       if (!resp.ok || !json.success) {
         throw new Error(json.error || "Failed to save unreconciled statement lines.");
       }
-      onTxnsUpdated?.(bankTxns || [], nextUnrecon);
+      onTxnsUpdated?.(reconciledTxns, nextUnrecon);
       setPreviewItems([]);
       setPasteText("");
 
@@ -759,7 +762,7 @@ export default function ReconStep1BalancesAndFeed({
       if (!resp.ok || !json.success) {
         throw new Error(json.error || "Failed to remove unreconciled line.");
       }
-      onTxnsUpdated?.(bankTxns || [], nextUnrecon);
+      onTxnsUpdated?.(reconciledTxns, nextUnrecon);
       toast.success("Removed unreconciled statement line.");
       await onReconRefresh?.();
     } catch (err) {
@@ -1427,7 +1430,7 @@ export default function ReconStep1BalancesAndFeed({
                           {!isReadOnly && (
                             <button
                               type="button"
-                              disabled={removingUnreconIdx === idx}
+                              disabled={removingUnreconIdx !== -1 || addingUnrecon}
                               onClick={() => handleRemoveSavedUnrecon(idx)}
                               style={{
                                 background: "none",
@@ -1435,7 +1438,8 @@ export default function ReconStep1BalancesAndFeed({
                                 color: "#b91c1c",
                                 fontSize: "11.5px",
                                 fontWeight: "600",
-                                cursor: removingUnreconIdx === idx ? "wait" : "pointer",
+                                cursor: (removingUnreconIdx !== -1 || addingUnrecon) ? "wait" : "pointer",
+                                opacity: (removingUnreconIdx !== -1 || addingUnrecon) && removingUnreconIdx !== idx ? 0.5 : 1,
                               }}
                             >
                               {removingUnreconIdx === idx ? "..." : "Remove"}

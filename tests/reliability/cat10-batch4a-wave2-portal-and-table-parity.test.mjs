@@ -389,8 +389,8 @@ test("Cat10.2 (C3, C4, C5, H3, H4): savePortalJobDirect CRM guard, cross-tab str
     `C4: off-bridge repack prevents row overlap (jc ${jcAfter.sheet_row_num}+${jcAfter.sheet_child_row_count} vs neighbor ${neighborAfter.sheet_row_num})`
   );
 
-  // 5. C3 + C5: Demote Confirmed job with projectCode back to Pipeline via save-job -> allowed & Confirmed-only recharged fields stripped!
-  const demoteRes = await savePortalJobDirect({
+  // 5. C3 + C5: Demote Confirmed job with actual invoices is blocked (400); once actuals are removed, Confirmed -> Pipeline with projectCode is allowed & Confirmed-only recharged fields stripped!
+  const blockedDemoteWithActuals = await savePortalJobDirect({
     clientSheetId: f.clientSheetId,
     masterSheetId: f.masterSheetId,
     clientName: f.clientName,
@@ -411,6 +411,59 @@ test("Cat10.2 (C3, C4, C5, H3, H4): savePortalJobDirect CRM guard, cross-tab str
       endDate: "2026-11-30",
       invoices: [
         { amount: 2000, ref: "INV-JC-1", sendDate: "2026-11-15", days: 30, status: "Sent", ofWhichRechgd: 300, costMonth: "Nov 26" },
+      ],
+    },
+    isAdmin: true,
+    canEnterFormulas: true,
+  });
+  assert.equal(blockedDemoteWithActuals.statusCode, 400, "Confirmed -> Pipeline with actual invoices assigned must be blocked");
+
+  const clearActualsRes = await savePortalJobDirect({
+    clientSheetId: f.clientSheetId,
+    masterSheetId: f.masterSheetId,
+    clientName: f.clientName,
+    job: {
+      id: `confirmed-${jcAfter.sheet_row_num}`,
+      jobUuid: linkedJcJobId,
+      rowNumber: jcAfter.sheet_row_num,
+      type: "Confirmed",
+      client: "Alpha Ltd",
+      jobName: "JC Linked",
+      projectCode: "P9-001",
+      jobRevenue: 2000,
+      rechargedExpenses: 300,
+      vat: "Yes",
+      projectRetainer: "Project",
+      startDate: "2026-11-01",
+      endDate: "2026-11-30",
+      invoices: [],
+    },
+    isAdmin: true,
+    canEnterFormulas: true,
+  });
+  assert.equal(clearActualsRes.success, true);
+
+  const demoteRes = await savePortalJobDirect({
+    clientSheetId: f.clientSheetId,
+    masterSheetId: f.masterSheetId,
+    clientName: f.clientName,
+    job: {
+      id: `confirmed-${jcAfter.sheet_row_num}`,
+      jobUuid: linkedJcJobId,
+      rowNumber: jcAfter.sheet_row_num,
+      type: "Pipeline",
+      likelihood: "60%",
+      client: "Alpha Ltd",
+      jobName: "JC Linked",
+      projectCode: "P9-001",
+      jobRevenue: 2000,
+      rechargedExpenses: 300,
+      vat: "Yes",
+      projectRetainer: "Project",
+      startDate: "2026-11-01",
+      endDate: "2026-11-30",
+      invoices: [
+        { amount: 2000, ref: "", sendDate: "2026-11-15", days: 30, status: "Placeholder", ofWhichRechgd: 300, costMonth: "Nov 26" },
       ],
     },
     isAdmin: true,

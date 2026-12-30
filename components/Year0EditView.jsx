@@ -7,7 +7,7 @@ import { useAppGlobals } from "../hooks/useAppGlobals";
 import { useFocusRevalidate } from "../hooks/useFocusRevalidate";
 import { useModalEscape, MODAL_ESCAPE_PRIORITY } from "../hooks/useModalEscape";
 import { formatMoney as universalFormatMoney } from "../services/deepDiveHelper";
-import { downloadCsv, sanitizeSpreadsheetTerms } from "../utils/helpers";
+import { downloadCsv, sanitizeSpreadsheetTerms, parseLocaleNumberInput } from "../utils/helpers";
 import { toast, dismissToast } from "../utils/toastManager";
 import { handleAlwaysRenderedGridKeyDown } from "../utils/spreadsheetNav";
 import {
@@ -487,8 +487,7 @@ export default function Year0EditView({
 
   const handleApplyAllDividends = () => {
     const trimmed = String(applyAllDividendsVal || "").trim();
-    const cleaned = trimmed.replace(/[£$€,\s]/g, "");
-    const num = parseFloat(cleaned);
+    const num = parseLocaleNumberInput(trimmed, thousandsSeparator);
     const valStr = trimmed === "" || !Number.isFinite(num) || num === 0 ? "" : String(roundYear0(num));
     setDividendInputs(Array(12).fill(valStr));
   };

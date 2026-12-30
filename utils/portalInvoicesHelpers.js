@@ -2023,14 +2023,15 @@ export function evaluatePortalJobCompletion(
       }
     }
 
-    for (const exp of m.expenses || []) {
+    const expList = Array.isArray(m.directExpenses) ? m.directExpenses : (Array.isArray(m.expenses) ? m.expenses : []);
+    for (const exp of expList) {
       if (!exp) continue;
       const eAmt = parseMoney(exp.amount, thousandsSeparator) || 0;
       const eStatusStr = String(exp.status || "").trim();
       const eSt = canonicalizeInvoiceStatus(eStatusStr);
       const isExpPh = isPlaceholderExpense(
         exp.appId || exp.ref || "",
-        exp.description || exp.supplier || "",
+        exp.description || exp.desc || exp.supplier || "",
         eStatusStr
       );
       if (!isExpPh && eSt !== "Draft" && eSt !== "None" && Math.abs(eAmt) >= 0.005) {

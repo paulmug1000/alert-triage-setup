@@ -80,7 +80,7 @@ export const PORTAL_HELP_ARTICLES = [
       },
       {
         heading: "Compare figures",
-        body: "Select two figures (for example two months, Actual vs. Budget, or two scenarios) using the Compare button to view an explaination about what drove the change.",
+        body: "Select two figures (for example two months, Actual vs. Budget, or two scenarios) using the Compare button to view an explanation about what drove the change.",
       },
     ],
     relatedArticles: ["portal-welcome", "portal-month-home"],
@@ -100,7 +100,7 @@ export const PORTAL_HELP_ARTICLES = [
       },
       {
         heading: "Drilling into numbers",
-        body: "Click any highlighted figure to see a breakdown of  the underlying jobs, invoices, or cost categories contributing to that total.",
+        body: "Click any highlighted figure to see a breakdown of the underlying jobs, invoices, or cost categories contributing to that total.",
       },
     ],
     relatedArticles: ["portal-performance-fy-ytd", "portal-glossary"],
@@ -314,7 +314,7 @@ export const PORTAL_HELP_ARTICLES = [
   {
     id: "portal-scenarios",
     category: "analysis",
-    title: "What-if Scenarios",
+    title: "What-if scenarios",
     summary: "Test hiring plans, pipeline wins, cost changes, or removing New business to find without altering live data.",
     screens: ["scenarios"],
     targetView: "scenarios",

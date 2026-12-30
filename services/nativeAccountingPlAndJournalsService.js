@@ -483,6 +483,9 @@ async function persistPlGridToRelationalTable_(
             let targetRow = rowByLabel.get(label.toLowerCase());
             if (!targetRow) {
               if (String(pl?.row_kind || "").toLowerCase() === "section") continue;
+              const hasAnyHistoricalVal = vals.some(
+                (v) => v !== undefined && v !== null && String(v).trim() !== "" && Number(String(v).replace(/[£$€,\s]/g, "")) !== 0
+              );
               const hasAnyFailedVal = splicedMeta.some(
                 ({ pIdx }) =>
                   pIdx - 1 < vals.length &&
@@ -490,7 +493,7 @@ async function persistPlGridToRelationalTable_(
                   vals[pIdx - 1] !== null &&
                   String(vals[pIdx - 1]).trim() !== ""
               );
-              if (!hasAnyFailedVal) continue;
+              if (!hasAnyFailedVal && !hasAnyHistoricalVal) continue;
               targetRow = new Array(splicedHeaders.length).fill("");
               targetRow[0] = label;
               rowByLabel.set(label.toLowerCase(), targetRow);
@@ -981,9 +984,11 @@ export async function fetchNativeSingleMonthPLReport(ctx, fromDateStr, toDateStr
         if (!rawTitle) return;
         const numVal = parseFloat(String(rawVal || "0").replace(/[£$€,\s]/g, "")) || 0;
         const norm = rawTitle.replace(/^\d+\s*[-–]\s*/, "").toLowerCase().trim();
-        if (norm.includes("depreciation")) depreciationVal = numVal;
-        if (r.RowType === "Row") plMap.set(norm, { originalTitle: rawTitle, amount: numVal });
-        else if (r.RowType === "SummaryRow") summaryTotals.set(norm, { originalTitle: rawTitle, amount: numVal });
+        if (norm.includes("depreciation")) depreciationVal = round2_(depreciationVal + numVal);
+        if (r.RowType === "Row") {
+          const prev = plMap.get(norm);
+          plMap.set(norm, prev ? { originalTitle: prev.originalTitle, amount: round2_(prev.amount + numVal) } : { originalTitle: rawTitle, amount: numVal });
+        } else if (r.RowType === "SummaryRow") summaryTotals.set(norm, { originalTitle: rawTitle, amount: numVal });
       }
     };
     report.Rows.forEach(processXeroRow);
@@ -1009,11 +1014,12 @@ export async function fetchNativeSingleMonthPLReport(ctx, fromDateStr, toDateStr
         if (!rawTitle) return;
         const numVal = parseFloat(String(rawVal || "0").replace(/[£$€,\s]/g, "")) || 0;
         const norm = rawTitle.replace(/^\d+\s*[-–]\s*/, "").toLowerCase().trim();
-        if (norm.includes("depreciation")) depreciationVal = numVal;
-        plMap.set(norm, { originalTitle: rawTitle, amount: numVal });
+        if (norm.includes("depreciation")) depreciationVal = round2_(depreciationVal + numVal);
         if (isSummaryRow) {
           summaryTotals.set(norm, { originalTitle: rawTitle, amount: numVal });
         }
+        const prev = plMap.get(norm);
+        plMap.set(norm, prev ? { originalTitle: prev.originalTitle, amount: round2_(prev.amount + numVal) } : { originalTitle: rawTitle, amount: numVal });
       }
     };
     if (Array.isArray(res.json?.Rows?.Row)) res.json.Rows.Row.forEach(processQBRow);
@@ -1035,9 +1041,12 @@ export async function fetchNativeSingleMonthPLReport(ctx, fromDateStr, toDateStr
       if (!rawTitle || ln.type === "Section") continue;
       const numVal = parseFloat(String(faMonth?.valuesByTitle?.get(rawTitle) ?? "0").replace(/[£$€,\s]/g, "")) || 0;
       const norm = rawTitle.replace(/^\d+\s*[-–]\s*/, "").toLowerCase().trim();
-      if (norm.includes("depreciation")) depreciationVal = numVal;
+      if (norm.includes("depreciation")) depreciationVal = round2_(depreciationVal + numVal);
       if (ln.type === "SummaryRow") summaryTotals.set(norm, { originalTitle: rawTitle, amount: numVal });
-      else plMap.set(norm, { originalTitle: rawTitle, amount: numVal });
+      else {
+        const prev = plMap.get(norm);
+        plMap.set(norm, prev ? { originalTitle: prev.originalTitle, amount: round2_(prev.amount + numVal) } : { originalTitle: rawTitle, amount: numVal });
+      }
     }
   } else if (tool === "sage") {
     const ledgerAccountsData = await fetchSageLedgerAccounts(auth.accessToken, {
@@ -1059,9 +1068,12 @@ export async function fetchNativeSingleMonthPLReport(ctx, fromDateStr, toDateStr
       if (!rawTitle || ln.type === "Section") continue;
       const numVal = parseFloat(String(sageMonth?.valuesByTitle?.get(rawTitle) ?? "0").replace(/[£$€,\s]/g, "")) || 0;
       const norm = rawTitle.replace(/^\d+\s*[-–]\s*/, "").toLowerCase().trim();
-      if (norm.includes("depreciation")) depreciationVal = numVal;
+      if (norm.includes("depreciation")) depreciationVal = round2_(depreciationVal + numVal);
       if (ln.type === "SummaryRow") summaryTotals.set(norm, { originalTitle: rawTitle, amount: numVal });
-      else plMap.set(norm, { originalTitle: rawTitle, amount: numVal });
+      else {
+        const prev = plMap.get(norm);
+        plMap.set(norm, prev ? { originalTitle: prev.originalTitle, amount: round2_(prev.amount + numVal) } : { originalTitle: rawTitle, amount: numVal });
+      }
     }
   }
 
@@ -1313,7 +1325,8 @@ export async function updateNativeSingleMonthPL(ctx, targetYear, targetMonth, fr
     });
   }
 
-  if (freshPl.depreciation > 0) {
+  const hasDepreciationInCategories = Array.from(freshPl.categories.keys()).some((k) => k.includes("depreciation"));
+  if (!hasDepreciationInCategories && freshPl.depreciation > 0) {
     for (const [norm, r0] of existingRowMap.entries()) {
       if (norm.includes("depreciation")) {
         while (nextGrid[r0].length <= targetCol0) nextGrid[r0].push("");
@@ -2922,12 +2935,18 @@ export async function fetchTargetedBoundaryManualJournals(
         const ym = txnDate.slice(0, 7);
         if (!ymSet.has(ym)) continue;
         const lines = [];
+        const mjLineAmtType = String(mj.LineAmountTypes || "Exclusive").toUpperCase();
         for (const l of mj.JournalLines || mj.Lines || []) {
           const code = String(l.AccountCode || "").trim();
           const accMeta = code ? accByCode.get(code) : null;
           const accName = String(l.AccountName || accMeta?.name || code || "").trim();
           if (!accName) continue;
-          const signedNet = round2_(parseFloat(l.LineAmount) || 0);
+          let rawLineAmt = parseFloat(l.LineAmount) || 0;
+          const lineTaxAmt = parseFloat(l.TaxAmount) || 0;
+          if (mjLineAmtType === "INCLUSIVE") {
+            rawLineAmt -= lineTaxAmt;
+          }
+          const signedNet = round2_(rawLineAmt);
           if (Math.abs(signedNet) < 0.005) continue;
           const accClass = String(accMeta?.accountClass || "").toUpperCase();
           lines.push({
@@ -2938,7 +2957,7 @@ export async function fetchTargetedBoundaryManualJournals(
             postingType: signedNet >= 0 ? "Debit" : "Credit",
             lineDescription: String(l.Description || "").trim(),
             signedNetAmount: signedNet,
-            vatAmount: round2_(parseFloat(l.TaxAmount) || 0),
+            vatAmount: round2_(lineTaxAmt),
             isPlAccount: accClass === "EXPENSE" || accClass === "DIRECTCOSTS" || accClass === "OVERHEADS" || accClass === "REVENUE",
           });
         }

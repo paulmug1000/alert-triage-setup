@@ -184,9 +184,9 @@ export function aggregateCustomerPaymentStats(
     const invType = String(row.invoice_type || "ACCREC").trim().toUpperCase();
     if (invType === "ACCPAY") continue;
     const recKind = String(row.record_kind || "invoice").trim().toLowerCase();
-    if (recKind && recKind !== "invoice") continue;
+    if (recKind && recKind !== "invoice" && recKind !== "credit_note") continue;
     const total = Number(row.total);
-    if (!Number.isFinite(total) || total <= 0) continue;
+    if (!Number.isFinite(total) || (recKind === "invoice" ? total <= 0 : total === 0)) continue;
 
     const displayContact = String(row.contact_name || "").trim();
     const key = normalizeCustomerStatsKey(displayContact);
@@ -284,13 +284,14 @@ export async function loadClientCustomerPaymentStats(
     }
   }
 
-  const res = await fetchAllPagedRows(() =>
+  const res = await fetchAllPagedRows((from, to) =>
     supabase
       .from("accounting_invoices")
       .select("id, contact_name, issue_date, due_date, fully_paid_date, status, invoice_type, record_kind, total")
       .eq("client_id", cid)
-      .eq("record_kind", "invoice")
+      .in("record_kind", ["invoice", "credit_note"])
       .order("id", { ascending: true })
+      .range(from, to)
   );
 
   if (res?.error) {
@@ -349,7 +350,7 @@ export function computeUnscheduledCashJobsSummary(jobs = [], invoices = []) {
   const sampleJobs = [];
 
   for (const job of jobs || []) {
-    if (!job || job.is_hidden === true) continue;
+    if (!job) continue;
     const sec = String(job.tab_type || job.section || "").trim().toLowerCase();
     if (sec !== "confirmed" && sec !== "pipeline") continue;
     const jobName = String(job.job_name || "").trim();
@@ -371,7 +372,11 @@ export function computeUnscheduledCashJobsSummary(jobs = [], invoices = []) {
     }
 
     const recharged = sec === "confirmed" ? Math.max(0, Number(job.recharged_expenses) || 0) : 0;
-    const billable = Math.max(0, (Number(job.revenue) || 0) + recharged);
+    const baseRev =
+      job.is_job_costing && job.jc_job_revenue !== null && job.jc_job_revenue !== undefined && String(job.jc_job_revenue).trim() !== ""
+        ? (Number(job.jc_job_revenue) || 0)
+        : (Number(job.revenue) || 0);
+    const billable = Math.max(0, baseRev + recharged);
     if (billable <= 0.01) continue;
 
     const startDate = String(job.start_date || "").trim();
@@ -428,20 +433,22 @@ export async function loadUnscheduledCashJobsSummary(supabase, clientId) {
   }
 
   const [jobsRes, invsRes] = await Promise.all([
-    fetchAllPagedRows(() =>
+    fetchAllPagedRows((from, to) =>
       supabase
         .from("pulse_jobs")
-        .select("id, tab_type, customer_name, job_name, revenue, recharged_expenses, start_date, end_date, no_end_date, likelihood_pct, copied_to_confirmed")
+        .select("id, tab_type, customer_name, job_name, revenue, recharged_expenses, start_date, end_date, no_end_date, likelihood_pct, copied_to_confirmed, is_job_costing, jc_job_revenue")
         .eq("client_id", cid)
         .in("tab_type", ["confirmed", "pipeline"])
         .order("id", { ascending: true })
+        .range(from, to)
     ),
-    fetchAllPagedRows(() =>
+    fetchAllPagedRows((from, to) =>
       supabase
         .from("pulse_job_invoices")
         .select("id, job_id, amount, invoice_ref, is_placeholder")
         .eq("client_id", cid)
         .order("id", { ascending: true })
+        .range(from, to)
     ),
   ]);
 

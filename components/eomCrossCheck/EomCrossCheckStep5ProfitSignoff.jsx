@@ -47,7 +47,7 @@ export default function EomCrossCheckStep5ProfitSignoff({
           {isMissing
             ? `No P&L data is synced yet for ${targetMonthLabel}.`
             : isAligned
-              ? `After bridging multi-month phasing and items handled outside operating profit, Pulse operating profit matches ${accountingTool} within £1.00.`
+              ? `After bridging multi-month phasing and items handled outside operating profit, Pulse operating profit matches ${accountingTool} within ${currencySymbol}1.00.`
               : `After accounting for phasing and structural items, Pulse operating profit differs by ${fmtCrossCheckSigned(operatingProfitStep?.variance, currencySymbol)} (expected minus actual). Positive means profit in ${accountingTool} is missing from Pulse.`}
         </p>
 
@@ -70,7 +70,7 @@ export default function EomCrossCheckStep5ProfitSignoff({
           </div>
         </div>
 
-        {/* Driver breakdown when variance > £1.00 */}
+        {/* Driver breakdown when variance > 1.00 */}
         {!isMissing && Math.abs(operatingProfitStep?.variance || 0) > 1 && (
           <div style={{ marginTop: "14px" }}>
             <div style={{ fontSize: "12.5px", fontWeight: 700, color: "#0f172a", marginBottom: "6px" }}>What drives this difference</div>

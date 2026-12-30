@@ -305,14 +305,16 @@ async function recomputeAndPersistPeriodSummary_(supabase, ctx, monthKey4, { ref
       .delete()
       .eq("client_id", ctx.clientId)
       .eq("month_key", monthKey4);
-    if (!delAdjErr && plAdjustmentRows.length > 0) {
+    if (delAdjErr) {
+      throw new Error(`pulse_pl_adjustments delete failed: ${delAdjErr.message}`);
+    }
+    if (plAdjustmentRows.length > 0) {
       for (let i = 0; i < plAdjustmentRows.length; i += 200) {
         const { error: insAdjErr } = await supabase
           .from("pulse_pl_adjustments")
           .insert(plAdjustmentRows.slice(i, i + 200));
         if (insAdjErr) {
-          console.warn("[bankReconRulesAndSplitsService] pulse_pl_adjustments insert warning:", insAdjErr.message);
-          break;
+          throw new Error(`pulse_pl_adjustments insert failed: ${insAdjErr.message}`);
         }
       }
     }
@@ -323,6 +325,9 @@ async function recomputeAndPersistPeriodSummary_(supabase, ctx, monthKey4, { ref
   }
   invalidateClientRelationalReconCache(ctx.clientName);
   invalidateMasterEngineCache(ctx.clientName, "recon", refreshPlAdds ? [monthKey4, "PLAdds"] : [monthKey4]);
+  await import("./bankReconciliationStatusService.js")
+    .then(({ invalidateBankReconStatusCache }) => invalidateBankReconStatusCache(ctx.clientName))
+    .catch(() => {});
   await invalidatePmaClientCache(ctx.clientSheetId, ctx.masterSheetId, ["cash", "views"]).catch(() => {});
   return periodRow;
 }
@@ -526,6 +531,10 @@ export async function applyBankReconRuleToMonth(supabase, ctx, rule, monthKeyInp
           const colIdx = item.item_type === "unreconciled" ? 9 : 16;
           while (nextRaw.length <= colIdx) nextRaw.push("");
           nextRaw[colIdx] = singleLeg.cash_category;
+          if (item.item_type === "unreconciled" && singleLeg.vat_applies) {
+            while (nextRaw.length <= 10) nextRaw.push("");
+            nextRaw[10] = singleLeg.vat_applies;
+          }
         }
         const { error: delOldErr } = await supabase
           .from("pulse_bank_recon_item_splits")
@@ -535,7 +544,13 @@ export async function applyBankReconRuleToMonth(supabase, ctx, rule, monthKeyInp
         if (delOldErr) throw new Error(`Failed clearing old splits: ${delOldErr.message}`);
         const { error: updSingleErr } = await supabase
           .from("bank_recon_items")
-          .update({ category: singleLeg.cash_category, ...(nextRaw ? { raw_row: nextRaw } : {}), updated_at: nowIso })
+          .update({
+            category: singleLeg.cash_category,
+            ...(singleLeg.pl_category ? { pl_category: singleLeg.pl_category } : {}),
+            ...(item.item_type === "unreconciled" && singleLeg.vat_applies ? { vat_applies: singleLeg.vat_applies } : {}),
+            ...(nextRaw ? { raw_row: nextRaw } : {}),
+            updated_at: nowIso,
+          })
           .eq("id", item.id)
           .eq("client_id", ctx.clientId);
         if (updSingleErr) throw new Error(`Failed applying collapsed single-leg rule: ${updSingleErr.message}`);
@@ -615,6 +630,7 @@ export async function applyBankReconRuleToMonth(supabase, ctx, rule, monthKeyInp
         .from("bank_recon_items")
         .update({
           category: nextCat,
+          ...(item.item_type === "unreconciled" && rule.target_pl_category ? { pl_category: rule.target_pl_category } : {}),
           ...(item.item_type === "unreconciled" ? { vat_applies: nextVat || "No" } : {}),
           ...(nextRaw ? { raw_row: nextRaw } : {}),
           updated_at: nowIso,
@@ -1070,6 +1086,18 @@ export async function reconcileMonthBankReconSplitsAfterItemSync(
         }
       }
       if (!normalized) {
+        if (existingSplitItemIdSet.has(item.id)) {
+          const { error: cleanOrphanErr } = await supabase
+            .from("pulse_bank_recon_item_splits")
+            .delete()
+            .eq("client_id", ctx.clientId)
+            .eq("bank_recon_item_id", item.id);
+          if (cleanOrphanErr) {
+            console.warn("[bankReconRulesAndSplitsService] Delete orphan split warning:", cleanOrphanErr.message);
+          } else {
+            deletedCount += 1;
+          }
+        }
         const fallbackCat =
           String(nonZeroLegs[0]?.cash_category || nonZeroLegs[0]?.cashCategory || "").trim() ||
           (parentGross > 0 ? "Revenue" : "Outgoings");
@@ -1080,9 +1108,17 @@ export async function reconcileMonthBankReconSplitsAfterItemSync(
             while (nextRaw.length <= colIdx) nextRaw.push("");
             nextRaw[colIdx] = fallbackCat;
           }
+          const firstLegPl = String(nonZeroLegs[0]?.pl_category ?? nonZeroLegs[0]?.plCategory ?? "").trim();
+          const firstLegVat = String(nonZeroLegs[0]?.vat_applies ?? nonZeroLegs[0]?.vatApplies ?? "").trim();
           const { error: revErr } = await supabase
             .from("bank_recon_items")
-            .update({ category: fallbackCat, ...(nextRaw ? { raw_row: nextRaw } : {}), updated_at: nowIso })
+            .update({
+              category: fallbackCat,
+              ...(item.item_type === "unreconciled" && firstLegPl ? { pl_category: firstLegPl } : {}),
+              ...(item.item_type === "unreconciled" && firstLegVat ? { vat_applies: firstLegVat } : {}),
+              ...(nextRaw ? { raw_row: nextRaw } : {}),
+              updated_at: nowIso,
+            })
             .eq("id", item.id)
             .eq("client_id", ctx.clientId);
           if (revErr) console.warn("[bankReconRulesAndSplitsService] Revert orphan [Split] warning:", revErr.message);

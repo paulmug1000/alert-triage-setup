@@ -1453,6 +1453,20 @@ export async function loadTenantKeyInfo(
   enriched.fy_count = resolvedFyCount;
   enriched.extended_fy_meta = resolvedExtendedMeta;
   enriched.expected_payment_date_mode = resolveExpectedPaymentDateMode(enriched);
+  if (enriched.opening_cash_balance === undefined || enriched.opening_cash_balance === null) {
+    const extraOpen = row.key_info_extra?.opening_cash_balance;
+    if (extraOpen !== undefined && extraOpen !== null && extraOpen !== "" && Number.isFinite(Number(extraOpen))) {
+      enriched.opening_cash_balance = Number(extraOpen);
+    }
+  }
+  if (
+    (!enriched.ap_payment_run_config || typeof enriched.ap_payment_run_config !== "object" || Object.keys(enriched.ap_payment_run_config).length === 0) &&
+    row.key_info_extra?.apPaymentRunConfig &&
+    typeof row.key_info_extra.apPaymentRunConfig === "object" &&
+    !Array.isArray(row.key_info_extra.apPaymentRunConfig)
+  ) {
+    enriched.ap_payment_run_config = row.key_info_extra.apPaymentRunConfig;
+  }
   if (!enriched.payroll_tax_tables || typeof enriched.payroll_tax_tables !== "object" || Object.keys(enriched.payroll_tax_tables).length === 0) {
     const { DEFAULT_PAYROLL_TAX_TABLES } = await import("./globalSettingsService.js");
     enriched.payroll_tax_tables = JSON.parse(JSON.stringify(DEFAULT_PAYROLL_TAX_TABLES));
@@ -1495,17 +1509,24 @@ export async function upsertTenantKeyInfo(ctx, typedPayload, { supabase = null }
   }
   if (!sb) return { ok: false, reason: "no_supabase" };
 
-  const [status, horizonStatus, timingStatus] = await Promise.all([
+  const [{ checkApPhase1SchemaStatus }, status, horizonStatus, timingStatus] = await Promise.all([
+    import("./apTimingAndAllocationsSchemaStatus.js").catch(() => ({
+      checkApPhase1SchemaStatus: async () => ({ tenantKeyInfoRunConfigReady: false }),
+    })),
     checkPhase9FoundationSchemaStatus({ supabase: sb }),
     checkHorizonSchemaStatus({ supabase: sb }),
     checkInvoiceTimingSchemaStatus({ supabase: sb }),
   ]);
+  const apStatus = await checkApPhase1SchemaStatus({ supabase: sb }).catch(() => ({
+    tenantKeyInfoRunConfigReady: false,
+  }));
   const allowedCols = [
     ...(status.tenantKeyInfoExpandedReady
       ? [...LEGACY_TENANT_KEY_INFO_COLUMNS, ...EXPANDED_TENANT_KEY_INFO_COLUMNS]
       : LEGACY_TENANT_KEY_INFO_COLUMNS),
     ...(horizonStatus.tenantKeyInfoHorizonReady ? HORIZON_TENANT_KEY_INFO_COLUMNS : []),
     ...(timingStatus.tenantKeyInfoModeReady ? ["expected_payment_date_mode"] : []),
+    ...(apStatus?.tenantKeyInfoRunConfigReady ? ["ap_payment_run_config"] : []),
   ];
 
   let prevRow = null;
@@ -1625,9 +1646,87 @@ export async function upsertTenantKeyInfo(ctx, typedPayload, { supabase = null }
     }
   }
 
+  // Mirror opening_cash_balance into key_info_extra for pre-0092 compatibility and include top-level with 42703 fallback
+  const hasOpeningCashVal =
+    Object.prototype.hasOwnProperty.call(effectivePayload, "opening_cash_balance") &&
+    effectivePayload.opening_cash_balance !== undefined;
+  let tryTopLevelOpeningCash = false;
+  if (hasOpeningCashVal) {
+    const rawOpen = effectivePayload.opening_cash_balance;
+    const normalizedOpen =
+      rawOpen === null || rawOpen === ""
+        ? null
+        : Number.isFinite(Number(rawOpen))
+          ? Math.round(Number(rawOpen) * 100) / 100
+          : null;
+    if (normalizedOpen !== null || rawOpen === null || rawOpen === "") {
+      cleanPayload.opening_cash_balance = normalizedOpen;
+      tryTopLevelOpeningCash = true;
+      if (status.tenantKeyInfoExpandedReady) {
+        let baseExtra =
+          cleanPayload.key_info_extra && typeof cleanPayload.key_info_extra === "object"
+            ? { ...cleanPayload.key_info_extra }
+            : prevRow?.key_info_extra && typeof prevRow.key_info_extra === "object"
+              ? { ...prevRow.key_info_extra }
+              : null;
+        if (!baseExtra) {
+          const { data: exOpenRows } = await sb
+            .from("tenant_key_info")
+            .select("key_info_extra")
+            .eq("client_id", ctx.clientId)
+            .limit(1);
+          baseExtra =
+            exOpenRows?.[0]?.key_info_extra && typeof exOpenRows[0].key_info_extra === "object"
+              ? { ...exOpenRows[0].key_info_extra }
+              : {};
+        }
+        if (normalizedOpen === null) delete baseExtra.opening_cash_balance;
+        else baseExtra.opening_cash_balance = normalizedOpen;
+        cleanPayload.key_info_extra = baseExtra;
+      }
+    }
+  }
+
+  // Mirror ap_payment_run_config into key_info_extra.apPaymentRunConfig
+  if (
+    Object.prototype.hasOwnProperty.call(effectivePayload, "ap_payment_run_config") &&
+    effectivePayload.ap_payment_run_config &&
+    typeof effectivePayload.ap_payment_run_config === "object" &&
+    !Array.isArray(effectivePayload.ap_payment_run_config) &&
+    status.tenantKeyInfoExpandedReady
+  ) {
+    let baseExtra =
+      cleanPayload.key_info_extra && typeof cleanPayload.key_info_extra === "object"
+        ? { ...cleanPayload.key_info_extra }
+        : null;
+    if (!baseExtra) {
+      const { data: exApRows } = await sb
+        .from("tenant_key_info")
+        .select("key_info_extra")
+        .eq("client_id", ctx.clientId)
+        .limit(1);
+      baseExtra =
+        exApRows?.[0]?.key_info_extra && typeof exApRows[0].key_info_extra === "object"
+          ? { ...exApRows[0].key_info_extra }
+          : {};
+    }
+    baseExtra.apPaymentRunConfig = effectivePayload.ap_payment_run_config;
+    cleanPayload.key_info_extra = baseExtra;
+  }
+
   cleanPayload.updated_at = new Date().toISOString();
 
-  const { error } = await sb.from("tenant_key_info").upsert(cleanPayload, { onConflict: "client_id" });
+  let { error } = await sb.from("tenant_key_info").upsert(cleanPayload, { onConflict: "client_id" });
+  if (error && tryTopLevelOpeningCash) {
+    const errCode = String(error.code || "").toUpperCase();
+    const errMsg = String(error.message || "").toLowerCase();
+    if (errCode === "42703" || errCode === "PGRST204" || errMsg.includes("opening_cash_balance")) {
+      const retryPayload = { ...cleanPayload };
+      delete /** @type {any} */ (retryPayload).opening_cash_balance;
+      const retryRes = await sb.from("tenant_key_info").upsert(retryPayload, { onConflict: "client_id" });
+      error = retryRes.error;
+    }
+  }
   if (error) {
     throw new Error(`upsertTenantKeyInfo failed: ${error.message}`);
   }

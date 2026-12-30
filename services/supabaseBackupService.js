@@ -209,6 +209,8 @@ const ALLOWED_TENANT_KEY_INFO_FIELDS = [
   "sheet_fy_start_date",
   "fy_count",
   "extended_fy_meta",
+  "expected_payment_date_mode",
+  "ap_payment_run_config",
 ];
 
 // Strict parent-before-child topological order so FK constraints always succeed
@@ -1789,7 +1791,19 @@ export async function restoreClientSnapshot({
             cleanKi[field] = keyInfoPayloadV2[field];
           }
         }
-        const { error: kiErr } = await sb.from("tenant_key_info").upsert([cleanKi], { onConflict: "client_id" });
+        let { error: kiErr } = await sb.from("tenant_key_info").upsert([cleanKi], { onConflict: "client_id" });
+        for (const optCol of ["expected_payment_date_mode", "ap_payment_run_config"]) {
+          if (
+            kiErr &&
+            Object.prototype.hasOwnProperty.call(cleanKi, optCol) &&
+            (kiErr.code === "PGRST204" || kiErr.code === "42703") &&
+            String(kiErr.message || "").includes(optCol)
+          ) {
+            delete cleanKi[optCol];
+            const retryRes = await sb.from("tenant_key_info").upsert([cleanKi], { onConflict: "client_id" });
+            kiErr = retryRes.error;
+          }
+        }
         if (kiErr) {
           console.warn(`[supabaseBackupService] Could not restore tenant_key_info for ${canonicalClient}:`, kiErr.message);
         }
@@ -2103,14 +2117,17 @@ export async function runDailyAutoBackupSweep({
       }
     }
 
-    const nextPolicy = await updateBackupPolicy(
-      {
-        lastDailyBackupDate: todayStr,
-        lastDailyBackupAt: new Date().toISOString(),
-        lastDailyBackupCount: createdSnapshots.length,
-      },
-      triggeredBy
-    );
+    const nextPolicy =
+      errors.length === 0
+        ? await updateBackupPolicy(
+            {
+              lastDailyBackupDate: todayStr,
+              lastDailyBackupAt: new Date().toISOString(),
+              lastDailyBackupCount: createdSnapshots.length,
+            },
+            triggeredBy
+          )
+        : policy;
 
     return {
       skipped: false,

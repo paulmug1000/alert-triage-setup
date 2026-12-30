@@ -1516,8 +1516,11 @@ export function computeJobVectors({
 
         const cSlot0 = cInvs.find((inv) => inv && (inv.slot_index == null || Number(inv.slot_index) === 0)) || null;
         const cSlot0Exact = cSlot0?.semantic_formulas?._exact || {};
+        const cSlot0Currency = String(cSlot0?.currency_code || "").trim().toUpperCase();
+        const cSlot0InHome = Boolean(cSlot0?.accounting_invoice_id || cSlot0?.is_synced || (cSlot0Currency && cSlot0Currency === primaryCurrency));
+        const cSlot0Fx = fxMult !== 1 && !cSlot0InHome ? fxMult : 1;
         const cAp = cSlot0
-          ? resolveFullPrecisionAmount_(cSlot0.amount, cSlot0.field_formulas?.amount, cSlot0.raw_cells, 0, 0, cSlot0Exact.amount)
+          ? resolveFullPrecisionAmount_(cSlot0.amount, cSlot0.field_formulas?.amount, cSlot0.raw_cells, 0, 0, cSlot0Exact.amount) * cSlot0Fx
           : 0;
         const cAu = cSlot0
           ? resolveFullPrecisionAmount_(
@@ -1527,7 +1530,7 @@ export function computeJobVectors({
               5,
               0,
               cSlot0Exact.of_which_recharged
-            )
+            ) * cSlot0Fx
           : 0;
         const cApNet = cAp - cAu;
 
@@ -1536,7 +1539,10 @@ export function computeJobVectors({
         for (const inv of cInvs || []) {
           if (!inv) continue;
           const invExact = inv?.semantic_formulas?._exact || {};
-          const gross = resolveFullPrecisionAmount_(inv.amount, inv.field_formulas?.amount, inv.raw_cells, 0, 0, invExact.amount);
+          const invCurrency = String(inv?.currency_code || "").trim().toUpperCase();
+          const invInHome = Boolean(inv?.accounting_invoice_id || inv?.is_synced || (invCurrency && invCurrency === primaryCurrency));
+          const invFx = fxMult !== 1 && !invInHome ? fxMult : 1;
+          const gross = resolveFullPrecisionAmount_(inv.amount, inv.field_formulas?.amount, inv.raw_cells, 0, 0, invExact.amount) * invFx;
           const rech = resolveFullPrecisionAmount_(
             inv.of_which_recharged,
             inv.field_formulas?.of_which_recharged,
@@ -1544,7 +1550,7 @@ export function computeJobVectors({
             5,
             0,
             invExact.of_which_recharged
-          );
+          ) * invFx;
           const net = gross - rech;
           cPeriodNetFee += net;
           if (net > 0) cPeriodPositiveFee += net;
@@ -1592,10 +1598,12 @@ export function computeJobVectors({
               cEr = eomonthSerial(edateSerial(cEq, cEs - 1), 0);
             }
             cEt = effNetFee / Math.max(1, cEs);
-            const totalChildExp = cExps.reduce(
-              (acc, ex) => acc + resolveFullPrecisionAmount_(ex.amount, ex.field_formulas?.amount, ex.raw_cells, 1, 0, ex.semantic_formulas?._exact?.amount),
-              0
-            );
+            const totalChildExp = cExps.reduce((acc, ex) => {
+              const exCurrency = String(ex?.currency_code || "").trim().toUpperCase();
+              const exInHome = Boolean(ex?.accounting_direct_cost_id || ex?.is_synced || (exCurrency && exCurrency === primaryCurrency));
+              const exFx = fxMult !== 1 && !exInHome ? fxMult : 1;
+              return acc + resolveFullPrecisionAmount_(ex.amount, ex.field_formulas?.amount, ex.raw_cells, 1, 0, ex.semantic_formulas?._exact?.amount) * exFx;
+            }, 0);
             cEu = cEt - totalChildExp / Math.max(1, cEs);
           }
         }
@@ -2183,14 +2191,31 @@ export function computeJobPeriodRecognitions({
     if (!bookingAdjByYm.has(ym)) bookingAdjByYm.set(ym, []);
     bookingAdjByYm.get(ym).push(adj);
   }
+  const primaryCurrencyRec = String(tenantKeyInfo?.primary_currency || "GBP").trim().toUpperCase();
+  const confirmedJobFxById = new Map();
+  for (const j of confirmedJobs || []) {
+    if (!j?.id || String(j?.tab_type || "confirmed").toLowerCase() !== "confirmed") continue;
+    const jCur = String(j.currency_code || j.raw_scalars?.currencyCode || j.raw_scalars?.currency || "").trim().toUpperCase();
+    const rawFx = Number(j.fx_rate ?? j.exchange_rate ?? j.currency_rate ?? j.raw_scalars?.exchangeRate ?? j.raw_scalars?.fxRate);
+    const jFx = jCur && jCur !== primaryCurrencyRec && Number.isFinite(rawFx) && rawFx > 0 ? rawFx : 1;
+    confirmedJobFxById.set(j.id, jFx);
+  }
   const rechargedByJob = new Map();
   for (const inv of confirmedInvoices || []) {
     if (!inv?.job_id || (confirmedJobIds.size > 0 && !confirmedJobIds.has(inv.job_id))) continue;
     const costMonthStr = String(inv.cost_month ?? "").trim();
     const isSplit = /^\[split\]/i.test(costMonthStr);
+    const jobFx = confirmedJobFxById.get(inv.job_id) || 1;
+    const invCurrency = String(inv?.currency_code || "").trim().toUpperCase();
+    const invInHome = Boolean(inv?.accounting_invoice_id || inv?.is_synced || (invCurrency && invCurrency === primaryCurrencyRec));
+    const invFx = jobFx !== 1 && !invInHome ? jobFx : 1;
     if (!rechargedByJob.has(inv.job_id)) rechargedByJob.set(inv.job_id, []);
     if (isSplit) {
-      rechargedByJob.get(inv.job_id).push({ isSplit: true, splitMap: parseSplitTagMap(costMonthStr) });
+      const rawSplitMap = parseSplitTagMap(costMonthStr);
+      const scaledSplitMap = invFx !== 1
+        ? new Map([...rawSplitMap.entries()].map(([k, v]) => [k, v * invFx]))
+        : rawSplitMap;
+      rechargedByJob.get(inv.job_id).push({ isSplit: true, splitMap: scaledSplitMap });
     } else {
       const recharged = resolveFullPrecisionAmount_(
         inv.of_which_recharged,
@@ -2199,7 +2224,7 @@ export function computeJobPeriodRecognitions({
         5,
         0,
         inv.semantic_formulas?._exact?.of_which_recharged
-      );
+      ) * invFx;
       if (recharged === 0) continue;
       const effSerial =
         parseDateToExcelSerial(costMonthStr) ??
@@ -2263,6 +2288,7 @@ export function computeJobPeriodRecognitions({
       if (r.erSerial !== null && r.eqSerial !== null && r.erSerial >= mStart && r.eqSerial <= mEnd) {
         if (r.isChildRow) {
           if (isChildPeriodActive_(r)) {
+            if (r.plCode) acc.product_line_key = r.plCode;
             acc.recognised_revenue += r.etRevPm;
             acc.recognised_direct_cost += r.ewCostPm;
             acc.recognised_net_income += r.etRevPm - r.ewCostPm;
@@ -2273,6 +2299,7 @@ export function computeJobPeriodRecognitions({
               ? resolveRetainerTierFallbackForMonth_(r, mStart)
               : null;
             if (fbTier) {
+              if (fbTier.productLine) acc.product_line_key = normalizePlCode_(fbTier.productLine);
               if (fbTier.status !== "paused") {
                 acc.recognised_revenue += fbTier.rev;
                 acc.recognised_direct_cost += fbTier.dc;
@@ -2460,24 +2487,41 @@ export function computeJobPeriodRecognitions({
 export function computeRechargedExpensesByMonth({
   confirmedJobs = [],
   confirmedInvoices = [],
+  tenantKeyInfo = /** @type {Record<string, any>} */ ({}),
   fyCalendar = undefined,
 } = {}) {
   const months = fyCalendar?.months || [];
-  const confirmedJobIds = new Set(
-    (confirmedJobs || [])
-      .filter((j) => String(j?.tab_type || "confirmed").toLowerCase() === "confirmed")
-      .map((j) => j.id)
-  );
+  const primaryCurrency = String(tenantKeyInfo?.primary_currency || "GBP").trim().toUpperCase();
+  const confirmedJobIds = new Set();
+  const confirmedJobFxById = new Map();
+  for (const j of confirmedJobs || []) {
+    if (String(j?.tab_type || "confirmed").toLowerCase() !== "confirmed") continue;
+    confirmedJobIds.add(j.id);
+    const jCur = String(j.currency_code || j.raw_scalars?.currencyCode || j.raw_scalars?.currency || "").trim().toUpperCase();
+    const rawFx = Number(j.fx_rate ?? j.exchange_rate ?? j.currency_rate ?? j.raw_scalars?.exchangeRate ?? j.raw_scalars?.fxRate);
+    confirmedJobFxById.set(
+      j.id,
+      jCur && jCur !== primaryCurrency && Number.isFinite(rawFx) && rawFx > 0 ? rawFx : 1
+    );
+  }
 
   const parsedInvoices = [];
   for (const inv of confirmedInvoices || []) {
     if (!inv?.job_id || (confirmedJobIds.size > 0 && !confirmedJobIds.has(inv.job_id))) continue;
     const costMonthStr = String(inv.cost_month ?? "").trim();
     const isSplit = /^\[split\]/i.test(costMonthStr);
+    const jobFx = confirmedJobFxById.get(inv.job_id) || 1;
+    const invCurrency = String(inv?.currency_code || "").trim().toUpperCase();
+    const invInHome = Boolean(inv?.accounting_invoice_id || inv?.is_synced || (invCurrency && invCurrency === primaryCurrency));
+    const invFx = jobFx !== 1 && !invInHome ? jobFx : 1;
     if (isSplit) {
+      const rawSplitMap = parseSplitTagMap(costMonthStr);
+      const scaledSplitMap = invFx !== 1
+        ? new Map([...rawSplitMap.entries()].map(([k, v]) => [k, v * invFx]))
+        : rawSplitMap;
       parsedInvoices.push({
         isSplit: true,
-        splitMap: parseSplitTagMap(costMonthStr),
+        splitMap: scaledSplitMap,
       });
     } else {
       const recharged = resolveFullPrecisionAmount_(
@@ -2487,7 +2531,7 @@ export function computeRechargedExpensesByMonth({
         5,
         0,
         inv.semantic_formulas?._exact?.of_which_recharged
-      );
+      ) * invFx;
       if (recharged === 0) continue;
       const effSerial =
         parseDateToExcelSerial(costMonthStr) ??

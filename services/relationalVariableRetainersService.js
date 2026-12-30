@@ -11,7 +11,7 @@ import { getExternalSheetLinksMapForClient, getJobExternalSheetLinks } from "./e
 import { formulaRefsExternalOrCustomTab_, isOverridableJobCostingDefaultFormula_, buildFormulaOverrideWarningResponse } from "./formulaOverrideHelper.js";
 import { relinkNotesForJobChange } from "./pulseNotesService.js";
 import { buildJobNoteKey, buildJobNoteLabel } from "../utils/pulseNotesKeys.js";
-import { allocateSheetRowsAtomic, isDirectRelationalWriteEnabled, mergePreservedJobExtraFields_, resolveDirectWriteContext_, resolveJobAndSlotDirect_, resolveSlotFkMapsDirect_ } from "./relationalWorkspaceService.js";
+import { allocateSheetRowsAtomic, isClientSheetBridgeOff, isDirectRelationalWriteEnabled, mergePreservedJobExtraFields_, resolveDirectWriteContext_, resolveJobAndSlotDirect_, resolveSlotFkMapsDirect_ } from "./relationalWorkspaceService.js";
 import { isJobCostingColJLikelihoodFormula, isJobCostingStyle, getJobCostingRowFormulasLetterMap, isNoEndDateSentinel, NO_END_DATE_SHEET_VALUE, isPlaceholderInvoice, isPlaceholderExpense, stripSheetTextEscape, canonicalizeInvoiceStatus, canonicalizeExpenseStatus, parseVariableRetainerTag, formatVariableRetainerTag, formatVarRetainerMonthJobName, parseSheetDate, evaluateVariableRetainerConversionEligibility, hasActiveCrmIntegration, isCrmDrivenTab, ALLOWED_JOB_ADDED_SOURCES, buildJobAddedMeta, resolveDirectCostPlaceholderVat, normalizePeriodDirectCostOverridesMap, normalizePeriodRevenueOverridesMap, resolveFixedRetainerPeriodTargetDirectCosts, resolveFixedRetainerPeriodTargetRevenue, checkFixedRetainerInPlaceRevenueAlignment } from "../utils/helpers.js";
 import { PROTOTYPE_KEYS, buildVarSeriesKey_, deleteJobsAndChildrenDirect_, isPureRelationalCtx_, loadConfirmedRetainerContextDirect_, loadRetainerEntityTabMeta_, normText_, parseNonNegDays_, parseValidRowNum_, parseYmKeyFromDateObj_, projectSingleConfirmedRetainerGrid_, rebalanceVariableRetainerAutoPlaceholderExpense_, repackConfirmedAndSyncBridgeSafely_, safeDateCell_, safeMoneyCell_, syncPureRetainerJobSemanticFormulasDirect_, toDateRawScalar_ } from "./relationalRetainersShared.js";
 import { changeRetainerMonthlyAmountDirect } from "./relationalRetainersService.js";
@@ -532,7 +532,10 @@ export async function createVariableRetainerSeriesDirect(params = {}) {
     Math.ceil(initInvs.length / 3) - 1,
     Math.ceil(targetExpWriteList.length / 3) - 1
   );
-  const allocatedRows = await allocateSheetRowsAtomic(sbCtx, "confirmed", monthEntries.length + overflowCount, 2, 500000);
+  const bridgeOffCreate = isClientSheetBridgeOff(sbCtx);
+  const allocatedRows = bridgeOffCreate
+    ? null
+    : await allocateSheetRowsAtomic(sbCtx, "confirmed", monthEntries.length + overflowCount, 2, 500000);
 
   const seriesId = await syncVariableRetainerSeriesRecordDirect_(supabase, sbCtx, {
     customerName: clientSafe,
@@ -565,9 +568,9 @@ export async function createVariableRetainerSeriesDirect(params = {}) {
   for (let idx = 0; idx < monthEntries.length; idx++) {
     const isTargetActualMonth = idx === targetActualIdx;
     const monthOverflow = isTargetActualMonth ? overflowCount : 0;
-    const rowNum = allocatedRows[allocCursor];
+    const rowNum = bridgeOffCreate ? null : allocatedRows[allocCursor];
     allocCursor += 1 + monthOverflow;
-    createdRowNums.push(rowNum);
+    createdRowNums.push(rowNum ?? idx + 2);
     const { mStart, mEnd } = monthEntries[idx];
     const mJobName = formatVarRetainerMonthJobName(cleanSeries, mStart);
     const mStartStr = retMod.retFmtDate(mStart);
@@ -612,7 +615,7 @@ export async function createVariableRetainerSeriesDirect(params = {}) {
       rawScalars["37"] = toDateRawScalar_(mStartStr);
       rawScalars["38"] = toDateRawScalar_(mEndStr);
       if (rowDc > 0) rawScalars["10"] = rowDc;
-      const jcMap = getJobCostingRowFormulasLetterMap("Confirmed", rowNum, { hasExplicitContractorCosts: rowDc > 0 });
+      const jcMap = getJobCostingRowFormulasLetterMap("Confirmed", rowNum ?? 2, { hasExplicitContractorCosts: rowDc > 0 });
       for (const [fCol, fStr] of Object.entries(jcMap)) {
         const colIdx0 = colLetterToNum(fCol) - 1;
         if (colIdx0 >= 0) customFormulas[`0:${colIdx0}`] = fStr;
@@ -907,14 +910,17 @@ export async function createVariableRetainerSeriesDirect(params = {}) {
     .order("sheet_row_num", { ascending: true });
   if (insJobsErr) throw new Error(`Failed inserting variable retainer jobs: ${insJobsErr.message}`);
 
-  const jobIdByRow = new Map((insertedJobs || []).map((j) => [Number(j.sheet_row_num), j.id]));
+  const orderedInsertedJobs = bridgeOffCreate ? (insertedJobs || []) : null;
+  const jobIdByRow = new Map(
+    (insertedJobs || []).map((j, i) => [bridgeOffCreate ? createdRowNums[i] : Number(j.sheet_row_num), j.id])
+  );
   const allInvInserts = [];
   const allExpInserts = [];
   const createLineAllocStatus = await checkInvoiceLineAllocationsSchemaStatus({ supabase }).catch(() => ({
     lineAllocationsReady: false,
   }));
   for (let idx = 0; idx < createdRowNums.length; idx++) {
-    const jId = jobIdByRow.get(createdRowNums[idx]);
+    const jId = bridgeOffCreate ? orderedInsertedJobs?.[idx]?.id : jobIdByRow.get(createdRowNums[idx]);
     if (!jId) continue;
     for (const inv of invRowsPlan[idx]) {
       const invLineIds = extractJobInvoiceLineIds(inv);
@@ -944,6 +950,16 @@ export async function createVariableRetainerSeriesDirect(params = {}) {
     jobIds: [...jobIdByRow.values()],
     tenantKeyInfo: tabMetaRes?.isPureEntity ? tabMetaRes.tenantKeyInfo : null,
   });
+  const firstVarJobId = (bridgeOffCreate ? orderedInsertedJobs?.[0]?.id : jobIdByRow.get(createdRowNums[0])) || null;
+  if (firstVarJobId) {
+    const { initializeConfirmedJobBookingsBaseline } = await import("./bookingAdjustmentsService.js");
+    await initializeConfirmedJobBookingsBaseline({
+      supabase,
+      sbCtx,
+      jobId: firstVarJobId,
+      tenantKeyInfo: tabMetaRes?.isPureEntity ? (tabMetaRes.tenantKeyInfo || {}) : {},
+    }).catch((bErr) => console.warn("[relationalVariableRetainersService] var retainer baseline init warning:", bErr?.message || bErr));
+  }
   await syncManyJobBridgeLayoutsAfterDirectWrite(supabase, sbCtx, {
     tabName: "Confirmed",
     jobIds: [...jobIdByRow.values()],
@@ -961,10 +977,11 @@ export async function createVariableRetainerSeriesDirect(params = {}) {
     seriesId,
     firstRowNum: createdRowNums[0],
     lastRowNum: createdRowNums[createdRowNums.length - 1],
+    targetActualIdx,
     targetActualRowNum: createdRowNums[targetActualIdx] || createdRowNums[0],
-    targetActualJobId: jobIdByRow.get(createdRowNums[targetActualIdx]) || null,
+    targetActualJobId: (bridgeOffCreate ? orderedInsertedJobs?.[targetActualIdx]?.id : jobIdByRow.get(createdRowNums[targetActualIdx])) || null,
     createdRowNums,
-    createdJobIds: Array.from(jobIdByRow.values()),
+    createdJobIds: bridgeOffCreate ? (orderedInsertedJobs || []).map((j) => j.id) : Array.from(jobIdByRow.values()),
     monthCount: createdRowNums.length,
     createdRowsForUi,
     formattedEnd,
@@ -1290,7 +1307,8 @@ export async function updateVariableRetainerBaseDirect({
 
     if (targetLastVal > lastKeptVal) {
       const toGrow = targetLastVal - lastKeptVal;
-      const allocatedGrowRows = await allocateSheetRowsAtomic(sbCtx, "confirmed", toGrow, 2, 500000);
+      const bridgeOffGrow = isClientSheetBridgeOff(sbCtx);
+      const allocatedGrowRows = bridgeOffGrow ? null : await allocateSheetRowsAtomic(sbCtx, "confirmed", toGrow, 2, 500000);
       const aeTagNew = formatVariableRetainerTag({
         seriesName: targetSeries.seriesName,
         baseRev: newBaseRev,
@@ -1311,7 +1329,7 @@ export async function updateVariableRetainerBaseDirect({
         const mo = ((mVal % 12) + 12) % 12;
         const mStart = new Date(yr, mo, 1);
         const mEnd = new Date(yr, mo + 1, 0);
-        const rNum = allocatedGrowRows[k - 1];
+        const rNum = bridgeOffGrow ? null : allocatedGrowRows[k - 1];
         const mJobName = formatVarRetainerMonthJobName(targetSeries.seriesName, mStart);
         const mStartStr = retMod.retFmtDate(mStart);
         const mEndStr = retMod.retFmtDate(mEnd);
@@ -1336,7 +1354,7 @@ export async function updateVariableRetainerBaseDirect({
           rawScalars["37"] = toDateRawScalar_(mStartStr);
           rawScalars["38"] = toDateRawScalar_(mEndStr);
           if (newBaseDC > 0) rawScalars["10"] = newBaseDC;
-          const jcMap = getJobCostingRowFormulasLetterMap("Confirmed", rNum, { hasExplicitContractorCosts: newBaseDC > 0 });
+          const jcMap = getJobCostingRowFormulasLetterMap("Confirmed", rNum ?? 2, { hasExplicitContractorCosts: newBaseDC > 0 });
           for (const [fCol, fStr] of Object.entries(jcMap)) {
             const cIdx = colLetterToNum(fCol) - 1;
             if (cIdx >= 0) customFormulas[`0:${cIdx}`] = fStr;
@@ -2695,7 +2713,8 @@ export async function saveVariableRetainerSeriesDirect({
     const lastKeptVal = lastKept.m.mMonthVal;
     if (targetLastVal > lastKeptVal) {
       const toGrow = targetLastVal - lastKeptVal;
-      const allocatedGrowRows = await allocateSheetRowsAtomic(sbCtx, "confirmed", toGrow, 2, 500000);
+      const bridgeOffGrow = isClientSheetBridgeOff(sbCtx);
+      const allocatedGrowRows = bridgeOffGrow ? null : await allocateSheetRowsAtomic(sbCtx, "confirmed", toGrow, 2, 500000);
       const aeTagNew = formatVariableRetainerTag({
         seriesName: newSeriesName,
         baseRev: newBaseRev,
@@ -2711,7 +2730,7 @@ export async function saveVariableRetainerSeriesDirect({
         const mo = ((mVal % 12) + 12) % 12;
         const mStart = new Date(yr, mo, 1);
         const mEnd = new Date(yr, mo + 1, 0);
-        const rNum = allocatedGrowRows[k - 1];
+        const rNum = bridgeOffGrow ? null : allocatedGrowRows[k - 1];
         const mJobName = formatVarRetainerMonthJobName(newSeriesName, mStart);
         const mStartStr = retMod.retFmtDate(mStart);
         const mEndStr = retMod.retFmtDate(mEnd);
@@ -2735,7 +2754,7 @@ export async function saveVariableRetainerSeriesDirect({
           rawScalars["37"] = toDateRawScalar_(mStartStr);
           rawScalars["38"] = toDateRawScalar_(mEndStr);
           if (newBaseDC > 0) rawScalars["10"] = newBaseDC;
-          const jcMap = getJobCostingRowFormulasLetterMap("Confirmed", rNum, { hasExplicitContractorCosts: newBaseDC > 0 });
+          const jcMap = getJobCostingRowFormulasLetterMap("Confirmed", rNum ?? 2, { hasExplicitContractorCosts: newBaseDC > 0 });
           for (const [fCol, fStr] of Object.entries(jcMap)) {
             const cIdx = colLetterToNum(fCol) - 1;
             if (cIdx >= 0) customFormulas[`0:${cIdx}`] = fStr;
@@ -3542,6 +3561,8 @@ export async function convertJobToVariableRetainerDirect(params = {}) {
   const effectiveDateConf = parsedDateConf ? retMod.retFmtDate(parsedDateConf) : "";
   const totalRech =
     Math.round(elig.realInvoices.reduce((s, inv) => s + Math.max(0, Number(inv.ofWhichRechgd) || 0), 0) * 100) / 100;
+  const baModConv = await import("./bookingAdjustmentsService.js");
+  const beforeConvBookingSnap = await baModConv.captureJobBookingSnapshot(supabase, sbCtx.clientId, job.id, { preloadedJob: job }).catch(() => null);
 
   const varRes = await createVariableRetainerSeriesDirect({
     clientSheetId: sheetIdClean,
@@ -3583,7 +3604,10 @@ export async function convertJobToVariableRetainerDirect(params = {}) {
   const firstCreatedJobId = varRes.createdJobIds?.[0] || null;
   const targetActualJobId = varRes.targetActualJobId || firstCreatedJobId;
   const newFirstJobName = varRes.createdRowsForUi?.[0]?.jobName || finalJobNameRaw;
-  const targetActualUiRow = (varRes.createdRowsForUi || []).find((r) => r.rowNum === varRes.targetActualRowNum) || varRes.createdRowsForUi?.[0];
+  const targetActualUiRow =
+    (Number.isInteger(varRes.targetActualIdx) && varRes.createdRowsForUi?.[varRes.targetActualIdx]) ||
+    (varRes.targetActualRowNum != null ? (varRes.createdRowsForUi || []).find((r) => r.rowNum === varRes.targetActualRowNum) : null) ||
+    varRes.createdRowsForUi?.[0];
   const targetActualJobName = targetActualUiRow?.jobName || newFirstJobName;
 
   const newJobKey = buildJobNoteKey({
@@ -3616,6 +3640,35 @@ export async function convertJobToVariableRetainerDirect(params = {}) {
         .eq("client_id", sbCtx.clientId)
         .eq("job_id", job.id);
       if (nJobErr) throw new Error(`Failed migrating job notes during variable retainer conversion: ${nJobErr.message}`);
+      const { error: baMigErr } = await supabase
+        .from("pulse_booking_adjustments")
+        .update({ job_id: firstCreatedJobId })
+        .eq("client_id", sbCtx.clientId)
+        .eq("job_id", job.id);
+      if (baMigErr && baMigErr.code !== "42P01" && baMigErr.code !== "PGRST205") {
+        throw new Error(`Failed migrating booking adjustments: ${baMigErr.message}`);
+      }
+      if (beforeConvBookingSnap) {
+        const { checkBookingAdjustmentsSchemaStatus, buildJobBookingsMetaDbPatch } = await import("./bookingAdjustmentsSchemaStatus.js");
+        const baStatus = await checkBookingAdjustmentsSchemaStatus({ supabase }).catch(() => ({ jobColsReady: false }));
+        const { data: firstVarRow } = await supabase.from("pulse_jobs").select("extra_fields").eq("client_id", sbCtx.clientId).eq("id", firstCreatedJobId).maybeSingle();
+        const carryPatch = buildJobBookingsMetaDbPatch(
+          {
+            excludeFromBookings: Boolean(beforeConvBookingSnap.excludeFromBookings || job.exclude_from_bookings),
+            excludeFromBookingsReason: String(job.exclude_from_bookings_reason || ""),
+            ...(beforeConvBookingSnap.hasBaseline
+              ? {
+                  baselineRevenue: beforeConvBookingSnap.baselineRevenue,
+                  baselineIncome: beforeConvBookingSnap.baselineIncome,
+                  baselineMonths: beforeConvBookingSnap.baselineMonths,
+                }
+              : {}),
+          },
+          { jobColsReady: baStatus.jobColsReady, existingExtraFields: firstVarRow?.extra_fields || null }
+        );
+        const { error: carryErr } = await supabase.from("pulse_jobs").update(carryPatch).eq("client_id", sbCtx.clientId).eq("id", firstCreatedJobId);
+        if (carryErr) throw new Error(`Failed carrying bookings metadata: ${carryErr.message}`);
+      }
       const { relinkCommissionsForJobTransition } = await import("./commissionsService.js");
       await relinkCommissionsForJobTransition({
         supabase,
@@ -3648,6 +3701,7 @@ export async function convertJobToVariableRetainerDirect(params = {}) {
         const { error: cnErr } = await supabase
           .from("pulse_notes")
           .update({ parent_entity_key: targetActualJobKey, entity_key: nextKey })
+          .eq("client_id", sbCtx.clientId)
           .eq("id", cn.id);
         if (cnErr) throw new Error(`Failed relinking child note ${cn.id}: ${cnErr.message}`);
       }
@@ -3718,6 +3772,16 @@ export async function convertJobToVariableRetainerDirect(params = {}) {
     }
   }
 
+  if (beforeConvBookingSnap && firstCreatedJobId) {
+    await baModConv.reconcileJobBookingAfterMutation({
+      supabase,
+      sbCtx,
+      beforeSnapshot: beforeConvBookingSnap,
+      afterJobId: firstCreatedJobId,
+      sourceOrigin: "portal",
+      skipCacheAndDirty: true,
+    }).catch(() => null);
+  }
   if (sbCtx.sheetBridgeMode === "live") {
     await syncManyJobBridgeLayoutsAfterDirectWrite(supabase, sbCtx, {
       tabName: "Confirmed",

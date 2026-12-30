@@ -737,6 +737,23 @@ export async function deleteExtraJobAndAdjustInvoiceDirect({
       ? await checkInvoiceLineAllocationsSchemaStatus({ supabase }).catch(() => ({ lineAllocationsReady: false }))
       : { lineAllocationsReady: false };
 
+  if (String(extraJob?.tab_type || "").toLowerCase() === "confirmed") {
+    const { captureJobBookingSnapshot, reconcileJobBookingOnDelete } = await import("./bookingAdjustmentsService.js");
+    const bTkiDel = await loadTenantKeyInfo(sbCtx.clientId, { supabase }).catch(() => ({}));
+    const delSnap = await captureJobBookingSnapshot(supabase, sbCtx.clientId, extraJob.id, {
+      tenantKeyInfo: bTkiDel || {},
+      preloadedJob: extraJob,
+    }).catch(() => null);
+    if (delSnap) {
+      await reconcileJobBookingOnDelete({
+        supabase,
+        sbCtx,
+        beforeSnapshot: delSnap,
+        tenantKeyInfo: bTkiDel || {},
+        sourceOrigin: "triage",
+      }).catch((bErr) => console.warn("[relationalTriageService] deleteExtraJob booking reconcile warning:", bErr?.message || bErr));
+    }
+  }
   const { error: delMap1Err } = await supabase.from("pulse_sheet_bridge_layout_map").delete().eq("client_id", sbCtx.clientId).eq("tab_name", "Confirmed").eq("entity_id", extraJob.id);
   if (delMap1Err) throw new Error(`Failed deleting extra job bridge layout: ${delMap1Err.message}`);
   const { error: delMap2Err } = await supabase.from("pulse_sheet_bridge_layout_map").delete().eq("client_id", sbCtx.clientId).eq("tab_name", "Confirmed").eq("parent_entity_id", extraJob.id);
@@ -1417,7 +1434,7 @@ export async function createTriageJobDirect({
         client_name: sbCtx.clientName,
         ...rest,
         job_id: insertedJob.id,
-        accounting_direct_cost_id: expFkByExtId.get(String(rest.external_app_id || "").trim()) || null,
+        accounting_direct_cost_id: expFkByExtId.get(String(rest.external_app_id || "").trim().toLowerCase()) || null,
         field_formulas: expSplit.fieldFormulas,
         field_notes: expSplit.fieldNotes,
       };
@@ -1484,6 +1501,17 @@ export async function createTriageJobDirect({
   const isCreatedRetainer =
     writeTab === "Confirmed" &&
     (structuredType === "retainer" || String(createdTypeCell?.value || "").trim().toLowerCase() === "retainer");
+
+  if (writeTab === "Confirmed" && insertedJob?.id) {
+    const { initializeConfirmedJobBookingsBaseline } = await import("./bookingAdjustmentsService.js");
+    const bTki = cachedTki || (await loadTenantKeyInfo(sbCtx.clientId, { supabase }).catch(() => ({})));
+    await initializeConfirmedJobBookingsBaseline({
+      supabase,
+      sbCtx,
+      jobId: insertedJob.id,
+      tenantKeyInfo: bTki || {},
+    }).catch((bErr) => console.warn("[createTriageJobDirect] booking baseline init warning:", bErr?.message || bErr));
+  }
 
   await syncJobBridgeLayoutAfterDirectWrite(supabase, sbCtx, { tabName: writeTab, jobId: insertedJob.id, repackSlots: false });
   const createCommitRes = await commitDirectRelationalProjectionToEngine_(sbCtx, [writeTab], {

@@ -21,6 +21,7 @@
  */
 
 import { addDaysYmd, normalizePaymentDateYmd } from "./expensePaymentDateEngine.js";
+import { getLondonTodayYmd } from "./londonDate.js";
 
 export const MAX_PAYMENT_TRANCHES = 24;
 
@@ -249,7 +250,7 @@ export function buildAutoSplitInstalments({
   const remainingNet = ROUND2(totalNet - settledNet);
   if (Math.abs(remainingNet) <= 0.01) return [...settled];
 
-  const baseDate = normalizePaymentDateYmd(firstDateYmd) || new Date().toISOString().slice(0, 10);
+  const baseDate = normalizePaymentDateYmd(firstDateYmd) || getLondonTodayYmd();
   const evenCents = Math.trunc((Math.round(remainingNet * 100)) / count);
   const evenNet = evenCents / 100;
   const rechRatio = Math.abs(totalNet) > 0.005 && parentRecharged > 0 ? Math.min(1, Number(parentRecharged) / Math.abs(totalNet)) : 0;

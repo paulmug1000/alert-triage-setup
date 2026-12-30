@@ -673,6 +673,7 @@ async function syncPerformanceRow2AndDagActualFlags(supabase, { ctx, fyCalendar,
         statement_inputs: { ...prevInputs, actualMonths: actualMonthsMap },
         domain_vectors: {},
       })
+      .eq("client_id", ctx.clientId)
       .eq("id", existingDag.id);
     if (dagUpdErr) throw new Error(`Failed resetting pulse_calc_dag_states: ${dagUpdErr.message}`);
   }
@@ -1046,6 +1047,7 @@ export async function runDemoClientClosingBalanceUpdate({
         formula: "",
         cell_note: `Automated demo actual closing bank balance (${prevYm})`,
       })
+      .eq("client_id", ctx.clientId)
       .eq("id", existingAdj.id);
     if (updErr) throw new Error(`Failed updating Row 36 closing balance: ${updErr.message}`);
   } else {

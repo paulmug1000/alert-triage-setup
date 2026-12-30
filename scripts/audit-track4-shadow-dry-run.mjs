@@ -541,9 +541,20 @@ async function run() {
     clientResults.push(rec);
   }
 
-  // Global AlertMemory digest fallback check
-  const { data: memRows } = await sb.from("alert_memory").select("*").limit(1000);
-  const filteredMem = filterAlertMemoryRowsForDigestFallback(memRows || [], new Set());
+  // Global AlertMemory digest fallback check (paginated in <= 1000 chunks)
+  const memRows = [];
+  for (let from = 0; ; from += 1000) {
+    const { data: memPage, error: memErr } = await sb
+      .from("alert_memory")
+      .select("*")
+      .order("id", { ascending: true })
+      .range(from, from + 999);
+    if (memErr) throw new Error(`alert_memory paged read failed: ${memErr.message}`);
+    if (!Array.isArray(memPage) || memPage.length === 0) break;
+    memRows.push(...memPage);
+    if (memPage.length < 1000) break;
+  }
+  const filteredMem = filterAlertMemoryRowsForDigestFallback(memRows, new Set());
   const digestErrors = [];
   for (const a of filteredMem) {
     const row = /** @type {any} */ (a);

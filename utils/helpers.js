@@ -477,18 +477,43 @@ export function inferRetainerDirectCostVatOverride({
 
 export function stripCurrency(v, thousandsSeparator = ",") {
   if (v === null || v === undefined) return "";
+  if (typeof v === "number") return Number.isFinite(v) ? String(v) : "";
   const s = String(v).trim();
   if (s.toLowerCase() === "undefined" || s.toLowerCase() === "null") return "";
   let normalized = s.replace(/[^\d.,-]/g, "").trim();
   if (!normalized) return "";
   if (thousandsSeparator === ".") {
-    // European formatting: dots separate thousands, comma marks decimal
-    normalized = normalized.replace(/\./g, "").replace(",", ".");
+    if (normalized.includes(".") && normalized.includes(",")) {
+      if (normalized.lastIndexOf(",") > normalized.lastIndexOf(".")) {
+        normalized = normalized.replace(/\./g, "").replace(/,/g, ".");
+      } else {
+        normalized = normalized.replace(/,/g, "");
+      }
+    } else if (normalized.includes(",")) {
+      normalized = /^-?\d+,\d{1,2}$/.test(normalized)
+        ? normalized.replace(",", ".")
+        : normalized.replace(/,/g, "");
+    } else if (/^-?\d{1,3}(?:\.\d{3})+$/.test(normalized)) {
+      normalized = normalized.replace(/\./g, "");
+    }
   } else {
     normalized = normalized.replace(/,/g, "");
   }
   const clean = normalized.replace(/[^\d.-]/g, "").trim();
   return isNaN(Number(clean)) || clean === "" ? "" : clean;
+}
+
+export function parseLocaleNumberInput(raw, thousandsSeparator = ",") {
+  if (raw === null || raw === undefined) return NaN;
+  if (typeof raw === "number") return Number.isFinite(raw) ? raw : NaN;
+  const str = String(raw).trim();
+  if (!str) return NaN;
+  const isParenNeg = str.startsWith("(") && str.endsWith(")");
+  let cleaned = stripCurrency(str.replace(/[()]/g, ""), thousandsSeparator);
+  if (!cleaned || cleaned === "-") return NaN;
+  if (isParenNeg && !cleaned.startsWith("-")) cleaned = `-${cleaned}`;
+  const num = Number(cleaned);
+  return Number.isFinite(num) ? num : NaN;
 }
 
 export function formatCurrency(val) {
@@ -978,7 +1003,7 @@ export function getStatusPill(status) {
  * single composite object. The underlying array indices are preserved so that edits
  * (e.g. days to pay on the balance tranche) can update the exact slot in editingJob.invoices.
  */
-export function groupInvoicesForDisplay(invoices) {
+export function groupInvoicesForDisplay(invoices, thousandsSeparator = ",") {
   if (!Array.isArray(invoices) || invoices.length === 0) return [];
 
   // 1. Identify companion groups by normalized reference
@@ -1033,7 +1058,7 @@ export function groupInvoicesForDisplay(invoices) {
       let balanceAmount = 0;
 
       group.forEach((item) => {
-        const amt = parseFloat(stripCurrency(item.amount)) || 0;
+        const amt = parseFloat(stripCurrency(item.amount, thousandsSeparator)) || 0;
         totalAmount += amt;
         const st = String(item.status || "").toLowerCase();
         if (st.includes("balance")) {
@@ -1092,7 +1117,7 @@ export function groupInvoicesForDisplay(invoices) {
 /**
  * Groups raw expense slots for display on Job views/modals.
  */
-export function groupExpensesForDisplay(expenses) {
+export function groupExpensesForDisplay(expenses, thousandsSeparator = ",") {
   if (!Array.isArray(expenses) || expenses.length === 0) return [];
 
   const groupsByKey = new Map();
@@ -1143,7 +1168,7 @@ export function groupExpensesForDisplay(expenses) {
       let balanceAmount = 0;
 
       group.forEach((item) => {
-        const amt = parseFloat(stripCurrency(item.amount)) || 0;
+        const amt = parseFloat(stripCurrency(item.amount, thousandsSeparator)) || 0;
         totalAmount += amt;
         const st = String(item.status || "").toLowerCase();
         if (st.includes("balance")) {
@@ -1206,7 +1231,7 @@ export function groupExpensesForDisplay(expenses) {
  * (where each item is { id, rowNum, slotNum, slot, row, label, subLabel })
  * and groups multi-tranche part-paid companion slots into a unified composite item.
  */
-export function groupSlotItemsForDisplay(items, type = "invoice") {
+export function groupSlotItemsForDisplay(items, type = "invoice", thousandsSeparator = ",") {
   if (!Array.isArray(items) || items.length === 0) return [];
 
   const groupsByKey = new Map();
@@ -1269,7 +1294,7 @@ export function groupSlotItemsForDisplay(items, type = "invoice") {
 
       group.forEach((g) => {
         const s = g.slot || {};
-        const amt = parseFloat(stripCurrency(s.amount)) || 0;
+        const amt = parseFloat(stripCurrency(s.amount, thousandsSeparator)) || 0;
         totalAmount += amt;
         const st = String(s.status || "").toLowerCase();
         if (st.includes("balance")) {

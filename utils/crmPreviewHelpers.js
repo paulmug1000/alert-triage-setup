@@ -88,16 +88,16 @@ export function parseDateToJsDate(val) {
       const month = p1 - 1;
       const day = parseInt(p2Str, 10);
       if (month >= 0 && month <= 11 && day >= 1 && day <= 31) {
-        const testDate = new Date(year, month, day);
-        if (!isNaN(testDate.getTime())) return testDate;
+        const testDate = new Date(Date.UTC(year, month, day));
+        if (!isNaN(testDate.getTime()) && testDate.getUTCFullYear() === year && testDate.getUTCMonth() === month && testDate.getUTCDate() === day) return testDate;
       }
     } else {
       const day = p0;
       const month = p1 - 1;
       const year = parseInt(p2Str.length === 2 ? "20" + p2Str : p2Str, 10);
       if (month >= 0 && month <= 11 && day >= 1 && day <= 31) {
-        const testDate = new Date(year, month, day);
-        if (!isNaN(testDate.getTime())) return testDate;
+        const testDate = new Date(Date.UTC(year, month, day));
+        if (!isNaN(testDate.getTime()) && testDate.getUTCFullYear() === year && testDate.getUTCMonth() === month && testDate.getUTCDate() === day) return testDate;
       }
     }
   }
@@ -112,8 +112,8 @@ export function parseDateToJsDate(val) {
     const yStr = monthNameMatch[3];
     const year = parseInt(yStr.length === 2 ? "20" + yStr : yStr, 10);
     if (month !== -1 && day >= 1 && day <= 31) {
-      const testDate = new Date(year, month, day);
-      if (!isNaN(testDate.getTime())) return testDate;
+      const testDate = new Date(Date.UTC(year, month, day));
+      if (!isNaN(testDate.getTime()) && testDate.getUTCFullYear() === year && testDate.getUTCMonth() === month && testDate.getUTCDate() === day) return testDate;
     }
   }
 
@@ -127,9 +127,9 @@ export function parseDateToJsDate(val) {
  */
 export function formatJsDate(date) {
   if (!date || isNaN(date.getTime())) return "";
-  const d = date.getDate();
-  const m = MONTH_NAMES[date.getMonth()];
-  const y = String(date.getFullYear()).slice(-2);
+  const d = date.getUTCDate();
+  const m = MONTH_NAMES[date.getUTCMonth()];
+  const y = String(date.getUTCFullYear()).slice(-2);
   return `${d}-${m}-${y}`;
 }
 
@@ -138,11 +138,11 @@ export function formatJsDate(date) {
  */
 export function edate(date, months) {
   const d = new Date(date.getTime());
-  const targetMonth = d.getMonth() + months;
-  d.setMonth(targetMonth);
+  const targetMonth = d.getUTCMonth() + (Number(months) || 0);
+  d.setUTCMonth(targetMonth);
   const expectedMonth = ((targetMonth % 12) + 12) % 12;
-  if (d.getMonth() !== expectedMonth) {
-    d.setDate(0);
+  if (d.getUTCMonth() !== expectedMonth) {
+    d.setUTCDate(0);
   }
   return d;
 }
@@ -244,7 +244,8 @@ export function transformCrmRows({
     // Field 4: Revenue
     let revVal = getRawVal(row, mRevenue.crmField);
     if (mRevenue.formatRule === "Strip value") {
-      const match = revVal.match(/(\d*\.?\d+)/);
+      const cleanedRev = String(revVal || "").replace(/,/g, "");
+      const match = cleanedRev.match(/(-?\d*\.?\d+)/);
       if (match) revVal = match[1];
     }
 
@@ -265,9 +266,9 @@ export function transformCrmRows({
     if (mStartDate.formatRule === "Actual OR by Status") {
       if (!rawStart && statusVal) {
         const found = statusLookup[statusVal.toLowerCase()];
-        const offsetMonths = found?.startDateRule ? parseInt(found.startDateRule, 10) : 0;
+        const offsetMonths = found?.startDateRule ? (parseInt(found.startDateRule, 10) || 0) : 0;
         const now = new Date();
-        startDateObj = new Date(now.getFullYear(), now.getMonth() + offsetMonths, 1);
+        startDateObj = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + offsetMonths, 1));
       } else {
         startDateObj = parseDateToJsDate(rawStart);
       }
@@ -277,7 +278,7 @@ export function transformCrmRows({
         const m = parseInt(parts[0], 10) - 1;
         const d = parseInt(parts[1], 10);
         const y = parseInt(parts[2].length === 2 ? "20" + parts[2] : parts[2], 10);
-        startDateObj = new Date(y, m, d);
+        startDateObj = new Date(Date.UTC(y, m, d));
       } else {
         startDateObj = parseDateToJsDate(rawStart);
       }

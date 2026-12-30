@@ -594,9 +594,23 @@ export function compileJobRecognitionSchedule({
   const openRemainingDirectCosts = hasCustomDirectCostSplit ? ROUND2(tDc - fixedDcSum) : 0;
   if (hasCustomDirectCostSplit && openDcIndices.length > 0) {
     let dcWeights;
-    if (dcMode === "follow_revenue") {
-      const revWeights = openDcIndices.map((idx) => Math.max(0, Number(compiledMonths[idx].revenueAmount) || 0));
-      dcWeights = revWeights.some((w) => w > 0) ? revWeights : openDcIndices.map(() => 1);
+    const rowHasFollow = openDcIndices.some((idx) => compiledMonths[idx].directCostMode === "follow_revenue");
+    if (dcMode === "follow_revenue" || rowHasFollow) {
+      const followIndices = openDcIndices.filter(
+        (idx) => compiledMonths[idx].directCostMode === "follow_revenue" || (dcMode === "follow_revenue" && !compiledMonths[idx].directCostMode)
+      );
+      if (followIndices.length === openDcIndices.length) {
+        const revWeights = openDcIndices.map((idx) => Math.max(0, Number(compiledMonths[idx].revenueAmount) || 0));
+        dcWeights = revWeights.some((w) => w > 0) ? revWeights : openDcIndices.map(() => 1);
+      } else {
+        const followRevSum = followIndices.reduce((s, idx) => s + Math.max(0, Number(compiledMonths[idx].revenueAmount) || 0), 0);
+        dcWeights = openDcIndices.map((idx) => {
+          const isFollow = followIndices.includes(idx);
+          if (!isFollow) return 1;
+          return followRevSum > 0 ? Math.max(0, Number(compiledMonths[idx].revenueAmount) || 0) : 1;
+        });
+        if (!dcWeights.some((w) => w > 0)) dcWeights = openDcIndices.map(() => 1);
+      }
     } else {
       dcWeights = openDcIndices.map(() => 1);
     }
@@ -859,7 +873,7 @@ export function reconcileScheduleForJobMutation({
   const nextDcPhasingMode =
     prevJob.direct_cost_phasing_mode && prevJob.direct_cost_phasing_mode !== "follow_revenue"
       ? prevJob.direct_cost_phasing_mode
-      : "custom_schedule";
+      : "follow_revenue";
 
   const compiled = compileJobRecognitionSchedule({
     months: nextMonths,
@@ -1162,7 +1176,7 @@ export function evaluateClosedMonthDateChangeImpact({
     totalRevenue: nextRev,
     totalDirectCosts: nextDc,
     recognitionMode: "custom_schedule",
-    directCostPhasingMode: "custom_schedule",
+    directCostPhasingMode: "follow_revenue",
     reconciledThroughYm: closedCutoff,
     spreadMethod,
   });

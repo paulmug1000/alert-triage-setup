@@ -359,34 +359,42 @@ async function run() {
     : [...new Set((clientsRes?.data || []).map((c) => c.id).filter(Boolean))];
   if (targetClientIds.length > 0) {
     let prunedCount = 0;
-    const { data: existingAll } = await fetchAllPagedRows(() =>
+    const { data: existingAll, error: existingErr } = await fetchAllPagedRows(() =>
       sb
         .from("pulse_alerts")
         .select("id, client_id, alert_type, subject_key, beyond_legacy_grid_cap")
         .in("client_id", targetClientIds)
         .order("id", { ascending: true })
     );
-    const obsoleteIds = (existingAll || [])
-      .filter((r) => !r.beyond_legacy_grid_cap && !dedupedByKey.has(`${r.client_id}|${r.alert_type}|${r.subject_key}`))
-      .map((r) => r.id);
-    for (let i = 0; i < obsoleteIds.length; i += 200) {
-      const idChunk = obsoleteIds.slice(i, i + 200);
-      const { error: delErr } = await sb.from("pulse_alerts").delete().in("id", idChunk);
-      if (delErr) throw new Error(`Failed pruning obsolete rows at offset ${i}: ${delErr.message}`);
-      prunedCount += idChunk.length;
-    }
-    if (prunedCount > 0) {
-      console.log(`  Pruned ${prunedCount} obsolete duplicate subject_key row(s).`);
+    if (existingErr) throw new Error(`Failed loading existing pulse_alerts for prune: ${existingErr.message}`);
+    if (canonicalRows.length === 0 && (existingAll || []).length > 0) {
+      console.warn(
+        `  Skipping obsolete-row prune: 0 alert_memory rows loaded while ${(existingAll || []).length} pulse_alerts row(s) exist.`
+      );
+    } else {
+      const obsoleteIds = (existingAll || [])
+        .filter((r) => !r.beyond_legacy_grid_cap && !dedupedByKey.has(`${r.client_id}|${r.alert_type}|${r.subject_key}`))
+        .map((r) => r.id);
+      for (let i = 0; i < obsoleteIds.length; i += 200) {
+        const idChunk = obsoleteIds.slice(i, i + 200);
+        const { error: delErr } = await sb.from("pulse_alerts").delete().in("id", idChunk);
+        if (delErr) throw new Error(`Failed pruning obsolete rows at offset ${i}: ${delErr.message}`);
+        prunedCount += idChunk.length;
+      }
+      if (prunedCount > 0) {
+        console.log(`  Pruned ${prunedCount} obsolete duplicate subject_key row(s).`);
+      }
     }
   }
 
   if (schema.tasksFkReady && tasksToLink.length > 0) {
-    const { data: persistedAlerts } = await fetchAllPagedRows(() =>
+    const { data: persistedAlerts, error: persistedErr } = await fetchAllPagedRows(() =>
       sb
         .from("pulse_alerts")
         .select("id, client_id, legacy_fingerprint_hash, subject_key")
         .order("id", { ascending: true })
     );
+    if (persistedErr) throw new Error(`Failed loading persisted pulse_alerts for task linking: ${persistedErr.message}`);
     const alertByFp = new Map();
     for (const a of persistedAlerts || []) {
       if (a.legacy_fingerprint_hash) alertByFp.set(a.legacy_fingerprint_hash, a);
@@ -403,7 +411,10 @@ async function run() {
       };
       if (!patch.client_id) continue;
       const { error } = await sb.from("pma_tasks").update(patch).eq("id", t.id);
-      if (!error) linkedCount++;
+      if (error) {
+        throw new Error(`Failed linking pma_tasks row ${t.id}: ${error.message}`);
+      }
+      linkedCount++;
     }
     console.log(`  Linked ${linkedCount}/${tasksToLink.length} pma_tasks row(s) to clients & pulse_alerts.`);
   }

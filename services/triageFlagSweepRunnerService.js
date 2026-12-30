@@ -2425,7 +2425,11 @@ export function isCachedDiscrepancyRowPendingRebuild_(r) {
   }
   if (!Array.isArray(parsed)) return true;
 
-  if (isMissingItemAlertForPipelineCheck_(r) && hasPipelineOrEmptyMissingOptions_(parsed)) {
+  if (
+    isMissingItemAlertForPipelineCheck_(r) &&
+    hasPipelineOrEmptyMissingOptions_(parsed) &&
+    !parsed.some((o) => o?.manualOutgoingsReview === true)
+  ) {
     return true;
   }
   if (parsed.length > 0 && parsed.every(o => !o || !o.title)) {
@@ -2482,8 +2486,12 @@ export function isCachedDiscrepancyRowPendingRebuild_(r) {
   )) {
     return true;
   }
-  if (isCrmMismatch && parsed.length !== 2) return true;
-  if (isExpMismatch && (parsed.length === 0 || parsed.length > 2)) return true;
+  if (isCrmMismatch && parsed.length !== 2 && parsed.length !== 3) return true;
+  if (
+    isExpMismatch &&
+    !parsed.some((o) => o?.manualOutgoingsReview === true) &&
+    (parsed.length === 0 || parsed.length > 2)
+  ) return true;
 
   const isStale = parsed.some(opt => {
     const cachedStartDate = String(opt?.matchingDetails?.unmatchedJobSummary?.startDate ?? "").trim();

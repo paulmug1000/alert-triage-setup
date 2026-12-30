@@ -22,6 +22,7 @@ import {
   isUserAuthorizedForClient,
   assertSetupClientSheetBinding,
   installSheetIdBoundary,
+  resolveClientRecordByName,
 } from "../../../services/userPermissions.js";
 import {
   updateClientChecklistTask,
@@ -152,11 +153,11 @@ export default async function handler(req, res) {
     const sheets = await getSheetsClient().catch(() => null);
 
     if (action === "create_client_user") {
-      const clientName = String(req.body?.clientName || "").trim();
+      const requestedClientName = String(req.body?.clientName || "").trim();
       const contactName = String(req.body?.contactName || "").trim();
       const contactEmail = String(req.body?.contactEmail || "").toLowerCase().trim();
 
-      if (!clientName) {
+      if (!requestedClientName) {
         return res.status(400).json({ success: false, error: "Client name is required." });
       }
       if (!contactName) {
@@ -165,6 +166,12 @@ export default async function handler(req, res) {
       if (!contactEmail || !SINGLE_EMAIL_REGEX.test(contactEmail)) {
         return res.status(400).json({ success: false, error: "Please enter a valid single client email address." });
       }
+
+      const clientRecord = await resolveClientRecordByName(requestedClientName, sheets);
+      if (!clientRecord?.clientName) {
+        return res.status(404).json({ success: false, error: "Client not found." });
+      }
+      const clientName = String(clientRecord.clientName).trim();
 
       const acId = getCanonicalAcSheetId();
       const existingUsers = await getAllUsers(sheets, acId, true).catch(() => []);
@@ -198,12 +205,12 @@ export default async function handler(req, res) {
 
       logPmaActivity({
         action: "setup_client_user_added",
-        details: `Added client user "${contactName}" (${contactEmail}) assigned to "${clientName}"`,
+        details: `Client user created: "${contactName}" (${contactEmail}) assigned to "${clientName}"`,
         clientName,
         userEmail: sessionUser.email || "Admin",
       }).catch(() => {});
 
-      return res.status(200).json({ success: true, user: savedUser });
+      return res.status(200).json({ success: true, message: `Client user created for ${clientName}.`, user: savedUser });
     }
 
     if (action === "send_connection_email") {

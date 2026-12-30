@@ -1496,12 +1496,12 @@ export async function buildPortalKeyDataPayload({
       const deliveryPct = String(row[6] || "").trim();
       const studentLoan = String(row[7] || "No").trim();
       const pension = String(row[8] || "No").trim();
-      const pensionPct = String(row[7] || "").trim();
+      const relEmp = relInputsLookup?.employeesByRow?.get(r + 1) || null;
+      const pensionPct = String(relEmp?.pension_pct ?? row[8] ?? "").trim();
 
       const fteNum = parseFloat(String(fte)) || 1.0;
       const actualAnnualCost = Math.round(fteSalaryNum * fteNum);
       const isDelivery = deliveryPct === "100%" || (parseFloat(deliveryPct) || 0) > 0;
-      const relEmp = relInputsLookup?.employeesByRow?.get(r + 1) || null;
       const employeeUuid = relEmp?.id || null;
 
       salariesList.push({

@@ -22,21 +22,36 @@ async function main() {
     throw new Error("Supabase admin client unavailable. Run with --env-file=.env.local.");
   }
 
-  const { data: rows, error } = await sb
-    .from("tenant_key_info")
-    .select("client_id, client_name, portal_feature_flags")
-    .order("client_name", { ascending: true })
-    .limit(500);
-
-  if (error) {
-    throw new Error(`Failed to read tenant_key_info: ${error.message}`);
+  const rows = [];
+  for (let from = 0; ; from += 1000) {
+    const { data, error } = await sb
+      .from("tenant_key_info")
+      .select("client_id, client_name, portal_feature_flags")
+      .order("client_name", { ascending: true })
+      .range(from, from + 999);
+    if (error) {
+      throw new Error(`Failed to read tenant_key_info: ${error.message}`);
+    }
+    if (!Array.isArray(data) || data.length === 0) break;
+    rows.push(...data);
+    if (data.length < 1000) break;
   }
 
-  const { data: clientRows } = await sb
-    .from("clients")
-    .select("id, client_sheet_id, normalized_key")
-    .limit(500);
-  const clientById = new Map((clientRows || []).map((c) => [c.id, c]));
+  const clientRows = [];
+  for (let from = 0; ; from += 1000) {
+    const { data, error: cErr } = await sb
+      .from("clients")
+      .select("id, client_sheet_id, normalized_key")
+      .order("id", { ascending: true })
+      .range(from, from + 999);
+    if (cErr) {
+      throw new Error(`Failed to read clients: ${cErr.message}`);
+    }
+    if (!Array.isArray(data) || data.length === 0) break;
+    clientRows.push(...data);
+    if (data.length < 1000) break;
+  }
+  const clientById = new Map(clientRows.map((c) => [c.id, c]));
 
   const changes = [];
   for (const row of rows || []) {

@@ -803,7 +803,7 @@ export default function MobileNativeRuntime() {
                     [localStorage, sessionStorage].forEach((store) => {
                       for (let i = store.length - 1; i >= 0; i--) {
                         const key = store.key(i);
-                        if (key && (key.startsWith("pulse_cached_") || key.startsWith("pulse_portal_"))) {
+                        if (key && (key.startsWith("pulse_cached_") || key.startsWith("pulse_portal_") || key.startsWith("pulse_activity_"))) {
                           store.removeItem(key);
                         }
                       }

@@ -3,7 +3,7 @@ import Spinner from "../Spinner";
 import { BreakdownViewSkeleton } from "../Skeleton";
 import PortalErrorCard from "./PortalErrorCard";
 import { CashDeepDiveEngine, DeepDiveEngine, formatMoney as universalFormatMoney, parseMoney } from "../../services/deepDiveHelper";
-import { downloadCsv } from "../../utils/helpers";
+import { downloadCsv, sanitizeSpreadsheetTerms } from "../../utils/helpers";
 import PulseNoteTrigger from "./PulseNoteTrigger";
 import { usePulseNotes } from "../../contexts/PulseNotesContext";
 import { usePortalJobModal } from "../../contexts/PortalJobModalContext";
@@ -463,7 +463,9 @@ export default function CashflowBreakdownView({
     }
 
     if (activeCategory === "cashOutgoings") {
-      return CashDeepDiveEngine.getOutgoingsCash(targetDate, "expCash", keyData);
+      const rawVat = Number(keyData?.taxMeta?.vatRate ?? keyData?.vatRate);
+      const tenantVatRate = Number.isFinite(rawVat) ? (rawVat > 1 ? rawVat / 100 : rawVat) : 0.2;
+      return CashDeepDiveEngine.getOutgoingsCash(targetDate, "expCash", keyData, tenantVatRate);
     }
 
     if (activeCategory === "cashContractors") {
@@ -519,7 +521,7 @@ export default function CashflowBreakdownView({
           const normVat = Number.isFinite(parsedVat) ? (parsedVat > 1 ? parsedVat / 100 : parsedVat) : 0.2;
           const effVatMult = 1 + normVat;
           if (yearToRead >= 1 && (item.allocations?.[yearToRead] || item.rawAllocations?.[yearToRead])) {
-            const allocs = item.allocations?.[yearToRead] || [];
+            const allocs = item.allocations?.[yearToRead] || item.rawAllocations?.[yearToRead] || [];
             const rawVal = allocs[colToRead];
             let amt = parseMoney(rawVal, thousandsSeparator);
             if (Math.abs(amt) > 0.01) {
@@ -783,7 +785,7 @@ export default function CashflowBreakdownView({
     const pushExtractedNotes = (cellNote) => {
       if (!cellNote) return;
       for (const m of String(cellNote).matchAll(/\[Note:\s*([^\]]+)\]/gi)) {
-        const txt = m[1]?.trim();
+        const txt = sanitizeSpreadsheetTerms(m[1]?.trim() || "");
         if (txt && !seen.has(txt)) {
           seen.add(txt);
           uniqueNotes.push(txt);
@@ -1933,8 +1935,21 @@ export default function CashflowBreakdownView({
                   ))
                 )}
 
-                {/* Manual Adjustment Row if sheet total differs from transaction sum */}
-                {Math.abs(manualAdjustment) > 2 && (
+                {/* Manual adjustment row(s) if applicable */}
+                {activeAdjustmentItems.length > 0 ? (
+                  activeAdjustmentItems.map((adj) => (
+                    <tr key={`tbl-adj-${adj.id}`} style={{ borderTop: "1px dashed #e2e8f0", background: "#fafafa", opacity: adj.supersededByRecon ? 0.68 : 1 }}>
+                      <td colSpan={5} style={{ padding: "10px 10px 10px 0", color: "#475569" }}>
+                        <span style={{ fontWeight: 600 }}>{adj.title}</span>
+                        {adj.clientNote ? <span style={{ color: "#64748b" }}> — {adj.clientNote}</span> : null}
+                      </td>
+                      <td style={{ padding: "10px 10px", textAlign: "right", fontWeight: 700, color: adj.supersededByRecon ? "#94a3b8" : "#0047AB", textDecoration: adj.supersededByRecon ? "line-through" : "none" }}>
+                        {formatMoney(adj.amount)}
+                      </td>
+                      <td></td>
+                    </tr>
+                  ))
+                ) : Math.abs(manualAdjustment) > 2 && (
                   <tr style={{ borderTop: "1px dashed #e2e8f0", background: "#fafafa" }}>
                     <td colSpan={5} style={{ padding: "12px 10px 12px 0", color: "#64748b" }}>
                       <em>{manualAdjustmentLabel}</em>
@@ -2010,7 +2025,19 @@ export default function CashflowBreakdownView({
                 );
               })
             )}
-            {Math.abs(manualAdjustment) > 2 && (
+            {activeAdjustmentItems.length > 0 ? (
+              activeAdjustmentItems.map((adj) => (
+                <div key={`m-tbl-adj-${adj.id}`} style={{ border: "1px dashed #cbd5e1", borderRadius: "8px", background: "#f8fafc", opacity: adj.supersededByRecon ? 0.68 : 1, marginTop: "8px", padding: "10px 12px", display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "10px", fontSize: "var(--pma-text-sm, 12.5px)" }}>
+                  <span style={{ color: "#475569", minWidth: 0 }}>
+                    <strong>{adj.title}</strong>
+                    {adj.clientNote ? <span style={{ color: "#64748b" }}> — {adj.clientNote}</span> : null}
+                  </span>
+                  <span style={{ fontWeight: 700, color: adj.supersededByRecon ? "#94a3b8" : "#0047AB", textDecoration: adj.supersededByRecon ? "line-through" : "none", whiteSpace: "nowrap" }}>
+                    {formatMoney(adj.amount)}
+                  </span>
+                </div>
+              ))
+            ) : Math.abs(manualAdjustment) > 2 && (
               <div style={{ border: "1px dashed #cbd5e1", borderRadius: "8px", background: "#f8fafc", marginTop: "8px", padding: "10px 12px", display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "10px", fontSize: "var(--pma-text-sm, 12.5px)" }}>
                 <span style={{ color: "#64748b", fontStyle: "italic" }}>{manualAdjustmentLabel}</span>
                 <span style={{ fontWeight: 700, color: "#0047AB", whiteSpace: "nowrap" }}>{formatMoney(manualAdjustment)}</span>
@@ -2397,7 +2424,7 @@ export default function CashflowBreakdownView({
                       </p>
                     </td>
                   </tr>
-                ) : listData.length === 0 && Math.abs(manualAdjustment) <= 2 ? (
+                ) : listData.length === 0 && activeAdjustmentItems.length === 0 && Math.abs(manualAdjustment) <= 2 ? (
                   <tr>
                     <td colSpan={2} style={{ padding: "2.5rem 0", textAlign: "center", color: "#94a3b8", fontSize: "14px" }}>
                       No transactions in this period.
@@ -2437,7 +2464,19 @@ export default function CashflowBreakdownView({
                     </tr>
                   ))
                 )}
-                {Math.abs(manualAdjustment) > 2 && (
+                {activeAdjustmentItems.length > 0 ? (
+                  activeAdjustmentItems.map((adj) => (
+                    <tr key={`sl-adj-${adj.id}`} style={{ borderTop: "1px dashed #e2e8f0", background: "#fafafa", opacity: adj.supersededByRecon ? 0.68 : 1 }}>
+                      <td style={{ padding: "12px 48px 12px 0", fontSize: "14px", color: "#475569", textAlign: "left" }}>
+                        <strong>{adj.title}</strong>
+                        {adj.clientNote ? <span style={{ color: "#64748b" }}> — {adj.clientNote}</span> : null}
+                      </td>
+                      <td style={{ padding: "12px 0", fontSize: "15px", fontWeight: 700, color: adj.supersededByRecon ? "#94a3b8" : "#0047AB", textDecoration: adj.supersededByRecon ? "line-through" : "none", textAlign: "right", whiteSpace: "nowrap" }}>
+                        {formatMoney(adj.amount)}
+                      </td>
+                    </tr>
+                  ))
+                ) : Math.abs(manualAdjustment) > 2 && (
                   <tr style={{ borderTop: "1px dashed #e2e8f0", background: "#fafafa" }}>
                     <td style={{ padding: "12px 48px 12px 0", fontSize: "14px", color: "#64748b", fontStyle: "italic", textAlign: "left" }}>
                       {manualAdjustmentLabel}

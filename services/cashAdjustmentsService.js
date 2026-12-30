@@ -986,12 +986,46 @@ export async function saveOneOffCashAdjustment({
   const isActive = payload.isActive !== false;
   const rawId = String(payload.id || "").trim();
   const isLegacyId = rawId.startsWith("legacy_");
-  const existingDbId = rawId && !isLegacyId ? rawId : "";
+  let existingDbId = rawId && !isLegacyId ? rawId : "";
 
   const affectedPairs = [{ targetRowKey: meta.targetRowKey, periodYm }];
 
-  // Promote any unmigrated legacy cell before inserting a new item
-  if (!existingDbId && !isLegacyId) {
+  if (isLegacyId) {
+    const legacyRawId = rawId.slice("legacy_".length);
+    const { data: legacyRow, error: lErr } = await supabase
+      .from("pulse_cash_adjustments")
+      .select("id, sheet_row_num, period_ym")
+      .eq("client_id", sbCtx.clientId)
+      .eq("id", legacyRawId)
+      .maybeSingle();
+    if (lErr) throw new Error(`Failed loading legacy adjustment: ${lErr.message}`);
+    const oldMeta = legacyRow?.sheet_row_num ? resolveComposableCategoryMeta(Number(legacyRow.sheet_row_num)) : null;
+    const oldYm = String(legacyRow?.period_ym || "").trim();
+    if (oldMeta && YM_RE.test(oldYm)) {
+      await ensureLegacyCellPromoted_(supabase, sbCtx, oldMeta.targetRowKey, oldYm, userEmail);
+      affectedPairs.push({ targetRowKey: oldMeta.targetRowKey, periodYm: oldYm });
+    }
+    if (!oldMeta || oldMeta.targetRowKey !== meta.targetRowKey || oldYm !== periodYm) {
+      await ensureLegacyCellPromoted_(supabase, sbCtx, meta.targetRowKey, periodYm, userEmail);
+    }
+    if (oldMeta && YM_RE.test(oldYm)) {
+      const { data: promotedItems, error: pErr } = await supabase
+        .from("pulse_cash_adjustment_items")
+        .select("id")
+        .eq("client_id", sbCtx.clientId)
+        .eq("target_row_key", oldMeta.targetRowKey)
+        .eq("period_ym", oldYm)
+        .eq("source_kind", "legacy_backfill")
+        .order("is_active", { ascending: false })
+        .order("sort_order", { ascending: true })
+        .limit(1);
+      if (pErr) throw new Error(`Failed resolving promoted legacy adjustment: ${pErr.message}`);
+      if (promotedItems?.[0]?.id) {
+        existingDbId = promotedItems[0].id;
+      }
+    }
+  } else if (!existingDbId) {
+    // Promote any unmigrated legacy cell before inserting a new item
     await ensureLegacyCellPromoted_(supabase, sbCtx, meta.targetRowKey, periodYm, userEmail);
   }
 
@@ -2658,23 +2692,53 @@ export async function syncDirectReconCellToComposable_({
     await preserveExplicitSemantic_();
     return r;
   }
-  const singlePinMatch = /^=\s*(-?\d+(?:\.\d+)?)\s*-\s*\$?[A-Z]{1,2}\$?\d+$/i.exec(trimmedF);
-  const negPinMatch = /^=\s*-\s*\$?[A-Z]{1,2}\$?\d+$/i.exec(trimmedF);
-  if (singlePinMatch || (negPinMatch && meta.primaryBaseRow)) {
-    const targetAmt = singlePinMatch ? round2(parseFloat(singlePinMatch[1])) : 0;
-    const r = await upsertReconPinCashAdjustment({
-      supabase,
-      sbCtx,
-      targetRowKey: meta.targetRowKey,
-      periodYm: ym,
-      actualAmount: targetAmt,
-      reconKind: "single_recon",
-      note: cellNote,
-      userEmail,
-      commitEngine: false,
-    });
-    await preserveExplicitSemantic_();
-    return r;
+  const singlePinMatch = /^=\s*(-?\d+(?:\.\d+)?)\s*-\s*\$?([A-Z]{1,2})\$?(\d+)$/i.exec(trimmedF);
+  const negPinMatch = /^=\s*-\s*\$?([A-Z]{1,2})\$?(\d+)$/i.exec(trimmedF);
+  const pinMatch = singlePinMatch || negPinMatch;
+  if (pinMatch && meta.primaryBaseRow) {
+    const refCol = String(pinMatch[singlePinMatch ? 2 : 1] || "").toUpperCase();
+    const refRow = Number(pinMatch[singlePinMatch ? 3 : 2]);
+    const expectedBaseRow =
+      Number(rowNum) === meta.secondaryAdjRow ? meta.secondaryBaseRow : meta.primaryBaseRow;
+    const isBaseRowMatch = Number.isInteger(expectedBaseRow) && refRow === expectedBaseRow;
+    let isSameColMonth = true;
+    const semTrim = String(compiledSemanticFormula || "").trim();
+    if (semTrim) {
+      const semYmMatch = /@(\d{4}-\d{2})\b/.exec(semTrim);
+      if (semYmMatch && semYmMatch[1] !== ym) isSameColMonth = false;
+    } else if (refCol) {
+      const tkiForCol = await loadTenantKeyInfo(sbCtx.clientId, { supabase }).catch(() => null);
+      const bridgeCal =
+        tkiForCol?.bridgeFyCalendar ||
+        (tkiForCol?.fy_start_date ? computeFyCalendar(tkiForCol.fy_start_date, { fyCount: 3 }) : null);
+      const ymIdx = bridgeCal?.monthByYm?.get(ym)?.index;
+      if (Number.isInteger(ymIdx)) {
+        let colNum1 = ymIdx + 2;
+        let expectedCol = "";
+        while (colNum1 > 0) {
+          const rem = (colNum1 - 1) % 26;
+          expectedCol = String.fromCharCode(65 + rem) + expectedCol;
+          colNum1 = Math.floor((colNum1 - 1) / 26);
+        }
+        if (refCol !== expectedCol) isSameColMonth = false;
+      }
+    }
+    if (isBaseRowMatch && isSameColMonth) {
+      const targetAmt = singlePinMatch ? round2(parseFloat(singlePinMatch[1])) : 0;
+      const r = await upsertReconPinCashAdjustment({
+        supabase,
+        sbCtx,
+        targetRowKey: meta.targetRowKey,
+        periodYm: ym,
+        actualAmount: targetAmt,
+        reconKind: "single_recon",
+        note: cellNote,
+        userEmail,
+        commitEngine: false,
+      });
+      await preserveExplicitSemantic_();
+      return r;
+    }
   }
 
   const affectedPairs = [{ targetRowKey: meta.targetRowKey, periodYm: ym }];

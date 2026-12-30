@@ -7,6 +7,7 @@ import { buildAlignedComparison, formatDateDMmmYy } from "../../../utils/cashflo
 import { computeSplitTaxTransferAllocation } from "../../../utils/cashflowHorizonAndBasisHelper";
 import { normalizeEffectiveVatRate } from "../../../utils/outgoingsCashScheduleHelpers";
 import { useModalEscape } from "../../../hooks/useModalEscape";
+import { useMobileVisualViewport, getSafeAreaOverlayPadding } from "../../../hooks/useMobileVisualViewport";
 import { sanitizeSpreadsheetTerms } from "../../../utils/helpers";
 import { broadcastClientDataChanged } from "../../../utils/clientDataSync";
 import { toast } from "../../../utils/toastManager";
@@ -32,6 +33,7 @@ function OverheadScheduleModal({
   onClose,
   onSaved,
 }) {
+  const mobileViewport = useMobileVisualViewport(Boolean(isOpen));
   const [selectedUuid, setSelectedUuid] = useState(initialItem?.outgoingItemUuid || overheadItems[0]?.outgoingItemUuid || "");
   const activeItem = useMemo(
     () => overheadItems.find((i) => i.outgoingItemUuid === selectedUuid) || initialItem || null,
@@ -133,8 +135,8 @@ function OverheadScheduleModal({
   };
 
   return (
-    <div style={{ position: "fixed", inset: 0, background: "rgba(15, 23, 42, 0.45)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 1030, padding: "calc(16px + env(safe-area-inset-top, 0px)) calc(16px + env(safe-area-inset-right, 0px)) calc(16px + env(safe-area-inset-bottom, 0px)) calc(16px + env(safe-area-inset-left, 0px))", boxSizing: "border-box" }}>
-      <div style={{ width: "100%", maxWidth: "560px", maxHeight: "min(90vh, 100%)", overflowY: "auto", background: "#ffffff", borderRadius: "12px", padding: "20px 22px", boxShadow: "0 20px 30px rgba(15, 23, 42, 0.18)" }}>
+    <div style={{ position: "fixed", overscrollBehavior: "contain", inset: 0, ...(mobileViewport ? { top: `${mobileViewport.offsetTop}px`, height: `${mobileViewport.height}px`, bottom: "auto" } : {}), background: "rgba(15, 23, 42, 0.45)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 1030, padding: getSafeAreaOverlayPadding(mobileViewport, 8, 16), boxSizing: "border-box" }}>
+      <div style={{ width: "100%", maxWidth: "560px", maxHeight: mobileViewport ? "100%" : "min(90vh, 100%)", overflowY: "auto", background: "#ffffff", borderRadius: "12px", padding: "20px 22px", boxShadow: "0 20px 30px rgba(15, 23, 42, 0.18)" }}>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "12px" }}>
           <h4 style={{ margin: 0, fontSize: "16px", fontWeight: "700", color: "#0f172a" }}>
             Configure overhead payment schedule

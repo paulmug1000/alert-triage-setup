@@ -1,6 +1,8 @@
 import React, { useState, useEffect, useRef } from "react";
 import Spinner from "../Spinner";
 import { useModalEscape } from "../../hooks/useModalEscape";
+import { useMobileVisualViewport, getSafeAreaOverlayPadding } from "../../hooks/useMobileVisualViewport";
+import { sanitizeSpreadsheetTerms } from "../../utils/helpers";
 
 const VAT_QUARTERS_OPTIONS = [
   "Jan-Mar, Apr-Jun, Jul-Sep, Oct-Dec",
@@ -20,6 +22,7 @@ export default function AccountingSettingsSuggestionModal({
   onApplied,
   isAdmin = false
 }) {
+  const mobileViewport = useMobileVisualViewport(Boolean(isOpen));
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [data, setData] = useState(null);
@@ -81,12 +84,14 @@ export default function AccountingSettingsSuggestionModal({
             primaryCurrency: nextPrimaryCurrency,
           });
         } else {
-          setFeedback({ type: "error", message: result.error || "Failed to load accounting suggestions." });
+          const msg = result.error || "Failed to load accounting suggestions.";
+          setFeedback({ type: "error", message: isAdmin ? msg : sanitizeSpreadsheetTerms(msg) });
         }
       })
       .catch(err => {
         if (!isMounted) return;
-        setFeedback({ type: "error", message: err.message });
+        const msg = err.message || "Failed to load accounting suggestions.";
+        setFeedback({ type: "error", message: isAdmin ? msg : sanitizeSpreadsheetTerms(msg) });
       })
       .finally(() => {
         if (isMounted) setLoading(false);
@@ -95,7 +100,7 @@ export default function AccountingSettingsSuggestionModal({
     return () => {
       isMounted = false;
     };
-  }, [isOpen, clientId, clientName]);
+  }, [isOpen, clientId, clientName, isAdmin]);
 
   const currentSnap = JSON.stringify({
     startDate,
@@ -143,7 +148,8 @@ export default function AccountingSettingsSuggestionModal({
         throw new Error(resData.error || "Failed to apply accounting settings.");
       }
     } catch (err) {
-      setFeedback({ type: "error", message: err.message });
+      const msg = err.message || "Failed to apply accounting settings.";
+      setFeedback({ type: "error", message: isAdmin ? msg : sanitizeSpreadsheetTerms(msg) });
     } finally {
       setSaving(false);
     }
@@ -153,17 +159,19 @@ export default function AccountingSettingsSuggestionModal({
     <div
       style={{
         position: "fixed",
+        overscrollBehavior: "contain",
         top: 0,
         left: 0,
         right: 0,
         bottom: 0,
+        ...(mobileViewport ? { top: `${mobileViewport.offsetTop}px`, height: `${mobileViewport.height}px`, bottom: "auto" } : {}),
         backgroundColor: "rgba(15, 23, 42, 0.65)",
         backdropFilter: "blur(4px)",
         display: "flex",
         alignItems: "center",
         justifyContent: "center",
         zIndex: 9999,
-        padding: "calc(16px + env(safe-area-inset-top, 0px)) calc(16px + env(safe-area-inset-right, 0px)) calc(16px + env(safe-area-inset-bottom, 0px)) calc(16px + env(safe-area-inset-left, 0px))", boxSizing: "border-box"
+        padding: getSafeAreaOverlayPadding(mobileViewport, 8, 16), boxSizing: "border-box"
       }}
       onClick={(e) => {
         if (e.target === e.currentTarget && !saving) onClose();

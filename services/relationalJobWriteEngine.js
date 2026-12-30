@@ -1447,6 +1447,7 @@ function normalizeDirectCostPhasingMode_(val, fallback = "follow_revenue") {
     );
     const effectiveInvIsPlaceholder = isRealInvNoRef ? false : Boolean(pInv.is_placeholder);
     // Preserve existing invoice timing metadata (and record manual days_to_pay edits as user overrides)
+    const manualTimingDbPatch = {};
     if (matchedPre) {
       const prevTiming = extractJobInvoiceTimingMeta(matchedPre);
       const nextFn =
@@ -1468,12 +1469,19 @@ function normalizeDirectCostPhasingMode_(val, fallback = "follow_revenue") {
         (!Number.isFinite(prevDays) || Math.round(prevDays) !== Math.round(nextDays)) &&
         Boolean(sendYmdForOv);
       if (manualDaysChanged) {
+        const nextOvDate = addDaysYmd(sendYmdForOv, Math.round(nextDays));
         nextFn._paymentTiming = {
           ...prevTiming,
-          overridePaymentDate: addDaysYmd(sendYmdForOv, Math.round(nextDays)),
+          overridePaymentDate: nextOvDate,
           overrideStatus: "active",
           paymentDateSource: "override",
         };
+        if (matchedPre.override_payment_date !== undefined || matchedPre.payment_date_source !== undefined) {
+          manualTimingDbPatch.override_payment_date = nextOvDate;
+          manualTimingDbPatch.override_status = "active";
+          manualTimingDbPatch.payment_date_source = "override";
+          manualTimingDbPatch.override_set_at = new Date().toISOString();
+        }
       } else if (
         prevTiming.termsDueDate ||
         prevTiming.predictedPaymentDate ||
@@ -1541,6 +1549,7 @@ function normalizeDirectCostPhasingMode_(val, fallback = "follow_revenue") {
       cell_notes: pInv.cell_notes || {},
       field_notes: invSplit.fieldNotes,
       ...lineAllocPatch,
+      ...manualTimingDbPatch,
     };
 
     if (matchedPre) invsToUpdate.push({ id: matchedPre.id, payload });

@@ -1,6 +1,7 @@
 import React, { useState, useMemo, useEffect } from "react";
 import Spinner from "../../Spinner";
 import { useModalEscape } from "../../../hooks/useModalEscape";
+import { useMobileVisualViewport, getSafeAreaOverlayPadding } from "../../../hooks/useMobileVisualViewport";
 import { formatDateDMmmYy } from "../../../utils/cashflowComparisonHelpers";
 import { sanitizeSpreadsheetTerms } from "../../../utils/helpers";
 import { toast } from "../../../utils/toastManager";
@@ -28,6 +29,7 @@ export default function ReconSplitTransactionModal({
   onClose,
   onSaved,
 }) {
+  const mobileViewport = useMobileVisualViewport(Boolean(isOpen));
   const parentSigned = useMemo(() => getTxSignedAmount(tx), [tx]);
   const defaultDir = parentSigned > 0 ? "inflow" : "outflow";
   const isUnrec = tx?._kind === "unreconciled" || tx?.isReconciled === false;
@@ -318,8 +320,8 @@ export default function ReconSplitTransactionModal({
   };
 
   return (
-    <div style={{ position: "fixed", inset: 0, background: "rgba(15, 23, 42, 0.45)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 1040, padding: "calc(16px + env(safe-area-inset-top, 0px)) calc(16px + env(safe-area-inset-right, 0px)) calc(16px + env(safe-area-inset-bottom, 0px)) calc(16px + env(safe-area-inset-left, 0px))", boxSizing: "border-box" }}>
-      <div style={{ width: "100%", maxWidth: "780px", maxHeight: "min(90vh, 100%)", overflowY: "auto", background: "#ffffff", borderRadius: "12px", padding: "20px 22px", boxShadow: "0 20px 30px rgba(15, 23, 42, 0.2)" }}>
+    <div style={{ position: "fixed", overscrollBehavior: "contain", inset: 0, ...(mobileViewport ? { top: `${mobileViewport.offsetTop}px`, height: `${mobileViewport.height}px`, bottom: "auto" } : {}), background: "rgba(15, 23, 42, 0.45)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 1040, padding: getSafeAreaOverlayPadding(mobileViewport, 8, 16), boxSizing: "border-box" }}>
+      <div style={{ width: "100%", maxWidth: "780px", maxHeight: mobileViewport ? "100%" : "min(90vh, 100%)", overflowY: "auto", background: "#ffffff", borderRadius: "12px", padding: "20px 22px", boxShadow: "0 20px 30px rgba(15, 23, 42, 0.2)" }}>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "12px", marginBottom: "14px" }}>
           <div>
             <h3 style={{ margin: 0, fontSize: "16px", fontWeight: "700", color: "#0f172a" }}>
@@ -343,7 +345,8 @@ export default function ReconSplitTransactionModal({
           </button>
         </div>
 
-        <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
+        <div style={{ overflowX: "auto" }}>
+        <div style={{ display: "flex", flexDirection: "column", gap: "8px", minWidth: "660px" }}>
           {computedLegs.staged.map((leg, idx) => (
             <div
               key={leg.uid}
@@ -362,7 +365,7 @@ export default function ReconSplitTransactionModal({
                 value={leg.mode}
                 disabled={isReadOnly || saving}
                 onChange={(e) => updateLeg(leg.uid, { mode: e.target.value })}
-                style={{ minWidth: 0, padding: "5px 6px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "12px", background: "#ffffff" }}
+                style={{ minWidth: 0, padding: "5px 6px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "13px", background: "#ffffff" }}
               >
                 <option value="fixed">Fixed (£)</option>
                 <option value="percent">Percent (%)</option>
@@ -373,7 +376,7 @@ export default function ReconSplitTransactionModal({
                 value={leg.direction}
                 disabled={isReadOnly || saving || leg.mode === "remainder" || leg.mode === "percent"}
                 onChange={(e) => updateLeg(leg.uid, { direction: e.target.value })}
-                style={{ minWidth: 0, padding: "5px 6px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "12px", background: "#ffffff" }}
+                style={{ minWidth: 0, padding: "5px 6px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "13px", background: "#ffffff" }}
               >
                 <option value="outflow">Out</option>
                 <option value="inflow">In</option>
@@ -392,7 +395,7 @@ export default function ReconSplitTransactionModal({
                   value={leg.value}
                   onChange={(e) => updateLeg(leg.uid, { value: e.target.value })}
                   placeholder={leg.mode === "percent" ? "%" : "0.00"}
-                  style={{ minWidth: 0, width: "100%", padding: "5px 7px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "12px", textAlign: "right", boxSizing: "border-box" }}
+                  style={{ minWidth: 0, width: "100%", padding: "5px 7px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "13px", textAlign: "right", boxSizing: "border-box" }}
                 />
               )}
 
@@ -400,7 +403,7 @@ export default function ReconSplitTransactionModal({
                 value={leg.cashCategory}
                 disabled={isReadOnly || saving}
                 onChange={(e) => updateLeg(leg.uid, { cashCategory: e.target.value })}
-                style={{ minWidth: 0, padding: "5px 6px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "12px", background: "#ffffff" }}
+                style={{ minWidth: 0, padding: "5px 6px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "13px", background: "#ffffff" }}
               >
                 {availableCategories.map((c) => (
                   <option key={c} value={c}>
@@ -415,7 +418,7 @@ export default function ReconSplitTransactionModal({
                     value={leg.plCategory}
                     disabled={isReadOnly || saving}
                     onChange={(e) => updateLeg(leg.uid, { plCategory: e.target.value })}
-                    style={{ minWidth: 0, padding: "5px 6px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "12px", background: "#ffffff" }}
+                    style={{ minWidth: 0, padding: "5px 6px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "13px", background: "#ffffff" }}
                   >
                     <option value="">P&amp;L category...</option>
                     {plOptions.map((o) => (
@@ -430,7 +433,7 @@ export default function ReconSplitTransactionModal({
                     value={leg.note}
                     onChange={(e) => updateLeg(leg.uid, { note: e.target.value })}
                     placeholder={`Note (optional)`}
-                    style={{ minWidth: 0, width: "100%", padding: "4px 6px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "11.5px", boxSizing: "border-box" }}
+                    style={{ minWidth: 0, width: "100%", padding: "4px 6px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "13px", boxSizing: "border-box" }}
                   />
                 </div>
               ) : (
@@ -440,7 +443,7 @@ export default function ReconSplitTransactionModal({
                   value={leg.note}
                   onChange={(e) => updateLeg(leg.uid, { note: e.target.value })}
                   placeholder={`Note (line ${idx + 1})`}
-                  style={{ minWidth: 0, width: "100%", padding: "5px 7px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "12px", boxSizing: "border-box" }}
+                  style={{ minWidth: 0, width: "100%", padding: "5px 7px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "13px", boxSizing: "border-box" }}
                 />
               )}
 
@@ -473,6 +476,7 @@ export default function ReconSplitTransactionModal({
               </button>
             </div>
           ))}
+        </div>
         </div>
 
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "10px", marginTop: "10px", flexWrap: "wrap" }}>

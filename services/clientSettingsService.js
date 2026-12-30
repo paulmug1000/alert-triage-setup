@@ -79,7 +79,10 @@ import {
 import { recalculateClientPureRelational } from "./calcEngine/pureRelationalCalcEngine.js";
 import { normalizeClientCommissionsConfig } from "./commissionsScheduleEngine.js";
 import { invalidateClientYmLookupsCache } from "./relationalWorkspaceInputsService.js";
-import { reprojectTenantBridgeInputsForCalendarChange } from "./sheetBridge/sheetBridgeWindowService.js";
+import {
+  reprojectTenantBridgeInputsForCalendarChange,
+  resolveAndApplyReanchorOpeningCash,
+} from "./sheetBridge/sheetBridgeWindowService.js";
 import { invalidateClientRelationalFinancialsCache } from "./relationalFinancialsService.js";
 import {
   invalidateClientRelationalMasterCache,
@@ -3058,7 +3061,7 @@ async function saveClientSettingsRelational_({
     const newDual = computeDualFyCalendars(nextTki);
     const prevExtraForHist =
       existingExtra && typeof existingExtra === "object" ? { ...existingExtra } : {};
-    const prevOriginHist =
+    let prevOriginHist =
       prevExtraForHist.reanchor_origin_history && typeof prevExtraForHist.reanchor_origin_history === "object"
         ? { ...prevExtraForHist.reanchor_origin_history }
         : {};
@@ -3101,36 +3104,13 @@ async function saveClientSettingsRelational_({
         prevPerfHist.perfManualByYm = { ...(prevPerfHist.perfManualByYm || {}), ...prevSi.perfManualByYm };
       }
 
-      if (pulseDm > 0 && prevDual?.pulseFyCalendar && newDual?.pulseFyCalendar) {
-        if (!prevOriginHist[prevDual.pulseFyCalendar.fyStartYm]) {
-          prevOriginHist[prevDual.pulseFyCalendar.fyStartYm] = {
-            fyStartDate: prevDual.pulseFyCalendar.fyStartIso,
-            openingCashBalance: tki.opening_cash_balance ?? 0,
-          };
-        }
-        const targetIdx = prevDual.pulseFyCalendar.monthByYm?.get(newDual.pulseFyCalendar.fyStartYm)?.index ?? -1;
-        if (targetIdx > 0) {
-          const prevYm = prevDual.pulseFyCalendar.months?.[targetIdx - 1]?.ym || "";
-          if (prevYm) {
-            const { data: cashRows } = await sb
-              .from("pulse_cashflow_lines")
-              .select("row_index, monthly_values")
-              .eq("client_id", sbCtx.clientId)
-              .in("row_index", [34, 36]);
-            const byRow = new Map((cashRows || []).map((r) => [Number(r.row_index), r.monthly_values || {}]));
-            const r36 = byRow.get(36)?.[prevYm];
-            const r34 = byRow.get(34)?.[prevYm];
-            const hasAct = r36 !== "" && r36 !== null && r36 !== undefined && Number.isFinite(Number(r36));
-            const carried = hasAct ? Number(r36) : Number(r34);
-            if (Number.isFinite(carried)) {
-              nextOpeningCash = Math.round(carried * 100) / 100;
-            }
-          }
-        }
-      } else if (pulseDm < 0 && newDual?.pulseFyCalendar && prevOriginHist[newDual.pulseFyCalendar.fyStartYm]) {
-        nextOpeningCash = prevOriginHist[newDual.pulseFyCalendar.fyStartYm].openingCashBalance;
-        delete prevOriginHist[newDual.pulseFyCalendar.fyStartYm];
-      }
+      const reanchorOpen = await resolveAndApplyReanchorOpeningCash({
+        supabase: sb, clientId: sbCtx.clientId, clientName: resolvedName,
+        targetFirstYm: newDual.pulseFyCalendar?.fyStartYm, prevDual, newDual,
+        pulseDm, tki, prevOriginHist, currentOpeningCash: nextOpeningCash,
+      });
+      nextOpeningCash = reanchorOpen.openingCashBalance;
+      prevOriginHist = reanchorOpen.prevOriginHist;
 
       await reprojectTenantBridgeInputsForCalendarChange({
         supabase: sb,

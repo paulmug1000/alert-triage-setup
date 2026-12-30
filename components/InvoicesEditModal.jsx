@@ -40,6 +40,7 @@ export default function InvoicesEditModal({
   const { rowNum, slotNum, slot, jobClient, jobName, tabName, job } = editSlot;
   const mobileViewport = useMobileVisualViewport(true);
   const bodyRef = useRef(null);
+  const skipUnassignOnDeleteRef = useRef(false);
 
   const [invoiceNo, setInvoiceNo] = useState(slot.ref || "");
   const [amount, setAmount] = useState(stripCurrency(slot.amount));
@@ -166,6 +167,7 @@ export default function InvoicesEditModal({
       const errMsg = e?.message || "Failed to update period retainer fee.";
       alert(isAdmin ? errMsg : sanitizeSpreadsheetTerms(errMsg));
     } finally {
+      skipUnassignOnDeleteRef.current = false;
       setSaving(false);
     }
   };
@@ -405,11 +407,16 @@ export default function InvoicesEditModal({
   const otherSlotsStats = useMemo(() => {
     if (!job?.rows) return { otherNonAutoRechgd: 0, otherNonAutoGross: 0 };
     const parseMoney = (v) => parseFloat(String(v ?? "").replace(/[£$€,\s]/g, "")) || 0;
+    const currentInvUuid = editSlot.invoiceUuid || slot?.invoiceUuid || null;
     let otherNonAutoRechgd = 0;
     let otherNonAutoGross = 0;
     job.rows.forEach((r) => {
       (r.invoiceSlots || []).forEach((sl) => {
-        if (Number(r.rowNum) === Number(rowNum) && Number(sl.slotNum) === Number(slotNum)) return;
+        if (currentInvUuid && sl.invoiceUuid) {
+          if (String(sl.invoiceUuid) === String(currentInvUuid)) return;
+        } else if (rowNum && Number(r.rowNum) === Number(rowNum) && Number(sl.slotNum) === Number(slotNum)) {
+          return;
+        }
         const refStr = String(sl.ref || "").trim();
         const amt = parseMoney(sl.amount);
         const rech = isConfirmedTab ? parseMoney(sl.ofWhichRechgd) : 0;
@@ -425,7 +432,7 @@ export default function InvoicesEditModal({
       otherNonAutoRechgd: Math.round(otherNonAutoRechgd * 100) / 100,
       otherNonAutoGross: Math.round(otherNonAutoGross * 100) / 100,
     };
-  }, [job, isConfirmedTab, rowNum, slotNum]);
+  }, [job, isConfirmedTab, rowNum, slotNum, editSlot.invoiceUuid, slot?.invoiceUuid]);
 
   // Save changes to invoice slot
   const executeSave = async (updateJobRevenue = false, newJobRevenue = undefined, updateJobRecharged = false, newJobRecharged = undefined, keepJobRevenue = false) => {
@@ -679,7 +686,7 @@ export default function InvoicesEditModal({
                 : {}),
             ...(isConfirmedTab ? {
               ofWhichRechgd: parseFloat(ofWhichRechgd) || 0,
-              costMonth: (parseFloat(ofWhichRechgd) || 0) > 0 ? costMonth : ""
+              costMonth: Math.abs(parseFloat(ofWhichRechgd) || 0) > 0.004 ? costMonth : ""
             } : {})
           }
         })
@@ -711,7 +718,7 @@ export default function InvoicesEditModal({
             status,
             ...(isConfirmedTab ? {
               ofWhichRechgd: parseFloat(ofWhichRechgd) || 0,
-              costMonth: (parseFloat(ofWhichRechgd) || 0) > 0 ? costMonth : ""
+              costMonth: Math.abs(parseFloat(ofWhichRechgd) || 0) > 0.004 ? costMonth : ""
             } : {})
           },
           resData
@@ -734,6 +741,7 @@ export default function InvoicesEditModal({
       const errMsg = "Error moving invoice: " + (e?.message || "Unknown error");
       alert(isAdmin ? errMsg : sanitizeSpreadsheetTerms(errMsg));
     } finally {
+      skipUnassignOnDeleteRef.current = false;
       setSaving(false);
     }
   };
@@ -870,6 +878,7 @@ export default function InvoicesEditModal({
           ...(editSlot.jobUuid || job?.jobUuid ? { jobUuid: editSlot.jobUuid || job?.jobUuid } : {}),
           ...(editSlot.invoiceUuid || slot?.invoiceUuid ? { invoiceUuid: editSlot.invoiceUuid || slot?.invoiceUuid } : {}),
           ...(deletedSlotRef ? { invoiceRef: deletedSlotRef } : {}),
+          ...(skipUnassignOnDeleteRef.current ? { skipUnassign: true } : {}),
           deleteSlot: true,
           jobClient,
           jobName,
@@ -882,7 +891,7 @@ export default function InvoicesEditModal({
         alert(isAdmin ? rawErr : sanitizeSpreadsheetTerms(rawErr));
         return false;
       }
-      if (deletedSlotRef && removeAssignedAppId) {
+      if (deletedSlotRef && removeAssignedAppId && !skipUnassignOnDeleteRef.current) {
         removeAssignedAppId(deletedSlotRef, targetClientName);
       }
       if (invoicesClient?.clientId && invalidateCachedClientData) {
@@ -921,6 +930,7 @@ export default function InvoicesEditModal({
       alert(isAdmin ? errMsg : sanitizeSpreadsheetTerms(errMsg));
       return false;
     } finally {
+      skipUnassignOnDeleteRef.current = false;
       setSaving(false);
     }
   };
@@ -1837,7 +1847,7 @@ export default function InvoicesEditModal({
                   placeholder="0.00"
                   style={inputStyle}
                 />
-                {(parseFloat(ofWhichRechgd) || 0) > 0 && (
+                {Math.abs(parseFloat(ofWhichRechgd) || 0) > 0.004 && (
                   <div style={{ marginTop: "10px" }}>
                     <InvoiceCostMonthControl
                       value={costMonth}
@@ -1949,6 +1959,7 @@ export default function InvoicesEditModal({
           onClose={() => setShowNewJobModal(false)}
           onMarkPullPending={onMarkPullPending}
           onSuccess={async () => {
+            skipUnassignOnDeleteRef.current = true;
             const ok = await doDelete();
             if (ok) setShowNewJobModal(false);
           }}

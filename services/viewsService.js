@@ -329,7 +329,7 @@ export function sanitizeViewDataForUser(result, sessionUser) {
       matrix: result.matrix.map((row, idx) => {
         if (idx === 0 || !Array.isArray(row)) return row;
         const lbl = String(row[0]?.v || "");
-        if (/salar|divid|payroll|wages|director|remuneration|net pay/i.test(lbl)) {
+        if (SENSITIVE_VIEW_ROW_RE.test(lbl)) {
           return redactCellRow_(row);
         }
         return row;

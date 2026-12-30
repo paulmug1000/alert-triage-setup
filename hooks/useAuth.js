@@ -107,6 +107,19 @@ export function useAuth(initialUser = null, initialResetToken = "", initialReset
       window.__PULSE_AUTH_STATE__ = { authenticated: true, checking: false, user: nextUser };
     }
     try {
+      const prevRaw = localStorage.getItem("pma_user");
+      const prevEmail = prevRaw ? String(JSON.parse(prevRaw)?.email || "").trim().toLowerCase() : "";
+      const nextEmail = String(nextUser?.email || "").trim().toLowerCase();
+      if (prevEmail && nextEmail && prevEmail !== nextEmail) {
+        [localStorage, sessionStorage].forEach((store) => {
+          for (let i = store.length - 1; i >= 0; i--) {
+            const key = store.key(i);
+            if (key && (key.startsWith("pulse_cached_") || key.startsWith("pulse_portal_") || key.startsWith("pulse_activity_"))) {
+              store.removeItem(key);
+            }
+          }
+        });
+      }
       localStorage.removeItem("pma_token");
       localStorage.setItem("pma_user", JSON.stringify(nextUser));
     } catch { }

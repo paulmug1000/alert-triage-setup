@@ -295,8 +295,14 @@ export async function fetchCashData(clientName, clientSheetId, bypassCache = fal
           ? String(adj.section_key).toLowerCase() === "secondary"
           : Number(adj.sheet_row_num) >= 43;
         const tblPrefix = isSecondary ? "t2:" : "t1:";
-        const lk = String(adj.semantic_line_key || adj.line_key || "").trim().toLowerCase().replace(/^t[12]:/, "");
         const ym = String(adj.period_ym || "").trim();
+        const hasValidYm = /^\d{4}-\d{2}$/.test(ym);
+        if (adj.sheet_row_num && hasValidYm) {
+          cashAdjByCoord.set(`${adj.sheet_row_num}:${ym}`, adj);
+        } else if (adj.sheet_row_num && adj.sheet_col_idx !== undefined && adj.sheet_col_idx !== null) {
+          cashAdjByCoord.set(`${adj.sheet_row_num}:${adj.sheet_col_idx}`, adj);
+        }
+        const lk = String(adj.semantic_line_key || adj.line_key || "").trim().toLowerCase().replace(/^t[12]:/, "");
         if (lk && ym) {
           cashAdjByKey.set(`${tblPrefix}${lk}:${ym}`, adj);
         }
@@ -390,6 +396,7 @@ export async function fetchCashData(clientName, clientSheetId, bypassCache = fal
           if (usedRelReads) {
             const adj =
               (label && m.monthKey ? cashAdjByKey.get(`${tblPrefix}${label.toLowerCase()}:${m.monthKey}`) : null) ||
+              (m.monthKey && /^\d{4}-\d{2}$/.test(m.monthKey) ? cashAdjByCoord.get(`${r}:${m.monthKey}`) : null) ||
               cashAdjByCoord.get(`${r}:${m.colIdx}`) ||
               null;
             isManagedByTaxBill = Boolean(adj?.managed_by_tax_bills);

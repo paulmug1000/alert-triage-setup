@@ -1631,10 +1631,13 @@ export async function handleResolvePayrollImportForecast(req, res, sheets) {
       await flushImmediateAndScheduleBackgroundClientRecomputes(sheets, flushTarget).catch(() => { });
     }
     let taskCompleted = false;
-    if (completeTask && acId && clientName) {
-      const payrollWorkMonthKey = eomTargetMonthToWorkMonth_(monthStrToEomKey_(monthLabel));
-      await autoCompleteLinkedEomTask_(sheets, acId, clientName, "salaries", payrollWorkMonthKey);
-      taskCompleted = true;
+    if (completeTask && acId && flushTarget) {
+      const targetYm = monthKey || monthStrToEomKey_(monthLabel);
+      const payrollWorkMonthKey = eomTargetMonthToWorkMonth_(targetYm);
+      if (payrollWorkMonthKey) {
+        await autoCompleteLinkedEomTask_(sheets, acId, flushTarget, "salaries", payrollWorkMonthKey);
+        taskCompleted = true;
+      }
     }
 
     return res.status(200).json({

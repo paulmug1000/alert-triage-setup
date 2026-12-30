@@ -16,7 +16,7 @@ import { markMasterComparisonsFresh } from "./masterSyncEngine.js";
 import { projectRelationalTabsForBridge, compareBridgeProjectedEditableCells } from "./sheetBridge/sheetBridgeProjector.js";
 import { commitInboundBridgeMergesDirect } from "./sheetBridge/sheetBridgeInboundCommitter.js";
 import { buildOutboundSlotFormattingRequests, buildJobRowGroupSyncRequests, buildCanonicalInsertedRowFormulaRequests_, extractCanonicalJobTabFormulaTemplates_ } from "./sheetBridge/sheetBridgeFormattingSync.js";
-import { BRIDGE_ALL_SYNCED_TABS, BRIDGE_BIDIRECTIONAL_TABS, BRIDGE_BIDIRECTIONAL_TAB_SET, BRIDGE_NOTE_TABS, BRIDGE_OUTBOUND_ONLY_SET, BRIDGE_SPREADSHEET_ERROR_RE, CURRENT_NOTE_BOUNDS_VERSION, OUTBOUND_DEBOUNCE_MS, PROTOTYPE_KEYS, VALID_BRIDGE_CODEC_MODES, _clientNameByBridgeKey, _inFlightBridgeByClient, _pendingOutboundByClient, _suppressOutboundByClient, acquireRedisBridgeLock_, areBridgeCellsEquivalent, buildHumanReadableBridgeRows, buildOutboundEmployeeCommissionSalaryRowFormulaRanges, buildOutboundOutgoingsCategoryFormattingRequests, buildOutboundOutgoingsDeliveryPctFormattingRequests, buildOutgNotesMirrorUpdates, buildUpdateCellsNoteRequests_, clearConsumedAuthorizedRowReorders_, clearConsumedFormulaOverrides_, clearPendingStructuralOpsById_, cloneSafeNotes_, coalesceRowChangesToBatchRanges, computeThreeWayTabMerge, createSafeMap_, fetchDriveVersionMeta_, fetchRealSheetTabsAndNotes_, findLastActiveJobRowCount_, getLatestBridgeSourceUpdatedAtMs_, isBridgeLockHeldInContext, isBridgeTextOnlyCell_, isCellInEditableBridgePosition, isCoordWithinFetchedNoteBounds_, isMissingRelationErr_, loadAuthorizedRowReordersByTab_, loadBaselineRecord_, loadBridgeProjectedTabRecord_, loadExternallyLinkedCellsByTab_, loadFormulaOverridesByTab_, loadPendingStructuralOps_, markBridgeDirtyTabsInRedis_, normalizeInboundOutgoingsCopiedPlaceholders_, normalizeKey_, parseComparableNumber_, parseNoteKey_, reconcileCosmeticGroupRequestsAgainstLiveGroups, quarantineBlockedInboundRetainerEdits_, recordAndAlertInboundRetainerInvoiceEdits_, releaseRedisBridgeLock_, resolveBridgeCodecMode_, resolveDeliveredTargetCoord_, resolvePostMergeDirtyTabSyncState, rewriteStructuralRequestSheetId_, runWithBridgeLockHeldContext, saveBaselineRecord_, selectBridgeTabsToLoad, truncateBridgeLogValue_, updateClientBridgeState_ } from "./clientSheetBridgeService.js";
+import { BRIDGE_ALL_SYNCED_TABS, BRIDGE_BIDIRECTIONAL_TABS, BRIDGE_BIDIRECTIONAL_TAB_SET, BRIDGE_NOTE_TABS, BRIDGE_OUTBOUND_ONLY_SET, BRIDGE_SPREADSHEET_ERROR_RE, CURRENT_NOTE_BOUNDS_VERSION, OUTBOUND_DEBOUNCE_MS, PROTOTYPE_KEYS, VALID_BRIDGE_CODEC_MODES, _clientNameByBridgeKey, _inFlightBridgeByClient, _pendingOutboundByClient, _suppressOutboundByClient, acquireRedisBridgeLock_, acquireRedisBridgeIoLock_, areBridgeCellsEquivalent, buildHumanReadableBridgeRows, buildOutboundEmployeeCommissionSalaryRowFormulaRanges, buildOutboundOutgoingsCategoryFormattingRequests, buildOutboundOutgoingsDeliveryPctFormattingRequests, buildOutgNotesMirrorUpdates, buildUpdateCellsNoteRequests_, clearConsumedAuthorizedRowReorders_, clearConsumedFormulaOverrides_, clearPendingStructuralOpsById_, cloneSafeNotes_, coalesceRowChangesToBatchRanges, computeThreeWayTabMerge, createSafeMap_, fetchDriveVersionMeta_, fetchRealSheetTabsAndNotes_, findLastActiveJobRowCount_, getLatestBridgeSourceUpdatedAtMs_, isBridgeLockHeldInContext, isBridgeTextOnlyCell_, isCellInEditableBridgePosition, isCoordWithinFetchedNoteBounds_, isMissingRelationErr_, loadAuthorizedRowReordersByTab_, loadBaselineRecord_, loadBridgeProjectedTabRecord_, loadExternallyLinkedCellsByTab_, loadFormulaOverridesByTab_, loadPendingStructuralOps_, markBridgeDirtyTabsInRedis_, normalizeInboundOutgoingsCopiedPlaceholders_, normalizeKey_, parseComparableNumber_, parseNoteKey_, reconcileCosmeticGroupRequestsAgainstLiveGroups, quarantineBlockedInboundRetainerEdits_, recordAndAlertInboundRetainerInvoiceEdits_, releaseRedisBridgeLock_, releaseRedisBridgeIoLock_, resolveBridgeCodecMode_, resolveDeliveredTargetCoord_, resolvePostMergeDirtyTabSyncState, rewriteStructuralRequestSheetId_, runWithBridgeLockHeldContext, saveBaselineRecord_, selectBridgeTabsToLoad, truncateBridgeLogValue_, updateClientBridgeState_, withClientSheetBridgeLock } from "./clientSheetBridgeService.js";
 
 if (typeof window !== "undefined") {
   throw new Error("SECURITY VIOLATION: services/clientSheetBridgeSyncAndParityService.js must never run in browser code.");
@@ -827,10 +827,14 @@ export async function checkAndSyncClientSheetBridge(
   const runPromise = (async () => {
     const requireRedisLock = effectiveMode === "live" && wantsOutboundOuter;
     const inheritedOuterLock = isBridgeLockHeldInContext(ctx.clientName);
-    let activeLockToken = inheritedOuterLock
+    let ioLockToken = inheritedOuterLock
       ? "inherited-context"
-      : await acquireRedisBridgeLock_(key, 90, { failClosed: requireRedisLock });
-    if (!activeLockToken && !force) {
+      : await acquireRedisBridgeIoLock_(key, 120, { failClosed: requireRedisLock });
+    const runDbLocked_ = (fn) =>
+      inheritedOuterLock
+        ? fn()
+        : withClientSheetBridgeLock(ctx.clientName, fn, { ttlSecs: 30, maxWaitMs: 10000, failClosed: requireRedisLock });
+    if (!ioLockToken && !force) {
       if (requireRedisLock && !redisClient?.isOpen) {
         return {
           skipped: true,
@@ -859,7 +863,6 @@ export async function checkAndSyncClientSheetBridge(
 
     const supabase = getSupabaseAdmin();
     try {
-      return await runWithBridgeLockHeldContext(clientName, async () => {
       const { rawDrive, rawSheets, serviceAccountEmails } = getPrimaryRawGoogleClients();
       if (!rawDrive || !rawSheets) {
         throw new Error("Primary Google Service Account Drive/Sheets clients unavailable.");
@@ -934,9 +937,9 @@ export async function checkAndSyncClientSheetBridge(
         };
       }
 
-      if (effectiveMode === "live" && canPullInbound && activeLockToken === "no-redis" && !force) {
-        activeLockToken = await acquireRedisBridgeLock_(key, 90, { failClosed: true });
-        if (!activeLockToken) {
+      if (effectiveMode === "live" && canPullInbound && ioLockToken === "no-redis" && !force) {
+        ioLockToken = await acquireRedisBridgeIoLock_(key, 120, { failClosed: true });
+        if (!ioLockToken) {
           return {
             skipped: true,
             lockUnavailable: true,
@@ -1109,31 +1112,33 @@ export async function checkAndSyncClientSheetBridge(
               requestBody: { requests: preDiffCoreBatch },
             })
           );
-          if (executedPreDiffIds.size > 0) {
-            await clearPendingStructuralOpsById_(key, executedPreDiffIds, { clientName: ctx.clientName });
-            baseline.pendingStructuralOps = (baseline.pendingStructuralOps || []).filter(
-              (op) => op?.opId && !executedPreDiffIds.has(op.opId)
-            );
-            baseline.executedStructOpIds = [
-              ...new Set([...(baseline.executedStructOpIds || []), ...executedPreDiffIds]),
-            ];
-          }
-          for (const [tName, tOps] of Object.entries(opsByTabForBaseline)) {
-            if (PROTOTYPE_KEYS.has(tName)) continue;
-            baseline.tabs[tName] = applyCoreRowShiftOpsToTabBaseline_(
-              baseline.tabs?.[tName] || { values: [], notes: createSafeMap_(), noteBoundsVersion: baseline.noteBoundsVersion || 1 },
-              tOps
-            );
-          }
-          const postShiftDriveMeta = await fetchDriveVersionMeta_(rawDrive, ctx.clientSheetId).catch(() => null);
-          if (postShiftDriveMeta?.version) {
-            driveMeta.version = postShiftDriveMeta.version;
-            driveMeta.modifiedTime = postShiftDriveMeta.modifiedTime || driveMeta.modifiedTime;
-          }
-          await saveBaselineRecord_(supabase, ctx, {
-            driveVersion: driveMeta.version || baseline.driveVersion,
-            tabs: baseline.tabs,
-            noteBoundsVersion: baseline.noteBoundsVersion || 1,
+          await runDbLocked_(async () => {
+            if (executedPreDiffIds.size > 0) {
+              await clearPendingStructuralOpsById_(key, executedPreDiffIds, { clientName: ctx.clientName });
+              baseline.pendingStructuralOps = (baseline.pendingStructuralOps || []).filter(
+                (op) => op?.opId && !executedPreDiffIds.has(op.opId)
+              );
+              baseline.executedStructOpIds = [
+                ...new Set([...(baseline.executedStructOpIds || []), ...executedPreDiffIds]),
+              ];
+            }
+            for (const [tName, tOps] of Object.entries(opsByTabForBaseline)) {
+              if (PROTOTYPE_KEYS.has(tName)) continue;
+              baseline.tabs[tName] = applyCoreRowShiftOpsToTabBaseline_(
+                baseline.tabs?.[tName] || { values: [], notes: createSafeMap_(), noteBoundsVersion: baseline.noteBoundsVersion || 1 },
+                tOps
+              );
+            }
+            const postShiftDriveMeta = await fetchDriveVersionMeta_(rawDrive, ctx.clientSheetId).catch(() => null);
+            if (postShiftDriveMeta?.version) {
+              driveMeta.version = postShiftDriveMeta.version;
+              driveMeta.modifiedTime = postShiftDriveMeta.modifiedTime || driveMeta.modifiedTime;
+            }
+            await saveBaselineRecord_(supabase, ctx, {
+              driveVersion: driveMeta.version || baseline.driveVersion,
+              tabs: baseline.tabs,
+              noteBoundsVersion: baseline.noteBoundsVersion || 1,
+            });
           });
         }
       }
@@ -1607,15 +1612,17 @@ export async function checkAndSyncClientSheetBridge(
       if (shouldApplyInboundNow) {
         _suppressOutboundByClient.add(key);
         try {
-          const commitRes = await commitInboundBridgeMergesDirect({
-            ctx,
-            mergeResults,
-            inboundAppliedTabs,
-            sheetNotesFetchFailed: Boolean(sheetBundle?.notesFetchFailed),
-            areBridgeCellsEquivalent,
-            isBridgeTextOnlyCell: isBridgeTextOnlyCell_,
-            isCellInEditableBridgePosition,
-          });
+          const commitRes = await runDbLocked_(() =>
+            commitInboundBridgeMergesDirect({
+              ctx,
+              mergeResults,
+              inboundAppliedTabs,
+              sheetNotesFetchFailed: Boolean(sheetBundle?.notesFetchFailed),
+              areBridgeCellsEquivalent,
+              isBridgeTextOnlyCell: isBridgeTextOnlyCell_,
+              isCellInEditableBridgePosition,
+            })
+          );
           if (inboundAppliedTabs.includes("Confirmed")) {
             try {
               const sbGuard = getSupabaseAdmin();
@@ -2063,19 +2070,19 @@ export async function checkAndSyncClientSheetBridge(
           ? minBidirectionalNoteVer
           : CURRENT_NOTE_BOUNDS_VERSION;
         // In dry_run when inbound wasn't forced, avoid overwriting baseline with un-applied outbound changes
-        if (effectiveMode === "dry_run" && !allowDryRunApplyInbound) {
-          await saveBaselineRecord_(supabase, ctx, {
-            driveVersion: baseline.driveVersion || finalDriveVersion,
-            tabs: baseline.tabs,
-            noteBoundsVersion: baseline.noteBoundsVersion || 1,
-          });
-        } else {
-          await saveBaselineRecord_(supabase, ctx, {
-            driveVersion: finalDriveVersion,
-            tabs: nextBaselineTabs,
-            noteBoundsVersion: nextNoteBoundsVer,
-          });
-        }
+        await runDbLocked_(() =>
+          effectiveMode === "dry_run" && !allowDryRunApplyInbound
+            ? saveBaselineRecord_(supabase, ctx, {
+                driveVersion: baseline.driveVersion || finalDriveVersion,
+                tabs: baseline.tabs,
+                noteBoundsVersion: baseline.noteBoundsVersion || 1,
+              })
+            : saveBaselineRecord_(supabase, ctx, {
+                driveVersion: finalDriveVersion,
+                tabs: nextBaselineTabs,
+                noteBoundsVersion: nextNoteBoundsVer,
+              })
+        );
       }
 
       const sampleDiffs = [
@@ -2197,7 +2204,7 @@ export async function checkAndSyncClientSheetBridge(
           : {}),
         ...(effectiveMode === "dry_run" ? { lastDryRunAt: nowIso } : {}),
       };
-      await updateClientBridgeState_(supabase, ctx.clientName, statePatch, logEntry);
+      await runDbLocked_(() => updateClientBridgeState_(supabase, ctx.clientName, statePatch, logEntry));
 
       let followUpSync = null;
       if (concurrentHumanEditDetected && wantsOutbound && effectiveMode === "live") {
@@ -2246,7 +2253,6 @@ export async function checkAndSyncClientSheetBridge(
         sampleDiffs,
         ...(followUpSync ? { _followUpSync: followUpSync } : {}),
       };
-      });
     } catch (err) {
       await updateClientBridgeState_(
         supabase,
@@ -2262,14 +2268,15 @@ export async function checkAndSyncClientSheetBridge(
       ).catch(() => { });
       throw err;
     } finally {
-      if (activeLockToken && activeLockToken !== "no-redis" && activeLockToken !== "inherited-context") {
-        await releaseRedisBridgeLock_(key, activeLockToken);
+      if (ioLockToken && ioLockToken !== "no-redis" && ioLockToken !== "inherited-context") {
+        await releaseRedisBridgeIoLock_(key, ioLockToken);
       }
     }
   })();
 
   /** @type {any} */ (runPromise)._startedAt = Date.now();
   _inFlightBridgeByClient.set(key, runPromise);
+  /** @type {any} */
   let res;
   try {
     res = await runPromise;

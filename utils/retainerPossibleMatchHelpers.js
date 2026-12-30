@@ -248,7 +248,7 @@ export function classifyPossibleRetainerInvoiceMatch({
               const remainderSum = r2_(
                 remainderFeeLines.reduce((s, l) => s + l.amount, 0) +
                   negativeLines.reduce((s, l) => s + l.amount, 0) +
-                  norm.rechargedLines.filter((l) => l.amount > 0.005).reduce((s, l) => s + l.amount, 0)
+                  Math.max(0, norm.rechargedTotal)
               );
               if (remainderSum < -0.01) {
                 matchedFee = sub.sum;

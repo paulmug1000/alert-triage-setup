@@ -24,6 +24,7 @@ import { getSupabaseAdmin, fetchAllPagedRows } from "./supabaseClient.js";
 import { colLetterToNum } from "./sheetUtils.js";
 import { sanitizeFormulaInput } from "./userPermissions.js";
 import { commitDirectRelationalProjectionToEngine_, resolveStage2WriteMode_ } from "./masterEngineService.js";
+import { withDeferredClientCommit } from "./deferredCommitAndRecalcCoordinator.js";
 import { buildTypedJobReadRecordsFromBundle, buildCompatRowArrayFromTypedRecords } from "./relationalJobReadService.js";
 import { preloadClientRelationalJobsBundle, buildRelationalFormattedTabRowsFromBundle, parseTabGridToRelationalModel, buildCanonicalJobTabHeaderRow, buildPhase8PlacedJobsList_ } from "./relationalJobsService.js";
 import { rewriteSheetFormulaForRowAndSlotShift, splitEntityFormulasAndNotes, syncJobBridgeLayoutAfterDirectWrite, syncManyJobBridgeLayoutsAfterDirectWrite } from "./phase8BridgeLayoutService.js";
@@ -57,7 +58,7 @@ export async function renameRetainerJobDirect({
   if (!newJobName) return { handled: false };
   const sbCtx = await resolveDirectWriteContext_({ spreadsheetId: clientSheetId, clientName });
   if (!isDirectRelationalWriteEnabled(sbCtx, "jobs")) return { handled: false };
-
+  return await withDeferredClientCommit(sbCtx, async () => {
   const supabase = getSupabaseAdmin();
   const retMod = await import("./retainers.js");
 
@@ -339,6 +340,7 @@ export async function renameRetainerJobDirect({
     resolvedClient: job.customer_name || oldClient,
     resolvedOldJobName: job.job_name || oldJobName,
   };
+  });
 }
 
 export async function changeRetainerEndDateDirect({
@@ -367,7 +369,7 @@ export async function changeRetainerEndDateDirect({
   const sbCtx = await resolveDirectWriteContext_({ spreadsheetId: clientSheetId, clientName });
   if (!isDirectRelationalWriteEnabled(sbCtx, "jobs")) return { handled: false };
   if (masterSheetId && !sbCtx.masterSheetId) sbCtx.masterSheetId = masterSheetId;
-
+  return await withDeferredClientCommit(sbCtx, async () => {
   const supabase = getSupabaseAdmin();
   const retMod = await import("./retainers.js");
 
@@ -752,6 +754,7 @@ export async function changeRetainerEndDateDirect({
     formattedNewEndDate,
     parentRowNum: postParentRow,
   };
+  });
 }
 
 export async function changeRetainerStartDateDirect({
@@ -781,7 +784,7 @@ export async function changeRetainerStartDateDirect({
   const sbCtx = await resolveDirectWriteContext_({ spreadsheetId: clientSheetId, clientName });
   if (!isDirectRelationalWriteEnabled(sbCtx, "jobs")) return { handled: false };
   if (masterSheetId && !sbCtx.masterSheetId) sbCtx.masterSheetId = masterSheetId;
-
+  return await withDeferredClientCommit(sbCtx, async () => {
   const supabase = getSupabaseAdmin();
   const retMod = await import("./retainers.js");
 
@@ -1502,6 +1505,7 @@ export async function changeRetainerStartDateDirect({
     revenue,
     parentRowNum: postParent,
   };
+  });
 }
 
 export async function changeRetainerSendDatesDirect({
@@ -2913,7 +2917,7 @@ export async function provisionRetainerChildRowsDirect({
   const sbCtx = await resolveDirectWriteContext_({ spreadsheetId: clientSheetId, clientName });
   if (!isDirectRelationalWriteEnabled(sbCtx, "jobs")) return { handled: false };
   if (masterSheetId && !sbCtx.masterSheetId) sbCtx.masterSheetId = masterSheetId;
-
+  return await withDeferredClientCommit(sbCtx, async () => {
   const supabase = getSupabaseAdmin();
   const retMod = await import("./retainers.js");
 
@@ -3202,6 +3206,7 @@ export async function provisionRetainerChildRowsDirect({
     clientName: sbCtx.clientName,
     masterSheetId: sbCtx.masterSheetId,
   };
+  });
 }
 
 export async function createFixedRetainerJobDirect({
@@ -4040,7 +4045,7 @@ export async function applyRetainerSplitInvoiceDirect({
   const sbCtx = await resolveDirectWriteContext_({ spreadsheetId: clientSheetId, clientName });
   if (!isDirectRelationalWriteEnabled(sbCtx, "jobs")) return { handled: false };
   if (masterSheetId && !sbCtx.masterSheetId) sbCtx.masterSheetId = masterSheetId;
-
+  return await withDeferredClientCommit(sbCtx, async () => {
   const supabase = getSupabaseAdmin();
   const retMod = await import("./retainers.js");
 
@@ -4536,6 +4541,7 @@ export async function applyRetainerSplitInvoiceDirect({
     effClient,
     effJobName: job.job_name || jobName,
   };
+  });
 }
 
 export {

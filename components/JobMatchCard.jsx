@@ -465,7 +465,10 @@ export default function JobMatchCard({
                   padding: "1px 6px",
                   borderRadius: "4px",
                   border: "1px solid #bfdbfe",
-                  whiteSpace: "nowrap"
+                  whiteSpace: "normal",
+                  overflowWrap: "anywhere",
+                  wordBreak: "break-word",
+                  maxWidth: "100%"
                 }}
               >
                 {projectCode}

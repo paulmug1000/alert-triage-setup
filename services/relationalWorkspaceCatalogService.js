@@ -1,4 +1,5 @@
 import { getSupabaseAdmin, fetchAllPagedRows } from "./supabaseClient.js";
+import { withDeferredClientCommit } from "./deferredCommitAndRecalcCoordinator.js";
 import { toPositiveRowNum } from "../utils/rowNumHelpers.js";
 import { colLetterToNum } from "./sheetUtils.js";
 import { sanitizeFormulaInput } from "./userPermissions.js";
@@ -789,7 +790,7 @@ export async function moveInvoiceToJobDirect({
   const sbCtx = await resolveDirectWriteContext_({ spreadsheetId: clientSheetId, clientName });
   if (!isDirectRelationalWriteEnabled(sbCtx, "jobs")) return { handled: false };
   if (masterSheetId && !sbCtx.masterSheetId) sbCtx.masterSheetId = masterSheetId;
-
+  return await withDeferredClientCommit(sbCtx, async () => {
   const supabase = getSupabaseAdmin();
   const initialTab = tabName === "Pipeline" ? "Pipeline" : "Confirmed";
 
@@ -1180,6 +1181,7 @@ export async function moveInvoiceToJobDirect({
     targetJobName: freshTgtJob?.job_name || tgtResolved.job.job_name || "",
     sourceJobName: srcResolved.job.job_name || "",
   };
+  });
 }
 
 export async function moveExpenseToJobDirect({
@@ -1608,7 +1610,7 @@ export async function createJobFromInvoiceDirect({
   const sbCtx = await resolveDirectWriteContext_({ spreadsheetId: clientSheetId, clientName });
   if (!isDirectRelationalWriteEnabled(sbCtx, "jobs")) return { handled: false };
   if (masterSheetId && !sbCtx.masterSheetId) sbCtx.masterSheetId = masterSheetId;
-
+  return await withDeferredClientCommit(sbCtx, async () => {
   const supabase = getSupabaseAdmin();
   const isStage2Pure = resolveStage2WriteMode_(sbCtx) === "pure_entity";
   const [{ data: bp }, tkiDirect, tols] = await Promise.all([
@@ -1903,6 +1905,7 @@ export async function createJobFromInvoiceDirect({
     masterSheetId: sbCtx.masterSheetId,
     didInvalidateCache: Boolean(createFromInvCommitRes?.didInvalidateCache),
   };
+  });
 }
 
 export async function markPipelineAlreadyConfirmedDirect({
@@ -3488,7 +3491,7 @@ export async function deleteJobDirect({
 }) {
   const sbCtx = await resolveDirectWriteContext_({ spreadsheetId: clientSheetId, clientName });
   if (!isDirectRelationalWriteEnabled(sbCtx, "jobs")) return { handled: false };
-
+  return await withDeferredClientCommit(sbCtx, async () => {
   const effectiveTab = String(targetTab || "").trim().toLowerCase() === "pipeline" ? "Pipeline" : "Confirmed";
   const tabType = effectiveTab === "Pipeline" ? "pipeline" : "confirmed";
   const parsedRow = parseInt(rowNum, 10);
@@ -3778,7 +3781,7 @@ export async function deleteJobDirect({
     }
   } catch { }
   const bookingReconciled = beforeDelJobBooking ? await reconcileDeletedConfirmedJobOrSeriesSafe({ supabase, sbCtx, beforeSnapshot: beforeDelJobBooking.beforeSnapshot, tenantKeyInfo: beforeDelJobBooking.tki, sessionUser, sourceOrigin, bookingOptions, skipCacheAndDirty: true }) : false;
-  const delJobCommitRes = await commitDirectRelationalProjectionToEngine_(sbCtx, delJobTabs, { deferComparisonRecompute: true });
+  const delJobCommitRes = await commitDirectRelationalProjectionToEngine_(sbCtx, delJobTabs, { deferComparisonRecompute: true, editedJobId: job.id });
   const unassignedExpenses = [];
   for (const exp of expRows || []) {
     const extId = String(exp.external_app_id || "").trim();
@@ -3813,6 +3816,7 @@ export async function deleteJobDirect({
     clientName: sbCtx.clientName,
     masterSheetId: sbCtx.masterSheetId,
   };
+  });
 }
 
 export async function deleteVariableRetainerSeriesDirect({

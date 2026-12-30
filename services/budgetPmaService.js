@@ -18,6 +18,7 @@ import { getSupabaseAdmin, fetchAllPagedRows } from "./supabaseClient.js";
 import { toPositiveRowNum } from "../utils/rowNumHelpers.js";
 import { logPmaActivity } from "./pmaLogger.js";
 import { commitDirectRelationalProjectionToEngine_ } from "./masterEngineService.js";
+import { withDeferredClientCommit } from "./deferredCommitAndRecalcCoordinator.js";
 import { applyNormalizedCellWrite_, colIdxToLetter_, formatExcelSerialOrDateText_, hydrateEntityFormulasAndNotes_, loadClientYmLookups_, mergePreservedOutOfWindowYmMap_, parseDeliveryFraction_, parseNumericOrDefault_, resolveSemanticMonthlyColMap_, syncLiveSalaryIncreaseRulesToEmployees_ } from "./relationalWorkspaceService.js";
 import { convertColMapToYmMap, splitEntityFormulasAndNotes } from "./phase8BridgeLayoutService.js";
 import { detectNonJobExternalFormulaConflicts_, formulaRefsExternalOrCustomTab_, recordNonJobFormulaOverrides_ } from "./formulaOverrideHelper.js";
@@ -1661,8 +1662,8 @@ export async function saveBudgetSalaryIncreaseRules({
     clientSheetId,
     masterSheetId,
   });
+  return await withDeferredClientCommit(sbCtx, async () => {
   const supabase = getSupabaseAdmin();
-
   const { data: nbRow, error: nbErr } = await supabase
     .from("pulse_nb_to_find")
     .select("id, budget_rollups")
@@ -1960,6 +1961,7 @@ await commitDirectRelationalProjectionToEngine_(sbCtx, ["Budget"], {
     liveAppliedRulesCount,
     ...rebuilt,
   };
+  });
 }
 
 /**
@@ -2363,8 +2365,8 @@ export async function applyPullLatestEmployees({
     clientSheetId,
     masterSheetId,
   });
+  return await withDeferredClientCommit(sbCtx, async () => {
   const supabase = getSupabaseAdmin();
-
   const [existingRows, ymLookups, perFyCtx, paritySchema, tkiBud] = await Promise.all([
     fetchBudgetItemsForClient(supabase, sbCtx.clientId),
     loadClientYmLookups_(sbCtx, supabase),
@@ -2820,6 +2822,7 @@ await commitDirectRelationalProjectionToEngine_(sbCtx, ["Budget"], {
     removedCount: toDeleteIds.length,
     ...rebuilt,
   };
+  });
 }
 
 /**

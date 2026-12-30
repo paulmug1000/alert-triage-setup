@@ -843,7 +843,7 @@ function getAlertJobTargetInternal_(alertOrNa, isInfo = false, clientInfo = null
     const shtClient = isDash ? sd[1] : sd[0];
     const shtJob = isDash ? sd[2] : sd[1];
     const shtCode = isDash ? sd[0] : sd[2];
-    const clientName = shtClient || crmClient || cName;
+    const endClientName = shtClient || crmClient || "";
     const jobName = shtJob || crmJob;
     const projectCode = shtCode || crmCode;
     const rowNum = (!isDash && alertOrNa.rowNumber) ? Number(alertOrNa.rowNumber) : (alertOrNa.jobRow ? Number(alertOrNa.jobRow) : undefined);
@@ -851,12 +851,12 @@ function getAlertJobTargetInternal_(alertOrNa, isInfo = false, clientInfo = null
     return {
       isOutgoings: false,
       client: effectiveClient,
-      clientName,
+      clientName: cName,
       clientSheetId: cSheetId,
       rowNum,
       tabName,
       jobName,
-      endClientName: clientName,
+      endClientName,
       projectCode
     };
   }
@@ -3797,6 +3797,37 @@ export function normalizeMissingInvoiceLineItems(rawLineItems) {
 /**
  * Builds pre-fill defaults for `InvoicesNewJobModal` from a single invoice line item.
  */
+export function resolveEffectiveAlertRechargedAmount(alertOrInv, { isCreditNote = false } = {}) {
+  const raw =
+    alertOrInv?.summary?.rechargedAmount ??
+    alertOrInv?.rechargedAmount ??
+    alertOrInv?.detectedRechargedAmount ??
+    0;
+  const parsedRaw = Number(raw);
+  const fallback = Number.isFinite(parsedRaw) ? Math.round(parsedRaw * 100) / 100 : 0;
+  const lines =
+    alertOrInv?.summary?.lineItems ||
+    alertOrInv?.lineItems ||
+    alertOrInv?.invoiceLineItems ||
+    [];
+  if (!isCreditNote && Array.isArray(lines) && lines.length > 0 && lines.length < 500) {
+    const rechAmts = [];
+    let hasNegativeRecharged = false;
+    for (const li of lines) {
+      if (!li || typeof li !== "object") continue;
+      const isRech = Boolean(li.isRecharged ?? (li.r === 1 || li.r === true || li.r === "1"));
+      if (!isRech) continue;
+      const amt = Number(li.amountGbp ?? li.amount ?? li.a) || 0;
+      rechAmts.push(amt);
+      if (amt < -0.004) hasNegativeRecharged = true;
+    }
+    if (hasNegativeRecharged) {
+      return Math.max(0, Math.round(rechAmts.reduce((s, a) => s + a, 0) * 100) / 100);
+    }
+  }
+  return fallback;
+}
+
 export function buildLineNewJobDefaults(line, parentInvoice = {}) {
   const descRaw = String(line?.description ?? line?.d ?? "");
   const projectCode = extractProjectCodeFromLineText(descRaw);

@@ -12,8 +12,8 @@ import {
   getSafeAreaOverlayPadding,
   scrollFieldIntoViewOnMobile,
 } from "../hooks/useMobileVisualViewport";
-import { formatMoney } from "../utils/formatMoney";
-import { stripRowInfo, cleanUserFacingText, sanitizeSpreadsheetTerms, formatSeenTimestamp, isPlaceholderExpense, isPlaceholderInvoice, parseSheetDate, validateDateRange, isNoEndDateSentinel, formatJobEndDateDisplay, isCreditNoteAlert, getExpenseSourceTypeInfo, normalizeMissingInvoiceLineItems, formatOutgoingsAssignmentMonth } from "../utils/helpers";
+import { formatMoney, parseMoney } from "../utils/formatMoney";
+import { stripRowInfo, cleanUserFacingText, sanitizeSpreadsheetTerms, formatSeenTimestamp, isPlaceholderExpense, isPlaceholderInvoice, parseSheetDate, validateDateRange, isNoEndDateSentinel, formatJobEndDateDisplay, isCreditNoteAlert, getExpenseSourceTypeInfo, normalizeMissingInvoiceLineItems, formatOutgoingsAssignmentMonth, resolveEffectiveAlertRechargedAmount } from "../utils/helpers";
 import JobMatchCard, { buildJobsFromRows } from "./JobMatchCard";
 import ExploreJobsModal from "./ExploreJobsModal";
 import OutgoingsContractorPickerModal from "./OutgoingsContractorPickerModal";
@@ -571,7 +571,9 @@ export default function TriageAnalysisView({
         }
       }
 
-      const detectedRechargedAmount = parseFloat(String(alert.summary?.rechargedAmount ?? alert.detectedRechargedAmount ?? 0)) || 0;
+      const detectedRechargedAmount = resolveEffectiveAlertRechargedAmount(alert, {
+        isCreditNote: Boolean(alert?.isCreditNote || alert?.summary?.isCreditNote || isCreditNoteAlert(alert)),
+      });
       const lineItems = Array.isArray(alert.summary?.lineItems)
         ? alert.summary.lineItems
         : (Array.isArray(alert.invoiceLineItems) ? alert.invoiceLineItems : []);
@@ -1350,7 +1352,7 @@ export default function TriageAnalysisView({
                               vatAmount: alert.summary.vatIncluded,
                               sentDate: alert.summary.sentDate || "",
                               status: alert.summary.status || "",
-                              rechargedAmountGbp: Number(alert.summary.rechargedAmount || alert.detectedRechargedAmount || 0),
+                              rechargedAmountGbp: resolveEffectiveAlertRechargedAmount(alert, { isCreditNote }),
                               isCreditNote,
                             },
                           });
@@ -1372,11 +1374,29 @@ export default function TriageAnalysisView({
                     )}
                   </div>
                   <div><strong>Amount:</strong> {fmtClientMoney(alert.summary.amount, 2)}{alert.summary.vatIncluded && Math.abs(alert.summary.vatIncluded) > 0.005 ? " +VAT" : " (no VAT)"}</div>
-                  {(Math.abs(alert.summary.rechargedAmount || 0) > 0.005 || Math.abs(alert.detectedRechargedAmount || 0) > 0.005) && (
-                    <div>
-                      <strong>Detected recharged expenses:</strong> {fmtClientMoney(alert.summary.rechargedAmount || alert.detectedRechargedAmount || 0, 2)}
-                    </div>
-                  )}
+                  {(() => {
+                    const effectiveRech = resolveEffectiveAlertRechargedAmount(alert, { isCreditNote });
+                    if (Math.abs(effectiveRech) <= 0.005) return null;
+                    const summaryAmtNum = typeof alert.summary.amount === "number"
+                      ? alert.summary.amount
+                      : parseMoney(alert.summary.amount, activeThousandsSeparator);
+                    const signedRech = isCreditNote ? -Math.abs(effectiveRech) : Math.abs(effectiveRech);
+                    const amtExclRech = Number.isFinite(summaryAmtNum)
+                      ? Math.round((summaryAmtNum - signedRech) * 100) / 100
+                      : null;
+                    return (
+                      <>
+                        <div>
+                          <strong>Detected recharged expenses:</strong> {fmtClientMoney(effectiveRech, 2)}
+                        </div>
+                        {amtExclRech !== null && (
+                          <div>
+                            <strong>Amount excl. recharged expenses:</strong> {fmtClientMoney(amtExclRech, 2)}
+                          </div>
+                        )}
+                      </>
+                    );
+                  })()}
                   <div><strong>Client:</strong> {alert.summary.client}</div>
                   {alert.summary.job && <div><strong>Description:</strong> {alert.summary.job}</div>}
                   {alert.summary.sentDate && <div><strong>{isCreditNote ? "Issue date:" : "Sent:"}</strong> {alert.summary.sentDate}</div>}
@@ -2051,7 +2071,8 @@ export default function TriageAnalysisView({
                       onClick={() => {
                         setViewingJobTarget({
                           ...(targetClientId ? { clientId: targetClientId } : {}),
-                          clientName: displayClient || selectedClient?.clientName,
+                          clientName: targetClientName || selectedClient?.clientName || alert?.clientName || "",
+                          endClientName: displayClient || "",
                           jobName: displayJob,
                           projectCode: displayCode || "",
                           tabName: tabLabel,
@@ -2085,7 +2106,7 @@ export default function TriageAnalysisView({
                       </span>
                     )}
                     {displayCode && (
-                      <span style={{ fontFamily: "monospace", fontSize: "var(--pma-text-xs, 11px)", fontWeight: "700", background: "#eff6ff", color: "#2563eb", padding: "1px 6px", borderRadius: "4px", border: "1px solid #bfdbfe", whiteSpace: "nowrap" }}>
+                      <span style={{ fontFamily: "monospace", fontSize: "var(--pma-text-xs, 11px)", fontWeight: "700", background: "#eff6ff", color: "#2563eb", padding: "1px 6px", borderRadius: "4px", border: "1px solid #bfdbfe", whiteSpace: "normal", overflowWrap: "anywhere", wordBreak: "break-word", maxWidth: "100%" }}>
                         {displayCode}
                       </span>
                     )}
@@ -2233,7 +2254,8 @@ export default function TriageAnalysisView({
                             onClick={() => {
                               setViewingJobTarget({
                                 ...(targetClientId ? { clientId: targetClientId } : {}),
-                                clientName: displayClient || selectedClient?.clientName,
+                                clientName: targetClientName || selectedClient?.clientName || alert?.clientName || "",
+                                endClientName: displayClient || "",
                                 jobName: displayJob,
                                 projectCode: displayCode || "",
                                 tabName: tabLabel,
@@ -2530,7 +2552,8 @@ export default function TriageAnalysisView({
                                 onViewJob={(job) => {
                                   setViewingJobTarget({
                                     ...(targetClientId ? { clientId: targetClientId } : {}),
-                                    clientName: job.client || selectedClient?.clientName,
+                                    clientName: targetClientName || selectedClient?.clientName || alert?.clientName || "",
+                                    endClientName: job.client || "",
                                     jobName: job.jobName,
                                     rowNum: job.rows?.[0]?.rowNum || job.rowNum,
                                     ...((job.jobUuid || job.rows?.[0]?.jobUuid) ? { jobUuid: job.jobUuid || job.rows?.[0]?.jobUuid } : {}),
@@ -2582,7 +2605,8 @@ export default function TriageAnalysisView({
                                     onViewJob={(job) => {
                                       setViewingJobTarget({
                                         ...(targetClientId ? { clientId: targetClientId } : {}),
-                                        clientName: job.client || selectedClient?.clientName,
+                                        clientName: targetClientName || selectedClient?.clientName || alert?.clientName || "",
+                                        endClientName: job.client || "",
                                         jobName: job.jobName,
                                         projectCode: job.projectCode || fbDetails.projectCode || "",
                                         rowNum: job.rows?.[0]?.rowNum || job.rowNum,
@@ -3624,7 +3648,8 @@ export default function TriageAnalysisView({
             onViewJob={(job) => {
               setViewingJobTarget({
                 ...(targetClientId ? { clientId: targetClientId } : {}),
-                clientName: job.client || selectedClient?.clientName,
+                clientName: targetClientName || selectedClient?.clientName || alert?.clientName || "",
+                endClientName: job.endClientName || job.client || "",
                 jobName: job.jobName,
                 rowNum: job.rowNum,
                 rowNumber: job.rowNum,
@@ -3653,7 +3678,7 @@ export default function TriageAnalysisView({
                   : ((alert?.summary?.vatAmount !== undefined && Math.abs(parseFloat(String(alert.summary.vatAmount).replace(/,/g, "")) || 0) > 0.005)
                     ? parseFloat(String(alert.summary.vatAmount).replace(/,/g, ""))
                     : (alert?.data?.accounting?.[4] ? parseFloat(String(alert.data.accounting[4]).replace(/,/g, "")) || 0 : 0)),
-                detectedRechargedAmount: Number(alert?.summary?.rechargedAmount ?? alert?.detectedRechargedAmount ?? 0) || 0,
+                detectedRechargedAmount: resolveEffectiveAlertRechargedAmount(alert, { isCreditNote: Boolean(isCreditNote) }),
                 lineItems: Array.isArray(alert?.summary?.lineItems) ? alert.summary.lineItems : (alert?.invoiceLineItems || []),
                 isCreditNote: Boolean(isCreditNote),
                 invoiceType: alert?.invoiceType || alert?.summary?.invoiceType || "",

@@ -52,15 +52,16 @@ export function partitionCreditAdjustedInvoiceLines_(invoiceData, sourceAmountPe
   if (nonZeroLines.length < 2) return null;
 
   const positiveFeeLines = nonZeroLines.filter((li) => li.amount > 0.005 && !li.isRecharged);
-  const negativeLines = nonZeroLines.filter((li) => li.amount < -0.005);
-  const rechargedLines = nonZeroLines.filter((li) => li.amount > 0.005 && li.isRecharged);
+  const negativeLines = nonZeroLines.filter((li) => li.amount < -0.005 && !li.isRecharged);
+  const rechargedLines = nonZeroLines.filter((li) => Math.abs(li.amount) > 0.005 && li.isRecharged);
 
   if (positiveFeeLines.length === 0 || negativeLines.length === 0) return null;
 
   const positiveFeeSum = round2_(positiveFeeLines.reduce((s, li) => s + li.amount, 0));
   const negativeSum = round2_(negativeLines.reduce((s, li) => s + li.amount, 0));
-  const rechargedSum = round2_(rechargedLines.reduce((s, li) => s + li.amount, 0));
-  const lineTotalPence = Math.round((positiveFeeSum + negativeSum + rechargedSum) * 100);
+  const rawRechargedSum = round2_(rechargedLines.reduce((s, li) => s + li.amount, 0));
+  const rechargedSum = Math.max(0, rawRechargedSum);
+  const lineTotalPence = Math.round((positiveFeeSum + negativeSum + rawRechargedSum) * 100);
   const reconTol = Math.max(5, Math.round(sourceAmountPence * 0.01));
   if (Math.abs(lineTotalPence - sourceAmountPence) > reconTol) return null;
 

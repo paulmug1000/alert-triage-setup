@@ -82,6 +82,10 @@ export default async function handler(req, res) {
   }
 
   let sheets = null;
+  const ensureSheets = async () => {
+    if (!sheets) sheets = await getSheetsClient();
+    return sheets;
+  };
   let verifiedClientName = "";
   let directHandled = false;
   const isPortalAdmin = Boolean(!sessionUser?.isReadOnly && (sessionUser?.isAdmin || sessionUser?.role === "Admin"));
@@ -89,15 +93,21 @@ export default async function handler(req, res) {
     (isPortalAdmin || canUserOverrideCrm(sessionUser)) && !isReadOnlySession(sessionUser) && crmOverride === true
   );
   try {
-    sheets = await getSheetsClient();
-
-    // Universal Fail-Closed Authorization Guard: binds workspace identifier to tenant identity
-    const auth = await resolveAuthorizedApiTenant(sessionUser, {
+    // Universal Fail-Closed Authorization Guard: Supabase-first, defer getSheetsClient() to fallback
+    let auth = await resolveAuthorizedApiTenant(sessionUser, {
       clientId: reqClientId,
       clientSheetId: rawClientSheetId,
       clientName,
-      sheets,
+      sheets: null,
     });
+    if (!auth.authorized && auth.status === 403) {
+      auth = await resolveAuthorizedApiTenant(sessionUser, {
+        clientId: reqClientId,
+        clientSheetId: rawClientSheetId,
+        clientName,
+        sheets: await ensureSheets(),
+      });
+    }
     if (!auth.authorized) {
       return res.status(auth.status || 403).json({
         success: false,
@@ -320,6 +330,7 @@ export default async function handler(req, res) {
       }
     }
 
+    await ensureSheets();
     const metaResp = await withRetry(() =>
       sheets.spreadsheets.get({
         spreadsheetId: clientSheetId,

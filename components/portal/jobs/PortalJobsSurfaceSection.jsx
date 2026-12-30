@@ -3734,7 +3734,11 @@ export function PortalJobsSurfaceSection({ ctx }) {
             padding: 1rem !important;
           }
           .portal-job-modal-footer {
-            padding: 0.75rem 1rem !important;
+            padding: 0.6rem 0.85rem !important;
+            gap: 8px !important;
+          }
+          .portal-job-modal-footer :global(button) {
+            padding: 5px 10px !important;
           }
           .portal-action-bar {
             gap: 0.65rem !important;

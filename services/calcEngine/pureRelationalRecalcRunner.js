@@ -13,6 +13,7 @@ import { buildCanonicalStatementSkeletonRows, buildCanonicalVatSkeletonRows, bui
 import { colIdxForMonth36, toNumOrZero } from "./outgoingsCalc.js";
 import { NB_CASH_METRIC_KEYS } from "./nbCashSeriesCalc.js";
 import { CASH_ROW_TO_SEMANTIC } from "../semanticFormulaService.js";
+import { tryCaptureDeferredPureRecalc_ } from "../deferredCommitAndRecalcCoordinator.js";
 import { CASH_ROW_LABELS, DAG_DOMAIN_ALIASES, _inFlightPersistRecalcByClient, _pendingPersistRecalcByClient, acquireClientRecalcRedisLock_, buildStatementInputsForDag_, buildStatementUpsertRows_, buildYear0Yms_, clearDagStateStale_, computeClientCalendarBucket, consumePendingDirtyDomains_, expandDirtyDagClosure_, fetchPaginatedByClientId_, fetchPaginatedMetricSeriesByScopes, isBlankMetricCell_, isDagStateStale_, isTransientPostgrestError_, loadPureRelationalInputs, markClientRelationalInputsClean_, markClientRelationalInputsDirty, markDagStateStale_, mergeDirtyDomains_, packDomainVectorsForStorage_, parseRollupHeaderStartYm_, readCurrentRecalcSeqs_, recordSupersededDirtyDomains_, refreshRow1MonthHeaders_, releaseClientRecalcRedisLock_, renewClientRecalcRedisLock_, runPureRelationalCalculation, serializeDomainVectorsForDag_, unpackDomainVectorsFromStorage_, upsertInChunks_ } from "./pureRelationalCalcEngine.js";
 
 if (typeof window !== "undefined") {
@@ -543,7 +544,7 @@ function computeMetricSeriesScopeDigests_(desiredSeries, scopeList = []) {
   return { hashes, counts };
 }
 
-const MAX_ATOMIC_RECALC_RPC_ROWS = 25000;
+const MAX_ATOMIC_RECALC_RPC_ROWS = 4000;
 
 async function fetchPaginatedJobRecognitions_(supabase, clientId, scenarioId, selectCols) {
   const out = [];
@@ -936,6 +937,8 @@ async function persistStage5ContinuousArtifacts_({
  * rapid multi-cell mutations converge cleanly on the latest inputs without out-of-order SQL writes.
  */
 export async function recalculateClientPureRelational(opts = {}) {
+  const deferredCap = tryCaptureDeferredPureRecalc_(opts);
+  if (deferredCap.captured) return deferredCap.placeholderResult;
   const cid = String(opts?.clientId || "").trim();
   if (!opts?.persist || !cid) {
     return executeRecalculateClientPureRelational_(opts);

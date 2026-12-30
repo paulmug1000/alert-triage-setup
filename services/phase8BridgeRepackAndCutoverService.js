@@ -97,7 +97,6 @@ export async function syncJobBridgeLayoutAfterDirectWrite(
     return { synced: false, skipped: true, reason: "bridge_off" };
   }
 
-  return await runUnderBridgeLockIfLive_(ctx, async () => {
   const effectiveTab = tabName === "Pipeline" ? "Pipeline" : "Confirmed";
   const tabType = effectiveTab === "Pipeline" ? "pipeline" : "confirmed";
 
@@ -393,6 +392,7 @@ export async function syncJobBridgeLayoutAfterDirectWrite(
       .limit(1),
   ]);
   if (nextJobs?.[0] || nextLayoutJobs?.[0]) {
+    return await runUnderBridgeLockIfLive_(ctx, async () => {
     const nextJobRowCandidates = [
       Number(nextJobs?.[0]?.sheet_row_num),
       Number(nextLayoutJobs?.[0]?.sheet_row_num),
@@ -442,6 +442,7 @@ export async function syncJobBridgeLayoutAfterDirectWrite(
       );
     }
     return { synced: true, fullTabRepacked: true, insertedRowCount: insertCount };
+    });
   }
 
   const jobSplit = splitEntityFormulasAndNotes({ entityType: "job", record: job, tabName: effectiveTab });
@@ -678,7 +679,6 @@ export async function syncJobBridgeLayoutAfterDirectWrite(
     layoutChanged
   );
   return { synced: true, fullTabRepacked: false, childRowCount: newChildCount, changed };
-  });
 }
 
 /**

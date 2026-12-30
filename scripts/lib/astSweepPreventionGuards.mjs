@@ -374,13 +374,72 @@ export function scanAstSweepPreventionGuards(appRoot, { fileCache = null, astCac
       // 2. AST hard-zero rules
       const needsDateInputAst = relPath.endsWith(".jsx") && src.includes("<DateInput");
       const needsPagedAst = src.includes("fetchAllPagedRows");
-      if (needsDateInputAst || needsPagedAst) {
+      const needsRecalcLoopAst =
+        (relPath.startsWith("services/") || relPath.startsWith("pages/api/")) &&
+        (src.includes("recalculateClientPureRelational") || src.includes("commitDirectRelationalProjectionToEngine_"));
+      const needsModalResolveFetchAst =
+        relPath.startsWith("components/") &&
+        relPath.endsWith("Modal.jsx") &&
+        src.includes("resolve_proactive_alert");
+      if (needsDateInputAst || needsPagedAst || needsRecalcLoopAst || needsModalResolveFetchAst) {
         const sf = getOrParseAst(absPath, src, astCache);
         if (needsDateInputAst) {
           violations.push(...scanDateInputSyntheticEventTraps(sf, relPath));
         }
         if (needsPagedAst && relPath !== "scripts/lib/cliSafetyHarness.mjs") {
           violations.push(...scanFetchAllPagedRowsShapeMisuse(sf, src, relPath));
+        }
+        if (needsRecalcLoopAst) {
+          const srcLines = src.split(/\r?\n/);
+          const visitLoop = (node, inLoop) => {
+            const isLoop =
+              ts.isForStatement(node) ||
+              ts.isForOfStatement(node) ||
+              ts.isForInStatement(node) ||
+              ts.isWhileStatement(node) ||
+              ts.isDoStatement(node);
+            if (inLoop && ts.isCallExpression(node)) {
+              const callee = node.expression.getText(sf);
+              if (
+                callee === "recalculateClientPureRelational" ||
+                callee === "commitDirectRelationalProjectionToEngine_" ||
+                callee.endsWith(".recalculateClientPureRelational") ||
+                callee.endsWith(".commitDirectRelationalProjectionToEngine_")
+              ) {
+                const ln = sf.getLineAndCharacterOfPosition(node.getStart(sf)).line;
+                const curLine = srcLines[ln] || "";
+                const prevLine = ln > 0 ? srcLines[ln - 1] || "" : "";
+                if (!curLine.includes("multi-tenant-recalc-loop-ok") && !prevLine.includes("multi-tenant-recalc-loop-ok")) {
+                  violations.push({
+                    rule: "RECALC_INSIDE_LOOP_FORBIDDEN",
+                    file: relPath,
+                    line: ln + 1,
+                    message: `"${callee}" invoked inside a loop in "${relPath}:${ln + 1}". Wrap single-client loops in withDeferredClientCommit(...) or annotate legitimate multi-tenant sweeps with // multi-tenant-recalc-loop-ok.`,
+                  });
+                }
+              }
+            }
+            ts.forEachChild(node, (c) => visitLoop(c, inLoop || isLoop));
+          };
+          visitLoop(sf, false);
+        }
+        if (needsModalResolveFetchAst) {
+          const visitModal = (node) => {
+            if (ts.isAwaitExpression(node) && ts.isCallExpression(node.expression)) {
+              const callee = node.expression.expression.getText(sf);
+              if (callee === "fetch" && node.expression.getText(sf).includes("resolve_proactive_alert")) {
+                const ln = sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1;
+                violations.push({
+                  rule: "MODAL_SEQUENTIAL_RESOLVE_FETCH_FORBIDDEN",
+                  file: relPath,
+                  line: ln,
+                  message: `Blocking "await fetch(... resolve_proactive_alert ...)" in "${relPath}:${ln}". Fire alert resolution non-blocking and call onClose() immediately after the primary mutation succeeds.`,
+                });
+              }
+            }
+            ts.forEachChild(node, visitModal);
+          };
+          visitModal(sf);
         }
       }
 

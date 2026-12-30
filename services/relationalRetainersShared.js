@@ -4,6 +4,7 @@ import { waitUntil } from "@vercel/functions";
 import { getSupabaseAdmin, fetchAllPagedRows } from "./supabaseClient.js";
 import { parseDateToExcelSerial } from "./calcEngine/jobVectors.js";
 import { commitDirectRelationalProjectionToEngine_, resolveStage2WriteMode_ } from "./masterEngineService.js";
+import { withDeferredClientCommit } from "./deferredCommitAndRecalcCoordinator.js";
 import { loadTenantKeyInfo } from "./tenantKeyInfoService.js";
 import { buildEvaluatedPureJobUpdatePayloads_, syncAndEvaluatePureJobFormulas_ } from "./relationalJobWriteEngine.js";
 import { projectPhase8ModelToTabGrid, buildCanonicalJobTabHeaderRow } from "./relationalJobsService.js";
@@ -225,7 +226,7 @@ export async function tidyUpRetainersDirect({
   const sbCtx = await resolveDirectWriteContext_({ spreadsheetId: clientSheetId, clientName });
   if (!isDirectRelationalWriteEnabled(sbCtx, "jobs")) return { handled: false };
   if (masterSheetId && !sbCtx.masterSheetId) sbCtx.masterSheetId = masterSheetId;
-
+  return await withDeferredClientCommit(sbCtx, async () => {
   const supabase = getSupabaseAdmin();
   const { data: jobs, error: jErr } = await fetchAllPagedRows(() =>
     supabase
@@ -329,6 +330,7 @@ export async function tidyUpRetainersDirect({
     masterSheetId: sbCtx.masterSheetId,
     message: "Successfully tidied up retainers",
   };
+  });
 }
 
 function parseNonNegDays_(rawVal, fallback = 30) {

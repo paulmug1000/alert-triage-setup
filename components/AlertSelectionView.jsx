@@ -51,7 +51,7 @@ import {
 } from "../utils/alertExitAnimation";
 import { toast } from "../utils/toastManager";
 import { formatMoney as formatMoneyUtil, parseMoney as parseMoneyUtil } from "../utils/formatMoney";
-import { ADMIN_ONLY_ALERT_TYPES, KNOWN_PROACTIVE_ALERT_TYPES, INFO_ALERT_TYPE_ORDER, PROACTIVE_ALERT_TYPE_ORDER, ALERT_PRIORITY_TIERS, ALERT_PRIORITY_META, getAlertPriorityTier, computeSnoozePresetIso, formatSnoozePresetShortDate, recordRecentCustomSnooze, formatAlertNoteDate, groupAlertsDeterministically, getProactiveAlertBulkKey, stripRowInfo, sanitizeSpreadsheetTerms, parseRetroactiveOutgoingsDetail, parseUnreceivedExpensesDetail, parseStaleExpenseDetail, parseInfoAlertDetail, getInfoCardTitle, getProactiveCardTitle, filterAnalysisResultsForAlert, getNoActionAnalysisBanner, getCleanPLCategoryName, getAlertJobTarget, formatSeenTimestamp, formatLikelihood, parseRevenueMismatchDetail, parseDirectCostsMismatchDetail, toInputDateFormat, parseSheetDate, toSheetDateFormat, isNoEndDateSentinel, formatJobEndDateDisplay, isStaleInvoiceSuppressedByRetainerAlert, isCreditNoteAlert, isPlaceholderExpense, getExpenseSourceTypeInfo } from "../utils/helpers";
+import { ADMIN_ONLY_ALERT_TYPES, KNOWN_PROACTIVE_ALERT_TYPES, INFO_ALERT_TYPE_ORDER, PROACTIVE_ALERT_TYPE_ORDER, ALERT_PRIORITY_TIERS, ALERT_PRIORITY_META, getAlertPriorityTier, computeSnoozePresetIso, formatSnoozePresetShortDate, recordRecentCustomSnooze, formatAlertNoteDate, groupAlertsDeterministically, getProactiveAlertBulkKey, stripRowInfo, sanitizeSpreadsheetTerms, parseRetroactiveOutgoingsDetail, parseUnreceivedExpensesDetail, parseStaleExpenseDetail, parseInfoAlertDetail, getInfoCardTitle, getProactiveCardTitle, filterAnalysisResultsForAlert, getNoActionAnalysisBanner, getCleanPLCategoryName, getAlertJobTarget, formatSeenTimestamp, formatLikelihood, parseRevenueMismatchDetail, parseDirectCostsMismatchDetail, toInputDateFormat, parseSheetDate, toSheetDateFormat, isNoEndDateSentinel, formatJobEndDateDisplay, isStaleInvoiceSuppressedByRetainerAlert, isCreditNoteAlert, isPlaceholderExpense, getExpenseSourceTypeInfo, resolveEffectiveAlertRechargedAmount } from "../utils/helpers";
 import { AlertSelectionSurfaceSection } from "./alerts/AlertSelectionSurfaceSection";
 import { writeScopedLocalCache } from "../utils/pmaClientCacheStore";
 
@@ -2723,7 +2723,11 @@ export default function AlertSelectionView({
       const vatIncluded = inv.vatIncluded !== undefined ? inv.vatIncluded : (parseFloat(String(acct[4] || "0")) || 0);
       const vatLabel = vatIncluded && Math.abs(vatIncluded) > 0.005 ? " +VAT" : " (no VAT)";
       const formattedAmt = amt !== null && Number.isFinite(amt) ? fmtAlertMoney2(amt) : "";
-      const detectedRech = parseFloat(inv.rechargedAmount ?? alert.detectedRechargedAmount ?? 0) || 0;
+      const detectedRech = resolveEffectiveAlertRechargedAmount({ ...alert, summary: inv }, { isCreditNote: isCn });
+      const signedRech = isCn ? -Math.abs(detectedRech) : Math.abs(detectedRech);
+      const amtExclRech = amt !== null && Number.isFinite(amt) && Math.abs(detectedRech) > 0.005
+        ? Math.round((amt - signedRech) * 100) / 100
+        : null;
 
       const title = clientName && invDesc
         ? `${clientName} - ${invDesc}`
@@ -2823,6 +2827,11 @@ export default function AlertSelectionView({
               {Math.abs(detectedRech) > 0.005 && (
                 <span style={{ fontSize: "var(--pma-text-2xs, 10.5px)", fontWeight: "600", background: "#dbeafe", color: "#1d4ed8", padding: "1px 6px", borderRadius: "10px" }}>
                   Incl. {detectedRech > 0 ? `+${fmtAlertMoney2(detectedRech)}` : fmtAlertMoney2(detectedRech)} recharged
+                </span>
+              )}
+              {amtExclRech !== null && (
+                <span style={{ color: "#334155", fontWeight: "600" }}>
+                  Excl. recharged: {fmtAlertMoney2(amtExclRech)}
                 </span>
               )}
             </div>

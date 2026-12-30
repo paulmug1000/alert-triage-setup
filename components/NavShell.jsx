@@ -72,6 +72,12 @@ const GLOBAL_STYLES = `
     min-width: 0;
     box-sizing: border-box;
   }
+  .pma-triage-detail-card {
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+    box-sizing: border-box;
+  }
   .pma-alert-exit-wrapper {
     grid-template-columns: minmax(0, 1fr);
     min-width: 0;
@@ -174,6 +180,9 @@ const GLOBAL_STYLES = `
     .pma-proactive-fin-table th,
     .pma-proactive-fin-table td {
       padding: 5px 7px !important;
+    }
+    .pma-triage-detail-card {
+      padding: 14px 12px !important;
     }
   }
   @media (max-width: 768px) and (orientation: portrait) {

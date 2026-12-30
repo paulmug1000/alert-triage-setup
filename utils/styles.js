@@ -31,6 +31,12 @@ export const GLOBAL_STYLES = `
     min-width: 0;
     box-sizing: border-box;
   }
+  .pma-triage-detail-card {
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+    box-sizing: border-box;
+  }
   .pma-alert-exit-wrapper {
     grid-template-columns: minmax(0, 1fr);
     min-width: 0;
@@ -123,6 +129,9 @@ export const GLOBAL_STYLES = `
     .pma-proactive-fin-table td {
       padding: 5px 7px !important;
     }
+    .pma-triage-detail-card {
+      padding: 14px 12px !important;
+    }
   }
   @media (max-width: 768px) and (orientation: portrait) {
     .pma-alerts-filter-bar {
@@ -179,7 +188,7 @@ export const styles = {
   header: { marginBottom: "20px", textAlign: "left", background: "#ffffff", padding: "16px 20px", borderRadius: "10px", border: "1px solid #e2e8f0", boxShadow: "0 1px 3px rgba(15, 23, 42, 0.04)" },
   title: { fontSize: "var(--pma-text-title, 20px)", fontWeight: "700", color: "#0f172a", margin: "0 0 4px 0" },
   subtitle: { fontSize: "var(--pma-text-base, 13px)", color: "#64748b", margin: "0" },
-  card: { background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "10px", padding: "24px", marginBottom: "20px", boxShadow: "0 1px 3px rgba(15, 23, 42, 0.04)" },
+  card: { background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "10px", padding: "24px", marginBottom: "20px", boxShadow: "0 1px 3px rgba(15, 23, 42, 0.04)", minWidth: 0, maxWidth: "100%", boxSizing: "border-box" },
   button: { background: "#0047AB", color: "white", border: "none", padding: "10px 20px", borderRadius: "8px", fontSize: "var(--pma-text-md, 14px)", fontWeight: "600", cursor: "pointer", transition: "background 0.2s" },
   buttonSecondary: { background: "#ffffff", color: "#334155", border: "1px solid #cbd5e1", padding: "8px 14px", borderRadius: "6px", fontSize: "var(--pma-text-base, 13px)", fontWeight: "600", cursor: "pointer", boxShadow: "0 1px 2px rgba(15, 23, 42, 0.04)" },
   optionButton: { background: "transparent", border: "none", cursor: "pointer", padding: "0", textAlign: "left" },
@@ -199,7 +208,7 @@ export const styles = {
   statLabel: { fontSize: "var(--pma-text-base, 13px)", color: "#64748b", margin: "0" },
   buttonGroup: { display: "flex", gap: "12px", marginTop: "16px" },
   alertCard: { background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: "10px", padding: "24px", marginBottom: "20px" },
-  alertHeader: { display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "20px", paddingBottom: "16px", borderBottom: "1px solid #e2e8f0" },
+  alertHeader: { display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px", marginBottom: "20px", paddingBottom: "16px", borderBottom: "1px solid #e2e8f0" },
   alertTitle: { fontSize: "var(--pma-text-xl, 18px)", fontWeight: "600", color: "#0f172a", margin: "0" },
   alertCounter: { fontSize: "var(--pma-text-md, 14px)", color: "#64748b", fontWeight: "500" },
   alertMetadata: { fontSize: "var(--pma-text-base, 13px)", color: "#475569", marginBottom: "16px", padding: "12px", background: "white", borderRadius: "6px", borderLeft: "3px solid #0047AB" },

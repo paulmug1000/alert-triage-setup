@@ -5,6 +5,7 @@ import { getSupabaseAdmin } from "./supabaseClient.js";
 import { toPositiveRowNum } from "../utils/rowNumHelpers.js";
 import { logPmaActivity } from "./pmaLogger.js";
 import { commitDirectRelationalProjectionToEngine_ } from "./masterEngineService.js";
+import { withDeferredClientCommit } from "./deferredCommitAndRecalcCoordinator.js";
 import { applyNormalizedCellWrite_, hydrateEntityFormulasAndNotes_, loadClientYmLookups_, mergePreservedOutOfWindowYmMap_, parseDeliveryFraction_, parseNumericOrDefault_, resolveSemanticMonthlyColMap_ } from "./relationalWorkspaceService.js";
 import { applyPlannedBonusesToLive } from "./employeeBonusesService.js";
 import { convertColMapToYmMap, splitEntityFormulasAndNotes } from "./phase8BridgeLayoutService.js";
@@ -435,6 +436,7 @@ export async function addBudgetContractor({
     clientSheetId,
     masterSheetId,
   });
+  return await withDeferredClientCommit(sbCtx, async () => {
   const supabase = getSupabaseAdmin();
 
   const [existingRows, ymLookups, perFyCtx] = await Promise.all([
@@ -556,6 +558,7 @@ await commitDirectRelationalProjectionToEngine_(sbCtx, ["Budget"], {
     name: rawName,
     ...rebuilt,
   };
+  });
 }
 
 /**
@@ -1889,6 +1892,7 @@ export async function copyBudgetSectionFromPrevFy({
     targetExistingRows,
     allCandidateSlots,
   } = snap;
+  return await withDeferredClientCommit(sbCtx, async () => {
   assertBudgetFyEditableFromRollups({
     rollups: prevRollups,
     ymLookups,
@@ -2295,6 +2299,7 @@ export async function copyBudgetSectionFromPrevFy({
     copiedRulesCount,
     ...rebuilt,
   };
+  });
 }
 
 /**

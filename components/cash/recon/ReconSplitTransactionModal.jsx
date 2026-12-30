@@ -273,8 +273,8 @@ export default function ReconSplitTransactionModal({
             : "Saved split transaction."
         );
       }
-      await onSaved?.();
       onClose?.();
+      Promise.resolve(onSaved?.()).catch(() => {});
     } catch (err) {
       setError(fmtErr(err?.message, "Failed to save split transaction."));
     } finally {
@@ -314,8 +314,8 @@ export default function ReconSplitTransactionModal({
         throw new Error(json.error || "Failed to clear split transaction.");
       }
       toast.success("Cleared split allocation.");
-      await onSaved?.();
       onClose?.();
+      Promise.resolve(onSaved?.()).catch(() => {});
     } catch (err) {
       setError(fmtErr(err?.message, "Failed to clear split transaction."));
     } finally {

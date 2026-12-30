@@ -19,6 +19,7 @@ import { repointJobTransitionForeignKeys } from "./utils/jobTransitionFkHelpers.
 import { getSupabaseAdmin } from "./supabaseClient.js";
 import { sanitizeFormulaInput, sanitizeJobSlice } from "./userPermissions.js";
 import { commitDirectRelationalProjectionToEngine_, resolveStage2WriteMode_ } from "./masterEngineService.js";
+import { withDeferredClientCommit } from "./deferredCommitAndRecalcCoordinator.js";
 import { persistIsolatedJobPureEntityAdapter_ } from "./relationalJobWriteEngine.js";
 import {
   buildJobInvoiceLineIdsDbPatch,
@@ -906,7 +907,7 @@ export async function savePortalJobDirect({
   if (!clientSheetId || !job) return { handled: false };
   const sbCtx = await resolveDirectWriteContext_({ spreadsheetId: clientSheetId, clientName });
   if (!isDirectRelationalWriteEnabled(sbCtx, "jobs")) return { handled: false };
-
+  return await withDeferredClientCommit(sbCtx, async () => {
   const supabase = getSupabaseAdmin();
   const isStage2Pure = resolveStage2WriteMode_(sbCtx) === "pure_entity";
   const [keyInfoRes, confGridRes, pipeGridRes, tkiDirect] = await Promise.all([
@@ -2988,6 +2989,7 @@ export async function savePortalJobDirect({
       : {}),
     didInvalidateCache: true,
   };
+  });
 }
 
 // ============================================================================
@@ -3013,7 +3015,7 @@ export async function confirmPortalJobDirect({
   if (!clientSheetId) return { handled: false };
   const sbCtx = await resolveDirectWriteContext_({ spreadsheetId: clientSheetId, clientName });
   if (!isDirectRelationalWriteEnabled(sbCtx, "jobs")) return { handled: false };
-
+  return await withDeferredClientCommit(sbCtx, async () => {
   const supabase = getSupabaseAdmin();
   let pipeJob = null;
   if (jobUuid) {
@@ -3743,6 +3745,7 @@ export async function confirmPortalJobDirect({
     pipelineRow: pRow,
     ...(crmOverrideUsed ? { crmOverrideUsed: true } : {}),
   };
+  });
 }
 
 // ============================================================================
@@ -3768,7 +3771,7 @@ export async function unconfirmPortalJobDirect({
   if (!clientSheetId) return { handled: false };
   const sbCtx = await resolveDirectWriteContext_({ spreadsheetId: clientSheetId, clientName });
   if (!isDirectRelationalWriteEnabled(sbCtx, "jobs")) return { handled: false };
-
+  return await withDeferredClientCommit(sbCtx, async () => {
   const supabase = getSupabaseAdmin();
   let confJob = null;
   if (jobUuid) {
@@ -4259,4 +4262,5 @@ export async function unconfirmPortalJobDirect({
     confirmedRow: cRow,
     ...(crmOverrideUsed ? { crmOverrideUsed: true } : {}),
   };
+  });
 }

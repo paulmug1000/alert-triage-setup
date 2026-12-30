@@ -11,6 +11,7 @@
 
 import { DEFAULT_AUTO_MATCH_DRAFTS, parseAutoMatchDrafts } from "../utils/helpers.js";
 import { isQuickBooksAccountingTool } from "../utils/accountingProviderRegistry.js";
+import { reconcileInvoiceRechargedFromLines } from "./sharedHelpers.js";
 
 if (typeof window !== "undefined") {
   throw new Error("SECURITY VIOLATION: services/invoiceMatchingHelpers.js must never run in browser code.");
@@ -234,7 +235,7 @@ export function buildInvoiceMetaLookupFromMasterBundle_(masterBundle, formatRule
       hasCashRefund: Boolean(creditNoteMeta?.hasCashRefund),
       remainingCredit: Number(creditNoteMeta?.remainingCredit) || 0,
       subTotal: subTotalGbp,
-      rechargedAmount: rechargedGbp,
+      rechargedAmount: reconcileInvoiceRechargedFromLines(rechargedGbp, convertedLineItems, { isCreditNote }),
       sentDate: row.issue_date ?? rawRow?.[5] ?? rawRow?.[6] ?? "",
       lineItems: convertedLineItems,
     };

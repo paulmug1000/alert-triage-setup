@@ -81,16 +81,27 @@ export default async function handler(req, res) {
 
   let didFlushImmediate = false;
   let flushClientName = "";
+  let sheets = null;
+  const ensureSheets = async () => {
+    if (!sheets) sheets = await getSheetsClient();
+    return sheets;
+  };
   try {
-    const sheets = await getSheetsClient();
-
-    // Universal Fail-Closed Authorization Guard: binds workspace identifier to tenant identity
-    const auth = await resolveAuthorizedApiTenant(sessionUser, {
+    // Universal Fail-Closed Authorization Guard: Supabase-first, defer getSheetsClient() to fallback
+    let auth = await resolveAuthorizedApiTenant(sessionUser, {
       clientId: reqClientId,
       clientSheetId: rawClientSheetId,
       clientName,
-      sheets,
+      sheets: null,
     });
+    if (!auth.authorized && auth.status === 403) {
+      auth = await resolveAuthorizedApiTenant(sessionUser, {
+        clientId: reqClientId,
+        clientSheetId: rawClientSheetId,
+        clientName,
+        sheets: await ensureSheets(),
+      });
+    }
     if (!auth.authorized) {
       return res.status(auth.status || 403).json({
         success: false,
@@ -162,12 +173,12 @@ export default async function handler(req, res) {
         expectedTabName: "Confirmed",
         fallbackRowNum: !isNaN(parsedCRow) && parsedCRow >= 2 ? parsedCRow : null,
       }),
-      withRetry(() =>
-        sheets.spreadsheets.get({
+      ensureSheets().then((s) => withRetry(() =>
+        s.spreadsheets.get({
           spreadsheetId: clientSheetId,
           fields: "sheets(properties,rowGroups)",
         })
-      ),
+      )),
     ]);
     const cRow = relationalAnchor?.rowNum;
     if (isNaN(cRow) || cRow < 2) {
@@ -668,7 +679,8 @@ export default async function handler(req, res) {
       }
 
       if (structRequests.length > 0) {
-        await sheets.spreadsheets.batchUpdate(
+        const activeSheets = await ensureSheets();
+        await activeSheets.spreadsheets.batchUpdate(
           {
             spreadsheetId: clientSheetId,
             requestBody: {

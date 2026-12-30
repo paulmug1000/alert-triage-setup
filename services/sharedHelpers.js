@@ -634,8 +634,6 @@ export function buildInvFromAppMetaMap(invFromAppRows, invFormatRule = "", optio
     const convToHome = (v) => Math.round(((isQbRow ? v * rate : v / rate)) * 100) / 100;
     const rawRech = parseFloat(String(row[rechIdx] ?? "").replace(/,/g, "")) || 0;
     const scaledRech = convToHome(rawRech);
-    const rechargedAmountGbp = isCreditNoteType ? scaledRech : Math.max(0, scaledRech);
-
     const rawBk = String(row[bkIdx] ?? "").replace(/^'/, "").trim();
     let lineItems = [];
     if (rawBk && rawBk.startsWith("[")) {
@@ -671,6 +669,7 @@ export function buildInvFromAppMetaMap(invFromAppRows, invFormatRule = "", optio
       }
     }
     const isCreditNote = Boolean(isCreditNoteType || creditNoteMeta?.isCreditNote);
+    const rechargedAmountGbp = reconcileInvoiceRechargedFromLines(scaledRech, lineItems, { isCreditNote });
 
     if (Math.abs(rechargedAmountGbp) <= 0 && lineItems.length === 0 && !isCreditNote) continue;
 
@@ -742,6 +741,33 @@ export function buildInvFromAppMetaMap(invFromAppRows, invFormatRule = "", optio
 /**
  * Looks up enriched InvFromApp metadata for an invoice number.
  */
+export function reconcileInvoiceRechargedFromLines(
+  storedRecharged,
+  lineItems,
+  { isCreditNote = false, maxLinesCap = 500 } = {}
+) {
+  const stored = Math.round((Number(storedRecharged) || 0) * 100) / 100;
+  const base = isCreditNote ? stored : Math.max(0, stored);
+  if (!Array.isArray(lineItems) || lineItems.length === 0 || lineItems.length >= maxLinesCap) {
+    return base;
+  }
+  const rechargedAmts = [];
+  let hasNegativeRecharged = false;
+  for (const li of lineItems) {
+    if (!li || typeof li !== "object") continue;
+    const isRech = Boolean(li.isRecharged ?? (li.r === 1 || li.r === true || li.r === "1"));
+    if (!isRech) continue;
+    const amt = Number(li.amount ?? li.a ?? li.amountGbp ?? 0) || 0;
+    rechargedAmts.push(amt);
+    if (amt < -0.004) hasNegativeRecharged = true;
+  }
+  if (!isCreditNote && hasNegativeRecharged) {
+    const netSum = Math.round(rechargedAmts.reduce((s, a) => s + a, 0) * 100) / 100;
+    return Math.max(0, netSum);
+  }
+  return base;
+}
+
 export function lookupInvFromAppMeta(metaIndex, invoiceNo) {
   if (!metaIndex || !invoiceNo) return null;
   const raw = String(invoiceNo).trim().toLowerCase();
@@ -949,8 +975,6 @@ export function findInvoiceDetailInInvFromApp(invFromAppRows, invFormatRule = ""
     subTotal < -0.004
   );
   const rawRech = round2(parseInvDetailNum_(row[cRech], 0));
-  const rechargedAmount = isCreditNote ? rawRech : Math.max(0, rawRech);
-
   const rawBk = String(row[cLines] ?? "").replace(/^'/, "").trim();
   let lineItems = [];
   if (rawBk && rawBk.startsWith("[")) {
@@ -974,6 +998,7 @@ export function findInvoiceDetailInInvFromApp(invFromAppRows, invFormatRule = ""
       lineItems = [];
     }
   }
+  const rechargedAmount = reconcileInvoiceRechargedFromLines(rawRech, lineItems, { isCreditNote });
 
   return {
     invoiceId: String(row[cId] ?? "").replace(/^'/, "").trim(),
@@ -1307,8 +1332,6 @@ export function normalizeAccountingInvoiceDbRow(row, { accountingTool = "", base
   const amountPaid = round2(parseInvDetailNum_(row.amount_paid, 0));
   const amountDue = round2(parseInvDetailNum_(row.amount_due, 0));
   const rawRech = round2(parseInvDetailNum_(row.recharged_amount, 0));
-  const rechargedAmount = isCreditNote ? rawRech : Math.max(0, rawRech);
-
   let rawLines = row.line_items;
   if (typeof rawLines === "string") {
     const trimmed = rawLines.replace(/^'/, "").trim();
@@ -1340,6 +1363,7 @@ export function normalizeAccountingInvoiceDbRow(row, { accountingTool = "", base
       };
     })
     : [];
+  const rechargedAmount = reconcileInvoiceRechargedFromLines(rawRech, lineItems, { isCreditNote });
 
   return {
     invoiceId: String(row.external_id ?? "").replace(/^'/, "").trim(),

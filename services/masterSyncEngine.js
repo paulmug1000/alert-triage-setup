@@ -2133,6 +2133,7 @@ export async function dispatchDueNativeMasterSyncs({
                 if (nextFlags.crm_preflight?.pendingRecomputeRetry && cRow?.id) {
                   try {
                     const { recalculateClientPureRelational } = await import("./calcEngine/pureRelationalCalcEngine.js");
+                    // multi-tenant-recalc-loop-ok: scheduled sync sweep across distinct clients
                     await recalculateClientPureRelational({
                       clientId: cRow.id,
                       clientName: item.clientName,

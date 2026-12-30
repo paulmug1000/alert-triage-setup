@@ -631,7 +631,12 @@ export async function syncRelationalJobCustomFormulasDirect_(
   const emptyRes = { updatedJobs: 0, updatedInvoices: 0, updatedExpenses: 0 };
   if (!supabase || !ctx?.clientId) return emptyRes;
 
-  const { onlyCrossJobFormulas = false, editedJobId = null } = options || {};
+  const { onlyCrossJobFormulas = false, editedJobId = null, editedJobIds = null } = options || {};
+  const editedSet = new Set(
+    [editedJobId, ...(Array.isArray(editedJobIds) ? editedJobIds : [])]
+      .map((v) => String(v || "").trim())
+      .filter(Boolean)
+  );
   const reqSet = new Set(
     (Array.isArray(tabNames) ? tabNames : [tabNames])
       .map((t) => String(t || "").trim())
@@ -643,8 +648,13 @@ export async function syncRelationalJobCustomFormulasDirect_(
   // tables (extra_fields, raw_scalars, cell_notes, layout maps, retainer periods)
   // when no job/invoice/expense on the target tab(s) contains an active formula.
   try {
+    const usePerJobScope = !onlyCrossJobFormulas && editedSet.size > 0;
     const formulaMatcher =
-      onlyCrossJobFormulas && editedJobId ? hasCrossJobFormula_ : hasActiveEqualsFormula_;
+      onlyCrossJobFormulas && editedSet.size > 0 ? hasCrossJobFormula_ : hasActiveEqualsFormula_;
+    const matchForJob_ = (jobId, cf, ff, sf) =>
+      usePerJobScope
+        ? (editedSet.has(String(jobId || "").trim()) ? hasActiveEqualsFormula_(cf, ff, sf) : hasCrossJobFormula_(cf, ff, sf))
+        : formulaMatcher(cf, ff, sf);
     const probePaged_ = async (table, cols) => {
       const out = [];
       for (let from = 0; ; from += 1000) {
@@ -672,21 +682,21 @@ export async function syncRelationalJobCustomFormulasDirect_(
         const tn = String(jr?.tab_type || "").toLowerCase() === "pipeline" ? "Pipeline" : "Confirmed";
         if (!reqSet.has(tn)) continue;
         if (jr?.id) tabByJobId.set(jr.id, tn);
-        if (formulaMatcher(jr?.custom_formulas, jr?.field_formulas, jr?.semantic_formulas)) {
+        if (matchForJob_(jr?.id, jr?.custom_formulas, jr?.field_formulas, jr?.semantic_formulas)) {
           tabsWithFormula.add(tn);
         }
       }
       for (const ir of iProbe?.data || []) {
         const tn = tabByJobId.get(ir?.job_id);
         if (!tn || tabsWithFormula.has(tn)) continue;
-        if (formulaMatcher(ir?.custom_formulas, ir?.field_formulas, ir?.semantic_formulas)) {
+        if (matchForJob_(ir?.job_id, ir?.custom_formulas, ir?.field_formulas, ir?.semantic_formulas)) {
           tabsWithFormula.add(tn);
         }
       }
       for (const er of eProbe?.data || []) {
         const tn = tabByJobId.get(er?.job_id);
         if (!tn || tabsWithFormula.has(tn)) continue;
-        if (formulaMatcher(er?.custom_formulas, er?.field_formulas, er?.semantic_formulas)) {
+        if (matchForJob_(er?.job_id, er?.custom_formulas, er?.field_formulas, er?.semantic_formulas)) {
           tabsWithFormula.add(tn);
         }
       }

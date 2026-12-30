@@ -775,6 +775,10 @@ export default async function handler(req, res) {
       "get_overdue_invoices",
       "get_stale_pipeline_jobs",
       "get_contractor_related_expenses",
+      "compute_retainer_move_invoice_preview",
+      "apply_retainer_move_invoice",
+      "update_fixed_retainer_period_revenue",
+      "update_fixed_retainer_period_direct_cost",
     ]);
 
     const SUPA_NO_SHEETS_SETTINGS_ACTIONS = new Set([
@@ -1276,19 +1280,23 @@ export default async function handler(req, res) {
       return await handleMoveExpenseToJob(req, res, sheets);
     } else if (action === "get_accounting_catalog" || action === "refresh_accounting_catalog" || action === "batch_assign_job_items" || action === "move_job_item") {
       const b = req.body || {};
-      const sheetIdsToBind = [b.clientSheetId, b.masterSheetId].filter(Boolean);
+      const isSysAdmin = Boolean(!sessionUser.isReadOnly && (sessionUser.isAdmin || sessionUser.role === "Admin"));
+      const sheetIdsToBind = [b.clientId, b.clientSheetId, b.masterSheetId].filter(Boolean);
       if (sheetIdsToBind.length === 0) {
-        return res.status(400).json({ success: false, error: "Missing clientSheetId" });
+        return res.status(400).json({ success: false, error: isSysAdmin ? "Missing clientSheetId" : "Missing client identifier." });
       }
       let boundClient = b.clientName ? String(b.clientName).trim() : "";
       for (const sid of sheetIdsToBind) {
         const auth = await verifyUserAuthorizedForSheet(sessionUser, sid, boundClient, sheets);
         if (!auth.authorized) {
-          return res.status(auth.status || 403).json({ success: false, error: auth.error || "Access denied to this client." });
+          const authErr = auth.error || "Access denied to this client.";
+          return res.status(auth.status || 403).json({
+            success: false,
+            error: isSysAdmin ? authErr : sanitizeSpreadsheetTerms(authErr),
+          });
         }
         if (auth.clientName) boundClient = auth.clientName;
       }
-      const isSysAdmin = Boolean(!sessionUser.isReadOnly && (sessionUser.isAdmin || sessionUser.role === "Admin"));
       try {
         if (action === "get_accounting_catalog") {
           const result = await getAccountingCatalog({
@@ -1300,6 +1308,16 @@ export default async function handler(req, res) {
             lookbackMonths: b.lookbackMonths || 3,
             targetJob: b.targetJob || null,
           });
+          if (!isSysAdmin && result && typeof result === "object" && Array.isArray(result.assignedToOtherJobs)) {
+            return res.status(200).json({
+              ...result,
+              assignedToOtherJobs: result.assignedToOtherJobs.map((entry) => {
+                if (!entry?.assignedJob || typeof entry.assignedJob !== "object") return entry;
+                const { rowNum: _hiddenRowNum, ...safeAssignedJob } = entry.assignedJob;
+                return { ...entry, assignedJob: safeAssignedJob };
+              }),
+            });
+          }
           return res.status(200).json(result);
         }
         if (action === "refresh_accounting_catalog") {

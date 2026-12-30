@@ -1,6 +1,8 @@
 // Split module from masterEngineService.js (masterEngineRecomputeService.js)
 import { waitUntil } from "@vercel/functions";
 import { getSupabaseAdmin } from "./supabaseClient.js";
+import { tryCaptureDeferredProjectionCommit_, scheduleOrRunInteractivePureRecalc, withDeferredClientCommit } from "./deferredCommitAndRecalcCoordinator.js";
+export { withDeferredClientCommit };
 import { redisClient, ensureRedisConnected } from "./redisClient.js";
 import {
   parseA1Range,
@@ -1643,15 +1645,28 @@ export async function commitDirectRelationalProjectionToEngine_(
     skipJobCustomFormulaSync = false,
     onlyCrossJobFormulas = false,
     editedJobId = null,
+    editedJobIds = null,
     skipComparisonRecompute = false,
     deferComparisonRecompute = false,
     skipPureRelationalRecalc = false,
+    awaitPureRelationalRecalc = false,
+    forceBackgroundRecalcInTests = false,
+    extraDirtyDomains = null,
+    forceFullDirtyDomains = false,
+    _flushingDeferredCommit = false,
     refreshClientAlertsInBackground = undefined,
   } = {}
 ) {
   if (!ctx?.clientName) return null;
   const tabs = [...new Set((Array.isArray(targetTabNames) ? targetTabNames : [targetTabNames]).filter(Boolean))];
   if (tabs.length === 0) return null;
+  const deferredCap = tryCaptureDeferredProjectionCommit_(ctx, tabs, {
+    notesChangedTabs, allowClearAllNotesTabs, structuralRequests, sheetGidByTabName,
+    skipJobCustomFormulaSync, onlyCrossJobFormulas, editedJobId, editedJobIds,
+    skipComparisonRecompute, deferComparisonRecompute, skipPureRelationalRecalc,
+    awaitPureRelationalRecalc, forceBackgroundRecalcInTests, extraDirtyDomains, forceFullDirtyDomains, _flushingDeferredCommit,
+  });
+  if (deferredCap.captured) return deferredCap.placeholderResult;
 
   const clientKeyLower = String(ctx.clientName || "").trim().toLowerCase();
   clearUnreconciledVirtualJobTabs_(clientKeyLower, tabs);
@@ -1708,6 +1723,7 @@ export async function commitDirectRelationalProjectionToEngine_(
       await syncRelationalJobCustomFormulasDirect_(supabase, ctx, jobTabsToSync, {
         onlyCrossJobFormulas,
         editedJobId,
+        editedJobIds,
       }).catch((fErr) => {
         console.warn(`[masterEngineService] Custom job formula sync warning (${ctx.clientName}):`, fErr?.message);
       });
@@ -1715,23 +1731,38 @@ export async function commitDirectRelationalProjectionToEngine_(
   }
   let p9Res = null;
   let didInvalidateCache = false;
+  let scheduledRecalcBg = false;
+  const baseDirtyDomains = forceFullDirtyDomains ? null : mapUpdatedClientTabsToDirtyDomains_(tabs);
+  const mergedDirtyDomains = baseDirtyDomains === null
+    ? null
+    : [...new Set([...(baseDirtyDomains || []), ...(Array.isArray(extraDirtyDomains) ? extraDirtyDomains : [])].filter(Boolean))];
+  const invalidateClientCaches_ = () =>
+    import("./cacheService.js")
+      .then(({ invalidatePmaClientCache }) => invalidatePmaClientCache(ctx.clientSheetId, ctx.masterSheetId))
+      .catch(() => { });
+  await invalidateClientCaches_();
+  didInvalidateCache = true;
   if (!skipPureRelationalRecalc && !tabs.every((t) => t === "Report" || t === "DataForReport")) {
-    const { recalculateClientPureRelational } = await import("./calcEngine/pureRelationalCalcEngine.js");
-    p9Res = await recalculateClientPureRelational({
+    const recalcOutcome = await scheduleOrRunInteractivePureRecalc({
       clientId: ctx.clientId,
       clientName: ctx.clientName,
-      persist: true,
-      dirtyDomains: mapUpdatedClientTabsToDirtyDomains_(tabs),
+      dirtyDomains: mergedDirtyDomains && mergedDirtyDomains.length > 0 ? mergedDirtyDomains : undefined,
+      awaitRecalc: awaitPureRelationalRecalc,
+      forceBackgroundInTests: forceBackgroundRecalcInTests,
+      onPersisted: async (bgRes) => {
+        await invalidateClientCaches_();
+        const bgCommTabs = (Array.isArray(bgRes?.commSyncDirtyDomains) ? bgRes.commSyncDirtyDomains : [])
+          .map((d) => (d === "dir" ? "Salaries" : d === "pl" ? "Outgoings" : null))
+          .filter(Boolean);
+        if (bgCommTabs.length > 0 && !ctx._suppressBridgeOutbound && ctx.sheetBridgeMode && ctx.sheetBridgeMode !== "off") {
+          await import("./clientSheetBridgeService.js")
+            .then(({ scheduleOutboundSheetBridgeSync }) => scheduleOutboundSheetBridgeSync(ctx.clientName, bgCommTabs))
+            .catch(() => { });
+        }
+      },
     });
-    if (p9Res?.persisted === true) didInvalidateCache = true;
-  }
-  if (!didInvalidateCache) {
-    await import("./cacheService.js")
-      .then(({ invalidatePmaClientCache }) =>
-        invalidatePmaClientCache(ctx.clientSheetId, ctx.masterSheetId)
-      )
-      .catch(() => { });
-    didInvalidateCache = true;
+    scheduledRecalcBg = Boolean(recalcOutcome?.deferred);
+    p9Res = recalcOutcome?.result || null;
   }
   let nativeCompMod = null;
   if (ctx.masterComputeMode === "native") {
@@ -1829,6 +1860,7 @@ export async function commitDirectRelationalProjectionToEngine_(
     commSyncDirtyDomains,
     commSyncOutboundTabs,
     didInvalidateCache,
+    recalcDeferredToBackground: scheduledRecalcBg,
   };
 }
 

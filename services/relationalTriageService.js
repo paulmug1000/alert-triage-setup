@@ -13,6 +13,7 @@
  */
 
 import { getSupabaseAdmin, fetchAllPagedRows } from "./supabaseClient.js";
+import { withDeferredClientCommit } from "./deferredCommitAndRecalcCoordinator.js";
 import { colLetterToNum } from "./sheetUtils.js";
 import { getToleranceValues, resolveCanonicalInvoiceMatch } from "./sharedHelpers.js";
 import {
@@ -1627,7 +1628,7 @@ export async function applyTriageCellUpdatesDirect({
   if (!isDirectRelationalWriteEnabled(sbCtx, writeTab === "Outgoings" ? "inputs" : "jobs")) {
     return { handled: false };
   }
-
+  return await withDeferredClientCommit(sbCtx, async () => {
   const supabase = getSupabaseAdmin();
   const callerCanViewSalaries = Boolean(isSystemAuthorized || canViewSalariesAndDividends(sessionUser));
 
@@ -2881,6 +2882,7 @@ export async function applyTriageCellUpdatesDirect({
     clientSheetId: sbCtx.clientSheetId || "",
     masterSheetId: sbCtx.masterSheetId,
   };
+  });
 }
 
 /**
@@ -3100,7 +3102,7 @@ export async function applyTriageSplitInvoiceDirect({
   if (!isDirectRelationalWriteEnabled(sbCtx, "jobs")) {
     return { handled: false };
   }
-
+  return await withDeferredClientCommit(sbCtx, async () => {
   const supabase = getSupabaseAdmin();
   const isPureEntitySplit = resolveStage2WriteMode_(sbCtx) === "pure_entity";
   const [initialBundle, tolerances, bpRes, splitTki, acctInvsRes] = await Promise.all([
@@ -3810,4 +3812,5 @@ export async function applyTriageSplitInvoiceDirect({
     clientSheetId: sbCtx.clientSheetId || "",
     masterSheetId: sbCtx.masterSheetId,
   };
+  });
 }

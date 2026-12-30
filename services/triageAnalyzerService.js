@@ -34,6 +34,7 @@ import {
   isFixedScheduleRetainer,
   computeInclusiveRetainerMonths,
   toSheetDateFormat,
+  resolveEffectiveAlertRechargedAmount,
   sanitizeTriageOptionsForNonAdmin_,
   sanitizeSpreadsheetTerms,
 } from "../utils/helpers.js";
@@ -2183,7 +2184,7 @@ export async function handleAnalyzeAlert(req, res, sheets) {
         }
       }
 
-      let accountingRechargedAmount = Number(alert.summary?.rechargedAmount ?? alert.detectedRechargedAmount ?? 0) || 0;
+      let accountingRechargedAmount = resolveEffectiveAlertRechargedAmount(alert, { isCreditNote: isCn });
       let invoiceLineItems = Array.isArray(alert.summary?.lineItems)
         ? alert.summary.lineItems
         : (Array.isArray(alert.invoiceLineItems) ? alert.invoiceLineItems : []);
@@ -3180,7 +3181,7 @@ export async function handleAnalyzeAlert(req, res, sheets) {
     let missingInvLineItems = Array.isArray(alert.summary?.lineItems)
       ? alert.summary.lineItems
       : (Array.isArray(alert.invoiceLineItems) ? alert.invoiceLineItems : []);
-    let missingInvRecharged = Number(alert.summary?.rechargedAmount ?? alert.detectedRechargedAmount ?? 0) || 0;
+    let missingInvRecharged = resolveEffectiveAlertRechargedAmount(alert, { isCreditNote: Boolean(alert?.isCreditNote || alert?.summary?.isCreditNote || isCreditNoteAlert(alert)) });
     if (
       isMissingInvoice &&
       invoiceMethod.toLowerCase() !== "lines" &&

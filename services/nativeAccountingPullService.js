@@ -251,7 +251,7 @@ export function summarizeInvoiceLineBreakdown_(lineEntries = [], { allowNegative
   let rechargedSum = 0;
   for (const e of lineEntries) {
     const netAmt = Math.round((Number(e?.netAmount) || 0) * 100) / 100;
-    if (Boolean(e?.isRecharged) && (allowNegative ? netAmt !== 0 : netAmt > 0)) {
+    if (Boolean(e?.isRecharged) && netAmt !== 0) {
       rechargedSum += netAmt;
     }
   }

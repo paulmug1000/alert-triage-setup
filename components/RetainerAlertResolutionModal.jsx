@@ -179,26 +179,24 @@ export default function RetainerAlertResolutionModal({
       }
       
       if (alertKey) {
-        try {
-          await fetch("/api/triage", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              action: "resolve_proactive_alert",
-              alertKey,
-              rowIndex: alertMeta?.rowIndex,
-              alertData: alertMeta,
-              clientId: resolvedClientId || alertMeta?.clientId || alertMeta?.pulseClientId || "",
-              clientName: effectiveClientName || alertMeta?.clientName || alertMeta?.endClientName || "",
-              sessionId: sessionId || "",
-              resolution: resolutionType === "end" ? "Retainer ended" : "Retainer amount changed",
-            }),
-          });
-        } catch (resolveErr) {
+        fetch("/api/triage", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "resolve_proactive_alert",
+            alertKey,
+            rowIndex: alertMeta?.rowIndex,
+            alertData: alertMeta,
+            clientId: resolvedClientId || alertMeta?.clientId || alertMeta?.pulseClientId || "",
+            clientName: effectiveClientName || alertMeta?.clientName || alertMeta?.endClientName || "",
+            sessionId: sessionId || "",
+            resolution: resolutionType === "end" ? "Retainer ended" : "Retainer amount changed",
+          }),
+        }).catch((resolveErr) => {
           console.error("Failed to mark alert resolved:", resolveErr);
-        }
+        });
       }
-      await onResolved(alertKey, alertMeta?.rowIndex);
+      Promise.resolve(onResolved(alertKey, alertMeta?.rowIndex)).catch(() => {});
       onClose();
     } catch (e) {
       const rawErr = e.message || "Failed to apply the change.";

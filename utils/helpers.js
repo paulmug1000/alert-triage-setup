@@ -3907,6 +3907,7 @@ export {
   redactPortalPerformanceForUser,
   resolveCanonicalOAuthHost,
   resolveEditableJobSheetMeta,
+  resolveEffectiveAlertRechargedAmount,
   resolveJobAddedBadgeInfo,
   rewriteRowFormulasToTargetRow,
   rowHasJobSlotData,

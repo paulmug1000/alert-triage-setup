@@ -4,6 +4,7 @@ import { getSupabaseAdmin, fetchAllPagedRows } from "./supabaseClient.js";
 import { colLetterToNum, extractSheetIdFromUrl } from "./sheetUtils.js";
 import { sanitizeFormulaInput } from "./userPermissions.js";
 import { commitDirectRelationalProjectionToEngine_ } from "./masterEngineService.js";
+import { withDeferredClientCommit } from "./deferredCommitAndRecalcCoordinator.js";
 import { buildCanonicalJobTabHeaderRow } from "./relationalJobsService.js";
 import { repackClientBridgeLayoutMap, splitEntityFormulasAndNotes, syncJobBridgeLayoutAfterDirectWrite, syncManyJobBridgeLayoutsAfterDirectWrite } from "./phase8BridgeLayoutService.js";
 import { getToleranceValues } from "./sharedHelpers.js";
@@ -1015,7 +1016,7 @@ export async function updateVariableRetainerBaseDirect({
   const sbCtx = await resolveDirectWriteContext_({ spreadsheetId: clientSheetId, clientName });
   if (!isDirectRelationalWriteEnabled(sbCtx, "jobs")) return { handled: false };
   if (masterSheetId && !sbCtx.masterSheetId) sbCtx.masterSheetId = masterSheetId;
-
+  return await withDeferredClientCommit(sbCtx, async () => {
   const newBaseRev = Math.round((parseFloat(String(baseRevenue ?? 0).replace(/[£$€,\s]/g, "")) || 0) * 100) / 100;
   const newBaseDC = Math.round((parseFloat(String(baseDirectCosts ?? 0).replace(/[£$€,\s]/g, "")) || 0) * 100) / 100;
   if (newBaseRev <= 0 || newBaseDC < 0) {
@@ -1521,6 +1522,7 @@ export async function updateVariableRetainerBaseDirect({
     clientName: sbCtx.clientName,
     masterSheetId: sbCtx.masterSheetId,
   };
+  });
 }
 
 export async function updateVariableRetainerMonthDirect({
@@ -1888,7 +1890,7 @@ export async function saveVariableRetainerSeriesDirect({
   const sbCtx = await resolveDirectWriteContext_({ spreadsheetId: clientSheetId, clientName });
   if (!isDirectRelationalWriteEnabled(sbCtx, "jobs")) return { handled: false };
   if (masterSheetId && !sbCtx.masterSheetId) sbCtx.masterSheetId = masterSheetId;
-
+  return await withDeferredClientCommit(sbCtx, async () => {
   const retMod = await import("./retainers.js");
   const newClient = String(job.client || "").trim();
   const newSeriesName = String(job.jobName || "").replace(/[\r\n\t]+/g, " ").replace(/\|/g, "-").trim();
@@ -2972,6 +2974,7 @@ export async function saveVariableRetainerSeriesDirect({
     newBaseRev,
     newBaseDC,
   };
+  });
 }
 
 const CONVERT_UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -3907,7 +3910,7 @@ export async function updateFixedRetainerPeriodDirectCostDirect({
   if (!supabase) {
     return { handled: false, success: false, statusCode: 500, error: "Database unavailable." };
   }
-
+  return await withDeferredClientCommit(sbCtx, async () => {
   let parsedAmt = 0;
   if (!resetToBase) {
     const num =
@@ -4224,6 +4227,7 @@ export async function updateFixedRetainerPeriodDirectCostDirect({
   });
   await commitDirectRelationalProjectionToEngine_(sbCtx, ["Confirmed"], {
     deferComparisonRecompute: true,
+    editedJobId: job.id,
   });
   if (beforePeriodBookingSnap) {
     const bRes = await reconcileJobBookingAfterMutation({
@@ -4275,6 +4279,7 @@ export async function updateFixedRetainerPeriodDirectCostDirect({
     baseMonthlyDirectCosts: baseMonthlyDc,
     updatedBy: userEmail || "",
   };
+  });
 }
 
 /**
@@ -4329,7 +4334,7 @@ export async function updateFixedRetainerPeriodRevenueDirect({
   if (!supabase) {
     return { handled: false, success: false, statusCode: 500, error: "Database unavailable." };
   }
-
+  return await withDeferredClientCommit(sbCtx, async () => {
   let parsedAmt = 0;
   if (!resetToBase) {
     const num =
@@ -4756,6 +4761,7 @@ export async function updateFixedRetainerPeriodRevenueDirect({
   });
   await commitDirectRelationalProjectionToEngine_(sbCtx, ["Confirmed"], {
     deferComparisonRecompute: true,
+    editedJobId: job.id,
   });
   if (beforePeriodBookingSnap) {
     const bRes = await reconcileJobBookingAfterMutation({
@@ -4808,6 +4814,7 @@ export async function updateFixedRetainerPeriodRevenueDirect({
     isOverridden: !resetToBase,
     updatedBy: userEmail || "",
   };
+  });
 }
 
 /**

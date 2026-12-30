@@ -1347,7 +1347,8 @@ export default function MultiLineInvoiceSplitCard({
                                 onClick={() =>
                                   onViewJob({
                                     ...(targetClientId ? { clientId: targetClientId } : {}),
-                                    clientName: cfg.clientName || selectedClient?.clientName || targetClientName,
+                                    clientName: targetClientName || selectedClient?.clientName || "",
+                                    endClientName: cfg.clientName || "",
                                     jobName: cfg.jobName,
                                     projectCode: cfg.projectCode || "",
                                     rowNum: cfg.kind === "promote_pipeline" ? cfg.pipelineRow : cfg.jobRow,
@@ -1659,7 +1660,8 @@ export default function MultiLineInvoiceSplitCard({
           onViewJob={(job) => {
             onViewJob?.({
               ...(targetClientId ? { clientId: targetClientId } : {}),
-              clientName: job.clientName || selectedClient?.clientName || targetClientName,
+              clientName: targetClientName || selectedClient?.clientName || "",
+              endClientName: job.endClientName || job.client || "",
               jobName: job.jobName,
               projectCode: job.projectCode || "",
               rowNum: job.rowNum,

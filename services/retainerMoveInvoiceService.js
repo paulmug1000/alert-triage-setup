@@ -26,10 +26,10 @@ import { resolveSupabaseSheetContext } from "./masterEngineService.js";
 import { unwrapSheetId } from "./sheetTokenService.js";
 import { preloadClientRelationalJobsBundle } from "./relationalJobsService.js";
 import { invalidatePmaClientCache } from "./cacheService.js";
-import { markClientRelationalInputsDirty, recalculateClientPureRelational } from "./calcEngine/pureRelationalCalcEngine.js";
-import { scheduleOutboundSheetBridgeSync } from "./clientSheetBridgeService.js";
+import { withDeferredClientCommit } from "./deferredCommitAndRecalcCoordinator.js";
+import { commitDirectRelationalProjectionToEngine_ } from "./masterEngineRecomputeService.js";
 import { relinkCommissionsForJobTransition } from "./commissionsService.js";
-import { getToleranceValues, resolveCanonicalInvoiceMatch } from "./sharedHelpers.js";
+import { getToleranceValues, reconcileInvoiceRechargedFromLines, resolveCanonicalInvoiceMatch } from "./sharedHelpers.js";
 import {
   moveInvoiceToJobDirect,
   deleteJobDirect,
@@ -316,9 +316,26 @@ function resolveTargetPeriod_({
   };
 }
 
-async function lookupAccountingInvoice_(supabase, clientId, invoiceNo) {
+async function lookupAccountingInvoice_(supabase, clientId, invoiceNo, accountingInvoiceId = null) {
+  if (accountingInvoiceId && /^[0-9a-f-]{36}$/i.test(String(accountingInvoiceId).trim())) {
+    const { data: byId } = await supabase
+      .from("accounting_invoices")
+      .select("id, invoice_number, contact_name, issue_date, due_date, fully_paid_date, status, invoice_type, sub_total, tax_total, recharged_amount, line_items, record_kind")
+      .eq("client_id", clientId)
+      .eq("id", String(accountingInvoiceId).trim())
+      .maybeSingle();
+    if (byId?.id) return byId;
+  }
   const cleanNo = stripSheetTextEscape(String(invoiceNo || "")).trim().replace(/^#/, "");
   if (!cleanNo) return null;
+  const { data: exactRows } = await supabase
+    .from("accounting_invoices")
+    .select("id, invoice_number, contact_name, issue_date, due_date, fully_paid_date, status, invoice_type, sub_total, tax_total, recharged_amount, line_items, record_kind")
+    .eq("client_id", clientId)
+    .eq("record_kind", "invoice")
+    .eq("invoice_number", cleanNo)
+    .limit(5);
+  if (Array.isArray(exactRows) && exactRows.length > 0) return exactRows[0];
   const { data: rows, error } = await supabase
     .from("accounting_invoices")
     .select("id, invoice_number, contact_name, issue_date, due_date, fully_paid_date, status, invoice_type, sub_total, tax_total, recharged_amount, line_items, record_kind")
@@ -331,6 +348,92 @@ async function lookupAccountingInvoice_(supabase, clientId, invoiceNo) {
   if (direct) return direct;
   const matched = resolveCanonicalInvoiceMatch(cleanNo, rows);
   return matched || null;
+}
+
+async function loadTargetedJobsBundleForMove_(supabase, sbCtx, { jobUuid = null, sourceJobUuid = null, acctInvId = null, invoiceNo = "", sourceConfirmedRow = null } = {}) {
+  if (!jobUuid || !/^[0-9a-f-]{36}$/i.test(String(jobUuid).trim())) return null;
+  const targetId = String(jobUuid).trim();
+  const jobIds = new Set([targetId]);
+  if (sourceJobUuid && /^[0-9a-f-]{36}$/i.test(String(sourceJobUuid).trim())) {
+    jobIds.add(String(sourceJobUuid).trim());
+  }
+  const cleanNo = stripSheetTextEscape(String(invoiceNo || "")).trim().replace(/^#/, "");
+  const invMatchClauses = [];
+  if (acctInvId && /^[0-9a-f-]{36}$/i.test(String(acctInvId).trim())) {
+    invMatchClauses.push(`accounting_invoice_id.eq.${String(acctInvId).trim()}`);
+  }
+  if (cleanNo) {
+    const escapedNo = cleanNo.replace(/[\\%_,"()]/g, "");
+    if (escapedNo) invMatchClauses.push(`invoice_ref.eq.${escapedNo}`);
+  }
+  const extraLookupPromises = [];
+  if (invMatchClauses.length > 0 && jobIds.size < 2) {
+    extraLookupPromises.push(
+      supabase
+        .from("pulse_job_invoices")
+        .select("job_id")
+        .eq("client_id", sbCtx.clientId)
+        .or(invMatchClauses.join(","))
+        .limit(10)
+    );
+  }
+  const parsedSrcRow = parseValidRow_(sourceConfirmedRow);
+  if (parsedSrcRow && jobIds.size < 2) {
+    extraLookupPromises.push(
+      supabase
+        .from("pulse_jobs")
+        .select("id")
+        .eq("client_id", sbCtx.clientId)
+        .eq("tab_type", "confirmed")
+        .eq("sheet_row_num", parsedSrcRow)
+        .limit(2)
+    );
+  }
+  if (extraLookupPromises.length > 0) {
+    const extraRes = await Promise.all(extraLookupPromises);
+    for (const r of extraRes) {
+      for (const row of r?.data || []) {
+        const jid = row?.job_id || row?.id;
+        if (jid && /^[0-9a-f-]{36}$/i.test(String(jid))) jobIds.add(String(jid));
+      }
+    }
+  }
+  const idList = [...jobIds];
+  const [{ data: jobs, error: jErr }, { data: invs }, { data: exps }, { data: periods }] = await Promise.all([
+    supabase.from("pulse_jobs").select("*").eq("client_id", sbCtx.clientId).in("id", idList).limit(10),
+    supabase.from("pulse_job_invoices").select("*").eq("client_id", sbCtx.clientId).in("job_id", idList).limit(500),
+    supabase.from("pulse_job_expenses").select("*").eq("client_id", sbCtx.clientId).in("job_id", idList).limit(500),
+    supabase.from("pulse_retainer_periods").select("*").eq("client_id", sbCtx.clientId).in("job_id", idList).limit(500),
+  ]);
+  if (jErr || !Array.isArray(jobs) || !jobs.some((j) => j.id === targetId)) return null;
+  const jobsByUuid = new Map();
+  const jobsByTabAndRow = new Map();
+  const invoicesByJobId = new Map();
+  const expensesByJobId = new Map();
+  const retainerPeriodsByJobId = new Map();
+  for (const j of jobs) {
+    jobsByUuid.set(j.id, j);
+    if (j.sheet_row_num) jobsByTabAndRow.set(`confirmed:${j.sheet_row_num}`, j);
+  }
+  for (const inv of invs || []) {
+    if (!invoicesByJobId.has(inv.job_id)) invoicesByJobId.set(inv.job_id, []);
+    invoicesByJobId.get(inv.job_id).push(inv);
+  }
+  for (const exp of exps || []) {
+    if (!expensesByJobId.has(exp.job_id)) expensesByJobId.set(exp.job_id, []);
+    expensesByJobId.get(exp.job_id).push(exp);
+  }
+  for (const p of periods || []) {
+    if (!retainerPeriodsByJobId.has(p.job_id)) retainerPeriodsByJobId.set(p.job_id, []);
+    retainerPeriodsByJobId.get(p.job_id).push(p);
+  }
+  return {
+    jobsByTab: { Confirmed: jobs, Pipeline: [] },
+    relLookup: { jobsByUuid, jobsByTabAndRow },
+    invoicesByJobId,
+    expensesByJobId,
+    retainerPeriodsByJobId,
+  };
 }
 
 function findSourceJobAndInvoice_(bundle, targetJobId, { acctInvId = null, invoiceNo = "", possibleMatchConfirmedRow = null, sourceJobUuid = null, sourceInvoiceUuid = null } = {}) {
@@ -436,12 +539,14 @@ export async function computeRetainerMoveInvoicePreviewDirect({
       ? Number(acctInv.sub_total)
       : parseMoney(possibleMatchAmount)
   );
-  const rechargedAmount = round2_(Number(acctInv?.recharged_amount) || 0);
+  const lineItems = acctInv ? normalizeInvoiceLineItems_(acctInv.line_items).filter((l) => Math.abs(l.amount) > 0.005) : [];
+  const invTypeUpper = String(acctInv?.invoice_type || "").toUpperCase();
+  const isCnAcct = invTypeUpper === "ACCRECCREDIT" || invTypeUpper === "CREDITMEMO" || invoiceAmount < -0.004;
+  const rechargedAmount = reconcileInvoiceRechargedFromLines(Number(acctInv?.recharged_amount) || 0, lineItems, { isCreditNote: isCnAcct });
   const invoiceNetFee = round2_(Math.max(0, invoiceAmount - rechargedAmount));
   const rawSentDate = acctInv?.issue_date || possibleMatchSentDate;
   const invoiceSentDate = fmtShortDate_(parseDateAny_(rawSentDate)) || String(possibleMatchSentDate || "");
   const invoiceStatus = canonicalizeInvoiceStatus(acctInv?.status || possibleMatchStatus || "Sent") || "Sent";
-  const lineItems = acctInv ? normalizeInvoiceLineItems_(acctInv.line_items).filter((l) => Math.abs(l.amount) > 0.005) : [];
 
   const targetPeriod = resolveTargetPeriod_({
     targetJob,
@@ -519,6 +624,7 @@ export async function applyRetainerMoveInvoiceDirect({
   targetPeriodYm = "",
   isVariableRetainer = false,
   invoiceNo = "",
+  accountingInvoiceId = null,
   invoiceAmount = 0,
   invoiceSentDate = "",
   invoiceStatus = "Sent",
@@ -542,7 +648,22 @@ export async function applyRetainerMoveInvoiceDirect({
   if (masterSheetId && !sbCtx.masterSheetId) sbCtx.masterSheetId = unwrapSheetId(masterSheetId) || masterSheetId;
 
   const supabase = getSupabaseAdmin();
-  const bundle = await preloadClientRelationalJobsBundle(sbCtx, { includeConfirmed: true, includePipeline: false });
+  const acctInv = await lookupAccountingInvoice_(supabase, sbCtx.clientId, invoiceNo, accountingInvoiceId);
+  const canonicalRef = stripSheetTextEscape(String(acctInv?.invoice_number || invoiceNo || "")).trim();
+  if (!canonicalRef) {
+    return { handled: true, success: false, statusCode: 400, error: "Missing invoice reference." };
+  }
+
+  const targetedBundle = await loadTargetedJobsBundleForMove_(supabase, sbCtx, {
+    jobUuid,
+    sourceJobUuid,
+    acctInvId: acctInv?.id || null,
+    invoiceNo: canonicalRef,
+    sourceConfirmedRow,
+  });
+  const bundle =
+    targetedBundle ||
+    (await preloadClientRelationalJobsBundle(sbCtx, { includeConfirmed: true, includePipeline: false }));
   if (!bundle) {
     return { handled: true, success: false, statusCode: 500, error: "Could not load confirmed jobs." };
   }
@@ -559,21 +680,18 @@ export async function applyRetainerMoveInvoiceDirect({
     return { handled: true, success: false, statusCode: 404, error: "Could not find this retainer job." };
   }
 
-  const acctInv = await lookupAccountingInvoice_(supabase, sbCtx.clientId, invoiceNo);
-  const canonicalRef = stripSheetTextEscape(String(acctInv?.invoice_number || invoiceNo || "")).trim();
-  if (!canonicalRef) {
-    return { handled: true, success: false, statusCode: 400, error: "Missing invoice reference." };
-  }
-
   const effAmount = round2_(
     acctInv?.sub_total !== undefined && acctInv?.sub_total !== null ? Number(acctInv.sub_total) : parseMoney(invoiceAmount)
   );
-  const effRecharged = round2_(Number(acctInv?.recharged_amount) || 0);
+  const effNonZeroLines = acctInv ? getNonZeroLineItems_(acctInv.line_items) : [];
+  const effTypeUpper = String(acctInv?.invoice_type || "").toUpperCase();
+  const effIsCn = effTypeUpper === "ACCRECCREDIT" || effTypeUpper === "CREDITMEMO" || effAmount < -0.004;
+  const effRecharged = reconcileInvoiceRechargedFromLines(Number(acctInv?.recharged_amount) || 0, effNonZeroLines, { isCreditNote: effIsCn });
   const effNetFee = round2_(Math.max(0, effAmount - effRecharged));
   const effSentObj = parseDateAny_(acctInv?.issue_date || invoiceSentDate);
   const effSentStr = fmtShortDate_(effSentObj) || String(invoiceSentDate || "");
   const effStatus = canonicalizeInvoiceStatus(acctInv?.status || invoiceStatus || "Sent") || "Sent";
-  const allLineIds = acctInv ? getNonZeroLineItems_(acctInv.line_items).map((l) => l.lineId).filter(Boolean) : [];
+  const allLineIds = effNonZeroLines.map((l) => l.lineId).filter(Boolean);
 
   const parsedOffset = targetRowOffset !== null && targetRowOffset !== undefined && targetRowOffset !== "" ? parseInt(String(targetRowOffset), 10) : null;
   const targetPeriod = resolveTargetPeriod_({
@@ -624,8 +742,10 @@ export async function applyRetainerMoveInvoiceDirect({
 
   const amountDiffers = Math.abs(effNetFee - targetPeriod.expectedPeriodAmount) > 0.01;
   let deletedSourceJob = false;
+  let periodRevenueUpdated = false;
 
-  if (srcHit && !srcHit.willDeleteSourceJob) {
+  await withDeferredClientCommit(sbCtx, async () => {
+    if (srcHit && !srcHit.willDeleteSourceJob) {
     // Keep source job intact; relocate only this invoice via moveInvoiceToJobDirect
     const targetBaseRow = parseValidRow_(targetJob.sheet_row_num) || 2;
     const moveRes = await moveInvoiceToJobDirect({
@@ -786,7 +906,6 @@ export async function applyRetainerMoveInvoiceDirect({
     }
   }
 
-  let periodRevenueUpdated = false;
   if (Boolean(overridePeriodRevenue) && amountDiffers) {
     if (effIsVar) {
       const varTag = isJobVariableRetainer_(targetJob);
@@ -828,15 +947,13 @@ export async function applyRetainerMoveInvoiceDirect({
     }
   }
 
-  await markClientRelationalInputsDirty(sbCtx.clientId).catch(() => {});
-  await recalculateClientPureRelational({
-    clientId: sbCtx.clientId,
-    clientName: sbCtx.clientName,
-    persist: true,
-  }).catch(() => {});
-  if (String(sbCtx.sheetBridgeMode || "").trim().toLowerCase() !== "off") {
-    scheduleOutboundSheetBridgeSync(sbCtx.clientName, ["Confirmed", "Cash"]);
-  }
+  await commitDirectRelationalProjectionToEngine_(sbCtx, ["Confirmed"], {
+    deferComparisonRecompute: true,
+    onlyCrossJobFormulas: true,
+    editedJobId: targetJob.id,
+  });
+  });
+
   await invalidatePmaClientCache(sbCtx.clientSheetId || sbCtx.clientId, sbCtx.masterSheetId, [
     "retainers",
     "jobs",

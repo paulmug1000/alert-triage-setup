@@ -160,28 +160,26 @@ export default function DeleteInvoiceFromPulseModal({
         }
       }
 
-      // 2. Resolve the proactive alert in AlertMemory & Redis before updating UI state
+      // 2. Resolve the proactive alert in AlertMemory & Redis non-blocking
       const alertKey = alert?.alertKey;
       if (alertKey) {
-        try {
-          await fetch("/api/triage", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              action: "resolve_proactive_alert",
-              alertKey,
-              rowIndex: alert?.rowIndex,
-              alertData: alert,
-              clientName: clientName || effectiveClient || "",
-              sessionId: sessionId || "",
-              resolution: isInvoiceAlreadyGone
-                ? `Resolved alert (${docLabel} reference already removed from confirmed jobs)`
-                : `Deleted ${docLabel} from Pulse`
-            })
-          });
-        } catch (resolveErr) {
+        fetch("/api/triage", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "resolve_proactive_alert",
+            alertKey,
+            rowIndex: alert?.rowIndex,
+            alertData: alert,
+            clientName: clientName || effectiveClient || "",
+            sessionId: sessionId || "",
+            resolution: isInvoiceAlreadyGone
+              ? `Resolved alert (${docLabel} reference already removed from confirmed jobs)`
+              : `Deleted ${docLabel} from Pulse`
+          })
+        }).catch((resolveErr) => {
           console.warn("Failed to mark proactive alert as resolved:", resolveErr);
-        }
+        });
       }
 
       // 3. Notify parent component to update UI state immediately

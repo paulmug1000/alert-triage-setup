@@ -193,7 +193,7 @@ const BRIDGE_BIDIRECTIONAL_TAB_SET = new Set(BRIDGE_BIDIRECTIONAL_TABS);
 const BRIDGE_OUTBOUND_ONLY_SET = new Set(BRIDGE_OUTBOUND_ONLY_TABS);
 const CASH_FORMULA_CORE_EDITABLE_ROWS_ = new Set([4, 6, 8, 12, 14, 16, 19, 21, 45, 54, 61, 63]);
 const BASELINE_TAB_NAME = "SheetBridgeBaseline";
-const OUTBOUND_DEBOUNCE_MS = 1200;
+const OUTBOUND_DEBOUNCE_MS = 3500;
 const READ_CHECK_THROTTLE_MS = 15000;
 const RECENT_LOG_LIMIT = 15;
 const TEXT_ONLY_SLOT_COLS = new Set([
@@ -4269,14 +4269,14 @@ function rewriteStructuralRequestSheetId_(req, realGid) {
   return cloned;
 }
 
-async function acquireRedisBridgeLock_(normKey, ttlSecs = 90, { failClosed = false } = {}) {
+async function acquireRedisBridgeLock_(normKey, ttlSecs = 90, { failClosed = false, keyPrefix = "pulse:sheet_bridge_lock:" } = {}) {
   if (!redisClient?.isOpen) {
     await ensureRedisConnected(500).catch(() => { });
   }
   if (!redisClient?.isOpen) return failClosed ? null : "no-redis";
   try {
     const token = `${Date.now()}:${Math.random().toString(36).slice(2)}`;
-    const res = await redisClient.set(`pulse:sheet_bridge_lock:${normKey}`, token, {
+    const res = await redisClient.set(`${keyPrefix}${normKey}`, token, {
       NX: true,
       EX: ttlSecs,
     });
@@ -4286,9 +4286,9 @@ async function acquireRedisBridgeLock_(normKey, ttlSecs = 90, { failClosed = fal
   }
 }
 
-async function releaseRedisBridgeLock_(normKey, token) {
+async function releaseRedisBridgeLock_(normKey, token, { keyPrefix = "pulse:sheet_bridge_lock:" } = {}) {
   if (!redisClient?.isOpen || !token || token === "no-redis" || token === "inherited-context") return;
-  const lockKey = `pulse:sheet_bridge_lock:${normKey}`;
+  const lockKey = `${keyPrefix}${normKey}`;
   try {
     if (typeof redisClient.eval === "function") {
       await redisClient.eval(
@@ -4303,6 +4303,11 @@ async function releaseRedisBridgeLock_(normKey, token) {
     }
   } catch { }
 }
+
+const acquireRedisBridgeIoLock_ = (normKey, ttlSecs = 120, opts = {}) =>
+  acquireRedisBridgeLock_(normKey, ttlSecs, { ...opts, keyPrefix: "pulse:sheet_bridge_io_lock:" });
+const releaseRedisBridgeIoLock_ = (normKey, token) =>
+  releaseRedisBridgeLock_(normKey, token, { keyPrefix: "pulse:sheet_bridge_io_lock:" });
 
 const _bridgeLockAls = new AsyncLocalStorage();
 
@@ -4534,7 +4539,7 @@ function markBridgeDirtyTabsInRedis_(key, tabs, { bumpSeq = false, markRerun = f
   }
 }
 
-export { BRIDGE_BIDIRECTIONAL_TAB_SET, BRIDGE_OUTBOUND_ONLY_SET, OUTBOUND_DEBOUNCE_MS, PROTOTYPE_KEYS, _clientNameByBridgeKey, _inFlightBridgeByClient, _pendingOutboundByClient, _suppressOutboundByClient, acquireRedisBridgeLock_, applyRetainerInboundQuarantineToMerge_, buildUpdateCellsNoteRequests_, clearConsumedFormulaOverrides_, cloneSafeNotes_, createSafeMap_, fetchDriveVersionMeta_, isMissingRelationErr_, loadBridgeProjectedTabRecord_, markBridgeDirtyTabsInRedis_, normalizeKey_, parseComparableNumber_, parseNoteKey_, quarantineBlockedInboundRetainerEdits_, recordAndAlertInboundRetainerInvoiceEdits_, releaseRedisBridgeLock_, resolveDeliveredTargetCoord_, rewriteStructuralRequestSheetId_ };
+export { BRIDGE_BIDIRECTIONAL_TAB_SET, BRIDGE_OUTBOUND_ONLY_SET, OUTBOUND_DEBOUNCE_MS, PROTOTYPE_KEYS, _clientNameByBridgeKey, _inFlightBridgeByClient, _pendingOutboundByClient, _suppressOutboundByClient, acquireRedisBridgeLock_, acquireRedisBridgeIoLock_, applyRetainerInboundQuarantineToMerge_, buildUpdateCellsNoteRequests_, clearConsumedFormulaOverrides_, cloneSafeNotes_, createSafeMap_, fetchDriveVersionMeta_, isMissingRelationErr_, loadBridgeProjectedTabRecord_, markBridgeDirtyTabsInRedis_, normalizeKey_, parseComparableNumber_, parseNoteKey_, quarantineBlockedInboundRetainerEdits_, recordAndAlertInboundRetainerInvoiceEdits_, releaseRedisBridgeLock_, releaseRedisBridgeIoLock_, resolveDeliveredTargetCoord_, rewriteStructuralRequestSheetId_ };
 
 export {
   applyCoreRowShiftOpsToTabBaseline_,

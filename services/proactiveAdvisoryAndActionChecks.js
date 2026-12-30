@@ -6,6 +6,7 @@ import { scheduleWaitUntil_, resolveSingleProactiveAlertInMemoryAndCache } from 
 import { invalidatePmaClientCache } from "./cacheService.js";
 import { logPmaActivity } from "./pmaLogger.js";
 import { getSupabaseAdmin, fetchAllPagedRows, isSupabaseConfigured } from "./supabaseClient.js";
+import { withDeferredClientCommit } from "./deferredCommitAndRecalcCoordinator.js";
 import { fetchPaginatedMetricSeriesByScopes } from "./calcEngine/pureRelationalCalcEngine.js";
 import { loadTenantConnectorConfig } from "./stage6SchemaStatus.js";
 import { checkPhase12Stage2SchemaStatus, extractCreditNoteMetaFromInvoiceRow } from "./phase12SchemaStatus.js";
@@ -677,7 +678,7 @@ export async function handleQuickAdjustProactiveJob(sheets, {
   if (!sbCtx?.clientId || !supabase) {
     return { success: false, statusCode: 500, error: "Could not resolve client workspace." };
   }
-
+  return await withDeferredClientCommit(sbCtx, async () => {
   const effectiveClientSheetId = sbCtx.clientSheetId || clientSheetId || "";
   const effectiveMasterSheetId = sbCtx.masterSheetId || masterSheetId || "";
   const effectiveClientName = sbCtx.clientName || clientName || "";
@@ -1712,6 +1713,7 @@ export async function handleQuickAdjustProactiveJob(sheets, {
     ...calc,
     message: summaryMsg,
   };
+  });
 }
 
 const CREDIT_NOTE_EXCLUDED_STATUSES_ = new Set(["VOIDED", "DELETED", "PAID", "DRAFT", "SUBMITTED"]);

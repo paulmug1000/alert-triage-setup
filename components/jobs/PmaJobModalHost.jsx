@@ -90,9 +90,9 @@ export default function PmaJobModalHost({
     resolvedJobDetailTarget?.clientId || matchedTenantClient?.clientId || ""
   ).trim();
   const resolvedClientName = String(
-    resolvedJobDetailTarget?.clientName ||
-      matchedTenantClient?.clientName ||
+    matchedTenantClient?.clientName ||
       matchedTenantClient?.name ||
+      resolvedJobDetailTarget?.clientName ||
       target?.clientName ||
       ""
   ).trim();
@@ -132,15 +132,21 @@ export default function PmaJobModalHost({
       jobId: targetKey.jobUuid || null,
       jobUuid: targetKey.jobUuid || null,
       projectCode: cleanCode,
-      customerName: resolvedJobDetailTarget.endClientName || resolvedJobDetailTarget.client || "",
-      endClientName: resolvedJobDetailTarget.endClientName || resolvedJobDetailTarget.client || "",
+      customerName:
+        resolvedJobDetailTarget.endClientName ||
+        resolvedJobDetailTarget.client ||
+        (target?.clientName && resolvedClientName && target.clientName.trim().toLowerCase() !== resolvedClientName.toLowerCase() ? target.clientName : ""),
+      endClientName:
+        resolvedJobDetailTarget.endClientName ||
+        resolvedJobDetailTarget.client ||
+        (target?.clientName && resolvedClientName && target.clientName.trim().toLowerCase() !== resolvedClientName.toLowerCase() ? target.clientName : ""),
       jobName: targetKey.jobName || "",
       rawJobName: targetKey.jobName || "",
       stage: stageNorm,
       tabName: stageNorm,
       rowNum: targetKey.rowNum || null,
     };
-  }, [isOpen, resolvedJobDetailTarget, resolvedClientId, targetKey]);
+  }, [isOpen, resolvedJobDetailTarget, resolvedClientId, resolvedClientName, target?.clientName, targetKey]);
 
   const [jobsKeyData, setJobsKeyData] = useState(null);
   const [loading, setLoading] = useState(false);
@@ -236,6 +242,19 @@ export default function PmaJobModalHost({
       formatErrorForRole,
     ]
   );
+
+  useEffect(() => {
+    if (!isOpen || !target || typeof document === "undefined") return;
+    const active = document.activeElement;
+    if (
+      active instanceof HTMLElement &&
+      /^(INPUT|TEXTAREA|SELECT)$/i.test(String(active.tagName || "")) &&
+      !active.closest?.(".portal-job-modal-overlay") &&
+      typeof active.blur === "function"
+    ) {
+      active.blur();
+    }
+  }, [isOpen, target]);
 
   useEffect(() => {
     didMutateRef.current = false;

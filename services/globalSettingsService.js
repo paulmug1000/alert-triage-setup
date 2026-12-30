@@ -734,6 +734,7 @@ export async function saveGlobalSettings({
       await Promise.all(
         batch.map(async (client) => {
           try {
+            // multi-tenant-recalc-loop-ok: global setting propagation across distinct clients
             await recalculateClientPureRelational({
               clientId: client.id,
               clientName: client.client_name,

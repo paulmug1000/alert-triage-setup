@@ -1004,6 +1004,7 @@ export async function applyFleetClientSettingsUpdates({
           }
 
           if (needsCalcRecalc && !didRecalcInSaveClientSettings) {
+            // multi-tenant-recalc-loop-ok: fleet batch settings update across distinct clients
             await recalculateClientPureRelational({
               clientId: clientRow.id,
               clientName: resolvedName,

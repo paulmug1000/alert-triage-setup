@@ -15,6 +15,7 @@
 
 import crypto from "node:crypto";
 import { getSupabaseAdmin, fetchAllPagedRows } from "./supabaseClient.js";
+import { withDeferredClientCommit } from "./deferredCommitAndRecalcCoordinator.js";
 import {
   checkEmployeeBonusesSchemaStatus,
   isMissingEmployeeBonusesSchemaError,
@@ -1550,7 +1551,7 @@ export async function saveEmployeeBonusesBatch({
   if (!sb || !sbCtx?.clientId) {
     throw Object.assign(new Error("Client context not resolved."), { statusCode: 400 });
   }
-
+  return await withDeferredClientCommit(sbCtx, async () => {
   const schemaStatus = await checkEmployeeBonusesSchemaStatus(sb);
   if (!schemaStatus.schemaReady) {
     throw Object.assign(
@@ -1791,6 +1792,7 @@ export async function saveEmployeeBonusesBatch({
         ? `Added ${insertRows.length} one-off bonus${insertRows.length === 1 ? "" : "es"} for ${previewContext.monthLabel || cleanYm} and applied ${budgetAppliedCount} to budget.`
         : `Added ${insertRows.length} one-off bonus${insertRows.length === 1 ? "" : "es"} for ${previewContext.monthLabel || cleanYm}.`,
   };
+  });
 }
 
 /**

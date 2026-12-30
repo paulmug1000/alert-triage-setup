@@ -26,6 +26,7 @@ import { memoryCache, resolvePortalCache, invalidatePmaClientCache } from "./cac
 import { readEntityMetaField } from "./phase12SchemaStatus.js";
 import { redisClient } from "./redisClient.js";
 import { getSupabaseAdmin } from "./supabaseClient.js";
+import { withDeferredClientCommit } from "./deferredCommitAndRecalcCoordinator.js";
 import { scheduleWaitUntil_ } from "./alertState.js";
 import { parseSheetDate, toInputDateFormat, toSheetDateFormat, stripSheetTextEscape } from "../utils/helpers.js";
 import { deriveCalendarFyLabelFromEndYm, resolveCalendarFyLabel } from "../utils/fyLabelHelper.js";
@@ -2816,6 +2817,7 @@ export async function saveLiveSalaryIncreaseRules({
   if (!sbCtx?.clientId) {
     throw new Error("Client workspace could not be resolved.");
   }
+  return await withDeferredClientCommit(sbCtx, async () => {
   const supabase = getSupabaseAdmin();
 
   const [empRes, nbRes, ymLookups, tki] = await Promise.all([
@@ -3132,6 +3134,7 @@ export async function saveLiveSalaryIncreaseRules({
     budgetSkippedLockedFys,
     budgetAutoSyncedFys,
   };
+  });
 }
 
 /**

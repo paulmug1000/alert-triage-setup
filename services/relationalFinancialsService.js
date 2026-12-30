@@ -17,6 +17,7 @@ import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
 import { getSupabaseAdmin, isSupabaseConfigured } from "./supabaseClient.js";
+import { ensureClientPureRelationalFreshForRead } from "./deferredCommitAndRecalcCoordinator.js";
 import {
   resolveSupabaseSheetContext,
   invalidateMasterEngineCache,
@@ -1168,6 +1169,7 @@ export async function preloadClientRelationalFinancialsBundle(
     }
 
     const supabase = getSupabaseAdmin();
+    await ensureClientPureRelationalFreshForRead(ctx.clientId, ctx.clientName);
     void includeFormulas;
     const [rollupRows, year0Rows, statementRows, vatRows, cashflowRows, finTabMeta, tenantKeyInfo] = await Promise.all([
       fetchAllRowsByClientId_(supabase, "pulse_job_monthly_rollups", ctx.clientId, "month_index"),

@@ -544,7 +544,8 @@ export default function ExploreJobsModal({
                 if (onViewJob) {
                   onViewJob({
                     clientId,
-                    clientName: j.client || clientName,
+                    clientName,
+                    endClientName: j.client || "",
                     jobName: j.jobName,
                     rowNum: j.rows?.[0]?.rowNum || j.rowNum,
                     jobUuid: j.jobUuid || null,
@@ -609,7 +610,8 @@ export default function ExploreJobsModal({
                       className="triage-btn"
                       onClick={() => onViewJob({
                         clientId,
-                        clientName: job.client || clientName,
+                        clientName,
+                        endClientName: job.client || "",
                         jobName: job.jobName,
                         projectCode: job.projectCode || "",
                         rowNum,

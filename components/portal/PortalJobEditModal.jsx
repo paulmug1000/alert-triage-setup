@@ -207,6 +207,15 @@ export default function PortalJobEditModal({ ctx }) {
     lifecycleMutatedRef.current = false;
   }, [editingJob?.jobUuid, editingJob?.recognitionMode]);
 
+  const isJobModalOpen = Boolean(editingJob);
+  React.useEffect(() => {
+    if (!isJobModalOpen || typeof document === "undefined") return;
+    const active = document.activeElement;
+    if (active instanceof HTMLElement && /^(INPUT|TEXTAREA|SELECT)$/i.test(String(active.tagName || "")) && !active.closest?.(".portal-job-modal-overlay")) {
+      active.blur();
+    }
+  }, [isJobModalOpen]);
+
   return (
     <>
       {/* Job Edit / Add Modal */}
@@ -3800,7 +3809,8 @@ export default function PortalJobEditModal({ ctx }) {
           .portal-job-modal-card { height: 100% !important; max-height: 100% !important; border-radius: 10px !important; }
           .portal-job-modal-header { padding: 0.9rem 1rem 0.75rem !important; }
           .portal-job-modal-body { padding: 1rem !important; }
-          .portal-job-modal-footer { padding: 0.75rem 1rem !important; }
+          .portal-job-modal-footer { padding: 0.6rem 0.85rem !important; gap: 8px !important; }
+          .portal-job-modal-footer button { padding: 5px 10px !important; }
         }
         @media (max-width: 768px) {
           .modal-form-row-1,

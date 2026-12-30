@@ -23,6 +23,7 @@ import { logPmaActivity } from "./pmaLogger.js";
 import { sanitizeFormulaInput, unwrapSheetId } from "./userPermissions.js";
 import { memoryCache, resolvePortalCache, invalidatePmaClientCache } from "./cacheService.js";
 import { redisClient } from "./redisClient.js";
+import { ensureClientPureRelationalFreshForRead } from "./deferredCommitAndRecalcCoordinator.js";
 import { resolveSupabaseSheetContext } from "./masterEngineService.js";
 import {
   preloadClientRelationalInputsBundle,
@@ -122,6 +123,7 @@ export async function fetchNBToFindData(clientName, clientSheetId, bypassCache =
     let dash5SheetRow = null;
 
     if (useRelReads && sbCtx?.clientId) {
+      await ensureClientPureRelationalFreshForRead(sbCtx.clientId, sbCtx.clientName);
       const sbAdmin = getSupabaseAdmin();
       const [keyInfoOrBatch, relBundle, dashRowsRes] = await Promise.all([
         (useRelFinReads || isPureRel)

@@ -192,8 +192,8 @@ export function InvoiceDetailsContent({
   const displayDueDate = detail?.dueDate || fallbackSummary?.dueDate || "";
   const displayPaidDate = detail?.fullyPaidDate || fallbackSummary?.fullyPaidDate || "";
   const displayRechargedGbp =
-    detail?.rechargedAmountGbp > 0
-      ? detail.rechargedAmountGbp
+    Math.abs(Number(detail?.rechargedAmountGbp) || 0) > 0.005
+      ? Number(detail.rechargedAmountGbp)
       : Number(fallbackSummary?.rechargedAmountGbp || 0);
 
   const lineItems = useMemo(() => {

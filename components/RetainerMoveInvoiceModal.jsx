@@ -154,6 +154,7 @@ export default function RetainerMoveInvoiceModal({
           targetPeriodYm: preview.targetPeriodYm,
           isVariableRetainer: Boolean(preview.isVariableRetainer),
           invoiceNo: preview.invoiceNo,
+          ...(preview.accountingInvoiceId ? { accountingInvoiceId: preview.accountingInvoiceId } : {}),
           invoiceAmount: preview.invoiceAmount,
           invoiceSentDate: preview.invoiceSentDate,
           invoiceStatus: preview.invoiceStatus,
@@ -173,28 +174,26 @@ export default function RetainerMoveInvoiceModal({
       }
 
       if (alertKey) {
-        try {
-          await fetch("/api/triage", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              action: "resolve_proactive_alert",
-              alertKey,
-              rowIndex: alertMeta?.rowIndex,
-              alertData: alertMeta,
-              clientId: resolvedClientId || alertMeta?.clientId || alertMeta?.pulseClientId || "",
-              clientName: effectiveClientName || alertMeta?.clientName || alertMeta?.endClientName || "",
-              sessionId: sessionId || "",
-              resolution: isAttached
-                ? `Moved #${preview.invoiceNo} onto retainer (${preview.periodLabel})`
-                : `Attached #${preview.invoiceNo} onto retainer (${preview.periodLabel})`,
-            }),
-          });
-        } catch (resolveErr) {
+        fetch("/api/triage", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "resolve_proactive_alert",
+            alertKey,
+            rowIndex: alertMeta?.rowIndex,
+            alertData: alertMeta,
+            clientId: resolvedClientId || alertMeta?.clientId || alertMeta?.pulseClientId || "",
+            clientName: effectiveClientName || alertMeta?.clientName || alertMeta?.endClientName || "",
+            sessionId: sessionId || "",
+            resolution: isAttached
+              ? `Moved #${preview.invoiceNo} onto retainer (${preview.periodLabel})`
+              : `Attached #${preview.invoiceNo} onto retainer (${preview.periodLabel})`,
+          }),
+        }).catch((resolveErr) => {
           console.error("Failed to mark alert resolved:", resolveErr);
-        }
+        });
       }
-      await onResolved(alertKey, alertMeta?.rowIndex);
+      Promise.resolve(onResolved(alertKey, alertMeta?.rowIndex)).catch(() => {});
       onClose();
     } catch (e) {
       const rawErr = e.message || "Failed to move invoice onto retainer.";

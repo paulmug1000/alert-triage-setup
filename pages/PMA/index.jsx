@@ -9,6 +9,7 @@ export default function PMAPage({
   initialClients = [],
   initialIntegrations = null,
   initialExecutionControls = null,
+  initialAlertSummary = null,
   initialQuery = null,
   initialResetToken = "",
 }) {
@@ -31,6 +32,7 @@ export default function PMAPage({
         initialClients={initialClients}
         initialIntegrations={initialIntegrations}
         initialExecutionControls={initialExecutionControls}
+        initialAlertSummary={initialAlertSummary}
         initialQuery={initialQuery}
         initialResetToken={initialResetToken}
       />
@@ -110,6 +112,7 @@ export async function getServerSideProps(context) {
     initialClients,
     initialIntegrations,
     initialExecutionControls = null,
+    initialAlertSummary = null,
   } = await getSsrInitialPmaData(sessionUser);
   return {
     props: {
@@ -117,6 +120,7 @@ export async function getServerSideProps(context) {
       initialClients: initialClients || [],
       initialIntegrations: initialIntegrations || null,
       initialExecutionControls: initialExecutionControls || null,
+      initialAlertSummary: initialAlertSummary || null,
       initialQuery: pickInitialPmaQuery(context.query),
       initialResetToken,
     },

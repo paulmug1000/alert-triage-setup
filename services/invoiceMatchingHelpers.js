@@ -26,6 +26,13 @@ const JOB_HINT_STOP_WORDS_ = new Set([
   "2024", "2025", "2026", "2027", "2028", "2029", "2030",
 ]);
 
+const LINE_COMPONENT_BOILERPLATE_WORDS_ = new Set([
+  "retainer", "support", "management", "ongoing", "work", "project", "phase",
+  "hours", "hour", "days", "day", "weekly", "quarterly", "annual", "yearly",
+  "billing", "charge", "charges", "cost", "costs", "item", "line", "pack",
+  "package", "plan", "tier", "account", "client", "agency", "digital",
+]);
+
 const NON_JOB_CODE_PREFIXES_ = new Set([
   "PO", "INV", "REF", "NO", "FY",
   "JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC",
@@ -581,20 +588,148 @@ export function evaluateMultiJobLineGuard_({
   if (candidateRow && headerMap) {
     let matchedSum = 0;
     let rechargedSum = 0;
-    let matchedAnyCandidateLine = false;
+    const matchedFeeLines = [];
+    const unmatchedFeeLines = [];
     for (const li of nonZeroLines) {
       if (li.isRecharged) {
         rechargedSum += li.amount;
         continue;
       }
       if (lineMatchesJob_(li, candidateRow, headerMap, normalizeTextFn)) {
-        matchedAnyCandidateLine = true;
+        matchedFeeLines.push(li);
         matchedSum += li.amount;
+      } else {
+        unmatchedFeeLines.push(li);
       }
     }
+    const matchedAnyCandidateLine = matchedFeeLines.length > 0;
     const totalNeeded = sourceAmountPence > 0
       ? sourceAmountPence / 100
       : nonZeroLines.reduce((s, li) => s + li.amount, 0);
+
+    // Allow composite job names split across multiple lines (e.g. job "Hudson Hifi and Aquabliss"
+    // billed as Line 1 "Hudson Hifi" + Line 2 "Aquabliss") when unmatched lines exclusively cover
+    // distinctive uncovered tokens of the SAME candidate job and do not match another open job or
+    // carry a foreign project code.
+    if (matchedAnyCandidateLine && unmatchedFeeLines.length > 0 && totalNeeded > 0 && matchedSum + rechargedSum < totalNeeded * 0.9) {
+      const jobIdx = headerMap["Job name"];
+      const codeIdx = headerMap["Project code"];
+      const candJobNorm = jobIdx !== undefined && candidateRow[jobIdx] ? normalizeTextFn(candidateRow[jobIdx]) : "";
+      const candJobTokens = Array.from(new Set(tokenizeMeaningfulJobWords_(candJobNorm)));
+      const candJobTokenSet = new Set(candJobTokens);
+      const candCodeLower =
+        codeIdx !== undefined && candidateRow[codeIdx] && isValidProjectCode_(candidateRow[codeIdx])
+          ? String(candidateRow[codeIdx]).trim().toLowerCase()
+          : "";
+
+      const coveredJobTokens = new Set();
+      for (const li of matchedFeeLines) {
+        const descTokens = tokenizeMeaningfulJobWords_(normalizeTextFn(li.description));
+        for (const t of descTokens) {
+          if (candJobTokenSet.has(t)) coveredJobTokens.add(t);
+        }
+      }
+      const uncoveredJobTokens = new Set(candJobTokens.filter((t) => !coveredJobTokens.has(t)));
+
+      if (uncoveredJobTokens.size > 0) {
+        let otherOpenJobs = null;
+        const matchesOtherOpenClientJob_ = (line) => {
+          if (!Array.isArray(confirmedData) || typeof scoreClientMatchFn !== "function") {
+            return false;
+          }
+          if (otherOpenJobs === null) {
+            const clientIdx = headerMap["Client"];
+            const revIdx = headerMap["Revenue (Proj total / Ongoing pm) - excl VAT"];
+            const rechIdx =
+              headerMap["Recharged expenses (excl VAT)"] !== undefined
+                ? headerMap["Recharged expenses (excl VAT)"]
+                : 17;
+            const sourceClient = String(invoiceData?.client || "").trim();
+            const effCandidateParentIdx = Number.isInteger(candidateParentIdx) ? candidateParentIdx : null;
+            const byParent = new Map();
+            for (let i = 1; i < confirmedData.length; i++) {
+              const r = confirmedData[i];
+              if (!Array.isArray(r)) continue;
+              const cScore = scoreClientMatchFn(sourceClient, r[clientIdx]).score;
+              if (cScore <= 0) continue;
+              const parentIdx = resolveRowParentIdx_(confirmedData, i, headerMap);
+              if (effCandidateParentIdx !== null && parentIdx === effCandidateParentIdx) continue;
+              if (confirmedData[parentIdx] === candidateRow) continue;
+              if (!byParent.has(parentIdx)) {
+                const parentRow = confirmedData[parentIdx] || r;
+                const effRev = parseMoney_(parentRow[revIdx]) + parseMoney_(parentRow[rechIdx]);
+                byParent.set(parentIdx, {
+                  parentIdx,
+                  parentRow,
+                  effRev,
+                  openSlotAmounts: [],
+                  usedReal: 0,
+                });
+              }
+              const entry = byParent.get(parentIdx);
+              for (let s = 1; s <= 3; s++) {
+                const amtH = s === 1 ? "Project invoice 1 / monthly retainer (excl VAT)" : `Project invoice ${s} (excl VAT)`;
+                const refH = `Inv ${s} ref`;
+                const ref = String(r[headerMap[refH]] || "").trim();
+                const amt = parseMoney_(r[headerMap[amtH]]);
+                const isPlaceholder = !ref || /place-inv|manual-inv/i.test(ref);
+                if (isPlaceholder && amt > 0) {
+                  entry.openSlotAmounts.push(amt);
+                } else if (!isPlaceholder) {
+                  entry.usedReal += amt;
+                }
+              }
+            }
+            otherOpenJobs = [];
+            for (const entry of byParent.values()) {
+              const remaining = entry.effRev > 0 ? entry.effRev - entry.usedReal : 0;
+              const hasCapacity = entry.effRev <= 0 || remaining > 0.01 || entry.openSlotAmounts.length > 0;
+              if (hasCapacity) {
+                const otherJobNorm =
+                  jobIdx !== undefined && entry.parentRow[jobIdx]
+                    ? normalizeTextFn(entry.parentRow[jobIdx])
+                    : "";
+                otherOpenJobs.push({ parentRow: entry.parentRow, otherJobNorm });
+              }
+            }
+          }
+          const descNorm = normalizeTextFn(line?.description || "");
+          for (const other of otherOpenJobs) {
+            if (lineMatchesJob_(line, other.parentRow, headerMap, normalizeTextFn)) {
+              return true;
+            }
+            if (
+              other.otherJobNorm.length >= 4 &&
+              (descNorm === other.otherJobNorm || descNorm.includes(other.otherJobNorm))
+            ) {
+              return true;
+            }
+          }
+          return false;
+        };
+
+        for (const li of unmatchedFeeLines) {
+          const lineCodes = extractProjectCodesFromText_(li.description, knownCodes);
+          if (lineCodes.some((c) => c.toLowerCase() !== candCodeLower)) continue;
+          if (matchesOtherOpenClientJob_(li)) continue;
+
+          const descTokens = Array.from(new Set(tokenizeMeaningfulJobWords_(normalizeTextFn(li.description))));
+          const uncoveredHits = descTokens.filter((t) => uncoveredJobTokens.has(t));
+          if (!uncoveredHits.some((t) => !LINE_COMPONENT_BOILERPLATE_WORDS_.has(t))) continue;
+
+          const nonBoilerplateDescTokens = descTokens.filter(
+            (t) => candJobTokenSet.has(t) || !LINE_COMPONENT_BOILERPLATE_WORDS_.has(t)
+          );
+          if (
+            nonBoilerplateDescTokens.length > 0 &&
+            nonBoilerplateDescTokens.every((t) => candJobTokenSet.has(t))
+          ) {
+            matchedSum += li.amount;
+          }
+        }
+      }
+    }
+
     if (matchedAnyCandidateLine && totalNeeded > 0 && matchedSum + rechargedSum < totalNeeded * 0.9) {
       return {
         blocked: true,
@@ -1191,4 +1326,149 @@ export function buildTriageSplitInvoiceRecommendation_({
       (a) => `Place £${a.amount.toFixed(2)} of invoice #${invoiceRef} on "${a.jobName}"`
     ),
   };
+}
+
+/**
+ * Checks whether a candidate job is currently open and inside the invoice date window
+ * so candidate-level multi-job / consolidated-client guard blocks hold the invoice in
+ * Triage rather than falling through to `"Look then create"`, while closed/out-of-window
+ * historical jobs do not suppress new job creation.
+ */
+export function isOpenActiveCandidateForGuard_({
+  ctx,
+  parentRow,
+  rowIdx,
+  confirmedData,
+  headerMap,
+  confirmedTab,
+  sourceDate,
+  toleranceMonths,
+  isCellEmptyFn,
+  isPlaceholderInvoiceFn,
+  checkJobDateWindowFn,
+  checkDateWindowFn,
+  checkStaleNoteDateGraceFn,
+  calculateUsedAmountFn,
+}) {
+  const hasValidDates =
+    !Number.isNaN(ctx.effectiveJobStart.getTime()) && !Number.isNaN(ctx.effectiveJobEnd.getTime());
+  if (ctx.isRetainer) {
+    if (ctx.firstUninvoicedChildIdx === -1) return false;
+    if (hasValidDates && !checkJobDateWindowFn(sourceDate, ctx.effectiveJobStart, ctx.effectiveJobEnd, toleranceMonths)) {
+      return false;
+    }
+    const slot1DateIdx = headerMap["Inv 1 SEND date"];
+    const slot1RefIdx = headerMap["Inv 1 ref"];
+    const childRowDateNear_ = (cRowIdx) => {
+      if (slot1DateIdx === undefined) return true;
+      const cDateRaw = confirmedData[cRowIdx]?.[slot1DateIdx];
+      if (isCellEmptyFn(cDateRaw)) return true;
+      const d = new Date(cDateRaw);
+      if (Number.isNaN(d.getTime())) return true;
+      const note = confirmedTab ? confirmedTab.getNote(cRowIdx + 1, slot1DateIdx + 1) || "" : "";
+      const origDate =
+        confirmedTab && typeof confirmedTab.getOriginalSendDate === "function"
+          ? confirmedTab.getOriginalSendDate(cRowIdx + 1, slot1DateIdx + 1) || ""
+          : "";
+      const tol = Math.max(1, toleranceMonths);
+      return (
+        checkDateWindowFn(sourceDate, d, tol) ||
+        checkStaleNoteDateGraceFn(sourceDate, d, note, tol, origDate)
+      );
+    };
+    if (rowIdx > ctx.parentIdx && slot1RefIdx !== undefined) {
+      const rRef = confirmedData[rowIdx]?.[slot1RefIdx];
+      const rUnoccupied = isCellEmptyFn(rRef) || rRef === 0 || isPlaceholderInvoiceFn(rRef);
+      if (rUnoccupied && childRowDateNear_(rowIdx)) return true;
+    }
+    return childRowDateNear_(ctx.firstUninvoicedChildIdx);
+  }
+  if (ctx.isVariableRetainer) {
+    if (!hasValidDates || !checkJobDateWindowFn(sourceDate, ctx.effectiveJobStart, ctx.effectiveJobEnd, toleranceMonths)) {
+      return false;
+    }
+    const s1RefIdx = headerMap["Inv 1 ref"];
+    const s1Ref = s1RefIdx !== undefined ? parentRow?.[s1RefIdx] : null;
+    return isCellEmptyFn(s1Ref) || s1Ref === 0 || isPlaceholderInvoiceFn(s1Ref);
+  }
+  if (!hasValidDates || !checkJobDateWindowFn(sourceDate, ctx.effectiveJobStart, ctx.effectiveJobEnd, toleranceMonths)) {
+    return false;
+  }
+  const usedAmt = Math.round(calculateUsedAmountFn(parentRow, headerMap, ctx.groupRows) * 100);
+  const remaining = ctx.effectiveJobRev - usedAmt;
+  let hasOpenPlaceholderSlot = false;
+  for (const gr of ctx.groupRows || []) {
+    const gRow = gr.row;
+    for (let j = 1; j <= 3; j++) {
+      const amtH = j === 1 ? "Project invoice 1 / monthly retainer (excl VAT)" : `Project invoice ${j} (excl VAT)`;
+      const refH = `Inv ${j} ref`;
+      const gAmt = parseFloat(String(gRow?.[headerMap[amtH]] || "").replace(/,/g, "")) || 0;
+      const gRef = gRow?.[headerMap[refH]];
+      const gUnoccupied = isCellEmptyFn(gRef) || gRef === 0 || isPlaceholderInvoiceFn(gRef);
+      if (gUnoccupied && gAmt > 0) {
+        hasOpenPlaceholderSlot = true;
+        break;
+      }
+    }
+    if (hasOpenPlaceholderSlot) break;
+  }
+  return (ctx.effectiveJobRev > 0 && remaining > 500) || hasOpenPlaceholderSlot;
+}
+
+/**
+ * Evaluates both candidate-level Guard 1C and consolidated-client auto-match guard,
+ * recording active-candidate block reasons onto `diagnostics` when provided.
+ */
+export function isCandidateBlockedByGuards_({
+  invoiceData,
+  confirmedData,
+  headerMap,
+  knownCodesMap,
+  consolidatedInfo,
+  invoiceMethod,
+  candidateRow,
+  ctx,
+  rowIdx,
+  sourceAmountPence,
+  scoreClientMatchFn,
+  normalizeTextFn,
+  diagnostics,
+  guardContext,
+}) {
+  const multiGuard = evaluateMultiJobLineGuard_({
+    invoiceData,
+    confirmedData,
+    headerMap,
+    knownCodesMap,
+    invoiceMethod,
+    candidateRow,
+    candidateParentIdx: ctx.parentIdx,
+    sourceAmountPence,
+    scoreClientMatchFn,
+    normalizeTextFn,
+  });
+  const consGuard = multiGuard.blocked
+    ? { blocked: false }
+    : shouldBlockConsolidatedClientAutoMatch_({
+        consolidatedInfo,
+        invoiceData,
+        candidateRow,
+        headerMap,
+        invoiceMethod,
+        normalizeTextFn,
+      });
+  const blockedGuard = multiGuard.blocked ? multiGuard : consGuard.blocked ? consGuard : null;
+  if (!blockedGuard) return false;
+  if (
+    diagnostics &&
+    typeof diagnostics === "object" &&
+    isOpenActiveCandidateForGuard_({ ...guardContext, ctx, parentRow: candidateRow, rowIdx, confirmedData, headerMap })
+  ) {
+    diagnostics.candidateGuardBlocked = true;
+    if (!Array.isArray(diagnostics.candidateGuardReasons)) diagnostics.candidateGuardReasons = [];
+    if (blockedGuard.reason && !diagnostics.candidateGuardReasons.includes(blockedGuard.reason)) {
+      diagnostics.candidateGuardReasons.push(blockedGuard.reason);
+    }
+  }
+  return true;
 }

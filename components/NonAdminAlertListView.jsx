@@ -18,6 +18,7 @@ import UnlinkedCommissionPayeeCard from "./alerts/UnlinkedCommissionPayeeCard";
 import PayableCommissionAlertCard from "./alerts/PayableCommissionAlertCard";
 import StaleCarryoverAlertCard from "./cash/StaleCarryoverAlertCard";
 import FixedDepreciationActualsAlertCard from "./expenses/FixedDepreciationActualsAlertCard";
+import RetainerCreditAdjustedAlertCard from "./alerts/RetainerCreditAdjustedAlertCard";
 import { useAuth } from "../hooks/useAuth";
 import { useModalEscape } from "../hooks/useModalEscape";
 import { ToastBottomOffsetReserve } from "./ToastHost";
@@ -62,6 +63,7 @@ export default function NonAdminAlertListView({
   allClients = [],
   managedClient = null,
   setRetainerAlertResolution,
+  setRetainerMoveInvoice,
   setRetainerSplitInvoice,
   setRetainerChangeSendDates,
   acknowledgeProactiveAlert,
@@ -1223,6 +1225,36 @@ export default function NonAdminAlertListView({
                                 <div style={{ marginTop: "8px", paddingTop: "8px", borderTop: "1px solid #e2e8f0", display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center" }}>
                                   {possibleMatchInvoiceNo ? (
                                     <>
+                                      {setRetainerMoveInvoice && (
+                                        <button className="triage-btn" disabled={Boolean(user?.isReadOnly)} onClick={() => {
+                                          if (user?.isReadOnly) return;
+                                          const clientInfo = getClientInfoForAlert(alert);
+                                          const targetClientId = clientInfo?.clientId || selectedClient?.clientId || alert.pulseClientId || alert.clientId || "";
+                                          const targetClientName = alert.clientName || selectedClient?.clientName || "";
+                                          setRetainerMoveInvoice({
+                                            alertMeta: {
+                                              ...alert,
+                                              ...m,
+                                              confirmedRow,
+                                              jobName,
+                                              endClientName,
+                                              lastInvoiceDate,
+                                              expectedByDate,
+                                              possibleMatchSentDate,
+                                              possibleMatchAmount,
+                                              possibleMatchInvoiceNo,
+                                              possibleMatchVatAmount: m.possibleMatchVatAmount || alert.possibleMatchVatAmount,
+                                              possibleMatchStatus,
+                                              possibleMatchConfirmedRow,
+                                              clientName: targetClientName,
+                                            },
+                                            alertKey: alert.alertKey,
+                                            ...(targetClientId ? { clientId: targetClientId } : {}),
+                                          });
+                                        }} style={{ padding: "6px 12px", background: user?.isReadOnly ? "#94a3b8" : "#059669", color: "#fff", border: "none", borderRadius: "6px", cursor: user?.isReadOnly ? "not-allowed" : "pointer", fontSize: "var(--pma-text-sm, 12px)", fontWeight: "600" }}>
+                                          {possibleMatchConfirmedRow ? "Move invoice to retainer" : "Attach invoice to retainer"}
+                                        </button>
+                                      )}
                                       <button className="triage-btn" disabled={Boolean(user?.isReadOnly)} onClick={() => {
                                         if (user?.isReadOnly) return;
                                         const clientInfo = getClientInfoForAlert(alert);
@@ -1323,27 +1355,19 @@ export default function NonAdminAlertListView({
                                       Change send dates
                                     </button>
                                   )}
-                                  {(() => {
-                                    const cName = alert.clientName || selectedClient?.clientName;
-                                    const clientInfo = getClientInfoForAlert(alert, cName) || { clientName: cName };
-                                    const jobTarget = getAlertJobTarget(alert, false, clientInfo);
-                                    if (!jobTarget || !onViewJob) return null;
-                                    return (
-                                      <button
-                                        className="triage-btn"
-                                        onClick={() => onViewJob(jobTarget)}
-                                        style={{ ...styles.buttonSecondary, fontSize: "var(--pma-text-sm, 12px)", padding: "5px 12px", color: "#0284c7", borderColor: "#bae6fd", display: "inline-flex", alignItems: "center", gap: "4px" }}
-                                        title="View and edit job details in pop-up"
-                                      >
-                                        View job
-                                      </button>
-                                    );
-                                  })()}
                                 </div>
                               )}
                             </div>
                           );
                         })()}
+
+                        {alert.alertType === "retainer_credit_adjusted_invoice" && (
+                          <RetainerCreditAdjustedAlertCard
+                            alert={alert}
+                            isAdmin={false}
+                            onViewInvoiceDetails={onViewInvoiceDetails}
+                          />
+                        )}
 
                         {alert.alertType === "uninvoiced_new_job" && (() => {
                           const displayEndDate = m.endDate || alert.endDate || alert.detail?.match(/ends\s+([0-9a-zA-Z-]+)/i)?.[1];

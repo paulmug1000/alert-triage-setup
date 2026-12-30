@@ -37,7 +37,9 @@ export function useTriageEngine({
   setBulkSelected,
   user,
   invalidateCachedClientData,
-  onRefreshTasks
+  onRefreshTasks,
+  initialAlertSummary = null,
+  initialExecutionControls = null,
 }) {
   const isSysAdmin = Boolean(user && !user.isReadOnly && (user.isAdmin || user.role === "Admin"));
   const formatTriageErr = useCallback((rawMsg, fallback = "Something went wrong. Please try again.") => {
@@ -46,10 +48,15 @@ export function useTriageEngine({
   }, [isSysAdmin]);
 
   const [sessionId, setSessionId] = useState("");
-  const [totalAlerts, setTotalAlerts] = useState(0);
-  const [noActionCount, setNoActionCount] = useState(0);
+  const [totalAlerts, setTotalAlerts] = useState(() =>
+    initialAlertSummary?.available ? (initialAlertSummary.totalAlerts || 0) : 0
+  );
+  const [noActionCount, setNoActionCount] = useState(() =>
+    initialAlertSummary?.available ? (initialAlertSummary.noActionCount || 0) : 0
+  );
   const [acknowledgedNoAction, setAcknowledgedNoAction] = useState(new Set());
   const [triageComplete, setTriageComplete] = useState(false);
+  const [alertsCountReady, setAlertsCountReady] = useState(() => Boolean(initialAlertSummary?.available));
   const [claudeAnalysis, setClaudeAnalysis] = useState("");
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [refreshStatus, setRefreshStatus] = useState("");
@@ -179,6 +186,9 @@ export function useTriageEngine({
   }, [user, isProactiveAlertDismissed]);
 
   const [clientsWithFlags, setClientsWithFlags] = useState(() => {
+    if (initialAlertSummary?.available && Array.isArray(initialAlertSummary.clientsWithFlags)) {
+      return scopeClients(initialAlertSummary.clientsWithFlags);
+    }
     if (typeof window !== "undefined") {
       try {
         if (!user) return [];
@@ -203,6 +213,7 @@ export function useTriageEngine({
     setClientAlerts([]);
     setTotalAlerts(0);
     setNoActionCount(0);
+    setAlertsCountReady(false);
     setSystemHealth(null);
   }, [user?.email]);
   const [selectedClient, setSelectedClient] = useState(null);
@@ -221,6 +232,9 @@ export function useTriageEngine({
   const [selectingClient, setSelectingClient] = useState(null);
   const [previousIgnoreReason, setPreviousIgnoreReason] = useState(null);
   const [proactiveAlerts, setProactiveAlerts] = useState(() => {
+    if (initialAlertSummary?.available && Array.isArray(initialAlertSummary.proactiveAlerts)) {
+      return scopeProactive(initialAlertSummary.proactiveAlerts);
+    }
     if (typeof window !== "undefined") {
       try {
         if (!user) return [];
@@ -231,6 +245,13 @@ export function useTriageEngine({
     return [];
   });
   const [proactiveCountsByClient, setProactiveCountsByClient] = useState(() => {
+    if (initialAlertSummary?.available && Array.isArray(initialAlertSummary.proactiveAlerts)) {
+      const counts = {};
+      scopeProactive(initialAlertSummary.proactiveAlerts).forEach(a => {
+        if (a?.clientName) counts[a.clientName] = (counts[a.clientName] || 0) + 1;
+      });
+      return counts;
+    }
     if (typeof window !== "undefined") {
       try {
         if (!user) return {};
@@ -249,6 +270,7 @@ export function useTriageEngine({
   });
   const [proactiveLoading, setProactiveLoading] = useState(false);
   const [proactiveLoadedAt, setProactiveLoadedAt] = useState(() => {
+    if (initialAlertSummary?.available) return Date.now();
     if (typeof window !== "undefined") {
       try {
         return user && readScopedLocalCache("pulse_cached_clients_with_flags", user) ? Date.now() : 0;
@@ -328,6 +350,7 @@ export function useTriageEngine({
     if (!preserveScreen || screen === "initial") {
       setScreen("clientSelection");
     }
+    setAlertsCountReady(true);
     setTriageComplete(true);
     onRefreshTasks?.();
   }, [scopeProactive, scopeClients, onRefreshTasks, setScreen, screen, user]);
@@ -379,10 +402,10 @@ export function useTriageEngine({
         }
       } else if (st.status === "completed") {
         if (!isBg) setRefreshStatus("Loading updated alerts...");
-        const preResp = await fetch("/api/triage", {
+        const preResp = await fetch("/api/pma/alerts-bootstrap", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ action: "get_precomputed", bustCache: true }),
+          body: JSON.stringify({ bustCache: true }),
         });
         const preData = await preResp.json();
         if (isMountedRef.current) {
@@ -482,22 +505,16 @@ export function useTriageEngine({
       setIsLoading(true);
       setError("");
 
-      // 1. Check refresh status and precomputed data in parallel
-      const [statusResult, preResult] = await Promise.all([
-        fetch("/api/triage", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ action: "get_refresh_status" }),
-        }).then(r => r.json()).catch(() => null),
-        fetch("/api/triage", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ action: "get_precomputed" }),
-        }).then(r => r.json()).catch(() => null),
-      ]);
+      // Single lightweight request returning precomputed alerts + sessionId + refreshStatus
+      const preResult = await fetch("/api/pma/alerts-bootstrap", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ bustCache: false }),
+      }).then(r => r.json()).catch(() => null);
 
       if (startTriageSeqRef.current !== reqSeq || !isMountedRef.current) return;
 
+      const refreshSt = preResult?.refreshStatus || null;
       if (preResult?.systemHealth && isMountedRef.current) {
         setSystemHealth(preResult.systemHealth);
       }
@@ -514,7 +531,7 @@ export function useTriageEngine({
       if (precomputedUsed) {
         // If a background refresh is actively running on the server, monitor it silently
         // in the background without showing any blocking skeleton or spinner.
-        if (statusResult && statusResult.success && statusResult.status?.status === "running") {
+        if (refreshSt?.status === "running") {
           console.log("Active background refresh detected - monitoring silently in background...");
           pollRefreshStatus(true);
         }
@@ -523,9 +540,9 @@ export function useTriageEngine({
 
       // Precomputed data is NOT available:
       // If a background refresh is already running, wait for it to finish and show progress.
-      if (statusResult && statusResult.success && statusResult.status?.status === "running") {
+      if (refreshSt?.status === "running") {
         console.log("No precomputed data and background refresh running - attaching to progress...");
-        setRefreshStatus(statusResult.status.progress || "Scanning clients...");
+        setRefreshStatus(refreshSt.progress || "Scanning clients...");
         await pollRefreshStatus(false);
         return;
       }
@@ -535,9 +552,15 @@ export function useTriageEngine({
       // Non-admins (e.g. ClientManager) do not have permissions and must never launch a sweep.
       const isAdminUser = Boolean(user && !user.isReadOnly && (user.isAdmin || user.role === "Admin"));
       if (isAdminUser) {
-        if (preResult?.systemHealth?.globalControls?.alertSweepsEnabled === false) {
+        const sweepsDisabled =
+          preResult?.systemHealth?.globalControls?.alertSweepsEnabled === false ||
+          initialExecutionControls?.alertSweepsEnabled === false;
+        if (sweepsDisabled) {
           console.log("No precomputed data available, but global Alert sweeps toggle is off — skipping auto-refresh.");
-          if (isMountedRef.current) setTriageComplete(true);
+          if (isMountedRef.current) {
+            setAlertsCountReady(true);
+            setTriageComplete(true);
+          }
           return;
         }
         console.log(`No fresh precomputed data available - triggering background refresh pipeline (Admin)`);
@@ -569,10 +592,10 @@ export function useTriageEngine({
         setRefreshStatus("");
       }
 
-      const preResponse = await fetch("/api/triage", {
+      const preResponse = await fetch("/api/pma/alerts-bootstrap", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "get_precomputed", bustCache: !isBg }),
+        body: JSON.stringify({ bustCache: !isBg }),
       });
       const preData = await preResponse.json();
       if (preData?.systemHealth && isMountedRef.current) {
@@ -613,6 +636,7 @@ export function useTriageEngine({
           setAcknowledgedNoAction(new Set());
           setProcessedAlerts(new Set());
           setScreen("clientSelection");
+          setAlertsCountReady(true);
           setTriageComplete(true);
         }
         onRefreshTasks?.();
@@ -1687,6 +1711,8 @@ export function useTriageEngine({
 
   useEffect(() => {
     if (!isAdminUser) return undefined;
+    // Load Admin system health independently so it never blocks alert counts on initial render
+    refreshSystemHealth(false);
     const timer = setInterval(() => {
       if (
         (typeof document === "undefined" || document.visibilityState === "visible") &&
@@ -1714,7 +1740,7 @@ export function useTriageEngine({
     rerunningHealthChecks, rerunHealthChecks,
     clearingApi500Errors, clearApi500Errors,
     clearingUiClientCrashes, clearUiClientCrashes,
-    acknowledgedNoAction, setAcknowledgedNoAction, triageComplete, setTriageComplete,
+    acknowledgedNoAction, setAcknowledgedNoAction, triageComplete, setTriageComplete, alertsCountReady,
     claudeAnalysis, setClaudeAnalysis, isAnalyzing, setIsAnalyzing, refreshStatus, setRefreshStatus,
     clientsWithFlags, setClientsWithFlags, selectedClient, setSelectedClient, clientAlerts, setClientAlerts,
     currentClientAlertIndex, setCurrentClientAlertIndex, isAccepting, setIsAccepting, acceptError, setAcceptError,

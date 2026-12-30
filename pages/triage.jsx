@@ -95,6 +95,7 @@ export default function TriageSystem({
   initialClients = [],
   initialIntegrations = null,
   initialExecutionControls = null,
+  initialAlertSummary = null,
   initialQuery = null,
   initialResetToken = "",
 }) {
@@ -106,6 +107,7 @@ export default function TriageSystem({
       initialClients={initialClients}
       initialIntegrations={initialIntegrations}
       initialExecutionControls={initialExecutionControls}
+      initialAlertSummary={initialAlertSummary}
       initialQuery={initialQuery}
       initialResetToken={initialResetToken}
     />
@@ -119,6 +121,7 @@ function TriageSystemWithGlobals({
   initialClients = [],
   initialIntegrations = null,
   initialExecutionControls = null,
+  initialAlertSummary = null,
   initialQuery = null,
   initialResetToken = "",
 }) {
@@ -133,6 +136,7 @@ function TriageSystemWithGlobals({
         initialClients={initialClients}
         initialIntegrations={initialIntegrations}
         initialExecutionControls={initialExecutionControls}
+        initialAlertSummary={initialAlertSummary}
         initialQuery={initialQuery}
         initialResetToken={initialResetToken}
       />
@@ -148,6 +152,7 @@ function TriageSystemContent({
   initialClients = [],
   initialIntegrations = null,
   initialExecutionControls = null,
+  initialAlertSummary = null,
   initialQuery = null,
   initialResetToken = "",
 }) {
@@ -686,7 +691,9 @@ function TriageSystemContent({
     error, setError, setBulkMode: () => { }, setBulkSelected: () => { },
     user,
     invalidateCachedClientData,
-    onRefreshTasks: refreshTaskCount
+    onRefreshTasks: refreshTaskCount,
+    initialAlertSummary,
+    initialExecutionControls,
   });
 
   const {
@@ -787,6 +794,7 @@ function TriageSystemContent({
   }, [proactiveAlerts, user, isAdmin]);
 
   const currentLiveAlertCount = liveAlertCount + authorizedProactiveCount;
+  const showAlertCounts = Boolean(triageEngine.alertsCountReady || triageEngine.triageComplete);
 
   const [integrationsRawData, setIntegrationsRawData] = useState(() => {
     if (initialIntegrations && Array.isArray(initialIntegrations.allClients) && initialIntegrations.allClients.length > 0) {
@@ -1991,9 +1999,18 @@ function TriageSystemContent({
   if (!hasMounted) {
     const ssrNav = initialNav || activeNav || "home";
     const hasSsrClients = Array.isArray(initialClients) && initialClients.length > 0;
+    const resolvedNavAlertCount = showAlertCounts
+      ? (managedClient ? (managedClientAlertCount ?? 0) : currentLiveAlertCount)
+      : undefined;
     const renderSsrHome = () => (hasSsrClients ? (
       <HomeView
         clients={initialClients}
+        clientsWithFlags={triageEngine.clientsWithFlags}
+        proactiveAlerts={triageEngine.proactiveAlerts}
+        proactiveCountsByClient={triageEngine.proactiveCountsByClient}
+        assignedByClient={assignedByClient}
+        assignedAppIds={assignedAppIds}
+        triageComplete={showAlertCounts}
         integrationsData={initialIntegrations?.allClients || []}
         user={user}
         isAdmin={isAdmin}
@@ -2065,7 +2082,13 @@ function TriageSystemContent({
         <TriageProvider value={triageEngine}>
           <SnoozeAlertModal onSnoozeUpdated={(fpHash) => { if (fpHash) setLastUpdatedSnooze({ hash: fpHash, at: Date.now() }); setSnoozedRefreshKey((k) => k + 1); }} />
           <AlertNotesModal />
-          <NavShell activeNav={ssrNav} user={user} clients={initialClients}>
+          <NavShell
+            activeNav={ssrNav}
+            user={user}
+            clients={initialClients}
+            homeAlertCount={resolvedNavAlertCount}
+            integrationsCount={integrationsAttentionCount}
+          >
             {renderSsrNavContent(ssrNav)}
           </NavShell>
         </TriageProvider>
@@ -2137,7 +2160,7 @@ function TriageSystemContent({
               { clientName };
             if (match) triageEngine.selectClient(match);
           }}
-          triageComplete={triageEngine.triageComplete}
+          triageComplete={showAlertCounts}
           managedClient={managedClient}
           onClearManagedClient={handleClearManagedClient}
           integrationsData={integrationsRawData?.allClients || []}
@@ -2174,7 +2197,7 @@ function TriageSystemContent({
         <AlertsTopTabBar
           activeTab={effectiveTab}
           onSelectTab={handleSelectAlertsTab}
-          alertsCount={triageEngine.triageComplete ? (managedClient ? (managedClientAlertCount ?? 0) : currentLiveAlertCount) : null}
+          alertsCount={showAlertCounts ? (managedClient ? (managedClientAlertCount ?? 0) : currentLiveAlertCount) : null}
           snoozedCount={snoozedTaskCount > 0 ? snoozedTaskCount : null}
           ignoredCount={Array.isArray(ignoredAlerts) && ignoredAlerts.length > 0 ? ignoredAlerts.length : null}
           isAdmin={isAdmin}
@@ -2842,7 +2865,7 @@ function TriageSystemContent({
         onClientTasks={handleNavClientTasks}
         onDemoClients={handleNavDemoClients}
         onDb={handleNavDb}
-        homeAlertCount={triageEngine.triageComplete ? (managedClient ? (managedClientAlertCount ?? 0) : currentLiveAlertCount) : undefined}
+        homeAlertCount={showAlertCounts ? (managedClient ? (managedClientAlertCount ?? 0) : currentLiveAlertCount) : undefined}
         homeWarning={Boolean(isAdmin && triageEngine.systemHealth && !triageEngine.systemHealth.healthy && triageEngine.systemHealth.issues?.length > 0)}
         notesCount={pmaNotesCount}
         integrationsCount={integrationsAttentionCount}

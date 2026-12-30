@@ -545,7 +545,14 @@ async function loadClientsArrayFromSupabaseFallback_() {
  * Fast SSR preloader for PMA client list + integration statuses from L1 memory or Redis (<350ms cap).
  */
 export async function getSsrInitialPmaData(sessionUser) {
-  if (!sessionUser) return { initialClients: [], initialIntegrations: null, initialExecutionControls: null };
+  if (!sessionUser) {
+    return {
+      initialClients: [],
+      initialIntegrations: null,
+      initialExecutionControls: null,
+      initialAlertSummary: null,
+    };
+  }
 
   const now = Date.now();
   let rawClients = _l1Clients;
@@ -693,11 +700,40 @@ export async function getSsrInitialPmaData(sessionUser) {
         ])
       : null;
 
+  const initialAlertSummary = await Promise.race([
+    import("./precomputedAlertsBootstrapService.js")
+      .then(async (m) => {
+        const payload = await m.buildScopedPrecomputedAlertsPayload({
+          sessionUser,
+          automationCommanderSheetId: DEFAULT_AC_SHEET_ID,
+          bustCache: false,
+          persistSession: false,
+          hydrateAlerts: false,
+          allowSupabaseFallbacks: false,
+          preloadedClients: scopedClients,
+        });
+        if (!payload?.available) return null;
+        return {
+          available: true,
+          totalAlerts: payload.totalAlerts || 0,
+          noActionCount: payload.noActionCount || 0,
+          proactiveAlerts: payload.proactiveAlerts || [],
+          clientsWithFlags: payload.clientsWithFlags || [],
+          computedAt: payload.computedAt || null,
+          computedMinutesAgo: payload.computedMinutesAgo ?? 0,
+          isStale: Boolean(payload.isStale),
+        };
+      })
+      .catch(() => null),
+    new Promise((resolve) => setTimeout(() => resolve(null), 450)),
+  ]);
+
   return maskResponseSheetIdsForUser(
     {
       initialClients: scopedClients,
       initialIntegrations,
       initialExecutionControls: initialExecutionControls || null,
+      initialAlertSummary: initialAlertSummary || null,
     },
     sessionUser
   );

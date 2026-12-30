@@ -1,4 +1,7 @@
-import { google } from "googleapis";
+import { GoogleAuth } from "google-auth-library";
+import { sheets as createGoogleSheets } from "@googleapis/sheets";
+import { drive as createGoogleDrive } from "@googleapis/drive";
+import { slides as createGoogleSlides } from "@googleapis/slides";
 import { unwrapSheetId } from "./sheetTokenService.js";
 import { resolveSupabaseSheetContext } from "./masterEngineService.js";
 import {
@@ -243,7 +246,7 @@ function normalizeCredentialObject_(raw, defaultPool = "all") {
       raw.auth_provider_x509_cert_url || "https://www.googleapis.com/oauth2/v1/certs",
   };
 
-  const auth = new google.auth.GoogleAuth({
+  const auth = new GoogleAuth({
     credentials,
     scopes: SCOPES,
   });
@@ -259,13 +262,13 @@ function normalizeCredentialObject_(raw, defaultPool = "all") {
     pool: ["interactive", "background", "all"].includes(pool) ? pool : "all",
     auth,
     get rawSheets() {
-      return _rawSheets || (_rawSheets = google.sheets({ version: "v4", auth }));
+      return _rawSheets || (_rawSheets = createGoogleSheets({ version: "v4", auth }));
     },
     get rawDrive() {
-      return _rawDrive || (_rawDrive = google.drive({ version: "v3", auth }));
+      return _rawDrive || (_rawDrive = createGoogleDrive({ version: "v3", auth }));
     },
     get rawSlides() {
-      return _rawSlides || (_rawSlides = google.slides({ version: "v1", auth }));
+      return _rawSlides || (_rawSlides = createGoogleSlides({ version: "v1", auth }));
     },
     cooldownUntil: 0,
   };

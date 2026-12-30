@@ -898,7 +898,7 @@ export default function SettingsView({
                             { key: "crmPipeAppDiscr", name: "CRM pipeline app discrepancy", kind: "actionable" },
                             { key: "crmConfDashDiscr", name: "CRM confirmed dashboard discrepancy", kind: "actionable" },
                             { key: "crmConfAppDiscr", name: "CRM confirmed app discrepancy", kind: "actionable" },
-                            { key: "crmCopiedConfChecked", name: "CRM copied to Confirmed - checked", kind: "info" },
+                            { key: "crmCopiedConfChecked", name: "Pipeline job promoted to confirmed", kind: "info" },
                             { key: "crmCopiedConfUnchecked", name: "CRM copied to Confirmed - unchecked", kind: "info" },
                             { key: "crmCopiedConfDelete", name: "CRM copied to Confirmed - delete", kind: "info" },
                           ],

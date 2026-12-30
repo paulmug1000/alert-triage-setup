@@ -1,0 +1,538 @@
+import { getSupabaseAdmin, fetchAllPagedRows } from "./supabaseClient.js";
+import { classifyRevenueMismatchInvoiceSlot, parseVariableRetainerTag } from "../utils/helpers.js";
+import { parseMoney } from "../utils/formatMoney.js";
+import { computeFixedRetainerPeriodRecognitionSnapshot_ } from "../utils/proactiveFinancialImpact.js";
+
+const EXPENSE_ALERT_TYPES_FOR_HYDRATION_ = new Set([
+  "contractorsDashboardDiscr",
+  "passThroughDashboardDiscr",
+  "expenseDashboardDiscr",
+]);
+const HYDRATION_UUID_RE_ = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function isExpenseDiscrepancyAlertForHydration_(alert) {
+  if (!alert || typeof alert !== "object") return false;
+  if (alert.type === "expense" || alert.sheetName === "DirComp") return true;
+  const fType = String(alert.flagType || alert.alertType || "").trim();
+  return EXPENSE_ALERT_TYPES_FOR_HYDRATION_.has(fType);
+}
+
+/**
+ * Hydrates missing `sourceType` on expense discrepancy alerts from
+ * `accounting_direct_costs.source_type` (cloning objects, fail-open).
+ */
+export async function hydrateExpenseAlertSourceTypes_(alerts, { supabase = null } = {}) {
+  if (!Array.isArray(alerts) || alerts.length === 0) return alerts;
+
+  const needsHydration = [];
+  for (let i = 0; i < alerts.length; i++) {
+    const a = alerts[i];
+    if (!isExpenseDiscrepancyAlertForHydration_(a)) continue;
+    const existing = String(a.sourceType || a.summary?.sourceType || "").trim();
+    if (existing) continue;
+    needsHydration.push(a);
+  }
+  if (needsHydration.length === 0) return alerts;
+
+  const sb = supabase || getSupabaseAdmin();
+  if (!sb) return alerts;
+
+  try {
+    const acctUuids = new Set();
+    const extPairs = new Map();
+    for (const a of needsHydration) {
+      const acctId = String(a.entityMeta?.accountingId || "").trim();
+      if (acctId && HYDRATION_UUID_RE_.test(acctId)) {
+        acctUuids.add(acctId);
+      }
+      const cName = String(a.clientName || "").trim();
+      const extId = String(
+        a.summary?.transactionId || a.data?.accounting?.[6] || a.entityMeta?.entityKey || ""
+      ).replace(/^'/, "").trim();
+      if (cName && extId) {
+        const pairKey = `${cName.toLowerCase()}::${extId.toLowerCase()}`;
+        if (!extPairs.has(pairKey)) {
+          extPairs.set(pairKey, { clientName: cName, externalId: extId });
+        }
+      }
+    }
+
+    const byId = new Map();
+    const byTenantExt = new Map();
+
+    const uuidList = [...acctUuids];
+    for (let i = 0; i < uuidList.length; i += 200) {
+      const chunk = uuidList.slice(i, i + 200);
+      const { data, error } = await sb
+        .from("accounting_direct_costs")
+        .select("id, client_name, external_id, source_type")
+        .in("id", chunk)
+        .limit(1000);
+      if (error || !Array.isArray(data)) continue;
+      for (const row of data) {
+        const st = String(row?.source_type || "").trim();
+        if (!st) continue;
+        if (row.id) byId.set(String(row.id), st);
+        const cLow = String(row.client_name || "").trim().toLowerCase();
+        const eLow = String(row.external_id || "").replace(/^'/, "").trim().toLowerCase();
+        if (cLow && eLow) byTenantExt.set(`${cLow}::${eLow}`, st);
+      }
+    }
+
+    const unresolvedPairs = [];
+    for (const a of needsHydration) {
+      const acctId = String(a.entityMeta?.accountingId || "").trim();
+      if (acctId && byId.has(acctId)) continue;
+      const cName = String(a.clientName || "").trim();
+      const extId = String(
+        a.summary?.transactionId || a.data?.accounting?.[6] || a.entityMeta?.entityKey || ""
+      ).replace(/^'/, "").trim();
+      if (cName && extId) {
+        const k = `${cName.toLowerCase()}::${extId.toLowerCase()}`;
+        if (!byTenantExt.has(k) && extPairs.has(k)) {
+          unresolvedPairs.push(extPairs.get(k));
+        }
+      }
+    }
+
+    const uniqClients = [...new Set(unresolvedPairs.map((p) => p.clientName))];
+    const uniqExts = [...new Set(unresolvedPairs.map((p) => p.externalId))];
+    if (uniqClients.length > 0 && uniqExts.length > 0) {
+      for (let ci = 0; ci < uniqClients.length; ci += 200) {
+        const clientChunk = uniqClients.slice(ci, ci + 200);
+        for (let ei = 0; ei < uniqExts.length; ei += 200) {
+          const extChunk = uniqExts.slice(ei, ei + 200);
+          const { data, error } = await sb
+            .from("accounting_direct_costs")
+            .select("id, client_name, external_id, source_type")
+            .in("client_name", clientChunk)
+            .in("external_id", extChunk)
+            .limit(1000);
+          if (error || !Array.isArray(data)) continue;
+          for (const row of data) {
+            const st = String(row?.source_type || "").trim();
+            if (!st) continue;
+            const cLow = String(row.client_name || "").trim().toLowerCase();
+            const eLow = String(row.external_id || "").replace(/^'/, "").trim().toLowerCase();
+            if (cLow && eLow) byTenantExt.set(`${cLow}::${eLow}`, st);
+          }
+        }
+      }
+    }
+
+    return alerts.map((a) => {
+      if (!isExpenseDiscrepancyAlertForHydration_(a)) return a;
+      const existing = String(a.sourceType || a.summary?.sourceType || "").trim();
+      if (existing) {
+        if (a.sourceType === existing && (!a.summary || typeof a.summary !== "object" || a.summary.sourceType === existing)) {
+          return a;
+        }
+        return {
+          ...a,
+          sourceType: existing,
+          ...(a.summary && typeof a.summary === "object"
+            ? { summary: { ...a.summary, sourceType: existing } }
+            : {}),
+        };
+      }
+      const acctId = String(a.entityMeta?.accountingId || "").trim();
+      let resolved = acctId ? (byId.get(acctId) || "") : "";
+      if (!resolved) {
+        const cName = String(a.clientName || "").trim().toLowerCase();
+        const extId = String(
+          a.summary?.transactionId || a.data?.accounting?.[6] || a.entityMeta?.entityKey || ""
+        ).replace(/^'/, "").trim().toLowerCase();
+        if (cName && extId) {
+          resolved = byTenantExt.get(`${cName}::${extId}`) || "";
+        }
+      }
+      if (!resolved) return a;
+      return {
+        ...a,
+        sourceType: resolved,
+        ...(a.summary && typeof a.summary === "object"
+          ? { summary: { ...a.summary, sourceType: resolved } }
+          : {}),
+      };
+    });
+  } catch (err) {
+    console.warn("hydrateExpenseAlertSourceTypes_ warning (non-fatal):", err?.message || err);
+    return alerts;
+  }
+}
+
+const HYDRATE_REV_MISMATCH_UUID_RE_ = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const HYDRATE_FIN_ALERT_TYPES_ = new Set([
+  "revenue_mismatch",
+  "uninvoiced_revenue",
+  "unreceived_expenses",
+  "direct_costs_mismatch",
+  "deleted_invoice",
+]);
+
+function alertNeedsFinancialHydration_(a) {
+  if (!a || !HYDRATE_FIN_ALERT_TYPES_.has(a.alertType)) return false;
+  const m = a.metadata || {};
+  if (a.alertType === "revenue_mismatch") {
+    const hasTopCount = a.manualPlaceholderCount !== undefined && a.manualPlaceholderCount !== null;
+    const hasMetaCount = m.manualPlaceholderCount !== undefined && m.manualPlaceholderCount !== null;
+    if (!hasTopCount && !hasMetaCount) return true;
+  }
+  if (a.alertType === "uninvoiced_revenue") {
+    if (!a.jobType && !m.jobType) return true;
+  }
+  if (a.alertType === "deleted_invoice") {
+    return a.isRetainer === undefined && m.isRetainer === undefined;
+  }
+  return !a.recognitionSource && !m.recognitionSource;
+}
+
+/**
+ * Hydrates cached financial proactive alerts (`revenue_mismatch`, `uninvoiced_revenue`,
+ * `unreceived_expenses`, `direct_costs_mismatch`, `deleted_invoice`) that predate
+ * manual-placeholder breakdowns, explicit `jobType`, or recognition impact fields,
+ * without mutating the input array or cached objects.
+ */
+export async function hydrateRevenueMismatchPlaceholderInfo_(alerts, { supabase = null } = {}) {
+  if (!Array.isArray(alerts) || alerts.length === 0) return alerts;
+
+  const needsHydration = [];
+  for (let i = 0; i < alerts.length; i++) {
+    const a = alerts[i];
+    if (!alertNeedsFinancialHydration_(a)) continue;
+    needsHydration.push(a);
+  }
+  if (needsHydration.length === 0) return alerts;
+
+  const sb = supabase || getSupabaseAdmin();
+  if (!sb) return alerts;
+
+  try {
+    const uniqueClientNames = [...new Set(
+      needsHydration.map((a) => String(a.clientName || "").trim()).filter(Boolean)
+    )];
+    if (uniqueClientNames.length === 0) return alerts;
+
+    const clientIdByLower = new Map();
+    for (let ci = 0; ci < uniqueClientNames.length; ci += 200) {
+      const chunk = uniqueClientNames.slice(ci, ci + 200);
+      const { data: clientRows, error: clientErr } = await sb
+        .from("clients")
+        .select("id, client_name")
+        .in("client_name", chunk)
+        .limit(1000);
+      if (clientErr || !Array.isArray(clientRows)) continue;
+      for (const row of clientRows) {
+        const lower = String(row?.client_name || "").trim().toLowerCase();
+        if (lower && row?.id) clientIdByLower.set(lower, row.id);
+      }
+    }
+
+    const clientIds = [...new Set([...clientIdByLower.values()])];
+    if (clientIds.length === 0) return alerts;
+
+    const jobsByClientId = new Map();
+    const jobById = new Map();
+    for (let ii = 0; ii < clientIds.length; ii += 200) {
+      const idChunk = clientIds.slice(ii, ii + 200);
+      const { data: jobRows, error: jobsErr } = await fetchAllPagedRows(() =>
+        sb
+          .from("pulse_jobs")
+          .select("id, client_id, sheet_row_num, customer_name, job_name, project_code, job_type, uneven_split, revenue, direct_costs")
+          .eq("tab_type", "confirmed")
+          .in("client_id", idChunk)
+          .order("id", { ascending: true })
+      );
+      if (jobsErr || !Array.isArray(jobRows)) continue;
+      for (const j of jobRows) {
+        if (!j?.id || !j?.client_id) continue;
+        jobById.set(j.id, j);
+        if (!jobsByClientId.has(j.client_id)) jobsByClientId.set(j.client_id, []);
+        jobsByClientId.get(j.client_id).push(j);
+      }
+    }
+
+    const matchJobForAlert_ = (a) => {
+      const cLower = String(a.clientName || "").trim().toLowerCase();
+      const cid = clientIdByLower.get(cLower);
+      if (!cid) return null;
+      const m = a.metadata || {};
+      const candUuid = String(a.jobUuid || m.jobUuid || "").trim();
+      if (candUuid && HYDRATE_REV_MISMATCH_UUID_RE_.test(candUuid)) {
+        const byUuid = jobById.get(candUuid);
+        if (byUuid && byUuid.client_id === cid) return byUuid;
+      }
+      const cJobs = jobsByClientId.get(cid) || [];
+      if (cJobs.length === 0) return null;
+
+      const ecNorm = String(m.endClientName || a.endClientName || "").trim().toLowerCase();
+      const jnNorm = String(m.jobName || a.jobName || "").trim().toLowerCase();
+      const pcNorm = String(m.projectCode || a.projectCode || "").trim().toLowerCase();
+      const rowNum = parseInt(m.confirmedRow ?? a.confirmedRow, 10);
+
+      if (Number.isInteger(rowNum) && rowNum >= 2) {
+        const byRow = cJobs.find((j) => Number(j.sheet_row_num) === rowNum);
+        if (byRow) {
+          const rowEc = String(byRow.customer_name || "").trim().toLowerCase();
+          const rowJn = String(byRow.job_name || "").trim().toLowerCase();
+          if ((!ecNorm || rowEc === ecNorm) && (!jnNorm || rowJn === jnNorm)) {
+            return byRow;
+          }
+        }
+      }
+      if (ecNorm || jnNorm) {
+        const byAll = cJobs.find(
+          (j) =>
+            String(j.customer_name || "").trim().toLowerCase() === ecNorm &&
+            String(j.job_name || "").trim().toLowerCase() === jnNorm &&
+            (!pcNorm || String(j.project_code || "").trim().toLowerCase() === pcNorm)
+        );
+        if (byAll) return byAll;
+        const byClientJob = cJobs.find(
+          (j) =>
+            String(j.customer_name || "").trim().toLowerCase() === ecNorm &&
+            String(j.job_name || "").trim().toLowerCase() === jnNorm
+        );
+        if (byClientJob) return byClientJob;
+      }
+      return null;
+    };
+
+    const matchedJobByAlertIdx = new Map();
+    const matchedJobIds = new Set();
+    const expenseFetchJobIds = new Set();
+    for (let i = 0; i < alerts.length; i++) {
+      const a = alerts[i];
+      if (!alertNeedsFinancialHydration_(a)) continue;
+      const matchedJob = matchJobForAlert_(a);
+      if (!matchedJob?.id) continue;
+      matchedJobByAlertIdx.set(i, matchedJob);
+      matchedJobIds.add(matchedJob.id);
+
+      const isRet = String(matchedJob.job_type || "").toLowerCase().includes("retainer");
+      const isVarRet = isRet && Boolean(parseVariableRetainerTag(matchedJob.uneven_split || ""));
+      const isFixedRet = isRet && !isVarRet;
+      if (
+        isFixedRet &&
+        (a.alertType === "unreceived_expenses" || a.alertType === "direct_costs_mismatch")
+      ) {
+        expenseFetchJobIds.add(matchedJob.id);
+      }
+    }
+    if (matchedJobIds.size === 0) return alerts;
+
+    const invoicesByJobId = new Map();
+    const jobIdList = [...matchedJobIds];
+    for (let ji = 0; ji < jobIdList.length; ji += 200) {
+      const jobChunk = jobIdList.slice(ji, ji + 200);
+      const { data: invRows, error: invErr } = await fetchAllPagedRows(() =>
+        sb
+          .from("pulse_job_invoices")
+          .select("id, client_id, job_id, retainer_period_id, row_offset, slot_index, invoice_ref, status, amount, of_which_recharged")
+          .in("job_id", jobChunk)
+          .order("id", { ascending: true })
+      );
+      if (invErr || !Array.isArray(invRows)) continue;
+      for (const inv of invRows) {
+        if (!inv?.job_id) continue;
+        if (!invoicesByJobId.has(inv.job_id)) invoicesByJobId.set(inv.job_id, []);
+        invoicesByJobId.get(inv.job_id).push(inv);
+      }
+    }
+
+    const expensesByJobId = new Map();
+    const expJobIdList = [...expenseFetchJobIds];
+    for (let ei = 0; ei < expJobIdList.length; ei += 200) {
+      const expChunk = expJobIdList.slice(ei, ei + 200);
+      const { data: expRows, error: expErr } = await fetchAllPagedRows(() =>
+        sb
+          .from("pulse_job_expenses")
+          .select("id, client_id, job_id, retainer_period_id, row_offset, slot_index, external_app_id, description, status, amount")
+          .in("job_id", expChunk)
+          .order("id", { ascending: true })
+      );
+      if (expErr || !Array.isArray(expRows)) continue;
+      for (const exp of expRows) {
+        if (!exp?.job_id) continue;
+        if (!expensesByJobId.has(exp.job_id)) expensesByJobId.set(exp.job_id, []);
+        expensesByJobId.get(exp.job_id).push(exp);
+      }
+    }
+
+    const r2 = (n) => Math.round(n * 100) / 100;
+    const parseAmt_ = (v) => {
+      if (v === "" || v === null || v === undefined) return 0;
+      if (typeof v === "number") return Number.isFinite(v) ? v : 0;
+      const n = parseMoney(v);
+      return Number.isFinite(n) ? n : 0;
+    };
+
+    const revBreakdownByJobId = new Map();
+    for (const jobId of jobIdList) {
+      const invs = invoicesByJobId.get(jobId) || [];
+      let actualTotal = 0;
+      let actualRecharged = 0;
+      let manualPlaceholderCount = 0;
+      let manualPlaceholderTotal = 0;
+      let manualPlaceholderRecharged = 0;
+      let autoPlaceholderCount = 0;
+      let autoPlaceholderTotal = 0;
+
+      for (const inv of invs) {
+        const amt = parseAmt_(inv?.amount);
+        const rech = parseAmt_(inv?.of_which_recharged);
+        if (Math.abs(amt) <= 0.004 && Math.abs(rech) <= 0.004) continue;
+        const cls = classifyRevenueMismatchInvoiceSlot(inv?.invoice_ref, inv?.status);
+        if (cls.isManualPlaceholder) {
+          manualPlaceholderCount++;
+          manualPlaceholderTotal += amt;
+          manualPlaceholderRecharged += rech;
+        } else if (cls.isAutoPlaceholder) {
+          autoPlaceholderCount++;
+          autoPlaceholderTotal += amt;
+        } else {
+          actualTotal += amt;
+          actualRecharged += rech;
+        }
+      }
+
+      const actTotal = r2(actualTotal);
+      const actRech = r2(actualRecharged);
+      const actFee = r2(actTotal - actRech);
+      const manTotal = r2(manualPlaceholderTotal);
+      const manRech = r2(manualPlaceholderRecharged);
+      const manFee = r2(manTotal - manRech);
+      const autoTotal = r2(autoPlaceholderTotal);
+
+      revBreakdownByJobId.set(jobId, {
+        manualPlaceholderCount,
+        manualPlaceholderTotal: manTotal.toFixed(2),
+        manualPlaceholderFee: manFee.toFixed(2),
+        manualPlaceholderRecharged: manRech.toFixed(2),
+        autoPlaceholderCount,
+        autoPlaceholderTotal: autoTotal.toFixed(2),
+        actualTotalInvoiced: actTotal.toFixed(2),
+        actualFeeInvoiced: actFee.toFixed(2),
+        actualRechargedInvoiced: actRech.toFixed(2),
+      });
+    }
+
+    const resolveTargetRowOffset_ = (a, m, matchedJob) => {
+      const rawOff = m.rowOffset ?? a.rowOffset;
+      if (rawOff !== undefined && rawOff !== null && rawOff !== "" && Number.isInteger(Number(rawOff))) {
+        return Number(rawOff);
+      }
+      const rawIdx = m.periodIndex ?? a.periodIndex;
+      if (rawIdx !== undefined && rawIdx !== null && rawIdx !== "" && Number.isInteger(Number(rawIdx))) {
+        return Number(rawIdx) + 1;
+      }
+      const alertRow = parseInt(m.confirmedRow ?? a.confirmedRow, 10);
+      const jobRow = parseInt(matchedJob.sheet_row_num, 10);
+      if (Number.isInteger(alertRow) && Number.isInteger(jobRow) && alertRow > jobRow) {
+        return alertRow - jobRow;
+      }
+      return null;
+    };
+
+    return alerts.map((a, idx) => {
+      const matchedJob = matchedJobByAlertIdx.get(idx);
+      if (!matchedJob) return a;
+      const m = a.metadata && typeof a.metadata === "object" ? a.metadata : {};
+      const patch = {};
+
+      const isRet = String(matchedJob.job_type || "").toLowerCase().includes("retainer");
+      const isVarRet = isRet && Boolean(parseVariableRetainerTag(matchedJob.uneven_split || ""));
+      const isFixedRet = isRet && !isVarRet;
+      const jobTypeLabel = isRet ? "Retainer" : "Project";
+      const baseMonthlyRev = r2(parseAmt_(matchedJob.revenue));
+      const baseMonthlyDc = r2(parseAmt_(matchedJob.direct_costs));
+      const jobInvs = invoicesByJobId.get(matchedJob.id) || [];
+      const jobExps = expensesByJobId.get(matchedJob.id) || [];
+
+      if (a.alertType === "revenue_mismatch") {
+        const hasTopCount = a.manualPlaceholderCount !== undefined && a.manualPlaceholderCount !== null;
+        const hasMetaCount = m.manualPlaceholderCount !== undefined && m.manualPlaceholderCount !== null;
+        if (!hasTopCount && !hasMetaCount) {
+          const bd = revBreakdownByJobId.get(matchedJob.id);
+          if (bd) Object.assign(patch, bd);
+        }
+      }
+
+      if (!a.jobType && !m.jobType) patch.jobType = jobTypeLabel;
+      if (a.isRetainer === undefined && m.isRetainer === undefined) patch.isRetainer = isRet;
+      if (isVarRet && a.isVariableRetainer === undefined && m.isVariableRetainer === undefined) {
+        patch.isVariableRetainer = true;
+      }
+
+      if (a.alertType === "deleted_invoice") {
+        const refNorm = String(m.invoiceRef || a.invoiceRef || m.stableJobKey || a.stableJobKey || "").trim().toLowerCase();
+        const matchedInv = refNorm
+          ? jobInvs.find((i) => String(i.invoice_ref || "").trim().toLowerCase() === refNorm)
+          : null;
+        if (isFixedRet && matchedInv && Number(matchedInv.row_offset) > 0) {
+          patch.isFixedRetainerPeriod = true;
+        }
+      } else if (!a.recognitionSource && !m.recognitionSource) {
+        const targetRowOff = resolveTargetRowOffset_(a, m, matchedJob);
+        const targetPeriodId = String(m.retainerPeriodId || a.retainerPeriodId || "").trim();
+        const hasPeriodFlag =
+          Boolean(m.isFixedRetainerPeriod || a.isFixedRetainerPeriod) ||
+          Boolean(isFixedRet && (targetPeriodId || (targetRowOff !== null && targetRowOff > 0) || m.periodLabel || a.periodLabel || m.periodYm || a.periodYm));
+
+        if (isFixedRet && hasPeriodFlag) {
+          const periodInvs = jobInvs.filter((inv) =>
+            targetPeriodId
+              ? inv.retainer_period_id === targetPeriodId || (!inv.retainer_period_id && targetRowOff !== null && Number(inv.row_offset) === targetRowOff)
+              : targetRowOff !== null && Number(inv.row_offset) === targetRowOff
+          );
+          const periodExps = jobExps.filter((exp) =>
+            targetPeriodId
+              ? exp.retainer_period_id === targetPeriodId || (!exp.retainer_period_id && targetRowOff !== null && Number(exp.row_offset) === targetRowOff)
+              : targetRowOff !== null && Number(exp.row_offset) === targetRowOff
+          );
+          const periodNetSum = periodInvs.reduce(
+            (sum, inv) => sum + Math.max(0, parseAmt_(inv.amount) - parseAmt_(inv.of_which_recharged)),
+            0
+          );
+          const explicitMonths = Number(m.expectedPeriodMonths || a.expectedPeriodMonths || 0);
+          const inferredInterval = explicitMonths >= 1
+            ? explicitMonths
+            : baseMonthlyRev > 0 && periodNetSum > 0
+              ? Math.max(1, Math.round(periodNetSum / baseMonthlyRev))
+              : 1;
+          const recSnap = computeFixedRetainerPeriodRecognitionSnapshot_({
+            periodInvoices: periodInvs,
+            periodExpenses: periodExps,
+            baseMonthlyRevenue: baseMonthlyRev,
+            baseMonthlyDirectCosts: baseMonthlyDc,
+            rowInterval: inferredInterval,
+          });
+          patch.isFixedRetainerPeriod = true;
+          Object.assign(patch, recSnap);
+        } else {
+          patch.recognitionSource = "job_budget";
+          if (a.alertType === "uninvoiced_revenue" || a.alertType === "revenue_mismatch") {
+            patch.recognisedRevenue = baseMonthlyRev.toFixed(2);
+          } else if (a.alertType === "unreceived_expenses" || a.alertType === "direct_costs_mismatch") {
+            patch.recognisedDirectCosts = baseMonthlyDc.toFixed(2);
+          }
+        }
+      }
+
+      const nextMeta = {
+        ...m,
+        ...patch,
+        ...(matchedJob.id && !m.jobUuid ? { jobUuid: matchedJob.id } : {}),
+      };
+      return {
+        ...a,
+        ...patch,
+        ...(matchedJob.id && !a.jobUuid ? { jobUuid: matchedJob.id } : {}),
+        metadata: nextMeta,
+      };
+    });
+  } catch (err) {
+    console.warn("hydrateRevenueMismatchPlaceholderInfo_ warning (non-fatal):", err?.message || err);
+    return alerts;
+  }
+}

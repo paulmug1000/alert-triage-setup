@@ -343,6 +343,7 @@ export default async function handler(req, res) {
       create_retainer_job: ["retainers", "jobs", "invoices", "cash"],
       tidy_up_retainers: ["retainers", "jobs", "invoices", "cash"],
       apply_retainer_split_invoice: ["retainers", "jobs", "invoices", "cash"],
+      apply_retainer_move_invoice: ["retainers", "jobs", "invoices", "outgoings", "cash", "views", "dashboard"],
       delete_retainer: ["retainers", "jobs", "invoices", "cash"],
       update_variable_retainer_base: ["retainers", "jobs", "invoices", "outgoings", "cash", "views"],
       update_variable_retainer_month: ["retainers", "jobs", "invoices", "outgoings", "cash", "views"],
@@ -1582,6 +1583,12 @@ export default async function handler(req, res) {
       return await handleComputeRetainerSplitInvoicePreview(req, res, sheets);
     } else if (action === "apply_retainer_split_invoice") {
       return await handleApplyRetainerSplitInvoice(req, res, sheets);
+    } else if (action === "compute_retainer_move_invoice_preview") {
+      const { handleComputeRetainerMoveInvoicePreview } = await import("../../services/retainerMoveInvoiceService.js");
+      return await handleComputeRetainerMoveInvoicePreview(req, res);
+    } else if (action === "apply_retainer_move_invoice") {
+      const { handleApplyRetainerMoveInvoice } = await import("../../services/retainerMoveInvoiceService.js");
+      return await handleApplyRetainerMoveInvoice(req, res, sheets, sessionUser);
     } else if (action === "delete_retainer") {
       return await handleDeleteRetainer(req, res, sheets);
     } else if (action === "update_variable_retainer_base") {

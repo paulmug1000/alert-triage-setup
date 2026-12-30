@@ -577,7 +577,10 @@ test("Cat105.6: Stage 4 static source guards (redaction wiring across alert pipe
     "services/tasksController.js",
   ];
   for (const rel of mustHaveUnlinkedRedaction) {
-    const src = fs.readFileSync(path.join(ROOT, rel), "utf8");
+    let src = fs.readFileSync(path.join(ROOT, rel), "utf8");
+    if (rel === "services/triageShared.js") {
+      src += "\n" + fs.readFileSync(path.join(ROOT, "services/precomputedAlertsBootstrapService.js"), "utf8");
+    }
     assert.ok(
       src.includes("unlinked_commission_payee"),
       `${rel} must redact unlinked_commission_payee for Senior (Restricted)`

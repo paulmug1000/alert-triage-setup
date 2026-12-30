@@ -317,11 +317,29 @@ function bootstrapGlobalsAndHooks() {
       if (specifier === "googleapis") {
         return { url: "pulse-offline:googleapis", shortCircuit: true };
       }
+      if (specifier === "@googleapis/sheets") {
+        return { url: "pulse-offline:googleapis-sheets", shortCircuit: true };
+      }
+      if (specifier === "@googleapis/drive") {
+        return { url: "pulse-offline:googleapis-drive", shortCircuit: true };
+      }
+      if (specifier === "@googleapis/slides") {
+        return { url: "pulse-offline:googleapis-slides", shortCircuit: true };
+      }
+      if (specifier === "google-auth-library") {
+        return { url: "pulse-offline:google-auth-library", shortCircuit: true };
+      }
       return nextResolve(specifier, context);
     },
     load(url, context, nextLoad) {
       const normUrl = String(url || "").replace(/\\/g, "/");
-      if (normUrl === "pulse-offline:googleapis") {
+      if (
+        normUrl === "pulse-offline:googleapis" ||
+        normUrl === "pulse-offline:googleapis-sheets" ||
+        normUrl === "pulse-offline:googleapis-drive" ||
+        normUrl === "pulse-offline:googleapis-slides" ||
+        normUrl === "pulse-offline:google-auth-library"
+      ) {
         return {
           format: "module",
           shortCircuit: true,
@@ -339,23 +357,27 @@ function blockedGoogleApi(label) {
     },
   });
 }
+export class GoogleAuth {
+  constructor() {}
+  async getClient() {
+    throw new Error("OFFLINE_HARNESS_GOOGLEAPIS_BLOCKED: Refused GoogleAuth.getClient() in offline test");
+  }
+  async getAccessToken() {
+    throw new Error("OFFLINE_HARNESS_GOOGLEAPIS_BLOCKED: Refused GoogleAuth.getAccessToken() in offline test");
+  }
+}
+export const sheets = () => blockedGoogleApi("sheets");
+export const drive = () => blockedGoogleApi("drive");
+export const slides = () => blockedGoogleApi("slides");
 export const google = {
   auth: {
-    GoogleAuth: class OfflineBlockedGoogleAuth {
-      constructor() {}
-      async getClient() {
-        throw new Error("OFFLINE_HARNESS_GOOGLEAPIS_BLOCKED: Refused GoogleAuth.getClient() in offline test");
-      }
-      async getAccessToken() {
-        throw new Error("OFFLINE_HARNESS_GOOGLEAPIS_BLOCKED: Refused GoogleAuth.getAccessToken() in offline test");
-      }
-    },
+    GoogleAuth,
   },
-  sheets: () => blockedGoogleApi("sheets"),
-  drive: () => blockedGoogleApi("drive"),
-  slides: () => blockedGoogleApi("slides"),
+  sheets,
+  drive,
+  slides,
 };
-export default { google };
+export default { google, sheets, drive, slides, GoogleAuth };
 `,
         };
       }

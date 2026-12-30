@@ -203,3 +203,33 @@ export function checkStructuredOrNoteDateGrace(sourceDate, slotDateObj, noteText
   const tol = Number(toleranceMonths) || 0;
   return sourceYm >= Math.min(earliestFromYm, slotYm) - tol && sourceYm <= Math.max(earliestFromYm, slotYm) + tol;
 }
+
+export function clearInvoiceFieldFormulas_(inv, fieldKey, cellIdxKey) {
+  if (!inv || typeof inv !== "object") return;
+  if (inv.field_formulas && typeof inv.field_formulas === "object") {
+    delete inv.field_formulas[fieldKey];
+  }
+  if (inv.custom_formulas && typeof inv.custom_formulas === "object") {
+    delete inv.custom_formulas[cellIdxKey];
+    delete inv.custom_formulas[`fg:${cellIdxKey}`];
+    delete inv.custom_formulas[fieldKey];
+  }
+  if (inv.semantic_formulas && typeof inv.semantic_formulas === "object") {
+    delete inv.semantic_formulas[fieldKey];
+    if (inv.semantic_formulas._exact && typeof inv.semantic_formulas._exact === "object") {
+      delete inv.semantic_formulas._exact[fieldKey];
+    }
+  }
+}
+
+export function clearInvoiceAmountFormulas_(inv) {
+  clearInvoiceFieldFormulas_(inv, "amount", "0");
+}
+
+export function clearInvoiceSendDateFormulas_(inv) {
+  clearInvoiceFieldFormulas_(inv, "send_date", "2");
+}
+
+export function clearInvoiceDaysToPayFormulas_(inv) {
+  clearInvoiceFieldFormulas_(inv, "days_to_pay", "3");
+}

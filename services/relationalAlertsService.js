@@ -38,7 +38,7 @@ import {
   buildAlertFingerprintLegacy,
   extractCrmComparisonSnapshot,
   normaliseForFingerprint,
-} from "./alertMemory.js";
+} from "./alertFingerprint.js";
 import { isActiveClientRow, matchesClientName, isAutoLogTimestampNewer } from "../utils/helpers.js";
 import { buildPayrollOverrideSignature, computeStandingFutureSheetOverrideMap } from "../utils/salariesPeriodUtils.js";
 import { readEntityMetaField } from "./phase12SchemaStatus.js";
@@ -1638,7 +1638,7 @@ function evaluatePulseAlertAutomationStatus_(alertType, category, clientMeta, de
   const baseTimeMs = detectedAtMs || firstSeenMs;
   if ((nowMs - baseTimeMs) > 16 * 60 * 60 * 1000) return "active";
 
-  const invoiceDependent = ["revenue_mismatch", "retainer_invoice", "uninvoiced_revenue", "deleted_invoice", "retainer_schedule_anomaly", "duplicate_confirmed_job"];
+  const invoiceDependent = ["revenue_mismatch", "retainer_invoice", "retainer_credit_adjusted_invoice", "uninvoiced_revenue", "deleted_invoice", "retainer_schedule_anomaly", "duplicate_confirmed_job"];
   const expenseDependent = ["direct_costs_mismatch", "deleted_expense", "unreceived_expenses", "stale_unrecon_gap"];
 
   let autoLastRun = 0;

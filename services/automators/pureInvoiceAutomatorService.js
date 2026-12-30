@@ -125,9 +125,17 @@ import {
 import {
   buildConfirmedPeriodYmMaps,
   buildConfirmedTabAdapter,
+  clearInvoiceAmountFormulas_,
+  clearInvoiceDaysToPayFormulas_,
+  clearInvoiceSendDateFormulas_,
   clearOriginalSendDateOnSlot,
   recordOriginalSendDateOnRoll,
 } from "../utils/retainerMatchingAndOriginalDateHelpers.js";
+import {
+  applyCreditAdjustedRetainerMatchOnRepo_,
+  finalizeCreditAdjustedRetainerMatchesPostCommit_,
+} from "../retainerCreditAdjustedInvoiceService.js";
+export { clearInvoiceAmountFormulas_, clearInvoiceDaysToPayFormulas_, clearInvoiceSendDateFormulas_ };
 import {
   computePredictedInvoiceTiming,
   normalizePaymentDateYmd,
@@ -290,43 +298,8 @@ function cloneInvoiceFormulaObjects_(inv) {
   const cf = inv?.custom_formulas && typeof inv.custom_formulas === "object" ? { ...inv.custom_formulas } : {};
   const ff = inv?.field_formulas && typeof inv.field_formulas === "object" ? { ...inv.field_formulas } : {};
   const sfRaw = inv?.semantic_formulas && typeof inv.semantic_formulas === "object" ? inv.semantic_formulas : null;
-  const sf = sfRaw
-    ? {
-        ...sfRaw,
-        ...(sfRaw._exact && typeof sfRaw._exact === "object" ? { _exact: { ...sfRaw._exact } } : {}),
-      }
-    : {};
+  const sf = sfRaw ? { ...sfRaw, ...(sfRaw._exact && typeof sfRaw._exact === "object" ? { _exact: { ...sfRaw._exact } } : {}) } : {};
   return { custom_formulas: cf, field_formulas: ff, semantic_formulas: sf };
-}
-
-function clearInvoiceFieldFormulas_(inv, fieldKey, cellIdxKey) {
-  if (!inv || typeof inv !== "object") return;
-  if (inv.field_formulas && typeof inv.field_formulas === "object") {
-    delete inv.field_formulas[fieldKey];
-  }
-  if (inv.custom_formulas && typeof inv.custom_formulas === "object") {
-    delete inv.custom_formulas[cellIdxKey];
-    delete inv.custom_formulas[`fg:${cellIdxKey}`];
-    delete inv.custom_formulas[fieldKey];
-  }
-  if (inv.semantic_formulas && typeof inv.semantic_formulas === "object") {
-    delete inv.semantic_formulas[fieldKey];
-    if (inv.semantic_formulas._exact && typeof inv.semantic_formulas._exact === "object") {
-      delete inv.semantic_formulas._exact[fieldKey];
-    }
-  }
-}
-
-export function clearInvoiceAmountFormulas_(inv) {
-  clearInvoiceFieldFormulas_(inv, "amount", "0");
-}
-
-export function clearInvoiceSendDateFormulas_(inv) {
-  clearInvoiceFieldFormulas_(inv, "send_date", "2");
-}
-
-export function clearInvoiceDaysToPayFormulas_(inv) {
-  clearInvoiceFieldFormulas_(inv, "days_to_pay", "3");
 }
 
 /**
@@ -3381,6 +3354,8 @@ function pushMatchedInvoicesOnRepo_(repo, { alertGrid = undefined, keyInfoGrid =
   const logs = [];
   const processedInvoices = new Set();
   const processedNormKeys = new Set();
+  const creditAdjustedAlerts = [];
+  const creditAdjustedCarveOuts = [];
   let updatedInvoiceCount = 0;
 
   const dca = makeMatrixAccessor_(alertGrid);
@@ -3764,6 +3739,7 @@ function pushMatchedInvoicesOnRepo_(repo, { alertGrid = undefined, keyInfoGrid =
           isPlaceholderInvoice_,
           normalizeInvoiceRef
         );
+        let invLevelGuardBlocked = false;
         if (nonZeroLines.length >= 2) {
           const mg = evaluateMultiJobLineGuard_({
             invoiceData,
@@ -3775,8 +3751,12 @@ function pushMatchedInvoicesOnRepo_(repo, { alertGrid = undefined, keyInfoGrid =
             scoreClientMatchFn: scoreClientMatch_,
             normalizeTextFn: normalizeClientMatchText_,
           });
-          if (mg?.blocked) multiJobGuardBlocked = true;
+          if (mg?.blocked) {
+            invLevelGuardBlocked = true;
+            multiJobGuardBlocked = true;
+          }
         }
+        const slotDiag = { candidateGuardReasons: [] };
         const slotRes = findSlotWithTolerance_(
           invoiceData,
           proj.data,
@@ -3790,8 +3770,12 @@ function pushMatchedInvoicesOnRepo_(repo, { alertGrid = undefined, keyInfoGrid =
             autoMatchDrafts,
             knownCodesMap,
             consolidatedClientsMap,
+            diagnostics: slotDiag,
           }
         );
+        if (!slotRes && (slotDiag.invoiceGuardBlocked || slotDiag.candidateGuardBlocked)) {
+          multiJobGuardBlocked = true;
+        }
         if (slotRes && slotRes.row > 1) {
           const m = proj.rowMeta[slotRes.row - 1];
           if (m?.job) {
@@ -3801,6 +3785,7 @@ function pushMatchedInvoicesOnRepo_(repo, { alertGrid = undefined, keyInfoGrid =
               slotIdx: (slotRes.invSection || 1) - 1,
               matchType: slotRes.matchType || "Full",
               updateRevenueTo: slotRes.updateRevenueTo,
+              creditAdjustedMeta: slotRes.creditAdjustedMeta || null,
             };
           }
         }
@@ -3894,8 +3879,12 @@ function pushMatchedInvoicesOnRepo_(repo, { alertGrid = undefined, keyInfoGrid =
             continue;
           }
           if (multiJobGuardBlocked) {
+            const reasonSuffix =
+              !invLevelGuardBlocked && slotDiag.candidateGuardReasons.length > 0
+                ? ` (${slotDiag.candidateGuardReasons.join(", ")})`
+                : "";
             logs.push(
-              `[Confirmed] Held multi-job invoice ${canonicalRef} (£${srcNet.toFixed(2)}) in Triage: incomplete or ambiguous line split.`
+              `[Confirmed] Held multi-job invoice ${canonicalRef} (£${srcNet.toFixed(2)}) in Triage: incomplete or ambiguous line split${reasonSuffix}.`
             );
             continue;
           }
@@ -3903,7 +3892,7 @@ function pushMatchedInvoicesOnRepo_(repo, { alertGrid = undefined, keyInfoGrid =
       }
 
       if (matched) {
-        const { job, rowOffset, slotIdx, matchType, updateRevenueTo } = matched;
+        const { job, rowOffset, slotIdx, matchType, updateRevenueTo, creditAdjustedMeta } = matched;
         const sentStr = srcSentDate ? formatShortDateLocal_(srcSentDate) : "";
         const paidDays =
           srcStatus.toLowerCase() === "paid" && srcSentDate && srcPaidDate
@@ -3913,7 +3902,7 @@ function pushMatchedInvoicesOnRepo_(repo, { alertGrid = undefined, keyInfoGrid =
 
         maybeRenameJobClientOnRepo_(repo, job, srcClient, invClientByRef);
 
-        upsertSlotInvoiceOnJob_(repo, job, rowOffset, slotIdx, (inv) => {
+        const placedInv = upsertSlotInvoiceOnJob_(repo, job, rowOffset, slotIdx, (inv) => {
           const wasPlaceholder = !inv.invoice_ref || isPlaceholderInvoice_(inv.invoice_ref);
           const targetAmt = round2_(srcNet);
           if (Math.abs(parseMoneyLocal_(inv.amount) - targetAmt) > 0.005) {
@@ -3932,7 +3921,12 @@ function pushMatchedInvoicesOnRepo_(repo, { alertGrid = undefined, keyInfoGrid =
           inv.status = srcStatus;
         });
 
-        if (matchType === "VariableRetainerAuto" && Number.isFinite(updateRevenueTo) && updateRevenueTo > 0) {
+        if (matchType === "RetainerCreditAdjusted") {
+          const caRes = applyCreditAdjustedRetainerMatchOnRepo_(repo, { job, rowOffset, inv: placedInv, creditAdjustedMeta, canonicalRef, sentStr, srcStatus, nowDate });
+          if (caRes.alertItem) creditAdjustedAlerts.push(caRes.alertItem);
+          if (caRes.postCommitCarveOut) creditAdjustedCarveOuts.push(caRes.postCommitCarveOut);
+          if (caRes.logLine) logs.push(caRes.logLine);
+        } else if (matchType === "VariableRetainerAuto" && Number.isFinite(updateRevenueTo) && updateRevenueTo > 0) {
           const hasRevFormula = Boolean(String(job.field_formulas?.revenue || job.custom_formulas?.["32"] || "").trim());
           if (!hasRevFormula) {
             job.revenue = round2_(updateRevenueTo);
@@ -4247,6 +4241,8 @@ function pushMatchedInvoicesOnRepo_(repo, { alertGrid = undefined, keyInfoGrid =
     appDisc: invEval.appDisc,
     invCompSeed: invEval.invCompSeed,
     hadClearedManualTicks,
+    creditAdjustedAlerts,
+    creditAdjustedCarveOuts,
   };
 }
 
@@ -4336,6 +4332,7 @@ export async function runPurePushInvDetailsDirect(ctx, { sheets = null, dryRun =
         !dryRun && res.hadClearedManualTicks && res.invCompSeed ? { InvComp: res.invCompSeed } : null,
       dryRun,
     });
+    await finalizeCreditAdjustedRetainerMatchesPostCommit_({ ctx, creditAdjustedAlerts: res.creditAdjustedAlerts, creditAdjustedCarveOuts: res.creditAdjustedCarveOuts, dryRun });
     const commRes = await reconcileCommissionsAfterInvoiceRun_(ctx, { dryRun });
     if (commRes.logs?.length > 0) res.logs.push(...commRes.logs);
     if (!dryRun && (ctx?.clientSheetId || ctx?.clientId || ctx?.masterSheetId)) {
@@ -4651,6 +4648,8 @@ export async function runPureInvoiceSequenceDirect(
   const processedAll = new Set();
   const invStats = { updated: 0, dashDisc: 0, appDisc: 0, logs: [], processedInvoices: [] };
   let b33InvCompSeed = null;
+  let seqCreditAdjustedAlerts = [];
+  let seqCreditAdjustedCarveOuts = [];
 
   try {
     const seqGuard = detectCollapsedRepoInvoiceInputs_(repo, {
@@ -4709,11 +4708,18 @@ export async function runPureInvoiceSequenceDirect(
       missingOnly: false,
     });
     invStats.updated = matchRes.count || 0;
+    seqCreditAdjustedAlerts = matchRes.creditAdjustedAlerts || [];
+    seqCreditAdjustedCarveOuts = matchRes.creditAdjustedCarveOuts || [];
     invStats.processedInvoices = matchRes.processedInvoices || [];
     for (const p of invStats.processedInvoices) processedAll.add(p);
     updateCount += invStats.updated;
     if (invStats.updated > 0) {
       logs.push(`Matched/Updated ${invStats.updated} Invoices from Xero:\n` + matchRes.logs.join("\n"));
+    } else if (matchRes.logs?.length > 0) {
+      const heldLogs = matchRes.logs.filter((l) => l.includes("Held multi-job invoice"));
+      if (heldLogs.length > 0) {
+        logs.push(heldLogs.join("\n"));
+      }
     }
 
     // Step 5: Stale Unsent (ungated)
@@ -4871,6 +4877,7 @@ export async function runPureInvoiceSequenceDirect(
         dryRun,
       });
 
+      await finalizeCreditAdjustedRetainerMatchesPostCommit_({ ctx, creditAdjustedAlerts: seqCreditAdjustedAlerts, creditAdjustedCarveOuts: seqCreditAdjustedCarveOuts, dryRun });
       const commRes = await reconcileCommissionsAfterInvoiceRun_(ctx, {
         dryRun,
         evalOnly,

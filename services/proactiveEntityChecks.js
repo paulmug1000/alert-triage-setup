@@ -536,6 +536,7 @@ function normalizeInvoiceEntity_(inv, rowOffset, slotIndex, baseRow) {
     rechargedNum: parseMoney_(rechargedRaw),
     costMonth: String(costMonthRaw ?? "").trim(),
     hasSlotData: hasValStr_(amountRaw) || hasValStr_(refRaw) || hasValStr_(statusRaw),
+    fieldNotes: inv?.field_notes && typeof inv.field_notes === "object" ? inv.field_notes : null,
   };
 }
 

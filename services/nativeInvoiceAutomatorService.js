@@ -20,7 +20,7 @@ import {
   computeTieredJobHintBonus_,
   evaluateMultiJobLineGuard_,
   buildConsolidatedClientsMap_,
-  shouldBlockConsolidatedClientAutoMatch_,
+  isCandidateBlockedByGuards_,
   evaluateDraftMatchPolicy_,
 } from "./invoiceMatchingHelpers.js";
 import {
@@ -28,6 +28,7 @@ import {
   resolveFirstUninvoicedChildYmVal,
   shouldBlockRetainerPeriodLeapfrog,
 } from "./utils/retainerMatchingAndOriginalDateHelpers.js";
+import { findCreditAdjustedRetainerSlot_ } from "./utils/retainerCreditAdjustedMatcher.js";
 
 if (typeof window !== "undefined") {
   throw new Error("SECURITY VIOLATION: services/nativeInvoiceAutomatorService.js must never run in browser code.");
@@ -848,6 +849,7 @@ export function findSlotWithTolerance_(
     autoMatchDrafts = DEFAULT_AUTO_MATCH_DRAFTS,
     knownCodesMap = null,
     consolidatedClientsMap = null,
+    diagnostics = null,
   } = options || {};
 
   const clientIndex = headerMap["Client"];
@@ -1088,6 +1090,35 @@ export function findSlotWithTolerance_(
           normalizeInvoiceRef
         );
 
+  const guardContext = {
+    confirmedTab,
+    sourceDate,
+    toleranceMonths,
+    isCellEmptyFn: isCellEmpty_,
+    isPlaceholderInvoiceFn: isPlaceholderInvoice_,
+    checkJobDateWindowFn: checkJobDateWindow_,
+    checkDateWindowFn: checkDateWindow_,
+    checkStaleNoteDateGraceFn: checkStaleNoteDateGrace_,
+    calculateUsedAmountFn: calculateUsedAmount_,
+  };
+  const checkCandidateBlocked_ = (clientNormKey, candidateRow, ctx, rowIdx) =>
+    isCandidateBlockedByGuards_({
+      invoiceData,
+      confirmedData,
+      headerMap,
+      knownCodesMap: knownCodes,
+      consolidatedInfo: consolidatedMap.get(clientNormKey),
+      invoiceMethod,
+      candidateRow,
+      ctx,
+      rowIdx,
+      sourceAmountPence: sourceAmount,
+      scoreClientMatchFn: scoreClientMatch_,
+      normalizeTextFn: normalizeClientMatchText_,
+      diagnostics,
+      guardContext,
+    });
+
   // Invoice-level multi-job line guard (Whole mode only)
   const invLineGuard = evaluateMultiJobLineGuard_({
     invoiceData,
@@ -1099,7 +1130,13 @@ export function findSlotWithTolerance_(
     scoreClientMatchFn: scoreClientMatch_,
     normalizeTextFn: normalizeClientMatchText_,
   });
-  if (invLineGuard.blocked) return null;
+  if (invLineGuard.blocked) {
+    if (diagnostics && typeof diagnostics === "object") {
+      diagnostics.invoiceGuardBlocked = true;
+      diagnostics.invoiceGuardReason = invLineGuard.reason || "";
+    }
+    return null;
+  }
 
   // Pass 1 search (rank across all eligible rows rather than first-row-wins)
   const pass1Candidates = [];
@@ -1111,35 +1148,7 @@ export function findSlotWithTolerance_(
     const ctx = resolveJobGroupContext_(i);
     const parentRow = confirmedData[ctx.parentIdx] || row;
 
-    if (
-      evaluateMultiJobLineGuard_({
-        invoiceData,
-        confirmedData,
-        headerMap,
-        knownCodesMap: knownCodes,
-        invoiceMethod,
-        candidateRow: parentRow,
-        candidateParentIdx: ctx.parentIdx,
-        sourceAmountPence: sourceAmount,
-        scoreClientMatchFn: scoreClientMatch_,
-        normalizeTextFn: normalizeClientMatchText_,
-      }).blocked
-    ) {
-      continue;
-    }
-
-    if (
-      shouldBlockConsolidatedClientAutoMatch_({
-        consolidatedInfo: consolidatedMap.get(clientNormKey),
-        invoiceData,
-        candidateRow: parentRow,
-        headerMap,
-        invoiceMethod,
-        normalizeTextFn: normalizeClientMatchText_,
-      }).blocked
-    ) {
-      continue;
-    }
+    if (checkCandidateBlocked_(clientNormKey, parentRow, ctx, i)) continue;
 
     const jobHintBonus = computeJobHintBonus_(invoiceData, parentRow, headerMap, { allowLineDescriptions: true });
     const { effectiveJobRev, effectiveJobStart, effectiveJobEnd, isRetainer, groupRows } = ctx;
@@ -1309,6 +1318,38 @@ export function findSlotWithTolerance_(
   const bestPass1 = selectBestSlotCandidate_(pass1Candidates);
   if (bestPass1) return bestPass1;
 
+  // Pass 1B: Credit-Adjusted Retainer Auto-match (positive retainer fee line(s) + negative credit line(s))
+  const creditAdjustedMatch = findCreditAdjustedRetainerSlot_({
+    invoiceData,
+    confirmedData,
+    headerMap,
+    toleranceMonths,
+    confirmedTab,
+    autoMatchDrafts,
+    invoiceMethod,
+    knownCodesMap: knownCodes,
+    consolidatedClientsMap: consolidatedMap,
+    sourceClient,
+    sourceAmount,
+    sourceDate,
+    isForeign,
+    isMatch,
+    resolveJobGroupContext_,
+    checkCapacity_,
+    checkDateWindow_,
+    checkJobDateWindow_,
+    checkStaleNoteDateGrace_,
+    computeJobHintBonus_,
+    computeSlotDateDiffDays_,
+    isCellEmpty_,
+    isPlaceholderInvoice_,
+    normalizeClientMatchText_,
+    parseVariableRetainerTag_,
+    scoreClientMatch_,
+    selectBestSlotCandidate_,
+  });
+  if (creditAdjustedMatch) return creditAdjustedMatch;
+
   // Pass 1C: Variable Retainer Auto-match
   if (sourceAmount > 0 && !isForeign) {
     const varCandidates = [];
@@ -1335,34 +1376,7 @@ export function findSlotWithTolerance_(
 
       if (ctx.isVariableRetainer) {
         const clientNormKey = normalizeClientMatchText_(row[clientIndex]);
-        if (
-          evaluateMultiJobLineGuard_({
-            invoiceData,
-            confirmedData,
-            headerMap,
-            knownCodesMap: knownCodes,
-            invoiceMethod,
-            candidateRow: row,
-            candidateParentIdx: ctx.parentIdx,
-            sourceAmountPence: sourceAmount,
-            scoreClientMatchFn: scoreClientMatch_,
-            normalizeTextFn: normalizeClientMatchText_,
-          }).blocked
-        ) {
-          continue;
-        }
-        if (
-          shouldBlockConsolidatedClientAutoMatch_({
-            consolidatedInfo: consolidatedMap.get(clientNormKey),
-            invoiceData,
-            candidateRow: row,
-            headerMap,
-            invoiceMethod,
-            normalizeTextFn: normalizeClientMatchText_,
-          }).blocked
-        ) {
-          continue;
-        }
+        if (checkCandidateBlocked_(clientNormKey, row, ctx, i)) continue;
         const s1Ref = ref1HeaderIdx !== undefined ? row[ref1HeaderIdx] : null;
         const s1Occupied = !isCellEmpty_(s1Ref) && s1Ref !== 0 && !isPlaceholderInvoice_(s1Ref);
         if (!s1Occupied) {
@@ -1435,35 +1449,7 @@ export function findSlotWithTolerance_(
       const clientNormKey = normalizeClientMatchText_(row[clientIndex]);
       const parentRow = confirmedData[ctx.parentIdx] || row;
 
-      if (
-        evaluateMultiJobLineGuard_({
-          invoiceData,
-          confirmedData,
-          headerMap,
-          knownCodesMap: knownCodes,
-          invoiceMethod,
-          candidateRow: parentRow,
-          candidateParentIdx: ctx.parentIdx,
-          sourceAmountPence: sourceAmount,
-          scoreClientMatchFn: scoreClientMatch_,
-          normalizeTextFn: normalizeClientMatchText_,
-        }).blocked
-      ) {
-        continue;
-      }
-
-      if (
-        shouldBlockConsolidatedClientAutoMatch_({
-          consolidatedInfo: consolidatedMap.get(clientNormKey),
-          invoiceData,
-          candidateRow: parentRow,
-          headerMap,
-          invoiceMethod,
-          normalizeTextFn: normalizeClientMatchText_,
-        }).blocked
-      ) {
-        continue;
-      }
+      if (checkCandidateBlocked_(clientNormKey, parentRow, ctx, i)) continue;
 
       const jobHintBonus = computeJobHintBonus_(invoiceData, parentRow, headerMap, { allowLineDescriptions: true });
       const slotDateHeader = `Inv ${emptySlot} SEND date`;

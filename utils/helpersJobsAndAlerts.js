@@ -594,7 +594,7 @@ function getAlertJobTargetInternal_(alertOrNa, isInfo = false, clientInfo = null
     };
   }
 
-  if (alertType === "retainer_invoice" || alertType === "retainer_shrink_blocked" || alertType === "retainer_schedule_anomaly" || alertType === "sheet_bridge_retainer_edit" || alertType === "duplicate_confirmed_job") {
+  if (alertType === "retainer_invoice" || alertType === "retainer_credit_adjusted_invoice" || alertType === "retainer_shrink_blocked" || alertType === "retainer_schedule_anomaly" || alertType === "sheet_bridge_retainer_edit" || alertType === "duplicate_confirmed_job") {
     const rowNum = m.confirmedRow || alertOrNa.confirmedRow || (alertOrNa.detail && alertOrNa.detail.match(/Row\s*(\d+)/i)?.[1]);
     return {
       isOutgoings: false,
@@ -3379,6 +3379,7 @@ const INFO_PRIORITY_ALERT_TYPES = new Set([
   "retroactive_outgoings_update",
   "crm_data_auto_corrected",
   "crm_override_superseded",
+  "retainer_credit_adjusted_invoice",
   ...INFO_ALERT_TYPE_ORDER,
 ]);
 

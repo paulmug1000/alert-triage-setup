@@ -158,6 +158,26 @@ declare module "googleapis" {
   export type sheets_v4 = any;
 }
 
+declare module "@googleapis/sheets" {
+  export const sheets: (...args: any[]) => any;
+  export type sheets_v4 = any;
+}
+
+declare module "@googleapis/drive" {
+  export const drive: (...args: any[]) => any;
+  export type drive_v3 = any;
+}
+
+declare module "@googleapis/slides" {
+  export const slides: (...args: any[]) => any;
+  export type slides_v1 = any;
+}
+
+declare module "google-auth-library" {
+  export const GoogleAuth: any;
+  export const OAuth2Client: any;
+}
+
 declare module "@supabase/supabase-js" {
   export const createClient: (...args: any[]) => any;
   export type SupabaseClient = any;

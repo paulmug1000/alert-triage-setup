@@ -26,6 +26,8 @@ import ProactiveFinancialImpactNote from "./ProactiveFinancialImpactNote";
 import ProactiveJobQuickActions from "./ProactiveJobQuickActions";
 import RetainerAlertResolutionModal from "../RetainerAlertResolutionModal";
 import RetainerChangeSendDatesModal from "../RetainerChangeSendDatesModal";
+import RetainerCreditAdjustedAlertCard from "./RetainerCreditAdjustedAlertCard";
+import RetainerMoveInvoiceModal from "../RetainerMoveInvoiceModal";
 import RetainerSplitInvoiceModal from "../RetainerSplitInvoiceModal";
 import Spinner from "../Spinner";
 import StaleCarryoverAlertCard from "../cash/StaleCarryoverAlertCard";
@@ -43,6 +45,7 @@ import { resolveProactiveJobTypeLabel } from "../../utils/proactiveFinancialImpa
 import { AdminBadge, KNOWN_PROACTIVE_TYPES } from "../AlertSelectionView";
 
 export function AlertSelectionSurfaceSection({ ctx }) {
+  const [retainerMoveInvoice, setRetainerMoveInvoice] = React.useState(null);
   const {
     PROACTIVE_TYPE_LABELS,
     acceptError,
@@ -389,6 +392,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
             allClients={allClients}
             managedClient={managedClient}
             setRetainerAlertResolution={setRetainerAlertResolution}
+            setRetainerMoveInvoice={setRetainerMoveInvoice}
             setRetainerSplitInvoice={setRetainerSplitInvoice}
             setRetainerChangeSendDates={setRetainerChangeSendDates}
             acknowledgeProactiveAlert={acknowledgeProactiveAlert}
@@ -1149,6 +1153,33 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                                     const clientInfo = getClientInfoForAlert(alert);
                                                     const targetClientId = clientInfo?.clientId || selectedClient?.clientId || alert.pulseClientId || alert.clientId || "";
                                                     const targetClientName = alert.clientName || selectedClient?.clientName || "";
+                                                    setRetainerMoveInvoice({
+                                                      alertMeta: {
+                                                        ...alert,
+                                                        ...m,
+                                                        confirmedRow,
+                                                        jobName,
+                                                        endClientName,
+                                                        lastInvoiceDate,
+                                                        expectedByDate,
+                                                        possibleMatchSentDate,
+                                                        possibleMatchAmount,
+                                                        possibleMatchInvoiceNo,
+                                                        possibleMatchVatAmount: m.possibleMatchVatAmount || alert.possibleMatchVatAmount,
+                                                        possibleMatchStatus,
+                                                        possibleMatchConfirmedRow,
+                                                        clientName: targetClientName,
+                                                      },
+                                                      alertKey: alert.alertKey,
+                                                      ...(targetClientId ? { clientId: targetClientId } : {}),
+                                                    });
+                                                  }} style={{ padding: "6px 12px", background: "#059669", color: "#fff", border: "none", borderRadius: "6px", cursor: "pointer", fontSize: "var(--pma-text-sm, 12px)", fontWeight: "600" }}>
+                                                    {possibleMatchConfirmedRow ? "Move invoice to retainer" : "Attach invoice to retainer"}
+                                                  </button>
+                                                  <button className="triage-btn" onClick={() => {
+                                                    const clientInfo = getClientInfoForAlert(alert);
+                                                    const targetClientId = clientInfo?.clientId || selectedClient?.clientId || alert.pulseClientId || alert.clientId || "";
+                                                    const targetClientName = alert.clientName || selectedClient?.clientName || "";
                                                     setRetainerAlertResolution({
                                                       resolutionType: "changeAmount",
                                                       alertMeta: {
@@ -1239,27 +1270,19 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                               >
                                                 Change send dates
                                               </button>
-                                              {(() => {
-                                                const cName = alert.clientName || selectedClient?.clientName;
-                                                const clientInfo = getClientInfoForAlert(alert, cName);
-                                                const jobTarget = getAlertJobTarget(alert, false, clientInfo);
-                                                if (!jobTarget) return null;
-                                                return (
-                                                  <button
-                                                    className="triage-btn"
-                                                    onClick={() => handleViewJobOrExpense(jobTarget)}
-                                                    style={{ ...styles.buttonSecondary, fontSize: "var(--pma-text-sm, 12px)", padding: "5px 12px", color: "#0284c7", borderColor: "#bae6fd", display: "inline-flex", alignItems: "center", gap: "4px" }}
-                                                    title="View and edit job details in pop-up"
-                                                  >
-                                                    View job
-                                                  </button>
-                                                );
-                                              })()}
                                             </div>
                                           )}
                                         </div>
                                       );
                                     })()}
+
+                                    {alert.alertType === "retainer_credit_adjusted_invoice" && (
+                                      <RetainerCreditAdjustedAlertCard
+                                        alert={alert}
+                                        isAdmin={isAdmin}
+                                        onViewInvoiceDetails={openInvoiceDetailsFromAlert}
+                                      />
+                                    )}
 
                                     {alert.alertType === "uninvoiced_new_job" && (
                                       <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#555", display: "flex", flexDirection: "column", gap: "2px", marginTop: "2px", marginBottom: "4px" }}>
@@ -3402,6 +3425,18 @@ export function AlertSelectionSurfaceSection({ ctx }) {
           clientName={retainerAlertResolution.alertMeta?.clientName || selectedClient?.clientName}
           isAdmin={isAdmin}
           onClose={() => setRetainerAlertResolution(null)}
+          onResolved={(resolvedKey, resolvedRowIndex) => removeResolvedProactiveAlert(resolvedKey, resolvedRowIndex)}
+        />
+      )}
+      {retainerMoveInvoice && (
+        <RetainerMoveInvoiceModal
+          alertMeta={retainerMoveInvoice.alertMeta}
+          alertKey={retainerMoveInvoice.alertKey}
+          sessionId={sessionId}
+          clientId={retainerMoveInvoice.clientId || selectedClient?.clientId || ""}
+          clientName={retainerMoveInvoice.alertMeta?.clientName || selectedClient?.clientName}
+          isAdmin={isAdmin}
+          onClose={() => setRetainerMoveInvoice(null)}
           onResolved={(resolvedKey, resolvedRowIndex) => removeResolvedProactiveAlert(resolvedKey, resolvedRowIndex)}
         />
       )}

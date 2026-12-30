@@ -28,7 +28,9 @@ const {
   isCreditNoteAlert,
   formatSignedGbp,
   getFlagName,
+  getReadableAlertTypeLabel,
   getProactiveCardTitle,
+  parseInfoAlertDetail,
   parseRetroactiveOutgoingsDetail,
 } = await import("../../utils/helpers.js");
 const { computeExpenseTransactionBreakdownEdits_ } = await import(
@@ -46,7 +48,10 @@ const {
 const { isCachedDiscrepancyRowPendingRebuild_ } = await import(
   "../../services/triageSweepService.js"
 );
-const { findPipelineInvoiceInfoMatches_ } = await import(
+const {
+  FLAG_NAMES,
+  findPipelineInvoiceInfoMatches_,
+} = await import(
   "../../services/triageShared.js"
 );
 
@@ -66,6 +71,21 @@ test("Cat92.1: credit note detection, signed GBP formatting, flag names, and del
 
   assert.equal(getFlagName("invoiceDashboardDiscr", { invoiceNo: "CN-0042" }), "Credit note discrepancy");
   assert.equal(getFlagName("invoiceDashboardDiscr", { invoiceNo: "INV-0042", amount: 500 }), "Invoice discrepancy");
+  assert.equal(getFlagName("crmCopiedConfChecked"), "Pipeline job promoted to confirmed");
+  assert.equal(FLAG_NAMES.crmCopiedConfChecked, "Pipeline job promoted to confirmed");
+  assert.equal(getReadableAlertTypeLabel("crmCopiedConfChecked"), "Pipeline job promoted to confirmed");
+  assert.equal(
+    parseInfoAlertDetail("crmCopiedConfChecked", "Copied Pipeline Project to Confirmed: Acme | Brand Refresh [CRM-101]").highlight,
+    "Pipeline job promoted to confirmed jobs."
+  );
+  assert.equal(
+    parseInfoAlertDetail("crmCopiedConfChecked", "Updated Pipeline: Row 5, Acme | Brand Refresh - Copied Status: 'No' -> 'Yes'").highlight,
+    "Pipeline job promoted to confirmed jobs."
+  );
+  assert.equal(
+    parseInfoAlertDetail("crmCopiedConfChecked", "Unstructured promotion line").highlight,
+    "Pipeline job promoted to confirmed jobs."
+  );
 
   assert.equal(
     getProactiveCardTitle({ alertType: "deleted_invoice", isCreditNote: true, invoiceRef: "CN-0042" }),

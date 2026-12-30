@@ -12,8 +12,8 @@
  *   - `legacyFingerprintHash`: 16-char bridge hash from `buildAlertFingerprint`
  *     used for 1-to-1 shadow parity verification during the 21-day burn-in.
  *
- * Also declares `ALERT_TYPE_MANIFEST` covering 100% of the 54 canonical alert
- * types (8 actionable discrepancy + 8 informational AutoLog + 38 proactive)
+ * Also declares `ALERT_TYPE_MANIFEST` covering 100% of the 56 canonical alert
+ * types (8 actionable discrepancy + 8 informational AutoLog + 40 proactive)
  * verified statically by `scripts/check-stage-static-guards.mjs`.
  *
  * Strictly server-only (`AGENTS.md` Rules 13, 15).
@@ -81,8 +81,9 @@ const SUBJECT_STRATEGY_BY_TYPE = Object.freeze({
   crmCopiedConfUnchecked: "autolog_info_line",
   crmCopiedConfDelete: "autolog_info_line",
 
-  // 38 Proactive check types
+  // 40 Proactive check types
   retainer_invoice: "retainer_invoice_due",
+  retainer_credit_adjusted_invoice: "retainer_credit_adjusted_invoice",
   crm_wipe: "client_scoped_key",
   crm_sync_blocked: "client_scoped_key",
   crm_data_auto_corrected: "client_scoped_key",
@@ -145,7 +146,7 @@ export const ALERT_TYPE_MANIFEST = buildManifestEntries_();
 
 /**
  * Verifies 100% bidirectional parity between `ALERT_TYPE_MANIFEST` and the
- * canonical constants in `utils/helpers.js` (8 actionable + 8 info + 39 proactive = 55).
+ * canonical constants in `utils/helpers.js` (8 actionable + 8 info + 40 proactive = 56).
  */
 export function validateAlertTypeManifestCompleteness() {
   const expected = new Set([
@@ -671,6 +672,13 @@ function buildSubjectKey_(src, alertType, category, fks, effectiveClientName, en
         return `retainer_sched:${fks.job_id}:${subKind}`;
       }
       return `retainer_sched_key:${sha16_(stripClientNameSegment_(src.legacyAlertKey || src.alertKey || summaryText, effectiveClientName))}`;
+    }
+
+    case "retainer_credit_adjusted_invoice": {
+      const invRef = normRef_(meta.invoiceRef || src.invoiceRef || "");
+      if (fks.job_invoice_id) return `ret_credit_inv:${fks.job_invoice_id}`;
+      if (fks.job_id && invRef) return `ret_credit_inv:${fks.job_id}:${invRef}`;
+      return `ret_credit_inv_key:${sha16_(stripClientNameSegment_(src.legacyAlertKey || src.alertKey || summaryText, effectiveClientName))}`;
     }
 
     case "sheet_bridge_retainer_edit": {

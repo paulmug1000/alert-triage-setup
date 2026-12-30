@@ -8,6 +8,7 @@ export default function PMAAlertsPage({
   initialClients = [],
   initialIntegrations = null,
   initialExecutionControls = null,
+  initialAlertSummary = null,
   initialQuery = null,
 }) {
   return (
@@ -18,6 +19,7 @@ export default function PMAAlertsPage({
       initialClients={initialClients}
       initialIntegrations={initialIntegrations}
       initialExecutionControls={initialExecutionControls}
+      initialAlertSummary={initialAlertSummary}
       initialQuery={initialQuery}
     />
   );
@@ -94,6 +96,7 @@ export async function getServerSideProps(context) {
     initialClients,
     initialIntegrations,
     initialExecutionControls = null,
+    initialAlertSummary = null,
   } = await getSsrInitialPmaData(sessionUser);
   return {
     props: {
@@ -101,6 +104,7 @@ export async function getServerSideProps(context) {
       initialClients: initialClients || [],
       initialIntegrations: initialIntegrations || null,
       initialExecutionControls: initialExecutionControls || null,
+      initialAlertSummary: initialAlertSummary || null,
       initialQuery: pickInitialPmaQuery(context.query),
     },
   };

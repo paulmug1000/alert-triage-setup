@@ -57,7 +57,7 @@ function makeFailingSupabaseProxy(message = "simulated timeout") {
   };
 }
 
-test("cat227: SYSTEM_VERSION >= 3.122 and all 39 proactive checks are registered in sweep", () => {
+test("cat227: SYSTEM_VERSION >= 3.122 and all 40 proactive checks are registered in sweep", () => {
   assert.ok(parseFloat(SYSTEM_VERSION) >= 3.122, `Expected SYSTEM_VERSION >= 3.122, got ${SYSTEM_VERSION}`);
 
   const stdTypes = getStandardProactiveSweepTypes();
@@ -65,8 +65,8 @@ test("cat227: SYSTEM_VERSION >= 3.122 and all 39 proactive checks are registered
     .filter((e) => e.category === "proactive")
     .map((e) => e.alertType);
 
-  assert.equal(manifestProactive.length, 39, `Expected 39 proactive types in manifest, got ${manifestProactive.length}`);
-  assert.equal(stdTypes.length, 32, `Expected 32 standard proactive sweep types, got ${stdTypes.length}`);
+  assert.equal(manifestProactive.length, 40, `Expected 40 proactive types in manifest, got ${manifestProactive.length}`);
+  assert.equal(stdTypes.length, 33, `Expected 33 standard proactive sweep types, got ${stdTypes.length}`);
 
   for (const restored of [
     "retainer_schedule_anomaly",

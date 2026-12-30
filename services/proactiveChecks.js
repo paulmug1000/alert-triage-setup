@@ -2081,6 +2081,14 @@ export async function checkRetainerScheduleAnomalies_(clientName, masterSheetId,
   return [];
 }
 
+export async function checkCreditAdjustedRetainerInvoices_(clientName, masterSheetId, sharedData) {
+  if (sharedData?.relationalBundle) {
+    const { checkCreditAdjustedRetainerInvoicesFromEntities_ } = await import("./retainerCreditAdjustedInvoiceService.js");
+    return checkCreditAdjustedRetainerInvoicesFromEntities_(clientName, sharedData);
+  }
+  return [];
+}
+
 export async function checkSheetBridgeRetainerEdits_(clientName, masterSheetId, sharedData) {
   if (sharedData?.relationalBundle && Array.isArray(sharedData.relationalBundle.automationLogEntries)) {
     return checkSheetBridgeRetainerEditsFromEntities_(clientName, sharedData);

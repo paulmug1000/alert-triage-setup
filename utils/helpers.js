@@ -1537,6 +1537,7 @@ export function eomTargetMonthToWorkMonth(targetMonthKey) {
 
 export const PROACTIVE_TYPE_LABELS = {
   retainer_invoice: "Retainer invoice",
+  retainer_credit_adjusted_invoice: "Retainer invoice matched with credit adjustment",
   crm_wipe: "CRM data wipe",
   crm_sync_blocked: "CRM sync paused",
   crm_data_auto_corrected: "CRM data auto-corrected",
@@ -1833,7 +1834,7 @@ export function sanitizeTriageAlertCollectionForNonAdmin_(alerts) {
       if (copy.pulseClientId) copy.clientId = copy.pulseClientId;
       else delete copy.clientId;
     }
-    for (const k of ["heading", "detail", "message", "flagDetail", "alertSummary"]) {
+    for (const k of ["title", "heading", "detail", "message", "flagDetail", "alertSummary"]) {
       if (typeof copy[k] === "string" && copy[k]) {
         copy[k] = sanitizeSpreadsheetTerms(copy[k]);
       }
@@ -2240,7 +2241,7 @@ export const getFlagName = (flagKey, alertOrSubType = null) => {
     "crmPipeAppDiscr": "Job discrepancy - in Pulse but not in CRM (Pipeline)",
     "crmConfDashDiscr": "Job discrepancy - Pulse-CRM (Confirmed)",
     "crmConfAppDiscr": "Job discrepancy - in Pulse but not in CRM (Confirmed)",
-    "crmCopiedConfChecked": "CRM copied to conf box checked",
+    "crmCopiedConfChecked": "Pipeline job promoted to confirmed",
     "crmCopiedConfUnchecked": "CRM copied to conf box UNchecked",
     "crmCopiedConfDelete": "CRM copied to conf box DELETE",
     "retainerInvoicesCreated": "Retainer invoices created",
@@ -3211,7 +3212,7 @@ export function parseInfoAlertDetail(flagType, detail = "") {
         endDate: endMatch ? endMatch[1].trim() : "",
         highlight: clean.includes("Converted")
           ? "Converted pipeline job to confirmed retainer."
-          : "Pipeline project promoted to confirmed jobs (copied box checked)."
+          : "Pipeline job promoted to confirmed jobs."
       };
     }
     if (flagType === "crmCopiedConfChecked") {
@@ -3245,7 +3246,7 @@ export function parseInfoAlertDetail(flagType, detail = "") {
           projectCode,
           pipelineRow: upd[1] ? parseInt(upd[1], 10) : null,
           confirmedRow: null,
-          highlight: "Pipeline project promoted to Confirmed jobs (Copied box checked)."
+          highlight: "Pipeline job promoted to confirmed jobs."
         };
       }
     }
@@ -3374,7 +3375,7 @@ export function parseInfoAlertDetail(flagType, detail = "") {
   if (rowMatch) res.rowNum = parseInt(rowMatch[1], 10);
 
   const DEFAULT_INFO_HIGHLIGHTS = {
-    crmCopiedConfChecked: "Pipeline project promoted to Confirmed jobs (Copied box checked).",
+    crmCopiedConfChecked: "Pipeline job promoted to confirmed jobs.",
     crmCopiedConfUnchecked: "Copied status reverted back from Yes to No by CRM source.",
     crmCopiedConfDelete: "Confirmed job removed because CRM deal was deleted or moved.",
     retainerInvoicesCreated: "Added future monthly billing periods for retainer contract.",
@@ -3575,6 +3576,13 @@ export function getProactiveCardTitle(alert, isAdmin = true) {
     case "retainer_schedule_anomaly": {
       const rawTitle = alert.heading || m.heading || "Retainer billing schedule anomaly";
       return isAdmin ? rawTitle : sanitizeSpreadsheetTerms(rawTitle);
+    }
+    case "retainer_credit_adjusted_invoice": {
+      const invRef = m.invoiceRef || alert.invoiceRef || "";
+      const pLbl = m.periodLabel || alert.periodLabel || "";
+      if (invRef && pLbl) return `Retainer invoice #${invRef} matched with credit adjustment (${pLbl})`;
+      if (invRef) return `Retainer invoice #${invRef} matched with credit adjustment`;
+      return "Retainer invoice matched with credit adjustment";
     }
     case "closed_month_date_change": {
       const jobLabel = [m.endClientName, m.jobName].filter(Boolean).join(" — ");

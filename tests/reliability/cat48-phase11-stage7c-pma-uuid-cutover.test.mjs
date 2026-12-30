@@ -138,7 +138,10 @@ test("Cat48.3: Non-admin Sheet ID/URL/scriptId redaction & cache-safe cloning ac
   }
 
   // Contract checks across remaining endpoints
-  const triageShared = readRel("services/triageShared.js");
+  const triageShared =
+    readRel("services/triageShared.js") +
+    "\n" +
+    readRel("services/precomputedAlertsBootstrapService.js");
   assert.match(triageShared, /pulseClientId/);
   assert.match(triageShared, /clientsWithFlags/);
 

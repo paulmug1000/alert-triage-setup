@@ -1364,7 +1364,7 @@ export const STAGE7D_PURE_CORE_NO_SHEETS_FILES = [
 ];
 
 const STAGE7D_FORBIDDEN_SHEETS_IMPORT_RE =
-  /(?:from\s+["'`][^"'`]*sheetsClient(?:\.js)?["'`]|import\s*\(\s*["'`][^"'`]*sheetsClient(?:\.js)?["'`]\s*\)|from\s+["'`]googleapis["'`]|require\s*\(\s*["'`]googleapis["'`]\s*\))/;
+  /(?:from\s+["'`][^"'`]*sheetsClient(?:\.js)?["'`]|import\s*\(\s*["'`][^"'`]*sheetsClient(?:\.js)?["'`]\s*\)|from\s+["'`](?:googleapis|@googleapis\/[^"'`]+|google-auth-library)["'`]|require\s*\(\s*["'`](?:googleapis|@googleapis\/[^"'`]+|google-auth-library)["'`]\s*\))/;
 
 export function scanStage7dCoreSheetsFirewall(appRoot, { fileCache = null, dirCache = null } = {}) {
   const violations = [];

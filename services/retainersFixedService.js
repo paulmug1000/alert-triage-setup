@@ -912,7 +912,7 @@ export async function executeChangeRetainerStartDate(sheets, params = {}) {
     clientSheetId, masterSheetId, client, jobName, parentRowNum,
     newStartDate, newEndDate, noEndDate, newMonthlyAmount,
     clientName, automationCommanderSheetId, preloadedTolerances, isAdmin = false,
-    jobUuid = null, retainerSeriesId = null,
+    jobUuid = null, retainerSeriesId = null, sessionUser = null, bookingOptions = null,
   } = params;
   if (!clientSheetId || !newStartDate || (!jobUuid && !retainerSeriesId && (!jobName || !parentRowNum))) {
     return { success: false, error: "Missing required fields" };
@@ -935,6 +935,8 @@ export async function executeChangeRetainerStartDate(sheets, params = {}) {
       isAdmin: Boolean(isAdmin),
       jobUuid: jobUuid || null,
       retainerSeriesId: retainerSeriesId || null,
+      sessionUser: sessionUser || null,
+      bookingOptions: bookingOptions || null,
     });
     if (directStart?.handled) {
       if (!directStart.success) {
@@ -1961,6 +1963,8 @@ export async function handleChangeRetainerStartDate(req, res, sheets) {
     const result = await executeChangeRetainerStartDate(sheets, {
       ...req.body,
       isAdmin,
+      sessionUser: req._liveSessionUser || null,
+      bookingOptions: req.body?.bookingOptions || null,
       automationCommanderSheetId: req.body.automationCommanderSheetId
     });
     if (!result.success && !result.blocked) {

@@ -2824,6 +2824,15 @@ export async function savePortalJobDirect({
         bookingOptions,
       }).catch((bErr) => console.warn("[relationalPortalJobsService] booking delta reconcile warning:", bErr?.message || bErr));
     }
+    if (resolveStage2WriteMode_(sbCtx) === "pure_entity") {
+      const { recalculateClientPureRelational } = await import("./calcEngine/pureRelationalCalcEngine.js");
+      await recalculateClientPureRelational({
+        clientId: sbCtx.clientId,
+        clientName: sbCtx.clientName,
+        persist: true,
+        dirtyDomains: ["confirmed"],
+      }).catch(() => {});
+    }
   }
 
   // Relink Pulse notes asynchronously (matching save-job.js)
@@ -3516,6 +3525,30 @@ export async function confirmPortalJobDirect({
       });
     }
     const { initializeConfirmedJobBookingsBaseline: initPromoBaseline } = await import("./bookingAdjustmentsService.js");
+    const {
+      checkBookingAdjustmentsSchemaStatus: checkPromoBaStatus,
+      buildJobBookingsMetaDbPatch: buildPromoBaPatch,
+      extractJobBookingsMeta: extractPromoBaMeta,
+    } = await import("./bookingAdjustmentsSchemaStatus.js");
+    const pipeBookingsMeta = extractPromoBaMeta(pipeJob);
+    if (pipeBookingsMeta.excludeFromBookings || pipeBookingsMeta.excludeFromBookingsReason) {
+      const promoBaStatus = await checkPromoBaStatus({ supabase }).catch(() => ({ jobColsReady: false }));
+      const promoExPatch = buildPromoBaPatch(
+        {
+          excludeFromBookings: pipeBookingsMeta.excludeFromBookings,
+          excludeFromBookingsReason: pipeBookingsMeta.excludeFromBookingsReason,
+        },
+        { jobColsReady: promoBaStatus.jobColsReady, existingExtraFields: persistConf.savedJob?.extra_fields || pipeJob.extra_fields || null }
+      );
+      const { error: promoExErr } = await supabase
+        .from("pulse_jobs")
+        .update(promoExPatch)
+        .eq("client_id", sbCtx.clientId)
+        .eq("id", persistConf.savedJob.id);
+      if (promoExErr) {
+        console.warn("[relationalPortalJobsService] promo exclude_from_bookings copy warning:", promoExErr.message);
+      }
+    }
     const promoTki = tkiDirect || (await loadTenantKeyInfo(sbCtx.clientId, { supabase }).catch(() => ({})));
     await initPromoBaseline({
       supabase,
@@ -3990,6 +4023,14 @@ export async function unconfirmPortalJobDirect({
 
   let pipeSeriesId = persistPipe.savedJob.retainer_series_id || null;
   const oldSeriesId = confJob.retainer_series_id;
+  const unconfBookingTki = tkiDirect || (await loadTenantKeyInfo(sbCtx.clientId, { supabase }).catch(() => ({})));
+  const beforeUnconfBookingSnap = await (await import("./bookingAdjustmentsService.js"))
+    .captureJobBookingSnapshot(supabase, sbCtx.clientId, confJob.id, {
+      tenantKeyInfo: unconfBookingTki || {},
+      preloadedJob: confJob,
+      preloadedPeriods: perRes.data || [],
+    })
+    .catch(() => null);
   try {
     if (
       String(persistPipe.savedJob.job_type || "").trim().toLowerCase() === "retainer" &&
@@ -4024,6 +4065,18 @@ export async function unconfirmPortalJobDirect({
       .eq("id", confJob.id)
       .eq("client_id", sbCtx.clientId);
     if (delConfErr) throw new Error(`Failed deleting Confirmed job during unconfirm: ${delConfErr.message}`);
+    if (beforeUnconfBookingSnap) {
+      await (await import("./bookingAdjustmentsService.js"))
+        .reconcileJobBookingOnDelete({
+          supabase,
+          sbCtx,
+          beforeSnapshot: beforeUnconfBookingSnap,
+          tenantKeyInfo: unconfBookingTki || {},
+          sessionUser: userEmail ? { email: userEmail, role: userRole, isAdmin } : null,
+          sourceOrigin: "portal",
+        })
+        .catch(() => {});
+    }
   } catch (unconfErr) {
     if (!isExistingJob && persistPipe.savedJob?.id) {
       const { error: rbErr } = await supabase.from("pulse_jobs").delete().eq("id", persistPipe.savedJob.id).eq("client_id", sbCtx.clientId);

@@ -1323,10 +1323,10 @@ export async function reorderBudgetSalaryRows({
       ).catch(() => ({ data: [] }));
       const adjUpdates = [];
       for (const adj of budAdjs || []) {
-        const newRow =
-          (adj?.budget_item_id && idToNewRow.get(String(adj.budget_item_id))) ??
-          (Number.isInteger(Number(adj?.sheet_row_num)) && rowMoveMap.get(Number(adj.sheet_row_num))) ??
-          null;
+        const rawRowNum = toPositiveRowNum(adj?.sheet_row_num);
+        const byItemId = adj?.budget_item_id ? idToNewRow.get(String(adj.budget_item_id)) : undefined;
+        const byRowNum = rawRowNum !== null ? rowMoveMap.get(rawRowNum) : undefined;
+        const newRow = byItemId !== undefined ? byItemId : byRowNum !== undefined ? byRowNum : null;
         if (newRow !== null && newRow !== adj.sheet_row_num) {
           adjUpdates.push({ id: adj.id, sheet_row_num: newRow });
         }

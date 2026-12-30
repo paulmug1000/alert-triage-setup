@@ -397,7 +397,7 @@ async function main() {
         }
       } else {
         // Archived clients: zero residual -1000000 / 50000 tax metric_series rows directly
-        const { data: badSeries } = await fetchAllPagedRows(() =>
+        const { data: badSeries, error: badSeriesErr } = await fetchAllPagedRows(() =>
           sb
             .from("pulse_metric_series")
             .select("id, metric_key, numeric_value")
@@ -406,6 +406,7 @@ async function main() {
             .in("metric_key", ["R19", "R21", "R61", "R63"])
             .order("id", { ascending: true })
         );
+        if (badSeriesErr) throw new Error(`Failed loading tax metric_series for ${c.client_name}: ${badSeriesErr.message}`);
         const toZeroIds = (badSeries || [])
           .filter(
             (r) =>

@@ -3128,42 +3128,7 @@ export async function runPureCrmSequenceDirect(
     }
   };
 
-  const repo =
-    repoOverride ||
-    (await loadPureAutomatorRepo(ctx, {
-      includeConfirmed: true,
-      includePipeline: true,
-      includeOutgoings: true,
-      includeMasterTables: ["crmDeals"],
-    }));
-
-  let masterBundle = repo.masterBundle;
-  const cfg = masterBundle?.config || {};
-  const { keyInfoGrid, alertGrid, tki } = resolvePureAutomatorConfig(repo, { domain: "crm" });
-  const kiAcc = makeGridAdapter_(keyInfoGrid);
-  const alertAcc = makeGridAdapter_(alertGrid);
-
-  let updateCount = 0;
-  let isSuccess = true;
-  let msg = "";
-  let hasCrmErrors = false;
-  let firstCrmError = "";
-  let summaryText = "";
-  let crmSyncBlocked = null;
-  let crmDealsPulled = 0;
-  const logs = [];
-  let massDeleteAborted = false;
-  let writeBreakerAborted = false;
-  let entityWriteSucceeded = false;
-  let recomputeOnlyError = false;
-  let crmDirtyJobTabs = [];
-  const isAutomatedRun =
-    !userEmail ||
-    userEmail === "System" ||
-    userEmail === "system@cron" ||
-    String(userEmail).startsWith("System (");
-
-  // Lock sequence_locks.crm in sync_schedules.flags (fail closed before mutating)
+  // Lock sequence_locks.crm BEFORE loading repo snapshot (fail closed before reading/mutating)
   let crmLockHeld = false;
   let crmLockToken = "";
   if (!dryRun && ctx?.clientId) {
@@ -3191,6 +3156,50 @@ export async function runPureCrmSequenceDirect(
     crmLockHeld = true;
     crmLockToken = lockRes.lockToken || "";
   }
+
+  let repo;
+  try {
+    repo =
+      repoOverride ||
+      (await loadPureAutomatorRepo(ctx, {
+        includeConfirmed: true,
+        includePipeline: true,
+        includeOutgoings: true,
+        includeMasterTables: ["crmDeals"],
+      }));
+  } catch (loadErr) {
+    if (crmLockHeld) {
+      await releaseSequenceLock(ctx, "crm", nowDate, { lockToken: crmLockToken }).catch(() => {});
+    }
+    throw loadErr;
+  }
+
+  let masterBundle = repo.masterBundle;
+  const cfg = masterBundle?.config || {};
+  const { keyInfoGrid, alertGrid, tki } = resolvePureAutomatorConfig(repo, { domain: "crm" });
+  const kiAcc = makeGridAdapter_(keyInfoGrid);
+  const alertAcc = makeGridAdapter_(alertGrid);
+
+  let updateCount = 0;
+  let isSuccess = true;
+  let msg = "";
+  let hasCrmErrors = false;
+  let firstCrmError = "";
+  let summaryText = "";
+  let crmSyncBlocked = null;
+  let crmDealsPulled = 0;
+  const logs = [];
+  let massDeleteAborted = false;
+  let writeBreakerAborted = false;
+  let entityWriteSucceeded = false;
+  let recomputeOnlyError = false;
+  let crmDirtyJobTabs = [];
+  const isAutomatedRun =
+    !userEmail ||
+    userEmail === "System" ||
+    userEmail === "system@cron" ||
+    String(userEmail).startsWith("System (");
+
   alertAcc.setCell(4, 8, "YES");
   alertAcc.setCell(4, 9, nowDate);
 
@@ -3809,11 +3818,19 @@ export async function runPureCrmSequenceDirect(
               if (afterCrmBookingBundle) {
                 const { reconcileCrmConfirmedBookings } = await import("../bookingAdjustmentsService.js");
                 const { getSupabaseAdmin } = await import("../supabaseClient.js");
-                await reconcileCrmConfirmedBookings(getSupabaseAdmin(), ctx, {
+                const bkRes = await reconcileCrmConfirmedBookings(getSupabaseAdmin(), ctx, {
                   beforeBundle: beforeCrmBookingBundle,
                   afterBundle: afterCrmBookingBundle,
                   tenantKeyInfo: repo.tenantKeyInfo || tki || {},
                 });
+                if ((bkRes?.additions || 0) > 0 || (bkRes?.reductions || 0) > 0) {
+                  await recalculateClientPureRelational({
+                    clientId: ctx.clientId,
+                    clientName: ctx.clientName,
+                    persist: true,
+                    dirtyDomains: ["confirmed"],
+                  }).catch(() => {});
+                }
               }
             } catch (bkErr) {
               console.warn("[pureCrmAutomatorService] booking delta reconcile warning:", bkErr?.message || bkErr);

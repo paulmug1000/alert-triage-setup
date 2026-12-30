@@ -14,9 +14,16 @@ const LONDON_DATE_FMT = new Intl.DateTimeFormat("en-CA", {
 
 /**
  * Returns today's calendar date in Europe/London as `YYYY-MM-DD`.
+ * @param {Date | number | string} [now]
  */
 export function getLondonTodayYmd(now = new Date()) {
-  const d = now instanceof Date && !Number.isNaN(now.getTime()) ? now : new Date();
+  const parsed =
+    now instanceof Date
+      ? now
+      : typeof now === "number" || (typeof now === "string" && now.trim() !== "")
+        ? new Date(now)
+        : new Date();
+  const d = parsed instanceof Date && !Number.isNaN(parsed.getTime()) ? parsed : new Date();
   const parts = LONDON_DATE_FMT.formatToParts(d);
   const y = parts.find((p) => p.type === "year")?.value || "1970";
   const m = parts.find((p) => p.type === "month")?.value || "01";
@@ -26,6 +33,7 @@ export function getLondonTodayYmd(now = new Date()) {
 
 /**
  * Returns the current calendar month in Europe/London as `YYYY-MM`.
+ * @param {Date | number | string} [now]
  */
 export function getLondonCurrentYm(now = new Date()) {
   return getLondonTodayYmd(now).slice(0, 7);

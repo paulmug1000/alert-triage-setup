@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect, useCallback } from "react";
+import React, { useState, useMemo, useEffect, useCallback, useRef } from "react";
 import Spinner from "../Spinner";
 import { BreakdownViewSkeleton } from "../Skeleton";
 import PortalErrorCard from "./PortalErrorCard";
@@ -212,14 +212,19 @@ export default function CashflowBreakdownView({
 
   const [selectedMonthIdx, setSelectedMonthIdx] = useState(0);
   const [hasUserSelectedMonth, setHasUserSelectedMonth] = useState(false);
+  const prevClientNameRef = useRef(clientName);
   const popstateTick = usePortalPopstateTick();
-  const hydrateKey = String(popstateTick);
+  const hydrateKey = `${clientName || ""}:${popstateTick}`;
   const [urlHydratedKey, setUrlHydratedKey] = useState("");
   const dataReady = availableMonths.length > 0;
 
   useEffect(() => {
-    setHasUserSelectedMonth(false);
-    setSelectedMonthIdx(defaultMonthIdx);
+    if (prevClientNameRef.current !== clientName) {
+      prevClientNameRef.current = clientName;
+      setHasUserSelectedMonth(false);
+      setSelectedMonthIdx(defaultMonthIdx);
+      setUrlHydratedKey("");
+    }
   }, [clientName, defaultMonthIdx]);
 
   useEffect(() => {

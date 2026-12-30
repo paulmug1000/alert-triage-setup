@@ -874,7 +874,7 @@ function walkCodeFiles(dir, exts = [".js"], dirCache = null) {
   for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
     if (ent.name === "node_modules" || ent.name === ".next" || ent.name.startsWith(".")) continue;
     const full = path.join(dir, ent.name);
-    if (ent.isDirectory()) out.push(...walkCodeFiles(full, exts));
+    if (ent.isDirectory()) out.push(...walkCodeFiles(full, exts, dirCache));
     else if (exts.some((ext) => ent.name.endsWith(ext))) out.push(full);
   }
   const sorted = out.sort();

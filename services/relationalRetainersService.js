@@ -565,7 +565,7 @@ export async function changeRetainerEndDateDirect({
     await syncJobBridgeLayoutAfterDirectWrite(supabase, sbCtx, { tabName: "Confirmed", jobId: job.id, repackSlots: false });
     await commitDirectRelationalProjectionToEngine_(sbCtx, ["Confirmed"], { deferComparisonRecompute: true });
     if (beforeEndBookingSnap && !skipBookingReconcile) {
-      await (await import("./bookingAdjustmentsService.js")).reconcileJobBookingAfterMutation({
+      const bRes = await (await import("./bookingAdjustmentsService.js")).reconcileJobBookingAfterMutation({
         supabase,
         sbCtx,
         beforeSnapshot: beforeEndBookingSnap,
@@ -573,7 +573,16 @@ export async function changeRetainerEndDateDirect({
         sessionUser,
         sourceOrigin: "portal",
         bookingOptions,
-      }).catch(() => {});
+      }).catch(() => null);
+      if (bRes?.mode === "record_adjustment" || bRes?.mode === "update_baseline") {
+        const { recalculateClientPureRelational } = await import("./calcEngine/pureRelationalCalcEngine.js");
+        await recalculateClientPureRelational({
+          clientId: sbCtx.clientId,
+          clientName: sbCtx.clientName,
+          persist: true,
+          dirtyDomains: ["confirmed"],
+        }).catch(() => {});
+      }
     }
 
     const trimmedRowNums = toTrim.map((c) => c.rowNum + rowDelta).sort((a, b) => a - b);
@@ -706,7 +715,7 @@ export async function changeRetainerEndDateDirect({
 
   await commitDirectRelationalProjectionToEngine_(sbCtx, ["Confirmed"], { deferComparisonRecompute: true });
   if (beforeEndBookingSnap && !skipBookingReconcile) {
-    await (await import("./bookingAdjustmentsService.js")).reconcileJobBookingAfterMutation({
+    const bRes = await (await import("./bookingAdjustmentsService.js")).reconcileJobBookingAfterMutation({
       supabase,
       sbCtx,
       beforeSnapshot: beforeEndBookingSnap,
@@ -714,7 +723,16 @@ export async function changeRetainerEndDateDirect({
       sessionUser,
       sourceOrigin: "portal",
       bookingOptions,
-    }).catch(() => {});
+    }).catch(() => null);
+    if (bRes?.mode === "record_adjustment" || bRes?.mode === "update_baseline") {
+      const { recalculateClientPureRelational } = await import("./calcEngine/pureRelationalCalcEngine.js");
+      await recalculateClientPureRelational({
+        clientId: sbCtx.clientId,
+        clientName: sbCtx.clientName,
+        persist: true,
+        dirtyDomains: ["confirmed"],
+      }).catch(() => {});
+    }
   }
 
   const addedChildRows = (reconcRes.mutRes?.newChildInfos || []).map((ci) =>
@@ -788,6 +806,11 @@ export async function changeRetainerStartDateDirect({
   if (!ctx?.job?.id) return { handled: false };
 
   const { job, isJobCosting } = ctx;
+  const beforeStartBookingSnap = !skipBookingReconcile && !dryRun
+    ? await (await import("./bookingAdjustmentsService.js"))
+        .captureJobBookingSnapshot(supabase, sbCtx.clientId, job.id, { preloadedJob: job })
+        .catch(() => null)
+    : null;
   const proj = projectSingleConfirmedRetainerGrid_(ctx, 2);
   const parentRow = proj.parentRow;
   const childRows = proj.childRows;
@@ -1294,6 +1317,26 @@ export async function changeRetainerStartDateDirect({
     const postDelta = postParent !== null ? postParent - 2 : 0;
 
     await commitDirectRelationalProjectionToEngine_(sbCtx, ["Confirmed"], { deferComparisonRecompute: true });
+    if (beforeStartBookingSnap && !skipBookingReconcile) {
+      const bRes = await (await import("./bookingAdjustmentsService.js")).reconcileJobBookingAfterMutation({
+        supabase,
+        sbCtx,
+        beforeSnapshot: beforeStartBookingSnap,
+        afterJobId: job.id,
+        sessionUser,
+        sourceOrigin: "portal",
+        bookingOptions,
+      }).catch(() => null);
+      if (bRes?.mode === "record_adjustment" || bRes?.mode === "update_baseline") {
+        const { recalculateClientPureRelational } = await import("./calcEngine/pureRelationalCalcEngine.js");
+        await recalculateClientPureRelational({
+          clientId: sbCtx.clientId,
+          clientName: sbCtx.clientName,
+          persist: true,
+          dirtyDomains: ["confirmed"],
+        }).catch(() => {});
+      }
+    }
 
     return {
       handled: true,
@@ -1804,7 +1847,7 @@ export async function changeRetainerMonthlyAmountDirect({
     await syncJobBridgeLayoutAfterDirectWrite(supabase, sbCtx, { tabName: "Confirmed", jobId: job.id, repackSlots: false });
     await commitDirectRelationalProjectionToEngine_(sbCtx, ["Confirmed"], { deferComparisonRecompute: true });
     if (beforeEndBookingSnap && !skipBookingReconcile) {
-      await (await import("./bookingAdjustmentsService.js")).reconcileJobBookingAfterMutation({
+      const bRes = await (await import("./bookingAdjustmentsService.js")).reconcileJobBookingAfterMutation({
         supabase,
         sbCtx,
         beforeSnapshot: beforeEndBookingSnap,
@@ -1812,7 +1855,16 @@ export async function changeRetainerMonthlyAmountDirect({
         sessionUser,
         sourceOrigin: "portal",
         bookingOptions,
-      }).catch(() => {});
+      }).catch(() => null);
+      if (bRes?.mode === "record_adjustment" || bRes?.mode === "update_baseline") {
+        const { recalculateClientPureRelational } = await import("./calcEngine/pureRelationalCalcEngine.js");
+        await recalculateClientPureRelational({
+          clientId: sbCtx.clientId,
+          clientName: sbCtx.clientName,
+          persist: true,
+          dirtyDomains: ["confirmed"],
+        }).catch(() => {});
+      }
     }
 
     return {
@@ -2772,7 +2824,7 @@ export async function changeRetainerMonthlyAmountDirect({
           endDate: afterNewSnap.endDate || afterOldSnap.endDate,
         };
         // Record net split delta against beforeEndBookingSnap without double-counting the new row's locked 0 baseline
-        await baMod.reconcileJobBookingAfterMutation({
+        const bRes = await baMod.reconcileJobBookingAfterMutation({
           supabase,
           sbCtx,
           beforeSnapshot: beforeEndBookingSnap,
@@ -2780,7 +2832,16 @@ export async function changeRetainerMonthlyAmountDirect({
           sessionUser,
           sourceOrigin: "portal",
           bookingOptions,
-        }).catch(() => {});
+        }).catch(() => null);
+        if (bRes?.mode === "record_adjustment" || bRes?.mode === "update_baseline") {
+          const { recalculateClientPureRelational } = await import("./calcEngine/pureRelationalCalcEngine.js");
+          await recalculateClientPureRelational({
+            clientId: sbCtx.clientId,
+            clientName: sbCtx.clientName,
+            persist: true,
+            dirtyDomains: ["confirmed"],
+          }).catch(() => {});
+        }
       }
     } catch (_) {}
   }

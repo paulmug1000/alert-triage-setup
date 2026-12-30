@@ -1881,9 +1881,9 @@ export default function NonAdminAlertListView({
                           <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#555", display: "flex", flexDirection: "column", gap: "2px", marginTop: "2px", marginBottom: "4px" }}>
                             {m.timestamp && <div><strong>Log timestamp:</strong> {m.timestamp}</div>}
                             {m.sequenceType && <div><strong>Sequence:</strong> {m.sequenceType}</div>}
-                            {m.summary && <div><strong>Summary:</strong> {m.summary}</div>}
-                            {m.jobInfo && <div><strong>Job:</strong> {m.jobInfo}</div>}
-                            {m.detailsSnippet && <div style={{ marginTop: "4px" }}><strong>AutoLog details:</strong><div style={{ fontFamily: "monospace", fontSize: "var(--pma-text-xs, 11px)", color: "#666", backgroundColor: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: "4px", padding: "6px 8px", marginTop: "2px", whiteSpace: "pre-wrap", wordBreak: "break-word" }}>{m.detailsSnippet}</div></div>}
+                            {m.summary && <div><strong>Summary:</strong> {sanitizeSpreadsheetTerms(m.summary)}</div>}
+                            {m.jobInfo && <div><strong>Job:</strong> {sanitizeSpreadsheetTerms(m.jobInfo)}</div>}
+                            {m.detailsSnippet && <div style={{ marginTop: "4px" }}><strong>Sync log details:</strong><div style={{ fontFamily: "monospace", fontSize: "var(--pma-text-xs, 11px)", color: "#666", backgroundColor: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: "4px", padding: "6px 8px", marginTop: "2px", whiteSpace: "pre-wrap", wordBreak: "break-word" }}>{sanitizeSpreadsheetTerms(stripRowInfo(m.detailsSnippet))}</div></div>}
                           </div>
                         )}
 
@@ -2335,15 +2335,15 @@ export default function NonAdminAlertListView({
                                 <div style={{ marginTop: "4px" }}>
                                   <strong>Extracted error:</strong>
                                   <div style={{ fontFamily: "monospace", fontSize: "var(--pma-text-xs, 11px)", color: "#0369a1", backgroundColor: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: "4px", padding: "6px 8px", marginTop: "2px", whiteSpace: "pre-wrap", wordBreak: "break-word" }}>
-                                    {md.errorSnippet}
+                                    {sanitizeSpreadsheetTerms(stripRowInfo(md.errorSnippet))}
                                   </div>
                                 </div>
                               )}
                               {fullDetails && fullDetails.trim() !== (md.errorSnippet || "").trim() && (
                                 <div style={{ marginTop: "4px" }}>
-                                  <strong>AutoLog details:</strong>
+                                  <strong>Sync log details:</strong>
                                   <div style={{ fontFamily: "monospace", fontSize: "var(--pma-text-xs, 11px)", color: "#666", backgroundColor: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: "4px", padding: "6px 8px", marginTop: "2px", whiteSpace: "pre-wrap", wordBreak: "break-word" }}>
-                                    {fullDetails}
+                                    {sanitizeSpreadsheetTerms(stripRowInfo(fullDetails))}
                                   </div>
                                 </div>
                               )}

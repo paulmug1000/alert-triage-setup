@@ -10,6 +10,7 @@
  * - Proper column ranges for each alert type
  */
 
+import crypto from "node:crypto";
 import { waitUntil } from "@vercel/functions";
 import { redisClient, ensureRedisConnected } from "../../services/redisClient";
 import { invalidatePmaClientCache } from "../../services/cacheService";
@@ -294,11 +295,12 @@ export default async function handler(req, res) {
   ]);
   const rawScopedClient_ =
     (req.method === "POST" ? req.body?.clientName : req.query?.clientName) || "";
-  const scopedFlushClient =
+  let scopedFlushClient =
     typeof rawScopedClient_ === "string" && rawScopedClient_.trim()
       ? rawScopedClient_.trim()
       : null;
   let isReadOnlyTriageRequest = false;
+  let dispatchedAsyncChainAck = false;
 
   try {
     // Handle both POST (req.body) and GET (req.query) requests
@@ -2482,9 +2484,12 @@ export default async function handler(req, res) {
           json() { return this; },
           end() { return this; },
         };
-        const task = handleRunFlagSweep(bgReq, bgRes, sheets).catch((bgErr) => {
-          console.error("❌ [Triage API] Background run_flag_sweep error:", bgErr?.message || bgErr);
-        });
+        dispatchedAsyncChainAck = true;
+        const task = handleRunFlagSweep(bgReq, bgRes, sheets)
+          .catch((bgErr) => {
+            console.error("❌ [Triage API] Background run_flag_sweep error:", bgErr?.message || bgErr);
+          })
+          .finally(() => flushPendingClientRecomputes(null, null).catch(() => { }));
         waitUntil(task);
         return res.status(202).json({ success: true, accepted: true, action });
       }
@@ -2583,13 +2588,14 @@ export default async function handler(req, res) {
       }
       const startedAtMs = Date.now();
       const PARITY_INFLIGHT_KEY = "pulse:cron:parity_monitor_inflight";
+      const parityLockToken = crypto.randomUUID();
       let parityLockAcquired = false;
       let paritySkippedInFlight = false;
       try {
         await ensureRedisConnected().catch(() => { });
         if (redisClient?.isOpen) {
           const acquired = await redisClient
-            .set(PARITY_INFLIGHT_KEY, new Date().toISOString(), { EX: 240, NX: true })
+            .set(PARITY_INFLIGHT_KEY, parityLockToken, { EX: 360, NX: true })
             .catch(() => null);
           parityLockAcquired = Boolean(acquired);
           paritySkippedInFlight = !parityLockAcquired;
@@ -2687,7 +2693,17 @@ export default async function handler(req, res) {
         });
       } finally {
         if (parityLockAcquired && redisClient?.isOpen) {
-          await redisClient.del(PARITY_INFLIGHT_KEY).catch(() => { });
+          try {
+            if (typeof redisClient.eval === "function") {
+              await redisClient.eval(
+                "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end",
+                { keys: [PARITY_INFLIGHT_KEY], arguments: [parityLockToken] }
+              );
+            } else {
+              const cur = await redisClient.get(PARITY_INFLIGHT_KEY);
+              if (cur === parityLockToken) await redisClient.del(PARITY_INFLIGHT_KEY);
+            }
+          } catch { }
         }
       }
     } else if (action === "build_cached_alert_options") {
@@ -2722,9 +2738,12 @@ export default async function handler(req, res) {
           json() { return this; },
           end() { return this; },
         };
-        const task = handleBuildCachedAlertOptions(bgReq, bgRes, sheets).catch((bgErr) => {
-          console.error("❌ [Triage API] Background build_cached_alert_options error:", bgErr?.message || bgErr);
-        });
+        dispatchedAsyncChainAck = true;
+        const task = handleBuildCachedAlertOptions(bgReq, bgRes, sheets)
+          .catch((bgErr) => {
+            console.error("❌ [Triage API] Background build_cached_alert_options error:", bgErr?.message || bgErr);
+          })
+          .finally(() => flushPendingClientRecomputes(null, null).catch(() => { }));
         waitUntil(task);
         return res.status(202).json({ success: true, accepted: true, action });
       }
@@ -3315,10 +3334,17 @@ export default async function handler(req, res) {
       error: safeMsg,
     });
   } finally {
-    if (BACKGROUND_POOL_ACTIONS.has(requestAction)) {
-      await flushPendingClientRecomputes(null, scopedFlushClient).catch(() => { });
-    } else if (!isReadOnlyTriageRequest && req.method !== "GET" && scopedFlushClient) {
-      await flushImmediateAndScheduleBackgroundClientRecomputes(null, scopedFlushClient).catch(() => { });
+    if (!dispatchedAsyncChainAck) {
+      const postHydrationClientRaw =
+        (req.method === "POST" ? req.body?.clientName : req.query?.clientName) || "";
+      if (typeof postHydrationClientRaw === "string" && postHydrationClientRaw.trim()) {
+        scopedFlushClient = postHydrationClientRaw.trim();
+      }
+      if (BACKGROUND_POOL_ACTIONS.has(requestAction)) {
+        await flushPendingClientRecomputes(null, scopedFlushClient).catch(() => { });
+      } else if (!isReadOnlyTriageRequest && req.method !== "GET" && scopedFlushClient) {
+        await flushImmediateAndScheduleBackgroundClientRecomputes(null, scopedFlushClient).catch(() => { });
+      }
     }
   }
 }

@@ -367,23 +367,25 @@ export function JobBookingsHistorySection({
                         >
                           {adj.is_ignored ? "Restore" : "Ignore"}
                         </button>
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() => postAction(adj.id, { action: "convert_to_correction" })}
-                          style={{
-                            padding: "2px 8px",
-                            fontSize: "var(--pma-text-xs, 11px)",
-                            fontWeight: 600,
-                            borderRadius: "4px",
-                            border: "1px solid #bfdbfe",
-                            background: "#eff6ff",
-                            color: "#1e40af",
-                            cursor: busy ? "wait" : "pointer",
-                          }}
-                        >
-                          Move to original booking
-                        </button>
+                        {!adj.is_ignored && Boolean(adj.job_id || adj.metadata?.tombstoneAdjustmentId) && (
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => postAction(adj.id, { action: "convert_to_correction" })}
+                            style={{
+                              padding: "2px 8px",
+                              fontSize: "var(--pma-text-xs, 11px)",
+                              fontWeight: 600,
+                              borderRadius: "4px",
+                              border: "1px solid #bfdbfe",
+                              background: "#eff6ff",
+                              color: "#1e40af",
+                              cursor: busy ? "wait" : "pointer",
+                            }}
+                          >
+                            Move to original booking
+                          </button>
+                        )}
                       </div>
                     </div>
                     <div style={{ display: "flex", gap: "10px", alignItems: "center", flexWrap: "wrap", color: "#64748b" }}>
@@ -407,6 +409,7 @@ export function JobBookingsHistorySection({
                           maxWidth: "220px",
                         }}
                       >
+                        <option value="">No lead source captured</option>
                         {Array.from(new Set([adj.lead_source, ...(leadSourceOptions || [])].filter(Boolean))).map((src) => (
                           <option key={src} value={src}>
                             {src}

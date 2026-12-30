@@ -1982,22 +1982,26 @@ export default function AlertSelectionView({
         const chunk = alerts.slice(i, i + 5);
         const chunkResults = await Promise.all(
           chunk.map(async (na) => {
-            const alertPayload = { ...na, heading: na.flagName, detail: na.flagDetail, summary: { summary: na.flagDetail } };
-            const res = await fetch("/api/triage", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({
-                action: "create_task",
-                alert: alertPayload,
-                taskNote: infoBulkTaskNote,
-                snoozedUntil,
-                sessionId,
-                isProactive: false,
-                isInfo: true,
-              }),
-            });
-            const data = await res.json();
-            return { na, data };
+            try {
+              const alertPayload = { ...na, heading: na.flagName, detail: na.flagDetail, summary: { summary: na.flagDetail } };
+              const res = await fetch("/api/triage", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  action: "create_task",
+                  alert: alertPayload,
+                  taskNote: infoBulkTaskNote,
+                  snoozedUntil,
+                  sessionId,
+                  isProactive: false,
+                  isInfo: true,
+                }),
+              });
+              const data = await res.json().catch(() => ({}));
+              return { na, data: res.ok ? data : { success: false, error: data?.error } };
+            } catch (err) {
+              return { na, data: { success: false, error: err?.message } };
+            }
           })
         );
         for (const { na, data } of chunkResults) {
@@ -2188,21 +2192,25 @@ export default function AlertSelectionView({
         const chunk = alerts.slice(i, i + 5);
         const chunkResults = await Promise.all(
           chunk.map(async (alert) => {
-            const res = await fetch("/api/triage", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({
-                action: "create_task",
-                alert: alert,
-                taskNote: proactiveBulkTaskNote,
-                snoozedUntil,
-                sessionId,
-                isProactive: true,
-                proactiveAlertKey: alert.alertKey,
-              }),
-            });
-            const data = await res.json();
-            return { alert, data };
+            try {
+              const res = await fetch("/api/triage", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  action: "create_task",
+                  alert: alert,
+                  taskNote: proactiveBulkTaskNote,
+                  snoozedUntil,
+                  sessionId,
+                  isProactive: true,
+                  proactiveAlertKey: alert.alertKey,
+                }),
+              });
+              const data = await res.json().catch(() => ({}));
+              return { alert, data: res.ok ? data : { success: false, error: data?.error } };
+            } catch (err) {
+              return { alert, data: { success: false, error: err?.message } };
+            }
           })
         );
         for (const { alert, data } of chunkResults) {

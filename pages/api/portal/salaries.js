@@ -580,7 +580,7 @@ export default async function handler(req, res) {
         return res.status(result.statusCode || 409).json(sanitizeFormulaConflictResponse(result, isSysAdmin));
       }
       await invalidateAllCaches();
-      return res.status(200).json(result);
+      return res.status(200).json(isSysAdmin ? result : stripSheetCoordinatesDeep(result));
     }
 
     if (action === "save_forecast_override") {
@@ -602,7 +602,7 @@ export default async function handler(req, res) {
         sessionUser,
       });
       await invalidateAllCaches();
-      return res.status(200).json(result);
+      return res.status(200).json(isSysAdmin ? result : stripSheetCoordinatesDeep(result));
     }
 
     if (action === "save_profit_share_release") {

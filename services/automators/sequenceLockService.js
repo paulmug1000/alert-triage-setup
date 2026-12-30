@@ -98,10 +98,14 @@ export function parseSequenceLockTimestampMs(rawTs) {
 
 export function readSequenceLocksFromFlags(flags) {
   const src = flags?.sequence_locks && typeof flags.sequence_locks === "object" ? flags.sequence_locks : {};
-  const normSlot = (slot) => ({
-    locked: Boolean(slot && (slot.locked === true || String(slot.locked || "").trim().toUpperCase() === "YES")),
-    locked_at: slot?.locked_at ? String(slot.locked_at) : "",
-  });
+  const normSlot = (slot) => {
+    const isLocked = Boolean(slot && (slot.locked === true || String(slot.locked || "").trim().toUpperCase() === "YES"));
+    return {
+      locked: isLocked,
+      locked_at: slot?.locked_at ? String(slot.locked_at) : "",
+      ...(isLocked && slot?.lock_token ? { lock_token: String(slot.lock_token) } : {}),
+    };
+  };
   return {
     invoice: normSlot(src.invoice),
     outgoings: normSlot(src.outgoings),
@@ -227,20 +231,44 @@ export async function readRelationalSequenceLocksForClient(
   const evalRes = evaluateRelationalSequenceLocks(row.flags || {}, { nowMs });
   if (autoForceClear && evalRes.forceClearedDomains.length > 0 && row.id) {
     const existingFlags = row.flags && typeof row.flags === "object" ? row.flags : {};
-    const nextLocks = readSequenceLocksFromFlags(existingFlags);
+    const clearedPatch = {};
     for (const dom of evalRes.forceClearedDomains) {
-      nextLocks[dom] = { locked: false, locked_at: "" };
+      clearedPatch[dom] = { locked: false, locked_at: "" };
     }
     try {
-      const { error } = await sb
-        .from("sync_schedules")
-        .update({
-          flags: { ...existingFlags, sequence_locks: nextLocks },
-          updated_at: new Date(nowMs).toISOString(),
-        })
-        .eq("id", row.id);
-      if (error) {
-        console.warn("[sequenceLockService] Auto force-clear update warning:", error.message);
+      let clearedViaRpc = false;
+      if (typeof sb.rpc === "function") {
+        const rpcRes = await sb.rpc("patch_sync_schedule_flags_tx", {
+          p_client_id: row.client_id || null,
+          p_client_name: row.client_name || "",
+          p_op: "merge_flags",
+          p_domain: "",
+          p_slot: { sequence_locks: clearedPatch },
+          p_expected_token: "",
+          p_force: false,
+          p_stale_ms: SEQUENCE_LOCK_STALE_MS,
+          p_history_json: null,
+          p_now: new Date(nowMs).toISOString(),
+        });
+        if (!rpcRes?.error && rpcRes?.data?.ok) {
+          clearedViaRpc = true;
+        }
+      }
+      if (!clearedViaRpc) {
+        const nextLocks = readSequenceLocksFromFlags(existingFlags);
+        for (const dom of evalRes.forceClearedDomains) {
+          nextLocks[dom] = { locked: false, locked_at: "" };
+        }
+        const { error } = await sb
+          .from("sync_schedules")
+          .update({
+            flags: { ...existingFlags, sequence_locks: nextLocks },
+            updated_at: new Date(nowMs).toISOString(),
+          })
+          .eq("id", row.id);
+        if (error) {
+          console.warn("[sequenceLockService] Auto force-clear update warning:", error.message);
+        }
       }
     } catch (_) { }
   }
@@ -429,13 +457,41 @@ export async function patchSyncScheduleFlagsAtomically(
 ) {
   const sb = supabase || getSupabaseAdmin();
   if (!sb) return { ok: false, reason: "no_supabase" };
+  const safePatch = patch && typeof patch === "object" ? patch : {};
+  const nowIso = toIsoSafe_(nowDate);
+  const { clientId, clientName } = extractClientIds_(ctxOrClient);
+  if (typeof sb.rpc === "function" && (clientId || clientName)) {
+    const rpcRes = await sb.rpc("patch_sync_schedule_flags_tx", {
+      p_client_id: clientId,
+      p_client_name: clientName,
+      p_op: "merge_flags",
+      p_domain: "",
+      p_slot: safePatch,
+      p_expected_token: "",
+      p_force: false,
+      p_stale_ms: SEQUENCE_LOCK_STALE_MS,
+      p_history_json: null,
+      p_now: nowIso,
+    });
+    if (!rpcRes?.error && rpcRes?.data?.ok) {
+      return { ok: true, flags: rpcRes.data.flags || safePatch };
+    }
+    if (
+      rpcRes?.error &&
+      !isMissingPatchSyncScheduleRpc_(rpcRes.error)
+    ) {
+      return { ok: false, error: rpcRes.error };
+    }
+    if (rpcRes?.data && rpcRes.data.ok === false && rpcRes.data.reason !== "invalid_op") {
+      return { ok: false, reason: rpcRes.data.reason };
+    }
+  }
   return enqueueClientScheduleMutation_(ctxOrClient, async () => {
     const row = await resolveScheduleRow_(sb, ctxOrClient);
-    const nowIso = toIsoSafe_(nowDate);
     const rowFilterCol = row?.id ? "id" : row?.client_id ? "client_id" : row?.client_name ? "client_name" : null;
     if (!rowFilterCol) return { ok: false, reason: "not_found" };
     const existingFlags = row.flags && typeof row.flags === "object" ? row.flags : {};
-    const nextFlags = { ...existingFlags, ...(patch && typeof patch === "object" ? patch : {}) };
+    const nextFlags = { ...existingFlags, ...safePatch };
     const { error } = await sb
       .from("sync_schedules")
       .update({ flags: nextFlags, updated_at: nowIso })
@@ -551,7 +607,10 @@ export async function acquireSequenceLock(ctxOrClient, domain, nowDate = new Dat
 export async function releaseSequenceLock(ctxOrClient, domain, nowDate = new Date(), opts = {}) {
   if (!SEQUENCE_LOCK_DOMAINS.includes(domain)) return { ok: false, reason: "invalid_domain" };
   const rKey = seqLockRedisKey_(ctxOrClient, domain);
-  const expectedToken = opts?.lockToken ? String(opts.lockToken) : (rKey ? _activeSeqLockTokens.get(rKey) || "" : "");
+  const hasExplicitToken = Boolean(opts && Object.prototype.hasOwnProperty.call(opts, "lockToken"));
+  const expectedToken = hasExplicitToken
+    ? String(opts.lockToken || "")
+    : (rKey ? _activeSeqLockTokens.get(rKey) || "" : "");
   const sb = opts?.supabase || getSupabaseAdmin();
   const nowIso = toIsoSafe_(nowDate);
   const slotVal = { locked: false, locked_at: "" };

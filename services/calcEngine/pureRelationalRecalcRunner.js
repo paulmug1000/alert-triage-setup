@@ -632,6 +632,7 @@ async function persistStage5ContinuousArtifacts_({
       pipelineVectors: result.pipelineVectors,
       confirmedJobs: inputs.jobs,
       confirmedInvoices: inputs.invoices,
+      bookingAdjustments: inputs.bookingAdjustments || [],
       tenantKeyInfo: result.tenantKeyInfo,
       fyCalendar: result.fyCalendar,
     });
@@ -2602,7 +2603,7 @@ async function executeRecalculateClientPureRelational_({
           p_client_name: resolvedName,
           p_scenario_id: "base",
           p_now_iso: nowIso,
-          p_observed_dirty_seq: observedDirtySeq,
+          p_observed_dirty_seq: Math.max(0, Number(observedDirtySeq) || 0),
           p_mark_clean: Boolean(!hadPreSyncError),
           p_rollups: rollupUpserts,
           p_cleanup_rollups_gt: shouldCleanupRollups ? bridgeCalcsRollups.length : null,
@@ -2647,11 +2648,9 @@ async function executeRecalculateClientPureRelational_({
           const postTimeoutSeqs = await readCurrentRecalcSeqs_(clientId).catch(() => null);
           const supersededAfterTimeout =
             !lockStillHeld ||
-            Boolean(
-              postTimeoutSeqs &&
-              postTimeoutSeqs.dirtySeq > observedDirtySeq &&
-              postTimeoutSeqs.cleanSeq >= observedDirtySeq
-            );
+            !postTimeoutSeqs ||
+            Number(postTimeoutSeqs.dirtySeq) > observedDirtySeq ||
+            Number(postTimeoutSeqs.cleanSeq) > observedDirtySeq;
           if (supersededAfterTimeout) {
             console.warn(
               `[pureRelationalRecalcRunner] Skipping chunked fallback after timeout for ${resolvedName}: lockHeld=${lockStillHeld}, observedDirty=${observedDirtySeq}, latestDirty=${postTimeoutSeqs?.dirtySeq}, latestClean=${postTimeoutSeqs?.cleanSeq}`

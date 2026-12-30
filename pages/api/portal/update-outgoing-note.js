@@ -265,7 +265,7 @@ export default async function handler(req, res) {
           if (!isPlIncoming && !lockedExistingByAppId.has(idStr)) {
             return res.status(403).json({
               success: false,
-              error: "Forbidden: Only Admins and Client Managers can assign contractor bills.",
+              error: "Forbidden: Only admins and client managers can assign contractor bills.",
             });
           }
         }

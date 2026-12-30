@@ -4,6 +4,7 @@ import {
   resolveAuthorizedApiTenant,
   isReadOnlySession,
   installSheetIdBoundary,
+  canAccessPma,
 } from "../../../services/userPermissions.js";
 import { assertClientPortalLive } from "../../../services/setupService.js";
 import { isSupabaseConfigured, isSupabaseControlPlaneActive } from "../../../services/supabaseClient.js";
@@ -106,7 +107,7 @@ export default async function handler(req, res) {
     const sbCtx = {
       clientId: auth.clientId,
       clientName: verifiedName,
-      clientSheetId: auth.clientSheetId || "",
+      clientSheetId: auth.clientSheetId || auth.clientId || "",
       masterSheetId: auth.masterSheetId || "",
     };
 
@@ -116,6 +117,26 @@ export default async function handler(req, res) {
         jobId: String(jobId || "").trim(),
         retainerSeriesId: String(retainerSeriesId || "").trim(),
       });
+      if (!isSysAdmin && result && Array.isArray(result.adjustments)) {
+        const isExternal = !canAccessPma(sessionUser);
+        const safeAdjs = result.adjustments.map((adj) => {
+          const next = { ...adj };
+          if (next.source_origin === "sheet_bridge") next.source_origin = "pulse_sync";
+          if (next.sourceOrigin === "sheet_bridge") next.sourceOrigin = "pulse_sync";
+          if (isExternal) {
+            if (next.source_origin === "pma") next.source_origin = "Pulse";
+            if (next.sourceOrigin === "pma") next.sourceOrigin = "Pulse";
+          }
+          if (typeof next.created_by === "string" && /sheet_bridge/i.test(next.created_by)) {
+            next.created_by = "";
+          }
+          for (const field of ["notes", "excludeReason", "ignore_reason", "reasonLabel", "reason_label"]) {
+            if (typeof next[field] === "string") next[field] = sanitizeSpreadsheetTerms(next[field]);
+          }
+          return next;
+        });
+        return res.status(200).json({ ...result, adjustments: safeAdjs });
+      }
       return res.status(200).json(result);
     }
 

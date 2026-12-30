@@ -173,10 +173,6 @@ export default async function handler(req, res) {
           const { cellRef: _cr, sheetRow: _sr, colIdx: _ci, ...safeResult } = result;
           return res.status(200).json(safeResult);
         }
-        if (!sessionUser.isAdmin && result && typeof result === "object") {
-          const { colIdx: _ci, ...safeResult } = result;
-          return res.status(200).json(safeResult);
-        }
         return res.status(200).json(result);
       }
 

@@ -85,7 +85,7 @@ async function acquireRolloverBridgeLock_(clientName, { failClosed = true, ttlSe
     if (Date.now() >= deadline) break;
     await new Promise((r) => setTimeout(r, 200));
   }
-  if (!token && failClosed) {
+  if (!token && (redisClient?.isOpen || failClosed)) {
     const busyErr = new Error(
       !redisClient?.isOpen
         ? `Sheet Bridge lock unavailable (Redis offline) for "${clientName}"; aborting to prevent concurrent sheet corruption.`
@@ -1128,12 +1128,13 @@ export async function executeRollClientSheetWindow({
   // 7. Push new 3-FY window out to paired Client Google Sheet & update baseline
   let outboundPush = null;
   if (deferOutboundPush && typeof waitUntil === "function") {
+    const deferredPromise = runDeferredRolloverTasks_();
     try {
       deferredLockHandoff = true;
-      waitUntil(runDeferredRolloverTasks_());
+      waitUntil(deferredPromise);
     } catch {
       deferredLockHandoff = false;
-      outboundPush = await runDeferredRolloverTasks_();
+      outboundPush = await deferredPromise;
     }
   } else {
     outboundPush = await runDeferredRolloverTasks_();
@@ -1843,12 +1844,13 @@ export async function executeReanchorClientFinancialYear({
 
   let outboundPush = null;
   if (deferOutboundPush && typeof waitUntil === "function") {
+    const deferredPromise = runDeferredReanchorTasks_();
     try {
       deferredReanchorLockHandoff = true;
-      waitUntil(runDeferredReanchorTasks_());
+      waitUntil(deferredPromise);
     } catch {
       deferredReanchorLockHandoff = false;
-      outboundPush = await runDeferredReanchorTasks_();
+      outboundPush = await deferredPromise;
     }
   } else {
     outboundPush = await runDeferredReanchorTasks_();

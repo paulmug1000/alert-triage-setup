@@ -132,7 +132,9 @@ export default async function handler(req, res) {
       if (grantOwner && callerEmail !== grantOwner) {
         let isSelfServeMember = false;
         if (boundClientId) {
-          const access = await canUserManageSelfServeOnboarding(sessionUser, boundClientId).catch(() => null);
+          const access = await canUserManageSelfServeOnboarding(sessionUser, boundClientId, {
+            requiredScope: "crm",
+          }).catch(() => null);
           isSelfServeMember = Boolean(access?.allowed && access?.isSelfServe);
         }
         if (!isSelfServeMember) {

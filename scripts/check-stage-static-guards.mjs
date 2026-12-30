@@ -1774,11 +1774,58 @@ export function validateMigrationsSecurityDefinerSearchPath(appRoot, schema) {
   const violations = [];
   if (!(schema?.functions instanceof Map)) return violations;
   const migrations = loadStrippedMigrationsForGuard(appRoot, schema);
-  /** @type {Map<string, { isSecDef: boolean, hasSearchPath: boolean, fileName: string }>} */
+  /** @type {Map<string, Map<string, { isSecDef: boolean, hasSearchPath: boolean, fileName: string }>>} */
   const fnState = new Map();
 
+  const normalizeArgSig = (src, parenOpenIdx) => {
+    if (parenOpenIdx < 0 || src[parenOpenIdx] !== "(") return null;
+    let depth = 0;
+    let endIdx = -1;
+    for (let i = parenOpenIdx; i < src.length; i++) {
+      if (src[i] === "(") depth++;
+      else if (src[i] === ")") {
+        depth--;
+        if (depth === 0) {
+          endIdx = i;
+          break;
+        }
+      }
+    }
+    if (endIdx < 0) return null;
+    const rawArgs = src.slice(parenOpenIdx + 1, endIdx).trim();
+    if (!rawArgs) return "";
+    const parts = [];
+    let cur = "";
+    let d = 0;
+    for (let i = 0; i < rawArgs.length; i++) {
+      const ch = rawArgs[i];
+      if (ch === "(") d++;
+      else if (ch === ")") d--;
+      if (ch === "," && d === 0) {
+        parts.push(cur);
+        cur = "";
+      } else {
+        cur += ch;
+      }
+    }
+    if (cur.trim()) parts.push(cur);
+    return parts
+      .map((p) => {
+        const cleaned = p
+          .replace(/\bDEFAULT\b[\s\S]*$/i, "")
+          .replace(/^\s*(?:IN|OUT|INOUT|VARIADIC)\s+/i, "")
+          .trim();
+        const tokens = cleaned.split(/\s+/).filter(Boolean);
+        if (tokens.length === 0) return "";
+        const typeStr = tokens.length > 1 ? tokens.slice(1).join(" ") : tokens[0];
+        return typeStr.toUpperCase().replace(/\s+/g, " ");
+      })
+      .filter(Boolean)
+      .join(",");
+  };
+
   for (const { fileName, sql } of migrations) {
-    /** @type {Array<{ kind: "drop" | "create" | "alter", index: number, rawName: string }>} */
+    /** @type {Array<{ kind: "drop" | "create" | "alter", index: number, endIndex: number, rawName: string }>} */
     const events = [];
     const dropRe = /\bDROP\s+FUNCTION\s+(?:IF\s+EXISTS\s+)?([a-zA-Z0-9_."]+)/gi;
     const createRe = /\bCREATE\s+(?:OR\s+REPLACE\s+)?FUNCTION\s+([a-zA-Z0-9_."]+)\s*\(/gi;
@@ -1786,13 +1833,13 @@ export function validateMigrationsSecurityDefinerSearchPath(appRoot, schema) {
 
     let m;
     while ((m = dropRe.exec(sql)) !== null) {
-      events.push({ kind: "drop", index: m.index, rawName: m[1] });
+      events.push({ kind: "drop", index: m.index, endIndex: m.index + m[0].length, rawName: m[1] });
     }
     while ((m = createRe.exec(sql)) !== null) {
-      events.push({ kind: "create", index: m.index, rawName: m[1] });
+      events.push({ kind: "create", index: m.index, endIndex: m.index + m[0].length - 1, rawName: m[1] });
     }
     while ((m = alterRe.exec(sql)) !== null) {
-      events.push({ kind: "alter", index: m.index, rawName: m[1] });
+      events.push({ kind: "alter", index: m.index, endIndex: m.index + m[0].length - 1, rawName: m[1] });
     }
     events.sort((a, b) => a.index - b.index);
 
@@ -1803,9 +1850,22 @@ export function validateMigrationsSecurityDefinerSearchPath(appRoot, schema) {
       if (!fnName) continue;
 
       if (ev.kind === "drop") {
-        fnState.delete(fnName);
+        const wsSkip = sql.slice(ev.endIndex).match(/^\s*/)?.[0]?.length || 0;
+        const nextIdx = ev.endIndex + wsSkip;
+        if (sql[nextIdx] === "(") {
+          const sig = normalizeArgSig(sql, nextIdx);
+          const ovMap = fnState.get(fnName);
+          if (ovMap && sig !== null) {
+            ovMap.delete(sig);
+            if (ovMap.size === 0) fnState.delete(fnName);
+          }
+        } else {
+          fnState.delete(fnName);
+        }
         continue;
       }
+
+      const argSig = normalizeArgSig(sql, ev.endIndex) ?? "";
 
       if (ev.kind === "create") {
         const tail = sql.slice(ev.index, Math.min(sql.length, ev.index + 80000));
@@ -1826,7 +1886,8 @@ export function validateMigrationsSecurityDefinerSearchPath(appRoot, schema) {
           const semiIdx = tail.indexOf(";");
           combined = semiIdx !== -1 ? tail.slice(0, semiIdx) : tail.slice(0, 800);
         }
-        fnState.set(fnName, {
+        if (!fnState.has(fnName)) fnState.set(fnName, new Map());
+        fnState.get(fnName).set(argSig, {
           isSecDef: /\bSECURITY\s+DEFINER\b/i.test(combined),
           hasSearchPath: /\bSET\s+search_path\s*(?:=|TO)\s*/i.test(combined),
           fileName,
@@ -1835,7 +1896,8 @@ export function validateMigrationsSecurityDefinerSearchPath(appRoot, schema) {
       }
 
       if (ev.kind === "alter") {
-        const prev = fnState.get(fnName);
+        const ovMap = fnState.get(fnName);
+        const prev = ovMap?.get(argSig);
         if (!prev) continue;
         const tail = sql.slice(ev.index);
         const semiIdx = tail.indexOf(";");
@@ -1849,20 +1911,23 @@ export function validateMigrationsSecurityDefinerSearchPath(appRoot, schema) {
         } else if (/\bSECURITY\s+INVOKER\b/i.test(stmt)) {
           next.isSecDef = false;
         }
-        fnState.set(fnName, next);
+        ovMap.set(argSig, next);
       }
     }
   }
 
   for (const fnName of schema.functions.keys()) {
-    const meta = fnState.get(fnName);
-    if (meta && meta.isSecDef && !meta.hasSearchPath) {
-      violations.push({
-        rule: "MIGRATION_SECDEF_MISSING_SEARCH_PATH",
-        file: `supabase/migrations/${meta.fileName}`,
-        line: 1,
-        message: `Live SECURITY DEFINER function "public.${fnName}" lacks a pinned SET search_path clause.`,
-      });
+    const ovMap = fnState.get(fnName);
+    if (!ovMap) continue;
+    for (const [sig, meta] of ovMap.entries()) {
+      if (meta && meta.isSecDef && !meta.hasSearchPath) {
+        violations.push({
+          rule: "MIGRATION_SECDEF_MISSING_SEARCH_PATH",
+          file: `supabase/migrations/${meta.fileName}`,
+          line: 1,
+          message: `Live SECURITY DEFINER function "public.${fnName}(${sig})" lacks a pinned SET search_path clause.`,
+        });
+      }
     }
   }
   return violations;
@@ -1873,7 +1938,7 @@ export function validateMigrationsSecurityDefinerSearchPath(appRoot, schema) {
  * @param {string} apiRoot
  * @param {string} absPath
  * @param {Map<string, { src: string, codeOnly: string | null }> | null} fileCache
- * @returns {{ relPath: string, src: string }}
+ * @returns {{ relPath: string, src: string, codeOnly: string }}
  */
 function resolveApiRouteReexport(apiRoot, absPath, fileCache) {
   /** @type {Set<string>} */
@@ -1885,15 +1950,19 @@ function resolveApiRouteReexport(apiRoot, absPath, fileCache) {
     const hasDefaultHandler = /\bexport\s+default\s+/.test(src);
     const reexportMatch = src.match(/export\s+\{\s*default\s*\}\s+from\s+["']([^"']+)["'];?/);
     if (hasDefaultHandler || !reexportMatch) {
-      return { relPath: path.relative(apiRoot, cur).replace(/\\/g, "/"), src };
+      const codeOnly = getCachedCodeOnly(cur, fileCache).codeOnly || src;
+      return { relPath: path.relative(apiRoot, cur).replace(/\\/g, "/"), src, codeOnly };
     }
     const candidate = path.resolve(path.dirname(cur), reexportMatch[1]);
     cur = fs.existsSync(candidate) ? candidate : (fs.existsSync(`${candidate}.js`) ? `${candidate}.js` : candidate);
     if (!fs.existsSync(cur)) {
-      return { relPath: path.relative(apiRoot, absPath).replace(/\\/g, "/"), src };
+      const codeOnly = getCachedCodeOnly(absPath, fileCache).codeOnly || src;
+      return { relPath: path.relative(apiRoot, absPath).replace(/\\/g, "/"), src, codeOnly };
     }
   }
-  return { relPath: path.relative(apiRoot, absPath).replace(/\\/g, "/"), src: getCachedFile(absPath, fileCache).src };
+  const src = getCachedFile(absPath, fileCache).src;
+  const codeOnly = getCachedCodeOnly(absPath, fileCache).codeOnly || src;
+  return { relPath: path.relative(apiRoot, absPath).replace(/\\/g, "/"), src, codeOnly };
 }
 
 /**
@@ -1912,11 +1981,12 @@ export function validateApiRouteSecurityGuards(appRoot, { fileCache = null, dirC
 
   for (const absPath of files) {
     const origRel = path.relative(apiRoot, absPath).replace(/\\/g, "/");
-    const { relPath, src } = resolveApiRouteReexport(apiRoot, absPath, fileCache);
+    const { relPath, src, codeOnly } = resolveApiRouteReexport(apiRoot, absPath, fileCache);
+    const code = codeOnly && codeOnly.trim().length > 0 ? codeOnly : src;
     const fileLabel = `pages/api/${origRel}`;
 
-    if (PUBLIC_API_ROUTE_ALLOWLIST.has(relPath)) {
-      if (relPath === "dev-login.js" && !/NODE_ENV\s*===\s*["']production["']/.test(src)) {
+    if (PUBLIC_API_ROUTE_ALLOWLIST.has(origRel)) {
+      if (relPath === "dev-login.js" && !/NODE_ENV\s*===\s*["']production["']/.test(code)) {
         violations.push({
           rule: "API_ROUTE_MISSING_AUTH",
           file: fileLabel,
@@ -1924,7 +1994,7 @@ export function validateApiRouteSecurityGuards(appRoot, { fileCache = null, dirC
           message: "dev-login.js must fail closed when NODE_ENV === \"production\".",
         });
       }
-      if (relPath === "auth/sso-verify.js" && !/410/.test(src)) {
+      if (relPath === "auth/sso-verify.js" && !/410/.test(code)) {
         violations.push({
           rule: "API_ROUTE_MISSING_AUTH",
           file: fileLabel,
@@ -1932,7 +2002,7 @@ export function validateApiRouteSecurityGuards(appRoot, { fileCache = null, dirC
           message: "auth/sso-verify.js must remain retired with HTTP 410.",
         });
       }
-      if ((relPath === "auth/send-code.js" || relPath === "auth/verify-code.js") && !/410/.test(src)) {
+      if ((relPath === "auth/send-code.js" || relPath === "auth/verify-code.js") && !/410/.test(code)) {
         violations.push({
           rule: "API_ROUTE_MISSING_AUTH",
           file: fileLabel,
@@ -1940,7 +2010,7 @@ export function validateApiRouteSecurityGuards(appRoot, { fileCache = null, dirC
           message: `${fileLabel} must remain retired with HTTP 410.`,
         });
       }
-      if (relPath === "auth/password.js" && (!/assertTrustedOrigin/.test(src) || !/checkRateLimit/.test(src))) {
+      if (relPath === "auth/password.js" && (!/assertTrustedOrigin/.test(code) || !/checkRateLimit/.test(code))) {
         violations.push({
           rule: "API_ROUTE_MISSING_AUTH",
           file: fileLabel,
@@ -1950,7 +2020,7 @@ export function validateApiRouteSecurityGuards(appRoot, { fileCache = null, dirC
       }
       if (
         relPath === "auth/mobile-bridge.js" &&
-        (!/consumeMobileBrowserBridgeTicket/.test(src) || !/checkRateLimit/.test(src))
+        (!/consumeMobileBrowserBridgeTicket/.test(code) || !/checkRateLimit/.test(code))
       ) {
         violations.push({
           rule: "API_ROUTE_MISSING_AUTH",
@@ -1959,7 +2029,7 @@ export function validateApiRouteSecurityGuards(appRoot, { fileCache = null, dirC
           message: "auth/mobile-bridge.js must consume a single-use ticket and enforce checkRateLimit.",
         });
       }
-      if (relPath.startsWith("well-known/") && /POST|PUT|PATCH|DELETE/.test(src)) {
+      if (relPath.startsWith("well-known/") && /POST|PUT|PATCH|DELETE/.test(code)) {
         violations.push({
           rule: "API_ROUTE_MISSING_TRUSTED_ORIGIN",
           file: fileLabel,
@@ -1972,7 +2042,7 @@ export function validateApiRouteSecurityGuards(appRoot, { fileCache = null, dirC
 
     const isCronRoute = relPath === "cron.js" || relPath.startsWith("cron/");
     if (isCronRoute) {
-      if (!/CRON_SECRET|x-cron-secret|verifyCron|isCronAuthorized|safeCompareSecret/.test(src)) {
+      if (!/CRON_SECRET|x-cron-secret|verifyCron|isCronAuthorized|safeCompareSecret/.test(code)) {
         violations.push({
           rule: "API_ROUTE_MISSING_AUTH",
           file: fileLabel,
@@ -1985,7 +2055,7 @@ export function validateApiRouteSecurityGuards(appRoot, { fileCache = null, dirC
 
     const isOAuthRoute = /callback\.js$/.test(relPath) || relPath.startsWith("auth/oauth");
     if (isOAuthRoute) {
-      if (!/oauthState|decryptState|verifyState|state/i.test(src)) {
+      if (!/createSignedOAuthState|verifySignedOAuthState|decryptState|verifyState/.test(code)) {
         violations.push({
           rule: "API_ROUTE_MISSING_AUTH",
           file: fileLabel,
@@ -1996,7 +2066,7 @@ export function validateApiRouteSecurityGuards(appRoot, { fileCache = null, dirC
       continue;
     }
 
-    if (!/resolveLiveSessionUser\s*\(/.test(src)) {
+    if (!/resolveLiveSessionUser\s*\(/.test(code)) {
       violations.push({
         rule: "API_ROUTE_MISSING_AUTH",
         file: fileLabel,
@@ -2005,9 +2075,15 @@ export function validateApiRouteSecurityGuards(appRoot, { fileCache = null, dirC
       });
     }
 
+    const hasGetOnlyGuard =
+      /req\.method\s*!==\s*["'`]GET["'`]/.test(code) ||
+      /method\s*!==\s*["'`]GET["'`]/.test(code) ||
+      /allowedMethods/.test(code);
     const acceptsMutation =
-      /["'`](POST|PUT|PATCH|DELETE)["'`]/.test(src) || /req\.method\s*!==\s*["'`]POST["'`]/.test(src);
-    if (acceptsMutation && !/assertTrustedOrigin\s*\(/.test(src)) {
+      /["'`](POST|PUT|PATCH|DELETE)["'`]/.test(code) ||
+      /req\.method\s*!==\s*["'`]POST["'`]/.test(code) ||
+      !hasGetOnlyGuard;
+    if (acceptsMutation && !/assertTrustedOrigin\s*\(/.test(code)) {
       violations.push({
         rule: "API_ROUTE_MISSING_TRUSTED_ORIGIN",
         file: fileLabel,
@@ -2016,7 +2092,7 @@ export function validateApiRouteSecurityGuards(appRoot, { fileCache = null, dirC
       });
     }
 
-    if (origRel.startsWith("portal/") && origRel !== "portal/clients.js" && !/assertClientPortalLive\s*\(/.test(src)) {
+    if (origRel.startsWith("portal/") && origRel !== "portal/clients.js" && !/assertClientPortalLive\s*\(/.test(code)) {
       violations.push({
         rule: "API_PORTAL_MISSING_LIVE_GUARD",
         file: fileLabel,

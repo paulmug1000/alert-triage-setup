@@ -13,7 +13,7 @@ import BelowOperatingProfitToggle, {
 import { buildCorpTaxDeepDiveData } from "../../utils/corpTaxCalcHelper";
 import { getMarginThresholdStyle } from "../../utils/marginThresholds";
 import { PulseMath, mutateFYDataForScenarios, getDeepDiveType, buildDeepDiveData, formatMoney as universalFormatMoney, parseMoney, formatCurrencyString, isNBToFindLabel, hasNBToFindInPerformance } from "../../services/deepDiveHelper";
-import { isNoEndDateSentinel, downloadCsv } from "../../utils/helpers";
+import { isNoEndDateSentinel, downloadCsv, sanitizeSpreadsheetTerms } from "../../utils/helpers";
 import { useModalEscape, MODAL_ESCAPE_PRIORITY } from "../../hooks/useModalEscape";
 import { toast } from "../../utils/toastManager";
 import {
@@ -277,12 +277,12 @@ export default function ScenariosView({
         }
         setSavedScenarios(json.scenarios);
       } else if (!Array.isArray(cachedEntry?.data)) {
-        setScenarioError(json?.error || "Unable to load saved scenarios.");
+        setScenarioError(sanitizeSpreadsheetTerms(json?.error || "Unable to load saved scenarios."));
       }
     } catch (err) {
       if (err?.name === "AbortError" || seq !== scenariosSeqRef.current) return;
       if (!Array.isArray(cachedEntry?.data)) {
-        setScenarioError(err?.message || "Unable to load saved scenarios.");
+        setScenarioError(sanitizeSpreadsheetTerms(err?.message || "Unable to load saved scenarios."));
       }
     } finally {
       if (seq === scenariosSeqRef.current) {

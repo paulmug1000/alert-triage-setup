@@ -1,7 +1,7 @@
 import { installSheetIdBoundary } from "../../../services/sheetTokenService.js";
 import { resolveLiveSessionUser, checkRateLimit, getTrustedClientIp } from "../../../services/authService.js";
 import { getSheetsClient } from "../../../services/sheetsClient.js";
-import { resolveAuthorizedApiTenant } from "../../../services/userPermissions.js";
+import { resolveAuthorizedApiTenant, canAccessPma } from "../../../services/userPermissions.js";
 import { assertClientPortalLive } from "../../../services/setupService.js";
 import { resolvePortalCache } from "../../../services/cacheService.js";
 import { isSupabaseControlPlaneActive } from "../../../services/supabaseClient.js";
@@ -62,7 +62,7 @@ export default async function handler(req, res) {
     });
   }
 
-  const cleanClientId = auth.clientSheetId;
+  const cleanClientId = auth.clientSheetId || auth.clientId || "";
   const liveGate = await assertClientPortalLive(sessionUser, auth.clientName || clientName, res);
   if (!liveGate.allowed) return;
 
@@ -95,6 +95,8 @@ export default async function handler(req, res) {
     }
 
     // Cache-safe role redaction: clone before stripping excludedItems / gating exclusion controls
+    const isSysAdmin = Boolean(!sessionUser?.isReadOnly && (sessionUser?.isAdmin || sessionUser?.role === "Admin"));
+    const isExternalClientUser = !canAccessPma(sessionUser);
     const canManageExclusions = isAdminOrClientManager(sessionUser);
     const clonedData = JSON.parse(JSON.stringify(result.data));
     clonedData.canManageExclusions = canManageExclusions;
@@ -102,14 +104,31 @@ export default async function handler(req, res) {
       if (clonedData.bookings) clonedData.bookings.excludedItems = [];
       if (clonedData.reductions) clonedData.reductions.excludedItems = [];
       if (clonedData.pipeline) clonedData.pipeline.excludedItems = [];
-      const stripOrigin_ = (list) => {
+    }
+    if (!isSysAdmin) {
+      const redactItems_ = (list) => {
         for (const it of Array.isArray(list) ? list : []) {
-          if (it?.sourceOriginLabel) it.sourceOriginLabel = sanitizeSpreadsheetTerms(it.sourceOriginLabel);
+          if (!it || typeof it !== "object") continue;
+          if (it.sourceOrigin === "sheet_bridge") it.sourceOrigin = "pulse_sync";
+          if (it.source_origin === "sheet_bridge") it.source_origin = "pulse_sync";
+          if (isExternalClientUser) {
+            if (it.sourceOrigin === "pma") it.sourceOrigin = "Pulse";
+            if (it.source_origin === "pma") it.source_origin = "Pulse";
+          }
+          if (typeof it.created_by === "string" && /sheet_bridge/i.test(it.created_by)) {
+            it.created_by = "";
+          }
+          for (const field of ["notes", "excludeReason", "ignore_reason", "reasonLabel", "reason_label", "sourceOriginLabel"]) {
+            if (typeof it[field] === "string") it[field] = sanitizeSpreadsheetTerms(it[field]);
+          }
         }
       };
-      stripOrigin_(clonedData.bookings?.items);
-      stripOrigin_(clonedData.reductions?.items);
-      stripOrigin_(clonedData.pipeline?.items);
+      redactItems_(clonedData.bookings?.items);
+      redactItems_(clonedData.bookings?.excludedItems);
+      redactItems_(clonedData.reductions?.items);
+      redactItems_(clonedData.reductions?.excludedItems);
+      redactItems_(clonedData.pipeline?.items);
+      redactItems_(clonedData.pipeline?.excludedItems);
     }
 
     return res.status(200).json({

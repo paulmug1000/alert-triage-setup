@@ -93,6 +93,7 @@ export default function EmployeeCareerTermsModal({
   employee = null,
   initialTerms = [],
   currencySymbol = "£",
+  hasBudget = true,
   isReadOnly = false,
   onSaved,
 }) {
@@ -751,15 +752,17 @@ export default function EmployeeCareerTermsModal({
                 />
               </div>
 
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "10px", marginTop: "4px" }}>
-                <label style={{ display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "var(--pma-text-sm, 12px)", color: "#334155", cursor: "pointer" }}>
-                  <input
-                    type="checkbox"
-                    checked={alsoSyncBudget}
-                    onChange={(e) => setAlsoSyncBudget(e.target.checked)}
-                  />
-                  <span>Also update unlocked synced budget years</span>
-                </label>
+              <div style={{ display: "flex", justifyContent: hasBudget ? "space-between" : "flex-end", alignItems: "center", flexWrap: "wrap", gap: "10px", marginTop: "4px" }}>
+                {hasBudget && (
+                  <label style={{ display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "var(--pma-text-sm, 12px)", color: "#334155", cursor: "pointer" }}>
+                    <input
+                      type="checkbox"
+                      checked={alsoSyncBudget}
+                      onChange={(e) => setAlsoSyncBudget(e.target.checked)}
+                    />
+                    <span>Also update unlocked synced budget years</span>
+                  </label>
+                )}
                 <button
                   type="submit"
                   disabled={saving}

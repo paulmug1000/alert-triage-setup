@@ -1334,13 +1334,13 @@ export async function computeNativeMgmtRepForClient({
       /** @type {any[][]} */
       const dates = [["", "", "", ""]];
       for (const job of jobs || []) {
-        const jobType = String(job?.job_type ?? "").trim();
-        if (!jobType) continue;
         const bMeta = extractJobBookingsMeta(job);
         if (bMeta.excludeFromBookings) {
           if (!isPipeline && job?.id) relExcludedConfirmedJobIds.add(job.id);
           continue;
         }
+        const jobType = String(job?.job_type ?? "").trim();
+        if (!jobType) continue;
         const jtLower = jobType.toLowerCase();
         const isProject = jtLower === "project";
         const revenue = jobVecMod.toNum_(job?.revenue, 0);
@@ -1369,8 +1369,12 @@ export async function computeNativeMgmtRepForClient({
           hmVal = bMeta.baselineIncome ?? hmVal;
           hnVal = bMeta.baselineRevenue ?? hnVal;
         } else if (isPipeline && !isProject) {
+          const jSeries = job?.retainer_series_id ? jobsBundle?.relLookup?.seriesById?.get(job.retainer_series_id) || null : null;
           const jPeriods = job?.id ? jobsBundle?.retainerPeriodsByJobId?.get(job.id) || [] : [];
-          const jTiers = job?.retainer_series_id ? relTiersBySeriesId.get(job.retainer_series_id) || [] : [];
+          const jTiers = job?.retainer_series_id
+            ? (relTiersBySeriesId.get(job.retainer_series_id) ||
+                (Array.isArray(jSeries?.metadata?._rateTiers) ? jSeries.metadata._rateTiers : []))
+            : [];
           const hasOverrides = Boolean(
             (job?.extra_fields?._periodRevenueOverrides && Object.keys(job.extra_fields._periodRevenueOverrides).length > 0) ||
             (job?.extra_fields?._periodDirectCostOverrides && Object.keys(job.extra_fields._periodDirectCostOverrides).length > 0)
@@ -1380,7 +1384,7 @@ export async function computeNativeMgmtRepForClient({
               job,
               periods: jPeriods,
               rateTiers: jTiers,
-              series: job?.retainer_series_id ? jobsBundle?.relLookup?.seriesById?.get(job.retainer_series_id) || null : null,
+              series: jSeries,
               tenantKeyInfo: tki || {},
               isPipeline: true,
             });

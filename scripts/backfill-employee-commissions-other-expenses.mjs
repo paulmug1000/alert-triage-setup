@@ -83,6 +83,8 @@ async function main() {
     fetchAllPagedRows(() => supabase.from("pulse_job_commissions").select("id, client_id, payee_type").order("id", { ascending: true })),
   ]);
   if (cliErr) throw new Error(`Failed loading clients: ${cliErr.message}`);
+  if (empRes.error) throw new Error(`Failed loading employees: ${empRes.error.message}`);
+  if (agrRes.error) throw new Error(`Failed loading commission agreements: ${agrRes.error.message}`);
 
   const clientIdsWithEmpComm = new Set();
   for (const e of empRes.data || []) {
@@ -104,7 +106,7 @@ async function main() {
   }
 
   for (const c of targets) {
-    const [{ data: emps }, { data: outs }, { data: nbMeta }] = await Promise.all([
+    const [{ data: emps, error: empsErr }, { data: outs, error: outsErr }, { data: nbMeta, error: nbMetaErr }] = await Promise.all([
       supabase.from("pulse_employees").select("*").eq("client_id", c.id),
       fetchAllPagedRows((from, to) =>
         supabase
@@ -116,6 +118,9 @@ async function main() {
       ),
       supabase.from("pulse_nb_to_find").select("salaries_rollups").eq("client_id", c.id).maybeSingle(),
     ]);
+    if (empsErr) throw new Error(`Failed loading employees for ${c.client_name}: ${empsErr.message}`);
+    if (outsErr) throw new Error(`Failed loading outgoing items for ${c.client_name}: ${outsErr.message}`);
+    if (nbMetaErr) throw new Error(`Failed loading salaries_rollups for ${c.client_name}: ${nbMetaErr.message}`);
     const tki = await loadTenantKeyInfo(c.id, { supabase }).catch(() => ({}));
     const fyCount = Math.max(3, Number(tki?.fy_count) || 3);
     const fyCal = tki?.fy_start_date
@@ -160,6 +165,7 @@ async function main() {
 
     if (opts.apply) {
       invalidateTenantKeyInfoCache(c.id);
+      invalidateTenantKeyInfoCache(c.client_name);
       clearPortalFeatureFlagsMemoryCache(c.id);
       await recalculateClientPureRelational({
         clientId: c.id,

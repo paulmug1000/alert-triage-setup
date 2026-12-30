@@ -13,8 +13,8 @@ import { getSheetsClient, withRetry, extractSheetIdFromUrl } from "../../../serv
 import { resolveLiveSessionUser, safeCompareSecret, getTrustedClientIp, checkRateLimit } from "../../../services/authService.js";
 import { notifyStaffOnClientConnection } from "../../../services/connectionNotifier.js";
 import { isReadOnlySession, resolveClientNameBySheetId, assertSetupClientSheetBinding } from "../../../services/userPermissions.js";
-import { unwrapSheetId } from "../../../services/sheetTokenService.js";
-import { assertTrustedOrigin } from "../../../utils/helpers.js";
+import { unwrapSheetId, installSheetIdBoundary } from "../../../services/sheetTokenService.js";
+import { assertTrustedOrigin, sanitizeSpreadsheetTerms } from "../../../utils/helpers.js";
 import { assertValidSageBusinessId } from "../../../services/sageService.js";
 import { resolveSupabaseSheetContext } from "../../../services/masterEngineService.js";
 import { persistMasterAccountingOrgIdDirect } from "../../../services/tenantKeyInfoService.js";
@@ -51,6 +51,7 @@ export default async function handler(req, res) {
   if (!isSecretValid && !assertTrustedOrigin(req, res)) {
     return;
   }
+  if (!isSecretValid) installSheetIdBoundary(req, res, sessionUser);
 
   const rl = await checkRateLimit("int-set-tenant", sessionUser?.email || getTrustedClientIp(req), 30, 60);
   if (!rl.allowed) {
@@ -283,6 +284,11 @@ export default async function handler(req, res) {
 
   } catch (err) {
     console.error("set-tenant handler error:", err);
-    return res.status(500).json({ success: false, error: err.message || "Failed to update active tenant." });
+    return res.status(500).json({
+      success: false,
+      error: isAdmin
+        ? (err.message || "Failed to update active tenant.")
+        : sanitizeSpreadsheetTerms(err.message || "Failed to update active tenant."),
+    });
   }
 }

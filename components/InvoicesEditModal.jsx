@@ -946,7 +946,7 @@ export default function InvoicesEditModal({
     });
   }, [jobsList, jobSearch, jobName, jobClient, editSlot.jobUuid, job?.jobUuid, rowNum]);
 
-  const inputStyle = { width: "100%", padding: "7px 9px", border: "1px solid #ddd", borderRadius: "5px", fontSize: "var(--pma-text-md, 14px)", boxSizing: "border-box" };
+  const inputStyle = { width: "100%", padding: "7px 9px", border: "1px solid #ddd", borderRadius: "5px", fontSize: "var(--pma-text-input, 13px)", boxSizing: "border-box" };
   const labelStyle = { display: "block", fontSize: "var(--pma-text-xs, 11px)", fontWeight: "600", color: "#666", marginBottom: "3px" };
 
   const modalContent = (

@@ -80,9 +80,11 @@ export async function recordUserRevokedAt(email, revokedAtSec = Math.floor(Date.
   try {
     await ensureRedisConnected(400).catch(() => false);
     if (redisClient?.isOpen) {
-      await redisClient
-        .set(`pma:user_revoked_at:${norm}`, String(ts), { EX: 7 * 86400 })
-        .catch(() => { });
+      await withRedisTimeout(
+        () => redisClient.set(`pma:user_revoked_at:${norm}`, String(ts), { EX: 7 * 86400 }),
+        1000,
+        "set_revoked_at"
+      ).catch(() => { });
     }
   } catch { }
 
@@ -143,12 +145,16 @@ export async function getEffectiveUserRevokedAt(email) {
   try {
     await ensureRedisConnected(400).catch(() => false);
     if (redisClient?.isOpen) {
+      let redisFailed = false;
       const redisRaw = await withRedisTimeout(
         () => redisClient.get(`pma:user_revoked_at:${norm}`),
         1500,
         "session_revoked_at"
-      ).catch(() => null);
-      redisChecked = true;
+      ).catch(() => {
+        redisFailed = true;
+        return null;
+      });
+      if (!redisFailed) redisChecked = true;
       const redisTs = Number(redisRaw || 0);
       if (Number.isFinite(redisTs) && redisTs > latest) {
         latest = redisTs;

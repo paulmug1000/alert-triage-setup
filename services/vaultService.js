@@ -1460,12 +1460,16 @@ export async function refreshWithConcurrencyLock(lockKey, refreshFn, getLatestTo
     Number(options?.minFreshSeconds) || (String(lockKey || "").startsWith("sage:") ? 60 : 300)
   );
 
-  // 1. Fast in-process check for local container deduplication
-  if (inFlightRefreshes.has(lockKey)) {
+  // 1. Fast in-process check for local container deduplication (loop until no active waiter or bypass)
+  while (inFlightRefreshes.has(lockKey)) {
+    const activePromise = inFlightRefreshes.get(lockKey);
     console.log(`⏳ Token Broker: Local refresh already in-flight for "${lockKey}". Awaiting active promise...`);
-    const coalesced = await inFlightRefreshes.get(lockKey);
+    const coalesced = await activePromise;
     if (!bypassLocalCoalescePredicate || !bypassLocalCoalescePredicate(coalesced)) {
       return coalesced;
+    }
+    if (inFlightRefreshes.get(lockKey) === activePromise) {
+      break;
     }
     console.log(`🔄 Token Broker: Coalesced result bypassed for forced refresh on "${lockKey}". Running fresh attempt...`);
   }
@@ -1527,7 +1531,9 @@ export async function refreshWithConcurrencyLock(lockKey, refreshFn, getLatestTo
           }
         } catch (_) { }
       }
-      inFlightRefreshes.delete(lockKey);
+      if (inFlightRefreshes.get(lockKey) === promise) {
+        inFlightRefreshes.delete(lockKey);
+      }
     }
   })();
 

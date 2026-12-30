@@ -16,7 +16,7 @@ import { clearAllClientsMemoryCache } from "./workspaces.js";
 import { clearSsrClientsMemoryCache } from "./ssrSession.js";
 import { invalidateMasterEngineCache } from "./masterEngineService.js";
 import { invalidatePmaClientCache, invalidateSheetIdClientMetaCache } from "./cacheService.js";
-import { flushAllAlertMemoryCaches } from "./alertMemory.js";
+import { flushAllAlertMemoryCaches, buildAlertFingerprint } from "./alertMemory.js";
 import {
   invalidatePrecomputedMemoryCache,
   readPrecomputedCache,
@@ -94,6 +94,17 @@ export function replaceSnapshotClientName_(rawValue, oldClientName, newClientNam
     next.taskKey = `${newClientName}${next.taskKey.slice(oldClientName.length)}`;
     changed = true;
   }
+  for (const keyField of ["alertKey", "legacyAlertKey"]) {
+    if (typeof next[keyField] === "string" && oldClientName) {
+      if (next[keyField].startsWith(`${oldClientName}___`)) {
+        next[keyField] = `${newClientName}___${next[keyField].slice(oldClientName.length + 3)}`;
+        changed = true;
+      } else if (next[keyField].toLowerCase().startsWith(`${oldLower}||`)) {
+        next[keyField] = `${newClientName}${next[keyField].slice(oldClientName.length)}`;
+        changed = true;
+      }
+    }
+  }
   if (next.alertData !== undefined && next.alertData !== null) {
     const nested = replaceSnapshotClientName_(next.alertData, oldClientName, newClientName);
     if (nested.changed) {
@@ -123,7 +134,10 @@ function renameClientReferencesRecursive_(node, oldClientName, newClientName) {
   let anyChanged = false;
   const out = {};
   for (const [k, v] of Object.entries(node)) {
-    const nextKey = k === oldClientName ? newClientName : k;
+    let nextKey = k === oldClientName ? newClientName : k;
+    if (oldClientName && k.startsWith(`${oldClientName}___`)) {
+      nextKey = `${newClientName}___${k.slice(oldClientName.length + 3)}`;
+    }
     if (FORBIDDEN_PROTO_KEYS.has(k) || FORBIDDEN_PROTO_KEYS.has(nextKey)) {
       anyChanged = true;
       continue;
@@ -269,41 +283,50 @@ async function rekeyTenantIntegrations_({
   const nowIso = new Date().toISOString();
   const appliedVaultRollbacks = [];
 
+  const preparedVaultUpdates = [];
+  for (const row of rows) {
+    const cleanTool = normalizeTenantClientKey(row.tool);
+    if (!cleanTool) continue;
+
+    let parsedPayload = {};
+    try {
+      parsedPayload = row.encrypted_payload ? JSON.parse(row.encrypted_payload) : {};
+    } catch {
+      parsedPayload = {};
+    }
+
+    const nextPayload = /** @type {any} */ ({
+      ...parsedPayload,
+      tool: parsedPayload.tool || cleanTool,
+      clientKey: newNormKey,
+      clientName: newClientName,
+      masterSheetId: parsedPayload.masterSheetId || row.master_sheet_id || clientRow.master_sheet_id || "",
+      updatedAt: nowIso,
+    });
+
+    if (nextPayload.encryptedTokens && !nextPayload.isSharedGrant) {
+      const oldAadKey = normalizeTenantClientKey(parsedPayload.clientKey || row.client_key || oldNormKey);
+      if (oldAadKey !== newNormKey) {
+        const decrypted = decryptWithCandidates_(nextPayload.encryptedTokens, cleanTool, [
+          parsedPayload.clientKey,
+          row.client_key,
+          oldNormKey,
+          oldClientName,
+        ]);
+        nextPayload.encryptedTokens = encryptPayload(decrypted, `${newNormKey}:${cleanTool}`);
+      }
+    }
+
+    preparedVaultUpdates.push({
+      row,
+      cleanTool,
+      nextPayload,
+      serializedPayload: JSON.stringify(nextPayload),
+    });
+  }
+
   try {
-    for (const row of rows) {
-      const cleanTool = normalizeTenantClientKey(row.tool);
-      if (!cleanTool) continue;
-
-      let parsedPayload = {};
-      try {
-        parsedPayload = row.encrypted_payload ? JSON.parse(row.encrypted_payload) : {};
-      } catch {
-        parsedPayload = {};
-      }
-
-      const nextPayload = /** @type {any} */ ({
-        ...parsedPayload,
-        tool: parsedPayload.tool || cleanTool,
-        clientKey: newNormKey,
-        clientName: newClientName,
-        masterSheetId: parsedPayload.masterSheetId || row.master_sheet_id || clientRow.master_sheet_id || "",
-        updatedAt: nowIso,
-      });
-
-      if (nextPayload.encryptedTokens && !nextPayload.isSharedGrant) {
-        const oldAadKey = normalizeTenantClientKey(parsedPayload.clientKey || row.client_key || oldNormKey);
-        if (oldAadKey !== newNormKey) {
-          const decrypted = decryptWithCandidates_(nextPayload.encryptedTokens, cleanTool, [
-            parsedPayload.clientKey,
-            row.client_key,
-            oldNormKey,
-            oldClientName,
-          ]);
-          nextPayload.encryptedTokens = encryptPayload(decrypted, `${newNormKey}:${cleanTool}`);
-        }
-      }
-
-      const serializedPayload = JSON.stringify(nextPayload);
+    for (const { row, cleanTool, nextPayload, serializedPayload } of preparedVaultUpdates) {
       const { error: updErr } = await sb
         .from("tenant_integrations")
         .update({
@@ -502,7 +525,7 @@ async function renameKeyedTenantTables_({
   for (;;) {
     const { data: alertRows, error: alertReadErr } = await sb
       .from("alert_memory")
-      .select("id, data_snapshot")
+      .select("id, fingerprint_hash, alert_type, data_snapshot")
       .eq("client_name", oldClientName)
       .order("id", { ascending: true })
       .range(0, 999);
@@ -518,7 +541,16 @@ async function renameKeyedTenantTables_({
     for (const aRow of alertRows) {
       const snapRes = replaceSnapshotClientName_(aRow.data_snapshot, oldClientName, newClientName);
       if (snapRes.changed) {
-        patchedAlertUpdates.push({ id: aRow.id, patch: { client_name: newClientName, data_snapshot: snapRes.value } });
+        /** @type {Record<string, any>} */
+        const patch = { client_name: newClientName, data_snapshot: snapRes.value };
+        try {
+          const parsedSnap = typeof snapRes.value === "string" ? JSON.parse(snapRes.value) : snapRes.value;
+          if (parsedSnap && typeof parsedSnap === "object" && (parsedSnap.alertKey || parsedSnap.type || parsedSnap.flagType || parsedSnap.alertType)) {
+            const nextFp = buildAlertFingerprint(parsedSnap);
+            if (nextFp) patch.fingerprint_hash = nextFp;
+          }
+        } catch { }
+        patchedAlertUpdates.push({ id: aRow.id, patch });
       } else {
         nameOnlyAlertIds.push(aRow.id);
       }
@@ -550,7 +582,7 @@ async function renameKeyedTenantTables_({
   for (;;) {
     const { data: taskRows, error: taskReadErr } = await sb
       .from("pma_tasks")
-      .select("id, task_key, data_snapshot")
+      .select("id, fingerprint_hash, alert_type, task_key, data_snapshot")
       .eq("client_name", oldClientName)
       .order("id", { ascending: true })
       .range(0, 999);
@@ -567,8 +599,19 @@ async function renameKeyedTenantTables_({
       const snapRes = replaceSnapshotClientName_(tRow.data_snapshot, oldClientName, newClientName);
       const hasPrefix = typeof tRow.task_key === "string" && tRow.task_key.toLowerCase().startsWith(oldTaskPrefixLower);
       if (snapRes.changed || hasPrefix) {
+        /** @type {Record<string, any>} */
         const patch = { client_name: newClientName };
-        if (snapRes.changed) patch.data_snapshot = snapRes.value;
+        if (snapRes.changed) {
+          patch.data_snapshot = snapRes.value;
+          try {
+            const parsedSnap = typeof snapRes.value === "string" ? JSON.parse(snapRes.value) : snapRes.value;
+            const alertObj = parsedSnap?.alertData && typeof parsedSnap.alertData === "object" ? parsedSnap.alertData : parsedSnap;
+            if (alertObj && typeof alertObj === "object" && (alertObj.alertKey || alertObj.type || alertObj.flagType || alertObj.alertType)) {
+              const nextFp = buildAlertFingerprint(alertObj);
+              if (nextFp && nextFp !== tRow.fingerprint_hash) patch.fingerprint_hash = nextFp;
+            }
+          } catch { }
+        }
         if (hasPrefix) patch.task_key = `${newClientName}${tRow.task_key.slice(oldClientName.length)}`;
         patchedTaskUpdates.push({ id: tRow.id, patch });
       } else {
@@ -585,7 +628,16 @@ async function renameKeyedTenantTables_({
       await Promise.all(
         slice.map(async (u) => {
           const { error } = await sb.from("pma_tasks").update(u.patch).eq("id", u.id);
-          if (error) throw new Error(`Failed to update pma_tasks (${u.id}): ${error.message}`);
+          if (error) {
+            if (u.patch.fingerprint_hash && (error.code === "23505" || /duplicate key/i.test(String(error.message || "")))) {
+              const retryPatch = { ...u.patch };
+              delete retryPatch.fingerprint_hash;
+              const { error: retryErr } = await sb.from("pma_tasks").update(retryPatch).eq("id", u.id);
+              if (retryErr) throw new Error(`Failed to update pma_tasks (${u.id}): ${retryErr.message}`);
+            } else {
+              throw new Error(`Failed to update pma_tasks (${u.id}): ${error.message}`);
+            }
+          }
         })
       );
     }

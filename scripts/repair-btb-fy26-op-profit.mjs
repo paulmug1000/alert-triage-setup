@@ -613,13 +613,14 @@ async function run() {
   // Step C: Delete duplicate CRM Confirmed agreements & stamp _commissionCrmSkip on historical rows
   if (duplicateAgrs.length > 0) {
     const dupIds = duplicateAgrs.map((d) => d.id);
-    const { data: dupInsts } = await fetchAllPagedRows(() =>
+    const { data: dupInsts, error: dupInstErr } = await fetchAllPagedRows(() =>
       liveSb
         .from("pulse_job_commission_instalments")
         .select("id")
         .eq("client_id", BTB_CLIENT_ID)
         .in("commission_id", dupIds).order("id", { ascending: true })
     );
+    if (dupInstErr) throw new Error(`Failed loading duplicate commission instalments: ${dupInstErr.message}`);
     const dupInstIds = (dupInsts || []).map((i) => i.id).filter(Boolean);
     if (dupInstIds.length > 0) {
       for (let i = 0; i < dupInstIds.length; i += 200) {
@@ -649,13 +650,14 @@ async function run() {
   }
 
   // Re-fetch confirmed jobs to stamp _commissionCrmSkip cleanly without clobbering prior updates
-  const { data: freshJobs } = await fetchAllPagedRows(() =>
+  const { data: freshJobs, error: freshJobsErr } = await fetchAllPagedRows(() =>
     liveSb
       .from("pulse_jobs")
       .select("id, sheet_row_num, extra_fields")
       .eq("client_id", BTB_CLIENT_ID)
       .eq("tab_type", "confirmed").order("id", { ascending: true })
   );
+  if (freshJobsErr) throw new Error(`Failed loading confirmed jobs for _commissionCrmSkip stamp: ${freshJobsErr.message}`);
   let stampedSkipCount = 0;
   for (const fj of freshJobs || []) {
     const r = Number(fj.sheet_row_num);

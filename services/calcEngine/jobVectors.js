@@ -902,11 +902,12 @@ export function computeJobVectors({
       ? String(linkedSeries.series_type || "").toLowerCase() === "variable"
       : /^\[varret/i.test(String(job.uneven_split || "").trim());
     const isFixedScheduleRetainer = !isPipeline && isRetainer && !isVariableRetainer;
-    const rawSeriesTiers = isFixedScheduleRetainer && linkedSeries
+    const isNonVarRetainer = isRetainer && !isVariableRetainer;
+    const rawSeriesTiers = isNonVarRetainer && linkedSeries
       ? (rateTiersBySeriesId.get(linkedSeries.id) ||
           (Array.isArray(linkedSeries?.metadata?._rateTiers) ? linkedSeries.metadata._rateTiers : []))
       : [];
-    const normalizedSeriesTiers = isFixedScheduleRetainer && (rawSeriesTiers.length > 0 || linkedSeries)
+    const normalizedSeriesTiers = isNonVarRetainer && (rawSeriesTiers.length > 0 || linkedSeries)
       ? normalizeRateTiers(rawSeriesTiers, linkedSeries, job)
       : [];
 
@@ -929,8 +930,8 @@ export function computeJobVectors({
       hmIncBooked = 0;
       hnRevBooked = 0;
     } else if (!isPipeline && bookingsMeta.hasBaseline) {
-      hmIncBooked = bookingsMeta.baselineIncome ?? (income * bookedMonths);
-      hnRevBooked = bookingsMeta.baselineRevenue ?? (revenue * bookedMonths);
+      hmIncBooked = bookingsMeta.baselineIncome ?? (isProject ? income : income * bookedMonths);
+      hnRevBooked = bookingsMeta.baselineRevenue ?? (isProject ? revenue : revenue * bookedMonths);
     } else if (hasPipelineCustomSchedule) {
       const scheduledBooked = computeScheduledBookedTotalsForJob({
         job,
@@ -2149,6 +2150,7 @@ export function computeJobPeriodRecognitions({
   pipelineVectors = [],
   confirmedJobs = [],
   confirmedInvoices = [],
+  bookingAdjustments = [],
   tenantKeyInfo = /** @type {Record<string, any>} */ ({}),
   fyCalendar = undefined,
 } = {}) {
@@ -2163,6 +2165,24 @@ export function computeJobPeriodRecognitions({
       .map((j) => j.id)
       .filter(Boolean)
   );
+  const excludedConfirmedJobIds = new Set(
+    (confirmedJobs || [])
+      .filter((j) => String(j?.tab_type || "confirmed").toLowerCase() === "confirmed" && extractJobBookingsMeta(j).excludeFromBookings)
+      .map((j) => j.id)
+      .filter(Boolean)
+  );
+  const bookingAdjByYm = new Map();
+  for (const adj of bookingAdjustments || []) {
+    if (!adj || adj.is_ignored) continue;
+    if (String(adj.tab_type || "confirmed").toLowerCase() !== "confirmed") continue;
+    if (String(adj.adjustment_kind || "").toLowerCase() !== "addition") continue;
+    const jId = adj.job_id;
+    const ym = String(adj.effective_ym || "").trim();
+    if (!jId || !ym || excludedConfirmedJobIds.has(jId)) continue;
+    if (confirmedJobIds.size > 0 && !confirmedJobIds.has(jId)) continue;
+    if (!bookingAdjByYm.has(ym)) bookingAdjByYm.set(ym, []);
+    bookingAdjByYm.get(ym).push(adj);
+  }
   const rechargedByJob = new Map();
   for (const inv of confirmedInvoices || []) {
     if (!inv?.job_id || (confirmedJobIds.size > 0 && !confirmedJobIds.has(inv.job_id))) continue;
@@ -2316,6 +2336,16 @@ export function computeJobPeriodRecognitions({
         if (streamMatchesMonth_(s.vatOnRec, mStart, mEnd)) {
           acc.input_vat_cost_rec += s.vatOnRec.amount;
         }
+      }
+    }
+
+    const monthAdjs = bookingAdjByYm.get(periodYm);
+    if (monthAdjs) {
+      for (const adj of monthAdjs) {
+        const jobVec = confirmedVectors.find((v) => v.jobId === adj.job_id);
+        const acc = getAcc(adj.job_id, "confirmed", jobVec?.plCode || "PL1", jobVec?.isRetainer || String(adj.job_type || "").toLowerCase().includes("retainer"));
+        acc.booked_revenue += Number(adj.revenue_delta) || 0;
+        acc.booked_income += Number(adj.income_delta) || 0;
       }
     }
 

@@ -447,16 +447,29 @@ async function acquireClientRecalcRedisLock_(cid) {
   return { lockKey, token: null, localOnly: false, timedOut: true };
 }
 
+const LUA_RENEW_RECALC_LOCK =
+  "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('expire', KEYS[1], tonumber(ARGV[2])) else return 0 end";
+const LUA_RELEASE_RECALC_LOCK =
+  "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end";
+
 export async function renewClientRecalcRedisLock_(lockHandle, ttlSeconds = 90) {
   if (!lockHandle?.lockKey || !lockHandle?.token) return true;
   if (!redisClient?.isOpen) {
     await ensureRedisConnected(250).catch(() => false);
   }
   if (!redisClient?.isOpen) return true;
+  const ttl = Math.max(30, Math.round(Number(ttlSeconds) || 90));
   try {
+    if (typeof redisClient.eval === "function") {
+      const ok = await redisClient.eval(LUA_RENEW_RECALC_LOCK, {
+        keys: [lockHandle.lockKey],
+        arguments: [String(lockHandle.token), String(ttl)],
+      });
+      return Number(ok) === 1;
+    }
     const current = await redisClient.get(lockHandle.lockKey);
     if (current === lockHandle.token) {
-      await redisClient.expire(lockHandle.lockKey, Math.max(30, Math.round(Number(ttlSeconds) || 90)));
+      await redisClient.expire(lockHandle.lockKey, ttl);
       return true;
     }
     return false;
@@ -472,6 +485,13 @@ async function releaseClientRecalcRedisLock_(lockHandle) {
   }
   if (!redisClient?.isOpen) return;
   try {
+    if (typeof redisClient.eval === "function") {
+      await redisClient.eval(LUA_RELEASE_RECALC_LOCK, {
+        keys: [lockHandle.lockKey],
+        arguments: [String(lockHandle.token)],
+      });
+      return;
+    }
     const current = await redisClient.get(lockHandle.lockKey);
     if (current === lockHandle.token) {
       await redisClient.del(lockHandle.lockKey);

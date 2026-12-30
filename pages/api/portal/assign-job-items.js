@@ -156,13 +156,13 @@ export default async function handler(req, res) {
       if (!isManualPlaceholder) {
         return res.status(403).json({
           success: false,
-          error: "Forbidden: Only Admins, Client Managers, or self-serve workspace members can move accounting items.",
+          error: "Forbidden: Only admins, client managers, or self-serve workspace members can move accounting items.",
         });
       }
     } else {
       return res.status(403).json({
         success: false,
-        error: "Forbidden: Only Admins, Client Managers, or self-serve workspace members can assign or move accounting items.",
+        error: "Forbidden: Only admins, client managers, or self-serve workspace members can assign or move accounting items.",
       });
     }
   }

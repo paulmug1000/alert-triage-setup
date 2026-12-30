@@ -1263,7 +1263,7 @@ const inputStyle = {
   padding: "6px 10px",
   borderRadius: "6px",
   border: "1px solid #cbd5e1",
-  fontSize: "var(--pma-text-base, 13px)",
+  fontSize: "var(--pma-text-input, 13px)",
   outline: "none",
   boxSizing: "border-box",
   background: "#ffffff",

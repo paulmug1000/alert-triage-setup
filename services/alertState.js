@@ -618,15 +618,13 @@ export async function restoreAlertToCacheAndSession(alert, category, sessionId) 
     if (redisClient?.isOpen) {
       invalidatePrecomputedMemoryCache();
       scheduleWaitUntil_(async () => {
-        try {
-          const pre = await readPrecomputedCache({ bypassMemory: true });
-          if (pre) {
+        await applyPrecomputedPrune_({
+          transformPreFn: (pre) => {
             restoreAlertToTriageData(pre, alert, category);
-            await writePrecomputedCache(pre);
-          }
-        } catch (err) {
-          console.warn("restoreAlertToCacheAndSession background PRECOMPUTED_KEY warning:", err.message);
-        }
+            return true;
+          },
+          label: "restoreAlertToCacheAndSession",
+        });
       });
     }
   } catch (err) {
@@ -1988,15 +1986,11 @@ async function removeResolvedProactiveFromCaches_({ sessionId, targetIds, canRem
   // Prune PRECOMPUTED_KEY (277 KB) and sweep other active sessions in the background via waitUntil
   if (redisClient?.isOpen) {
     scheduleWaitUntil_(async () => {
-      try {
-        const pre = await readPrecomputedCache({ bypassMemory: true });
-        if (pre) {
-          const { removedCount } = applyAlertRemovalToTriageData(pre, targetIds, canRemoveClient);
-          if (removedCount > 0) {
-            await writePrecomputedCache(pre);
-          }
-        }
-      } catch (_) { }
+      await applyPrecomputedPrune_({
+        targetIds,
+        canRemoveClient,
+        label: "removeResolvedProactiveFromCaches",
+      });
 
       try {
         const allSessionKeys = await scanRedisKeys("triage_alerts:*");

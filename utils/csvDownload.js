@@ -8,10 +8,13 @@
  */
 export function sanitizeCsvCell(raw) {
   const str = String(raw);
+  if (/^[\t\r\n]/.test(str)) {
+    return `'${str}`;
+  }
   const trimmed = str.trimStart();
   if (!trimmed) return str;
   const first = trimmed[0];
-  if (first === "=" || first === "+" || first === "@" || first === "\t" || first === "\r") {
+  if (first === "=" || first === "+" || first === "@" || first === "\t" || first === "\r" || first === "\n") {
     return `'${str}`;
   }
   if (first === "-" && !/^-[£$€]?[\d,]+(?:\.\d+)?%?$/.test(trimmed)) {
@@ -47,7 +50,8 @@ export function downloadCsv(filename, content) {
   const url = URL.createObjectURL(blob);
   const link = document.createElement("a");
   link.setAttribute("href", url);
-  link.setAttribute("download", filename.endsWith(".csv") ? filename : `${filename}.csv`);
+  const safeName = String(filename || "export");
+  link.setAttribute("download", safeName.endsWith(".csv") ? safeName : `${safeName}.csv`);
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);

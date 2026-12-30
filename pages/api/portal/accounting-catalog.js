@@ -104,7 +104,7 @@ export default async function handler(req, res) {
   if (!allowedAccounting) {
     return res.status(403).json({
       success: false,
-      error: "Forbidden: Only Admins, Client Managers, or self-serve workspace members can access accounting assignment feeds.",
+      error: "Forbidden: Only admins, client managers, or self-serve workspace members can access accounting assignment feeds.",
     });
   }
 

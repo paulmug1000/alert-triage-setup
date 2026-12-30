@@ -4293,6 +4293,7 @@ export default function PortalSalariesView({
             effectiveMatrixData?.employeeTermsByEmployeeId?.[termsModalEmp?.employeeUuid] || []
           }
           currencySymbol={currencySymbol}
+          hasBudget={hasBudget}
           isReadOnly={isReadOnly}
           onSaved={refreshAllSalaryData}
         />

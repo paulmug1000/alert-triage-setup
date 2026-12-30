@@ -3066,7 +3066,7 @@ export default function TriageAnalysisView({
                                               <strong style={{ color: "#047857", fontSize: "var(--pma-text-md, 14px)" }}>Place against contractor</strong>
                                             </div>
                                             <p style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#4b5563", margin: "4px 0 12px 0", lineHeight: "1.4" }}>
-                                              {isAdmin ? "Place on the Outgoings sheet if this is an agency contractor rather than a direct job cost." : "Allocate to Outgoings if this is an agency contractor rather than a direct job cost."}
+                                              {isSysAdmin ? "Place on the Outgoings sheet if this is an agency contractor rather than a direct job cost." : "Allocate to Outgoings if this is an agency contractor rather than a direct job cost."}
                                             </p>
                                           </div>
                                           <button
@@ -4187,9 +4187,9 @@ export default function TriageAnalysisView({
                       <div style={{ fontWeight: "500", color: "#334155" }}>{confirmJobModal.projectCode || "Auto-assigned"}</div>
                     </div>
                     <div>
-                      <span style={{ color: "#64748b", fontSize: "var(--pma-text-sm, 12px)" }}>{isAdmin ? "Job type / tab:" : "Job type:"}</span>
+                      <span style={{ color: "#64748b", fontSize: "var(--pma-text-sm, 12px)" }}>{isSysAdmin ? "Job type / tab:" : "Job type:"}</span>
                       <div style={{ display: "inline-block", background: "#f1f5f9", padding: "2px 8px", borderRadius: "4px", fontWeight: "600", color: "#334155" }}>
-                        {confirmJobModal.projectRetainer} ({confirmJobModal.tabName})
+                        {isSysAdmin ? `${confirmJobModal.projectRetainer} (${confirmJobModal.tabName})` : confirmJobModal.projectRetainer}
                       </div>
                     </div>
                     <div>

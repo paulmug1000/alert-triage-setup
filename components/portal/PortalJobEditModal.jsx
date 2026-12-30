@@ -2688,6 +2688,7 @@ export default function PortalJobEditModal({ ctx }) {
                         revenueOrIncomeMode: revOrIncMode,
                         noEndDateRetainerMonths: noEndMonths,
                         configuredSources: leadSourceOptions,
+                        thousandsSeparator,
                       });
                       return (
                         <>

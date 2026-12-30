@@ -5,7 +5,7 @@ import {
   isReadOnlySession,
 } from "../../../services/userPermissions.js";
 import { installSheetIdBoundary } from "../../../services/sheetTokenService.js";
-import { assertClientPortalLive } from "../../../services/setupService.js";
+import { assertClientPortalLive, assertPortalBudgetAllowed } from "../../../services/setupService.js";
 import {
   listClientEmployeeTerms,
   saveEmployeeTerm,
@@ -102,6 +102,12 @@ export default async function handler(req, res) {
     }
 
     const action = String(body.action || "").trim();
+    const wantsBudgetSync = body.alsoSyncBudget !== false;
+    let canSyncBudget = false;
+    if (wantsBudgetSync) {
+      const budgetGate = await assertPortalBudgetAllowed(sessionUser, verifiedClientName).catch(() => ({ allowed: false }));
+      canSyncBudget = Boolean(budgetGate?.allowed);
+    }
     if (action === "save_employee_term") {
       const result = await saveEmployeeTerm({
         clientId: auth.clientId,
@@ -109,7 +115,7 @@ export default async function handler(req, res) {
         employeeId: body.employeeId,
         termId: body.termId || null,
         termData: body.termData || {},
-        alsoSyncBudget: body.alsoSyncBudget !== false,
+        alsoSyncBudget: canSyncBudget,
         sessionUser,
       });
       return res.status(200).json(result);
@@ -121,7 +127,7 @@ export default async function handler(req, res) {
         clientName: verifiedClientName,
         employeeId: body.employeeId,
         termId: body.termId,
-        alsoSyncBudget: body.alsoSyncBudget !== false,
+        alsoSyncBudget: canSyncBudget,
         sessionUser,
       });
       return res.status(200).json(result);
@@ -134,7 +140,7 @@ export default async function handler(req, res) {
         employeeId: body.employeeId,
         niCalculationMethod: body.niCalculationMethod,
         directorAppointedDate: body.directorAppointedDate || "",
-        alsoSyncBudget: body.alsoSyncBudget !== false,
+        alsoSyncBudget: canSyncBudget,
         sessionUser,
       });
       return res.status(200).json(result);
@@ -148,7 +154,7 @@ export default async function handler(req, res) {
         scheduleData: body.scheduleData || {},
         items: Array.isArray(body.items) ? body.items : null,
         generateSchedule: Boolean(body.generateSchedule),
-        alsoSyncBudget: body.alsoSyncBudget !== false,
+        alsoSyncBudget: canSyncBudget,
         sessionUser,
       });
       return res.status(200).json(result);
@@ -163,7 +169,7 @@ export default async function handler(req, res) {
         amount: body.amount,
         status: body.status || "planned",
         notes: body.notes || "",
-        alsoSyncBudget: body.alsoSyncBudget !== false,
+        alsoSyncBudget: canSyncBudget,
         sessionUser,
       });
       return res.status(200).json(result);
@@ -174,7 +180,7 @@ export default async function handler(req, res) {
         clientId: auth.clientId,
         clientName: verifiedClientName,
         scheduleId: body.scheduleId,
-        alsoSyncBudget: body.alsoSyncBudget !== false,
+        alsoSyncBudget: canSyncBudget,
         sessionUser,
       });
       return res.status(200).json(result);

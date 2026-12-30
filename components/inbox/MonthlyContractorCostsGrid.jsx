@@ -572,7 +572,11 @@ export default function MonthlyContractorCostsGrid({
   const mobileViewport = useMobileVisualViewport(true);
   const isMobile = Boolean(mobileViewport);
   const isShortMobile = Boolean(mobileViewport && mobileViewport.height <= 540);
-  const isLandscapeWide = Boolean(mobileViewport?.isLandscape && (mobileViewport?.width || 0) >= 640);
+  const isLandscapeWide = Boolean(
+    mobileViewport?.isLandscape &&
+      (mobileViewport?.width || 0) >= 640 &&
+      !mobileViewport?.isKeyboardOpen
+  );
   const isMobilePortrait = Boolean(isMobile && !isLandscapeWide);
   const [selectedFyIdx, setSelectedFyIdx] = useState(() =>
     findFyIdxForYm(availableContractorMonths, selectedYm || likelyYm)

@@ -105,7 +105,7 @@ export default function OneOffBonusesModal({
   onSaved,
 }) {
   const bonusesApiUrl = surface === "portal" ? "/api/portal/salary-bonuses" : "/api/pma/salary-bonuses";
-  const mobileViewport = useMobileVisualViewport(true);
+  const mobileViewport = useMobileVisualViewport(Boolean(isOpen));
   const fileInputRef = useRef(null);
   const [activeTab, setActiveTab] = useState("add"); // "add" | "existing"
   const [inputMode, setInputMode] = useState("import"); // "import" | "manual"
@@ -2175,12 +2175,12 @@ export default function OneOffBonusesModal({
                     <span>Also apply to {budgetFyContext.matchingFy.label} budget</span>
                   </label>
                 )}
-                {budgetFyContext?.matchingFy?.liveSyncEnabled && !budgetFyContext.matchingFy.locked && (
+                {hasBudget && budgetFyContext?.matchingFy?.liveSyncEnabled && !budgetFyContext.matchingFy.locked && (
                   <span style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#0f766e", background: "#f0fdfa", border: "1px solid #99f6e4", padding: "3px 8px", borderRadius: "999px", fontWeight: 600 }}>
                     Auto-syncs to {budgetFyContext.matchingFy.label} budget
                   </span>
                 )}
-                {budgetFyContext?.matchingFy?.locked && (
+                {hasBudget && budgetFyContext?.matchingFy?.locked && (
                   <span style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#64748b", background: "#f1f5f9", border: "1px solid #cbd5e1", padding: "3px 8px", borderRadius: "999px", fontWeight: 600 }}>
                     {budgetFyContext.matchingFy.label} budget is locked
                   </span>

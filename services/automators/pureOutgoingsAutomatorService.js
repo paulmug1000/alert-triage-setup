@@ -717,26 +717,32 @@ export async function pushOutgoingsPureEntity(
   let outLockHeld = false;
   let outLockToken = "";
   if (!dryRun && !repoOverride && Boolean(ctx?.clientId)) {
-    const lockRes = await acquireSequenceLock(ctx, "outgoings");
-    if (lockRes && lockRes.ok === false && lockRes.alreadyLocked) {
-      return {
-        success: false,
-        skippedLocked: true,
-        alreadyLocked: true,
-        message: "The outgoings automation sequence is already running for this client.",
-        error: "The outgoings automation sequence is already running for this client.",
-      };
+    let lockErrMsg = "";
+    let lockRes = null;
+    try {
+      lockRes = await acquireSequenceLock(ctx, "outgoings");
+    } catch (lockErr) {
+      lockErrMsg = lockErr?.message || String(lockErr);
     }
-    if (lockRes && lockRes.ok === false) {
+    if (!lockRes || lockRes.ok === false) {
+      if (lockRes?.alreadyLocked) {
+        return {
+          success: false,
+          skippedLocked: true,
+          alreadyLocked: true,
+          message: "The outgoings automation sequence is already running for this client.",
+          error: "The outgoings automation sequence is already running for this client.",
+        };
+      }
       return {
         success: false,
         skippedLocked: true,
         message: "Could not acquire the outgoings automation sequence lock; please retry shortly.",
-        error: `Outgoings lock unavailable (${lockRes.reason || "unavailable"}).`,
+        error: `Outgoings lock unavailable (${lockErrMsg || lockRes?.reason || "unavailable"}).`,
       };
     }
-    outLockHeld = Boolean(lockRes?.ok);
-    outLockToken = lockRes?.lockToken || "";
+    outLockHeld = true;
+    outLockToken = lockRes.lockToken || "";
   }
   try {
   const repo =
@@ -850,26 +856,32 @@ export async function pullOutgoingsNotesPureEntity(
   let outNotesLockHeld = false;
   let outNotesLockToken = "";
   if (!dryRun && !repoOverride && Boolean(ctx?.clientId)) {
-    const lockRes = await acquireSequenceLock(ctx, "outgoings");
-    if (lockRes && lockRes.ok === false && lockRes.alreadyLocked) {
-      return {
-        success: false,
-        skippedLocked: true,
-        alreadyLocked: true,
-        message: "The outgoings automation sequence is already running for this client.",
-        error: "The outgoings automation sequence is already running for this client.",
-      };
+    let lockErrMsg = "";
+    let lockRes = null;
+    try {
+      lockRes = await acquireSequenceLock(ctx, "outgoings");
+    } catch (lockErr) {
+      lockErrMsg = lockErr?.message || String(lockErr);
     }
-    if (lockRes && lockRes.ok === false) {
+    if (!lockRes || lockRes.ok === false) {
+      if (lockRes?.alreadyLocked) {
+        return {
+          success: false,
+          skippedLocked: true,
+          alreadyLocked: true,
+          message: "The outgoings automation sequence is already running for this client.",
+          error: "The outgoings automation sequence is already running for this client.",
+        };
+      }
       return {
         success: false,
         skippedLocked: true,
         message: "Could not acquire the outgoings automation sequence lock; please retry shortly.",
-        error: `Outgoings lock unavailable (${lockRes.reason || "unavailable"}).`,
+        error: `Outgoings lock unavailable (${lockErrMsg || lockRes?.reason || "unavailable"}).`,
       };
     }
-    outNotesLockHeld = Boolean(lockRes?.ok);
-    outNotesLockToken = lockRes?.lockToken || "";
+    outNotesLockHeld = true;
+    outNotesLockToken = lockRes.lockToken || "";
   }
   try {
   const repo =
@@ -932,26 +944,32 @@ export async function syncExpenseTransactionBreakdownPureEntity(
   let shouldLock = false;
   let breakdownLockToken = "";
   if (!dryRun && !repoOverride && Boolean(ctx?.clientId)) {
-    const lockRes = await acquireSequenceLock(ctx, "outgoings", nowDate);
-    if (lockRes && lockRes.ok === false && lockRes.alreadyLocked) {
+    let lockErrMsg = "";
+    let lockRes = null;
+    try {
+      lockRes = await acquireSequenceLock(ctx, "outgoings", nowDate);
+    } catch (lockErr) {
+      lockErrMsg = lockErr?.message || String(lockErr);
+    }
+    if (!lockRes || lockRes.ok === false) {
+      if (lockRes?.alreadyLocked) {
+        return {
+          success: false,
+          skippedLocked: true,
+          alreadyLocked: true,
+          updated: 0,
+          error: "The outgoings automation sequence is already running for this client.",
+        };
+      }
       return {
         success: false,
         skippedLocked: true,
-        alreadyLocked: true,
         updated: 0,
-        error: "The outgoings automation sequence is already running for this client.",
+        error: `Outgoings lock unavailable (${lockErrMsg || lockRes?.reason || "unavailable"}).`,
       };
     }
-    if (lockRes && lockRes.ok === false) {
-      return {
-        success: false,
-        skippedLocked: true,
-        updated: 0,
-        error: `Outgoings lock unavailable (${lockRes.reason || "unavailable"}).`,
-      };
-    }
-    shouldLock = Boolean(lockRes?.ok);
-    breakdownLockToken = lockRes?.lockToken || "";
+    shouldLock = true;
+    breakdownLockToken = lockRes.lockToken || "";
   }
   try {
   const repo =

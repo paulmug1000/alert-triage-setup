@@ -85,6 +85,7 @@ export default function MobileNativeRuntime() {
   const [unlocking, setUnlocking] = useState(false);
   const backgroundedAtRef = useRef(0);
   const handlingTicketRef = useRef("");
+  const consumedLaunchUrlRef = useRef(false);
   const unlockInFlightRef = useRef(false);
   const autoPromptedForLockRef = useRef(false);
 
@@ -329,7 +330,17 @@ export default function MobileNativeRuntime() {
     const handleIncomingUrl = async (url) => {
       if (!url) return;
       const parsed = extractCallbackParams(url);
-      if (!parsed) return;
+      if (!parsed) {
+        if (String(url).toLowerCase().startsWith("pulsedashboard:") || String(url).includes("/mobile-auth-callback")) {
+          handlingTicketRef.current = "";
+          setSigningIn(false);
+          if (typeof window !== "undefined") {
+            window.dispatchEvent(new CustomEvent("pulse:native-auth-reset"));
+          }
+          toast.error("Unable to read sign-in callback. Please try again.");
+        }
+        return;
+      }
 
       if (parsed.type === "deep-link" && parsed.path) {
         Promise.resolve(router.push(parsed.path)).catch(() => { });
@@ -351,7 +362,15 @@ export default function MobileNativeRuntime() {
           });
           return;
         }
-        if (!parsed.ticket) return;
+        if (!parsed.ticket) {
+          handlingTicketRef.current = "";
+          setSigningIn(false);
+          if (typeof window !== "undefined") {
+            window.dispatchEvent(new CustomEvent("pulse:native-auth-reset"));
+          }
+          toast.error("Sign-in response was incomplete. Please try again.");
+          return;
+        }
         if (handlingTicketRef.current === parsed.ticket) return;
         handlingTicketRef.current = parsed.ticket;
         setSigningIn(true);
@@ -512,6 +531,18 @@ export default function MobileNativeRuntime() {
           await handleIncomingUrl(event?.url);
         })
       );
+
+      if (!consumedLaunchUrlRef.current && typeof App.getLaunchUrl === "function") {
+        consumedLaunchUrlRef.current = true;
+        callCapacitorMethod(App, "getLaunchUrl")
+          .then((res) => {
+            const launchUrl = res?.url || "";
+            if (launchUrl) {
+              handleIncomingUrl(launchUrl).catch(() => { });
+            }
+          })
+          .catch(() => { });
+      }
     }
 
     if (PushNotifications) {

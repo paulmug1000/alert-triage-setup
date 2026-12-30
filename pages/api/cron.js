@@ -1420,21 +1420,26 @@ export default async function handler(req, res) {
               }
             }
             if (burnInLockAcquired) {
-              const burnRes = await fetch(`${baseUrl}/api/cron?onlyPhase9BurnIn=true`, {
-                method: "POST",
-                headers: cronHeaders,
-                redirect: "manual",
-                body: JSON.stringify({
-                  onlyPhase9BurnIn: true,
-                  ...(burnInLockToken ? { inflightLockToken: burnInLockToken } : {}),
-                  secret: cronSecret,
-                }),
-              });
-              if (burnRes && burnRes.ok) {
-                console.log(`CRON: Dispatched isolated daily Phase 9 burn-in parity worker (${ukDateBurnInStr}).`);
-              } else {
-                console.warn(`⚠️ CRON: Isolated Phase 9 burn-in dispatch returned HTTP ${burnRes?.status}.`);
+              try {
+                const burnRes = await fetch(`${baseUrl}/api/cron?onlyPhase9BurnIn=true`, {
+                  method: "POST",
+                  headers: cronHeaders,
+                  redirect: "manual",
+                  body: JSON.stringify({
+                    onlyPhase9BurnIn: true,
+                    ...(burnInLockToken ? { inflightLockToken: burnInLockToken } : {}),
+                    secret: cronSecret,
+                  }),
+                });
+                if (burnRes && burnRes.ok) {
+                  console.log(`CRON: Dispatched isolated daily Phase 9 burn-in parity worker (${ukDateBurnInStr}).`);
+                } else {
+                  console.warn(`⚠️ CRON: Isolated Phase 9 burn-in dispatch returned HTTP ${burnRes?.status}.`);
+                  await releaseCronInflightLock_(PHASE9_BURNIN_INFLIGHT_KEY, burnInLockToken);
+                }
+              } catch (burnFetchErr) {
                 await releaseCronInflightLock_(PHASE9_BURNIN_INFLIGHT_KEY, burnInLockToken);
+                throw burnFetchErr;
               }
             }
           }
@@ -1955,22 +1960,22 @@ export default async function handler(req, res) {
                   console.log(
                     `⏭️ CRON: Deferring parity monitor to next tick (sync/bridge remained active past 20s quiet window; deferral ${deferDecision.deferCount}/${PARITY_MONITOR_MAX_CONSECUTIVE_DEFERS}).`
                   );
-                  return;
+                } else {
+                  const parityRes = await checkAndNotifyClientParity({
+                    triggerSource: "cron_fallback",
+                    baseUrl,
+                    cronSecret,
+                    bypassToken,
+                  });
+                  if (redisClient?.isOpen) {
+                    await redisClient
+                      .set(PARITY_MONITOR_CRON_LAST_KEY, new Date().toISOString(), { EX: 3300 })
+                      .catch(() => { });
+                  }
+                  console.log(
+                    `CRON: Parity monitor checked ${parityRes?.clientsChecked || 0} client(s) (mismatches=${parityRes?.mismatchClientsCount || 0}, errors=${parityRes?.errorClientsCount || 0}, emailed=${Boolean(parityRes?.emailed)}).`
+                  );
                 }
-                const parityRes = await checkAndNotifyClientParity({
-                  triggerSource: "cron_fallback",
-                  baseUrl,
-                  cronSecret,
-                  bypassToken,
-                });
-                if (redisClient?.isOpen) {
-                  await redisClient
-                    .set(PARITY_MONITOR_CRON_LAST_KEY, new Date().toISOString(), { EX: 3300 })
-                    .catch(() => { });
-                }
-                console.log(
-                  `CRON: Parity monitor checked ${parityRes?.clientsChecked || 0} client(s) (mismatches=${parityRes?.mismatchClientsCount || 0}, errors=${parityRes?.errorClientsCount || 0}, emailed=${Boolean(parityRes?.emailed)}).`
-                );
               } catch (inlineErr) {
                 if (redisClient?.isOpen) {
                   await redisClient

@@ -436,14 +436,14 @@ export default function CashEditView({
       let openingBal = 0;
       if (c === 1) {
         // Month 1 uses manual opening balance entry
-        openingBal = parseNum(updated[`t1_opening_balance_${c}`]?.formattedValue);
+        openingBal = parseNum(updated[`t1_opening_balance_${c}`]?.formattedValue, thousandsSeparator);
       } else {
         // Subsequent months use previous month's actual closing balance if present, else calculated closing balance
         const prevActual = updated[`${CASH_ACTUAL_CLOSING_ROW_KEY}_${c - 1}`]?.formattedValue;
-        if (prevActual && String(prevActual).trim() !== "" && Math.abs(parseNum(prevActual)) > 0.001) {
-          openingBal = parseNum(prevActual);
+        if (prevActual && String(prevActual).trim() !== "" && Math.abs(parseNum(prevActual, thousandsSeparator)) > 0.001) {
+          openingBal = parseNum(prevActual, thousandsSeparator);
         } else {
-          openingBal = parseNum(updated[`t1_closing_balance_${c - 1}`]?.formattedValue);
+          openingBal = parseNum(updated[`t1_closing_balance_${c - 1}`]?.formattedValue, thousandsSeparator);
         }
         if (updated[`t1_opening_balance_${c}`]) {
           updated[`t1_opening_balance_${c}`] = {
@@ -459,7 +459,7 @@ export default function CashEditView({
       for (const rk of t1MovementKeys) {
         const cell = updated[`${rk}_${c}`];
         if (cell?.formattedValue) {
-          netMovement += parseNum(cell.formattedValue);
+          netMovement += parseNum(cell.formattedValue, thousandsSeparator);
         }
       }
 
@@ -486,7 +486,7 @@ export default function CashEditView({
       const actualVal = updated[`${CASH_ACTUAL_CLOSING_ROW_KEY}_${c}`]?.formattedValue;
       if (updated[`t1_difference_${c}`]) {
         if (actualVal && String(actualVal).trim() !== "") {
-          const diff = parseNum(actualVal) - closingBal;
+          const diff = parseNum(actualVal, thousandsSeparator) - closingBal;
           updated[`t1_difference_${c}`] = {
             ...updated[`t1_difference_${c}`],
             formattedValue: formatMoney(diff),
@@ -507,9 +507,9 @@ export default function CashEditView({
           updated[`t2_opening_balance_${c}`] = { ...updated[`t2_opening_balance_${c}`], formattedValue: formatMoney(openingBal), numericValue: openingBal };
         } else {
           const prevActualTable2 = updated[`${CASH_ACTUAL_CLOSING_ROW_KEY}_${c - 1}`]?.formattedValue;
-          const prevClosingTable2 = parseNum(updated[`t2_closing_balance_${c - 1}`]?.formattedValue);
+          const prevClosingTable2 = parseNum(updated[`t2_closing_balance_${c - 1}`]?.formattedValue, thousandsSeparator);
           const t2Opening = (prevActualTable2 && String(prevActualTable2).trim() !== "")
-            ? parseNum(prevActualTable2)
+            ? parseNum(prevActualTable2, thousandsSeparator)
             : prevClosingTable2;
           updated[`t2_opening_balance_${c}`] = { ...updated[`t2_opening_balance_${c}`], formattedValue: formatMoney(t2Opening), numericValue: t2Opening };
         }
@@ -521,7 +521,7 @@ export default function CashEditView({
           updated[`${destKey}_${c}`] = {
             ...updated[`${destKey}_${c}`],
             formattedValue: updated[`${srcKey}_${c}`].formattedValue,
-            numericValue: updated[`${srcKey}_${c}`].numericValue ?? parseNum(updated[`${srcKey}_${c}`].formattedValue),
+            numericValue: updated[`${srcKey}_${c}`].numericValue ?? parseNum(updated[`${srcKey}_${c}`].formattedValue, thousandsSeparator),
           };
         }
       });
@@ -531,14 +531,14 @@ export default function CashEditView({
       for (const rk of t2MovementKeys) {
         const cell = updated[`${rk}_${c}`];
         if (cell?.formattedValue) {
-          t2Net += parseNum(cell.formattedValue);
+          t2Net += parseNum(cell.formattedValue, thousandsSeparator);
         }
       }
       if (updated[`t2_net_cash_movement_${c}`]) {
         updated[`t2_net_cash_movement_${c}`] = { ...updated[`t2_net_cash_movement_${c}`], formattedValue: formatMoney(t2Net), numericValue: t2Net };
       }
       if (updated[`t2_closing_balance_${c}`]) {
-        const t2Open = parseNum(updated[`t2_opening_balance_${c}`]?.formattedValue);
+        const t2Open = parseNum(updated[`t2_opening_balance_${c}`]?.formattedValue, thousandsSeparator);
         updated[`t2_closing_balance_${c}`] = { ...updated[`t2_closing_balance_${c}`], formattedValue: formatMoney(t2Open + t2Net), numericValue: t2Open + t2Net };
       }
 
@@ -563,7 +563,7 @@ export default function CashEditView({
     }
 
     return updated;
-  }, [formatMoney]);
+  }, [formatMoney, thousandsSeparator]);
 
   // ─────────────────────────────────────────────────────────────────────────────
   // AUTO-SAVE DISPATCHER (DEBOUNCED BATCHING)
@@ -700,8 +700,8 @@ export default function CashEditView({
       const effectiveSheetRow = sheetRow ?? existing.sheetRow ?? null;
 
       // Apply numeric value if cell is editable
+      const rawNum = value !== undefined ? parseNum(value, thousandsSeparator) : 0;
       if (value !== undefined && isEditable) {
-        const rawNum = parseNum(value, thousandsSeparator);
         updatedVal = formatMoney(rawNum);
         const resolvedMonthKey =
           existing.monthKey ||
@@ -742,9 +742,9 @@ export default function CashEditView({
         colIdx,
         formattedValue: updatedVal,
         note: updatedNote,
-        ...(value !== undefined && isEditable ? { numericValue: parseNum(value) } : {}),
+        ...(value !== undefined && isEditable ? { numericValue: rawNum } : {}),
         ...(resolvedRowKey === CASH_ACTUAL_CLOSING_ROW_KEY && value !== undefined
-          ? { numericValue: parseNum(value), bankBreakdown: null }
+          ? { numericValue: rawNum, bankBreakdown: null }
           : {}),
       };
 
@@ -1829,6 +1829,7 @@ export default function CashEditView({
                     rowDef={rowDef}
                     rowKey={rowKey}
                     currencySymbol={currencySymbol}
+                    thousandsSeparator={thousandsSeparator}
                     monthCols={monthCols}
                     matrix={matrix}
                     activeCell={activeCell}
@@ -1984,6 +1985,7 @@ export default function CashEditView({
                     rowDef={rowDef}
                     rowKey={rowKey}
                     currencySymbol={currencySymbol}
+                    thousandsSeparator={thousandsSeparator}
                     monthCols={monthCols}
                     matrix={matrix}
                     activeCell={activeCell}
@@ -2403,6 +2405,7 @@ const CashRow = React.memo(function CashRow({
   rowDef,
   rowKey,
   currencySymbol = "£",
+  thousandsSeparator = ",",
   monthCols,
   matrix,
   activeCell,
@@ -2517,7 +2520,7 @@ const CashRow = React.memo(function CashRow({
         const exactSumNum =
           typeof cellData.numericValue === "number" && !Number.isNaN(cellData.numericValue)
             ? cellData.numericValue
-            : parseNum(cellData.formattedValue);
+            : parseNum(cellData.formattedValue, thousandsSeparator);
 
         return (
           <td
@@ -2676,6 +2679,7 @@ const CashRow = React.memo(function CashRow({
     prev.rowDef !== next.rowDef ||
     prev.rowKey !== next.rowKey ||
     prev.currencySymbol !== next.currencySymbol ||
+    prev.thousandsSeparator !== next.thousandsSeparator ||
     prev.monthCols !== next.monthCols ||
     prev.readOnly !== next.readOnly
   ) {
@@ -2686,8 +2690,14 @@ const CashRow = React.memo(function CashRow({
   const nextActive = next.activeCell?.rowKey === rk ? next.activeCell.colIdx : -1;
   if (prevActive !== nextActive) return false;
 
-  const prevEditing = prev.editingCell?.rowKey === rk ? `${prev.editingCell.colIdx}:${prev.editingCell.editValue}` : "";
-  const nextEditing = next.editingCell?.rowKey === rk ? `${next.editingCell.colIdx}:${next.editingCell.editValue}` : "";
+  const prevEditing =
+    prev.editingCell?.rowKey === rk
+      ? `${prev.editingCell.colIdx}:${prev.editingCell.editValue}:${Boolean(prev.editingCell.quickEntry)}:${Boolean(prev.editingCell.selectAllOnOpen)}:${Boolean(prev.editingCell.caretAtEnd)}`
+      : "";
+  const nextEditing =
+    next.editingCell?.rowKey === rk
+      ? `${next.editingCell.colIdx}:${next.editingCell.editValue}:${Boolean(next.editingCell.quickEntry)}:${Boolean(next.editingCell.selectAllOnOpen)}:${Boolean(next.editingCell.caretAtEnd)}`
+      : "";
   if (prevEditing !== nextEditing) return false;
 
   const prevDrag = prev.dragRange?.startRowKey === rk ? `${prev.dragRange.startCol}:${prev.dragRange.endCol}` : "";

@@ -63,7 +63,7 @@ export default function UnassignedInboxTray({
       const billMonthYm = String(item.recDate || "").slice(0, 7);
       const matchedMonth =
         fuzzyContractor && billMonthYm
-          ? (availableContractorMonths || []).find((m) => m.periodYm === billMonthYm)
+          ? (availableContractorMonths || []).find((m) => (m?.ym || m?.periodYm) === billMonthYm)
           : null;
       map.set(item.id, { topJobMatch, fuzzyContractor, matchedMonth });
     }
@@ -439,7 +439,7 @@ export default function UnassignedInboxTray({
                             cursor: "pointer",
                           }}
                         >
-                          Place: {fuzzyContractor.name} ({matchedMonth.label})
+                          Place: {fuzzyContractor.name} ({matchedMonth.label || matchedMonth.ym || matchedMonth.periodYm})
                         </button>
                       )}
                       {(domain !== "contractors" || !isPassThroughMode) && (

@@ -209,6 +209,14 @@ export async function patchSystemConfigJsonb({
   }
 
   const mutex = await acquireSysCfgMutex_(cleanKey, 15, 5000);
+  if (redisClient?.isOpen && !mutex.held) {
+    return {
+      ok: false,
+      value: null,
+      viaRpc: false,
+      error: new Error("System config mutex busy; please retry."),
+    };
+  }
   try {
     const { data: existingRow, error: readErr } = await sb
       .from("system_config")
@@ -265,6 +273,13 @@ export async function mutateSystemConfigJsonbWithLock({
     return { ok: false, value: null, error: new Error("Supabase not configured") };
   }
   const mutex = await acquireSysCfgMutex_(cleanKey, 15, 5000);
+  if (redisClient?.isOpen && !mutex.held) {
+    return {
+      ok: false,
+      value: null,
+      error: new Error("System config mutex busy; please retry."),
+    };
+  }
   try {
     const { data: existingRow, error: readErr } = await sb
       .from("system_config")
@@ -280,9 +295,47 @@ export async function mutateSystemConfigJsonbWithLock({
       return { ok: true, aborted: true, value: baseVal, result: mutated.result };
     }
     const nextVal = isPlainObject_(mutated?.nextValue) ? mutated.nextValue : mutated;
+    const safeNext = isPlainObject_(nextVal) ? nextVal : {};
+
+    if (typeof sb.rpc === "function") {
+      const topPatch = {};
+      for (const [k, v] of Object.entries(safeNext)) {
+        if (PROTOTYPE_KEYS.has(k)) continue;
+        if (v !== baseVal[k]) topPatch[k] = v;
+      }
+      const deletedKeys = [];
+      for (const k of Object.keys(baseVal)) {
+        if (PROTOTYPE_KEYS.has(k)) continue;
+        if (!Object.prototype.hasOwnProperty.call(safeNext, k)) deletedKeys.push(k);
+      }
+      const nestedDeletes = deletedKeys.length > 0 ? { "": deletedKeys } : {};
+      try {
+        const { data: rpcData, error: rpcErr } = await sb.rpc("patch_system_config_jsonb_tx", {
+          p_key: cleanKey,
+          p_top_patch: topPatch,
+          p_nested_patches: {},
+          p_nested_deletes: nestedDeletes,
+          p_preserve_sub_notes: false,
+          p_min_numeric_cutoff: null,
+          p_description: description || null,
+          p_updated_by: updatedBy || null,
+        });
+        if (!rpcErr && rpcData?.ok) {
+          return { ok: true, aborted: false, value: rpcData.value, result: mutated?.result };
+        }
+        if (rpcErr && !isMissingPatchRpcError_(rpcErr)) {
+          return { ok: false, value: null, error: rpcErr };
+        }
+      } catch (rpcErr) {
+        if (!isMissingPatchRpcError_(rpcErr)) {
+          return { ok: false, value: null, error: rpcErr };
+        }
+      }
+    }
+
     const upsertRow = {
       key: cleanKey,
-      value: nextVal,
+      value: safeNext,
       ...(description || existingRow?.description
         ? { description: description || existingRow.description }
         : {}),
@@ -294,7 +347,7 @@ export async function mutateSystemConfigJsonbWithLock({
     if (upErr) {
       return { ok: false, value: null, error: upErr };
     }
-    return { ok: true, aborted: false, value: nextVal, result: mutated?.result };
+    return { ok: true, aborted: false, value: safeNext, result: mutated?.result };
   } finally {
     await releaseSysCfgMutex_(mutex);
   }

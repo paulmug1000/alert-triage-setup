@@ -232,6 +232,13 @@ export default function UnassignedItemsModal({
     [ignoredItems, domain]
   );
 
+  useEffect(() => {
+    if (!isMobilePortrait) {
+      setMobileHeaderMenuOpen(false);
+      setMobileContractorFiltersOpen(false);
+    }
+  }, [isMobilePortrait]);
+
   // Reset modal state on open/close
   useEffect(() => {
     if (!isOpen) {
@@ -698,11 +705,12 @@ export default function UnassignedItemsModal({
       }
       await onMutated?.();
     } catch (err) {
-      setIgnoreError(err?.message || "Failed to restore item.");
+      const msg = err?.message || "Failed to restore item.";
+      setIgnoreError(isSysAdmin ? msg : sanitizeSpreadsheetTerms(msg));
     } finally {
       setRestoringKey("");
     }
-  }, [restoringKey, clientId, clientName, appGlobals, onMutated]);
+  }, [restoringKey, clientId, clientName, isSysAdmin, appGlobals, onMutated]);
 
   const filteredIgnoredItems = useMemo(() => {
     const q = ignoredSearch.trim().toLowerCase();
@@ -2322,8 +2330,8 @@ export default function UnassignedItemsModal({
                   <div
                     style={{
                       padding: isShortMobile
-                        ? "6px 12px"
-                        : "10px 12px calc(12px + env(safe-area-inset-bottom, 0px))",
+                        ? "6px max(12px, env(safe-area-inset-right, 0px)) calc(6px + env(safe-area-inset-bottom, 0px)) max(12px, env(safe-area-inset-left, 0px))"
+                        : "10px max(12px, env(safe-area-inset-right, 0px)) calc(12px + env(safe-area-inset-bottom, 0px)) max(12px, env(safe-area-inset-left, 0px))",
                       background: "#0047AB",
                       color: "#ffffff",
                       display: "flex",
@@ -2731,7 +2739,11 @@ export default function UnassignedItemsModal({
           onClick={() => !ignoreSubmitting && setIgnoreConfirmOpen(false)}
           style={{
             position: "fixed",
-            inset: 0,
+            top: mobileViewport ? `${mobileViewport.offsetTop}px` : 0,
+            left: 0,
+            right: 0,
+            bottom: mobileViewport ? "auto" : 0,
+            height: mobileViewport ? `${mobileViewport.height}px` : undefined,
             background: "rgba(15, 23, 42, 0.58)",
             zIndex: 10080,
             display: "flex",
@@ -2748,9 +2760,9 @@ export default function UnassignedItemsModal({
               background: "#ffffff",
               borderRadius: "12px",
               width: "min(94vw, 480px)",
-              maxHeight: "min(92dvh, 100%)",
+              maxHeight: mobileViewport ? `${Math.max(240, mobileViewport.height - 32)}px` : "min(92dvh, 100%)",
               overflowY: "auto",
-              padding: "20px 22px",
+              padding: "20px 22px calc(20px + env(safe-area-inset-bottom, 0px))",
               boxShadow: "0 20px 44px rgba(15, 23, 42, 0.28)",
               border: "1px solid #cbd5e1",
               display: "flex",
@@ -2795,6 +2807,9 @@ export default function UnassignedItemsModal({
                 rows={3}
                 placeholder="e.g. Credit applied to pre-Pulse invoices"
                 autoFocus
+                onFocus={(e) => {
+                  try { e.currentTarget.scrollIntoView({ block: "nearest", behavior: "smooth" }); } catch { }
+                }}
                 style={{
                   width: "100%",
                   boxSizing: "border-box",

@@ -200,14 +200,16 @@ function BreakdownTablePopover({
     const raw = Array.isArray(popover?.items) ? popover.items : [];
     const q = searchTerm.trim().toLowerCase();
     const filtered = raw.filter((item) => {
-      if (popover?.kind === "month" && sourceFilter !== "all" && item.leadSourceKey !== sourceFilter) {
-        return false;
+      if (popover?.kind === "month" && sourceFilter !== "all") {
+        const filterKey = metric === "reductions" ? (item.reasonCode || item.reason_code || item.leadSourceKey) : item.leadSourceKey;
+        if (filterKey !== sourceFilter) return false;
       }
       if (!q) return true;
       return (
         String(item.customerName || "").toLowerCase().includes(q) ||
         String(item.jobName || "").toLowerCase().includes(q) ||
         String(item.leadSourceLabel || item.leadSourceRaw || "").toLowerCase().includes(q) ||
+        String(item.reasonLabel || item.reason_label || "").toLowerCase().includes(q) ||
         String(item.dateDisplay || "").toLowerCase().includes(q)
       );
     });
@@ -225,7 +227,7 @@ function BreakdownTablePopover({
       }
       return ((Number(b.amount) || 0) - (Number(a.amount) || 0));
     });
-  }, [popover, searchTerm, sourceFilter, sortBy, sortDir]);
+  }, [popover, searchTerm, sourceFilter, sortBy, sortDir, metric]);
 
   const filteredTotal = useMemo(
     () => filteredAndSortedItems.reduce((sum, it) => sum + (Number(it.amount) || 0), 0),
@@ -1661,8 +1663,11 @@ export default function LeadSourceAnalysisView({
   const currencySymbol = getCurrencySymbol(data?.currencySymbol || propCurrencySymbol);
   const thousandsSeparator = getThousandsSeparator(data?.thousandsSeparator || propThousandsSeparator);
   const amountLabel = data?.mode === "Income" ? "Income" : "Revenue";
-  const hasAnyReductions = Boolean(Array.isArray(data?.reductions?.items) && data.reductions.items.length > 0);
   const canManageExclusions = Boolean(data?.canManageExclusions);
+  const hasAnyReductions = Boolean(
+    (Array.isArray(data?.reductions?.items) && data.reductions.items.length > 0) ||
+      (canManageExclusions && Array.isArray(data?.reductions?.excludedItems) && data.reductions.excludedItems.length > 0)
+  );
   useEffect(() => {
     if (metric === "reductions" && !hasAnyReductions) {
       setMetric("bookings");
@@ -1945,12 +1950,15 @@ export default function LeadSourceAnalysisView({
         sourceKey: null,
         color: null,
         title: `${metricLabel} · ${formatLongMonthYm(monthYm)}`,
-        subtitle: `All lead sources in ${formatLongMonthYm(monthYm)}`,
+        subtitle:
+          metric === "reductions"
+            ? `All reduction reasons in ${formatLongMonthYm(monthYm)}`
+            : `All lead sources in ${formatLongMonthYm(monthYm)}`,
         items,
         targetRect,
       });
     },
-    [viewData, metricLabel]
+    [viewData, metricLabel, metric]
   );
 
   const openSourcePopover = useCallback(
@@ -2052,27 +2060,29 @@ export default function LeadSourceAnalysisView({
     }
 
     if (!viewData) return;
+    const isRed = metric === "reductions";
+    const signMult = isRed ? -1 : 1;
     const headers = [
-      "Lead source",
+      isRed ? "Reason" : "Lead source",
       ...viewData.months.map((m) => m.label),
       "Total",
       "Share %",
-      "Jobs",
+      isRed ? "Reductions" : "Jobs",
     ];
     const rows = [headers];
     for (const s of viewData.activeSources) {
       rows.push([
         s.displayLabel,
-        ...s.values.map((v) => Math.round(v * 100) / 100),
-        Math.round(s.total * 100) / 100,
+        ...s.values.map((v) => Math.round(v * signMult * 100) / 100),
+        Math.round(s.total * signMult * 100) / 100,
         `${s.sharePct.toFixed(1)}%`,
         s.jobCount,
       ]);
     }
     rows.push([
       "Total",
-      ...viewData.months.map((m) => Math.round(m.total * 100) / 100),
-      Math.round(viewData.grandTotal * 100) / 100,
+      ...viewData.months.map((m) => Math.round(m.total * signMult * 100) / 100),
+      Math.round(viewData.grandTotal * signMult * 100) / 100,
       "100.0%",
       viewData.totalJobCount,
     ]);

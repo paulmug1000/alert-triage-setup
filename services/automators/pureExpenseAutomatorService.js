@@ -4116,14 +4116,55 @@ export async function runPureExpenseSequenceDirect(
     if (typeof onProgress === "function") await Promise.resolve(onProgress({ phase: "expense", message: m })).catch(() => {});
   };
 
-  let repo =
-    repoOverride ||
-    (await loadPureAutomatorRepo(ctx, {
-      includeConfirmed: true,
-      includePipeline: true,
-      includeOutgoings: true,
-      includeMasterTables: ["directCosts"],
-    }));
+  let expLockHeld = false;
+  let expLockToken = "";
+  if (!evalOnly && !dryRun && ctx?.clientId) {
+    let lockErrMsg = "";
+    let lockRes = null;
+    try {
+      lockRes = await acquireSequenceLock(ctx, "expense", nowDate, { force: Boolean(forceUnlock) });
+    } catch (lockErr) {
+      lockErrMsg = lockErr?.message || String(lockErr);
+    }
+    if (!lockRes || lockRes.ok === false) {
+      if (lockRes?.alreadyLocked) {
+        return {
+          handled: true,
+          success: false,
+          skippedLocked: true,
+          alreadyLocked: true,
+          message: "The expense automation sequence is already running for this client.",
+          logs: ["Skipped: expense sequence lock is currently held by another active run."],
+        };
+      }
+      return {
+        handled: true,
+        success: false,
+        skippedLocked: true,
+        message: "Could not acquire the expense automation sequence lock; please retry shortly.",
+        logs: [`Skipped: expense sequence lock acquisition failed (${lockErrMsg || lockRes?.reason || "unavailable"}).`],
+      };
+    }
+    expLockHeld = true;
+    expLockToken = lockRes.lockToken || "";
+  }
+
+  let repo;
+  try {
+    repo =
+      repoOverride ||
+      (await loadPureAutomatorRepo(ctx, {
+        includeConfirmed: true,
+        includePipeline: true,
+        includeOutgoings: true,
+        includeMasterTables: ["directCosts"],
+      }));
+  } catch (loadErr) {
+    if (expLockHeld) {
+      await releaseSequenceLock(ctx, "expense", nowDate, { lockToken: expLockToken }).catch(() => {});
+    }
+    throw loadErr;
+  }
 
   let {
     keyInfoGrid,
@@ -4134,32 +4175,6 @@ export async function runPureExpenseSequenceDirect(
 
   dca.setCell("F4", "YES");
   dca.setCell("G4", nowDate);
-  let expLockHeld = false;
-  let expLockToken = "";
-  if (!evalOnly && !dryRun && ctx?.clientId) {
-    const lockRes = await acquireSequenceLock(ctx, "expense", nowDate, { force: Boolean(forceUnlock) });
-    if (lockRes && lockRes.ok === false && lockRes.alreadyLocked) {
-      return {
-        handled: true,
-        success: false,
-        skippedLocked: true,
-        alreadyLocked: true,
-        message: "The expense automation sequence is already running for this client.",
-        logs: ["Skipped: expense sequence lock is currently held by another active run."],
-      };
-    }
-    if (lockRes && lockRes.ok === false) {
-      return {
-        handled: true,
-        success: false,
-        skippedLocked: true,
-        message: "Could not acquire the expense automation sequence lock; please retry shortly.",
-        logs: [`Skipped: expense sequence lock acquisition failed (${lockRes.reason || "unavailable"}).`],
-      };
-    }
-    expLockHeld = Boolean(lockRes?.ok);
-    expLockToken = lockRes?.lockToken || "";
-  }
 
   let updateCount = 0;
   let isSuccess = true;

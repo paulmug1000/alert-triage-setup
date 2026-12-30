@@ -113,7 +113,7 @@ async function bustLeadSourceCache_(clientSheetId, masterSheetId = "") {
   const sid = String(clientSheetId || "").trim();
   if (!sid) return;
   try {
-    await invalidatePmaClientCache(sid, masterSheetId || null, ["views", "jobs", "retainers"]).catch(() => {});
+    await invalidatePmaClientCache(sid, masterSheetId || null, ["views", "jobs", "retainers", "mgmtRep"]).catch(() => {});
     await ensureRedisConnected().catch(() => {});
     if (redisClient?.isOpen) {
       await redisClient.del(`pulse:portal:leadsource:${sid}`).catch(() => {});
@@ -291,7 +291,7 @@ export async function captureJobBookingSnapshot(
   if (vrMeta && job.retainer_series_id && (!Array.isArray(periods) || periods.length === 0)) {
     const { data: sibs } = await supabase
       .from("pulse_jobs")
-      .select("id, revenue, direct_costs, start_date, end_date, date_confirmed, no_end_date")
+      .select("id, revenue, direct_costs, start_date, end_date, date_confirmed, no_end_date, exclude_from_bookings, exclude_from_bookings_reason, bookings_baseline_revenue, bookings_baseline_income, bookings_baseline_months, extra_fields")
       .eq("client_id", clientId)
       .eq("retainer_series_id", job.retainer_series_id)
       .eq("tab_type", job.tab_type || "confirmed")
@@ -473,7 +473,7 @@ export async function reconcileJobBookingAfterMutation({
     if (error) throw new Error(`Failed updating job bookings baseline: ${error.message}`);
     if (!skipCacheAndDirty) {
       await markClientRelationalInputsDirty(sbCtx.clientId).catch(() => {});
-      await bustLeadSourceCache_(sbCtx.clientSheetId, sbCtx.masterSheetId);
+      await bustLeadSourceCache_(sbCtx.clientSheetId || sbCtx.clientId, sbCtx.masterSheetId);
     }
     return { mode: "update_baseline", adjustment: null, delta };
   }
@@ -549,7 +549,7 @@ export async function reconcileJobBookingAfterMutation({
 
   if (!skipCacheAndDirty) {
     await markClientRelationalInputsDirty(sbCtx.clientId).catch(() => {});
-    await bustLeadSourceCache_(sbCtx.clientSheetId, sbCtx.masterSheetId);
+    await bustLeadSourceCache_(sbCtx.clientSheetId || sbCtx.clientId, sbCtx.masterSheetId);
   }
   return { mode: "record_adjustment", adjustment: adjRow, delta };
 }
@@ -586,6 +586,21 @@ export async function reconcileJobBookingOnDelete({
   const todayYm = todayYmd.slice(0, 7);
 
   if (dateConfYm === todayYm || safeOpts.treatAsCorrection === true) {
+    const status = await checkBookingAdjustmentsSchemaStatus({ supabase });
+    if (status.adjustmentsTableReady && beforeSnapshot.jobId) {
+      const { error: delAdjErr } = await supabase
+        .from("pulse_booking_adjustments")
+        .delete()
+        .eq("client_id", sbCtx.clientId)
+        .eq("job_id", beforeSnapshot.jobId);
+      if (delAdjErr) {
+        console.warn("[bookingAdjustmentsService] Failed deleting adjustments on correction delete:", delAdjErr.message);
+      }
+    }
+    if (!skipCacheAndDirty) {
+      await markClientRelationalInputsDirty(sbCtx.clientId).catch(() => {});
+      await bustLeadSourceCache_(sbCtx.clientSheetId || sbCtx.clientId, sbCtx.masterSheetId);
+    }
     return { mode: "removed_as_correction" };
   }
 
@@ -599,10 +614,14 @@ export async function reconcileJobBookingOnDelete({
       ? beforeSnapshot.baselineIncome
       : beforeSnapshot.income
   );
+  const remRev = ROUND2(Math.abs(beforeSnapshot.revenue || 0));
+  const remInc = ROUND2(Math.abs(beforeSnapshot.income || 0));
+  const remMonths = Math.max(0, Math.trunc(Number(beforeSnapshot.months ?? beforeSnapshot.baselineMonths ?? 0) || 0));
   const isIncomeMode =
     String(tenantKeyInfo?.revenue_or_income_mode || "Revenue").trim().toLowerCase() === "income";
-  const primaryAmt = isIncomeMode ? baseInc : baseRev;
-  if (Math.abs(primaryAmt) < 0.01) return { mode: "noop" };
+  const basePrimary = isIncomeMode ? baseInc : baseRev;
+  const remPrimary = isIncomeMode ? remInc : remRev;
+  if (Math.abs(basePrimary) < 0.01 && Math.abs(remPrimary) < 0.01) return { mode: "noop" };
 
   const status = await checkBookingAdjustmentsSchemaStatus({ supabase });
   if (!status.adjustmentsTableReady) {
@@ -611,71 +630,77 @@ export async function reconcileJobBookingOnDelete({
     return { mode: "skipped_pre_migration" };
   }
 
-  // 1. Preserve original confirmation month via locked historical tombstone addition
-  const tombstoneRow = await insertAdjustmentRow_(supabase, status, sbCtx, {
-    job_id: null,
-    retainer_series_id: null,
-    tab_type: "confirmed",
-    customer_name: beforeSnapshot.customerName,
-    job_name: beforeSnapshot.jobName,
-    job_type: beforeSnapshot.jobType,
-    adjustment_kind: "addition",
-    reason_code: "other",
-    reason_label: beforeSnapshot.isRetainer ? "Original retainer booking" : "Original project booking",
-    effective_date: formatBookingDateSheet(beforeSnapshot.dateConfirmed) || beforeSnapshot.dateConfirmed,
-    effective_ym: dateConfYm,
-    revenue_delta: baseRev,
-    income_delta: baseInc,
-    lead_source: beforeSnapshot.leadSource || "",
-    original_lead_source: beforeSnapshot.leadSource || "",
-    months_delta: beforeSnapshot.baselineMonths ?? beforeSnapshot.months ?? 0,
-    source_origin: sourceOrigin,
-    is_ignored: false,
-    notes: "Preserved original booking when job was cancelled in a later month.",
-    created_by: String(sessionUser?.email || sourceOrigin || "system"),
-    metadata: {
-      isDeletedJobBaseline: true,
-      deletedJobId: beforeSnapshot.jobId,
-      startDate: beforeSnapshot.startDate,
-      endDate: beforeSnapshot.endDate,
-    },
-  });
+  // 1. Preserve original confirmation month via locked historical tombstone addition (only when non-zero)
+  const tombstoneRow =
+    Math.abs(basePrimary) >= 0.01
+      ? await insertAdjustmentRow_(supabase, status, sbCtx, {
+          job_id: null,
+          retainer_series_id: null,
+          tab_type: "confirmed",
+          customer_name: beforeSnapshot.customerName,
+          job_name: beforeSnapshot.jobName,
+          job_type: beforeSnapshot.jobType,
+          adjustment_kind: "addition",
+          reason_code: "other",
+          reason_label: beforeSnapshot.isRetainer ? "Original retainer booking" : "Original project booking",
+          effective_date: formatBookingDateSheet(beforeSnapshot.dateConfirmed) || beforeSnapshot.dateConfirmed,
+          effective_ym: dateConfYm,
+          revenue_delta: baseRev,
+          income_delta: baseInc,
+          lead_source: beforeSnapshot.leadSource || "",
+          original_lead_source: beforeSnapshot.leadSource || "",
+          months_delta: beforeSnapshot.baselineMonths ?? beforeSnapshot.months ?? 0,
+          source_origin: sourceOrigin,
+          is_ignored: false,
+          notes: "Preserved original booking when job was cancelled in a later month.",
+          created_by: String(sessionUser?.email || sourceOrigin || "system"),
+          metadata: {
+            isDeletedJobBaseline: true,
+            deletedJobId: beforeSnapshot.jobId,
+            startDate: beforeSnapshot.startDate,
+            endDate: beforeSnapshot.endDate,
+          },
+        })
+      : null;
 
-  // 2. Record cancellation in the separate Reductions stream
+  // 2. Record cancellation in the separate Reductions stream using remaining active value so prior adjustments net to 0
   const effDateIso = parseBookingDateIso(safeOpts.effectiveDate) || todayYmd;
   const effYm = parseBookingDateYm(effDateIso) || effDateIso.slice(0, 7);
   const cancelCode = beforeSnapshot.isRetainer ? "retainer_cancelled" : "project_cancelled";
   const isIgnored = Boolean(allowOptions && safeOpts.ignoreAdjustment);
-  const reductionRow = await insertAdjustmentRow_(supabase, status, sbCtx, {
-    job_id: null,
-    retainer_series_id: null,
-    tab_type: "confirmed",
-    customer_name: beforeSnapshot.customerName,
-    job_name: beforeSnapshot.jobName,
-    job_type: beforeSnapshot.jobType,
-    adjustment_kind: "reduction",
-    reason_code: cancelCode,
-    reason_label: getBookingReasonLabel(cancelCode, "reduction"),
-    effective_date: formatBookingDateSheet(effDateIso) || effDateIso,
-    effective_ym: effYm,
-    revenue_delta: -Math.abs(baseRev),
-    income_delta: -Math.abs(baseInc),
-    lead_source: beforeSnapshot.leadSource || "",
-    original_lead_source: beforeSnapshot.leadSource || "",
-    months_delta: -(beforeSnapshot.baselineMonths ?? beforeSnapshot.months ?? 0),
-    source_origin: sourceOrigin,
-    is_ignored: isIgnored,
-    ignore_reason: isIgnored ? String(safeOpts.ignoreReason || "Ignored by user") : "",
-    created_by: String(sessionUser?.email || sourceOrigin || "system"),
-    metadata: {
-      deletedJobId: beforeSnapshot.jobId,
-      tombstoneAdjustmentId: tombstoneRow?.id || null,
-    },
-  });
+  const reductionRow =
+    Math.abs(remPrimary) >= 0.01
+      ? await insertAdjustmentRow_(supabase, status, sbCtx, {
+          job_id: null,
+          retainer_series_id: null,
+          tab_type: "confirmed",
+          customer_name: beforeSnapshot.customerName,
+          job_name: beforeSnapshot.jobName,
+          job_type: beforeSnapshot.jobType,
+          adjustment_kind: "reduction",
+          reason_code: cancelCode,
+          reason_label: getBookingReasonLabel(cancelCode, "reduction"),
+          effective_date: formatBookingDateSheet(effDateIso) || effDateIso,
+          effective_ym: effYm,
+          revenue_delta: -remRev,
+          income_delta: -remInc,
+          lead_source: beforeSnapshot.leadSource || "",
+          original_lead_source: beforeSnapshot.leadSource || "",
+          months_delta: -remMonths,
+          source_origin: sourceOrigin,
+          is_ignored: isIgnored,
+          ignore_reason: isIgnored ? String(safeOpts.ignoreReason || "Ignored by user") : "",
+          created_by: String(sessionUser?.email || sourceOrigin || "system"),
+          metadata: {
+            deletedJobId: beforeSnapshot.jobId,
+            tombstoneAdjustmentId: tombstoneRow?.id || null,
+          },
+        })
+      : null;
 
   if (!skipCacheAndDirty) {
     await markClientRelationalInputsDirty(sbCtx.clientId).catch(() => {});
-    await bustLeadSourceCache_(sbCtx.clientSheetId, sbCtx.masterSheetId);
+    await bustLeadSourceCache_(sbCtx.clientSheetId || sbCtx.clientId, sbCtx.masterSheetId);
   }
   return { mode: "cancelled_with_tombstone", tombstoneRow, reductionRow };
 }
@@ -696,13 +721,38 @@ async function reconcileBulkConfirmedBookings_(
   const afterById = new Map(afterJobs.filter((j) => j?.id).map((j) => [j.id, j]));
   const beforeById = new Map(beforeJobs.filter((j) => j?.id).map((j) => [j.id, j]));
 
+  // Preload retainer rate tiers for all Confirmed retainer_series_ids so rolling/tiered baselines compute accurately
+  const allSeriesIds = new Set();
+  for (const j of [...beforeJobs, ...afterJobs]) {
+    if (j?.retainer_series_id) allSeriesIds.add(j.retainer_series_id);
+  }
+  const preloadedTiersBySeriesId = new Map();
+  if (allSeriesIds.size > 0 && supabase) {
+    const allSeriesObjs = [...allSeriesIds].map((id) => ({
+      id,
+      ...(afterBundle.relLookup?.seriesById?.get(id) || beforeBundle.relLookup?.seriesById?.get(id) || {}),
+    }));
+    const tiersBundle = await loadClientRetainerRateTiersBundle(supabase, sbCtx.clientId, {
+      retainerSeries: allSeriesObjs,
+    }).catch(() => ({ tiersBySeriesId: new Map() }));
+    if (tiersBundle?.tiersBySeriesId instanceof Map) {
+      for (const [k, v] of tiersBundle.tiersBySeriesId.entries()) {
+        preloadedTiersBySeriesId.set(k, v);
+      }
+    }
+  }
+
   let additions = 0;
   let reductions = 0;
 
   const snapFromBundle = (job, bundle) => {
     const periods = bundle.retainerPeriodsByJobId?.get(job.id) || [];
     const series = job.retainer_series_id ? bundle.relLookup?.seriesById?.get(job.retainer_series_id) || null : null;
-    const tiers = job.retainer_series_id ? bundle.relLookup?.retainerRateTiersBySeriesId?.get(job.retainer_series_id) || [] : [];
+    const tiers = job.retainer_series_id
+      ? (bundle.relLookup?.retainerRateTiersBySeriesId?.get(job.retainer_series_id) ||
+          preloadedTiersBySeriesId.get(job.retainer_series_id) ||
+          [])
+      : [];
     const bMeta = extractJobBookingsMeta(job);
     const computed = computeScheduledBookedTotalsForJob({
       job,
@@ -773,7 +823,11 @@ async function reconcileBulkConfirmedBookings_(
       sourceOrigin,
       preloadedAfterPeriods: afterBundle.retainerPeriodsByJobId?.get(jobId) || [],
       preloadedAfterSeries: aJob.retainer_series_id ? afterBundle.relLookup?.seriesById?.get(aJob.retainer_series_id) || null : null,
-      preloadedAfterTiers: aJob.retainer_series_id ? afterBundle.relLookup?.retainerRateTiersBySeriesId?.get(aJob.retainer_series_id) || [] : [],
+      preloadedAfterTiers: aJob.retainer_series_id
+        ? (afterBundle.relLookup?.retainerRateTiersBySeriesId?.get(aJob.retainer_series_id) ||
+            preloadedTiersBySeriesId.get(aJob.retainer_series_id) ||
+            [])
+        : [],
       skipCacheAndDirty: true,
     });
     if (res?.adjustment?.adjustment_kind === "addition") additions++;
@@ -791,13 +845,17 @@ async function reconcileBulkConfirmedBookings_(
       preloadedJob: aJob,
       preloadedPeriods: afterBundle.retainerPeriodsByJobId?.get(jobId) || [],
       preloadedSeries: aJob.retainer_series_id ? afterBundle.relLookup?.seriesById?.get(aJob.retainer_series_id) || null : null,
-      preloadedTiers: aJob.retainer_series_id ? afterBundle.relLookup?.retainerRateTiersBySeriesId?.get(aJob.retainer_series_id) || [] : [],
+      preloadedTiers: aJob.retainer_series_id
+        ? (afterBundle.relLookup?.retainerRateTiersBySeriesId?.get(aJob.retainer_series_id) ||
+            preloadedTiersBySeriesId.get(aJob.retainer_series_id) ||
+            [])
+        : [],
     }).catch(() => {});
   }
 
   if (additions > 0 || reductions > 0) {
     await markClientRelationalInputsDirty(sbCtx.clientId).catch(() => {});
-    await bustLeadSourceCache_(sbCtx.clientSheetId, sbCtx.masterSheetId);
+    await bustLeadSourceCache_(sbCtx.clientSheetId || sbCtx.clientId, sbCtx.masterSheetId);
   }
   return { additions, reductions };
 }
@@ -856,7 +914,7 @@ export async function setJobExcludeFromBookings({
     persist: true,
     dirtyDomains: [String(job.tab_type || "").toLowerCase() === "pipeline" ? "pipeline" : "confirmed"],
   }).catch(() => {});
-  await bustLeadSourceCache_(sbCtx.clientSheetId, sbCtx.masterSheetId);
+  await bustLeadSourceCache_(sbCtx.clientSheetId || sbCtx.clientId, sbCtx.masterSheetId);
 
   return { success: true, jobId, excludeFromBookings: Boolean(exclude) };
 }
@@ -923,6 +981,9 @@ export async function updateBookingAdjustment({
   if (loadErr || !adj) throw new Error("Booking adjustment not found.");
 
   if (convertToCorrection) {
+    if (adj.is_ignored === true) {
+      throw new Error("Ignored booking adjustments cannot be moved to the original booking. Restore it first.");
+    }
     if (adj.job_id) {
       const { data: job } = await supabase
         .from("pulse_jobs")
@@ -930,26 +991,71 @@ export async function updateBookingAdjustment({
         .eq("client_id", sbCtx.clientId)
         .eq("id", adj.job_id)
         .maybeSingle();
-      if (job?.id) {
-        const meta = extractJobBookingsMeta(job);
-        const curBaseRev = meta.baselineRevenue ?? 0;
-        const curBaseInc = meta.baselineIncome ?? 0;
-        const curBaseMo = meta.baselineMonths ?? 0;
-        const nextPatch = buildJobBookingsMetaDbPatch(
-          {
-            baselineRevenue: ROUND2(curBaseRev + (Number(adj.revenue_delta) || 0)),
-            baselineIncome: ROUND2(curBaseInc + (Number(adj.income_delta) || 0)),
-            baselineMonths: Math.max(0, curBaseMo + Math.trunc(Number(adj.months_delta) || 0)),
-          },
-          { jobColsReady: status.jobColsReady, existingExtraFields: job.extra_fields }
-        );
-        const { error: jbErr } = await supabase
-          .from("pulse_jobs")
-          .update(nextPatch)
-          .eq("client_id", sbCtx.clientId)
-          .eq("id", job.id);
-        if (jbErr) throw new Error(`Failed updating job baseline during correction conversion: ${jbErr.message}`);
+      if (!job?.id) {
+        throw new Error("The original booking for this adjustment could not be found.");
       }
+      const meta = extractJobBookingsMeta(job);
+      let curBaseRev = meta.baselineRevenue ?? 0;
+      let curBaseInc = meta.baselineIncome ?? 0;
+      let curBaseMo = meta.baselineMonths ?? 0;
+      if (!meta.hasBaseline) {
+        const snap = await captureJobBookingSnapshot(supabase, sbCtx.clientId, job.id, { preloadedJob: job }).catch(() => null);
+        const { data: jobAdjs } = await supabase
+          .from("pulse_booking_adjustments")
+          .select("revenue_delta, income_delta, months_delta, is_ignored")
+          .eq("client_id", sbCtx.clientId)
+          .eq("job_id", job.id);
+        let activeAdjRev = 0;
+        let activeAdjInc = 0;
+        let activeAdjMo = 0;
+        for (const row of jobAdjs || []) {
+          if (row?.is_ignored) continue;
+          activeAdjRev = ROUND2(activeAdjRev + (Number(row.revenue_delta) || 0));
+          activeAdjInc = ROUND2(activeAdjInc + (Number(row.income_delta) || 0));
+          activeAdjMo += Math.trunc(Number(row.months_delta) || 0);
+        }
+        curBaseRev = ROUND2((snap?.revenue ?? 0) - activeAdjRev);
+        curBaseInc = ROUND2((snap?.income ?? 0) - activeAdjInc);
+        curBaseMo = Math.max(0, Math.trunc(snap?.months ?? 0) - activeAdjMo);
+      }
+      const nextPatch = buildJobBookingsMetaDbPatch(
+        {
+          baselineRevenue: ROUND2(curBaseRev + (Number(adj.revenue_delta) || 0)),
+          baselineIncome: ROUND2(curBaseInc + (Number(adj.income_delta) || 0)),
+          baselineMonths: Math.max(0, curBaseMo + Math.trunc(Number(adj.months_delta) || 0)),
+        },
+        { jobColsReady: status.jobColsReady, existingExtraFields: job.extra_fields }
+      );
+      const { error: jbErr } = await supabase
+        .from("pulse_jobs")
+        .update(nextPatch)
+        .eq("client_id", sbCtx.clientId)
+        .eq("id", job.id);
+      if (jbErr) throw new Error(`Failed updating job baseline during correction conversion: ${jbErr.message}`);
+    } else if (adj.metadata?.tombstoneAdjustmentId) {
+      const tombId = String(adj.metadata.tombstoneAdjustmentId);
+      const { data: tomb, error: tombLoadErr } = await supabase
+        .from("pulse_booking_adjustments")
+        .select("id, revenue_delta, income_delta, months_delta")
+        .eq("client_id", sbCtx.clientId)
+        .eq("id", tombId)
+        .maybeSingle();
+      if (tombLoadErr || !tomb?.id) {
+        throw new Error("The original cancelled booking baseline could not be found.");
+      }
+      const { error: tombUpdErr } = await supabase
+        .from("pulse_booking_adjustments")
+        .update({
+          revenue_delta: ROUND2((Number(tomb.revenue_delta) || 0) + (Number(adj.revenue_delta) || 0)),
+          income_delta: ROUND2((Number(tomb.income_delta) || 0) + (Number(adj.income_delta) || 0)),
+          months_delta: Math.max(0, Math.trunc(Number(tomb.months_delta) || 0) + Math.trunc(Number(adj.months_delta) || 0)),
+          updated_by: String(sessionUser?.email || ""),
+        })
+        .eq("client_id", sbCtx.clientId)
+        .eq("id", tomb.id);
+      if (tombUpdErr) throw new Error(`Failed updating cancelled booking baseline: ${tombUpdErr.message}`);
+    } else {
+      throw new Error("This adjustment is not linked to an editable original booking.");
     }
     const { error: delErr } = await supabase
       .from("pulse_booking_adjustments")
@@ -988,7 +1094,7 @@ export async function updateBookingAdjustment({
     persist: true,
     dirtyDomains: ["confirmed"],
   }).catch(() => {});
-  await bustLeadSourceCache_(sbCtx.clientSheetId, sbCtx.masterSheetId);
+  await bustLeadSourceCache_(sbCtx.clientSheetId || sbCtx.clientId, sbCtx.masterSheetId);
 
   return { success: true, adjustmentId, convertedToCorrection: Boolean(convertToCorrection) };
 }

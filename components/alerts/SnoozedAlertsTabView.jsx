@@ -335,42 +335,63 @@ export default function SnoozedAlertsTabView({
       const noteText = bulkSnoozeNote.trim();
       const itemByHash = new Map(items.map((it) => [it.fingerprintHash, it]));
 
+      let succeededCount = 0;
+      const succeededHashes = [];
+      let firstErrMsg = "";
+
       for (let i = 0; i < hashes.length; i += 5) {
         const chunk = hashes.slice(i, i + 5);
-        await Promise.all(
+        const chunkRes = await Promise.all(
           chunk.map(async (h) => {
-            const res = await fetch("/api/triage", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({
-                action: "snooze_task",
-                fingerprintHash: h,
-                snoozedUntil,
-              }),
-            });
-            const data = await res.json().catch(() => ({}));
-            if (!res.ok || !data?.success) {
-              throw new Error(data?.error || "Failed to update snooze date for selected alerts.");
-            }
-            if (noteText) {
-              const item = itemByHash.get(h);
-              const noteRes = await fetch("/api/triage", {
+            try {
+              const res = await fetch("/api/triage", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({
-                  action: "add_alert_note",
+                  action: "snooze_task",
                   fingerprintHash: h,
-                  clientName: item?.clientName || "",
-                  noteText,
+                  snoozedUntil,
                 }),
               });
-              const noteData = await noteRes.json().catch(() => ({}));
-              if (!noteRes.ok || !noteData?.success) {
-                throw new Error(noteData?.error || "Updated snooze date, but failed to save note.");
+              const data = await res.json().catch(() => ({}));
+              if (!res.ok || !data?.success) {
+                return { h, ok: false, error: data?.error || "Failed to update snooze date for selected alerts." };
               }
+              if (noteText) {
+                const item = itemByHash.get(h);
+                const noteRes = await fetch("/api/triage", {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({
+                    action: "add_alert_note",
+                    fingerprintHash: h,
+                    clientName: item?.clientName || "",
+                    noteText,
+                  }),
+                });
+                const noteData = await noteRes.json().catch(() => ({}));
+                if (!noteRes.ok || !noteData?.success) {
+                  return { h, ok: false, error: noteData?.error || "Updated snooze date, but failed to save note." };
+                }
+              }
+              return { h, ok: true };
+            } catch (itemErr) {
+              return { h, ok: false, error: itemErr?.message || "Failed to update snooze date." };
             }
           })
         );
+        for (const r of chunkRes) {
+          if (r.ok) {
+            succeededCount++;
+            succeededHashes.push(r.h);
+          } else if (!firstErrMsg) {
+            firstErrMsg = r.error;
+          }
+        }
+      }
+
+      if (succeededCount === 0) {
+        throw new Error(firstErrMsg || "Failed to update snooze dates.");
       }
 
       recordRecentCustomSnooze(snoozedUntil, {
@@ -386,10 +407,13 @@ export default function SnoozedAlertsTabView({
       setBulkSnoozeTime("07:00");
       setSelectedHashes(new Set());
       await loadSnoozed(true);
-      pulseUpdatedAlerts(hashes);
+      pulseUpdatedAlerts(succeededHashes);
       refreshTaskCount?.(true);
+      if (firstErrMsg) {
+        setError(cleanText(`Updated ${succeededCount} of ${hashes.length} alerts. ${firstErrMsg}`));
+      }
       setNotice({
-        message: `Updated snooze date for ${hashes.length} alert${hashes.length === 1 ? "" : "s"}.`,
+        message: `Updated snooze date for ${succeededCount} alert${succeededCount === 1 ? "" : "s"}.`,
         clientName: "",
       });
     } catch (err) {

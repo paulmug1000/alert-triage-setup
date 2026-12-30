@@ -16,6 +16,7 @@ import { DEFAULT_AC_SHEET_ID, matchesClientName } from "../../../../services/use
 import { verifySignedOAuthState, safeCompareSecret, verifyCallbackSessionInitiator, getTrustedClientIp, checkRateLimit } from "../../../../services/authService.js";
 import { notifyStaffOnClientConnection } from "../../../../services/connectionNotifier.js";
 import { sanitizeRedirectUrl, resolveCanonicalOAuthHost, sanitizeSpreadsheetTerms, sanitizeFormulaInput } from "../../../../utils/helpers.js";
+import { unwrapSheetId } from "../../../../services/sheetTokenService.js";
 import { resolveSupabaseSheetContext } from "../../../../services/masterEngineService.js";
 import { persistMasterAccountingOrgIdDirect } from "../../../../services/tenantKeyInfoService.js";
 import { insertAutomationLogEntries } from "../../../../services/nativeSyncOrchestratorService.js";
@@ -115,7 +116,7 @@ export default async function handler(req, res) {
 
     const clientKey = statePayload.clientKey || statePayload.clientName;
     const clientName = statePayload.clientName || clientKey;
-    let masterSheetId = statePayload.masterSheetId;
+    let masterSheetId = unwrapSheetId(statePayload.masterSheetId);
 
     // Fallback: If masterSheetId wasn't passed in statePayload, resolve it from Supabase or legacy AutoUpdates
     if (!masterSheetId && clientName) {

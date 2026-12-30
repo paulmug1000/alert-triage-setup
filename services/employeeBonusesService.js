@@ -1112,10 +1112,14 @@ export async function listClientEmployeeBonuses({ sbCtx, periodYm = null, filter
     g.items.push(b);
   }
 
-  const budgetFyContext = await resolveBudgetFyContextForBonusYm_(sb, sbCtx, periodYm).catch(() => ({
+  const budgetFyCtxRaw = await resolveBudgetFyContextForBonusYm_(sb, sbCtx, periodYm).catch(() => ({
     availableFys: [],
     matchingFy: null,
   }));
+  const budgetFyContext = {
+    availableFys: Array.isArray(budgetFyCtxRaw?.availableFys) ? budgetFyCtxRaw.availableFys : [],
+    matchingFy: budgetFyCtxRaw?.matchingFy || null,
+  };
 
   return {
     schemaReady: true,

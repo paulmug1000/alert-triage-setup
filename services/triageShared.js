@@ -578,7 +578,24 @@ export async function writePrecomputedClientShard(
 
   const slug = normalizePrecomputedClientSlug(cleanName);
   const shardKey = `${PRECOMPUTED_CLIENT_PREFIX}${slug}`;
+  const idxLockKey = "pulse:lock:triage_precomputed_index";
+  const idxLockToken = `${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+  let idxLockHeld = false;
+  const lockDeadline = Date.now() + 2500;
+  while (Date.now() < lockDeadline) {
+    try {
+      const ok = await redisClient.set(idxLockKey, idxLockToken, { NX: true, EX: 5 });
+      if (ok) {
+        idxLockHeld = true;
+        break;
+      }
+    } catch {
+      break;
+    }
+    await new Promise((r) => setTimeout(r, 80));
+  }
 
+  try {
   let indexObj = null;
   const indexRaw = await redisClient.get(PRECOMPUTED_INDEX_KEY).catch(() => null);
   if (indexRaw) {
@@ -752,6 +769,21 @@ export async function writePrecomputedClientShard(
   await bumpPrecomputedCacheVersion();
   invalidatePrecomputedMemoryCache();
   return nextIndex;
+  } finally {
+    if (idxLockHeld && redisClient?.isOpen) {
+      try {
+        if (typeof redisClient.eval === "function") {
+          await redisClient.eval(
+            "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end",
+            { keys: [idxLockKey], arguments: [idxLockToken] }
+          );
+        } else {
+          const cur = await redisClient.get(idxLockKey);
+          if (cur === idxLockToken) await redisClient.del(idxLockKey);
+        }
+      } catch { }
+    }
+  }
 }
 
 export const PRECOMPUTED_MAX_AGE_MS = 24 * 60 * 60 * 1000;

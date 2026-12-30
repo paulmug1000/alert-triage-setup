@@ -112,7 +112,8 @@ export default function SalariesPayrollModals({
 }) {
   const salariesApiUrl = surface === "portal" ? "/api/portal/salaries" : "/api/pma/salaries";
   const adjustmentsApiUrl = surface === "portal" ? "/api/portal/salaries" : "/api/pma/salary-adjustments";
-  const mobileViewport = useMobileVisualViewport(true);
+  const anyModalOpen = Boolean(actualsConfig || forecastConfig || copyMonthOpen || monthSummaryConfig);
+  const mobileViewport = useMobileVisualViewport(anyModalOpen);
   const allMonths = useMemo(() => salariesData?.months || [], [salariesData?.months]);
   const [formulaOverridePrompt, setFormulaOverridePrompt] = useState(null);
 

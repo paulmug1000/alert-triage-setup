@@ -129,9 +129,16 @@ export default async function handler(req, res) {
       return fresh;
     };
 
+    const hasValidPortalCacheShape = (list) =>
+      Array.isArray(list) &&
+      list.every(
+        (c) =>
+          Boolean(c?.clientId) &&
+          (typeof c?._metaSelfServe === "boolean" || typeof c?.selfServeEdition === "boolean")
+      );
     let usedCache = false;
     let allClients = !bypassCache ? memoryCache.get(cacheKey) : null;
-    if (Array.isArray(allClients) && allClients.every((c) => Boolean(c?.clientId))) {
+    if (hasValidPortalCacheShape(allClients)) {
       usedCache = true;
     } else {
       allClients = null;
@@ -142,7 +149,7 @@ export default async function handler(req, res) {
             const rawCached = await redisClient.get(cacheKey);
             if (rawCached) {
               const parsedCached = JSON.parse(rawCached);
-              if (Array.isArray(parsedCached) && parsedCached.every((c) => Boolean(c?.clientId))) {
+              if (hasValidPortalCacheShape(parsedCached)) {
                 allClients = parsedCached;
                 memoryCache.set(cacheKey, allClients, 300);
                 usedCache = true;

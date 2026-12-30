@@ -78,10 +78,15 @@ const ROUND2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
 const MONTH_SHORT = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const YM_RE = /^\d{4}-\d{2}$/;
 
-function toNum_(val, fallback = 0) {
+function toNum_(val, fallback = 0, thousandsSeparator = ",") {
   if (typeof val === "number") return Number.isFinite(val) ? val : fallback;
-  const cleaned = String(val ?? "").replace(/[£$€,\s]/g, "").trim();
+  let cleaned = String(val ?? "").replace(/[£$€\s]/g, "").trim();
   if (!cleaned) return fallback;
+  if (thousandsSeparator === ".") {
+    cleaned = cleaned.replace(/\./g, "").replace(/,/g, ".");
+  } else {
+    cleaned = cleaned.replace(/,/g, "");
+  }
   const n = Number(cleaned);
   return Number.isFinite(n) ? n : fallback;
 }
@@ -449,23 +454,26 @@ export function computeScheduledBookedTotalsForJob({
   }
 
   const todayYm = asOfDate ? parseBookingDateYm(asOfDate) || getLondonTodayYm() : getLondonTodayYm();
+  const effTodayYm = startParsed?.ym && ymCompare(startParsed.ym, todayYm) > 0 ? startParsed.ym : todayYm;
   const compiled = compileRetainerContractTimeline({
     series: series || null,
     job,
     rateTiers: safeTiers,
     existingPeriods: safePeriods,
-    horizonMonths: Math.max(noEndCap, bookedMonths, 18),
-    todayYm,
+    horizonMonths: Math.max(noEndCap + 12, bookedMonths + 12, 60),
+    todayYm: effTodayYm,
   });
 
   // For rolling retainers, evaluate strictly the first `noEndCap` (N) scheduled months starting from startYm.
-  // For finite retainers, evaluate from startYm through endYm inclusive.
+  // For finite retainers, evaluate `bookedMonths` from startYm when available (avoiding mid-month +1 phantom month).
   const startYm = startParsed?.ym || compiled.startYm || todayYm;
   const targetYms = isNoEnd
     ? Array.from({ length: noEndCap }, (_, i) => ymAddMonths(startYm, i)).filter((ym) => YM_RE.test(ym))
-    : endParsed?.ym && ymCompare(endParsed.ym, startYm) >= 0
-      ? ymSpanList(startYm, endParsed.ym, { maxMonths: 240 })
-      : compiled.periods.map((p) => p.periodYm);
+    : bookedMonths > 0 && YM_RE.test(startYm)
+      ? Array.from({ length: bookedMonths }, (_, i) => ymAddMonths(startYm, i)).filter((ym) => YM_RE.test(ym))
+      : endParsed?.ym && ymCompare(endParsed.ym, startYm) >= 0
+        ? ymSpanList(startYm, endParsed.ym, { maxMonths: 240 })
+        : compiled.periods.map((p) => p.periodYm);
 
   const compiledByYm = new Map(compiled.periods.map((p) => [p.periodYm, p]));
   const periodAmountsByYm = {};
@@ -478,22 +486,62 @@ export function computeScheduledBookedTotalsForJob({
   for (let idx = 0; idx < targetYms.length; idx++) {
     const ym = targetYms[idx];
     const cp = compiledByYm.get(ym);
-    let mRev = cp ? toNum_(cp.monthlyRevenue, 0) * fxMult : baseMonthlyRev;
-    let mDc = cp ? toNum_(cp.monthlyDirectCosts, 0) * fxMult : baseMonthlyDc;
-    let st = cp?.periodStatus || "active";
-    let isOv = Boolean(cp?.isManualOverride);
+    let mRev = baseMonthlyRev;
+    let mDc = baseMonthlyDc;
+    let st = "active";
+    let isOv = false;
+
+    if (cp) {
+      mRev = toNum_(cp.monthlyRevenue, 0) * fxMult;
+      mDc = toNum_(cp.monthlyDirectCosts, 0) * fxMult;
+      st = cp.periodStatus || "active";
+      isOv = Boolean(cp.isManualOverride);
+    } else if (Array.isArray(compiled.tiers) && compiled.tiers.length > 0) {
+      const matchedTier =
+        compiled.tiers.find(
+          (t) =>
+            t.effectiveFromYm &&
+            ymCompare(t.effectiveFromYm, ym) <= 0 &&
+            (!t.effectiveToYm || ymCompare(ym, t.effectiveToYm) <= 0)
+        ) ||
+        [...compiled.tiers].reverse().find((t) => t.effectiveFromYm && ymCompare(t.effectiveFromYm, ym) <= 0) ||
+        null;
+      if (matchedTier) {
+        mRev = toNum_(matchedTier.monthlyRevenue, baseMonthlyRev) * fxMult;
+        mDc = toNum_(matchedTier.monthlyDirectCosts, baseMonthlyDc) * fxMult;
+        st = matchedTier.tierStatus === "paused" ? "paused" : "active";
+      }
+    }
 
     // Apply legacy `_periodRevenueOverrides` / `_periodDirectCostOverrides` when present
     if (!cp?.isManualOverride && hasAnyPeriodOverride) {
-      const rOvEntry = revOverrides[String(idx)];
-      if (rOvEntry && rOvEntry.targetRevenue !== undefined && rOvEntry.targetRevenue !== null) {
-        mRev = ROUND2(toNum_(rOvEntry.targetRevenue, mRev) * fxMult);
-        isOv = true;
+      const rOvEntry =
+        Object.values(revOverrides).find((e) => e && typeof e === "object" && e.ym === ym) ||
+        revOverrides[ym] ||
+        revOverrides[String(idx)];
+      if (rOvEntry) {
+        const rawAmt =
+          rOvEntry.amount !== undefined && rOvEntry.amount !== null
+            ? rOvEntry.amount
+            : rOvEntry.targetRevenue;
+        if (rawAmt !== undefined && rawAmt !== null && Number.isFinite(toNum_(rawAmt, NaN))) {
+          mRev = ROUND2(toNum_(rawAmt, mRev) * fxMult);
+          isOv = true;
+        }
       }
-      const dOvEntry = dcOverrides[String(idx)];
-      if (dOvEntry && dOvEntry.targetDirectCosts !== undefined && dOvEntry.targetDirectCosts !== null) {
-        mDc = ROUND2(toNum_(dOvEntry.targetDirectCosts, mDc) * fxMult);
-        isOv = true;
+      const dOvEntry =
+        Object.values(dcOverrides).find((e) => e && typeof e === "object" && e.ym === ym) ||
+        dcOverrides[ym] ||
+        dcOverrides[String(idx)];
+      if (dOvEntry) {
+        const rawAmt =
+          dOvEntry.amount !== undefined && dOvEntry.amount !== null
+            ? dOvEntry.amount
+            : dOvEntry.targetDirectCosts;
+        if (rawAmt !== undefined && rawAmt !== null && Number.isFinite(toNum_(rawAmt, NaN))) {
+          mDc = ROUND2(toNum_(rawAmt, mDc) * fxMult);
+          isOv = true;
+        }
       }
     }
 
@@ -720,7 +768,7 @@ export function computeConfirmedBookingEditDelta({
   }
 
   const primaryDelta = isIncomeMode ? incDelta : revDelta;
-  if (Math.abs(primaryDelta) < 0.01 && Math.abs(revDelta) < 0.01 && Math.abs(incDelta) < 0.01) {
+  if (Math.abs(primaryDelta) < 0.01) {
     return {
       mode: "noop",
       revenueDelta: 0,
@@ -755,6 +803,7 @@ export function computeConfirmedBookingEditDelta({
  *   noEndDateRetainerMonths?: number,
  *   configuredSources?: string[],
  *   todayYmd?: string,
+ *   thousandsSeparator?: string,
  * }} params
  */
 export function estimateModalBookingsDeltaPreview({
@@ -763,6 +812,7 @@ export function estimateModalBookingsDeltaPreview({
   noEndDateRetainerMonths = 18,
   configuredSources = [],
   todayYmd = getLondonTodayYmd(),
+  thousandsSeparator = ",",
 }) {
   if (!editingJob || editingJob.id === "new" || !editingJob.jobUuid) return null;
   if (String(editingJob.type || "").toLowerCase() !== "confirmed") return null;
@@ -777,11 +827,12 @@ export function estimateModalBookingsDeltaPreview({
     revenue_or_income_mode: revenueOrIncomeMode,
     no_end_date_retainer_months: noEndDateRetainerMonths,
   };
+  const isBeforeRet = String(editingJob.originalProjectRetainer || editingJob.projectRetainer || "").toLowerCase().includes("retainer");
   const isRet = String(editingJob.projectRetainer || "").toLowerCase().includes("retainer");
-  const parseMoney = (v) => toNum_(v, 0);
+  const parseMoney = (v) => toNum_(v, 0, thousandsSeparator);
 
   const beforeJob = {
-    job_type: isRet ? "Retainer" : "Project",
+    job_type: isBeforeRet ? "Retainer" : "Project",
     revenue: parseMoney(editingJob.originalRevenue ?? editingJob.revenue),
     direct_costs: parseMoney(editingJob.originalDirectCosts ?? editingJob.directCosts),
     start_date: editingJob.originalStartDate ?? editingJob.startDate,

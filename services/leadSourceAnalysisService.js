@@ -266,6 +266,12 @@ export function computeBookingsAndPipelineItemsFromJobs({
       let amount = 0;
       let displayBookedMonths = isProject ? null : bookedMult;
       let displayMonthlyAmt = isProject ? null : (isIncomeMode ? epInc : revenue);
+      const hasCustomOverrideOrSchedule =
+        !isProject &&
+        (jobPeriods.length > 0 ||
+          jobRateTiers.length > 0 ||
+          Boolean(job?.extra_fields?._periodRevenueOverrides && Object.keys(job.extra_fields._periodRevenueOverrides).length > 0) ||
+          Boolean(job?.extra_fields?._periodDirectCostOverrides && Object.keys(job.extra_fields._periodDirectCostOverrides).length > 0));
       if (!isPipeline && bookingsMeta.hasBaseline) {
         amount = isIncomeMode
           ? (bookingsMeta.baselineIncome ?? (epInc * bookedMult))
@@ -273,14 +279,14 @@ export function computeBookingsAndPipelineItemsFromJobs({
         if (!isProject && bookingsMeta.baselineMonths !== null) {
           displayBookedMonths = bookingsMeta.baselineMonths;
         }
-      } else if (isPipeline && !isProject && (jobPeriods.length > 0 || jobRateTiers.length > 0)) {
+      } else if (hasCustomOverrideOrSchedule) {
         const scheduled = computeScheduledBookedTotalsForJob({
           job,
           periods: jobPeriods,
           rateTiers: jobRateTiers,
           series: jobSeries,
           tenantKeyInfo,
-          isPipeline: true,
+          isPipeline,
           asOfDate,
         });
         amount = isIncomeMode ? scheduled.income : scheduled.revenue;
@@ -466,9 +472,12 @@ export async function buildLeadSourceAnalysisPayload({
         loadClientRetainerRateTiersBundle(sb, sbCtx.clientId, {
           retainerSeries: [...(jobsBundle?.relLookup?.seriesById?.values?.() || [])],
         }).catch(() => ({ tiersBySeriesId: new Map() })),
-        loadClientBookingAdjustmentsBundle(sb, sbCtx.clientId, { jobs: allJobs }).catch(() => ({ adjustments: [] })),
+        loadClientBookingAdjustmentsBundle(sb, sbCtx.clientId, { jobs: allJobs }).catch(() => ({
+          adjustments: [],
+          transientError: false,
+        })),
       ])
-    : [{ tiersBySeriesId: new Map() }, { adjustments: [] }];
+    : [{ tiersBySeriesId: new Map() }, { adjustments: [], transientError: false }];
 
   const computed = computeBookingsAndPipelineItemsFromJobs({
     confirmedJobs,
@@ -489,6 +498,7 @@ export async function buildLeadSourceAnalysisPayload({
 
   return {
     enabled: true,
+    ...(bookingAdjBundle?.transientError ? { _skipCache: true } : {}),
     schemaVersion: 3,
     clientName: sbCtx.clientName || clientName || "",
     mode: computed.isIncomeMode ? "Income" : "Revenue",

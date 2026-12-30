@@ -2495,9 +2495,11 @@ export function normalizeJobMoneyFieldsForSave(job, thousandsSeparator = null) {
 export function sanitizeFormulaInput(val, thousandsSeparator = null) {
   if (typeof val !== "string") return val;
   const trimmed = val.trim();
-  if (!trimmed) return val;
-  // If it's a valid finite number (and doesn't start with \t or \r), it is safe (e.g. "-500", "+25.5")
-  if (!/^[\t\r]/.test(val) && Number.isFinite(Number(trimmed))) return val;
+  if (!trimmed) {
+    return /^[\t\r\n]/.test(val) ? `'${val}` : val;
+  }
+  // If it's a valid finite number (and doesn't start with \t, \r, or \n), it is safe (e.g. "-500", "+25.5")
+  if (!/^[\t\r\n]/.test(val) && Number.isFinite(Number(trimmed))) return val;
   // If it's a signed currency/comma-formatted number (e.g. "-£974", "-1,500", "+£500", "-€1.250,50"),
   // normalize to a clean finite numeric string instead of escaping as forced text.
   if (/^[+-]/.test(trimmed)) {
@@ -2508,8 +2510,8 @@ export function sanitizeFormulaInput(val, thousandsSeparator = null) {
   if (/^[\s'’]*[=+\-@]/.test(val)) {
     return `'${val.replace(/^[\s'’]+/, "")}`;
   }
-  // Neutralize leading tab/CR control characters (CWE-1236)
-  if (/^[\t\r]/.test(val)) {
+  // Neutralize leading tab/CR/LF control characters (CWE-1236)
+  if (/^[\t\r\n]/.test(val)) {
     return `'${val}`;
   }
   return val;

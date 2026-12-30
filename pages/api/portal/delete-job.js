@@ -3,6 +3,7 @@ import { waitUntil } from "@vercel/functions";
 import { resolveLiveSessionUser, checkRateLimit, getTrustedClientIp } from "../../../services/authService.js";
 import { getSheetsClient, withRetry } from "../../../services/sheetsClient.js";
 import { resolveAuthorizedApiTenant, isReadOnlySession } from "../../../services/userPermissions.js";
+import { canUserOverrideCrm } from "../../../utils/crmSyncPermissions.js";
 import { assertClientPortalLive } from "../../../services/setupService.js";
 import { memoryCache, invalidatePmaClientCache } from "../../../services/cacheService.js";
 import { logPulseActivity } from "../../../services/pulseLogger.js";
@@ -17,6 +18,8 @@ import {
   resolveEditableJobSheetMeta,
   rowHasJobSlotData,
   isContiguousJobChildRow,
+  hasActiveCrmIntegration,
+  isCrmDrivenTab,
 } from "../../../utils/helpers.js";
 import { flushImmediateAndScheduleBackgroundClientRecomputes, resolveSupabaseSheetContext } from "../../../services/masterEngineService.js";
 import { resolveAuthoritativeJobAnchor } from "../../../services/relationalJobsService.js";
@@ -82,7 +85,9 @@ export default async function handler(req, res) {
   let verifiedClientName = "";
   let directHandled = false;
   const isPortalAdmin = Boolean(!sessionUser?.isReadOnly && (sessionUser?.isAdmin || sessionUser?.role === "Admin"));
-  const allowAdminCrmOverride = Boolean(isPortalAdmin && !isReadOnlySession(sessionUser) && crmOverride === true);
+  const allowAdminCrmOverride = Boolean(
+    (isPortalAdmin || canUserOverrideCrm(sessionUser)) && !isReadOnlySession(sessionUser) && crmOverride === true
+  );
   try {
     sheets = await getSheetsClient();
 
@@ -109,9 +114,20 @@ export default async function handler(req, res) {
     const delTki = auth?.clientId && expectedTabCanonical === "Confirmed"
       ? await loadTenantKeyInfo(auth.clientId, { supabase: delSb }).catch(() => ({}))
       : {};
+    let resolvedJobUuidForBooking = jobUuid || null;
+    if (!resolvedJobUuidForBooking && delSb && auth?.clientId && !isNaN(parsedRow) && parsedRow >= 2 && expectedTabCanonical === "Confirmed") {
+      const { data: rowLookup } = await delSb
+        .from("pulse_jobs")
+        .select("id")
+        .eq("client_id", auth.clientId)
+        .eq("tab_type", "confirmed")
+        .eq("sheet_row_num", parsedRow)
+        .maybeSingle();
+      if (rowLookup?.id) resolvedJobUuidForBooking = rowLookup.id;
+    }
     const beforeDelBookingSnap =
-      delSb && auth?.clientId && expectedTabCanonical === "Confirmed" && jobUuid
-        ? await captureJobBookingSnapshot(delSb, auth.clientId, jobUuid, { tenantKeyInfo: delTki || {} }).catch(() => null)
+      delSb && auth?.clientId && expectedTabCanonical === "Confirmed" && resolvedJobUuidForBooking
+        ? await captureJobBookingSnapshot(delSb, auth.clientId, resolvedJobUuidForBooking, { tenantKeyInfo: delTki || {} }).catch(() => null)
         : null;
     if (!Boolean(isVariableRetainerSeries)) {
       const directDel = await deleteJobDirect({
@@ -196,7 +212,11 @@ export default async function handler(req, res) {
           success: true,
           ...(isPortalAdmin ? { deletedRowNumber: directDel.deletedRowNumber } : {}),
           clearedRowsCount: directDel.clearedRowsCount,
-          unassignedInvoices: directDel.unassignedInvoices,
+          unassignedInvoices: isPortalAdmin
+            ? directDel.unassignedInvoices
+            : (Array.isArray(directDel.unassignedInvoices)
+                ? directDel.unassignedInvoices.map(({ rowNum: _rn, slotNum: _sn, ...rest }) => rest)
+                : []),
         });
       }
     } else if (Boolean(isVariableRetainerSeries) && requestedTab === "confirmed") {
@@ -296,6 +316,20 @@ export default async function handler(req, res) {
 
     const sheetName = targetSheetObj.properties.title;
     const sheetId = targetSheetObj.properties.sheetId;
+
+    // Enforce CRM sync lock check in legacy sheet fallback path as well
+    if (!allowAdminCrmOverride && auth?.clientId) {
+      const legacyCrmTool = String(delTki?.crm_tool || "None").trim();
+      const legacyCrmDrives = String(delTki?.crm_drives || "NA").trim();
+      if (hasActiveCrmIntegration(legacyCrmTool) && isCrmDrivenTab(requestedTab, legacyCrmDrives)) {
+        return res.status(409).json({
+          success: false,
+          error: isPortalAdmin
+            ? `Cannot delete a CRM-linked job directly while ${legacyCrmTool} drives ${expectedTabCanonical}.`
+            : `This job is synced from ${legacyCrmTool} and cannot be deleted directly.`,
+        });
+      }
+    }
 
     // Branch A: Variable Retainer Series (clears all monthly series rows & children if no actuals exist)
     if (Boolean(isVariableRetainerSeries) && requestedTab === "confirmed") {
@@ -652,8 +686,7 @@ export default async function handler(req, res) {
             amount: parseFloat(String(a ?? "").replace(/[£$€,\s]/g, "")) || 0,
             sentDate: sent || "",
             status: st || "",
-            slotNum: s,
-            rowNum: rNum,
+            ...(isPortalAdmin ? { slotNum: s, rowNum: rNum } : {}),
           });
         }
       }

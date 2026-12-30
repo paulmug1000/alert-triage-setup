@@ -2832,6 +2832,7 @@ export default function PortalJobsView({
         _dateConfirmedManuallyEdited: false,
         excludeFromBookings: Boolean(job?.excludeFromBookings || firstM?.excludeFromBookings),
         excludeFromBookingsReason: String(job?.excludeFromBookingsReason || firstM?.excludeFromBookingsReason || ""),
+        originalRevenue: normalizeAmount(job.baseRevenue ?? job.revenue),
         originalDirectCosts: normalizeAmount(job.baseDirectCosts ?? job.directCosts),
         originalStartDate: toInputDateFormat(firstM.startDate || job.startDate),
         originalEndDate: noEnd ? "" : toInputDateFormat(job.endDate),
@@ -4267,7 +4268,7 @@ export default function PortalJobsView({
             }}
           >
             <h4 style={{ margin: "0 0 6px 0", fontWeight: 700, color: "#991b1b" }}>Unable to load job details</h4>
-            <p style={{ margin: "0 0 14px 0", fontSize: "var(--pma-text-base, 13px)", color: "#475569" }}>{error}</p>
+            <p style={{ margin: "0 0 14px 0", fontSize: "var(--pma-text-base, 13px)", color: "#475569" }}>{isSysAdmin ? error : sanitizeSpreadsheetTerms(error)}</p>
             <div style={{ display: "flex", gap: "8px", justifyContent: "flex-end" }}>
               <button
                 type="button"
@@ -4301,7 +4302,7 @@ export default function PortalJobsView({
         }}
       >
         <h4 style={{ margin: "0 0 6px 0", fontWeight: 700 }}>Unable to load jobs data</h4>
-        <p style={{ margin: "0 0 12px 0", fontSize: "var(--pma-text-md, 14px)" }}>{error}</p>
+        <p style={{ margin: "0 0 12px 0", fontSize: "var(--pma-text-md, 14px)" }}>{isSysAdmin ? error : sanitizeSpreadsheetTerms(error)}</p>
         <button
           onClick={onRefresh}
           style={{

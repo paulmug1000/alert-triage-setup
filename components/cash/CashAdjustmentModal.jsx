@@ -112,7 +112,7 @@ function countRecurring(startYm, endYm, frequency) {
 const inputStyle = {
   width: "100%",
   padding: "8px 10px",
-  fontSize: "var(--pma-text-base, 13px)",
+  fontSize: "var(--pma-text-input, 13px)",
   borderRadius: "6px",
   border: "1px solid #cbd5e1",
   color: "#0f172a",

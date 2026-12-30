@@ -4482,6 +4482,7 @@ export default function PortalPage({
             key={`jobModal:${selectedClient.clientId}`}
             user={portalUser}
             isAdmin={effectiveIsSysAdmin}
+            canSelfManageAccounting={canSelfManageAccounting}
             modalOnly={true}
             externalOpenJobTarget={jobModalTarget}
             onCloseExternalJobModal={() => setJobModalTarget(null)}

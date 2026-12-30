@@ -212,8 +212,8 @@ export default async function handler(req, res) {
         });
       }
       const { monthKey = "", inputType = "image", images = [], rawText = "" } = req.body || {};
-      if (Array.isArray(images) && images.length > 10) {
-        return res.status(400).json({ success: false, error: "At most 10 images can be extracted at once." });
+      if (Array.isArray(images) && images.length > 5) {
+        return res.status(400).json({ success: false, error: "At most 5 images can be extracted at once." });
       }
       if (typeof rawText === "string" && rawText.length > 100000) {
         return res.status(400).json({ success: false, error: "Text input is too large (max 100,000 characters)." });
@@ -231,8 +231,8 @@ export default async function handler(req, res) {
 
     if (action === "preview_bonuses") {
       const { monthKey = "", rows = [] } = req.body || {};
-      if (!Array.isArray(rows) || rows.length > 500) {
-        return res.status(400).json({ success: false, error: "At most 500 bonus rows can be previewed at once." });
+      if (!Array.isArray(rows) || rows.length > 250) {
+        return res.status(400).json({ success: false, error: "At most 250 bonus rows can be previewed at once." });
       }
       const result = await previewBonusEntries({
         sbCtx,
@@ -287,8 +287,8 @@ export default async function handler(req, res) {
         aliasesToSave = [],
         alsoApplyToBudget = false,
       } = req.body || {};
-      if (!Array.isArray(entries) || entries.length > 500) {
-        return res.status(400).json({ success: false, error: "At most 500 bonus entries can be saved at once." });
+      if (!Array.isArray(entries) || entries.length > 100) {
+        return res.status(400).json({ success: false, error: "At most 100 bonus entries can be saved at once." });
       }
       if (Array.isArray(aliasesToSave) && aliasesToSave.length > 200) {
         return res.status(400).json({ success: false, error: "At most 200 aliases can be saved at once." });

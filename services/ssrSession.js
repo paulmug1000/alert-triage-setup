@@ -1,5 +1,5 @@
 import crypto from "crypto";
-import { redisClient, ensureRedisConnected } from "./redisClient.js";
+import { redisClient, ensureRedisConnected, withRedisTimeout } from "./redisClient.js";
 import { memoryCache, decodeRedisPayload } from "./cacheService.js";
 import { maskResponseSheetIdsForUser, unwrapSheetId } from "./sheetTokenService.js";
 import { recordApi500Event } from "./apiErrorTelemetryService.js";
@@ -81,8 +81,8 @@ function getSsrJwtSecret() {
   );
 }
 
-function signHs256Jwt(payload, secret, expiresInSecs = SESSION_MAX_AGE_SECS) {
-  const nowSec = Math.floor(Date.now() / 1000);
+function signHs256Jwt(payload, secret, expiresInSecs = SESSION_MAX_AGE_SECS, minIat = 0) {
+  const nowSec = Math.max(Math.floor(Date.now() / 1000), Number(minIat) || 0);
   const fullPayload = { ...payload, iat: nowSec, exp: nowSec + expiresInSecs };
   const headerB64 = Buffer.from(JSON.stringify({ alg: "HS256", typ: "JWT" })).toString("base64url");
   const payloadB64 = Buffer.from(JSON.stringify(fullPayload)).toString("base64url");
@@ -282,23 +282,33 @@ export async function getSsrLiveSessionUser(req, res = null) {
 
   let forceBypassUserCache = false;
   try {
-    await ensureRedisConnected(1000);
-    if (redisClient?.isOpen) {
-      if (sessionUser._jti) {
-        const revoked = await redisClient.get(`pma:revoked_jti:${String(sessionUser._jti)}`);
-        if (revoked) {
-          recordRevokedJtiLocal(sessionUser._jti);
-          if (res) setSsrSessionCookie(res, "", 0);
-          return null;
-        }
-      } else if (sessionUser._rawTokenHash) {
-        const revTok = await redisClient.get(`pma:revoked_tok_hash:${sessionUser._rawTokenHash}`);
-        if (revTok) {
-          if (res) setSsrSessionCookie(res, "", 0);
-          return null;
+    try {
+      await ensureRedisConnected(1000);
+      if (redisClient?.isOpen) {
+        if (sessionUser._jti) {
+          const revoked = await withRedisTimeout(
+            () => redisClient.get(`pma:revoked_jti:${String(sessionUser._jti)}`),
+            1000,
+            "ssr_revoked_jti"
+          );
+          if (revoked) {
+            recordRevokedJtiLocal(sessionUser._jti);
+            if (res) setSsrSessionCookie(res, "", 0);
+            return null;
+          }
+        } else if (sessionUser._rawTokenHash) {
+          const revTok = await withRedisTimeout(
+            () => redisClient.get(`pma:revoked_tok_hash:${sessionUser._rawTokenHash}`),
+            1000,
+            "ssr_revoked_tok_hash"
+          );
+          if (revTok) {
+            if (res) setSsrSessionCookie(res, "", 0);
+            return null;
+          }
         }
       }
-    }
+    } catch { }
     const normEmailForRev = String(sessionUser.email || "").toLowerCase().trim();
     const effectiveRevokedAt = await getEffectiveUserRevokedAt(normEmailForRev);
     if (effectiveRevokedAt > 0 && effectiveRevokedAt >= Number(sessionUser._iat || 0)) {
@@ -403,7 +413,7 @@ export async function getSsrLiveSessionUser(req, res = null) {
           assignedClients: refreshed.assignedClients,
           authProvider: refreshed.authProvider,
           isReadOnly: refreshed.isReadOnly
-        }, secret);
+        }, secret, SESSION_MAX_AGE_SECS, Number(sessionUser._iat || 0));
         setSsrSessionCookie(res, refreshedToken, SESSION_MAX_AGE_SECS);
       }
     }
@@ -701,6 +711,15 @@ export async function getSsrInitialPortalData(req, sessionUser, query = {}) {
       rawPortalClients = _l1Clients.clientsArray;
     }
 
+    const hasValidPortalShape = (list) =>
+      Array.isArray(list) &&
+      list.length > 0 &&
+      list.every((c) => Boolean(c?.clientId) && (typeof c?._metaSelfServe === "boolean" || typeof c?.selfServeEdition === "boolean"));
+
+    if (!hasValidPortalShape(rawPortalClients)) {
+      rawPortalClients = null;
+    }
+
     if (!rawPortalClients) {
       await ensureRedisConnected(500);
     }
@@ -713,13 +732,16 @@ export async function getSsrInitialPortalData(req, sessionUser, query = {}) {
       if (Array.isArray(rawRes)) {
         if (rawRes[0]) {
           try {
-            rawPortalClients = JSON.parse(rawRes[0]);
-            memoryCache.set(portalCacheKey, rawPortalClients, 300);
+            const parsedPortal = JSON.parse(rawRes[0]);
+            if (hasValidPortalShape(parsedPortal)) {
+              rawPortalClients = parsedPortal;
+              memoryCache.set(portalCacheKey, rawPortalClients, 300);
+            }
           } catch { }
         } else if (rawRes[1]) {
           try {
             const parsedAll = JSON.parse(rawRes[1]);
-            if (Array.isArray(parsedAll?.clientsArray)) {
+            if (hasValidPortalShape(parsedAll?.clientsArray)) {
               rawPortalClients = parsedAll.clientsArray;
               memoryCache.set(portalCacheKey, rawPortalClients, 300);
             }
@@ -728,7 +750,7 @@ export async function getSsrInitialPortalData(req, sessionUser, query = {}) {
       }
     }
 
-    if (!Array.isArray(rawPortalClients) || rawPortalClients.length === 0 || rawPortalClients.some((c) => !c?.clientId)) {
+    if (!hasValidPortalShape(rawPortalClients)) {
       const sbFallback = await Promise.race([
         loadClientsArrayFromSupabaseFallback_(),
         new Promise((resolve) => setTimeout(() => resolve(null), 900)),

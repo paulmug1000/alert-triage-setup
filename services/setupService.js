@@ -3494,7 +3494,14 @@ export async function assertPortalClientIntegrationConnectAllowed(
       const access = await canUserManageSelfServeOnboarding(sessionUser, rec.clientId, {
         requiredScope: isAccTool ? "accounting" : "crm",
       });
-      if (access.allowed && access.isSelfServe) {
+      if (access?.isSelfServe) {
+        if (!access.allowed) {
+          return {
+            allowed: false,
+            status: 403,
+            error: "Forbidden: Your workspace role does not allow configuring this integration.",
+          };
+        }
         return { allowed: true };
       }
     }

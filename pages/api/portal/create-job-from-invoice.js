@@ -97,7 +97,7 @@ export default async function handler(req, res) {
     if (!canCreateJob) {
       return res.status(403).json({
         success: false,
-        error: "Forbidden: Only Admins, Client Managers, or self-serve workspace members can create jobs from accounting items.",
+        error: "Forbidden: Only admins, client managers, or self-serve workspace members can create jobs from accounting items.",
       });
     }
     if (String(clientSheetId || "").trim()) {

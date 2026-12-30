@@ -64,7 +64,7 @@ export function isMissingBookingAdjustmentsSchemaError(err) {
 /**
  * Probes Supabase for Migration `0088` table & columns with a 60s cache.
  * @param {{ supabase: any, bypassCache?: boolean }} params
- * @returns {Promise<{ schemaReady: boolean, adjustmentsTableReady: boolean, jobColsReady: boolean }>}
+ * @returns {Promise<{ schemaReady: boolean, adjustmentsTableReady: boolean, jobColsReady: boolean, transientError?: boolean }>}
  */
 export async function checkBookingAdjustmentsSchemaStatus({ supabase, bypassCache = false }) {
   const now = Date.now();
@@ -77,6 +77,7 @@ export async function checkBookingAdjustmentsSchemaStatus({ supabase, bypassCach
 
   let adjustmentsTableReady = false;
   let jobColsReady = false;
+  let transientError = false;
 
   try {
     const [adjRes, jobRes] = await Promise.all([
@@ -88,9 +89,18 @@ export async function checkBookingAdjustmentsSchemaStatus({ supabase, bypassCach
         )
         .limit(1),
     ]);
-    adjustmentsTableReady = !adjRes.error;
-    jobColsReady = !jobRes.error;
-  } catch {
+    if (adjRes.error) {
+      if (!isMissingBookingAdjustmentsSchemaError(adjRes.error)) transientError = true;
+    } else {
+      adjustmentsTableReady = true;
+    }
+    if (jobRes.error) {
+      if (!isMissingBookingAdjustmentsSchemaError(jobRes.error)) transientError = true;
+    } else {
+      jobColsReady = true;
+    }
+  } catch (err) {
+    if (!isMissingBookingAdjustmentsSchemaError(err)) transientError = true;
     adjustmentsTableReady = false;
     jobColsReady = false;
   }
@@ -99,8 +109,9 @@ export async function checkBookingAdjustmentsSchemaStatus({ supabase, bypassCach
     schemaReady: adjustmentsTableReady && jobColsReady,
     adjustmentsTableReady,
     jobColsReady,
+    ...(transientError ? { transientError: true } : {}),
   };
-  if (supabase === getSupabaseAdmin()) {
+  if (!transientError && supabase === getSupabaseAdmin()) {
     _cache = { checkedAt: now, status };
   }
   return status;
@@ -181,6 +192,7 @@ export { extractJobBookingsMeta };
  *   schemaReady: boolean,
  *   adjustmentsTableReady: boolean,
  *   jobColsReady: boolean,
+ *   transientError?: boolean,
  *   adjustments: any[],
  *   adjustmentsByJobId: Map<string, any[]>,
  *   adjustmentsBySeriesId: Map<string, any[]>,
@@ -205,38 +217,54 @@ export async function loadClientBookingAdjustmentsBundle(
   }
 
   const status = await checkBookingAdjustmentsSchemaStatus({ supabase, bypassCache });
+  let transientError = Boolean(status.transientError);
   /** @type {any[]} */
   let adjustments = [];
 
   if (status.adjustmentsTableReady) {
-    const res = await fetchAllPagedRows((from, to) =>
-      supabase
-        .from("pulse_booking_adjustments")
-        .select(
-          "id, client_id, client_name, job_id, retainer_series_id, tab_type, customer_name, job_name, job_type, adjustment_kind, reason_code, reason_label, effective_date, effective_ym, revenue_delta, income_delta, lead_source, original_lead_source, months_delta, source_origin, is_ignored, ignore_reason, notes, created_by, updated_by, metadata, created_at, updated_at"
-        )
-        .eq("client_id", clientId)
-        .order("effective_ym", { ascending: true })
-        .order("id", { ascending: true })
-        .range(from, to)
-    ).catch(() => ({ data: [], error: null }));
-    if (Array.isArray(res?.data)) {
-      adjustments = res.data;
-    }
-  } else {
-    let sourceJobs = Array.isArray(jobs) ? jobs : null;
-    if (sourceJobs === null) {
-      const jobRes = await fetchAllPagedRows((from, to) =>
+    try {
+      const res = await fetchAllPagedRows((from, to) =>
         supabase
-          .from("pulse_jobs")
-          .select("id, extra_fields")
+          .from("pulse_booking_adjustments")
+          .select(
+            "id, client_id, client_name, job_id, retainer_series_id, tab_type, customer_name, job_name, job_type, adjustment_kind, reason_code, reason_label, effective_date, effective_ym, revenue_delta, income_delta, lead_source, original_lead_source, months_delta, source_origin, is_ignored, ignore_reason, notes, created_by, updated_by, metadata, created_at, updated_at"
+          )
           .eq("client_id", clientId)
+          .order("effective_ym", { ascending: true })
           .order("id", { ascending: true })
           .range(from, to)
-      ).catch(() => ({ data: [], error: null }));
-      sourceJobs = Array.isArray(jobRes?.data) ? jobRes.data : [];
+      );
+      if (res?.error) {
+        if (!isMissingBookingAdjustmentsSchemaError(res.error)) transientError = true;
+      } else if (Array.isArray(res?.data)) {
+        adjustments = res.data;
+      }
+    } catch (err) {
+      if (!isMissingBookingAdjustmentsSchemaError(err)) transientError = true;
     }
-    for (const j of sourceJobs) {
+  } else if (!status.transientError) {
+    let sourceJobs = Array.isArray(jobs) ? jobs : null;
+    if (sourceJobs === null) {
+      try {
+        const jobRes = await fetchAllPagedRows((from, to) =>
+          supabase
+            .from("pulse_jobs")
+            .select("id, extra_fields")
+            .eq("client_id", clientId)
+            .order("id", { ascending: true })
+            .range(from, to)
+        );
+        if (jobRes?.error) {
+          if (!isMissingBookingAdjustmentsSchemaError(jobRes.error)) transientError = true;
+        } else {
+          sourceJobs = Array.isArray(jobRes?.data) ? jobRes.data : [];
+        }
+      } catch (err) {
+        if (!isMissingBookingAdjustmentsSchemaError(err)) transientError = true;
+        sourceJobs = [];
+      }
+    }
+    for (const j of sourceJobs || []) {
       const fb = j?.extra_fields?._bookingAdjustments;
       if (Array.isArray(fb)) {
         for (const row of fb) {

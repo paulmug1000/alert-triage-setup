@@ -4115,7 +4115,7 @@ export async function updateFixedRetainerPeriodDirectCostDirect({
     deferComparisonRecompute: true,
   });
   if (beforePeriodBookingSnap) {
-    await reconcileJobBookingAfterMutation({
+    const bRes = await reconcileJobBookingAfterMutation({
       supabase,
       sbCtx,
       beforeSnapshot: beforePeriodBookingSnap,
@@ -4124,7 +4124,16 @@ export async function updateFixedRetainerPeriodDirectCostDirect({
       sourceOrigin: "portal",
       bookingOptions,
       editContext: { kind: "override" },
-    }).catch(() => {});
+    }).catch(() => null);
+    if (bRes?.mode === "record_adjustment" || bRes?.mode === "update_baseline") {
+      const { recalculateClientPureRelational } = await import("./calcEngine/pureRelationalCalcEngine.js");
+      await recalculateClientPureRelational({
+        clientId: sbCtx.clientId,
+        clientName: sbCtx.clientName,
+        persist: true,
+        dirtyDomains: ["confirmed"],
+      }).catch(() => {});
+    }
   }
 
   const [{ invalidatePmaClientCache }, { invalidateClientActivityCache }] = await Promise.all([
@@ -4638,7 +4647,7 @@ export async function updateFixedRetainerPeriodRevenueDirect({
     deferComparisonRecompute: true,
   });
   if (beforePeriodBookingSnap) {
-    await reconcileJobBookingAfterMutation({
+    const bRes = await reconcileJobBookingAfterMutation({
       supabase,
       sbCtx,
       beforeSnapshot: beforePeriodBookingSnap,
@@ -4647,7 +4656,16 @@ export async function updateFixedRetainerPeriodRevenueDirect({
       sourceOrigin: "portal",
       bookingOptions,
       editContext: { kind: "override" },
-    }).catch(() => {});
+    }).catch(() => null);
+    if (bRes?.mode === "record_adjustment" || bRes?.mode === "update_baseline") {
+      const { recalculateClientPureRelational } = await import("./calcEngine/pureRelationalCalcEngine.js");
+      await recalculateClientPureRelational({
+        clientId: sbCtx.clientId,
+        clientName: sbCtx.clientName,
+        persist: true,
+        dirtyDomains: ["confirmed"],
+      }).catch(() => {});
+    }
   }
 
   const [{ invalidatePmaClientCache }, { invalidateClientActivityCache }] = await Promise.all([

@@ -320,6 +320,8 @@ export default async function handler(req, res) {
         : sanitizeSpreadsheetTerms(err.message || "Failed to update commissions"),
     });
   } finally {
-    await flushImmediateAndScheduleBackgroundClientRecomputes(null, clientName || clientSheetId).catch(() => {});
+    if (clientName) {
+      await flushImmediateAndScheduleBackgroundClientRecomputes(null, clientName).catch(() => {});
+    }
   }
 }

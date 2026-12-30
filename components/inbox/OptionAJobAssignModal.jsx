@@ -614,7 +614,11 @@ export function JobAssignmentWorkspace({
   const mobileViewport = useMobileVisualViewport(Boolean(isOpen));
   const isMobile = Boolean(mobileViewport);
   const isShortMobile = Boolean(mobileViewport && mobileViewport.height <= 540);
-  const isLandscapeWide = Boolean(mobileViewport?.isLandscape && (mobileViewport?.width || 0) >= 680);
+  const isLandscapeWide = Boolean(
+    mobileViewport?.isLandscape &&
+      (mobileViewport?.width || 0) >= 680 &&
+      !mobileViewport?.isKeyboardOpen
+  );
   const isMobilePortrait = Boolean(isMobile && !isLandscapeWide);
   const containerRef = useRef(null);
 
@@ -851,6 +855,8 @@ export function JobAssignmentWorkspace({
   // Reset prompts & auto-expand top match on desktop/landscape only (mobile portrait starts collapsed)
   const topMatchKeyRef = useRef(topMatchKey);
   topMatchKeyRef.current = topMatchKey;
+  const isMobilePortraitRef = useRef(isMobilePortrait);
+  isMobilePortraitRef.current = isMobilePortrait;
   useEffect(() => {
     setErrorMsg("");
     setPlaceholderPrompt(null);
@@ -859,13 +865,19 @@ export function JobAssignmentWorkspace({
     setPipelineConfirmCtx(null);
     setCrmOverrideChecked(false);
     setCrmOverrideNote("");
-    setMobileFiltersOpen(false);
+    const isMobilePortrait = isMobilePortraitRef.current;
     if (!isMobilePortrait && topMatchKeyRef.current) {
       setExpandedKeys(new Set([topMatchKeyRef.current]));
     } else {
       setExpandedKeys(new Set());
     }
-  }, [itemsKeySignature, isMobilePortrait]);
+  }, [itemsKeySignature]);
+
+  useEffect(() => {
+    if (!isMobilePortrait) {
+      setMobileFiltersOpen(false);
+    }
+  }, [isMobilePortrait]);
 
   const toggleExpand = useCallback((key) => {
     setExpandedKeys((prev) => {

@@ -4606,22 +4606,6 @@ export async function runPureInvoiceSequenceDirect(
     }
   }
 
-  const repo =
-    repoOverride ||
-    (await loadPureAutomatorRepo(ctx, {
-      includeConfirmed: true,
-      includePipeline: true,
-      includeOutgoings: false,
-      includeMasterTables: ["invoices"],
-    }));
-
-  const {
-    keyInfoGrid,
-    alertGrid,
-    stalePushDays: staleInvoicePushDays,
-  } = resolvePureAutomatorConfig(repo, { domain: "invoices" });
-  const dca = makeMatrixAccessor_(alertGrid);
-
   let invLockHeld = false;
   let invLockToken = "";
   if (!evalOnly && !dryRun && ctx?.clientId) {
@@ -4636,18 +4620,20 @@ export async function runPureInvoiceSequenceDirect(
       const reason = lockRes?.alreadyLocked
         ? "The invoice automation sequence is already running for this client."
         : `Unable to acquire invoice sequence lock${lockErrMsg ? `: ${lockErrMsg}` : lockRes?.reason ? `: ${lockRes.reason}` : "."}`;
-      return {
-        handled: true,
-        success: false,
-        skippedLocked: true,
-        alreadyLocked: Boolean(lockRes?.alreadyLocked),
-        message: reason,
-        logs: [`Skipped: ${reason}`],
-      };
+      return { handled: true, success: false, skippedLocked: true, alreadyLocked: Boolean(lockRes?.alreadyLocked), message: reason, logs: [`Skipped: ${reason}`] };
     }
     invLockHeld = true;
     invLockToken = lockRes.lockToken || "";
   }
+  let repo;
+  try {
+    repo = repoOverride || (await loadPureAutomatorRepo(ctx, { includeConfirmed: true, includePipeline: true, includeOutgoings: false, includeMasterTables: ["invoices"] }));
+  } catch (loadErr) {
+    if (invLockHeld) await releaseSequenceLock(ctx, "invoice", nowDate, { lockToken: invLockToken }).catch(() => {});
+    throw loadErr;
+  }
+  const { keyInfoGrid, alertGrid, stalePushDays: staleInvoicePushDays } = resolvePureAutomatorConfig(repo, { domain: "invoices" });
+  const dca = makeMatrixAccessor_(alertGrid);
   dca.setCell("B4", "YES");
   dca.setCell("C4", nowDate);
 

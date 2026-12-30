@@ -1140,8 +1140,13 @@ export async function getClientSettings({
         const cached = await redisClient.get(redisKey);
         if (cached) {
           const parsed = JSON.parse(cached);
-          memoryCache.set(redisKey, parsed, L1_SETTINGS_TTL);
-          return { ...sanitizeCachedSettings_(parsed), fromCache: true };
+          const invTs = await readEffectiveCacheKeyInvalidationTs(cleanMasterIdForInv, redisKey).catch(() => 0);
+          if (invTs > 0 && (Number(parsed?._cachedAt) || 0) <= invTs) {
+            await redisClient.del(redisKey).catch(() => {});
+          } else {
+            memoryCache.set(redisKey, parsed, L1_SETTINGS_TTL);
+            return { ...sanitizeCachedSettings_(parsed), fromCache: true };
+          }
         }
       }
     } catch (err) {

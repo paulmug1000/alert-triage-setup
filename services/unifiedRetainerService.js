@@ -347,6 +347,7 @@ async function loadRetainerState_(supabase, sbCtx, { jobId = "", retainerSeriesI
     jobRow,
     seriesRow,
     isLegacyVar,
+    siblingVarJobs,
     rawTiers,
     existingPeriods,
     invoices: invRes?.data || [],
@@ -794,6 +795,26 @@ export async function saveRetainerRateTier({
     created_by: String(sessionUser?.email || ""),
   };
 
+  const prevNormalizedTiers = normalizeRateTiers(state.rawTiers, state.seriesRow, state.jobRow);
+  const prevActiveTier =
+    prevNormalizedTiers.find(
+      (t) =>
+        t.effectiveFromYm &&
+        ymCompare(t.effectiveFromYm, fromYm) <= 0 &&
+        (!t.effectiveToYm || ymCompare(fromYm, t.effectiveToYm) <= 0)
+    ) ||
+    [...prevNormalizedTiers].reverse().find((t) => t.effectiveFromYm && ymCompare(t.effectiveFromYm, fromYm) <= 0) ||
+    null;
+  const beforeBookingSnap = String(state.jobRow.tab_type || "").toLowerCase() === "confirmed"
+    ? await captureJobBookingSnapshot(supabase, sbCtx.clientId, state.jobRow.id, {
+        tenantKeyInfo: state.tki || {},
+        preloadedJob: state.jobRow,
+        preloadedPeriods: state.existingPeriods,
+        preloadedTiers: state.rawTiers,
+        preloadedSeries: state.seriesRow,
+      }).catch(() => null)
+    : null;
+
   let nextRawTiers = [...state.rawTiers];
   if (state.status.rateTiersTableReady) {
     // Ensure a baseline tier exists if this is the very first tier added later than contract start
@@ -856,17 +877,6 @@ export async function saveRetainerRateTier({
     if (serCadenceErr) throw new Error(`Failed updating retainer series cadence: ${serCadenceErr.message}`);
   }
 
-  const prevActiveTier = normalizeRateTiers(state.rawTiers, state.seriesRow, state.jobRow).slice(-1)[0] || null;
-  const beforeBookingSnap = String(state.jobRow.tab_type || "").toLowerCase() === "confirmed"
-    ? await captureJobBookingSnapshot(supabase, sbCtx.clientId, state.jobRow.id, {
-        tenantKeyInfo: state.tki || {},
-        preloadedJob: state.jobRow,
-        preloadedPeriods: state.existingPeriods,
-        preloadedTiers: state.rawTiers,
-        preloadedSeries: state.seriesRow,
-      }).catch(() => null)
-    : null;
-
   const compiled = await materializeCompiledSchedule_(supabase, sbCtx, state, nextRawTiers, { forceUnifiedAnchor: true });
   let bookingAdjustment = null;
   if (beforeBookingSnap) {
@@ -924,6 +934,16 @@ export async function deleteRetainerRateTier({
     throw new Error(`Cannot delete a tier covering closed month ${fromYm} without unlocking closed months.`);
   }
 
+  const beforeBookingSnap = String(state.jobRow.tab_type || "").toLowerCase() === "confirmed"
+    ? await captureJobBookingSnapshot(supabase, sbCtx.clientId, state.jobRow.id, {
+        tenantKeyInfo: state.tki || {},
+        preloadedJob: state.jobRow,
+        preloadedPeriods: state.existingPeriods,
+        preloadedTiers: state.rawTiers,
+        preloadedSeries: state.seriesRow,
+      }).catch(() => null)
+    : null;
+
   let nextRawTiers = state.rawTiers.filter((t) => String(t.id || "") !== String(tierId));
   if (state.status.rateTiersTableReady) {
     const { error } = await supabase
@@ -936,16 +956,6 @@ export async function deleteRetainerRateTier({
   } else {
     await saveSeriesRateTiersFallback_(supabase, sbCtx.clientId, state.seriesRow, nextRawTiers);
   }
-
-  const beforeBookingSnap = String(state.jobRow.tab_type || "").toLowerCase() === "confirmed"
-    ? await captureJobBookingSnapshot(supabase, sbCtx.clientId, state.jobRow.id, {
-        tenantKeyInfo: state.tki || {},
-        preloadedJob: state.jobRow,
-        preloadedPeriods: state.existingPeriods,
-        preloadedTiers: state.rawTiers,
-        preloadedSeries: state.seriesRow,
-      }).catch(() => null)
-    : null;
   const compiled = await materializeCompiledSchedule_(supabase, sbCtx, state, nextRawTiers, { forceUnifiedAnchor: true });
   let bookingAdjustment = null;
   if (beforeBookingSnap) {
@@ -1274,10 +1284,12 @@ export async function consolidateLegacyVariableRetainerInPlace({
 
   const sortedSibs = (Array.isArray(siblingVarJobs) && siblingVarJobs.length > 0 ? [...siblingVarJobs] : [jobRow]).sort(
     (a, b) => {
-      const da = String(a?.start_date || "");
-      const db = String(b?.start_date || "");
+      const da = parseJobDateToYmdParts(a?.start_date)?.ymd || String(a?.start_date || "");
+      const db = parseJobDateToYmdParts(b?.start_date)?.ymd || String(b?.start_date || "");
       if (da !== db) return da.localeCompare(db);
-      return (Number(a?.sheet_row_num) || 0) - (Number(b?.sheet_row_num) || 0);
+      const ra = Number(a?.sheet_row_num) > 0 ? Number(a.sheet_row_num) : 999999;
+      const rb = Number(b?.sheet_row_num) > 0 ? Number(b.sheet_row_num) : 999999;
+      return ra - rb;
     }
   );
   const anchorJob = sortedSibs[0];
@@ -1298,13 +1310,21 @@ export async function consolidateLegacyVariableRetainerInPlace({
   const combinedBookedMonths = sortedSibs.length;
 
   if (redundantIds.length > 0) {
-    for (const tableName of ["pulse_job_invoices", "pulse_job_expenses", "pulse_job_commissions"]) {
+    for (const [tableName, fkCol] of [
+      ["pulse_job_invoices", "job_id"],
+      ["pulse_job_expenses", "job_id"],
+      ["pulse_job_commissions", "job_id"],
+      ["pulse_notes", "job_id"],
+      ["crm_deals_raw", "matched_job_id"],
+      ["pulse_crm_overrides", "job_id"],
+      ["pulse_booking_adjustments", "job_id"],
+    ]) {
       const { error: migErr } = await supabase
         .from(tableName)
-        .update({ job_id: anchorJob.id })
+        .update({ [fkCol]: anchorJob.id })
         .eq("client_id", sbCtx.clientId)
-        .in("job_id", redundantIds);
-      if (migErr && migErr.code !== "42P01") {
+        .in(fkCol, redundantIds);
+      if (migErr && migErr.code !== "42P01" && migErr.code !== "PGRST205") {
         throw new Error(`Failed migrating ${tableName}: ${migErr.message}`);
       }
     }

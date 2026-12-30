@@ -449,7 +449,7 @@ test("cat230: batchAssignOrUnassignJobItemsDirect uses targeted .in(), skips acc
   const recomputeSrc = fs.readFileSync(path.join(ROOT, "services/masterEngineRecomputeService.js"), "utf8");
   assert.match(
     recomputeSrc,
-    /syncRelationalJobCustomFormulasDirect_\(supabase,\s*ctx,\s*jobTabsToSync,\s*\{\s*onlyCrossJobFormulas,\s*editedJobId,?\s*\}\)/
+    /syncRelationalJobCustomFormulasDirect_\(supabase,\s*ctx,\s*jobTabsToSync,\s*\{\s*onlyCrossJobFormulas,\s*editedJobId,(?:\s*editedJobIds,?)?\s*\}\)/
   );
   const acctCatalogSrc = fs.readFileSync(path.join(ROOT, "services/accountingCatalogService.js"), "utf8");
   assert.match(

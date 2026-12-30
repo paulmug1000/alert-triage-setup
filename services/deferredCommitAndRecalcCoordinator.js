@@ -50,6 +50,8 @@ const PROTOTYPE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
  * @property {boolean} forceFullDirtyDomains
  * @property {boolean} hasPendingProjectionCommit
  * @property {boolean} hasPendingDirectRecalc
+ * @property {boolean} anyUnsuppressedBridgeOutbound
+ * @property {Array<(flushRes: any) => any>} postFlushCallbacks
  */
 
 /** @type {AsyncLocalStorage<Map<string, DeferredCommitFrame>>} */
@@ -142,6 +144,8 @@ export async function withDeferredClientCommit(ctxOrClientInfo, fn) {
     forceFullDirtyDomains: false,
     hasPendingProjectionCommit: false,
     hasPendingDirectRecalc: false,
+    anyUnsuppressedBridgeOutbound: false,
+    postFlushCallbacks: [],
   };
 
   const outerStore = _deferredCommitAls.getStore();
@@ -158,7 +162,11 @@ export async function withDeferredClientCommit(ctxOrClientInfo, fn) {
     );
     const onlyCross = !frame.hasUnscopedJobFormulaSync && frame.editedJobIds.size > 0;
     const editedIdsList = [...frame.editedJobIds];
-    await commitDirectRelationalProjectionToEngine_(frame.latestCtx, [...frame.tabs], {
+    const flushCtx = {
+      ...frame.latestCtx,
+      _suppressBridgeOutbound: !frame.anyUnsuppressedBridgeOutbound,
+    };
+    const flushRes = await commitDirectRelationalProjectionToEngine_(flushCtx, [...frame.tabs], {
       notesChangedTabs: [...frame.notesChangedTabs],
       allowClearAllNotesTabs: [...frame.allowClearAllNotesTabs],
       structuralRequests: frame.structuralRequests,
@@ -176,6 +184,16 @@ export async function withDeferredClientCommit(ctxOrClientInfo, fn) {
       forceFullDirtyDomains: frame.forceFullDirtyDomains,
       _flushingDeferredCommit: true,
     });
+    for (const cb of frame.postFlushCallbacks) {
+      try {
+        await cb(flushRes);
+      } catch (err) {
+        console.warn(
+          `[deferredCommitCoordinator] Post-flush callback warning (${frame.latestCtx?.clientName || frame.idKey}):`,
+          err?.message || err
+        );
+      }
+    }
   } else if (frame.hasPendingDirectRecalc && (frame.idKey || frame.latestCtx?.clientId)) {
     await scheduleOrRunInteractivePureRecalc({
       clientId: frame.latestCtx?.clientId || frame.idKey,
@@ -215,6 +233,9 @@ export function tryCaptureDeferredProjectionCommit_(ctx, tabs, options = {}) {
 
   if (ctx?.clientName) {
     frame.latestCtx = { ...frame.latestCtx, ...ctx };
+  }
+  if (!ctx?._suppressBridgeOutbound) {
+    frame.anyUnsuppressedBridgeOutbound = true;
   }
   for (const t of Array.isArray(tabs) ? tabs : []) {
     if (t) frame.tabs.add(t);
@@ -288,6 +309,31 @@ export function tryCaptureDeferredProjectionCommit_(ctx, tabs, options = {}) {
       coalescedToOuterCommit: true,
     },
   };
+}
+
+/**
+ * Registers a callback to execute immediately after the active
+ * `withDeferredClientCommit` frame flushes its coalesced projection commit.
+ * Returns `false` when no deferred commit frame is active.
+ *
+ * @param {Record<string, any> | string | null | undefined} ctxOrClientInfo
+ * @param {(flushRes: any) => any} cb
+ * @returns {boolean}
+ */
+export function registerDeferredPostFlushCallback(ctxOrClientInfo, cb) {
+  if (typeof cb !== "function") return false;
+  const ctx =
+    typeof ctxOrClientInfo === "string"
+      ? { clientName: ctxOrClientInfo }
+      : ctxOrClientInfo && typeof ctxOrClientInfo === "object"
+        ? ctxOrClientInfo
+        : {};
+  const idKey = String(ctx?.clientId || "").trim().toLowerCase();
+  const nameKey = String(ctx?.clientName || "").trim().toLowerCase();
+  const frame = findActiveFrame_(idKey, nameKey);
+  if (!frame) return false;
+  frame.postFlushCallbacks.push(cb);
+  return true;
 }
 
 /**

@@ -359,7 +359,7 @@ test("cat233: inbound_check lock guard and mid-sync human edit stranding guard a
     path.join(ROOT, "services/clientSheetBridgeSyncAndParityService.js"),
     "utf8"
   );
-  assert.match(src, /activeLockToken === "no-redis"[\s\S]*?acquireRedisBridgeLock_\(key, 90, \{ failClosed: true \}\)/);
+  assert.match(src, /ioLockToken === "no-redis"[\s\S]*?acquireRedisBridgeIoLock_\(key, 120, \{ failClosed: true \}\)/);
   assert.match(src, /failing closed before live inbound commit/);
   assert.match(src, /concurrentHumanEditDetected\s*=\s*preWriteChangedByNonSa\s*\|\|\s*postWriteJumpedBeyondOurCalls\s*\|\|\s*postModifiedByHuman/);
   assert.match(src, /outboundWriteApiCallCount/);

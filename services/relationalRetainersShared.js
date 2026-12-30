@@ -4,7 +4,7 @@ import { waitUntil } from "@vercel/functions";
 import { getSupabaseAdmin, fetchAllPagedRows } from "./supabaseClient.js";
 import { parseDateToExcelSerial } from "./calcEngine/jobVectors.js";
 import { commitDirectRelationalProjectionToEngine_, resolveStage2WriteMode_ } from "./masterEngineService.js";
-import { withDeferredClientCommit } from "./deferredCommitAndRecalcCoordinator.js";
+import { registerDeferredPostFlushCallback } from "./deferredCommitAndRecalcCoordinator.js";
 import { loadTenantKeyInfo } from "./tenantKeyInfoService.js";
 import { buildEvaluatedPureJobUpdatePayloads_, syncAndEvaluatePureJobFormulas_ } from "./relationalJobWriteEngine.js";
 import { projectPhase8ModelToTabGrid, buildCanonicalJobTabHeaderRow } from "./relationalJobsService.js";
@@ -104,24 +104,34 @@ async function repackConfirmedAndSyncBridgeSafely_(
   }
 
   const engineRes = await commitDirectRelationalProjectionToEngine_(targetCtx, tabNames, { deferComparisonRecompute });
-  const bridgePushTabs = [
-    ...new Set([
-      ...(Array.isArray(tabNames) ? tabNames : []),
-      ...(Array.isArray(engineRes?.commSyncOutboundTabs) ? engineRes.commSyncOutboundTabs : []),
-    ]),
-  ];
 
   if (isScopedPush) {
-    const { pushSupabaseClientToSheet } = await import("./clientSheetBridgeService.js");
-    const bgPush = pushSupabaseClientToSheet(sbCtx.clientName, {
-      tabNames: bridgePushTabs,
-      waitForLockMs: 15000,
-    }).catch((err) => {
-      console.warn(`[relationalRetainers] Live sheet bridge sync warning (${sbCtx.clientName}):`, err?.message);
-    });
-    try {
-      if (typeof waitUntil === "function") waitUntil(bgPush);
-    } catch { }
+    const launchScopedPush_ = async (commTabs) => {
+      const bridgePushTabs = [
+        ...new Set([
+          ...(Array.isArray(tabNames) ? tabNames : []),
+          ...(Array.isArray(commTabs) ? commTabs : []),
+        ]),
+      ];
+      const { pushSupabaseClientToSheet } = await import("./clientSheetBridgeService.js");
+      const bgPush = pushSupabaseClientToSheet(sbCtx.clientName, {
+        tabNames: bridgePushTabs,
+        waitForLockMs: 15000,
+      }).catch((err) => {
+        console.warn(`[relationalRetainers] Live sheet bridge sync warning (${sbCtx.clientName}):`, err?.message);
+      });
+      try {
+        if (typeof waitUntil === "function") waitUntil(bgPush);
+      } catch { }
+    };
+    const registered =
+      Boolean(engineRes?.coalescedToOuterCommit) &&
+      registerDeferredPostFlushCallback(sbCtx, (flushRes) => {
+        launchScopedPush_(flushRes?.commSyncOutboundTabs);
+      });
+    if (!registered) {
+      await launchScopedPush_(engineRes?.commSyncOutboundTabs);
+    }
   }
 }
 
@@ -226,7 +236,6 @@ export async function tidyUpRetainersDirect({
   const sbCtx = await resolveDirectWriteContext_({ spreadsheetId: clientSheetId, clientName });
   if (!isDirectRelationalWriteEnabled(sbCtx, "jobs")) return { handled: false };
   if (masterSheetId && !sbCtx.masterSheetId) sbCtx.masterSheetId = masterSheetId;
-  return await withDeferredClientCommit(sbCtx, async () => {
   const supabase = getSupabaseAdmin();
   const { data: jobs, error: jErr } = await fetchAllPagedRows(() =>
     supabase
@@ -330,7 +339,6 @@ export async function tidyUpRetainersDirect({
     masterSheetId: sbCtx.masterSheetId,
     message: "Successfully tidied up retainers",
   };
-  });
 }
 
 function parseNonNegDays_(rawVal, fallback = 30) {

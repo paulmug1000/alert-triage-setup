@@ -3,11 +3,14 @@ import Spinner from "./Spinner";
 import HelpTooltip from "./HelpTooltip";
 import { useModalEscape, MODAL_ESCAPE_PRIORITY } from "../hooks/useModalEscape";
 import { toast, dismissToast } from "../utils/toastManager";
+import NewClientDefaultsSection from "./globalSettings/NewClientDefaultsSection";
+import { normalizeNewClientDefaults } from "../utils/newClientDefaultsConfig";
 
 const GLOBAL_SECTIONS = [
   { id: "payroll", label: "Payroll / UK tax tables" },
   { id: "leadSources", label: "Standard lead sources" },
   { id: "kpi", label: "Default KPI colouring rules" },
+  { id: "newClientDefaults", label: "New client defaults" },
 ];
 
 const TAX_GROUPS = [
@@ -167,6 +170,7 @@ function buildEditableState(apiSettings) {
         greenAbove: formatKpiPct(kpi.staffCostsRatio?.greenAbove ?? 0.54),
       },
     },
+    newClientDefaults: normalizeNewClientDefaults(apiSettings?.newClientDefaults),
   };
 }
 
@@ -214,6 +218,20 @@ export default function GlobalSettingsView({ user, isAdmin = false, onRegisterNa
   const isDirty = useMemo(() => {
     if (!formState || !initialSnapshot) return false;
     return JSON.stringify(formState) !== initialSnapshot;
+  }, [formState, initialSnapshot]);
+
+  const hasPropagatableChanges = useMemo(() => {
+    if (!formState || !initialSnapshot) return false;
+    try {
+      const init = JSON.parse(initialSnapshot);
+      return (
+        JSON.stringify(formState.payrollTaxTables) !== JSON.stringify(init.payrollTaxTables) ||
+        JSON.stringify(formState.standardLeadSources) !== JSON.stringify(init.standardLeadSources) ||
+        JSON.stringify(formState.defaultKpiColourRules) !== JSON.stringify(init.defaultKpiColourRules)
+      );
+    } catch {
+      return false;
+    }
   }, [formState, initialSnapshot]);
 
   const activeTaxYearRef = useRef(activeTaxYear);
@@ -282,6 +300,7 @@ export default function GlobalSettingsView({ user, isAdmin = false, onRegisterNa
     setErrorMsg("");
     dismissToast("global-settings-error");
     dismissToast("global-settings-warning");
+    const shouldPropagate = Boolean(propagateToClients && hasPropagatableChanges);
     try {
       const res = await fetch("/api/pma/global-settings", {
         method: "POST",
@@ -290,7 +309,8 @@ export default function GlobalSettingsView({ user, isAdmin = false, onRegisterNa
           payrollTaxTables: formState.payrollTaxTables,
           standardLeadSources: formState.standardLeadSources,
           defaultKpiColourRules: formState.defaultKpiColourRules,
-          propagateToClients,
+          newClientDefaults: formState.newClientDefaults,
+          propagateToClients: shouldPropagate,
           applyKpiToMatchingDefaults,
           overwriteCustomKpiOverrides,
         }),
@@ -310,9 +330,11 @@ export default function GlobalSettingsView({ user, isAdmin = false, onRegisterNa
         seededFromTenants: false,
       }));
       const p = data.propagation || {};
-      const summary = propagateToClients
-        ? `Saved global settings. Updated ${p.updatedClients || 0}/${p.totalClients || 0} active clients (${p.kpiUpdatedClients || 0} KPI defaults synced, ${p.recalculatedClients || 0} recalculated).`
-        : "Saved global settings (client propagation skipped).";
+      const summary = !hasPropagatableChanges
+        ? "Saved new client defaults (applies to newly created clients only)."
+        : shouldPropagate
+          ? `Saved global settings. Updated ${p.updatedClients || 0}/${p.totalClients || 0} active clients (${p.kpiUpdatedClients || 0} KPI defaults synced, ${p.recalculatedClients || 0} recalculated).`
+          : "Saved global settings (client propagation skipped).";
       toast.success(summary, { id: "global-settings-save", duration: 7000 });
       if (Array.isArray(p.failedClients) && p.failedClients.length > 0) {
         toast.warning(`Partial propagation warnings for: ${p.failedClients.map((f) => f.clientName).join(", ")}`, {
@@ -320,7 +342,9 @@ export default function GlobalSettingsView({ user, isAdmin = false, onRegisterNa
           duration: 0,
         });
       }
-      onClientsChanged?.();
+      if (shouldPropagate) {
+        onClientsChanged?.();
+      }
       return true;
     } catch (err) {
       toast.error(err.message || "Failed to save global settings.", { id: "global-settings-error" });
@@ -331,6 +355,7 @@ export default function GlobalSettingsView({ user, isAdmin = false, onRegisterNa
   }, [
     formState,
     isReadOnly,
+    hasPropagatableChanges,
     propagateToClients,
     applyKpiToMatchingDefaults,
     overwriteCustomKpiOverrides,
@@ -537,7 +562,11 @@ export default function GlobalSettingsView({ user, isAdmin = false, onRegisterNa
               opacity: isDirty && !isReadOnly ? 1 : 0.7,
             }}
           >
-            {saving ? <><Spinner size={12} color="#FFFFFF" /> Saving &amp; propagating...</> : "Save & propagate changes"}
+            {saving
+              ? (hasPropagatableChanges
+                  ? <><Spinner size={12} color="#FFFFFF" /> Saving &amp; propagating...</>
+                  : <><Spinner size={12} color="#FFFFFF" /> Saving...</>)
+              : (hasPropagatableChanges ? "Save & propagate changes" : "Save changes")}
           </button>
         </div>
       </div>
@@ -1111,50 +1140,79 @@ export default function GlobalSettingsView({ user, isAdmin = false, onRegisterNa
               </div>
             )}
 
-            {/* ── PROPAGATION SCOPE FOOTER (SHOWN ON ALL GLOBAL SECTIONS) ── */}
+            {/* ── SECTION 4: NEW CLIENT DEFAULTS ── */}
+            {activeSection === "newClientDefaults" && (
+              <NewClientDefaultsSection
+                value={formState.newClientDefaults}
+                onChange={(updater) =>
+                  setFormState((prev) => ({
+                    ...prev,
+                    newClientDefaults: updater(prev.newClientDefaults),
+                  }))
+                }
+                isAdmin={effectiveIsAdmin}
+                isReadOnly={isReadOnly}
+              />
+            )}
+
+            {/* ── PROPAGATION SCOPE FOOTER ── */}
             <div style={{ marginTop: "24px", paddingTop: "18px", borderTop: "1px solid #E2E8F0" }}>
-              <div style={{ background: "#F8FAFC", borderRadius: "10px", border: "1px solid #E2E8F0", padding: "14px 16px" }}>
-                <div style={{ fontSize: "var(--pma-text-base, 13px)", fontWeight: "700", color: "#0F172A", marginBottom: "6px", display: "flex", alignItems: "center", gap: "6px" }}>
-                  <span>Client propagation options</span>
-                  <HelpTooltip helpKey="global.fleetPropagation" isAdmin={effectiveIsAdmin} />
+              {activeSection === "newClientDefaults" ? (
+                <div style={{ background: "#F8FAFC", borderRadius: "10px", border: "1px solid #E2E8F0", padding: "14px 16px" }}>
+                  <div style={{ fontSize: "var(--pma-text-base, 13px)", fontWeight: "700", color: "#0F172A", marginBottom: "4px" }}>
+                    New clients only
+                  </div>
+                  <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748B", lineHeight: "1.45" }}>
+                    Changes under New client defaults are never propagated to existing clients and apply only when a brand new workspace is created.
+                    {hasPropagatableChanges && (
+                      <span> Pending changes in Payroll, Lead sources, or Default KPI colouring rules will still follow your propagation settings when saved.</span>
+                    )}
+                  </div>
                 </div>
-                <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748B", marginBottom: "10px" }}>
-                  Active / setup clients: <strong>{fleetStats.totalActiveClients}</strong> · Matching KPI defaults:{" "}
-                  <strong>{fleetStats.kpiMatchingDefaultCount}</strong> · Custom KPI overrides:{" "}
-                  <strong>{fleetStats.kpiCustomOverrideCount}</strong>
+              ) : (
+                <div style={{ background: "#F8FAFC", borderRadius: "10px", border: "1px solid #E2E8F0", padding: "14px 16px" }}>
+                  <div style={{ fontSize: "var(--pma-text-base, 13px)", fontWeight: "700", color: "#0F172A", marginBottom: "6px", display: "flex", alignItems: "center", gap: "6px" }}>
+                    <span>Client propagation options</span>
+                    <HelpTooltip helpKey="global.fleetPropagation" isAdmin={effectiveIsAdmin} />
+                  </div>
+                  <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748B", marginBottom: "10px" }}>
+                    Active / setup clients: <strong>{fleetStats.totalActiveClients}</strong> · Matching KPI defaults:{" "}
+                    <strong>{fleetStats.kpiMatchingDefaultCount}</strong> · Custom KPI overrides:{" "}
+                    <strong>{fleetStats.kpiCustomOverrideCount}</strong>
+                  </div>
+
+                  <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
+                    <label style={{ display: "flex", alignItems: "center", gap: "8px", fontSize: "var(--pma-text-sm, 12.5px)", color: "#334155", cursor: "pointer" }}>
+                      <input
+                        type="checkbox"
+                        checked={propagateToClients}
+                        onChange={(e) => setPropagateToClients(e.target.checked)}
+                      />
+                      <span>Propagate changes to all active and setup clients</span>
+                    </label>
+
+                    <label style={{ display: "flex", alignItems: "center", gap: "8px", fontSize: "var(--pma-text-sm, 12.5px)", color: propagateToClients ? "#334155" : "#94A3B8", cursor: propagateToClients ? "pointer" : "not-allowed" }}>
+                      <input
+                        type="checkbox"
+                        disabled={!propagateToClients}
+                        checked={applyKpiToMatchingDefaults}
+                        onChange={(e) => setApplyKpiToMatchingDefaults(e.target.checked)}
+                      />
+                      <span>Apply default KPI colouring rules to clients matching previous defaults</span>
+                    </label>
+
+                    <label style={{ display: "flex", alignItems: "center", gap: "8px", fontSize: "var(--pma-text-sm, 12.5px)", color: propagateToClients ? "#92400E" : "#94A3B8", cursor: propagateToClients ? "pointer" : "not-allowed" }}>
+                      <input
+                        type="checkbox"
+                        disabled={!propagateToClients}
+                        checked={overwriteCustomKpiOverrides}
+                        onChange={(e) => setOverwriteCustomKpiOverrides(e.target.checked)}
+                      />
+                      <span>Also overwrite clients with custom KPI thresholds</span>
+                    </label>
+                  </div>
                 </div>
-
-                <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
-                  <label style={{ display: "flex", alignItems: "center", gap: "8px", fontSize: "var(--pma-text-sm, 12.5px)", color: "#334155", cursor: "pointer" }}>
-                    <input
-                      type="checkbox"
-                      checked={propagateToClients}
-                      onChange={(e) => setPropagateToClients(e.target.checked)}
-                    />
-                    <span>Propagate changes to all active and setup clients</span>
-                  </label>
-
-                  <label style={{ display: "flex", alignItems: "center", gap: "8px", fontSize: "var(--pma-text-sm, 12.5px)", color: propagateToClients ? "#334155" : "#94A3B8", cursor: propagateToClients ? "pointer" : "not-allowed" }}>
-                    <input
-                      type="checkbox"
-                      disabled={!propagateToClients}
-                      checked={applyKpiToMatchingDefaults}
-                      onChange={(e) => setApplyKpiToMatchingDefaults(e.target.checked)}
-                    />
-                    <span>Apply default KPI colouring rules to clients matching previous defaults</span>
-                  </label>
-
-                  <label style={{ display: "flex", alignItems: "center", gap: "8px", fontSize: "var(--pma-text-sm, 12.5px)", color: propagateToClients ? "#92400E" : "#94A3B8", cursor: propagateToClients ? "pointer" : "not-allowed" }}>
-                    <input
-                      type="checkbox"
-                      disabled={!propagateToClients}
-                      checked={overwriteCustomKpiOverrides}
-                      onChange={(e) => setOverwriteCustomKpiOverrides(e.target.checked)}
-                    />
-                    <span>Also overwrite clients with custom KPI thresholds</span>
-                  </label>
-                </div>
-              </div>
+              )}
             </div>
           </div>
         </div>

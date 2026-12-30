@@ -40,6 +40,7 @@ import { suggestCrmMappings, applyCrmMappings } from "./crmSuggestionsService.js
 import { recalculateClientPureRelational } from "./calcEngine/pureRelationalCalcEngine.js";
 import { invalidateClientRelationalFinancialsCache } from "./relationalFinancialsService.js";
 import { loadTenantKeyInfo, invalidateTenantKeyInfoCache } from "./tenantKeyInfoService.js";
+import { getGlobalNewClientDefaults } from "./globalSettingsService.js";
 import { getIntegrationStatus } from "./vaultService.js";
 import {
   refreshNativeChartOfAccountsDirect,
@@ -880,25 +881,30 @@ export async function applySelfServeCrm({
 
   const isAlreadyLive = clientRow.metadata?.pulseLive === true;
   if (!isSandbox && isAlreadyLive) {
-    const existingTki = await loadTenantKeyInfo(clientId, {
-      supabase: sb,
-      bypassCache: true,
-      includeConnectorState: false,
-    }).catch(() => null);
+    const [existingTki, globalNewDefaults] = await Promise.all([
+      loadTenantKeyInfo(clientId, {
+        supabase: sb,
+        bypassCache: true,
+        includeConnectorState: false,
+      }).catch(() => null),
+      getGlobalNewClientDefaults(sb).catch(() => null),
+    ]);
+    const selfServeFreqs =
+      globalNewDefaults?.selfServe?.automation?.frequencies || SELF_SERVE_DEFAULT_FREQUENCIES;
     const prevAuto = existingTki?.automation_config && typeof existingTki.automation_config === "object" ? existingTki.automation_config : {};
     const prevFreqs = prevAuto.frequencies && typeof prevAuto.frequencies === "object" ? prevAuto.frequencies : {};
     const nowIso = new Date().toISOString();
     const { error: tkiFreqErr } = await sb
       .from("tenant_key_info")
       .update({
-        automation_config: { ...prevAuto, frequencies: { ...prevFreqs, crm: SELF_SERVE_DEFAULT_FREQUENCIES.crm } },
+        automation_config: { ...prevAuto, frequencies: { ...prevFreqs, crm: selfServeFreqs.crm } },
         updated_at: nowIso,
       })
       .eq("client_id", clientId);
     if (tkiFreqErr) console.warn("[selfServeOnboarding] enable CRM tki frequency warning:", tkiFreqErr.message);
     const { error: schedCrmErr } = await sb
       .from("sync_schedules")
-      .update({ crm_freq: SELF_SERVE_DEFAULT_FREQUENCIES.crm, updated_at: nowIso })
+      .update({ crm_freq: selfServeFreqs.crm, updated_at: nowIso })
       .eq("client_id", clientId);
     if (schedCrmErr) console.warn("[selfServeOnboarding] enable CRM sync_schedules warning:", schedCrmErr.message);
   }
@@ -980,14 +986,19 @@ export async function finalizeSelfServeGoLive({ clientRow, userEmail = "SelfServ
     completedAt: nowIso,
   }).catch(() => { });
 
-  const existingTki = await loadTenantKeyInfo(clientId, { supabase: sb, includeConnectorState: false }).catch(() => null);
+  const [existingTki, globalNewDefaults] = await Promise.all([
+    loadTenantKeyInfo(clientId, { supabase: sb, includeConnectorState: false }).catch(() => null),
+    getGlobalNewClientDefaults(sb).catch(() => null),
+  ]);
+  const selfServeFreqs =
+    globalNewDefaults?.selfServe?.automation?.frequencies || SELF_SERVE_DEFAULT_FREQUENCIES;
   const prevAuto = existingTki?.automation_config && typeof existingTki.automation_config === "object" ? existingTki.automation_config : {};
   const nextFreqs = isSandboxTest
     ? { invoices: "", crm: "", expenses: "" }
     : {
-        invoices: SELF_SERVE_DEFAULT_FREQUENCIES.invoices,
-        crm: hasCrm ? SELF_SERVE_DEFAULT_FREQUENCIES.crm : "",
-        expenses: SELF_SERVE_DEFAULT_FREQUENCIES.expenses,
+        invoices: selfServeFreqs.invoices,
+        crm: hasCrm ? selfServeFreqs.crm : "",
+        expenses: selfServeFreqs.expenses,
       };
 
   const { error: tkiErr } = await sb

@@ -382,9 +382,12 @@ test("Cat88.5: static security, onboarding, Bridge, and Rule 11/13 contracts", (
   assert.match(budgetApi, /TARGET_PROTOTYPE_KEYS/);
   assert.match(budgetApi, /entries\.length > 60/);
 
+  const defaultsCfg = read("utils/newClientDefaultsConfig.js");
+  assert.match(defaultsCfg, /useBudgetForTargets:\s*"Yes"/);
+
   const adminSvc = read("services/masterEngineAdminService.js");
-  assert.match(adminSvc, /use_budget_for_targets:\s*"Yes"/);
-  assert.match(adminSvc, /defaultUseBudget:\s*true/);
+  assert.match(adminSvc, /use_budget_for_targets:\s*pNb\.useBudgetForTargets/);
+  assert.match(adminSvc, /defaultUseBudget:\s*pNb\.useBudgetForTargets\s*===\s*"Yes"/);
 
   const nbView = read("components/portal/PortalNBToFindView.jsx");
   assert.match(nbView, /\.\.\.\(newBudget !== undefined \? \{ useBudgetForIncomeTargets: newBudget \} : \{\}\)/);

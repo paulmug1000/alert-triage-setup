@@ -3422,6 +3422,7 @@ export async function seedNewClientTemplatesToSupabase(
 
   const [
     { getGlobalSettings, DEFAULT_PAYROLL_TAX_TABLES, DEFAULT_STANDARD_LEAD_SOURCES },
+    { normalizeNewClientDefaults },
     { DEFAULT_KPI_COLOUR_RULES, computeDerivedKeyInfoFields, invalidateTenantKeyInfoCache, upsertTenantKeyInfo },
     {
       buildCanonicalStarterOutgoingItems,
@@ -3431,6 +3432,7 @@ export async function seedNewClientTemplatesToSupabase(
     { recalculateClientPureRelational },
   ] = await Promise.all([
     import("./globalSettingsService.js"),
+    import("../utils/newClientDefaultsConfig.js"),
     import("./tenantKeyInfoService.js"),
     import("./calcEngine/canonicalStatementSkeletons.js"),
     import("./phase8BridgeLayoutService.js"),
@@ -3438,23 +3440,32 @@ export async function seedNewClientTemplatesToSupabase(
   ]);
 
   const globalSettings = await getGlobalSettings().catch(() => null);
+  const gs = globalSettings?.settings || globalSettings;
+  const resolvedNewClientDefaults = normalizeNewClientDefaults(gs?.newClientDefaults);
+  const profile = isSelfServe ? resolvedNewClientDefaults.selfServe : resolvedNewClientDefaults.standard;
+  const pMain = profile.main;
+  const pAuto = profile.automation;
+  const pNb = profile.nbToFind;
+  const effectiveDirectCostsMode =
+    pMain.revenueOrIncomeMode === "Income" ? "Pass-through" : pMain.directCostsMode;
+
   const payrollTaxTables =
-    globalSettings?.payrollTaxTables && typeof globalSettings.payrollTaxTables === "object"
-      ? globalSettings.payrollTaxTables
+    gs?.payrollTaxTables && typeof gs.payrollTaxTables === "object"
+      ? gs.payrollTaxTables
       : DEFAULT_PAYROLL_TAX_TABLES;
-  const standardLeadSources = Array.isArray(globalSettings?.standardLeadSources) && globalSettings.standardLeadSources.length > 0
-    ? globalSettings.standardLeadSources
+  const standardLeadSources = Array.isArray(gs?.standardLeadSources) && gs.standardLeadSources.length > 0
+    ? gs.standardLeadSources
     : DEFAULT_STANDARD_LEAD_SOURCES;
   const kpiColourRules =
-    globalSettings?.defaultKpiColourRules && typeof globalSettings.defaultKpiColourRules === "object"
-      ? globalSettings.defaultKpiColourRules
+    gs?.defaultKpiColourRules && typeof gs.defaultKpiColourRules === "object"
+      ? gs.defaultKpiColourRules
       : DEFAULT_KPI_COLOUR_RULES;
 
   const derived = computeDerivedKeyInfoFields({
     fy_start_date: effectiveFyStart,
-    vat_quarters: "Jan-Mar, Apr-Jun, Jul-Sep, Oct-Dec",
-    revenue_or_income_mode: "Revenue",
-    direct_costs_mode: "Contractors",
+    vat_quarters: pMain.vatQuarters,
+    revenue_or_income_mode: pMain.revenueOrIncomeMode,
+    direct_costs_mode: effectiveDirectCostsMode,
   });
 
   // 1. Seed canonical typed KeyInfo row
@@ -3465,43 +3476,43 @@ export async function seedNewClientTemplatesToSupabase(
       client_name: clientName,
       normalized_key: resolvedNorm,
       fy_start_date: effectiveFyStart,
-      fy_count: 3,
-      revenue_or_income_mode: "Revenue",
-      direct_costs_mode: "Contractors",
+      fy_count: pMain.fyCount,
+      revenue_or_income_mode: pMain.revenueOrIncomeMode,
+      direct_costs_mode: effectiveDirectCostsMode,
       accounting_tool: accountingTool || "None",
       crm_tool: crmTool || "None",
       crm_drives: crmDrives || "NA",
-      primary_currency: "GBP",
-      currency_symbol: "£",
-      thousands_separator: ",",
-      invoice_method: "Whole",
+      primary_currency: pMain.primaryCurrency,
+      currency_symbol: pMain.currencySymbol,
+      thousands_separator: pMain.thousandsSeparator,
+      invoice_method: pMain.invoiceMethod,
       corp_tax_deadline: derived.corp_tax_deadline || "",
-      vat_quarters: "Jan-Mar, Apr-Jun, Jul-Sep, Oct-Dec",
+      vat_quarters: pMain.vatQuarters,
       vat_payment_months: derived.vat_payment_months || "Feb, May, Aug, Nov, Feb",
-      vat_payment_scheme: "Accrual",
-      vat_rate: 0.2,
-      tax_payment_method: "Standard",
-      paye_cycle: "Monthly",
+      vat_payment_scheme: pMain.vatPaymentScheme,
+      vat_rate: pMain.vatRate,
+      tax_payment_method: pMain.taxPaymentMethod,
+      paye_cycle: pMain.payeCycle,
       paye_quarterly_months: "N/A",
-      use_gross_profit_method: "Yes",
-      employment_allowance_eligible: "No",
-      employment_allowance_amount: 0,
-      cashflow_contractors_method: "Notes metadata",
-      personal_income_tax_managed: "Yes",
-      hours_per_workday: 7.5,
-      job_costing_style: "Standard",
-      standard_charge_out_rate: 2750,
-      contractor_day_rate: 2000,
-      revenue_spread_method: "EvenByMonth",
-      uneven_split: "Yes",
-      no_end_date_retainer_months: 18,
-      recharged_expenses_delivery_pct: 1,
-      profit_share_pct: 0,
-      profit_share_accrual: "Monthly",
-      profit_share_payment: "None",
-      external_sheet_linking: "No",
+      use_gross_profit_method: pMain.useGrossProfitMethod,
+      employment_allowance_eligible: pMain.employmentAllowanceEligible,
+      employment_allowance_amount: pMain.employmentAllowanceAmount,
+      cashflow_contractors_method: pMain.cashflowContractorsMethod,
+      personal_income_tax_managed: pMain.personalIncomeTaxManaged,
+      hours_per_workday: pMain.hoursPerWorkday,
+      job_costing_style: pMain.jobCostingStyle,
+      standard_charge_out_rate: pMain.standardChargeOutRate,
+      contractor_day_rate: pMain.contractorDayRate,
+      revenue_spread_method: pMain.revenueSpreadMethod,
+      uneven_split: pMain.unevenSplit,
+      no_end_date_retainer_months: pMain.noEndDateRetainerMonths,
+      recharged_expenses_delivery_pct: pMain.rechargedExpensesDeliveryPct,
+      profit_share_pct: pMain.profitSharePct,
+      profit_share_accrual: pMain.profitShareAccrual,
+      profit_share_payment: pMain.profitSharePayment,
+      external_sheet_linking: pMain.externalSheetLinking,
       time_tool: "None",
-      making_up_cos_pct: 0,
+      making_up_cos_pct: pMain.makingUpCosPct,
       contractor_categories: [],
       passthrough_categories: [],
       tracked_bank_accounts: [],
@@ -3521,88 +3532,28 @@ export async function seedNewClientTemplatesToSupabase(
       crm_connection_config: {},
       kpi_colour_rules: kpiColourRules,
       tolerance_rules: {},
-      portal_feature_flags: isSelfServe
-        ? {
-            showStaffCostsRatio: "Yes",
-            showCashMenu: "No",
-            showTaxes: "No",
-            showBudget: "No",
-            showCashflowChart: "No",
-            showLast12MonthsChart: "Yes",
-            showTrendlines: "Yes",
-            showExpansionBreakdowns: "Yes",
-          }
-        : {
-            showStaffCostsRatio: "Yes",
-            showCashMenu: "Yes",
-            showBudget: "Yes",
-            showCashflowChart: "Yes",
-            showLast12MonthsChart: "Yes",
-            showTrendlines: "Yes",
-            showExpansionBreakdowns: "Yes",
-          },
+      portal_feature_flags: { ...profile.portalFeatureFlags },
       start_month_pattern: {
         fyStartPatternA: derived.fyStartPatternA ?? null,
         fyStartPatternB: derived.fyStartPatternB ?? null,
         vatPatternA: derived.e6 ?? null,
         ...(derived.f6 !== null && derived.f6 !== undefined ? { vatPatternB: derived.f6 } : {}),
       },
-      date_adjustment_rules: { noEndDateRetainerMonths: 18 },
+      date_adjustment_rules: { noEndDateRetainerMonths: pMain.noEndDateRetainerMonths },
       payroll_tax_tables: payrollTaxTables,
       automation_config: {
-        invoiceNumberFormatting: "StripPre",
-        expenseStatusMapping: "Actual",
-        frequencies: isSelfServe
-          ? { invoices: "2 hrs", crm: "1 hr", expenses: "2 hrs" }
-          : { invoices: "Daily", crm: "Daily", expenses: "Daily" },
+        invoiceNumberFormatting: pAuto.invoiceNumberFormatting,
+        expenseStatusMapping: pAuto.expenseStatusMapping,
+        frequencies: { ...pAuto.frequencies },
         invoices: {
-          monthsToCompare: "6",
-          monthsForOthers: "6",
-          handlingMethod: "Look for slot",
-          monthTolerance: "0",
-          includeHalfThird: "Yes",
-          defaultProjectInvoiceDetails: "50-50",
-          defaultRetainerInvoiceDate: "28",
-          defaultDaysToPay: "30",
-          updateDaysToPayNewMonth: "Yes",
-          createInvoiceRowsRetainers: "Yes",
-          stalePushDays: "7",
-          autoMatchDrafts: "Never",
-          discrepancies: {
-            missingInvoice: "Include",
-            clientMismatch: "Include",
-            invAmtMismatch: "Include",
-            sentDateMismatch: "Include",
-            duplicateInvNo: "Ignore",
-            fullyPaidMismatch: "Include",
-            statusMismatch: "Include",
-            selectDuplicateOverride: "Yes",
-          },
+          ...pAuto.invoices,
+          discrepancies: { ...pAuto.invoices.discrepancies },
         },
         expenses: {
-          monthsToCompare: "6",
-          monthsForOthers: "6",
-          defaultDirectCostDetails: "50-50",
-          defaultRetainerExpenseDate: "28",
-          handlingMethod: "Look for slot",
-          monthTolerance: "0",
-          stalePushDays: "7",
-          discrepancies: {
-            missingCost: "Include",
-            duplicateAppId: "Ignore",
-            descrMismatch: "Include",
-            amountMismatch: "Include",
-            vatMismatch: "Include",
-            recDateMismatch: "Include",
-            payDateMismatch: "Include",
-            statusMismatch: "Include",
-          },
+          ...pAuto.expenses,
+          discrepancies: { ...pAuto.expenses.discrepancies },
         },
-        crm: {
-          monthsToCompare: "6",
-          monthsForOthers: "6",
-          pipelineAddJobsToConf: "Yes",
-        },
+        crm: { ...pAuto.crm },
       },
       key_info_extra: {
         kpiParentFormula: true,
@@ -3621,10 +3572,10 @@ export async function seedNewClientTemplatesToSupabase(
         {
           client_id: clientId,
           client_name: clientName,
-          automation_enabled: !isSelfServe,
-          inv_freq: isSelfServe ? "2 hrs" : "Daily",
-          crm_freq: isSelfServe ? "1 hr" : "Daily",
-          exp_freq: isSelfServe ? "2 hrs" : "Daily",
+          automation_enabled: Boolean(pAuto.automationEnabled),
+          inv_freq: pAuto.frequencies.invoices,
+          crm_freq: pAuto.frequencies.crm,
+          exp_freq: pAuto.frequencies.expenses,
           flags: {},
           updated_at: nowIso,
         },
@@ -3702,7 +3653,7 @@ export async function seedNewClientTemplatesToSupabase(
           row1[5] = "Actual";
           row1[6] = "Actual";
           row1[7] = "Actual";
-          row1[9] = isSelfServe ? "All project" : "From CRM";
+          row1[9] = pAuto.crmDefaultDealType;
           row1[10] = "Actual";
           row1[12] = "Actual";
           row1[79] = "Start date";
@@ -3799,13 +3750,13 @@ export async function seedNewClientTemplatesToSupabase(
       {
         client_id: clientId,
         client_name: clientName,
-        use_targets: "No",
-        use_budget_for_targets: "Yes",
-        direct_costs_pct: "0%",
+        use_targets: pNb.useTargets,
+        use_budget_for_targets: pNb.useBudgetForTargets,
+        direct_costs_pct: pNb.directCostsPct,
         budget_rollups: {
-          perFyListsEnabled: true,
+          perFyListsEnabled: Boolean(pNb.perFyListsEnabled),
           targetsConfig: {
-            defaultUseBudget: true,
+            defaultUseBudget: pNb.useBudgetForTargets === "Yes",
             useBudgetByFy: {},
             customTargetsByYm: {},
           },
@@ -3819,7 +3770,12 @@ export async function seedNewClientTemplatesToSupabase(
 
   const existingRowNums = new Set((existingOutRes?.data || []).map((r) => Number(r.sheet_row_num)));
   const starterOutgoings = buildCanonicalStarterOutgoingItems({ clientId, clientName, nowIso })
-    .filter((row) => !existingRowNums.has(Number(row.sheet_row_num)));
+    .filter((row) => !existingRowNums.has(Number(row.sheet_row_num)))
+    .map((row) =>
+      Number(row.sheet_row_num) === 112 && pMain.makingUpCosPct > 0
+        ? { ...row, name: String(pMain.makingUpCosPct) }
+        : row
+    );
   if (starterOutgoings.length > 0) {
     const { error: outErr } = await supabase.from("pulse_outgoing_items").insert(starterOutgoings);
     if (outErr) throw new Error(`pulse_outgoing_items seed failed: ${outErr.message}`);

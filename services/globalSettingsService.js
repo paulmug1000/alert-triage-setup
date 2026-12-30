@@ -33,6 +33,10 @@ import { recalculateClientPureRelational } from "./calcEngine/pureRelationalCalc
 import { invalidateClientRelationalFinancialsCache } from "./relationalFinancialsService.js";
 import { invalidateClientRelationalMasterCache } from "./relationalMasterService.js";
 import { invalidateMasterEngineCache } from "./masterEngineService.js";
+import {
+  DEFAULT_NEW_CLIENT_DEFAULTS,
+  normalizeNewClientDefaults,
+} from "../utils/newClientDefaultsConfig.js";
 import { invalidateClientSettingsCaches_ } from "./clientSettingsService.js";
 
 if (typeof window !== "undefined") {
@@ -374,9 +378,35 @@ export async function getGlobalDefaultKpiColourRules(supabase = null) {
   return normalizeGlobalKpiColourRules(val?.defaultKpiColourRules || DEFAULT_KPI_COLOUR_RULES);
 }
 
+export async function getGlobalNewClientDefaults(supabase = null) {
+  const now = Date.now();
+  if (!supabase && _globalSettingsCache.value && now < _globalSettingsCache.expiresAt) {
+    return normalizeNewClientDefaults(_globalSettingsCache.value.newClientDefaults);
+  }
+  const sb = supabase || getSupabaseAdmin();
+  if (!sb) return normalizeNewClientDefaults(DEFAULT_NEW_CLIENT_DEFAULTS);
+
+  const { data, error } = await sb
+    .from("system_config")
+    .select("key, value")
+    .eq("key", GLOBAL_SETTINGS_CONFIG_KEY)
+    .maybeSingle();
+
+  if (error) {
+    console.warn("⚠️ getGlobalNewClientDefaults lookup warning:", error.message);
+    return normalizeNewClientDefaults(DEFAULT_NEW_CLIENT_DEFAULTS);
+  }
+
+  const val = data?.value && typeof data.value === "object" ? data.value : null;
+  if (val && !supabase) {
+    _globalSettingsCache = { value: val, expiresAt: now + L1_GLOBAL_SETTINGS_TTL_MS };
+  }
+  return normalizeNewClientDefaults(val?.newClientDefaults || DEFAULT_NEW_CLIENT_DEFAULTS);
+}
+
 /**
- * Loads Global Settings (Payroll / UK tax tables, Standard lead sources, Default KPI colouring rules)
- * plus live fleet comparison counts. Strictly read-only.
+ * Loads Global Settings (Payroll / UK tax tables, Standard lead sources, Default KPI colouring rules,
+ * New client defaults) plus live fleet comparison counts. Strictly read-only.
  */
 export async function getGlobalSettings({ supabase = null } = {}) {
   const sb = supabase || getSupabaseAdmin();
@@ -437,6 +467,7 @@ export async function getGlobalSettings({ supabase = null } = {}) {
     payrollTaxTables: normalizePayrollTaxTables(rawTaxTables, DEFAULT_PAYROLL_TAX_TABLES),
     standardLeadSources: normalizeStandardLeadSources(rawLeadSources, DEFAULT_STANDARD_LEAD_SOURCES),
     defaultKpiColourRules: normalizeGlobalKpiColourRules(rawKpiRules, DEFAULT_KPI_COLOUR_RULES),
+    newClientDefaults: normalizeNewClientDefaults(stored?.newClientDefaults),
   };
 
   if (stored && !supabase) {
@@ -482,6 +513,7 @@ export async function saveGlobalSettings({
   payrollTaxTables = undefined,
   standardLeadSources = undefined,
   defaultKpiColourRules = undefined,
+  newClientDefaults = undefined,
   propagateToClients = true,
   applyKpiToMatchingDefaults = true,
   overwriteCustomKpiOverrides = false,
@@ -521,6 +553,10 @@ export async function saveGlobalSettings({
       defaultKpiColourRules !== undefined
         ? normalizeGlobalKpiColourRules(defaultKpiColourRules, prevDefaultKpi)
         : prevDefaultKpi,
+    newClientDefaults:
+      newClientDefaults !== undefined
+        ? normalizeNewClientDefaults(newClientDefaults)
+        : normalizeNewClientDefaults(prevVal.newClientDefaults),
   };
 
   if (nextSettings.standardLeadSources.length === 0) {
@@ -532,7 +568,7 @@ export async function saveGlobalSettings({
     {
       key: GLOBAL_SETTINGS_CONFIG_KEY,
       value: nextSettings,
-      description: "Global Pulse defaults (UK payroll tax tables, standard lead sources, default KPI colouring rules)",
+      description: "Global Pulse defaults (UK payroll tax tables, standard lead sources, default KPI colouring rules, new client defaults)",
       updated_by: String(updatedBy || "Admin").trim(),
       updated_at: nowIso,
     },
@@ -552,7 +588,12 @@ export async function saveGlobalSettings({
     failedClients: [],
   };
 
-  if (!propagateToClients) {
+  const taxChanged = payrollTaxTables !== undefined;
+  const leadSourcesChanged = standardLeadSources !== undefined;
+  const kpiChanged = defaultKpiColourRules !== undefined;
+
+  // Critical safeguard: `newClientDefaults` ONLY applies to newly created clients and never propagates.
+  if (!propagateToClients || (!taxChanged && !leadSourcesChanged && !kpiChanged)) {
     return { success: true, settings: nextSettings, updatedAt: nowIso, propagation };
   }
 
@@ -569,10 +610,6 @@ export async function saveGlobalSettings({
     (c) => c && String(c.status || "").toLowerCase() !== "archived"
   );
   propagation.totalClients = targetClients.length;
-
-  const taxChanged = payrollTaxTables !== undefined;
-  const leadSourcesChanged = standardLeadSources !== undefined;
-  const kpiChanged = defaultKpiColourRules !== undefined;
 
   const recalcQueue = [];
 

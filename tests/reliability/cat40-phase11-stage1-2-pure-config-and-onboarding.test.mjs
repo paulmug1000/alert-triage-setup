@@ -54,7 +54,17 @@ const {
 const { checkAllGASLocks } = await import("../../services/sharedHelpers.js");
 const { readCRMCompAlerts } = await import("../../services/triageSweepService.js");
 const { recalculateClientPureRelational } = await import("../../services/calcEngine/pureRelationalCalcEngine.js");
-const { DEFAULT_PAYROLL_TAX_TABLES } = await import("../../services/globalSettingsService.js");
+const {
+  DEFAULT_PAYROLL_TAX_TABLES,
+  getGlobalSettings,
+  saveGlobalSettings,
+  getGlobalNewClientDefaults,
+  invalidateGlobalSettingsCache,
+} = await import("../../services/globalSettingsService.js");
+const {
+  BUILTIN_STANDARD_NEW_CLIENT_DEFAULTS,
+  BUILTIN_SELF_SERVE_NEW_CLIENT_DEFAULTS,
+} = await import("../../utils/newClientDefaultsConfig.js");
 
 function clearCachesAndMemory() {
   invalidateSheetContextCache();
@@ -388,5 +398,256 @@ test("Cat40.5: Template-free pure-SQL onboarding seeds full client dataset with 
     persist: true,
   });
   assert.equal(calcRes.ok, true, `Pure-relational calc failed on onboarded client: ${calcRes?.error}`);
+  assert.equal(rawSheets.__calls.length, 0);
+});
+
+test("Cat40.6: New client defaults (standard & self-serve) persist without propagating and seed new clients verbatim", async () => {
+  clearCachesAndMemory();
+  invalidateGlobalSettingsCache();
+
+  const existingId = makeSyntheticUuid(406001);
+  const stdClientId = makeSyntheticUuid(406002);
+  const selfServeId = makeSyntheticUuid(406003);
+
+  const { rawSheets, supabase } = resetOfflineHarness({
+    supabaseSeed: {
+      clients: [
+        {
+          id: existingId,
+          client_name: "Existing Agency",
+          normalized_key: "existing_agency",
+          status: "live",
+          client_sheet_id: "",
+          metadata: {},
+        },
+        {
+          id: stdClientId,
+          client_name: "New Standard Agency",
+          normalized_key: "new_standard_agency",
+          status: "live",
+          client_sheet_id: "",
+          metadata: {},
+        },
+        {
+          id: selfServeId,
+          client_name: "New Self Serve Agency",
+          normalized_key: "new_self_serve_agency",
+          status: "live",
+          client_sheet_id: "",
+          metadata: {},
+        },
+      ],
+      tenant_key_info: [
+        {
+          client_id: existingId,
+          client_name: "Existing Agency",
+          normalized_key: "existing_agency",
+          revenue_or_income_mode: "Revenue",
+          direct_costs_mode: "Contractors",
+          cashflow_contractors_method: "Notes metadata",
+          use_gross_profit_method: "Yes",
+          portal_feature_flags: { showCashMenu: "Yes", showTaxes: "No" },
+        },
+      ],
+      system_config: [],
+    },
+    supabaseOptions: { strictSchema: true },
+  });
+  rawSheets.__failNext({
+    method: "*",
+    error: new Error("FATAL: Google Sheets called during new client defaults test"),
+  });
+
+  // 1. Empty system_config returns built-in defaults matching seedNewClientTemplatesToSupabase
+  const initialGlobal = await getGlobalSettings({ supabase });
+  assert.deepEqual(initialGlobal.settings.newClientDefaults.standard, BUILTIN_STANDARD_NEW_CLIENT_DEFAULTS);
+  assert.deepEqual(initialGlobal.settings.newClientDefaults.selfServe, BUILTIN_SELF_SERVE_NEW_CLIENT_DEFAULTS);
+
+  // 2. Saving custom newClientDefaults enforces Income -> Pass-through coercion & never propagates to existing clients
+  const saveRes = await saveGlobalSettings({
+    supabase,
+    propagateToClients: true,
+    updatedBy: "admin@example.com",
+    newClientDefaults: {
+      standard: {
+        main: {
+          revenueOrIncomeMode: "Income",
+          directCostsMode: "Contractors", // must coerce to Pass-through
+          cashflowContractorsMethod: "Cell values",
+          useGrossProfitMethod: "No",
+          vatRate: "15%",
+          fyCount: 4,
+          noEndDateRetainerMonths: 24,
+          rechargedExpensesDeliveryPct: 0,
+          makingUpCosPct: "10%",
+          profitSharePct: "5%",
+          profitShareAccrual: "None",
+          profitSharePayment: "YearlyM13",
+          hoursPerWorkday: 8,
+          revenueSpreadMethod: "EvenByDay",
+        },
+        portalFeatureFlags: {
+          showTaxes: "Yes",
+          showLeadSourceAnalysis: "Yes",
+          showBudget: "No",
+        },
+        automation: {
+          automationEnabled: false,
+          invoiceNumberFormatting: "Full",
+          expenseStatusMapping: "Xero conv",
+          crmDefaultDealType: "All retainer",
+          frequencies: { invoices: "4 hrs", crm: "8 hrs", expenses: "12 hrs" },
+          invoices: {
+            monthsToCompare: "12",
+            defaultProjectInvoiceDetails: "100 at end",
+            defaultDaysToPay: "45",
+            autoMatchDrafts: "Exact match only",
+            discrepancies: { duplicateInvNo: "Exclude" },
+          },
+          expenses: {
+            defaultDirectCostDetails: "25-75",
+            defaultDirectCostVat: "No",
+          },
+          crm: {
+            pipelineAddJobsToConf: "No",
+          },
+        },
+        nbToFind: {
+          useTargets: "Yes",
+          useBudgetForTargets: "No",
+          directCostsPct: "25%",
+          perFyListsEnabled: false,
+        },
+      },
+      selfServe: {
+        main: {
+          cashflowContractorsMethod: "Cell values",
+          vatRate: 0.1,
+        },
+        portalFeatureFlags: {
+          showCashMenu: "No",
+          showTaxes: "No",
+          showBudget: "No",
+          showCashflowChart: "No",
+          showLeadSourceAnalysis: "Yes",
+        },
+        automation: {
+          automationEnabled: false,
+          crmDefaultDealType: "From CRM",
+          frequencies: { invoices: "4 hrs", crm: "2 hrs", expenses: "4 hrs" },
+        },
+        nbToFind: {
+          useTargets: "Yes",
+          directCostsPct: "12.5%",
+        },
+      },
+    },
+  });
+
+  assert.equal(saveRes.success, true);
+  assert.equal(saveRes.propagation.updatedClients, 0, "newClientDefaults must never propagate to existing clients");
+  assert.equal(saveRes.settings.newClientDefaults.standard.main.directCostsMode, "Pass-through");
+  assert.equal(saveRes.settings.newClientDefaults.standard.main.vatRate, 0.15);
+
+  const existingAfter = supabase.__getRows("tenant_key_info").find((r) => r.client_id === existingId);
+  assert.equal(existingAfter.revenue_or_income_mode, "Revenue");
+  assert.equal(existingAfter.direct_costs_mode, "Contractors");
+  assert.equal(existingAfter.cashflow_contractors_method, "Notes metadata");
+  assert.equal(existingAfter.use_gross_profit_method, "Yes");
+
+  // 3. getGlobalNewClientDefaults surfaces saved self-serve frequencies for selfServeOnboardingService
+  const globalDefaults = await getGlobalNewClientDefaults(supabase);
+  assert.deepEqual(globalDefaults.selfServe.automation.frequencies, {
+    invoices: "4 hrs",
+    crm: "2 hrs",
+    expenses: "4 hrs",
+  });
+
+  // 4. Provisioning a standard client consumes `standard` defaults
+  await seedNewClientTemplatesToSupabase(null, {
+    clientId: stdClientId,
+    clientName: "New Standard Agency",
+    normalizedKey: "new_standard_agency",
+    fyStartDate: "2026-04-01",
+    accountingTool: "Xero",
+    crmTool: "HubSpot",
+    crmDrives: "Pipeline",
+    createClientGoogleSheet: false,
+    isSelfServe: false,
+  });
+  const stdTki = supabase.__getRows("tenant_key_info").find((r) => r.client_id === stdClientId);
+  assert.equal(stdTki.revenue_or_income_mode, "Income");
+  assert.equal(stdTki.direct_costs_mode, "Pass-through");
+  assert.equal(stdTki.cashflow_contractors_method, "Cell values");
+  assert.equal(stdTki.use_gross_profit_method, "No");
+  assert.equal(stdTki.fy_count, 4);
+  assert.equal(stdTki.vat_rate, 0.15);
+  assert.equal(stdTki.no_end_date_retainer_months, 24);
+  assert.equal(stdTki.recharged_expenses_delivery_pct, 0);
+  assert.equal(stdTki.making_up_cos_pct, 0.1);
+  assert.equal(stdTki.profit_share_pct, 0.05);
+  assert.equal(stdTki.profit_share_accrual, "None");
+  assert.equal(stdTki.profit_share_payment, "YearlyM13");
+  assert.equal(stdTki.hours_per_workday, 8);
+  assert.equal(stdTki.revenue_spread_method, "EvenByDay");
+  assert.equal(stdTki.portal_feature_flags.showTaxes, "Yes");
+  assert.equal(stdTki.portal_feature_flags.showLeadSourceAnalysis, "Yes");
+  assert.equal(stdTki.portal_feature_flags.showBudget, "No");
+  assert.equal(stdTki.automation_config.invoiceNumberFormatting, "Full");
+  assert.equal(stdTki.automation_config.expenseStatusMapping, "Xero conv");
+  assert.equal(stdTki.automation_config.invoices.autoMatchDrafts, "Exact match only");
+  assert.equal(stdTki.automation_config.invoices.discrepancies.duplicateInvNo, "Exclude");
+  assert.equal(stdTki.automation_config.expenses.defaultDirectCostDetails, "25-75");
+  assert.equal(stdTki.automation_config.expenses.defaultDirectCostVat, "No");
+  assert.equal(stdTki.automation_config.crm.pipelineAddJobsToConf, "No");
+  assert.equal(stdTki.connector_state?.crm_list_config?.headerRows?.[1]?.[9], "All retainer");
+
+  const stdSched = supabase.__getRows("sync_schedules").find((r) => r.client_id === stdClientId);
+  assert.equal(stdSched.automation_enabled, false);
+  assert.equal(stdSched.inv_freq, "4 hrs");
+  assert.equal(stdSched.crm_freq, "8 hrs");
+  assert.equal(stdSched.exp_freq, "12 hrs");
+
+  const stdNb = supabase.__getRows("pulse_nb_to_find").find((r) => r.client_id === stdClientId);
+  assert.equal(stdNb.use_targets, "Yes");
+  assert.equal(stdNb.use_budget_for_targets, "No");
+  assert.equal(stdNb.direct_costs_pct, "25%");
+  assert.equal(stdNb.budget_rollups?.perFyListsEnabled, false);
+
+  const stdRow112 = supabase
+    .__getRows("pulse_outgoing_items")
+    .find((r) => r.client_id === stdClientId && Number(r.sheet_row_num) === 112);
+  assert.equal(stdRow112?.name, "0.1");
+
+  // 5. Provisioning a self-serve client consumes `selfServe` defaults
+  await seedNewClientTemplatesToSupabase(null, {
+    clientId: selfServeId,
+    clientName: "New Self Serve Agency",
+    normalizedKey: "new_self_serve_agency",
+    fyStartDate: "2026-04-01",
+    accountingTool: "Xero",
+    crmTool: "HubSpot",
+    crmDrives: "Pipeline",
+    createClientGoogleSheet: false,
+    isSelfServe: true,
+  });
+  const ssTki = supabase.__getRows("tenant_key_info").find((r) => r.client_id === selfServeId);
+  assert.equal(ssTki.revenue_or_income_mode, "Revenue");
+  assert.equal(ssTki.cashflow_contractors_method, "Cell values");
+  assert.equal(ssTki.vat_rate, 0.1);
+  assert.equal(ssTki.portal_feature_flags.showCashMenu, "No");
+  assert.equal(ssTki.portal_feature_flags.showLeadSourceAnalysis, "Yes");
+  assert.equal(ssTki.connector_state?.crm_list_config?.headerRows?.[1]?.[9], "From CRM");
+
+  const ssSched = supabase.__getRows("sync_schedules").find((r) => r.client_id === selfServeId);
+  assert.equal(ssSched.automation_enabled, false);
+  assert.equal(ssSched.inv_freq, "4 hrs");
+  assert.equal(ssSched.crm_freq, "2 hrs");
+  assert.equal(ssSched.exp_freq, "4 hrs");
+
+  const ssNb = supabase.__getRows("pulse_nb_to_find").find((r) => r.client_id === selfServeId);
+  assert.equal(ssNb.use_targets, "Yes");
+  assert.equal(ssNb.direct_costs_pct, "12.5%");
+
   assert.equal(rawSheets.__calls.length, 0);
 });

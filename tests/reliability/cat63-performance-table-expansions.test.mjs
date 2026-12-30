@@ -795,9 +795,11 @@ test("cat63: showExpansionBreakdowns client setting defaults to Yes, round-trips
     )
   );
 
-  // 2. New client provisioning + extractTypedKeyInfoFromGrids default to "Yes" and preserve "No"
+  // 2. New client provisioning (via utils/newClientDefaultsConfig.js) + extractTypedKeyInfoFromGrids default to "Yes" and preserve "No"
+  const defaultsCfgSrc = readRel("utils/newClientDefaultsConfig.js");
+  assert.match(defaultsCfgSrc, /showExpansionBreakdowns:\s*"Yes"/);
   const masterAdminSrc = readRel("services/masterEngineAdminService.js");
-  assert.match(masterAdminSrc, /showExpansionBreakdowns:\s*"Yes"/);
+  assert.match(masterAdminSrc, /portal_feature_flags:\s*\{\s*\.\.\.profile\.portalFeatureFlags\s*\}/);
 
   const defaultedKeyInfo = extractTypedKeyInfoFromGrids({
     clientKeyInfoGrid: [["", "ExpDefaultCo"]],

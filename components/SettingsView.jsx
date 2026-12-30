@@ -34,6 +34,18 @@ const GlobalSettingsView = dynamic(() => import("./GlobalSettingsView"), {
   ),
 });
 
+const FleetClientSettingsMatrixView = dynamic(() => import("./FleetClientSettingsMatrixView"), {
+  ssr: false,
+  loading: () => (
+    <div style={{ padding: "48px 24px", textAlign: "center", background: "#FFFFFF", borderRadius: "10px", border: "1px solid #E2E8F0" }}>
+      <Spinner size={24} color="#0066CC" />
+      <div style={{ marginTop: "10px", fontSize: "var(--pma-text-base, 13px)", color: "#64748B" }}>
+        Loading client settings matrix...
+      </div>
+    </div>
+  ),
+});
+
 import { SYSTEM_VERSION, getSystemCopyright } from "../config/version";
 
 // Re-export for backwards compatibility
@@ -62,14 +74,16 @@ export default function SettingsView({
   // Only Admin is an internal staff role able to see all clients
   const effectiveIsAdmin = !!(isAdmin || user?.isAdmin || user?.role === "Admin");
 
-  // Navigation guard refs forwarded from ClientSettingsView and GlobalSettingsView
+  // Navigation guard refs forwarded from ClientSettingsView, FleetClientSettingsMatrixView, and GlobalSettingsView
   const clientNavGuardRef = useRef(null);
+  const matrixNavGuardRef = useRef(null);
   const globalNavGuardRef = useRef(null);
+  const [localHighlightSettingId, setLocalHighlightSettingId] = useState("");
 
-  // Top tab mode: "system" | "client" | "global" (for admin), or "client" | "notifications" (for non-admin)
+  // Top tab mode: "system" | "client" | "matrix" | "global" (for admin), or "client" | "notifications" (for non-admin)
   const [settingsMode, setSettingsMode] = useState(() => {
     if (initialSettingsMode) {
-      if (effectiveIsAdmin && ["system", "client", "global"].includes(initialSettingsMode)) return initialSettingsMode;
+      if (effectiveIsAdmin && ["system", "client", "matrix", "global"].includes(initialSettingsMode)) return initialSettingsMode;
       if (!effectiveIsAdmin && (initialSettingsMode === "system" || initialSettingsMode === "notifications")) return "notifications";
       if (!effectiveIsAdmin && initialSettingsMode === "client") return "client";
     }
@@ -88,7 +102,7 @@ export default function SettingsView({
 
   useEffect(() => {
     if (!initialSettingsMode) return;
-    if (effectiveIsAdmin && ["system", "client", "global"].includes(initialSettingsMode)) {
+    if (effectiveIsAdmin && ["system", "client", "matrix", "global"].includes(initialSettingsMode)) {
       setSettingsMode(initialSettingsMode);
     } else if (!effectiveIsAdmin) {
       setSettingsMode(initialSettingsMode === "system" || initialSettingsMode === "notifications" ? "notifications" : "client");
@@ -99,6 +113,8 @@ export default function SettingsView({
     if (targetMode === settingsMode) return;
     if (settingsMode === "client" && clientNavGuardRef.current) {
       clientNavGuardRef.current(() => setSettingsMode(targetMode));
+    } else if (settingsMode === "matrix" && matrixNavGuardRef.current) {
+      matrixNavGuardRef.current(() => setSettingsMode(targetMode));
     } else if (settingsMode === "global" && globalNavGuardRef.current) {
       globalNavGuardRef.current(() => setSettingsMode(targetMode));
     } else {
@@ -502,6 +518,24 @@ export default function SettingsView({
               </button>
               <button
                 type="button"
+                onClick={() => handleSwitchMode("matrix")}
+                style={{
+                  padding: "6px 14px",
+                  borderRadius: "6px",
+                  border: "none",
+                  background: settingsMode === "matrix" ? "#ffffff" : "transparent",
+                  color: settingsMode === "matrix" ? "#0047AB" : "#64748b",
+                  fontWeight: settingsMode === "matrix" ? "700" : "500",
+                  fontSize: "var(--pma-text-base, 13px)",
+                  cursor: "pointer",
+                  boxShadow: settingsMode === "matrix" ? "0 1px 3px rgba(0,0,0,0.1)" : "none",
+                  transition: "all 0.15s ease"
+                }}
+              >
+                Client settings matrix
+              </button>
+              <button
+                type="button"
                 onClick={() => handleSwitchMode("global")}
                 style={{
                   padding: "6px 14px",
@@ -574,9 +608,12 @@ export default function SettingsView({
           initialClientName={managedClient?.clientName || initialClientName}
           initialSection={initialSection}
           initialSubsection={initialSubsection}
-          initialHighlightSettingId={initialHighlightSettingId}
+          initialHighlightSettingId={localHighlightSettingId || initialHighlightSettingId}
           onClearSubsection={onClearSubsection}
-          onClearHighlightSetting={onClearHighlightSetting}
+          onClearHighlightSetting={() => {
+            setLocalHighlightSettingId("");
+            onClearHighlightSetting?.();
+          }}
           onSelectClient={onSelectClient}
           onSelectSection={onSelectSection}
           user={user}
@@ -584,6 +621,22 @@ export default function SettingsView({
           onRegisterNavGuard={(guardFn) => {
             clientNavGuardRef.current = guardFn;
             onRegisterNavGuard?.(guardFn);
+          }}
+          onClientsChanged={onClientsChanged}
+        />
+      ) : effectiveIsAdmin && settingsMode === "matrix" ? (
+        <FleetClientSettingsMatrixView
+          user={user}
+          isAdmin={effectiveIsAdmin}
+          onRegisterNavGuard={(guardFn) => {
+            matrixNavGuardRef.current = guardFn;
+            onRegisterNavGuard?.(guardFn);
+          }}
+          onOpenClientSetting={(cName, sec, setId) => {
+            onSelectClient?.(cName || "");
+            if (sec) onSelectSection?.(sec);
+            setLocalHighlightSettingId(setId || "");
+            setSettingsMode("client");
           }}
           onClientsChanged={onClientsChanged}
         />

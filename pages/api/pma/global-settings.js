@@ -3,7 +3,7 @@
  * GLOBAL SETTINGS API: /api/pma/global-settings
  * ============================================================================
  * GET:  Loads global defaults (UK payroll tax tables, standard lead sources,
- *       default KPI colouring rules) and fleet comparison counts.
+ *       default KPI colouring rules, new client defaults) and fleet comparison counts.
  * POST: Saves global defaults to `public.system_config` and propagates updates
  *       across non-archived tenants.
  *
@@ -74,6 +74,7 @@ export default async function handler(req, res) {
       payrollTaxTables,
       standardLeadSources,
       defaultKpiColourRules,
+      newClientDefaults,
       propagateToClients = true,
       applyKpiToMatchingDefaults = true,
       overwriteCustomKpiOverrides = false,
@@ -84,6 +85,7 @@ export default async function handler(req, res) {
         payrollTaxTables,
         standardLeadSources,
         defaultKpiColourRules,
+        newClientDefaults,
         propagateToClients: Boolean(propagateToClients),
         applyKpiToMatchingDefaults: Boolean(applyKpiToMatchingDefaults),
         overwriteCustomKpiOverrides: Boolean(overwriteCustomKpiOverrides),

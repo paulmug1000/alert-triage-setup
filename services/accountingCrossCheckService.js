@@ -22,7 +22,7 @@
 import { getSupabaseAdmin, fetchAllPagedRows } from "./supabaseClient.js";
 import { extractFreeAgentIdFromUrl, fetchFreeAgentCategories, fetchFreeAgentPaginated_ } from "./freeagentService.js";
 import { fetchSageLedgerAccounts, fetchSagePaginated_ } from "./sageService.js";
-import { isSupportedAccountingTool, toCanonicalForeignPerHomeRateFromSage } from "../utils/accountingProviderRegistry.js";
+import { isQuickBooksAccountingTool, isSupportedAccountingTool, toCanonicalForeignPerHomeRateFromSage } from "../utils/accountingProviderRegistry.js";
 import { checkPhase12Stage2SchemaStatus, extractCreditNoteMetaFromInvoiceRow, readEntityMetaField } from "./phase12SchemaStatus.js";
 import { loadTenantKeyInfo, computeFyCalendar } from "./tenantKeyInfoService.js";
 import { loadTenantConnectorConfig } from "./stage6SchemaStatus.js";
@@ -1978,7 +1978,7 @@ export async function evaluateClientAccountingCrossCheck(
   }
 
   // Group permanently ignored direct-cost bills by month for Direct Costs / Subcontractors drilldowns
-  const isQbToolEarly = /^(quickbooks|qb|qbo)$/i.test(String(safeTki?.accounting_tool || /** @type {any} */ (connCfg)?.accounting_tool || "").trim());
+  const isQbToolEarly = isQuickBooksAccountingTool(String(safeTki?.accounting_tool || /** @type {any} */ (connCfg)?.accounting_tool || "").trim());
   const ignoredDirectCostsByYm = createSafeMap_();
   for (const item of ignoredDirectCosts || []) {
     if (!item) continue;
@@ -2368,7 +2368,7 @@ export async function evaluateClientAccountingCrossCheck(
   }
 
   const accountingTool = String(safeTki?.accounting_tool || "None").trim();
-  const isQbTool = /^(quickbooks|qb|qbo)$/i.test(accountingTool);
+  const isQbTool = isQuickBooksAccountingTool(accountingTool);
   const profitSharePct = toNum_(safeTki?.profit_share_pct);
   const profitShareNone =
     String(safeTki?.profit_share_accrual || "None").trim().toLowerCase() === "none";
@@ -3777,7 +3777,7 @@ export async function inspectAccountingNonInvoiceRevenueEntries(
 
   const safeTki = tki || {};
   const accountingTool = String(safeTki?.accounting_tool || "None").trim();
-  const isQbTool = /^(quickbooks|qb|qbo)$/i.test(accountingTool);
+  const isQbTool = isQuickBooksAccountingTool(accountingTool);
   const isXeroTool = /^xero$/i.test(accountingTool);
   const isFreeAgentTool = /^freeagent$/i.test(accountingTool);
   const isSageTool = /^sage$/i.test(accountingTool);

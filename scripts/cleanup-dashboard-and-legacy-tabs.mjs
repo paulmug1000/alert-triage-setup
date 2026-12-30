@@ -435,7 +435,7 @@ async function fetchAllClientRows_(supabase) {
   for (let from = 0; ; from += 500) {
     const { data, error } = await supabase
       .from("clients")
-      .select("id, client_name, client_sheet_id, status")
+      .select("id, client_name, client_sheet_id, status, metadata")
       .order("client_name", { ascending: true })
       .range(from, from + 499);
     if (error) throw new Error(`Failed loading clients: ${error.message}`);

@@ -10,6 +10,7 @@
  */
 
 import { DEFAULT_AUTO_MATCH_DRAFTS, parseAutoMatchDrafts } from "../utils/helpers.js";
+import { isQuickBooksAccountingTool } from "../utils/accountingProviderRegistry.js";
 
 if (typeof window !== "undefined") {
   throw new Error("SECURITY VIOLATION: services/invoiceMatchingHelpers.js must never run in browser code.");
@@ -183,12 +184,17 @@ export function buildInvoiceMetaLookupFromMasterBundle_(masterBundle, formatRule
     if (!rawNo) continue;
 
     const invType = String((row.invoice_type ?? rawRow?.[4]) || "").trim().toUpperCase();
+    const isQbRow =
+      invType === "INVOICE" ||
+      invType === "CREDITMEMO" ||
+      isQuickBooksAccountingTool(masterBundle?.tenantKeyInfo?.accounting_tool || "");
     const rateVal = row.currency_rate ?? rawRow?.[16] ?? rawRow?.[12];
     const rate = Number(rateVal) > 0 ? Number(rateVal) : 1;
-    const subTotalGbp = round2_(parseMoney_(row.sub_total ?? rawRow?.[13] ?? rawRow?.[18]) / rate);
-    const rechargedGbp = round2_(parseMoney_(row.recharged_amount ?? rawRow?.[17]) / rate);
+    const convToHome = (v) => round2_(isQbRow ? v * rate : v / rate);
+    const subTotalGbp = convToHome(parseMoney_(row.sub_total ?? rawRow?.[13] ?? rawRow?.[18]));
+    const rechargedGbp = convToHome(parseMoney_(row.recharged_amount ?? rawRow?.[17]));
     let creditNoteMeta = null;
-    const rawMetaCell = rawRow?.[19];
+    const rawMetaCell = row.credit_note_meta ?? rawRow?.[19];
     if (rawMetaCell && typeof rawMetaCell === "string" && rawMetaCell.replace(/^'/, "").trim().startsWith("{")) {
       try {
         creditNoteMeta = JSON.parse(rawMetaCell.replace(/^'/, "").trim());
@@ -205,6 +211,10 @@ export function buildInvoiceMetaLookupFromMasterBundle_(masterBundle, formatRule
       creditNoteMeta?.isCreditNote ||
       subTotalGbp < -0.005
     );
+    const convertedLineItems = normalizeInvoiceLineItems_(row.line_items ?? rawRow?.[18]).map((li) => ({
+      ...li,
+      amount: rate === 1 ? li.amount : convToHome(li.amount),
+    }));
     const entry = {
       externalId: String((row.external_id ?? rawRow?.[0]) || "").trim(),
       invoiceNumber: rawNo,
@@ -219,7 +229,7 @@ export function buildInvoiceMetaLookupFromMasterBundle_(masterBundle, formatRule
       subTotal: subTotalGbp,
       rechargedAmount: rechargedGbp,
       sentDate: row.issue_date ?? rawRow?.[5] ?? rawRow?.[6] ?? "",
-      lineItems: normalizeInvoiceLineItems_(row.line_items ?? rawRow?.[18]),
+      lineItems: convertedLineItems,
     };
 
     const lowerRaw = rawNo.toLowerCase();

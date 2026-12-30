@@ -13,18 +13,20 @@ import { sanitizeRedirectUrl, resolveCanonicalOAuthHost, sanitizeSpreadsheetTerm
 import { recordApi500Event } from "../../../../services/apiErrorTelemetryService.js";
 import { resolveSupabaseSheetContext } from "../../../../services/masterEngineService.js";
 
+const COOKIE_PROTO_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
 function parseCookies(cookieHeader) {
-  if (!cookieHeader) return {};
-  return cookieHeader.split(";").reduce((acc, pair) => {
+  const out = Object.create(null);
+  if (!cookieHeader) return out;
+  for (const pair of cookieHeader.split(";")) {
     const idx = pair.indexOf("=");
-    if (idx === -1) return acc;
+    if (idx === -1) continue;
     const k = pair.slice(0, idx).trim();
     const v = pair.slice(idx + 1).trim();
-    if (k && v) {
-      try { acc[k] = decodeURIComponent(v); } catch { acc[k] = v; }
-    }
-    return acc;
-  }, {});
+    if (!k || !v || COOKIE_PROTO_KEYS.has(k)) continue;
+    try { out[k] = decodeURIComponent(v); } catch { out[k] = v; }
+  }
+  return out;
 }
 
 export default async function handler(req, res) {

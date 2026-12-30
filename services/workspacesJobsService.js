@@ -1,5 +1,6 @@
 // Split module from workspaces.js (workspacesJobsService.js)
 
+import { resolveZeroSafeDaysToPay } from "../utils/daysToPayHelpers.js";
 import { waitUntil } from "@vercel/functions";
 import { withRetry, extractSheetIdFromUrl } from "./sheetsClient.js";
 import { getToleranceValues } from "./sharedHelpers.js";
@@ -2889,7 +2890,7 @@ export async function handleUpdateJobFields(req, res, sheets) {
           3: { a: "BD", ref: "BE", sent: "BF", days: "BG", st: "BH", rech: "BI", cm: "BJ" }
         };
 
-        const daysToPayDefault = preloadedTolerances?.defaultDaysToPay || 30;
+        const daysToPayDefault = resolveZeroSafeDaysToPay(preloadedTolerances?.defaultDaysToPay, 30);
         const jobStartDate = preloadedGroup?.parentRow?.[37] ? parseSheetDate(preloadedGroup.parentRow[37]) : new Date();
 
         allJobRowNums.forEach((rNum, rowIdx) => {

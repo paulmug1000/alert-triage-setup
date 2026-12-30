@@ -26,6 +26,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { compareCalcResultsZeroDrift, isClientActiveFromRow } from "./lib/cliSafetyHarness.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const APP_ROOT = path.resolve(__dirname, "..");
@@ -97,17 +98,14 @@ async function main() {
   }
 
   const adjRowNums = CASH_COMPOSABLE_CATEGORIES.flatMap((c) => [c.primaryAdjRow, c.secondaryAdjRow]);
-  let clientsQuery = supabase
+  const { data: clients, error: cErr } = await supabase
     .from("clients")
-    .select("id, client_name, client_sheet_id, master_sheet_id, status")
+    .select("id, client_name, client_sheet_id, master_sheet_id, status, metadata")
     .order("client_name", { ascending: true });
-  if (!includeArchived) {
-    clientsQuery = clientsQuery.eq("status", "live");
-  }
-  const { data: clients, error: cErr } = await clientsQuery;
   if (cErr) throw new Error(`Failed loading clients: ${cErr.message}`);
 
   const targets = (clients || []).filter((c) => {
+    if (!includeArchived && !isClientActiveFromRow(c)) return false;
     if (!clientFilter) return true;
     return (
       String(c.id).toLowerCase() === clientFilter.toLowerCase() ||
@@ -351,23 +349,15 @@ async function main() {
       ...baseInputs,
       cashAdjustments: nextAdjs,
     });
-    const baseCash = baseRes?.cashResult?.rows || {};
-    const testCash = testRes?.cashResult?.rows || {};
-    const firstDiffSamples = [];
-    for (const rKey of Object.keys(baseCash)) {
-      const bArr = baseCash[rKey] || [];
-      const tArr = testCash[rKey] || [];
-      for (let i = 0; i < Math.min(bArr.length, tArr.length); i++) {
-        const bv = typeof bArr[i] === "number" ? bArr[i] : 0;
-        const tv = typeof tArr[i] === "number" ? tArr[i] : 0;
-        if (Math.abs(bv - tv) > 1e-6) {
-          clientDiffs++;
-          if (firstDiffSamples.length < 3) {
-            firstDiffSamples.push(`${rKey}[m${i}]: ${bv.toFixed(2)} vs ${tv.toFixed(2)}`);
-          }
-        }
-      }
-    }
+    const cmp = compareCalcResultsZeroDrift(
+      { cashResult: baseRes?.cashResult },
+      { cashResult: testRes?.cashResult },
+      { tolerance: 1e-6, requireNonEmpty: true, maxDiffs: 500 }
+    );
+    clientDiffs = cmp.diffs.length;
+    const firstDiffSamples = cmp.diffs.slice(0, 3).map(
+      (d) => `${d.metric}[m${d.index}]: ${d.before.toFixed(2)} vs ${d.after.toFixed(2)}`
+    );
 
     totalMultiTermSplit += cMultiSplit;
     totalMultiTermNewItems += cMultiNew;

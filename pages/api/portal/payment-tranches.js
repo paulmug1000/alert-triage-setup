@@ -4,9 +4,11 @@ import {
   resolveAuthorizedApiTenant,
   isReadOnlySession,
   installSheetIdBoundary,
+  canViewSalariesAndDividends,
 } from "../../../services/userPermissions.js";
+import { loadRestrictedDirectCostNames, isRestrictedDirectCostRecord } from "../../../services/utils/restrictedDirectCostsRedactor.js";
 import { assertClientPortalLive, assertPortalCashOrTaxesAllowed } from "../../../services/setupService.js";
-import { isSupabaseConfigured, isSupabaseControlPlaneActive } from "../../../services/supabaseClient.js";
+import { getSupabaseAdmin, isSupabaseConfigured, isSupabaseControlPlaneActive } from "../../../services/supabaseClient.js";
 import {
   getEntityPaymentTranches,
   saveEntityPaymentTranches,
@@ -111,6 +113,43 @@ export default async function handler(req, res) {
         success: false,
         error: "Payment schedules require a connected workspace database.",
       });
+    }
+
+    if (!canViewSalariesAndDividends(sessionUser) && (String(domain).trim() === "ap_job_expense" || String(domain).trim() === "ap_contractor_entry")) {
+      const sb = getSupabaseAdmin();
+      const restrictedNames = await loadRestrictedDirectCostNames(sb, auth.clientId);
+      const targetRows = [];
+      if (contractorEntryId) {
+        const { data: ceRow } = await sb
+          .from("pulse_contractor_entries")
+          .select("description, raw_block, outgoing_item_id")
+          .eq("client_id", auth.clientId)
+          .eq("id", String(contractorEntryId).trim())
+          .maybeSingle();
+        if (ceRow) {
+          targetRows.push(ceRow);
+          if (ceRow.outgoing_item_id) {
+            const { data: outgRow } = await sb
+              .from("pulse_outgoing_items")
+              .select("name, category_name, section")
+              .eq("client_id", auth.clientId)
+              .eq("id", ceRow.outgoing_item_id)
+              .maybeSingle();
+            if (outgRow) targetRows.push(outgRow);
+          }
+        }
+      } else if (jobExpenseId) {
+        const { data: expRow } = await sb
+          .from("pulse_job_expenses")
+          .select("description")
+          .eq("client_id", auth.clientId)
+          .eq("id", String(jobExpenseId).trim())
+          .maybeSingle();
+        if (expRow) targetRows.push(expRow);
+      }
+      if (targetRows.some((r) => isRestrictedDirectCostRecord(r, restrictedNames))) {
+        return res.status(403).json({ success: false, error: "Access denied: restricted payment schedule." });
+      }
     }
 
     if (req.method === "GET") {

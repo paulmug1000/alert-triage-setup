@@ -53,7 +53,17 @@ function purgeStaleUserLocalCachesIfSwitched(nextEmailRaw, nextUser = null) {
             (key.startsWith("pulse_cached_") ||
               key.startsWith("pulse_portal_") ||
               key.startsWith("pulse_activity_") ||
-              key === "pma_managed_client")
+              key.startsWith("pulse_pending_excel_url") ||
+              key.startsWith("pma_budget_client") ||
+              key.startsWith("pma_cash") ||
+              key.startsWith("pma_vat_client") ||
+              key.startsWith("pma_views_client") ||
+              key.startsWith("pma_year0_client") ||
+              key === "pma_managed_client" ||
+              key === "pma_stage2_selected_client" ||
+              key === "pulse_assignedAppIds" ||
+              key === "pulse_currency_symbol" ||
+              key === "pulse_thousands_separator")
           ) {
             store.removeItem(key);
           }
@@ -656,20 +666,33 @@ export function useAuth(initialUser = null, initialResetToken = "", initialReset
       await fetch("/api/auth/logout", { method: "POST" });
     } catch { }
     try {
-      if (typeof window !== "undefined") window.__PULSE_SESSION_USER__ = null;
+      if (typeof window !== "undefined") {
+        window.__PULSE_SESSION_USER__ = null;
+        delete window.__PULSE_PORTAL_HANDOFF__;
+      }
       localStorage.removeItem("pma_token");
       localStorage.removeItem("pma_user");
       localStorage.removeItem("pulse_last_auth_email");
       localStorage.removeItem("pulse_access_token");
       localStorage.removeItem("pma_managed_client");
+      localStorage.removeItem("pma_stage2_selected_client");
       localStorage.removeItem("pulse_portal_client");
       localStorage.removeItem("pulse_portal_active_client_obj");
       localStorage.removeItem("pulse_assignedAppIds");
       localStorage.removeItem("pulse_portal_clients_cache");
       localStorage.removeItem("pulse_auth_user_cache");
+      localStorage.removeItem("pulse_currency_symbol");
+      localStorage.removeItem("pulse_thousands_separator");
       for (const k of Object.keys(localStorage)) {
-        if (k.startsWith("pulse_cached_") || k.startsWith("pulse_activity_swr_v1:")) {
+        if (k.startsWith("pulse_cached_") || k.startsWith("pulse_portal_") || k.startsWith("pulse_activity_swr_v1:")) {
           localStorage.removeItem(k);
+        }
+      }
+      if (typeof sessionStorage !== "undefined") {
+        for (const k of Object.keys(sessionStorage)) {
+          if (k.startsWith("pma_") || k.startsWith("pulse_portal_") || k.startsWith("pulse_pending_excel_url")) {
+            sessionStorage.removeItem(k);
+          }
         }
       }
     } catch { }

@@ -53,9 +53,10 @@ export default function AccountingSettingsSuggestionModal({
     }
 
     let isMounted = true;
+    const controller = new AbortController();
     setLoading(true);
 
-    fetch(`/api/setup/suggest-accounting-settings?clientName=${encodeURIComponent(clientName)}${clientId ? `&clientId=${encodeURIComponent(clientId)}` : ""}`)
+    fetch(`/api/setup/suggest-accounting-settings?clientName=${encodeURIComponent(clientName)}${clientId ? `&clientId=${encodeURIComponent(clientId)}` : ""}`, { signal: controller.signal })
       .then(res => res.json())
       .then(result => {
         if (!isMounted) return;
@@ -99,6 +100,7 @@ export default function AccountingSettingsSuggestionModal({
 
     return () => {
       isMounted = false;
+      controller.abort();
     };
   }, [isOpen, clientId, clientName, isAdmin]);
 

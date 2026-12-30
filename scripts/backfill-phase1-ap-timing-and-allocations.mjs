@@ -206,7 +206,7 @@ async function run() {
 
   const { data: allClients, error: cErr } = await sb
     .from("clients")
-    .select("id, client_name, status")
+    .select("id, client_name, status, metadata")
     .order("client_name", { ascending: true });
   if (cErr) throw new Error(`Failed loading clients: ${cErr.message}`);
 

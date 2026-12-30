@@ -3000,11 +3000,29 @@ export async function saveLiveSalaryIncreaseRules({
         : { rowCount: 260, rows: {} };
     const budLocks = normalizeBudgetLocksByFy(prevBudRollups.budgetLocksByFy);
     const budSyncs = normalizeBudgetSalarySyncByFy(prevBudRollups.salarySyncByFy);
-    // bridge-36m-only: default 3-FY Google Sheet Bridge Budget columns (G/V/AK) when target FYs omitted
-    const budFyYms = [6, 21, 36]
+    // bridge-36m-only: default 3-FY Google Sheet Bridge Budget columns (G/V/AK); extends to horizon + existing FY4+ rows
+    const bridgeBudFyYms = [6, 21, 36]
       .map((c) => String(budLookups?.Budget?.colToYm?.get(c) || "").trim())
       .filter((y) => /^\d{4}-\d{2}$/.test(y));
-    const targetFys = cleanReqBudFys.length > 0 ? cleanReqBudFys : budFyYms;
+    const budFySet = new Set(bridgeBudFyYms);
+    const horizonFyCount = Math.min(10, Math.max(3, Number(tki?.fy_count) || Number(tki?.fyCalendar?.fyCount) || 3));
+    if (bridgeBudFyYms[0] && horizonFyCount > 3) {
+      const [by, bm] = bridgeBudFyYms[0].split("-").map(Number);
+      for (let idx = 3; idx < horizonFyCount; idx++) {
+        const dt = new Date(Date.UTC(by, bm - 1 + idx * 12, 1));
+        budFySet.add(`${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, "0")}`);
+      }
+    }
+    if (bridgeBudFyYms[0]) {
+      for (const br of allBudRows) {
+        const rFy = String(br?.fy_start_ym || "").trim();
+        if (br?.section === "salary" && /^\d{4}-\d{2}$/.test(rFy) && rFy >= bridgeBudFyYms[0]) {
+          budFySet.add(rFy);
+        }
+      }
+    }
+    const allHorizonBudFyYms = [...budFySet].sort();
+    const targetFys = cleanReqBudFys.length > 0 ? cleanReqBudFys : allHorizonBudFyYms;
     const aliases =
       tki?.key_info_extra?.employeeNameAliases && typeof tki.key_info_extra.employeeNameAliases === "object"
         ? tki.key_info_extra.employeeNameAliases
@@ -3057,8 +3075,8 @@ export async function saveLiveSalaryIncreaseRules({
         ...updatedRules.filter((r) => String(r?.fyStartYm || "").trim() !== fyYm),
         ...mapped,
       ];
-      const fyIndex = budFyYms.indexOf(fyYm);
-      if (fyIndex >= 0) {
+      const fyIndex = bridgeBudFyYms.indexOf(fyYm);
+      if (fyIndex >= 0 && fyIndex < 3) {
         const startC = fyIndex === 0 ? 6 : fyIndex === 1 ? 21 : 36;
         const mColsSet = new Set(Array.from({ length: 12 }, (_, m) => String(startC + m)));
         for (const rk of Object.keys(prevBudRuleCells)) {

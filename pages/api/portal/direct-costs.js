@@ -1,11 +1,12 @@
 import { installSheetIdBoundary } from "../../../services/sheetTokenService.js";
 import { resolveLiveSessionUser, checkRateLimit, getTrustedClientIp } from "../../../services/authService.js";
 import { getSheetsClient } from "../../../services/sheetsClient.js";
-import { isSupabaseControlPlaneActive } from "../../../services/supabaseClient.js";
+import { isSupabaseControlPlaneActive, getSupabaseAdmin } from "../../../services/supabaseClient.js";
 import { resolveAuthorizedApiTenant } from "../../../services/userPermissions.js";
 import { canUserSelfManageAccountingOnWorkspace } from "../../../services/workspaceMembershipService.js";
 import { assertClientPortalLive } from "../../../services/setupService.js";
 import { resolvePortalCache } from "../../../services/cacheService.js";
+import { redactPortalDirectCostsForUser } from "../../../services/utils/restrictedDirectCostsRedactor.js";
 import { buildPortalDirectCostsPayload } from "../../../services/portalDirectCostsService.js";
 import { compactPortalDirectCostsForWire } from "../../../utils/portalPayloadCompact.js";
 import { assertTrustedOrigin, sanitizeSpreadsheetTerms } from "../../../utils/helpers.js";
@@ -96,9 +97,13 @@ export default async function handler(req, res) {
       clientId: auth.clientId || reqClientId,
       clientName: verifiedClientName,
     });
-    const responseData = canManageIgnored
+    const baseResponseData = canManageIgnored
       ? result.data
       : { ...result.data, ignoredItems: [] };
+    const responseData = await redactPortalDirectCostsForUser(baseResponseData, sessionUser, {
+      supabase: getSupabaseAdmin(),
+      clientId: auth.clientId || reqClientId,
+    });
     const omitJobsById = req.query.omitJobsMap === "1" || req.body?.omitJobsMap === true;
 
     return res.status(200).json({

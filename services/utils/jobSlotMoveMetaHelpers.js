@@ -1,3 +1,5 @@
+import { isQuickBooksAccountingTool } from "../../utils/accountingProviderRegistry.js";
+
 /**
  * Helper utilities extracted from `services/relationalWorkspaceCatalogService.js`
  * to keep it under 5,000 lines and centralize cross-job slot metadata/tranche
@@ -324,24 +326,22 @@ export function mapAccountingInvoiceRowsDirectHelper(
   const ca1Val = String(headerRows?.[0]?.[78] ?? "").trim().toLowerCase();
   const excludeDeleted = ca1Val !== "no";
   const accountingTool = String(tki?.accounting_tool ?? "None").trim() || "None";
-  const isQb = /^quickbooks$/i.test(accountingTool);
 
   const invFromAppRows = [
     ["InvoiceNumber", "ContactName", "Reference", "Description", "Total", "SubTotal", "TotalTax", "Type", "DateString", "DueDateString", "FullyPaidOnDate", "Status", "CurrencyCode", "CurrencyRate", "RechargedAmount", "LineBreakdown"],
     ...invRows.map((r) => {
       const rateRaw = parseFloat(r.currency_rate);
       const rate = Number.isFinite(rateRaw) && rateRaw > 0 ? rateRaw : 1;
-      const effectiveMetaDivisor = isQb ? 1 / rate : rate;
       return [
         r.invoice_number, r.contact_name, r.reference, r.description,
         r.total, r.sub_total, r.tax_total, r.invoice_type,
         r.issue_date, r.due_date, r.fully_paid_date, r.status,
-        r.currency_code, effectiveMetaDivisor, r.recharged_amount,
+        r.currency_code, rate, r.recharged_amount,
         typeof r.line_items === "string" ? r.line_items : JSON.stringify(r.line_items || []),
       ];
     }),
   ];
-  const metaIndex = buildInvFromAppMetaMapFn(invFromAppRows, invFormatRule);
+  const metaIndex = buildInvFromAppMetaMapFn(invFromAppRows, invFormatRule, { accountingTool });
   const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
 
   const items = [];
@@ -356,7 +356,8 @@ export function mapAccountingInvoiceRowsDirectHelper(
 
     const rateRaw = parseFloat(r.currency_rate);
     const rate = Number.isFinite(rateRaw) && rateRaw > 0 ? rateRaw : 1;
-    const conv = (v) => round2(isQb ? (parseFloat(v) || 0) * rate : (parseFloat(v) || 0) / rate);
+    const isQb = isQuickBooksAccountingTool(accountingTool);
+  const conv = (v) => round2(isQb ? (parseFloat(v) || 0) * rate : (parseFloat(v) || 0) / rate);
     const grossAmt = conv(r.total);
     const exclAmt = conv(r.sub_total);
     const vatAmt = conv(r.tax_total);

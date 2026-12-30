@@ -1,3 +1,4 @@
+import { resolveZeroSafeDaysToPay } from "../../../utils/daysToPayHelpers.js";
 import { installSheetIdBoundary } from "../../../services/sheetTokenService.js";
 import { resolveLiveSessionUser, checkRateLimit, getTrustedClientIp } from "../../../services/authService.js";
 import { getSheetsClient, withRetry } from "../../../services/sheetsClient.js";
@@ -575,7 +576,7 @@ export default async function handler(req, res) {
         endDate: (parentA_AM[38] || (isJobCosting ? parentA_AM[6] : "")) || NO_END_DATE_SHEET_VALUE,
         invoiceFrequency: hasQuarterlyPlaceholderOnPipe ? "quarterly" : "monthly",
         b51TargetDay: tolerance?.retainerInvoiceDay || 28,
-        defaultDaysToPay: tolerance?.defaultDaysToPay || 30,
+        defaultDaysToPay: resolveZeroSafeDaysToPay(tolerance?.defaultDaysToPay, 30),
         initialInvoices: initialRetainerInvoices,
         confirmedTabTitle: confirmedSheetName,
       });

@@ -1802,10 +1802,12 @@ export function buildInvoiceWriteValues_(inv) {
   const formattedRef = formatInvoiceRefForSheet(inv.invoiceNo || "");
   const daysToPay = parseInt(inv.daysToPay, 10) || 30;
   const status = sanitizeFormulaInput(canonicalizeInvoiceStatus(inv.status || "Sent"));
+  const amtNum = round2_(inv.amount);
   const rechNum = round2_(parseMoney_(inv.ofWhichRechgd));
-  const rechVal = rechNum > 0 ? rechNum : "";
-  const cmVal = rechNum > 0 ? sanitizeFormulaInput(normalizeStr_(inv.costMonth)) : "";
-  return [round2_(inv.amount), formattedRef, formattedSent, daysToPay, status, rechVal, cmVal];
+  const keepRech = rechNum > 0 || (amtNum < -0.005 && Math.abs(rechNum) > 0.005);
+  const rechVal = keepRech ? rechNum : "";
+  const cmVal = keepRech ? sanitizeFormulaInput(normalizeStr_(inv.costMonth)) : "";
+  return [amtNum, formattedRef, formattedSent, daysToPay, status, rechVal, cmVal];
 }
 
 export function buildExpenseWriteValues_(exp) {

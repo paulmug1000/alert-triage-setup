@@ -912,7 +912,7 @@ export function sumNonAutoSlotRechargedFromGridRows(allRows = [], rowNums = []) 
       const ref = String(rArr[base + 1] ?? "").trim();
       const amt = parseMoneyLocal(rArr[base]);
       const rech = parseMoneyLocal(rArr[base + 5]);
-      if (!ref.toUpperCase().startsWith("PLACE-INV-") && (ref || Math.abs(amt) >= 0.005 || Math.abs(rech) >= 0.005) && rech > 0) {
+      if (!ref.toUpperCase().startsWith("PLACE-INV-") && (ref || Math.abs(amt) >= 0.005 || Math.abs(rech) >= 0.005) && Math.abs(rech) >= 0.005) {
         total += rech;
       }
     }

@@ -104,7 +104,7 @@ if (APPLY && !schemaSt.schemaReady) {
 
 const { data: clients, error: clErr } = await supabase
   .from("clients")
-  .select("id, client_name, status")
+  .select("id, client_name, status, metadata")
   .eq("status", "live")
   .order("client_name");
 if (clErr) throw clErr;

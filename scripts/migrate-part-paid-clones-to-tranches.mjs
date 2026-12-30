@@ -593,7 +593,7 @@ async function main() {
 
   const { data: clientsRaw, error: clErr } = await supabase
     .from("clients")
-    .select("id, client_name, status")
+    .select("id, client_name, status, metadata")
     .order("client_name", { ascending: true });
   if (clErr) throw new Error(`Failed loading clients: ${clErr.message}`);
 

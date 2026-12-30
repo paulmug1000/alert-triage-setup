@@ -100,7 +100,7 @@ export function normalizePaymentTranches(rawTranches, opts = {}) {
   const cleanToday = normalizePaymentDateYmd(todayYmd);
   const pNet = ROUND2(toNum(parentNetAmount, 0));
   const pRech = ROUND2(toNum(parentRecharged, 0));
-  const rechRatio = Math.abs(pNet) > 0.005 && pRech > 0 ? Math.min(1, pRech / Math.abs(pNet)) : 0;
+  const rechRatio = Math.abs(pNet) > 0.005 && Math.abs(pRech) > 0.005 ? Math.min(1, Math.abs(pRech) / Math.abs(pNet)) : 0;
 
   const list = Array.isArray(rawTranches) ? rawTranches.slice(0, MAX_PAYMENT_TRANCHES) : [];
   const normalized = list
@@ -253,7 +253,7 @@ export function buildAutoSplitInstalments({
   const baseDate = normalizePaymentDateYmd(firstDateYmd) || getLondonTodayYmd();
   const evenCents = Math.trunc((Math.round(remainingNet * 100)) / count);
   const evenNet = evenCents / 100;
-  const rechRatio = Math.abs(totalNet) > 0.005 && parentRecharged > 0 ? Math.min(1, Number(parentRecharged) / Math.abs(totalNet)) : 0;
+  const rechRatio = Math.abs(totalNet) > 0.005 && Math.abs(Number(parentRecharged) || 0) > 0.005 ? Math.min(1, Math.abs(Number(parentRecharged)) / Math.abs(totalNet)) : 0;
 
   const openLegs = [];
   let allocated = 0;
@@ -334,7 +334,7 @@ export function compileAccountingPaymentsToTranches({
       ? ROUND2(toNum(parentGrossAmount, 0))
       : ROUND2(pNet * (1 + effVatRate));
   const netRatio = Math.abs(pGross) > 0.005 ? pNet / pGross : 1;
-  const rechRatio = Math.abs(pNet) > 0.005 && parentRecharged > 0 ? Math.min(1, Number(parentRecharged) / Math.abs(pNet)) : 0;
+  const rechRatio = Math.abs(pNet) > 0.005 && Math.abs(Number(parentRecharged) || 0) > 0.005 ? Math.min(1, Math.abs(Number(parentRecharged)) / Math.abs(pNet)) : 0;
 
   const cleanPays = (Array.isArray(payments) ? payments : [])
     .map((p) => ({

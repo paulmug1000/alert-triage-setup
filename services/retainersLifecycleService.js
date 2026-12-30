@@ -1,4 +1,5 @@
 import { withRetry, extractSheetIdFromUrl, sanitizeFormulaInput } from "./sheetsClient.js";
+import { resolveZeroSafeDaysToPay, resolveZeroSafeDaysString } from "../utils/daysToPayHelpers.js";
 import { getToleranceValues, checkAllGASLocks } from "./sharedHelpers.js";
 import { logPmaActivity } from "./pmaLogger.js";
 import { resolveClientNameBySheetId, getAllClients, resolveMasterSheetIdForClient_ } from "./workspaces.js";
@@ -681,7 +682,7 @@ export async function handleCreateRetainerJob(req, res, sheets) {
       invoiceFrequency,
       invoiceSendDay: sendDay,
       b51TargetDay: tolerance?.retainerInvoiceDay || 28,
-      defaultDaysToPay: tolerance?.defaultDaysToPay || 30,
+      defaultDaysToPay: resolveZeroSafeDaysToPay(tolerance?.defaultDaysToPay, 30),
       retainerDurationMode: tolerance?.retainerDurationMode || "Raw date rounding",
     });
 
@@ -3217,7 +3218,7 @@ export async function handleSaveVariableRetainerSeries_(req, res, sheets, { veri
         amount: amtNum,
         ref: refStr,
         sendDate: dtStr ? (retFmtDate(retParseSheetDate(dtStr)) || dtStr) : "",
-        days: String(inv.days || defaultDaysToPay || "30").trim(),
+        days: resolveZeroSafeDaysString(inv.days, String(defaultDaysToPay ?? "30")),
         status: canonicalizeInvoiceStatus(String(inv.status || "").trim()),
         ofWhichRechgd: rechNum,
         costMonth: String(inv.costMonth || "").trim(),
@@ -3245,7 +3246,7 @@ export async function handleSaveVariableRetainerSeries_(req, res, sheets, { veri
         amount: amtNum,
         vat: String(exp.vat || "Yes").trim() || "Yes",
         recDate: dtStr ? (retFmtDate(retParseSheetDate(dtStr)) || dtStr) : "",
-        days: String(exp.days || defaultDaysToPay || "30").trim(),
+        days: resolveZeroSafeDaysString(exp.days, String(defaultDaysToPay ?? "30")),
         status: canonicalizeExpenseStatus(String(exp.status || "").trim()),
         appId: appIdStr,
       });
@@ -3625,7 +3626,7 @@ export async function handleSaveVariableRetainerSeries_(req, res, sheets, { veri
                   amtVal,
                   sanitizeFormulaInput(refFormatted),
                   sanitizeFormulaInput(item.sendDate),
-                  item.days || defaultDaysToPay || "30",
+                  resolveZeroSafeDaysString(item.days, String(defaultDaysToPay ?? "30")),
                   sanitizeFormulaInput(item.status),
                   item.ofWhichRechgd > 0 ? item.ofWhichRechgd : "",
                   sanitizeFormulaInput(item.costMonth),
@@ -3674,7 +3675,7 @@ export async function handleSaveVariableRetainerSeries_(req, res, sheets, { veri
                   item.amount,
                   formatTextForSheetUserEntered(item.vat || "Yes"),
                   sanitizeFormulaInput(item.recDate),
-                  item.days || defaultDaysToPay || "30",
+                  resolveZeroSafeDaysString(item.days, String(defaultDaysToPay ?? "30")),
                   formatTextForSheetUserEntered(item.status),
                   formatTextForSheetUserEntered(item.appId),
                 ]],

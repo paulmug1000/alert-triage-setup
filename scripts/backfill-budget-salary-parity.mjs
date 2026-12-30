@@ -100,7 +100,7 @@ async function main() {
 
   const { data: rawClients, error: clientsErr } = await supabase
     .from("clients")
-    .select("id, client_name, status")
+    .select("id, client_name, status, metadata")
     .eq("status", "live")
     .order("client_name", { ascending: true })
     .range(0, 999);

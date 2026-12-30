@@ -54,9 +54,10 @@ export default function CrmMappingSuggestionModal({
     }
 
     let isMounted = true;
+    const controller = new AbortController();
     setLoading(true);
 
-    fetch(`/api/setup/suggest-crm-mappings?clientName=${encodeURIComponent(clientName)}${clientId ? `&clientId=${encodeURIComponent(clientId)}` : ""}`)
+    fetch(`/api/setup/suggest-crm-mappings?clientName=${encodeURIComponent(clientName)}${clientId ? `&clientId=${encodeURIComponent(clientId)}` : ""}`, { signal: controller.signal })
       .then(res => res.json())
       .then(result => {
         if (!isMounted) return;
@@ -108,6 +109,7 @@ export default function CrmMappingSuggestionModal({
 
     return () => {
       isMounted = false;
+      controller.abort();
     };
   }, [isOpen, clientId, clientName, isAdmin]);
 

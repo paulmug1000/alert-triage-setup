@@ -363,7 +363,7 @@ export function resolvePortalInvoiceCanonicalStatus({
 
   if (
     normalizedAcct === "PAID" ||
-    Boolean(fullyPaidDate) ||
+    (Boolean(fullyPaidDate) && !(isCreditNote && Math.abs(Number(amountDue) || 0) > 0.01)) ||
     normalizedSlots.some((s) => s === "Paid")
   ) {
     return "Paid";
@@ -1214,6 +1214,17 @@ export function assembleUnifiedPortalInvoices({
         balanceNetAmount = 0;
         paidGrossAmount = grossAmount;
         balanceGrossAmount = 0;
+      } else if (
+        matchedAcct &&
+        Math.abs(grossAmount) > 0.01 &&
+        Math.abs(acctPaidGross) > 0.01 &&
+        Math.abs(acctDueGross) > 0.01
+      ) {
+        const ratio = Math.min(1, Math.max(0, Math.abs(acctPaidGross) / Math.abs(grossAmount)));
+        paidGrossAmount = -Math.abs(acctPaidGross);
+        balanceGrossAmount = round2(grossAmount - paidGrossAmount);
+        paidNetAmount = round2(netAmount * ratio);
+        balanceNetAmount = round2(netAmount - paidNetAmount);
       } else {
         paidNetAmount = 0;
         balanceNetAmount = netAmount;

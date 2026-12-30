@@ -382,7 +382,8 @@ export function scanLiveConfirmedMatchesForInvoice_(invConfirmedRows, invoiceNo,
         const rowNum = parentRowNum + slotOff;
         const colLetter = slotNum === 1 ? "AQ" : slotNum === 2 ? "AX" : "BE";
         const slotAmtNum = round2(parseAmt(inv.amount));
-        const ofWhichRechgdNum = Math.max(0, round2(parseAmt(inv.of_which_recharged)));
+        const rawRechNum = round2(parseAmt(inv.of_which_recharged));
+        const ofWhichRechgdNum = slotAmtNum < -0.005 ? rawRechNum : Math.max(0, rawRechNum);
         const vatAmount = jobVATYes ? round2(slotAmtNum * vatRate) : 0;
         const grossAmount = round2(slotAmtNum + vatAmount);
         const sentDate = String(inv.send_date || "").trim();
@@ -582,7 +583,8 @@ export function scanLiveConfirmedMatchesForInvoice_(invConfirmedRows, invoiceNo,
       );
       const jobVATYes = String(r[34] || parentRowArr[34] || "").trim().toLowerCase() === "yes";
       const slotAmtNum = round2(parseAmt(r[sd.amtIdx]));
-      const ofWhichRechgdNum = Math.max(0, round2(parseAmt(r[sd.rechIdx])));
+      const rawRechNum = round2(parseAmt(r[sd.rechIdx]));
+      const ofWhichRechgdNum = slotAmtNum < -0.005 ? rawRechNum : Math.max(0, rawRechNum);
       const costMonth = String(r[sd.cmIdx] || "").trim();
       const jobRechargedNum = Math.max(0, round2(parseAmt(parentRowArr[17])));
       const rawRev32 = parseAmt(parentRowArr[32]);
@@ -2200,7 +2202,7 @@ export async function handleAnalyzeAlert(req, res, sheets) {
             invoiceNo,
           });
           if (invDetailRes?.success && invDetailRes?.detail) {
-            if (accountingRechargedAmount <= 0 && (Number(invDetailRes.detail.rechargedAmountGbp) || 0) > 0) {
+            if (Math.abs(accountingRechargedAmount) < 0.005 && Math.abs(Number(invDetailRes.detail.rechargedAmountGbp) || 0) > 0) {
               accountingRechargedAmount = Number(invDetailRes.detail.rechargedAmountGbp) || 0;
             }
             if (invoiceLineItems.length === 0 && Array.isArray(invDetailRes.detail.lineItems)) {
@@ -3198,7 +3200,7 @@ export async function handleAnalyzeAlert(req, res, sheets) {
           if (Array.isArray(invDet.detail.lineItems) && invDet.detail.lineItems.length > 0) {
             missingInvLineItems = invDet.detail.lineItems;
           }
-          if (missingInvRecharged <= 0 && (Number(invDet.detail.rechargedAmountGbp) || 0) > 0) {
+          if (Math.abs(missingInvRecharged) < 0.005 && Math.abs(Number(invDet.detail.rechargedAmountGbp) || 0) > 0) {
             missingInvRecharged = Number(invDet.detail.rechargedAmountGbp) || 0;
           }
         }

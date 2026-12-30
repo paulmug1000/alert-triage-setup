@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect, useCallback, useRef } from "react";
 import {
   DEFAULT_STRETCH_LEAD_SOURCE,
   resolveDefaultStretchLeadSource,
@@ -211,11 +211,17 @@ export function JobBookingsHistorySection({
   const [items, setItems] = useState([]);
   const [errorMsg, setErrorMsg] = useState("");
   const [busyId, setBusyId] = useState("");
+  const historySeqRef = useRef(0);
+  const historyAbortRef = useRef(null);
 
   const fmtMoney = (v) => universalFormatMoney(Math.abs(v), 0, currencySymbol, thousandsSeparator);
 
   const loadHistory = useCallback(async () => {
     if (!jobId && !retainerSeriesId) return;
+    if (historyAbortRef.current) historyAbortRef.current.abort();
+    const controller = new AbortController();
+    historyAbortRef.current = controller;
+    const seq = ++historySeqRef.current;
     setLoading(true);
     setErrorMsg("");
     try {
@@ -224,15 +230,26 @@ export function JobBookingsHistorySection({
       if (clientName) qs.set("clientName", clientName);
       if (jobId) qs.set("jobId", jobId);
       if (retainerSeriesId) qs.set("retainerSeriesId", retainerSeriesId);
-      const res = await fetch(`/api/portal/booking-adjustments?${qs.toString()}`);
+      const res = await fetch(`/api/portal/booking-adjustments?${qs.toString()}`, { signal: controller.signal });
       const json = await res.json();
+      if (seq !== historySeqRef.current) return;
       if (!res.ok || !json?.success) throw new Error(json?.error || "Could not load bookings history.");
       setItems(Array.isArray(json.adjustments) ? json.adjustments : []);
     } catch (err) {
+      if (err?.name === "AbortError" || seq !== historySeqRef.current) return;
       setErrorMsg(sanitizeSpreadsheetTerms(err?.message || "Could not load bookings history."));
     } finally {
-      setLoading(false);
+      if (seq === historySeqRef.current) setLoading(false);
     }
+  }, [jobId, retainerSeriesId, clientId, clientName]);
+
+  useEffect(() => {
+    setItems([]);
+    setErrorMsg("");
+    return () => {
+      historySeqRef.current += 1;
+      if (historyAbortRef.current) historyAbortRef.current.abort();
+    };
   }, [jobId, retainerSeriesId, clientId, clientName]);
 
   useEffect(() => {

@@ -14,6 +14,8 @@
  * ============================================================================
  */
 
+import { resolveZeroSafeDaysToPay } from "../utils/daysToPayHelpers.js";
+import { repointJobTransitionForeignKeys } from "./utils/jobTransitionFkHelpers.js";
 import { getSupabaseAdmin } from "./supabaseClient.js";
 import { sanitizeFormulaInput, sanitizeJobSlice } from "./userPermissions.js";
 import { commitDirectRelationalProjectionToEngine_, resolveStage2WriteMode_ } from "./masterEngineService.js";
@@ -1553,6 +1555,9 @@ export async function savePortalJobDirect({
       ]);
       if (delEntRes.error) throw new Error(`Failed deleting layout map entity row (${sourceJob.id}): ${delEntRes.error.message}`);
       if (delParRes.error) throw new Error(`Failed deleting layout map child rows (${sourceJob.id}): ${delParRes.error.message}`);
+      if (targetNoteJobId) {
+        await repointJobTransitionForeignKeys({ supabase, clientId: sbCtx.clientId, fromJobId: sourceJob.id, toJobId: targetNoteJobId, migrateBookings: true });
+      }
       const { error: delSrcJobErr } = await supabase.from("pulse_jobs").delete().eq("id", sourceJob.id).eq("client_id", sbCtx.clientId);
       if (delSrcJobErr) throw new Error(`Failed deleting source job (${sourceJob.id}): ${delSrcJobErr.message}`);
       await cleanupOrphanFixedSeriesIfUnusedDirect_(supabase, sbCtx, oldSeriesId);
@@ -1713,10 +1718,10 @@ export async function savePortalJobDirect({
       const generatedAutoInvoices = allocations.map((alloc, k) => {
         const prevAuto = existingAutoInvoices[k] || null;
         const autoRef = prevAuto?.ref ? String(prevAuto.ref).trim() : wsMod.generateAutoPlaceholderRef_("PLACE-INV");
-        const parsedDays = parseInt(String(prevAuto?.days || "").replace(/[^\d-]/g, ""), 10);
-        const effectiveDays = !isNaN(parsedDays) && parsedDays > 0 && parsedDays <= 365
+        const parsedDays = parseInt(String(prevAuto?.days ?? "").replace(/[^\d-]/g, ""), 10);
+        const effectiveDays = !isNaN(parsedDays) && parsedDays >= 0 && parsedDays <= 365
           ? parsedDays
-          : (inherited?.invoiceDaysToPay ?? (tols?.defaultDaysToPay || 30));
+          : (inherited?.invoiceDaysToPay ?? resolveZeroSafeDaysToPay(tols?.defaultDaysToPay, 30));
         const isFinal = k === allocations.length - 1;
         const rechVal = isTargetConfirmed && isFinal && remainingRechgdToAllocate > 0 ? String(remainingRechgdToAllocate) : "";
         const cmVal = isTargetConfirmed && isFinal && remainingRechgdToAllocate > 0 && prevAuto?.costMonth ? String(prevAuto.costMonth) : "";
@@ -1768,10 +1773,10 @@ export async function savePortalJobDirect({
         const prevAuto = existingAutoExpenses[k] || null;
         const prevAutoId = String(prevAuto?.appId || prevAuto?.transactionId || "").trim();
         const autoId = prevAutoId && wsMod.isAutoExpensePlaceholderId_(prevAutoId) ? prevAutoId : wsMod.generateAutoPlaceholderRef_("PLACE-EXP");
-        const parsedDays = parseInt(String(prevAuto?.days || "").replace(/[^\d-]/g, ""), 10);
-        const effectiveDays = !isNaN(parsedDays) && parsedDays > 0 && parsedDays <= 365
+        const parsedDays = parseInt(String(prevAuto?.days ?? "").replace(/[^\d-]/g, ""), 10);
+        const effectiveDays = !isNaN(parsedDays) && parsedDays >= 0 && parsedDays <= 365
           ? parsedDays
-          : (inherited?.expenseDaysToPay ?? (tols?.defaultDaysToPay || 30));
+          : (inherited?.expenseDaysToPay ?? resolveZeroSafeDaysToPay(tols?.defaultDaysToPay, 30));
         const prevVat = prevAuto?.vat === "Yes" || prevAuto?.vat === "No" ? prevAuto.vat : "";
         const effectiveVat = resolveDirectCostPlaceholderVat({
           directCostVatOverride: prevVat || inherited?.directCostVat || "",
@@ -1831,10 +1836,10 @@ export async function savePortalJobDirect({
         resolvedInvoiceFrequency === "quarterly"
           ? (isPrevAutoQtr ? prevAutoRef : wsMod.generateAutoPlaceholderRef_("PLACE-INV-QTR"))
           : (prevAutoRef && !isPrevAutoQtr ? prevAutoRef : wsMod.generateAutoPlaceholderRef_("PLACE-INV"));
-      const parsedDays = parseInt(String(prevAuto?.days || "").replace(/[^\d-]/g, ""), 10);
-      const effectiveDays = !isNaN(parsedDays) && parsedDays > 0 && parsedDays <= 365
+      const parsedDays = parseInt(String(prevAuto?.days ?? "").replace(/[^\d-]/g, ""), 10);
+      const effectiveDays = !isNaN(parsedDays) && parsedDays >= 0 && parsedDays <= 365
         ? parsedDays
-        : (inherited?.invoiceDaysToPay ?? (tols?.defaultDaysToPay || 30));
+        : (inherited?.invoiceDaysToPay ?? resolveZeroSafeDaysToPay(tols?.defaultDaysToPay, 30));
       validInvoices.splice(0, validInvoices.length, {
         amount: String(remainingToInvoice),
         ref: autoRef,
@@ -1880,10 +1885,10 @@ export async function savePortalJobDirect({
       }
       const prevAutoId = String(prevAuto?.appId || prevAuto?.transactionId || "").trim();
       const autoId = prevAutoId && wsMod.isAutoExpensePlaceholderId_(prevAutoId) ? prevAutoId : wsMod.generateAutoPlaceholderRef_("PLACE-EXP");
-      const parsedDays = parseInt(String(prevAuto?.days || "").replace(/[^\d-]/g, ""), 10);
-      const effectiveDays = !isNaN(parsedDays) && parsedDays > 0 && parsedDays <= 365
+      const parsedDays = parseInt(String(prevAuto?.days ?? "").replace(/[^\d-]/g, ""), 10);
+      const effectiveDays = !isNaN(parsedDays) && parsedDays >= 0 && parsedDays <= 365
         ? parsedDays
-        : (inherited?.expenseDaysToPay ?? (tols?.defaultDaysToPay || 30));
+        : (inherited?.expenseDaysToPay ?? resolveZeroSafeDaysToPay(tols?.defaultDaysToPay, 30));
       const prevVat = prevAuto?.vat === "Yes" || prevAuto?.vat === "No" ? prevAuto.vat : "";
       const effectiveVat = resolveDirectCostPlaceholderVat({
         directCostVatOverride: (isEffectiveNewTarget ? inherited?.directCostVat : "") || prevVat || inherited?.directCostVat || "",
@@ -2510,6 +2515,14 @@ export async function savePortalJobDirect({
       toRetainerSeriesId: finalSeriesId || persistRes.savedJob?.retainer_series_id || null,
       toTabType: sheetName === "Pipeline" ? "pipeline" : "confirmed",
       clearRetainerSeriesIfAbsent: true,
+    });
+    await repointJobTransitionForeignKeys({
+      supabase,
+      clientId: sbCtx.clientId,
+      fromJobId: sourceJob.id,
+      toJobId: savedJobId,
+      migrateBookings: wasConfirmed && isTargetConfirmed,
+      migrateRecognitionSchedules: isTargetConfirmed,
     });
     const { error: delOldJobErr } = await supabase.from("pulse_jobs").delete().eq("id", sourceJob.id).eq("client_id", sbCtx.clientId);
     if (delOldJobErr) throw new Error(`Failed deleting moved source job (${sourceJob.id}): ${delOldJobErr.message}`);

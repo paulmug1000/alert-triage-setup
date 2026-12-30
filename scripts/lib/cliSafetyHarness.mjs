@@ -17,6 +17,20 @@ import { fetchAllPagedRows } from "../../services/supabaseClient.js";
 const INACTIVE_STATUSES = new Set(["inactive", "archived", "suspended"]);
 
 /**
+ * Returns true if a `clients` table row is active, honoring `metadata.statusOverride || status`.
+ *
+ * @param {any} row
+ * @returns {boolean}
+ */
+export function isClientActiveFromRow(row) {
+  if (!row || typeof row !== "object") return false;
+  const effectiveStatus = String(row?.metadata?.statusOverride || row?.status || "")
+    .trim()
+    .toLowerCase();
+  return !INACTIVE_STATUSES.has(effectiveStatus);
+}
+
+/**
  * Fetches all rows from a PostgREST query across pages and throws on error.
  *
  * @param {(from: number, to: number) => any} queryFactory
@@ -161,11 +175,7 @@ export async function loadActiveClientsForCli(supabase, { clientFilter = "", sel
 
   const needle = String(clientFilter || "").trim().toLowerCase();
   return rows.filter((row) => {
-    if (!row) return false;
-    const effectiveStatus = String(row?.metadata?.statusOverride || row?.status || "")
-      .trim()
-      .toLowerCase();
-    if (INACTIVE_STATUSES.has(effectiveStatus)) return false;
+    if (!isClientActiveFromRow(row)) return false;
     if (needle) {
       const name = String(row?.client_name || "").trim().toLowerCase();
       const norm = String(row?.normalized_key || "").trim().toLowerCase();

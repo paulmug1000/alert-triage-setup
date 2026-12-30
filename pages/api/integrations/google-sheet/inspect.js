@@ -8,7 +8,7 @@
  */
 
 import { resolveLiveSessionUser, getTrustedClientIp, checkRateLimit } from "../../../../services/authService.js";
-import { isUserAuthorizedForClient, isReadOnlySession, assertSetupClientSheetBinding } from "../../../../services/userPermissions.js";
+import { isUserAuthorizedForClient, isReadOnlySession, assertSetupClientSheetBinding, matchesClientName } from "../../../../services/userPermissions.js";
 import { inspectGoogleSpreadsheet, refreshGoogleSheetTokens, extractCanonicalGoogleSheetId_ } from "../../../../services/googleSheetService.js";
 import { getIntegrationTokens, refreshStoredIntegrationToken, isOAuthReconnectError } from "../../../../services/vaultService.js";
 import { assertPortalClientIntegrationConnectAllowed } from "../../../../services/setupService.js";
@@ -42,16 +42,25 @@ export default async function handler(req, res) {
     return res.status(403).json({ success: false, error: "Restricted users cannot modify integrations." });
   }
 
-  const { url, sheetId, clientId: rawClientId = "", clientKey: rawClientKey = "", tabName, headerRowNum } = req.body || {};
+  const { url, sheetId, clientId: rawClientId = "", clientKey: rawClientKey = "", clientName: rawClientName = "", masterSheetId: rawMasterSheetId = "", clientSheetId: rawClientSheetId = "", tabName, headerRowNum } = req.body || {};
   const reqClientId = String(rawClientId || "").trim();
-  let clientKey = String(rawClientKey || "").trim();
+  if (rawClientKey && rawClientName && !matchesClientName(String(rawClientKey), String(rawClientName))) {
+    return res.status(403).json({ success: false, error: "Access denied: Mismatched clientKey and clientName." });
+  }
+  const userRl = await checkRateLimit("gsheet-int-user", sessionUser.email || getTrustedClientIp(req), 30, 60);
+  if (!userRl.allowed) {
+    return res.status(429).json({ success: false, error: "Too many requests. Please slow down." });
+  }
+  let clientKey = String(rawClientKey || rawClientName || "").trim();
 
   let boundMasterSheetId = "";
   let boundClientSheetId = "";
-  if (reqClientId || clientKey) {
+  if (reqClientId || clientKey || rawMasterSheetId || rawClientSheetId) {
     const bindAuth = await assertSetupClientSheetBinding(sessionUser, {
       clientId: reqClientId,
       clientName: clientKey,
+      masterSheetId: String(rawMasterSheetId || "").trim(),
+      clientSheetId: String(rawClientSheetId || "").trim(),
     });
     if (!bindAuth.authorized) {
       return res.status(bindAuth.status || 403).json({ success: false, error: "Access denied to this client." });

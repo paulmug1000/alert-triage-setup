@@ -18,6 +18,7 @@
 import fs from "fs";
 import path from "path";
 import { getSupabaseAdmin } from "./supabaseClient.js";
+import { isQuickBooksAccountingTool } from "../utils/accountingProviderRegistry.js";
 import { createBoundedMap } from "../utils/boundedLruMap.js";
 import { buildPhase8PlacedJobsList_ } from "./relationalJobsService.js";
 import { colIdxForMonth36 } from "./calcEngine/outgoingsCalc.js";
@@ -399,7 +400,7 @@ export function buildInvCompLeftRows({
     const T = hasInvSeedMap && hasSrcRow ? getVal(idxT2) : (rec.tax_total ?? "");
 
     const rate = isBlankCell(M) ? 1 : (toNumOrNull(M) || 1);
-    const isQbSystem = gsEq(accountingSystem, "QuickBooks");
+    const isQbSystem = isQuickBooksAccountingTool(accountingSystem);
     const convInvHome = (v) => gsRound(isQbSystem ? toNumOrZero(v) * rate : toNumOrZero(v) / rate, 2);
     const C = isBlankCell(R) ? "" : convInvHome(R);
     const D = isBlankCell(S) ? "" : convInvHome(S);
@@ -2342,7 +2343,7 @@ export function evaluateRelationalDirDomain({
         getCell(keyInfoGrid, 3, 16) ||
         ""
     ).trim();
-    const isQbDir = /quickbooks/i.test(dirTool) && !gsEq(f2Mode, "Xero conv");
+    const isQbDir = isQuickBooksAccountingTool(dirTool) && !gsEq(f2Mode, "Xero conv");
     const convDirCost = (v) => gsRound(isQbDir ? toNumOrZero(v) * rate : toNumOrZero(v), 2);
     const C = isBlankCell(AD) ? "" : convDirCost(AD);
     /** @type {any} */
@@ -2353,9 +2354,11 @@ export function evaluateRelationalDirDomain({
 
     const I = isBlankCell(AJ) ? "" : convDirCost(AJ);
     const J = isBlankCell(AK) ? "" : convDirCost(AK);
+    const N = isBlankCell(AN) ? "" : convDirCost(AN);
+    const O = isBlankCell(AO) ? "" : convDirCost(AO);
 
     jnlAoObjs.push({
-      cells: [AB, AC, C, AE, AF, F, String(AH ?? ""), AI, I, J, AL, AM, AN, AO, AP],
+      cells: [AB, AC, C, AE, AF, F, String(AH ?? ""), AI, I, J, AL, AM, N, O, AP],
       accountingId: rec.id || null,
       sourceType: String(rec.source_type || rec.bill_details?.entityType || "").trim(),
     });

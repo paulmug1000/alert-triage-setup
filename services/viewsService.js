@@ -3,7 +3,7 @@ import { resolveClientNameBySheetId } from "./workspaces.js";
 import { logPmaActivity } from "./pmaLogger.js";
 import { getSessionUser } from "./authService.js";
 import { isUserAuthorizedForClient, sanitizeFormulaInput, verifyUserAuthorizedForSheet, isReadOnlySession, canViewSalariesAndDividends, unwrapSheetId } from "./userPermissions.js";
-import { sanitizeSpreadsheetTerms } from "../utils/helpers.js";
+import { sanitizeSpreadsheetTerms, parseLocaleNumberInput } from "../utils/helpers.js";
 import { resolveCalendarFyLabel } from "../utils/fyLabelHelper.js";
 import { memoryCache, resolvePortalCache, invalidatePmaClientCache } from "./cacheService.js";
 import { redisClient } from "./redisClient.js";
@@ -672,6 +672,8 @@ export async function getClientViewData({ clientSheetId, masterSheetId, tab, byp
       let budgetItemMetaByRow = {};
       let budgetItemMetaByFyAndRow = null;
       let budgetYmLookups = null;
+      let budgetHorizonFyCount = 3;
+      let budgetThousandsSep = ",";
       let perFyListsEnabled = false;
       let relBundleForTargets = null;
       let dash88RowForTargets = null;
@@ -712,6 +714,8 @@ export async function getClientViewData({ clientSheetId, masterSheetId, tab, byp
         year0PrevRevRows = Array.isArray(y0RowsRes?.data) ? y0RowsRes.data : [];
         dash88RowForTargets = dashPrevRevRows.find((r) => Number(r?.row_index) === 88) || null;
         if (tki) {
+          budgetHorizonFyCount = Math.min(10, Math.max(3, Number(tki?.fyCalendar?.fyCount) || Number(tki?.fy_count) || 3));
+          budgetThousandsSep = tki?.thousands_separator || (String(tki?.currency_symbol || "").trim() === "€" ? "." : ",");
           payrollTaxTable = extractPayrollTaxTable(tki.payroll_tax_tables);
           payrollTaxTables = tki.payroll_tax_tables && typeof tki.payroll_tax_tables === "object" ? tki.payroll_tax_tables : {};
           employmentAllowanceConfig = {
@@ -855,7 +859,7 @@ export async function getClientViewData({ clientSheetId, masterSheetId, tab, byp
       const parseRevNum_ = (v) => {
         if (typeof v === "number") return Number.isFinite(v) ? v : null;
         if (v === null || v === undefined || v === "") return null;
-        const n = Number(String(v).replace(/[£$€,\s]/g, ""));
+        const n = parseLocaleNumberInput(String(v), budgetThousandsSep);
         return Number.isFinite(n) ? n : null;
       };
       const y0ByIdx = new Map((year0PrevRevRows || []).map((r) => [Number(r.row_index), r]));
@@ -915,14 +919,24 @@ export async function getClientViewData({ clientSheetId, masterSheetId, tab, byp
         };
       });
 
-      // bridge-36m-only: 3-FY Google Sheet Bridge Budget FY start columns (G/V/AK) for commission suggestions
-      const fyStartYms = [6, 21, 36].map((startCol, idx) =>
+      // bridge-36m-only: 3-FY Google Sheet Bridge Budget FY start columns (G/V/AK); extends to horizonFyCount for FY4+
+      const bridgeFyStartYms = [6, 21, 36].map((startCol, idx) =>
         String(
           budgetYmLookups?.Budget?.colToYm?.get(startCol) ||
           fyConfigs[idx]?.months?.[0]?.parsed?.isoMonth ||
           ""
         ).trim()
       );
+      const effHorizonFyCount = Math.min(10, Math.max(3, fyConfigs.length, budgetHorizonFyCount));
+      const fyStartYms =
+        effHorizonFyCount > 3 && /^\d{4}-\d{2}$/.test(bridgeFyStartYms[0] || "")
+          ? Array.from({ length: effHorizonFyCount }, (_, idx) => {
+              if (idx < 3 && /^\d{4}-\d{2}$/.test(bridgeFyStartYms[idx] || "")) return bridgeFyStartYms[idx];
+              const [by, bm] = bridgeFyStartYms[0].split("-").map(Number);
+              const dt = new Date(Date.UTC(by, bm - 1 + idx * 12, 1));
+              return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, "0")}`;
+            })
+          : bridgeFyStartYms;
 
       const commissionSuggestionsByFy = await loadClientBudgetCommissionSuggestions(
         sbCtx?.clientId ? getSupabaseAdmin() : null,

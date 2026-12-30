@@ -746,9 +746,12 @@ export function computeJobFeeAndMarginForCommission(job, invoices = []) {
     feeRevenue = toNum(job.jc_job_revenue, 0);
   }
   if (feeRevenue === 0 && Array.isArray(invoices) && invoices.length > 0 && isRetainerJobRow(job)) {
-    const invFeeSum = invoices.reduce(
-      (acc, inv) => acc + Math.max(0, toNum(inv?.amount, 0) - toNum(inv?.of_which_recharged, 0)),
-      0
+    const invFeeSum = Math.max(
+      0,
+      invoices.reduce(
+        (acc, inv) => acc + (toNum(inv?.amount, 0) - toNum(inv?.of_which_recharged, 0)),
+        0
+      )
     );
     if (invFeeSum > 0) feeRevenue = round2(invFeeSum);
   }
@@ -1407,7 +1410,10 @@ export function generateCommissionInstalments({
           p.job_id && invoicesByJobId instanceof Map ? invoicesByJobId.get(p.job_id) || [] : invoices;
         const periodInvs = candidateInvs.filter((inv) => inv?.retainer_period_id === p.id);
         const periodInvFeeSum = round2(
-          periodInvs.reduce((s, inv) => s + Math.max(0, toNum(inv?.amount, 0) - toNum(inv?.of_which_recharged, 0)), 0)
+          Math.max(
+            0,
+            periodInvs.reduce((s, inv) => s + (toNum(inv?.amount, 0) - toNum(inv?.of_which_recharged, 0)), 0)
+          )
         );
         const rawPeriodRev = round2(Math.max(0, toNum(p.revenue, 0)));
         const fallbackBaseRev = round2(Math.max(0, toNum(retainerSeries?.base_revenue ?? pJob?.revenue, 0)));

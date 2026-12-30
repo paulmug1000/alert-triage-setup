@@ -8,7 +8,7 @@
  */
 
 import { resolveLiveSessionUser, getTrustedClientIp, checkRateLimit } from "../../../../services/authService.js";
-import { isUserAuthorizedForClient, assertSetupClientSheetBinding, isReadOnlySession, resolveMasterSheetIdByClientName } from "../../../../services/userPermissions.js";
+import { isUserAuthorizedForClient, assertSetupClientSheetBinding, isReadOnlySession, matchesClientName, resolveMasterSheetIdByClientName } from "../../../../services/userPermissions.js";
 import { getSheetsClient, extractSheetIdFromUrl } from "../../../../services/sheetsClient.js";
 import { assertExternalCrmSpreadsheet, linkGoogleSheetToClient } from "../../../../services/googleSheetService.js";
 import { updateClientChecklistTask, assertPortalClientIntegrationConnectAllowed } from "../../../../services/setupService.js";
@@ -39,9 +39,17 @@ export default async function handler(req, res) {
     return res.status(403).json({ success: false, error: "Forbidden: Senior (Restricted) users cannot link integrations." });
   }
 
-  const { clientId: rawClientId = "", clientKey: rawClientKey = "", masterSheetId, url, tabName, headerRowNum = 1, keyHeaders = "", spreadsheetTitle = "" } = req.body || {};
+  const { clientId: rawClientId = "", clientKey: rawClientKey = "", clientName: rawClientName = "", clientSheetId: rawClientSheetId = "", masterSheetId, url, tabName, headerRowNum = 1, keyHeaders = "", spreadsheetTitle = "" } = req.body || {};
   const reqClientId = String(rawClientId || "").trim();
-  let clientKey = String(rawClientKey || "").trim();
+  const bodyClientName = String(rawClientName || "").trim();
+  if (rawClientKey && bodyClientName && !matchesClientName(String(rawClientKey), bodyClientName)) {
+    return res.status(403).json({ success: false, error: "Access denied: Mismatched clientKey and clientName." });
+  }
+  let clientKey = String(rawClientKey || bodyClientName || "").trim();
+  const userRl = await checkRateLimit("gsheet-link-user", sessionUser.email || getTrustedClientIp(req), 30, 60);
+  if (!userRl.allowed) {
+    return res.status(429).json({ success: false, error: "Too many requests. Please slow down." });
+  }
 
   if ((!reqClientId && !clientKey) || !url) {
     return res.status(400).json({
@@ -57,6 +65,7 @@ export default async function handler(req, res) {
       clientId: reqClientId,
       clientName: clientKey,
       masterSheetId: resolvedMasterSheetId,
+      clientSheetId: String(rawClientSheetId || "").trim(),
       sheets,
     });
     if (!bindAuth.authorized) {
@@ -90,6 +99,13 @@ export default async function handler(req, res) {
 
   try {
     const existingGrant = await getIntegrationTokens({ clientKey, masterSheetId: resolvedMasterSheetId, tool: "googlesheet" });
+    if (!sessionUser.isAdmin && (!existingGrant?.tokens?.accessToken || existingGrant.tokens.accessToken.startsWith("manual_"))) {
+      return res.status(403).json({
+        success: false,
+        reconnectRequired: true,
+        error: "Please connect and authorise your Google account before linking a spreadsheet."
+      });
+    }
     if (existingGrant?.tokens?.accessToken && !existingGrant.tokens.accessToken.startsWith("manual_")) {
       const grantOwner = String(existingGrant.metadata?.authorizedByPulseEmail || existingGrant.metadata?.userEmail || "").toLowerCase().trim();
       const callerEmail = String(sessionUser.email || "").toLowerCase().trim();

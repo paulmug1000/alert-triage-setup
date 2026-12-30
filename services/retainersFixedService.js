@@ -1,5 +1,6 @@
 import { waitUntil } from "@vercel/functions";
 import { getSheetsClient, withRetry, extractSheetIdFromUrl, sanitizeFormulaInput } from "./sheetsClient.js";
+import { resolveZeroSafeDaysToPay } from "../utils/daysToPayHelpers.js";
 import { getToleranceValues } from "./sharedHelpers.js";
 import { logPmaActivity } from "./pmaLogger.js";
 import { resolveClientNameBySheetId, resolveMasterSheetIdForClient_ } from "./workspaces.js";
@@ -3001,8 +3002,7 @@ export async function provisionRetainerChildRows_(sheets, params = {}) {
       parseInt(tolerance?.retainerInvoiceDay, 10) > 0
         ? parseInt(tolerance.retainerInvoiceDay, 10)
         : 28;
-    const defaultDaysToPay =
-      parseInt(String(tolerance?.defaultDaysToPay || "").replace(/[^\d.-]/g, ""), 10) || 30;
+    const defaultDaysToPay = resolveZeroSafeDaysToPay(tolerance?.defaultDaysToPay, 30);
 
     // Collect any real invoices from parent row slots 1-3 or initialInvoices,
     // and clear parent row invoice slots (AP:BH) so the parent row never holds invoices.

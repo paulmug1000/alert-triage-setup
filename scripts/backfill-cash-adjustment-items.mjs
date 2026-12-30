@@ -15,6 +15,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { compareCalcResultsZeroDrift, isClientActiveFromRow } from "./lib/cliSafetyHarness.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const APP_ROOT = path.resolve(__dirname, "..");
@@ -183,17 +184,14 @@ async function main() {
   }
 
   const rowNums = CASH_COMPOSABLE_CATEGORIES.flatMap((c) => [c.primaryAdjRow, c.secondaryAdjRow]);
-  let clientsQuery = supabase
+  const { data: clients, error: cErr } = await supabase
     .from("clients")
-    .select("id, client_name, status")
+    .select("id, client_name, status, metadata")
     .order("client_name", { ascending: true });
-  if (!includeArchived) {
-    clientsQuery = clientsQuery.eq("status", "live");
-  }
-  const { data: clients, error: cErr } = await clientsQuery;
   if (cErr) throw new Error(`Failed loading clients: ${cErr.message}`);
 
   const targets = (clients || []).filter((c) => {
+    if (!includeArchived && !isClientActiveFromRow(c)) return false;
     if (!clientFilter) return true;
     return (
       String(c.id).toLowerCase() === clientFilter.toLowerCase() ||
@@ -257,6 +255,8 @@ async function main() {
 
     // Verify zero-drift compiled parity via pure-relational Cash calculation
     let clientDiffs = 0;
+    let parityVerified = false;
+    let comparedCellsCount = 0;
     try {
       const baseInputs = await loadPureRelationalInputs(supabase, client.id);
       const baseRes = runPureRelationalCalculation(baseInputs);
@@ -317,28 +317,25 @@ async function main() {
         ...baseInputs,
         cashAdjustments: nextAdjs,
       });
-      const baseCash = baseRes?.cashResult?.rows || {};
-      const testCash = testRes?.cashResult?.rows || {};
-      for (const rKey of Object.keys(baseCash)) {
-        const bArr = baseCash[rKey] || [];
-        const tArr = testCash[rKey] || [];
-        for (let i = 0; i < Math.min(bArr.length, tArr.length); i++) {
-          const bv = typeof bArr[i] === "number" ? bArr[i] : 0;
-          const tv = typeof tArr[i] === "number" ? tArr[i] : 0;
-          if (Math.abs(bv - tv) > 1e-6) clientDiffs++;
-        }
-      }
+      const cmp = compareCalcResultsZeroDrift(
+        { cashResult: baseRes?.cashResult },
+        { cashResult: testRes?.cashResult },
+        { tolerance: 1e-6, requireNonEmpty: true }
+      );
+      comparedCellsCount = cmp.comparedCellsCount;
+      clientDiffs = cmp.diffs.length;
+      parityVerified = true;
     } catch (err) {
-      console.warn(`  [WARN] ${client.client_name}: parity simulation skipped (${err.message})`);
+      console.warn(`  [WARN] ${client.client_name}: parity simulation failed (${err.message})`);
     }
 
     totalInserts += inserts.length;
     totalDiffs += clientDiffs;
     console.log(
-      `  [${apply ? "APPLY" : "PLAN"}] ${client.client_name}: ${inserts.length} item(s) | cash parity diffs: ${clientDiffs}`
+      `  [${apply ? "APPLY" : "PLAN"}] ${client.client_name}: ${inserts.length} item(s) | cash parity cells: ${comparedCellsCount} | diffs: ${clientDiffs}${parityVerified ? "" : " (UNVERIFIED)"}`
     );
 
-    if (apply && clientDiffs === 0) {
+    if (apply && parityVerified && clientDiffs === 0) {
       const { error: insErr } = await supabase
         .from("pulse_cash_adjustment_items")
         .insert(inserts);

@@ -4,9 +4,11 @@ import {
   resolveAuthorizedApiTenant,
   isReadOnlySession,
   installSheetIdBoundary,
+  canViewSalariesAndDividends,
 } from "../../../services/userPermissions.js";
+import { loadRestrictedDirectCostNames, isRestrictedDirectCostRecord } from "../../../services/utils/restrictedDirectCostsRedactor.js";
 import { assertClientPortalLive } from "../../../services/setupService.js";
-import { isSupabaseConfigured, isSupabaseControlPlaneActive } from "../../../services/supabaseClient.js";
+import { getSupabaseAdmin, isSupabaseConfigured, isSupabaseControlPlaneActive } from "../../../services/supabaseClient.js";
 import {
   deleteContractorCommitment,
   listContractorCommitments,
@@ -91,6 +93,22 @@ export default async function handler(req, res) {
         success: false,
         error: "Contractor commitments require a connected workspace database.",
       });
+    }
+
+    if (!canViewSalariesAndDividends(sessionUser)) {
+      const sb = getSupabaseAdmin();
+      const restrictedNames = await loadRestrictedDirectCostNames(sb, auth.clientId);
+      let targetOutgRow = null;
+      if (outgoingItemId) {
+        const { data } = await sb.from("pulse_outgoing_items").select("name, category_name, section").eq("client_id", auth.clientId).eq("id", String(outgoingItemId).trim()).maybeSingle();
+        targetOutgRow = data || null;
+      }
+      if (
+        (targetOutgRow && isRestrictedDirectCostRecord(targetOutgRow, restrictedNames)) ||
+        (req.body?.commitment && isRestrictedDirectCostRecord(req.body.commitment, restrictedNames))
+      ) {
+        return res.status(403).json({ success: false, error: "Access denied: restricted category." });
+      }
     }
 
     if (req.method === "GET") {

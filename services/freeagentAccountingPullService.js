@@ -361,8 +361,14 @@ export async function fetchFreeAgentInvoicesRows_({
     if (!cnId) continue;
 
     const datedOn = String(cn?.dated_on || "").slice(0, 10);
+    const paidOn = String(cn?.paid_on || "").slice(0, 10);
+    const absDuePre = Math.abs(round2_(num_(cn?.due_value, 0)));
     const cnDateMs = datedOn ? Date.parse(datedOn) : NaN;
-    if (cutoffMs > 0 && Number.isFinite(cnDateMs) && cnDateMs < cutoffMs) {
+    const paidMs = paidOn ? Date.parse(paidOn) : NaN;
+    const isStillOpenOrSettledInWindow =
+      (status === "AUTHORISED" && absDuePre > 0.01) ||
+      (Number.isFinite(paidMs) && cutoffMs > 0 && paidMs >= cutoffMs);
+    if (cutoffMs > 0 && Number.isFinite(cnDateMs) && cnDateMs < cutoffMs && !isStillOpenOrSettledInWindow) {
       continue;
     }
 
@@ -413,14 +419,14 @@ export async function fetchFreeAgentInvoicesRows_({
     });
 
     const summary = summarizeInvoiceLineBreakdownFn(lineEntries, { allowNegative: true });
-    const paidOn = String(cn?.paid_on || "").slice(0, 10);
+    const isRefundedCn = String(cn?.status || "").trim().toLowerCase() === "refunded";
     const cnMetaJson = JSON.stringify({
       isCreditNote: true,
       allocatedInvoiceNumbers: [],
       allocatedInvoiceIds: [],
       allocationDates: datedOn ? [datedOn] : [],
-      hasCashRefund: Boolean(paidOn),
-      refundPaymentDates: paidOn ? [paidOn] : [],
+      hasCashRefund: isRefundedCn,
+      refundPaymentDates: isRefundedCn && paidOn ? [paidOn] : [],
       remainingCredit: absDue,
     });
 

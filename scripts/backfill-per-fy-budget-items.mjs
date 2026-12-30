@@ -195,7 +195,7 @@ async function main() {
 
   const { data: clients, error: clientsErr } = await supabase
     .from("clients")
-    .select("id, client_name, status, client_sheet_id, master_sheet_id")
+    .select("id, client_name, status, metadata, client_sheet_id, master_sheet_id")
     .eq("status", "live")
     .order("client_name", { ascending: true })
     .range(0, 999);

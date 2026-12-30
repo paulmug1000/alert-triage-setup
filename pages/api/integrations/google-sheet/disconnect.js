@@ -37,11 +37,15 @@ export default async function handler(req, res) {
     return res.status(403).json({ success: false, error: "Forbidden: Senior (Restricted) users cannot disconnect integrations." });
   }
 
-  const { clientId: rawClientId = "", clientKey, clientName, masterSheetId } = req.body || {};
+  const { clientId: rawClientId = "", clientKey, clientName, masterSheetId, clientSheetId: rawClientSheetId = "" } = req.body || {};
   const reqClientId = String(rawClientId || "").trim();
   let targetClient = clientKey || clientName || "";
-  if (!reqClientId && !targetClient && !masterSheetId) {
+  if (!reqClientId && !targetClient && !masterSheetId && !rawClientSheetId) {
     return res.status(400).json({ success: false, error: "Missing clientId or clientKey parameter" });
+  }
+  const userRl = await checkRateLimit("int-disconnect-user", sessionUser.email || getTrustedClientIp(req), 30, 60);
+  if (!userRl.allowed) {
+    return res.status(429).json({ success: false, error: "Too many requests. Please slow down." });
   }
 
   if (clientKey && clientName && !matchesClientName(clientKey, clientName)) {
@@ -58,6 +62,7 @@ export default async function handler(req, res) {
       clientId: reqClientId,
       clientName: targetClient,
       masterSheetId: masterSheetId || "",
+      clientSheetId: String(rawClientSheetId || "").trim(),
       sheets,
     });
     if (!bindAuth.authorized) {

@@ -1963,6 +1963,7 @@ export default function PortalShell({
       {tier2DrawerOpen && (
         <Tier2RefinementDrawer
           isOpen={tier2DrawerOpen}
+          isReadOnly={Boolean(user?.isReadOnly)}
           onClose={() => setTier2DrawerOpen(false)}
           clientId={clientId || setupStatus?.clientId || ""}
           clientName={clientName}

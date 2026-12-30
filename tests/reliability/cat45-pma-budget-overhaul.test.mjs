@@ -412,7 +412,7 @@ test("Cat45-5: Security, test anchors, and UI invariants on pages/api/pma/budget
     "BudgetView must format Contractors/Expenses with currency symbols, auto-select on focus, and coerce empty expense commits to 0"
   );
   assert.ok(
-    svcSrc.includes('section === "expense"') && svcSrc.includes("cleanedNum"),
+    svcSrc.includes('section === "expense"') && svcSrc.includes("parseLocaleNumberInput("),
     "budgetPmaService must coerce empty expense cells to 0 and numeric leading-zero strings cleanly"
   );
   const salModSrc = readRel("components/budget/BudgetSalaryModals.jsx");

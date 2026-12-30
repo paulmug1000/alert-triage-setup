@@ -1,4 +1,5 @@
 import { withRetry } from "./sheetsClient.js";
+import { isQuickBooksAccountingTool } from "../utils/accountingProviderRegistry.js";
 import { memoryCache } from "./cacheService.js";
 import {
   canonicalizeInvoiceStatus,
@@ -594,7 +595,7 @@ export async function fetchJobRowsForDisplay(sheets, spreadsheetId, tabName, par
  * recharged amounts (col R) and line-item breakdowns (col S), converted to GBP
  * via CurrencyRate (col Q).
  */
-export function buildInvFromAppMetaMap(invFromAppRows, invFormatRule = "") {
+export function buildInvFromAppMetaMap(invFromAppRows, invFormatRule = "", options = {}) {
   const exact = new Map();
   const derived = new Map();
   const fallbackDerived = new Map();
@@ -626,11 +627,13 @@ export function buildInvFromAppMetaMap(invFromAppRows, invFormatRule = "") {
     if (!rawInvNo) continue;
 
     const invType = String(row[typeIdx] ?? "").trim().toUpperCase();
+    const isQbRow = invType === "INVOICE" || invType === "CREDITMEMO" || isQuickBooksAccountingTool(options?.accountingTool || "");
     const isCreditNoteType = invType === "ACCRECCREDIT" || invType === "CREDITMEMO";
     const rateRaw = parseFloat(String(row[rateIdx] ?? "").replace(/,/g, ""));
     const rate = (!isNaN(rateRaw) && rateRaw > 0) ? rateRaw : 1;
+    const convToHome = (v) => Math.round(((isQbRow ? v * rate : v / rate)) * 100) / 100;
     const rawRech = parseFloat(String(row[rechIdx] ?? "").replace(/,/g, "")) || 0;
-    const scaledRech = Math.round((rawRech / rate) * 100) / 100;
+    const scaledRech = convToHome(rawRech);
     const rechargedAmountGbp = isCreditNoteType ? scaledRech : Math.max(0, scaledRech);
 
     const rawBk = String(row[bkIdx] ?? "").replace(/^'/, "").trim();
@@ -644,7 +647,7 @@ export function buildInvFromAppMetaMap(invFromAppRows, invFormatRule = "") {
             return {
               ...(rawLineId ? { id: rawLineId, lineId: rawLineId } : {}),
               description: String(item?.d || "").trim(),
-              amountGbp: Math.round((((Number(item?.a) || 0) / rate)) * 100) / 100,
+              amountGbp: convToHome(Number(item?.a) || 0),
               accountCode: String(item?.ac || "").trim(),
               accountName: String(item?.an || "").trim(),
               isRecharged: Boolean(item?.r),
@@ -915,19 +918,20 @@ export function findInvoiceDetailInInvFromApp(invFromAppRows, invFormatRule = ""
   const row = exactMatchRow || derivedMatchRow || displayFallbackRow;
   if (!row) return null;
 
+  const rawType = String(row[cType] ?? "").replace(/^'/, "").trim();
+  const typeUpper = rawType.toUpperCase();
+  const isQbRow = typeUpper === "INVOICE" || typeUpper === "CREDITMEMO";
   const rateRaw = parseInvDetailNum_(row[cRate], 1);
   const currencyRate = rateRaw > 0 ? rateRaw : 1;
   const currencyCode = String(row[cCurr] ?? "").replace(/^'/, "").trim().toUpperCase() || "GBP";
   const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
-  const toGbp = (n) => round2((Number(n) || 0) / currencyRate);
+  const toGbp = (n) => round2(isQbRow ? (Number(n) || 0) * currencyRate : (Number(n) || 0) / currencyRate);
 
   const subTotal = round2(parseInvDetailNum_(row[cSub], 0));
   const taxTotal = round2(parseInvDetailNum_(row[cTax], 0));
   const total = round2(parseInvDetailNum_(row[cTotal], 0));
   const amountPaid = round2(parseInvDetailNum_(row[cAmtPaid], 0));
   const amountDue = round2(parseInvDetailNum_(row[cAmtDue], 0));
-  const rawType = String(row[cType] ?? "").replace(/^'/, "").trim();
-  const typeUpper = rawType.toUpperCase();
   const rawCreditMetaStr = String(row[cCreditMeta] ?? "").replace(/^'/, "").trim();
   let creditNoteMeta = null;
   if (rawCreditMetaStr && rawCreditMetaStr.startsWith("{")) {

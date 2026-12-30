@@ -225,7 +225,7 @@ async function main() {
   if (opts.allClients) {
     const { data: rows, error: cliErr } = await supabase
       .from("clients")
-      .select("id, client_name, client_sheet_id, status")
+      .select("id, client_name, client_sheet_id, status, metadata")
       .order("client_name", { ascending: true });
     if (cliErr) throw new Error(`Failed loading clients: ${cliErr.message}`);
     for (const row of rows || []) {

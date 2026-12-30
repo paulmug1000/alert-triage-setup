@@ -54,7 +54,7 @@ async function main() {
 
   const { data: clients, error: cErr } = await sb
     .from("clients")
-    .select("id, client_name, status, client_sheet_id, master_sheet_id")
+    .select("id, client_name, status, metadata, client_sheet_id, master_sheet_id")
     .in("status", ["Active", "active", "Live", "live"])
     .order("client_name", { ascending: true });
   if (cErr) throw new Error(`Failed loading clients: ${cErr.message}`);

@@ -21,6 +21,7 @@
 
 import crypto from "node:crypto";
 import { fetchAllPagedRows, getSupabaseAdmin } from "./supabaseClient.js";
+import { isQuickBooksAccountingTool } from "../utils/accountingProviderRegistry.js";
 import { isMissingStage7RpcError } from "./stage7SchemaStatus.js";
 import { resolveSupabaseSheetContext } from "./masterEngineService.js";
 import { loadTenantKeyInfo } from "./tenantKeyInfoService.js";
@@ -68,11 +69,11 @@ function buildCanonicalOutgRawBlock({ appId, netAmount, status, recDate, payDate
   return `{App ID: ${safeAppId}}{Amt: ${amtStr}}{Status: ${safeStatus}}{Rec date: ${safeRec}}{Pay date: ${safePay}}{Description: ${safeDesc}}`;
 }
 
-export function normalizeProviderNetGbp(acct) {
+export function normalizeProviderNetGbp(acct, options = {}) {
   const bd = acct?.bill_details && typeof acct.bill_details === "object" ? acct.bill_details : {};
   const isQb =
-    String(bd.provider || "").toLowerCase() === "quickbooks" ||
-    /^\d+$/.test(String(acct?.external_id || "").trim());
+    isQuickBooksAccountingTool(options?.accountingTool || bd.provider || "") ||
+    /^\d+(?:-L[A-Za-z0-9]+|-\d+)?$/.test(String(acct?.external_id || "").trim());
   const rateRaw = Number(bd?.parentTotals?.currencyRate ?? acct?.currency_rate ?? 1);
   const rate = Number.isFinite(rateRaw) && rateRaw > 0 ? rateRaw : 1;
   const rawNet = ROUND2(parseMoneyNum(acct?.net_amount));
@@ -260,7 +261,7 @@ export async function allocateSupplierBillAcrossTargets({
   }
 
   const canonicalExtId = String(acctRow.external_id || "").trim();
-  const billTotals = normalizeProviderNetGbp(acctRow);
+  const billTotals = normalizeProviderNetGbp(acctRow, { accountingTool: tki?.accounting_tool || "" });
   const billVatRate = Number.isFinite(Number(tki?.vat_rate)) ? Math.max(0, Number(tki.vat_rate)) : 0.2;
   const billRecYmd = normalizePaymentDateYmd(acctRow.txn_date) || new Date().toISOString().slice(0, 10);
   const billDueYmd = normalizePaymentDateYmd(acctRow.due_date);

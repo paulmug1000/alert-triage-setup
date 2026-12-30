@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect, useCallback, useRef } from "react";
 import PulseNotesDrawer from "./portal/PulseNotesDrawer";
 
 /**
@@ -18,16 +18,28 @@ export default function PmaClientNoteBadge({
 }) {
   const [summary, setSummary] = useState(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const reqSeqRef = useRef(0);
+  const abortRef = useRef(null);
 
   useEffect(() => {
     setDrawerOpen(false);
+    setSummary(null);
+    return () => {
+      reqSeqRef.current += 1;
+      if (abortRef.current) abortRef.current.abort();
+    };
   }, [clientName]);
 
   const loadSummary = useCallback(async () => {
     if (!clientName) return;
+    if (abortRef.current) abortRef.current.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+    const seq = ++reqSeqRef.current;
     try {
-      const res = await fetch(`/api/pma/notes?mode=summary&clientName=${encodeURIComponent(clientName)}`);
+      const res = await fetch(`/api/pma/notes?mode=summary&clientName=${encodeURIComponent(clientName)}`, { signal: controller.signal });
       const data = await res.json();
+      if (seq !== reqSeqRef.current) return;
       if (data?.success) {
         setSummary(data);
       }

@@ -30,20 +30,27 @@ function serializeCookie(name, val, options = {}) {
   return str;
 }
 
+const COOKIE_PROTO_KEYS_ = new Set(["__proto__", "constructor", "prototype"]);
+
 function parseCookies(cookieHeader) {
-  if (!cookieHeader) return {};
-  return cookieHeader.split(";").reduce((acc, pair) => {
+  const out = Object.create(null);
+  if (!cookieHeader) return out;
+  for (const pair of cookieHeader.split(";")) {
     const idx = pair.indexOf("=");
-    if (idx === -1) return acc;
+    if (idx === -1) continue;
     const key = pair.slice(0, idx).trim();
     const val = pair.slice(idx + 1).trim();
+    if (!key) continue;
+    let decodedKey = key;
+    try { decodedKey = decodeURIComponent(key); } catch { decodedKey = key; }
+    if (COOKIE_PROTO_KEYS_.has(decodedKey)) continue;
     try {
-      acc[decodeURIComponent(key)] = decodeURIComponent(val);
+      out[decodedKey] = decodeURIComponent(val);
     } catch {
-      acc[key] = val;
+      out[decodedKey] = val;
     }
-    return acc;
-  }, {});
+  }
+  return out;
 }
 
 if (!globalThis.__PULSE_DEV_JWT_SECRET__) {

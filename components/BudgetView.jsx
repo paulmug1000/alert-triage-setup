@@ -1483,9 +1483,10 @@ export default function BudgetView({
 
           if (u.field === "fteSalary" || u.field === "fte" || u.field === "pensionOptIn") {
             const curEquiv = parseNum(newRow[activeMetaCols.equivCol]?.v);
+            const metaKey = u.sheetRow != null ? u.sheetRow : (u.budgetItemUuid || u.id || null);
             const patchMetaMap = (metaMap) => {
-              if (!metaMap) return null;
-              const existingMeta = metaMap[u.sheetRow] || metaMap[String(u.sheetRow)] || {};
+              if (!metaMap || metaKey == null) return null;
+              const existingMeta = metaMap[metaKey] || metaMap[String(metaKey)] || {};
               const resolved = resolveBudgetSalaryFields({
                 equivSalary: curEquiv,
                 fteSalary: existingMeta.fteSalary,
@@ -1505,7 +1506,7 @@ export default function BudgetView({
                 nextPen = parsePensionOptInFlag(u.value, true);
               }
               const nextEquiv = Math.round(nextFteSalary * nextFte * 100) / 100;
-              metaMap[u.sheetRow] = {
+              metaMap[metaKey] = {
                 ...existingMeta,
                 fteSalary: nextFteSalary,
                 fte: nextFte,
@@ -1557,13 +1558,14 @@ export default function BudgetView({
           if (u.sheetRow >= 58 && u.sheetRow <= 112 && isBudgetMonthColIdx(u.colIdx)) {
             const isF = String(u.value ?? "").trim().startsWith("=");
             const updateStaticMeta = (metaMap) => {
-              if (!metaMap) return;
-              const existingMeta = metaMap[u.sheetRow] || metaMap[String(u.sheetRow)];
+              const staticMetaKey = u.sheetRow != null ? u.sheetRow : (u.budgetItemUuid || u.id || null);
+              if (!metaMap || staticMetaKey == null) return;
+              const existingMeta = metaMap[staticMetaKey] || metaMap[String(staticMetaKey)];
               if (existingMeta) {
                 const staticList = Array.isArray(existingMeta.staticMonthCols) ? [...existingMeta.staticMonthCols] : [];
                 const filtered = staticList.filter((c) => c !== u.colIdx);
                 if (!isF && String(u.value ?? "").trim() !== "") filtered.push(u.colIdx);
-                metaMap[u.sheetRow] = { ...existingMeta, staticMonthCols: filtered };
+                metaMap[staticMetaKey] = { ...existingMeta, staticMonthCols: filtered };
               }
             };
             if (!perFyListsEnabled) updateStaticMeta(nextMeta);
@@ -2521,7 +2523,8 @@ export default function BudgetView({
     return salaryRows
       .filter((s) => String(s.name || "").trim() !== "")
       .map((s) => {
-        const meta = itemMetaByRow[s.sheetRow] || itemMetaByRow[String(s.sheetRow)] || null;
+        const rowKey = s.sheetRow != null ? s.sheetRow : (s.budgetItemUuid || s.id || null);
+        const meta = rowKey != null ? (itemMetaByRow[rowKey] || itemMetaByRow[String(rowKey)] || null) : null;
         const salFields = resolveBudgetSalaryFields({
           equivSalary: parseNum(s.row[activeMetaCols.equivCol]?.v),
           fteSalary: meta?.fteSalary,

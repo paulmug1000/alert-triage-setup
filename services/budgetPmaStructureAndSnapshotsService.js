@@ -15,7 +15,7 @@ import { assertBudgetFyEditableFromRollups, ensurePerFyBudgetEnabledForClient, s
 import { DEFAULT_MATERNITY_POLICY, normalizeMaternityPolicy } from "../utils/salaryAdjustmentCore.js";
 import { matchBonusNameToEmployees } from "../utils/salaryBonusImport.js";
 import { loadTenantKeyInfo, computeFyCalendar } from "./tenantKeyInfoService.js";
-import { sanitizeFormulaInput, stripSheetTextEscape } from "../utils/helpers.js";
+import { sanitizeFormulaInput, stripSheetTextEscape, parseLocaleNumberInput } from "../utils/helpers.js";
 import { filterSalaryIncreaseRulesForFy, formatBudgetDateDMmmYy, formatCleanFyLabel, isBudgetPerFyEnabled, isBudgetSalaryTemplateFormula, isExternalCommissionExpenseCategoryName, isPerFyBudgetSection, isSystemBudgetCommissionExpenseItem, normalizeAssumedDirectCostsByFy, normalizeBudgetCategoryName, normalizeBudgetCommissionsByFy, normalizeBudgetLocksByFy, normalizeBudgetPlannedBonuses, normalizeBudgetSalarySyncByFy, parseBudgetDateToSerial, parsePensionOptInFlag, resolveBudgetSalaryFields, resolveMakingUpCosPctForFy, shiftBudgetDateByYears } from "../utils/budgetCalcHelper.js";
 import { normalizeBudgetNonOperatingByFy, normalizeCorpTaxConfig } from "../utils/corpTaxCalcHelper.js";
 import { ISO_YM_RE, PROTOTYPE_KEYS as TARGET_PROTOTYPE_KEYS, computeDerivedNbA12Flag, normalizeTargetsConfig, parseFiniteTargetNumber } from "../utils/clientTargetsHelper.js";
@@ -44,6 +44,7 @@ export async function addBudgetSalaryEmployee({
   endDate = "",
   deliveryPct = "0%",
   userEmail = "",
+  thousandsSeparator = ",",
 }) {
   const rawName = stripSheetTextEscape(String(name || "").trim());
   if (!rawName) throw new Error("Employee name is required.");
@@ -60,16 +61,18 @@ export async function addBudgetSalaryEmployee({
   let cleanFteSalary = 0;
   let cleanSalary = 0;
   if (hasFteSalary) {
-    const fteSalNum = String(fteSalary).trim() === "" ? 0 : Number(String(fteSalary).replace(/[£$€,\s]/g, ""));
+    const parsedFteSal = String(fteSalary).trim() === "" ? 0 : parseLocaleNumberInput(String(fteSalary), thousandsSeparator);
+    const fteSalNum = parsedFteSal === null ? NaN : parsedFteSal;
     if (!Number.isFinite(fteSalNum) || fteSalNum < 0) {
       throw new Error("FTE salary must be a valid non-negative number.");
     }
     cleanFteSalary = round2(fteSalNum);
     cleanSalary = round2(cleanFteSalary * cleanFte);
   } else {
-    const salaryNum = String(equivSalary ?? "") === "" || equivSalary === null || equivSalary === undefined
+    const parsedSal = String(equivSalary ?? "") === "" || equivSalary === null || equivSalary === undefined
       ? 0
-      : Number(String(equivSalary).replace(/[£$€,\s]/g, ""));
+      : parseLocaleNumberInput(String(equivSalary), thousandsSeparator);
+    const salaryNum = parsedSal === null ? NaN : parsedSal;
     if (!Number.isFinite(salaryNum) || salaryNum < 0) {
       throw new Error("Equivalent salary must be a valid non-negative number.");
     }

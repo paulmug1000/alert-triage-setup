@@ -161,35 +161,29 @@ function invalidateLocalBudgetViewCaches(cleanClientId, cleanMasterId) {
   return invalidatePmaClientCache(cleanClientId || "", cleanMasterId || null, ["budget", "views", "nbtofind", "dashboard", "expenses", "cash", "taxes"]).catch(() => {});
 }
 
+function extractStmtFyMonths_(stmtRow, fyIdx) {
+  if (!stmtRow || typeof stmtRow !== "object") return [];
+  const byIdx = stmtRow.fy_months_by_index && typeof stmtRow.fy_months_by_index === "object"
+    ? stmtRow.fy_months_by_index[String(fyIdx)]
+    : null;
+  if (Array.isArray(byIdx) && byIdx.length > 0) return byIdx;
+  if (fyIdx === 0) return Array.isArray(stmtRow.fy1_months) ? stmtRow.fy1_months : [];
+  if (fyIdx === 1) return Array.isArray(stmtRow.fy2_months) ? stmtRow.fy2_months : [];
+  if (fyIdx === 2) return Array.isArray(stmtRow.fy3_months) ? stmtRow.fy3_months : [];
+  return [];
+}
+
 function extractDashR88ByYmFromStmtRow_(stmtRow, fyMonthYms = [], fyStartYms = []) {
   const byYm = {};
   if (!stmtRow || typeof stmtRow !== "object") return byYm;
-  const byIdx = stmtRow.fy_months_by_index && typeof stmtRow.fy_months_by_index === "object"
-    ? stmtRow.fy_months_by_index
-    : null;
-  if (byIdx && fyStartYms.length > 0) {
-    for (let f = 0; f < fyStartYms.length; f++) {
-      const idxKey = String(f);
-      const fallbackBand = f === 0 ? stmtRow.fy1_months : f === 1 ? stmtRow.fy2_months : f === 2 ? stmtRow.fy3_months : null;
-      const arr = Array.isArray(byIdx[idxKey]) ? byIdx[idxKey] : (Array.isArray(fallbackBand) ? fallbackBand : []);
-      for (let m = 0; m < 12; m++) {
-        const ym = fyMonthYms[f * 12 + m];
-        const num = parseFiniteTargetNumber(arr[m]);
-        if (ym && ISO_YM_RE.test(ym) && num !== null) {
-          byYm[ym] = num;
-        }
-      }
-    }
-  } else {
-    const bands = [stmtRow.fy1_months, stmtRow.fy2_months, stmtRow.fy3_months];
-    for (let f = 0; f < 3; f++) {
-      const arr = Array.isArray(bands[f]) ? bands[f] : [];
-      for (let m = 0; m < 12; m++) {
-        const ym = fyMonthYms[f * 12 + m];
-        const num = parseFiniteTargetNumber(arr[m]);
-        if (ym && ISO_YM_RE.test(ym) && num !== null) {
-          byYm[ym] = num;
-        }
+  const totalFys = Math.max(fyStartYms.length, Math.ceil(fyMonthYms.length / 12), 3);
+  for (let f = 0; f < totalFys; f++) {
+    const arr = extractStmtFyMonths_(stmtRow, f);
+    for (let m = 0; m < 12; m++) {
+      const ym = fyMonthYms[f * 12 + m];
+      const num = parseFiniteTargetNumber(arr[m]);
+      if (ym && ISO_YM_RE.test(ym) && num !== null) {
+        byYm[ym] = num;
       }
     }
   }
@@ -309,7 +303,8 @@ export async function loadClientBudgetCommissionSuggestions(
   } = {}
 ) {
   const cleanStartYms = Array.isArray(fyStartYms) ? fyStartYms : [];
-  const cleanLabels = [0, 1, 2].map((i) =>
+  const fyCount = Math.max(3, cleanStartYms.length, Array.isArray(fyConfigs) ? fyConfigs.length : 0);
+  const cleanLabels = Array.from({ length: fyCount }, (_, i) =>
     formatCleanFyLabel(fyConfigs?.[i]?.label, `FY${i + 1}`)
   );
   const firstLbl = cleanLabels[0] || "";
@@ -380,16 +375,8 @@ export async function loadClientBudgetCommissionSuggestions(
     fyLabels: cleanLabels,
     year0Label,
     year0RevenueMonths: Array.isArray(y0Row9?.fy0_months) ? y0Row9.fy0_months : [],
-    dashRevenueByFy: [
-      Array.isArray(dashRow9?.fy1_months) ? dashRow9.fy1_months : [],
-      Array.isArray(dashRow9?.fy2_months) ? dashRow9.fy2_months : [],
-      Array.isArray(dashRow9?.fy3_months) ? dashRow9.fy3_months : [],
-    ],
-    dashStatusByFy: [
-      Array.isArray(dashRow2?.fy1_months) ? dashRow2.fy1_months : [],
-      Array.isArray(dashRow2?.fy2_months) ? dashRow2.fy2_months : [],
-      Array.isArray(dashRow2?.fy3_months) ? dashRow2.fy3_months : [],
-    ],
+    dashRevenueByFy: Array.from({ length: fyCount }, (_, i) => extractStmtFyMonths_(dashRow9, i)),
+    dashStatusByFy: Array.from({ length: fyCount }, (_, i) => extractStmtFyMonths_(dashRow2, i)),
     confirmedAgreements,
     confirmedInstalments,
     outgoingItems: Array.isArray(outgoingItems) ? outgoingItems : [],
@@ -435,8 +422,17 @@ async function rebuildBudgetViewPayload(sbCtx, cleanClientId, cleanMasterId) {
     rollups: relBundle?.rollups || {},
     inputsBundle: relBundle,
   });
-  // bridge-36m-only: 3-FY Google Sheet Bridge Budget FY start columns (G/V/AK) for commission suggestions
-  const fyStartYms = [6, 21, 36].map((c) => String(ymLookups?.Budget?.colToYm?.get(c) || "").trim());
+  // bridge-36m-only: 3-FY Google Sheet Bridge Budget FY start columns (G/V/AK); extended to horizonFyCount below
+  const bridgeFyStartYms = [6, 21, 36].map((c) => String(ymLookups?.Budget?.colToYm?.get(c) || "").trim());
+  const horizonFyCount = Math.min(10, Math.max(3, Number(tki?.fyCalendar?.fyCount) || Number(tki?.fy_count) || 3));
+  const fyStartYms =
+    horizonFyCount > 3 && ISO_YM_RE.test(bridgeFyStartYms[0] || "")
+      ? Array.from({ length: horizonFyCount }, (_, idx) =>
+          idx < 3 && ISO_YM_RE.test(bridgeFyStartYms[idx] || "")
+            ? bridgeFyStartYms[idx]
+            : addMonthsToIsoYm_(bridgeFyStartYms[0], idx * 12)
+        )
+      : bridgeFyStartYms;
   const payrollTaxTables =
     tki?.payroll_tax_tables && typeof tki.payroll_tax_tables === "object" ? tki.payroll_tax_tables : {};
   const commissionSuggestionsByFy = await loadClientBudgetCommissionSuggestions(sb, sbCtx?.clientId, {

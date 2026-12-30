@@ -134,7 +134,7 @@ async function run() {
 
   const [clientsRes, memRes, tasksRes] = await Promise.all([
     fetchAllPagedRows(() =>
-      sb.from("clients").select("id, client_name, status").order("client_name", { ascending: true })
+      sb.from("clients").select("id, client_name, status, metadata").order("client_name", { ascending: true })
     ),
     fetchAllPagedRows(() =>
       sb

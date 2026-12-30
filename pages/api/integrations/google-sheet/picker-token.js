@@ -9,7 +9,7 @@
  */
 
 import { resolveLiveSessionUser, getTrustedClientIp, checkRateLimit } from "../../../../services/authService.js";
-import { isUserAuthorizedForClient, assertSetupClientSheetBinding, isReadOnlySession } from "../../../../services/userPermissions.js";
+import { isUserAuthorizedForClient, assertSetupClientSheetBinding, isReadOnlySession, matchesClientName } from "../../../../services/userPermissions.js";
 import { getSheetsClient } from "../../../../services/sheetsClient.js";
 import { getIntegrationTokens, refreshStoredIntegrationToken } from "../../../../services/vaultService.js";
 import { assertPortalClientIntegrationConnectAllowed } from "../../../../services/setupService.js";
@@ -40,12 +40,19 @@ export default async function handler(req, res) {
     return res.status(403).json({ success: false, error: "Restricted users cannot modify integrations." });
   }
 
-  const { clientId: rawClientId = "", clientKey, clientName, masterSheetId: rawMasterSheetId = "" } = req.body || {};
+  const { clientId: rawClientId = "", clientKey, clientName, masterSheetId: rawMasterSheetId = "", clientSheetId: rawClientSheetId = "" } = req.body || {};
   const reqClientId = String(rawClientId || "").trim();
+  if (clientKey && clientName && !matchesClientName(String(clientKey), String(clientName))) {
+    return res.status(403).json({ success: false, error: "Access denied: Mismatched clientKey and clientName." });
+  }
+  const userRl = await checkRateLimit("gsheet-picker-user", sessionUser.email || getTrustedClientIp(req), 30, 60);
+  if (!userRl.allowed) {
+    return res.status(429).json({ success: false, error: "Too many requests. Please slow down." });
+  }
   let targetClient = clientKey || clientName || "";
   let masterSheetId = rawMasterSheetId || "";
 
-  if (!reqClientId && !targetClient && !masterSheetId) {
+  if (!reqClientId && !targetClient && !masterSheetId && !rawClientSheetId) {
     return res.status(400).json({ success: false, error: "Missing clientId, clientKey or masterSheetId parameter" });
   }
 
@@ -56,6 +63,7 @@ export default async function handler(req, res) {
       clientId: reqClientId,
       clientName: targetClient,
       masterSheetId,
+      clientSheetId: String(rawClientSheetId || "").trim(),
       sheets,
     });
     if (!bindAuth.authorized) {

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useMemo } from "react";
+import React, { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import Spinner from "../../Spinner";
 import { useModalEscape } from "../../../hooks/useModalEscape";
 import { useMobileVisualViewport } from "../../../hooks/useMobileVisualViewport";
@@ -77,25 +77,43 @@ export default function ReconManageRulesDrawer({
     [isAdmin]
   );
 
+  const reqSeqRef = useRef(0);
+  const abortRef = useRef(null);
+
   const loadRules = useCallback(async () => {
     if (!clientId) return;
+    if (abortRef.current) abortRef.current.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+    const seq = ++reqSeqRef.current;
     setLoading(true);
     setError("");
     try {
       const qs = new URLSearchParams({ clientId, clientName });
-      const resp = await fetch(`/api/pma/bank-recon-rules-and-splits?${qs.toString()}`);
+      const resp = await fetch(`/api/pma/bank-recon-rules-and-splits?${qs.toString()}`, { signal: controller.signal });
       const json = await resp.json().catch(() => ({}));
+      if (seq !== reqSeqRef.current) return;
       if (!resp.ok || !json.success) {
         throw new Error(json.error || "Failed to load rules.");
       }
       setRules(Array.isArray(json.rules) ? json.rules : []);
       setSchemaReady(Boolean(json.schemaStatus?.rulesTableReady));
     } catch (err) {
+      if (err?.name === "AbortError" || seq !== reqSeqRef.current) return;
       setError(fmtErr(err?.message, "Failed to load rules."));
     } finally {
-      setLoading(false);
+      if (seq === reqSeqRef.current) setLoading(false);
     }
   }, [clientId, clientName, fmtErr]);
+
+  useEffect(() => {
+    setRules([]);
+    setError("");
+    return () => {
+      reqSeqRef.current += 1;
+      if (abortRef.current) abortRef.current.abort();
+    };
+  }, [clientId, clientName]);
 
   useEffect(() => {
     if (!isOpen) return;

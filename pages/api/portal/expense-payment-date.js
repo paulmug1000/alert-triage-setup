@@ -4,9 +4,11 @@ import {
   resolveAuthorizedApiTenant,
   isReadOnlySession,
   installSheetIdBoundary,
+  canViewSalariesAndDividends,
 } from "../../../services/userPermissions.js";
+import { loadRestrictedDirectCostNames, isRestrictedDirectCostRecord } from "../../../services/utils/restrictedDirectCostsRedactor.js";
 import { assertClientPortalLive, assertPortalCashOrTaxesAllowed } from "../../../services/setupService.js";
-import { isSupabaseConfigured, isSupabaseControlPlaneActive } from "../../../services/supabaseClient.js";
+import { getSupabaseAdmin, isSupabaseConfigured, isSupabaseControlPlaneActive } from "../../../services/supabaseClient.js";
 import { getExpensePaymentTiming, updateExpensePaymentTiming } from "../../../services/expensePaymentDateService.js";
 import { assertTrustedOrigin, sanitizeSpreadsheetTerms } from "../../../utils/helpers.js";
 
@@ -108,6 +110,37 @@ export default async function handler(req, res) {
         success: false,
         error: "Expected payment date overrides require a connected workspace database.",
       });
+    }
+
+    if (!canViewSalariesAndDividends(sessionUser)) {
+      const sb = getSupabaseAdmin();
+      const restrictedNames = await loadRestrictedDirectCostNames(sb, auth.clientId);
+      const checks = [];
+      if (accountingDirectCostId) {
+        checks.push(sb.from("accounting_direct_costs").select("supplier_name, account_name, description").eq("client_id", auth.clientId).eq("id", String(accountingDirectCostId).trim()).maybeSingle());
+      }
+      if (contractorEntryId) {
+        checks.push(sb.from("pulse_contractor_entries").select("description, raw_block, outgoing_item_id").eq("client_id", auth.clientId).eq("id", String(contractorEntryId).trim()).maybeSingle());
+      }
+      if (expenseUuid) {
+        checks.push(sb.from("pulse_job_expenses").select("description").eq("client_id", auth.clientId).eq("id", String(expenseUuid).trim()).maybeSingle());
+      }
+      const rows = (await Promise.all(checks)).map((r) => r?.data).filter(Boolean);
+      if (contractorEntryId) {
+        const ceRow = rows.find((r) => Object.prototype.hasOwnProperty.call(r, "outgoing_item_id"));
+        if (ceRow?.outgoing_item_id) {
+          const { data: outgRow } = await sb
+            .from("pulse_outgoing_items")
+            .select("name, category_name, section")
+            .eq("client_id", auth.clientId)
+            .eq("id", ceRow.outgoing_item_id)
+            .maybeSingle();
+          if (outgRow) rows.push(outgRow);
+        }
+      }
+      if (rows.some((r) => isRestrictedDirectCostRecord(r, restrictedNames))) {
+        return res.status(403).json({ success: false, error: "Access denied: restricted expense." });
+      }
     }
 
     if (req.method === "GET") {

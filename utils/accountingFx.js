@@ -27,7 +27,7 @@ import { normalizeAccountingToolKey } from "./accountingProviderRegistry.js";
 /** @type {Readonly<Record<string, ReadonlySet<string>>>} */
 const HOME_STORED_DIRECT_COST_COLUMNS = Object.freeze({
   accounting_direct_costs: Object.freeze(
-    new Set(["net_amount", "gross_amount", "vat_amount"])
+    new Set(["net_amount", "gross_amount", "vat_amount", "amount_due", "amount_paid"])
   ),
 });
 
@@ -93,7 +93,10 @@ export function normalizePositiveFxRate(rate) {
 /**
  * Converts a raw foreign-currency amount returned by a provider into home currency.
  * - `quickbooks`: `round2(amount * rate)`
- * - `xero` / `freeagent` / `sage`: `round2(amount / rate)`
+ * - `xero` / `sage`: `round2(amount / rate)`
+ * - `freeagent`: expects the **canonical normalized foreign-per-home `currency_rate`**
+ *   (`1 / rawFaExchangeRate` as produced by `toCanonicalForeignPerHomeRateFromFreeAgent`).
+ *   For raw FreeAgent API `exchange_rate`, use `toHomeCurrencyFromFreeAgentRawApi()`.
  * - `none` or `rate === 1`: `round2(amount)`
  *
  * @param {any} amount
@@ -112,6 +115,22 @@ export function toHomeCurrencyFromProviderRaw(amount, rate, tool) {
     return round2_(amt * r);
   }
   return round2_(amt / r);
+}
+
+/**
+ * Converts a raw FreeAgent API amount using FreeAgent's **raw** `exchange_rate`
+ * (home-per-foreign: `home = native * rawFaExchangeRate`).
+ * Do NOT pass a canonical stored DB `currency_rate` (`1 / rawFaExchangeRate`) here.
+ *
+ * @param {any} amount
+ * @param {any} rawFaExchangeRate
+ * @returns {number}
+ */
+export function toHomeCurrencyFromFreeAgentRawApi(amount, rawFaExchangeRate) {
+  const amt = toFiniteNumber_(amount, 0);
+  const r = normalizePositiveFxRate(rawFaExchangeRate);
+  if (r === 1) return round2_(amt);
+  return round2_(amt * r);
 }
 
 /**

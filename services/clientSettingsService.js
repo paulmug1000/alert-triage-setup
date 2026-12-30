@@ -18,6 +18,7 @@ import { waitUntil } from "@vercel/functions";
 import { getSheetsClient, withRetry } from "./sheetsClient.js";
 import { redisClient, ensureRedisConnected } from "./redisClient.js";
 import { sanitizeFormulaInput, unwrapSheetId } from "./userPermissions.js";
+import { resolveZeroSafeDaysString } from "../utils/daysToPayHelpers.js";
 import {
   DEFAULT_STALE_PUSH_DAYS,
   parseStalePushDays,
@@ -965,7 +966,7 @@ function buildSettingsObjectFromRelational_({
         includeHalfThird: String(auto.invoices?.includeHalfThird || "Yes").trim(),
         defaultProjectInvoiceDetails: String(auto.invoices?.defaultProjectInvoiceDetails || "50-50").trim(),
         defaultRetainerInvoiceDate: String(auto.invoices?.defaultRetainerInvoiceDate || "28").trim(),
-        defaultDaysToPay: String(auto.invoices?.defaultDaysToPay || "30").trim(),
+        defaultDaysToPay: resolveZeroSafeDaysString(auto.invoices?.defaultDaysToPay, "30"),
         updateDaysToPayNewMonth: String(auto.invoices?.updateDaysToPayNewMonth || "Yes").trim(),
         createInvoiceRowsRetainers: String(auto.invoices?.createInvoiceRowsRetainers || "Yes").trim(),
         stalePushDays: fmtPushDaysSetting_(auto.invoices?.stalePushDays),

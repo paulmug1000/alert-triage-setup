@@ -16,6 +16,7 @@ export default function PulseOnboardingPage({
   initialClientName = "",
   initialClientId = "",
   initialError = "",
+  initialIsReadOnly = false,
 }) {
   const router = useRouter();
   const [state, setState] = useState(null);
@@ -185,13 +186,22 @@ export default function PulseOnboardingPage({
             </Link>
           </div>
         ) : state?.pulseLive && (requestedStep === "crm" || isCrmReturnTool) ? (
-          <OnboardingCrmStep
-            state={state}
-            isAlreadyLive={true}
-            oauthReturnEvent={oauthReturnEvent}
-            onStateChanged={loadState}
-            onBackToAccounting={() => window.location.assign(`/pulse?client=${encodeURIComponent(state.clientName)}`)}
-          />
+          <>
+            {initialIsReadOnly && (
+              <div style={{ background: "#fefce8", border: "1px solid #fde047", borderRadius: "10px", padding: "10px 14px", marginBottom: "14px", fontSize: "12.5px", color: "#854d0e" }}>
+                You are in read-only mode. Sign in with your workspace account to connect or edit integrations.
+              </div>
+            )}
+            <fieldset disabled={initialIsReadOnly} style={{ border: "none", margin: 0, padding: 0, minWidth: 0 }}>
+              <OnboardingCrmStep
+                state={state}
+                isAlreadyLive={true}
+                oauthReturnEvent={oauthReturnEvent}
+                onStateChanged={loadState}
+                onBackToAccounting={() => window.location.assign(`/pulse?client=${encodeURIComponent(state.clientName)}`)}
+              />
+            </fieldset>
+          </>
         ) : state?.pulseLive ? (
           <div style={{ background: "#ffffff", border: "1px solid #a7f3d0", borderRadius: "14px", padding: "28px 24px", textAlign: "center" }}>
             <h1 style={{ margin: "0 0 8px 0", fontSize: "21px", fontWeight: 700, color: "#065f46" }}>
@@ -217,19 +227,37 @@ export default function PulseOnboardingPage({
             </Link>
           </div>
         ) : activeStep === 3 ? (
-          <OnboardingCrmStep
-            state={state}
-            oauthReturnEvent={oauthReturnEvent}
-            onStateChanged={loadState}
-            onBackToAccounting={() => setActiveStep(2)}
-          />
+          <>
+            {initialIsReadOnly && (
+              <div style={{ background: "#fefce8", border: "1px solid #fde047", borderRadius: "10px", padding: "10px 14px", marginBottom: "14px", fontSize: "12.5px", color: "#854d0e" }}>
+                You are in read-only mode. Sign in with your workspace account to connect or edit onboarding steps.
+              </div>
+            )}
+            <fieldset disabled={initialIsReadOnly} style={{ border: "none", margin: 0, padding: 0, minWidth: 0 }}>
+              <OnboardingCrmStep
+                state={state}
+                oauthReturnEvent={oauthReturnEvent}
+                onStateChanged={loadState}
+                onBackToAccounting={() => setActiveStep(2)}
+              />
+            </fieldset>
+          </>
         ) : (
-          <OnboardingAccountingStep
-            state={state}
-            oauthReturnEvent={oauthReturnEvent}
-            onStateChanged={loadState}
-            onContinueToCrm={() => setActiveStep(3)}
-          />
+          <>
+            {initialIsReadOnly && (
+              <div style={{ background: "#fefce8", border: "1px solid #fde047", borderRadius: "10px", padding: "10px 14px", marginBottom: "14px", fontSize: "12.5px", color: "#854d0e" }}>
+                You are in read-only mode. Sign in with your workspace account to connect or edit onboarding steps.
+              </div>
+            )}
+            <fieldset disabled={initialIsReadOnly} style={{ border: "none", margin: 0, padding: 0, minWidth: 0 }}>
+              <OnboardingAccountingStep
+                state={state}
+                oauthReturnEvent={oauthReturnEvent}
+                onStateChanged={loadState}
+                onContinueToCrm={() => setActiveStep(3)}
+              />
+            </fieldset>
+          </>
         )}
       </OnboardingWizardShell>
     </>
@@ -303,6 +331,7 @@ export async function getServerSideProps(context) {
       initialClientName,
       initialClientId,
       initialError,
+      initialIsReadOnly: Boolean(sessionUser.isReadOnly),
     },
   };
 }

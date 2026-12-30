@@ -3785,6 +3785,10 @@ export async function convertJobToVariableRetainerDirect(params = {}) {
     for (const cdr of confDelResults) {
       if (cdr?.error) throw new Error(`Failed deleting old job children after conversion: ${cdr.error.message}`);
     }
+    if (firstCreatedJobId) {
+      const { repointJobTransitionForeignKeys } = await import("./utils/jobTransitionFkHelpers.js");
+      await repointJobTransitionForeignKeys({ supabase, clientId: sbCtx.clientId, fromJobId: job.id, toJobId: firstCreatedJobId });
+    }
     const { error: delOldJobErr } = await supabase.from("pulse_jobs").delete().eq("client_id", sbCtx.clientId).eq("id", job.id);
     if (delOldJobErr) throw new Error(`Failed deleting old job after conversion: ${delOldJobErr.message}`);
   } catch (convErr) {

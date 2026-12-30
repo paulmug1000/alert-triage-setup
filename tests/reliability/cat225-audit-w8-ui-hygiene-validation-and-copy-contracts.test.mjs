@@ -61,7 +61,7 @@ test("cat225.2: 0-day payment terms preservation, validation & dirty guards, and
     const src = read(rel);
     assert.doesNotMatch(src, /parseInt\([^)]*daysToPay[^)]*\)\s*\|\|\s*30/);
     assert.doesNotMatch(src, /parseInt\([^)]*paymentLagDays[^)]*\)\s*\|\|\s*30/);
-    assert.match(src, /Number\.isFinite\([^)]+\)\s*&&\s*[a-zA-Z0-9_]+\s*>=\s*0/);
+    assert.match(src, /Number\.isFinite\([^)]+\)\s*&&\s*[a-zA-Z0-9_]+\s*>=\s*0|resolveZeroSafeDaysToPay\(/);
   }
 
   const invEdit = read("components/InvoicesEditModal.jsx");
@@ -157,7 +157,7 @@ test("cat225.3: multi-currency symbols, error surfacing, and EOM cross-check UI 
 test("cat225.4: low backend hygiene fixes (OUTG_SCOPE_LABELS, 180m cap, FY10+, negative margin, pure-relational VAT, btb monthYm)", () => {
   assert.match(read("services/calcEngine/pureRelationalRecalcRunner.js"), /OUTG_SCOPE_LABELS/);
   assert.match(read("services/portalScenariosService.js"), /180/);
-  assert.match(read("services/budgetPmaShared.js"), /byIdx\[idxKey\]/);
+  assert.match(read("services/budgetPmaShared.js"), /fy_months_by_index\[String\(fyIdx\)\]/);
   assert.match(read("utils/fyLabelHelper.js"), /1\[0-9\]\|0\?\[0-9\]/);
   assert.match(read("utils/performanceKpisHelper.js"), /Math\.abs\(ytdRev\)\s*>\s*0\.005/);
   assert.match(read("services/initialInvoicesService.js"), /every 4 months/);

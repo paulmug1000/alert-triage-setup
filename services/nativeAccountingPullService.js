@@ -1639,13 +1639,20 @@ async function fetchQuickBooksInvoicesRows_({
     if (!cmSettledDate && cmStatus === "PAID") cmSettledDate = cm.TxnDate || "";
 
     const cmAlloc = allocatedInvByCmId.get(String(cm.Id || "")) || { invNos: [], invIds: [] };
+    // In QuickBooks Online API v3, LinkedTxn TxnType="Payment" on a CreditMemo is an invoice credit application, not a cash refund.
+    const hasCashRefund = Boolean(
+      Array.isArray(cm.LinkedTxn) &&
+        cm.LinkedTxn.some((t) =>
+          ["RefundReceipt", "Check", "CashPurchase", "Expense", "JournalEntry"].includes(String(t?.TxnType || "").trim())
+        )
+    );
     const cmMetaJson = JSON.stringify({
       isCreditNote: true,
       allocatedInvoiceNumbers: cmAlloc.invNos,
       allocatedInvoiceIds: cmAlloc.invIds,
       allocationDates: cm.TxnDate ? [cm.TxnDate] : [],
-      hasCashRefund: Boolean(Array.isArray(cm.LinkedTxn) && cm.LinkedTxn.some((t) => t?.TxnType === "Payment")),
-      refundPaymentDates: cmSettledDate ? [cmSettledDate] : [],
+      hasCashRefund,
+      refundPaymentDates: hasCashRefund && cmSettledDate ? [cmSettledDate] : [],
       remainingCredit: Math.round(remCredit * 100) / 100,
     });
     const cmNumber = String(cm.DocNumber || `CM-${cm.Id}`).trim();

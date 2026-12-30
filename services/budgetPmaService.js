@@ -32,7 +32,7 @@ import { computeRechargedExpensesByMonth } from "./calcEngine/jobVectors.js";
 import { normalizeAccountingInvoiceDbRow } from "./sharedHelpers.js";
 import { evaluatePmaExpenseFyRelevance, isSystemManagedCommissionExpenseLabel } from "../utils/outgoingFyVisibilityHelpers.js";
 import { isBudgetCellEditable } from "./viewsService.js";
-import { sanitizeFormulaInput, stripSheetTextEscape, toSheetDateFormat } from "../utils/helpers.js";
+import { sanitizeFormulaInput, stripSheetTextEscape, toSheetDateFormat, parseLocaleNumberInput } from "../utils/helpers.js";
 import { DEFAULT_SALARY_PARITY_MIN_FY_START_YM, computeEmployerMonthlyCost, extractPayrollTaxTable, filterSalaryIncreaseRulesForFy, formatBudgetDateDMmmYy, formatCleanFyLabel, getBudgetColFyIdx, getBudgetFyMetaCols, isBudgetPerFyEnabled, isBudgetSalaryParityFy, isBudgetSalaryTemplateFormula, isExternalCommissionExpenseCategoryName, isPerFyBudgetSection, isSystemBudgetCommissionExpenseItem, mapBudgetColToCanonicalScalar, normalizeBudgetCategoryName, normalizeBudgetCommissionsByFy, parseBudgetDateToSerial, parsePensionOptInFlag, resolveBudgetSalaryFields, resolveEffectiveSalaryForMonth } from "../utils/budgetCalcHelper.js";
 import { BUDGET_SECTION_BY_ROW, EXCEL_EPOCH_UTC_MS, MONTHLY_36_COLS, PROTOTYPE_KEYS, buildClearedBudgetRowPatch_, buildEmptyBudgetRowPayload, fetchAllClientTableRows_, fetchBudgetItemsForClient, filterBudgetRowsForFy_, findFreeBudgetSlots_, hasOtherFyBudgetActivity_, headerValToIsoYm_, isNonExpensePlSection_, loadBudgetPerFyContext_, persistBudgetItemUpdates, rebuildBudgetViewPayload, resolveBudgetContext, resolveBudgetFyContext_, resolveRechargedSectionMeta_, round2 } from "./budgetPmaShared.js";
 import { resolveBudgetFyLabel_ } from "./budgetPmaStructureAndSnapshotsService.js";
@@ -65,12 +65,14 @@ export async function saveBudgetBatch({
     return { success: true, updatedCount: 0, ...rebuilt };
   }
 
-  const [existingRows, ymLookups, perFyCtx, paritySchema] = await Promise.all([
+  const [existingRows, ymLookups, perFyCtx, paritySchema, tkiBud] = await Promise.all([
     fetchBudgetItemsForClient(supabase, sbCtx.clientId),
     loadClientYmLookups_(sbCtx, supabase),
     loadBudgetPerFyContext_(supabase, sbCtx),
     checkBudgetSalaryParitySchemaStatus(supabase),
+    loadTenantKeyInfo(sbCtx.clientId, { supabase }).catch(() => null),
   ]);
+  const effBudSep = tkiBud?.thousands_separator || (String(tkiBud?.currency_symbol || "").trim() === "€" ? "." : ",");
   const salaryParitySchemaReady = Boolean(paritySchema?.schemaReady);
   const perFyEnabled = isBudgetPerFyEnabled(existingRows, perFyCtx?.nbRow?.budget_rollups || null);
   const fyCtx = resolveBudgetFyContext_(ymLookups, { fyIdx, fyStartYm });
@@ -227,7 +229,7 @@ export async function saveBudgetBatch({
     const strVal = String(rawVal).trim();
     if (semanticSalaryField === "fteSalary") {
       if (strVal !== "") {
-        const cleanSal = Number(strVal.replace(/[£$€,\s]/g, ""));
+        const cleanSal = parseLocaleNumberInput(strVal, effBudSep);
         if (!Number.isFinite(cleanSal) || cleanSal < 0) {
           throw new Error("FTE salary must be a valid non-negative number.");
         }
@@ -385,14 +387,14 @@ export async function saveBudgetBatch({
         (typeof valToWrite === "string" && valToWrite.trim() === "");
       if (section === "expense" && isBlankVal) valToWrite = 0;
       else if (typeof valToWrite === "string" && !valToWrite.trim().startsWith("=")) {
-        const cleanedNum = valToWrite.trim().replace(/[£$€,\s]/g, "").trim();
-        if (cleanedNum !== "" && /^[+-]?\d+(?:\.\d+)?$/.test(cleanedNum) && Number.isFinite(Number(cleanedNum))) {
-          valToWrite = Number(cleanedNum) === 0 ? 0 : Number(cleanedNum);
+        const parsedNum = parseLocaleNumberInput(valToWrite.trim(), effBudSep);
+        if (parsedNum !== null && Number.isFinite(parsedNum)) {
+          valToWrite = parsedNum === 0 ? 0 : parsedNum;
         }
       }
       const tmpV = {};
       const tmpF = {};
-      const res = applyNormalizedCellWrite_(tmpV, tmpF, u.outOfWinYm, "Budget", r0, 6, valToWrite);
+      const res = applyNormalizedCellWrite_(tmpV, tmpF, u.outOfWinYm, "Budget", r0, 6, valToWrite, { thousandsSeparator: effBudSep });
       if (res.value === "" && !res.formula) delete st.outOfWinYmValues[u.outOfWinYm];
       else st.outOfWinYmValues[u.outOfWinYm] = res.value;
       if (res.formula) st.outOfWinFieldFormulas[`ym:${u.outOfWinYm}`] = res.formula;
@@ -409,11 +411,12 @@ export async function saveBudgetBatch({
       });
       if (u.semanticSalaryField === "fteSalary") {
         const str = String(u.value ?? "").trim();
-        const nextFteSalary = str === "" ? 0 : round2(Number(str.replace(/[£$€,\s]/g, "")));
+        const parsedSal = str === "" ? 0 : parseLocaleNumberInput(str, effBudSep);
+        const nextFteSalary = parsedSal !== null && Number.isFinite(parsedSal) ? round2(parsedSal) : 0;
         const nextEquiv = round2(nextFteSalary * curSalFields.fte);
         st.rawScalars._fteSalary = nextFteSalary;
         st.rawScalars._fte = curSalFields.fte;
-        applyNormalizedCellWrite_(st.rawScalars, st.customFormulas, "1", "Budget", r0, 1, nextEquiv);
+        applyNormalizedCellWrite_(st.rawScalars, st.customFormulas, "1", "Budget", r0, 1, nextEquiv, { thousandsSeparator: effBudSep });
         st.updatePatch.equiv_salary = nextEquiv;
         if (salaryParitySchemaReady) {
           st.updatePatch.fte_salary = nextFteSalary;
@@ -475,9 +478,9 @@ export async function saveBudgetBatch({
         typeof valToWrite === "string" &&
         !valToWrite.trim().startsWith("=")
       ) {
-        const cleanedNum = valToWrite.replace(/[£$€,\s]/g, "").trim();
-        if (cleanedNum !== "" && /^[+-]?\d+(?:\.\d+)?$/.test(cleanedNum) && Number.isFinite(Number(cleanedNum))) {
-          valToWrite = Number(cleanedNum) === 0 ? 0 : Number(cleanedNum);
+        const parsedNum = parseLocaleNumberInput(valToWrite, effBudSep);
+        if (parsedNum !== null && Number.isFinite(parsedNum)) {
+          valToWrite = parsedNum === 0 ? 0 : parsedNum;
         }
       }
 
@@ -562,12 +565,12 @@ export async function saveBudgetBatch({
       if (section === "expense" && isBlankVal) {
         valToWrite = 0;
       } else if (typeof valToWrite === "string" && !valToWrite.trim().startsWith("=")) {
-        const cleanedNum = valToWrite.trim().replace(/[£$€,\s]/g, "").trim();
-        if (cleanedNum !== "" && /^[+-]?\d+(?:\.\d+)?$/.test(cleanedNum) && Number.isFinite(Number(cleanedNum))) {
-          valToWrite = Number(cleanedNum) === 0 ? 0 : Number(cleanedNum);
+        const parsedNum = parseLocaleNumberInput(valToWrite.trim(), effBudSep);
+        if (parsedNum !== null && Number.isFinite(parsedNum)) {
+          valToWrite = parsedNum === 0 ? 0 : parsedNum;
         }
       }
-      applyNormalizedCellWrite_(st.monthlyValues, st.customFormulas, String(cIdx), "Budget", r0, cIdx, valToWrite);
+      applyNormalizedCellWrite_(st.monthlyValues, st.customFormulas, String(cIdx), "Budget", r0, cIdx, valToWrite, { thousandsSeparator: effBudSep });
       if (section === "salary" && !String(valToWrite || "").trim().startsWith("=")) {
         st.customFormulas[`fg:${cIdx}`] = "";
       } else if (section === "salary") {
@@ -1423,6 +1426,13 @@ function collectCandidateRuleCosts_(row, ruleLists, taxTable, colToYm) {
     const s = ymToMonthStartSerial_(ymVal);
     if (s !== null) serials.add(s);
   }
+  const rowFyYm = String(row?.fy_start_ym || "").trim();
+  if (/^\d{4}-\d{2}$/.test(rowFyYm)) {
+    const [ry, rm] = rowFyYm.split("-").map(Number);
+    for (let m = 0; m < 12; m++) {
+      serials.add(Math.round((Date.UTC(ry, rm - 1 + m, 1) - EXCEL_EPOCH_UTC_MS) / 86400000));
+    }
+  }
   const allRules = [];
   const evalSets = [];
   for (const list of ruleLists) {
@@ -1481,9 +1491,33 @@ export function healPoisonedSalaryRuleCellsForRow_({
   });
   const nextCf = { ...customFormulas };
   const candidateCosts = collectCandidateRuleCosts_(row, [prevRules, cleanedRules], taxTable, ymLookup.colToYm);
-  // bridge-36m-only: maps row.fy_start_ym to 3-FY Google Sheet Bridge columns G/V/AK
-  const fyStartYms = [6, 21, 36].map((c) => String(ymLookup?.colToYm?.get(c) || "").trim());
-  const rowFyIdx = row?.fy_start_ym ? fyStartYms.indexOf(String(row.fy_start_ym).trim()) : -1;
+  // bridge-36m-only: maps row.fy_start_ym to 3-FY Google Sheet Bridge columns G/V/AK; handles FY4+ via monthly_ym_values
+  const bridgeFyStartYms = [6, 21, 36].map((c) => String(ymLookup?.colToYm?.get(c) || "").trim());
+  const rowFyStr = String(row?.fy_start_ym || "").trim();
+  let rowFyIdx = rowFyStr ? bridgeFyStartYms.indexOf(rowFyStr) : -1;
+  if (rowFyIdx < 0 && /^\d{4}-\d{2}$/.test(rowFyStr) && /^\d{4}-\d{2}$/.test(bridgeFyStartYms[0] || "")) {
+    const [ry, rm] = rowFyStr.split("-").map(Number);
+    const [by, bm] = bridgeFyStartYms[0].split("-").map(Number);
+    const diffMonths = (ry - by) * 12 + (rm - bm);
+    if (diffMonths >= 36 && diffMonths % 12 === 0 && diffMonths < 120) rowFyIdx = diffMonths / 12;
+  }
+  if (rowFyIdx >= 3 && /^\d{4}-\d{2}$/.test(rowFyStr)) {
+    const nextYmValues = row.monthly_ym_values && typeof row.monthly_ym_values === "object" ? { ...row.monthly_ym_values } : {};
+    const fieldFormulas = row.field_formulas && typeof row.field_formulas === "object" ? row.field_formulas : {};
+    const [ry, rm] = rowFyStr.split("-").map(Number);
+    let ymDirty = false;
+    for (let m = 0; m < 12; m++) {
+      const dt = new Date(Date.UTC(ry, rm - 1 + m, 1));
+      const ym = `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, "0")}`;
+      if (fieldFormulas[`ym:${ym}`] || !Object.prototype.hasOwnProperty.call(nextYmValues, ym)) continue;
+      const numVal = Number(nextYmValues[ym]);
+      if (!Number.isFinite(numVal)) continue;
+      for (const cand of candidateCosts) {
+        if (Math.abs(numVal - cand) <= 0.02) { delete nextYmValues[ym]; ymDirty = true; break; }
+      }
+    }
+    return ymDirty ? { id: row.id, patch: { monthly_ym_values: nextYmValues } } : null;
+  }
   const isRowPerFy = rowFyIdx >= 0;
   const metaCols = isRowPerFy ? getBudgetFyMetaCols(rowFyIdx, true) : getBudgetFyMetaCols(0, false);
   const equivL = colIdxToLetter_(metaCols.equivCol);
@@ -2331,12 +2365,14 @@ export async function applyPullLatestEmployees({
   });
   const supabase = getSupabaseAdmin();
 
-  const [existingRows, ymLookups, perFyCtx, paritySchema] = await Promise.all([
+  const [existingRows, ymLookups, perFyCtx, paritySchema, tkiBud] = await Promise.all([
     fetchBudgetItemsForClient(supabase, sbCtx.clientId),
     loadClientYmLookups_(sbCtx, supabase),
     loadBudgetPerFyContext_(supabase, sbCtx),
     checkBudgetSalaryParitySchemaStatus(supabase),
+    loadTenantKeyInfo(sbCtx.clientId, { supabase }).catch(() => null),
   ]);
+  const effBudSep = tkiBud?.thousands_separator || (String(tkiBud?.currency_symbol || "").trim() === "€" ? "." : ",");
   const salaryParitySchemaReady = Boolean(paritySchema?.schemaReady);
   const perFyEnabled = isBudgetPerFyEnabled(existingRows, perFyCtx?.nbRow?.budget_rollups || null);
   const fyCtx = resolveBudgetFyContext_(ymLookups, { fyIdx: selectedFyIdx, fyStartYm });

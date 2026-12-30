@@ -1,5 +1,5 @@
 import React, { createContext, useContext, useState, useEffect, useRef, useCallback, useMemo } from "react";
-import { createPmaClientCacheStore, readScopedLocalCache } from "../utils/pmaClientCacheStore";
+import { createPmaClientCacheStore, readScopedLocalCache, writeScopedLocalCache } from "../utils/pmaClientCacheStore";
 import {
   broadcastClientDataChanged,
   subscribeClientDataChanged,
@@ -57,9 +57,10 @@ export function AppGlobalsProvider({ children }) {
   const [managedClient, setManagedClientState] = useState(() => {
     if (typeof window !== "undefined") {
       try {
-        const stored = localStorage.getItem("pma_managed_client");
-        if (!stored) return null;
-        const parsed = JSON.parse(stored);
+        const sessionUser = window.__PULSE_SESSION_USER__ || null;
+        const parsed = readScopedLocalCache("pma_managed_client", sessionUser, {
+          requireSysAdminMatch: true,
+        });
         if (!parsed || !parsed.clientId || !UUID_KEY_RE.test(String(parsed.clientId).trim())) {
           localStorage.removeItem("pma_managed_client");
           return null;
@@ -90,9 +91,9 @@ export function AppGlobalsProvider({ children }) {
     }
     setManagedClientState(clientObj);
     if (typeof window !== "undefined") {
-      try { localStorage.setItem("pma_managed_client", JSON.stringify(clientObj)); } catch { }
+      try { writeScopedLocalCache("pma_managed_client", user || window.__PULSE_SESSION_USER__, clientObj); } catch { }
     }
-  }, []);
+  }, [user]);
 
   // Keep managedClient UUID and directCostsMode in sync with allClientsMap
   useEffect(() => {
@@ -107,13 +108,13 @@ export function AppGlobalsProvider({ children }) {
         setManagedClientState(prev => {
           const next = prev ? ({ ...prev, ...match }) : match;
           if (typeof window !== "undefined") {
-            try { localStorage.setItem("pma_managed_client", JSON.stringify(next)); } catch { }
+            try { writeScopedLocalCache("pma_managed_client", user || window.__PULSE_SESSION_USER__, next); } catch { }
           }
           return next;
         });
       }
     }
-  }, [allClientsMap, managedClient?.clientName, managedClient?.clientId, managedClient?.directCostsMode]);
+  }, [allClientsMap, managedClient?.clientName, managedClient?.clientId, managedClient?.directCostsMode, user]);
 
   // Optimistic assignment cache TTL: 15 minutes max to avoid permanent alert suppression
   const ASSIGNED_APP_ID_TTL_MS = 15 * 60 * 1000;
@@ -367,6 +368,9 @@ export function AppGlobalsProvider({ children }) {
         : null;
       if (!detail.authenticated || !nextUser) {
         purgeClientCacheStore();
+        setManagedClientState(null);
+        setAllClientsMap({});
+        try { localStorage.removeItem("pulse_assignedAppIds"); } catch { }
       }
       setUser(nextUser);
     };

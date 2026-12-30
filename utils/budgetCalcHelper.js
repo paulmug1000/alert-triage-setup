@@ -2245,7 +2245,7 @@ export function computeBudgetCommissionSuggestionsByFy({
   payrollTaxTables = null,
 } = {}) {
   const out = {};
-  const fyCount = Math.max(3, Math.min(6, Array.isArray(fyStartYms) ? fyStartYms.length : 3));
+  const fyCount = Math.max(3, Math.min(10, Array.isArray(fyStartYms) ? fyStartYms.length : 3));
 
   const agreementsById = new Map();
   for (const agr of Array.isArray(confirmedAgreements) ? confirmedAgreements : []) {

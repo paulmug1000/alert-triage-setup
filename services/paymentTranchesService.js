@@ -19,6 +19,8 @@
  */
 
 import { getSupabaseAdmin } from "./supabaseClient.js";
+import { isQuickBooksAccountingTool } from "../utils/accountingProviderRegistry.js";
+import { normalizePositiveFxRate, toHomeCurrencyFromProviderRaw, toHomeCurrencyFromStoredDbColumn } from "../utils/accountingFx.js";
 import { resolveSupabaseSheetContext } from "./masterEngineService.js";
 import { loadTenantKeyInfo } from "./tenantKeyInfoService.js";
 import { invalidatePmaClientCache } from "./cacheService.js";
@@ -372,20 +374,20 @@ export async function getEntityPaymentTranches({
       : Array.isArray(acct.bill_details?.payments)
         ? acct.bill_details.payments
         : [];
-    const baseCurrency = String(tki?.currency_code || "GBP").trim().toUpperCase() || "GBP";
+    const baseCurrency = String(tki?.primary_currency || tki?.currency_code || "GBP").trim().toUpperCase() || "GBP";
     const acctTool = String(tki?.accounting_tool || "").trim();
     const acctCurr = String(acct.bill_details?.parentTotals?.currencyCode || acct.currency_code || baseCurrency)
       .replace(/^'/, "")
       .trim()
       .toUpperCase() || baseCurrency;
-    const rateRaw = Number(acct.bill_details?.parentTotals?.currencyRate ?? acct.currency_rate);
-    const acctRate = Number.isFinite(rateRaw) && rateRaw > 0 ? rateRaw : 1;
+    const acctRate = normalizePositiveFxRate(acct.bill_details?.parentTotals?.currencyRate ?? acct.currency_rate);
     const isQbCost =
       domain !== "ar_invoice" &&
-      (/quickbooks|\bqbo\b/i.test(acctTool) ||
-        /^qb[-_]/i.test(String(acct.external_id || "")) ||
+      (isQuickBooksAccountingTool(acctTool) ||
+        String(acct.bill_details?.provider || "").trim().toLowerCase() === "quickbooks" ||
         /quickbooks/i.test(String(acct.source_type || "")));
-    const toBaseAmt = (val) => {
+    const effProviderTool = isQbCost || isQuickBooksAccountingTool(acctTool) ? "quickbooks" : (acctTool || "xero");
+    const toBaseAmt = (val, colName = "") => {
       const n = Number(val) || 0;
       if (domain === "ar_invoice") {
         return convertAccountingInvoiceAmountToBase(n, {
@@ -396,20 +398,35 @@ export async function getEntityPaymentTranches({
           invoiceType: acct.invoice_type || "",
         });
       }
-      return isQbCost && acctCurr !== baseCurrency && acctRate !== 1 ? ROUND2(n * acctRate) : ROUND2(n);
+      if (acctCurr === baseCurrency || acctRate === 1) return ROUND2(n);
+      if (colName) {
+        return toHomeCurrencyFromStoredDbColumn(n, {
+          table: "accounting_direct_costs",
+          column: colName,
+          tool: effProviderTool,
+          rate: acctRate,
+        });
+      }
+      return toHomeCurrencyFromProviderRaw(n, acctRate, effProviderTool);
     };
     const rawGrossVal = domain === "ar_invoice" ? acct.total : (acct.gross_amount ?? acct.total);
     const rawTaxVal = domain === "ar_invoice" ? acct.tax_total : (acct.vat_amount ?? acct.tax_total);
     const rawAcctTotal = rawGrossVal !== null && rawGrossVal !== undefined && rawGrossVal !== "" ? Number(rawGrossVal) : NaN;
     const rawAcctTax = rawTaxVal !== null && rawTaxVal !== undefined && rawTaxVal !== "" ? Number(rawTaxVal) : NaN;
     const parentGross = Number.isFinite(rawAcctTotal) && Math.abs(rawAcctTotal) > 0.005
-      ? toBaseAmt(rawAcctTotal)
+      ? toBaseAmt(rawAcctTotal, domain === "ar_invoice" ? "" : "gross_amount")
       : Number.isFinite(rawAcctTax)
-        ? ROUND2(parentNet + toBaseAmt(rawAcctTax))
+        ? ROUND2(parentNet + toBaseAmt(rawAcctTax, domain === "ar_invoice" ? "" : "vat_amount"))
         : ROUND2(parentNet * (vatApplicable ? 1 + vatRate : 1));
+    // Per-payment entries in `acct.payments` / `acct.bill_details.payments` are stored in native foreign currency across all 4 providers.
     const basePayments = rawPays.map((p) => {
       if (!p || typeof p !== "object") return p;
-      const pAmt = p.amount !== undefined ? toBaseAmt(p.amount) : p.amount;
+      const pRate = normalizePositiveFxRate(p.currencyRate ?? p.CurrencyRate ?? acctRate);
+      const pAmt = p.amount !== undefined
+        ? (acctCurr !== baseCurrency && pRate !== 1
+            ? toHomeCurrencyFromProviderRaw(p.amount, pRate, effProviderTool)
+            : ROUND2(Number(p.amount) || 0))
+        : p.amount;
       return { ...p, amount: pAmt };
     });
     const remDueYmd =
@@ -427,7 +444,7 @@ export async function getEntityPaymentTranches({
       vatRate,
       vatApplicable,
       payments: basePayments,
-      amountPaidGross: toBaseAmt(acct.amount_paid),
+      amountPaidGross: toBaseAmt(acct.amount_paid, domain === "ar_invoice" ? "" : "amount_paid"),
       amountDueGross: toBaseAmt(acct.amount_due),
       fallbackPaidDateYmd: normalizePaymentDateYmd(acct.fully_paid_date || acct.paid_date || ""),
       remainingDueDateYmd: remDueYmd,

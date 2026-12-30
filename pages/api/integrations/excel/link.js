@@ -153,6 +153,13 @@ export default async function handler(req, res) {
       }).catch(() => null)) || existingGrant;
 
     // Update Vault metadata or create connected status record
+    if (!sessionUser.isAdmin && (!latestGrant?.tokens?.accessToken || latestGrant.tokens.accessToken.startsWith("manual_"))) {
+      return res.status(403).json({
+        success: false,
+        reconnectRequired: true,
+        error: "Please connect and authorise your Microsoft 365 account before linking an Excel workbook."
+      });
+    }
     if (latestGrant) {
       const preservedMeta = latestGrant.metadata || {};
       await saveIntegrationTokens({

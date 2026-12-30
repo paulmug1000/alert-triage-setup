@@ -1,3 +1,4 @@
+import { resolveZeroSafeDaysToPay, resolveZeroSafeDaysString } from "../../../utils/daysToPayHelpers.js";
 import { installSheetIdBoundary } from "../../../services/sheetTokenService.js";
 import { waitUntil } from "@vercel/functions";
 import { resolveLiveSessionUser, checkRateLimit, getTrustedClientIp } from "../../../services/authService.js";
@@ -1574,10 +1575,10 @@ export default async function handler(req, res) {
         const generatedAutoInvoices = allocations.map((alloc, k) => {
           const prevAuto = existingAutoInvoices[k] || null;
           const autoRef = prevAuto?.ref ? String(prevAuto.ref).trim() : generateAutoPlaceholderRef_("PLACE-INV");
-          const parsedDays = parseInt(String(prevAuto?.days || "").replace(/[^\d-]/g, ""), 10);
-          const effectiveDays = !isNaN(parsedDays) && parsedDays > 0 && parsedDays <= 365
+          const parsedDays = parseInt(String(prevAuto?.days ?? "").replace(/[^\d-]/g, ""), 10);
+          const effectiveDays = !isNaN(parsedDays) && parsedDays >= 0 && parsedDays <= 365
             ? parsedDays
-            : (inherited?.invoiceDaysToPay ?? (tols?.defaultDaysToPay || 30));
+            : (inherited?.invoiceDaysToPay ?? resolveZeroSafeDaysToPay(tols?.defaultDaysToPay, 30));
           const isFinal = k === allocations.length - 1;
           const rechVal = isTargetConfirmed && isFinal && remainingRechgdToAllocate > 0
             ? String(remainingRechgdToAllocate)
@@ -1638,10 +1639,10 @@ export default async function handler(req, res) {
           const autoId = prevAutoId && isAutoExpensePlaceholderId_(prevAutoId)
             ? prevAutoId
             : generateAutoPlaceholderRef_("PLACE-EXP");
-          const parsedDays = parseInt(String(prevAuto?.days || "").replace(/[^\d-]/g, ""), 10);
-          const effectiveDays = !isNaN(parsedDays) && parsedDays > 0 && parsedDays <= 365
+          const parsedDays = parseInt(String(prevAuto?.days ?? "").replace(/[^\d-]/g, ""), 10);
+          const effectiveDays = !isNaN(parsedDays) && parsedDays >= 0 && parsedDays <= 365
             ? parsedDays
-            : (inherited?.expenseDaysToPay ?? (tols?.defaultDaysToPay || 30));
+            : (inherited?.expenseDaysToPay ?? resolveZeroSafeDaysToPay(tols?.defaultDaysToPay, 30));
           const prevVat = prevAuto?.vat === "Yes" || prevAuto?.vat === "No" ? prevAuto.vat : "";
           const effectiveVat = resolveDirectCostPlaceholderVat({
             directCostVatOverride: prevVat || inherited?.directCostVat || "",
@@ -1704,10 +1705,10 @@ export default async function handler(req, res) {
           resolvedInvoiceFrequency === "quarterly"
             ? (isPrevAutoQtr ? prevAutoRef : generateAutoPlaceholderRef_("PLACE-INV-QTR"))
             : (prevAutoRef && !isPrevAutoQtr ? prevAutoRef : generateAutoPlaceholderRef_("PLACE-INV"));
-        const parsedDays = parseInt(String(prevAuto?.days || "").replace(/[^\d-]/g, ""), 10);
-        const effectiveDays = !isNaN(parsedDays) && parsedDays > 0 && parsedDays <= 365
+        const parsedDays = parseInt(String(prevAuto?.days ?? "").replace(/[^\d-]/g, ""), 10);
+        const effectiveDays = !isNaN(parsedDays) && parsedDays >= 0 && parsedDays <= 365
           ? parsedDays
-          : (inherited?.invoiceDaysToPay ?? (tols?.defaultDaysToPay || 30));
+          : (inherited?.invoiceDaysToPay ?? resolveZeroSafeDaysToPay(tols?.defaultDaysToPay, 30));
         validInvoices.splice(0, validInvoices.length, {
           amount: String(remainingToInvoice),
           ref: autoRef,
@@ -1756,10 +1757,10 @@ export default async function handler(req, res) {
         const autoId = prevAutoId && isAutoExpensePlaceholderId_(prevAutoId)
           ? prevAutoId
           : generateAutoPlaceholderRef_("PLACE-EXP");
-        const parsedDays = parseInt(String(prevAuto?.days || "").replace(/[^\d-]/g, ""), 10);
-        const effectiveDays = !isNaN(parsedDays) && parsedDays > 0 && parsedDays <= 365
+        const parsedDays = parseInt(String(prevAuto?.days ?? "").replace(/[^\d-]/g, ""), 10);
+        const effectiveDays = !isNaN(parsedDays) && parsedDays >= 0 && parsedDays <= 365
           ? parsedDays
-          : (inherited?.expenseDaysToPay ?? (tols?.defaultDaysToPay || 30));
+          : (inherited?.expenseDaysToPay ?? resolveZeroSafeDaysToPay(tols?.defaultDaysToPay, 30));
         const prevVat = prevAuto?.vat === "Yes" || prevAuto?.vat === "No" ? prevAuto.vat : "";
         const effectiveVat = resolveDirectCostPlaceholderVat({
           directCostVatOverride: (isNewJob ? inherited?.directCostVat : "") || prevVat || inherited?.directCostVat || "",
@@ -2621,7 +2622,7 @@ export default async function handler(req, res) {
                 ref: "",
                 amount: String(slot.amount ?? ""),
                 sendDate: sendYmd,
-                days: String(slot.daysToPay || "30"),
+                days: resolveZeroSafeDaysString(slot.daysToPay, "30"),
                 status: "",
                 isChild: true,
                 childRowNum: cr.rowNum,

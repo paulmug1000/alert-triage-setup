@@ -29,6 +29,7 @@ import { fetchSagePaginated_ } from "./sageService.js";
 import { toCanonicalForeignPerHomeRateFromSage } from "../utils/accountingProviderRegistry.js";
 import { parseYear0Date } from "./year0SetupService.js";
 import { provisionRetainerChildRows_, retFindTrueLastRow } from "./retainers.js";
+import { resolveZeroSafeDaysToPay } from "../utils/daysToPayHelpers.js";
 import { getToleranceValues } from "./sharedHelpers.js";
 import { invalidatePmaClientCache } from "./cacheService.js";
 import {
@@ -782,7 +783,7 @@ export function detectRetainerSuggestions(invoices = [], { cutoff3m = undefined 
     const yesVatCount = sorted.filter((i) => i.vat === "Yes").length;
     const vat = yesVatCount >= sorted.length / 2 ? "Yes" : "No";
     const avgDays = Math.round(
-      sorted.reduce((sum, i) => sum + (Number(i.daysToPay) || 30), 0) / sorted.length
+      sorted.reduce((sum, i) => sum + resolveZeroSafeDaysToPay(i.daysToPay, 30), 0) / sorted.length
     );
 
     const baseJobName = formatRetainerJobName(earliestMonthFirst);
@@ -1093,7 +1094,7 @@ function buildConfirmedParentWriteSlices(rowNum, job, isJobCosting) {
     rowArray[41] = round2(job.inv1.amount);
     rowArray[42] = formatInvoiceRefForSheet(job.inv1.ref);
     rowArray[43] = toSheetDateFormat(job.inv1.sendDate) || sanitizeFormulaInput(String(job.inv1.sendDate || "").trim());
-    rowArray[44] = Number(job.inv1.daysToPay) || 30;
+    rowArray[44] = resolveZeroSafeDaysToPay(job.inv1.daysToPay, 30);
     rowArray[45] = canonicalizeInvoiceStatus(job.inv1.status || "Sent") || "Sent";
   }
 
@@ -1746,8 +1747,7 @@ export async function importAndAnalyseInitialInvoices({ clientName, masterSheetI
 
   const cutoff12m = addMonthsSafe(startDate, -12);
   const cutoff3m = addMonthsSafe(startDate, -3);
-  const defaultDaysToPay =
-    parseInt(String(tolerance?.defaultDaysToPay || "").replace(/[^\d.-]/g, ""), 10) || 30;
+  const defaultDaysToPay = resolveZeroSafeDaysToPay(tolerance?.defaultDaysToPay, 30);
 
   const rawInvoices =
     auth.tool === "Xero"
@@ -1921,10 +1921,18 @@ export async function createInitialRetainerJobs({
     const supabase = isSupabaseConfigured() ? getSupabaseAdmin() : null;
     if (!supabase) throw new Error("Supabase admin client unavailable.");
 
-    const [tki, syncCfg] = await Promise.all([
+    const [tki, syncCfg, tolRes] = await Promise.all([
       loadTenantKeyInfo(sbCtx.clientId),
       loadTenantConnectorConfig(sbCtx, { supabase }).catch(() => null),
+      getToleranceValues(null, effectiveMasterId, {
+        clientName: resolvedName,
+        clientId: sbCtx.clientId,
+      }).catch(() => ({})),
     ]);
+    const defaultDaysToPay = resolveZeroSafeDaysToPay(
+      tolRes?.defaultDaysToPay ?? tki?.tolerance_rules?.defaultDaysToPay,
+      30
+    );
     const startDate = parseYear0Date(tki?.fy_start_date);
     const cleanClientId = sbCtx.clientSheetId || (sbCtx.normalizedKey ? `sb-client-${sbCtx.normalizedKey}` : "");
     if (!cleanClientId) throw new Error("Client workspace sheet ID is not configured.");
@@ -1982,7 +1990,7 @@ export async function createInitialRetainerJobs({
         amount: round2(inv.subTotal),
         ref: inv.resolvedRef,
         sendDate: inv.sendDateFormatted,
-        days: inv.daysToPay || 30,
+        days: resolveZeroSafeDaysToPay(inv.daysToPay, defaultDaysToPay),
         status: inv.status || "Sent",
       }));
 
@@ -2038,13 +2046,17 @@ export async function createInitialRetainerJobs({
   }
 
   const sheets = await getSheetsClient();
-  const keyResp = await withRetry(() =>
-    sheets.spreadsheets.values.batchGet({
-      spreadsheetId: effectiveMasterId,
-      ranges: ["KeyInfo!B2", "KeyInfo!X28", "InvAppList!F1"],
-      valueRenderOption: "UNFORMATTED_VALUE",
-    })
-  );
+  const [keyResp, tolRes] = await Promise.all([
+    withRetry(() =>
+      sheets.spreadsheets.values.batchGet({
+        spreadsheetId: effectiveMasterId,
+        ranges: ["KeyInfo!B2", "KeyInfo!X28", "InvAppList!F1"],
+        valueRenderOption: "UNFORMATTED_VALUE",
+      })
+    ),
+    getToleranceValues(sheets, effectiveMasterId).catch(() => ({})),
+  ]);
+  const defaultDaysToPay = resolveZeroSafeDaysToPay(tolRes?.defaultDaysToPay, 30);
   const startDate = parseYear0Date(keyResp.data?.valueRanges?.[0]?.values?.[0]?.[0]);
   const cleanClientId = await resolveClientSheetIdFromMaster({
     clientName: resolvedName,
@@ -2120,7 +2132,7 @@ export async function createInitialRetainerJobs({
         amount: round2(inv.subTotal),
         ref: inv.resolvedRef,
         sendDate: inv.sendDateFormatted,
-        days: inv.daysToPay || 30,
+        days: resolveZeroSafeDaysToPay(inv.daysToPay, defaultDaysToPay),
         status: inv.status || "Sent",
       })),
     });
@@ -2204,10 +2216,18 @@ export async function createInitialProjectJobs({
     const supabase = isSupabaseConfigured() ? getSupabaseAdmin() : null;
     if (!supabase) throw new Error("Supabase admin client unavailable.");
 
-    const [tki, syncCfg] = await Promise.all([
+    const [tki, syncCfg, tolRes] = await Promise.all([
       loadTenantKeyInfo(sbCtx.clientId),
       loadTenantConnectorConfig(sbCtx, { supabase }).catch(() => null),
+      getToleranceValues(null, effectiveMasterId, {
+        clientName: resolvedName,
+        clientId: sbCtx.clientId,
+      }).catch(() => ({})),
     ]);
+    const defaultDaysToPay = resolveZeroSafeDaysToPay(
+      tolRes?.defaultDaysToPay ?? tki?.tolerance_rules?.defaultDaysToPay,
+      30
+    );
     const cleanClientId = sbCtx.clientSheetId || (sbCtx.normalizedKey ? `sb-client-${sbCtx.normalizedKey}` : "");
     if (!cleanClientId) throw new Error("Client workspace sheet ID is not configured.");
     const invFormatRule = resolveInvFormatRule(syncCfg?.inv_app_list_meta?.headerRows?.[0]?.[5]);
@@ -2263,12 +2283,12 @@ export async function createInitialProjectJobs({
               amount: round2(inv.subTotal),
               invoiceNo: inv.resolvedRef,
               sentDate: formatDMmmYyyy(sendDateObj),
-              daysToPay: inv.daysToPay || 30,
+              daysToPay: resolveZeroSafeDaysToPay(inv.daysToPay, defaultDaysToPay),
               status: inv.status || "Sent",
             },
           ],
         },
-        defaultDaysToPay: inv.daysToPay || 30,
+        defaultDaysToPay: resolveZeroSafeDaysToPay(inv.daysToPay, defaultDaysToPay),
         tolerances: tki?.tolerance_rules || null,
         skipCommit: true,
         deferComparisonRecompute: true,
@@ -2300,13 +2320,17 @@ export async function createInitialProjectJobs({
   }
 
   const sheets = await getSheetsClient();
-  const keyResp = await withRetry(() =>
-    sheets.spreadsheets.values.batchGet({
-      spreadsheetId: effectiveMasterId,
-      ranges: ["KeyInfo!X28", "InvAppList!F1"],
-      valueRenderOption: "UNFORMATTED_VALUE",
-    })
-  );
+  const [keyResp, tolRes] = await Promise.all([
+    withRetry(() =>
+      sheets.spreadsheets.values.batchGet({
+        spreadsheetId: effectiveMasterId,
+        ranges: ["KeyInfo!X28", "InvAppList!F1"],
+        valueRenderOption: "UNFORMATTED_VALUE",
+      })
+    ),
+    getToleranceValues(sheets, effectiveMasterId).catch(() => ({})),
+  ]);
+  const defaultDaysToPay = resolveZeroSafeDaysToPay(tolRes?.defaultDaysToPay, 30);
   const cleanClientId = await resolveClientSheetIdFromMaster({
     clientName: resolvedName,
     masterSheetId: effectiveMasterId,
@@ -2370,7 +2394,7 @@ export async function createInitialProjectJobs({
             amount: round2(inv.subTotal),
             ref: inv.resolvedRef,
             sendDate: formatDMmmYyyy(sendDateObj),
-            daysToPay: inv.daysToPay || 30,
+            daysToPay: resolveZeroSafeDaysToPay(inv.daysToPay, defaultDaysToPay),
             status: inv.status || "Sent",
           },
         },

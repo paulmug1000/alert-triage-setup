@@ -1,6 +1,8 @@
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect, useCallback, useRef } from "react";
 import Spinner from "../Spinner";
 import { toast } from "../../utils/toastManager";
+import { parseMoney } from "../../utils/formatMoney";
+import { resolveZeroSafeDaysToPay } from "../../utils/daysToPayHelpers";
 import { sanitizeSpreadsheetTerms } from "../../utils/helpers";
 
 export default function ContractorCommitmentsPanel({
@@ -9,6 +11,7 @@ export default function ContractorCommitmentsPanel({
   outgoingItemId,
   contractorName = "",
   currencySymbol = "£",
+  thousandsSeparator = ",",
   isReadOnly = false,
   canManage = false,
   onMutated,
@@ -19,6 +22,8 @@ export default function ContractorCommitmentsPanel({
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState("");
   const [editingId, setEditingId] = useState(null);
+  const reqSeqRef = useRef(0);
+  const abortRef = useRef(null);
   const [form, setForm] = useState({
     title: "",
     supplierMatchName: "",
@@ -35,6 +40,10 @@ export default function ContractorCommitmentsPanel({
 
   const fetchCommitments = useCallback(async () => {
     if (!outgoingItemId || (!clientId && !clientName)) return;
+    if (abortRef.current) abortRef.current.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+    const seq = ++reqSeqRef.current;
     setLoading(true);
     setErrorMsg("");
     try {
@@ -43,15 +52,27 @@ export default function ContractorCommitmentsPanel({
         clientName: clientName || "",
         outgoingItemId: outgoingItemId || "",
       });
-      const resp = await fetch(`/api/portal/contractor-commitments?${qs.toString()}`);
+      const resp = await fetch(`/api/portal/contractor-commitments?${qs.toString()}`, { signal: controller.signal });
       const json = await resp.json().catch(() => ({}));
+      if (seq !== reqSeqRef.current) return;
       if (!resp.ok || !json?.success) throw new Error(json?.error || "Failed loading commitments.");
       setCommitments(Array.isArray(json.commitments) ? json.commitments : []);
     } catch (err) {
+      if (err?.name === "AbortError" || seq !== reqSeqRef.current) return;
       setErrorMsg(sanitizeSpreadsheetTerms(err?.message || "Failed loading commitments."));
     } finally {
-      setLoading(false);
+      if (seq === reqSeqRef.current) setLoading(false);
     }
+  }, [clientId, clientName, outgoingItemId]);
+
+  useEffect(() => {
+    setCommitments([]);
+    setErrorMsg("");
+    setEditingId(null);
+    return () => {
+      reqSeqRef.current += 1;
+      if (abortRef.current) abortRef.current.abort();
+    };
   }, [clientId, clientName, outgoingItemId]);
 
   useEffect(() => {
@@ -95,13 +116,10 @@ export default function ContractorCommitmentsPanel({
             title: form.title || contractorName || "Monthly commitment",
             supplierMatchName: form.supplierMatchName || contractorName || "",
             commitmentType: form.commitmentType,
-            monthlyAmount: parseFloat(form.monthlyAmount || "0") || 0,
-            dayRate: parseFloat(form.dayRate || "0") || 0,
-            daysPerMonth: parseFloat(form.daysPerMonth || "0") || 0,
-            paymentLagDays: (() => {
-              const p = parseInt(String(form.paymentLagDays ?? ""), 10);
-              return Number.isFinite(p) && p >= 0 ? p : 30;
-            })(),
+            monthlyAmount: parseMoney(form.monthlyAmount, thousandsSeparator) || 0,
+            dayRate: parseMoney(form.dayRate, thousandsSeparator) || 0,
+            daysPerMonth: parseMoney(form.daysPerMonth, thousandsSeparator) || 0,
+            paymentLagDays: resolveZeroSafeDaysToPay(form.paymentLagDays, 30),
             startYm: form.startYm,
             endYm: form.endYm || null,
             vatApplicable: form.vatApplicable,

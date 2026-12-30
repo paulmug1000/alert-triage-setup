@@ -266,10 +266,11 @@ export default function Tier2RefinementDrawer({
                       <strong>Gross revenue (default)</strong> — track full sales revenue with contractor costs separately.
                     </span>
                   </label>
-                  <label style={{ display: "flex", gap: "8px", alignItems: "flex-start", fontSize: "12.5px", cursor: "pointer" }}>
+                  <label style={{ display: "flex", gap: "8px", alignItems: "flex-start", fontSize: "12.5px", cursor: isReadOnly ? "not-allowed" : "pointer" }}>
                     <input
                       type="radio"
                       name="tier2-rev-mode"
+                      disabled={isReadOnly}
                       checked={revMode === "Income"}
                       onChange={() => {
                         setRevMode("Income");
@@ -284,15 +285,16 @@ export default function Tier2RefinementDrawer({
                 </div>
                 <button
                   type="button"
-                  disabled={Boolean(savingSection)}
-                  onClick={() =>
+                  disabled={isReadOnly || Boolean(savingSection)}
+                  onClick={() => {
+                    if (isReadOnly) return;
                     saveSection(
                       "top_line_mode",
                       { revenueOrIncomeMode: revMode, directCostsMode: dcMode },
                       "Top-line measurement saved."
-                    )
-                  }
-                  style={{ padding: "7px 14px", borderRadius: "7px", border: "none", background: "#0047AB", color: "#fff", fontSize: "12.5px", fontWeight: 600, cursor: "pointer" }}
+                    );
+                  }}
+                  style={{ padding: "7px 14px", borderRadius: "7px", border: "none", background: isReadOnly ? "#94a3b8" : "#0047AB", color: "#fff", fontSize: "12.5px", fontWeight: 600, cursor: isReadOnly ? "not-allowed" : "pointer" }}
                 >
                   {savingSection === "top_line_mode" ? "Saving..." : "Save measurement"}
                 </button>
@@ -315,6 +317,7 @@ export default function Tier2RefinementDrawer({
                         <label key={acct} style={{ display: "flex", alignItems: "center", gap: "8px", fontSize: "12.5px", cursor: "pointer" }}>
                           <input
                             type="checkbox"
+                            disabled={isReadOnly}
                             checked={checked}
                             onChange={() =>
                               setSelectedContractors((prev) =>
@@ -338,15 +341,16 @@ export default function Tier2RefinementDrawer({
                 )}
                 <button
                   type="button"
-                  disabled={Boolean(savingSection)}
-                  onClick={() =>
+                  disabled={isReadOnly || Boolean(savingSection)}
+                  onClick={() => {
+                    if (isReadOnly) return;
                     saveSection(
                       "categories_and_contractors",
                       { contractorCategories: selectedContractors },
                       "Contractor accounts saved."
-                    )
-                  }
-                  style={{ padding: "7px 14px", borderRadius: "7px", border: "none", background: "#0047AB", color: "#fff", fontSize: "12.5px", fontWeight: 600, cursor: "pointer" }}
+                    );
+                  }}
+                  style={{ padding: "7px 14px", borderRadius: "7px", border: "none", background: isReadOnly ? "#94a3b8" : "#0047AB", color: "#fff", fontSize: "12.5px", fontWeight: 600, cursor: isReadOnly ? "not-allowed" : "pointer" }}
                 >
                   {savingSection === "categories_and_contractors" ? "Saving..." : "Save contractor accounts"}
                 </button>
@@ -426,8 +430,9 @@ export default function Tier2RefinementDrawer({
                 )}
                 <button
                   type="button"
-                  disabled={Boolean(savingSection)}
-                  onClick={() =>
+                  disabled={isReadOnly || Boolean(savingSection)}
+                  onClick={() => {
+                    if (isReadOnly) return;
                     saveSection(
                       "team_and_delivery",
                       {
@@ -440,9 +445,9 @@ export default function Tier2RefinementDrawer({
                       canViewSalaries
                         ? "Team salaries and delivery percentages saved."
                         : "Team delivery percentages saved."
-                    )
-                  }
-                  style={{ padding: "7px 14px", borderRadius: "7px", border: "none", background: "#0047AB", color: "#fff", fontSize: "12.5px", fontWeight: 600, cursor: "pointer" }}
+                    );
+                  }}
+                  style={{ padding: "7px 14px", borderRadius: "7px", border: "none", background: isReadOnly ? "#94a3b8" : "#0047AB", color: "#fff", fontSize: "12.5px", fontWeight: 600, cursor: isReadOnly ? "not-allowed" : "pointer" }}
                 >
                   {savingSection === "team_and_delivery" ? "Saving..." : "Save team setup"}
                 </button>
@@ -511,9 +516,9 @@ export default function Tier2RefinementDrawer({
                     </div>
                     <button
                       type="button"
-                      disabled={Boolean(savingSection)}
-                      onClick={() => saveSection("crm_refinement", { crmDrives }, "CRM sync scope saved.")}
-                      style={{ padding: "7px 14px", borderRadius: "7px", border: "none", background: "#0047AB", color: "#fff", fontSize: "12.5px", fontWeight: 600, cursor: "pointer" }}
+                      disabled={isReadOnly || Boolean(savingSection)}
+                      onClick={() => { if (!isReadOnly) saveSection("crm_refinement", { crmDrives }, "CRM sync scope saved."); }}
+                      style={{ padding: "7px 14px", borderRadius: "7px", border: "none", background: isReadOnly ? "#94a3b8" : "#0047AB", color: "#fff", fontSize: "12.5px", fontWeight: 600, cursor: isReadOnly ? "not-allowed" : "pointer" }}
                     >
                       {savingSection === "crm_refinement" ? "Saving..." : "Save CRM rule"}
                     </button>
@@ -548,9 +553,9 @@ export default function Tier2RefinementDrawer({
         >
           <button
             type="button"
-            disabled={Boolean(savingSection)}
-            onClick={() => saveSection("dismiss", { dismissed: true })}
-            style={{ background: "transparent", border: "none", color: "#64748b", fontSize: "12px", fontWeight: 600, cursor: "pointer", padding: 0 }}
+            disabled={isReadOnly || Boolean(savingSection)}
+            onClick={() => { if (!isReadOnly) saveSection("dismiss", { dismissed: true }); }}
+            style={{ background: "transparent", border: "none", color: "#64748b", fontSize: "12px", fontWeight: 600, cursor: isReadOnly ? "not-allowed" : "pointer", padding: 0, opacity: isReadOnly ? 0.5 : 1 }}
           >
             Hide checklist from header
           </button>

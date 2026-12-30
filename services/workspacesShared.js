@@ -1,3 +1,4 @@
+import { resolveZeroSafeDaysToPay } from "../utils/daysToPayHelpers.js";
 // Split module from workspaces.js (workspacesShared.js)
 import {
   getSheetsClient,
@@ -3844,7 +3845,7 @@ export async function adjustJobInvoicePlaceholders_(sheets, sheetIdClean, target
           }
         });
 
-        const daysToPayVal = tols.defaultDaysToPay || 30;
+        const daysToPayVal = resolveZeroSafeDaysToPay(tols.defaultDaysToPay, 30);
         let newChildRowCreated = false;
         let newChildRowNum = null;
         const batchData = [];
@@ -4507,7 +4508,7 @@ export async function adjustJobExpensePlaceholders_(sheets, sheetIdClean, target
           }
         });
 
-        const daysToPayVal = tols.defaultDaysToPay || 30;
+        const daysToPayVal = resolveZeroSafeDaysToPay(tols.defaultDaysToPay, 30);
         const batchData = [];
         const slotUpdates = [];
         let newChildRowCreated = false;

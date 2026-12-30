@@ -713,7 +713,7 @@ async function resolveTargets(supabase, opts, resolveSupabaseSheetContext) {
   if (opts.allClients || (onlyLower && onlyLower !== "client_template")) {
     const { data: rows, error: cliErr } = await supabase
       .from("clients")
-      .select("id, client_name, client_sheet_id, status")
+      .select("id, client_name, client_sheet_id, status, metadata")
       .eq("status", "live")
       .order("client_name", { ascending: true });
     if (cliErr) throw new Error(`Failed loading live clients: ${cliErr.message}`);

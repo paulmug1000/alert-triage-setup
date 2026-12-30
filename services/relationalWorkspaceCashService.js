@@ -51,6 +51,45 @@ import {
 // NB TO FIND DIRECT WRITERS
 // ============================================================================
 
+function addMonthsUtc_(ym, deltaMonths = 0) {
+  if (!ISO_YM_RE.test(String(ym || "").trim())) return "";
+  const [y, m] = String(ym).trim().split("-").map(Number);
+  const dt = new Date(Date.UTC(y, m - 1 + Number(deltaMonths || 0), 1));
+  return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, "0")}`;
+}
+
+function resolveExtendedNbtfFyStartYms_(nbtfColToYm, fyCount = 3) {
+  // bridge-36m-only: anchor 3-FY Google Sheet Bridge NBtoFind columns (G/V/AK); extends to fyCount for FY4+
+  const bridgeYms = [6, 21, 36]
+    .map((c) => nbtfColToYm.get(c))
+    .filter((ym) => ym && ISO_YM_RE.test(ym));
+  const targetCount = Math.min(10, Math.max(3, Number(fyCount) || 3));
+  if (targetCount > 3 && bridgeYms[0] && ISO_YM_RE.test(bridgeYms[0])) {
+    return Array.from({ length: targetCount }, (_, idx) =>
+      idx < bridgeYms.length ? bridgeYms[idx] : addMonthsUtc_(bridgeYms[0], idx * 12)
+    );
+  }
+  return bridgeYms;
+}
+
+function resolveEnclosingFyStartYm_(ym, anchorFyStartYm, activeFyStartYms = []) {
+  if (!ISO_YM_RE.test(ym)) return "";
+  for (const fyStartYm of activeFyStartYms) {
+    if (!ISO_YM_RE.test(fyStartYm)) continue;
+    const [sy, sm] = fyStartYm.split("-").map(Number);
+    const [y, m] = ym.split("-").map(Number);
+    const diff = (y - sy) * 12 + (m - sm);
+    if (diff >= 0 && diff < 12) return fyStartYm;
+  }
+  if (ISO_YM_RE.test(anchorFyStartYm)) {
+    const [by, bm] = anchorFyStartYm.split("-").map(Number);
+    const [y, m] = ym.split("-").map(Number);
+    const diff = (y - by) * 12 + (m - bm);
+    if (diff >= 0 && diff < 120) return addMonthsUtc_(anchorFyStartYm, Math.floor(diff / 12) * 12);
+  }
+  return "";
+}
+
 export async function ensureNbToFindRowDirect_(supabase, sbCtx) {
   const { data: inserted, error } = await supabase
     .from("pulse_nb_to_find")
@@ -144,7 +183,10 @@ export async function saveNBToFindSettingsDirect({
     existing = await ensureNbToFindRowDirect_(supabase, sbCtx);
   }
 
-  const ymLookups = await loadClientYmLookups_(sbCtx, supabase).catch(() => null);
+  const [ymLookups, tkiSettings] = await Promise.all([
+    loadClientYmLookups_(sbCtx, supabase).catch(() => null),
+    loadTenantKeyInfo(sbCtx.clientId, { supabase }).catch(() => null),
+  ]);
   const { ymToCol: nbtfYmToCol, colToYm: nbtfColToYm } = await resolveNbtfYmLookupWithFyFallback_(
     sbCtx,
     supabase,
@@ -164,10 +206,7 @@ export async function saveNBToFindSettingsDirect({
     updated++;
   }
 
-  // bridge-36m-only: default 3-FY Google Sheet Bridge NBtoFind columns (G/V/AK) when fyStartYm is omitted
-  const activeFyStartYms = [6, 21, 36]
-    .map((c) => nbtfColToYm.get(c))
-    .filter((ym) => ym && ISO_YM_RE.test(ym));
+  const activeFyStartYms = resolveExtendedNbtfFyStartYms_(nbtfColToYm, Number(tkiSettings?.fy_count) || 3);
   const cleanFyStartYm = typeof fyStartYm === "string" && ISO_YM_RE.test(fyStartYm.trim()) ? fyStartYm.trim() : "";
 
   let nextBudRollups = existing.budget_rollups && typeof existing.budget_rollups === "object"
@@ -371,7 +410,7 @@ export async function saveNBToFindMonthlyValuesDirect({
       .eq("client_id", sbCtx.clientId)
       .maybeSingle(),
     loadClientYmLookups_(sbCtx, supabase).catch(() => null),
-    thousandsSeparator ? Promise.resolve(null) : loadTenantKeyInfo(sbCtx.clientId, { supabase }).catch(() => null),
+    thousandsSeparator && rowNum !== 10 ? Promise.resolve(null) : loadTenantKeyInfo(sbCtx.clientId, { supabase }).catch(() => null),
   ]);
   const effNbSep =
     thousandsSeparator ||
@@ -525,10 +564,7 @@ export async function saveNBToFindMonthlyValuesDirect({
       ? JSON.parse(JSON.stringify(existing.budget_rollups))
       : {};
     const targetsConfig = normalizeTargetsConfig(prevRoll.targetsConfig);
-    // bridge-36m-only: maps 3-FY Google Sheet Bridge NBtoFind columns (G/V/AK) on row 10 edits
-    const activeFyStartYms = [6, 21, 36]
-      .map((c) => nbtfColToYm.get(c))
-      .filter((ym) => ym && ISO_YM_RE.test(ym));
+    const activeFyStartYms = resolveExtendedNbtfFyStartYms_(nbtfColToYm, Number(tkiNb?.fy_count) || 3);
     const fyStartForCol = (colIdx) => {
       const bandStart = colIdx >= 6 && colIdx <= 17 ? 6 : colIdx >= 21 && colIdx <= 32 ? 21 : colIdx >= 36 && colIdx <= 47 ? 36 : -1;
       return bandStart >= 0 ? (nbtfColToYm.get(bandStart) || "") : "";
@@ -536,14 +572,11 @@ export async function saveNBToFindMonthlyValuesDirect({
     const fyStartForYm = (ym) => {
       if (!ISO_YM_RE.test(ym)) return "";
       const mappedCol = nbtfYmToCol.get(ym);
-      if (Number.isInteger(mappedCol)) return fyStartForCol(mappedCol);
-      for (const fyStartYm of activeFyStartYms) {
-        const [sy, sm] = fyStartYm.split("-").map(Number);
-        const [y, m] = ym.split("-").map(Number);
-        const diff = (y - sy) * 12 + (m - sm);
-        if (diff >= 0 && diff < 12) return fyStartYm;
+      if (Number.isInteger(mappedCol)) {
+        const mapped = fyStartForCol(mappedCol);
+        if (mapped) return mapped;
       }
-      return "";
+      return resolveEnclosingFyStartYm_(ym, activeFyStartYms[0] || "", activeFyStartYms);
     };
     for (const [colOrYm, val] of Object.entries(monthlyValues || {})) {
       const colIdx = resolveMonthlyColIdx_(colOrYm, nbtfYmToCol);

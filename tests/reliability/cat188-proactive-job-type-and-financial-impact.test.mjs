@@ -670,11 +670,16 @@ test("Cat188.6: Static wiring checks for UI views, helper purity, and SYSTEM_VER
   const noteCompSrc = fs.readFileSync(path.join(process.cwd(), "components/alerts/ProactiveFinancialImpactNote.jsx"), "utf8");
   assert.doesNotMatch(noteCompSrc, EMOJI_RE, "ProactiveFinancialImpactNote must contain no emojis");
 
+  const retainerCardSrc = fs.readFileSync(path.join(process.cwd(), "components/alerts/RetainerInvoiceAlertCard.jsx"), "utf8");
+  const retainerCardImpactCount = (retainerCardSrc.match(/<ProactiveFinancialImpactNote alert=\{alert\} \/>/g) || []).length;
+  assert.equal(retainerCardImpactCount, 1, `RetainerInvoiceAlertCard.jsx: expected 1 ProactiveFinancialImpactNote render, got ${retainerCardImpactCount}`);
+
   for (const viewPath of ["components/AlertSelectionView.jsx", "components/NonAdminAlertListView.jsx"]) {
     const src = readModuleFamilySource(process.cwd(), viewPath);
     const jobTypeCount = (src.match(/resolveProactiveJobTypeLabel\(alert\)/g) || []).length;
     assert.ok(jobTypeCount >= 5, `${viewPath}: expected >=5 resolveProactiveJobTypeLabel renders, got ${jobTypeCount}`);
-    const impactNoteCount = (src.match(/<ProactiveFinancialImpactNote alert=\{alert\} \/>/g) || []).length;
-    assert.equal(impactNoteCount, 12, `${viewPath}: expected 12 ProactiveFinancialImpactNote renders, got ${impactNoteCount}`);
+    assert.ok(src.includes("<RetainerInvoiceAlertCard"), `${viewPath}: expected <RetainerInvoiceAlertCard render`);
+    const impactNoteCount = (src.match(/<ProactiveFinancialImpactNote alert=\{alert\} \/>/g) || []).length + retainerCardImpactCount;
+    assert.equal(impactNoteCount, 12, `${viewPath}: expected 12 ProactiveFinancialImpactNote renders (inline + RetainerInvoiceAlertCard), got ${impactNoteCount}`);
   }
 });

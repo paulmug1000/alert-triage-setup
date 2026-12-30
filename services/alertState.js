@@ -2884,7 +2884,7 @@ export async function handleGetProactiveAlerts(req, res, sheets) {
       "jobName", "endClientName", "confirmedRow", "revenue", "startDate", "endDate",
       "frequencyDays", "lastInvoiceDate", "expectedByDate", "timestamp", "sequenceType", "summary", "jobInfo", "detailsSnippet",
       "childRowNum", "clientJobStr", "pipelineRow", "likelihood", "copiedToConf", "jobType",
-      "possibleMatchInvoiceNo", "possibleMatchAmount", "possibleMatchSentDate", "possibleMatchConfidence", "possibleMatchConfirmedRow", "possibleMatchVatAmount", "possibleMatchStatus", "possibleMatchCase",
+      "possibleMatchInvoiceNo", "possibleMatchAmount", "possibleMatchSentDate", "possibleMatchConfidence", "possibleMatchConfirmedRow", "possibleMatchVatAmount", "possibleMatchStatus", "possibleMatchCase", "possibleMatchRetainerFeeAmount", "possibleMatchAdjustmentAmount", "possibleMatchAdjustmentSummary",
       "uninvoicedAmount", "projectCode", "draftCount", "draftTotal", "stableJobKey", "isRetainer", "tab", "jobUuid",
       "directCosts", "unreceivedAmount", "placeholderCount", "placeholderTotal",
       "manualPlaceholderCount", "manualPlaceholderTotal", "manualPlaceholderFee", "manualPlaceholderRecharged",

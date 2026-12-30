@@ -5,7 +5,10 @@ import { resolveClientRecordByName, isReadOnlySession, isUuidString, canViewSala
 import { canUserManageSelfServeOnboarding } from "../../../services/workspaceMembershipService.js";
 import { loadTenantKeyInfo, invalidateTenantKeyInfoCache } from "../../../services/tenantKeyInfoService.js";
 import { loadTenantConnectorConfig } from "../../../services/stage6SchemaStatus.js";
-import { buildSelfServeCrmAutomationConfig } from "../../../services/selfServeOnboardingService.js";
+import {
+  SELF_SERVE_DEFAULT_FREQUENCIES,
+  buildSelfServeCrmAutomationConfig,
+} from "../../../services/selfServeOnboardingService.js";
 import { saveClientSettings } from "../../../services/clientSettingsService.js";
 import { recalculateClientPureRelational } from "../../../services/calcEngine/pureRelationalCalcEngine.js";
 import { invalidatePmaClientCache } from "../../../services/cacheService.js";
@@ -261,14 +264,14 @@ export default async function handler(req, res) {
         const { error: tkiCrmErr } = await sb
           .from("tenant_key_info")
           .update({
-            automation_config: { ...prevAuto, frequencies: { ...prevFreqs, crm: "Daily" } },
+            automation_config: { ...prevAuto, frequencies: { ...prevFreqs, crm: SELF_SERVE_DEFAULT_FREQUENCIES.crm } },
             updated_at: nowIso,
           })
           .eq("client_id", clientId);
         if (tkiCrmErr) console.warn("[onboarding/refine] enable crm tenant_key_info warning:", tkiCrmErr.message);
         const { error: schedErr } = await sb
           .from("sync_schedules")
-          .update({ crm_freq: "Daily", updated_at: nowIso })
+          .update({ crm_freq: SELF_SERVE_DEFAULT_FREQUENCIES.crm, updated_at: nowIso })
           .eq("client_id", clientId);
         if (schedErr) console.warn("[onboarding/refine] enable crm sync_schedules warning:", schedErr.message);
       }

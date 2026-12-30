@@ -5,6 +5,7 @@ export { toPositiveRowNum, toOptionalInt, toNonNegativeColIdx };
 import { stripRowInfo, cleanUserFacingText, sanitizeSpreadsheetTerms } from "./sanitizeSpreadsheetTerms.js";
 export { stripRowInfo, cleanUserFacingText, sanitizeSpreadsheetTerms };
 import { isNoEndDateSentinel, parseSheetDate, toSheetDateFormat } from "./helpersJobsAndAlerts.js";
+import { resolveEffectiveRetainerMatchCase } from "./retainerPossibleMatchHelpers.js";
 
 import { redactBelowOperatingProfitForRestrictedUser } from "./corpTaxCalcHelper.js";
 import { isSupportedAccountingTool } from "./accountingProviderRegistry.js";
@@ -3454,12 +3455,10 @@ export function getProactiveCardTitle(alert, isAdmin = true) {
   const type = alert.alertType || "";
   switch (type) {
     case "retainer_invoice": {
-      const effCase = m.possibleMatchCase || (
-        m.possibleMatchInvoiceNo
-          ? ((m.possibleMatchAmount && m.revenue && Math.abs(parseFloat(m.possibleMatchAmount || 0) - parseFloat(m.revenue || 0)) > 0.01) ? "changed" : (m.possibleMatchStatus && !["sent", "paid"].includes(String(m.possibleMatchStatus).toLowerCase()) ? "draft" : "matches"))
-          : ""
-      );
+      const effCase = resolveEffectiveRetainerMatchCase(alert, m);
       if (effCase === "draft") return "Draft retainer invoice found but not yet sent";
+      if (effCase === "credit_adjusted") return "Expected retainer invoice includes a credit or discount";
+      if (effCase === "mixed_extra") return "Expected retainer invoice includes additional charges";
       if (effCase === "changed") return "Expected retainer invoice not found at current retainer amount";
       return "Expected recurring retainer invoice has not been sent";
     }

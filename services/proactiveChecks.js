@@ -8,7 +8,8 @@ import { resolveSupabaseSheetContext } from "./masterEngineService.js";
 import { loadRelationalDiscrepancies } from "./relationalComparisonEngine.js";
 import { loadClientCrmOverrides, wasStageDealFoundAtOverride_ } from "./crmOverridesService.js";
 import { CRM_OVERRIDE_FIELD_LABELS, normalizeOverrideProjectCode } from "../utils/crmSyncPermissions.js";
-import { findPossibleRetainerInvoiceFromEntities_, checkRetainerInvoicesFromEntities_, checkCRMWipeFromEntities_, checkCrmSyncBlockedFromEntities_, checkCrmIllegalDataCorrectionsFromEntities_, checkRevenueMismatchFromEntities_, checkDirectCostsMismatchFromEntities_, checkPipelineConfirmedOverlapFromEntities_, checkRetainerShrinkBlockedFromEntities_, checkUninvoicedNewJobsFromEntities_, checkUninvoicedRevenueFromEntities_, checkDeletedInvoicesFromEntities_, checkJobStructureErrorsFromEntities_, checkDeletedExpensesFromEntities_, checkUnreceivedExpensesFromEntities_, FX_RETAINER_TOLERANCE_PCT, resolveProactiveBaseCurrency_, buildAccountingInvoiceCurrencyIndex_, hasForeignCurrencyRetainerInvoice_, isFutureOrUnstartedDraftRetainerPeriod_, buildCreditNoteAllocationIndex_, resolveEffectiveFixedRetainerChildBuckets_, buildAccountingInvoiceLineItemsIndex_, resolveFixedRetainerChildSchedule_, checkRetainerScheduleAnomaliesFromEntities_, checkSheetBridgeRetainerEditsFromEntities_, checkDuplicateConfirmedJobsFromEntities_ } from "./proactiveEntityChecks.js";
+import { findPossibleRetainerInvoiceFromEntities_, checkRetainerInvoicesFromEntities_, checkCRMWipeFromEntities_, checkCrmSyncBlockedFromEntities_, checkCrmIllegalDataCorrectionsFromEntities_, checkRevenueMismatchFromEntities_, checkDirectCostsMismatchFromEntities_, checkPipelineConfirmedOverlapFromEntities_, checkRetainerShrinkBlockedFromEntities_, checkUninvoicedNewJobsFromEntities_, checkUninvoicedRevenueFromEntities_, checkDeletedInvoicesFromEntities_, checkJobStructureErrorsFromEntities_, checkDeletedExpensesFromEntities_, checkUnreceivedExpensesFromEntities_, FX_RETAINER_TOLERANCE_PCT, resolveProactiveBaseCurrency_, buildAccountingInvoiceCurrencyIndex_, hasForeignCurrencyRetainerInvoice_, isFutureOrUnstartedDraftRetainerPeriod_, buildCreditNoteAllocationIndex_, resolveEffectiveFixedRetainerChildBuckets_, buildAccountingInvoiceLineItemsIndex_, lookupAccountingInvoiceLineItems_, resolveFixedRetainerChildSchedule_, checkRetainerScheduleAnomaliesFromEntities_, checkSheetBridgeRetainerEditsFromEntities_, checkDuplicateConfirmedJobsFromEntities_ } from "./proactiveEntityChecks.js";
+import { classifyPossibleRetainerInvoiceMatch, buildPossibleRetainerMatchDetailText } from "../utils/retainerPossibleMatchHelpers.js";
 
 function extractSheetRowInvoiceSlotsForFx_(row) {
   if (!Array.isArray(row)) return [];
@@ -566,6 +567,7 @@ export async function checkRetainerInvoices_(clientName, clientSheetId, masterSh
     const today = new Date(); today.setHours(0, 0, 0, 0);
     const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
     const fmtDate = (d) => `${d.getDate()}-${months[d.getMonth()]}-${String(d.getFullYear()).slice(-2)}`;
+    const lineItemsIndex = buildAccountingInvoiceLineItemsIndex_(sharedData);
 
     const varRetainerGroups = Object.create(null);
 
@@ -749,23 +751,12 @@ export async function checkRetainerInvoices_(clientName, clientSheetId, masterSh
         const lastRealSent = priorSentInvoices.length > 0 ? priorSentInvoices[priorSentInvoices.length - 1] : null;
         const possibleMatch1 = await findPossibleRetainerInvoice_(masterSheetId, clientSheetId, clientNameRow, unsentSendDate, sharedData, sheets, r);
         let detail1 = `${clientNameRow} - ${jobName}: invoice was scheduled for ${fmtDate(unsentSendDate)} but has no reference number - it may not have been sent yet.`;
-        let possibleMatchCase1 = "";
-        if (possibleMatch1) {
-          const match1Status = String(possibleMatch1.status || "").toLowerCase();
-          const match1IsReal = (match1Status === "sent" || match1Status === "paid");
-          if (match1IsReal) {
-            const match1Differs = Math.abs(possibleMatch1.amount - expectedPeriodAmount) > 0.01;
-            possibleMatchCase1 = match1Differs ? "changed" : "matches";
-            if (match1Differs) {
-              detail1 += `\nPossible match: invoice ${possibleMatch1.invoiceNo} for £${possibleMatch1.amount.toFixed(2)} was sent to ${clientNameRow} on ${possibleMatch1.sentDate} (confidence: ${possibleMatch1.confidence})${possibleMatch1.attachedToRow ? " - already attached to a confirmed job in Pulse" : " - not yet attached to any confirmed job"}. This may mean the retainer value has changed.`;
-            } else {
-              detail1 += `\nInvoice ${possibleMatch1.invoiceNo} for £${possibleMatch1.amount.toFixed(2)} was sent to ${clientNameRow} on ${possibleMatch1.sentDate}, matching the expected retainer amount${possibleMatch1.attachedToRow ? " - already attached to a confirmed job in Pulse." : ", but not yet attached to this confirmed job."}`;
-            }
-          } else {
-            possibleMatchCase1 = "draft";
-            detail1 += `\nNote: invoice ${possibleMatch1.invoiceNo} for £${possibleMatch1.amount.toFixed(2)}${possibleMatch1.attachedToRow ? " already exists on a confirmed job in Pulse" : " already exists"} but is still marked "${possibleMatch1.status || "unsent"}" - it likely just needs sending.`;
-          }
-        }
+        const matchInfo1 = classifyPossibleRetainerInvoiceMatch({
+          possibleMatch: possibleMatch1,
+          expectedPeriodAmount: expectedPeriodAmount,
+          rawLineItems: possibleMatch1 ? lookupAccountingInvoiceLineItems_({ invoiceRef: possibleMatch1.invoiceNo }, clientNameRow, lineItemsIndex) : null,
+        });
+        detail1 += buildPossibleRetainerMatchDetailText({ possibleMatch: possibleMatch1, classification: matchInfo1, clientNameRow, expectedLabel: "retainer amount", includeChangedHint: true });
         const expectedDateStr1 = unsentSendDate ? fmtDate(unsentSendDate) : "";
         alerts.push({
           alertType: "retainer_invoice",
@@ -782,7 +773,10 @@ export async function checkRetainerInvoices_(clientName, clientSheetId, masterSh
           possibleMatchSentDate: possibleMatch1?.sentDate || "", possibleMatchVatAmount: String(possibleMatch1?.vatAmount || 0),
           possibleMatchStatus: possibleMatch1?.status || "", possibleMatchConfidence: possibleMatch1?.confidence || "",
           possibleMatchConfirmedRow: possibleMatch1?.attachedToRow ? String(possibleMatch1.attachedToRow) : "",
-          possibleMatchCase: possibleMatchCase1,
+          possibleMatchCase: matchInfo1.possibleMatchCase,
+          ...(matchInfo1.retainerFeeAmount ? { possibleMatchRetainerFeeAmount: String(matchInfo1.retainerFeeAmount) } : {}),
+          ...(matchInfo1.adjustmentAmount ? { possibleMatchAdjustmentAmount: String(matchInfo1.adjustmentAmount) } : {}),
+          ...(matchInfo1.adjustmentSummary ? { possibleMatchAdjustmentSummary: matchInfo1.adjustmentSummary } : {}),
         });
         continue;
       }
@@ -847,23 +841,12 @@ export async function checkRetainerInvoices_(clientName, clientSheetId, masterSh
       ) {
         const possibleMatch2 = await findPossibleRetainerInvoice_(masterSheetId, clientSheetId, clientNameRow, expectedBy, sharedData, sheets, r);
         let detail2 = `${clientNameRow} - ${jobName}, last invoice sent ${fmtDate(lastInvoice)}, next one had been expected by ${fmtDate(expectedBy)}. Check whether retainer has ended.`;
-        let possibleMatchCase = "";
-        if (possibleMatch2) {
-          const match2Status = String(possibleMatch2.status || "").toLowerCase();
-          const match2IsReal = (match2Status === "sent" || match2Status === "paid");
-          if (match2IsReal) {
-            const match2Differs = Math.abs(possibleMatch2.amount - expectedPeriodAmount) > 0.01;
-            possibleMatchCase = match2Differs ? "changed" : "matches";
-            if (match2Differs) {
-              detail2 += `\nPossible match: invoice ${possibleMatch2.invoiceNo} for £${possibleMatch2.amount.toFixed(2)} was sent to ${clientNameRow} on ${possibleMatch2.sentDate} (confidence: ${possibleMatch2.confidence})${possibleMatch2.attachedToRow ? " - already attached to a confirmed job in Pulse" : " - not yet attached to any confirmed job"}. This may mean the retainer value has changed.`;
-            } else {
-              detail2 += `\nInvoice ${possibleMatch2.invoiceNo} for £${possibleMatch2.amount.toFixed(2)} was sent to ${clientNameRow} on ${possibleMatch2.sentDate}, matching the expected retainer amount${possibleMatch2.attachedToRow ? " - already attached to a confirmed job in Pulse." : ", but not yet attached to this confirmed job."}`;
-            }
-          } else {
-            possibleMatchCase = "draft";
-            detail2 += `\nNote: invoice ${possibleMatch2.invoiceNo} for £${possibleMatch2.amount.toFixed(2)}${possibleMatch2.attachedToRow ? " already exists on a confirmed job in Pulse" : " already exists"} but is still marked "${possibleMatch2.status || "unsent"}" - it likely just needs sending.`;
-          }
-        }
+        const matchInfo2 = classifyPossibleRetainerInvoiceMatch({
+          possibleMatch: possibleMatch2,
+          expectedPeriodAmount: expectedPeriodAmount,
+          rawLineItems: possibleMatch2 ? lookupAccountingInvoiceLineItems_({ invoiceRef: possibleMatch2.invoiceNo }, clientNameRow, lineItemsIndex) : null,
+        });
+        detail2 += buildPossibleRetainerMatchDetailText({ possibleMatch: possibleMatch2, classification: matchInfo2, clientNameRow, expectedLabel: "retainer amount", includeChangedHint: true });
         const expectedDateStr2 = expectedBy ? fmtDate(expectedBy) : "";
         alerts.push({
           alertType: "retainer_invoice",
@@ -878,7 +861,10 @@ export async function checkRetainerInvoices_(clientName, clientSheetId, masterSh
           possibleMatchSentDate: possibleMatch2?.sentDate || "", possibleMatchVatAmount: String(possibleMatch2?.vatAmount || 0),
           possibleMatchStatus: possibleMatch2?.status || "", possibleMatchConfidence: possibleMatch2?.confidence || "",
           possibleMatchConfirmedRow: possibleMatch2?.attachedToRow ? String(possibleMatch2.attachedToRow) : "",
-          possibleMatchCase,
+          possibleMatchCase: matchInfo2.possibleMatchCase,
+          ...(matchInfo2.retainerFeeAmount ? { possibleMatchRetainerFeeAmount: String(matchInfo2.retainerFeeAmount) } : {}),
+          ...(matchInfo2.adjustmentAmount ? { possibleMatchAdjustmentAmount: String(matchInfo2.adjustmentAmount) } : {}),
+          ...(matchInfo2.adjustmentSummary ? { possibleMatchAdjustmentSummary: matchInfo2.adjustmentSummary } : {}),
         });
       }
     }
@@ -913,21 +899,12 @@ export async function checkRetainerInvoices_(clientName, clientSheetId, masterSh
         const monthlyRevenue = parseFloat(String(revenue || "0").replace(/[£$€,\s]/g, "")) || 0;
         const possibleMatch = await findPossibleRetainerInvoice_(masterSheetId, clientSheetId, clientNameRow, expectedSendDate, sharedData, sheets, r);
         let detail = `${clientNameRow} - ${jobName}: invoice was scheduled for ${fmtDate(expectedSendDate)} but has no reference number - it may not have been sent yet.`;
-        let possibleMatchCase = "";
-        if (possibleMatch) {
-          const mStatus = String(possibleMatch.status || "").toLowerCase();
-          const mIsReal = (mStatus === "sent" || mStatus === "paid");
-          if (mIsReal) {
-            const mDiffers = Math.abs(possibleMatch.amount - monthlyRevenue) > 0.01;
-            possibleMatchCase = mDiffers ? "changed" : "matches";
-            detail += mDiffers
-              ? `\nPossible match: invoice ${possibleMatch.invoiceNo} for £${possibleMatch.amount.toFixed(2)} was sent to ${clientNameRow} on ${possibleMatch.sentDate} (confidence: ${possibleMatch.confidence})${possibleMatch.attachedToRow ? " - already attached to a confirmed job in Pulse" : " - not yet attached to any confirmed job"}.`
-              : `\nInvoice ${possibleMatch.invoiceNo} for £${possibleMatch.amount.toFixed(2)} was sent to ${clientNameRow} on ${possibleMatch.sentDate}, matching the expected amount${possibleMatch.attachedToRow ? " - already attached to a confirmed job in Pulse." : ", but not yet attached to this confirmed job."}`;
-          } else {
-            possibleMatchCase = "draft";
-            detail += `\nNote: invoice ${possibleMatch.invoiceNo} for £${possibleMatch.amount.toFixed(2)}${possibleMatch.attachedToRow ? " already exists on a confirmed job in Pulse" : " already exists"} but is still marked "${possibleMatch.status || "unsent"}" - it likely just needs sending.`;
-          }
-        }
+        const matchInfoVar = classifyPossibleRetainerInvoiceMatch({
+          possibleMatch,
+          expectedPeriodAmount: monthlyRevenue,
+          rawLineItems: possibleMatch ? lookupAccountingInvoiceLineItems_({ invoiceRef: possibleMatch.invoiceNo }, clientNameRow, lineItemsIndex) : null,
+        });
+        detail += buildPossibleRetainerMatchDetailText({ possibleMatch, classification: matchInfoVar, clientNameRow, expectedLabel: "amount", includeChangedHint: false });
         const expectedDateStr = fmtDate(expectedSendDate);
         alerts.push({
           alertType: "retainer_invoice",
@@ -951,7 +928,10 @@ export async function checkRetainerInvoices_(clientName, clientSheetId, masterSh
           possibleMatchStatus: possibleMatch?.status || "",
           possibleMatchConfidence: possibleMatch?.confidence || "",
           possibleMatchConfirmedRow: possibleMatch?.attachedToRow ? String(possibleMatch.attachedToRow) : "",
-          possibleMatchCase,
+          possibleMatchCase: matchInfoVar.possibleMatchCase,
+          ...(matchInfoVar.retainerFeeAmount ? { possibleMatchRetainerFeeAmount: String(matchInfoVar.retainerFeeAmount) } : {}),
+          ...(matchInfoVar.adjustmentAmount ? { possibleMatchAdjustmentAmount: String(matchInfoVar.adjustmentAmount) } : {}),
+          ...(matchInfoVar.adjustmentSummary ? { possibleMatchAdjustmentSummary: matchInfoVar.adjustmentSummary } : {}),
         });
       }
     }

@@ -3,6 +3,7 @@ import {
   isDraftInvoice,
   formatSignedGbp,
 } from "./helpers.js";
+import { resolveEffectiveRetainerMatchCase } from "./retainerPossibleMatchHelpers.js";
 
 function r2_(n) {
   return Math.round((Number(n) || 0) * 100) / 100;
@@ -556,9 +557,43 @@ export function buildProactiveFinancialImpactNote(alert) {
 
   if (alertType === "retainer_invoice") {
     const rev = toMoneyNum_(getField_(alert, m, "revenue"));
-    const matchCase = String(getField_(alert, m, "possibleMatchCase") || "").trim();
+    const matchCase = resolveEffectiveRetainerMatchCase(alert, m);
     const matchAmt = toMoneyNum_(getField_(alert, m, "possibleMatchAmount"));
     const matchConfirmed = Boolean(getField_(alert, m, "possibleMatchConfirmedRow"));
+
+    if (matchCase === "credit_adjusted") {
+      const retFee = toMoneyNum_(getField_(alert, m, "possibleMatchRetainerFeeAmount")) || rev;
+      const creditAbs = Math.abs(toMoneyNum_(getField_(alert, m, "possibleMatchAdjustmentAmount"))) || Math.max(0, retFee - matchAmt);
+      if (matchConfirmed) {
+        return {
+          severity: "warning",
+          headline: `Revenue impact: scheduled fee (${fmtGbp_(rev)}) is still recognised alongside the attached ${fmtGbp_(matchAmt)} credit-adjusted invoice`,
+          detail: `Because this credit-adjusted invoice (${fmtGbp_(matchAmt)} net after ${fmtGbp_(creditAbs)} credit) is attached to another confirmed job while this retainer still recognises ${fmtGbp_(rev)}, P&L revenue is currently double-counted. Move the invoice onto this retainer to set this single billing period to ${fmtGbp_(matchAmt)}.`,
+        };
+      }
+      return {
+        severity: "warning",
+        headline: `Revenue impact: full retainer fee (${fmtGbp_(rev)}) is still being recognised instead of the ${fmtGbp_(matchAmt)} credit-adjusted invoice`,
+        detail: `Pulse is still recognising the full ${fmtGbp_(rev)} scheduled fee for this billing period. Attach the invoice to this retainer to apply the ${fmtGbp_(creditAbs)} credit to this single period without changing future months.`,
+      };
+    }
+
+    if (matchCase === "mixed_extra") {
+      const retFee = toMoneyNum_(getField_(alert, m, "possibleMatchRetainerFeeAmount")) || rev;
+      const extraAbs = Math.abs(toMoneyNum_(getField_(alert, m, "possibleMatchAdjustmentAmount"))) || Math.max(0, matchAmt - retFee);
+      if (matchConfirmed) {
+        return {
+          severity: "warning",
+          headline: `Revenue impact: scheduled fee (${fmtGbp_(rev)}) is still recognised alongside the attached ${fmtGbp_(matchAmt)} combined invoice`,
+          detail: `Because this combined invoice (${fmtGbp_(retFee)} retainer fee plus ${fmtGbp_(extraAbs)} additional items) is attached to another confirmed job while this retainer still recognises ${fmtGbp_(rev)}, the ${fmtGbp_(retFee)} retainer portion is currently double-counted. Split the invoice to allocate ${fmtGbp_(retFee)} to this retainer and ${fmtGbp_(extraAbs)} separately.`,
+        };
+      }
+      return {
+        severity: "warning",
+        headline: `Revenue impact: only the ${fmtGbp_(rev)} retainer fee is currently recognised (${fmtGbp_(extraAbs)} additional items unallocated)`,
+        detail: `This ${fmtGbp_(matchAmt)} invoice includes ${fmtGbp_(retFee)} for the retainer plus ${fmtGbp_(extraAbs)} in additional items. Split the invoice to attach ${fmtGbp_(retFee)} to this retainer period and record the extra ${fmtGbp_(extraAbs)} separately.`,
+      };
+    }
 
     if (matchCase === "changed") {
       if (matchConfirmed) {

@@ -723,6 +723,12 @@ export async function inspectSelfServeCrm({ clientRow }) {
   };
 }
 
+export const SELF_SERVE_DEFAULT_FREQUENCIES = Object.freeze({
+  invoices: "2 hrs",
+  crm: "1 hr",
+  expenses: "2 hrs",
+});
+
 /**
  * Builds the canonical self-serve CRM automation config:
  * - Starts from `clean_pipeline_protected_confirmed` (auto-syncs mapped Pipeline fields, marks unmapped fields Ignore|Ignore).
@@ -885,14 +891,14 @@ export async function applySelfServeCrm({
     const { error: tkiFreqErr } = await sb
       .from("tenant_key_info")
       .update({
-        automation_config: { ...prevAuto, frequencies: { ...prevFreqs, crm: "Daily" } },
+        automation_config: { ...prevAuto, frequencies: { ...prevFreqs, crm: SELF_SERVE_DEFAULT_FREQUENCIES.crm } },
         updated_at: nowIso,
       })
       .eq("client_id", clientId);
     if (tkiFreqErr) console.warn("[selfServeOnboarding] enable CRM tki frequency warning:", tkiFreqErr.message);
     const { error: schedCrmErr } = await sb
       .from("sync_schedules")
-      .update({ crm_freq: "Daily", updated_at: nowIso })
+      .update({ crm_freq: SELF_SERVE_DEFAULT_FREQUENCIES.crm, updated_at: nowIso })
       .eq("client_id", clientId);
     if (schedCrmErr) console.warn("[selfServeOnboarding] enable CRM sync_schedules warning:", schedCrmErr.message);
   }
@@ -978,7 +984,11 @@ export async function finalizeSelfServeGoLive({ clientRow, userEmail = "SelfServ
   const prevAuto = existingTki?.automation_config && typeof existingTki.automation_config === "object" ? existingTki.automation_config : {};
   const nextFreqs = isSandboxTest
     ? { invoices: "", crm: "", expenses: "" }
-    : { invoices: "Daily", crm: hasCrm ? "Daily" : "", expenses: "Daily" };
+    : {
+        invoices: SELF_SERVE_DEFAULT_FREQUENCIES.invoices,
+        crm: hasCrm ? SELF_SERVE_DEFAULT_FREQUENCIES.crm : "",
+        expenses: SELF_SERVE_DEFAULT_FREQUENCIES.expenses,
+      };
 
   const { error: tkiErr } = await sb
     .from("tenant_key_info")

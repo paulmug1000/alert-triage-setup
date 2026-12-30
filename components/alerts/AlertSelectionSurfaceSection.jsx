@@ -27,6 +27,7 @@ import ProactiveJobQuickActions from "./ProactiveJobQuickActions";
 import RetainerAlertResolutionModal from "../RetainerAlertResolutionModal";
 import RetainerChangeSendDatesModal from "../RetainerChangeSendDatesModal";
 import RetainerCreditAdjustedAlertCard from "./RetainerCreditAdjustedAlertCard";
+import RetainerInvoiceAlertCard from "./RetainerInvoiceAlertCard";
 import RetainerMoveInvoiceModal from "../RetainerMoveInvoiceModal";
 import RetainerSplitInvoiceModal from "../RetainerSplitInvoiceModal";
 import Spinner from "../Spinner";
@@ -1070,211 +1071,21 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                       <span>{getProactiveCardTitle(alert, isAdmin)}</span>
                                       {isAdmin && clientHasManager && ADMIN_ONLY_ALERT_TYPES.has(alert.alertType) && <AdminBadge show={clientHasManager} />}
                                     </div>
-                                    {alert.alertType === "retainer_invoice" && (() => {
-                                      const confirmedRow = m.confirmedRow || alert.confirmedRow;
-                                      const jobName = m.jobName || alert.jobName;
-                                      const endClientName = m.endClientName || alert.endClientName;
-                                      const revenue = m.revenue || alert.revenue;
-                                      const startDate = m.startDate || alert.startDate;
-                                      const endDate = m.endDate || alert.endDate;
-                                      const frequencyDays = m.frequencyDays || alert.frequencyDays;
-                                      const lastInvoiceDate = m.lastInvoiceDate || alert.lastInvoiceDate;
-                                      const expectedByDate = m.expectedByDate || alert.expectedByDate;
-                                      const possibleMatchInvoiceNo = m.possibleMatchInvoiceNo || alert.possibleMatchInvoiceNo;
-                                      const possibleMatchAmount = m.possibleMatchAmount || alert.possibleMatchAmount;
-                                      const possibleMatchSentDate = m.possibleMatchSentDate || alert.possibleMatchSentDate;
-                                      const possibleMatchConfidence = m.possibleMatchConfidence || alert.possibleMatchConfidence;
-                                      const possibleMatchConfirmedRow = m.possibleMatchConfirmedRow || alert.possibleMatchConfirmedRow;
-                                      const possibleMatchStatus = m.possibleMatchStatus || alert.possibleMatchStatus;
-                                      const effectiveMatchCase = m.possibleMatchCase || alert.possibleMatchCase || (
-                                        possibleMatchInvoiceNo
-                                          ? ((possibleMatchAmount && revenue && Math.abs(parseFloat(possibleMatchAmount || 0) - parseFloat(revenue || 0)) > 0.01) ? "changed" : (possibleMatchStatus && !["sent", "paid"].includes(String(possibleMatchStatus).toLowerCase()) ? "draft" : "matches"))
-                                          : ""
-                                      );
-                                      return (
-                                        <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#555", display: "flex", flexDirection: "column", gap: "2px", marginTop: "2px", marginBottom: "4px" }}>
-                                          {endClientName && <div><strong>End client:</strong> {endClientName}</div>}
-                                          {jobName && <div><strong>Job:</strong> {jobName}</div>}
-                                          {revenue && <div><strong>Monthly revenue:</strong> {revenue}</div>}
-                                          {startDate && <div><strong>Contract period:</strong> {startDate} → {formatJobEndDateDisplay(endDate, endDate)}</div>}
-                                          {frequencyDays && <div><strong>Invoice frequency:</strong> {freqLabel(frequencyDays)} (every ~{frequencyDays} days)</div>}
-                                          {lastInvoiceDate && <div><strong>Last invoice sent:</strong> {lastInvoiceDate}</div>}
-                                          {expectedByDate && <div><strong>Next expected by:</strong> {expectedByDate}</div>}
-                                          {possibleMatchInvoiceNo && (
-                                            <div style={{ marginTop: "6px", paddingTop: "6px", borderTop: "1px solid #e2e8f0" }}>
-                                              {effectiveMatchCase === "changed" && (
-                                                <div style={{ display: "inline-block", padding: "1px 8px", borderRadius: "4px", fontSize: "var(--pma-text-xs, 11px)", fontWeight: "600", marginBottom: "4px", background: "#fef2f2", color: "#991b1b", border: "1px solid #fecaca" }}>
-                                                  Possible retainer change - {possibleMatchConfidence === "high" ? "high" : "medium"} confidence
-                                                </div>
-                                              )}
-                                              {effectiveMatchCase === "draft" && (
-                                                <div style={{ display: "inline-block", padding: "1px 8px", borderRadius: "4px", fontSize: "var(--pma-text-xs, 11px)", fontWeight: "600", marginBottom: "4px", background: "#f0f9ff", color: "#0369a1", border: "1px solid #bae6fd" }}>
-                                                  Draft invoice found nearby
-                                                </div>
-                                              )}
-                                              <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-                                                <span><strong>{effectiveMatchCase === "draft" ? "DRAFT invoice found:" : "Invoice found:"}</strong> #{possibleMatchInvoiceNo} for £{parseFloat(possibleMatchAmount || 0).toFixed(2)}, sent {possibleMatchSentDate}</span>
-                                                <button
-                                                  type="button"
-                                                  onClick={() => openInvoiceDetailsFromAlert(alert, possibleMatchInvoiceNo, {
-                                                    client: endClientName,
-                                                    jobName,
-                                                    amount: parseFloat(possibleMatchAmount || 0) || 0,
-                                                    sentDate: possibleMatchSentDate || "",
-                                                    status: effectiveMatchCase === "draft" ? "Draft" : "",
-                                                  })}
-                                                  style={{
-                                                    padding: "1px 7px",
-                                                    borderRadius: "5px",
-                                                    border: "1px solid #cbd5e1",
-                                                    background: "#ffffff",
-                                                    color: "#475569",
-                                                    fontSize: "var(--pma-text-2xs, 10.5px)",
-                                                    fontWeight: "600",
-                                                    cursor: "pointer",
-                                                    whiteSpace: "nowrap",
-                                                  }}
-                                                >
-                                                  View details
-                                                </button>
-                                              </div>
-                                              <div>{possibleMatchConfirmedRow ? <>Already attached to a confirmed job in Pulse</> : <>Not yet attached to any confirmed job in Pulse</>}</div>
-                                              {effectiveMatchCase === "changed" && <div style={{ marginTop: "4px" }}>This may mean the retainer value has changed.</div>}
-                                              {effectiveMatchCase === "matches" && <div style={{ marginTop: "4px" }}>Matches the expected retainer amount.</div>}
-                                              {effectiveMatchCase === "draft" && <div style={{ marginTop: "4px" }}>It likely just needs sending.</div>}
-                                            </div>
-                                          )}
-                                          <ProactiveFinancialImpactNote alert={alert} />
-                                          {(confirmedRow || jobName) && (
-                                            <div style={{ marginTop: "8px", paddingTop: "8px", borderTop: "1px solid #e2e8f0", display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center" }}>
-                                              {possibleMatchInvoiceNo ? (
-                                                <>
-                                                  <button className="triage-btn" onClick={() => {
-                                                    const clientInfo = getClientInfoForAlert(alert);
-                                                    const targetClientId = clientInfo?.clientId || selectedClient?.clientId || alert.pulseClientId || alert.clientId || "";
-                                                    const targetClientName = alert.clientName || selectedClient?.clientName || "";
-                                                    setRetainerMoveInvoice({
-                                                      alertMeta: {
-                                                        ...alert,
-                                                        ...m,
-                                                        confirmedRow,
-                                                        jobName,
-                                                        endClientName,
-                                                        lastInvoiceDate,
-                                                        expectedByDate,
-                                                        possibleMatchSentDate,
-                                                        possibleMatchAmount,
-                                                        possibleMatchInvoiceNo,
-                                                        possibleMatchVatAmount: m.possibleMatchVatAmount || alert.possibleMatchVatAmount,
-                                                        possibleMatchStatus,
-                                                        possibleMatchConfirmedRow,
-                                                        clientName: targetClientName,
-                                                      },
-                                                      alertKey: alert.alertKey,
-                                                      ...(targetClientId ? { clientId: targetClientId } : {}),
-                                                    });
-                                                  }} style={{ padding: "6px 12px", background: "#059669", color: "#fff", border: "none", borderRadius: "6px", cursor: "pointer", fontSize: "var(--pma-text-sm, 12px)", fontWeight: "600" }}>
-                                                    {possibleMatchConfirmedRow ? "Move invoice to retainer" : "Attach invoice to retainer"}
-                                                  </button>
-                                                  <button className="triage-btn" onClick={() => {
-                                                    const clientInfo = getClientInfoForAlert(alert);
-                                                    const targetClientId = clientInfo?.clientId || selectedClient?.clientId || alert.pulseClientId || alert.clientId || "";
-                                                    const targetClientName = alert.clientName || selectedClient?.clientName || "";
-                                                    setRetainerAlertResolution({
-                                                      resolutionType: "changeAmount",
-                                                      alertMeta: {
-                                                        ...alert,
-                                                        ...m,
-                                                        confirmedRow,
-                                                        jobName,
-                                                        endClientName,
-                                                        lastInvoiceDate,
-                                                        possibleMatchSentDate,
-                                                        possibleMatchAmount,
-                                                        possibleMatchInvoiceNo,
-                                                        possibleMatchConfirmedRow,
-                                                        clientName: targetClientName
-                                                      },
-                                                      alertKey: alert.alertKey,
-                                                      ...(targetClientId ? { clientId: targetClientId } : {})
-                                                    });
-                                                  }} style={{ padding: "6px 12px", background: "#7c3aed", color: "#fff", border: "none", borderRadius: "6px", cursor: "pointer", fontSize: "var(--pma-text-sm, 12px)", fontWeight: "600" }}>Change retainer amount</button>
-                                                  <button className="triage-btn" onClick={() => {
-                                                    const clientInfo = getClientInfoForAlert(alert);
-                                                    const targetClientId = clientInfo?.clientId || selectedClient?.clientId || alert.pulseClientId || alert.clientId || "";
-                                                    const targetClientName = alert.clientName || selectedClient?.clientName || "";
-                                                    setRetainerSplitInvoice({
-                                                      alertMeta: {
-                                                        ...alert,
-                                                        ...m,
-                                                        confirmedRow,
-                                                        jobName,
-                                                        endClientName,
-                                                        lastInvoiceDate,
-                                                        possibleMatchSentDate,
-                                                        possibleMatchAmount,
-                                                        possibleMatchInvoiceNo,
-                                                        possibleMatchConfirmedRow,
-                                                        clientName: targetClientName
-                                                      },
-                                                      alertKey: alert.alertKey,
-                                                      ...(targetClientId ? { clientId: targetClientId } : {})
-                                                    });
-                                                  }} style={{ padding: "6px 12px", background: "#0891b2", color: "#fff", border: "none", borderRadius: "6px", cursor: "pointer", fontSize: "var(--pma-text-sm, 12px)", fontWeight: "600" }}>Split invoice</button>
-                                                </>
-                                              ) : (
-                                                <button className="triage-btn" onClick={() => {
-                                                  const clientInfo = getClientInfoForAlert(alert);
-                                                  const targetClientId = clientInfo?.clientId || selectedClient?.clientId || alert.pulseClientId || alert.clientId || "";
-                                                  const targetClientName = alert.clientName || selectedClient?.clientName || "";
-                                                  setRetainerAlertResolution({
-                                                    resolutionType: "end",
-                                                    alertMeta: {
-                                                      ...alert,
-                                                      ...m,
-                                                      confirmedRow,
-                                                      jobName,
-                                                      endClientName,
-                                                      lastInvoiceDate,
-                                                      clientName: targetClientName
-                                                    },
-                                                    alertKey: alert.alertKey,
-                                                    ...(targetClientId ? { clientId: targetClientId } : {})
-                                                  });
-                                                }} style={{ padding: "6px 12px", background: "#dc2626", color: "#fff", border: "none", borderRadius: "6px", cursor: "pointer", fontSize: "var(--pma-text-sm, 12px)", fontWeight: "600" }}>End retainer</button>
-                                              )}
-                                              <button
-                                                className="triage-btn"
-                                                onClick={() => {
-                                                  const clientInfo = getClientInfoForAlert(alert);
-                                                  const targetClientId = clientInfo?.clientId || selectedClient?.clientId || alert.pulseClientId || alert.clientId || "";
-                                                  const targetClientName = alert.clientName || selectedClient?.clientName || "";
-                                                  setRetainerChangeSendDates({
-                                                    alert,
-                                                    alertMeta: {
-                                                      ...alert,
-                                                      ...m,
-                                                      confirmedRow,
-                                                      jobName,
-                                                      endClientName,
-                                                      clientName: targetClientName
-                                                    },
-                                                    clientName: targetClientName,
-                                                    endClientName,
-                                                    jobName,
-                                                    confirmedRow,
-                                                    ...(targetClientId ? { clientId: targetClientId } : {})
-                                                  });
-                                                }}
-                                                style={{ padding: "6px 12px", background: "#0284c7", color: "#fff", border: "none", borderRadius: "6px", cursor: "pointer", fontSize: "var(--pma-text-sm, 12px)", fontWeight: "600" }}
-                                              >
-                                                Change send dates
-                                              </button>
-                                            </div>
-                                          )}
-                                        </div>
-                                      );
-                                    })()}
+                                    {alert.alertType === "retainer_invoice" && (
+                                      <RetainerInvoiceAlertCard
+                                        alert={alert}
+                                        isAdmin={isAdmin}
+                                        isReadOnly={Boolean(currentUser?.isReadOnly)}
+                                        selectedClient={selectedClient}
+                                        getClientInfoForAlert={getClientInfoForAlert}
+                                        freqLabel={freqLabel}
+                                        onViewInvoiceDetails={openInvoiceDetailsFromAlert}
+                                        setRetainerMoveInvoice={setRetainerMoveInvoice}
+                                        setRetainerAlertResolution={setRetainerAlertResolution}
+                                        setRetainerSplitInvoice={setRetainerSplitInvoice}
+                                        setRetainerChangeSendDates={setRetainerChangeSendDates}
+                                      />
+                                    )}
 
                                     {alert.alertType === "retainer_credit_adjusted_invoice" && (
                                       <RetainerCreditAdjustedAlertCard

@@ -3552,7 +3552,9 @@ export async function seedNewClientTemplatesToSupabase(
       automation_config: {
         invoiceNumberFormatting: "StripPre",
         expenseStatusMapping: "Actual",
-        frequencies: { invoices: "Daily", crm: "Daily", expenses: "Daily" },
+        frequencies: isSelfServe
+          ? { invoices: "2 hrs", crm: "1 hr", expenses: "2 hrs" }
+          : { invoices: "Daily", crm: "Daily", expenses: "Daily" },
         invoices: {
           monthsToCompare: "6",
           monthsForOthers: "6",
@@ -3620,9 +3622,9 @@ export async function seedNewClientTemplatesToSupabase(
           client_id: clientId,
           client_name: clientName,
           automation_enabled: !isSelfServe,
-          inv_freq: "Daily",
-          crm_freq: "Daily",
-          exp_freq: "Daily",
+          inv_freq: isSelfServe ? "2 hrs" : "Daily",
+          crm_freq: isSelfServe ? "1 hr" : "Daily",
+          exp_freq: isSelfServe ? "2 hrs" : "Daily",
           flags: {},
           updated_at: nowIso,
         },

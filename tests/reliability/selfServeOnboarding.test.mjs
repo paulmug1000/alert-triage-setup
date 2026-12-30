@@ -1378,9 +1378,20 @@ test("E2E Dry Run 4: live non-sandbox mocked-HTTP Xero + HubSpot orchestration (
       .eq("client_id", clientId)
       .maybeSingle();
     assert.equal(schedLive.automation_enabled, true);
-    assert.equal(schedLive.inv_freq, "Daily");
-    assert.equal(schedLive.crm_freq, "Daily");
-    assert.equal(schedLive.exp_freq, "Daily");
+    assert.equal(schedLive.inv_freq, "2 hrs");
+    assert.equal(schedLive.crm_freq, "1 hr");
+    assert.equal(schedLive.exp_freq, "2 hrs");
+
+    const { data: tkiLiveAfter } = await supabase
+      .from("tenant_key_info")
+      .select("automation_config")
+      .eq("client_id", clientId)
+      .maybeSingle();
+    assert.deepEqual(tkiLiveAfter.automation_config.frequencies, {
+      invoices: "2 hrs",
+      crm: "1 hr",
+      expenses: "2 hrs",
+    });
   } finally {
     globalThis.fetch = origFetch;
     if (prevEncKey === undefined) delete process.env.INTEGRATION_ENCRYPTION_KEY;
@@ -1739,9 +1750,11 @@ test("E2E Dry Run 5: post-Go-Live ClientUser API permission matrix (self-serve v
 });
 
 test("Self-serve sweep 3 regressions: Daily sync, sandbox delete/invite guards, workspace name validation, 4 accounting + 13 CRM tools, Sage select-org, refine salary redaction, UI wiring", async () => {
-  // 1. "Daily" sync frequency accepted by both triageShared and masterSyncEngine
+  // 1. "Daily", "2 hrs", and "1 hr" sync frequencies accepted by both triageShared and masterSyncEngine
   assert.equal(isValidFrequency("Daily"), true);
   assert.equal(isValidFrequency("daily"), true);
+  assert.equal(isValidFrequency("2 hrs"), true);
+  assert.equal(isValidFrequency("1 hr"), true);
   const mseSrc = fs.readFileSync(path.resolve("services/masterSyncEngine.js"), "utf8");
   assert.ok(mseSrc.includes('const validKeywords = ["24", "daily",'), "masterSyncEngine validKeywords must include daily");
   assert.ok(mseSrc.includes('freq.includes("daily")'), "masterSyncEngine isScheduled/getFreqIntervalMs must include daily");

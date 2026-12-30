@@ -58,6 +58,8 @@ const { invalidateClientYmLookupsCache } = await import("../../services/relation
 const { resetInvoiceLineAllocationsSchemaStatusCache } = await import("../../services/invoiceLineAllocationsSchemaStatus.js");
 const { runPureInvoiceSequenceDirect } = await import("../../services/automators/pureInvoiceAutomatorService.js");
 const { preloadClientRelationalJobsBundle } = await import("../../services/relationalJobsService.js");
+const { checkRetainerInvoicesFromEntities_ } = await import("../../services/proactiveEntityChecks.js");
+const { buildProactiveFinancialImpactNote } = await import("../../utils/proactiveFinancialImpact.js");
 
 const APP_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 
@@ -965,7 +967,7 @@ test("Cat267.7: multi-invoice source job preserves source job and unattached inv
   assert.equal(unattachedApplied.deletedSourceJob, false);
 });
 
-test("Cat267.8: UI removes duplicate inline View job on retainer_invoice and wires move modal + info card", () => {
+test("Cat267.8: UI removes duplicate inline View job on retainer_invoice and wires shared RetainerInvoiceAlertCard + move modal + info card", () => {
   const adminSrc = fs.readFileSync(
     path.join(APP_ROOT, "components/alerts/AlertSelectionSurfaceSection.jsx"),
     "utf8"
@@ -974,23 +976,196 @@ test("Cat267.8: UI removes duplicate inline View job on retainer_invoice and wir
     path.join(APP_ROOT, "components/NonAdminAlertListView.jsx"),
     "utf8"
   );
+  const cardSrc = fs.readFileSync(
+    path.join(APP_ROOT, "components/alerts/RetainerInvoiceAlertCard.jsx"),
+    "utf8"
+  );
 
-  const adminStart = adminSrc.indexOf('alert.alertType === "retainer_invoice"');
-  const adminEnd = adminSrc.indexOf('alert.alertType === "retainer_credit_adjusted_invoice"');
-  assert.ok(adminStart > 0 && adminEnd > adminStart);
-  const adminBlock = adminSrc.slice(adminStart, adminEnd);
-  assert.equal(adminBlock.includes("View job"), false, "Admin retainer_invoice block must not render duplicate inline View job button");
-  assert.equal(adminBlock.includes("Move invoice to retainer"), true);
-  assert.equal(adminBlock.includes("Attach invoice to retainer"), true);
+  assert.equal(adminSrc.includes("<RetainerInvoiceAlertCard"), true);
+  assert.equal(nonAdminSrc.includes("<RetainerInvoiceAlertCard"), true);
   assert.equal(adminSrc.includes("<RetainerMoveInvoiceModal"), true);
   assert.equal(adminSrc.includes("<RetainerCreditAdjustedAlertCard"), true);
-
-  const nonAdminStart = nonAdminSrc.indexOf('alert.alertType === "retainer_invoice"');
-  const nonAdminEnd = nonAdminSrc.indexOf('alert.alertType === "retainer_credit_adjusted_invoice"');
-  assert.ok(nonAdminStart > 0 && nonAdminEnd > nonAdminStart);
-  const nonAdminBlock = nonAdminSrc.slice(nonAdminStart, nonAdminEnd);
-  assert.equal(nonAdminBlock.includes("View job"), false, "Non-admin retainer_invoice block must not render duplicate inline View job button");
-  assert.equal(nonAdminBlock.includes("Move invoice to retainer"), true);
-  assert.equal(nonAdminBlock.includes("Attach invoice to retainer"), true);
   assert.equal(nonAdminSrc.includes("<RetainerCreditAdjustedAlertCard"), true);
+
+  assert.equal(cardSrc.includes("View job"), false, "RetainerInvoiceAlertCard must not render duplicate inline View job button");
+  assert.equal(cardSrc.includes("Move invoice to retainer"), true);
+  assert.equal(cardSrc.includes("Attach invoice to retainer"), true);
+  assert.equal(cardSrc.includes("Full retainer fee with credit line"), true);
+  assert.equal(cardSrc.includes("Full retainer fee plus extra items"), true);
+  assert.equal(cardSrc.includes("Possible retainer change"), true);
+});
+
+test("Cat267.9: checkRetainerInvoicesFromEntities_, getProactiveCardTitle, and buildProactiveFinancialImpactNote classify credit_adjusted, mixed_extra, and changed accurately", async () => {
+  const CLIENT_ID = makeSyntheticUuid(26790001);
+  const JOB_ID = makeSyntheticUuid(26790002);
+  const SERIES_ID = makeSyntheticUuid(26790003);
+  const P0_ID = makeSyntheticUuid(26790004);
+  const P1_ID = makeSyntheticUuid(26790005);
+
+  const makeBundle = ({ invoiceNo, grossAmt, netAmt, vatAmt, lineItems, attached = false }) => {
+    const srcJobId = makeSyntheticUuid(26790006);
+    const job = {
+      id: JOB_ID,
+      client_id: CLIENT_ID,
+      tab_type: "confirmed",
+      retainer_series_id: SERIES_ID,
+      customer_name: "THE OXFORD BOYS LIMITED",
+      job_name: "Samuel Windsor support retainer (Oct 26-)",
+      job_type: "Retainer",
+      revenue: 2500,
+      direct_costs: 0,
+      start_date: "01-Oct-26",
+      end_date: "31-Dec-27",
+      vat_applicable: "Yes",
+      likelihood_pct: 100,
+      raw_scalars: {},
+      extra_fields: {},
+    };
+    const jobs = attached
+      ? [
+          job,
+          {
+            id: srcJobId,
+            client_id: CLIENT_ID,
+            tab_type: "confirmed",
+            customer_name: "THE OXFORD BOYS LIMITED",
+            job_name: "Klaviyo Support",
+            job_type: "Project",
+            revenue: netAmt,
+            direct_costs: 0,
+            start_date: "01-Dec-26",
+            end_date: "31-Dec-26",
+            vat_applicable: "Yes",
+            likelihood_pct: 100,
+            raw_scalars: {},
+            extra_fields: {},
+          },
+        ]
+      : [job];
+    const invoicesByJobId = new Map([
+      [
+        JOB_ID,
+        [
+          { id: "r0", job_id: JOB_ID, retainer_period_id: P0_ID, row_offset: 1, slot_index: 0, amount: 2500, invoice_ref: "INV-2001", send_date: "2026-11-25", days_to_pay: 30, status: "Paid", is_placeholder: false },
+          { id: "r1", job_id: JOB_ID, retainer_period_id: P1_ID, row_offset: 2, slot_index: 0, amount: 2500, invoice_ref: "", send_date: "2026-12-25", days_to_pay: 30, status: "", is_placeholder: true },
+        ],
+      ],
+    ]);
+    if (attached) {
+      invoicesByJobId.set(srcJobId, [
+        { id: "s0", job_id: srcJobId, row_offset: 0, slot_index: 0, amount: netAmt, invoice_ref: invoiceNo, send_date: "2026-12-25", days_to_pay: 30, status: "Sent", is_placeholder: false },
+      ]);
+    }
+    return {
+      confirmedJobs: jobs,
+      pipelineJobs: [],
+      outgoingItems: [],
+      invoicesByJobId,
+      expensesByJobId: new Map(),
+      retainerPeriodsByJobId: new Map([
+        [
+          JOB_ID,
+          [
+            { id: P0_ID, client_id: CLIENT_ID, job_id: JOB_ID, period_index: 0, period_ym: "2026-11", revenue: 0, metadata: { sourceRowOffset: 1 } },
+            { id: P1_ID, client_id: CLIENT_ID, job_id: JOB_ID, period_index: 1, period_ym: "2026-12", revenue: 0, metadata: { sourceRowOffset: 2 } },
+          ],
+        ],
+      ]),
+      seriesById: new Map([[SERIES_ID, { id: SERIES_ID, client_id: CLIENT_ID, series_type: "fixed" }]]),
+      invCompCandidateRows: [
+        ["THE OXFORD BOYS LIMITED", "", grossAmt, netAmt, vatAmt, invoiceNo, "2026-12-25", "", "", "Sent"],
+      ],
+      accountingInvoices: [
+        {
+          id: makeSyntheticUuid(26790099),
+          invoice_number: invoiceNo,
+          contact_name: "THE OXFORD BOYS LIMITED",
+          line_items: lineItems,
+        },
+      ],
+      bridgeByTab: {
+        Confirmed: new Map([
+          [JOB_ID, 50],
+          ...(attached ? [[srcJobId, 1777]] : []),
+        ]),
+        Pipeline: new Map(),
+      },
+    };
+  };
+
+  // (a) Credit-adjusted retainer invoice (attached to standalone job)
+  const creditAlerts = await checkRetainerInvoicesFromEntities_("Get Better", {
+    relationalBundle: makeBundle({
+      invoiceNo: "INV-2028",
+      grossAmt: 2400,
+      netAmt: 2000,
+      vatAmt: 400,
+      attached: true,
+      lineItems: [
+        { a: 2500, d: "Klaviyo Support", r: false },
+        { a: -500, d: "Credit - SMS issue", r: false },
+      ],
+    }),
+    now: new Date("2026-12-30T12:00:00Z"),
+  });
+  assert.equal(creditAlerts.length, 1);
+  assert.equal(creditAlerts[0].possibleMatchCase, "credit_adjusted");
+  assert.equal(creditAlerts[0].possibleMatchRetainerFeeAmount, "2500");
+  assert.equal(creditAlerts[0].possibleMatchAdjustmentAmount, "-500");
+  assert.equal(creditAlerts[0].possibleMatchAdjustmentSummary, "Credit - SMS issue");
+  assert.match(creditAlerts[0].detail, /full £2500\.00 retainer fee less £500\.00 credit \(Credit - SMS issue\)/);
+  assert.equal(
+    getProactiveCardTitle({ alertType: "retainer_invoice", metadata: creditAlerts[0] }),
+    "Expected retainer invoice includes a credit or discount"
+  );
+  const creditImpact = buildProactiveFinancialImpactNote({ alertType: "retainer_invoice", metadata: creditAlerts[0] });
+  assert.match(creditImpact.headline, /credit-adjusted invoice/);
+  assert.match(creditImpact.detail, /single billing period/);
+
+  // (b) Mixed retainer + extra charges invoice
+  const mixedAlerts = await checkRetainerInvoicesFromEntities_("Get Better", {
+    relationalBundle: makeBundle({
+      invoiceNo: "INV-2029",
+      grossAmt: 3900,
+      netAmt: 3250,
+      vatAmt: 650,
+      attached: false,
+      lineItems: [
+        { a: 2500, d: "Monthly retainer", r: false },
+        { a: 750, d: "Strategy workshop", r: false },
+      ],
+    }),
+    now: new Date("2026-12-30T12:00:00Z"),
+  });
+  assert.equal(mixedAlerts.length, 1);
+  assert.equal(mixedAlerts[0].possibleMatchCase, "mixed_extra");
+  assert.equal(mixedAlerts[0].possibleMatchRetainerFeeAmount, "2500");
+  assert.equal(mixedAlerts[0].possibleMatchAdjustmentAmount, "750");
+  assert.equal(mixedAlerts[0].possibleMatchAdjustmentSummary, "Strategy workshop");
+  assert.match(mixedAlerts[0].detail, /full £2500\.00 retainer fee plus £750\.00 in additional items \(Strategy workshop\)/);
+  assert.equal(
+    getProactiveCardTitle({ alertType: "retainer_invoice", metadata: mixedAlerts[0] }),
+    "Expected retainer invoice includes additional charges"
+  );
+  const mixedImpact = buildProactiveFinancialImpactNote({ alertType: "retainer_invoice", metadata: mixedAlerts[0] });
+  assert.match(mixedImpact.detail, /Split the invoice/);
+
+  // (c) Genuine single-line rate change
+  const changedAlerts = await checkRetainerInvoicesFromEntities_("Get Better", {
+    relationalBundle: makeBundle({
+      invoiceNo: "INV-2030",
+      grossAmt: 2400,
+      netAmt: 2000,
+      vatAmt: 400,
+      attached: false,
+      lineItems: [{ a: 2000, d: "Monthly retainer", r: false }],
+    }),
+    now: new Date("2026-12-30T12:00:00Z"),
+  });
+  assert.equal(changedAlerts.length, 1);
+  assert.equal(changedAlerts[0].possibleMatchCase, "changed");
+  assert.equal(
+    getProactiveCardTitle({ alertType: "retainer_invoice", metadata: changedAlerts[0] }),
+    "Expected retainer invoice not found at current retainer amount"
+  );
 });

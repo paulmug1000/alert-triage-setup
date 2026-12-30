@@ -97,7 +97,7 @@ export const MASTER_SHEET_SETTING_NOTES = {
   "main.invoiceMethod": [
     {
       source: "KeyInfo!F8",
-      text: "Controls whether accounting invoices are imported and compared as whole invoices (\"Whole\", one row per invoice) or broken down by individual line items (\"Lines\") in InvAppList and invoice comparison."
+      text: "Legacy KeyInfo!F8 setting (\"Lines\" ingestion mode retired in Migration 0069). All clients ingest canonical whole documents (\"Whole\", one row per invoice or credit note) while automatically inspecting individual line_items and accounting_line_ids for line-level matching, multi-job auto-splitting, and credit-adjusted retainer matching."
     }
   ],
   "main.profitSharePercent": [

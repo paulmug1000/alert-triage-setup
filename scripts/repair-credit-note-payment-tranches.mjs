@@ -101,54 +101,60 @@ async function main() {
       let parent = null;
       let acct = null;
       if (g.domain === "ap_job_expense") {
-        const { data } = await supabase
+        const { data, error: pErr } = await supabase
           .from("pulse_job_expenses")
           .select("id, amount, status, description, external_app_id, accounting_direct_cost_id")
           .eq("client_id", cl.id)
           .eq("id", g.parentId)
           .maybeSingle();
+        if (pErr) throw new Error(`Failed loading pulse_job_expenses ${g.parentId}: ${pErr.message}`);
         parent = data;
         if (parent?.accounting_direct_cost_id) {
-          const { data: dc } = await supabase
+          const { data: dc, error: dcErr } = await supabase
             .from("accounting_direct_costs")
             .select("id, external_id, status, net_amount, gross_amount, amount_paid, amount_due, payments, bill_details")
             .eq("client_id", cl.id)
             .eq("id", parent.accounting_direct_cost_id)
             .maybeSingle();
+          if (dcErr) throw new Error(`Failed loading accounting_direct_costs ${parent.accounting_direct_cost_id}: ${dcErr.message}`);
           acct = dc;
         }
       } else if (g.domain === "ar_invoice") {
-        const { data } = await supabase
+        const { data, error: pErr } = await supabase
           .from("pulse_job_invoices")
           .select("id, amount, status, invoice_ref, accounting_invoice_id")
           .eq("client_id", cl.id)
           .eq("id", g.parentId)
           .maybeSingle();
+        if (pErr) throw new Error(`Failed loading pulse_job_invoices ${g.parentId}: ${pErr.message}`);
         parent = data;
         if (parent?.accounting_invoice_id) {
-          const { data: ai } = await supabase
+          const { data: ai, error: aiErr } = await supabase
             .from("accounting_invoices")
             .select("id, invoice_number, status, sub_total, total, amount_paid, amount_due, payments")
             .eq("client_id", cl.id)
             .eq("id", parent.accounting_invoice_id)
             .maybeSingle();
+          if (aiErr) throw new Error(`Failed loading accounting_invoices ${parent.accounting_invoice_id}: ${aiErr.message}`);
           acct = ai;
         }
       } else if (g.domain === "ap_contractor_entry") {
-        const { data } = await supabase
+        const { data, error: pErr } = await supabase
           .from("pulse_contractor_entries")
           .select("id, outgoing_item_id, period_ym, amount, status, description, external_app_id, accounting_direct_cost_id")
           .eq("client_id", cl.id)
           .eq("id", g.parentId)
           .maybeSingle();
+        if (pErr) throw new Error(`Failed loading pulse_contractor_entries ${g.parentId}: ${pErr.message}`);
         parent = data;
         if (parent?.accounting_direct_cost_id) {
-          const { data: dc } = await supabase
+          const { data: dc, error: dcErr } = await supabase
             .from("accounting_direct_costs")
             .select("id, external_id, status, net_amount, gross_amount, amount_paid, amount_due, payments, bill_details")
             .eq("client_id", cl.id)
             .eq("id", parent.accounting_direct_cost_id)
             .maybeSingle();
+          if (dcErr) throw new Error(`Failed loading accounting_direct_costs ${parent.accounting_direct_cost_id}: ${dcErr.message}`);
           acct = dc;
         }
       }

@@ -967,6 +967,7 @@ export async function inspectSheetBridgeDiagnostics({
     (_deps.projectTab || projectRelationalTabForBridge)(ctx, cleanTab, { includeNotes: true })
       .then((res) => ({ ok: true, res }))
       .catch((err) => ({ ok: false, error: err?.message || String(err) })),
+    // bounded-select-ok: paginated via clamped cleanOffset/cleanLimit range
     supabase
       .from("pulse_sheet_bridge_layout_map")
       .select(

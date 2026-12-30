@@ -5,6 +5,7 @@ import { checkCommissionsSchemaStatus, isMissingCommissionsSchemaError } from ".
 import { computeFyCalendar, loadTenantKeyInfo, upsertTenantKeyInfo } from "./tenantKeyInfoService.js";
 import { loadTenantConnectorConfig } from "./stage6SchemaStatus.js";
 import { computePayrollTaxesForMonthlySalary } from "./calcEngine/salariesCalc.js";
+import { ukTaxYearCodeForYm } from "../utils/payrollCalcCore.js";
 import { loadClientYmLookups_ } from "./relationalWorkspaceInputsService.js";
 import { applyNormalizedCellWrite_, parseDeliveryFraction_, tryAllocateTemplateSheetRow } from "./relationalWorkspaceCore.js";
 import { convertSalariesColMapToSemanticMap, convertSalariesSemanticMapToColMap } from "./phase8BridgeLayoutService.js";
@@ -309,6 +310,7 @@ export async function loadClientCommissionsPayload({ clientId = undefined, clien
         .select("*")
         .eq("client_id", clientId)
         .order("scheduled_ym", { ascending: true })
+        .order("id", { ascending: true })
         .order("id", { ascending: true })
         .range(from, to)
     ),
@@ -1316,7 +1318,7 @@ async function applyPayrollImportCommissionSplitForMonth_({
     : null;
   const salLookup = ymLookups?.Salaries || { colToKey: new Map(), keyToCol: new Map(), baseYmToCol: new Map() };
   const startColIdx = salLookup?.baseYmToCol?.get(ym);
-  const ukTaxYearCode = fyCalendar?.monthByYm?.get(ym)?.ukTaxYearCode || "";
+  const ukTaxYearCode = fyCalendar?.monthByYm?.get(ym)?.ukTaxYearCode || ukTaxYearCodeForYm(ym);
 
   const groupedByEmp = new Map();
   for (const inst of paidInsts) {
@@ -1742,13 +1744,10 @@ export async function saveClientCommissionsSettings({
   }).catch(() => null);
   const syncRes = await syncClientCommissionsBeforeRecalc(supabase, clientId, { clientName: effClientName });
   try {
-    const { del2TierCache, invalidatePmaClientCache } = await import("./cacheService.js");
-    const nameKeyLower = String(effClientName).trim().toLowerCase();
-    if (nameKeyLower) {
-      await Promise.all([
-        del2TierCache(`pulse:client_settings:${nameKeyLower}`).catch(() => {}),
-        del2TierCache(`pulse:client_settings_crm:${nameKeyLower}`).catch(() => {}),
-      ]);
+    const { invalidatePmaClientCache } = await import("./cacheService.js");
+    const { invalidateClientSettingsOnlyCache } = await import("./clientSettingsService.js");
+    if (effClientName) {
+      await invalidateClientSettingsOnlyCache(effClientName, { includeCrmPreview: true }).catch(() => {});
     }
     await invalidatePmaClientCache(
       sbCtx?.clientSheetId || clientId,
@@ -2083,6 +2082,30 @@ export function redactCommissionsPayloadForUser(payload, sessionUser) {
       expenseCategoryName: sanitizeSpreadsheetTerms(inst.expenseCategoryName || ""),
       description: sanitizeSpreadsheetTerms(inst.description || ""),
     }));
+  }
+  if (Array.isArray(cloned.contractors)) {
+    cloned.contractors = cloned.contractors.map((c) => ({
+      ...c,
+      name: sanitizeSpreadsheetTerms(c.name || ""),
+      categoryName: sanitizeSpreadsheetTerms(c.categoryName || ""),
+    }));
+  }
+  if (Array.isArray(cloned.aliases)) {
+    cloned.aliases = cloned.aliases.map((al) => ({
+      ...al,
+      aliasRaw: sanitizeSpreadsheetTerms(al.aliasRaw || ""),
+      resolvedPayeeName: sanitizeSpreadsheetTerms(al.resolvedPayeeName || ""),
+    }));
+  }
+  if (Array.isArray(cloned.employees)) {
+    cloned.employees = cloned.employees.map((e) => ({
+      ...e,
+      name: sanitizeSpreadsheetTerms(e.name || ""),
+      roleTitle: sanitizeSpreadsheetTerms(e.roleTitle || ""),
+    }));
+  }
+  if (Array.isArray(cloned.availableCrmHeaders)) {
+    cloned.availableCrmHeaders = cloned.availableCrmHeaders.map((h) => sanitizeSpreadsheetTerms(h || ""));
   }
   return cloned;
 }
@@ -3127,6 +3150,7 @@ export async function loadClientPayrollCommissionsPromptForMonth({
         .select("*")
         .eq("client_id", clientId)
         .order("scheduled_ym", { ascending: true })
+        .order("id", { ascending: true })
     ),
     supabase.from("pulse_employees").select("*").eq("client_id", clientId),
     fetchAllPagedRows(() =>

@@ -17,6 +17,7 @@ import {
   ALERT_PRIORITY_TIERS,
   ALERT_PRIORITY_META,
   getAlertPriorityTier,
+  sanitizeSpreadsheetTerms,
 } from "../utils/helpers";
 
 export default function ClientSelectionView({
@@ -33,7 +34,9 @@ export default function ClientSelectionView({
 }) {
   const auth = useAuth();
   const currentUser = user || auth.user;
-  const isAdmin = !!(currentUser?.isAdmin || currentUser?.role === "Admin");
+  const isReadOnly = Boolean(currentUser?.isReadOnly);
+  const isAdmin = Boolean(!isReadOnly && (currentUser?.isAdmin || currentUser?.role === "Admin"));
+  const cleanErr = (m) => (isAdmin ? String(m || "") : sanitizeSpreadsheetTerms(String(m || "")));
   const [searchQuery, setSearchQuery] = React.useState("");
   const [priorityFilter, setPriorityFilter] = React.useState("all");
 
@@ -236,7 +239,7 @@ export default function ClientSelectionView({
         </div>
         {topTabsBar}
         <div style={styles.card}>
-          {error && <div style={styles.errorBanner}>{error}</div>}
+          {error && <div style={styles.errorBanner}>{cleanErr(error)}</div>}
           <div style={{ ...styles.successBanner, marginBottom: (!isSingleClientUser && managedClient && onClearManagedClient) ? "16px" : 0 }}>
             ✓ {managedClient ? `No outstanding alerts for ${managedClient.clientName}` : "No outstanding alerts"}
           </div>
@@ -266,9 +269,9 @@ export default function ClientSelectionView({
         </div>
         {topTabsBar}
         <div style={styles.card}>
-          {acceptError && <div style={styles.errorBanner}>{acceptError}</div>}
+          {acceptError && <div style={styles.errorBanner}>{cleanErr(acceptError)}</div>}
           {error ? (
-            <div style={{ ...styles.errorBanner, marginBottom: 0 }}>{error}</div>
+            <div style={{ ...styles.errorBanner, marginBottom: 0 }}>{cleanErr(error)}</div>
           ) : (
             <div style={{ ...styles.successBanner, marginBottom: 0 }}>
               ✓ {managedClient ? `No outstanding alerts for ${managedClient.clientName}` : "No outstanding alerts"}
@@ -291,8 +294,8 @@ export default function ClientSelectionView({
 
       <div style={styles.card}>
 
-        {acceptError && <div style={styles.errorBanner}>{acceptError}</div>}
-        {error && <div style={styles.errorBanner}>{error}</div>}
+        {acceptError && <div style={styles.errorBanner}>{cleanErr(acceptError)}</div>}
+        {error && <div style={styles.errorBanner}>{cleanErr(error)}</div>}
 
         {isLoading ? (
           <div>

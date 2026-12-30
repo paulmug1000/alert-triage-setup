@@ -83,7 +83,7 @@ export default function EomCrossCheckStep3Payroll({
                 onClick={onOpenPayrollImport}
                 style={{ padding: "5px 11px", fontSize: "12px", fontWeight: 600, background: "#f8fafc", color: "#334155", border: "1px solid #cbd5e1", borderRadius: "6px", cursor: "pointer" }}
               >
-                Open Payroll import
+                Open payroll import
               </button>
             )}
           </div>

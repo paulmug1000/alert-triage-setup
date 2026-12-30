@@ -57,22 +57,27 @@ const CATEGORY_COLORS = {
   Other: { bg: "#f3f4f6", color: "#374151", border: "#d1d5db" },
 };
 
-export function formatGBP(val) {
-  if (val == null || val === "" || isNaN(Number(val))) return "£0.00";
+export function formatGBP(val, symbol = "£", thousandsSeparator) {
+  const sym = symbol || "£";
+  const sep = thousandsSeparator || (sym === "€" ? "." : ",");
+  const locale = sep === "." ? "de-DE" : "en-GB";
+  if (val == null || val === "" || isNaN(Number(val))) return `${sym}0.00`;
   const num = Number(val);
   const sign = num < 0 ? "-" : "";
-  return `${sign}£${Math.abs(num).toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  return `${sign}${sym}${Math.abs(num).toLocaleString(locale, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 }
 
-export function formatAmountGBP(val, isNegative = false) {
+export function formatAmountGBP(val, isNegative = false, symbol = "£", thousandsSeparator) {
   if (val == null || val === "") return "";
+  const sym = symbol || "£";
+  const sep = thousandsSeparator || (sym === "€" ? "." : ",");
+  const locale = sep === "." ? "de-DE" : "en-GB";
   const s = String(val).trim();
-  const clean = s.replace(/[£,\s]/g, "");
-  const num = parseFloat(clean);
-  if (isNaN(num)) return s;
+  const num = parseMoney(s, sep);
+  if (!Number.isFinite(num) && !/\d/.test(s)) return s;
   const isNeg = num < 0 || isNegative || s.startsWith("-") || s.includes("-");
-  const abs = Math.abs(num).toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-  return isNeg ? `-£${abs}` : `£${abs}`;
+  const abs = Math.abs(num).toLocaleString(locale, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  return isNeg ? `-${sym}${abs}` : `${sym}${abs}`;
 }
 
 export function parseAmount(val, thousandsSeparator = null) {
@@ -81,13 +86,15 @@ export function parseAmount(val, thousandsSeparator = null) {
   return parseMoney(val, thousandsSeparator);
 }
 
-export function formatAmount2DP(val) {
+export function formatAmount2DP(val, symbol = "£", thousandsSeparator) {
   if (val == null || val === "") return "";
-  const num = parseAmount(val);
-  if (num === 0 && (val === 0 || val === "0" || val === "0.00" || val === "£0.00")) return "£0.00";
-  if (num === 0) return "£0.00";
+  const sym = symbol || "£";
+  const sep = thousandsSeparator || (sym === "€" ? "." : ",");
+  const locale = sep === "." ? "de-DE" : "en-GB";
+  const num = parseAmount(val, sep);
+  if (num === 0) return `${sym}0.00`;
   const sign = num < 0 ? "-" : "";
-  return `${sign}£${Math.abs(num).toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  return `${sign}${sym}${Math.abs(num).toLocaleString(locale, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 }
 
 /**
@@ -851,7 +858,7 @@ export default function CashflowWorkbenchView({
       toast.success("Salaries explanation note saved to cashflow adjustment.", { id: "cashflow-wb-api" });
       if (onRefresh) onRefresh();
     } catch (err) {
-      toast.error(err.message || "Failed to save salaries note", { id: "cashflow-wb-api" });
+      toast.error(isAdmin ? (err.message || "Failed to save salaries note") : sanitizeSpreadsheetTerms(err.message || "Failed to save salaries note"), { id: "cashflow-wb-api" });
     } finally {
       setApplyingSalariesNote(false);
     }
@@ -948,11 +955,11 @@ export default function CashflowWorkbenchView({
     } catch (err) {
       if (activeProvisionKeyRef.current !== targetProvisionKey) return;
       console.warn("Month preparation error:", err.message);
-      setTabError(err.message || "Failed to initialize month workspace");
+      setTabError(isAdmin ? (err.message || "Failed to initialize month workspace") : sanitizeSpreadsheetTerms(err.message || "Failed to initialize month workspace"));
     } finally {
       if (activeProvisionKeyRef.current === targetProvisionKey) setCreatingTab(false);
     }
-  }, [clientInfo, tabName, reconData, effectiveMonthKey, selectedClient, provisionKey, onTabCreated, onRefresh, isReadOnly]);
+  }, [clientInfo, tabName, reconData, effectiveMonthKey, selectedClient, provisionKey, onTabCreated, onRefresh, isReadOnly, isAdmin]);
 
   // Auto-provision month if missing in recon sheet (at most once per client/month selection)
   useEffect(() => {
@@ -1151,6 +1158,7 @@ export default function CashflowWorkbenchView({
 
   // Background Auto-Save to Recon Sheet (Do not save during Guided Setup unless explicitly forced upon completion)
   const triggerAutoSync = useCallback((txnsToSave, unreconToSave, options = {}) => {
+    if (isReadOnly) return Promise.resolve();
     if (isGuidedSetupOpen && !options.force) return Promise.resolve();
     if (!clientInfo?.clientId || !tabName) return Promise.resolve();
     return enqueueReconWrite(async () => {
@@ -1211,7 +1219,7 @@ export default function CashflowWorkbenchView({
         if (isSameActiveCtx()) setAutoSaveStatus("error");
       }
     });
-  }, [clientInfo, tabName, selectedClient, isGuidedSetupOpen, enqueueReconWrite, assignReconciledRowNums]);
+  }, [clientInfo, tabName, selectedClient, isGuidedSetupOpen, enqueueReconWrite, assignReconciledRowNums, isReadOnly]);
 
   // Count of newly imported bank transactions
   const newTxnsCount = useMemo(() => {
@@ -1256,6 +1264,7 @@ export default function CashflowWorkbenchView({
   };
 
   const triggerDebouncedAutoSync = useCallback((txnsToSave, unreconToSave, options = {}) => {
+    if (isReadOnly) return;
     if (isGuidedSetupOpen && !options.force) return;
     setAutoSaveStatus("saving");
     const targetCtx = {
@@ -1276,7 +1285,7 @@ export default function CashflowWorkbenchView({
         });
       }
     }, 1200);
-  }, [triggerAutoSync, isGuidedSetupOpen, clientInfo?.clientId, selectedClient, tabName]);
+  }, [triggerAutoSync, isGuidedSetupOpen, clientInfo?.clientId, selectedClient, tabName, isReadOnly]);
 
   const flushPendingWrites = useCallback(async () => {
     if (autoSaveTimerRef.current) {
@@ -1711,6 +1720,7 @@ export default function CashflowWorkbenchView({
 
   // 2. Fetch API Transactions (Xero / QuickBooks)
   const handleFetchApiTxns = async () => {
+    if (isReadOnly) return { success: false, error: "Read-only session." };
     if (!clientInfo?.clientId) {
       const errMsg = "Client configuration is incomplete.";
       setCustomModal({
@@ -1756,13 +1766,14 @@ export default function CashflowWorkbenchView({
       }
     } catch (err) {
       console.error("Error fetching API transactions:", err);
-      toast.error(err.message || "Failed to fetch transactions", { id: "cashflow-wb-api" });
+      const cleanMsg = isAdmin ? (err.message || "Failed to fetch transactions") : sanitizeSpreadsheetTerms(err.message || "Failed to fetch transactions");
+      toast.error(cleanMsg, { id: "cashflow-wb-api" });
       setCustomModal({
         title: "API download failed",
-        message: err.message,
+        message: cleanMsg,
         type: "error"
       });
-      return { success: false, error: err.message };
+      return { success: false, error: cleanMsg };
     } finally {
       setFetchingApi(false);
     }
@@ -1770,6 +1781,7 @@ export default function CashflowWorkbenchView({
 
   // Restart Month Handler (clears all transactions & unreconciled lines, re-opens guided setup)
   const handleRestartMonth = () => {
+    if (isReadOnly) return;
     setCustomModal({
       title: "Restart month setup?",
       message: `Are you sure you want to restart this month? This will clear all bank transactions and unreconciled items for ${reconData?.targetMonthLabel || "this month"}, and restart the guided setup process from the beginning.`,
@@ -1801,6 +1813,7 @@ export default function CashflowWorkbenchView({
 
   // Finish Guided Setup Handler
   const handleFinishGuidedSetup = async () => {
+    if (isReadOnly) return;
     if (unassignedOutgoingsCount > 0) {
       setCustomModal({
         title: "Category required",
@@ -1819,7 +1832,7 @@ export default function CashflowWorkbenchView({
       console.error("Finish guided setup error:", err);
       setCustomModal({
         title: "Save failed",
-        message: err.message,
+        message: isAdmin ? err.message : sanitizeSpreadsheetTerms(err.message),
         type: "error"
       });
     } finally {
@@ -1901,7 +1914,7 @@ export default function CashflowWorkbenchView({
       console.error("Update transactions error:", err);
       setCustomModal({
         title: "Update failed",
-        message: err.message,
+        message: isAdmin ? err.message : sanitizeSpreadsheetTerms(err.message),
         type: "error"
       });
     } finally {
@@ -2079,6 +2092,7 @@ export default function CashflowWorkbenchView({
   };
 
   const handleUnreconCategoryChange = (tx, newPlCategory) => {
+    if (isReadOnly) return;
     const updatedBank = bankTxns.map(t => {
       const isMatch = (t === tx) || (tx.id && t.id && t.id === tx.id) || (!tx.id && tx.rowNum != null && t.rowNum != null && t.rowNum === tx.rowNum);
       if (isMatch) {
@@ -2112,6 +2126,7 @@ export default function CashflowWorkbenchView({
   };
 
   const handleUnreconVatToggle = (tx) => {
+    if (isReadOnly) return;
     const nextVat = (tx.vatApplies === "Yes") ? "No" : "Yes";
     const updatedBank = bankTxns.map(t => {
       const isMatch = (t === tx) || (tx.id && t.id && t.id === tx.id) || (!tx.id && tx.rowNum != null && t.rowNum != null && t.rowNum === tx.rowNum);
@@ -2132,6 +2147,7 @@ export default function CashflowWorkbenchView({
   };
 
   const handleRemoveUnreconItem = (tx) => {
+    if (isReadOnly) return;
     const updatedBank = bankTxns.filter(t => !((t === tx) || (tx.id && t.id && t.id === tx.id) || (!tx.id && tx.rowNum != null && t.rowNum != null && t.rowNum === tx.rowNum)));
     const updatedUnrecon = unreconItems.filter(u => !isSameUnreconEntry(u, tx));
     lastBankTxnsMutationWasUserEditRef.current = true;
@@ -2142,6 +2158,7 @@ export default function CashflowWorkbenchView({
   };
 
   const handlePromptDeleteUnrecon = (tx) => {
+    if (isReadOnly) return;
     const desc = tx.payee || tx.particulars || "Transaction";
     const amtStr = formatAmount2DP(tx.outAmount || tx.inAmount || tx.amount);
     const dateStr = formatDateDMmmYy(tx.date);
@@ -2259,7 +2276,7 @@ export default function CashflowWorkbenchView({
     } catch (err) {
       setCustomModal({
         title: "File upload failed",
-        message: err.message,
+        message: isAdmin ? err.message : sanitizeSpreadsheetTerms(err.message),
         type: "error"
       });
     } finally {
@@ -2307,7 +2324,7 @@ export default function CashflowWorkbenchView({
     } catch (err) {
       setCustomModal({
         title: "Error parsing text",
-        message: err.message,
+        message: isAdmin ? err.message : sanitizeSpreadsheetTerms(err.message),
         type: "error"
       });
     } finally {
@@ -2726,7 +2743,7 @@ export default function CashflowWorkbenchView({
         </p>
         {tabError && (
           <div style={{ marginTop: "16px", color: "#dc2626", fontSize: "13px", display: "flex", flexDirection: "column", alignItems: "center", gap: "10px" }}>
-            <span>{tabError}</span>
+            <span>{isAdmin ? tabError : sanitizeSpreadsheetTerms(tabError)}</span>
             <button
               type="button"
               onClick={handleCreateTab}

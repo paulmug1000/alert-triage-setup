@@ -772,6 +772,8 @@ export async function fetchClientBankReconciliationStatus({
       }
     }
 
+    const todayYmd = new Date().toISOString().slice(0, 10);
+    const isCurrentOrFutureBound = Boolean(bounds.toDate && bounds.toDate >= todayYmd);
     const mappedAccounts = (faAccounts || []).map((meta) => {
       const codeKey = String(meta?.code || "").trim();
       const nameKey = normalizeStr_(meta?.name || "");
@@ -783,7 +785,8 @@ export async function fetchClientBankReconciliationStatus({
         : (nameKey && bsBalancesByName.has(nameKey) ? bsBalancesByName.get(nameKey) : null);
       const closingBalance = hasBsBal
         ? round2_(bsBal)
-        : (Number.isFinite(Number(meta?.currentBalance)) ? round2_(Number(meta.currentBalance)) : 0);
+        : (isCurrentOrFutureBound && Number.isFinite(Number(meta?.currentBalance)) ? round2_(Number(meta.currentBalance)) : null);
+      const ledgerUnavailable = !hasBsBal && closingBalance === null;
       const isArchived = String(meta?.status || "").toUpperCase() === "ARCHIVED";
       const row = {
         accountId: String(meta?.id || "").trim() || nameKey,
@@ -795,6 +798,7 @@ export async function fetchClientBankReconciliationStatus({
         accountName: row.accountName,
         statementBalance: null,
         closingXeroBalance: closingBalance,
+        ...(ledgerUnavailable ? { ledgerUnavailable: true } : {}),
         difference: 0,
         hasStatementBalance: false,
         isReconciled: true,
@@ -810,35 +814,57 @@ export async function fetchClientBankReconciliationStatus({
   };
 
   const runSageFetch = async (activeAuth) => {
-    const bizId = activeAuth.tenantId || "";
-    const [{ accounts: sageAccounts, unreconItems }, tbRes] = await Promise.all([
+    const bizId = activeAuth.businessId || activeAuth.tenantId || "";
+    const fetchAllSageTbPages_ = async () => {
+      const allItems = [];
+      for (let page = 1; page <= 25; page++) {
+        const res = await fetchSageWithRetry_(
+          `/trial_balance?from_date=1900-01-01&to_date=${encodeURIComponent(bounds.toDate)}&items_per_page=200&page=${page}`,
+          { method: "GET", headers: { Authorization: `Bearer ${activeAuth.accessToken}` } },
+          { businessId: bizId, label: `Sage BankRecon TrialBalance p${page}`, maxRetries: 2 }
+        );
+        if (res?.status === 401 || res?.status === 403) {
+          const authErr = new Error(`Sage TrialBalance unauthorized (${res.status})`);
+          authErr.status = res.status;
+          throw authErr;
+        }
+        if (!res?.ok) break;
+        const pageItems = extractSageTrialBalanceItems_(res.json);
+        if (!Array.isArray(pageItems) || pageItems.length === 0) break;
+        allItems.push(...pageItems);
+        const total = Number(res.json?.$total);
+        const hasNext = Boolean(res.json?.$next);
+        if (!hasNext && (!Number.isFinite(total) || allItems.length >= total)) break;
+        if (pageItems.length < 200 && !hasNext) break;
+      }
+      return allItems;
+    };
+    const [{ accounts: sageAccounts, unreconItems }, tbItems] = await Promise.all([
       fetchSageUnreconciledBankItems_({
         accessToken: activeAuth.accessToken,
         businessId: bizId,
         toDate: bounds.toDate,
       }),
-      fetchSageWithRetry_(
-        `/trial_balance?from_date=1900-01-01&to_date=${encodeURIComponent(bounds.toDate)}&items_per_page=200`,
-        { method: "GET", headers: { Authorization: `Bearer ${activeAuth.accessToken}` } },
-        { businessId: bizId, label: "Sage BankRecon TrialBalance", maxRetries: 2 }
-      ).catch(() => null),
+      fetchAllSageTbPages_().catch((tbErr) => {
+        if (tbErr?.status === 401 || tbErr?.status === 403) throw tbErr;
+        return [];
+      }),
     ]);
 
     const tbById = new Map();
     const tbByCode = new Map();
-    if (tbRes?.ok) {
-      const tbItems = extractSageTrialBalanceItems_(tbRes.json);
-      for (const ln of tbItems) {
-        const closeD = Number(ln?.closing_balance?.debit ?? ln?.debit ?? 0) || 0;
-        const closeC = Number(ln?.closing_balance?.credit ?? ln?.credit ?? 0) || 0;
-        const net = round2_(closeD - closeC);
-        const idKey = String(ln?.id || ln?.ledger_account?.id || "").trim();
-        const codeKey = String(ln?.nominal_code ?? "").trim();
-        if (idKey) tbById.set(idKey, net);
-        if (codeKey) tbByCode.set(codeKey, net);
-      }
+    for (const ln of tbItems || []) {
+      const closeD = Number(ln?.closing_balance?.debit ?? ln?.debit ?? 0) || 0;
+      const closeC = Number(ln?.closing_balance?.credit ?? ln?.credit ?? 0) || 0;
+      const net = round2_(closeD - closeC);
+      const idKey = String(ln?.id || ln?.ledger_account?.id || "").trim();
+      const codeKey = String(ln?.nominal_code ?? "").trim();
+      if (idKey) tbById.set(idKey, net);
+      if (codeKey) tbByCode.set(codeKey, net);
     }
 
+    const todayYmd = new Date().toISOString().slice(0, 10);
+    const isCurrentOrFutureBound = Boolean(bounds.toDate && bounds.toDate >= todayYmd);
     const mappedAccounts = (sageAccounts || []).map((meta) => {
       const lid = String(meta?.ledgerAccountId || "").trim();
       const codeKey = String(meta?.code || "").trim();
@@ -846,7 +872,8 @@ export async function fetchClientBankReconciliationStatus({
       const tbBal = lid && tbById.has(lid) ? tbById.get(lid) : (codeKey && tbByCode.has(codeKey) ? tbByCode.get(codeKey) : null);
       const closingBalance = hasTb
         ? round2_(tbBal)
-        : (Number.isFinite(Number(meta?.currentBalance)) ? round2_(Number(meta.currentBalance)) : 0);
+        : (isCurrentOrFutureBound && Number.isFinite(Number(meta?.currentBalance)) ? round2_(Number(meta.currentBalance)) : null);
+      const ledgerUnavailable = !hasTb && closingBalance === null;
       const isArchived = String(meta?.status || "").toUpperCase() === "ARCHIVED";
       const row = {
         accountId: String(meta?.id || "").trim() || normalizeStr_(meta?.name || ""),
@@ -857,6 +884,7 @@ export async function fetchClientBankReconciliationStatus({
         accountName: row.accountName,
         statementBalance: null,
         closingXeroBalance: closingBalance,
+        ...(ledgerUnavailable ? { ledgerUnavailable: true } : {}),
         difference: 0,
         hasStatementBalance: false,
         isReconciled: true,

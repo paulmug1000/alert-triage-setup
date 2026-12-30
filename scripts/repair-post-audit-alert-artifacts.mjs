@@ -338,6 +338,7 @@ async function step4ResolveHistoricalIncredibbleError(supabase, apply) {
         data_snapshot: JSON.stringify(nextSnap),
         updated_at: nowIso,
       })
+      .eq("client_name", INCREDIBBLE_ERR_CLIENT)
       .eq("id", row.id);
     if (memUpdErr) throw new Error(`Failed updating alert_memory ${row.id}: ${memUpdErr.message}`);
   }
@@ -364,6 +365,7 @@ async function step4ResolveHistoricalIncredibbleError(supabase, apply) {
         payload: nextPayload,
         updated_at: nowIso,
       })
+      .eq("client_name", INCREDIBBLE_ERR_CLIENT)
       .eq("id", row.id);
     if (paUpdErr) throw new Error(`Failed updating pulse_alerts ${row.id}: ${paUpdErr.message}`);
   }

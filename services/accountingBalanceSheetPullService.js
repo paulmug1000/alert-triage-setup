@@ -445,8 +445,10 @@ export function parseXeroBalanceSheetChunk({
 
       const isBank =
         coaType === "BANK" ||
-        /\bbank\b/i.test(r.sectionTitle) ||
-        (secLow.includes("cash") && !secLow.includes("non-cash"));
+        ((!coaType || coaType === "BANK") &&
+          !/loan|overdraft|borrowing|credit\s*card|liabilit/i.test(r.sectionTitle) &&
+          (/\bbank\b/i.test(r.sectionTitle) ||
+            (secLow.includes("cash") && !secLow.includes("non-cash"))));
       if (isBank) {
         const included = isIncludedBank(r.accountId, r.title);
         bankAccounts.push({
@@ -560,10 +562,13 @@ export function parseQuickBooksBalanceSheetChunk({
       if (!r) continue;
       const hdrCols = Array.isArray(r.Header?.ColData) ? r.Header.ColData : null;
       const hdrTitle = String(hdrCols?.[0]?.value || sectionTitle || "").trim();
+      const isLiabilityLikeHdr = /loan|overdraft|borrowing|credit\s*card|liabilit/i.test(hdrTitle);
       const nextInBank =
-        inBankSec ||
-        r.group === "BankAccounts" ||
-        /\bbank\b|\bcash at bank\b|\bchecking\b|\bsavings\b/i.test(hdrTitle);
+        isLiabilityLikeHdr
+          ? false
+          : inBankSec ||
+            r.group === "BankAccounts" ||
+            /\bbank\b|\bcash at bank\b|\bchecking\b|\bsavings\b/i.test(hdrTitle);
 
       if (r.type === "Section" && Array.isArray(r.Rows?.Row)) {
         if (hdrCols && hdrCols.length >= 2 && hdrCols[0]?.id) {
@@ -595,7 +600,7 @@ export function parseQuickBooksBalanceSheetChunk({
     dataColIndices.push(ci);
   }
   while (dataColIndices.length < n) {
-    dataColIndices.push(dataColIndices.length + 1);
+    dataColIndices.push(-1);
   }
 
   const rows = [];
@@ -609,7 +614,7 @@ export function parseQuickBooksBalanceSheetChunk({
     seenRowKeys.add(key);
 
     const coa = (id && coaById.get(id)) || coaByName.get(title.toLowerCase()) || null;
-    const vals = dataColIndices.map((ci) => parseReportNumber_(cols[ci]?.value));
+    const vals = dataColIndices.map((ci) => (ci >= 0 ? parseReportNumber_(cols[ci]?.value) : 0));
     const openVal = openValsByKey.get(key) ?? openValsByKey.get(`name:${title.toLowerCase()}`) ?? 0;
 
     rows.push({
@@ -678,10 +683,14 @@ export function parseQuickBooksBalanceSheetChunk({
       const secLow = r.sectionTitle.toLowerCase();
       const bal = round2_(r.vals[idx]);
 
+      const isLiabilityAccount =
+        classification === "Liability" ||
+        /Liability|Credit Card|Equity/i.test(acctType) ||
+        secLow.includes("liabilit");
       const isBank =
-        r.inBankSec ||
         acctType === "Bank" ||
-        /Checking|Savings|MoneyMarket|CashOnHand/i.test(subType);
+        (!isLiabilityAccount &&
+          (r.inBankSec || /Checking|Savings|MoneyMarket|CashOnHand/i.test(subType)));
       if (isBank) {
         const included = isIncludedBank(r.accountId, r.title);
         bankAccounts.push({
@@ -1563,7 +1572,7 @@ export async function pullNativeBalanceSheetSnapshots(ctx, options = {}) {
       Accept: "application/json",
     };
 
-    const accQuery = encodeURIComponent("SELECT * FROM Account WHERE Active = true MAXRESULTS 1000");
+    const accQuery = encodeURIComponent("SELECT * FROM Account WHERE Active IN (true, false) MAXRESULTS 1000");
     const accRes = await fetchQuickBooksWithRetry_(
       `https://quickbooks.api.intuit.com/v3/company/${encodeURIComponent(safeRealmId)}/query?query=${accQuery}&minorversion=73`,
       { headers, redirect: "manual" },

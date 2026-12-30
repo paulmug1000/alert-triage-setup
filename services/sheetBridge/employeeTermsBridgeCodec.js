@@ -454,6 +454,7 @@ export function collapseInboundEmployeesFromSalariesSheetBridge(parsedEmployees 
   if (!Array.isArray(parsedEmployees) || parsedEmployees.length === 0) return [];
   const existingById = new Map((existingEmployees || []).map((e) => [String(e?.id || ""), e]));
   const byParentKey = new Map();
+  const parentBySheetRowNum = new Map();
   const segments = [];
   const parents = [];
 
@@ -466,6 +467,10 @@ export function collapseInboundEmployeesFromSalariesSheetBridge(parsedEmployees 
       parents.push(row);
       const normName = String(row?.employee_name || "").trim().toLowerCase().replace(/\s+/g, " ");
       if (normName && !byParentKey.has(normName)) byParentKey.set(normName, row);
+      const rowNum = Number(row?.sheet_row_num);
+      if (Number.isInteger(rowNum) && rowNum >= 2 && !parentBySheetRowNum.has(rowNum)) {
+        parentBySheetRowNum.set(rowNum, row);
+      }
     }
   }
 
@@ -477,7 +482,11 @@ export function collapseInboundEmployeesFromSalariesSheetBridge(parsedEmployees 
     if (tag?.employeeId && existingById.has(tag.employeeId)) {
       const exParent = existingById.get(tag.employeeId);
       const normName = String(exParent?.employee_name || "").trim().toLowerCase().replace(/\s+/g, " ");
-      parent = byParentKey.get(normName) || null;
+      const exRowNum = Number(exParent?.sheet_row_num);
+      parent =
+        byParentKey.get(normName) ||
+        (Number.isInteger(exRowNum) && exRowNum >= 2 ? parentBySheetRowNum.get(exRowNum) : null) ||
+        null;
     }
     if (!parent) {
       const strippedName = String(segRow?.employee_name || "").replace(SEG_NAME_RE, "").trim().toLowerCase().replace(/\s+/g, " ");

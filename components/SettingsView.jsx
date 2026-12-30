@@ -169,14 +169,14 @@ export default function SettingsView({
   const getSecurityBadgeStyle = (action = "") => {
     const act = String(action).toUpperCase();
     if (act.includes("SUCCESS") || act.includes("ENTERED")) {
-      return { bg: "#dcfce7", color: "#166534", border: "#bbf7d0", label: act.includes("ENTERED") ? "Workspace Entered" : "Login Success" };
+      return { bg: "#dcfce7", color: "#166534", border: "#bbf7d0", label: act.includes("ENTERED") ? "Workspace entered" : "Login success" };
     }
     if (act.includes("FAILED") || act.includes("BLOCKED") || act.includes("LOCKED")) {
-      const label = act.includes("BLOCKED") ? "Login Blocked" : act.includes("LOCKED") ? "Rate Limited" : "Login Failed";
+      const label = act.includes("BLOCKED") ? "Login blocked" : act.includes("LOCKED") ? "Rate limited" : "Login failed";
       return { bg: "#fee2e2", color: "#991b1b", border: "#fecaca", label };
     }
     if (act.includes("REQUESTED") || act.includes("OTP")) {
-      return { bg: "#e0f2fe", color: "#0369a1", border: "#bae6fd", label: "Passcode Sent" };
+      return { bg: "#e0f2fe", color: "#0369a1", border: "#bae6fd", label: "Passcode sent" };
     }
     return { bg: "#f3f4f6", color: "#374151", border: "#e5e7eb", label: action || "Event" };
   };

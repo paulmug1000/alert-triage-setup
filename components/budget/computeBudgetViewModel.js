@@ -122,7 +122,7 @@ export function computeBudgetViewModel({
       const sCols =
         Array.isArray(sCfg.monthCols) && sCfg.monthCols.length === 12
           ? sCfg.monthCols
-          : Array.from({ length: 12 }, (_, mIdx) => (fIdxScan === 0 ? 6 : fIdxScan === 1 ? 21 : 36) + mIdx);
+          : Array.from({ length: 12 }, (_, mIdx) => 6 + fIdxScan * 15 + mIdx);
       const sStartYm = resolveFyStartYmForIdx(fIdxScan, sCfg, sCols);
       const sMetaCols = getBudgetFyMetaCols(fIdxScan, perFyListsEnabled);
       const sItemMetaByRow = resolveItemMetaForFyIdx(fIdxScan, sStartYm);
@@ -186,7 +186,7 @@ export function computeBudgetViewModel({
       const fCols =
         Array.isArray(fCfg.monthCols) && fCfg.monthCols.length === 12
           ? fCfg.monthCols
-          : Array.from({ length: 12 }, (_, mIdx) => (fIdx === 0 ? 6 : fIdx === 1 ? 21 : 36) + mIdx);
+          : Array.from({ length: 12 }, (_, mIdx) => 6 + fIdx * 15 + mIdx);
       const fStartYm = resolveFyStartYmForIdx(fIdx, fCfg, fCols);
       const fFrozen =
         fStartYm && normLocksByFy[fStartYm]?.locked ? normLocksByFy[fStartYm]?.frozenConfig || null : null;

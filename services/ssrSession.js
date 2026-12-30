@@ -376,15 +376,18 @@ export async function getSsrLiveSessionUser(req, res = null) {
       sessionUser.role !== refreshed.role &&
       (newRank === 0 || oldRank === 0 || newRank <= oldRank);
 
+    const refreshedClientsSet = Array.isArray(refreshed.assignedClients)
+      ? new Set(refreshed.assignedClients.map((x) => String(x || "").trim().toLowerCase()))
+      : null;
     const privilegesDowngraded =
       (sessionUser.isAdmin && !refreshed.isAdmin) ||
       (!sessionUser.isSenior && refreshed.isSenior) ||
       (!sessionUser.isReadOnly && refreshed.isReadOnly) ||
       roleDowngradedOrChanged ||
-      (Array.isArray(refreshed.assignedClients) &&
+      (refreshedClientsSet !== null &&
         (sessionUser.assignedClients === "*" ||
           (Array.isArray(sessionUser.assignedClients) &&
-            sessionUser.assignedClients.some((c) => !refreshed.assignedClients.includes(c)))));
+            sessionUser.assignedClients.some((c) => !refreshedClientsSet.has(String(c || "").trim().toLowerCase())))));
 
     if (changed && privilegesDowngraded) {
       await recordUserRevokedAt(liveUser.email, Math.floor(Date.now() / 1000)).catch(() => { });
@@ -939,6 +942,18 @@ export async function getSsrInitialPortalData(req, sessionUser, query = {}) {
                 selectedRaw.pulseLive = nextPulseLive;
                 selectedRaw.setupMode = staffCanAccessPma ? rawSetupMode : (rawSetupMode && !nextPulseLive);
               } catch { }
+            }
+          } else if (isPulseOnly) {
+            try {
+              const { assertClientPortalLive } = await import("./setupService.js");
+              const gateCheck = await assertClientPortalLive(sessionUser, selectedRaw.clientName);
+              if (gateCheck && !gateCheck.allowed) {
+                selectedRaw.setupMode = true;
+                selectedRaw.pulseLive = false;
+              }
+            } catch {
+              selectedRaw.setupMode = true;
+              selectedRaw.pulseLive = false;
             }
           }
         } catch { }

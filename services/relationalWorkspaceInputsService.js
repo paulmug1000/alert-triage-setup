@@ -995,6 +995,7 @@ export async function saveEmployeeDataDirect({
       .from("pulse_employees")
       .update(payload)
       .eq("id", existing.id)
+      .eq("client_id", sbCtx.clientId)
       .select("*")
       .single();
     if (error) throw new Error(`Failed updating employee: ${error.message}`);
@@ -2746,7 +2747,7 @@ export async function saveDividendsDataDirect({
 
   let savedUuid = existing?.id || null;
   if (existing?.id) {
-    const { error } = await supabase.from("pulse_outgoing_items").update(payload).eq("id", existing.id);
+    const { error } = await supabase.from("pulse_outgoing_items").update(payload).eq("id", existing.id).eq("client_id", sbCtx.clientId);
     if (error) throw new Error(`Failed updating dividend row: ${error.message}`);
   } else {
     const { data: inserted, error } = await supabase.from("pulse_outgoing_items").insert(payload).select("id").single();
@@ -2940,7 +2941,7 @@ export async function saveProfitShareReleaseDirect({
   };
 
   if (existing?.id) {
-    const { error } = await supabase.from("pulse_outgoing_items").update(payload).eq("id", existing.id);
+    const { error } = await supabase.from("pulse_outgoing_items").update(payload).eq("id", existing.id).eq("client_id", sbCtx.clientId);
     if (error) throw new Error(`Failed updating profit share release row: ${error.message}`);
   } else if (!isClearing) {
     const { error } = await supabase.from("pulse_outgoing_items").insert(payload).select("id").single();
@@ -3341,7 +3342,7 @@ export async function saveExpenseMetadataDirect({
 
   let savedUuid = existing?.id || null;
   if (existing?.id) {
-    let { error } = await supabase.from("pulse_outgoing_items").update(payload).eq("id", existing.id);
+    let { error } = await supabase.from("pulse_outgoing_items").update(payload).eq("id", existing.id).eq("client_id", sbCtx.clientId);
     if (error && cashSchedSchemaReady && isMissingOutgoingsCashScheduleSchemaError(error)) {
       invalidateOutgoingsCashScheduleSchemaStatusCache();
       cashSchedSchemaReady = false;
@@ -3349,7 +3350,7 @@ export async function saveExpenseMetadataDirect({
       delete fallbackPayload.cash_schedule_mode;
       delete fallbackPayload.cash_schedule_config;
       delete fallbackPayload.effective_vat_rate;
-      const retry = await supabase.from("pulse_outgoing_items").update(fallbackPayload).eq("id", existing.id);
+      const retry = await supabase.from("pulse_outgoing_items").update(fallbackPayload).eq("id", existing.id).eq("client_id", sbCtx.clientId);
       error = retry.error;
     }
     if (error) throw new Error(`Failed updating expense row: ${error.message}`);

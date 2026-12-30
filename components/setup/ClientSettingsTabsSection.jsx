@@ -3595,7 +3595,7 @@ export function ClientSettingsTabsSection({ ctx }) {
                                           return { ...prev, crmStatusMapping: next };
                                         });
                                       }}
-                                      placeholder={isCrmStatus ? "CRM Stage Name" : "e.g. Qualified, Presentation, Closed Won"}
+                                      placeholder={isCrmStatus ? "CRM stage name" : "e.g. Qualified, Presentation, Closed Won"}
                                       title={isCrmStatus ? "CRM status name is pulled from CRM and is not editable" : "Manually added status name"}
                                       style={{
                                         width: "100%",
@@ -3933,7 +3933,7 @@ export function ClientSettingsTabsSection({ ctx }) {
                                     next[idx] = { ...next[idx], crmProductLine: e.target.value };
                                     updateSettingsField(prev => ({ ...prev, jobs: { ...prev.jobs, productLineMappings: next } }));
                                   }}
-                                  placeholder={isCrmPl ? "CRM Product Line" : "Raw CRM product name..."}
+                                  placeholder={isCrmPl ? "CRM product line" : "Raw CRM product name..."}
                                   title={isCrmPl ? "Product line name is pulled from CRM and is not editable" : "Manually added product line"}
                                   style={{
                                     flex: 1,
@@ -4103,7 +4103,7 @@ export function ClientSettingsTabsSection({ ctx }) {
                                     next[idx] = { ...next[idx], crmSource: e.target.value };
                                     updateSettingsField(prev => ({ ...prev, jobs: { ...prev.jobs, leadSourceMappings: next } }));
                                   }}
-                                  placeholder={isCrmLs ? "CRM Lead Source" : "Raw CRM source..."}
+                                  placeholder={isCrmLs ? "CRM lead source" : "Raw CRM source..."}
                                   title={isCrmLs ? "Lead source name is pulled from CRM and is not editable" : "Manually added lead source"}
                                   style={{
                                     flex: 1,

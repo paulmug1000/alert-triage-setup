@@ -500,6 +500,10 @@ export default function PortalJobsView({
   const [crmElapsedSec, setCrmElapsedSec] = useState(0);
   const onAfterCrmSyncRef = useRef(onAfterCrmSync || onRefresh);
   onAfterCrmSyncRef.current = onAfterCrmSync || onRefresh;
+  const activeClientGenRef = useRef(0);
+  useEffect(() => {
+    activeClientGenRef.current += 1;
+  }, [clientId, clientName]);
 
   // Check if a CRM sync is already running on mount or client switch
   useEffect(() => {
@@ -588,8 +592,8 @@ export default function PortalJobsView({
             startedAt: null,
             stageMessage: "",
             feedback: isErr
-              ? { type: "error", text: resData.error || `Could not complete ${crmDisplayName} sync.` }
-              : { type: "success", text: resData.summaryMessage || `Synced with ${crmDisplayName}` },
+              ? { type: "error", text: isSysAdmin ? (resData.error || `Could not complete ${crmDisplayName} sync.`) : sanitizeSpreadsheetTerms(resData.error || `Could not complete ${crmDisplayName} sync.`) }
+              : { type: "success", text: isSysAdmin ? (resData.summaryMessage || `Synced with ${crmDisplayName}`) : sanitizeSpreadsheetTerms(resData.summaryMessage || `Synced with ${crmDisplayName}`) },
           });
           if (!isErr && onAfterCrmSyncRef.current) {
             onAfterCrmSyncRef.current();
@@ -605,7 +609,7 @@ export default function PortalJobsView({
       cancelled = true;
       clearInterval(intervalId);
     };
-  }, [crmSyncState.running, crmSyncState.runId, clientId, clientName, crmTool, crmDisplayName]);
+  }, [crmSyncState.running, crmSyncState.runId, clientId, clientName, crmTool, crmDisplayName, isSysAdmin]);
 
   // Auto-clear non-error sync feedback after 4 seconds
   useEffect(() => {
@@ -618,6 +622,7 @@ export default function PortalJobsView({
 
   const handleStartCrmSync = async () => {
     if (isReadOnly || !canShowCrmSync || crmSyncState.running || !clientId) return;
+    const reqGen = activeClientGenRef.current;
     setCrmSyncState({
       running: true,
       runId: null,
@@ -637,6 +642,7 @@ export default function PortalJobsView({
         }),
       });
       const resData = await res.json().catch(() => ({}));
+      if (activeClientGenRef.current !== reqGen) return;
       if (!res.ok || !resData.success) {
         throw new Error(resData.error || `Could not start ${crmDisplayName} sync.`);
       }
@@ -646,7 +652,7 @@ export default function PortalJobsView({
           runId: null,
           startedAt: null,
           stageMessage: "",
-          feedback: { type: "info", text: resData.message || `Synced with ${crmDisplayName} moments ago.` },
+          feedback: { type: "info", text: isSysAdmin ? (resData.message || `Synced with ${crmDisplayName} moments ago.`) : sanitizeSpreadsheetTerms(resData.message || `Synced with ${crmDisplayName} moments ago.`) },
         });
         if (onAfterCrmSyncRef.current) onAfterCrmSyncRef.current();
         return;
@@ -661,12 +667,14 @@ export default function PortalJobsView({
         });
       }
     } catch (err) {
+      if (activeClientGenRef.current !== reqGen) return;
+      const msg = err.message || `Could not start ${crmDisplayName} sync.`;
       setCrmSyncState({
         running: false,
         runId: null,
         startedAt: null,
         stageMessage: "",
-        feedback: { type: "error", text: err.message || `Could not start ${crmDisplayName} sync.` },
+        feedback: { type: "error", text: isSysAdmin ? msg : sanitizeSpreadsheetTerms(msg) },
       });
     }
   };
@@ -808,11 +816,13 @@ export default function PortalJobsView({
         }
         targetSaved = true;
         const cleanRefUpper = String(inv.ref || "").trim().replace(/^#/, "").toUpperCase();
+        const removeSet = new Set(Array.isArray(promptInfo.slotIndices) ? promptInfo.slotIndices : [promptInfo.idx]);
         const updatedInvoices = (editingJob?.invoices || []).filter((cur, i) => {
+          if (removeSet.has(i)) return false;
           if (promptInfo.isComposite && cleanRefUpper) {
             return String(cur?.ref || "").trim().replace(/^#/, "").toUpperCase() !== cleanRefUpper;
           }
-          return i !== promptInfo.idx;
+          return true;
         });
         syncEditingJobBaselineRef.current = true;
         setEditingJob((prev) => (prev ? { ...prev, invoices: updatedInvoices } : prev));
@@ -860,7 +870,15 @@ export default function PortalJobsView({
           throw new Error(resData?.error || "Failed to move invoice to target job");
         }
         targetSaved = true;
-        const updatedInvoices = (editingJob?.invoices || []).filter((_, i) => i !== promptInfo.idx);
+        const cleanRefUpper = String(inv.ref || "").trim().replace(/^#/, "").toUpperCase();
+        const removeSet = new Set(Array.isArray(promptInfo.slotIndices) ? promptInfo.slotIndices : [promptInfo.idx]);
+        const updatedInvoices = (editingJob?.invoices || []).filter((cur, i) => {
+          if (removeSet.has(i)) return false;
+          if (promptInfo.isComposite && cleanRefUpper) {
+            return String(cur?.ref || "").trim().replace(/^#/, "").toUpperCase() !== cleanRefUpper;
+          }
+          return true;
+        });
         syncEditingJobBaselineRef.current = true;
         setEditingJob((prev) => (prev ? { ...prev, invoices: updatedInvoices } : prev));
         setMovingPromptInvoice(null);
@@ -898,7 +916,15 @@ export default function PortalJobsView({
       targetSaved = true;
 
       const previousInvoices = editingJob?.invoices || [];
-      const updatedInvoices = previousInvoices.filter((_, i) => i !== promptInfo.idx);
+      const cleanRefUpperFb = String(inv.ref || "").trim().replace(/^#/, "").toUpperCase();
+      const removeSetFb = new Set(Array.isArray(promptInfo.slotIndices) ? promptInfo.slotIndices : [promptInfo.idx]);
+      const updatedInvoices = previousInvoices.filter((cur, i) => {
+        if (removeSetFb.has(i)) return false;
+        if (promptInfo.isComposite && cleanRefUpperFb) {
+          return String(cur?.ref || "").trim().replace(/^#/, "").toUpperCase() !== cleanRefUpperFb;
+        }
+        return true;
+      });
       syncEditingJobBaselineRef.current = true;
       setEditingJob((prev) => (prev ? { ...prev, invoices: updatedInvoices } : prev));
 
@@ -1255,7 +1281,7 @@ export default function PortalJobsView({
       const seenKeys = new Set();
       baseList = jobsData.all
         .map((j) => {
-          const key = j.id !== undefined ? j.id : (j.parentId !== undefined ? j.parentId : j.rowNumber);
+          const key = j.id !== undefined ? j.id : (j.jobUuid !== undefined && j.jobUuid !== null ? j.jobUuid : (j.parentId !== undefined ? j.parentId : j.rowNumber));
           if (key !== undefined) seenKeys.add(String(key));
           const opt = key !== undefined ? optimisticJobs[key] : null;
           if (opt?._deletedOptimistic) {
@@ -1315,9 +1341,10 @@ export default function PortalJobsView({
       const baseRevNum = Number(meta.baseRev ?? firstM.revNum ?? parseMoney(firstM.revenue, thousandsSeparator)) || 0;
       const baseDcNum = Number(meta.baseDC ?? firstM.costsNum ?? parseMoney(firstM.directCosts, thousandsSeparator)) || 0;
       const seriesEndDate = meta.noEndDate ? NO_END_DATE_SHEET_VALUE : (meta.endDate || lastM.endDate || "");
+      const seriesToken = mList.find((m) => m.retainerSeriesId)?.retainerSeriesId || firstM.retainerSeriesId || firstM.jobUuid || firstM.rowNumber || `${firstM.client || ""}_${seriesName}`;
       grouped.push({
         ...firstM,
-        id: `varret_${firstM.rowNumber || 0}_${seriesName}`,
+        id: `varret_${seriesToken}`,
         jobUuid: firstM.jobUuid || null,
         retainerSeriesId: mList.find((m) => m.retainerSeriesId)?.retainerSeriesId || firstM.retainerSeriesId || null,
         client: firstM.client,
@@ -3258,7 +3285,7 @@ export default function PortalJobsView({
     if (!Number.isFinite(parsedAmt) || (isSingleMonth ? parsedAmt < 0 : parsedAmt <= 0)) {
       setSplitError(
         isSingleMonth
-          ? "Please enter a valid non-negative fee amount (£0.00 to pause this month)."
+          ? `Please enter a valid non-negative fee amount (${currencySymbol || "£"}0.00 to pause this month).`
           : "Please enter a valid positive monthly revenue amount."
       );
       return;
@@ -3709,8 +3736,8 @@ export default function PortalJobsView({
         const next = { ...prev };
         if (targetJob.isVariableRetainerSeries && Array.isArray(targetJob.varSeriesMonths)) {
           for (const m of targetJob.varSeriesMonths) {
-            const mKey = m.id !== undefined ? m.id : (m.parentId !== undefined ? m.parentId : m.rowNumber);
-            if (mKey !== undefined) {
+            const mKey = m.id !== undefined ? m.id : (m.jobUuid !== undefined && m.jobUuid !== null ? m.jobUuid : (m.parentId !== undefined ? m.parentId : m.rowNumber));
+            if (mKey !== undefined && mKey !== null) {
               next[mKey] = {
                 _deletedOptimistic: true,
                 _deletedClient: String(m.client || targetJob.client || "").trim().toLowerCase(),
@@ -3719,8 +3746,8 @@ export default function PortalJobsView({
             }
           }
         }
-        const jobKey = targetJob.id !== undefined ? targetJob.id : (targetJob.parentId !== undefined ? targetJob.parentId : targetJob.rowNumber);
-        if (jobKey !== undefined) {
+        const jobKey = targetJob.id !== undefined ? targetJob.id : (targetJob.jobUuid !== undefined && targetJob.jobUuid !== null ? targetJob.jobUuid : (targetJob.parentId !== undefined ? targetJob.parentId : targetJob.rowNumber));
+        if (jobKey !== undefined && jobKey !== null) {
           next[jobKey] = {
             _deletedOptimistic: true,
             _deletedClient: String(targetJob.client || "").trim().toLowerCase(),

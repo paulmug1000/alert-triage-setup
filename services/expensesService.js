@@ -18,6 +18,7 @@ import { waitUntil } from "@vercel/functions";
 import { getSheetsClient, withRetry, getSheetGid, getSheetTitles, colLetterToNum, extractSheetIdFromUrl } from "./sheetsClient.js";
 import { logPmaActivity } from "./pmaLogger.js";
 import { sanitizeFormulaInput, formatTextForSheetUserEntered, stripSheetTextEscape, unwrapSheetId } from "./userPermissions.js";
+import { evaluateSafeArithmetic } from "../utils/helpersJobsAndAlerts.js";
 import {
   extractOutgoingFyVisibility,
   ISO_FY_YM_RE,
@@ -564,6 +565,27 @@ export async function fetchExpensesData(clientName, clientSheetId, bypassCache =
           .filter((it) => it && it.section === "expense" && (it.sheet_row_num === null || it.sheet_row_num === undefined))
           .sort((a, b) => (Number(a.sort_order) || 0) - (Number(b.sort_order) || 0))
       : [];
+    const overflowCcy = String(relTenantKeyInfo?.currency_symbol || "£").trim() || "£";
+    const overflowSep = String(relTenantKeyInfo?.thousands_separator || ",").trim() || ",";
+    const fmtOverflowMoney_ = (val) => {
+      const rounded = Math.round(Number(val) || 0);
+      const absFormatted = Math.abs(rounded).toLocaleString("en-GB").replace(/,/g, overflowSep);
+      return rounded < 0 ? `-${overflowCcy}${absFormatted}` : `${overflowCcy}${absFormatted}`;
+    };
+    const parseOverflowAmt_ = (v) => {
+      if (typeof v === "number") return Number.isFinite(v) ? v : 0;
+      const s = String(v ?? "").trim();
+      if (s.startsWith("=")) {
+        const cleaned = s.slice(1).replace(/\s+/g, "");
+        if (/^[0-9+\-*/().]+$/.test(cleaned)) {
+          try {
+            const ev = evaluateSafeArithmetic(s);
+            if (typeof ev === "number" && Number.isFinite(ev)) return ev;
+          } catch {}
+        }
+      }
+      return parseNum(v);
+    };
     for (const oe of overflowExpItems) {
       const category = String(oe.name || "").trim();
       const isHidden = category.toLowerCase() === "hide";
@@ -577,9 +599,9 @@ export async function fetchExpensesData(clientName, clientSheetId, bypassCache =
         let fySum = 0;
         const months = fy.monthCols.map((m) => {
           const rawV = m.isoMonth && ymAmts[m.isoMonth] !== undefined ? ymAmts[m.isoMonth] : 0;
-          const nVal = parseNum(rawV);
+          const nVal = parseOverflowAmt_(rawV);
           fySum += nVal;
-          const fmt = `£${Math.round(nVal).toLocaleString("en-GB")}`;
+          const fmt = fmtOverflowMoney_(nVal);
           const fNote = (m.isoMonth && oe.field_notes?.[`ym:${m.isoMonth}`]) || "";
           return {
             colLetter: m.colLetter,
@@ -590,7 +612,7 @@ export async function fetchExpensesData(clientName, clientSheetId, bypassCache =
             note: String(fNote || ""),
           };
         });
-        fyData[fy.id] = { months, total: `£${Math.round(fySum).toLocaleString("en-GB")}` };
+        fyData[fy.id] = { months, total: fmtOverflowMoney_(fySum) };
       });
       const isCommPhasingOe = isCommissionPhasingOutgoingRow(oe);
       const isEmpCommOe = isEmployeeCommissionOutgoingRow(oe);
@@ -1099,10 +1121,24 @@ export async function fetchBudgetExpensesData(clientName, clientSheetId, bypassC
             const rawVal = hasYm
               ? ymMap[m.isoMonth]
               : (Object.prototype.hasOwnProperty.call(colMap, String(m.colIdx)) ? colMap[String(m.colIdx)] : 0);
-            const amount = parseNum(rawVal);
+            let amount;
+            if (typeof rawVal === "string" && rawVal.trim().startsWith("=")) {
+              try {
+                const ev = evaluateSafeArithmetic(rawVal.trim());
+                amount = typeof ev === "number" && Number.isFinite(ev) ? ev : parseNum(rawVal);
+              } catch {
+                amount = parseNum(rawVal);
+              }
+            } else {
+              amount = parseNum(rawVal);
+            }
             sum += amount;
             const rounded = Math.round(amount);
-            const value = rounded < 0 ? `-£${Math.abs(rounded).toLocaleString("en-GB")}` : `£${rounded.toLocaleString("en-GB")}`;
+            const budTki = relBundleRef?.tenantKeyInfo || null;
+            const budCcy = String(budTki?.currency_symbol || "£").trim() || "£";
+            const budSep = String(budTki?.thousands_separator || ",").trim() || ",";
+            const absRounded = Math.abs(rounded).toLocaleString("en-GB").replace(/,/g, budSep);
+            const value = rounded < 0 ? `-${budCcy}${absRounded}` : `${budCcy}${absRounded}`;
             return {
               isoMonth: m.isoMonth || null,
               monthLabel: m.label,
@@ -1111,7 +1147,11 @@ export async function fetchBudgetExpensesData(clientName, clientSheetId, bypassC
             };
           });
           const roundedSum = Math.round(sum);
-          const total = roundedSum < 0 ? `-£${Math.abs(roundedSum).toLocaleString("en-GB")}` : `£${roundedSum.toLocaleString("en-GB")}`;
+          const budTkiT = relBundleRef?.tenantKeyInfo || null;
+          const budCcyT = String(budTkiT?.currency_symbol || "£").trim() || "£";
+          const budSepT = String(budTkiT?.thousands_separator || ",").trim() || ",";
+          const absSum = Math.abs(roundedSum).toLocaleString("en-GB").replace(/,/g, budSepT);
+          const total = roundedSum < 0 ? `-${budCcyT}${absSum}` : `${budCcyT}${absSum}`;
           fyData[fy.id] = { months, total };
         }
 

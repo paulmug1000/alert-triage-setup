@@ -52,7 +52,7 @@ export default function ExternalSheetLinkModal({
   isAdmin = false,
   onSaved,
 }) {
-  const mobileViewport = useMobileVisualViewport(true);
+  const mobileViewport = useMobileVisualViewport(Boolean(isOpen));
   const [spreadsheetUrl, setSpreadsheetUrl] = useState("");
   const [sheetName, setSheetName] = useState("");
   const [cellRef, setCellRef] = useState("");
@@ -351,7 +351,7 @@ export default function ExternalSheetLinkModal({
         zIndex: 10050,
         backgroundColor: "rgba(15, 23, 42, 0.55)",
         display: "flex",
-        alignItems: "center",
+        alignItems: mobileViewport ? "stretch" : "center",
         justifyContent: "center",
         padding: getSafeAreaOverlayPadding(mobileViewport, 8, 16),
         boxSizing: "border-box",

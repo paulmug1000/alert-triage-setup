@@ -2227,6 +2227,7 @@ export default function CashEditView({
         colLetter={bankModal.colLetter}
         isSysAdmin={isSysAdmin}
         currencySymbol={currencySymbol}
+        thousandsSeparator={thousandsSeparator}
         configuredBankAccounts={cashData?.bankAccounts || []}
         initialBreakdown={bankModal.colIdx != null ? matrix[`${CASH_ACTUAL_CLOSING_ROW_KEY}_${bankModal.colIdx}`]?.bankBreakdown || null : null}
         currentCellNumericValue={bankModal.colIdx != null ? matrix[`${CASH_ACTUAL_CLOSING_ROW_KEY}_${bankModal.colIdx}`]?.numericValue ?? null : null}

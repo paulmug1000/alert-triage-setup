@@ -11,6 +11,7 @@ import { computeAndPersistNativeMasterComparisons } from "./nativeMasterComparis
 import { sanitizeSheetCell_, sanitizeSheetMatrix_, assertValidQBRealmId, fetchQuickBooksWithRetry_, fetchXeroWithRetry_, patchGrid2DCell, readKeyInfoCellRaw, loadConnectorContextState, saveConnectorConfigPatch, persistConnectorScriptProperties, stampMasterCompTimestamp, normalizeVirtualMasterGrid, defaultSleepMs } from "./nativeConnectorUtils.js";
 import { derivePlCategoriesFromLines, invalidateTenantKeyInfoCache, loadTenantKeyInfo, persistMasterAccountingOrgIdDirect, upsertTenantKeyInfo } from "./tenantKeyInfoService.js";
 import { NATIVE_COST_CONFIG, fetchQBCostTransactions_, fetchQBExpenseAccountsList_, fetchXeroCostTransactions_, fetchXeroExpenseAccountsList_, formatDateLocalYmd_, normalizeAccountingToolName_, parseDateSafe_, readTkiOrOverrideStartDate_, resolveAccountingAuth_, round2_ } from "./nativeAccountingPullService.js";
+import { resolveFullPrecisionAmount_ } from "./calcEngine/jobVectors.js";
 import { fetchFreeAgentCategories } from "./freeagentService.js";
 import {
   fetchFreeAgentBoundaryManualJournals_,
@@ -984,8 +985,10 @@ export async function fetchNativeSingleMonthPLReport(ctx, fromDateStr, toDateStr
         if (!rawTitle) return;
         const numVal = parseFloat(String(rawVal || "0").replace(/[£$€,\s]/g, "")) || 0;
         const norm = rawTitle.replace(/^\d+\s*[-–]\s*/, "").toLowerCase().trim();
-        if (norm.includes("depreciation")) depreciationVal = round2_(depreciationVal + numVal);
         if (r.RowType === "Row") {
+          if (norm.includes("depreciation") && !norm.startsWith("total ")) {
+            depreciationVal = round2_(depreciationVal + numVal);
+          }
           const prev = plMap.get(norm);
           plMap.set(norm, prev ? { originalTitle: prev.originalTitle, amount: round2_(prev.amount + numVal) } : { originalTitle: rawTitle, amount: numVal });
         } else if (r.RowType === "SummaryRow") summaryTotals.set(norm, { originalTitle: rawTitle, amount: numVal });
@@ -1014,10 +1017,13 @@ export async function fetchNativeSingleMonthPLReport(ctx, fromDateStr, toDateStr
         if (!rawTitle) return;
         const numVal = parseFloat(String(rawVal || "0").replace(/[£$€,\s]/g, "")) || 0;
         const norm = rawTitle.replace(/^\d+\s*[-–]\s*/, "").toLowerCase().trim();
-        if (norm.includes("depreciation")) depreciationVal = round2_(depreciationVal + numVal);
+        if (!isSummaryRow && norm.includes("depreciation") && !norm.startsWith("total ")) {
+          depreciationVal = round2_(depreciationVal + numVal);
+        }
         if (isSummaryRow) {
           summaryTotals.set(norm, { originalTitle: rawTitle, amount: numVal });
         }
+        // Preserve plMap.set on QB SummaryRow (Cat86.2 contract: both summaryTotals and categories populated)
         const prev = plMap.get(norm);
         plMap.set(norm, prev ? { originalTitle: prev.originalTitle, amount: round2_(prev.amount + numVal) } : { originalTitle: rawTitle, amount: numVal });
       }
@@ -1041,9 +1047,11 @@ export async function fetchNativeSingleMonthPLReport(ctx, fromDateStr, toDateStr
       if (!rawTitle || ln.type === "Section") continue;
       const numVal = parseFloat(String(faMonth?.valuesByTitle?.get(rawTitle) ?? "0").replace(/[£$€,\s]/g, "")) || 0;
       const norm = rawTitle.replace(/^\d+\s*[-–]\s*/, "").toLowerCase().trim();
-      if (norm.includes("depreciation")) depreciationVal = round2_(depreciationVal + numVal);
       if (ln.type === "SummaryRow") summaryTotals.set(norm, { originalTitle: rawTitle, amount: numVal });
       else {
+        if (norm.includes("depreciation") && !norm.startsWith("total ")) {
+          depreciationVal = round2_(depreciationVal + numVal);
+        }
         const prev = plMap.get(norm);
         plMap.set(norm, prev ? { originalTitle: prev.originalTitle, amount: round2_(prev.amount + numVal) } : { originalTitle: rawTitle, amount: numVal });
       }
@@ -1068,9 +1076,11 @@ export async function fetchNativeSingleMonthPLReport(ctx, fromDateStr, toDateStr
       if (!rawTitle || ln.type === "Section") continue;
       const numVal = parseFloat(String(sageMonth?.valuesByTitle?.get(rawTitle) ?? "0").replace(/[£$€,\s]/g, "")) || 0;
       const norm = rawTitle.replace(/^\d+\s*[-–]\s*/, "").toLowerCase().trim();
-      if (norm.includes("depreciation")) depreciationVal = round2_(depreciationVal + numVal);
       if (ln.type === "SummaryRow") summaryTotals.set(norm, { originalTitle: rawTitle, amount: numVal });
       else {
+        if (norm.includes("depreciation") && !norm.startsWith("total ")) {
+          depreciationVal = round2_(depreciationVal + numVal);
+        }
         const prev = plMap.get(norm);
         plMap.set(norm, prev ? { originalTitle: prev.originalTitle, amount: round2_(prev.amount + numVal) } : { originalTitle: rawTitle, amount: numVal });
       }
@@ -1800,10 +1810,24 @@ export async function extractDashboardRevenueDataFromRelationalJobs(ctx, targetD
         ? (Object.prototype.hasOwnProperty.call(rawScalars, "30") ? rawScalars["30"] : (job.uneven_split ?? ""))
         : (extraFields[`${off}:30`] ?? "");
       const AG = off === 0
-        ? revToNumOrZero_(Object.prototype.hasOwnProperty.call(rawScalars, "32") ? rawScalars["32"] : job.revenue)
+        ? resolveFullPrecisionAmount_(
+            job.revenue,
+            job.field_formulas?.revenue,
+            rawScalars,
+            32,
+            0,
+            job.semantic_formulas?._exact?.revenue
+          )
         : revToNumOrZero_(extraFields[`${off}:32`]);
       const AH = off === 0
-        ? revToNumOrZero_(Object.prototype.hasOwnProperty.call(rawScalars, "33") ? rawScalars["33"] : job.direct_costs)
+        ? resolveFullPrecisionAmount_(
+            job.direct_costs,
+            job.field_formulas?.direct_costs,
+            rawScalars,
+            33,
+            0,
+            job.semantic_formulas?._exact?.direct_costs
+          )
         : revToNumOrZero_(extraFields[`${off}:33`]);
       const AJ = String(
         off === 0

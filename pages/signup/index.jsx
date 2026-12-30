@@ -181,15 +181,41 @@ export default function SelfServeSignupPage({
 
   const handleSwitchAccount = async () => {
     setError("");
+    const clearClientCaches = () => {
+      try {
+        if (typeof window === "undefined") return;
+        for (const store of [window.localStorage, window.sessionStorage]) {
+          if (!store) continue;
+          for (let i = store.length - 1; i >= 0; i--) {
+            const key = store.key(i);
+            if (
+              key &&
+              (key.startsWith("pulse_cached_") ||
+                key.startsWith("pulse_portal_") ||
+                key.startsWith("pulse_activity_") ||
+                key === "pma_managed_client" ||
+                key === "pma_user" ||
+                key === "pma_token")
+            ) {
+              store.removeItem(key);
+            }
+          }
+        }
+        window.sessionStorage?.clear();
+      } catch { }
+    };
     try {
       if (mode === "ticket") {
         await fetch("/api/onboarding/signup-session", { method: "DELETE" });
+        clearClientCaches();
         window.location.assign("/signup");
         return;
       }
       await fetch("/api/auth/logout", { method: "POST" });
+      clearClientCaches();
       window.location.assign("/signup");
     } catch {
+      clearClientCaches();
       window.location.assign("/signup");
     }
   };

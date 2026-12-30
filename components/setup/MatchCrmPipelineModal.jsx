@@ -1,7 +1,8 @@
 import { useMobileVisualViewport, scrollFieldIntoViewOnMobile, getSafeAreaOverlayPadding } from "../../hooks/useMobileVisualViewport";
 import React, { useState, useEffect, useCallback, useRef } from "react";
 import Spinner from "../Spinner";
-import { formatCurrency } from "../../utils/helpers";
+import { sanitizeSpreadsheetTerms } from "../../utils/helpers";
+import { formatMoney } from "../../utils/formatMoney";
 import { useModalEscape } from "../../hooks/useModalEscape";
 
 export default function MatchCrmPipelineModal({
@@ -12,7 +13,8 @@ export default function MatchCrmPipelineModal({
   onApplied,
   isAdmin = false,
 }) {
-  const mobileViewport = useMobileVisualViewport(true);
+  const mobileViewport = useMobileVisualViewport(Boolean(isOpen));
+  const cleanErr = useCallback((msg) => (isAdmin ? String(msg ?? "") : sanitizeSpreadsheetTerms(String(msg ?? ""))), [isAdmin]);
   const [loading, setLoading] = useState(true);
   const [pulling, setPulling] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -28,8 +30,9 @@ export default function MatchCrmPipelineModal({
     const nextMap = {};
     for (const m of data?.clearMatches || []) {
       const code = m?.crmDeal?.projectCode;
-      const rowNum = m?.pipelineRow?.rowNum ?? m?.pipelineRow?.lineId;
-      if (code && rowNum) nextMap[code] = rowNum;
+      const pRow = m?.pipelineRow;
+      const targetKey = pRow?.jobUuid || (pRow?.rowNum != null ? String(pRow.rowNum) : "") || pRow?.lineId;
+      if (code && targetKey) nextMap[code] = String(targetKey);
     }
     baselineRef.current = JSON.stringify(nextMap);
     setSelectedMap(nextMap);
@@ -54,11 +57,11 @@ export default function MatchCrmPipelineModal({
       hydrateScan(data);
     } catch (err) {
       if (seq !== loadScanSeqRef.current) return;
-      setFeedback({ type: "error", message: err.message });
+      setFeedback({ type: "error", message: cleanErr(err.message) });
     } finally {
       if (seq === loadScanSeqRef.current) setLoading(false);
     }
-  }, [clientId, clientName, hydrateScan]);
+  }, [clientId, clientName, hydrateScan, cleanErr]);
 
   useEffect(() => {
     loadScanSeqRef.current++;
@@ -103,34 +106,49 @@ export default function MatchCrmPipelineModal({
           : "Refreshed match candidates from current CRM staging data.",
       });
     } catch (err) {
-      setFeedback({ type: "error", message: err.message });
+      setFeedback({ type: "error", message: cleanErr(err.message) });
     } finally {
       setPulling(false);
     }
   };
 
-  const toggleMatch = (code, rowNum) => {
+  const toggleMatch = (code, pRowOrKey) => {
+    const key =
+      typeof pRowOrKey === "object" && pRowOrKey !== null
+        ? pRowOrKey.jobUuid || (pRowOrKey.rowNum != null ? String(pRowOrKey.rowNum) : "") || pRowOrKey.lineId || ""
+        : pRowOrKey != null
+          ? String(pRowOrKey)
+          : "";
     setSelectedMap((prev) => {
       const next = { ...prev };
       if (next[code]) delete next[code];
-      else if (rowNum) next[code] = rowNum;
+      else if (key) next[code] = key;
       return next;
     });
   };
 
-  const setCandidateTargetRow = (code, rowNum) => {
+  const setCandidateTargetRow = (code, targetKey) => {
     setSelectedMap((prev) => {
       const next = { ...prev };
-      if (!rowNum) delete next[code];
-      else next[code] = Number(rowNum);
+      if (!targetKey) delete next[code];
+      else next[code] = String(targetKey);
       return next;
     });
   };
 
-  const selectedList = Object.entries(selectedMap).map(([projectCode, pipelineRow]) => ({
-    projectCode,
-    pipelineRow: Number(pipelineRow),
-  }));
+  const isUuidStr = (v) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(v || "").trim());
+
+  const selectedList = Object.entries(selectedMap).map(([projectCode, rawVal]) => {
+    const s = String(rawVal || "").trim();
+    if (isUuidStr(s)) {
+      return { projectCode, jobUuid: s };
+    }
+    const n = Number(s);
+    if (Number.isInteger(n) && n > 0) {
+      return { projectCode, pipelineRow: n };
+    }
+    return { projectCode, jobUuid: s };
+  });
 
   const handleApply = async () => {
     if (selectedList.length === 0) return;
@@ -154,7 +172,7 @@ export default function MatchCrmPipelineModal({
       if (onApplied) onApplied(data);
       onClose();
     } catch (err) {
-      setFeedback({ type: "error", message: err.message });
+      setFeedback({ type: "error", message: cleanErr(err.message) });
     } finally {
       setSaving(false);
     }
@@ -162,7 +180,7 @@ export default function MatchCrmPipelineModal({
 
   const formatDealMeta = (d) => {
     const parts = [];
-    if (d?.revenue !== null && d?.revenue !== undefined) parts.push(formatCurrency(d.revenue));
+    if (d?.revenue !== null && d?.revenue !== undefined) parts.push(formatMoney(d.revenue, 2, scanData?.currencySymbol, scanData?.thousandsSeparator));
     if (d?.startDate) parts.push(`Starts ${d.startDate}`);
     if (d?.likelihood !== null && d?.likelihood !== undefined) parts.push(`${Math.round(d.likelihood * 100)}%`);
     return parts.join(" · ") || "No financial details";
@@ -349,7 +367,7 @@ export default function MatchCrmPipelineModal({
                                 <input
                                   type="checkbox"
                                   checked={checked}
-                                  onChange={() => toggleMatch(code, m.pipelineRow?.rowNum ?? m.pipelineRow?.lineId)}
+                                  onChange={() => toggleMatch(code, m.pipelineRow)}
                                 />
                               </td>
                               <td style={{ padding: "10px 12px", verticalAlign: "top" }}>
@@ -417,7 +435,7 @@ export default function MatchCrmPipelineModal({
                                 >
                                   <option value="">Do not link (add as new on next sync)</option>
                                   {blankOptions.map((opt) => {
-                                    const optRowId = opt.rowNum ?? opt.lineId;
+                                    const optRowId = opt.jobUuid || (opt.rowNum != null ? String(opt.rowNum) : "") || opt.lineId;
                                     return (
                                       <option key={optRowId} value={optRowId}>
                                         {opt.client} — {opt.job} ({formatDealMeta(opt)}){isAdmin && opt.rowNum ? ` [Row ${opt.rowNum}]` : ""}

@@ -143,7 +143,7 @@ export function PmaHelpProvider({
   const contextLabel = useMemo(() => (helpMod ? helpMod.getPmaContextLabel(context) : ""), [helpMod, context]);
 
   const handleSearch = useCallback(
-    (q) => (helpMod ? helpMod.searchPmaHelp(q, { isAdmin }) : []),
+    (q) => (helpMod ? helpMod.searchPmaHelp(q, { isAdmin }) : { articles: [], settings: [] }),
     [helpMod, isAdmin]
   );
 

@@ -238,8 +238,8 @@ export async function fetchFreeAgentInvoicesRows_({
       ex?.foreign_currency_value !== undefined && ex?.foreign_currency_value !== null && String(ex.foreign_currency_value).trim() !== ""
         ? ex.foreign_currency_value
         : ex?.gross_value;
-    const grossVal = Math.abs(num_(payValRaw, 0));
-    if (grossVal <= 0.005) continue;
+    const grossVal = num_(payValRaw, 0);
+    if (Math.abs(grossVal) <= 0.005) continue;
     const pDate = String(ex?.dated_on || "").slice(0, 10);
     const pId = extractFreeAgentIdFromUrl(ex?.url);
     const faRate = num_(ex?.exchange_rate, 1) || 1;
@@ -554,7 +554,8 @@ export async function fetchFreeAgentCostTransactions_({
       ex?.foreign_currency_value !== undefined && ex?.foreign_currency_value !== null && String(ex.foreign_currency_value).trim() !== ""
         ? ex.foreign_currency_value
         : ex?.gross_value;
-    const pAmt = Math.abs(num_(payValRaw, 0));
+    const pAmt = -num_(payValRaw, 0);
+    if (Math.abs(pAmt) <= 0.005) continue;
     const pId = extractFreeAgentIdFromUrl(ex?.url);
     const faRate = num_(ex?.exchange_rate, 1) || 1;
     if (!billPaymentsByUrl.has(billUrl)) billPaymentsByUrl.set(billUrl, []);
@@ -609,8 +610,17 @@ export async function fetchFreeAgentCostTransactions_({
     const canonicalRate = toCanonicalForeignPerHomeRateFromFreeAgent(faRate);
     const currCode = String(bill?.currency || "GBP").trim().toUpperCase() || "GBP";
     const totalNative = num_(bill?.total_value, 0);
-    const dueNative = status === "PAID" ? 0 : Math.max(0, num_(bill?.due_value, totalNative));
-    const paidNative = status === "PAID" ? totalNative : Math.max(0, round2_(totalNative - dueNative));
+    const rawDue = num_(bill?.due_value, totalNative);
+    const dueNative = status === "PAID"
+      ? 0
+      : totalNative < 0
+        ? Math.min(0, rawDue)
+        : Math.max(0, rawDue);
+    const paidNative = status === "PAID"
+      ? totalNative
+      : totalNative < 0
+        ? Math.min(0, round2_(totalNative - dueNative))
+        : Math.max(0, round2_(totalNative - dueNative));
     const hasAttachments = Boolean(bill?.attachment?.url);
 
     const rawItems = Array.isArray(bill?.bill_items) && bill.bill_items.length > 0
@@ -863,7 +873,13 @@ export async function fetchFreeAgentCostTransactions_({
       grossHome = round2_(netHome + vatHome);
     }
     const canonicalRate = toCanonicalForeignPerHomeRateFromFreeAgent(faRate);
-    const currCode = String(ex?.currency || ex?._bankAccountCurrency || "GBP").trim().toUpperCase() || "GBP";
+    const currCode = String(
+      (hasForeignVal ? ex?.foreign_currency_type || ex?.currency : ex?.currency) ||
+        ex?._bankAccountCurrency ||
+        "GBP"
+    )
+      .trim()
+      .toUpperCase() || "GBP";
     const contactEntry = lookupFreeAgentContact_(contactsMap, ex?.contact);
     const supplier = contactEntry?.name || "";
     const rawDesc = String(ex?.description || "Direct spend").replace(/[\r\n]+/g, " - ").trim();

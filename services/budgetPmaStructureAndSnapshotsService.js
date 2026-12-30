@@ -620,7 +620,7 @@ async function clearBudgetSectionRow_({
   }
   const resolvedSheetRow = target?.sheet_row_num != null ? Number(target.sheet_row_num) : rn;
   const deletedName = String(target?.name || "").trim() || (section === "contractor" ? "Contractor" : "Expense");
-  const startCol = cleanFyIdx === 0 ? 6 : cleanFyIdx === 1 ? 21 : 36;
+  const startCol = fyCtx.isBeyondBridgeWindow ? null : fyCtx.startCol;
   const otherFyActive = perFyEnabled ? false : Boolean(target && hasOtherFyBudgetActivity_(target, cleanFyIdx, ymLookups));
   let clearedScope = perFyEnabled ? "fy" : "all";
   assertBudgetFyEditableFromRollups({
@@ -651,19 +651,20 @@ async function clearBudgetSectionRow_({
         ymLookup: ymLookups.Budget,
       });
       const r0 = Number.isInteger(resolvedSheetRow) ? resolvedSheetRow - 1 : -1;
-      for (let m = 0; m < 12; m++) {
-        const cIdx = startCol + m;
-        const cKey = String(cIdx);
-        if (r0 >= 0) applyNormalizedCellWrite_(monthlyValues, customFormulas, cKey, "Budget", r0, cIdx, 0);
-        delete monthlyValues[cKey];
-        delete customFormulas[cKey];
-        delete cellNotes[cKey];
+      if (!fyCtx.isBeyondBridgeWindow && startCol !== null) {
+        for (let m = 0; m < 12; m++) {
+          const cIdx = startCol + m;
+          const cKey = String(cIdx);
+          if (r0 >= 0) applyNormalizedCellWrite_(monthlyValues, customFormulas, cKey, "Budget", r0, cIdx, 0);
+          delete monthlyValues[cKey];
+          delete customFormulas[cKey];
+          delete cellNotes[cKey];
+        }
       }
       const nextMonthlyYm = { ...(target.monthly_ym_values || {}) };
       const nextFieldFormulas = { ...(target.field_formulas || {}) };
       const nextFieldNotes = { ...(target.field_notes || {}) };
-      for (let m = 0; m < 12; m++) {
-        const ym = ymLookups?.Budget?.colToYm?.get(startCol + m);
+      for (const ym of fyCtx.monthYms || []) {
         if (ym) {
           delete nextMonthlyYm[ym];
           delete nextFieldFormulas[`ym:${ym}`];
@@ -1326,7 +1327,7 @@ await commitDirectRelationalProjectionToEngine_(sbCtx, ["Budget"], {
     clientName: sbCtx.clientName,
     category: "BUDGET",
     action: "Budget Spreadsheet Imported",
-    summary: `Imported budget spreadsheet into ${formatCleanFyLabel(rebuilt?.fyConfigs?.[cleanFyIdx]?.label, `FY${cleanFyIdx + 1}`)} (${summary.expensesUpdated} expense, ${summary.contractorsUpdated} contractor)`,
+    summary: `Imported budget spreadsheet into ${resolveBudgetFyLabel_(cleanFyIdx, { fyStartYm: String(rebuilt?.fyStartYms?.[cleanFyIdx] || "").trim() })} (${summary.expensesUpdated} expense, ${summary.contractorsUpdated} contractor)`,
     details: { fyIdx: cleanFyIdx, mode: overwriteMode, clearUnlisted, ...summary, userEmail },
   }).catch(() => {});
 

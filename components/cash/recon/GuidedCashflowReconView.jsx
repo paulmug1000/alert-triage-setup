@@ -43,8 +43,9 @@ export default function GuidedCashflowReconView({
   const { user } = useAuth();
   const isReadOnly = Boolean(user?.isReadOnly);
   const isAdmin = !isReadOnly && Boolean(user?.isAdmin || user?.role === "Admin");
+  const isSeniorRestricted = user?.role === "Senior (Restricted)" || Boolean(user?.isSenior);
   const canViewSalaries = Boolean(
-    user?.isAdmin || user?.role === "Admin" || user?.role === "ClientManager"
+    !isSeniorRestricted && user?.canViewSalariesAndDividends !== false
   );
 
   const [selectedClient, setSelectedClient] = useState(initialClient || managedClient?.clientName || "");
@@ -813,6 +814,7 @@ export default function GuidedCashflowReconView({
                   unreconItems={unreconItems}
                   isAdmin={isAdmin}
                   isReadOnly={isReadOnly}
+                  canViewSalaries={canViewSalaries}
                   onTxnsUpdated={(nextBank, nextUnrec) => {
                     setBankTxns(nextBank);
                     setUnreconItems(nextUnrec);

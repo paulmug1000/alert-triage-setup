@@ -60,11 +60,12 @@ export default function OnboardClientModal({ isOpen, onClose, onClientCreated, o
       }
     } catch (err) {
       console.error("Error loading Drive folders:", err);
-      setFoldersError(err.message);
+      const rawMsg = err?.message || "Failed to load Drive folders.";
+      setFoldersError(isAdmin ? rawMsg : sanitizeSpreadsheetTerms(rawMsg));
     } finally {
       setFoldersLoading(false);
     }
-  }, []);
+  }, [isAdmin]);
 
   useEffect(() => {
     if (isOpen && needsDriveFolder && folderMode === "existing") {
@@ -338,7 +339,7 @@ export default function OnboardClientModal({ isOpen, onClose, onClientCreated, o
         background: "rgba(15, 23, 42, 0.65)",
         backdropFilter: "blur(4px)",
         display: "flex",
-        alignItems: "center",
+        alignItems: mobileViewport ? "stretch" : "center",
         justifyContent: "center",
         zIndex: 9999,
         padding: getSafeAreaOverlayPadding(mobileViewport, 8, 16),
@@ -383,7 +384,9 @@ export default function OnboardClientModal({ isOpen, onClose, onClientCreated, o
                 ? "Review the email asking the client to connect their tools."
                 : createdData
                   ? "Add the primary client user and choose whether to send a connection invitation."
-                  : "Choose client name, where sheets should be provisioned, and initial tool connections."}
+                  : (isAdmin
+                      ? "Choose client name, where sheets should be provisioned, and initial tool connections."
+                      : "Choose client name and initial tool connections.")}
             </p>
           </div>
           {!isBusy && (
@@ -570,7 +573,7 @@ export default function OnboardClientModal({ isOpen, onClose, onClientCreated, o
                 </p>
               </div>
 
-              {(createdData.folderUrl || createdSheetUrls.length > 0) && (
+              {isAdmin && (createdData.folderUrl || createdSheetUrls.length > 0) && (
                 <div style={{ display: "flex", flexWrap: "wrap", gap: "12px", alignItems: "center", marginBottom: "18px", padding: "10px 12px", borderRadius: "8px", background: "#F8FAFC", border: "1px solid #E2E8F0" }}>
                   {createdData.folderUrl && (
                     <a
@@ -779,14 +782,16 @@ export default function OnboardClientModal({ isOpen, onClose, onClientCreated, o
                     padding: "9px 12px",
                     borderRadius: "8px",
                     border: "1px solid #CBD5E1",
-                    fontSize: "14px",
+                    fontSize: "var(--pma-text-input, 13px)",
                     boxSizing: "border-box"
                   }}
                   autoFocus
                 />
               </div>
 
-              {/* 2. Paired Client Google Sheet Option */}
+              {/* 2. Paired Client Google Sheet Option (admin only) */}
+              {isAdmin && (
+                <>
               <div style={{ marginBottom: "16px", padding: "14px", borderRadius: "10px", background: "#F8FAFC", border: "1px solid #E2E8F0" }}>
                 <div style={{ fontSize: "13px", fontWeight: "700", color: "#0F172A", marginBottom: "4px" }}>
                   Paired client Google Sheet
@@ -1088,6 +1093,8 @@ export default function OnboardClientModal({ isOpen, onClose, onClientCreated, o
                     </div>
                   )}
                 </div>
+              )}
+                </>
               )}
 
               <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "14px", marginBottom: "16px" }}>

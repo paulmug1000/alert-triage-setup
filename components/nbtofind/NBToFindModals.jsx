@@ -25,7 +25,7 @@ export function NBSetForYearModal({
 }) {
   useModalEscape(Boolean(isOpen), () => {
     if (!saving) onClose?.();
-  }, MODAL_ESCAPE_PRIORITY.MODAL);
+  }, { priority: MODAL_ESCAPE_PRIORITY.MODAL, isSaving: Boolean(saving) });
 
   if (!isOpen) return null;
 
@@ -172,7 +172,7 @@ export function NBSetForYearModal({
             style={{
               width: "100%",
               padding: "10px 12px",
-              fontSize: "14px",
+              fontSize: "var(--pma-text-input, 13px)",
               fontWeight: 600,
               border: "1px solid #cbd5e1",
               borderRadius: "6px",
@@ -344,7 +344,7 @@ export function NBEntryEditModal({
 }) {
   useModalEscape(Boolean(entry), () => {
     if (!saving) onClose?.();
-  }, MODAL_ESCAPE_PRIORITY.MODAL);
+  }, { priority: MODAL_ESCAPE_PRIORITY.MODAL, isSaving: Boolean(saving) });
 
   if (!entry) return null;
 
@@ -403,7 +403,7 @@ export function NBEntryEditModal({
             style={{
               width: "100%",
               padding: "8px 10px",
-              fontSize: "14px",
+              fontSize: "var(--pma-text-input, 13px)",
               borderRadius: "6px",
               border: "1px solid #cbd5e1",
               outline: "none",
@@ -501,7 +501,7 @@ export function NBDirectCostPctModal({
 
   useModalEscape(Boolean(isOpen), () => {
     if (!saving) onClose?.();
-  }, MODAL_ESCAPE_PRIORITY.MODAL);
+  }, { priority: MODAL_ESCAPE_PRIORITY.MODAL, isSaving: Boolean(saving) });
 
   if (!isOpen) return null;
 
@@ -597,7 +597,7 @@ export function NBDirectCostPctModal({
             style={{
               width: "110px",
               padding: "8px 10px",
-              fontSize: "14px",
+              fontSize: "var(--pma-text-input, 13px)",
               fontWeight: 600,
               borderRadius: "6px",
               border: "1px solid #cbd5e1",
@@ -686,7 +686,7 @@ export function NBModeSwitchConfirmModal({
 }) {
   useModalEscape(Boolean(isOpen), () => {
     if (!saving) onClose?.();
-  }, MODAL_ESCAPE_PRIORITY.CONFIRM);
+  }, { priority: MODAL_ESCAPE_PRIORITY.CONFIRM, isSaving: Boolean(saving) });
 
   if (!isOpen || !targetMode) return null;
 

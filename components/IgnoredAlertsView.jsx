@@ -5,8 +5,9 @@ import AnimatedAlertExitWrapper from "./alerts/AnimatedAlertExitWrapper";
 import { useIgnoredAlerts } from "../hooks/useIgnoredAlerts";
 import { useAlertExitMap } from "../hooks/useAlertExitMap";
 import { useTriage } from "../contexts/TriageContext";
+import { useAuth } from "../hooks/useAuth";
 import { getAlertExitState } from "../utils/alertExitAnimation";
-import { getFlagName as defaultGetFlagName, PROACTIVE_TYPE_LABELS as DEFAULT_PROACTIVE_LABELS, parseSheetDate, formatSeenTimestamp } from "../utils/helpers";
+import { getFlagName as defaultGetFlagName, PROACTIVE_TYPE_LABELS as DEFAULT_PROACTIVE_LABELS, parseSheetDate, formatSeenTimestamp, sanitizeSpreadsheetTerms } from "../utils/helpers";
 
 export default function IgnoredAlertsView({
   styles,
@@ -14,6 +15,10 @@ export default function IgnoredAlertsView({
   PROACTIVE_TYPE_LABELS = DEFAULT_PROACTIVE_LABELS,
   topTabsBar = null,
 }) {
+  const { user } = useAuth();
+  const isReadOnly = Boolean(user?.isReadOnly);
+  const isSysAdmin = Boolean(!isReadOnly && (user?.isAdmin || user?.role === "Admin"));
+  const cleanErr = (m) => (isSysAdmin ? String(m || "") : sanitizeSpreadsheetTerms(String(m || "")));
   const { acceptError, setAcceptError, setScreen } = useTriage();
   const { ignoredAlerts, isLoadingIgnored, isUnignoring, unignoreAlert, loadIgnoredAlerts } = useIgnoredAlerts(setAcceptError);
   const { exitingAlerts, animateAlertExit } = useAlertExitMap();
@@ -90,7 +95,7 @@ export default function IgnoredAlertsView({
       {topTabsBar}
 
       <div style={styles.card}>
-        {acceptError && <div style={styles.errorBanner}>{acceptError}</div>}
+        {acceptError && <div style={styles.errorBanner}>{cleanErr(acceptError)}</div>}
         {rehashSuccessMsg && (
           <div style={{ padding: "10px 14px", marginBottom: "12px", borderRadius: "8px", background: "#f0fdf4", border: "1px solid #bbf7d0", color: "#166534", fontSize: "var(--pma-text-base, 13px)", fontWeight: 600 }}>
             {rehashSuccessMsg}
@@ -247,7 +252,8 @@ export default function IgnoredAlertsView({
                 </div>
                 <div style={{ display: "flex", flexDirection: "column", gap: "6px", flexShrink: 0 }}>
                   <button className="triage-btn"
-                    onClick={() =>
+                    onClick={() => {
+                      if (isReadOnly) return;
                       unignoreAlert(a.fingerprintHash, {
                         beforeRemove: () =>
                           animateAlertExit(a, {
@@ -255,12 +261,13 @@ export default function IgnoredAlertsView({
                             label: "Restored to alerts",
                             toastMessage: "Alert restored to active alerts",
                           }),
-                      })
-                    }
-                    disabled={isUnignoring === a.fingerprintHash || Boolean(exitState)}
+                      });
+                    }}
+                    disabled={isReadOnly || isUnignoring === a.fingerprintHash || Boolean(exitState)}
                     style={{
                       ...styles.unignoreButton,
-                      opacity: isUnignoring === a.fingerprintHash ? 0.6 : 1,
+                      opacity: isReadOnly || isUnignoring === a.fingerprintHash ? 0.6 : 1,
+                      cursor: isReadOnly ? "not-allowed" : undefined,
                       display: "inline-flex",
                       alignItems: "center",
                       gap: "6px",
@@ -284,9 +291,11 @@ export default function IgnoredAlertsView({
           >
             ← Back to clients
           </button>
+          {isSysAdmin && (
           <button className="triage-btn"
-            disabled={isFixingHashes}
+            disabled={isFixingHashes || isReadOnly}
             onClick={async () => {
+              if (isReadOnly || !isSysAdmin) return;
               setIsFixingHashes(true);
               try {
                 setAcceptError("");
@@ -307,6 +316,7 @@ export default function IgnoredAlertsView({
           >
             {isFixingHashes ? <><Spinner size={12} /> Fixing hashes...</> : "Fix stale hashes"}
           </button>
+          )}
         </div>
       </div>
     </div>

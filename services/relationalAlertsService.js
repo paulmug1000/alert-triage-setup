@@ -39,7 +39,9 @@ import {
   extractCrmComparisonSnapshot,
   normaliseForFingerprint,
 } from "./alertMemory.js";
-import { isActiveClientRow, matchesClientName } from "../utils/helpers.js";
+import { isActiveClientRow, matchesClientName, isAutoLogTimestampNewer } from "../utils/helpers.js";
+import { buildPayrollOverrideSignature, computeStandingFutureSheetOverrideMap } from "../utils/salariesPeriodUtils.js";
+import { readEntityMetaField } from "./phase12SchemaStatus.js";
 
 if (typeof window !== "undefined") {
   throw new Error(
@@ -743,7 +745,14 @@ async function loadTargetedAlertEntityLookups_(sb, clientId, alertInputs = []) {
       : queryByIds_("pulse_jobs", "id, tab_type, sheet_row_num, customer_name, job_name, project_code, start_date", explicitIds.job),
     queryByIds_("pulse_job_invoices", "id, invoice_ref", explicitIds.job_invoice),
     needsJobInvFallback && invRefsRaw.size > 0
-      ? sb.from("pulse_job_invoices").select("id, invoice_ref").eq("client_id", clientId).in("invoice_ref", [...invRefsRaw]).limit(Math.max(100, invRefsRaw.size * 10))
+      ? fetchAllPagedRows(() =>
+          sb
+            .from("pulse_job_invoices")
+            .select("id, invoice_ref")
+            .eq("client_id", clientId)
+            .in("invoice_ref", [...invRefsRaw])
+            .order("id", { ascending: true })
+        )
       : Promise.resolve({ data: [] }),
     queryByIds_("pulse_job_expenses", "id, external_app_id", explicitIds.job_expense),
     needsJobExpFallback && txIdsRaw.size > 0
@@ -1046,34 +1055,60 @@ function formatYmShortLabel_(ym) {
   return `${PROACTIVE_MONTH_SHORT_NAMES[moIdx]} ${String(yr).slice(-2)}`;
 }
 
-function collectEmployeeYmStats_(emp) {
+function collectEmployeeYmStats_(emp, salColToYm = null) {
   const fMap = emp?.monthly_ym_forecasts && typeof emp.monthly_ym_forecasts === "object"
     ? emp.monthly_ym_forecasts
     : {};
   const oMap = emp?.monthly_ym_overrides && typeof emp.monthly_ym_overrides === "object"
     ? emp.monthly_ym_overrides
     : {};
-  const fcOvMap =
-    emp?.raw_scalars &&
-      typeof emp.raw_scalars === "object" &&
-      emp.raw_scalars._forecastOverrideMonths &&
-      typeof emp.raw_scalars._forecastOverrideMonths === "object"
-      ? emp.raw_scalars._forecastOverrideMonths
-      : null;
+  const legacyOMap = emp?.monthly_overrides && typeof emp.monthly_overrides === "object"
+    ? emp.monthly_overrides
+    : null;
+  const rawFcOv = readEntityMetaField(emp, "_forecastOverrideMonths");
+  const fcOvMap = rawFcOv && typeof rawFcOv === "object" ? rawFcOv : null;
 
-  const actualYms = new Set();
+  const SUB_ORDER = ["salary", "ee_nic", "er_nic", "student_loan", "ee_pension", "er_pension", "paye"];
+  const raw7ByYm = new Map();
+  const setSub = (ym, subIdx, val) => {
+    if (!ym || !/^\d{4}-\d{2}$/.test(ym)) return;
+    if (!raw7ByYm.has(ym)) raw7ByYm.set(ym, [undefined, undefined, undefined, undefined, undefined, undefined, undefined]);
+    raw7ByYm.get(ym)[subIdx] = val;
+  };
+
+  if (legacyOMap && salColToYm instanceof Map) {
+    for (const [colKey, val] of Object.entries(legacyOMap)) {
+      if (!isNonEmptySalaryCell_(val)) continue;
+      const meta = salColToYm.get(Number(colKey));
+      if (!meta || !meta.ym) continue;
+      const subIdx = Number.isInteger(meta.subIdx) ? meta.subIdx : 0;
+      setSub(meta.ym, subIdx, val);
+    }
+  }
+
   for (const [rawKey, val] of Object.entries(oMap)) {
     if (!isNonEmptySalaryCell_(val)) continue;
     let ym = "";
+    let subIdx = 0;
     if (/^\d{4}-\d{2}$/.test(rawKey)) {
       ym = rawKey;
+      subIdx = 0;
     } else {
-      const mSub = /^(\d{4}-\d{2}):(?:salary|ee_nic|er_nic|student_loan|ee_pension|er_pension|paye)$/i.exec(rawKey);
-      if (mSub) ym = mSub[1];
+      const mSub = /^(\d{4}-\d{2}):(salary|ee_nic|er_nic|student_loan|ee_pension|er_pension|paye)$/i.exec(rawKey);
+      if (!mSub) continue;
+      ym = mSub[1];
+      subIdx = Math.max(0, SUB_ORDER.indexOf(mSub[2].toLowerCase()));
     }
-    if (!ym) continue;
-    if (fcOvMap && fcOvMap[ym]) continue;
-    actualYms.add(ym);
+    setSub(ym, subIdx, val);
+  }
+
+  const candidateActualYms = new Set();
+  const untaggedOverrideSigsByYm = new Map();
+  for (const [ym, raw7] of raw7ByYm.entries()) {
+    if (!raw7.some((v) => isNonEmptySalaryCell_(v))) continue;
+    if (fcOvMap && Object.prototype.hasOwnProperty.call(fcOvMap, ym) && fcOvMap[ym]) continue;
+    candidateActualYms.add(ym);
+    untaggedOverrideSigsByYm.set(ym, buildPayrollOverrideSignature(raw7));
   }
 
   const forecastByYm = new Map();
@@ -1104,7 +1139,7 @@ function collectEmployeeYmStats_(emp) {
     else if (subKey === "paye") addForecast(ym, "paye", val);
   }
 
-  return { actualYms, forecastByYm };
+  return { actualYms: candidateActualYms, untaggedOverrideSigsByYm, forecastByYm };
 }
 
 /**
@@ -1119,7 +1154,7 @@ function collectEmployeeYmStats_(emp) {
  */
 export async function evaluateUncappedRelationalProactiveAdditions(
   sb,
-  { clientId = undefined, clientName = undefined, now = new Date(), payrollRunTargetMonths = null, preloadedEmployees = null } = {}
+  { clientId = undefined, clientName = undefined, now = new Date(), payrollRunTargetMonths = null, preloadedEmployees = null, salColToYm = null } = {}
 ) {
   if (!sb || !clientId) return [];
   const additions = [];
@@ -1130,7 +1165,7 @@ export async function evaluateUncappedRelationalProactiveAdditions(
         await fetchAllPagedRows(() =>
           sb
             .from("pulse_employees")
-            .select("id, sheet_row_num, employee_name, role_title, monthly_ym_forecasts, monthly_ym_overrides, raw_scalars")
+            .select("id, sheet_row_num, employee_name, role_title, monthly_ym_forecasts, monthly_ym_overrides, monthly_overrides, raw_scalars, field_notes")
             .eq("client_id", clientId)
             .order("id", { ascending: true })
         )
@@ -1146,11 +1181,56 @@ export async function evaluateUncappedRelationalProactiveAdditions(
     const todayStart = new Date(nowDate.getFullYear(), nowDate.getMonth(), nowDate.getDate());
     const minCheckMonthStart = new Date(nowDate.getFullYear(), nowDate.getMonth() - 3, 1);
 
-    const statsByEmp = allEmps.map((emp) => ({
+    let effectiveSalColToYm = salColToYm instanceof Map ? salColToYm : null;
+    if (!effectiveSalColToYm && allEmps.some((e) => e?.monthly_overrides && Object.keys(e.monthly_overrides).length > 0)) {
+      try {
+        const { loadTenantKeyInfo } = await import("./tenantKeyInfoService.js");
+        const tki = await loadTenantKeyInfo(clientName || clientId, { supabase: sb });
+        const cal = tki?.bridgeFyCalendar || tki?.fyCalendar;
+        const months = Array.isArray(cal?.months) ? cal.months : [];
+        if (months.length > 0) {
+          effectiveSalColToYm = new Map();
+          for (let i = 0; i < months.length; i++) {
+            const ym = String(months[i]?.ym || "").trim();
+            if (!/^\d{4}-\d{2}$/.test(ym)) continue;
+            const baseCol = 11 + (Number.isInteger(months[i]?.index) ? months[i].index : i) * 7;
+            for (let subIdx = 0; subIdx < 7; subIdx++) {
+              effectiveSalColToYm.set(baseCol + subIdx, { ym, subIdx });
+            }
+          }
+        }
+      } catch {
+        effectiveSalColToYm = null;
+      }
+    }
+
+    const statsByEmp = allEmps.map((emp, idx) => ({
       emp,
+      empKey: `emp:${emp.id || idx}`,
       isOverflow: emp.sheet_row_num == null || Number(emp.sheet_row_num) > 53,
-      ...collectEmployeeYmStats_(emp),
+      ...collectEmployeeYmStats_(emp, effectiveSalColToYm),
     }));
+
+    const untaggedOverrideSigsByEmp = new Map();
+    const allIsoMonthsSet = new Set();
+    for (const st of statsByEmp) {
+      if (st.untaggedOverrideSigsByYm.size > 0) {
+        untaggedOverrideSigsByEmp.set(st.empKey, st.untaggedOverrideSigsByYm);
+        for (const ym of st.untaggedOverrideSigsByYm.keys()) allIsoMonthsSet.add(ym);
+      }
+      for (const ym of st.forecastByYm.keys()) allIsoMonthsSet.add(ym);
+    }
+    const inferredStandingFutureOverrides = computeStandingFutureSheetOverrideMap({
+      employeeOverrideSigsByYm: untaggedOverrideSigsByEmp,
+      allIsoMonths: [...allIsoMonthsSet].sort(),
+    });
+    for (const st of statsByEmp) {
+      for (const ym of [...st.actualYms]) {
+        if (inferredStandingFutureOverrides.has(`${st.empKey}::${ym}`)) {
+          st.actualYms.delete(ym);
+        }
+      }
+    }
 
     // Count real payroll actuals across ALL employees (pinned + overflow)
     const actualEmployeeCountByYm = new Map();
@@ -1269,7 +1349,7 @@ function buildRowFromDerived_(derived, fields = {}) {
     alert_type: derived.alertType,
     subject_key: derived.subjectKey,
     condition_hash: derived.conditionHash,
-    handled_condition_hash: fields.handled_condition_hash ?? "",
+    handled_condition_hash: String(fields.handled_condition_hash ?? ""),
     legacy_fingerprint_hash: derived.legacyFingerprintHash || "",
     legacy_alert_key: derived.legacyAlertKey || "",
     status: fields.status || "active",
@@ -1537,10 +1617,7 @@ function buildDiscrepancyIgnoreChangeReason_(oldPayload, alert, derived) {
 function evaluateTimestampNewer_(newTs, oldTs) {
   if (!newTs) return false;
   if (!oldTs) return true;
-  const nMs = Date.parse(String(newTs));
-  const oMs = Date.parse(String(oldTs));
-  if (Number.isFinite(nMs) && Number.isFinite(oMs)) return nMs > oMs;
-  return String(newTs).trim() !== String(oldTs).trim();
+  return isAutoLogTimestampNewer(newTs, oldTs);
 }
 
 function isValidAutomationFreq_(freq) {
@@ -2820,7 +2897,8 @@ export async function mirrorSnoozeTaskMutationToPulseAlerts({
             subject_key: derived.subjectKey,
             snoozed_until_ts: snoozedTs,
           })
-          .eq("fingerprint_hash", derived.legacyFingerprintHash);
+          .eq("fingerprint_hash", derived.legacyFingerprintHash)
+          .eq("client_name", cl.client_name);
         if (taskLinkErr) throw new Error(taskLinkErr.message);
       }
       return { skipped: false };
@@ -2851,10 +2929,16 @@ export async function mirrorSnoozeTaskMutationToPulseAlerts({
         }
       }
       if (schema.tasksFkReady) {
-        const { error: taskUnsnoozeErr } = await sb
+        let taskUnsnoozeQ = sb
           .from("pma_tasks")
           .update({ snoozed_until_ts: null })
           .in("fingerprint_hash", hashes);
+        if (resolvedSnoozeClientId) {
+          taskUnsnoozeQ = taskUnsnoozeQ.or(`client_id.eq.${resolvedSnoozeClientId},client_name.eq."${String(clientName || alert?.clientName || "").replace(/"/g, '\\"')}"`);
+        } else if (clientName || alert?.clientName) {
+          taskUnsnoozeQ = taskUnsnoozeQ.eq("client_name", String(clientName || alert?.clientName).trim());
+        }
+        const { error: taskUnsnoozeErr } = await taskUnsnoozeQ;
         if (taskUnsnoozeErr) throw new Error(taskUnsnoozeErr.message);
       }
     } else if (op === "resolve") {
@@ -3139,6 +3223,7 @@ export async function syncAlertMemoryRowsToPulseAlerts({
         const [targetedLookups, fpMatchRes] = await Promise.all([
           loadTargetedAlertEntityLookups_(sb, cl.id, parsedItems.map((p) => p.mergedAlertInput)),
           uniqueFps.length > 0
+            // bounded-select-ok: targeted .in("legacy_fingerprint_hash", uniqueFps) lookup (Cat236.2 forbids full-table .range())
             ? sb
                 .from("pulse_alerts")
                 .select(selectCols)
@@ -3200,13 +3285,15 @@ export async function syncAlertMemoryRowsToPulseAlerts({
           }
         }
         if (missingTypes.size > 0 && missingSubjects.size > 0) {
-          const { data: subjRows } = await sb
-            .from("pulse_alerts")
-            .select(selectCols)
-            .eq("client_id", cl.id)
-            .in("alert_type", [...missingTypes])
-            .in("subject_key", [...missingSubjects])
-            .limit(Math.max(100, missingTypes.size * missingSubjects.size * 2));
+          const { data: subjRows } = await fetchAllPagedRows(() =>
+            sb
+              .from("pulse_alerts")
+              .select(selectCols)
+              .eq("client_id", cl.id)
+              .in("alert_type", [...missingTypes])
+              .in("subject_key", [...missingSubjects])
+              .order("id", { ascending: true })
+          );
           for (const ex of subjRows || []) {
             if (!byTypeSubject.has(`${ex.alert_type}|${ex.subject_key}`)) {
               existingRows.push(ex);
@@ -3393,7 +3480,8 @@ export async function syncAlertMemoryRowsToPulseAlerts({
                 subject_key: tl.subjectKey,
                 snoozed_until_ts: tl.snoozedUntil,
               })
-              .eq("fingerprint_hash", tl.fingerprintHash);
+              .eq("fingerprint_hash", tl.fingerprintHash)
+              .eq("client_name", cl.clientName);
             if (taskLinkErr) {
               throw new Error(`syncAlertMemoryRowsToPulseAlerts pma_tasks link failed (${cl.clientName}): ${taskLinkErr.message}`);
             }
@@ -3403,10 +3491,11 @@ export async function syncAlertMemoryRowsToPulseAlerts({
     }
 
     const orphanSuperseded = safeSuperseded.filter((h) => !updatedHashes.has(h));
+    const touchedClientIds = [...groups.keys()];
     if (orphanSuperseded.length > 0) {
       for (let i = 0; i < orphanSuperseded.length; i += 200) {
         const chunk = orphanSuperseded.slice(i, i + 200);
-        const { error: supErr } = await sb
+        let supQ = sb
           .from("pulse_alerts")
           .update({
             status: "auto_resolved",
@@ -3414,7 +3503,12 @@ export async function syncAlertMemoryRowsToPulseAlerts({
             last_rechecked_at: nowIso,
             ...(modeMap.cachedOptionsReady ? { cached_options_json: "" } : {}),
           })
-          .in("legacy_fingerprint_hash", chunk);
+          .in("legacy_fingerprint_hash", chunk)
+          .in("status", ["active", "pending_automation"]);
+        if (touchedClientIds.length > 0) {
+          supQ = supQ.in("client_id", touchedClientIds);
+        }
+        const { error: supErr } = await supQ;
         if (supErr) throw new Error(supErr.message);
       }
     }
@@ -4043,7 +4137,11 @@ export async function upsertImmediateProactivePulseAlert({
     if (existing) seedLiveIdsFromExistingAlert_(lookups, existing);
 
     const nowIso = new Date().toISOString();
-    const sameCondition = Boolean(existing?.handled_condition_hash && existing.handled_condition_hash === derived.conditionHash);
+    const sameCondition = Boolean(
+      existing?.status === "snoozed"
+        ? (existing?.handled_condition_hash || existing?.condition_hash) === derived.conditionHash
+        : existing?.handled_condition_hash && existing.handled_condition_hash === derived.conditionHash
+    );
     let preserveExistingState = false;
     let nextStatus = "active";
     if (existing?.status === "snoozed" && sameCondition) {
@@ -4072,7 +4170,7 @@ export async function upsertImmediateProactivePulseAlert({
       first_seen_at: existing?.first_seen_at || nowIso,
       last_seen_at: nowIso,
       last_rechecked_at: nowIso,
-      handled_condition_hash: preserveExistingState ? (existing?.handled_condition_hash || null) : null,
+      handled_condition_hash: preserveExistingState ? String(existing?.handled_condition_hash || "") : "",
       ignore_reason: preserveExistingState ? (existing?.ignore_reason || "") : "",
       review_after_date: preserveExistingState ? (existing?.review_after_date || "") : "",
       actioned_at: preserveExistingState ? (existing?.actioned_at || null) : null,
@@ -4203,7 +4301,7 @@ export async function autoResolveProactivePulseAlertsForJob({
         .from("pulse_alerts")
         .update({
           status: "accepted",
-          handled_condition_hash: row.condition_hash || null,
+          handled_condition_hash: String(row.condition_hash || ""),
           actioned_at: nowIso,
           actioned_by_email: actorEmail,
           actioned_by_name: actorName,

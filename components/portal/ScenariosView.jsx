@@ -625,6 +625,11 @@ export default function ScenariosView({
     syncPortalViewParams("scenarios", updates);
   }, [dataReady, urlHydratedKey, hydrateKey, viewMode, activeYear, pipelineSort, scenariosFetched, scenarioHydratedKey, activeScenarioId]);
 
+  const activeClientGenRef = useRef(0);
+  useEffect(() => {
+    activeClientGenRef.current += 1;
+  }, [clientId, clientName]);
+
   const handleSaveScenario = async ({ asNew = false } = {}) => {
     if (isReadOnly || !clientId || savingScenario) return false;
     const cleanName = String(scenarioName || "").trim();
@@ -632,6 +637,7 @@ export default function ScenariosView({
       setScenarioError("Please enter a scenario name before saving.");
       return false;
     }
+    const reqGen = activeClientGenRef.current;
     setSavingScenario(true);
     setScenarioError("");
     try {
@@ -660,6 +666,7 @@ export default function ScenariosView({
         body: JSON.stringify(payload),
       });
       const json = await res.json();
+      if (activeClientGenRef.current !== reqGen) return false;
       if (!res.ok || !json?.success) {
         setScenarioError(sanitizeSpreadsheetTerms(json?.error || "Unable to save scenario."));
         return false;
@@ -671,21 +678,24 @@ export default function ScenariosView({
       await loadSavedScenarios({ bypassCache: true });
       return true;
     } catch (err) {
+      if (activeClientGenRef.current !== reqGen) return false;
       setScenarioError(sanitizeSpreadsheetTerms(err?.message || "Unable to save scenario."));
       return false;
     } finally {
-      setSavingScenario(false);
+      if (activeClientGenRef.current === reqGen) setSavingScenario(false);
     }
   };
 
   const handleDeleteScenario = async (scId) => {
     if (isReadOnly || !clientId || !scId || savingScenario) return;
+    const reqGen = activeClientGenRef.current;
     setSavingScenario(true);
     setScenarioError("");
     try {
       const qs = new URLSearchParams({ clientId, clientName: clientName || "", id: scId });
       const res = await fetch(`/api/portal/scenarios?${qs.toString()}`, { method: "DELETE" });
       const json = await res.json();
+      if (activeClientGenRef.current !== reqGen) return;
       if (!res.ok || !json?.success) {
         setScenarioError(sanitizeSpreadsheetTerms(json?.error || "Unable to delete scenario."));
         return;
@@ -696,9 +706,10 @@ export default function ScenariosView({
       toast.success("Scenario deleted.", { id: "portal-scenarios" });
       await loadSavedScenarios({ bypassCache: true });
     } catch (err) {
+      if (activeClientGenRef.current !== reqGen) return;
       setScenarioError(sanitizeSpreadsheetTerms(err?.message || "Unable to delete scenario."));
     } finally {
-      setSavingScenario(false);
+      if (activeClientGenRef.current === reqGen) setSavingScenario(false);
     }
   };
 
@@ -1871,7 +1882,7 @@ export default function ScenariosView({
                       borderLeft: "1px solid #cbd5e1",
                     }}
                   >
-                    {activeYear?.totalColHeader || "FY Total"}
+                    {activeYear?.totalColHeader || "FY total"}
                   </th>
                 </tr>
 

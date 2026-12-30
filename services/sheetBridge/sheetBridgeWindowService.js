@@ -2110,6 +2110,7 @@ export async function resolveAndApplyReanchorOpeningCash({
 
   const effTargetYm = String(targetFirstYm || newDual?.pulseFyCalendar?.fyStartYm || "").trim();
 
+  let existingR4Adj = null;
   if (pulseDm > 0 && prevDual?.pulseFyCalendar && effTargetYm) {
     if (!originHist[prevDual.pulseFyCalendar.fyStartYm]) {
       originHist[prevDual.pulseFyCalendar.fyStartYm] = {
@@ -2121,13 +2122,14 @@ export async function resolveAndApplyReanchorOpeningCash({
     // 1. Prefer explicit M0 opening balance adjustment (Row 4 / Row 45) at targetFirstYm
     const { data: adjRows } = await supabase
       .from("pulse_cash_adjustments")
-      .select("sheet_row_num, numeric_value, raw_value")
+      .select("id, sheet_row_num, section_key, line_key, semantic_line_key, numeric_value, raw_value")
       .eq("client_id", clientId)
       .eq("period_ym", effTargetYm)
       .in("sheet_row_num", [4, 45])
       .limit(10);
     const adjByRow = new Map((adjRows || []).map((r) => [Number(r.sheet_row_num), r]));
-    const adjR4 = adjByRow.get(4) || adjByRow.get(45) || null;
+    existingR4Adj = (adjRows || []).find((r) => Number(r.sheet_row_num) === 4 && String(r.section_key || "primary") === "primary") || adjByRow.get(4) || null;
+    const adjR4 = existingR4Adj || adjByRow.get(45) || null;
     const adjVal = adjR4 ? (adjR4.numeric_value ?? adjR4.raw_value) : null;
     if (adjVal !== null && adjVal !== undefined && adjVal !== "" && Number.isFinite(Number(adjVal))) {
       nextOpeningCash = Math.round(Number(adjVal) * 100) / 100;
@@ -2217,6 +2219,26 @@ export async function resolveAndApplyReanchorOpeningCash({
     }
 
     if (writeAnchoredRow && effTargetYm && /^\d{4}-\d{2}$/.test(effTargetYm)) {
+      if (!existingR4Adj) {
+        const { data: curR4Rows, error: r4FetchErr } = await supabase
+          .from("pulse_cash_adjustments")
+          .select("id, line_key, semantic_line_key")
+          .eq("client_id", clientId)
+          .eq("section_key", "primary")
+          .eq("sheet_row_num", 4)
+          .eq("period_ym", effTargetYm)
+          .limit(10);
+        if (r4FetchErr) {
+          console.warn(`[resolveAndApplyReanchorOpeningCash] M0 R4 lookup warning: ${r4FetchErr.message}`);
+        } else if (Array.isArray(curR4Rows) && curR4Rows.length > 0) {
+          existingR4Adj =
+            curR4Rows.find((r) => String(r.semantic_line_key || "").trim() === "Opening balance") ||
+            curR4Rows.find((r) => String(r.semantic_line_key || "").trim() !== "primary.opening_cash_balance") ||
+            curR4Rows[0];
+        }
+      }
+      const r4SemanticKey = String(existingR4Adj?.semantic_line_key || "").trim() || "Opening balance";
+      const r4LineKey = String(existingR4Adj?.line_key || "").trim() || r4SemanticKey;
       const { error: upErr } = await supabase
         .from("pulse_cash_adjustments")
         .upsert(
@@ -2226,9 +2248,9 @@ export async function resolveAndApplyReanchorOpeningCash({
             sheet_row_num: 4,
             sheet_col_idx: 1,
             section_key: "primary",
-            semantic_line_key: "primary.opening_cash_balance",
+            semantic_line_key: r4SemanticKey,
             period_ym: effTargetYm,
-            line_key: "Opening bank balance",
+            line_key: r4LineKey,
             numeric_value: cleanVal,
             raw_value: cleanVal,
             formula: "",
@@ -2238,7 +2260,21 @@ export async function resolveAndApplyReanchorOpeningCash({
           },
           { onConflict: "client_id,section_key,period_ym,semantic_line_key" }
         );
-      if (upErr) console.warn(`[resolveAndApplyReanchorOpeningCash] M0 cash adj upsert warning: ${upErr.message}`);
+      if (upErr) {
+        console.warn(`[resolveAndApplyReanchorOpeningCash] M0 cash adj upsert warning: ${upErr.message}`);
+      } else {
+        const { error: dupDelErr } = await supabase
+          .from("pulse_cash_adjustments")
+          .delete()
+          .eq("client_id", clientId)
+          .eq("section_key", "primary")
+          .eq("sheet_row_num", 4)
+          .eq("period_ym", effTargetYm)
+          .neq("semantic_line_key", r4SemanticKey);
+        if (dupDelErr) {
+          console.warn(`[resolveAndApplyReanchorOpeningCash] M0 duplicate R4 cleanup warning: ${dupDelErr.message}`);
+        }
+      }
     }
   }
 

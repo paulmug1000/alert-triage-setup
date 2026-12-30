@@ -1073,11 +1073,12 @@ export async function notifyShadowAlertsRuntimeError({
       {
         key: ALERTS_BURNIN_TELEMETRY_KEY,
         value: {
+          ...prevTelemetry,
           ...resetTelemetry,
           triggerSource: cleanSource,
           shadowClientsChecked: Number(prevTelemetry?.shadowClientsChecked || 0),
           activeIncidentFingerprint: prevTelemetry?.activeIncidentFingerprint || "",
-          lastAlertEmailSentAt: emailed ? nowIso : (prevTelemetry?.lastAlertEmailSentAt || null),
+          lastAlertEmailSentAt: prevTelemetry?.lastAlertEmailSentAt || null,
           lastRuntimeErrorFp: errFp,
           lastRuntimeErrorEmailAt,
         },

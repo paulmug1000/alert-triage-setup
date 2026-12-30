@@ -210,7 +210,7 @@ export default async function handler(req, res) {
 
         const warnings = [];
         if (plRes && plRes.success === false) {
-          warnings.push(`P&L refresh: ${plRes.lastError || plRes.error || "Failed"}`);
+          warnings.push(`P&L refresh: ${plRes.lastError || "Failed"}`);
         }
         if (bsRes && bsRes.success === false && !bsRes.skipped) {
           warnings.push(`Balance sheet refresh: ${bsRes.lastError || bsRes.reason || "Failed"}`);

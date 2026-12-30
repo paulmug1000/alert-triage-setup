@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo, useCallback, useRef } from "react"
 import Spinner from "../Spinner";
 import DateInput from "../DateInput";
 import { sanitizeSpreadsheetTerms } from "../../utils/helpers";
+import { parseMoney } from "../../utils/formatMoney";
 import { useModalEscape } from "../../hooks/useModalEscape";
 import { useMobileVisualViewport, scrollFieldIntoViewOnMobile, getSafeAreaOverlayPadding } from "../../hooks/useMobileVisualViewport";
 import {
@@ -960,6 +961,7 @@ export function SalaryIncreasesModal({
   rules = [],
   payrollTaxTable,
   currencySymbol = "£",
+  thousandsSeparator = undefined,
   formatMoney2,
   onSaved,
   isSysAdmin = false,
@@ -1075,7 +1077,8 @@ export function SalaryIncreasesModal({
   );
 
   const previewImpact = useMemo(() => {
-    const val = parseFloat(String(amountInput || "").replace(/[£$€%,\s]/g, ""));
+    const rawAmt = String(amountInput || "").trim();
+    const val = rawAmt && /[0-9]/.test(rawAmt) ? parseMoney(rawAmt.replace(/%/g, ""), thousandsSeparator) : NaN;
     if (!Number.isFinite(val)) return null;
     if (scope === "employee") {
       const emp = activeEmployees.find((e) => getSalaryModalEmpKey(e) === String(selectedEmpKey));
@@ -1113,7 +1116,7 @@ export function SalaryIncreasesModal({
       baseCostPm: computeEmployerMonthlyCost(baseSal * fte, payrollTaxTable, { hasPension }),
       nextCostPm: computeEmployerMonthlyCost(clamped * fte, payrollTaxTable, { hasPension }),
     };
-  }, [amountInput, scope, selectedEmpKey, activeEmployees, adjustmentType, excludedKeys, payrollTaxTable, getEmpBaseSalary, getEmpFte]);
+  }, [amountInput, scope, selectedEmpKey, activeEmployees, adjustmentType, excludedKeys, payrollTaxTable, getEmpBaseSalary, getEmpFte, thousandsSeparator]);
 
   const hasUnsavedIncreasesChanges = Boolean(
     isOpen &&
@@ -1156,6 +1159,7 @@ export function SalaryIncreasesModal({
   );
 
   const startEditRule = (rule) => {
+    if (readOnly) return;
     setEditingRuleId(rule.id);
     const nextScope = rule.scope === "all" ? "all" : "employee";
     setScope(nextScope);
@@ -1185,7 +1189,8 @@ export function SalaryIncreasesModal({
   };
 
   const buildValidatedRuleFromForm = () => {
-    const numVal = parseFloat(String(amountInput || "").replace(/[£$€%,\s]/g, ""));
+    const rawAmt = String(amountInput || "").trim();
+    const numVal = rawAmt && /[0-9]/.test(rawAmt) ? parseMoney(rawAmt.replace(/%/g, ""), thousandsSeparator) : NaN;
     if (!Number.isFinite(numVal)) {
       return { error: "Please enter a valid numeric amount." };
     }
@@ -1248,6 +1253,7 @@ export function SalaryIncreasesModal({
   };
 
   const handleAddOrUpdateRule = () => {
+    if (readOnly) return;
     setError("");
     const { rule, error: err } = buildValidatedRuleFromForm();
     if (err) {
@@ -1331,6 +1337,7 @@ export function SalaryIncreasesModal({
   };
 
   const handleImportPulledRules = () => {
+    if (readOnly) return;
     const selected = pullCandidates.filter(
       (r) => r.canPull && pullSelectedIds.has(String(r.sourceRuleId))
     );
@@ -1734,17 +1741,17 @@ export function SalaryIncreasesModal({
                         </button>
                         <button
                           type="button"
-                          disabled={pullSelectedIds.size === 0}
+                          disabled={readOnly || pullSelectedIds.size === 0}
                           onClick={handleImportPulledRules}
                           style={{
                             padding: "5px 12px",
                             borderRadius: "5px",
                             border: "none",
-                            background: pullSelectedIds.size > 0 ? "#312e81" : "#94a3b8",
+                            background: !readOnly && pullSelectedIds.size > 0 ? "#312e81" : "#94a3b8",
                             color: "#ffffff",
                             fontSize: "var(--pma-text-sm, 12px)",
                             fontWeight: 600,
-                            cursor: pullSelectedIds.size > 0 ? "pointer" : "not-allowed",
+                            cursor: !readOnly && pullSelectedIds.size > 0 ? "pointer" : "not-allowed",
                           }}
                         >
                           Import selected ({pullSelectedIds.size})
@@ -1789,6 +1796,7 @@ export function SalaryIncreasesModal({
                     <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
                       <button
                         type="button"
+                        disabled={readOnly}
                         onClick={() => startEditRule(r)}
                         style={{
                           padding: "4px 9px",
@@ -1797,15 +1805,17 @@ export function SalaryIncreasesModal({
                           borderRadius: "4px",
                           border: "1px solid #cbd5e1",
                           background: "#ffffff",
-                          color: "#312e81",
-                          cursor: "pointer",
+                          color: readOnly ? "#94a3b8" : "#312e81",
+                          cursor: readOnly ? "not-allowed" : "pointer",
                         }}
                       >
                         Edit
                       </button>
                       <button
                         type="button"
+                        disabled={readOnly}
                         onClick={() => {
+                          if (readOnly) return;
                           setLocalRules((prev) => prev.filter((x) => x.id !== r.id));
                           if (editingRuleId === r.id) resetForm();
                         }}
@@ -1816,8 +1826,8 @@ export function SalaryIncreasesModal({
                           borderRadius: "4px",
                           border: "1px solid #fecaca",
                           background: "#fef2f2",
-                          color: "#b91c1c",
-                          cursor: "pointer",
+                          color: readOnly ? "#94a3b8" : "#b91c1c",
+                          cursor: readOnly ? "not-allowed" : "pointer",
                         }}
                       >
                         Delete
@@ -1928,6 +1938,7 @@ export function SalaryIncreasesModal({
                 </label>
                 <input
                   type="text"
+                  disabled={readOnly}
                   value={amountInput}
                   onChange={(e) => setAmountInput(e.target.value)}
                   placeholder={adjustmentType === "pct" ? "e.g. 5" : "e.g. 5000"}
@@ -2014,16 +2025,17 @@ export function SalaryIncreasesModal({
 
             <button
               type="button"
+              disabled={readOnly}
               onClick={handleAddOrUpdateRule}
               style={{
                 padding: "7px 14px",
                 borderRadius: "6px",
                 border: "none",
-                background: "#4338ca",
+                background: readOnly ? "#94a3b8" : "#4338ca",
                 color: "#ffffff",
                 fontSize: "var(--pma-text-sm, 12.5px)",
                 fontWeight: 600,
-                cursor: "pointer",
+                cursor: readOnly ? "not-allowed" : "pointer",
               }}
             >
               {editingRuleId ? "Update rule in list" : "Add rule to list"}

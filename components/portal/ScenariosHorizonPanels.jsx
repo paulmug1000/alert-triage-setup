@@ -413,6 +413,7 @@ export function ScenariosMultiYearPlanners({
   const defaultStartYm = monthOptions[0]?.ym || "";
   const fmtMoney = (v) => universalFormatMoney(v, 0, currencySymbol, thousandsSeparator);
 
+  const plannerDisabled = isReadOnly || isYear0 || !isScenarioDataReady;
   const addRole = () => {
     setRoleHires((prev) => [
       ...prev,
@@ -529,6 +530,7 @@ export function ScenariosMultiYearPlanners({
                                 <input
                                   type="text"
                                   value={h.title}
+                                  disabled={plannerDisabled}
                                   onChange={(e) => upd({ title: e.target.value })}
                                   style={{ ...INPUT_STYLE, width: "150px" }}
                                 />
@@ -536,6 +538,7 @@ export function ScenariosMultiYearPlanners({
                               <td style={{ padding: "6px 8px" }}>
                                 <select
                                   value={h.category}
+                                  disabled={plannerDisabled}
                                   onChange={(e) => upd({ category: e.target.value })}
                                   style={INPUT_STYLE}
                                 >
@@ -547,6 +550,7 @@ export function ScenariosMultiYearPlanners({
                                 <input
                                   type="number"
                                   value={h.annualSalary}
+                                  disabled={plannerDisabled}
                                   onChange={(e) => upd({ annualSalary: Number(e.target.value) || 0 })}
                                   style={{ ...INPUT_STYLE, width: "92px", textAlign: "right" }}
                                 />
@@ -557,6 +561,7 @@ export function ScenariosMultiYearPlanners({
                                   min="0"
                                   step="0.5"
                                   value={h.headcount}
+                                  disabled={plannerDisabled}
                                   onChange={(e) => upd({ headcount: Number(e.target.value) || 0 })}
                                   style={{ ...INPUT_STYLE, width: "60px", textAlign: "right" }}
                                 />
@@ -566,6 +571,7 @@ export function ScenariosMultiYearPlanners({
                                   type="number"
                                   step="0.1"
                                   value={h.employerNicPct}
+                                  disabled={plannerDisabled}
                                   onChange={(e) => upd({ employerNicPct: Number(e.target.value) || 0 })}
                                   style={{ ...INPUT_STYLE, width: "64px", textAlign: "right" }}
                                 />
@@ -575,6 +581,7 @@ export function ScenariosMultiYearPlanners({
                                   type="number"
                                   step="0.1"
                                   value={h.employerPensionPct}
+                                  disabled={plannerDisabled}
                                   onChange={(e) => upd({ employerPensionPct: Number(e.target.value) || 0 })}
                                   style={{ ...INPUT_STYLE, width: "64px", textAlign: "right" }}
                                 />
@@ -582,6 +589,7 @@ export function ScenariosMultiYearPlanners({
                               <td style={{ padding: "6px 8px" }}>
                                 <select
                                   value={h.startYm}
+                                  disabled={plannerDisabled}
                                   onChange={(e) => upd({ startYm: e.target.value })}
                                   style={INPUT_STYLE}
                                 >
@@ -593,6 +601,7 @@ export function ScenariosMultiYearPlanners({
                               <td style={{ padding: "6px 8px" }}>
                                 <select
                                   value={h.endYm}
+                                  disabled={plannerDisabled}
                                   onChange={(e) => upd({ endYm: e.target.value })}
                                   style={INPUT_STYLE}
                                 >
@@ -608,6 +617,7 @@ export function ScenariosMultiYearPlanners({
                               <td style={{ padding: "6px 8px", textAlign: "right" }}>
                                 <button
                                   type="button"
+                                  disabled={plannerDisabled}
                                   onClick={() => setRoleHires((prev) => prev.filter((x) => x.id !== h.id))}
                                   style={{
                                     border: "none",
@@ -615,7 +625,8 @@ export function ScenariosMultiYearPlanners({
                                     color: "#b91c1c",
                                     fontSize: "var(--pma-text-sm, 12px)",
                                     fontWeight: 600,
-                                    cursor: "pointer",
+                                    cursor: plannerDisabled ? "not-allowed" : "pointer",
+                                    opacity: plannerDisabled ? 0.45 : 1,
                                   }}
                                 >
                                   Remove
@@ -648,6 +659,7 @@ export function ScenariosMultiYearPlanners({
                             <input
                               type="text"
                               value={h.title}
+                              disabled={plannerDisabled}
                               onChange={(e) => upd({ title: e.target.value })}
                               aria-label="Role title"
                               style={{ ...INPUT_STYLE, flex: 1, minWidth: 0, fontWeight: 600 }}
@@ -659,29 +671,29 @@ export function ScenariosMultiYearPlanners({
                           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "8px", fontSize: "var(--pma-text-xs, 11.5px)", color: "#475569" }}>
                             <label style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
                               <span>Team</span>
-                              <select value={h.category} onChange={(e) => upd({ category: e.target.value })} style={{ ...INPUT_STYLE, width: "100%" }}>
+                              <select disabled={plannerDisabled} value={h.category} onChange={(e) => upd({ category: e.target.value })} style={{ ...INPUT_STYLE, width: "100%" }}>
                                 <option value="delivery">Delivery staff</option>
                                 <option value="overhead">Non-delivery staff</option>
                               </select>
                             </label>
                             <label style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
                               <span>Annual salary</span>
-                              <input type="number" value={h.annualSalary} onChange={(e) => upd({ annualSalary: Number(e.target.value) || 0 })} style={{ ...INPUT_STYLE, width: "100%" }} />
+                              <input disabled={plannerDisabled} type="number" value={h.annualSalary} onChange={(e) => upd({ annualSalary: Number(e.target.value) || 0 })} style={{ ...INPUT_STYLE, width: "100%" }} />
                             </label>
                             <label style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
                               <span>Headcount</span>
-                              <input type="number" min="0" step="0.5" value={h.headcount} onChange={(e) => upd({ headcount: Number(e.target.value) || 0 })} style={{ ...INPUT_STYLE, width: "100%" }} />
+                              <input disabled={plannerDisabled} type="number" min="0" step="0.5" value={h.headcount} onChange={(e) => upd({ headcount: Number(e.target.value) || 0 })} style={{ ...INPUT_STYLE, width: "100%" }} />
                             </label>
                             <label style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
                               <span>NIC % / Pension %</span>
                               <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "4px" }}>
-                                <input type="number" step="0.1" value={h.employerNicPct} onChange={(e) => upd({ employerNicPct: Number(e.target.value) || 0 })} style={{ ...INPUT_STYLE, width: "100%", padding: "6px" }} />
-                                <input type="number" step="0.1" value={h.employerPensionPct} onChange={(e) => upd({ employerPensionPct: Number(e.target.value) || 0 })} style={{ ...INPUT_STYLE, width: "100%", padding: "6px" }} />
+                                <input disabled={plannerDisabled} type="number" step="0.1" value={h.employerNicPct} onChange={(e) => upd({ employerNicPct: Number(e.target.value) || 0 })} style={{ ...INPUT_STYLE, width: "100%", padding: "6px" }} />
+                                <input disabled={plannerDisabled} type="number" step="0.1" value={h.employerPensionPct} onChange={(e) => upd({ employerPensionPct: Number(e.target.value) || 0 })} style={{ ...INPUT_STYLE, width: "100%", padding: "6px" }} />
                               </div>
                             </label>
                             <label style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
                               <span>Start month</span>
-                              <select value={h.startYm} onChange={(e) => upd({ startYm: e.target.value })} style={{ ...INPUT_STYLE, width: "100%" }}>
+                              <select disabled={plannerDisabled} value={h.startYm} onChange={(e) => upd({ startYm: e.target.value })} style={{ ...INPUT_STYLE, width: "100%" }}>
                                 {monthOptions.map((mo) => (
                                   <option key={mo.ym} value={mo.ym}>{mo.label}</option>
                                 ))}
@@ -689,7 +701,7 @@ export function ScenariosMultiYearPlanners({
                             </label>
                             <label style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
                               <span>End month</span>
-                              <select value={h.endYm} onChange={(e) => upd({ endYm: e.target.value })} style={{ ...INPUT_STYLE, width: "100%" }}>
+                              <select disabled={plannerDisabled} value={h.endYm} onChange={(e) => upd({ endYm: e.target.value })} style={{ ...INPUT_STYLE, width: "100%" }}>
                                 <option value="">Ongoing</option>
                                 {monthOptions.map((mo) => (
                                   <option key={mo.ym} value={mo.ym}>{mo.label}</option>
@@ -700,8 +712,9 @@ export function ScenariosMultiYearPlanners({
                           <div style={{ display: "flex", justifyContent: "flex-end" }}>
                             <button
                               type="button"
+                              disabled={plannerDisabled}
                               onClick={() => setRoleHires((prev) => prev.filter((x) => x.id !== h.id))}
-                              style={{ border: "none", background: "transparent", color: "#b91c1c", fontSize: "var(--pma-text-sm, 12px)", fontWeight: 600, cursor: "pointer", padding: 0 }}
+                              style={{ border: "none", background: "transparent", color: "#b91c1c", fontSize: "var(--pma-text-sm, 12px)", fontWeight: 600, cursor: plannerDisabled ? "not-allowed" : "pointer", opacity: plannerDisabled ? 0.45 : 1, padding: 0 }}
                             >
                               Remove
                             </button>
@@ -794,6 +807,7 @@ export function ScenariosMultiYearPlanners({
                                 <input
                                   type="text"
                                   value={r.label}
+                                  disabled={plannerDisabled}
                                   onChange={(e) => upd({ label: e.target.value })}
                                   style={{ ...INPUT_STYLE, width: "180px" }}
                                 />
@@ -801,6 +815,7 @@ export function ScenariosMultiYearPlanners({
                               <td style={{ padding: "6px 8px" }}>
                                 <select
                                   value={r.category}
+                                  disabled={plannerDisabled}
                                   onChange={(e) => upd({ category: e.target.value })}
                                   style={INPUT_STYLE}
                                 >
@@ -815,6 +830,7 @@ export function ScenariosMultiYearPlanners({
                                 <input
                                   type="number"
                                   value={r.monthlyAmount}
+                                  disabled={plannerDisabled}
                                   onChange={(e) => upd({ monthlyAmount: Number(e.target.value) || 0 })}
                                   style={{ ...INPUT_STYLE, width: "105px", textAlign: "right" }}
                                 />
@@ -822,6 +838,7 @@ export function ScenariosMultiYearPlanners({
                               <td style={{ padding: "6px 8px" }}>
                                 <select
                                   value={r.startYm}
+                                  disabled={plannerDisabled}
                                   onChange={(e) => upd({ startYm: e.target.value })}
                                   style={INPUT_STYLE}
                                 >
@@ -833,6 +850,7 @@ export function ScenariosMultiYearPlanners({
                               <td style={{ padding: "6px 8px" }}>
                                 <select
                                   value={r.endYm}
+                                  disabled={plannerDisabled}
                                   onChange={(e) => upd({ endYm: e.target.value })}
                                   style={INPUT_STYLE}
                                 >
@@ -845,6 +863,7 @@ export function ScenariosMultiYearPlanners({
                               <td style={{ padding: "6px 8px", textAlign: "right" }}>
                                 <button
                                   type="button"
+                                  disabled={plannerDisabled}
                                   onClick={() => setRecurringAdjustments((prev) => prev.filter((x) => x.id !== r.id))}
                                   style={{
                                     border: "none",
@@ -852,7 +871,8 @@ export function ScenariosMultiYearPlanners({
                                     color: "#b91c1c",
                                     fontSize: "var(--pma-text-sm, 12px)",
                                     fontWeight: 600,
-                                    cursor: "pointer",
+                                    cursor: plannerDisabled ? "not-allowed" : "pointer",
+                                    opacity: plannerDisabled ? 0.45 : 1,
                                   }}
                                 >
                                   Remove
@@ -886,6 +906,7 @@ export function ScenariosMultiYearPlanners({
                           <input
                             type="text"
                             value={r.label}
+                            disabled={plannerDisabled}
                             onChange={(e) => upd({ label: e.target.value })}
                             aria-label="Adjustment description"
                             style={{ ...INPUT_STYLE, width: "100%", fontWeight: 600 }}
@@ -893,7 +914,7 @@ export function ScenariosMultiYearPlanners({
                           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "8px", fontSize: "var(--pma-text-xs, 11.5px)", color: "#475569" }}>
                             <label style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
                               <span>Category</span>
-                              <select value={r.category} onChange={(e) => upd({ category: e.target.value })} style={{ ...INPUT_STYLE, width: "100%" }}>
+                              <select disabled={plannerDisabled} value={r.category} onChange={(e) => upd({ category: e.target.value })} style={{ ...INPUT_STYLE, width: "100%" }}>
                                 <option value="rev">Confirmed revenue</option>
                                 <option value="delExp">Other expenses - delivery</option>
                                 <option value="nonDelExp">Other expenses - non-delivery</option>
@@ -903,11 +924,11 @@ export function ScenariosMultiYearPlanners({
                             </label>
                             <label style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
                               <span>Monthly amount</span>
-                              <input type="number" value={r.monthlyAmount} onChange={(e) => upd({ monthlyAmount: Number(e.target.value) || 0 })} style={{ ...INPUT_STYLE, width: "100%" }} />
+                              <input disabled={plannerDisabled} type="number" value={r.monthlyAmount} onChange={(e) => upd({ monthlyAmount: Number(e.target.value) || 0 })} style={{ ...INPUT_STYLE, width: "100%" }} />
                             </label>
                             <label style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
                               <span>Start month</span>
-                              <select value={r.startYm} onChange={(e) => upd({ startYm: e.target.value })} style={{ ...INPUT_STYLE, width: "100%" }}>
+                              <select disabled={plannerDisabled} value={r.startYm} onChange={(e) => upd({ startYm: e.target.value })} style={{ ...INPUT_STYLE, width: "100%" }}>
                                 {monthOptions.map((mo) => (
                                   <option key={mo.ym} value={mo.ym}>{mo.label}</option>
                                 ))}
@@ -915,7 +936,7 @@ export function ScenariosMultiYearPlanners({
                             </label>
                             <label style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
                               <span>End month</span>
-                              <select value={r.endYm} onChange={(e) => upd({ endYm: e.target.value })} style={{ ...INPUT_STYLE, width: "100%" }}>
+                              <select disabled={plannerDisabled} value={r.endYm} onChange={(e) => upd({ endYm: e.target.value })} style={{ ...INPUT_STYLE, width: "100%" }}>
                                 <option value="">Ongoing</option>
                                 {monthOptions.map((mo) => (
                                   <option key={mo.ym} value={mo.ym}>{mo.label}</option>
@@ -926,8 +947,9 @@ export function ScenariosMultiYearPlanners({
                           <div style={{ display: "flex", justifyContent: "flex-end" }}>
                             <button
                               type="button"
+                              disabled={plannerDisabled}
                               onClick={() => setRecurringAdjustments((prev) => prev.filter((x) => x.id !== r.id))}
-                              style={{ border: "none", background: "transparent", color: "#b91c1c", fontSize: "var(--pma-text-sm, 12px)", fontWeight: 600, cursor: "pointer", padding: 0 }}
+                              style={{ border: "none", background: "transparent", color: "#b91c1c", fontSize: "var(--pma-text-sm, 12px)", fontWeight: 600, cursor: plannerDisabled ? "not-allowed" : "pointer", opacity: plannerDisabled ? 0.45 : 1, padding: 0 }}
                             >
                               Remove
                             </button>
@@ -1081,8 +1103,15 @@ export function ScenariosCashRunwayPanel({
         const vatDelta = Math.round(m.vatCashDelta || 0);
         const corpTaxDelta = Math.round(m.corpTaxCashDelta || 0);
         if (Math.abs(revDelta) >= 1) lines.push({ key: "scen_rev_cash", label: "Scenario revenue cash delta", amount: revDelta, entities: [] });
-        if (Math.abs(staffDelta) >= 1) lines.push({ key: "scen_staff_cash", label: "Scenario staff cost delta", amount: staffDelta, entities: [] });
-        if (Math.abs(expDelta) >= 1) lines.push({ key: "scen_exp_cash", label: "Scenario expense cash delta", amount: expDelta, entities: [] });
+        if (isSenior) {
+          const combinedStaffExp = staffDelta + expDelta;
+          if (Math.abs(combinedStaffExp) >= 1) {
+            lines.push({ key: "scen_staff_exp_cash", label: "Scenario staff & expense cash delta", amount: combinedStaffExp, entities: [] });
+          }
+        } else {
+          if (Math.abs(staffDelta) >= 1) lines.push({ key: "scen_staff_cash", label: "Scenario staff cost delta", amount: staffDelta, entities: [] });
+          if (Math.abs(expDelta) >= 1) lines.push({ key: "scen_exp_cash", label: "Scenario expense cash delta", amount: expDelta, entities: [] });
+        }
         if (Math.abs(vatDelta) >= 1) lines.push({ key: "scen_vat_cash", label: "Scenario VAT cash delta", amount: vatDelta, entities: [] });
         if (Math.abs(corpTaxDelta) >= 1) lines.push({ key: "scen_ct_cash", label: "Scenario corporation tax delta", amount: corpTaxDelta, entities: [] });
       }
@@ -1102,7 +1131,7 @@ export function ScenariosCashRunwayPanel({
       base: { sectionKey: "runway_base", months: baseMonths },
       scen: { sectionKey: "runway_scen", months: scenMonths },
     };
-  }, [months]);
+  }, [months, isSenior]);
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: "14px" }}>

@@ -1,14 +1,10 @@
 import React, { useState } from "react";
 import { broadcastClientDataChanged } from "../../utils/clientDataSync";
 import { sanitizeSpreadsheetTerms } from "../../utils/helpers";
+import { formatMoney } from "../../utils/formatMoney";
 
-function fmtGbp(val) {
-  const n = Math.round((Number(val) || 0) * 100) / 100;
-  const abs = Math.abs(n).toLocaleString("en-GB", {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  });
-  return n < 0 ? `-£${abs}` : `£${abs}`;
+function fmtGbp(val, currencySymbol = "£", thousandsSeparator = undefined) {
+  return formatMoney(val, 2, currencySymbol, thousandsSeparator);
 }
 
 export default function FixedDepreciationActualsAlertCard({
@@ -16,6 +12,8 @@ export default function FixedDepreciationActualsAlertCard({
   user,
   clientId = "",
   clientName = "",
+  currencySymbol = "£",
+  thousandsSeparator = undefined,
   onOpenDepreciationSettings,
   onResolved,
 }) {
@@ -84,10 +82,10 @@ export default function FixedDepreciationActualsAlertCard({
         }}
       >
         <span>
-          <strong>Active fixed setting:</strong> {fmtGbp(fixedMonthlyAmount)}/mo ({fyRangeLabel || "Client default"})
+          <strong>Active fixed setting:</strong> {fmtGbp(fixedMonthlyAmount, currencySymbol, thousandsSeparator)}/mo ({fyRangeLabel || "Client default"})
         </span>
         <span>
-          <strong>Accounting average:</strong> {fmtGbp(averageActualMonthly)}/mo across {consecutiveMonths} month{consecutiveMonths === 1 ? "" : "s"}
+          <strong>Accounting average:</strong> {fmtGbp(averageActualMonthly, currencySymbol, thousandsSeparator)}/mo across {consecutiveMonths} month{consecutiveMonths === 1 ? "" : "s"}
         </span>
       </div>
 

@@ -803,12 +803,6 @@ export async function sendDailyAlertsSummary(sheetsOrOptions, maybeAcId) {
       `\n\nOpen PMA Alerts: ${baseAppUrl}/pma/alerts\n\n` +
       `To opt out of daily summaries, update your notification preferences in PMA > Settings.`;
 
-    if (redisClient?.isOpen) {
-      try {
-        await redisClient.set(deltaRedisKey, JSON.stringify(Array.from(deltaSummary.currentFingerprints)), { EX: 14 * 86400 });
-      } catch { }
-    }
-
     if (transporter) {
       try {
         await transporter.sendMail({
@@ -818,6 +812,11 @@ export async function sendDailyAlertsSummary(sheetsOrOptions, maybeAcId) {
           text: textBody,
           html: htmlBody
         });
+        if (redisClient?.isOpen) {
+          try {
+            await redisClient.set(deltaRedisKey, JSON.stringify(Array.from(deltaSummary.currentFingerprints)), { EX: 14 * 86400 });
+          } catch { }
+        }
         console.log(`  ✅ Daily digest sent to ${user.email} (${totalItems} alerts).`);
         results.sent.push({ email: user.email, alertsCount: totalItems });
 
@@ -1793,7 +1792,7 @@ export async function runParityMonitorWorkerSuite({
     const clientsRes = sb
       ? await sb
         .from("clients")
-        .select("id, client_name, status, recon_sheet_id, metadata")
+        .select("id, client_name, status, recon_sheet_id, master_sheet_id, client_sheet_id, metadata")
         .order("client_name", { ascending: true })
       : { data: [] };
     const activeClients = (clientsRes?.data || []).filter((c) => Boolean(c?.client_name) && isActiveClientRow(c) && c?.metadata?.setupMode !== true);
@@ -2134,7 +2133,7 @@ async function runFullActiveClientsParityCheck_({
     sb
       ? sb
         .from("clients")
-        .select("id, client_name, status, recon_sheet_id, metadata")
+        .select("id, client_name, status, recon_sheet_id, master_sheet_id, client_sheet_id, metadata")
         .order("client_name", { ascending: true })
       : Promise.resolve({ data: [] }),
     checkPhase4MasterSchemaStatus().catch(() => ({ schemaReady: false })),

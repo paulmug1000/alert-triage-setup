@@ -180,16 +180,16 @@ export async function detectCashOpeningBalances({ clientName, masterSheetId }) {
     const cashValues = Array.isArray(finRes?.tabs?.Cash?.values) ? finRes.tabs.Cash.values : [];
     cashHdrRow = Array.isArray(cashValues[0]) ? [...cashValues[0]] : [];
     if (!cashHdrRow.slice(1).some((v) => String(v || "").trim())) {
-      const fyMonths = tki?.bridgeFyCalendar?.months || tki?.fyCalendar?.months || [];
+      const fyMonths = tki?.fyCalendar?.months || tki?.bridgeFyCalendar?.months || [];
       cashHdrRow = [""];
-      for (let m = 0; m < Math.min(36, fyMonths.length); m++) {
+      for (let m = 0; m < Math.min(260, fyMonths.length); m++) {
         cashHdrRow[1 + m] = fyMonths[m]?.label || fyMonths[m]?.ym || "";
       }
     }
     cashRow4 = Array.isArray(cashValues[3]) ? [...cashValues[3]] : [];
     cashRow36 = Array.isArray(cashValues[35]) ? [...cashValues[35]] : [];
     const ymToCol = new Map();
-    for (let c = 1; c < cashHdrRow.length && c <= 36; c++) {
+    for (let c = 1; c < cashHdrRow.length && c <= 260; c++) {
       const parsed = parseHeaderMonthMeta_(cashHdrRow[c]);
       if (parsed) ymToCol.set(monthKeyFromDate(new Date(parsed.year, parsed.monthIdx, 1)), c);
     }
@@ -201,7 +201,7 @@ export async function detectCashOpeningBalances({ clientName, masterSheetId }) {
       const col = hasValidYm
         ? ymToCol.get(rawYm)
         : Number(adj.sheet_col_idx);
-      if (!Number.isInteger(col) || col < 1 || col > 36) continue;
+      if (!Number.isInteger(col) || col < 1 || col > 260) continue;
       const val = adj.numeric_value ?? adj.raw_value;
       if (val === null || val === undefined || val === "") continue;
       if (rn === 4) cashRow4[col] = val;
@@ -612,7 +612,7 @@ export async function saveCashOpeningBalances({ clientName, masterSheetId, updat
     } else {
       const fyMonths = tki?.bridgeFyCalendar?.months || tki?.fyCalendar?.months || [];
       cashHdrRow = [""];
-      for (let m = 0; m < Math.min(36, fyMonths.length); m++) {
+      for (let m = 0; m < Math.min(260, fyMonths.length); m++) {
         cashHdrRow[1 + m] = fyMonths[m]?.label || fyMonths[m]?.ym || "";
       }
     }
@@ -647,7 +647,7 @@ export async function saveCashOpeningBalances({ clientName, masterSheetId, updat
   const cashColsByOpenKey = new Map();
   const cashColsByCloseKey = new Map();
   const cashColsByColLetter = new Map();
-  for (let c = 1; c < cashHdrRow.length && c <= 36; c++) {
+  for (let c = 1; c < cashHdrRow.length && c <= 260; c++) {
     const parsed = parseHeaderMonthMeta_(cashHdrRow[c]);
     if (!parsed) continue;
     const dObj = new Date(parsed.year, parsed.monthIdx, 1);
@@ -684,7 +684,7 @@ export async function saveCashOpeningBalances({ clientName, masterSheetId, updat
       rowNum = Number(item.targetRow) === 4 ? 4 : 36;
       if (rowNum === 4) {
         if (colLet !== "B") continue;
-      } else if (!/^([B-Z]|A[A-K])$/.test(colLet)) {
+      } else if (!/^([B-Z]|[A-Z]{2})$/.test(colLet)) {
         continue;
       }
       resolvedClosingMonthKey = cashColsByColLetter.get(colLet) || "";

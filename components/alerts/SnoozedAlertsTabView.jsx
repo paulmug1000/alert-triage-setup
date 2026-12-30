@@ -2,6 +2,7 @@ import React, { useState, useEffect, useCallback, useMemo, useRef } from "react"
 import Spinner from "../Spinner";
 import DateInput from "../DateInput";
 import { useModalEscape } from "../../hooks/useModalEscape";
+import { useMobileVisualViewport, scrollFieldIntoViewOnMobile, getSafeAreaOverlayPadding } from "../../hooks/useMobileVisualViewport";
 import { useAlertExitMap } from "../../hooks/useAlertExitMap";
 import { useTasks } from "../../contexts/TaskContext";
 import { useTriage } from "../../contexts/TriageContext";
@@ -84,6 +85,7 @@ export default function SnoozedAlertsTabView({
   }, [lastUpdatedSnooze?.hash, lastUpdatedSnooze?.at, pulseUpdatedAlerts]);
 
   const [showBulkDateModal, setShowBulkDateModal] = useState(false);
+  const mobileViewport = useMobileVisualViewport(Boolean(showBulkDateModal));
   const [bulkSnoozeDate, setBulkSnoozeDate] = useState(() => computeSnoozePresetIso("1_week").slice(0, 10));
   const [bulkSnoozeTime, setBulkSnoozeTime] = useState("07:00");
   const [bulkSnoozeNote, setBulkSnoozeNote] = useState("");
@@ -965,12 +967,21 @@ export default function SnoozedAlertsTabView({
       {/* Bulk change snooze date modal */}
       {showBulkDateModal && (
         <div
-          style={styles.modalOverlay}
+          style={{
+            ...styles.modalOverlay,
+            ...(mobileViewport ? { top: `${mobileViewport.offsetTop}px`, height: `${mobileViewport.height}px`, bottom: "auto" } : {}),
+            padding: getSafeAreaOverlayPadding(mobileViewport, 8, 16),
+            boxSizing: "border-box",
+            overscrollBehavior: "contain",
+          }}
           onClick={(e) => {
             if (e.target === e.currentTarget && !bulkBusy) setShowBulkDateModal(false);
           }}
         >
-          <div style={styles.modalCard}>
+          <div
+            onFocusCapture={(e) => scrollFieldIntoViewOnMobile(e.target, e.currentTarget)}
+            style={{ ...styles.modalCard, maxHeight: mobileViewport ? "100%" : "min(90dvh, 100%)", overflowY: "auto", WebkitOverflowScrolling: "touch" }}
+          >
             <h3 style={styles.modalTitle}>
               Update snooze date for {selectedHashes.size} alert{selectedHashes.size === 1 ? "" : "s"}
             </h3>

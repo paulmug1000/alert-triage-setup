@@ -70,6 +70,8 @@ function addMonthsYmLocal_(ym, deltaMonths) {
  * so Pulse distinguishes explicitly confirmed initial tax amounts (including confirmed £0 nil returns)
  * from auto-seeded Year 0 P&L best estimates or unconfigured £0 slots.
  */
+const _initialTaxStateQueues = new Map();
+
 export async function persistInitialTaxState_({
   supabase = null,
   clientId = null,
@@ -83,70 +85,117 @@ export async function persistInitialTaxState_({
   const sb = supabase || (isSupabaseConfigured() ? getSupabaseAdmin() : null);
   if (!sb) return null;
 
-  const { data: row, error: readErr } = await sb
-    .from("tenant_key_info")
-    .select("client_id, client_name, key_info_extra")
-    .eq("client_id", clientId)
-    .maybeSingle();
-  if (readErr || !row) return null;
+  const lockKey = String(clientId);
+  const prevChain = _initialTaxStateQueues.get(lockKey) || Promise.resolve();
+  /** @type {() => void} */
+  let releaseLocal = () => {};
+  const nextChain = new Promise((r) => { releaseLocal = () => r(undefined); });
+  _initialTaxStateQueues.set(lockKey, prevChain.then(() => nextChain, () => nextChain));
+  await prevChain.catch(() => {});
 
-  const prevExtra =
-    row.key_info_extra && typeof row.key_info_extra === "object" && !Array.isArray(row.key_info_extra)
-      ? row.key_info_extra
-      : {};
-  const prevState =
-    prevExtra.initialTaxState && typeof prevExtra.initialTaxState === "object" && !Array.isArray(prevExtra.initialTaxState)
-      ? prevExtra.initialTaxState
-      : {};
-  const prevVat =
-    prevState.vat && typeof prevState.vat === "object" && !Array.isArray(prevState.vat)
-      ? prevState.vat
-      : {};
+  const { redisClient, ensureRedisConnected } = await import("./redisClient.js").catch(() => ({ redisClient: null, ensureRedisConnected: async () => false }));
+  const redisLockKey = `pulse:tki_extra_lock:${lockKey}`;
+  const lockToken = `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+  let redisLockHeld = false;
+  try {
+    await ensureRedisConnected(300).catch(() => false);
+    const deadline = Date.now() + 4000;
+    while (redisClient?.isOpen && Date.now() < deadline) {
+      try {
+        const ok = await redisClient.set(redisLockKey, lockToken, { NX: true, EX: 10 });
+        if (ok) {
+          redisLockHeld = true;
+          break;
+        }
+      } catch {
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 50));
+    }
 
-  const nextVat = {};
-  for (const [k, v] of Object.entries(prevVat)) {
-    if (PROTOTYPE_KEYS.has(k)) continue;
-    nextVat[k] = v;
-  }
-  if (vatPatches && typeof vatPatches === "object") {
-    for (const [k, v] of Object.entries(vatPatches)) {
-      if (PROTOTYPE_KEYS.has(k) || !v || typeof v !== "object") continue;
-      nextVat[k] = {
-        ...(nextVat[k] && typeof nextVat[k] === "object" ? nextVat[k] : {}),
-        ...v,
-      };
+    const { data: row, error: readErr } = await sb
+      .from("tenant_key_info")
+      .select("client_id, client_name, key_info_extra")
+      .eq("client_id", clientId)
+      .maybeSingle();
+    if (readErr || !row) return null;
+
+    const prevExtra =
+      row.key_info_extra && typeof row.key_info_extra === "object" && !Array.isArray(row.key_info_extra)
+        ? row.key_info_extra
+        : {};
+    const prevState =
+      prevExtra.initialTaxState && typeof prevExtra.initialTaxState === "object" && !Array.isArray(prevExtra.initialTaxState)
+        ? prevExtra.initialTaxState
+        : {};
+    const prevVat =
+      prevState.vat && typeof prevState.vat === "object" && !Array.isArray(prevState.vat)
+        ? prevState.vat
+        : {};
+
+    const nextVat = {};
+    for (const [k, v] of Object.entries(prevVat)) {
+      if (PROTOTYPE_KEYS.has(k)) continue;
+      nextVat[k] = v;
+    }
+    if (vatPatches && typeof vatPatches === "object") {
+      for (const [k, v] of Object.entries(vatPatches)) {
+        if (PROTOTYPE_KEYS.has(k) || !v || typeof v !== "object") continue;
+        nextVat[k] = {
+          ...(nextVat[k] && typeof nextVat[k] === "object" ? nextVat[k] : {}),
+          ...v,
+        };
+      }
+    }
+
+    const nextState = {
+      ...prevState,
+      ...(corpTaxPatch && typeof corpTaxPatch === "object"
+        ? {
+            corpTax: {
+              ...(prevState.corpTax && typeof prevState.corpTax === "object" ? prevState.corpTax : {}),
+              ...corpTaxPatch,
+            },
+          }
+        : {}),
+      vat: nextVat,
+    };
+
+    const nextExtra = {
+      ...prevExtra,
+      initialTaxState: nextState,
+    };
+
+    const { error: updErr } = await sb
+      .from("tenant_key_info")
+      .update({ key_info_extra: nextExtra })
+      .eq("client_id", clientId);
+    if (updErr) {
+      console.warn("[taxSetupService] Failed persisting initialTaxState:", updErr.message || updErr);
+      return null;
+    }
+
+    invalidateTenantKeyInfoCache(row.client_name || clientName || "", clientId);
+    return nextState;
+  } finally {
+    if (redisLockHeld && redisClient?.isOpen) {
+      try {
+        if (typeof redisClient.eval === "function") {
+          await redisClient.eval(
+            "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end",
+            { keys: [redisLockKey], arguments: [lockToken] }
+          );
+        } else {
+          const cur = await redisClient.get(redisLockKey);
+          if (cur === lockToken) await redisClient.del(redisLockKey);
+        }
+      } catch {}
+    }
+    releaseLocal();
+    if (_initialTaxStateQueues.get(lockKey) === nextChain) {
+      _initialTaxStateQueues.delete(lockKey);
     }
   }
-
-  const nextState = {
-    ...prevState,
-    ...(corpTaxPatch && typeof corpTaxPatch === "object"
-      ? {
-          corpTax: {
-            ...(prevState.corpTax && typeof prevState.corpTax === "object" ? prevState.corpTax : {}),
-            ...corpTaxPatch,
-          },
-        }
-      : {}),
-    vat: nextVat,
-  };
-
-  const nextExtra = {
-    ...prevExtra,
-    initialTaxState: nextState,
-  };
-
-  const { error: updErr } = await sb
-    .from("tenant_key_info")
-    .update({ key_info_extra: nextExtra })
-    .eq("client_id", clientId);
-  if (updErr) {
-    console.warn("[taxSetupService] Failed persisting initialTaxState:", updErr.message || updErr);
-    return null;
-  }
-
-  invalidateTenantKeyInfoCache(row.client_name || clientName || "", clientId);
-  return nextState;
 }
 
 /**

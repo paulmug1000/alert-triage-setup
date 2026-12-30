@@ -173,6 +173,10 @@ export default function ReconSplitTransactionModal({
   const hasAllAmounts = computedLegs.staged.every((l) => Math.abs(l.signedGross) >= 0.005 && l.cashCategory);
   const canSubmit = !isReadOnly && !saving && legs.length >= 2 && isBalanced && hasAllAmounts;
   const hasExistingSplit = Array.isArray(tx.splits) && tx.splits.length >= 2 && Boolean(tx.bankReconItemId);
+  const hasRestrictedLeg = Array.isArray(tx?.splits) && tx.splits.some(
+    (s) => s?.isRestricted || ["Salaries", "Dividends"].includes(s?.cash_category || s?.cashCategory)
+  );
+  const canClearSplit = Boolean(hasExistingSplit && !isReadOnly && (canViewSalaries || !hasRestrictedLeg));
 
   const handleSave = async () => {
     if (!canSubmit) return;
@@ -279,7 +283,7 @@ export default function ReconSplitTransactionModal({
   };
 
   const handleClear = async () => {
-    if (!hasExistingSplit || isReadOnly) return;
+    if (!canClearSplit) return;
     setSaving(true);
     setError("");
     try {
@@ -524,7 +528,7 @@ export default function ReconSplitTransactionModal({
 
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", marginTop: "16px" }}>
           <div>
-            {hasExistingSplit && !isReadOnly && (
+            {canClearSplit && (
               <button
                 type="button"
                 disabled={saving}

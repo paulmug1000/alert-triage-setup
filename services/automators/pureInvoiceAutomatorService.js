@@ -4578,40 +4578,10 @@ export async function runPureInvoiceSequenceDirect(
     }
   };
 
-  let invPullResult = skipPull || repoOverride ? null : { newInvoices: [], updatedInvoices: [], unchangedCount: 0, totalFetched: 0 };
-  let pullConnErr = "";
-  if (!skipPull && !repoOverride) {
-    await progress("Pulling latest accounting invoices...");
-    try {
-      const pullRes = await pullNativeAccountingInvoices(ctx, {
-        persistToDb: !dryRun,
-        skipComparisonRecompute: true,
-      });
-      if (pullRes?.success) {
-        const totalFetched = Number(pullRes.rowsCount) || 0;
-        const unchangedCount = Math.max(
-          0,
-          totalFetched - (pullRes.newInvoices?.length || 0) - (pullRes.updatedInvoices?.length || 0)
-        );
-        invPullResult = {
-          newInvoices: pullRes.newInvoices || [],
-          updatedInvoices: pullRes.updatedInvoices || [],
-          unchangedCount,
-          totalFetched,
-        };
-      } else {
-        pullConnErr = pullRes?.lastError || "Invoice pull returned unsuccessful status.";
-        console.warn(`[Pure 3B] pullNativeAccountingInvoices failed for ${ctx.clientName}:`, pullConnErr);
-      }
-    } catch (pullErr) {
-      pullConnErr = pullErr?.message || String(pullErr);
-      console.warn(`[Pure 3B] pullNativeAccountingInvoices warning for ${ctx.clientName}:`, pullConnErr);
-    }
-  }
-
+  const effectiveDryRun = Boolean(dryRun || evalOnly);
   let invLockHeld = false;
   let invLockToken = "";
-  if (!evalOnly && !dryRun && ctx?.clientId) {
+  if (!effectiveDryRun && ctx?.clientId) {
     let lockErrMsg = "";
     let lockRes = null;
     try {
@@ -4627,6 +4597,28 @@ export async function runPureInvoiceSequenceDirect(
     }
     invLockHeld = true;
     invLockToken = lockRes.lockToken || "";
+  }
+  let invPullResult = skipPull || repoOverride ? null : { newInvoices: [], updatedInvoices: [], unchangedCount: 0, totalFetched: 0 };
+  let pullConnErr = "";
+  if (!skipPull && !repoOverride) {
+    await progress("Pulling latest accounting invoices...");
+    try {
+      const pullRes = await pullNativeAccountingInvoices(ctx, {
+        persistToDb: !effectiveDryRun,
+        skipComparisonRecompute: true,
+      });
+      if (pullRes?.success) {
+        const totalFetched = Number(pullRes.rowsCount) || 0;
+        const unchangedCount = Math.max(0, totalFetched - (pullRes.newInvoices?.length || 0) - (pullRes.updatedInvoices?.length || 0));
+        invPullResult = { newInvoices: pullRes.newInvoices || [], updatedInvoices: pullRes.updatedInvoices || [], unchangedCount, totalFetched };
+      } else {
+        pullConnErr = pullRes?.lastError || "Invoice pull returned unsuccessful status.";
+        console.warn(`[Pure 3B] pullNativeAccountingInvoices failed for ${ctx.clientName}:`, pullConnErr);
+      }
+    } catch (pullErr) {
+      pullConnErr = pullErr?.message || String(pullErr);
+      console.warn(`[Pure 3B] pullNativeAccountingInvoices warning for ${ctx.clientName}:`, pullConnErr);
+    }
   }
   let repo;
   try {

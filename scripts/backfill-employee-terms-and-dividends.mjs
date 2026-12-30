@@ -130,6 +130,9 @@ for (const cl of clients || []) {
           .range(from, to)
       )
     : { data: [], error: null };
+  if (existingTermsRes?.error) {
+    throw new Error(`[${cl.client_name}] Failed loading pulse_employee_terms: ${existingTermsRes.error.message || existingTermsRes.error}`);
+  }
   const existingEmpIdsWithTerms = new Set(
     (existingTermsRes.data || []).map((t) => String(t.employee_id))
   );
@@ -174,6 +177,9 @@ for (const cl of clients || []) {
           .range(from, to)
       )
     : { data: [], error: null };
+  if (existingSchedsRes?.error) {
+    throw new Error(`[${cl.client_name}] Failed loading pulse_director_dividend_schedules: ${existingSchedsRes.error.message || existingSchedsRes.error}`);
+  }
 
   const seedSchedules = [];
   const seedItems = [];

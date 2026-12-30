@@ -78,9 +78,10 @@ function compareCalcResults(before, after) {
   };
 
   for (const [scope, bObj, aObj] of [
-    ["perf", before?.performanceResult || {}, after?.performanceResult || {}],
-    ["cash", before?.cashResult || {}, after?.cashResult || {}],
-    ["vat", before?.vatResult || {}, after?.vatResult || {}],
+    ["perf", before?.performanceResult?.rows || {}, after?.performanceResult?.rows || {}],
+    ["dash", before?.dashboardResult?.rows || {}, after?.dashboardResult?.rows || {}],
+    ["cash", before?.cashResult?.rows || {}, after?.cashResult?.rows || {}],
+    ["vat", before?.vatResult?.rows || {}, after?.vatResult?.rows || {}],
     ["outg", before?.outgoingsResult || {}, after?.outgoingsResult || {}],
   ]) {
     for (const k of Object.keys({ ...bObj, ...aObj })) {
@@ -153,9 +154,12 @@ async function main() {
               .eq("client_id", cl.id)
               .order("job_id", { ascending: true })
               .range(from, to)
-          ).catch(() => ({ data: [] }))
-        : Promise.resolve({ data: [] }),
+          )
+        : Promise.resolve({ data: [], error: null }),
     ]);
+    if (existingSchedRes?.error) {
+      throw new Error(`Failed loading pulse_job_recognition_schedules for ${cl.client_name}: ${existingSchedRes.error.message || existingSchedRes.error}`);
+    }
     const jobsWithSched = new Set((existingSchedRes?.data || []).map((r) => r.job_id));
     const candidates = (inputs.jobs || []).filter((j) => {
       if (!j || jobsWithSched.has(j.id)) return false;

@@ -3,6 +3,7 @@ import Spinner from "./Spinner";
 import { sanitizeSpreadsheetTerms } from "../utils/sanitizeSpreadsheetTerms";
 import { useAppGlobals } from "../hooks/useAppGlobals";
 import { MODAL_ESCAPE_PRIORITY, useModalEscape } from "../hooks/useModalEscape";
+import { formatMoney, parseMoney } from "../utils/formatMoney";
 
 export default function DeleteExpenseFromPulseModal({
   isOpen,
@@ -23,18 +24,24 @@ export default function DeleteExpenseFromPulseModal({
     priority: MODAL_ESCAPE_PRIORITY.CONFIRM,
   });
 
+  const resolvedClientObj = useMemo(() => {
+    const cName = target?.clientName || target?.alert?.clientName;
+    if (cName && allClientsMap) {
+      return allClientsMap[cName] || Object.values(allClientsMap).find(c => c.clientName?.toLowerCase() === cName.toLowerCase()) || null;
+    }
+    return null;
+  }, [target, allClientsMap]);
+
+  const currencySymbol = target?.currencySymbol || target?.clientInfo?.currencySymbol || resolvedClientObj?.currencySymbol || "£";
+  const thousandsSeparator = target?.thousandsSeparator || target?.clientInfo?.thousandsSeparator || resolvedClientObj?.thousandsSeparator || (currencySymbol === "€" ? "." : ",");
+
   const resolvedClientId = useMemo(() => {
     if (target?.clientId) return target.clientId;
     if (target?.pulseClientId) return target.pulseClientId;
     if (target?.clientInfo?.clientId) return target.clientInfo.clientId;
     if (target?.alert?.pulseClientId) return target.alert.pulseClientId;
-    const cName = target?.clientName || target?.alert?.clientName;
-    if (cName && allClientsMap) {
-      const match = allClientsMap[cName] || Object.values(allClientsMap).find(c => c.clientName?.toLowerCase() === cName.toLowerCase());
-      if (match?.clientId) return match.clientId;
-    }
-    return null;
-  }, [target, allClientsMap]);
+    return resolvedClientObj?.clientId || null;
+  }, [target, resolvedClientObj]);
 
   const {
     alert,
@@ -60,6 +67,11 @@ export default function DeleteExpenseFromPulseModal({
     setLiveCheck(null);
     setError("");
 
+    const targetJobUuid = target?.jobUuid || alert?.jobUuid || null;
+    const targetExpenseUuid = target?.expenseUuid || alert?.expenseUuid || null;
+    const targetOutgoingItemUuid = target?.outgoingItemUuid || alert?.outgoingItemUuid || alert?.metadata?.outgoingItemUuid || null;
+    const targetPeriodYm = target?.periodYm || alert?.periodYm || alert?.metadata?.periodYm || "";
+
     (async () => {
       try {
         const res = await fetch("/api/triage", {
@@ -71,6 +83,10 @@ export default function DeleteExpenseFromPulseModal({
             expRef,
             rowNum: confirmedRow || null,
             slotNum: slotNum || null,
+            ...(targetJobUuid ? { jobUuid: targetJobUuid } : {}),
+            ...(targetExpenseUuid ? { expenseUuid: targetExpenseUuid } : {}),
+            ...(targetOutgoingItemUuid ? { outgoingItemUuid: targetOutgoingItemUuid } : {}),
+            ...(targetPeriodYm ? { periodYm: targetPeriodYm } : {}),
             endClientName: endClientName || "",
             jobName: jobName || "",
           }),
@@ -82,16 +98,16 @@ export default function DeleteExpenseFromPulseModal({
           setLiveCheck(data);
         } else {
           setLiveCheck(
-            confirmedRow
-              ? { found: true, locationType: "confirmed", liveRowNum: confirmedRow, liveSlotNum: slotNum || 1, unverified: true }
+            confirmedRow || targetJobUuid || targetOutgoingItemUuid
+              ? { found: true, locationType: targetOutgoingItemUuid && !confirmedRow && !targetJobUuid ? "outgoings" : "confirmed", liveRowNum: confirmedRow, liveSlotNum: slotNum || 1, jobUuid: targetJobUuid, expenseUuid: targetExpenseUuid, outgoingItemUuid: targetOutgoingItemUuid, periodYm: targetPeriodYm, unverified: true }
               : { found: false }
           );
         }
       } catch (err) {
         if (!isMounted) return;
         setLiveCheck(
-          confirmedRow
-            ? { found: true, locationType: "confirmed", liveRowNum: confirmedRow, liveSlotNum: slotNum || 1, unverified: true }
+          confirmedRow || targetJobUuid || targetOutgoingItemUuid
+            ? { found: true, locationType: targetOutgoingItemUuid && !confirmedRow && !targetJobUuid ? "outgoings" : "confirmed", liveRowNum: confirmedRow, liveSlotNum: slotNum || 1, jobUuid: targetJobUuid, expenseUuid: targetExpenseUuid, outgoingItemUuid: targetOutgoingItemUuid, periodYm: targetPeriodYm, unverified: true }
             : { found: false }
         );
       } finally {
@@ -102,7 +118,7 @@ export default function DeleteExpenseFromPulseModal({
     return () => {
       isMounted = false;
     };
-  }, [isOpen, target, resolvedClientId, expRef, confirmedRow, slotNum, endClientName, jobName]);
+  }, [isOpen, target, resolvedClientId, expRef, confirmedRow, slotNum, endClientName, jobName, alert?.jobUuid, alert?.expenseUuid, alert?.outgoingItemUuid, alert?.metadata?.outgoingItemUuid, alert?.periodYm, alert?.metadata?.periodYm]);
 
   if (!isOpen || !target) return null;
 
@@ -120,8 +136,8 @@ export default function DeleteExpenseFromPulseModal({
   const effectiveCategory = liveCheck?.categoryName || jobName || "Overhead expense";
   const effectiveMonthLabel = liveCheck?.monthLabel || "";
 
-  const parsedAmt = parseFloat(String(effectiveAmount || "").replace(/[£$€,\s]/g, ""));
-  const hasValidAmt = !isNaN(parsedAmt) && parsedAmt > 0;
+  const parsedAmt = parseMoney(effectiveAmount, thousandsSeparator);
+  const hasValidAmt = effectiveAmount !== null && effectiveAmount !== undefined && String(effectiveAmount).trim() !== "" && Number.isFinite(parsedAmt) && parsedAmt > 0;
 
   const handleConfirmAction = async () => {
     setDeleting(true);
@@ -134,6 +150,8 @@ export default function DeleteExpenseFromPulseModal({
         }
 
         if (locationType === "confirmed") {
+          const effJobUuid = liveCheck?.jobUuid || target?.jobUuid || alert?.jobUuid || null;
+          const effExpenseUuid = liveCheck?.expenseUuid || target?.expenseUuid || alert?.expenseUuid || null;
           const updateRes = await fetch("/api/triage", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
@@ -144,8 +162,8 @@ export default function DeleteExpenseFromPulseModal({
               tabName: "Confirmed",
               rowNum: effectiveRowNum,
               slotNum: effectiveSlotNum,
-              ...(target?.jobUuid || alert?.jobUuid ? { jobUuid: target?.jobUuid || alert?.jobUuid } : {}),
-              ...(target?.expenseUuid || alert?.expenseUuid ? { expenseUuid: target?.expenseUuid || alert?.expenseUuid } : {}),
+              ...(effJobUuid ? { jobUuid: effJobUuid } : {}),
+              ...(effExpenseUuid ? { expenseUuid: effExpenseUuid } : {}),
               deleteSlot: true,
               jobClient: effectiveClient || "",
               jobName: effectiveJob || "",
@@ -156,6 +174,8 @@ export default function DeleteExpenseFromPulseModal({
             throw new Error(updateData.error || "Failed to delete expense from Pulse.");
           }
         } else {
+          const effOutgoingUuid = liveCheck?.outgoingItemUuid || target?.outgoingItemUuid || alert?.outgoingItemUuid || alert?.metadata?.outgoingItemUuid || null;
+          const effPeriodYm = liveCheck?.periodYm || target?.periodYm || alert?.periodYm || alert?.metadata?.periodYm || "";
           const updateRes = await fetch("/api/triage", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
@@ -164,10 +184,10 @@ export default function DeleteExpenseFromPulseModal({
               clientId: resolvedClientId,
               clientName: clientName || "",
               contractorName: effectiveCategory,
-              ...(liveCheck.outgoingItemUuid ? { outgoingItemUuid: liveCheck.outgoingItemUuid } : {}),
-              ...(liveCheck.periodYm ? { periodYm: liveCheck.periodYm } : {}),
-              sheetRow: liveCheck.sheetRow,
-              colLetter: liveCheck.colLetter,
+              ...(effOutgoingUuid ? { outgoingItemUuid: effOutgoingUuid } : {}),
+              ...(effPeriodYm ? { periodYm: effPeriodYm } : {}),
+              ...(liveCheck?.sheetRow != null ? { sheetRow: liveCheck.sheetRow } : {}),
+              ...(liveCheck?.colLetter ? { colLetter: liveCheck.colLetter } : {}),
               blocks: liveCheck.remainingBlocks || [],
               topNote: liveCheck.topNote ?? "",
             }),
@@ -412,7 +432,7 @@ export default function DeleteExpenseFromPulseModal({
           )}
           {hasValidAmt && (
             <div>
-              <strong style={{ color: "#475569" }}>Amount:</strong> £{parsedAmt.toFixed(2)}
+              <strong style={{ color: "#475569" }}>Amount:</strong> {formatMoney(parsedAmt, 2, currencySymbol, thousandsSeparator)}
             </div>
           )}
           {effectiveDate && (

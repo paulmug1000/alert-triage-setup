@@ -2,7 +2,8 @@ import React, { useState, useEffect, useMemo } from "react";
 import Spinner from "./Spinner";
 import { sanitizeSpreadsheetTerms } from "../utils/sanitizeSpreadsheetTerms";
 import { useAppGlobals } from "../hooks/useAppGlobals";
-import { isCreditNoteAlert, formatSignedGbp } from "../utils/helpers";
+import { isCreditNoteAlert } from "../utils/helpers";
+import { formatMoney } from "../utils/formatMoney";
 import { MODAL_ESCAPE_PRIORITY, useModalEscape } from "../hooks/useModalEscape";
 
 export default function DeleteInvoiceFromPulseModal({
@@ -24,18 +25,24 @@ export default function DeleteInvoiceFromPulseModal({
     priority: MODAL_ESCAPE_PRIORITY.CONFIRM,
   });
 
+  const resolvedClientObj = useMemo(() => {
+    const cName = target?.clientName || target?.alert?.clientName;
+    if (cName && allClientsMap) {
+      return allClientsMap[cName] || Object.values(allClientsMap).find(c => c.clientName?.toLowerCase() === cName.toLowerCase()) || null;
+    }
+    return null;
+  }, [target, allClientsMap]);
+
+  const currencySymbol = target?.currencySymbol || target?.clientInfo?.currencySymbol || resolvedClientObj?.currencySymbol || "£";
+  const thousandsSeparator = target?.thousandsSeparator || target?.clientInfo?.thousandsSeparator || resolvedClientObj?.thousandsSeparator || (currencySymbol === "€" ? "." : ",");
+
   const resolvedClientId = useMemo(() => {
     if (target?.clientId) return target.clientId;
     if (target?.pulseClientId) return target.pulseClientId;
     if (target?.clientInfo?.clientId) return target.clientInfo.clientId;
     if (target?.alert?.pulseClientId) return target.alert.pulseClientId;
-    const cName = target?.clientName || target?.alert?.clientName;
-    if (cName && allClientsMap) {
-      const match = allClientsMap[cName] || Object.values(allClientsMap).find(c => c.clientName?.toLowerCase() === cName.toLowerCase());
-      if (match?.clientId) return match.clientId;
-    }
-    return null;
-  }, [target, allClientsMap]);
+    return resolvedClientObj?.clientId || null;
+  }, [target, resolvedClientObj]);
 
   const { alert, clientName, confirmedRow, slotNum, invoiceRef, jobName, endClientName, projectCode, amount, sentDate } = target || {};
 
@@ -51,6 +58,9 @@ export default function DeleteInvoiceFromPulseModal({
     setLiveCheck(null);
     setError("");
 
+    const targetJobUuid = target?.jobUuid || alert?.jobUuid || null;
+    const targetInvoiceUuid = target?.invoiceUuid || alert?.invoiceUuid || null;
+
     (async () => {
       try {
         const res = await fetch("/api/triage", {
@@ -61,6 +71,8 @@ export default function DeleteInvoiceFromPulseModal({
             clientId: resolvedClientId,
             rowNum: confirmedRow,
             slotNum: slotNum,
+            ...(targetJobUuid ? { jobUuid: targetJobUuid } : {}),
+            ...(targetInvoiceUuid ? { invoiceUuid: targetInvoiceUuid } : {}),
             invoiceRef: invoiceRef,
             tabName: "Confirmed"
           })
@@ -73,12 +85,12 @@ export default function DeleteInvoiceFromPulseModal({
           setLiveCheck(data);
         } else {
           console.warn("Live invoice verification returned error:", data.error);
-          setLiveCheck({ found: true, liveRowNum: confirmedRow, liveSlotNum: slotNum, unverified: true });
+          setLiveCheck({ found: true, liveRowNum: confirmedRow, liveSlotNum: slotNum, jobUuid: targetJobUuid, invoiceUuid: targetInvoiceUuid, unverified: true });
         }
       } catch (err) {
         if (!isMounted) return;
         console.warn("Live invoice check fetch failed:", err);
-        setLiveCheck({ found: true, liveRowNum: confirmedRow, liveSlotNum: slotNum, unverified: true });
+        setLiveCheck({ found: true, liveRowNum: confirmedRow, liveSlotNum: slotNum, jobUuid: targetJobUuid, invoiceUuid: targetInvoiceUuid, unverified: true });
       } finally {
         if (isMounted) setVerifying(false);
       }
@@ -87,7 +99,7 @@ export default function DeleteInvoiceFromPulseModal({
     return () => {
       isMounted = false;
     };
-  }, [isOpen, target, resolvedClientId, invoiceRef, confirmedRow, slotNum]);
+  }, [isOpen, target, resolvedClientId, invoiceRef, confirmedRow, slotNum, alert?.jobUuid, alert?.invoiceUuid]);
 
   if (!isOpen || !target) return null;
 
@@ -121,6 +133,8 @@ export default function DeleteInvoiceFromPulseModal({
           throw new Error("Unable to find client configuration in Pulse.");
         }
 
+        const effJobUuid = liveCheck?.jobUuid || target?.jobUuid || alert?.jobUuid || null;
+        const effInvoiceUuid = liveCheck?.invoiceUuid || target?.invoiceUuid || alert?.invoiceUuid || null;
         const updateRes = await fetch("/api/triage", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -131,8 +145,8 @@ export default function DeleteInvoiceFromPulseModal({
             tabName: "Confirmed",
             rowNum: effectiveRowNum,
             slotNum: effectiveSlotNum,
-            ...(target?.jobUuid || alert?.jobUuid ? { jobUuid: target?.jobUuid || alert?.jobUuid } : {}),
-            ...(target?.invoiceUuid || alert?.invoiceUuid ? { invoiceUuid: target?.invoiceUuid || alert?.invoiceUuid } : {}),
+            ...(effJobUuid ? { jobUuid: effJobUuid } : {}),
+            ...(effInvoiceUuid ? { invoiceUuid: effInvoiceUuid } : {}),
             invoiceRef: invoiceRef,
             jobClient: effectiveClient || "",
             jobName: effectiveJob || "",
@@ -347,7 +361,7 @@ export default function DeleteInvoiceFromPulseModal({
           )}
           {effectiveAmount && (
             <div>
-              <strong style={{ color: "#475569" }}>Amount:</strong> {formatSignedGbp(effectiveAmount, { useCommas: false })}
+              <strong style={{ color: "#475569" }}>Amount:</strong> {formatMoney(effectiveAmount, 2, currencySymbol, thousandsSeparator)}
             </div>
           )}
           {effectiveSentDate && (

@@ -167,22 +167,27 @@ export async function fetchNBToFindData(clientName, clientSheetId, bypassCache =
 
       if (relBundle?.nbRecord?.reconciled_rollups?._nbMeta || (isPureRel && relBundle)) {
         usedRelReads = true;
+        const relTki = isPureRel ? await loadTenantKeyInfo(sbCtx.clientId).catch(() => null) : null;
+        const relFyCount = isPureRel ? Math.max(3, Number(relTki?.fy_count) || 3) : 3;
         const nbState = reconstructRelationalTabFromBundle(relBundle, "NBtoFind");
-        rows = sliceRelationalTabValues(nbState, "NBtoFind", { startRow0: 0, endRow0: 24, startCol0: 0, endCol0: 49, formatted: true });
-        gridRowData = buildRelationalSheetRowData(nbState, "NBtoFind", { startRow0: 0, endRow0: 24, startCol0: 0, endCol0: 49, notesOnly: false });
+        rows = relFyCount > 3
+          ? sliceRelationalTabValues(nbState, "NBtoFind", { startRow0: 0, endRow0: 24, startCol0: 0, endCol0: 6 + relFyCount * 15 - 1, formatted: true })
+          : sliceRelationalTabValues(nbState, "NBtoFind", { startRow0: 0, endRow0: 24, startCol0: 0, endCol0: 49, formatted: true });
+        gridRowData = relFyCount > 3
+          ? buildRelationalSheetRowData(nbState, "NBtoFind", { startRow0: 0, endRow0: 24, startCol0: 0, endCol0: 6 + relFyCount * 15 - 1, notesOnly: false })
+          : buildRelationalSheetRowData(nbState, "NBtoFind", { startRow0: 0, endRow0: 24, startCol0: 0, endCol0: 49, notesOnly: false });
         if (isPureRel && (!rows[0] || !rows[0].slice(6).some((v) => String(v || "").trim()))) {
-          const tki = await loadTenantKeyInfo(sbCtx.clientId).catch(() => null);
-          const fyMonths = Array.isArray(tki?.fyCalendar?.months) ? tki.fyCalendar.months : [];
+          const fyMonths = Array.isArray(relTki?.fyCalendar?.months) ? relTki.fyCalendar.months : [];
           if (fyMonths.length > 0) {
             if (!Array.isArray(rows[0])) rows[0] = [];
-            const fyStarts = [6, 21, 36];
-            const fyTotals = [19, 34, 49];
-            for (let f = 0; f < 3; f++) {
+            for (let f = 0; f < relFyCount; f++) {
+              const fyStartCol = 6 + f * 15;
+              const fyTotalCol = 19 + f * 15;
               const endMo = fyMonths[f * 12 + 11];
-              rows[0][fyTotals[f]] = deriveCalendarFyLabelFromEndYm(endMo?.ym || endMo, `FY${f + 1}`);
+              rows[0][fyTotalCol] = deriveCalendarFyLabelFromEndYm(endMo?.ym || endMo, `FY${f + 1}`);
               for (let j = 0; j < 12; j++) {
                 const lbl = String(fyMonths[f * 12 + j]?.label || "").trim();
-                if (lbl) rows[0][fyStarts[f] + j] = lbl;
+                if (lbl) rows[0][fyStartCol + j] = lbl;
               }
             }
           }
@@ -250,36 +255,34 @@ export async function fetchNBToFindData(clientName, clientSheetId, bypassCache =
 
       const row1 = rows[0] || [];
 
-      // Define the 3 Financial Years
-      const fyConfigs = [
-        {
-          index: 0,
-          id: "fy1",
-          startCol: 6,  // Col G
-          count: 12,    // G to R
-          totalCol: 19, // Col T
-          totalColLetter: "T",
-          label: String(row1[19] || "").trim() || "FY1",
-        },
-        {
-          index: 1,
-          id: "fy2",
-          startCol: 21, // Col V
-          count: 12,    // V to AG
-          totalCol: 34, // Col AI
-          totalColLetter: "AI",
-          label: String(row1[34] || "").trim() || "FY2",
-        },
-        {
-          index: 2,
-          id: "fy3",
-          startCol: 36, // Col AK
-          count: 12,    // AK to AV
-          totalCol: 49, // Col AX
-          totalColLetter: "AX",
-          label: String(row1[49] || "").trim() || "FY3",
-        },
-      ];
+      // Define Financial Years dynamically (3 for sheet/bridge; fy_count >= 3 for pure-relational)
+      let fyCount = 3;
+      if (usedRelReads && row1.length > 50) {
+        const inferred = Math.floor((row1.length - 6 + 14) / 15);
+        if (inferred > fyCount) fyCount = inferred;
+      }
+      if (usedRelReads && isPureRel) {
+        const relTkiForCount = await loadTenantKeyInfo(sbCtx.clientId).catch(() => null);
+        const cfgCount = Number(relTkiForCount?.fy_count) || 3;
+        if (cfgCount > fyCount) fyCount = cfgCount;
+      }
+      /** @type {Array<{ index: number, id: string, startCol: number, count: number, totalCol: number, totalColLetter: string, label: string, monthCols: Array<{ colIdx: number, colLetter: string, label: string, isoMonth: string | null }>, fyStartYm: string }>} */
+      const fyConfigs = [];
+      for (let f = 0; f < fyCount; f++) {
+        const startCol = 6 + f * 15;
+        const totalCol = 19 + f * 15;
+        fyConfigs.push({
+          index: f,
+          id: `fy${f + 1}`,
+          startCol,
+          count: 12,
+          totalCol,
+          totalColLetter: colIdxToLetter(totalCol),
+          label: String(row1[totalCol] || "").trim() || `FY${f + 1}`,
+          monthCols: [],
+          fyStartYm: "",
+        });
+      }
 
       const now = new Date();
       let defaultFyIndex = 0;
@@ -436,7 +439,11 @@ export async function fetchNBToFindData(clientName, clientSheetId, bypassCache =
             if (ym && ISO_YM_RE.test(ym) && Object.prototype.hasOwnProperty.call(targetsConfig.customTargetsByYm, ym)) {
               fallbackNum = targetsConfig.customTargetsByYm[ym];
             } else if (isExplicit) {
-              fallbackNum = parseFiniteTargetNumber(dashBands[fIdx]?.[mIdx]);
+              const byIdxArr = dash88Row?.fy_months_by_index && typeof dash88Row.fy_months_by_index === "object"
+                ? dash88Row.fy_months_by_index[String(fIdx)]
+                : null;
+              const bandArr = Array.isArray(byIdxArr) ? byIdxArr : dashBands[fIdx];
+              fallbackNum = parseFiniteTargetNumber(bandArr?.[mIdx]);
             }
             if (fallbackNum !== null) {
               mObj.value = formatNbAmtLocal_(fallbackNum);

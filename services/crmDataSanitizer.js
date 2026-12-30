@@ -637,7 +637,7 @@ export function extractClosedMonthsFromPerformance({ perfRow2 = null, fyStartDat
   }
 
   let flags36 = null;
-  if (Array.isArray(perfRow2.fy1_months) || Array.isArray(perfRow2.fy2_months) || Array.isArray(perfRow2.fy3_months)) {
+  if (Array.isArray(perfRow2.fy1_months) || Array.isArray(perfRow2.fy2_months) || Array.isArray(perfRow2.fy3_months) || (perfRow2.fy_months_by_index && typeof perfRow2.fy_months_by_index === "object")) {
     const f1 = Array.isArray(perfRow2.fy1_months) ? perfRow2.fy1_months : [];
     const f2 = Array.isArray(perfRow2.fy2_months) ? perfRow2.fy2_months : [];
     const f3 = Array.isArray(perfRow2.fy3_months) ? perfRow2.fy3_months : [];
@@ -645,6 +645,17 @@ export function extractClosedMonthsFromPerformance({ perfRow2 = null, fyStartDat
     for (let i = 0; i < 12; i++) flags36.push(f1[i] ?? "");
     for (let i = 0; i < 12; i++) flags36.push(f2[i] ?? "");
     for (let i = 0; i < 12; i++) flags36.push(f3[i] ?? "");
+    if (perfRow2.fy_months_by_index && typeof perfRow2.fy_months_by_index === "object") {
+      const extKeys = Object.keys(perfRow2.fy_months_by_index)
+        .map((k) => Number(k))
+        .filter((n) => Number.isInteger(n) && n >= 3 && n < 20)
+        .sort((a, b) => a - b);
+      const maxFyIdx = extKeys.length > 0 ? extKeys[extKeys.length - 1] : 2;
+      for (let f = 3; f <= maxFyIdx; f++) {
+        const arr = Array.isArray(perfRow2.fy_months_by_index[String(f)]) ? perfRow2.fy_months_by_index[String(f)] : [];
+        for (let i = 0; i < 12; i++) flags36.push(arr[i] ?? "");
+      }
+    }
   } else if (Array.isArray(perfRow2.raw_row)) {
     flags36 = MONTHLY_36_BAND_COLS.map((c) => perfRow2.raw_row[c] ?? "");
   } else if (Array.isArray(perfRow2)) {
@@ -664,7 +675,7 @@ export function extractClosedMonthsFromPerformance({ perfRow2 = null, fyStartDat
 
   const baseMonths = fyYmd.year * 12 + (fyYmd.month1 - 1);
   let latestClosedYm = null;
-  for (let i = 0; i < 36; i++) {
+  for (let i = 0; i < flags36.length; i++) {
     const flag = String(flags36[i] ?? "").trim().toLowerCase();
     if (flag !== "actual") continue;
     const tot = baseMonths + i;

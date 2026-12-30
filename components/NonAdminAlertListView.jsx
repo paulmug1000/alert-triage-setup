@@ -405,6 +405,7 @@ export default function NonAdminAlertListView({
   };
 
   const handleApplyPLClassification = async (alert) => {
+    if (user?.isReadOnly) return;
     const alertKey = alert.alertKey;
     const classification = selectedClassifications[alertKey] || alert.metadata?.suggestedClassification || alert.suggestedClassification || "delivery_expense";
     const categoryName = getCleanPLCategoryName(alert);
@@ -457,6 +458,7 @@ export default function NonAdminAlertListView({
   };
 
   const handleSavePartPaidDate = async (alert) => {
+    if (user?.isReadOnly) return;
     const alertKey = alert.alertKey;
     const m = alert.metadata || {};
     const defaultIso = m.isoTargetDate || toInputDateFormat(m.targetDate || alert.targetDate);
@@ -513,6 +515,7 @@ export default function NonAdminAlertListView({
   };
 
   const handleResolveSalaryForecast = async (alert, resolutionAction) => {
+    if (user?.isReadOnly) return;
     const alertKey = alert.alertKey;
     const m = alert.metadata || {};
     const chosenStartDate = salaryForecastStartDates[alertKey] ?? m.suggestedNextStartIso ?? alert.suggestedNextStartIso ?? "";
@@ -1032,13 +1035,14 @@ export default function NonAdminAlertListView({
                             })()}
                             <button className="triage-btn no-click-spinner"
                               onClick={() => handleMarkNoActionResolved(na)}
-                              disabled={isExiting}
+                              disabled={isExiting || Boolean(user?.isReadOnly)}
                               style={{
                                 ...styles.buttonSecondary,
                                 fontSize: "var(--pma-text-sm, 12px)",
                                 padding: "4px 12px",
                                 whiteSpace: "nowrap",
-                                ...(exitState?.kind === "acknowledged" ? { color: "#16a34a", borderColor: "#86efac", background: "#f0fdf4" } : {})
+                                ...(exitState?.kind === "acknowledged" ? { color: "#16a34a", borderColor: "#86efac", background: "#f0fdf4" } : {}),
+                                ...(user?.isReadOnly ? { opacity: 0.5, cursor: "not-allowed" } : {}),
                               }}
                             >
                               {exitState?.kind === "acknowledged" ? "Acknowledged" : "Acknowledge"}
@@ -1056,7 +1060,7 @@ export default function NonAdminAlertListView({
       })}
 
       {/* 3. Proactive Groups */}
-      {proactiveBulkMode && typeof setProactiveBulkSelected === "function" && Object.keys(groupedProactiveAlerts).length > 0 && (() => {
+      {!user?.isReadOnly && proactiveBulkMode && typeof setProactiveBulkSelected === "function" && Object.keys(groupedProactiveAlerts).length > 0 && (() => {
         const allProactive = Object.values(groupedProactiveAlerts).flat();
         const allKeys = allProactive.map(a => getProactiveAlertBulkKey(a)).filter(Boolean);
         const allSelected = allKeys.length > 0 && allKeys.every(k => proactiveBulkSelected.has(k));
@@ -1085,7 +1089,7 @@ export default function NonAdminAlertListView({
               <h3 style={{ fontSize: "var(--pma-text-md, 14px)", fontWeight: "bold", color: "#1976d2", margin: 0 }}>
                 {PROACTIVE_TYPE_LABELS[type] || type || "Proactive alert"}
               </h3>
-              {proactiveBulkMode && typeof setProactiveBulkSelected === "function" && groupKeys.length > 0 && (
+              {!user?.isReadOnly && proactiveBulkMode && typeof setProactiveBulkSelected === "function" && groupKeys.length > 0 && (
                 <button
                   type="button"
                   className="triage-btn"
@@ -1117,7 +1121,7 @@ export default function NonAdminAlertListView({
                     {({ badge, cardExitStyle, cardClassName }) => (
                       <div className={`non-admin-alert-card pma-alert-card ${cardClassName}`} style={{ border: `1px solid ${proactiveBulkMode && isBulkSelected ? "#7c3aed" : "#cbd5e1"}`, borderRadius: "8px", padding: "14px 16px", backgroundColor: proactiveBulkMode && isBulkSelected ? "#ede9fe" : "#ffffff", boxSizing: "border-box", width: "100%", display: "flex", flexDirection: "column", gap: "4px", transition: "background-color 200ms ease, border-color 200ms ease", ...cardExitStyle }}>
                         {badge}
-                        {proactiveBulkMode && typeof setProactiveBulkSelected === "function" && (
+                        {!user?.isReadOnly && proactiveBulkMode && typeof setProactiveBulkSelected === "function" && (
                           <label style={{ display: "flex", alignItems: "center", gap: "8px", marginBottom: "6px", cursor: "pointer", fontSize: "var(--pma-text-sm, 12px)", fontWeight: "600", color: "#5b21b6" }}>
                             <input
                               type="checkbox"
@@ -1219,7 +1223,8 @@ export default function NonAdminAlertListView({
                                 <div style={{ marginTop: "8px", paddingTop: "8px", borderTop: "1px solid #e2e8f0", display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center" }}>
                                   {possibleMatchInvoiceNo ? (
                                     <>
-                                      <button className="triage-btn" onClick={() => {
+                                      <button className="triage-btn" disabled={Boolean(user?.isReadOnly)} onClick={() => {
+                                        if (user?.isReadOnly) return;
                                         const clientInfo = getClientInfoForAlert(alert);
                                         const targetClientId = clientInfo?.clientId || selectedClient?.clientId || alert.pulseClientId || alert.clientId || "";
                                         const targetClientName = alert.clientName || selectedClient?.clientName || "";
@@ -1241,8 +1246,9 @@ export default function NonAdminAlertListView({
                                           alertKey: alert.alertKey,
                                           ...(targetClientId ? { clientId: targetClientId } : {})
                                         });
-                                      }} style={{ padding: "6px 12px", background: "#1976d2", color: "#fff", border: "none", borderRadius: "6px", cursor: "pointer", fontSize: "var(--pma-text-sm, 12px)", fontWeight: "600" }}>Change retainer amount</button>
-                                      <button className="triage-btn" onClick={() => {
+                                      }} style={{ padding: "6px 12px", background: user?.isReadOnly ? "#94a3b8" : "#1976d2", color: "#fff", border: "none", borderRadius: "6px", cursor: user?.isReadOnly ? "not-allowed" : "pointer", fontSize: "var(--pma-text-sm, 12px)", fontWeight: "600" }}>Change retainer amount</button>
+                                      <button className="triage-btn" disabled={Boolean(user?.isReadOnly)} onClick={() => {
+                                        if (user?.isReadOnly) return;
                                         const clientInfo = getClientInfoForAlert(alert);
                                         const targetClientId = clientInfo?.clientId || selectedClient?.clientId || alert.pulseClientId || alert.clientId || "";
                                         const targetClientName = alert.clientName || selectedClient?.clientName || "";
@@ -1263,10 +1269,11 @@ export default function NonAdminAlertListView({
                                           alertKey: alert.alertKey,
                                           ...(targetClientId ? { clientId: targetClientId } : {})
                                         });
-                                      }} style={{ padding: "6px 12px", background: "#0284c7", color: "#fff", border: "none", borderRadius: "6px", cursor: "pointer", fontSize: "var(--pma-text-sm, 12px)", fontWeight: "600" }}>Split invoice</button>
+                                      }} style={{ padding: "6px 12px", background: user?.isReadOnly ? "#94a3b8" : "#0284c7", color: "#fff", border: "none", borderRadius: "6px", cursor: user?.isReadOnly ? "not-allowed" : "pointer", fontSize: "var(--pma-text-sm, 12px)", fontWeight: "600" }}>Split invoice</button>
                                     </>
                                   ) : (
-                                    <button className="triage-btn" onClick={() => {
+                                    <button className="triage-btn" disabled={Boolean(user?.isReadOnly)} onClick={() => {
+                                      if (user?.isReadOnly) return;
                                       const clientInfo = getClientInfoForAlert(alert);
                                       const targetClientId = clientInfo?.clientId || selectedClient?.clientId || alert.pulseClientId || alert.clientId || "";
                                       const targetClientName = alert.clientName || selectedClient?.clientName || "";
@@ -1284,12 +1291,14 @@ export default function NonAdminAlertListView({
                                         alertKey: alert.alertKey,
                                         ...(targetClientId ? { clientId: targetClientId } : {})
                                       });
-                                    }} style={{ padding: "6px 12px", background: "#dc2626", color: "#fff", border: "none", borderRadius: "6px", cursor: "pointer", fontSize: "var(--pma-text-sm, 12px)", fontWeight: "600" }}>End retainer</button>
+                                    }} style={{ padding: "6px 12px", background: user?.isReadOnly ? "#94a3b8" : "#dc2626", color: "#fff", border: "none", borderRadius: "6px", cursor: user?.isReadOnly ? "not-allowed" : "pointer", fontSize: "var(--pma-text-sm, 12px)", fontWeight: "600" }}>End retainer</button>
                                   )}
                                   {setRetainerChangeSendDates && (
                                     <button
                                       className="triage-btn"
+                                      disabled={Boolean(user?.isReadOnly)}
                                       onClick={() => {
+                                        if (user?.isReadOnly) return;
                                         const clientInfo = getClientInfoForAlert(alert);
                                         const targetClientId = clientInfo?.clientId || selectedClient?.clientId || alert.pulseClientId || alert.clientId || "";
                                         const targetClientName = alert.clientName || selectedClient?.clientName || "";
@@ -1309,7 +1318,7 @@ export default function NonAdminAlertListView({
                                           ...(targetClientId ? { clientId: targetClientId } : {})
                                         });
                                       }}
-                                      style={{ padding: "6px 12px", background: "#0284c7", color: "#fff", border: "none", borderRadius: "6px", cursor: "pointer", fontSize: "var(--pma-text-sm, 12px)", fontWeight: "600" }}
+                                      style={{ padding: "6px 12px", background: user?.isReadOnly ? "#94a3b8" : "#0284c7", color: "#fff", border: "none", borderRadius: "6px", cursor: user?.isReadOnly ? "not-allowed" : "pointer", fontSize: "var(--pma-text-sm, 12px)", fontWeight: "600" }}
                                     >
                                       Change send dates
                                     </button>
@@ -1409,11 +1418,14 @@ export default function NonAdminAlertListView({
                               const invTotalStr = m.totalInvoiced || alert.totalInvoiced;
                               const uninvNum = parseFloat(m.uninvoicedAmount || alert.uninvoicedAmount || 0);
                               const hasRechRows = rechExpNum > 0 || rechInvNum > 0;
+                              const uninvClient = getClientInfoForAlert(alert, alert.clientName || selectedClient?.clientName || "");
                               return (
                                 <ProactiveFinancialComparisonTable
                                   alertType="uninvoiced_revenue"
                                   actualsHeader="Invoiced (real)"
                                   diffHeader="Uninvoiced"
+                                  currencySymbol={uninvClient?.currencySymbol || selectedClient?.currencySymbol || alert?.currencySymbol || "£"}
+                                  thousandsSeparator={uninvClient?.thousandsSeparator || selectedClient?.thousandsSeparator || alert?.thousandsSeparator || ","}
                                   rows={[
                                     ...(hasRechRows ? [
                                       { label: "Fee revenue", budget: feeRevNum, actuals: feeInvNum, diff: Math.max(0, feeRevNum - feeInvNum) },
@@ -1477,11 +1489,14 @@ export default function NonAdminAlertListView({
                                 const budgetNum = parseFloat(dCosts || 0);
                                 const unrecNum = parseFloat(unrecAmt || 0);
                                 const receivedNum = Math.max(0, Math.round((budgetNum - unrecNum) * 100) / 100);
+                                const unrecClient = getClientInfoForAlert(alert, alert.clientName || selectedClient?.clientName || "");
                                 return (
                                   <ProactiveFinancialComparisonTable
                                     alertType="unreceived_expenses"
                                     actualsHeader="Received (real)"
                                     diffHeader="Unreceived"
+                                    currencySymbol={unrecClient?.currencySymbol || selectedClient?.currencySymbol || alert?.currencySymbol || "£"}
+                                    thousandsSeparator={unrecClient?.thousandsSeparator || selectedClient?.thousandsSeparator || alert?.thousandsSeparator || ","}
                                     rows={[{ label: "Direct costs", budget: budgetNum, actuals: receivedNum, diff: unrecNum, isTotal: true }]}
                                   />
                                 );
@@ -1847,16 +1862,16 @@ export default function NonAdminAlertListView({
                                 <button
                                   className="triage-btn pma-alert-card"
                                   onClick={() => handleApplyPLClassification(alert)}
-                                  disabled={isApplying}
+                                  disabled={isApplying || Boolean(user?.isReadOnly)}
                                   style={{
-                                    background: "#7c3aed",
+                                    background: user?.isReadOnly ? "#94a3b8" : "#7c3aed",
                                     color: "#fff",
                                     border: "none",
                                     borderRadius: "6px",
                                     padding: "6px 14px",
                                     fontSize: "var(--pma-text-sm, 12px)",
                                     fontWeight: "600",
-                                    cursor: isApplying ? "default" : "pointer",
+                                    cursor: (isApplying || user?.isReadOnly) ? "not-allowed" : "pointer",
                                     display: "flex",
                                     alignItems: "center",
                                     gap: "6px",
@@ -1994,6 +2009,7 @@ export default function NonAdminAlertListView({
 
                         {alert.alertType === "crm_data_auto_corrected" && (() => {
                           const corrKey = alert.alertKey || (alert.rowIndex != null ? `row-${alert.rowIndex}` : "");
+                          const corrClient = getClientInfoForAlert(alert, alert.clientName || selectedClient?.clientName || "");
                           return (
                             <CrmDataCorrectionAlertCard
                               alert={alert}
@@ -2003,6 +2019,8 @@ export default function NonAdminAlertListView({
                               feedback={crmCorrectionFeedback[corrKey]}
                               canAct={canUserOverrideCrm(user) && !user?.isReadOnly}
                               isSysAdmin={false}
+                              currencySymbol={corrClient?.currencySymbol || selectedClient?.currencySymbol || alert?.currencySymbol || "£"}
+                              thousandsSeparator={corrClient?.thousandsSeparator || selectedClient?.thousandsSeparator || alert?.thousandsSeparator || ","}
                               onResolve={handleResolveCrmDataCorrection}
                             />
                           );
@@ -2093,6 +2111,8 @@ export default function NonAdminAlertListView({
                                 alertType="revenue_mismatch"
                                 actualsHeader="Invoiced"
                                 diffHeader="Difference"
+                                currencySymbol={getClientInfoForAlert(alert, alert.clientName || selectedClient?.clientName || "")?.currencySymbol || selectedClient?.currencySymbol || alert?.currencySymbol || "£"}
+                                thousandsSeparator={getClientInfoForAlert(alert, alert.clientName || selectedClient?.clientName || "")?.thousandsSeparator || selectedClient?.thousandsSeparator || alert?.thousandsSeparator || ","}
                                 rows={[
                                   ...(hasRechargedContext ? [
                                     { label: "Fee revenue", budget: feeRevNum, actuals: feeInvNum, diff: feeInvNum - feeRevNum, signedDiff: true },
@@ -2212,11 +2232,14 @@ export default function NonAdminAlertListView({
                               {(() => {
                                 const budgetVal = parseFloat(m.expectedForRow ?? alert.expectedForRow ?? dCosts ?? 0);
                                 const expVal = parseFloat(expenses || 0);
+                                const dcClient = getClientInfoForAlert(alert, alert.clientName || selectedClient?.clientName || "");
                                 return (
                                   <ProactiveFinancialComparisonTable
                                     alertType="direct_costs_mismatch"
                                     actualsHeader="Expenses"
                                     diffHeader="Difference"
+                                    currencySymbol={dcClient?.currencySymbol || selectedClient?.currencySymbol || alert?.currencySymbol || "£"}
+                                    thousandsSeparator={dcClient?.thousandsSeparator || selectedClient?.thousandsSeparator || alert?.thousandsSeparator || ","}
                                     rows={[{ label: "Direct costs", budget: budgetVal, actuals: expVal, diff: expVal - budgetVal, signedDiff: true, isTotal: true }]}
                                   />
                                 );
@@ -2319,7 +2342,7 @@ export default function NonAdminAlertListView({
                           const md = alert.metadata || {};
                           return (
                             <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#555", display: "flex", flexDirection: "column", gap: "2px", marginTop: "2px", marginBottom: "4px" }}>
-                              {md.clientJobStr && <div style={{ marginBottom: "2px" }}><strong>Job:</strong> {md.clientJobStr}</div>}
+                              {md.clientJobStr && <div style={{ marginBottom: "2px" }}><strong>Job:</strong> {sanitizeSpreadsheetTerms(stripRowInfo(String(md.clientJobStr)))}</div>}
                               {md.timestamp && <div style={{ marginBottom: "4px" }}><strong>First detected:</strong> {String(md.timestamp).slice(0, 10)}</div>}
                               <div style={{ color: "#0369a1", fontStyle: "italic" }}>A billing period falls outside the new contract period but contains actuals (invoices or expenses) so cannot be auto-removed. Manual review required.</div>
                               <ProactiveFinancialImpactNote alert={alert} />
@@ -2332,7 +2355,7 @@ export default function NonAdminAlertListView({
                           const fullDetails = md.detailsSnippet || md.rawSnippet;
                           return (
                             <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#555", display: "flex", flexDirection: "column", gap: "2px", marginTop: "2px", marginBottom: "4px" }}>
-                              {md.category && <div style={{ marginBottom: "2px" }}><strong>Category / step:</strong> {md.category}</div>}
+                              {md.category && <div style={{ marginBottom: "2px" }}><strong>Category / step:</strong> {sanitizeSpreadsheetTerms(stripRowInfo(String(md.category)))}</div>}
                               {md.occurrenceCount && <div style={{ marginBottom: "2px" }}><strong>Occurrences (last 100 log rows):</strong> {md.occurrenceCount}</div>}
                               {md.timestamp && <div style={{ marginBottom: "2px" }}><strong>Last seen in log:</strong> {formatSeenTimestamp(md.timestamp)}</div>}
                               {md.errorSnippet && (
@@ -2392,10 +2415,10 @@ export default function NonAdminAlertListView({
                                 </div>
                                 );
                               })()}
-                              {md.fieldName && <div style={{ marginBottom: "2px" }}><strong>Conflicting field:</strong> {md.fieldName}</div>}
+                              {md.fieldName && <div style={{ marginBottom: "2px" }}><strong>Conflicting field:</strong> {sanitizeSpreadsheetTerms(stripRowInfo(String(md.fieldName)))}</div>}
                               {md.suggestion && (
                                 <div style={{ marginTop: "4px", color: "#0369a1", fontStyle: "italic" }}>
-                                  {md.suggestion}
+                                  {sanitizeSpreadsheetTerms(stripRowInfo(String(md.suggestion)))}
                                 </div>
                               )}
                             </div>
@@ -2567,14 +2590,14 @@ export default function NonAdminAlertListView({
                                   <button
                                     className="triage-btn"
                                     onClick={() => handleSavePartPaidDate(alert)}
-                                    disabled={isUpdating}
+                                    disabled={isUpdating || Boolean(user?.isReadOnly)}
                                     style={{
                                       padding: "5px 12px",
-                                      background: "#7c3aed",
+                                      background: user?.isReadOnly ? "#94a3b8" : "#7c3aed",
                                       color: "#fff",
                                       border: "none",
                                       borderRadius: "5px",
-                                      cursor: isUpdating ? "default" : "pointer",
+                                      cursor: (isUpdating || user?.isReadOnly) ? "not-allowed" : "pointer",
                                       fontSize: "var(--pma-text-sm, 12px)",
                                       fontWeight: "600",
                                       display: "flex",
@@ -2640,8 +2663,8 @@ export default function NonAdminAlertListView({
                                   type="button"
                                   className="triage-btn"
                                   onClick={() => handleResolveSalaryForecast(alert, "zero_out")}
-                                  disabled={isBusy}
-                                  style={{ padding: "5px 11px", background: "#dc2626", color: "#fff", border: "none", borderRadius: "5px", cursor: isBusy ? "default" : "pointer", fontSize: "var(--pma-text-sm, 12px)", fontWeight: "600", opacity: isBusy ? 0.65 : 1 }}
+                                  disabled={isBusy || Boolean(user?.isReadOnly)}
+                                  style={{ padding: "5px 11px", background: user?.isReadOnly ? "#94a3b8" : "#dc2626", color: "#fff", border: "none", borderRadius: "5px", cursor: (isBusy || user?.isReadOnly) ? "not-allowed" : "pointer", fontSize: "var(--pma-text-sm, 12px)", fontWeight: "600", opacity: isBusy ? 0.65 : 1 }}
                                 >
                                   {isBusy ? "Saving..." : `Zero out for ${monthLabel || "month"}`}
                                 </button>
@@ -2650,15 +2673,15 @@ export default function NonAdminAlertListView({
                                     outputFormat="iso"
                                     value={chosenStart}
                                     onChange={(e) => setSalaryForecastStartDates(prev => ({ ...prev, [alert.alertKey]: e.target.value }))}
-                                    disabled={isBusy}
+                                    disabled={isBusy || Boolean(user?.isReadOnly)}
                                     style={{ width: "auto", padding: "4px 6px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-sm, 12px)", color: "#1e293b", backgroundColor: "#fff" }}
                                   />
                                   <button
                                     type="button"
                                     className="triage-btn"
                                     onClick={() => handleResolveSalaryForecast(alert, "update_start_date")}
-                                    disabled={isBusy || !chosenStart}
-                                    style={{ padding: "5px 11px", background: "#0369a1", color: "#fff", border: "none", borderRadius: "5px", cursor: (isBusy || !chosenStart) ? "default" : "pointer", fontSize: "var(--pma-text-sm, 12px)", fontWeight: "600", opacity: (isBusy || !chosenStart) ? 0.65 : 1 }}
+                                    disabled={isBusy || !chosenStart || Boolean(user?.isReadOnly)}
+                                    style={{ padding: "5px 11px", background: user?.isReadOnly ? "#94a3b8" : "#0369a1", color: "#fff", border: "none", borderRadius: "5px", cursor: (isBusy || !chosenStart || user?.isReadOnly) ? "not-allowed" : "pointer", fontSize: "var(--pma-text-sm, 12px)", fontWeight: "600", opacity: (isBusy || !chosenStart) ? 0.65 : 1 }}
                                   >
                                     Move start date
                                   </button>
@@ -2667,8 +2690,8 @@ export default function NonAdminAlertListView({
                                   type="button"
                                   className="triage-btn"
                                   onClick={() => handleResolveSalaryForecast(alert, "keep_forecast")}
-                                  disabled={isBusy}
-                                  style={{ padding: "5px 11px", background: "#fff", color: "#475569", border: "1px solid #cbd5e1", borderRadius: "5px", cursor: isBusy ? "default" : "pointer", fontSize: "var(--pma-text-sm, 12px)", fontWeight: "600", opacity: isBusy ? 0.65 : 1 }}
+                                  disabled={isBusy || Boolean(user?.isReadOnly)}
+                                  style={{ padding: "5px 11px", background: "#fff", color: "#475569", border: "1px solid #cbd5e1", borderRadius: "5px", cursor: (isBusy || user?.isReadOnly) ? "not-allowed" : "pointer", fontSize: "var(--pma-text-sm, 12px)", fontWeight: "600", opacity: (isBusy || user?.isReadOnly) ? 0.65 : 1 }}
                                 >
                                   Keep on forecast
                                 </button>
@@ -2920,7 +2943,9 @@ export default function NonAdminAlertListView({
                                     return (
                                     <button
                                       className="triage-btn"
+                                      disabled={Boolean(user?.isReadOnly)}
                                       onClick={() => {
+                                        if (user?.isReadOnly) return;
                                         const rowNum = m.confirmedRow || alert.confirmedRow || (alert.detail && alert.detail.match(/row\s*(\d+)/i)?.[1]);
                                         const slotNum = m.slotNum || alert.slotNum || (alert.detail && alert.detail.match(/invoice slot\s*(\d+)/i)?.[1]);
                                         const invoiceRef = m.stableJobKey || alert.stableJobKey || m.invoiceRef || alert.invoiceRef || (alert.detail && alert.detail.match(/(?:Invoice|Credit note)\s+([^\s(]+)/i)?.[1]);
@@ -2940,7 +2965,7 @@ export default function NonAdminAlertListView({
                                           isCreditNote: isCnDeletedBtn,
                                         });
                                       }}
-                                      style={{ ...styles.buttonSecondary, fontSize: "var(--pma-text-sm, 12px)", padding: "4px 12px", color: "#dc2626", borderColor: "#fecaca" }}
+                                      style={{ ...styles.buttonSecondary, fontSize: "var(--pma-text-sm, 12px)", padding: "4px 12px", color: "#dc2626", borderColor: "#fecaca", ...(user?.isReadOnly ? { opacity: 0.5, cursor: "not-allowed" } : {}) }}
                                       title={isCnDeletedBtn ? "Delete this credit note entry from Pulse" : "Delete this invoice entry from Pulse"}
                                     >
                                       {isCnDeletedBtn ? "Delete credit note from Pulse" : "Delete invoice from Pulse"}
@@ -2950,7 +2975,9 @@ export default function NonAdminAlertListView({
                                   {alert.alertType === "deleted_expense" && onDeleteExpense && (
                                     <button
                                       className="triage-btn"
+                                      disabled={Boolean(user?.isReadOnly)}
                                       onClick={() => {
+                                        if (user?.isReadOnly) return;
                                         const rowNum = m.confirmedRow || alert.confirmedRow || (alert.detail && alert.detail.match(/row\s*(\d+)/i)?.[1]);
                                         const slotNum = m.slotNum || alert.slotNum || (alert.detail && alert.detail.match(/expense slot\s*(\d+)/i)?.[1]);
                                         const expRef = m.expRef || m.stableJobKey || alert.stableJobKey || (alert.detail && alert.detail.match(/Expense\s+([^\s(]+)/i)?.[1]);
@@ -2969,7 +2996,7 @@ export default function NonAdminAlertListView({
                                           recDate: m.recDate || alert.recDate,
                                         });
                                       }}
-                                      style={{ ...styles.buttonSecondary, fontSize: "var(--pma-text-sm, 12px)", padding: "4px 12px", color: "#dc2626", borderColor: "#fecaca" }}
+                                      style={{ ...styles.buttonSecondary, fontSize: "var(--pma-text-sm, 12px)", padding: "4px 12px", color: "#dc2626", borderColor: "#fecaca", ...(user?.isReadOnly ? { opacity: 0.5, cursor: "not-allowed" } : {}) }}
                                       title="Delete this expense entry from Pulse"
                                     >
                                       Delete expense from Pulse
@@ -3050,13 +3077,14 @@ export default function NonAdminAlertListView({
                             <button
                               className="triage-btn no-click-spinner"
                               onClick={() => acknowledgeProactiveAlert(alert.alertKey, alert.rowIndex)}
-                              disabled={isExiting}
+                              disabled={isExiting || Boolean(user?.isReadOnly)}
                               style={{
                                 ...styles.buttonSecondary,
                                 fontSize: "var(--pma-text-sm, 12px)",
                                 padding: "4px 12px",
                                 whiteSpace: "nowrap",
-                                ...(exitState?.kind === "acknowledged" ? { color: "#16a34a", borderColor: "#86efac", background: "#f0fdf4" } : {})
+                                ...(exitState?.kind === "acknowledged" ? { color: "#16a34a", borderColor: "#86efac", background: "#f0fdf4" } : {}),
+                                ...(user?.isReadOnly ? { opacity: 0.5, cursor: "not-allowed" } : {}),
                               }}
                             >
                               {exitState?.kind === "acknowledged" ? "Acknowledged" : "Acknowledge"}
@@ -3074,7 +3102,7 @@ export default function NonAdminAlertListView({
       })}
 
       {/* Sticky bulk action bar for Proactive (Client Managers / Non-admins) */}
-      {proactiveBulkMode && proactiveBulkSelected?.size > 0 && (
+      {!user?.isReadOnly && proactiveBulkMode && proactiveBulkSelected?.size > 0 && (
         <div style={{
           position: "sticky", bottom: 0, background: "#fff", borderTop: "2px solid #7c3aed",
           padding: "12px", display: "flex", gap: "10px", alignItems: "center", flexWrap: "wrap",

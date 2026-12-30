@@ -118,24 +118,32 @@ function compareCalcResults(before, after) {
     }
   };
 
-  const bPerf = before?.performanceResult || {};
-  const aPerf = after?.performanceResult || {};
+  const bPerf = before?.performanceResult?.rows || {};
+  const aPerf = after?.performanceResult?.rows || {};
   for (const k of Object.keys({ ...bPerf, ...aPerf })) {
     if (Array.isArray(bPerf[k]) && Array.isArray(aPerf[k]) && typeof (bPerf[k][0] ?? aPerf[k][0]) !== "object") {
       cmpVec(`perf.${k}`, bPerf[k], aPerf[k]);
     }
   }
 
-  const bCash = before?.cashResult || {};
-  const aCash = after?.cashResult || {};
+  const bDash = before?.dashboardResult?.rows || {};
+  const aDash = after?.dashboardResult?.rows || {};
+  for (const k of Object.keys({ ...bDash, ...aDash })) {
+    if (Array.isArray(bDash[k]) && Array.isArray(aDash[k]) && typeof (bDash[k][0] ?? aDash[k][0]) !== "object") {
+      cmpVec(`dash.${k}`, bDash[k], aDash[k]);
+    }
+  }
+
+  const bCash = before?.cashResult?.rows || {};
+  const aCash = after?.cashResult?.rows || {};
   for (const k of Object.keys({ ...bCash, ...aCash })) {
     if (Array.isArray(bCash[k]) && Array.isArray(aCash[k]) && typeof (bCash[k][0] ?? aCash[k][0]) !== "object") {
       cmpVec(`cash.${k}`, bCash[k], aCash[k]);
     }
   }
 
-  const bVat = before?.vatResult || {};
-  const aVat = after?.vatResult || {};
+  const bVat = before?.vatResult?.rows || {};
+  const aVat = after?.vatResult?.rows || {};
   for (const k of Object.keys({ ...bVat, ...aVat })) {
     if (Array.isArray(bVat[k]) && Array.isArray(aVat[k]) && typeof (bVat[k][0] ?? aVat[k][0]) !== "object") {
       cmpVec(`vat.${k}`, bVat[k], aVat[k]);
@@ -612,7 +620,7 @@ async function main() {
           .eq("client_id", cl.id)
           .order("id", { ascending: true })
           .range(from, to)
-      ).catch(() => ({ data: [] })),
+      ),
       fetchAllPagedRows((from, to) =>
         supabase
           .from("accounting_direct_costs")
@@ -620,8 +628,10 @@ async function main() {
           .eq("client_id", cl.id)
           .order("id", { ascending: true })
           .range(from, to)
-      ).catch(() => ({ data: [] })),
+      ),
     ]);
+    if (acctInvRes?.error) throw new Error(`Failed loading accounting_invoices for ${cl.client_name}: ${acctInvRes.error.message || acctInvRes.error}`);
+    if (acctDcRes?.error) throw new Error(`Failed loading accounting_direct_costs for ${cl.client_name}: ${acctDcRes.error.message || acctDcRes.error}`);
 
     const plan = buildPlanForClient(inputs, acctInvRes?.data || [], acctDcRes?.data || [], {
       buildCompatRawCellsForInvoice,

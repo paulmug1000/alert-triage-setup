@@ -93,7 +93,7 @@ async function main() {
 
   const { data: allClients, error: clErr } = await sb
     .from("clients")
-    .select("id, client_name, status")
+    .select("id, client_name, status, metadata")
     .order("client_name", { ascending: true });
   if (clErr) throw new Error(`Failed loading clients: ${clErr.message}`);
 
@@ -208,6 +208,7 @@ async function main() {
         const { error: delErr } = await sb
           .from("bank_recon_learning_map")
           .delete()
+          .eq("client_id", cl.id)
           .in("id", staleIds.slice(i, i + 200));
         if (delErr) throw new Error(`${cl.client_name} prune failed: ${delErr.message}`);
       }

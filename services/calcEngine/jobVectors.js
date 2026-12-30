@@ -1250,8 +1250,8 @@ export function computeJobVectors({
           ? normalizedSeriesTiers.map((t) => ({
               fromYm: t.effectiveFromYm,
               toYm: t.effectiveToYm || null,
-              rev: t.monthlyRevenue,
-              dc: t.monthlyDirectCosts,
+              rev: toNum_(t.monthlyRevenue, 0) * fxMult,
+              dc: toNum_(t.monthlyDirectCosts, 0) * fxMult,
               status: t.tierStatus,
               plCode: normalizePlCode_(t.productLine || job.product_line),
             }))
@@ -1382,11 +1382,18 @@ export function computeJobVectors({
           const childVatYes = periodRec ? isYes_(periodRec.vat_applicable) : rowVatYes;
           const cSlot0 = cInvs.find((inv) => inv && (inv.slot_index == null || Number(inv.slot_index) === 0)) || null;
           const cSlot0Exact = cSlot0?.semantic_formulas?._exact || {};
+          const cSlot0Currency = String(cSlot0?.currency_code || "").trim().toUpperCase();
+          const cSlot0InHome = Boolean(
+            cSlot0?.accounting_invoice_id ||
+              cSlot0?.is_synced ||
+              (cSlot0Currency && cSlot0Currency === primaryCurrency)
+          );
+          const cSlot0Fx = fxMult !== 1 && !cSlot0InHome ? fxMult : 1;
           const cAp = cSlot0
-            ? resolveFullPrecisionAmount_(cSlot0.amount, cSlot0.field_formulas?.amount, cSlot0.raw_cells, 0, 0, cSlot0Exact.amount)
+            ? resolveFullPrecisionAmount_(cSlot0.amount, cSlot0.field_formulas?.amount, cSlot0.raw_cells, 0, 0, cSlot0Exact.amount) * cSlot0Fx
             : 0;
           const cAu = cSlot0
-            ? resolveFullPrecisionAmount_(cSlot0.of_which_recharged, cSlot0.field_formulas?.of_which_recharged, cSlot0.raw_cells, 5, 0, cSlot0Exact.of_which_recharged)
+            ? resolveFullPrecisionAmount_(cSlot0.of_which_recharged, cSlot0.field_formulas?.of_which_recharged, cSlot0.raw_cells, 5, 0, cSlot0Exact.of_which_recharged) * cSlot0Fx
             : 0;
           const cApNet = cAp - cAu;
           const childPlCode = normalizePlCode_(tier?.productLine || periodRec?.product_line || job.product_line);
@@ -2299,7 +2306,7 @@ export function computeJobPeriodRecognitions({
               ? resolveRetainerTierFallbackForMonth_(r, mStart)
               : null;
             if (fbTier) {
-              if (fbTier.productLine) acc.product_line_key = normalizePlCode_(fbTier.productLine);
+              if (fbTier.plCode) acc.product_line_key = fbTier.plCode;
               if (fbTier.status !== "paused") {
                 acc.recognised_revenue += fbTier.rev;
                 acc.recognised_direct_cost += fbTier.dc;
@@ -2838,6 +2845,7 @@ export function computeMonthlyClientBreakdown({
       let rev = 0;
       let inc = 0;
       let cost = 0;
+      let itemPlCode = r.plCode;
       if (r.isChildRow) {
         if (!isChildPeriodActive_(r)) continue;
         rev = r.etRevPm;
@@ -2850,6 +2858,7 @@ export function computeMonthlyClientBreakdown({
           : null;
         if (fbTier) {
           if (fbTier.status === "paused") continue;
+          if (fbTier.plCode) itemPlCode = fbTier.plCode;
           rev = fbTier.rev;
           cost = fbTier.dc;
           inc = fbTier.rev - fbTier.dc;
@@ -2883,7 +2892,7 @@ export function computeMonthlyClientBreakdown({
           jobId: r.jobId,
           customerName: r.customerName,
           jobName: r.jobName,
-          plCode: r.plCode,
+          plCode: itemPlCode,
           isRetainer: r.isRetainer || r.isChildRow,
           revenue: rev,
           income: inc,

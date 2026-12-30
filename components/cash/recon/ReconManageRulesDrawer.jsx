@@ -32,8 +32,8 @@ function emptyDraftRule(prefill = null, defaultCategory = "Outgoings") {
       Array.isArray(prefill?.split_template) && prefill.split_template.length >= 2
         ? prefill.split_template.map((l, i) => ({ ...l, _uid: `tpl_${i}_${Date.now()}` }))
         : [
-            { _uid: "tpl_0", allocationMode: "percent", value: "50", cashCategory: defaultCategory, plCategory: "", vatApplies: "No", note: "" },
-            { _uid: "tpl_1", allocationMode: "remainder", value: "", cashCategory: defaultCategory, plCategory: "", vatApplies: "No", note: "" },
+            { _uid: "tpl_0", allocationMode: "percent", value: "50", direction: prefill?.direction === "inflow" ? "inflow" : "outflow", cashCategory: defaultCategory, plCategory: "", vatApplies: "No", note: "" },
+            { _uid: "tpl_1", allocationMode: "remainder", value: "", direction: prefill?.direction === "inflow" ? "inflow" : "outflow", cashCategory: defaultCategory, plCategory: "", vatApplies: "No", note: "" },
           ],
   };
 }
@@ -590,7 +590,7 @@ export default function ReconManageRulesDrawer({
                           setDraft((p) => ({
                             ...p,
                             split_template: p.split_template.map((x, xi) =>
-                              xi === i ? { ...x, cashCategory: e.target.value } : x
+                              xi === i ? { ...x, cashCategory: e.target.value, plCategory: e.target.value === "Outgoings" ? x.plCategory || "" : "" } : x
                             ),
                           }))
                         }
@@ -613,6 +613,57 @@ export default function ReconManageRulesDrawer({
                       >
                         ×
                       </button>
+                      <div style={{ gridColumn: "1 / -1", display: "flex", gap: "6px", flexWrap: "wrap", alignItems: "center", paddingTop: "3px" }}>
+                        <select
+                          value={leg.direction || (draft.direction === "inflow" ? "inflow" : "outflow")}
+                          onChange={(e) =>
+                            setDraft((p) => ({
+                              ...p,
+                              split_template: p.split_template.map((x, xi) =>
+                                xi === i ? { ...x, direction: e.target.value } : x
+                              ),
+                            }))
+                          }
+                          style={{ padding: "3px 6px", borderRadius: "4px", border: "1px solid #cbd5e1", fontSize: "11px", background: "#ffffff" }}
+                        >
+                          <option value="outflow">Outflow</option>
+                          <option value="inflow">Inflow</option>
+                        </select>
+                        {leg.cashCategory === "Outgoings" && plOptions.length > 0 && (
+                          <select
+                            value={leg.plCategory || ""}
+                            onChange={(e) =>
+                              setDraft((p) => ({
+                                ...p,
+                                split_template: p.split_template.map((x, xi) =>
+                                  xi === i ? { ...x, plCategory: e.target.value } : x
+                                ),
+                              }))
+                            }
+                            style={{ padding: "3px 6px", borderRadius: "4px", border: "1px solid #cbd5e1", fontSize: "11px", background: "#ffffff", maxWidth: "180px" }}
+                          >
+                            <option value="">P&amp;L category...</option>
+                            {plOptions.map((o) => (
+                              <option key={o} value={o}>{o}</option>
+                            ))}
+                          </select>
+                        )}
+                        <label style={{ display: "inline-flex", alignItems: "center", gap: "4px", fontSize: "11px", color: "#475569", cursor: "pointer" }}>
+                          <input
+                            type="checkbox"
+                            checked={String(leg.vatApplies || "No") === "Yes"}
+                            onChange={(e) =>
+                              setDraft((p) => ({
+                                ...p,
+                                split_template: p.split_template.map((x, xi) =>
+                                  xi === i ? { ...x, vatApplies: e.target.checked ? "Yes" : "No" } : x
+                                ),
+                              }))
+                            }
+                          />
+                          <span>VAT</span>
+                        </label>
+                      </div>
                     </div>
                   ))}
                   <button
@@ -622,7 +673,7 @@ export default function ReconManageRulesDrawer({
                         ...p,
                         split_template: [
                           ...p.split_template,
-                          { _uid: `tpl_${Date.now()}`, allocationMode: "fixed", value: "0", cashCategory: availableCategories[0] || "Outgoings", plCategory: "", vatApplies: "No", note: "" },
+                          { _uid: `tpl_${Date.now()}`, allocationMode: "fixed", value: "0", direction: p.direction === "inflow" ? "inflow" : "outflow", cashCategory: availableCategories[0] || "Outgoings", plCategory: "", vatApplies: "No", note: "" },
                         ],
                       }))
                     }

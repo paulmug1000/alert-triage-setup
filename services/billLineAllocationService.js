@@ -307,7 +307,11 @@ export async function allocateSupplierBillAcrossTargets({
         : null;
     const vatAmt = vatApp === "Yes" ? (explicitVatAmt !== null ? explicitVatAmt : ROUND2(netAmt * billVatRate)) : 0;
     const grossAmt = ROUND2(netAmt + vatAmt);
-    const periodYm = monthYmFromDate(billRecYmd, raw.periodYm || "");
+    const explicitYm = String(raw.periodYm || "").trim();
+    const periodYm =
+      /^\d{4}-\d{2}$/.test(explicitYm) && Number(explicitYm.slice(5, 7)) >= 1 && Number(explicitYm.slice(5, 7)) <= 12
+        ? explicitYm
+        : monthYmFromDate(billRecYmd);
     const desc = sanitizeFormulaInput(
       String(raw.description || acctRow.supplier_name || acctRow.description || "Supplier bill").trim().slice(0, 180)
     );

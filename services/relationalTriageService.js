@@ -764,8 +764,36 @@ export async function deleteExtraJobAndAdjustInvoiceDirect({
   if (delInvErr) throw new Error(`Failed deleting extra job invoices: ${delInvErr.message}`);
   const { error: delExpErr } = await supabase.from("pulse_job_expenses").delete().eq("client_id", sbCtx.clientId).eq("job_id", extraJob.id);
   if (delExpErr) throw new Error(`Failed deleting extra job expenses: ${delExpErr.message}`);
-  const { error: delNotesErr } = await supabase.from("pulse_notes").delete().eq("client_id", sbCtx.clientId).eq("job_id", extraJob.id);
-  if (delNotesErr) throw new Error(`Failed deleting extra job notes: ${delNotesErr.message}`);
+  // Relink notes and commissions from the merged duplicate job before deleting it
+  try {
+    const { relinkPulseNotesJobIdDirect_ } = await import("./relationalPortalJobsService.js");
+    if (keptInv?.job_id && typeof relinkPulseNotesJobIdDirect_ === "function") {
+      await relinkPulseNotesJobIdDirect_(supabase, sbCtx, extraJob.id, keptInv.job_id);
+    } else if (keptInv?.job_id) {
+      const { error: nRelErr } = await supabase
+        .from("pulse_notes")
+        .update({ job_id: keptInv.job_id })
+        .eq("client_id", sbCtx.clientId)
+        .eq("job_id", extraJob.id);
+      if (nRelErr) throw new Error(nRelErr.message);
+    }
+  } catch (nErr) {
+    console.warn("[deleteExtraJobAndAdjustInvoiceDirect] note relink warning:", nErr?.message || nErr);
+  }
+  try {
+    if (keptInv?.job_id) {
+      const { relinkCommissionsForJobTransition } = await import("./commissionsService.js");
+      await relinkCommissionsForJobTransition({
+        supabase,
+        clientId: sbCtx.clientId,
+        fromJobId: extraJob.id,
+        toJobId: keptInv.job_id,
+        toTabType: "confirmed",
+      });
+    }
+  } catch (cErr) {
+    console.warn("[deleteExtraJobAndAdjustInvoiceDirect] commission relink warning:", cErr?.message || cErr);
+  }
   const { error: delJobErr } = await supabase.from("pulse_jobs").delete().eq("client_id", sbCtx.clientId).eq("id", extraJob.id);
   if (delJobErr) throw new Error(`Failed deleting extra job: ${delJobErr.message}`);
 
@@ -1502,6 +1530,19 @@ export async function createTriageJobDirect({
     writeTab === "Confirmed" &&
     (structuredType === "retainer" || String(createdTypeCell?.value || "").trim().toLowerCase() === "retainer");
 
+  if (isCreatedRetainer) {
+    const retSvc = await import("./relationalRetainersService.js");
+    await retSvc.provisionRetainerChildRowsDirect({
+      clientSheetId: sbCtx.clientSheetId || clientSheetId,
+      masterSheetId: sbCtx.masterSheetId || masterSheetId || "",
+      clientName: sbCtx.clientName,
+      jobUuid: insertedJob.id,
+      parentRowNum: newRow,
+      client: insertedJob.customer_name || "",
+      jobName: insertedJob.job_name || "",
+    }).catch((err) => console.warn("[createTriageJobDirect] Retainer schedule provisioning warning:", err.message));
+  }
+
   if (writeTab === "Confirmed" && insertedJob?.id) {
     const { initializeConfirmedJobBookingsBaseline } = await import("./bookingAdjustmentsService.js");
     const bTki = cachedTki || (await loadTenantKeyInfo(sbCtx.clientId, { supabase }).catch(() => ({})));
@@ -1518,19 +1559,6 @@ export async function createTriageJobDirect({
     deferBackgroundRecompute: !isCreatedRetainer,
     deferComparisonRecompute: true,
   });
-
-  if (isCreatedRetainer) {
-    const retSvc = await import("./relationalRetainersService.js");
-    await retSvc.provisionRetainerChildRowsDirect({
-      clientSheetId: sbCtx.clientSheetId || clientSheetId,
-      masterSheetId: sbCtx.masterSheetId || masterSheetId || "",
-      clientName: sbCtx.clientName,
-      jobUuid: insertedJob.id,
-      parentRowNum: newRow,
-      client: insertedJob.customer_name || "",
-      jobName: insertedJob.job_name || "",
-    }).catch((err) => console.warn("[createTriageJobDirect] Retainer schedule provisioning warning:", err.message));
-  }
 
   return {
     handled: true,

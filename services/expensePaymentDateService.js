@@ -30,7 +30,7 @@ import { markClientRelationalInputsDirty, recalculateClientPureRelational } from
 import { scheduleOutboundSheetBridgeSync } from "./clientSheetBridgeService.js";
 import { resolveSupabaseSheetContext } from "./masterEngineService.js";
 import { syncOutgoingItemNotesAndTotalsForMonths } from "./contractorCommitmentsService.js";
-import { sanitizeFormulaInput } from "./userPermissions.js";
+import { sanitizeFormulaInput, unwrapSheetId } from "./userPermissions.js";
 import {
   buildContractorEntryTimingPatch,
   buildJobExpenseTimingPatch,
@@ -66,11 +66,24 @@ const PROTOTYPE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 function clearDaysToPayFormulasOnExpense(exp) {
   const cf = exp?.custom_formulas && typeof exp.custom_formulas === "object" ? { ...exp.custom_formulas } : {};
   const ff = exp?.field_formulas && typeof exp.field_formulas === "object" ? { ...exp.field_formulas } : {};
+  const sf = exp?.semantic_formulas && typeof exp.semantic_formulas === "object" ? { ...exp.semantic_formulas } : null;
   delete ff.days_to_pay;
   delete cf["4"];
   delete cf["fg:4"];
   delete cf.days_to_pay;
-  return { custom_formulas: cf, field_formulas: ff };
+  if (sf) {
+    delete sf.days_to_pay;
+    if (sf._exact && typeof sf._exact === "object") {
+      const nextExact = { ...sf._exact };
+      delete nextExact.days_to_pay;
+      sf._exact = nextExact;
+    }
+  }
+  return {
+    custom_formulas: cf,
+    field_formulas: ff,
+    ...(sf ? { semantic_formulas: sf } : {}),
+  };
 }
 
 function sanitizeNote(raw) {
@@ -288,7 +301,8 @@ export async function getExpensePaymentTiming({
   const supabase = getSupabaseAdmin();
   if (!supabase) throw new Error("Database is not configured.");
   const sbCtx = await resolveSupabaseSheetContext({
-    spreadsheetId: clientSheetId || clientId,
+    ...(clientId ? { clientId: String(clientId).trim() } : {}),
+    spreadsheetId: unwrapSheetId(clientSheetId || "") || clientId,
     clientName,
   });
   if (!sbCtx?.clientId) throw new Error("Client workspace could not be resolved.");
@@ -494,7 +508,8 @@ export async function updateExpensePaymentTiming({
   if (!supabase) throw new Error("Database is not configured.");
 
   const sbCtx = await resolveSupabaseSheetContext({
-    spreadsheetId: clientSheetId || clientId,
+    ...(clientId ? { clientId: String(clientId).trim() } : {}),
+    spreadsheetId: unwrapSheetId(clientSheetId || "") || clientId,
     clientName,
   });
   if (!sbCtx?.clientId) throw new Error("Client workspace could not be resolved.");
@@ -846,14 +861,28 @@ async function reconcileClientUnpaidExpensesTiming({
     ? `${baseCols}, terms_due_date, terms_days_to_pay, override_payment_date, override_note, override_status, override_set_by, override_set_at, payment_date_source`
     : baseCols;
 
-  const { data: exps } = await fetchAllPagedRows((from, to) =>
-    supabase
-      .from("pulse_job_expenses")
-      .select(selectCols)
-      .eq("client_id", clientId)
-      .order("id", { ascending: true })
-      .range(from, to)
-  );
+  const [{ data: exps }, { data: acctDcs }] = await Promise.all([
+    fetchAllPagedRows((from, to) =>
+      supabase
+        .from("pulse_job_expenses")
+        .select(selectCols)
+        .eq("client_id", clientId)
+        .order("id", { ascending: true })
+        .range(from, to)
+    ),
+    fetchAllPagedRows((from, to) =>
+      supabase
+        .from("accounting_direct_costs")
+        .select("id, txn_date, due_date, paid_date")
+        .eq("client_id", clientId)
+        .order("id", { ascending: true })
+        .range(from, to)
+    ).catch(() => ({ data: [] })),
+  ]);
+  const acctDcById = new Map();
+  for (const dc of acctDcs || []) {
+    if (dc?.id) acctDcById.set(String(dc.id), dc);
+  }
 
   const fallbackContrMap = getFallbackContractorEntryOverridesMap(tki);
   let updatedCount = 0;
@@ -862,10 +891,13 @@ async function reconcileClientUnpaidExpensesTiming({
     if (isSettledExpenseStatus(exp.status)) continue;
     const meta = extractJobExpenseTimingMeta(exp);
     if (meta.overrideStatus === "active" && meta.overridePaymentDate) continue;
+    const acctDc = exp.accounting_direct_cost_id ? acctDcById.get(String(exp.accounting_direct_cost_id)) || null : null;
     const resolved = resolveExpensePaymentDates({
       status: exp.status || "Received",
       isCreditNote: Number(exp.amount || 0) < -0.005,
-      receivedDateYmd: exp.received_date || "",
+      receivedDateYmd: exp.received_date || acctDc?.txn_date || "",
+      acctDueDateYmd: acctDc?.due_date || "",
+      acctPaidDateYmd: acctDc?.paid_date || "",
       termsDueDateYmd: meta.termsDueDate,
       termsDays: meta.termsDaysToPay,
       defaultDaysToPay,
@@ -888,6 +920,7 @@ async function reconcileClientUnpaidExpensesTiming({
       while (nextRawCells.length <= 4) nextRawCells.push("");
       nextRawCells[4] = resolved.effectiveDaysToPay;
     }
+    const clearedForms = clearDaysToPayFormulasOnExpense(exp);
     const patch = buildJobExpenseTimingPatch(
       {
         termsDueDate: resolved.termsDueDateYmd,
@@ -906,6 +939,9 @@ async function reconcileClientUnpaidExpensesTiming({
       .update({
         days_to_pay: resolved.effectiveDaysToPay,
         ...(nextRawCells.length > 0 ? { raw_cells: nextRawCells } : {}),
+        custom_formulas: clearedForms.custom_formulas,
+        field_formulas: clearedForms.field_formulas,
+        ...(clearedForms.semantic_formulas ? { semantic_formulas: clearedForms.semantic_formulas } : {}),
         ...patch,
       })
       .eq("client_id", clientId)
@@ -1041,7 +1077,8 @@ export async function reconcileClientUnpaidExpensesEffectiveDates({
   });
   if (recon.updatedCount > 0) {
     const sbCtx = await resolveSupabaseSheetContext({
-      spreadsheetId: clientId,
+      ...(clientId ? { clientId: String(clientId).trim() } : {}),
+      spreadsheetId: unwrapSheetId(clientId || "") || undefined,
       clientName,
     }).catch(() => null);
     if (sbCtx?.clientId) {

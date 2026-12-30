@@ -105,7 +105,7 @@ export async function runPhase12Stage2Backfill({ apply = false, supabase = null 
     if (!rawMeta) continue;
     report.creditNoteMetaPending += 1;
     if (apply && status.creditNoteMetaReady) {
-      const { error } = await sb.from("accounting_invoices").update({ credit_note_meta: rawMeta }).eq("id", row.id);
+      const { error } = await sb.from("accounting_invoices").update({ credit_note_meta: rawMeta }).eq("client_id", row.client_id).eq("id", row.id);
       if (error) throw new Error(`credit_note_meta backfill failed (${row.id}): ${error.message}`);
       report.creditNoteMetaUpdated += 1;
     }
@@ -145,6 +145,7 @@ export async function runPhase12Stage2Backfill({ apply = false, supabase = null 
           breakdown_months: rawMonths,
           breakdown_total: hasRawTotal ? rawTotalNum : null,
         })
+        .eq("client_id", row.client_id)
         .eq("id", row.id);
       if (error) throw new Error(`pulse_year0_lines backfill failed (${row.id}): ${error.message}`);
       report.year0BreakdownsUpdated += 1;
@@ -165,7 +166,7 @@ export async function runPhase12Stage2Backfill({ apply = false, supabase = null 
       report[pendingKey] += 1;
       if (apply && readyFlag) {
         const merged = extractUnderscoreMetadataFromRawScalars(rs, existingMeta);
-        const { error } = await sb.from(table).update({ metadata: merged }).eq("id", row.id);
+        const { error } = await sb.from(table).update({ metadata: merged }).eq("client_id", row.client_id).eq("id", row.id);
         if (error) throw new Error(`${table} metadata backfill failed (${row.id}): ${error.message}`);
         report[updatedKey] += 1;
       }

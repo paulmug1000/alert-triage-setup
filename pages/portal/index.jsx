@@ -37,7 +37,7 @@ import {
   subscribeClientDataChanged,
   doesSyncEventMatchClient,
 } from "../../utils/clientDataSync";
-import { sanitizeSpreadsheetTerms } from "../../utils/sanitizeSpreadsheetTerms";
+import { sanitizeSpreadsheetTerms, stripRawSheetFieldsFromClient } from "../../utils/sanitizeSpreadsheetTerms";
 
 const PORTAL_FETCH_TIMEOUT_MS = process.env.NODE_ENV === "development" ? 60000 : 15000;
 const PORTAL_KEYDATA_TIMEOUT_MS = process.env.NODE_ENV === "development" ? 60000 : 20000;
@@ -2650,25 +2650,46 @@ export default function PortalPage({
   useIsomorphicLayoutEffect(() => {
     if (typeof window === "undefined" || !isAuthenticated || clients.length > 0) return;
     try {
+      const ownerEmail = String(user?.email || "").trim().toLowerCase();
+      if (!ownerEmail) return;
       const scopedClientsKey = getScopedStorageKey("pulse_portal_clients_cache", user?.email);
-      const raw =
-        localStorage.getItem(scopedClientsKey) ||
-        localStorage.getItem("pulse_portal_clients_cache") ||
-        localStorage.getItem("pulse_cached_all_clients");
-      if (!raw) return;
-      const parsed = JSON.parse(raw);
+      let parsed = null;
+      const scopedRaw = localStorage.getItem(scopedClientsKey);
+      if (scopedRaw) {
+        const scopedObj = JSON.parse(scopedRaw);
+        if (Array.isArray(scopedObj)) parsed = scopedObj;
+      }
+      if (!parsed) {
+        const envRaw = localStorage.getItem("pulse_cached_all_clients");
+        if (envRaw) {
+          const envObj = JSON.parse(envRaw);
+          if (
+            envObj &&
+            typeof envObj === "object" &&
+            !Array.isArray(envObj) &&
+            String(envObj.ownerEmail || "").trim().toLowerCase() === ownerEmail &&
+            Array.isArray(envObj.data)
+          ) {
+            parsed = envObj.data;
+          } else {
+            localStorage.removeItem("pulse_cached_all_clients");
+          }
+        }
+      }
       if (!Array.isArray(parsed) || parsed.length === 0) return;
       const isSysAdmin = Boolean(!user?.isReadOnly && (user?.isAdmin || user?.role === "Admin"));
-      const filtered = parsed.filter((c) => {
-        if (!c?.clientName || !c?.clientId) return false;
-        if (user?.isAdmin) return true;
-        return (
-          Array.isArray(user?.assignedClients) &&
-          user.assignedClients.some(
-            (a) => String(a || "").trim().toLowerCase() === String(c.clientName || "").trim().toLowerCase()
-          )
-        );
-      });
+      const filtered = parsed
+        .filter((c) => {
+          if (!c?.clientName || !c?.clientId) return false;
+          if (user?.isAdmin) return true;
+          return (
+            Array.isArray(user?.assignedClients) &&
+            user.assignedClients.some(
+              (a) => String(a || "").trim().toLowerCase() === String(c.clientName || "").trim().toLowerCase()
+            )
+          );
+        })
+        .map((c) => (isSysAdmin ? c : stripRawSheetFieldsFromClient(c)));
       if (filtered.length > 0) {
         setClients(filtered);
       }

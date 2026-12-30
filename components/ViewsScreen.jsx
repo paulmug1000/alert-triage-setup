@@ -42,6 +42,11 @@ export default function ViewsScreen({
 }) {
   const { user } = useAuth();
   const isAdmin = propIsAdmin !== undefined ? propIsAdmin : (!user?.isReadOnly && !!(user?.isAdmin || user?.role === "Admin"));
+  const isSeniorRestricted = Boolean(user?.isSenior || user?.role === "Senior (Restricted)");
+  const fmtErr = useCallback((raw, fallback) => {
+    const msg = raw || fallback;
+    return isAdmin ? msg : sanitizeSpreadsheetTerms(msg);
+  }, [isAdmin]);
   const { getCachedClientData, setCachedClientData, invalidateCachedClientData, getInFlightPrefetch, pauseBackgroundPreload, resumeBackgroundPreload, resolveClientCacheKey } = useAppGlobals();
   const getClientId = useCallback(
     (c) => (resolveClientCacheKey ? resolveClientCacheKey(c) : String(c?.clientId || "").trim()),
@@ -285,11 +290,11 @@ export default function ViewsScreen({
       return data.payload;
     } catch (err) {
       console.error("Payload fetch error:", err);
-      if (!effectiveSilent && isCurrentPayload()) setPayloadError(err.message || "Failed to load client payload");
+      if (!effectiveSilent && isCurrentPayload()) setPayloadError(fmtErr(err?.message, "Failed to load client payload"));
     } finally {
       if (!effectiveSilent && isCurrentPayload()) setLoadingPayload(false);
     }
-  }, [getClientId, getCachedClientData, setCachedClientData, getInFlightPrefetch, scheduleViewsSwrFollowUp]);
+  }, [getClientId, getCachedClientData, setCachedClientData, getInFlightPrefetch, scheduleViewsSwrFollowUp, fmtErr]);
 
   const fetchPerformance = useCallback(async (client, bypassCache = false, silent = false, options = {}) => {
     const cid = getClientId(client);
@@ -365,11 +370,11 @@ export default function ViewsScreen({
       }
     } catch (err) {
       console.error("Performance fetch error:", err);
-      if (!effectiveSilent && isCurrentPerf()) setPerfError(err.message || "Failed to load performance data");
+      if (!effectiveSilent && isCurrentPerf()) setPerfError(fmtErr(err?.message, "Failed to load performance data"));
     } finally {
       if (!effectiveSilent && isCurrentPerf()) setLoadingPerf(false);
     }
-  }, [getClientId, getCachedClientData, setCachedClientData, getInFlightPrefetch, scheduleViewsSwrFollowUp]);
+  }, [getClientId, getCachedClientData, setCachedClientData, getInFlightPrefetch, scheduleViewsSwrFollowUp, fmtErr]);
 
   const fetchCashflow = useCallback(async (client, bypassCache = false, silent = false, options = {}) => {
     const cid = getClientId(client);
@@ -445,11 +450,11 @@ export default function ViewsScreen({
       }
     } catch (err) {
       console.error("Cashflow fetch error:", err);
-      if (!effectiveSilent && isCurrentCash()) setCashError(err.message || "Failed to load cashflow data");
+      if (!effectiveSilent && isCurrentCash()) setCashError(fmtErr(err?.message, "Failed to load cashflow data"));
     } finally {
       if (!effectiveSilent && isCurrentCash()) setLoadingCash(false);
     }
-  }, [getClientId, getCachedClientData, setCachedClientData, getInFlightPrefetch, scheduleViewsSwrFollowUp]);
+  }, [getClientId, getCachedClientData, setCachedClientData, getInFlightPrefetch, scheduleViewsSwrFollowUp, fmtErr]);
 
   const fetchKeyData = useCallback(async (client, bypassCache = false, silent = false, options = {}) => {
     const cid = getClientId(client);
@@ -526,11 +531,11 @@ export default function ViewsScreen({
       }
     } catch (err) {
       console.error("Key data fetch error:", err);
-      if (!effectiveSilent && isCurrentKd()) setKeyDataError(err.message || "Failed to load key data");
+      if (!effectiveSilent && isCurrentKd()) setKeyDataError(fmtErr(err?.message, "Failed to load key data"));
     } finally {
       if (!effectiveSilent && isCurrentKd()) setLoadingKeyData(false);
     }
-  }, [getClientId, getCachedClientData, setCachedClientData, getInFlightPrefetch, scheduleViewsSwrFollowUp]);
+  }, [getClientId, getCachedClientData, setCachedClientData, getInFlightPrefetch, scheduleViewsSwrFollowUp, fmtErr]);
 
   const fetchBudget = useCallback(async (client, bypassCache = false, silent = false, options = {}) => {
     const cid = getClientId(client);
@@ -605,11 +610,11 @@ export default function ViewsScreen({
       }
     } catch (err) {
       console.error("Budget fetch error:", err);
-      if (!effectiveSilent && isCurrentBud()) setBudgetError(err.message || "Failed to load budget data");
+      if (!effectiveSilent && isCurrentBud()) setBudgetError(fmtErr(err?.message, "Failed to load budget data"));
     } finally {
       if (!effectiveSilent && isCurrentBud()) setLoadingBudget(false);
     }
-  }, [getClientId, getCachedClientData, setCachedClientData, getInFlightPrefetch, scheduleViewsSwrFollowUp]);
+  }, [getClientId, getCachedClientData, setCachedClientData, getInFlightPrefetch, scheduleViewsSwrFollowUp, fmtErr]);
 
   const fetchLeadSourceAnalysis = useCallback(async (client, bypassCache = false, silent = false, options = {}) => {
     const cid = getClientId(client);
@@ -684,11 +689,11 @@ export default function ViewsScreen({
       }
     } catch (err) {
       console.error("Lead source analysis fetch error:", err);
-      if (!effectiveSilent && isCurrentLs()) setLeadSourceError(err.message || "Failed to load bookings & pipeline analysis");
+      if (!effectiveSilent && isCurrentLs()) setLeadSourceError(fmtErr(err?.message, "Failed to load bookings & pipeline analysis"));
     } finally {
       if (!effectiveSilent && isCurrentLs()) setLoadingLeadSource(false);
     }
-  }, [getClientId, getCachedClientData, setCachedClientData, getInFlightPrefetch, scheduleViewsSwrFollowUp]);
+  }, [getClientId, getCachedClientData, setCachedClientData, getInFlightPrefetch, scheduleViewsSwrFollowUp, fmtErr]);
 
   // Pause PMA background preloader while any foreground Views tab dataset is loading
   const isForegroundTabLoading = Boolean(
@@ -1051,7 +1056,7 @@ export default function ViewsScreen({
                     isLoading={loadingPerf || loadingKeyData || isRefreshing}
                     error={perfError}
                     onRefresh={() => handleRefreshCurrentView("fyPerformance")}
-                    isSenior={false}
+                    isSenior={isSeniorRestricted}
                     showExpansionBreakdowns={showExpansionBreakdowns}
                     showKpis={false}
                   />
@@ -1070,7 +1075,7 @@ export default function ViewsScreen({
                     isLoading={loadingCash || loadingKeyData || isRefreshing}
                     error={cashError}
                     onRefresh={() => handleRefreshCurrentView("cashflow")}
-                    isSenior={false}
+                    isSenior={isSeniorRestricted}
                     showExpansionBreakdowns={showExpansionBreakdowns}
                     showKpis={false}
                     surface="pma"
@@ -1091,7 +1096,7 @@ export default function ViewsScreen({
                     isLoading={loadingPerf || loadingKeyData || isRefreshing}
                     error={perfError || keyDataError}
                     onRefresh={() => handleRefreshCurrentView("scenarios")}
-                    isSenior={false}
+                    isSenior={isSeniorRestricted}
                     canManagePrivacy={Boolean(!user?.isReadOnly)}
                     currentUserEmail={user?.email || ""}
                     showExpansionBreakdowns={showExpansionBreakdowns}
@@ -1130,7 +1135,7 @@ export default function ViewsScreen({
                     isLoading={loadingBudget || loadingPerf || loadingKeyData || isRefreshing}
                     error={budgetError || perfError}
                     onRefresh={() => handleRefreshCurrentView("budgetVariance")}
-                    isSenior={false}
+                    isSenior={isSeniorRestricted}
                     showExpansionBreakdowns={showExpansionBreakdowns}
                     showKpis={false}
                     surface="pma"

@@ -1771,16 +1771,38 @@ function isRestrictedPortalSalaryUser_(user) {
 
 function redactPortalMonthBlock_(monthBlock) {
   if (!monthBlock || typeof monthBlock !== "object") return monthBlock;
+  const isRestrictedRow = (r) =>
+    Boolean(
+      r &&
+      typeof r === "object" &&
+      (r.sensitivity === "payroll_or_dividends" || PORTAL_SENSITIVE_SALARY_DIV_RE.test(String(r.label || "")))
+    );
   const redactRows = (arr) =>
     Array.isArray(arr)
-      ? arr.map((r) =>
-        r && typeof r === "object" && PORTAL_SENSITIVE_SALARY_DIV_RE.test(String(r.label || ""))
-          ? { ...r, value: "—" }
-          : r
-      )
+      ? arr.map((r) => {
+        if (!isRestrictedRow(r)) return r;
+        const { items: _items, deepDive: _deepDive, ...rest } = r;
+        return {
+          ...rest,
+          value: "—",
+          rawValue: null,
+          mathValue: null,
+          numValue: null,
+        };
+      })
       : arr;
   return {
     ...monthBlock,
+    ...(monthBlock.kpis && typeof monthBlock.kpis === "object"
+      ? {
+        kpis: {
+          ...monthBlock.kpis,
+          staffCostsDelivery: "—",
+          staffCostsNonDelivery: "—",
+          staffRatio: "—",
+        },
+      }
+      : {}),
     ...(Array.isArray(monthBlock.rows) ? { rows: redactRows(monthBlock.rows) } : {}),
     ...(Array.isArray(monthBlock.tableRows) ? { tableRows: redactRows(monthBlock.tableRows) } : {}),
     ...(monthBlock.belowOperatingProfit
@@ -1799,19 +1821,7 @@ export function redactPortalPayloadForUser(payload, user) {
   }
   const cloned = { ...payload };
   if (cloned.currMonth && typeof cloned.currMonth === "object") {
-    cloned.currMonth = {
-      ...redactPortalMonthBlock_(cloned.currMonth),
-      ...(cloned.currMonth.kpis && typeof cloned.currMonth.kpis === "object"
-        ? {
-          kpis: {
-            ...cloned.currMonth.kpis,
-            staffCostsDelivery: "—",
-            staffCostsNonDelivery: "—",
-            staffRatio: "—",
-          },
-        }
-        : {}),
-    };
+    cloned.currMonth = redactPortalMonthBlock_(cloned.currMonth);
   }
   if (cloned.months && typeof cloned.months === "object") {
     cloned.months = {
@@ -3190,7 +3200,14 @@ export function redactIntegrationsStatusForUser(rawIntegrations, sessionUser, {
         delete copy.rowNumber;
         delete copy.clientSheetId;
         delete copy.masterSheetId;
+        delete copy.reconSheetId;
+        delete copy.reconId;
+        delete copy.masterId;
         delete copy.lastError;
+        if (copy.clientId && !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(copy.clientId).trim())) {
+          if (copy.pulseClientId) copy.clientId = copy.pulseClientId;
+          else delete copy.clientId;
+        }
         if (copy.integrations && typeof copy.integrations === "object") {
           const nextInts = { ...copy.integrations };
           for (const [tKey, tVal] of Object.entries(nextInts)) {
@@ -3221,25 +3238,23 @@ export function redactIntegrationsStatusForUser(rawIntegrations, sessionUser, {
           };
         }
         if (copy.automationHealth) {
+          const redactHealthEntry = (entry) => {
+            if (!entry || typeof entry !== "object") return entry;
+            const next = { ...entry };
+            delete next.lastError;
+            delete next.error;
+            delete next.reconError;
+            if (typeof next.summary === "string") {
+              next.summary = sanitizeSpreadsheetTerms(next.summary);
+            }
+            if (typeof next.signalFeedback === "string") {
+              next.signalFeedback = sanitizeSpreadsheetTerms(next.signalFeedback);
+            }
+            return next;
+          };
           copy.automationHealth = {
-            crm: copy.automationHealth.crm ? {
-              ...copy.automationHealth.crm,
-              ...(typeof copy.automationHealth.crm.summary === "string"
-                ? { summary: sanitizeSpreadsheetTerms(copy.automationHealth.crm.summary) }
-                : {}),
-              ...(typeof copy.automationHealth.crm.signalFeedback === "string"
-                ? { signalFeedback: sanitizeSpreadsheetTerms(copy.automationHealth.crm.signalFeedback) }
-                : {}),
-            } : copy.automationHealth.crm,
-            accounting: copy.automationHealth.accounting ? {
-              ...copy.automationHealth.accounting,
-              ...(typeof copy.automationHealth.accounting.summary === "string"
-                ? { summary: sanitizeSpreadsheetTerms(copy.automationHealth.accounting.summary) }
-                : {}),
-              ...(typeof copy.automationHealth.accounting.signalFeedback === "string"
-                ? { signalFeedback: sanitizeSpreadsheetTerms(copy.automationHealth.accounting.signalFeedback) }
-                : {}),
-            } : copy.automationHealth.accounting,
+            crm: redactHealthEntry(copy.automationHealth.crm),
+            accounting: redactHealthEntry(copy.automationHealth.accounting),
           };
         }
         if (typeof copy.error === "string") {
@@ -3255,6 +3270,15 @@ export function redactIntegrationsStatusForUser(rawIntegrations, sessionUser, {
       availableTenants: rawIntegrations.sharedXero.availableTenants || [],
     }
     : null;
+
+  if (!isAdmin) {
+    return {
+      success: rawIntegrations.success,
+      allClients,
+      sharedXero,
+      ...(rawIntegrations.attentionCount !== undefined ? { attentionCount: rawIntegrations.attentionCount } : {}),
+    };
+  }
 
   return {
     ...rawIntegrations,
@@ -3791,12 +3815,16 @@ export function buildLineNewJobDefaults(line, parentInvoice = {}) {
   const jobName = cleanedName || String(parentInvoice?.job || "").trim();
 
   const amount = Math.round(parseLineMoney_(line?.amount ?? line?.amountGbp ?? line?.a) * 100) / 100;
-  const detectedRechargedAmount = line?.isRecharged ? Math.abs(amount) : 0;
+  const sign = amount < 0 ? -1 : 1;
+  const detectedRechargedAmount = line?.isRecharged ? Math.round(Math.abs(amount) * 100) / 100 * sign : 0;
   const parentVat = parseLineMoney_(parentInvoice?.vatAmount ?? parentInvoice?.vatIncluded);
   const hasVat = Math.abs(parentVat) > 0.005;
-  const vatAmount = hasVat
-    ? (Math.abs(amount) > 0.005 ? Math.round(Math.abs(amount) * 0.2 * 100) / 100 : Math.abs(parentVat))
+  const rawVat = hasVat
+    ? (Math.abs(amount) > 0.005
+      ? Math.round(Math.abs(amount) * 0.2 * 100) / 100 * sign
+      : Math.round(parentVat * 100) / 100)
     : 0;
+  const vatAmount = Object.is(rawVat, -0) ? 0 : rawVat;
 
   return {
     jobName,

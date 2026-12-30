@@ -2,6 +2,7 @@ import React, { useState } from "react";
 import { createPortal } from "react-dom";
 import { useModalEscape } from "../../hooks/useModalEscape";
 import { formatMoney as universalFormatMoney } from "../../services/deepDiveHelper";
+import { sanitizeSpreadsheetTerms } from "../../utils/helpers";
 
 /**
  * KPI card strip for the separate Reductions view inside Bookings & pipeline.
@@ -163,7 +164,7 @@ export function ExcludedBookingsModal({
     try {
       await onRestoreItem(it);
     } catch (err) {
-      setErrorMsg(err?.message || "Could not restore item.");
+      setErrorMsg(sanitizeSpreadsheetTerms(err?.message || "Could not restore item."));
     } finally {
       setBusyId(null);
     }

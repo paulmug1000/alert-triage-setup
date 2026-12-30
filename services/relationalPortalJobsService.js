@@ -862,7 +862,7 @@ async function cleanupOrphanFixedSeriesIfUnusedDirect_(supabase, sbCtx, seriesId
   }
 }
 
-async function relinkPulseNotesJobIdDirect_(supabase, sbCtx, oldJobId, newJobId) {
+export async function relinkPulseNotesJobIdDirect_(supabase, sbCtx, oldJobId, newJobId) {
   if (!oldJobId || !newJobId || oldJobId === newJobId) return;
   const { error } = await supabase
     .from("pulse_notes")
@@ -1421,6 +1421,17 @@ export async function savePortalJobDirect({
     }
   }
 
+  // Load booking adjustment helpers & Admin/CM exclusion permissions before Branch A / main save paths
+  const {
+    captureJobBookingSnapshot,
+    initializeConfirmedJobBookingsBaseline,
+    reconcileJobBookingAfterMutation,
+    isAdminOrClientManager,
+  } = await import("./bookingAdjustmentsService.js");
+  const { checkBookingAdjustmentsSchemaStatus, buildJobBookingsMetaDbPatch } = await import("./bookingAdjustmentsSchemaStatus.js");
+  const effSessionUser = sessionUser || (userEmail ? { email: userEmail, role: userRole, isAdmin: Boolean(isAdmin) } : null);
+  const canManageBookingExclusions = isAdminOrClientManager(effSessionUser);
+
   // BRANCH A: Creating new Confirmed Variable Retainer (or promoting Pipeline -> Confirmed)
   if (isTargetConfirmed && isVarRetainer && isEffectiveNewTarget) {
     let promoElig = null;
@@ -1478,6 +1489,21 @@ export async function savePortalJobDirect({
     let didInvalidateCache = false;
     if (isSheetChange && sourceJob?.id) {
       const targetNoteJobId = varRes.targetActualJobId || varRes.createdJobIds?.[0] || null;
+      if (canManageBookingExclusions && (job.excludeFromBookings !== undefined || job.excludeFromBookingsReason !== undefined)) {
+        const baStatusVar = await checkBookingAdjustmentsSchemaStatus({ supabase }).catch(() => ({ jobColsReady: false }));
+        for (const vid of (Array.isArray(varRes.createdJobIds) && varRes.createdJobIds.length > 0 ? varRes.createdJobIds : (targetNoteJobId ? [targetNoteJobId] : []))) {
+          const { data: vRow } = await supabase.from("pulse_jobs").select("extra_fields").eq("client_id", sbCtx.clientId).eq("id", vid).maybeSingle();
+          const vPatch = buildJobBookingsMetaDbPatch(
+            {
+              ...(job.excludeFromBookings !== undefined ? { excludeFromBookings: Boolean(job.excludeFromBookings) } : {}),
+              ...(job.excludeFromBookingsReason !== undefined ? { excludeFromBookingsReason: String(job.excludeFromBookingsReason || "") } : {}),
+            },
+            { jobColsReady: baStatusVar.jobColsReady, existingExtraFields: vRow?.extra_fields || null }
+          );
+          const { error: vExErr } = await supabase.from("pulse_jobs").update(vPatch).eq("client_id", sbCtx.clientId).eq("id", vid);
+          if (vExErr) console.warn("[relationalPortalJobsService] var retainer exclude_from_bookings warning:", vExErr.message);
+        }
+      }
       if (targetNoteJobId) {
         await relinkPulseNotesJobIdDirect_(supabase, sbCtx, sourceJob.id, targetNoteJobId);
         const { relinkCommissionsForJobTransition } = await import("./commissionsService.js");
@@ -1485,9 +1511,10 @@ export async function savePortalJobDirect({
           supabase,
           clientId: sbCtx.clientId,
           fromJobId: sourceJob.id,
+          fromRetainerSeriesId: sourceJob.retainer_series_id || null,
           toJobId: targetNoteJobId,
           toRetainerSeriesId: varRes.seriesId || null,
-          toTabType: workingJob.tabName === "Pipeline" ? "pipeline" : "confirmed",
+          toTabType: "confirmed",
         });
       }
       await relinkNotesForJobChange({
@@ -2396,16 +2423,7 @@ export async function savePortalJobDirect({
     delete preservedExtraForSave._pendingClosedMonthDateAlert;
   }
 
-  // Capture pre-mutation Confirmed job booking snapshot & apply Admin/CM exclusion flag
-  const {
-    captureJobBookingSnapshot,
-    initializeConfirmedJobBookingsBaseline,
-    reconcileJobBookingAfterMutation,
-    isAdminOrClientManager,
-  } = await import("./bookingAdjustmentsService.js");
-  const { checkBookingAdjustmentsSchemaStatus, buildJobBookingsMetaDbPatch } = await import("./bookingAdjustmentsSchemaStatus.js");
-  const effSessionUser = sessionUser || (userEmail ? { email: userEmail, role: userRole, isAdmin: Boolean(isAdmin) } : null);
-  const canManageBookingExclusions = isAdminOrClientManager(effSessionUser);
+  // Capture pre-mutation Confirmed job booking snapshot
   const beforeBookingSnap =
     !isNewJobFlag && !isSheetChange && sourceJob?.id && String(sourceJob.tab_type || "").toLowerCase() === "confirmed"
       ? await captureJobBookingSnapshot(supabase, sbCtx.clientId, sourceJob.id, {
@@ -2799,53 +2817,6 @@ export async function savePortalJobDirect({
         }
       }
     }
-    // Persist exclude_from_bookings (Admin/CM only) & initialize/reconcile Bookings ledger BEFORE projection commit
-    if (canManageBookingExclusions && (job.excludeFromBookings !== undefined || job.excludeFromBookingsReason !== undefined)) {
-      const baStatus = await checkBookingAdjustmentsSchemaStatus({ supabase }).catch(() => ({ jobColsReady: false }));
-      const { data: exJobRow } = await supabase
-        .from("pulse_jobs")
-        .select("extra_fields")
-        .eq("client_id", sbCtx.clientId)
-        .eq("id", savedJobId)
-        .maybeSingle();
-      const exPatch = buildJobBookingsMetaDbPatch(
-        {
-          ...(job.excludeFromBookings !== undefined ? { excludeFromBookings: Boolean(job.excludeFromBookings) } : {}),
-          ...(job.excludeFromBookingsReason !== undefined ? { excludeFromBookingsReason: String(job.excludeFromBookingsReason || "") } : {}),
-        },
-        { jobColsReady: baStatus.jobColsReady, existingExtraFields: exJobRow?.extra_fields || null }
-      );
-      const { error: exErr } = await supabase
-        .from("pulse_jobs")
-        .update(exPatch)
-        .eq("client_id", sbCtx.clientId)
-        .eq("id", savedJobId);
-      if (exErr) console.warn("[relationalPortalJobsService] exclude_from_bookings update warning:", exErr.message);
-    }
-    if (isTargetConfirmed) {
-      const bTki = tkiDirect || (await loadTenantKeyInfo(sbCtx.clientId, { supabase }).catch(() => ({})));
-      if (isEffectiveNewTarget || isSheetChange || !beforeBookingSnap) {
-        await initializeConfirmedJobBookingsBaseline({
-          supabase,
-          sbCtx,
-          jobId: savedJobId,
-          tenantKeyInfo: bTki || {},
-        }).catch((bErr) => console.warn("[relationalPortalJobsService] booking baseline init warning:", bErr?.message || bErr));
-      } else {
-        await reconcileJobBookingAfterMutation({
-          supabase,
-          sbCtx,
-          beforeSnapshot: beforeBookingSnap,
-          afterJobId: savedJobId,
-          tenantKeyInfo: bTki || {},
-          sessionUser: effSessionUser,
-          sourceOrigin: "portal",
-          bookingOptions,
-          skipCacheAndDirty: true,
-        }).catch((bErr) => console.warn("[relationalPortalJobsService] booking delta reconcile warning:", bErr?.message || bErr));
-      }
-    }
-
     if (isSheetChange || totalChildRowsNeeded !== existingChildCount) {
       await repackClientBridgeLayoutMap(sbCtx, {
         tabNames: isSheetChange ? [expectedSourceTab, sheetName] : [sheetName],
@@ -2859,6 +2830,53 @@ export async function savePortalJobDirect({
       deferComparisonRecompute,
       ...(resolveStage2WriteMode_(sbCtx) === "pure_entity" ? { onlyCrossJobFormulas: true, editedJobId: savedJobId } : {}),
     });
+  }
+
+  // Persist exclude_from_bookings (Admin/CM only) & initialize/reconcile Bookings ledger across ALL 3 branches
+  if (canManageBookingExclusions && (job.excludeFromBookings !== undefined || job.excludeFromBookingsReason !== undefined)) {
+    const baStatus = await checkBookingAdjustmentsSchemaStatus({ supabase }).catch(() => ({ jobColsReady: false }));
+    const { data: exJobRow } = await supabase
+      .from("pulse_jobs")
+      .select("extra_fields")
+      .eq("client_id", sbCtx.clientId)
+      .eq("id", savedJobId)
+      .maybeSingle();
+    const exPatch = buildJobBookingsMetaDbPatch(
+      {
+        ...(job.excludeFromBookings !== undefined ? { excludeFromBookings: Boolean(job.excludeFromBookings) } : {}),
+        ...(job.excludeFromBookingsReason !== undefined ? { excludeFromBookingsReason: String(job.excludeFromBookingsReason || "") } : {}),
+      },
+      { jobColsReady: baStatus.jobColsReady, existingExtraFields: exJobRow?.extra_fields || null }
+    );
+    const { error: exErr } = await supabase
+      .from("pulse_jobs")
+      .update(exPatch)
+      .eq("client_id", sbCtx.clientId)
+      .eq("id", savedJobId);
+    if (exErr) console.warn("[relationalPortalJobsService] exclude_from_bookings update warning:", exErr.message);
+  }
+  if (isTargetConfirmed) {
+    const bTki = tkiDirect || (await loadTenantKeyInfo(sbCtx.clientId, { supabase }).catch(() => ({})));
+    if (isEffectiveNewTarget || isSheetChange || !beforeBookingSnap) {
+      await initializeConfirmedJobBookingsBaseline({
+        supabase,
+        sbCtx,
+        jobId: savedJobId,
+        tenantKeyInfo: bTki || {},
+      }).catch((bErr) => console.warn("[relationalPortalJobsService] booking baseline init warning:", bErr?.message || bErr));
+    } else {
+      await reconcileJobBookingAfterMutation({
+        supabase,
+        sbCtx,
+        beforeSnapshot: beforeBookingSnap,
+        afterJobId: savedJobId,
+        tenantKeyInfo: bTki || {},
+        sessionUser: effSessionUser,
+        sourceOrigin: "portal",
+        bookingOptions,
+        skipCacheAndDirty: true,
+      }).catch((bErr) => console.warn("[relationalPortalJobsService] booking delta reconcile warning:", bErr?.message || bErr));
+    }
   }
 
   // Re-fetch authoritative sheet_row_num in case repack moved it
@@ -3197,6 +3215,14 @@ export async function confirmPortalJobDirect({
           status: st,
           ofWhichRechgd: inv.of_which_recharged || 0,
           costMonth: inv.cost_month || "",
+          ...(inv.accounting_invoice_id ? { accounting_invoice_id: inv.accounting_invoice_id } : {}),
+          ...(Array.isArray(inv.accounting_line_ids) ? { accounting_line_ids: inv.accounting_line_ids } : {}),
+          ...(inv.override_payment_date ? { override_payment_date: inv.override_payment_date } : {}),
+          ...(inv.override_status ? { override_status: inv.override_status } : {}),
+          ...(inv.payment_date_source ? { payment_date_source: inv.payment_date_source } : {}),
+          ...(inv.terms_due_date ? { terms_due_date: inv.terms_due_date } : {}),
+          ...(inv.predicted_payment_date ? { predicted_payment_date: inv.predicted_payment_date } : {}),
+          ...(inv.field_notes?._paymentTiming ? { _paymentTiming: inv.field_notes._paymentTiming } : {}),
         });
       }
     }
@@ -3214,6 +3240,12 @@ export async function confirmPortalJobDirect({
           daysToPay: exp.days_to_pay ?? 30,
           status: st,
           transactionId: txId,
+          ...(exp.accounting_direct_cost_id ? { accounting_direct_cost_id: exp.accounting_direct_cost_id } : {}),
+          ...(Array.isArray(exp.accounting_line_ids) ? { accounting_line_ids: exp.accounting_line_ids } : {}),
+          ...(exp.override_payment_date ? { override_payment_date: exp.override_payment_date } : {}),
+          ...(exp.override_status ? { override_status: exp.override_status } : {}),
+          ...(exp.payment_date_source ? { payment_date_source: exp.payment_date_source } : {}),
+          ...(exp.field_notes?._paymentTiming ? { _paymentTiming: exp.field_notes._paymentTiming } : {}),
         });
       }
     }

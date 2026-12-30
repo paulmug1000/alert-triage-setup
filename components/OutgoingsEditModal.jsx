@@ -4,6 +4,7 @@ import { useMobileVisualViewport, scrollFieldIntoViewOnMobile, getSafeAreaOverla
 import { useModalEscape } from "../hooks/useModalEscape";
 import Spinner from "./Spinner";
 import { ExpenseDetailsContent } from "./ExpenseDetailsModal";
+import { useAuth } from "../hooks/useAuth";
 import { isPlaceholderExpense, toSheetDateFormat, toInputDateFormat, isValidCalendarIsoDate, MIN_INPUT_DATE, MAX_INPUT_DATE } from "../utils/helpers";
 
 const STATUS_COLOURS = {
@@ -186,6 +187,8 @@ function CalendarDatePicker({ value, onChange, placeholder = "Select date" }) {
 }
 
 export default function OutgoingsEditModal({ editCellData, outgoingsData, client, isAdmin = false, updateCell, updateCellsBatch, onReturnToInbox, onClose }) {
+  const auth = /** @type {any} */ (useAuth?.() || {});
+  const isReadOnly = Boolean(auth?.user?.isReadOnly);
   const { contractor, colLetter, monthLabel } = editCellData;
   const resolvedClient = client || editCellData?.client || null;
   const mobileViewport = useMobileVisualViewport(Boolean(true));
@@ -304,6 +307,7 @@ export default function OutgoingsEditModal({ editCellData, outgoingsData, client
   };
 
   const save = async () => {
+    if (isReadOnly) return;
     let currentBlocks = [...blocksRef.current];
     for (let i = 0; i < currentBlocks.length; i++) {
       const b = currentBlocks[i];
@@ -395,7 +399,7 @@ export default function OutgoingsEditModal({ editCellData, outgoingsData, client
       blocksRef.current = newBlocks;
       dirtyRef.current = false;
       setBlocks(newBlocks);
-      const tb = [...(contractor.cells?.[targetCol]?.blocks || []).filter(bl => !bl.appId.startsWith("UNRECON-GAP"))];
+      const tb = [...(contractor.cells?.[targetCol]?.blocks || []).filter(bl => !String(bl?.appId || "").startsWith("UNRECON-GAP"))];
       tb.push({ ...b, amount: splitAmt });
       let ok = true;
       if (typeof updateCellsBatch === "function") {
@@ -438,7 +442,7 @@ export default function OutgoingsEditModal({ editCellData, outgoingsData, client
       dirtyRef.current = false;
       setBlocks(newBlocks);
       const targetBlocks = [
-        ...(contractor.cells?.[targetCol]?.blocks || []).filter(bl => !bl.appId.startsWith("UNRECON-GAP"))
+        ...(contractor.cells?.[targetCol]?.blocks || []).filter(bl => !String(bl?.appId || "").startsWith("UNRECON-GAP"))
       ];
       targetBlocks.push({ ...b });
 
@@ -1023,7 +1027,7 @@ export default function OutgoingsEditModal({ editCellData, outgoingsData, client
                 </div>
               )}
 
-              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr 1.2fr", gap: "10px" }}>
+              <div style={{ display: "grid", gridTemplateColumns: mobileViewport ? "1fr 1fr" : "1fr 1fr 1fr 1.2fr", gap: "10px" }}>
                 <div>
                   <div style={{ display: "flex", alignItems: "center", gap: "4px", marginBottom: "3px" }}>
                     <label style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b" }}>Amount</label>

@@ -565,7 +565,20 @@ async function renameKeyedTenantTables_({
       await Promise.all(
         slice.map(async (u) => {
           const { error } = await sb.from("alert_memory").update(u.patch).eq("id", u.id);
-          if (error) throw new Error(`Failed to update alert_memory (${u.id}): ${error.message}`);
+          if (error) {
+            const isDup =
+              error.code === "23505" || /duplicate key/i.test(String(error.message || ""));
+            if (isDup && u.patch.fingerprint_hash) {
+              const { fingerprint_hash: _fp, ...fallbackPatch } = u.patch;
+              const { error: retryErr } = await sb
+                .from("alert_memory")
+                .update(fallbackPatch)
+                .eq("id", u.id);
+              if (!retryErr) return;
+              throw new Error(`Failed to update alert_memory (${u.id}) after 23505 fallback: ${retryErr.message}`);
+            }
+            throw new Error(`Failed to update alert_memory (${u.id}): ${error.message}`);
+          }
         })
       );
     }

@@ -629,6 +629,16 @@ export function useAuth(initialUser = null, initialResetToken = "", initialReset
         }
       }
     } catch { }
+    if (typeof window !== "undefined") {
+      window.__PULSE_AUTH_STATE__ = { authenticated: false, checking: false, user: null };
+      try {
+        window.dispatchEvent(
+          new CustomEvent("pulse:session-state-changed", {
+            detail: { authenticated: false, checking: false, user: null },
+          })
+        );
+      } catch { }
+    }
     setIsAuthenticated(false);
     setUser(null);
     backToLogin();

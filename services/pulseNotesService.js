@@ -465,7 +465,7 @@ function buildSummaryBucket() {
   };
 }
 
-function addNoteToBucket(bucket, row, viewerUnread = Boolean(row.client_unread_reply)) {
+function addNoteToBucket(bucket, row, viewerUnread = Boolean(row.client_unread_reply), isSysAdmin = false) {
   bucket.count += 1;
   if (row.notify_manager && row.status === "open") {
     bucket.openNotifyCount += 1;
@@ -479,7 +479,8 @@ function addNoteToBucket(bucket, row, viewerUnread = Boolean(row.client_unread_r
   if (!bucket.latestAt || String(row.created_at || "") > bucket.latestAt) {
     bucket.latestAt = row.created_at || "";
     bucket.latestAuthor = row.author_name || row.author_email || "";
-    const text = String(row.body || "").trim();
+    const rawText = String(row.body || "").trim();
+    const text = isSysAdmin ? rawText : sanitizeSpreadsheetTerms(rawText);
     bucket.latestSnippet = text.length > 90 ? `${text.slice(0, 87)}...` : text;
   }
 }
@@ -541,11 +542,12 @@ export async function getClientNoteSummaries({ clientName, includeRestricted = t
   let openNotifyCount = 0;
   let unreadReplyCount = 0;
 
+  const isSysAdmin = Boolean(sessionUser?.isAdmin);
   const addFkBucket_ = (map, fkVal, row, viewerUnread) => {
     const clean = String(fkVal || "").trim();
     if (!clean || !UUID_REGEX.test(clean)) return;
     if (!map[clean]) map[clean] = buildSummaryBucket();
-    addNoteToBucket(map[clean], row, viewerUnread);
+    addNoteToBucket(map[clean], row, viewerUnread, isSysAdmin);
   };
 
   for (const r of rows || []) {
@@ -562,13 +564,13 @@ export async function getClientNoteSummaries({ clientName, includeRestricted = t
     const ek = String(r.entity_key || "");
     if (ek && ek !== "__proto__" && ek !== "constructor" && ek !== "prototype") {
       if (!byEntityKey[ek]) byEntityKey[ek] = buildSummaryBucket();
-      addNoteToBucket(byEntityKey[ek], r, viewerUnread);
+      addNoteToBucket(byEntityKey[ek], r, viewerUnread, isSysAdmin);
     }
 
     const pk = String(r.parent_entity_key || "");
     if (pk && pk !== "__proto__" && pk !== "constructor" && pk !== "prototype") {
       if (!byParentKey[pk]) byParentKey[pk] = buildSummaryBucket();
-      addNoteToBucket(byParentKey[pk], r, viewerUnread);
+      addNoteToBucket(byParentKey[pk], r, viewerUnread, isSysAdmin);
 
       if (r.entity_type === "invoice" || r.entity_type === "job_expense") {
         if (!jobChildNotesByParent[pk]) jobChildNotesByParent[pk] = [];
@@ -1376,7 +1378,7 @@ export async function addPulseNoteReply({ sessionUser, noteId, body, scheduleBg 
   }
 
   const mappedNote = mapNoteRow(updatedRow, [], sessionUser);
-  const mappedReply = mapReplyRow(replyRow);
+  const mappedReply = mapReplyRow(replyRow, sessionUser);
 
   const tasks = [];
   if (staffReply && existing.author_email && existing.author_email.toLowerCase() !== actorEmail) {

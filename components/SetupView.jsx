@@ -189,11 +189,12 @@ export default function SetupView({
     } catch (err) {
       if (loadConfigSeqRef.current !== reqSeq) return;
       console.error("loadConfig error:", err);
-      setFeedback({ type: "error", message: err.message });
+      const rawMsg = err?.message || "Failed to load setup configuration.";
+      setFeedback({ type: "error", message: isUserAdmin ? rawMsg : sanitizeSpreadsheetTerms(rawMsg) });
     } finally {
       if (loadConfigSeqRef.current === reqSeq) setLoading(false);
     }
-  }, [setFeedback]);
+  }, [setFeedback, isUserAdmin]);
 
   const loadedClientKeyRef = useRef("");
 
@@ -380,7 +381,8 @@ export default function SetupView({
       }
     } catch (err) {
       console.error("handleSave error:", err);
-      setFeedback({ type: "error", message: err.message });
+      const rawMsg = err?.message || "Failed to save setup configuration.";
+      setFeedback({ type: "error", message: isUserAdmin ? rawMsg : sanitizeSpreadsheetTerms(rawMsg) });
     } finally {
       setSaving(false);
     }

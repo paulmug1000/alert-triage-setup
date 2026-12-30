@@ -320,6 +320,16 @@ export default function SalariesPayrollModals({
     }
     setSavingForecast(true);
     setForecastError("");
+    let salaryAmountPayload = undefined;
+    if (!clear) {
+      const parsedAmt = parseLocaleNumberInput(forecastDraft.salaryInput, thousandsSeparator);
+      if (!Number.isFinite(parsedAmt) || parsedAmt < 0) {
+        setSavingForecast(false);
+        setForecastError("Please enter a valid non-negative salary amount.");
+        return;
+      }
+      salaryAmountPayload = Math.round(parsedAmt * 100) / 100;
+    }
     try {
       const res = await fetch(salariesApiUrl, {
         method: "POST",
@@ -332,7 +342,7 @@ export default function SalariesPayrollModals({
           ...(emp.employeeUuid ? { employeeUuid: emp.employeeUuid } : {}),
           employeeName: emp.name || "",
           monthKeys,
-          ...(clear ? { clear: true } : { salaryAmount: forecastDraft.salaryInput }),
+          ...(clear ? { clear: true } : { salaryAmount: salaryAmountPayload }),
         }),
       });
       const data = await res.json().catch(() => ({}));
@@ -1097,7 +1107,7 @@ export default function SalariesPayrollModals({
                   required
                   value={forecastDraft.salaryInput}
                   onChange={(e) => setForecastDraft({ ...forecastDraft, salaryInput: e.target.value })}
-                  style={{ width: "100%", padding: "8px 10px", fontSize: "14px", fontWeight: 600, borderRadius: "6px", border: "1px solid #cbd5e1", boxSizing: "border-box" }}
+                  style={{ width: "100%", padding: "8px 10px", fontSize: "var(--pma-text-input, 13px)", fontWeight: 600, borderRadius: "6px", border: "1px solid #cbd5e1", boxSizing: "border-box" }}
                   placeholder="e.g. 3500"
                 />
               </div>

@@ -1,5 +1,6 @@
 // Split module from triageEngine.js (triageNoActionService.js)
 import { extractSheetIdFromUrl, withRetry, getSheetsClient } from "./sheetsClient.js";
+import { unwrapSheetId } from "./sheetTokenService.js";
 import { queryAlertMemoryTargeted, updateAlertMemoryRow } from "./alertMemory.js";
 import { scheduleWaitUntil_ } from "./alertState.js";
 import { redisClient } from "./redisClient.js";
@@ -2809,7 +2810,8 @@ export async function handleCheckOutgoingsCell(req, res, sheets) {
   }
 
   try {
-    const sheetIdClean = extractSheetIdFromUrl(clientSheetId) || clientSheetId;
+    const rawUnwrapped = unwrapSheetId(clientSheetId);
+    const sheetIdClean = extractSheetIdFromUrl(rawUnwrapped) || rawUnwrapped || clientSheetId;
     const directChk = await checkOutgoingsCellDirect({
       clientSheetId: sheetIdClean,
       clientName: req.body.clientName || "",
@@ -2837,7 +2839,7 @@ export async function handleCheckOutgoingsCell(req, res, sheets) {
       valueRenderOption: "UNFORMATTED_VALUE",
     });
     const rows = resp.data.values || [];
-    if (rows.length === 0) return res.status(200).json({ success: false, error: "Outgoings has no entries" });
+    if (rows.length === 0) return res.status(200).json({ success: false, error: "No expense categories found" });
 
     const headerRow = rows[0] || [];
     let targetColIndex = -1;
@@ -2860,7 +2862,7 @@ export async function handleCheckOutgoingsCell(req, res, sheets) {
     }
 
     if (targetColIndex === -1) {
-      return res.status(200).json({ success: true, found: false, error: `Month column not found for ${ym.year}-${String(ym.month).padStart(2, "0")}` });
+      return res.status(200).json({ success: true, found: false, error: `Period not found for ${ym.year}-${String(ym.month).padStart(2, "0")}` });
     }
 
     const categoryLower = categoryName.toLowerCase().trim();

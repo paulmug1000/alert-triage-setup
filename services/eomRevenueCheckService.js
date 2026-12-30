@@ -8,7 +8,7 @@ import { patchSystemConfigJsonb } from "./systemConfigAtomicService.js";
 import { logPmaActivity } from "./pmaLogger.js";
 import { getSessionUser } from "./authService.js";
 import { invokeClaude, wrapUntrustedData } from "./aiGateway.js";
-import { isUserAuthorizedForClient, getCanonicalAcSheetId } from "./userPermissions.js";
+import { assertSetupClientSheetBinding, isUserAuthorizedForClient, getCanonicalAcSheetId } from "./userPermissions.js";
 import { matchesClientName, sanitizeSpreadsheetTerms, isPlaceholderInvoice, parseSheetDate } from "../utils/helpers.js";
 import { resolveSupabaseSheetContext, resolveClientSheetIdFromMaster } from "./masterEngineService.js";
 import { runNativeRevenueComparison } from "./masterSyncEngine.js";
@@ -421,7 +421,7 @@ function matchesRevenueMonthKey_(dateVal, monthKey) {
     const mo = String(m[2]).padStart(2, "0");
     if (`${y}-${mo}` === monthKey) return true;
   }
-  const m2 = str.match(/(\d{1,2})[-/](\d{1,2})[-/](\d{4})/);
+  const m2 = str.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{4})$/);
   if (m2) {
     const y = m2[3];
     const mo = String(m2[2]).padStart(2, "0");
@@ -429,8 +429,8 @@ function matchesRevenueMonthKey_(dateVal, monthKey) {
   }
   const d = new Date(str);
   if (!isNaN(d.getTime())) {
-    const y = d.getFullYear();
-    const mo = String(d.getMonth() + 1).padStart(2, "0");
+    const y = d.getUTCFullYear();
+    const mo = String(d.getUTCMonth() + 1).padStart(2, "0");
     if (`${y}-${mo}` === monthKey) return true;
   }
   return false;
@@ -447,9 +447,17 @@ function parseRevFromAppRowsToAccountingItems_(rfaRows = [], monthKey) {
       typeof rawDate === "number" && rawDate > 20000 && rawDate < 70000
         ? new Date(Math.round((rawDate - 25569) * 86400 * 1000)).toISOString().slice(0, 10)
         : String(rawDate || "").trim();
-    const amt = parseFloat(String(r[4] || "").replace(/[£,\s]/g, "")) || 0;
+    const parseRfaNum_ = (v) => {
+      const s = String(v ?? "").trim();
+      if (!s) return 0;
+      const isParenNeg = /^\(.*\)$/.test(s);
+      const n = parseFloat(s.replace(/[£$€,\s()]/g, ""));
+      if (!Number.isFinite(n)) return 0;
+      return isParenNeg ? -Math.abs(n) : n;
+    };
+    const amt = parseRfaNum_(r[4]);
     const rawStatus = String(r[6] || (amt > 0 ? "Authorised" : "")).trim();
-    const draftAmt = parseFloat(String(r[7] || "").replace(/[£,\s]/g, "")) || 0;
+    const draftAmt = parseRfaNum_(r[7]);
     const isDraft =
       rawStatus.toLowerCase().includes("draft") ||
       rawStatus.toLowerCase().includes("awaiting") ||
@@ -1728,15 +1736,23 @@ export async function handleEomPreviewMgmtReport(req, res, sheets) {
     if (reportUrl) {
       const presentationId = extractRealDriveId_(reportUrl);
       if (presentationId) {
-        if (clientName) {
-          const ownCheck = await assertPresentationOwnedByClient_({
-            sheets,
-            clientName,
-            presentationId,
-          });
-          if (!ownCheck.ok) {
-            return res.status(403).json({ success: false, error: ownCheck.error || "Forbidden." });
-          }
+        const authCheck = await assertSetupClientSheetBinding(sessionUser, {
+          clientName: clientName || "",
+          masterSheetId: masterSheetId || "",
+          clientSheetId: clientSheetId || "",
+          sheets,
+        });
+        const resolvedClientName = String(authCheck?.clientName || clientName || "").trim();
+        if (!authCheck?.authorized || !resolvedClientName) {
+          return res.status(authCheck?.status || 403).json({ success: false, error: authCheck?.error || "Forbidden." });
+        }
+        const ownCheck = await assertPresentationOwnedByClient_({
+          sheets,
+          clientName: resolvedClientName,
+          presentationId,
+        });
+        if (!ownCheck.ok) {
+          return res.status(403).json({ success: false, error: ownCheck.error || "Forbidden." });
         }
         try {
           const slidesClient = await getSlidesClient();

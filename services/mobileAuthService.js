@@ -489,8 +489,34 @@ export async function refreshMobileDeviceSession({
       ? record.auth_provider
       : "EmailOTP";
 
-  // Atomically claim & revoke Supabase refresh token (CAS) before minting replacement to prevent concurrent replay
+  // Atomically claim & revoke Supabase refresh token (CAS) or Redis token (getDel) before minting replacement to prevent concurrent replay
   let claimedInSupabase = false;
+  let claimedInRedis = false;
+  const remainingTtlSecs = Math.max(1, Math.ceil((expiresMs - Date.now()) / 1000));
+  const redisSessionKey = `${DEVICE_SESSION_REDIS_PREFIX}${oldHash}`;
+
+  const restoreClaimedToken_ = async () => {
+    if (claimedInSupabase) {
+      const sb = getSupabaseAdmin();
+      if (sb) {
+        const { error: rollbackErr } = await sb
+          .from("mobile_device_sessions")
+          .update({ revoked_at: null })
+          .eq("token_hash", oldHash);
+        if (rollbackErr) console.warn("[mobileAuth] rollback failed:", rollbackErr.message);
+      }
+    } else if (claimedInRedis) {
+      try {
+        await ensureRedisConnected(400);
+        if (redisClient?.isOpen) {
+          await redisClient.set(redisSessionKey, JSON.stringify(record), { EX: remainingTtlSecs });
+        }
+      } catch (redisRollbackErr) {
+        console.warn("[mobileAuth] redis rollback failed:", redisRollbackErr?.message);
+      }
+    }
+  };
+
   if (storage === "supabase") {
     const sb = getSupabaseAdmin();
     if (sb) {
@@ -511,20 +537,38 @@ export async function refreshMobileDeviceSession({
       }
       claimedInSupabase = true;
     }
+  } else if (storage === "redis") {
+    try {
+      await ensureRedisConnected(400);
+      if (redisClient?.isOpen) {
+        if (typeof redisClient.getDel === "function") {
+          const rawClaimed = await redisClient.getDel(redisSessionKey);
+          if (!rawClaimed) {
+            return { success: false, unauthorized: true, message: "Device session has been revoked or already rotated." };
+          }
+          claimedInRedis = true;
+        } else {
+          const rawExisting = await redisClient.get(redisSessionKey);
+          if (!rawExisting) {
+            return { success: false, unauthorized: true, message: "Device session has been revoked or already rotated." };
+          }
+          const delCount = await redisClient.del(redisSessionKey);
+          if (!delCount) {
+            return { success: false, unauthorized: true, message: "Device session has been revoked or already rotated." };
+          }
+          claimedInRedis = true;
+        }
+      }
+    } catch {
+      return { success: false, transient: true, message: "Unable to verify device session. Please try again." };
+    }
   }
 
   const authResult = await sessionCreator(normEmail, res, storedProvider, undefined, clientIp);
   if (!authResult?.success) {
-    if (claimedInSupabase && authResult?.transient) {
-      const sb = getSupabaseAdmin();
-      if (sb) {
-        const { error: rollbackErr } = await sb
-          .from("mobile_device_sessions")
-          .update({ revoked_at: null })
-          .eq("token_hash", oldHash);
-        if (rollbackErr) console.warn("[mobileAuth] rollback failed:", rollbackErr.message);
-      }
-    } else if (!claimedInSupabase && authResult?.unauthorized) {
+    if ((claimedInSupabase || claimedInRedis) && authResult?.transient) {
+      await restoreClaimedToken_();
+    } else if (!claimedInSupabase && !claimedInRedis && authResult?.unauthorized) {
       await markDeviceHashRevoked(oldHash, storage).catch(() => { });
     }
     return {
@@ -536,14 +580,25 @@ export async function refreshMobileDeviceSession({
     };
   }
 
-  const rotated = await enrollMobileDeviceSession({
-    email: normEmail,
-    authProvider: storedProvider,
-    platform: record.platform,
-    deviceName: record.device_name,
-  });
+  let rotated;
+  try {
+    rotated = await enrollMobileDeviceSession({
+      email: normEmail,
+      authProvider: storedProvider,
+      platform: record.platform,
+      deviceName: record.device_name,
+    });
+  } catch (enrollErr) {
+    console.warn("[mobileAuth] device session rotation enroll failed:", enrollErr?.message);
+    await restoreClaimedToken_();
+    return {
+      success: false,
+      transient: true,
+      message: "Unable to rotate device session. Please try again.",
+    };
+  }
 
-  if (!claimedInSupabase) {
+  if (!claimedInSupabase && !claimedInRedis) {
     await markDeviceHashRevoked(oldHash, storage).catch(() => { });
   }
 

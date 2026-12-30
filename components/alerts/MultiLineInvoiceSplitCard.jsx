@@ -16,13 +16,13 @@ import {
   sanitizeSpreadsheetTerms,
 } from "../../utils/helpers";
 import { canUserOverrideCrm } from "../../utils/crmSyncPermissions";
+import { parseMoney } from "../../utils/formatMoney";
 
 const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
 
-const parseAmt = (v) => {
+const parseAmt = (v, thousandsSeparator = ",") => {
   if (typeof v === "number") return Number.isFinite(v) ? v : 0;
-  const n = parseFloat(String(v ?? "").replace(/[£$€,\s]/g, ""));
-  return Number.isFinite(n) ? n : 0;
+  return parseMoney(v, thousandsSeparator);
 };
 
 const buildExistingJobKey = (alloc) => {
@@ -51,6 +51,8 @@ export default function MultiLineInvoiceSplitCard({
   onViewJob,
   onCollapse = null,
 }) {
+  const isReadOnly = Boolean(effectiveUser?.isReadOnly);
+  const effectiveDisabled = Boolean(isAccepting || isReadOnly);
   const alertKey = alert?.fingerprintHash || `${alert?.sheetName || "InvComp"}-${alert?.rowNumber || "0"}`;
   const invoiceNo = String(alert?.summary?.invoiceNo || alert?.data?.accounting?.[5] || "").trim();
   const invoiceClient = String(alert?.summary?.client || alert?.data?.accounting?.[0] || "").trim();
@@ -896,6 +898,7 @@ export default function MultiLineInvoiceSplitCard({
   }, [linesState, jobConfigsByKey, alreadyPlacedLineIndices, alreadyPlacedTotal, invoiceTotalNum, isCreditNote, invoiceClient, targetClientName, vatIncluded]);
 
   const handleSubmit = async () => {
+    if (isReadOnly) return;
     if (aggregatedSummary.targetCount === 0 || aggregatedSummary.hasInvalidAmount || aggregatedSummary.exceedsTotal || aggregatedSummary.exceedsMaxTargets) {
       return;
     }
@@ -1073,7 +1076,7 @@ export default function MultiLineInvoiceSplitCard({
                 <div style={{ display: "flex", alignItems: "flex-start", gap: "10px", flex: "1 1 320px", minWidth: 0 }}>
                   <input
                     type="checkbox"
-                    disabled={isPlaced || isAccepting}
+                    disabled={isPlaced || effectiveDisabled}
                     checked={isPlaced || Boolean(line.enabled && cfg)}
                     onChange={(e) => {
                       if (isPlaced) return;
@@ -1348,6 +1351,7 @@ export default function MultiLineInvoiceSplitCard({
                                     jobName: cfg.jobName,
                                     projectCode: cfg.projectCode || "",
                                     rowNum: cfg.kind === "promote_pipeline" ? cfg.pipelineRow : cfg.jobRow,
+                                    ...(cfg.jobUuid ? { jobUuid: cfg.jobUuid } : {}),
                                     tabName: cfg.kind === "promote_pipeline" ? "Pipeline" : "Confirmed",
                                   })
                                 }
@@ -1369,7 +1373,7 @@ export default function MultiLineInvoiceSplitCard({
                               <button
                                 type="button"
                                 className="triage-btn"
-                                disabled={isAccepting}
+                                disabled={effectiveDisabled}
                                 onClick={() => openNewJobModalForLine(lIdx, line.jobKey)}
                                 style={{
                                   fontSize: "var(--pma-text-xs, 11.5px)",
@@ -1388,7 +1392,7 @@ export default function MultiLineInvoiceSplitCard({
                               <button
                                 type="button"
                                 className="triage-btn"
-                                disabled={isAccepting}
+                                disabled={effectiveDisabled}
                                 onClick={() => openNewJobModalForLine(lIdx)}
                                 style={{
                                   fontSize: "var(--pma-text-xs, 11.5px)",
@@ -1511,7 +1515,7 @@ export default function MultiLineInvoiceSplitCard({
                     <input
                       type="number"
                       step="0.01"
-                      disabled={isPlaced || isAccepting}
+                      disabled={isPlaced || effectiveDisabled}
                       value={line.amount}
                       onChange={(e) => {
                         const val = e.target.value;
@@ -1563,7 +1567,7 @@ export default function MultiLineInvoiceSplitCard({
           type="button"
           className="triage-btn no-click-spinner"
           disabled={
-            isAccepting ||
+            effectiveDisabled ||
             aggregatedSummary.targetCount === 0 ||
             aggregatedSummary.hasInvalidAmount ||
             aggregatedSummary.exceedsTotal ||
@@ -1659,6 +1663,7 @@ export default function MultiLineInvoiceSplitCard({
               jobName: job.jobName,
               projectCode: job.projectCode || "",
               rowNum: job.rowNum,
+              ...(job.jobUuid ? { jobUuid: job.jobUuid } : {}),
               tabName: job.tabName || "Confirmed",
             });
           }}

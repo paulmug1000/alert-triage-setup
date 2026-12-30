@@ -2402,7 +2402,8 @@ export async function applyPullLatestEmployees({
     const delFrac = Math.max(0, Math.min(1, (Number(itemData.deliveryPct) || 0) / 100));
     const delPctStr = `${round2(delFrac * 100)}%`;
 
-    const r0 = rowNum - 1;
+    const isPinnedRow = Number.isInteger(rowNum) && rowNum >= 58 && rowNum <= 112;
+    const r0 = isPinnedRow ? rowNum - 1 : 57;
     applyNormalizedCellWrite_(rawScalars, customFormulas, "0", "Budget", r0, 0, cleanName);
     applyNormalizedCellWrite_(rawScalars, customFormulas, "1", "Budget", r0, 1, equivSalary);
     applyNormalizedCellWrite_(rawScalars, customFormulas, "2", "Budget", r0, 2, startFormatted);
@@ -2432,10 +2433,13 @@ export async function applyPullLatestEmployees({
       colToYm: ymLookups.Budget.colToYm,
     });
 
+    const fallbackOverflowSort = Number.isFinite(Number(existing?.sort_order))
+      ? Number(existing.sort_order)
+      : 1000;
     return {
       section: "salary",
-      sort_order: rowNum,
-      sheet_row_num: rowNum,
+      sort_order: isPinnedRow ? rowNum : fallbackOverflowSort,
+      sheet_row_num: isPinnedRow ? rowNum : null,
       ...(perFyEnabled && fyCtx.fyStartYm ? { fy_start_ym: fyCtx.fyStartYm } : {}),
       name: stripSheetTextEscape(cleanName),
       equiv_salary: equivSalary,
@@ -3823,7 +3827,8 @@ await commitDirectRelationalProjectionToEngine_(sbCtx, ["Budget"], {
 
   const rebuilt = await rebuildBudgetViewPayload(sbCtx, cleanClientId, cleanMasterId);
   const cleanMonthLbl = stripSheetTextEscape(String(targetMonthLabel || "").trim().slice(0, 40));
-  const targetFyLabel = formatCleanFyLabel(rebuilt?.fyConfigs?.[fyIdx]?.label, resolveBudgetFyLabel_(fyIdx, { fyStartYm: rebuilt?.fyConfigs?.[fyIdx]?.months?.[0]?.parsed?.isoMonth || "" }));
+  const targetFyStartYm = String(rebuilt?.fyStartYms?.[fyIdx] || "").trim();
+  const targetFyLabel = resolveBudgetFyLabel_(fyIdx, { fyStartYm: targetFyStartYm });
   const destLabel = isPartialMonthCopy && cleanMonthLbl ? `${cleanMonthLbl} (${targetFyLabel})` : targetFyLabel;
   logPmaActivity(null, {
     clientName: sbCtx.clientName,

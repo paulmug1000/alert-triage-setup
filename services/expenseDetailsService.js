@@ -20,6 +20,7 @@ import { get2TierCache, set2TierCache } from "./cacheService.js";
 import {
   resolveMasterSheetIdByClientName,
   assertSetupClientSheetBinding,
+  canViewSalariesAndDividends,
   unwrapSheetId,
 } from "./userPermissions.js";
 import { getSessionUser } from "./authService.js";
@@ -1695,6 +1696,7 @@ export async function handleGetExpenseDetails(req, res, sheets) {
       description: String(description || "").trim(),
       bypassCache: Boolean(bypassCache && bypassCache !== "false"),
       isAdmin: isSysAdmin,
+      canViewSalaries: canViewSalariesAndDividends(sessionUser),
     });
     if (!payload.success) {
       return res.status(payload.status || 400).json({

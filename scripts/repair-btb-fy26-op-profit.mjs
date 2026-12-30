@@ -201,6 +201,10 @@ async function run() {
     }),
   ]);
 
+  if (pl26Res?.error) throw new Error(`Failed loading BtB accounting_pl_lines: ${pl26Res.error.message || pl26Res.error}`);
+  if (jobsRes?.error) throw new Error(`Failed loading BtB pulse_jobs: ${jobsRes.error.message || jobsRes.error}`);
+  if (expsRes?.error) throw new Error(`Failed loading BtB pulse_job_expenses: ${expsRes.error.message || expsRes.error}`);
+  if (agrsRes?.error) throw new Error(`Failed loading BtB pulse_job_commissions: ${agrsRes.error.message || agrsRes.error}`);
   if (!tki) throw new Error("PRE-FLIGHT ABORT: BtB tenant_key_info not found.");
   if (!out153Res.data) throw new Error("PRE-FLIGHT ABORT: BtB Outgoings Row 153 not found.");
 
@@ -813,8 +817,9 @@ async function run() {
       range: "Dashboard!T1:AX31",
       valueRenderOption: "UNFORMATTED_VALUE",
     }),
-    evaluateClientAccountingCrossCheck({ clientId: BTB_CLIENT_ID, sb: liveSb }),
+    evaluateClientAccountingCrossCheck(BTB_CLIENT_ID, { supabase: liveSb }),
   ]);
+  if (postAgrsRes?.error) throw new Error(`Failed loading post-apply pulse_job_commissions: ${postAgrsRes.error.message}`);
 
   const dashRows = dashSheetRes.data.values || [];
   // T = col 19 (0 in T1:AX31), AI = col 34 (15 in T1:AX31), AX = col 49 (30 in T1:AX31)

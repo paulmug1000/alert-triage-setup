@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { MODAL_ESCAPE_PRIORITY, useModalEscape } from "../hooks/useModalEscape";
+import { useMobileVisualViewport, scrollFieldIntoViewOnMobile, getSafeAreaOverlayPadding } from "../hooks/useMobileVisualViewport";
 
 export default function CrmOverrideUnlockModal({
   isOpen,
@@ -21,6 +22,7 @@ export default function CrmOverrideUnlockModal({
     hasUnsavedChanges: note.trim() !== "",
     priority: MODAL_ESCAPE_PRIORITY.CONFIRM,
   });
+  const mobileViewport = useMobileVisualViewport(Boolean(isOpen));
 
   if (!isOpen) return null;
 
@@ -31,12 +33,13 @@ export default function CrmOverrideUnlockModal({
       style={{
         position: "fixed",
         inset: 0,
+        ...(mobileViewport ? { top: `${mobileViewport.offsetTop}px`, height: `${mobileViewport.height}px`, bottom: "auto" } : {}),
         background: "rgba(15, 23, 42, 0.55)",
         zIndex: 1450,
         display: "flex",
-        alignItems: "center",
+        alignItems: mobileViewport ? "stretch" : "center",
         justifyContent: "center",
-        padding: "calc(16px + env(safe-area-inset-top, 0px)) calc(16px + env(safe-area-inset-right, 0px)) calc(16px + env(safe-area-inset-bottom, 0px)) calc(16px + env(safe-area-inset-left, 0px))", boxSizing: "border-box",
+        padding: getSafeAreaOverlayPadding(mobileViewport, 8, 16), boxSizing: "border-box",
       }}
       onClick={(e) => {
         if (e.target === e.currentTarget && typeof onCancel === "function") {
@@ -48,12 +51,13 @@ export default function CrmOverrideUnlockModal({
         role="dialog"
         aria-modal="true"
         aria-labelledby="crm-override-unlock-title"
+        onFocusCapture={(e) => scrollFieldIntoViewOnMobile(e.target, e.currentTarget)}
         style={{
           background: "#ffffff",
           borderRadius: "12px",
           padding: "22px 24px",
           width: "min(92vw, 490px)",
-          maxHeight: "min(86vh, 100%)",
+          maxHeight: mobileViewport ? "100%" : "min(86vh, 100%)",
           overflowY: "auto",
           boxShadow: "0 20px 60px rgba(15, 23, 42, 0.3)",
           border: "1px solid #e2e8f0",

@@ -1,12 +1,11 @@
 import React, { useState } from "react";
-import { toSheetDateFormat } from "../../utils/helpers";
+import { toSheetDateFormat, sanitizeSpreadsheetTerms } from "../../utils/helpers";
+import { formatMoney } from "../../utils/formatMoney";
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
-function fmtMoney(amount) {
-  const num = Number(amount);
-  const safe = Number.isFinite(num) ? num : 0;
-  return `£${safe.toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+function fmtMoney(amount, currencySymbol, thousandsSeparator) {
+  return formatMoney(amount, 2, currencySymbol, thousandsSeparator);
 }
 
 function formatYmdDisplay(ymd) {
@@ -35,10 +34,14 @@ export default function PayableCommissionAlertCard({
   clientId = "",
   clientName = "",
   sessionId = "",
+  currencySymbol = undefined,
+  thousandsSeparator = undefined,
   invalidateCachedClientData = null,
   onResolved = null,
   onOpenCommissions = null,
 }) {
+  const isSysAdmin = Boolean(user?.isAdmin || user?.role === "Admin");
+  const cleanErr = (msg) => (isSysAdmin ? String(msg ?? "") : sanitizeSpreadsheetTerms(String(msg ?? "")));
   const m = alert?.metadata || {};
   const resolvedClientId = clientId || m.clientId || alert?.clientId || alert?.pulseClientId || "";
   const resolvedClientName = clientName || alert?.clientName || "";
@@ -81,12 +84,12 @@ export default function PayableCommissionAlertCard({
 
   const buildClientSummaryText = () => {
     const invPart = cleanInvRef ? `Client invoice #${cleanInvRef}` : "The linked client invoice";
-    const invAmtText = invAmtDisplay !== null ? ` (${fmtMoney(invAmtDisplay)})` : "";
+    const invAmtText = invAmtDisplay !== null ? ` (${fmtMoney(invAmtDisplay, currencySymbol, thousandsSeparator)})` : "";
     const dealPart = dealText ? ` for ${dealText}` : "";
     const statusWord = isPartPaid ? "has been part-paid" : "has been paid";
     const paidPart = paidDate ? ` on ${formatYmdDisplay(paidDate)}` : "";
     const vatText = isEmployee ? "" : vatEnabled ? " (+ VAT)" : " (excl. VAT)";
-    return `${invPart}${invAmtText}${dealPart} ${statusWord}${paidPart}. Commission of ${fmtMoney(commissionAmount)}${vatText} is now payable to ${payeeName}.`;
+    return `${invPart}${invAmtText}${dealPart} ${statusWord}${paidPart}. Commission of ${fmtMoney(commissionAmount, currencySymbol, thousandsSeparator)}${vatText} is now payable to ${payeeName}.`;
   };
 
   const handleCopySummary = async () => {
@@ -114,7 +117,6 @@ export default function PayableCommissionAlertCard({
     setSaving(true);
     setFeedback(null);
     try {
-      const effStr = Number.isFinite(commissionAmount) ? commissionAmount.toFixed(2) : "0.00";
       const res = await fetch("/api/triage", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -126,7 +128,7 @@ export default function PayableCommissionAlertCard({
           sessionId,
           alertData: alert,
           rowIndex: alert.rowIndex,
-          resolution: `Client informed — £${effStr} payable to ${payeeName}`,
+          resolution: `Client informed — ${fmtMoney(commissionAmount, currencySymbol, thousandsSeparator)} payable to ${payeeName}`,
         }),
       });
       const data = await res.json().catch(() => ({}));
@@ -137,13 +139,13 @@ export default function PayableCommissionAlertCard({
       invalidateCachedClientData?.(resolvedClientId || resolvedClientName);
       setFeedback({
         type: "success",
-        text: `Marked client informed for ${payeeName} (${fmtMoney(commissionAmount)}).`,
+        text: `Marked client informed for ${payeeName} (${fmtMoney(commissionAmount, currencySymbol, thousandsSeparator)}).`,
       });
       if (typeof onResolved === "function") {
         setTimeout(() => onResolved(alert), 180);
       }
     } catch (err) {
-      setFeedback({ type: "error", text: err?.message || "Failed to resolve alert." });
+      setFeedback({ type: "error", text: cleanErr(err?.message || "Failed to resolve alert.") });
     } finally {
       setSaving(false);
     }

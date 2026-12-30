@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import Spinner from "../Spinner";
 import { useTasks } from "../../contexts/TaskContext";
 import { useTriage } from "../../contexts/TriageContext";
@@ -15,13 +15,13 @@ import {
 import { styles } from "../../utils/styles";
 
 export default function AlertNotesModal() {
-  const mobileViewport = useMobileVisualViewport(true);
   const {
     notesModalTarget,
     setNotesModalTarget,
     getAlertNotesForItem,
     updateLocalAlertNotes,
   } = useTasks();
+  const mobileViewport = useMobileVisualViewport(Boolean(notesModalTarget));
   const { sessionId } = useTriage();
   const { user } = useAppGlobals();
   const isAdmin = Boolean(user?.isAdmin || user?.role === "Admin");
@@ -34,7 +34,10 @@ export default function AlertNotesModal() {
 
   const cleanText = (txt) => (isAdmin ? String(txt ?? "") : sanitizeSpreadsheetTerms(stripRowInfo(String(txt ?? ""))));
 
+  const notesReqSeqRef = useRef(0);
+
   useEffect(() => {
+    const seq = ++notesReqSeqRef.current;
     if (!notesModalTarget) {
       setNoteInput("");
       setErrorMsg("");
@@ -62,6 +65,7 @@ export default function AlertNotesModal() {
       })
         .then((r) => r.json())
         .then((d) => {
+          if (seq !== notesReqSeqRef.current) return;
           if (d?.success) {
             const loaded = d.notesByHash?.[fp] || (notesModalTarget.alertKey ? d.notesByAlertKey?.[notesModalTarget.alertKey] : null);
             if (Array.isArray(loaded)) {

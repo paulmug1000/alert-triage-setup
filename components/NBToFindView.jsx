@@ -273,6 +273,7 @@ export default function NBToFindView({
       setError(null);
       if (cachedKd?.isStale || cachedNb?.isStale) fetchNBData(selectedClient, true, false);
     } else {
+      if (!cachedKdPayload?.nbtofind) setKeyData(null);
       if (!hasNb) setNbData(null);
       fetchNBData(selectedClient, false, false);
     }

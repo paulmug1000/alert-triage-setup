@@ -834,8 +834,16 @@ function buildDirOgRowsFromEntityInputs_(entityInputs) {
       });
     }
   }
-  const months = entityInputs?.fyCalendar?.months || [];
+  const bridgeMonths = entityInputs?.fyCalendar?.months || [];
+  const months = entityInputs?.pulseFyCalendar?.months?.length
+    ? entityInputs.pulseFyCalendar.months
+    : bridgeMonths;
   if (months.length === 0 || items.length === 0) return ogRows;
+
+  const bridgeIdxByYm = new Map();
+  for (let i = 0; i < bridgeMonths.length; i++) {
+    if (bridgeMonths[i]?.ym) bridgeIdxByYm.set(bridgeMonths[i].ym, i);
+  }
 
   const hasContractorList = Array.isArray(entityInputs?.contractorEntries);
   const byItemYm = new Map();
@@ -856,54 +864,52 @@ function buildDirOgRowsFromEntityInputs_(entityInputs) {
     }
   }
 
-  for (let blkIdx = 0; blkIdx < 3; blkIdx++) {
-    const startM = blkIdx * 12;
-    const endM = Math.min(months.length - 1, startM + 11);
-    for (const item of items) {
-      const rs = item.raw_scalars && typeof item.raw_scalars === "object" ? item.raw_scalars : {};
-      const colA = Object.prototype.hasOwnProperty.call(rs, "0") ? rs["0"] : (item.name ?? "");
-      const colB = Object.prototype.hasOwnProperty.call(rs, "1") ? rs["1"] : (item.vat_applicable ?? "");
-      const colC = Object.prototype.hasOwnProperty.call(rs, "2") ? rs["2"] : (item.invoice_timing ?? "");
-      const colD = Object.prototype.hasOwnProperty.call(rs, "3") ? rs["3"] : (item.payment_timing ?? "");
-      const colE = Object.prototype.hasOwnProperty.call(rs, "4") ? rs["4"] : (item.delivery_pct ?? "");
-      for (let m = startM; m <= endM; m++) {
-        const mInfo = months[m];
-        const colIdx = colIdxForMonth36(m);
-        const colStr = String(colIdx);
-        let val = undefined;
-        if (item.monthly_ym_amounts && Object.prototype.hasOwnProperty.call(item.monthly_ym_amounts, mInfo.ym)) {
-          val = item.monthly_ym_amounts[mInfo.ym];
-        } else if (item.monthly_amounts && Object.prototype.hasOwnProperty.call(item.monthly_amounts, colStr)) {
-          val = item.monthly_amounts[colStr];
-        }
-        if (isBlankCell(val)) continue;
-        /** @type {any} */
-        let noteStr = "";
-        if (hasContractorList) {
-          const list =
-            (item.id ? byItemYm.get(`${item.id}:${mInfo.ym}`) : null) ||
-            byRowCol.get(`${Number(item.sheet_row_num)}:${colIdx}`) ||
-            null;
-          if (list && list.length > 0) {
-            const sorted = [...list].sort((a, b) => (Number(a.block_order) || 0) - (Number(b.block_order) || 0));
-            const combined = sorted.map((b) => String(b.raw_block ?? "")).join("");
-            if (String(sorted[0]?.custom_formula || "") === "__number__" && combined !== "" && !Number.isNaN(Number(combined))) {
-              noteStr = Number(combined);
-            } else {
-              noteStr = combined;
-            }
+  for (const item of items) {
+    const rs = item.raw_scalars && typeof item.raw_scalars === "object" ? item.raw_scalars : {};
+    const colA = Object.prototype.hasOwnProperty.call(rs, "0") ? rs["0"] : (item.name ?? "");
+    const colB = Object.prototype.hasOwnProperty.call(rs, "1") ? rs["1"] : (item.vat_applicable ?? "");
+    const colC = Object.prototype.hasOwnProperty.call(rs, "2") ? rs["2"] : (item.invoice_timing ?? "");
+    const colD = Object.prototype.hasOwnProperty.call(rs, "3") ? rs["3"] : (item.payment_timing ?? "");
+    const colE = Object.prototype.hasOwnProperty.call(rs, "4") ? rs["4"] : (item.delivery_pct ?? "");
+    for (let m = 0; m < months.length; m++) {
+      const mInfo = months[m];
+      const bridgeIdx = bridgeIdxByYm.has(mInfo.ym) ? bridgeIdxByYm.get(mInfo.ym) : (m < 36 && bridgeMonths.length === 0 ? m : -1);
+      const colIdx = bridgeIdx >= 0 ? colIdxForMonth36(bridgeIdx) : -1;
+      const colStr = colIdx >= 0 ? String(colIdx) : "";
+      let val = undefined;
+      if (item.monthly_ym_amounts && Object.prototype.hasOwnProperty.call(item.monthly_ym_amounts, mInfo.ym)) {
+        val = item.monthly_ym_amounts[mInfo.ym];
+      } else if (colStr && item.monthly_amounts && Object.prototype.hasOwnProperty.call(item.monthly_amounts, colStr)) {
+        val = item.monthly_amounts[colStr];
+      }
+      if (isBlankCell(val)) continue;
+      /** @type {any} */
+      let noteStr = "";
+      if (hasContractorList) {
+        const list =
+          (item.id ? byItemYm.get(`${item.id}:${mInfo.ym}`) : null) ||
+          (colIdx >= 0 ? byRowCol.get(`${Number(item.sheet_row_num)}:${colIdx}`) : null) ||
+          null;
+        if (list && list.length > 0) {
+          const sorted = [...list].sort((a, b) => (Number(a.block_order) || 0) - (Number(b.block_order) || 0));
+          const combined = sorted.map((b) => String(b.raw_block ?? "")).join("");
+          if (String(sorted[0]?.custom_formula || "") === "__number__" && combined !== "" && !Number.isNaN(Number(combined))) {
+            noteStr = Number(combined);
+          } else {
+            noteStr = combined;
           }
-        } else {
-          const ymNoteKey = `ym:${mInfo.ym}`;
-          noteStr =
-            (item.field_notes && Object.prototype.hasOwnProperty.call(item.field_notes, ymNoteKey)
-              ? item.field_notes[ymNoteKey]
-              : undefined) ??
-            (item.cell_notes && Object.prototype.hasOwnProperty.call(item.cell_notes, colStr)
-              ? item.cell_notes[colStr]
-              : "") ??
-            "";
         }
+      } else {
+        const ymNoteKey = `ym:${mInfo.ym}`;
+        noteStr =
+          (item.field_notes && Object.prototype.hasOwnProperty.call(item.field_notes, ymNoteKey)
+            ? item.field_notes[ymNoteKey]
+            : undefined) ??
+          (colStr && item.cell_notes && Object.prototype.hasOwnProperty.call(item.cell_notes, colStr)
+            ? item.cell_notes[colStr]
+            : "") ??
+          "";
+      }
         ogRows.push([
           mInfo.startSerial,
           colA ?? "",
@@ -916,7 +922,6 @@ function buildDirOgRowsFromEntityInputs_(entityInputs) {
           item.id || null,
           mInfo.ym,
         ]);
-      }
     }
   }
   return ogRows;
@@ -2658,14 +2663,17 @@ export function evaluateRelationalDirDomain({
     if (AO !== 1 && !isBlankCell(G) && !isBlankCell(H)) {
       const hInt = Math.floor(gsN(toSerialOrNull(H) ?? H));
       if (isMultiLegAppId) {
-        let hasMatch = false;
-        for (const rObj of rightBaseObjs) {
-          if (
-            String(rObj.mapped[9] ?? "").toLowerCase() === gKey &&
-            Math.floor(gsN(toSerialOrNull(rObj.mapped[7]) ?? rObj.mapped[7])) === hInt
-          ) {
-            hasMatch = true;
-            break;
+        const trSet = gKey ? dirTrancheDateSerialsByAppId.get(gKey) : null;
+        let hasMatch = Boolean(trSet && trSet.has(hInt));
+        if (!hasMatch) {
+          for (const rObj of rightBaseObjs) {
+            if (
+              String(rObj.mapped[9] ?? "").toLowerCase() === gKey &&
+              Math.floor(gsN(toSerialOrNull(rObj.mapped[7]) ?? rObj.mapped[7])) === hInt
+            ) {
+              hasMatch = true;
+              break;
+            }
           }
         }
         AU = hasMatch ? "" : 1;

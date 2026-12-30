@@ -310,6 +310,7 @@ async function upsertIngestionRun_(sb, {
       .from("onboarding_ingestion_runs")
       .update(basePayload)
       .eq("id", runId)
+      .eq("client_id", clientId)
       .select("*")
       .maybeSingle();
     if (error && !isMissingOnboardingSchemaError_(error)) {

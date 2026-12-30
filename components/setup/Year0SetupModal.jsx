@@ -9,7 +9,7 @@ import {
   computeYear0PnL,
 } from "../../utils/year0Calc";
 import { handleAlwaysRenderedGridKeyDown } from "../../utils/spreadsheetNav";
-import { parseLocaleNumberInput } from "../../utils/helpers";
+import { parseLocaleNumberInput, sanitizeSpreadsheetTerms } from "../../utils/helpers";
 
 function formatMoney(val, currency = "GBP") {
   const num = Number(val) || 0;
@@ -108,14 +108,14 @@ export default function Year0SetupModal({
       .then((res) => {
         if (!active) return;
         if (!res.success) {
-          setFeedback({ type: "error", message: res.error || "Failed to load Year 0 data." });
+          setFeedback({ type: "error", message: sanitizeSpreadsheetTerms(res.error || "Failed to load Year 0 data.") });
         } else {
           loadedScopeRef.current = scopeKey;
           hydrateFromPayload(res);
         }
       })
       .catch((err) => {
-        if (active) setFeedback({ type: "error", message: err.message || "Failed to load Year 0 data." });
+        if (active) setFeedback({ type: "error", message: sanitizeSpreadsheetTerms(err.message || "Failed to load Year 0 data.") });
       })
       .finally(() => {
         if (active) setLoading(false);
@@ -141,7 +141,7 @@ export default function Year0SetupModal({
       });
       const json = await res.json();
       if (!json.success) {
-        setFeedback({ type: "error", message: json.error || "Failed to pull Year 0 profit & loss." });
+        setFeedback({ type: "error", message: sanitizeSpreadsheetTerms(json.error || "Failed to pull Year 0 profit & loss.") });
       } else {
         hydrateFromPayload(json);
         setFeedback({
@@ -150,7 +150,7 @@ export default function Year0SetupModal({
         });
       }
     } catch (err) {
-      setFeedback({ type: "error", message: err.message || "Failed to pull Year 0 profit & loss." });
+      setFeedback({ type: "error", message: sanitizeSpreadsheetTerms(err.message || "Failed to pull Year 0 profit & loss.") });
     } finally {
       setPulling(false);
     }
@@ -216,11 +216,12 @@ export default function Year0SetupModal({
     setFeedback(null);
     try {
       const pctNum = Math.max(0, Math.min(100, parseFloat(String(deliveryPct || "0")) || 0));
-      const monthlyDividends = parseInputsToNumbers(dividendInputs);
+      const sep = data?.thousandsSeparator || (data?.currency === "EUR" ? "." : ",");
+      const monthlyDividends = parseInputsToNumbers(dividendInputs, sep);
       const categoryAdjustments = {
-        revenue: parseInputsToNumbers(revAdjInputs),
-        costOfSales: parseInputsToNumbers(cosAdjInputs),
-        overheads: parseInputsToNumbers(ohAdjInputs),
+        revenue: parseInputsToNumbers(revAdjInputs, sep),
+        costOfSales: parseInputsToNumbers(cosAdjInputs, sep),
+        overheads: parseInputsToNumbers(ohAdjInputs, sep),
       };
 
       const res = await fetch("/api/setup/year0", {
@@ -237,14 +238,14 @@ export default function Year0SetupModal({
       });
       const json = await res.json();
       if (!json.success) {
-        setFeedback({ type: "error", message: json.error || "Failed to save Year 0 setup." });
+        setFeedback({ type: "error", message: sanitizeSpreadsheetTerms(json.error || "Failed to save Year 0 setup.") });
       } else {
         hydrateFromPayload(json);
         setFeedback({ type: "success", message: "Year 0 setup saved." });
         if (onCompleted) onCompleted(json);
       }
     } catch (err) {
-      setFeedback({ type: "error", message: err.message || "Failed to save Year 0 setup." });
+      setFeedback({ type: "error", message: sanitizeSpreadsheetTerms(err.message || "Failed to save Year 0 setup.") });
     } finally {
       setSaving(false);
     }

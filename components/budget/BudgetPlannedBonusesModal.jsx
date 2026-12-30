@@ -112,6 +112,7 @@ export default function BudgetPlannedBonusesModal({
 
   const handleAddBonus = (e) => {
     e?.preventDefault?.();
+    if (readOnly) return;
     setError("");
     const emp = employeeOptions.find((o) => o.key === selectedEmpKey) || null;
     if (!emp) {
@@ -145,7 +146,7 @@ export default function BudgetPlannedBonusesModal({
   };
 
   const handlePullLive = async () => {
-    if (!selectedClient || pullingLive) return;
+    if (readOnly || !selectedClient || pullingLive) return;
     setPullingLive(true);
     setError("");
     try {
@@ -166,7 +167,7 @@ export default function BudgetPlannedBonusesModal({
       }
       const matchedItems = (data.items || []).filter((it) => it.matchStatus === "matched");
       if (matchedItems.length === 0) {
-        setError(`No matching forecast bonuses found in Live Salaries for ${fyLabel || fyStartYm}.`);
+        setError(`No matching forecast bonuses found in Live salaries for ${fyLabel || fyStartYm}.`);
         return;
       }
       setDraftBonuses((prev) => {
@@ -347,6 +348,7 @@ export default function BudgetPlannedBonusesModal({
             <label style={{ display: "flex", flexDirection: "column", gap: "3px", fontSize: "var(--pma-text-xs, 11.5px)", color: "#334155" }}>
               <span>Employee</span>
               <select
+                disabled={readOnly}
                 value={selectedEmpKey}
                 onChange={(e) => setSelectedEmpKey(e.target.value)}
                 style={{ padding: "5px 6px", borderRadius: "4px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-sm, 12.5px)", background: "#ffffff" }}
@@ -362,6 +364,7 @@ export default function BudgetPlannedBonusesModal({
             <label style={{ display: "flex", flexDirection: "column", gap: "3px", fontSize: "var(--pma-text-xs, 11.5px)", color: "#334155" }}>
               <span>Month</span>
               <select
+                disabled={readOnly}
                 value={periodYm}
                 onChange={(e) => setPeriodYm(e.target.value)}
                 style={{ padding: "5px 6px", borderRadius: "4px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-sm, 12.5px)", background: "#ffffff" }}
@@ -380,6 +383,7 @@ export default function BudgetPlannedBonusesModal({
                 type="number"
                 min="0.01"
                 step="0.01"
+                disabled={readOnly}
                 placeholder="e.g. 2500"
                 value={amountInput}
                 onChange={(e) => setAmountInput(e.target.value)}
@@ -392,6 +396,7 @@ export default function BudgetPlannedBonusesModal({
               <input
                 type="text"
                 maxLength={120}
+                disabled={readOnly}
                 placeholder="Annual bonus"
                 value={labelInput}
                 onChange={(e) => setLabelInput(e.target.value)}
@@ -401,15 +406,16 @@ export default function BudgetPlannedBonusesModal({
 
             <button
               type="submit"
+              disabled={readOnly}
               style={{
                 padding: "6px 12px",
                 borderRadius: "5px",
                 border: "none",
-                background: "#0f766e",
+                background: readOnly ? "#94a3b8" : "#0f766e",
                 color: "#ffffff",
                 fontSize: "var(--pma-text-sm, 12px)",
                 fontWeight: 600,
-                cursor: "pointer",
+                cursor: readOnly ? "not-allowed" : "pointer",
                 height: "30px",
               }}
             >
@@ -420,17 +426,17 @@ export default function BudgetPlannedBonusesModal({
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px" }}>
             <button
               type="button"
-              disabled={pullingLive}
+              disabled={pullingLive || readOnly}
               onClick={handlePullLive}
               style={{
                 padding: "5px 10px",
                 borderRadius: "5px",
                 border: "1px solid #99f6e4",
                 background: "#f0fdfa",
-                color: "#0f766e",
+                color: readOnly ? "#94a3b8" : "#0f766e",
                 fontSize: "var(--pma-text-sm, 12px)",
                 fontWeight: 600,
-                cursor: pullingLive ? "wait" : "pointer",
+                cursor: pullingLive ? "wait" : readOnly ? "not-allowed" : "pointer",
                 display: "inline-flex",
                 alignItems: "center",
                 gap: "5px",
@@ -486,8 +492,9 @@ export default function BudgetPlannedBonusesModal({
                         <td style={{ padding: "7px 8px", textAlign: "center" }}>
                           <button
                             type="button"
-                            onClick={() => setDraftBonuses((list) => list.filter((x) => x.id !== b.id))}
-                            style={{ background: "none", border: "none", color: "#dc2626", fontWeight: 700, cursor: "pointer" }}
+                            disabled={readOnly}
+                            onClick={() => { if (!readOnly) setDraftBonuses((list) => list.filter((x) => x.id !== b.id)); }}
+                            style={{ background: "none", border: "none", color: readOnly ? "#cbd5e1" : "#dc2626", fontWeight: 700, cursor: readOnly ? "not-allowed" : "pointer" }}
                           >
                             ✕
                           </button>

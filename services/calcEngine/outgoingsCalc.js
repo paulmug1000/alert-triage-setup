@@ -2107,8 +2107,13 @@ export function computeOutgoingsRollups({
   const profitShareReleaseNonDel = zerosN(totalMonths);
   const profitShareCashByMonth = zerosN(totalMonths);
   const psMode = String(profitSharePayment || "").trim().toLowerCase();
-  const psModeMonthMatch = /^yearlym(1[2-8])$/.exec(psMode);
-  const psModeOffset = psModeMonthMatch ? Number(psModeMonthMatch[1]) - 12 : -1;
+  const psYearlyMatch = /^yearly\s*m\s*(\d{1,2})$/i.exec(psMode);
+  const psUnifiedOffset = psYearlyMatch
+    ? (() => {
+        const n = Number(psYearlyMatch[1]);
+        return n >= 12 && n <= 24 ? n - 12 : -1;
+      })()
+    : -1;
   if (row238Item) {
     for (let m = 0; m < totalMonths; m++) {
       const ym = months[m]?.ym || "";
@@ -2153,7 +2158,7 @@ export function computeOutgoingsRollups({
       const curFy = Math.floor(m / 12);
       let accStart = 0;
       let accEnd = m;
-      if (psMode === "yearlym12" && m % 12 === 11) {
+      if (psUnifiedOffset === 0 && m % 12 === 11) {
         accStart = curFy * 12;
         accEnd = curFy * 12 + 11;
       } else if (curFy >= 1) {
@@ -2359,7 +2364,7 @@ export function computeOutgoingsRollups({
     sumRange36(R234, fy * 12, Math.min((fy + 1) * 12, totalMonths))
   );
   const releasedBySourceFy = Array.from({ length: fyCount }, (_, fy) => {
-    const winStart = psMode === "yearlym12" ? fy * 12 : (fy + 1) * 12;
+    const winStart = psUnifiedOffset === 0 ? fy * 12 : (fy + 1) * 12;
     const winEnd = Math.min(totalMonths, winStart + 12);
     if (winStart >= winEnd) return 0;
     return sumRange36(profitShareReleaseTotal, winStart, winEnd);
@@ -2379,13 +2384,6 @@ export function computeOutgoingsRollups({
     return released > 0 ? 0 : accrued;
   };
   const isPsMonthly = psMode === "monthly";
-  const psYearlyMatch = /^yearly\s*m\s*(\d{1,2})$/i.exec(psMode);
-  const psUnifiedOffset = psYearlyMatch
-    ? (() => {
-        const n = Number(psYearlyMatch[1]);
-        return n >= 12 && n <= 24 ? n - 12 : -1;
-      })()
-    : psModeOffset;
   for (let m = 0; m < totalMonths; m++) {
     const baseSalCash = toNumOrZero(salRollups[m]?.totalSalariesCash);
     let psPay = 0;

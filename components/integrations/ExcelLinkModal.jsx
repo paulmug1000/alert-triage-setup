@@ -1,5 +1,5 @@
 import { useMobileVisualViewport, scrollFieldIntoViewOnMobile, getSafeAreaOverlayPadding } from "../../hooks/useMobileVisualViewport";
-import React, { useState, useRef } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import { useModalEscape } from "../../hooks/useModalEscape";
 import { navigateToIntegrationConnect } from "../../utils/capacitorBridge";
 
@@ -16,7 +16,7 @@ export default function ExcelLinkModal({
   initialError = null,
   initialUrl = ""
 }) {
-  const mobileViewport = useMobileVisualViewport(true);
+  const mobileViewport = useMobileVisualViewport(Boolean(isOpen));
   const resolvedPulseClientId = client?.clientId || pulseClientId || "";
   const resolvedClientName = client?.clientName || clientName || "";
   const pendingUrlStorageScope = String(
@@ -155,11 +155,37 @@ export default function ExcelLinkModal({
     client?.tenantName ||
     "Microsoft 365 Account";
 
+  const inspectSeqRef = useRef(0);
+
+  useEffect(() => {
+    inspectSeqRef.current++;
+    if (!isOpen) return;
+    const cfgUrl =
+      initialUrl ||
+      currentConfig?.metadata?.url ||
+      currentConfig?.url ||
+      client?.integrations?.excel?.metadata?.url ||
+      "";
+    setExcelUrl(cfgUrl);
+    setDriveId(currentConfig?.metadata?.driveId || currentConfig?.driveId || "");
+    setFileId(currentConfig?.metadata?.fileId || currentConfig?.fileId || "");
+    setSheetName(currentConfig?.metadata?.sheetName || currentConfig?.sheetName || "");
+    setRangeAddress(currentConfig?.metadata?.rangeAddress || currentConfig?.rangeAddress || "");
+    setHeaderRowNum(
+      currentConfig?.metadata?.headerRowNum ? String(currentConfig.metadata.headerRowNum) : ""
+    );
+    setIsLinkSubmitted(Boolean(cfgUrl && (currentConfig?.connected || client?.integrations?.excel?.connected || isReconnectRequired)));
+    setInspectionData(null);
+    setError(initialError || null);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen, resolvedPulseClientId, resolvedClientName]);
+
   const handleInspect = async (overrideSheet, overrideRow) => {
     if (!driveId.trim() && !fileId.trim() && !excelUrl.trim()) {
       setError("Please enter your Excel workbook URL.");
       return;
     }
+    const seq = ++inspectSeqRef.current;
     setError(null);
     setInspecting(true);
 
@@ -181,6 +207,7 @@ export default function ExcelLinkModal({
         })
       });
       const data = await res.json();
+      if (seq !== inspectSeqRef.current) return;
       if (!data.success) {
         throw new Error(data.error || "Failed to inspect Excel workbook");
       }
@@ -224,9 +251,10 @@ export default function ExcelLinkModal({
         };
       }
     } catch (err) {
+      if (seq !== inspectSeqRef.current) return;
       setError(err.message);
     } finally {
-      setInspecting(false);
+      if (seq === inspectSeqRef.current) setInspecting(false);
     }
   };
 

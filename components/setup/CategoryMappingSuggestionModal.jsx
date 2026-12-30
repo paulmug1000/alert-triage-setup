@@ -2,6 +2,7 @@ import { useMobileVisualViewport, scrollFieldIntoViewOnMobile, getSafeAreaOverla
 import React, { useState, useEffect, useRef } from "react";
 import Spinner from "../Spinner";
 import DeferredSearchInput from "../DeferredSearchInput";
+import { sanitizeSpreadsheetTerms } from "../../utils/helpers";
 import { useModalEscape } from "../../hooks/useModalEscape";
 import DepreciationTreatmentPanel from "../expenses/DepreciationTreatmentPanel";
 import { normalizeDepreciationTreatmentConfig } from "../../utils/depreciationTreatmentHelpers";
@@ -27,7 +28,7 @@ export default function CategoryMappingSuggestionModal({
   onApplied,
   isAdmin = false
 }) {
-  const mobileViewport = useMobileVisualViewport(true);
+  const mobileViewport = useMobileVisualViewport(Boolean(isOpen));
   const [loading, setLoading] = useState(false);
   const [loadingMessage, setLoadingMessage] = useState("Pulling P&L report and analysing categories...");
   const [hasPulled, setHasPulled] = useState(false);
@@ -139,7 +140,7 @@ export default function CategoryMappingSuggestionModal({
       }
       setHasPulled(true);
     } catch (err) {
-      setFeedback({ type: "error", message: err.message });
+      setFeedback({ type: "error", message: isAdmin ? err.message : sanitizeSpreadsheetTerms(err.message) });
     } finally {
       setLoading(false);
     }
@@ -207,7 +208,7 @@ export default function CategoryMappingSuggestionModal({
         throw new Error(resData.error || "Failed to apply category mappings.");
       }
     } catch (err) {
-      setFeedback({ type: "error", message: err.message });
+      setFeedback({ type: "error", message: isAdmin ? err.message : sanitizeSpreadsheetTerms(err.message) });
     } finally {
       setSaving(false);
     }

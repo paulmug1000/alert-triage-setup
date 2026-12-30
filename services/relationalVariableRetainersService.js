@@ -1536,6 +1536,8 @@ export async function updateVariableRetainerMonthDirect({
   retainerPeriodId = null,
   confirmFormulaOverride = false,
   isSysAdmin = false,
+  sessionUser = null,
+  bookingOptions = null,
 }) {
   const sbCtx = await resolveDirectWriteContext_({ spreadsheetId: clientSheetId, clientName });
   if (!isDirectRelationalWriteEnabled(sbCtx, "jobs")) return { handled: false };
@@ -1564,6 +1566,17 @@ export async function updateVariableRetainerMonthDirect({
     if (serJobs?.[0]?.id) job = serJobs[0];
   }
   if (!job?.id) return { handled: false };
+
+  const effSeriesIdForBooking = retainerSeriesId || job.retainer_series_id || null;
+  let beforeSeriesSnap = null;
+  if (effSeriesIdForBooking) {
+    try {
+      const baMod = await import("./bookingAdjustmentsService.js");
+      if (typeof baMod.captureVariableRetainerSeriesSnapshot === "function") {
+        beforeSeriesSnap = await baMod.captureVariableRetainerSeriesSnapshot(supabase, sbCtx.clientId, effSeriesIdForBooking).catch(() => null);
+      }
+    } catch { }
+  }
 
   const [invRes, expRes, tabMetaRes, tolerance] = await Promise.all([
     supabase
@@ -1832,6 +1845,21 @@ export async function updateVariableRetainerMonthDirect({
     tabName: "Confirmed",
     jobIds: [job.id],
   });
+  if (beforeSeriesSnap && effSeriesIdForBooking) {
+    try {
+      const baMod = await import("./bookingAdjustmentsService.js");
+      if (typeof baMod.reconcileVariableRetainerSeriesAfterMutation === "function") {
+        await baMod.reconcileVariableRetainerSeriesAfterMutation({
+          supabase,
+          sbCtx,
+          beforeSeriesSnapshot: beforeSeriesSnap,
+          sessionUser,
+          sourceOrigin: "portal",
+          bookingOptions,
+        }).catch(() => null);
+      }
+    } catch { }
+  }
   await syncJobBridgeLayoutAfterDirectWrite(supabase, sbCtx, { tabName: "Confirmed", jobId: job.id, repackSlots: false });
   await commitDirectRelationalProjectionToEngine_(sbCtx, ["Confirmed"], { deferComparisonRecompute: true });
 
@@ -2609,6 +2637,11 @@ export async function saveVariableRetainerSeriesDirect({
 
         const rec = {
           accounting_direct_cost_id: resolvedAccDcId,
+          ...(Array.isArray(item.accountingLineIds)
+            ? { accounting_line_ids: item.accountingLineIds }
+            : (matchedExp && !isPh && Array.isArray(matchedExp.accounting_line_ids)
+                ? { accounting_line_ids: matchedExp.accounting_line_ids }
+                : {})),
           row_offset: rowOff,
           slot_index: slotIdxInRow,
           slot_order: slotIdx,
@@ -2633,6 +2666,16 @@ export async function saveVariableRetainerSeriesDirect({
           cell_notes: preservedNotes,
         };
         const sp = splitEntityFormulasAndNotes({ entityType: "job_expense", record: rec, tabName: "Confirmed" });
+        if (matchedExp?.field_notes && typeof matchedExp.field_notes === "object") {
+          const nextFn = sp.fieldNotes && typeof sp.fieldNotes === "object" ? { ...sp.fieldNotes } : {};
+          if (matchedExp.field_notes._paymentTiming && !nextFn._paymentTiming) {
+            nextFn._paymentTiming = matchedExp.field_notes._paymentTiming;
+          }
+          if (matchedExp.field_notes._lineAllocations && !nextFn._lineAllocations) {
+            nextFn._lineAllocations = matchedExp.field_notes._lineAllocations;
+          }
+          sp.fieldNotes = nextFn;
+        }
         const fullPayload = { ...rec, field_formulas: sp.fieldFormulas, field_notes: sp.fieldNotes };
         if (matchedExp) expUpdates.push({ id: matchedExp.id, payload: fullPayload });
         else expInserts.push({ ...fullPayload, job_id: savedJobRow.id, client_id: sbCtx.clientId, client_name: sbCtx.clientName });

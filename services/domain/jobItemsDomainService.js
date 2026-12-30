@@ -1673,9 +1673,14 @@ export function resolveTargetExpenseEntitySlot({
   }
 
   const periodSendYmById = new Map();
-  for (const p of sortedPeriods) {
-    const pInv = (invoices || []).find((i) => i.retainer_period_id === p.id);
-    if (pInv?.send_date) periodSendYmById.set(p.id, toYmNum_(pInv.send_date));
+  for (let pIdx = 0; pIdx < sortedPeriods.length; pIdx++) {
+    const p = sortedPeriods[pIdx];
+    const pInv = (invoices || []).find(
+      (i) => i.retainer_period_id === p.id || (!i.retainer_period_id && Number(i.row_offset) === pIdx + 1)
+    );
+    const ymDate = pInv?.send_date || (p.period_ym ? `${p.period_ym}-01` : p.start_date);
+    const ymNum = toYmNum_(ymDate);
+    if (ymNum != null && Number.isFinite(ymNum)) periodSendYmById.set(p.id, ymNum);
   }
 
   const candidates = (expenses || []).map((exp, idx) => {
@@ -1683,9 +1688,10 @@ export function resolveTargetExpenseEntitySlot({
     const rOff = Number(exp.row_offset ?? 0) || 0;
     const sIdx = Number(exp.slot_index ?? 0) || 0;
     const isManual = !cls.id && !cls.isAuto && Math.abs(cls.amt) >= 0.005;
-    const rowYm = (exp.retainer_period_id && periodSendYmById.get(exp.retainer_period_id)) ?? toYmNum_(exp.received_date);
-    const monthMatches = incomingYm !== null && rowYm !== null && rowYm === incomingYm;
-    const monthDist = incomingYm !== null && rowYm !== null ? Math.abs(rowYm - incomingYm) : Infinity;
+    const rawPeriodYm = exp.retainer_period_id ? periodSendYmById.get(exp.retainer_period_id) : null;
+    const rowYm = rawPeriodYm != null && Number.isFinite(rawPeriodYm) ? rawPeriodYm : toYmNum_(exp.received_date);
+    const monthMatches = incomingYm !== null && rowYm !== null && Number.isFinite(rowYm) && rowYm === incomingYm;
+    const monthDist = incomingYm !== null && rowYm !== null && Number.isFinite(rowYm) ? Math.abs(rowYm - incomingYm) : Infinity;
     const descMatches = Boolean(cls.desc && expDescClean && (cls.desc.toLowerCase().includes(expDescClean) || expDescClean.includes(cls.desc.toLowerCase())));
     return {
       idx,
@@ -1759,11 +1765,12 @@ export function resolveTargetExpenseEntitySlot({
     let bestDist = Infinity;
     for (const p of sortedPeriods) {
       const pYm = periodSendYmById.get(p.id);
+      if (pYm == null || !Number.isFinite(pYm)) continue;
       if (incomingYm !== null && pYm === incomingYm) {
         bestPeriod = p;
         break;
       }
-      if (incomingYm !== null && pYm !== null) {
+      if (incomingYm !== null) {
         const d = Math.abs(pYm - incomingYm);
         if (d < bestDist) {
           bestDist = d;

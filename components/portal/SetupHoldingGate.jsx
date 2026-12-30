@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect, useCallback, useRef } from "react";
 import Head from "next/head";
 import Link from "next/link";
 import { SYSTEM_VERSION, getSystemCopyright } from "../../config/version";
@@ -132,8 +132,14 @@ export default function SetupHoldingGate({
     });
   }, [setupStatus]);
 
+  const activeClientGenRef = useRef(0);
+  useEffect(() => {
+    activeClientGenRef.current += 1;
+  }, [clientId, clientName]);
+
   const refreshSetupStatus = useCallback(async () => {
     if (!clientName && !clientId) return null;
+    const reqGen = activeClientGenRef.current;
     try {
       const qs = new URLSearchParams({
         ...(clientId ? { clientId } : {}),
@@ -141,6 +147,7 @@ export default function SetupHoldingGate({
       });
       const res = await fetch(`/api/setup/status?${qs.toString()}`);
       const data = await res.json();
+      if (activeClientGenRef.current !== reqGen) return null;
       if (data.success && data.status) {
         setLiveSetupStatus(data.status);
         return data.status;
@@ -400,6 +407,7 @@ export default function SetupHoldingGate({
             position: "sticky",
             top: 0,
             zIndex: 1000,
+            paddingTop: isPreview && canAccessPma ? 0 : "env(safe-area-inset-top, 0px)",
             boxShadow: "0 2px 8px rgba(0, 0, 0, 0.2)"
           }}
         >

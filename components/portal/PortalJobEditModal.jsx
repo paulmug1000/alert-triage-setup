@@ -808,7 +808,7 @@ export default function PortalJobEditModal({ ctx }) {
                         onChange={(e) => {
                           if (isEditFieldLocked("likelihood")) return;
                           const val = e.target.value;
-                          const num = parseFloat(String(val).replace(/[%,\s]/g, ""));
+                          const num = parseFloat(String(val).trim().replace(/[%\s]/g, "").replace(",", "."));
                           if (!isNaN(num) && num >= 100) {
                             if (isEditingCrmPipelineDeal && !(canManageAdvanced && isCrmModalUnlocked)) {
                               setSaveError(`CRM pipeline deals cannot be manually promoted to confirmed. This must be updated directly in ${crmDisplayName}.`);
@@ -837,7 +837,7 @@ export default function PortalJobEditModal({ ctx }) {
                             return;
                           }
                           const normalized = normalizeLikelihoodInput(raw);
-                          const num = parseFloat(String(normalized).replace(/[%,\s]/g, ""));
+                          const num = parseFloat(String(normalized).trim().replace(/[%\s]/g, "").replace(",", "."));
                           if (!isNaN(num) && num >= 100) {
                             if (isEditingCrmPipelineDeal && !(canManageAdvanced && isCrmModalUnlocked)) {
                               setSaveError(`CRM pipeline deals cannot be manually promoted to confirmed. This must be updated directly in ${crmDisplayName}.`);
@@ -1461,7 +1461,7 @@ export default function PortalJobEditModal({ ctx }) {
                                       <div>
                                         <label style={{ display: "block", fontSize: "var(--pma-text-xs, 11px)", fontWeight: 600, color: "#475569", marginBottom: "3px" }}>
                                           {splitScope === "single_month"
-                                            ? "Fee for this month (excl. VAT, £0 to pause)"
+                                            ? `Fee for this month (excl. VAT, ${currencySymbol || "£"}0 to pause)`
                                             : "New monthly revenue (excl. VAT)"}
                                         </label>
                                         <input
@@ -3719,9 +3719,9 @@ export default function PortalJobEditModal({ ctx }) {
               const nextLinkVal = savedInfo.removed ? null : (savedInfo.link || { linked: true });
               if (prev.isVariableRetainerSeries && (savedInfo.jobUuid || savedInfo.rowNum)) {
                 const nextMonths = (prev.varMonthForecasts || []).map((mf) => {
-                  const matches = savedInfo.jobUuid && mf.jobUuid
-                    ? String(mf.jobUuid) === String(savedInfo.jobUuid)
-                    : String(mf.rowNumber) === String(savedInfo.rowNum);
+                  const matches = savedInfo.jobUuid
+                    ? String(mf.jobUuid || "") === String(savedInfo.jobUuid)
+                    : (Number(savedInfo.rowNum) > 0 && Number(mf.rowNumber) === Number(savedInfo.rowNum));
                   if (!matches) return mf;
                   return {
                     ...mf,

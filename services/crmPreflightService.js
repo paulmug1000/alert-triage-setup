@@ -127,6 +127,8 @@ export function computeCrmSettingsHash({ tki = null, keyInfoGrid = [], crmListGr
         productLineMappings: tki.product_line_mappings || [],
         leadSourceMappings: tki.lead_source_mappings || [],
         crmStatusMappings: tki.crm_status_mappings || [],
+        crmFieldMappings: tki.crm_field_mappings || {},
+        crmJobDefinitions: tki.automation_config?.crmJobDefinitions || {},
         crmListRow2: Array.isArray(crmListGrid?.[1]) ? crmListGrid[1].slice(0, 140) : [],
         autoCrm: tki.automation_config?.crm || {},
       }
@@ -200,7 +202,7 @@ export async function probeExternalCrmFingerprint({ ctx, tki = null, keyInfoGrid
     }
 
     if (toolKey === "googlesheet") {
-      let rawUrl = cleanCell_(keyInfoGrid?.[10]?.[23]); // X11
+      let rawUrl = cleanCell_(tki?.crm_connection_config?.googleSheetUrl) || cleanCell_(keyInfoGrid?.[10]?.[23]); // X11
       if (!rawUrl) {
         const legacyX14 = cleanCell_(keyInfoGrid?.[13]?.[23]); // X14
         if (legacyX14.includes("http")) rawUrl = legacyX14;
@@ -239,9 +241,10 @@ export async function probeExternalCrmFingerprint({ ctx, tki = null, keyInfoGrid
     }
 
     if (toolKey === "excel") {
-      const driveId = cleanCell_(keyInfoGrid?.[35]?.[23]); // X36
-      const fileId = cleanCell_(keyInfoGrid?.[36]?.[23]);  // X37
-      const sheetName = cleanCell_(keyInfoGrid?.[37]?.[23]); // X38
+      const excelCfg = tki?.crm_connection_config?.excel || {};
+      const driveId = cleanCell_(excelCfg.driveId) || cleanCell_(keyInfoGrid?.[35]?.[23]); // X36
+      const fileId = cleanCell_(excelCfg.fileId) || cleanCell_(keyInfoGrid?.[36]?.[23]);  // X37
+      const sheetName = cleanCell_(excelCfg.worksheetName || excelCfg.sheetName) || cleanCell_(keyInfoGrid?.[37]?.[23]); // X38
       if (!driveId || !fileId || !sheetName) {
         return { ok: false, reason: "missing_excel_config" };
       }
@@ -638,7 +641,7 @@ export async function captureCrmPreflightBaseline({
     return { state: null, autoLogError: null };
   }
 
-  const rawTool = cleanCell_(keyInfoGrid?.[7]?.[16]) || "CRM";
+  const rawTool = cleanCell_(tki?.crm_tool) || cleanCell_(keyInfoGrid?.[7]?.[16]) || "CRM";
   const prevFailures = Number(prevPreflight?.consecutiveFailures || 0);
   const consecutiveFailures = Number.isFinite(prevFailures) ? prevFailures + 1 : 1;
   const nowMs = Date.now();

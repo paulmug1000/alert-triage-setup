@@ -288,7 +288,10 @@ export default function ClientRegistryCard({
     }
   }, []);
 
+  const registryReqSeqRef = useRef(0);
+
   const loadRegistry = useCallback(async ({ bypassCache = false, silent = false, useCombinedDirectory = false } = {}) => {
+    const reqSeq = ++registryReqSeqRef.current;
     if (silent) {
       setRefreshing(true);
     } else {
@@ -321,14 +324,18 @@ export default function ClientRegistryCard({
           templates: data.templates || null,
         });
       }
+      if (reqSeq !== registryReqSeqRef.current) return;
       applyRegistryData(data.clients || [], data.templates || null, { preserveDirty: silent });
     } catch (err) {
+      if (reqSeq !== registryReqSeqRef.current) return;
       setError(err.message);
     } finally {
-      if (silent) {
-        setRefreshing(false);
-      } else {
-        setLoading(false);
+      if (reqSeq === registryReqSeqRef.current) {
+        if (silent) {
+          setRefreshing(false);
+        } else {
+          setLoading(false);
+        }
       }
     }
   }, [automationCommanderSheetId, currentUserEmail, applyRegistryData]);

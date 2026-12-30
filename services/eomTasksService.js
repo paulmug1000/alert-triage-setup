@@ -1716,10 +1716,14 @@ export async function handleEomSaveCashBalance(req, res, sheets) {
     for (let i = 0; i < headers.length; i++) {
       if (headers[i] && isDateMatchJs_(headers[i], monthLabel)) { targetColIdx0 = i; break; }
     }
-    if (targetColIdx0 === -1) return res.status(400).json({ success: false, error: `Could not find period ${monthLabel} in Cashflow.` });
+    const isOutOfWindowPureRelCash =
+      targetColIdx0 === -1 && isPureRelCash && useDirectCash && /^\d{4}-\d{2}$/.test(String(cashTargetMonthKey || "").trim());
+    if (targetColIdx0 === -1 && !isOutOfWindowPureRelCash) {
+      return res.status(400).json({ success: false, error: `Could not find period ${monthLabel} in Cashflow.` });
+    }
     const targetRowIdx = colAValues.findIndex(r => String(r[0] || "").trim().toLowerCase() === "actual closing balance");
     if (targetRowIdx === -1) return res.status(400).json({ success: false, error: `Could not find the "Actual closing balance" line in Cashflow.` });
-    const targetColLetter = columnIndexToLetter_(targetColIdx0 + 1);
+    const targetColLetter = targetColIdx0 >= 0 ? columnIndexToLetter_(targetColIdx0 + 1) : "";
     const targetRow = targetRowIdx + 1;
 
     /** @type {string | number} */
@@ -1754,8 +1758,8 @@ export async function handleEomSaveCashBalance(req, res, sheets) {
         clientSheetId: cashClientSheetId,
         updates: [{
           sheetRow: targetRow,
-          colIdx: targetColIdx0,
-          colLetter: targetColLetter,
+          colIdx: targetColIdx0 >= 0 ? targetColIdx0 : null,
+          colLetter: targetColLetter || null,
           periodYm: String(cashTargetMonthKey || "").trim(),
           value: formula,
         }],
@@ -2195,8 +2199,12 @@ export async function handleEomMarkMonthActual(req, res, sheets) {
     for (let i = 0; i < headers.length; i++) {
       if (headers[i] && isDateMatchJs_(headers[i], monthLabel)) { targetColIdx0 = i; break; }
     }
-    if (targetColIdx0 === -1) return res.status(400).json({ success: false, error: `Could not find period ${monthLabel} in Performance.` });
-    const targetColLetter = columnIndexToLetter_(targetColIdx0 + 1);
+    const isOutOfWindowPureRelPerf =
+      targetColIdx0 === -1 && isPureRelPerf && useDirectPerf && /^\d{4}-\d{2}$/.test(String(targetMonthKey || "").trim());
+    if (targetColIdx0 === -1 && !isOutOfWindowPureRelPerf) {
+      return res.status(400).json({ success: false, error: `Could not find period ${monthLabel} in Performance.` });
+    }
+    const targetColLetter = targetColIdx0 >= 0 ? columnIndexToLetter_(targetColIdx0 + 1) : "";
 
     const isSysAdmin = Boolean(!sessionUser?.isReadOnly && (sessionUser?.isAdmin || sessionUser?.role === "Admin"));
     const confirmFormulaOverride = Boolean(req.body?.confirmFormulaOverride);
@@ -2207,7 +2215,7 @@ export async function handleEomMarkMonthActual(req, res, sheets) {
         clientSheetId: perfClientSheetId,
         clientName: perfClientName,
         rowNum: 2,
-        colIdx: targetColIdx0,
+        colIdx: targetColIdx0 >= 0 ? targetColIdx0 : null,
         fieldKey: "forecast_actual",
         periodYm: String(targetMonthKey || "").trim(),
         value: "Actual",
@@ -2336,7 +2344,9 @@ export async function handleEomMarkNbExclude(req, res, sheets) {
     }
 
     const targetColIdx0 = findNbToFindColIndex_(headers, targetMonthKey);
-    if (targetColIdx0 === -1) {
+    const isOutOfWindowPureRelNb =
+      targetColIdx0 === -1 && isPureRelNb && useDirectNb && /^\d{4}-\d{2}$/.test(String(targetMonthKey || "").trim());
+    if (targetColIdx0 === -1 && !isOutOfWindowPureRelNb) {
       return res.status(400).json({
         success: false,
         error: `Could not find a column for target month (${targetMonthLabel}).`
@@ -2347,35 +2357,41 @@ export async function handleEomMarkNbExclude(req, res, sheets) {
     const targetMonthlyKeyOrLetter = /^\d{4}-\d{2}$/.test(String(targetMonthKey || "").trim())
       ? String(targetMonthKey).trim()
       : columnIndexToLetter_(targetColIdx0 + 1);
-    const targetColLetter = columnIndexToLetter_(targetColIdx0 + 1);
+    const targetColLetter = targetColIdx0 >= 0 ? columnIndexToLetter_(targetColIdx0 + 1) : "";
     const directMonthlyValues = { [targetMonthlyKeyOrLetter]: "No" };
-    const directMonthlyLetters = { [targetColLetter]: "No" };
+    const directMonthlyLetters = targetColLetter ? { [targetColLetter]: "No" } : {};
     const markedMonths = [];
-    updates.push({
-      range: `NBtoFind!${targetColLetter}25`,
-      values: [["No"]]
-    });
+    if (targetColLetter) {
+      updates.push({
+        range: `NBtoFind!${targetColLetter}25`,
+        values: [["No"]]
+      });
+    }
     markedMonths.push(targetMonthLabel);
 
     const shouldMarkBoth = mode === "both" || mode === "both_months";
     if (shouldMarkBoth) {
       const currentColIdx0 = findNbToFindColIndex_(headers, currentMonthKey);
-      if (currentColIdx0 === -1) {
+      const isOutOfWindowCurrNb =
+        currentColIdx0 === -1 && isPureRelNb && useDirectNb && /^\d{4}-\d{2}$/.test(String(currentMonthKey || "").trim());
+      if (currentColIdx0 === -1 && !isOutOfWindowCurrNb) {
         return res.status(400).json({
           success: false,
           error: `Could not find a column for current month (${currentMonthLabel}).`
         });
       }
-      const currentColLetter = columnIndexToLetter_(currentColIdx0 + 1);
+      const currentColLetter = currentColIdx0 >= 0 ? columnIndexToLetter_(currentColIdx0 + 1) : "";
       const currentMonthlyKeyOrLetter = /^\d{4}-\d{2}$/.test(String(currentMonthKey || "").trim())
         ? String(currentMonthKey).trim()
         : currentColLetter;
-      updates.push({
-        range: `NBtoFind!${currentColLetter}25`,
-        values: [["No"]]
-      });
+      if (currentColLetter) {
+        updates.push({
+          range: `NBtoFind!${currentColLetter}25`,
+          values: [["No"]]
+        });
+      }
       directMonthlyValues[currentMonthlyKeyOrLetter] = "No";
-      directMonthlyLetters[currentColLetter] = "No";
+      if (currentColLetter) directMonthlyLetters[currentColLetter] = "No";
       markedMonths.push(currentMonthLabel);
     }
 
@@ -3250,7 +3266,7 @@ export async function handleEomGetPlCompData(req, res, sheets) {
       const header = row1[monthIndicesStandard[idx]] || `Month ${idx + 1}`;
       return {
         colIndex: idx,
-        colLetter,
+        ...(isAdmin ? { colLetter } : {}),
         monthKey: toMonthKeyFromHdr(header),
         header,
         checked: String(f87Values[idx] || "").toUpperCase() === "TRUE"
@@ -3261,7 +3277,7 @@ export async function handleEomGetPlCompData(req, res, sheets) {
       const header = row1[monthIndicesWithAdds[idx]] || `Month ${idx + 1}`;
       return {
         colIndex: idx,
-        colLetter,
+        ...(isAdmin ? { colLetter } : {}),
         monthKey: toMonthKeyFromHdr(header),
         header,
         checked: String(t87Values[idx] || "").toUpperCase() === "TRUE"
@@ -3391,7 +3407,7 @@ export async function handleEomGetPlCompData(req, res, sheets) {
               const matchesIfExcluded = Math.abs(plT - outExcl) < 0.05;
               const remainingDiff = Math.round((plT - outExcl) * 100) / 100;
               return {
-                colLetter: m.colLetter,
+                ...(isAdmin ? { colLetter: m.colLetter } : {}),
                 monthHeader: m.header,
                 plTotal: plT,
                 plTotalFormatted: formatCurrencyNum(plT),
@@ -3457,7 +3473,7 @@ export async function handleEomGetPlCompData(req, res, sheets) {
                 const matchesIfExcluded = Math.abs(plT - outExcl) < 0.05;
                 const remainingDiff = Math.round((plT - outExcl) * 100) / 100;
                 return {
-                  colLetter: m.colLetter,
+                  ...(isAdmin ? { colLetter: m.colLetter } : {}),
                   monthHeader: m.header,
                   plTotal: plT,
                   plTotalFormatted: formatCurrencyNum(plT),
@@ -3733,10 +3749,12 @@ export async function handleEomPushOutgoings(req, res, sheets) {
       details: { clientName, selectedMonths, resolvedSelectedCols, includeUnreconciled: isInclUnrec, markedTaskDone, quarantinedCount: quarantinedCategories.length }
     }).catch(e => console.error("PMA log failed:", e));
 
+    const rawPushMsg = gasData.message || (isInclUnrec ? "Outgoings (including unreconciled items) pushed successfully." : "Outgoings pushed successfully.");
+    const rawPushWarnings = Array.isArray(gasData.warnings) ? gasData.warnings : [];
     return res.status(200).json({
       success: true,
-      message: gasData.message || (isInclUnrec ? "Outgoings (including unreconciled items) pushed successfully." : "Outgoings pushed successfully."),
-      warnings: gasData.warnings || [],
+      message: isAdmin ? rawPushMsg : sanitizeSpreadsheetTerms(rawPushMsg),
+      warnings: isAdmin ? rawPushWarnings : rawPushWarnings.map((w) => sanitizeSpreadsheetTerms(String(w || ""))),
       markedTaskDone,
       skippedTaskCompleteDueToQuarantine,
       quarantinedCategories,

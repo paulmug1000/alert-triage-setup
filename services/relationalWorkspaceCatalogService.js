@@ -13,6 +13,14 @@ import {
 } from "./invoiceLineAllocationsSchemaStatus.js";
 import { resolvePartialDirectCostAssignmentWrite } from "./apTimingAndAllocationsSchemaStatus.js";
 import {
+  snapshotMovedInvoiceTimingMeta,
+  snapshotMovedExpenseTimingMeta,
+  transferMovedSlotTimingAndTranches,
+  scanOutgoingsContractorsMapExpanded,
+  applySalaryTableRowWrites,
+  mapAccountingInvoiceRowsDirectHelper,
+} from "./utils/jobSlotMoveMetaHelpers.js";
+import {
   isJobCostingStyle,
   isDraftExpense,
   toSheetDateFormat,
@@ -1045,15 +1053,30 @@ export async function moveInvoiceToJobDirect({
 
   if (!tgtReconcRes?.handled) return { handled: false };
   const movedSrcLineIds = matchedSrcInv ? extractJobInvoiceLineIds(matchedSrcInv) : [];
-  if (matchedSrcInv && (matchedSrcInv.accounting_invoice_id || movedSrcLineIds.length > 0)) {
+  if (matchedSrcInv) {
     const mTgt = tgtReconcRes.mutRes || {};
-    await applyMovedInvoiceSlotMetadataDirect(
+    if (matchedSrcInv.accounting_invoice_id || movedSrcLineIds.length > 0) {
+      await applyMovedInvoiceSlotMetadataDirect(
+        supabase,
+        sbCtx.clientId,
+        tgtReconcRes.job.id,
+        [{ rowOffset: Math.max(0, Number(mTgt.vTgtRow || 2) - 2), slotIndex: Math.max(0, Number(mTgt.vTgtSlot || 1) - 1), invoiceRef: invRef, accountingInvoiceId: matchedSrcInv.accounting_invoice_id || null, accountingLineIds: movedSrcLineIds }],
+        tgtReconcRes.normRes?.relocations || []
+      );
+    }
+    await transferMovedSlotTimingAndTranches({
       supabase,
-      sbCtx.clientId,
-      tgtReconcRes.job.id,
-      [{ rowOffset: Math.max(0, Number(mTgt.vTgtRow || 2) - 2), slotIndex: Math.max(0, Number(mTgt.vTgtSlot || 1) - 1), invoiceRef: invRef, accountingInvoiceId: matchedSrcInv.accounting_invoice_id || null, accountingLineIds: movedSrcLineIds }],
-      tgtReconcRes.normRes?.relocations || []
-    );
+      clientId: sbCtx.clientId,
+      targetJobId: tgtReconcRes.job.id,
+      itemType: "invoice",
+      movedEntries: [{
+        rowOffset: Math.max(0, Number(mTgt.vTgtRow || 2) - 2),
+        slotIndex: Math.max(0, Number(mTgt.vTgtSlot || 1) - 1),
+        matchKey: invRef,
+        meta: snapshotMovedInvoiceTimingMeta(matchedSrcInv),
+      }],
+      relocations: tgtReconcRes.normRes?.relocations || [],
+    });
   }
 
   const srcReconcRes = await reconcileAndPersistJobSlotsDirect_({
@@ -1372,6 +1395,7 @@ export async function moveExpenseToJobDirect({
           ],
           targetMonthKey,
           slotNotes: s.cell_notes && typeof s.cell_notes === "object" ? s.cell_notes : null,
+          timingMeta: snapshotMovedExpenseTimingMeta(s),
         };
       });
     }
@@ -1389,6 +1413,7 @@ export async function moveExpenseToJobDirect({
       vals: singleVals,
       targetMonthKey,
       slotNotes: matchedSingleSrcExp?.cell_notes && typeof matchedSingleSrcExp.cell_notes === "object" ? matchedSingleSrcExp.cell_notes : null,
+      timingMeta: snapshotMovedExpenseTimingMeta(matchedSingleSrcExp),
     }];
   }
 
@@ -1444,6 +1469,8 @@ export async function moveExpenseToJobDirect({
           firstTgtRow = vTgtRow;
           firstTgtSlot = vTgtSlot;
         }
+        entry.destRowOffset = Math.max(0, vTgtRow - 2);
+        entry.destSlotIndex = Math.max(0, vTgtSlot - 1);
       });
 
       const effectiveTargetBudget = applyBudgetUpdateIfSafe(valuesGrid, formulasGrid, headerRow, writeCell);
@@ -1458,6 +1485,20 @@ export async function moveExpenseToJobDirect({
   });
 
   if (!tgtReconcRes?.handled) return { handled: false };
+
+  await transferMovedSlotTimingAndTranches({
+    supabase,
+    clientId: sbCtx.clientId,
+    targetJobId: tgtReconcRes.job.id,
+    itemType: "directCost",
+    movedEntries: preparedPlacements.map((p) => ({
+      rowOffset: p.destRowOffset ?? 0,
+      slotIndex: p.destSlotIndex ?? 0,
+      matchKey: p.vals?.[6] || cleanTxId,
+      meta: p.timingMeta,
+    })),
+    relocations: tgtReconcRes.normRes?.relocations || [],
+  });
 
   // Clear source SECOND
   const srcReconcRes = await reconcileAndPersistJobSlotsDirect_({
@@ -2137,117 +2178,14 @@ async function loadCatalogWithOptionalKeys_(sbCtx, supabase, { table, selectCols
 }
 
 function mapAccountingInvoiceRowsDirect_(invRows, cfg, tki) {
-  const headerRows = cfg?.inv_app_list_meta?.headerRows || [];
-  const invFormatRule = String(
-    tki?.automation_config?.invoiceNumberFormatting || headerRows?.[0]?.[5] || ""
-  ).trim();
-  const ca1Val = String(headerRows?.[0]?.[78] ?? "").trim().toLowerCase(); // CA is col 78 (0-indexed)
-  const excludeDeleted = ca1Val !== "no";
-  const accountingTool = String(tki?.accounting_tool ?? "None").trim() || "None";
-  const isQb = /^quickbooks$/i.test(accountingTool);
-
-  const invFromAppRows = [
-    ["InvoiceNumber", "ContactName", "Reference", "Description", "Total", "SubTotal", "TotalTax", "Type", "DateString", "DueDateString", "FullyPaidOnDate", "Status", "CurrencyCode", "CurrencyRate", "RechargedAmount", "LineBreakdown"],
-    ...invRows.map((r) => {
-      const rateRaw = parseFloat(r.currency_rate);
-      const rate = Number.isFinite(rateRaw) && rateRaw > 0 ? rateRaw : 1;
-      const effectiveMetaDivisor = isQb ? 1 / rate : rate;
-      return [
-        r.invoice_number, r.contact_name, r.reference, r.description,
-        r.total, r.sub_total, r.tax_total, r.invoice_type,
-        r.issue_date, r.due_date, r.fully_paid_date, r.status,
-        r.currency_code, effectiveMetaDivisor, r.recharged_amount,
-        typeof r.line_items === "string" ? r.line_items : JSON.stringify(r.line_items || []),
-      ];
-    }),
-  ];
-  const metaIndex = buildInvFromAppMetaMap(invFromAppRows, invFormatRule);
-  const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
-
-  const items = [];
-  const byKey = new Map();
-  for (const r of invRows) {
-    const rawInvNo = String(r.invoice_number || "").replace(/^'/, "").trim();
-    if (!rawInvNo) continue;
-    const upperStatus = String(r.status || "").trim().toUpperCase();
-    if (excludeDeleted && (upperStatus === "VOIDED" || upperStatus === "DELETED")) continue;
-
-    // Apply display format rule for visual display while keeping canonical invoiceNo as key & assignment ref
-    const displayRef = (invFormatRule ? formatInvoiceRefForDisplay(rawInvNo, invFormatRule, { invoiceType: r.invoice_type }) : rawInvNo) || rawInvNo;
-
-    const rateRaw = parseFloat(r.currency_rate);
-    const rate = Number.isFinite(rateRaw) && rateRaw > 0 ? rateRaw : 1;
-    const conv = (v) => round2(isQb ? (parseFloat(v) || 0) * rate : (parseFloat(v) || 0) / rate);
-    const grossAmt = conv(r.total);
-    const exclAmt = conv(r.sub_total);
-    const vatAmt = conv(r.tax_total);
-    const amount = exclAmt !== 0 ? exclAmt : grossAmt;
-
-    const sentDateObj = parseSheetDate(r.issue_date);
-    const dueDateObj = parseSheetDate(r.due_date);
-    const sentDate = toSheetDateFormat(r.issue_date);
-    const dueDate = toSheetDateFormat(r.due_date);
-    const fullyPaidOn = toSheetDateFormat(r.fully_paid_date);
-
-    let daysToPay = 30;
-    if (sentDateObj && dueDateObj) {
-      const diff = Math.round((dueDateObj.getTime() - sentDateObj.getTime()) / 86400000);
-      if (Number.isFinite(diff) && diff >= 0 && diff <= 365) daysToPay = diff;
-    }
-
-    const isUnsentXeroAuth =
-      /^xero$/i.test(accountingTool) &&
-      upperStatus === "AUTHORISED" &&
-      (r.sent_to_contact === false || String(r.sent_to_contact).toLowerCase() === "false");
-    const status = isUnsentXeroAuth ? "Draft" : (canonicalizeInvoiceStatus(r.status) || "Sent");
-    const meta = lookupInvFromAppMeta(metaIndex, rawInvNo) || lookupInvFromAppMeta(metaIndex, displayRef);
-    const key = rawInvNo.toLowerCase();
-
-    let rawLineItems = [];
-    if (Array.isArray(r.line_items)) rawLineItems = r.line_items;
-    else if (typeof r.line_items === "string" && r.line_items.trim().startsWith("[")) {
-      try { rawLineItems = JSON.parse(r.line_items); } catch { rawLineItems = []; }
-    }
-    const item = {
-      key,
-      itemType: "invoice",
-      accountingInvoiceId: r.id || null,
-      invoiceNo: rawInvNo,
-      rawInvoiceNo: rawInvNo,
-      displayRef,
-      client: String(r.contact_name || "").trim(),
-      sentToContact: String(r.sent_to_contact ?? "").replace(/^'/, "").trim(),
-      job: String(r.reference || "").trim(),
-      reference: String(r.reference || "").trim(),
-      amount,
-      grossAmount: grossAmt,
-      vatAmount: vatAmt,
-      sentDate,
-      dueDate,
-      fullyPaidOn,
-      daysToPay,
-      status,
-      currency: String(r.currency_code || "GBP").trim() || "GBP",
-      currencyRate: rate,
-      dateTs: sentDateObj ? sentDateObj.getTime() : 0,
-      monthKey: sentDateObj ? `${sentDateObj.getFullYear()}-${String(sentDateObj.getMonth() + 1).padStart(2, "0")}` : "",
-      detectedRechargedAmount: round2(meta?.rechargedAmountGbp ?? conv(r.recharged_amount)),
-      lineItems: Array.isArray(meta?.lineItems) ? meta.lineItems : rawLineItems,
-      rawLineItems,
-    };
-    if (!byKey.has(key)) {
-      byKey.set(key, item);
-      items.push(item);
-    }
-    const dispKey = displayRef.toLowerCase();
-    if (dispKey && !byKey.has(dispKey)) byKey.set(dispKey, item);
-    if (/^\d+$/.test(displayRef)) {
-      const noZeroKey = displayRef.replace(/^0+(?=\d)/, "").toLowerCase();
-      if (noZeroKey && !byKey.has(noZeroKey)) byKey.set(noZeroKey, item);
-    }
-  }
-
-  return { accountingTool, items, byKey };
+  return mapAccountingInvoiceRowsDirectHelper(invRows, cfg, tki, {
+    buildInvFromAppMetaMapFn: buildInvFromAppMetaMap,
+    lookupInvFromAppMetaFn: lookupInvFromAppMeta,
+    formatInvoiceRefForDisplayFn: formatInvoiceRefForDisplay,
+    parseSheetDateFn: parseSheetDate,
+    toSheetDateFormatFn: toSheetDateFormat,
+    canonicalizeInvoiceStatusFn: canonicalizeInvoiceStatus,
+  });
 }
 
 async function loadAccountingInvoicesDirect_(sbCtx, supabase, { onlyKeys = null } = {}) {
@@ -2333,55 +2271,16 @@ async function loadAccountingDirectCostsDirect_(sbCtx, supabase, buildExpenseDes
 }
 
 async function scanOutgoingsContractorsMapDirect_(sbCtx, supabase, parseOutgNoteFn) {
-  const outgoingsByAppId = new Map();
-  const { data: ogRows, error: ogErr } = await fetchAllPagedRows((from, to) =>
-    supabase
-      .from("pulse_outgoing_items")
-      .select("*")
-      .eq("client_id", sbCtx.clientId)
-      .or("section.eq.contractor,and(sheet_row_num.gte.13,sheet_row_num.lte.110)")
-      .order("sheet_row_num", { ascending: true, nullsFirst: false })
-      .order("sort_order", { ascending: true })
-      .order("id", { ascending: true })
-      .range(from, to)
-  );
-  if (ogErr) throw new Error(`Failed scanning Outgoings rows: ${ogErr.message}`);
-
   const { Outgoings: ogLookup } = await loadClientYmLookups_(sbCtx, supabase);
-
-  for (const og of ogRows || []) {
-    if (og.sheet_row_num !== null && og.sheet_row_num !== undefined) {
-      const sr = Number(og.sheet_row_num);
-      const isContractorSec = String(og.section || "").trim().toLowerCase() === "contractor";
-      if (!isContractorSec && (!Number.isInteger(sr) || sr < 13 || sr > 110)) continue;
-    }
-    const contractorName = String(og.name || "").trim() || "Contractor";
-    const fieldNotes = og.field_notes && typeof og.field_notes === "object" ? og.field_notes : {};
-    const cellNotes = og.cell_notes && typeof og.cell_notes === "object" ? og.cell_notes : {};
-    for (const colIdx of OUTGOINGS_MONTHLY_COL_SET) {
-      const ym = ogLookup.colToYm.get(colIdx) || "";
-      const noteStr = (ym && (fieldNotes[`ym:${ym}`] || fieldNotes[ym])) || cellNotes[String(colIdx)] || "";
-      if (!noteStr || !noteStr.includes("{App ID:")) continue;
-      const parsed = parseOutgNoteFn(noteStr);
-      const colLetter = colIdxToLetter_(colIdx);
-      for (const blk of parsed.blocks || []) {
-        const idKey = String(blk.appId || "").trim().toLowerCase();
-        if (!idKey) continue;
-        if (!outgoingsByAppId.has(idKey)) outgoingsByAppId.set(idKey, []);
-        outgoingsByAppId.get(idKey).push({
-          ogRow: og,
-          sheetRow: og.sheet_row_num !== null && og.sheet_row_num !== undefined ? Number(og.sheet_row_num) : null,
-          colIdx,
-          colLetter,
-          ym,
-          contractorName,
-          block: blk,
-          parsedNote: parsed,
-        });
-      }
-    }
-  }
-
+  const outgoingsByAppId = await scanOutgoingsContractorsMapExpanded({
+    sbCtx,
+    supabase,
+    parseOutgNoteFn,
+    fetchAllPagedRowsFn: fetchAllPagedRows,
+    ogLookup,
+    monthlyColSet: OUTGOINGS_MONTHLY_COL_SET,
+    colIdxToLetterFn: colIdxToLetter_,
+  });
   return { outgoingsByAppId, ogLookup };
 }
 
@@ -3076,6 +2975,8 @@ export async function moveAccountingItemToJobDirect({
         accountingInvoiceId: itemType === "invoice" ? (s.accounting_invoice_id || null) : null,
         accountingLineIds: itemType === "invoice" ? extractJobInvoiceLineIds(s) : [],
         invoiceRef: itemType === "invoice" ? String(s.invoice_ref || "").trim() : "",
+        extAppId: itemType !== "invoice" ? String(s.external_app_id || "").trim() : "",
+        timingMeta: itemType === "invoice" ? snapshotMovedInvoiceTimingMeta(s) : snapshotMovedExpenseTimingMeta(s),
         allocatedInvoiceNumbers: [],
       };
     });
@@ -3128,6 +3029,7 @@ export async function moveAccountingItemToJobDirect({
       skipCommit: true,
       mutateProjectedGridFn: async ({ group, valuesGrid, formulasGrid, appendVirtualChildRow }) => {
         const movedSlotMeta = [];
+        const movedTimingEntries = [];
         let usedMovePhSlot = false;
         for (const entry of preparedPlacements) {
           let slotMatch = null;
@@ -3137,6 +3039,12 @@ export async function moveAccountingItemToJobDirect({
           const vSlot = slotMatch ? slotMatch.slotNum : 1;
           const w = applySlotWriteToGroup_(group, itemType, vRow, vSlot, entry.trancheVals);
           if (w) applyA1BatchToVirtualGrid_(valuesGrid, formulasGrid, [w], "Confirmed");
+          movedTimingEntries.push({
+            rowOffset: Math.max(0, vRow - 2),
+            slotIndex: Math.max(0, vSlot - 1),
+            matchKey: itemType === "invoice" ? (entry.invoiceRef || "") : (entry.extAppId || ""),
+            meta: entry.timingMeta,
+          });
           if (itemType === "invoice" && (entry.accountingInvoiceId || (Array.isArray(entry.accountingLineIds) && entry.accountingLineIds.length > 0))) {
             movedSlotMeta.push({
               rowOffset: Math.max(0, vRow - 2),
@@ -3155,6 +3063,7 @@ export async function moveAccountingItemToJobDirect({
           updatedRevenue,
           updatedDirectCosts,
           movedSlotMeta,
+          movedTimingEntries,
           effectiveBudgetOrRevenue: {
             [itemType === "invoice" ? "invoice" : "expense"]: itemType === "invoice" ? updatedRevenue : updatedDirectCosts,
           },
@@ -3167,6 +3076,16 @@ export async function moveAccountingItemToJobDirect({
 
     if (itemType === "invoice" && Array.isArray(tgtReconcRes.mutRes?.movedSlotMeta) && tgtReconcRes.mutRes.movedSlotMeta.length > 0) {
       await applyMovedInvoiceSlotMetadataDirect(supabase, sbCtx.clientId, tgtReconcRes.job.id, tgtReconcRes.mutRes.movedSlotMeta, tgtReconcRes.normRes?.relocations || []);
+    }
+    if (Array.isArray(tgtReconcRes.mutRes?.movedTimingEntries) && tgtReconcRes.mutRes.movedTimingEntries.length > 0) {
+      await transferMovedSlotTimingAndTranches({
+        supabase,
+        clientId: sbCtx.clientId,
+        targetJobId: tgtReconcRes.job.id,
+        itemType,
+        movedEntries: tgtReconcRes.mutRes.movedTimingEntries,
+        relocations: tgtReconcRes.normRes?.relocations || [],
+      });
     }
 
     const srcReconcRes = await reconcileAndPersistJobSlotsDirect_({
@@ -3806,7 +3725,23 @@ export async function deleteJobDirect({
     }
   }
 
-  const delJobCommitRes = await commitDirectRelationalProjectionToEngine_(sbCtx, [jobEffectiveTab], { deferComparisonRecompute: true });
+  // Trigger commission projection sync if the deleted job carried commission agreements
+  let delJobTabs = [jobEffectiveTab];
+  try {
+    const { data: hadComm } = await supabase
+      .from("pulse_job_commissions")
+      .select("id")
+      .eq("client_id", sbCtx.clientId)
+      .eq("job_id", job.id)
+      .limit(1);
+    void hadComm;
+    const { syncClientCommissionsBeforeRecalc } = await import("./commissionsService.js");
+    const cRes = await syncClientCommissionsBeforeRecalc(supabase, sbCtx.clientId, { clientName: sbCtx.clientName });
+    if (Array.isArray(cRes?.dirtyDomains)) {
+      for (const t of cRes.dirtyDomains) if (t && !delJobTabs.includes(t)) delJobTabs.push(t);
+    }
+  } catch { }
+  const delJobCommitRes = await commitDirectRelationalProjectionToEngine_(sbCtx, delJobTabs, { deferComparisonRecompute: true });
   const unassignedExpenses = [];
   for (const exp of expRows || []) {
     const extId = String(exp.external_app_id || "").trim();
@@ -4085,7 +4020,15 @@ export async function deleteVariableRetainerSeriesDirect({
     }
   }
 
-  await commitDirectRelationalProjectionToEngine_(sbCtx, ["Confirmed"], { deferComparisonRecompute: true });
+  let delSerTabs = ["Confirmed"];
+  try {
+    const { syncClientCommissionsBeforeRecalc } = await import("./commissionsService.js");
+    const cRes = await syncClientCommissionsBeforeRecalc(supabase, sbCtx.clientId, { clientName: sbCtx.clientName });
+    if (Array.isArray(cRes?.dirtyDomains)) {
+      for (const t of cRes.dirtyDomains) if (t && !delSerTabs.includes(t)) delSerTabs.push(t);
+    }
+  } catch { }
+  await commitDirectRelationalProjectionToEngine_(sbCtx, delSerTabs, { deferComparisonRecompute: true });
   return {
     handled: true,
     success: true,
@@ -4550,32 +4493,26 @@ export async function saveTableDataDirect({
           };
           empByRow.set(r, emp);
         }
-        const rawScalars = emp.raw_scalars && typeof emp.raw_scalars === "object" ? { ...emp.raw_scalars } : {};
-        const { customFormulas, cellNotes } = emp.id
-          ? hydrateEntityFormulasAndNotes_(emp, { entityType: "employee", ymLookup: ymLookups?.Salaries })
-          : {
-              customFormulas: emp.custom_formulas && typeof emp.custom_formulas === "object" ? { ...emp.custom_formulas } : {},
-              cellNotes: emp.cell_notes && typeof emp.cell_notes === "object" ? { ...emp.cell_notes } : {},
-            };
         const rowOffset = r - w.minRow;
-        for (let c = w.minColIdx; c <= w.maxColIdx; c++) {
-          const val = w.values?.[rowOffset]?.[c - w.minColIdx] ?? "";
-          const norm = applyNormalizedCellWrite_(rawScalars, customFormulas, String(c), "Salaries", r - 1, c, val, {
-            thousandsSeparator: effTableSep,
-          });
-          const sv = norm.value;
-          if (c === 0) emp.employee_name = String(sv ?? "").trim();
-          else if (c === 1) emp.role_title = String(sv ?? "").trim();
-          else if (c === 2) emp.fte_salary = parseNullableNumeric_(sv, effTableSep) ?? 0;
-          else if (c === 3) emp.fte = parseNullableNumeric_(sv, effTableSep) ?? 1;
-          else if (c === 4) emp.start_date = formatTableDateCellText_(sv);
-          else if (c === 5) emp.end_date = formatTableDateCellText_(sv);
-          else if (c === 6) emp.delivery_pct = parseDeliveryFraction_(sv, 0);
-          else if (c === 7) emp.student_loan_plan = String(sv ?? "").trim();
-          else if (c === 8) emp.pension_pct = formatTablePctCellText_(sv, "");
-        }
-        emp.raw_scalars = rawScalars;
-        emp.custom_formulas = customFormulas;
+        applySalaryTableRowWrites({
+          emp,
+          w,
+          r,
+          rowOffset,
+          effTableSep,
+          ymLookups,
+          resolveSemanticSalariesColMapFn: resolveSemanticSalariesColMap_,
+          mergePreservedOutOfWindowSalariesYmMapFn: mergePreservedOutOfWindowSalariesYmMap_,
+          convertSalariesColMapToSemanticMapFn: convertSalariesColMapToSemanticMap,
+          applyNormalizedCellWriteFn: applyNormalizedCellWrite_,
+          parseNullableNumericFn: parseNullableNumeric_,
+          formatTableDateCellTextFn: formatTableDateCellText_,
+          parseDeliveryFractionFn: parseDeliveryFraction_,
+          formatTablePctCellTextFn: formatTablePctCellText_,
+        });
+        const { cellNotes } = emp.id
+          ? hydrateEntityFormulasAndNotes_(emp, { entityType: "employee", ymLookup: ymLookups?.Salaries })
+          : { cellNotes: emp.cell_notes && typeof emp.cell_notes === "object" ? { ...emp.cell_notes } : {} };
         emp.cell_notes = cellNotes;
         const split = splitEntityFormulasAndNotes({
           entityType: "employee",
@@ -4927,7 +4864,8 @@ export async function saveTableDataDirect({
         field_formulas: nbSplit.fieldFormulas,
         field_notes: nbSplit.fieldNotes,
       })
-      .eq("id", nbRec.id);
+      .eq("id", nbRec.id)
+      .eq("client_id", sbCtx.clientId);
     if (updNbErr) throw new Error(`Failed updating NBtoFind table cells: ${updNbErr.message}`);
     if (nbConflicts.length > 0 && confirmFormulaOverride) {
       await recordNonJobFormulaOverrides_(supabase, sbCtx.clientId, "NBtoFind", nbOverrides);

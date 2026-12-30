@@ -21,6 +21,7 @@ import {
   isPlaceholderInvoice,
   canonicalizeInvoiceStatus,
   getRetainerRowMonthLabel,
+  parseLocaleNumberInput,
 } from "../../utils/helpers";
 import {
   isConfirmedFixedRetainerJob,
@@ -108,6 +109,7 @@ export default function PortalInvoiceDetailModal({
 }) {
   const mobileViewport = useMobileVisualViewport(Boolean(isOpen));
   const { openNotes, getEntitySummary } = usePulseNotes();
+  const effectiveCanAssign = Boolean(!isReadOnly && canAssign);
 
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailError, setDetailError] = useState("");
@@ -509,7 +511,7 @@ export default function PortalInvoiceDetailModal({
 
     let parsedAmount = 0;
     if (!resetToBase) {
-      const cleaned = parseFloat(String(newAmount ?? "").replace(/[£$€,\s]/g, ""));
+      const cleaned = parseLocaleNumberInput(newAmount, thousandsSeparator);
       if (!Number.isFinite(cleaned) || cleaned < 0) {
         setActionError("Please enter a valid non-negative retainer fee.");
         return;
@@ -634,6 +636,7 @@ export default function PortalInvoiceDetailModal({
       keepManualPlaceholders = false,
     } = {}
   ) => {
+    if (isReadOnly) return;
     if (!targetJobObj || !invoice) return;
     setActionBusy(true);
     setActionError("");
@@ -780,19 +783,24 @@ export default function PortalInvoiceDetailModal({
         const rawExistingInvoices = Array.isArray(targetJobObj.invoices) ? targetJobObj.invoices : [];
         let replacedPlaceholder = false;
         const targetInvoices = replacePlaceholderSlot
-          ? rawExistingInvoices.map((inv) => {
+          ? rawExistingInvoices.map((inv, idx) => {
               if (replacedPlaceholder || !inv) return inv;
+              const repUuid = String(replacePlaceholderSlot.invoiceUuid || "").trim();
+              const invUuid = String(inv.invoiceUuid || inv.uuid || "").trim();
+              const uuidMatch = Boolean(repUuid && invUuid && repUuid === invUuid);
+              const repSlotIdx = replacePlaceholderSlot.slotIndex;
+              const slotIdxMatch = repSlotIdx !== null && repSlotIdx !== undefined && Number.isInteger(Number(repSlotIdx)) && idx === Number(repSlotIdx) && !repUuid;
               const repRow = Number(replacePlaceholderSlot.rowNumber || replacePlaceholderSlot.rowNum || 0);
               const repSlot = Number(replacePlaceholderSlot.slotNum || replacePlaceholderSlot.slotNumber || 0);
               const invRow = Number(inv.rowNumber || inv.childRowNum || inv.rowNum || 0);
               const invSlot = Number(inv.slotNum || inv.slotNumber || 0);
-              const coordMatch = repRow > 0 && repSlot > 0 && invRow === repRow && invSlot === repSlot;
+              const coordMatch = !repUuid && repRow > 0 && repSlot > 0 && invRow === repRow && invSlot === repSlot;
               const repRef = String(replacePlaceholderSlot.ref || "").trim().toLowerCase();
               const invRef = String(inv.ref || "").trim().toLowerCase();
               const repAmt = parseMoney(replacePlaceholderSlot.amount, thousandsSeparator) || 0;
               const invAmt = parseMoney(inv.amount, thousandsSeparator) || 0;
-              const sigMatch = (!repRow || !repSlot) && repRef === invRef && Math.abs(repAmt - invAmt) < 0.01;
-              if (coordMatch || sigMatch) {
+              const sigMatch = !repUuid && (repSlotIdx === null || repSlotIdx === undefined) && (!repRow || !repSlot) && repRef === invRef && Math.abs(repAmt - invAmt) < 0.01;
+              if (uuidMatch || slotIdxMatch || coordMatch || sigMatch) {
                 replacedPlaceholder = true;
                 return { ...inv, ...newSlot };
               }
@@ -1048,6 +1056,7 @@ export default function PortalInvoiceDetailModal({
   };
 
   const handleRemoveFromJob = async (attJob) => {
+    if (isReadOnly) return;
     const rawJob = jobsById?.[attJob.jobId];
     if (!rawJob) {
       setActionError("Unable to locate the attached job.");
@@ -1129,7 +1138,7 @@ export default function PortalInvoiceDetailModal({
   };
 
   const handleConfirmPermanentIgnore = async () => {
-    if (!invoice || actionBusy) return;
+    if (isReadOnly || !invoice || actionBusy) return;
     const invKey = String(invoice.rawAccountingInvoiceNo || invoice.invoiceNo || invoice.externalId || "").replace(/^['#]+/, "").trim();
     if (!invKey) {
       setActionError("Unable to determine invoice reference to ignore.");
@@ -1740,24 +1749,33 @@ export default function PortalInvoiceDetailModal({
           )}
 
           {/* Focused Expected Payment Date Editor (3-option progressive disclosure) */}
-          {hasCash && !invoice.isPlaceholder && (invoice.primaryInvoiceUuid || invoice.canonicalInvoiceNo || invoice.invoiceNo || invoice.invoiceNumber) && (
-            <PaymentTranchesSection
-              domain="ar_invoice"
-              clientId={clientId}
-              clientName={clientName}
-              jobInvoiceId={invoice.primaryInvoiceUuid || null}
-              invoiceRef={invoice.canonicalInvoiceNo || invoice.invoiceNo || invoice.invoiceNumber || ""}
-              totalNetAmount={Number(invoice.netAmount ?? invoice.amount ?? 0)}
-              vatApplicable={Boolean(invoice.vatApplicable !== false)}
-              vatRate={Number.isFinite(Number(invoice.vatRate)) ? Number(invoice.vatRate) : 0.2}
-              currencySymbol={currencySymbol}
-              defaultFirstDateYmd={invoice.expectedPaymentDate || invoice.dueDate || ""}
-              initialTranches={invoice.paymentTranches || null}
-              parentStatus={invoice.status || ""}
-              isReadOnly={isReadOnly}
-              onMutated={onMutated}
-            />
-          )}
+          {hasCash && !invoice.isPlaceholder && (invoice.primaryInvoiceUuid || invoice.canonicalInvoiceNo || invoice.invoiceNo || invoice.invoiceNumber) && (() => {
+            const invNet = Number(invoice.netAmount ?? invoice.amount ?? 0);
+            const invVat = Number(invoice.vatAmount ?? 0);
+            const hasInvVat = Math.abs(invVat) > 0.005;
+            const derivedVatRate = hasInvVat && Math.abs(invNet) > 0.005
+              ? Math.round((Math.abs(invVat / invNet)) * 10000) / 10000
+              : (Number.isFinite(Number(invoice.vatRate)) ? Number(invoice.vatRate) : 0.2);
+            return (
+              <PaymentTranchesSection
+                domain="ar_invoice"
+                clientId={clientId}
+                clientName={clientName}
+                jobInvoiceId={invoice.primaryInvoiceUuid || null}
+                invoiceRef={invoice.canonicalInvoiceNo || invoice.invoiceNo || invoice.invoiceNumber || ""}
+                totalNetAmount={invNet}
+                vatApplicable={hasInvVat}
+                vatRate={derivedVatRate}
+                currencySymbol={currencySymbol}
+                thousandsSeparator={thousandsSeparator}
+                defaultFirstDateYmd={invoice.paymentDate || invoice.termsDueDate || invoice.accountingDueDate || ""}
+                initialTranches={invoice.paymentTranches || null}
+                parentStatus={invoice.status || ""}
+                isReadOnly={isReadOnly}
+                onMutated={onMutated}
+              />
+            );
+          })()}
           {hasCash && isEditingDaysToPay && (() => {
             const sendYmd = parseInvoiceDateToYmd(invoice.sendDate);
             const hasPredOption = Boolean(invoice.predictedPaymentDate && Number(invoice.customerPaymentSampleCount || 0) >= 3);
@@ -2011,7 +2029,7 @@ export default function PortalInvoiceDetailModal({
           })()}
 
           {/* Unassigned Action Banner (Admin & ClientManager only) */}
-          {(invoice.isUnassigned || invoice.hasUnallocatedRemainder) && canAssign && (
+          {(invoice.isUnassigned || invoice.hasUnallocatedRemainder) && effectiveCanAssign && (
             <div
               style={{
                 padding: "12px 14px",
@@ -2657,7 +2675,7 @@ export default function PortalInvoiceDetailModal({
                             Edit invoice
                           </button>
                         )}
-                        {!isReadOnly && (invoice.isPlaceholder || canAssign) && (
+                        {!isReadOnly && (invoice.isPlaceholder || effectiveCanAssign) && (
                           <>
                             <button
                               type="button"
@@ -3478,7 +3496,7 @@ export default function PortalInvoiceDetailModal({
             clientName,
             defaultDaysToPay: 30,
           }}
-          surface={isSysAdmin || canAssign ? "portal" : "portal"}
+          surface={isSysAdmin || effectiveCanAssign ? "portal" : "portal"}
           currencySymbol={currencySymbol}
           onClose={() => setShowNewJobModal(false)}
           onMarkPullPending={() => {}}
@@ -3506,6 +3524,8 @@ export default function PortalInvoiceDetailModal({
             setPlaceholderChoicePrompt(null);
             proceedAfterPlaceholderCheck(ctx.candidate, {
               replacePlaceholderSlot: {
+                invoiceUuid: chosen.invoiceUuid || chosen.uuid || null,
+                slotIndex: chosen.slotIndex ?? null,
                 slotNum: chosen.slotNumber || chosen.slotNum || 1,
                 rowNumber: chosen.rowNumber || chosen.rowNum || null,
                 ref: chosen.ref || "",

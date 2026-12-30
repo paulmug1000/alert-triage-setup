@@ -18,6 +18,7 @@ import {
 } from "../../utils/helpers";
 import { styles } from "../../utils/styles";
 import { formatSnoozeFeedback } from "../../utils/alertExitAnimation";
+import { getDiscrepancyAlertIdentityKey, alertsShareIdentity, buildAlertRemovalIds } from "../../utils/alertIdentityKeys";
 import { toast } from "../../utils/toastManager";
 
 export default function SnoozeAlertModal({ onSnoozeUpdated }) {
@@ -42,6 +43,7 @@ export default function SnoozeAlertModal({ onSnoozeUpdated }) {
 
   const { user } = useAppGlobals();
   const isAdmin = Boolean(user?.isAdmin || user?.role === "Admin");
+  const isReadOnly = Boolean(user?.isReadOnly);
   const effectiveUserEmail =
     user?.email ||
     (typeof window !== "undefined" ? window.__PULSE_SESSION_USER__?.email : "") ||
@@ -98,6 +100,7 @@ export default function SnoozeAlertModal({ onSnoozeUpdated }) {
   };
 
   const submitSnooze = async () => {
+    if (isReadOnly) return;
     if (!taskModalAlert || !taskModalSnoozeDate) {
       setTaskActionError("Please select a snooze date.");
       return;
@@ -319,12 +322,20 @@ export default function SnoozeAlertModal({ onSnoozeUpdated }) {
           }
         });
       } else if (!taskModalIsProactive) {
-        const alertId = `${taskModalAlert.sheetName}-${taskModalAlert.rowNumber}`;
-        const uniqueId = taskModalAlert.fingerprintHash || `${taskModalAlert.flagType || taskModalAlert.type}-${alertId}`;
+        const uniqueId = getDiscrepancyAlertIdentityKey(taskModalAlert);
+        const alertIds = buildAlertRemovalIds(taskModalAlert);
 
         if (sessionId) {
-          const alertIds = [alertId, uniqueId, taskModalAlert.fingerprintHash, taskModalAlert.id].filter(Boolean);
-          fetch("/api/triage", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "remove_alert", sessionId, alertIds }) }).catch(() => {});
+          fetch("/api/triage", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              action: "remove_alert",
+              sessionId,
+              alertIds,
+              ...(taskModalAlert.subjectKey ? { subjectKey: taskModalAlert.subjectKey } : {}),
+            }),
+          }).catch(() => {});
         }
 
         closeModal();
@@ -332,14 +343,8 @@ export default function SnoozeAlertModal({ onSnoozeUpdated }) {
         refreshTaskCount?.(true);
 
         runDetailExit(() => {
-          setProcessedAlerts(prev => new Set([...prev, uniqueId, alertId, taskModalAlert.fingerprintHash].filter(Boolean)));
-          const updatedAlerts = (clientAlerts || []).filter(a => {
-            if (taskModalAlert.fingerprintHash && a.fingerprintHash && a.fingerprintHash === taskModalAlert.fingerprintHash) return false;
-            if (taskModalAlert.sheetName && taskModalAlert.rowNumber && a.sheetName === taskModalAlert.sheetName && String(a.rowNumber) === String(taskModalAlert.rowNumber)) return false;
-            const aUniqueId = a.fingerprintHash || `${a.flagType || a.type}-${a.sheetName}-${a.rowNumber}`;
-            if (aUniqueId === uniqueId) return false;
-            return true;
-          });
+          setProcessedAlerts(prev => new Set([...prev, uniqueId, ...alertIds].filter(Boolean)));
+          const updatedAlerts = (clientAlerts || []).filter(a => !alertsShareIdentity(a, taskModalAlert));
           setClientAlerts(updatedAlerts);
 
           let ft = taskModalAlert.flagType || taskModalAlert.alertType || taskModalAlert.type || "";
@@ -484,8 +489,9 @@ export default function SnoozeAlertModal({ onSnoozeUpdated }) {
                 key={p.key}
                 type="button"
                 className="triage-btn"
+                disabled={isReadOnly || taskModalSubmitting}
                 onClick={() => applyPreset(p.key)}
-                style={{ fontSize: "var(--pma-text-sm, 12px)", padding: "5px 10px", borderRadius: "6px", background: "#fef3c7", color: "#92400e", border: "1px solid #fcd34d", fontWeight: "600", cursor: "pointer" }}
+                style={{ fontSize: "var(--pma-text-sm, 12px)", padding: "5px 10px", borderRadius: "6px", background: "#fef3c7", color: "#92400e", border: "1px solid #fcd34d", fontWeight: "600", cursor: isReadOnly ? "not-allowed" : "pointer", opacity: isReadOnly ? 0.6 : 1 }}
               >
                 {p.label}
               </button>
@@ -500,6 +506,7 @@ export default function SnoozeAlertModal({ onSnoozeUpdated }) {
           <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center" }}>
             <DateInput
               outputFormat="iso"
+              disabled={isReadOnly || taskModalSubmitting}
               value={taskModalSnoozeDate}
               min={new Date().toISOString().split("T")[0]}
               onChange={e => setTaskModalSnoozeDate(e.target.value)}
@@ -507,6 +514,7 @@ export default function SnoozeAlertModal({ onSnoozeUpdated }) {
             />
             <input
               type="time"
+              disabled={isReadOnly || taskModalSubmitting}
               value={taskModalSnoozeTime}
               onChange={e => setTaskModalSnoozeTime(e.target.value)}
               style={{ fontSize: "var(--pma-text-input, 13px)", padding: "6px 10px", border: "1px solid #cbd5e1", borderRadius: "6px", width: "110px", color: "#1e293b" }}
@@ -520,6 +528,7 @@ export default function SnoozeAlertModal({ onSnoozeUpdated }) {
         </div>
 
         <textarea
+          disabled={isReadOnly || taskModalSubmitting}
           value={taskModalNote}
           onChange={e => setTaskModalNote(e.target.value)}
           placeholder="Add an optional note (visible to everyone assigned to this client)..."
@@ -533,17 +542,17 @@ export default function SnoozeAlertModal({ onSnoozeUpdated }) {
             type="button"
             className="triage-btn"
             onClick={submitSnooze}
-            disabled={taskModalSubmitting || !taskModalSnoozeDate}
+            disabled={isReadOnly || taskModalSubmitting || !taskModalSnoozeDate}
             style={{
-              background: taskModalSnoozeDate ? "#d97706" : "#cbd5e1",
+              background: !isReadOnly && taskModalSnoozeDate ? "#d97706" : "#cbd5e1",
               color: "white",
               border: "none",
               borderRadius: "6px",
               padding: "9px 18px",
               fontWeight: "600",
               fontSize: "var(--pma-text-base, 13px)",
-              cursor: taskModalSubmitting || !taskModalSnoozeDate ? "not-allowed" : "pointer",
-              opacity: taskModalSubmitting ? 0.6 : 1,
+              cursor: isReadOnly || taskModalSubmitting || !taskModalSnoozeDate ? "not-allowed" : "pointer",
+              opacity: isReadOnly || taskModalSubmitting ? 0.6 : 1,
               display: "inline-flex",
               alignItems: "center",
               gap: "6px",

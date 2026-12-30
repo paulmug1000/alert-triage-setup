@@ -180,7 +180,8 @@ export function InvoiceDetailsContent({
   const foundInAccounting = Boolean(result?.foundInAccounting && detail);
 
   const displayCurrency = String(detail?.currencyCode || fallbackSummary?.currencyCode || "GBP").toUpperCase();
-  const isForeignCurrency = displayCurrency !== "GBP" && Number(detail?.currencyRate || 1) > 0;
+  const parsedRate = Number(detail?.currencyRate);
+  const isForeignCurrency = Boolean(detail && displayCurrency !== "GBP" && Number.isFinite(parsedRate) && parsedRate > 0);
   const displayInvNo = detail?.invoiceNumber || cleanInvNo;
   const displayStatus = detail?.status || fallbackSummary?.status || "";
   const displayTypeLabel = formatInvoiceTypeLabel(detail?.type);
@@ -257,10 +258,10 @@ export function InvoiceDetailsContent({
       ]
     : [
         ...(Number.isFinite(fallbackNet)
-          ? [{ label: "Net amount (excl. VAT)", value: formatGbp(fallbackNet), highlight: !Number.isFinite(fallbackGross) }]
+          ? [{ label: "Net amount (excl. VAT)", value: formatMoney(fallbackNet, displayCurrency), highlight: !Number.isFinite(fallbackGross) }]
           : []),
-        ...(Number.isFinite(fallbackVat) ? [{ label: "VAT / tax", value: formatGbp(fallbackVat) }] : []),
-        ...(Number.isFinite(fallbackGross) ? [{ label: "Total (incl. VAT)", value: formatGbp(fallbackGross), highlight: true }] : []),
+        ...(Number.isFinite(fallbackVat) ? [{ label: "VAT / tax", value: formatMoney(fallbackVat, displayCurrency) }] : []),
+        ...(Number.isFinite(fallbackGross) ? [{ label: "Total (incl. VAT)", value: formatMoney(fallbackGross, displayCurrency), highlight: true }] : []),
       ];
 
   return (
@@ -323,7 +324,7 @@ export function InvoiceDetailsContent({
                 border: "1px solid #c7d2fe",
               }}
             >
-              {displayCurrency} (rate {Number(detail.currencyRate).toFixed(4)})
+              {displayCurrency} (rate {parsedRate.toFixed(4)})
             </span>
           )}
         </div>

@@ -355,6 +355,29 @@ async function fetchElevenLiveSnapshot(liveSb) {
     liveSb.from("pulse_nb_to_find").select("*").eq("client_id", ELEVEN_CLIENT_ID),
   ]);
 
+  for (const [label, res] of [
+    ["clients", clientsRes],
+    ["tenant_key_info", tkiRes],
+    ["pulse_jobs", jobsRes],
+    ["pulse_job_invoices", invRes],
+    ["pulse_retainer_series", serRes],
+    ["pulse_retainer_periods", perRes],
+    ["accounting_invoices", accInvRes],
+    ["accounting_direct_costs", accCostRes],
+    ["pulse_employees", empRes],
+    ["pulse_outgoing_items", outRes],
+    ["pulse_contractor_entries", contrRes],
+    ["pulse_vat_period_actuals", vatActRes],
+    ["pulse_outgoing_period_transactions", outTxnRes],
+    ["crm_deals_raw", crmRes],
+    ["pulse_job_commissions", commRes],
+    ["pulse_job_commission_instalments", instRes],
+    ["pulse_commission_payee_aliases", aliasRes],
+    ["pulse_nb_to_find", nbRes],
+  ]) {
+    if (res?.error) throw new Error(`Failed loading ${label} for Eleven: ${res.error.message || res.error}`);
+  }
+
   return {
     clients: clientsRes.data || [],
     tenant_key_info: tkiRes.data || [],

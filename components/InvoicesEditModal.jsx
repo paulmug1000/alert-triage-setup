@@ -101,10 +101,34 @@ export default function InvoicesEditModal({
     const rowsArr = Array.isArray(job?.rows) ? job.rows : [];
     const parentRowNum = Number(rowsArr[0]?.rowNum) || 0;
     const childRowNum = Number(rowNum) || 0;
-    if (parentRowNum <= 0 || childRowNum <= parentRowNum) return null;
-    const periodRowOffset = childRowNum - parentRowNum;
-    const periodIndex = periodRowOffset - 1;
-    const childRowObj = rowsArr.find((r) => Number(r?.rowNum) === childRowNum) || null;
+    const slotPeriodId = editSlot?.retainerPeriodId || slot?.retainerPeriodId || null;
+    const slotInvUuid = editSlot?.invoiceUuid || slot?.invoiceUuid || null;
+    let periodRowOffset = -1;
+    let childRowObj = null;
+
+    if (parentRowNum > 0 && childRowNum > parentRowNum) {
+      periodRowOffset = childRowNum - parentRowNum;
+      childRowObj = rowsArr.find((r) => Number(r?.rowNum) === childRowNum) || null;
+    } else if (rowsArr.length > 1) {
+      const idx = rowsArr.findIndex((r, i) => {
+        if (i === 0) return false;
+        if (slotPeriodId && r?.retainerPeriodId && String(r.retainerPeriodId) === String(slotPeriodId)) return true;
+        if (slotInvUuid && Array.isArray(r?.invoiceSlots) && r.invoiceSlots.some((sl) => sl?.invoiceUuid && String(sl.invoiceUuid) === String(slotInvUuid))) return true;
+        if (editSlot?.periodIndex != null && r?.periodIndex != null && Number(r.periodIndex) === Number(editSlot.periodIndex)) return true;
+        return false;
+      });
+      if (idx > 0) {
+        periodRowOffset = idx;
+        childRowObj = rowsArr[idx];
+      } else if (editSlot?.periodIndex != null && Number.isFinite(Number(editSlot.periodIndex)) && Number(editSlot.periodIndex) >= 0) {
+        periodRowOffset = Number(editSlot.periodIndex) + 1;
+        childRowObj = rowsArr[periodRowOffset] || null;
+      }
+    }
+    if (periodRowOffset <= 0) return null;
+    const periodIndex = childRowObj?.periodIndex != null && Number.isFinite(Number(childRowObj.periodIndex))
+      ? Number(childRowObj.periodIndex)
+      : periodRowOffset - 1;
     const periodLabel = getRetainerRowMonthLabel(childRowObj || {}, periodIndex, job) || "this period";
     const ovEntry = job?.periodRevenueOverrides?.[String(periodIndex)] || null;
     return {
@@ -116,7 +140,7 @@ export default function InvoicesEditModal({
       overrideEntry: ovEntry,
       isOverridden: Boolean(ovEntry),
     };
-  }, [tabName, isPlaceholder, editSlot?.createNewRow, job, rowNum]);
+  }, [tabName, isPlaceholder, editSlot?.createNewRow, editSlot?.retainerPeriodId, editSlot?.invoiceUuid, editSlot?.periodIndex, slot?.retainerPeriodId, slot?.invoiceUuid, job, rowNum]);
 
   const doUpdatePeriodRevenue = async ({ newAmount = undefined, resetToBase = false } = {}) => {
     if (!fixedRetainerPeriodRevCtx || auth.user?.isReadOnly) return;
@@ -408,13 +432,17 @@ export default function InvoicesEditModal({
     if (!job?.rows) return { otherNonAutoRechgd: 0, otherNonAutoGross: 0 };
     const parseMoney = (v) => parseFloat(String(v ?? "").replace(/[£$€,\s]/g, "")) || 0;
     const currentInvUuid = editSlot.invoiceUuid || slot?.invoiceUuid || null;
+    const currentPeriodId = editSlot.retainerPeriodId || slot?.retainerPeriodId || null;
     let otherNonAutoRechgd = 0;
     let otherNonAutoGross = 0;
     job.rows.forEach((r) => {
+      const sameRow =
+        (currentPeriodId && r?.retainerPeriodId && String(r.retainerPeriodId) === String(currentPeriodId)) ||
+        (rowNum != null && rowNum !== "" && Number(rowNum) > 0 && r?.rowNum != null && Number(r.rowNum) === Number(rowNum));
       (r.invoiceSlots || []).forEach((sl) => {
         if (currentInvUuid && sl.invoiceUuid) {
           if (String(sl.invoiceUuid) === String(currentInvUuid)) return;
-        } else if (rowNum && Number(r.rowNum) === Number(rowNum) && Number(sl.slotNum) === Number(slotNum)) {
+        } else if (sameRow && Number(sl.slotNum) === Number(slotNum)) {
           return;
         }
         const refStr = String(sl.ref || "").trim();
@@ -432,10 +460,11 @@ export default function InvoicesEditModal({
       otherNonAutoRechgd: Math.round(otherNonAutoRechgd * 100) / 100,
       otherNonAutoGross: Math.round(otherNonAutoGross * 100) / 100,
     };
-  }, [job, isConfirmedTab, rowNum, slotNum, editSlot.invoiceUuid, slot?.invoiceUuid]);
+  }, [job, isConfirmedTab, rowNum, slotNum, editSlot.invoiceUuid, slot?.invoiceUuid, editSlot.retainerPeriodId, slot?.retainerPeriodId]);
 
   // Save changes to invoice slot
   const executeSave = async (updateJobRevenue = false, newJobRevenue = undefined, updateJobRecharged = false, newJobRecharged = undefined, keepJobRevenue = false) => {
+    if (auth.user?.isReadOnly) return;
     setSaving(true);
     setRevenuePrompt(null);
     setRechargedPrompt(null);
@@ -480,7 +509,9 @@ export default function InvoicesEditModal({
           updateJobRecharged,
           newJobRecharged,
           keepJobRevenue,
-          jobRowNums: job?.rows ? job.rows.map(r => r.rowNum) : [rowNum]
+          jobRowNums: job?.rows
+            ? job.rows.map(r => r.rowNum).filter((n) => n != null && Number.isInteger(Number(n)) && Number(n) > 0)
+            : (rowNum != null && Number.isInteger(Number(rowNum)) && Number(rowNum) > 0 ? [Number(rowNum)] : [])
         }),
       });
       const data = await res.json().catch(() => ({}));
@@ -861,6 +892,7 @@ export default function InvoicesEditModal({
   };
 
   const doDelete = async () => {
+    if (auth.user?.isReadOnly) return false;
     setSaving(true);
     try {
       const deletedSlotRef = String(slot?.ref || "").trim();
@@ -909,6 +941,8 @@ export default function InvoicesEditModal({
       const restored = resData.restoredPlaceholderSlot;
       const isRestoredInDeletedSlot =
         restored &&
+        restored.rowNum != null &&
+        rowNum != null &&
         Number(restored.rowNum) === Number(rowNum) &&
         Number(restored.slotNum || 1) === Number(slotNum);
       const slotPayload = isRestoredInDeletedSlot
@@ -1852,9 +1886,10 @@ export default function InvoicesEditModal({
                     <InvoiceCostMonthControl
                       value={costMonth}
                       onChange={setCostMonth}
-                      totalAmount={parseFloat(ofWhichRechgd) || 0}
+                      totalAmount={Math.abs(parseFloat(ofWhichRechgd) || 0)}
                       invoiceSentDate={sentDate}
                       jobStartDate={job?.rows?.[0]?.startDate || ""}
+                      currencySymbol={invoicesClient?.currencySymbol || "£"}
                       disabled={saving}
                       compact={true}
                     />

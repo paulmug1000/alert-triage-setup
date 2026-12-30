@@ -2439,7 +2439,7 @@ export function PortalJobsSurfaceSection({ ctx }) {
 
                 return (
                   <div
-                    key={`m-${job.id || renderIdx}`}
+                    key={`m-${getPortalRowKey(job, `${isOutsideFilter ? "out" : "in"}_${renderIdx}`)}`}
                     className={isOutsideFilter ? "search-outside-filter-row" : undefined}
                     onClick={(e) => handleOpenEditJob(job, e)}
                     style={{
@@ -3406,7 +3406,7 @@ export function PortalJobsSurfaceSection({ ctx }) {
                 padding: "9px 12px",
                 borderRadius: "8px",
                 border: "1px solid #cbd5e1",
-                fontSize: "14px",
+                fontSize: "var(--pma-text-input, 13px)",
                 background: "#f8fafc",
                 color: "#0f172a",
                 fontFamily: "inherit",
@@ -3535,7 +3535,7 @@ export function PortalJobsSurfaceSection({ ctx }) {
                 padding: "9px 12px",
                 borderRadius: "8px",
                 border: "1px solid #cbd5e1",
-                fontSize: "14px",
+                fontSize: "var(--pma-text-input, 13px)",
                 background: "#f8fafc",
                 color: "#0f172a",
                 fontFamily: "inherit",

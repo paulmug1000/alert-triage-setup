@@ -1538,17 +1538,28 @@ export function buildDeepDiveData({
     const dividends = keyData.outgoings?.dividends || [];
     const items = dividends
       .map((d) => {
-        const allocs = d.rawAllocations?.[yearIndex] || d.allocations?.[yearIndex] || d.rawMonthlyAllocations || d.monthlyAllocations || [];
         let amt = 0;
         if (isFYTotal) {
           amt = parseMoney(d.totals?.[yearIndex] || 0, keyData?.thousandsSeparator);
-        } else if (count > 1) {
-          const endM = Math.min(12, Math.max(0, monthIndex) + count);
-          for (let m = Math.max(0, monthIndex); m < endM; m++) {
-            amt += parseMoney(allocs[m] || "0", keyData?.thousandsSeparator);
+        } else if (effectiveDate && outgHeaderYmMap.size > 0) {
+          for (let m = 0; m < Math.max(1, count); m++) {
+            const cur = new Date(effectiveDate.getFullYear(), effectiveDate.getMonth() + m, 1);
+            const hit = outgHeaderYmMap.get(`${cur.getFullYear()}-${cur.getMonth()}`);
+            if (hit) {
+              const allocs = d.rawAllocations?.[hit.y] || d.allocations?.[hit.y] || [];
+              amt += parseMoney(allocs[hit.c] || "0", keyData?.thousandsSeparator);
+            }
           }
         } else {
-          amt = parseMoney(allocs[monthIndex] || "0", keyData?.thousandsSeparator);
+          const allocs = d.rawAllocations?.[yearIndex] || d.allocations?.[yearIndex] || d.rawMonthlyAllocations || d.monthlyAllocations || [];
+          if (count > 1) {
+            const endM = Math.min(12, Math.max(0, monthIndex) + count);
+            for (let m = Math.max(0, monthIndex); m < endM; m++) {
+              amt += parseMoney(allocs[m] || "0", keyData?.thousandsSeparator);
+            }
+          } else {
+            amt = parseMoney(allocs[monthIndex] || "0", keyData?.thousandsSeparator);
+          }
         }
         return {
           name: d.name,
@@ -3567,7 +3578,15 @@ export function hasNBToFindInBudget(budgetData, isRevMode = null) {
   }
   if (rowIdx < 0) return false;
 
-  const yearStarts = [6, 21, 36];
+  const rowLen = Math.max(
+    Array.isArray(rawVals?.[rowIdx]) ? rawVals[rowIdx].length : 0,
+    Array.isArray(mathVals?.[rowIdx]) ? mathVals[rowIdx].length : 0,
+    49
+  );
+  const yearStarts = [];
+  for (let startCol = 6; startCol < rowLen; startCol += 15) {
+    yearStarts.push(startCol);
+  }
   for (const startCol of yearStarts) {
     for (let offset = 0; offset < 12; offset++) {
       const col = startCol + offset;

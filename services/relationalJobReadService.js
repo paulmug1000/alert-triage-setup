@@ -2634,6 +2634,11 @@ export async function loadAccountingCatalogDirect({
           });
         }
       }
+      const relExpsOnRow = Array.isArray(recRow?.relExpenses)
+        ? recRow.relExpenses
+        : (rec.relJob?.id && Array.isArray(relBundle?.expensesByJobId?.get(rec.relJob.id))
+            ? relBundle.expensesByJobId.get(rec.relJob.id).filter((je) => Number(je?.row_offset || 0) === rNum - parentRowNum)
+            : []);
       for (const { slotNum: s, base } of EXP_SLOT_COLS) {
         const expDesc = normalizeStr_(r[base]);
         const expAmt = r[base + 1];
@@ -2643,12 +2648,16 @@ export async function loadAccountingCatalogDirect({
         const expStatus = canonicalizeExpenseStatus(r[base + 5]);
         const expId = normalizeStr_(r[base + 6]);
         if (expId && !isPlaceholderExpense(expId, expDesc, expStatus)) {
+          const matchedRelExp = relExpsOnRow.find(
+            (je) => Number(je?.slot_index ?? -1) === s - 1 && String(je?.external_app_id || "").trim().toLowerCase() === expId.toLowerCase()
+          ) || relExpsOnRow.find((je) => String(je?.external_app_id || "").trim().toLowerCase() === expId.toLowerCase()) || null;
           const key = expId.toLowerCase();
           if (!expenseSlotMap.has(key)) expenseSlotMap.set(key, []);
           expenseSlotMap.get(key).push({
             job: jobObj,
             rowNum: rNum,
             slotNum: s,
+            slotRow: matchedRelExp,
             slot: {
               description: expDesc,
               amount: expAmt,
@@ -2954,6 +2963,38 @@ export async function loadAccountingCatalogDirect({
 
     // Build Outgoings contractor App-ID map directly from SQL `pulse_outgoing_items` + `pulse_contractor_entries`
     const outgoingsByAppId = new Map();
+    const contractorPlacementsByAppKey = new Map();
+    const overheadPlacementsByAppKey = new Map();
+    const billLinesByAppKey = new Map();
+    const dcRowsForLines = Array.isArray(loaded?.masterBundle?.accountingDirectCosts)
+      ? loaded.masterBundle.accountingDirectCosts
+      : [];
+    for (const dcRec of dcRowsForLines) {
+      const dcKey = normalizeKey_(dcRec?.external_app_id || dcRec?.app_id || dcRec?.transaction_id || "");
+      if (!dcKey) continue;
+      const lines =
+        Array.isArray(dcRec?.line_items) && dcRec.line_items.length > 0
+          ? dcRec.line_items
+          : Array.isArray(dcRec?.raw_row?.line_items)
+            ? dcRec.raw_row.line_items
+            : Array.isArray(dcRec?.raw_row?.LineItems)
+              ? dcRec.raw_row.LineItems
+              : [];
+      if (lines.length > 0) billLinesByAppKey.set(dcKey, lines);
+    }
+    for (const alloc of inputsBundle?.directCostOverheadAllocations || []) {
+      if (!alloc || String(alloc.target_domain || "").trim().toLowerCase() !== "outgoing_overhead") continue;
+      const aKey = normalizeKey_(alloc.external_app_id || alloc.app_id || "");
+      if (!aKey) continue;
+      if (!overheadPlacementsByAppKey.has(aKey)) overheadPlacementsByAppKey.set(aKey, []);
+      overheadPlacementsByAppKey.get(aKey).push({
+        slotRow: alloc,
+        amount: alloc.net_amount ?? alloc.amount ?? 0,
+        net_amount: alloc.net_amount ?? 0,
+        outgoingItemName: alloc.outgoing_item_name || "Overhead",
+        periodYm: alloc.period_ym || "",
+      });
+    }
     const ymLookups = inputsBundle ? buildClientHeaderYmLookups({ rollups: inputsBundle.rollups, inputsBundle }) : null;
     const outColToLabel = new Map();
     if (ymLookups?.Outgoings?.colToYm instanceof Map) {
@@ -3039,6 +3080,11 @@ export async function loadAccountingCatalogDirect({
             contractorName: cName,
             monthLabel: mLabel,
           });
+          if (!contractorPlacementsByAppKey.has(idKey)) contractorPlacementsByAppKey.set(idKey, []);
+          contractorPlacementsByAppKey.get(idKey).push({
+            slotRow: ce,
+            amount: blk.amount ?? ce.amount ?? 0,
+          });
         }
       } else if (ce.external_app_id) {
         const idKey = normalizeKey_(ce.external_app_id);
@@ -3047,6 +3093,11 @@ export async function loadAccountingCatalogDirect({
           outgoingsByAppId.get(idKey).push({
             contractorName: cName,
             monthLabel: mLabel,
+          });
+          if (!contractorPlacementsByAppKey.has(idKey)) contractorPlacementsByAppKey.set(idKey, []);
+          contractorPlacementsByAppKey.get(idKey).push({
+            slotRow: ce,
+            amount: ce.amount ?? 0,
           });
         }
       }
@@ -3143,6 +3194,10 @@ export async function loadAccountingCatalogDirect({
         ? placements.filter((p) => p.job.parentRowNum !== matchedCurrentJob.parentRowNum)
         : placements;
       const outgoingsMatches = outgoingsByAppId.get(item.key) || [];
+      const contractorPlacements = contractorPlacementsByAppKey.get(item.key) || [];
+      const overheadPlacements = overheadPlacementsByAppKey.get(item.key) || [];
+      const billLines = billLinesByAppKey.get(item.key) || [];
+      const allOtherPlacements = [...otherJobPlacements, ...contractorPlacements, ...overheadPlacements];
 
       if (currentPlacements.length > 0) {
         const totalOnJob = round2_(currentPlacements.reduce((s, p) => s + parseMoneySimple_(p.slot.amount), 0));
@@ -3179,7 +3234,7 @@ export async function loadAccountingCatalogDirect({
             },
           });
         }
-        const dcRemInfo = computeUnallocatedDirectCostRemainder(item.amount, otherJobPlacements, []);
+        const dcRemInfo = computeUnallocatedDirectCostRemainder(item.amount, allOtherPlacements, billLines);
         if (dcRemInfo.hasRemainder) {
           unassigned.push({
             ...item,
@@ -3191,21 +3246,52 @@ export async function loadAccountingCatalogDirect({
             isLikelyMatch,
           });
         }
-      } else if (outgoingsMatches.length > 0) {
-        const uniqueContractors = [...new Set(outgoingsMatches.map((m) => m.contractorName).filter(Boolean))];
-        const uniqueMonths = [...new Set(outgoingsMatches.map((m) => m.monthLabel).filter(Boolean))];
-        assignedToOtherJobs.push({
-          ...item,
-          matchScore: score,
-          isLikelyMatch,
-          sourceType: "outgoings",
-          trancheCount: outgoingsMatches.length,
-          isPartPaidSplit: outgoingsMatches.length > 1,
-          assignedContractor: {
-            name: uniqueContractors.join(", ") || "Contractors",
-            monthLabel: uniqueMonths.join(", "),
-          },
-        });
+      } else if (outgoingsMatches.length > 0 || overheadPlacements.length > 0) {
+        if (outgoingsMatches.length > 0) {
+          const uniqueContractors = [...new Set(outgoingsMatches.map((m) => m.contractorName).filter(Boolean))];
+          const uniqueMonths = [...new Set(outgoingsMatches.map((m) => m.monthLabel).filter(Boolean))];
+          assignedToOtherJobs.push({
+            ...item,
+            matchScore: score,
+            isLikelyMatch,
+            sourceType: "outgoings",
+            trancheCount: outgoingsMatches.length,
+            isPartPaidSplit: outgoingsMatches.length > 1,
+            assignedContractor: {
+              name: uniqueContractors.join(", ") || "Contractors",
+              monthLabel: uniqueMonths.join(", "),
+            },
+          });
+        }
+        if (overheadPlacements.length > 0) {
+          const uniqueOverheads = [...new Set(overheadPlacements.map((m) => m.outgoingItemName).filter(Boolean))];
+          const uniqueMonths = [...new Set(overheadPlacements.map((m) => m.periodYm ? formatCatalogMonthHeader_(m.periodYm) : "").filter(Boolean))];
+          assignedToOtherJobs.push({
+            ...item,
+            placementKey: `${item.key}::overhead`,
+            matchScore: score,
+            isLikelyMatch,
+            sourceType: "overhead",
+            trancheCount: overheadPlacements.length,
+            isPartPaidSplit: overheadPlacements.length > 1,
+            assignedOverhead: {
+              name: uniqueOverheads.join(", ") || "Overheads",
+              monthLabel: uniqueMonths.join(", "),
+            },
+          });
+        }
+        const dcRemInfo = computeUnallocatedDirectCostRemainder(item.amount, allOtherPlacements, billLines);
+        if (dcRemInfo.hasRemainder) {
+          unassigned.push({
+            ...item,
+            amount: dcRemInfo.remainingAmount,
+            isPartiallyAllocatedRemainder: true,
+            alreadyAllocatedAmount: dcRemInfo.placedSum,
+            unallocatedLineIds: dcRemInfo.unallocatedLineIds,
+            matchScore: score,
+            isLikelyMatch,
+          });
+        }
       } else {
         unassigned.push({ ...item, matchScore: score, isLikelyMatch });
       }

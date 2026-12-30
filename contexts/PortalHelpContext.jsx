@@ -95,7 +95,7 @@ export function PortalHelpProvider({
   );
 
   const handleSearch = useCallback(
-    (q) => (helpMod ? helpMod.searchPortalHelp(q, capabilities) : []),
+    (q) => (helpMod ? helpMod.searchPortalHelp(q, capabilities) : { articles: [], settings: [] }),
     [helpMod, capabilities]
   );
 

@@ -11,6 +11,7 @@ import { saveIntegrationTokens, getIntegrationTokens } from "../../../../service
 import { verifySignedOAuthState, safeCompareSecret, verifyCallbackSessionInitiator, getTrustedClientIp, checkRateLimit } from "../../../../services/authService.js";
 import { sanitizeRedirectUrl, resolveCanonicalOAuthHost, sanitizeSpreadsheetTerms } from "../../../../utils/helpers.js";
 import { recordApi500Event } from "../../../../services/apiErrorTelemetryService.js";
+import { resolveSupabaseSheetContext } from "../../../../services/masterEngineService.js";
 
 function parseCookies(cookieHeader) {
   if (!cookieHeader) return {};
@@ -48,19 +49,7 @@ export default async function handler(req, res) {
   }
   const clientKey = statePayload?.clientKey || statePayload?.clientName || "";
   const clientName = statePayload?.clientName || clientKey;
-  const masterSheetId = statePayload?.masterSheetId;
-
-  // 2. Handle user cancellation or denial gracefully
-  if (error) {
-    console.warn("⚠️ Google Sheet OAuth cancelled or denied by user:", error, error_description);
-    const sep = returnUrl.includes("?") ? "&" : "?";
-    const clientParam = clientName && !returnUrl.includes("client=") ? `&client=${encodeURIComponent(clientName)}` : "";
-    return res.redirect(`${returnUrl}${sep}integration=googlesheet&status=denied&error=${encodeURIComponent(error_description || error)}${clientParam}`);
-  }
-
-  if (!code || !state) {
-    return res.status(400).json({ error: "Missing authorization code or state parameter." });
-  }
+  let masterSheetId = statePayload?.masterSheetId;
 
   const cookies = parseCookies(req.headers.cookie);
   const savedNonce = cookies.pulse_gsheet_nonce;
@@ -69,7 +58,26 @@ export default async function handler(req, res) {
   const clearCookieOptions = `Path=/api/integrations/google-sheet; HttpOnly; SameSite=Lax; Max-Age=0${isProd ? "; Secure" : ""}`;
   res.setHeader("Set-Cookie", `pulse_gsheet_nonce=; ${clearCookieOptions}`);
 
-  if (!savedNonce || !statePayload?.nonce || !safeCompareSecret(String(statePayload.nonce), String(savedNonce))) {
+  const isNonceValid = Boolean(
+    savedNonce && statePayload?.nonce && safeCompareSecret(String(statePayload.nonce), String(savedNonce))
+  );
+
+  // 2. Handle user cancellation or denial gracefully
+  if (error) {
+    console.warn("⚠️ Google Sheet OAuth cancelled or denied by user:", error, error_description);
+    const sep = returnUrl.includes("?") ? "&" : "?";
+    if (!isNonceValid) {
+      return res.redirect(`${returnUrl}${sep}integration=googlesheet&status=denied&error=oauth_cancelled`);
+    }
+    const clientParam = clientName && !returnUrl.includes("client=") ? `&client=${encodeURIComponent(clientName)}` : "";
+    return res.redirect(`${returnUrl}${sep}integration=googlesheet&status=denied&error=${encodeURIComponent(String(error_description || error).slice(0, 200))}${clientParam}`);
+  }
+
+  if (!code || !state) {
+    return res.status(400).json({ error: "Missing authorization code or state parameter." });
+  }
+
+  if (!isNonceValid) {
     return res.status(403).json({ error: "State nonce verification failed (potential CSRF attempt)." });
   }
 
@@ -103,6 +111,11 @@ export default async function handler(req, res) {
     }
     const uJson = await userRes.json().catch(() => ({}));
     userEmail = uJson.email || "";
+
+    if (!masterSheetId && clientName) {
+      const supaCtx = await resolveSupabaseSheetContext({ clientName }).catch(() => null);
+      if (supaCtx?.masterSheetId) masterSheetId = supaCtx.masterSheetId;
+    }
 
     // 5. Preserve any existing linked spreadsheet metadata if re-authorizing
     const existingGrant = await getIntegrationTokens({

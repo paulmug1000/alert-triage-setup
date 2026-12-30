@@ -749,7 +749,10 @@ async function simulateClientFinancialImpact_({
         .range(from, to)
     ),
   ]);
-  const agreements = commRes.error ? [] : (commRes.data || []);
+  if (commRes.error) throw new Error(`Failed loading pulse_job_commissions for ${client.client_name}: ${commRes.error.message}`);
+  if (seriesRes.error) throw new Error(`Failed loading pulse_retainer_series for ${client.client_name}: ${seriesRes.error.message}`);
+  if (periodsRes.error) throw new Error(`Failed loading pulse_retainer_periods for ${client.client_name}: ${periodsRes.error.message}`);
+  const agreements = commRes.data || [];
   const jobsById = new Map((baseInputs.jobs || []).map((j) => [j.id, j]));
   const seriesById = new Map((seriesRes.data || []).map((s) => [s.id, s]));
   const periodsBySeriesId = new Map();
@@ -1092,6 +1095,8 @@ async function simulateClientAlertImpact_({
     preloadClientRelationalProactiveBundle(ctx),
   ]);
 
+  if (alertMemRes.error) throw new Error(`Failed loading alert_memory for ${client.client_name}: ${alertMemRes.error.message}`);
+  if (pulseAlertsRes.error) throw new Error(`Failed loading pulse_alerts for ${client.client_name}: ${pulseAlertsRes.error.message}`);
   const alertMemRows = alertMemRes.data || [];
   const pulseAlertRows = pulseAlertsRes.data || [];
 
@@ -1271,7 +1276,9 @@ async function simulateClientAlertImpact_({
   ]);
 
   const flatPro = (res) => {
-    const arr = Array.isArray(res) ? res : (Array.isArray(res?.alerts) ? res.alerts : []);
+    const arr = Array.isArray(res)
+      ? res
+      : (Array.isArray(res?.allAlerts) ? res.allAlerts : (Array.isArray(res?.alerts) ? res.alerts : []));
     return arr.map((a) => {
       const key = `${a.alertType}|${a.stableJobKey || a.invoiceRef || a.projectCode || a.alertKey || ""}`.toLowerCase();
       const baseKey = `${a.alertType}|${String(a.invoiceRef || a.stableJobKey || a.alertKey || "").replace(/-\d+$/, "")}`.toLowerCase();
@@ -1697,9 +1704,9 @@ async function main() {
       pulseAlertsSchemaReady: Boolean(pulseAlertsSchema.alertsTableReady),
     });
     for (const am of freshAlertSim.rehashPlan.alertMemory) {
-      const { error: amErr } = await sb.from("alert_memory").update({ fingerprint_hash: am.newHash, alert_summary: am.alertSummary }).eq("id", am.id);
+      const { error: amErr } = await sb.from("alert_memory").update({ fingerprint_hash: am.newHash, alert_summary: am.alertSummary }).eq("id", am.id).eq("client_name", client.client_name);
       if (amErr) throw new Error(`Failed updating alert_memory ${am.id}: ${amErr.message}`);
-      const { error: tskErr } = await sb.from("pma_tasks").update({ fingerprint_hash: am.newHash }).eq("fingerprint_hash", am.oldHash);
+      const { error: tskErr } = await sb.from("pma_tasks").update({ fingerprint_hash: am.newHash }).eq("client_name", client.client_name).eq("fingerprint_hash", am.oldHash);
       if (tskErr) throw new Error(`Failed updating pma_tasks for fingerprint ${am.oldHash}: ${tskErr.message}`);
     }
     for (const pa of freshAlertSim.rehashPlan.pulseAlerts) {
@@ -1713,7 +1720,8 @@ async function main() {
           accounting_invoice_id: pa.accountingInvoiceId,
           alert_summary: pa.alertSummary,
         })
-        .eq("id", pa.id);
+        .eq("id", pa.id)
+        .eq("client_id", client.id);
       if (paErr) throw new Error(`Failed updating pulse_alerts ${pa.id}: ${paErr.message}`);
       if (pa.oldSubjectKey !== pa.newSubjectKey) {
         const { error: tskSkErr } = await sb.from("pma_tasks").update({ subject_key: pa.newSubjectKey }).eq("client_id", client.id).eq("subject_key", pa.oldSubjectKey);

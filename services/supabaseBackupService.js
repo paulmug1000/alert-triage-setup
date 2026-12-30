@@ -22,6 +22,7 @@ import { redisClient, ensureRedisConnected } from "./redisClient.js";
 import { invalidateMasterEngineCache, yieldIfInteractiveTrafficActive_ } from "./masterEngineService.js";
 import { getDriveClient, getServiceAccountPoolEmails } from "./sheetsClient.js";
 import { escapeIlikeExact } from "../utils/helpers.js";
+import { mutateSystemConfigJsonbWithLock } from "./systemConfigAtomicService.js";
 
 const gzipAsync = promisify(zlib.gzip);
 const gunzipAsync = promisify(zlib.gunzip);
@@ -596,29 +597,32 @@ export async function updateBackupPolicy(patch = {}, updatedBy = "Admin") {
   const sb = getSupabaseAdmin();
   if (!sb) throw new Error("Supabase admin client is not configured.");
   const current = await getBackupPolicy(sb);
-  const next = {
-    ...current,
-    ...(patch.autoDailyEnabled !== undefined ? { autoDailyEnabled: Boolean(patch.autoDailyEnabled) } : {}),
-    ...(patch.retentionDays !== undefined
-      ? { retentionDays: Math.max(1, Math.min(90, Number(patch.retentionDays) || 14)) }
-      : {}),
-    ...(patch.driveVaultFolderId !== undefined
-      ? { driveVaultFolderId: extractDriveFolderId(patch.driveVaultFolderId) }
-      : {}),
-    ...(patch.lastDailyBackupDate !== undefined ? { lastDailyBackupDate: patch.lastDailyBackupDate } : {}),
-    ...(patch.lastDailyBackupAt !== undefined ? { lastDailyBackupAt: patch.lastDailyBackupAt } : {}),
-    ...(patch.lastDailyBackupCount !== undefined ? { lastDailyBackupCount: patch.lastDailyBackupCount } : {}),
-  };
-  const { error } = await sb.from("system_config").upsert({
+  const res = await mutateSystemConfigJsonbWithLock({
+    supabase: sb,
     key: BACKUP_POLICY_CONFIG_KEY,
-    value: next,
     description: "Automated daily Supabase client workbook snapshot policy and retention settings",
-    updated_by: updatedBy,
+    updatedBy,
+    mutatorFn: (prev) => {
+      const base = prev && typeof prev === "object" ? { ...current, ...prev } : { ...current };
+      return {
+        ...base,
+        ...(patch.autoDailyEnabled !== undefined ? { autoDailyEnabled: Boolean(patch.autoDailyEnabled) } : {}),
+        ...(patch.retentionDays !== undefined
+          ? { retentionDays: Math.max(1, Math.min(90, Number(patch.retentionDays) || 14)) }
+          : {}),
+        ...(patch.driveVaultFolderId !== undefined
+          ? { driveVaultFolderId: extractDriveFolderId(patch.driveVaultFolderId) }
+          : {}),
+        ...(patch.lastDailyBackupDate !== undefined ? { lastDailyBackupDate: patch.lastDailyBackupDate } : {}),
+        ...(patch.lastDailyBackupAt !== undefined ? { lastDailyBackupAt: patch.lastDailyBackupAt } : {}),
+        ...(patch.lastDailyBackupCount !== undefined ? { lastDailyBackupCount: patch.lastDailyBackupCount } : {}),
+      };
+    },
   });
-  if (error) {
-    throw new Error(`Failed updating backup policy: ${error.message}`);
+  if (!res?.ok) {
+    throw new Error(`Failed updating backup policy: ${res?.error?.message || "unknown error"}`);
   }
-  return next;
+  return res.value;
 }
 
 /**
@@ -1446,13 +1450,13 @@ export async function restoreClientSnapshot({
         if (clean.matched_job_id && !liveCrossDomainIds.pulse_jobs?.has(clean.matched_job_id)) {
           clean.matched_job_id = null;
         }
+        if (clean.job_id && !liveCrossDomainIds.pulse_jobs?.has(clean.job_id)) {
+          clean.job_id = null;
+        }
         if (clean.employee_id && !liveCrossDomainIds.pulse_employees?.has(clean.employee_id)) {
           clean.employee_id = null;
         }
         if (tableName === "pulse_discrepancies") {
-          if (clean.job_id && !liveCrossDomainIds.pulse_jobs?.has(clean.job_id)) {
-            clean.job_id = null;
-          }
           if ("job_invoice_id" in clean) clean.job_invoice_id = null;
           if ("job_expense_id" in clean) clean.job_expense_id = null;
           if ("outgoing_item_id" in clean) clean.outgoing_item_id = null;
@@ -1559,6 +1563,39 @@ export async function restoreClientSnapshot({
         }
         if (table === "pulse_contractor_entries" && clean.commitment_id && !restoredParentIds.pulse_contractor_commitments.has(clean.commitment_id)) {
           clean.commitment_id = null;
+        }
+        if (allowedDomains.has("client")) {
+          if (
+            (table === "pulse_booking_adjustments" ||
+              table === "pulse_crm_overrides" ||
+              table === "pulse_discrepancies" ||
+              table === "pulse_alerts") &&
+            clean.job_id &&
+            !restoredParentIds.pulse_jobs.has(clean.job_id)
+          ) {
+            clean.job_id = null;
+          }
+          if (
+            (table === "pulse_alerts" || table === "crm_deals_raw") &&
+            clean.matched_job_id &&
+            !restoredParentIds.pulse_jobs.has(clean.matched_job_id)
+          ) {
+            clean.matched_job_id = null;
+          }
+          if (
+            table === "pulse_alerts" &&
+            clean.secondary_job_id &&
+            !restoredParentIds.pulse_jobs.has(clean.secondary_job_id)
+          ) {
+            clean.secondary_job_id = null;
+          }
+          if (
+            table === "pulse_job_commissions" &&
+            clean.job_id &&
+            !restoredParentIds.pulse_jobs.has(clean.job_id)
+          ) {
+            return null;
+          }
         }
         if (restoredParentIds[table] && clean.id) restoredParentIds[table].add(clean.id);
         return clean;

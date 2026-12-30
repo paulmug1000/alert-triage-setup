@@ -7,6 +7,7 @@ import {
 } from "../../utils/expensesSpreadsheetImport";
 import { sanitizeSpreadsheetTerms } from "../../utils/helpers";
 import { useModalEscape } from "../../hooks/useModalEscape";
+import { useMobileVisualViewport, scrollFieldIntoViewOnMobile, getSafeAreaOverlayPadding } from "../../hooks/useMobileVisualViewport";
 
 const MAX_UPLOAD_BYTES = 15 * 1024 * 1024; // 15 MB
 
@@ -21,8 +22,10 @@ export default function ImportExpensesSpreadsheetModal({
   existingExpenses = [],
   formatMoney,
   isSysAdmin = false,
+  hasPairedGoogleSheet = true,
   onImported,
 }) {
+  const mobileViewport = useMobileVisualViewport(Boolean(isOpen));
   const fileInputRef = useRef(null);
   const [fileName, setFileName] = useState("");
   const [fileBuffer, setFileBuffer] = useState(null);
@@ -249,7 +252,7 @@ export default function ImportExpensesSpreadsheetModal({
     setImporting(true);
     setError("");
     try {
-      const payloadItems = activeItems.slice(0, 99).map((it) => ({
+      const payloadItems = (hasPairedGoogleSheet ? activeItems.slice(0, 99) : activeItems.slice(0, 500)).map((it) => ({
         name: it.name,
         vat: it.vat === "Yes" ? "Yes" : "No",
         deliveryPct: Number.isFinite(Number(it.deliveryPct)) ? Number(it.deliveryPct) : 0,
@@ -307,23 +310,27 @@ export default function ImportExpensesSpreadsheetModal({
         style={{
           position: "fixed",
           inset: 0,
+          ...(mobileViewport ? { top: `${mobileViewport.offsetTop}px`, height: `${mobileViewport.height}px`, bottom: "auto" } : {}),
           background: "rgba(15, 23, 42, 0.55)",
           display: "flex",
           alignItems: "center",
           justifyContent: "center",
           zIndex: 9999,
-          padding: "calc(16px + env(safe-area-inset-top, 0px)) calc(16px + env(safe-area-inset-right, 0px)) calc(16px + env(safe-area-inset-bottom, 0px)) calc(16px + env(safe-area-inset-left, 0px))", boxSizing: "border-box",
+          padding: getSafeAreaOverlayPadding(mobileViewport, 8, 16),
+          boxSizing: "border-box",
+          overscrollBehavior: "contain",
         }}
       >
         <div
           onClick={(e) => e.stopPropagation()}
+          onFocusCapture={(e) => scrollFieldIntoViewOnMobile(e.target, e.currentTarget)}
           style={{
             background: "#ffffff",
             borderRadius: "10px",
             boxShadow: "0 20px 40px rgba(0, 0, 0, 0.22)",
             width: items.length > 0 ? "96vw" : "100%",
             maxWidth: items.length > 0 ? "1480px" : "900px",
-            maxHeight: "min(90vh, 100%)",
+            maxHeight: mobileViewport ? "100%" : "min(90dvh, 100%)",
             display: "flex",
             flexDirection: "column",
             overflow: "hidden",

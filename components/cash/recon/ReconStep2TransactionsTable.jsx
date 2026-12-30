@@ -392,16 +392,19 @@ export default function ReconStep2TransactionsTable({
 
       const normKey = normalizePayeeKey(row.payee);
       if (normKey && row._kind !== "non_cash") {
+        const signed = getTxSignedAmount(row);
+        const isInflow = signed > 0;
         const peers = combinedRows.filter(
           (r) =>
             r._uid !== row._uid &&
             r._kind !== "non_cash" &&
             !isSplitTx(r) &&
+            !isRestrictedReconRow(r) &&
             normalizePayeeKey(r.payee) === normKey &&
+            (getTxSignedAmount(r) > 0) === isInflow &&
             getResolvedTxCategory(r) !== nextCategory
         );
         const hmrcHint = detectHmrcTaxReference(row);
-        const signed = getTxSignedAmount(row);
         setPayeeSuggestion({
           payeeLabel: row.payee || normKey,
           normKey,
@@ -409,7 +412,7 @@ export default function ReconStep2TransactionsTable({
           plCategory: row.plCategory || "",
           vatApplies: row.vatApplies || "",
           accountName: row.accountName || "",
-          direction: signed > 0 ? "inflow" : "outflow",
+          direction: isInflow ? "inflow" : "outflow",
           referenceMatchMode: hmrcHint ? hmrcHint.taxKind : "any",
           count: peers.length,
         });
@@ -436,13 +439,15 @@ export default function ReconStep2TransactionsTable({
         count,
       } = payeeSuggestion;
       if (count > 0) {
+        const matchInflow = direction === "inflow";
+        const matchesDir = (tx) => (getTxSignedAmount(tx) > 0) === matchInflow;
         const nextBank = (bankTxns || []).map((t) =>
-          !isSplitTx(t) && normalizePayeeKey(t.payee) === normKey
+          !isSplitTx(t) && !isRestrictedReconRow(t) && matchesDir(t) && normalizePayeeKey(t.payee) === normKey
             ? { ...t, category, cashflowCategory: category }
             : t
         );
         const nextUnrecon = (unreconItems || []).map((u) =>
-          !u?.isNonCash && !isSplitTx(u) && normalizePayeeKey(u?.payee) === normKey
+          !u?.isNonCash && !isSplitTx(u) && !isRestrictedReconRow(u) && matchesDir(u) && normalizePayeeKey(u?.payee) === normKey
             ? applyCashflowCategoryToUnrecon(u, category)
             : u
         );
@@ -556,12 +561,12 @@ export default function ReconStep2TransactionsTable({
     setSaving(true);
     try {
       const nextBank = (bankTxns || []).map((t, idx) =>
-        selectedUids.has(`rec_${t.rowNum ?? idx}`)
+        selectedUids.has(`rec_${t.rowNum ?? idx}`) && !isRestrictedReconRow(t)
           ? { ...t, category: bulkCategory, cashflowCategory: bulkCategory, splits: [] }
           : t
       );
       const nextUnrecon = (unreconItems || []).map((u, idx) =>
-        !u?.isNonCash && selectedUids.has(`unrec_${u.id ?? idx}`)
+        !u?.isNonCash && !isRestrictedReconRow(u) && selectedUids.has(`unrec_${u.id ?? idx}`)
           ? { ...applyCashflowCategoryToUnrecon(u, bulkCategory), splits: [] }
           : u
       );
@@ -605,8 +610,16 @@ export default function ReconStep2TransactionsTable({
     }
   };
 
+  const isRestrictedReconRow = (r) => {
+    if (canViewSalaries || !r) return false;
+    const rc = getResolvedTxCategory(r);
+    if (["Salaries", "Dividends"].includes(rc) || r.isRestricted) return true;
+    if (Array.isArray(r.splits) && r.splits.some((l) => l?.isRestricted || ["Salaries", "Dividends"].includes(l?.cash_category || l?.cashCategory))) return true;
+    return false;
+  };
+
   const newHighlightCount = (bankTxns || []).filter((t) => t?.isNew).length;
-  const selectableVisibleRows = visibleRows.filter((r) => r._kind !== "non_cash");
+  const selectableVisibleRows = visibleRows.filter((r) => r._kind !== "non_cash" && !isRestrictedReconRow(r));
   const allVisibleSelected = selectableVisibleRows.length > 0 && selectableVisibleRows.every((r) => selectedUids.has(r._uid));
 
   return (
@@ -883,6 +896,7 @@ export default function ReconStep2TransactionsTable({
                 visibleRows.map((row) => {
                   const amt = getTxSignedAmount(row);
                   const cat = getResolvedTxCategory(row);
+                  const isRestrictedRow = isRestrictedReconRow(row);
                   const isUnrec = row._kind !== "reconciled";
                   const needsPl =
                     row._kind === "non_cash" || (row._kind === "unreconciled" && cat === "Outgoings");
@@ -895,7 +909,7 @@ export default function ReconStep2TransactionsTable({
                       }}
                     >
                       <td style={{ padding: "8px 10px" }}>
-                        {row._kind !== "non_cash" && (
+                        {row._kind !== "non_cash" && !isRestrictedRow && (
                           <input
                             type="checkbox"
                             checked={selectedUids.has(row._uid)}
@@ -946,13 +960,15 @@ export default function ReconStep2TransactionsTable({
                       <td style={{ padding: "8px 10px" }}>
                         {row._kind === "non_cash" ? (
                           <span style={{ fontSize: "12px", color: "#475569" }}>Non-cash P&amp;L</span>
+                        ) : isRestrictedRow && !isSplitTx(row) ? (
+                          <span style={{ fontSize: "12px", fontWeight: "600", color: "#64748b", fontStyle: "italic" }}>Restricted</span>
                         ) : isSplitTx(row) ? (
                           <div style={{ display: "flex", flexDirection: "column", gap: "3px" }}>
                             <div style={{ display: "flex", alignItems: "center", gap: "5px", flexWrap: "wrap" }}>
                               <span style={{ padding: "2px 7px", borderRadius: "999px", background: "#eef2ff", color: "#3730a3", border: "1px solid #c7d2fe", fontSize: "11px", fontWeight: "700" }}>
                                 Split ({(row.splits || []).length})
                               </span>
-                              {!isReadOnly && (
+                              {!isReadOnly && !isRestrictedRow && (
                                 <button
                                   type="button"
                                   onClick={() => setSplitTargetTx(row)}

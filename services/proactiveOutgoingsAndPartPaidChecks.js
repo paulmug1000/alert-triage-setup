@@ -1730,32 +1730,62 @@ export async function handleClassifyPLCategory(sheets, {
           tkiPatch.pl_categories = existingPlCats;
         }
 
-        // Remove classified category from PLComp quarantine (`pl_comp_meta.seedColsAtoE` rows 180..229 + overflow `quarantinedCategories`)
+        // Remove classified category from PLComp quarantine (`pl_comp_meta.seedColsAtoE` rows 180+, `extraCells`, overflow `quarantinedCategories`, and `tki.accounting_category_mappings.quarantined`)
         const prevMeta = syncCfg?.pl_comp_meta && typeof syncCfg.pl_comp_meta === "object" ? syncCfg.pl_comp_meta : {};
+        const matchQuarantinedName_ = (rawVal) => {
+          const val = String(rawVal || "").trim();
+          const valClean = val.replace(/^\d+\s*[-–]\s*/, "").trim().toLowerCase();
+          return Boolean(val && (valClean === cleanName.toLowerCase() || val.toLowerCase() === categoryName.toLowerCase()));
+        };
         const nextSeed = Array.isArray(prevMeta.seedColsAtoE)
           ? prevMeta.seedColsAtoE.map((r) => (Array.isArray(r) ? [...r] : []))
           : [];
         let seedCleared = false;
-        for (let r0 = 179; r0 < Math.min(nextSeed.length, 229); r0++) {
-          const val = String(nextSeed[r0]?.[1] || "").trim();
-          const valClean = val.replace(/^\d+\s*[-–]\s*/, "").trim().toLowerCase();
-          if (val && (valClean === cleanName.toLowerCase() || val.toLowerCase() === categoryName.toLowerCase())) {
+        for (let r0 = 179; r0 < nextSeed.length; r0++) {
+          if (matchQuarantinedName_(nextSeed[r0]?.[1])) {
             nextSeed[r0][1] = "";
             seedCleared = true;
           }
         }
+        const prevExtraCells = Array.isArray(prevMeta.extraCells) ? prevMeta.extraCells : [];
+        const nextExtraCells = prevExtraCells.filter((cell) => {
+          if (!cell || typeof cell !== "object") return true;
+          const cr = Number(cell.r);
+          const cc = Number(cell.c);
+          if (cr >= 179 && cc === 1 && matchQuarantinedName_(cell.v)) {
+            return false;
+          }
+          return true;
+        });
+        const extraCellsCleared = nextExtraCells.length !== prevExtraCells.length;
         const prevOverflowQ = Array.isArray(prevMeta.quarantinedCategories) ? prevMeta.quarantinedCategories : [];
         const nextOverflowQ = prevOverflowQ.filter((entry) => {
           const val = String(entry || "").trim();
-          const valClean = val.replace(/^\d+\s*[-–]\s*/, "").trim().toLowerCase();
-          return val && valClean !== cleanName.toLowerCase() && val.toLowerCase() !== categoryName.toLowerCase();
+          return val && !matchQuarantinedName_(val);
         });
         const overflowCleared = nextOverflowQ.length !== prevOverflowQ.length;
+        const curAccMap =
+          tkiPatch.accounting_category_mappings && typeof tkiPatch.accounting_category_mappings === "object"
+            ? { ...tkiPatch.accounting_category_mappings }
+            : tki?.accounting_category_mappings && typeof tki.accounting_category_mappings === "object"
+              ? { ...tki.accounting_category_mappings }
+              : null;
+        if (curAccMap && Array.isArray(curAccMap.quarantined)) {
+          const nextTkiQuarantined = curAccMap.quarantined.filter((entry) => {
+            const val = String(entry || "").trim();
+            return val && !matchQuarantinedName_(val);
+          });
+          if (nextTkiQuarantined.length !== curAccMap.quarantined.length) {
+            curAccMap.quarantined = nextTkiQuarantined;
+            tkiPatch.accounting_category_mappings = curAccMap;
+          }
+        }
         const cfgPatch = {};
-        if (seedCleared || overflowCleared) {
+        if (seedCleared || extraCellsCleared || overflowCleared) {
           cfgPatch.pl_comp_meta = {
             ...prevMeta,
             seedColsAtoE: nextSeed,
+            ...(Array.isArray(prevMeta.extraCells) ? { extraCells: nextExtraCells } : {}),
             quarantinedCategories: nextOverflowQ,
           };
         }

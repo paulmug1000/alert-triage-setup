@@ -450,6 +450,7 @@ export function extractSourceRechargedRecovery({
   sourceMonthIdx = 0,
   targetMonthIndices = null,
   categoryScope = "all",
+  thousandsSeparator = ",",
 } = {}) {
   const allExpenses = Array.isArray(expensesData?.expenses) ? expensesData.expenses : [];
   const srcFy = expensesData?.fyConfigs?.[sourceFyIdx] || null;
@@ -485,8 +486,8 @@ export function extractSourceRechargedRecovery({
 
   if (srcFy && (row225 || row226)) {
     if (sourceMode === "month") {
-      const r225 = parseNum(row225?.fyData?.[srcFy.id]?.months?.[sourceMonthIdx]?.value);
-      const r226 = parseNum(row226?.fyData?.[srcFy.id]?.months?.[sourceMonthIdx]?.value);
+      const r225 = parseNum(row225?.fyData?.[srcFy.id]?.months?.[sourceMonthIdx]?.value, thousandsSeparator);
+      const r226 = parseNum(row226?.fyData?.[srcFy.id]?.months?.[sourceMonthIdx]?.value, thousandsSeparator);
       recoveryAmount = Math.max(0, round2ExpHelper_(-(r225 + r226)));
       if (Number.isInteger(sourceMonthIdx) && sourceMonthIdx >= 0 && sourceMonthIdx < 12) {
         monthlyRecoveries[sourceMonthIdx] = recoveryAmount;
@@ -500,8 +501,8 @@ export function extractSourceRechargedRecovery({
       let sum = 0;
       for (const mIdx of activeIndices) {
         if (!Number.isInteger(mIdx) || mIdx < 0 || mIdx >= 12) continue;
-        const r225 = parseNum(row225?.fyData?.[srcFy.id]?.months?.[mIdx]?.value);
-        const r226 = parseNum(row226?.fyData?.[srcFy.id]?.months?.[mIdx]?.value);
+        const r225 = parseNum(row225?.fyData?.[srcFy.id]?.months?.[mIdx]?.value, thousandsSeparator);
+        const r226 = parseNum(row226?.fyData?.[srcFy.id]?.months?.[mIdx]?.value, thousandsSeparator);
         const netRec = round2ExpHelper_(-(r225 + r226));
         monthlyRecoveries[mIdx] = netRec;
         sum += netRec;
@@ -535,6 +536,7 @@ export function computeBulkCopyPlan({
   categoryScope = "all", // "all" | "delivery" | "non-delivery"
   overwriteMode = "overwrite", // "overwrite" | "zero-only"
   currencySymbol = "£",
+  thousandsSeparator = ",",
   overrideValuesByRow = null, // optional Map/object of sheetRow -> numeric/formatted value for snapshot paste
   createMissingCategories = false,
   newCategoryVatMap = null,
@@ -563,7 +565,10 @@ export function computeBulkCopyPlan({
       occupiedRowNums.add(e.sheetRow);
     }
   });
-  const availableEmptySlots = Math.max(0, 99 - occupiedRowNums.size);
+  const availableEmptySlots =
+    expensesData?.hasPairedGoogleSheet === false
+      ? 500
+      : Math.max(0, 99 - occupiedRowNums.size);
 
   if (!targetFy || !Array.isArray(targetFy.monthCols)) {
     return {
@@ -618,7 +623,7 @@ export function computeBulkCopyPlan({
     Object.values(bItem.fyData || {}).forEach((fyEntry) => {
       (fyEntry?.months || []).forEach((m) => {
         if (m?.isoMonth) {
-          byIso.set(m.isoMonth, typeof m.amount === "number" ? m.amount : parseNum(m.value));
+          byIso.set(m.isoMonth, typeof m.amount === "number" ? m.amount : parseNum(m.value, thousandsSeparator));
         }
       });
     });
@@ -644,7 +649,7 @@ export function computeBulkCopyPlan({
     }
     const fallbackMonth = bEntry.bItem?.fyData?.[targetFy.id]?.months?.[mIdx];
     if (!fallbackMonth) return 0;
-    return typeof fallbackMonth.amount === "number" ? fallbackMonth.amount : parseNum(fallbackMonth.value);
+    return typeof fallbackMonth.amount === "number" ? fallbackMonth.amount : parseNum(fallbackMonth.value, thousandsSeparator);
   };
 
   const matchedBudgetIndices = new Set();
@@ -731,7 +736,7 @@ export function computeBulkCopyPlan({
         if (Math.abs(rawSum) > 0.005) hasNonZeroInTargets = true;
         const roundedAmt = Math.round(rawSum);
         if (roundedAmt !== 0) {
-          const formatted = formatMoneyRounded(roundedAmt, currencySymbol);
+          const formatted = formatMoneyRounded(roundedAmt, currencySymbol, thousandsSeparator);
           monthlyEntries.push({
             colLetter: tm.colLetter,
             ...(tm.isoMonth ? { monthKey: tm.isoMonth } : {}),
@@ -770,7 +775,7 @@ export function computeBulkCopyPlan({
       Object.values(u.fyData || {}).forEach((fyEntry) => {
         (fyEntry?.months || []).forEach((m) => {
           if (m?.isoMonth) {
-            byIso.set(m.isoMonth, typeof m.amount === "number" ? m.amount : parseNum(m.value));
+            byIso.set(m.isoMonth, typeof m.amount === "number" ? m.amount : parseNum(m.value, thousandsSeparator));
           }
         });
       });
@@ -784,7 +789,7 @@ export function computeBulkCopyPlan({
           amt = byIso.get(iso) || 0;
         } else {
           const fb = u.fyData?.[targetFy.id]?.months?.[mIdx];
-          amt = fb ? (typeof fb.amount === "number" ? fb.amount : parseNum(fb.value)) : 0;
+          amt = fb ? (typeof fb.amount === "number" ? fb.amount : parseNum(fb.value, thousandsSeparator)) : 0;
         }
         rowTotal += amt;
         if (Math.abs(amt) > 0.005) hasNonZeroInTargets = true;
@@ -844,7 +849,7 @@ export function computeBulkCopyPlan({
           .map((exp) => {
             const key = rowKeyForExp(exp);
             const srcCell = srcFy ? exp.fyData?.[srcFy.id]?.months?.[sourceMonthIdx] : null;
-            const grossTotal = Math.max(0, round2ExpHelper_(parseNum(srcCell?.value)));
+            const grossTotal = Math.max(0, round2ExpHelper_(parseNum(srcCell?.value, thousandsSeparator)));
             return { key, category: exp.category, name: exp.category, grossTotal };
           })
           .filter((c) => c.grossTotal > 0.005)
@@ -857,7 +862,7 @@ export function computeBulkCopyPlan({
             return {
               key,
               name: exp.category,
-              grossAmount: parseNum(srcCell?.value),
+              grossAmount: parseNum(srcCell?.value, thousandsSeparator),
               isEligible: matchesRechSection(exp),
             };
           }),
@@ -892,7 +897,7 @@ export function computeBulkCopyPlan({
             const grossTotal = round2ExpHelper_(
               unlockedTargetMonths.reduce((sum, mIdx) => {
                 const srcCell = srcFy ? exp.fyData?.[srcFy.id]?.months?.[mIdx] : null;
-                return sum + Math.max(0, parseNum(srcCell?.value));
+                return sum + Math.max(0, parseNum(srcCell?.value, thousandsSeparator));
               }, 0)
             );
             return { key, category: exp.category, name: exp.category, grossTotal };
@@ -907,7 +912,7 @@ export function computeBulkCopyPlan({
             isEligible: matchesRechSection(exp),
             monthlyValues: Array.from({ length: 12 }, (_, mIdx) => {
               const srcCell = srcFy ? exp.fyData?.[srcFy.id]?.months?.[mIdx] : null;
-              return parseNum(srcCell?.value);
+              return parseNum(srcCell?.value, thousandsSeparator);
             }),
           })),
           monthlyRecoveries: extracted.monthlyRecoveries,
@@ -958,22 +963,22 @@ export function computeBulkCopyPlan({
       if (!targetMonth) return;
 
       const currentCell = exp.fyData?.[targetFy.id]?.months?.[mIdx];
-      const oldFormatted = currentCell?.value || formatMoneyRounded(0, currencySymbol);
-      const oldNum = parseNum(oldFormatted);
+      const oldFormatted = currentCell?.value || formatMoneyRounded(0, currencySymbol, thousandsSeparator);
+      const oldNum = parseNum(oldFormatted, thousandsSeparator);
 
       let srcNum = 0;
       if (sourceMode === "month") {
         if (overrideValuesByRow && Object.prototype.hasOwnProperty.call(overrideValuesByRow, expRowKey)) {
-          srcNum = parseNum(overrideValuesByRow[expRowKey]);
+          srcNum = parseNum(overrideValuesByRow[expRowKey], thousandsSeparator);
         } else if (
           overrideValuesByRow &&
           exp.sheetRow != null &&
           Object.prototype.hasOwnProperty.call(overrideValuesByRow, exp.sheetRow)
         ) {
-          srcNum = parseNum(overrideValuesByRow[exp.sheetRow]);
+          srcNum = parseNum(overrideValuesByRow[exp.sheetRow], thousandsSeparator);
         } else {
           const srcCell = srcFy ? exp.fyData?.[srcFy.id]?.months?.[sourceMonthIdx] : null;
-          srcNum = parseNum(srcCell?.value);
+          srcNum = parseNum(srcCell?.value, thousandsSeparator);
           const ded = singleMonthDeductionByKey[expRowKey] || 0;
           if (deductRecharged && ded > 0) {
             srcNum = Math.max(0, round2ExpHelper_(srcNum - ded));
@@ -981,7 +986,7 @@ export function computeBulkCopyPlan({
         }
       } else if (sourceMode === "fy") {
         const srcCell = srcFy ? exp.fyData?.[srcFy.id]?.months?.[mIdx] : null;
-        srcNum = parseNum(srcCell?.value);
+        srcNum = parseNum(srcCell?.value, thousandsSeparator);
         const ded = fyDeductionsByKeyMonth[expRowKey]?.[mIdx] || 0;
         if (deductRecharged && ded > 0) {
           srcNum = Math.max(0, round2ExpHelper_(srcNum - ded));
@@ -991,7 +996,7 @@ export function computeBulkCopyPlan({
         srcNum = matches.reduce((sum, entry) => sum + getBudgetMonthAmount(entry, targetMonth, mIdx), 0);
       }
 
-      const nextFormatted = formatMoneyRounded(srcNum, currencySymbol);
+      const nextFormatted = formatMoneyRounded(srcNum, currencySymbol, thousandsSeparator);
       const nextRoundedNum = Math.round(srcNum);
       if (sourceMode === "budget") {
         budgetMatchedRawTotal += nextRoundedNum;
@@ -1042,7 +1047,7 @@ export function computeBulkCopyPlan({
       if (changedCellValueMap.has(key)) {
         projectedFyTotal += changedCellValueMap.get(key);
       } else {
-        projectedFyTotal += parseNum(m?.value);
+        projectedFyTotal += parseNum(m?.value, thousandsSeparator);
       }
     });
   });

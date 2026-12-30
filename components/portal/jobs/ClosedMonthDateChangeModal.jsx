@@ -1,19 +1,16 @@
 import React from "react";
 import { useModalEscape } from "../../../hooks/useModalEscape";
+import { formatMoney as universalFormatMoney } from "../../../services/deepDiveHelper";
 
-function formatMoney(val, currencySymbol = "£") {
-  const num = Number(val) || 0;
-  const abs = Math.abs(num).toLocaleString("en-GB", {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  });
-  return num < 0 ? `-${currencySymbol}${abs}` : `${currencySymbol}${abs}`;
+function formatMoney(val, currencySymbol = "£", thousandsSeparator = ",") {
+  return universalFormatMoney(val, 2, currencySymbol, thousandsSeparator);
 }
 
 export default function ClosedMonthDateChangeModal({
   prompt,
   isSaving = false,
   currencySymbol = "£",
+  thousandsSeparator = ",",
   onSelectMode,
   onCancel,
   onConfirm,
@@ -57,6 +54,9 @@ export default function ClosedMonthDateChangeModal({
         style={{
           width: "100%",
           maxWidth: "560px",
+          maxHeight: "min(90dvh, 100%)",
+          display: "flex",
+          flexDirection: "column",
           background: "#ffffff",
           borderRadius: "10px",
           border: "1px solid #cbd5e1",
@@ -70,6 +70,7 @@ export default function ClosedMonthDateChangeModal({
             padding: "16px 20px",
             borderBottom: "1px solid #e2e8f0",
             background: "#f8fafc",
+            flexShrink: 0,
           }}
         >
           <h3
@@ -86,7 +87,7 @@ export default function ClosedMonthDateChangeModal({
           </p>
         </div>
 
-        <div style={{ padding: "16px 20px", display: "flex", flexDirection: "column", gap: "12px" }}>
+        <div style={{ padding: "16px 20px", display: "flex", flexDirection: "column", gap: "12px", flex: "1 1 auto", minHeight: 0, overflowY: "auto", WebkitOverflowScrolling: "touch" }}>
           {affectedMonths.length > 0 && (
             <div
               style={{
@@ -207,10 +208,10 @@ export default function ClosedMonthDateChangeModal({
               {canLockClosed ? (
                 <div style={{ marginTop: "4px", fontSize: "var(--pma-text-sm, 12px)", lineHeight: 1.45, color: "#475569" }}>
                   Keeps closed months up to {impact.reconciledThroughLabel || impact.reconciledThroughYm} locked at{" "}
-                  {formatMoney(lockClosed.closedPinnedRevenueSum, currencySymbol)} and spreads the remaining{" "}
-                  {formatMoney(lockClosed.openRemainingRevenue, currencySymbol)} evenly across{" "}
+                  {formatMoney(lockClosed.closedPinnedRevenueSum, currencySymbol, thousandsSeparator)} and spreads the remaining{" "}
+                  {formatMoney(lockClosed.openRemainingRevenue, currencySymbol, thousandsSeparator)} evenly across{" "}
                   {lockClosed.openMonthsCount} open month{lockClosed.openMonthsCount === 1 ? "" : "s"} (approx.{" "}
-                  {formatMoney(lockClosed.openMonthlyRevenue, currencySymbol)}/month).
+                  {formatMoney(lockClosed.openMonthlyRevenue, currencySymbol, thousandsSeparator)}/month).
                 </div>
               ) : (
                 <div style={{ marginTop: "4px", fontSize: "var(--pma-text-sm, 12px)", lineHeight: 1.45, color: "#b45309" }}>
@@ -230,6 +231,7 @@ export default function ClosedMonthDateChangeModal({
             display: "flex",
             justifyContent: "flex-end",
             gap: "8px",
+            flexShrink: 0,
           }}
         >
           <button

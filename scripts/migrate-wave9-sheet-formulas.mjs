@@ -643,7 +643,8 @@ async function main() {
             clientId: target.client.id,
             clientName: target.client.client_name,
             persist: true,
-            forceFullRebuild: true,
+            dirtyDomains: null,
+            forceRefreshHeaders: true,
           });
           dbRecalcRan = true;
           await invalidatePmaClientCache(

@@ -379,8 +379,8 @@ export function computeUnscheduledCashJobsSummary(jobs = [], invoices = []) {
     const billable = Math.max(0, baseRev + recharged);
     if (billable <= 0.01) continue;
 
-    const startDate = String(job.start_date || "").trim();
-    const endDate = String(job.end_date || "").trim();
+    const startDate = String((job.is_job_costing && job.jc_start_date ? job.jc_start_date : job.start_date) || "").trim();
+    const endDate = String((job.is_job_costing && job.jc_end_date ? job.jc_end_date : job.end_date) || "").trim();
     const noEndDate = Boolean(job.no_end_date);
 
     const missingStart = !startDate;
@@ -436,7 +436,7 @@ export async function loadUnscheduledCashJobsSummary(supabase, clientId) {
     fetchAllPagedRows((from, to) =>
       supabase
         .from("pulse_jobs")
-        .select("id, tab_type, customer_name, job_name, revenue, recharged_expenses, start_date, end_date, no_end_date, likelihood_pct, copied_to_confirmed, is_job_costing, jc_job_revenue")
+        .select("id, tab_type, customer_name, job_name, revenue, recharged_expenses, start_date, end_date, no_end_date, likelihood_pct, copied_to_confirmed, is_job_costing, jc_job_revenue, jc_start_date, jc_end_date")
         .eq("client_id", cid)
         .in("tab_type", ["confirmed", "pipeline"])
         .order("id", { ascending: true })

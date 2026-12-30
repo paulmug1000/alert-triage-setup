@@ -250,7 +250,7 @@ export async function handleRenameRetainerJob(req, res, sheets) {
 }
 
 export async function executeChangeRetainerEndDate(sheets, params = {}) {
-  let { clientSheetId, masterSheetId, client, jobName, parentRowNum, newEndDate: rawNewEndDate, noEndDate, clientName, automationCommanderSheetId, preloadedTolerances, previousEndDate, isAdmin = false, jobUuid = null, retainerSeriesId = null } = params;
+  let { clientSheetId, masterSheetId, client, jobName, parentRowNum, newEndDate: rawNewEndDate, noEndDate, clientName, automationCommanderSheetId, preloadedTolerances, previousEndDate, isAdmin = false, jobUuid = null, retainerSeriesId = null, sessionUser = null, bookingOptions = null } = params;
   const newEndDate = (noEndDate || isNoEndDateSentinel(rawNewEndDate)) ? NO_END_DATE_SHEET_VALUE : rawNewEndDate;
   if (!clientSheetId || !newEndDate || (!jobUuid && !retainerSeriesId && (!jobName || !parentRowNum))) {
     return { success: false, error: "Missing required fields" };
@@ -272,6 +272,8 @@ export async function executeChangeRetainerEndDate(sheets, params = {}) {
       isAdmin: Boolean(isAdmin),
       jobUuid: jobUuid || null,
       retainerSeriesId: retainerSeriesId || null,
+      sessionUser: sessionUser || null,
+      bookingOptions: bookingOptions || null,
     });
     if (directEnd?.handled) {
       if (!directEnd.success) {
@@ -889,21 +891,26 @@ export async function executeChangeRetainerEndDate(sheets, params = {}) {
 }
 
 export async function handleChangeRetainerEndDate(req, res, sheets) {
+  const isAdmin = Boolean(!req._liveSessionUser?.isReadOnly && (req._liveSessionUser?.isAdmin || req._liveSessionUser?.role === "Admin"));
   try {
-    const isAdmin = Boolean(!req._liveSessionUser?.isReadOnly && (req._liveSessionUser?.isAdmin || req._liveSessionUser?.role === "Admin"));
     /** @type {any} */
     const result = await executeChangeRetainerEndDate(sheets, {
       ...req.body,
       isAdmin,
+      sessionUser: req._liveSessionUser || null,
+      bookingOptions: req.body?.bookingOptions || null,
       automationCommanderSheetId: req.body.automationCommanderSheetId
     });
     if (!result.success && !result.blocked) {
-      return res.status(400).json(result);
+      return res.status(400).json({
+        ...result,
+        error: isAdmin ? result.error : sanitizeSpreadsheetTerms(result.error || "Failed changing retainer end date."),
+      });
     }
     return res.status(200).json(result);
   } catch (err) {
     console.error("❌ change_retainer_end_date error:", err);
-    return res.status(500).json({ success: false, error: err.message });
+    return res.status(500).json({ success: false, error: isAdmin ? err.message : sanitizeSpreadsheetTerms(err.message || "Failed changing retainer end date.") });
   }
 }
 
@@ -1957,8 +1964,8 @@ export async function executeChangeRetainerStartDate(sheets, params = {}) {
 }
 
 export async function handleChangeRetainerStartDate(req, res, sheets) {
+  const isAdmin = Boolean(!req._liveSessionUser?.isReadOnly && (req._liveSessionUser?.isAdmin || req._liveSessionUser?.role === "Admin"));
   try {
-    const isAdmin = Boolean(!req._liveSessionUser?.isReadOnly && (req._liveSessionUser?.isAdmin || req._liveSessionUser?.role === "Admin"));
     /** @type {any} */
     const result = await executeChangeRetainerStartDate(sheets, {
       ...req.body,
@@ -1968,12 +1975,15 @@ export async function handleChangeRetainerStartDate(req, res, sheets) {
       automationCommanderSheetId: req.body.automationCommanderSheetId
     });
     if (!result.success && !result.blocked) {
-      return res.status(400).json(result);
+      return res.status(400).json({
+        ...result,
+        error: isAdmin ? result.error : sanitizeSpreadsheetTerms(result.error || "Failed changing retainer start date."),
+      });
     }
     return res.status(200).json(result);
   } catch (err) {
     console.error("❌ change_retainer_start_date error:", err);
-    return res.status(500).json({ success: false, error: err.message });
+    return res.status(500).json({ success: false, error: isAdmin ? err.message : sanitizeSpreadsheetTerms(err.message || "Failed changing retainer start date.") });
   }
 }
 
@@ -2258,8 +2268,9 @@ export async function handleChangeRetainerSendDates(req, res, sheets) {
 
     return res.status(200).json({ success: true, updatedCount: batchData.length, slotUpdates, movedIntoFuture, updatedExpectedDate });
   } catch (err) {
+    const isAdminSend = Boolean(!req._liveSessionUser?.isReadOnly && (req._liveSessionUser?.isAdmin || req._liveSessionUser?.role === "Admin"));
     console.error("❌ change_retainer_send_dates error:", err);
-    return res.status(500).json({ success: false, error: err.message });
+    return res.status(500).json({ success: false, error: isAdminSend ? err.message : sanitizeSpreadsheetTerms(err.message || "Failed changing retainer send dates.") });
   }
 }
 
@@ -3196,7 +3207,7 @@ export async function provisionRetainerChildRows_(sheets, params = {}) {
         }, 0);
         const initialPlacedCovered = existingChildRows.length === 0
           ? realInvoicesToPlace.reduce((acc, ri) => {
-            const net = Math.max(0, (ri.amt || 0) - (ri.rechNum || 0));
+            const net = Math.max(0, retParseMoney(ri.amount) - retParseMoney(ri.ofWhichRechgd));
             return acc + ((net > 0 && monthlyFee > 0) ? Math.max(1, Math.round(net / monthlyFee)) : intervalMonths);
           }, 0)
           : 0;

@@ -167,16 +167,40 @@ export default function AllStagesParitySuite({
 
   const cancelRef = useRef(false);
   const abortControllerRef = useRef(null);
+  const runTokenRef = useRef(0);
 
   useEffect(() => {
+    runTokenRef.current += 1;
+    cancelRef.current = true;
+    if (abortControllerRef.current) {
+      try {
+        abortControllerRef.current.abort();
+      } catch { }
+      abortControllerRef.current = null;
+    }
+    setIsRunning(false);
+    setCurrentStageId(null);
     setStageOutcomes({});
     setExpandedDetailsId(null);
     setRunMeta({ startedAt: null, finishedAt: null, cancelled: false });
   }, [activeClientName]);
 
+  useEffect(() => {
+    return () => {
+      runTokenRef.current += 1;
+      cancelRef.current = true;
+      if (abortControllerRef.current) {
+        try {
+          abortControllerRef.current.abort();
+        } catch { }
+        abortControllerRef.current = null;
+      }
+    };
+  }, []);
+
   const visibleStages = PARITY_STAGES;
 
-  const executeSingleStage = async (stage) => {
+  const executeSingleStage = async (stage, runToken) => {
     setCurrentStageId(stage.id);
     setStageOutcomes((prev) => ({
       ...prev,
@@ -204,6 +228,7 @@ export default function AllStagesParitySuite({
         signal: controller.signal,
       });
       const data = await parseSafeJsonResponse_(res);
+      if (runTokenRef.current !== runToken) return "cancelled";
       const normalized = normalizeStageResponse(stage, data);
       setStageOutcomes((prev) => ({
         ...prev,
@@ -215,6 +240,7 @@ export default function AllStagesParitySuite({
       return normalized.status;
     } catch (err) {
       const isAbort = err?.name === "AbortError";
+      if (runTokenRef.current !== runToken) return "cancelled";
       setStageOutcomes((prev) => ({
         ...prev,
         [stage.id]: {
@@ -241,6 +267,7 @@ export default function AllStagesParitySuite({
     if (isRunning || disabled || stagesToRun.length === 0) return;
     setExpanded(true);
     cancelRef.current = false;
+    const runToken = ++runTokenRef.current;
     setIsRunning(true);
     setRunMeta({ startedAt: Date.now(), finishedAt: null, cancelled: false });
     if (clearExisting) {
@@ -252,11 +279,12 @@ export default function AllStagesParitySuite({
     }
 
     for (const stage of stagesToRun) {
-      if (cancelRef.current) break;
-      const st = await executeSingleStage(stage);
-      if (st === "cancelled" || cancelRef.current) break;
+      if (cancelRef.current || runTokenRef.current !== runToken) break;
+      const st = await executeSingleStage(stage, runToken);
+      if (st === "cancelled" || cancelRef.current || runTokenRef.current !== runToken) break;
     }
 
+    if (runTokenRef.current !== runToken) return;
     setCurrentStageId(null);
     setIsRunning(false);
     setRunMeta((prev) => ({

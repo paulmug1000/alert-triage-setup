@@ -119,8 +119,9 @@ async function main() {
       userEmail: "system@pulsedashboard.co.uk",
       userRole: "Admin",
     });
-    if (!res?.handled || !res?.success) {
-      throw new Error(`ABORT: updateJobFieldDirect failed for ${job.project_code}: ${res?.error || JSON.stringify(res)}`);
+    if (!res?.handled || !("success" in res) || !res.success) {
+      const errMsg = res && "error" in res ? res.error : JSON.stringify(res);
+      throw new Error(`ABORT: updateJobFieldDirect failed for ${job.project_code}: ${errMsg}`);
     }
     console.log(`  ✔ Updated ${job.project_code} (${job.customer_name}): direct_costs -> £0.00`);
   }

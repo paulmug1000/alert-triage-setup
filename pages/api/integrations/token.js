@@ -1167,8 +1167,10 @@ export default async function handler(req, res) {
               });
             }
           }
-          if (!bizInfo || bizInfo.authErrorStatus || bizInfo.errorStatus) {
-            const errStatus = bizInfo?.authErrorStatus || bizInfo?.errorStatus || 502;
+          const sageBizErrorStatus = bizInfo && "errorStatus" in bizInfo ? bizInfo.errorStatus : undefined;
+          const sageBizErrorMessage = bizInfo && "errorMessage" in bizInfo ? bizInfo.errorMessage : undefined;
+          if (!bizInfo || bizInfo.authErrorStatus || sageBizErrorStatus) {
+            const errStatus = bizInfo?.authErrorStatus || sageBizErrorStatus || 502;
             const isPermanent = errStatus === 401 || errStatus === 403;
             if (isPermanent) {
               await markIntegrationReconnectRequired({ clientKey: record.clientKey, tool: "sage", error: `HTTP ${errStatus}` });
@@ -1179,11 +1181,11 @@ export default async function handler(req, res) {
               status: errStatus,
               error: isPermanent
                 ? `Sage API Error: HTTP ${errStatus}. Re-authorization required.`
-                : (bizInfo?.errorMessage || `Sage API Error: HTTP ${errStatus}.`),
+                : (sageBizErrorMessage || `Sage API Error: HTTP ${errStatus}.`),
               reconnectRequired: isPermanent
             };
             if (!isBrowserSessionCall || sessionUser?.isAdmin) {
-              sageErrPayload.providerDetails = bizInfo?.errorMessage || "";
+              sageErrPayload.providerDetails = sageBizErrorMessage || "";
             }
             return res.status(isPermanent ? 401 : 502).json(sageErrPayload);
           }

@@ -674,7 +674,7 @@ export async function suggestAccountingSettings({ clientName, masterSheetId, isA
   } else if (auth && auth.tool === "Sage") {
     try {
       const info = await getSageBusinessInfo(auth.accessToken, { businessId: auth.businessId || auth.tenantId || "" });
-      if (info && !info.errorStatus && !info.authErrorStatus) {
+      if (info && !("errorStatus" in info) && !("authErrorStatus" in info)) {
         baseCurrency = String(info.currency || "GBP").toUpperCase() || "GBP";
         const endDateObj = parseIsoDateLocal(info.yearEndDate);
         if (endDateObj && !isNaN(endDateObj.getTime())) {
@@ -694,7 +694,13 @@ export async function suggestAccountingSettings({ clientName, masterSheetId, isA
           inspectionNotes.push(`Sage tax scheme: ${info.taxSchemeName}.`);
         }
       } else {
-        inspectionNotes.push(`Sage business API returned status ${info?.errorStatus || info?.authErrorStatus || "error"}.`);
+        const sageStatus =
+          info && "errorStatus" in info && info.errorStatus
+            ? info.errorStatus
+            : info && "authErrorStatus" in info && info.authErrorStatus
+              ? info.authErrorStatus
+              : "error";
+        inspectionNotes.push(`Sage business API returned status ${sageStatus}.`);
       }
     } catch (err) {
       console.warn("Error fetching Sage business info:", err.message);
@@ -717,8 +723,10 @@ export async function suggestAccountingSettings({ clientName, masterSheetId, isA
   }
 
   // Check for Flat Rate Scheme (unsupported in Pulse)
-  if (rawTaxBasis.includes("FLAT")) {
-    flatRateWarning = `Flat rate scheme (${rawTaxBasis}) detected in ${detectedTool}. Pulse does not support the Flat Rate VAT scheme. Please choose Cash or Accrual or consult the client.`;
+  if (rawTaxBasis.includes("FLAT") && !flatRateWarning) {
+    flatRateWarning = `Flat rate scheme detected in ${detectedTool}. Pulse does not support the Flat Rate VAT scheme. Please choose Cash or Accrual or consult the client.`;
+  }
+  if (flatRateWarning && !inspectionNotes.includes(flatRateWarning)) {
     inspectionNotes.push(flatRateWarning);
   }
 
@@ -739,28 +747,41 @@ export async function suggestAccountingSettings({ clientName, masterSheetId, isA
     try {
       const [startY, startM, startD] = startIso.split("-").map(Number);
       const [endY, endM, endD] = endIso.split("-").map(Number);
-      const whereClause = `Date>=DateTime(${startY},${startM},${startD}) AND Date<=DateTime(${endY},${endM},${endD})`;
-      const btUrl = `https://api.xero.com/api.xro/2.0/BankTransactions?where=${encodeURIComponent(whereClause)}`;
-
-      const btRes = await fetchXeroWithRetry_(
-        btUrl,
-        {
-          headers: {
-            "Authorization": `Bearer ${auth.accessToken}`,
-            "Xero-tenant-id": auth.tenantId,
-            "Accept": "application/json"
+      const whereClause = `Date>=DateTime(${startY},${startM},${startD}) AND Date<=DateTime(${endY},${endM},${endD}) AND Status!="DELETED" AND Status!="VOIDED"`;
+      const txs = [];
+      let btStatusOk = true;
+      let btErrorStatus = null;
+      for (let page = 1; page <= 20; page++) {
+        const btUrl = `https://api.xero.com/api.xro/2.0/BankTransactions?where=${encodeURIComponent(whereClause)}&page=${page}`;
+        const btRes = await fetchXeroWithRetry_(
+          btUrl,
+          {
+            headers: {
+              "Authorization": `Bearer ${auth.accessToken}`,
+              "Xero-tenant-id": auth.tenantId,
+              "Accept": "application/json"
+            },
+            redirect: "manual",
           },
-          redirect: "manual",
-        },
-        { label: "Xero BankTransactions", maxRetries: 2, maxTotalSleepMs: 12_000 }
-      );
-
-      if (btRes.ok) {
+          { label: `Xero BankTransactions p${page}`, maxRetries: 2, maxTotalSleepMs: 12_000 }
+        );
+        if (!btRes.ok) {
+          if (page === 1) {
+            btStatusOk = false;
+            btErrorStatus = btRes.status;
+          }
+          break;
+        }
         const btData = typeof btRes.json === "function" ? await btRes.json() : btRes.json;
-        const txs = btData?.BankTransactions || [];
+        const pageTxs = btData?.BankTransactions || [];
+        txs.push(...pageTxs);
+        if (pageTxs.length < 100) break;
+      }
+
+      if (btStatusOk) {
         const payeDates = [];
         for (const tx of txs) {
-          if (tx.Status === "DELETED") continue;
+          if (tx.Status === "DELETED" || tx.Status === "VOIDED") continue;
           const partyName = tx.Contact?.Name || "";
           const text = `${partyName} ${tx.Reference || ""} ${(tx.LineItems || []).map(l => l.Description).join(" ")}`;
           const { isPaye, isVat } = classifyHmrcTransaction({ text, partyName });
@@ -773,7 +794,7 @@ export async function suggestAccountingSettings({ clientName, masterSheetId, isA
         }
         payeResult = derivePayeCycleFromDates(payeDates);
       } else {
-        transactionFetchError = `Xero bank transactions API returned status ${btRes.status}.`;
+        transactionFetchError = `Xero bank transactions API returned status ${btErrorStatus}.`;
         payeResult.evidence = `${transactionFetchError} Defaulting to Monthly.`;
       }
     } catch (txErr) {

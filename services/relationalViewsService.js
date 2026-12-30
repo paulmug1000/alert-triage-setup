@@ -2141,7 +2141,8 @@ export async function updateCellNoteDirect({
       }
     }
     if (!Number.isInteger(effRowNum)) effRowNum = parseInt(rowNum, 10);
-    if (effRowNum < 2 || effRowNum > 80 || effColIdx < 1 || effColIdx > 36 || !Number.isInteger(effRowNum) || !Number.isInteger(effColIdx)) {
+    const isOutOfWinCashYm = Boolean(effMonthKey && /^\d{4}-\d{2}$/.test(effMonthKey) && (!Number.isInteger(effColIdx) || effColIdx < 1 || effColIdx > 36));
+    if (effRowNum < 2 || effRowNum > 80 || !Number.isInteger(effRowNum) || (!isOutOfWinCashYm && (!Number.isInteger(effColIdx) || effColIdx < 1 || effColIdx > 36))) {
       return { handled: false };
     }
     const { getOrInitAdj, flush } = await createCashAdjustmentBatchWriter_({
@@ -2150,7 +2151,7 @@ export async function updateCellNoteDirect({
       existingRows: adjRows || [],
       cashValuesGrid: Array.isArray(cashBp?.values_grid) ? cashBp.values_grid : [],
     });
-    const rec = getOrInitAdj(effRowNum, effColIdx);
+    const rec = getOrInitAdj(effRowNum, isOutOfWinCashYm ? null : effColIdx, isOutOfWinCashYm ? effMonthKey : "");
     rec.cell_note = cleanNote;
     await flush();
 

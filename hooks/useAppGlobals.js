@@ -26,15 +26,28 @@ export function AppGlobalsProvider({ children }) {
       try {
         const stored = localStorage.getItem("pulse_cached_all_clients");
         if (stored) {
-          const list = JSON.parse(stored);
+          const parsed = JSON.parse(stored);
+          const sessionUser = window.__PULSE_SESSION_USER__ || null;
+          const sessionEmail = String(sessionUser?.email || "").trim().toLowerCase();
+          const isFullAdmin = Boolean(sessionUser?.isAdmin || sessionUser?.role === "Admin");
+          let list = null;
+          if (parsed && typeof parsed === "object" && !Array.isArray(parsed) && Array.isArray(parsed.data)) {
+            const ownerEmail = String(parsed.ownerEmail || "").trim().toLowerCase();
+            if (!sessionEmail || ownerEmail !== sessionEmail || Boolean(parsed.isSysAdmin) !== isFullAdmin) {
+              localStorage.removeItem("pulse_cached_all_clients");
+              return {};
+            }
+            list = parsed.data;
+          } else if (Array.isArray(parsed)) {
+            localStorage.removeItem("pulse_cached_all_clients");
+            return {};
+          }
           if (Array.isArray(list) && list.length > 0) {
             const missingUuid = list.some((c) => !c?.clientId || !UUID_KEY_RE.test(String(c.clientId).trim()));
             if (missingUuid) {
               localStorage.removeItem("pulse_cached_all_clients");
               return {};
             }
-            const sessionUser = window.__PULSE_SESSION_USER__ || null;
-            const isFullAdmin = Boolean(sessionUser?.isAdmin || sessionUser?.role === "Admin");
             const assignedSet = Array.isArray(sessionUser?.assignedClients)
               ? new Set(sessionUser.assignedClients.map((n) => String(n || "").trim().toLowerCase()))
               : null;
@@ -346,23 +359,55 @@ export function AppGlobalsProvider({ children }) {
     return p.startsWith("/pulse") || p.startsWith("/portal");
   };
 
+  const purgeClientCacheStore = useCallback(() => {
+    clientCacheStoreRef.current = createPmaClientCacheStore(20);
+    queueRef.current = [];
+    queuedTaskMapRef.current.clear();
+    inFlightPrefetchesRef.current.clear();
+    inFlightMetaRef.current.clear();
+    if (queueTimerRef.current) {
+      clearTimeout(queueTimerRef.current);
+      queueTimerRef.current = null;
+    }
+  }, []);
+
+  // Keep AppGlobalsProvider user state synced with useAuth across both /pma and /pulse
+  useEffect(() => {
+    if (typeof window === "undefined") return undefined;
+    const onSessionStateChanged = (event) => {
+      const detail = event?.detail || {};
+      const nextUser = detail.authenticated && detail.user && typeof detail.user === "object"
+        ? detail.user
+        : null;
+      if (!detail.authenticated || !nextUser) {
+        purgeClientCacheStore();
+      }
+      setUser(nextUser);
+    };
+    const onMobileAuthComplete = (event) => {
+      const nextUser = event?.detail?.user && typeof event.detail.user === "object"
+        ? event.detail.user
+        : null;
+      purgeClientCacheStore();
+      setUser(nextUser);
+    };
+    window.addEventListener("pulse:session-state-changed", onSessionStateChanged);
+    window.addEventListener("pulse:mobile-auth-complete", onMobileAuthComplete);
+    return () => {
+      window.removeEventListener("pulse:session-state-changed", onSessionStateChanged);
+      window.removeEventListener("pulse:mobile-auth-complete", onMobileAuthComplete);
+    };
+  }, [purgeClientCacheStore]);
+
   // Clear all cached client data whenever the authenticated user changes or logs out
   const prevUserScopeRef = useRef(null);
   useEffect(() => {
     const nextScope = user?.email ? `${String(user.email).trim().toLowerCase()}::${String(user.role || "")}` : "";
     if (prevUserScopeRef.current !== null && prevUserScopeRef.current !== nextScope) {
-      clientCacheStoreRef.current = createPmaClientCacheStore(20);
-      queueRef.current = [];
-      queuedTaskMapRef.current.clear();
-      inFlightPrefetchesRef.current.clear();
-      inFlightMetaRef.current.clear();
-      if (queueTimerRef.current) {
-        clearTimeout(queueTimerRef.current);
-        queueTimerRef.current = null;
-      }
+      purgeClientCacheStore();
     }
     prevUserScopeRef.current = nextScope;
-  }, [user?.email, user?.role]);
+  }, [user?.email, user?.role, purgeClientCacheStore]);
 
   useEffect(() => {
     managedClientRef.current = managedClient;

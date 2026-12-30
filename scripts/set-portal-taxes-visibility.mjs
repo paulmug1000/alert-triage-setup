@@ -11,7 +11,8 @@
  */
 
 import { getSupabaseAdmin } from "../services/supabaseClient.js";
-import { redisClient, ensureRedisConnected } from "../services/redisClient.js";
+import { invalidatePmaClientCache } from "../services/cacheService.js";
+import { invalidateTenantKeyInfoCache } from "../services/tenantKeyInfoService.js";
 
 const APPLY = process.argv.includes("--apply");
 const ENABLED_NAMES = new Set(["eleven"]);
@@ -41,7 +42,7 @@ async function main() {
   for (let from = 0; ; from += 1000) {
     const { data, error: cErr } = await sb
       .from("clients")
-      .select("id, client_sheet_id, normalized_key")
+      .select("id, client_sheet_id, master_sheet_id, normalized_key")
       .order("id", { ascending: true })
       .range(from, from + 999);
     if (cErr) {
@@ -80,7 +81,6 @@ async function main() {
     return;
   }
 
-  const cacheKeysToDel = [];
   for (const c of changes) {
     const { error: upErr } = await sb
       .from("tenant_key_info")
@@ -90,27 +90,14 @@ async function main() {
       throw new Error(`Failed to update ${c.clientName}: ${upErr.message}`);
     }
     const cl = clientById.get(c.clientId);
-    const normName = c.clientName.toLowerCase().trim();
-    cacheKeysToDel.push(`client_settings:${normName}`);
-    if (cl?.client_sheet_id) {
-      cacheKeysToDel.push(`pma_vat_${cl.client_sheet_id}`);
-      cacheKeysToDel.push(`portal_payload_${cl.client_sheet_id}`);
-    }
-    if (cl?.normalized_key) {
-      cacheKeysToDel.push(`pma_vat_sb-client-${cl.normalized_key}`);
-      cacheKeysToDel.push(`portal_payload_sb-client-${cl.normalized_key}`);
-    }
+    invalidateTenantKeyInfoCache(c.clientName, c.clientId);
+    await invalidatePmaClientCache(
+      cl?.client_sheet_id || c.clientId,
+      cl?.master_sheet_id || null,
+      ["settings", "jobs", "views"]
+    );
   }
-
-  try {
-    await ensureRedisConnected(1000);
-    if (redisClient?.isOpen && cacheKeysToDel.length > 0) {
-      await redisClient.del(cacheKeysToDel);
-      console.log(`Cleared ${cacheKeysToDel.length} Redis cache keys.`);
-    }
-  } catch (rErr) {
-    console.warn("Redis cache clear skipped:", rErr?.message || rErr);
-  }
+  console.log(`Invalidated caches for ${changes.length} client(s).`);
 
   console.log(`Updated ${changes.length} client(s).`);
 }

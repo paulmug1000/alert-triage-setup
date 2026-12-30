@@ -179,7 +179,7 @@ export async function getClientCashBankBreakdowns(clientName, options = {}) {
       if (relErr && throwOnError) {
         throw new Error(`pulse_cash_bank_balances read failed: ${relErr.message}`);
       }
-      if (!relErr && Array.isArray(relRows) && (relRows.length > 0 || forceSource === "relational")) {
+      if (!relErr && Array.isArray(relRows)) {
         const months = createSafeMap_();
         for (const row of relRows) {
           const mKey = String(row?.period_ym || "").trim();

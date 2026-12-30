@@ -216,6 +216,14 @@ export async function compileAndPersistDirectorDividendsToOutgoings({
       34: sumFy(21, 32),
       49: sumFy(36, 47),
     };
+    for (let f = 3; f < fyCount; f++) {
+      let s = 0;
+      for (let m = 0; m < 12; m++) {
+        const ym = horizonYms[f * 12 + m];
+        if (ym && monthlyYm[ym] !== undefined) s += Number(monthlyYm[ym] || 0);
+      }
+      if (Math.abs(s) > 0.005) fyTotals[`fy:${f + 1}`] = round2(s);
+    }
 
     const payload = {
       client_id: sbCtx.clientId,
@@ -787,18 +795,38 @@ export async function syncSingleDirectorScheduleFromOutgoingsRow118_({ supabase,
     console.warn(`[directorDividendsService] Single-schedule delivery_pct sync warning: ${schedUpdErr.message}`);
   }
 
-  const { data: existingItems } = await supabase
-    .from("pulse_director_dividend_items")
-    .select("id, period_ym, status, delivery_pct, notes")
-    .eq("client_id", sbCtx.clientId)
-    .eq("schedule_id", sched.id)
-    .range(0, 500);
+  const existingItems = [];
+  for (let from = 0; ; from += 1000) {
+    const { data: page, error: pgErr } = await supabase
+      .from("pulse_director_dividend_items")
+      .select("id, period_ym, status, delivery_pct, notes")
+      .eq("client_id", sbCtx.clientId)
+      .eq("schedule_id", sched.id)
+      .order("period_ym", { ascending: true })
+      .order("id", { ascending: true })
+      .range(from, from + 999);
+    if (pgErr) throw new Error(`Failed loading dividend items: ${pgErr.message}`);
+    const rows = Array.isArray(page) ? page : [];
+    existingItems.push(...rows);
+    if (rows.length < 1000) break;
+  }
   const existingByYm = new Map();
-  for (const it of Array.isArray(existingItems) ? existingItems : []) {
+  for (const it of existingItems) {
     if (it?.period_ym) existingByYm.set(String(it.period_ym), it);
   }
 
-  const monthlyYm = outgoingRow118.monthly_ym_amounts || {};
+  const monthlyYm = { ...(outgoingRow118.monthly_ym_amounts || {}) };
+  if (Object.keys(monthlyYm).length === 0 && outgoingRow118.monthly_amounts && typeof outgoingRow118.monthly_amounts === "object") {
+    const { loadClientYmLookups_ } = await import("./relationalWorkspaceInputsService.js");
+    const ymLookups = await loadClientYmLookups_(sbCtx, supabase).catch(() => null);
+    const colToYm = ymLookups?.Outgoings?.colToYm || null;
+    if (colToYm) {
+      for (const [colKey, val] of Object.entries(outgoingRow118.monthly_amounts)) {
+        const ym = colToYm.get(Number(colKey));
+        if (ym && YM_RE.test(ym)) monthlyYm[ym] = val;
+      }
+    }
+  }
   const upserts = [];
   const positiveYms = new Set();
   for (const [ym, rawVal] of Object.entries(monthlyYm)) {

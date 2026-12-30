@@ -54,18 +54,6 @@ export default async function handler(req, res) {
   const clientName = statePayload?.clientName || clientKey;
   const masterSheetId = statePayload?.masterSheetId;
 
-  // 2. Handle user cancellation or denial gracefully
-  if (error) {
-    console.warn("⚠️ Excel OAuth cancelled or denied by user:", error, error_description);
-    const sep = returnUrl.includes("?") ? "&" : "?";
-    const clientParam = clientName && !returnUrl.includes("client=") ? `&client=${encodeURIComponent(clientName)}` : "";
-    return res.redirect(`${returnUrl}${sep}integration=excel&status=denied&error=${encodeURIComponent(error_description || error)}${clientParam}`);
-  }
-
-  if (!code || !state) {
-    return res.status(400).json({ error: "Missing authorization code or state parameter." });
-  }
-
   const cookies = parseCookies(req.headers.cookie);
   const savedNonce = cookies.pulse_excel_nonce;
 
@@ -73,7 +61,26 @@ export default async function handler(req, res) {
   const clearCookieOptions = `Path=/api/integrations/excel; HttpOnly; SameSite=Lax; Max-Age=0${isProd ? "; Secure" : ""}`;
   res.setHeader("Set-Cookie", `pulse_excel_nonce=; ${clearCookieOptions}`);
 
-  if (!savedNonce || !statePayload?.nonce || !safeCompareSecret(String(statePayload.nonce), String(savedNonce))) {
+  const isNonceValid = Boolean(
+    savedNonce && statePayload?.nonce && safeCompareSecret(String(statePayload.nonce), String(savedNonce))
+  );
+
+  // 2. Handle user cancellation or denial gracefully
+  if (error) {
+    console.warn("⚠️ Excel OAuth cancelled or denied by user:", error, error_description);
+    const sep = returnUrl.includes("?") ? "&" : "?";
+    if (!isNonceValid) {
+      return res.redirect(`${returnUrl}${sep}integration=excel&status=denied&error=oauth_cancelled`);
+    }
+    const clientParam = clientName && !returnUrl.includes("client=") ? `&client=${encodeURIComponent(clientName)}` : "";
+    return res.redirect(`${returnUrl}${sep}integration=excel&status=denied&error=${encodeURIComponent(String(error_description || error).slice(0, 200))}${clientParam}`);
+  }
+
+  if (!code || !state) {
+    return res.status(400).json({ error: "Missing authorization code or state parameter." });
+  }
+
+  if (!isNonceValid) {
     return res.status(403).json({ error: "State nonce verification failed (potential CSRF attempt)." });
   }
 

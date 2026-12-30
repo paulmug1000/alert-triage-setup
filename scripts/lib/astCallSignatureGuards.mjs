@@ -157,7 +157,30 @@ function detectClosedBodyOptionsKeys(fnNode, paramName) {
       }
     }
   }
-  if (!destructuredKeys || hasRest) return null;
+  if (!destructuredKeys || hasRest) {
+    // Also detect closed `paramName.prop` / `paramName?.prop` member-access sets
+    // when paramName is never passed wholesale or accessed with computed brackets.
+    const propKeys = new Set();
+    let unsafeUse = false;
+    const visitProps = (node) => {
+      if (unsafeUse) return;
+      if (ts.isIdentifier(node) && node.text === paramName) {
+        const p = node.parent;
+        if (p && (ts.isPropertyAccessExpression(p) || (ts.isPropertyAccessChain && ts.isPropertyAccessChain(p))) && p.expression === node) {
+          propKeys.add(p.name.text);
+          return;
+        }
+        if (p && ts.isPropertyAccessExpression(p) && p.name === node) return;
+        if (p && ts.isPropertyAssignment(p) && p.name === node) return;
+        if (p && ts.isBinaryExpression(p) && p.left === node && (p.operatorToken.kind === ts.SyntaxKind.BarBarToken || p.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken)) return;
+        unsafeUse = true;
+        return;
+      }
+      ts.forEachChild(node, visitProps);
+    };
+    visitProps(fnNode.body);
+    return !unsafeUse && propKeys.size > 0 ? propKeys : null;
+  }
 
   // Ensure paramName is NOT referenced anywhere else in the body
   const visit = (node) => {
@@ -375,6 +398,16 @@ export function scanAstCallAndReturnShapes(
             if (isExp) exp.set(decl.name.text, sig);
           }
         }
+      } else if (ts.isExportDeclaration(st) && !st.moduleSpecifier && st.exportClause && ts.isNamedExports(st.exportClause)) {
+        for (const el of st.exportClause.elements) {
+          const localName = (el.propertyName || el.name).text;
+          const exportName = el.name.text;
+          const localSig = loc.get(localName);
+          if (localSig) exp.set(exportName, localSig);
+        }
+      } else if (ts.isExportAssignment(st) && !st.isExportEquals && ts.isIdentifier(st.expression)) {
+        const localSig = loc.get(st.expression.text);
+        if (localSig) exp.set("default", localSig);
       } else if (ts.isExportDeclaration(st) && st.moduleSpecifier && ts.isStringLiteral(st.moduleSpecifier)) {
         const targetFile = resolveImportPath(file, st.moduleSpecifier.text, fileSet);
         if (!targetFile) continue;
@@ -463,6 +496,8 @@ export function scanAstCallAndReturnShapes(
                 dynBindings.set(el.name.text, { targetFile, exportedName, isNamespace: false });
               }
             }
+          } else if (targetFile && ts.isIdentifier(node.name)) {
+            dynBindings.set(node.name.text, { targetFile, exportedName: "*", isNamespace: true });
           }
         }
       }
@@ -486,6 +521,10 @@ export function scanAstCallAndReturnShapes(
         const stBind = staticBindings.get(expr.expression.text);
         if (stBind && stBind.isNamespace) {
           return resolveExportSig(stBind.targetFile, expr.name.text);
+        }
+        const dynBind = dynBindings.get(expr.expression.text);
+        if (dynBind && dynBind.isNamespace) {
+          return resolveExportSig(dynBind.targetFile, expr.name.text);
         }
       }
       return null;
@@ -688,6 +727,34 @@ export function scanAstCallAndReturnShapes(
                 ) {
                   varSigs.set(decl.name.text, { ...resolved, reassigned: !isConst, unawaitedAsync: !hasAwait && resolved.sig.isAsync });
                 }
+              }
+            } else if (ts.isArrayBindingPattern(decl.name) && decl.initializer) {
+              let init = decl.initializer;
+              let hasAwait = false;
+              while (ts.isAwaitExpression(init) || ts.isParenthesizedExpression(init)) {
+                if (ts.isAwaitExpression(init)) hasAwait = true;
+                init = init.expression;
+              }
+              if (
+                hasAwait &&
+                ts.isCallExpression(init) &&
+                ts.isPropertyAccessExpression(init.expression) &&
+                ts.isIdentifier(init.expression.expression) &&
+                init.expression.expression.text === "Promise" &&
+                init.expression.name.text === "all" &&
+                init.arguments.length === 1 &&
+                ts.isArrayLiteralExpression(init.arguments[0])
+              ) {
+                const elems = init.arguments[0].elements;
+                decl.name.elements.forEach((bEl, idx) => {
+                  if (ts.isOmittedExpression(bEl) || !ts.isIdentifier(bEl.name)) return;
+                  const argEl = elems[idx];
+                  if (!argEl || !ts.isCallExpression(argEl)) return;
+                  const resolved = resolveCallee(argEl.expression);
+                  if (resolved?.sig && (resolved.sig.closedReturnKeys || resolved.sig.alwaysArray)) {
+                    varSigs.set(bEl.name.text, { ...resolved, reassigned: !isConst, unawaitedAsync: false });
+                  }
+                });
               }
             }
           }

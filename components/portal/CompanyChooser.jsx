@@ -131,7 +131,7 @@ export default function CompanyChooser({
                 style={{
                   width: "100%",
                   padding: "0.75rem 1rem",
-                  fontSize: "14px",
+                  fontSize: "13px",
                   borderRadius: "8px",
                   border: "1px solid #cbd5e1",
                   outline: "none",
@@ -169,7 +169,7 @@ export default function CompanyChooser({
             <div
               style={{
                 display: "grid",
-                gridTemplateColumns: clients.length === 1 ? "1fr" : "repeat(auto-fill, minmax(280px, 1fr))",
+                gridTemplateColumns: clients.length === 1 ? "1fr" : "repeat(auto-fill, minmax(min(100%, 280px), 1fr))",
                 gap: "1rem"
               }}
             >

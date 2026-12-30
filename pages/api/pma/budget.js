@@ -102,11 +102,27 @@ function sanitizeBudgetResultForSession(result, sessionUser, isSysAdmin) {
             })
           )
         : undefined;
+    const redactedTypedBudget =
+      restOut.typedBudget && typeof restOut.typedBudget === "object"
+        ? {
+            ...restOut.typedBudget,
+            ...(restOut.typedBudget.unpinnedItems && typeof restOut.typedBudget.unpinnedItems === "object"
+              ? {
+                  unpinnedItems: {
+                    ...restOut.typedBudget.unpinnedItems,
+                    salaries: [],
+                    dividends: [],
+                  },
+                }
+              : {}),
+          }
+        : undefined;
     out = {
       ...restOut,
       salaryIncreaseRules: [],
       temporaryAdjustments: [],
       plannedBonuses: [],
+      ...(redactedTypedBudget ? { typedBudget: redactedTypedBudget } : {}),
       ...(redactedLocksByFy ? { budgetLocksByFy: redactedLocksByFy } : {}),
       ...(Object.prototype.hasOwnProperty.call(restOut, "salarySyncByFy") ? { salarySyncByFy: {} } : {}),
       ...(Array.isArray(out.belowOperatingProfitByFy)

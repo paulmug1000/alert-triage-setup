@@ -1,13 +1,9 @@
 import React from "react";
 import { sanitizeSpreadsheetTerms } from "../../utils/helpers";
+import { formatMoney as formatMoneyBase } from "../../utils/formatMoney";
 
-function formatMoney(val, currencySymbol = "£") {
-  const num = Number(val) || 0;
-  const abs = Math.abs(num).toLocaleString("en-GB", {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  });
-  return num < 0 ? `-${currencySymbol}${abs}` : `${currencySymbol}${abs}`;
+function formatMoney(val, currencySymbol = "£", thousandsSeparator = ",") {
+  return formatMoneyBase(val, 2, currencySymbol, thousandsSeparator);
 }
 
 export default function ClosedMonthDateChangeAlertCard({
@@ -16,6 +12,8 @@ export default function ClosedMonthDateChangeAlertCard({
   feedback = null,
   canAct = true,
   isSysAdmin = false,
+  currencySymbol = undefined,
+  thousandsSeparator = undefined,
   onResolve,
 }) {
   const m = alert?.metadata || {};

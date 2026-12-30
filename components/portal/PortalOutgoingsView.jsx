@@ -323,6 +323,7 @@ export default function PortalOutgoingsView({
     user?.role !== "ClientManager" &&
     (isAdmin || user?.isAdmin || user?.role === "Admin")
   );
+  const canEnterFormula = Boolean(isSysAdmin && surface !== "portal");
   const isSeniorUser = Boolean(
     user?.isSenior ||
       user?.role === "Senior (Restricted)" ||
@@ -1545,10 +1546,10 @@ export default function PortalOutgoingsView({
     if (val === undefined || val === null) return "";
     const s = String(val).trim();
     if (!s || s === "—" || s === "-") return "";
-    if (isAdmin && s.startsWith("=")) return s;
+    if (canEnterFormula && s.startsWith("=")) return s;
     const num = Math.round((parseMoney(s, thousandsSeparator) || 0) * 100) / 100;
     return Number.isFinite(num) ? String(num) : "";
-  }, [isAdmin, thousandsSeparator]);
+  }, [canEnterFormula, thousandsSeparator]);
 
   const scheduleDebouncedRefresh = useCallback(() => {
     if (refreshDebounceTimerRef.current) {
@@ -1601,7 +1602,7 @@ export default function PortalOutgoingsView({
             thousandsSeparator,
             parseMoneyFn: parseMoney,
             allowNegative: category !== "contractors",
-            allowFormula: Boolean(isAdmin && category !== "contractors"),
+            allowFormula: Boolean(canEnterFormula && category !== "contractors"),
           });
           if (!norm.valid) continue;
 
@@ -1631,7 +1632,7 @@ export default function PortalOutgoingsView({
             });
           } else {
             const prevTrim = String(prevValue ?? "").trim();
-            const isPrevFormula = Boolean(isAdmin && prevTrim.startsWith("="));
+            const isPrevFormula = Boolean(canEnterFormula && prevTrim.startsWith("="));
             const prevNum = isPrevFormula ? NaN : Math.round((parseMoney(prevTrim, thousandsSeparator) || 0) * 100) / 100;
             if (norm.isFormula) {
               if (norm.raw === prevTrim) continue;
@@ -1771,7 +1772,7 @@ export default function PortalOutgoingsView({
         if (failed.length > 0) {
           applyOptimisticEntries(failed.map((f) => f.entry), true);
           const firstMsg = failed[0]?.err?.message || "Failed to update contractor expense.";
-          setSaveError(isAdmin ? firstMsg : sanitizeSpreadsheetTerms(firstMsg));
+          setSaveError(isSysAdmin ? firstMsg : sanitizeSpreadsheetTerms(firstMsg));
         }
         if (succeeded.length > 0) {
           anySuccess = true;
@@ -1871,7 +1872,7 @@ export default function PortalOutgoingsView({
     } catch (err) {
       console.error("Direct save outgoings error:", err);
       applyOptimisticEntries(entries, true);
-      setSaveError(isAdmin ? (err?.message || "Failed to save changes.") : sanitizeSpreadsheetTerms(err?.message || "Failed to save changes."));
+      setSaveError(isSysAdmin ? (err?.message || "Failed to save changes.") : sanitizeSpreadsheetTerms(err?.message || "Failed to save changes."));
       return false;
     } finally {
       pendingDirectSavesRef.current = Math.max(0, pendingDirectSavesRef.current - 1);
@@ -1890,7 +1891,7 @@ export default function PortalOutgoingsView({
     getCurrentCellDisplayValue,
     thousandsSeparator,
     category,
-    isAdmin,
+    canEnterFormula,
     isSysAdmin,
     monthHeaders,
     optimisticBlocks,
@@ -1969,7 +1970,7 @@ export default function PortalOutgoingsView({
       seedVal = String(initialText);
     } else if (isDeliveryPct) {
       seedVal = String(curVal || "0%");
-    } else if (isAdmin && String(curVal ?? "").trim().startsWith("=")) {
+    } else if (canEnterFormula && String(curVal ?? "").trim().startsWith("=")) {
       seedVal = String(curVal).trim();
     } else {
       const curNum = Math.round(parseMoney(curVal, thousandsSeparator) * 100) / 100;
@@ -2004,7 +2005,7 @@ export default function PortalOutgoingsView({
     colIdxToMonthIdx,
     monthHeaders,
     getCurrentCellDisplayValue,
-    isAdmin,
+    canEnterFormula,
     thousandsSeparator,
     setSaveError,
   ]);
@@ -2035,7 +2036,7 @@ export default function PortalOutgoingsView({
         thousandsSeparator,
         parseMoneyFn: parseMoney,
         allowNegative: category !== "contractors",
-        allowFormula: Boolean(isAdmin && category !== "contractors"),
+        allowFormula: Boolean(canEnterFormula && category !== "contractors"),
       });
       if (!norm.valid) {
         if (rawVal !== "") showGridNotice("Enter a valid numeric amount.");
@@ -2075,7 +2076,7 @@ export default function PortalOutgoingsView({
   }, [
     thousandsSeparator,
     category,
-    isAdmin,
+    canEnterFormula,
     showGridNotice,
     itemOrderMap,
     colCount,
@@ -2098,7 +2099,7 @@ export default function PortalOutgoingsView({
     const rawVal = getCurrentCellDisplayValue(item, target.itemKey, target.colIdx);
     const copyStr = isDeliveryPct
       ? String(rawVal || "0%")
-      : (isAdmin && String(rawVal ?? "").trim().startsWith("="))
+      : (canEnterFormula && String(rawVal ?? "").trim().startsWith("="))
         ? String(rawVal).trim()
         : formatGBP(parseMoney(rawVal, thousandsSeparator));
 
@@ -2118,7 +2119,7 @@ export default function PortalOutgoingsView({
       }).catch(() => { });
     }
     return true;
-  }, [activeCell, itemOrderMap, orderedVisibleItems, colCount, hasDeliveryPctCol, getCurrentCellDisplayValue, isAdmin, formatGBP, thousandsSeparator]);
+  }, [activeCell, itemOrderMap, orderedVisibleItems, colCount, hasDeliveryPctCol, getCurrentCellDisplayValue, canEnterFormula, formatGBP, thousandsSeparator]);
 
   const applyPasteToActiveCell = useCallback((clipText = "") => {
     if (isReadOnly || !activeCell) return;
@@ -2164,7 +2165,7 @@ export default function PortalOutgoingsView({
           thousandsSeparator,
           parseMoneyFn: parseMoney,
           allowNegative: category !== "contractors",
-          allowFormula: Boolean(isAdmin && category !== "contractors"),
+          allowFormula: Boolean(canEnterFormula && category !== "contractors"),
         });
         if (!norm.valid) {
           skippedInvalid += 1;
@@ -2196,7 +2197,7 @@ export default function PortalOutgoingsView({
     hasDeliveryPctCol,
     thousandsSeparator,
     category,
-    isAdmin,
+    canEnterFormula,
     showGridNotice,
   ]);
 
@@ -2298,7 +2299,7 @@ export default function PortalOutgoingsView({
           thousandsSeparator,
           parseMoneyFn: parseMoney,
           allowNegative: category !== "contractors",
-          allowFormula: Boolean(isAdmin && category !== "contractors"),
+          allowFormula: Boolean(canEnterFormula && category !== "contractors"),
         });
         if (!norm.valid) {
           skippedInvalid += 1;
@@ -2330,7 +2331,7 @@ export default function PortalOutgoingsView({
     hasDeliveryPctCol,
     thousandsSeparator,
     category,
-    isAdmin,
+    canEnterFormula,
     colIdxToMonthIdx,
     formatGBP,
     applyBatchEditUpdates,
@@ -2434,7 +2435,7 @@ export default function PortalOutgoingsView({
           const isPct = hasDeliveryPctCol && colIdx === 0;
           const normVal = isPct
             ? String(srcVal || "0%")
-            : (isAdmin && String(srcVal ?? "").trim().startsWith("="))
+            : (canEnterFormula && String(srcVal ?? "").trim().startsWith("="))
               ? String(srcVal).trim()
               : String(Math.round(parseMoney(srcVal, thousandsSeparator) * 100) / 100);
           const changes = targets.map((t) => {
@@ -2472,7 +2473,7 @@ export default function PortalOutgoingsView({
     formatGBP,
     thousandsSeparator,
     applyBatchEditUpdates,
-    isAdmin,
+    canEnterFormula,
     showGridNotice,
   ]);
 
@@ -2586,7 +2587,7 @@ export default function PortalOutgoingsView({
                 : false;
             if (isLocked) return;
             const origVal = origAlloc[idx] !== undefined ? origAlloc[idx] : `${currencySymbol}0`;
-            const isFormulaOverride = Boolean(isAdmin && String(v ?? "").trim().startsWith("="));
+            const isFormulaOverride = Boolean(canEnterFormula && String(v ?? "").trim().startsWith("="));
             const newNum = isFormulaOverride ? NaN : Math.round((parseMoney(v, thousandsSeparator) || 0) * 100) / 100;
             const origNum = Math.round((parseMoney(origVal, thousandsSeparator) || 0) * 100) / 100;
             const changed = isFormulaOverride
@@ -2680,7 +2681,7 @@ export default function PortalOutgoingsView({
       if (onRefresh) onRefresh();
     } catch (err) {
       console.error("Save outgoings error:", err);
-      setSaveError(isAdmin ? (err?.message || "An error occurred while saving.") : sanitizeSpreadsheetTerms(err?.message || "An error occurred while saving."));
+      setSaveError(isSysAdmin ? (err?.message || "An error occurred while saving.") : sanitizeSpreadsheetTerms(err?.message || "An error occurred while saving."));
     } finally {
       setIsSaving(false);
     }
@@ -2756,7 +2757,7 @@ export default function PortalOutgoingsView({
           return next;
         });
         const msg = err?.message || "Failed to update visibility.";
-        setSaveError(isAdmin ? msg : sanitizeSpreadsheetTerms(msg));
+        setSaveError(isSysAdmin ? msg : sanitizeSpreadsheetTerms(msg));
         return false;
       } finally {
         setTogglingVisKey(null);
@@ -2773,7 +2774,7 @@ export default function PortalOutgoingsView({
       selectedYear,
       showGridNotice,
       scheduleDebouncedRefresh,
-      isAdmin,
+      isSysAdmin,
       setSaveError,
     ]
   );
@@ -2988,7 +2989,7 @@ export default function PortalOutgoingsView({
       const itemKey = resolveItemKey(item, idx);
       const origAllocs = item.allocations?.[selectedYear] || item.monthlyAllocations || [];
       const currentAllocs = isEditing ? editValues[itemKey] || origAllocs : origAllocs;
-      const liveTotal = currentAllocs.reduce((sum, v) => sum + parseMoney(v), 0);
+      const liveTotal = currentAllocs.reduce((sum, v) => sum + parseMoney(v, thousandsSeparator), 0);
       const delPct = isDividends
         ? (editDeliveryPcts[itemKey] ?? optimisticDeliveryPcts[itemKey] ?? item.deliveryPct ?? "0%")
         : null;
@@ -3532,7 +3533,7 @@ export default function PortalOutgoingsView({
             /^[0-9.]$/.test(e.key) ||
             e.key === currencySymbol ||
             (category !== "contractors" && e.key === "-") ||
-            (isAdmin && category !== "contractors" && e.key === "=")
+            (canEnterFormula && category !== "contractors" && e.key === "=")
           );
         if (canStartDirect) {
           if (isCellLockedAt(item, activeCell.itemKey, activeCell.colIdx)) {
@@ -3563,7 +3564,7 @@ export default function PortalOutgoingsView({
       const rawVal = getCurrentCellDisplayValue(item, activeCell.itemKey, activeCell.colIdx);
       const copyStr = isPct
         ? String(rawVal || "0%")
-        : (isAdmin && String(rawVal ?? "").trim().startsWith("="))
+        : (canEnterFormula && String(rawVal ?? "").trim().startsWith("="))
           ? String(rawVal).trim()
           : formatGBP(parseMoney(rawVal, thousandsSeparator));
 
@@ -3623,7 +3624,7 @@ export default function PortalOutgoingsView({
     showGridNotice,
     hasDeliveryPctCol,
     currencySymbol,
-    isAdmin,
+    canEnterFormula,
     getCurrentCellDisplayValue,
     formatGBP,
     thousandsSeparator,
@@ -3838,7 +3839,7 @@ export default function PortalOutgoingsView({
         .catch(async (err) => {
           const msg = err?.message || "Failed to reorder categories.";
           reorderOutcomeRef.current = "error";
-          toast.error(isAdmin ? msg : sanitizeSpreadsheetTerms(msg), { id: "portal-contractor-reorder" });
+          toast.error(isSysAdmin ? msg : sanitizeSpreadsheetTerms(msg), { id: "portal-contractor-reorder" });
           pendingReorderCountRef.current = Math.max(0, pendingReorderCountRef.current - 1);
           setPendingReorderCount(pendingReorderCountRef.current);
           if (pendingReorderCountRef.current === 0) {
@@ -3848,7 +3849,7 @@ export default function PortalOutgoingsView({
           }
         });
     },
-    [outgoingsData?.contractors, outgoingsData?.contractorCategories, clientId, clientName, isAdmin, onRefresh, flashMovedIndicator, triggerOrderSavedToast]
+    [outgoingsData?.contractors, outgoingsData?.contractorCategories, clientId, clientName, isSysAdmin, onRefresh, flashMovedIndicator, triggerOrderSavedToast]
   );
 
   const handleReorderContractorDrag = useCallback(
@@ -3923,7 +3924,7 @@ export default function PortalOutgoingsView({
         .catch(async (err) => {
           const msg = err?.message || "Failed to reorder contractor.";
           reorderOutcomeRef.current = "error";
-          toast.error(isAdmin ? msg : sanitizeSpreadsheetTerms(msg), { id: "portal-contractor-reorder" });
+          toast.error(isSysAdmin ? msg : sanitizeSpreadsheetTerms(msg), { id: "portal-contractor-reorder" });
           pendingReorderCountRef.current = Math.max(0, pendingReorderCountRef.current - 1);
           setPendingReorderCount(pendingReorderCountRef.current);
           if (pendingReorderCountRef.current === 0) {
@@ -3933,7 +3934,7 @@ export default function PortalOutgoingsView({
           }
         });
     },
-    [outgoingsData?.contractors, outgoingsData?.contractorCategories, clientId, clientName, isAdmin, onRefresh, flashMovedIndicator, triggerOrderSavedToast]
+    [outgoingsData?.contractors, outgoingsData?.contractorCategories, clientId, clientName, isSysAdmin, onRefresh, flashMovedIndicator, triggerOrderSavedToast]
   );
 
   if (category === "dividends" && outgoingsData?.dividends === null) {

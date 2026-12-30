@@ -371,7 +371,7 @@ export default function ActivityView({
           <div style={{ marginBottom: "12px" }}>
             <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: "8px", flexWrap: "wrap", gap: "6px" }}>
               <div style={{ fontWeight: "700", color: "#0f172a", fontSize: "var(--pma-text-sm, 12.5px)" }}>
-                {ev.action || "Pulse Management Action"}
+                {ev.action || "Pulse management action"}
               </div>
               <span style={{
                 fontSize: "var(--pma-text-xs, 11px)",
@@ -585,7 +585,7 @@ export default function ActivityView({
                           </div>
                           {inv.rawChanges && inv.rawChanges !== inv.status && !inv.rawChanges.startsWith("Amount:") && (
                             <div style={{ fontSize: "var(--pma-text-2xs, 10.5px)", color: "#64748b", marginTop: "4px", fontStyle: "italic" }}>
-                              {inv.rawChanges}
+                              {effectiveIsAdmin ? inv.rawChanges : sanitizeSpreadsheetTerms(String(inv.rawChanges))}
                             </div>
                           )}
                         </td>
@@ -690,7 +690,7 @@ export default function ActivityView({
                           </div>
                           {inv.rawChanges && inv.rawChanges !== inv.status && (
                             <div style={{ fontSize: "var(--pma-text-2xs, 10.5px)", color: "#64748b", marginTop: "4px", fontStyle: "italic" }}>
-                              {inv.rawChanges}
+                              {effectiveIsAdmin ? inv.rawChanges : sanitizeSpreadsheetTerms(String(inv.rawChanges))}
                             </div>
                           )}
                         </td>
@@ -783,7 +783,7 @@ export default function ActivityView({
                           </div>
                           {exp.rawChanges && exp.rawChanges !== exp.status && (
                             <div style={{ fontSize: "var(--pma-text-2xs, 10.5px)", color: "#64748b", marginTop: "4px", fontStyle: "italic" }}>
-                              {exp.rawChanges}
+                              {effectiveIsAdmin ? exp.rawChanges : sanitizeSpreadsheetTerms(String(exp.rawChanges))}
                             </div>
                           )}
                         </td>
@@ -867,7 +867,7 @@ export default function ActivityView({
                           </div>
                           {exp.rawChanges && exp.rawChanges !== exp.status && (
                             <div style={{ fontSize: "var(--pma-text-2xs, 10.5px)", color: "#64748b", marginTop: "4px", fontStyle: "italic" }}>
-                              {exp.rawChanges}
+                              {effectiveIsAdmin ? exp.rawChanges : sanitizeSpreadsheetTerms(String(exp.rawChanges))}
                             </div>
                           )}
                         </td>
@@ -896,14 +896,14 @@ export default function ActivityView({
                 </thead>
                 <tbody>
                   {manualAdjustments.map((exp, i) => {
-                    const actionText = exp.action || exp.status || "Placeholder Adjusted";
+                    const actionText = exp.action || exp.status || "Placeholder adjusted";
                     const badgeLabel = getActionBadgeLabel(actionText, "Placeholder");
                     const bStyle = getActionBadgeStyle(exp.statusType, actionText);
                     return (
                       <tr key={i} style={{ borderBottom: i < manualAdjustments.length - 1 ? "1px solid #f1f5f9" : "none" }}>
                         <td style={{ padding: "8px 10px", verticalAlign: "top", width: "115px" }}>
                           <div style={{ fontWeight: "600", color: "#0f172a", fontSize: "var(--pma-text-xs, 11.5px)" }}>
-                            {exp.entry || exp.supplier || exp.description || "Placeholder Entry"}
+                            {exp.entry || exp.supplier || exp.description || "Placeholder entry"}
                           </div>
                           <div style={{ marginTop: "4px" }}>
                             <span style={{
@@ -964,7 +964,7 @@ export default function ActivityView({
                           </div>
                           {exp.rawChanges && exp.rawChanges !== exp.status && (
                             <div style={{ fontSize: "var(--pma-text-2xs, 10.5px)", color: "#64748b", marginTop: "4px", fontStyle: "italic" }}>
-                              {exp.rawChanges}
+                              {effectiveIsAdmin ? exp.rawChanges : sanitizeSpreadsheetTerms(String(exp.rawChanges))}
                             </div>
                           )}
                         </td>

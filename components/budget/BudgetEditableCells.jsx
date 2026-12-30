@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from "react";
+import { parseMoney } from "../../utils/formatMoney";
 import Spinner from "../Spinner";
 import DateInput from "../DateInput";
 import { formatBudgetDateDMmmYy } from "../../utils/budgetCalcHelper";
@@ -99,16 +100,12 @@ export function formatBudgetSalaryDate(val, { parseAllDates = false } = {}) {
   return String(val);
 }
 
-export function parseNum(val) {
+export function parseNum(val, thousandsSeparator = ",") {
   if (val === null || val === undefined || val === "") return 0;
   if (typeof val === "number") return isNaN(val) ? 0 : val;
   const s = String(val).trim();
   if (!s || s === "-" || s === "£-" || s === "$-" || s === "€-") return 0;
-  const isNeg = (s.startsWith("(") && s.endsWith(")")) || s.startsWith("-");
-  const cleaned = s.replace(/[£$€,\s()]/g, "");
-  const num = parseFloat(cleaned);
-  if (isNaN(num)) return 0;
-  return isNeg ? -Math.abs(num) : num;
+  return parseMoney(s, thousandsSeparator);
 }
 
 export function parsePct(val) {

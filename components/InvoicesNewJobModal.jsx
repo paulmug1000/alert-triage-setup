@@ -621,9 +621,10 @@ export default function InvoicesNewJobModal({
                 <InvoiceCostMonthControl
                   value={costMonth}
                   onChange={setCostMonth}
-                  totalAmount={parseFloat(ofWhichRechgd) || 0}
+                  totalAmount={Math.abs(parseFloat(ofWhichRechgd) || 0)}
                   invoiceSentDate={inv.sentDate}
                   jobStartDate={startDate}
+                  currencySymbol={currencySymbol}
                   compact={true}
                 />
               )}

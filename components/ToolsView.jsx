@@ -113,6 +113,10 @@ export default function ToolsView({
   const auth = useAuth();
   const isAdmin = isAdminProp !== undefined ? isAdminProp : (!auth?.user?.isReadOnly && !!(auth?.user?.isAdmin || auth?.user?.role === "Admin"));
   const isReadOnly = Boolean(auth?.user?.isReadOnly);
+  const sanitizeErr = useCallback((raw, fallback = "Operation failed") => {
+    const msg = raw || fallback;
+    return isAdmin ? msg : sanitizeSpreadsheetTerms(msg);
+  }, [isAdmin]);
 
   const [internalEomSubView, setInternalEomSubView] = useState(() => {
     if (typeof window !== "undefined") {
@@ -530,13 +534,13 @@ export default function ToolsView({
           });
         }
       } else if (showLoading) {
-        setEomBankAccountsLoadResult({ error: d.error || "Failed to refresh bank accounts" });
+        setEomBankAccountsLoadResult({ error: sanitizeErr(d.error, "Failed to refresh bank accounts") });
       }
     } catch (e) {
       if (e?.name === "AbortError" || bankAccountsSeqRef.current !== seq) return;
       console.error("eom_get_bank_accounts error:", e);
       if (showLoading) {
-        setEomBankAccountsLoadResult({ error: e?.message || "Failed to refresh bank accounts" });
+        setEomBankAccountsLoadResult({ error: sanitizeErr(e?.message, "Failed to refresh bank accounts") });
       }
     } finally {
       if (showLoading && bankAccountsSeqRef.current === seq) setEomBankAccountsLoading(false);
@@ -548,6 +552,7 @@ export default function ToolsView({
     setEomBankAccountsLoadedAt,
     setEomBankAccountsLoading,
     setEomCurrencySymbolByClient,
+    sanitizeErr,
   ]);
 
   const isCashViewActive = eomSubView === "cash" || Boolean(eomCashPendingClient);
@@ -687,10 +692,10 @@ export default function ToolsView({
     ])
       .then(([tasksD, defaultD]) => {
         if (tasksD.success) setEomAllTasks(tasksD.tasks || []);
-        else setEomClientTasksError(tasksD.error || "Failed to load tasks");
+        else setEomClientTasksError(sanitizeErr(tasksD.error, "Failed to load tasks"));
         if (defaultD && defaultD.success) setEomDefaultTasks(defaultD.defaultTasks || []);
       })
-      .catch(e => setEomClientTasksError(e.message))
+      .catch(e => setEomClientTasksError(sanitizeErr(e?.message, "Failed to load tasks")))
       .finally(() => setEomClientTasksLoading(false));
   };
 
@@ -703,10 +708,10 @@ export default function ToolsView({
       .then(r => r.json())
       .then(d => {
         if (d.success) setEomTemplates(d.templates || []);
-        else setEomTemplatesError(d.error || "Failed to load templates");
+        else setEomTemplatesError(sanitizeErr(d.error, "Failed to load templates"));
       })
-      .catch(e => setEomTemplatesError(e.message));
-  }, [setEomTemplates, setEomTemplatesError]);
+      .catch(e => setEomTemplatesError(sanitizeErr(e?.message, "Failed to load templates")));
+  }, [setEomTemplates, setEomTemplatesError, sanitizeErr]);
 
   const reloadEomTemplateManager = useCallback(() => {
     setEomManagerLoading(true);
@@ -879,7 +884,7 @@ export default function ToolsView({
   }, [allOutgoingsClients, eomCashAutofetchResults, isReadOnly]);
 
   const handleAutofetchCashBalances = async () => {
-    if (!eomCashEligibleClients.length || !eomCashMonthKey) return;
+    if (isReadOnly || !eomCashEligibleClients.length || !eomCashMonthKey) return;
     setEomCashAutofetching(true);
     setEomCashAutofetchError("");
     try {
@@ -898,7 +903,7 @@ export default function ToolsView({
       });
       const d = await resp.json().catch(() => ({}));
       if (!resp.ok || !d?.success) {
-        setEomCashAutofetchError(d?.error || "Failed to auto-fetch bank balances");
+        setEomCashAutofetchError(sanitizeErr(d?.error, "Failed to auto-fetch bank balances"));
         return;
       }
       const nextMap = {};
@@ -911,7 +916,7 @@ export default function ToolsView({
         [eomCashMonthKey]: { ...(prev[eomCashMonthKey] || {}), ...nextMap },
       }));
     } catch (err) {
-      setEomCashAutofetchError(err?.message || "Failed to auto-fetch bank balances");
+      setEomCashAutofetchError(sanitizeErr(err?.message, "Failed to auto-fetch bank balances"));
     } finally {
       setEomCashAutofetching(false);
     }
@@ -983,7 +988,7 @@ export default function ToolsView({
       }
     } catch (err) {
       if (isBulk) {
-        setEomBankReconError(err?.message || "Failed to check bank reconciliation status");
+        setEomBankReconError(sanitizeErr(err?.message, "Failed to check bank reconciliation status"));
       }
     } finally {
       if (isBulk) {
@@ -998,9 +1003,10 @@ export default function ToolsView({
         });
       }
     }
-  }, [allOutgoingsClients, isReadOnly]);
+  }, [allOutgoingsClients, isReadOnly, sanitizeErr]);
 
   const handleApproveAllCleanCashBalances = async () => {
+    if (isReadOnly) return;
     const cleanQueue = eomCashEligibleClients.filter((c) => {
       if ((eomCashCompletedClients || []).includes(c.clientName)) return false;
       const fetched = eomCashAutofetchResults?.[c.clientName];
@@ -1056,7 +1062,7 @@ export default function ToolsView({
         });
         const d = await r.json().catch(() => ({}));
         if (!r.ok || !d?.success) {
-          setEomCashAutofetchError(`Failed saving ${client.clientName}: ${d?.error || "Unknown error"}`);
+          setEomCashAutofetchError(`Failed saving ${client.clientName}: ${sanitizeErr(d?.error, "Unknown error")}`);
           break;
         }
         setEomCashCompletedClients((prev) => Array.from(new Set([...(prev || []), client.clientName])));
@@ -1200,6 +1206,7 @@ export default function ToolsView({
   };
 
   const handleCashSave = () => {
+    if (isReadOnly) return;
     const client = (allOutgoingsClients || []).find(c => c.clientName === eomCashEntryClient);
     if (!client) return;
     const amounts = Object.values(eomCashEntryAmounts);
@@ -1280,6 +1287,7 @@ export default function ToolsView({
   };
 
   const handleEomCreateBackup = (taskId, targetClientName = eomDetailClient) => {
+    if (isReadOnly) return;
     const client = (allOutgoingsClients || []).find(c => c.clientName === targetClientName);
     if (!client) return;
     setEomBackupRunning(taskId);
@@ -1294,13 +1302,13 @@ export default function ToolsView({
     })
       .then(r => r.json())
       .then(d => {
-        if (!d.success) { setEomClientTasksError(d.error || "Failed to create backup"); return; }
+        if (!d.success) { setEomClientTasksError(sanitizeErr(d.error, "Failed to create backup")); return; }
         setEomStatusOverrides(prev => {
           const withoutThis = (prev || []).filter(s => !(s.clientName === targetClientName && s.taskId === taskId));
           return [...withoutThis, { clientName: targetClientName, taskId, status: "done" }];
         });
       })
-      .catch(e => setEomClientTasksError(e.message))
+      .catch(e => setEomClientTasksError(sanitizeErr(e?.message, "Failed to create backup")))
       .finally(() => setEomBackupRunning(""));
   };
 
@@ -1339,6 +1347,7 @@ export default function ToolsView({
   };
 
   const handleEomMarkActual = (taskId, targetClientName = eomDetailClient, confirmFormulaOverride = false) => {
+    if (isReadOnly) return;
     const client = (allOutgoingsClients || []).find(c => c.clientName === targetClientName);
     if (!client) return;
     const isConfirmedOverride = confirmFormulaOverride === true;
@@ -1358,18 +1367,18 @@ export default function ToolsView({
         if (d?.requiresFormulaOverride) {
           setFormulaOverridePrompt({
             conflicts: d.formulaConflicts || [],
-            message: d.error || "",
+            message: sanitizeErr(d.error, ""),
             onConfirmAction: () => handleEomMarkActual(taskId, targetClientName, true),
           });
           return;
         }
-        if (!d.success) { setEomClientTasksError(d.error || "Failed to mark month actual"); return; }
+        if (!d.success) { setEomClientTasksError(sanitizeErr(d.error, "Failed to mark month actual")); return; }
         setEomStatusOverrides(prev => {
           const withoutThis = (prev || []).filter(s => !(s.clientName === targetClientName && s.taskId === taskId));
           return [...withoutThis, { clientName: targetClientName, taskId, status: "done" }];
         });
       })
-      .catch(e => setEomClientTasksError(e.message))
+      .catch(e => setEomClientTasksError(sanitizeErr(e?.message, "Failed to mark month actual")))
       .finally(() => setEomMarkActualRunning(""));
   };
 
@@ -1389,7 +1398,7 @@ export default function ToolsView({
   };
 
   const handleConfirmNbExclude = () => {
-    if (!eomNbExcludeModal) return;
+    if (isReadOnly || !eomNbExcludeModal) return;
     const { taskId, clientName, clientId } = eomNbExcludeModal;
     setEomNbExcludeRunning(true);
     setEomNbExcludeError("");
@@ -1408,7 +1417,7 @@ export default function ToolsView({
       .then(r => r.json())
       .then(d => {
         if (!d.success) {
-          setEomNbExcludeError(d.error || "Failed to mark month to not include new business to find");
+          setEomNbExcludeError(sanitizeErr(d.error, "Failed to mark month to not include new business to find"));
           return;
         }
         setEomStatusOverrides(prev => {
@@ -1417,11 +1426,12 @@ export default function ToolsView({
         });
         setEomNbExcludeModal(null);
       })
-      .catch(e => setEomNbExcludeError(e.message))
+      .catch(e => setEomNbExcludeError(sanitizeErr(e?.message, "Failed to mark month to not include new business to find")))
       .finally(() => setEomNbExcludeRunning(false));
   };
 
   const handleEomStatusChange = (taskId, newStatus, targetClientName = eomDetailClient) => {
+    if (isReadOnly) return;
     setEomStatusOverrides(prev => {
       const withoutThis = (prev || []).filter(s => !(s.clientName === targetClientName && s.taskId === taskId));
       return [...withoutThis, { clientName: targetClientName, taskId, status: newStatus }];
@@ -1447,9 +1457,9 @@ export default function ToolsView({
         })
           .then(r => r.json())
           .then(d => {
-            if (!d.success) setEomClientTasksError(d.error || "Failed to save status batch");
+            if (!d.success) setEomClientTasksError(sanitizeErr(d.error, "Failed to save status batch"));
           })
-          .catch(e => setEomClientTasksError(e.message));
+          .catch(e => setEomClientTasksError(sanitizeErr(e?.message, "Failed to save status batch")));
       }
     }, 1000);
   };
@@ -1489,10 +1499,10 @@ export default function ToolsView({
             if (createdNewTemplate) reloadEomTemplatesForPicker();
             reloadEomClientTasks();
           } else {
-            setEomClientTasksError(d.error || "Failed to add task");
+            setEomClientTasksError(sanitizeErr(d.error, "Failed to add task"));
           }
         })
-        .catch(e => setEomClientTasksError(e.message))
+        .catch(e => setEomClientTasksError(sanitizeErr(e?.message, "Failed to add task")))
         .finally(() => setEomAddTaskSaving(false));
     };
 

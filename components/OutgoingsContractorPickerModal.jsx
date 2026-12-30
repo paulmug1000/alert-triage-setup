@@ -13,6 +13,29 @@ import {
 import { scoreMonthlyContractorMatch } from "../utils/invoiceJobMatchScoring";
 import OutgoingsNewVendorModal from "./OutgoingsNewVendorModal";
 import { MODAL_ESCAPE_PRIORITY, useModalEscape } from "../hooks/useModalEscape";
+import { useAppGlobals } from "../hooks/useAppGlobals";
+import { useMobileVisualViewport, getSafeAreaOverlayPadding } from "../hooks/useMobileVisualViewport";
+
+function getContractorIdentityKey(x) {
+  if (!x) return "";
+  if (x.outgoingItemUuid) return `uuid:${x.outgoingItemUuid}`;
+  if (x.sheetRow != null && x.sheetRow !== "") return `row:${x.sheetRow}`;
+  const norm = String(x.name || "").toLowerCase().trim();
+  return norm ? `name:${norm}` : "";
+}
+
+function getMonthIdentityKey(m) {
+  return m?.colLetter || m?.monthKey || m?.isoMonth || m?.label || "";
+}
+
+function getContractorCell(contractor, month) {
+  const cells = contractor?.cells;
+  if (!cells || !month) return { value: "", note: "", blocks: [] };
+  if (month.colLetter && cells[month.colLetter] !== undefined) return cells[month.colLetter];
+  if (month.monthKey && cells[month.monthKey] !== undefined) return cells[month.monthKey];
+  if (month.isoMonth && cells[month.isoMonth] !== undefined) return cells[month.isoMonth];
+  return { value: "", note: "", blocks: [] };
+}
 
 export default function OutgoingsContractorPickerModal({
   isOpen,
@@ -22,8 +45,12 @@ export default function OutgoingsContractorPickerModal({
   expense,
   onSelectCell,
   isAdmin = false,
+  isReadOnly: propIsReadOnly = false,
   currencySymbol: propCurrencySymbol = "",
 }) {
+  const { user } = useAppGlobals();
+  const isReadOnly = Boolean(propIsReadOnly || user?.isReadOnly);
+  const mobileViewport = useMobileVisualViewport(Boolean(isOpen));
   const [loadedCurrencySymbol, setLoadedCurrencySymbol] = useState("£");
   const currencySymbol = propCurrencySymbol || loadedCurrencySymbol || "£";
   const [loading, setLoading] = useState(false);
@@ -35,9 +62,11 @@ export default function OutgoingsContractorPickerModal({
   const [replacePrompt, setReplacePrompt] = useState(null);
   const [showNewVendorModal, setShowNewVendorModal] = useState(false);
   const prevClientIdRef = useRef(clientId);
+  const fetchReqSeqRef = useRef(0);
 
   const fetchOutgoings = useCallback(async (bypassCache = false) => {
     if (!clientId) return;
+    const reqSeq = ++fetchReqSeqRef.current;
     setLoading(true);
     setError(null);
     try {
@@ -51,6 +80,7 @@ export default function OutgoingsContractorPickerModal({
         })
       });
       const data = await res.json().catch(() => ({}));
+      if (reqSeq !== fetchReqSeqRef.current) return;
       if (!res.ok || !data?.success) throw new Error(data?.error || "Failed to load contractor data");
       if (data.currencySymbol) setLoadedCurrencySymbol(data.currencySymbol);
 
@@ -61,7 +91,15 @@ export default function OutgoingsContractorPickerModal({
         const merged = [...fresh];
         if (isSameClient && Array.isArray(prev)) {
           for (const p of prev) {
-            if (!merged.some(m => m.sheetRow === p.sheetRow || (m.name || "").toLowerCase().trim() === (p.name || "").toLowerCase().trim())) {
+            const pKey = getContractorIdentityKey(p);
+            const pNorm = String(p.name || "").toLowerCase().trim();
+            const exists = merged.some(m => {
+              const mKey = getContractorIdentityKey(m);
+              if (pKey && mKey && pKey === mKey) return true;
+              const mNorm = String(m.name || "").toLowerCase().trim();
+              return Boolean(pNorm && mNorm && pNorm === mNorm);
+            });
+            if (!exists) {
               merged.unshift(p);
             }
           }
@@ -92,10 +130,11 @@ export default function OutgoingsContractorPickerModal({
         setMonthWindowOffset(Math.max(0, Math.min(maxOffset, targetMonthIdx - 2)));
       }
     } catch (err) {
+      if (reqSeq !== fetchReqSeqRef.current) return;
       const rawErr = err.message || "Failed to load contractor data";
       setError(isAdmin ? rawErr : sanitizeSpreadsheetTerms(rawErr));
     } finally {
-      setLoading(false);
+      if (reqSeq === fetchReqSeqRef.current) setLoading(false);
     }
   }, [clientId, expense, isAdmin]);
 
@@ -125,7 +164,7 @@ export default function OutgoingsContractorPickerModal({
   });
 
   // Identify likely matching month
-  const likelyMonthColLetter = useMemo(() => {
+  const likelyMonthKey = useMemo(() => {
     if (!expense?.date || months.length === 0) return null;
     const dStr = String(expense.date).trim();
     // 1. DD-Mon-YY
@@ -133,13 +172,13 @@ export default function OutgoingsContractorPickerModal({
     if (mMatch) {
       const targetLabel = `${mMatch[2]}-${mMatch[3].slice(-2)}`.toLowerCase();
       const found = months.find(m => m.label.toLowerCase() === targetLabel);
-      if (found) return found.colLetter;
+      if (found) return getMonthIdentityKey(found);
     }
     // 2. YYYY-MM-DD
     const isoMatch = dStr.match(/^(\d{4})-(\d{2})/);
     if (isoMatch) {
       const found = months.find(m => (m.isoMonth || "").startsWith(isoMatch[0]));
-      if (found) return found.colLetter;
+      if (found) return getMonthIdentityKey(found);
     }
     return null;
   }, [expense?.date, months]);
@@ -150,7 +189,7 @@ export default function OutgoingsContractorPickerModal({
   );
 
   // Identify likely matching contractor (strictly excluding category headers)
-  const likelyContractorRow = useMemo(() => {
+  const likelyContractorKey = useMemo(() => {
     const realList = groupedContractorsInfo.realContractors || [];
     if (!realList.length) return null;
     const vendorText = String(expense?.vendor || "").trim();
@@ -159,7 +198,7 @@ export default function OutgoingsContractorPickerModal({
 
     let bestScore = 0;
     let bestLen = 0;
-    let bestRow = null;
+    let bestKey = null;
 
     realList.forEach(c => {
       const cName = String(c.name || "").trim();
@@ -169,11 +208,11 @@ export default function OutgoingsContractorPickerModal({
       if (score >= 75 && (score > bestScore || (score === bestScore && cName.length > bestLen))) {
         bestScore = score;
         bestLen = cName.length;
-        bestRow = c.sheetRow;
+        bestKey = getContractorIdentityKey(c) || null;
       }
     });
 
-    return bestRow;
+    return bestKey;
   }, [groupedContractorsInfo.realContractors, expense]);
 
   // Filter real contractors by search query
@@ -231,9 +270,13 @@ export default function OutgoingsContractorPickerModal({
         backdropFilter: "blur(4px)",
         zIndex: 1050,
         display: "flex",
-        alignItems: "center",
+        alignItems: mobileViewport ? "stretch" : "center",
         justifyContent: "center",
-        padding: "calc(20px + env(safe-area-inset-top, 0px)) calc(20px + env(safe-area-inset-right, 0px)) calc(20px + env(safe-area-inset-bottom, 0px)) calc(20px + env(safe-area-inset-left, 0px))", boxSizing: "border-box"
+        padding: mobileViewport
+          ? getSafeAreaOverlayPadding(mobileViewport, 12)
+          : "calc(20px + env(safe-area-inset-top, 0px)) calc(20px + env(safe-area-inset-right, 0px)) calc(20px + env(safe-area-inset-bottom, 0px)) calc(20px + env(safe-area-inset-left, 0px))",
+        boxSizing: "border-box",
+        ...(mobileViewport ? { top: `${mobileViewport.offsetTop}px`, height: `${mobileViewport.height}px`, bottom: "auto" } : {}),
       }}
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
@@ -326,16 +369,17 @@ export default function OutgoingsContractorPickerModal({
             <button
               type="button"
               className="triage-btn"
-              onClick={() => setShowNewVendorModal(true)}
+              disabled={isReadOnly}
+              onClick={() => { if (!isReadOnly) setShowNewVendorModal(true); }}
               style={{
                 padding: "8px 14px",
-                background: "#0066cc",
+                background: isReadOnly ? "#94a3b8" : "#0066cc",
                 color: "#ffffff",
                 border: "none",
                 borderRadius: "6px",
                 fontSize: "var(--pma-text-sm, 12px)",
                 fontWeight: "600",
-                cursor: "pointer",
+                cursor: isReadOnly ? "not-allowed" : "pointer",
                 whiteSpace: "nowrap"
               }}
             >
@@ -512,12 +556,13 @@ export default function OutgoingsContractorPickerModal({
                       </div>
                     </th>
                     {visibleMonths.map((m, monthIdx) => {
-                      const isLikelyMonth = m.colLetter === likelyMonthColLetter;
+                      const mKey = getMonthIdentityKey(m);
+                      const isLikelyMonth = Boolean(likelyMonthKey && mKey === likelyMonthKey);
                       const showLeftArrow = months.length > VISIBLE_MONTHS_COUNT && monthIdx === 0;
                       const showRightArrow = months.length > VISIBLE_MONTHS_COUNT && monthIdx === visibleMonths.length - 1;
                       return (
                         <th
-                          key={m.colLetter}
+                          key={mKey}
                           style={{
                             padding: "10px 8px",
                             fontWeight: "700",
@@ -611,19 +656,20 @@ export default function OutgoingsContractorPickerModal({
                         <button
                           type="button"
                           className="triage-btn"
-                          onClick={() => setShowNewVendorModal(true)}
+                          disabled={isReadOnly}
+                          onClick={() => { if (!isReadOnly) setShowNewVendorModal(true); }}
                           style={{
                             display: "inline-flex",
                             alignItems: "center",
                             gap: "6px",
                             padding: "6px 14px",
-                            background: "#f0f4ff",
+                            background: isReadOnly ? "#f1f5f9" : "#f0f4ff",
                             border: "1px solid #c5cff0",
                             borderRadius: "6px",
-                            color: "#1a56db",
+                            color: isReadOnly ? "#94a3b8" : "#1a56db",
                             fontSize: "var(--pma-text-sm, 12px)",
                             fontWeight: "600",
-                            cursor: "pointer"
+                            cursor: isReadOnly ? "not-allowed" : "pointer"
                           }}
                         >
                           + Create new vendor
@@ -652,7 +698,8 @@ export default function OutgoingsContractorPickerModal({
                         );
                       }
                       const c = entry.item;
-                      const isLikelyContractor = c.sheetRow === likelyContractorRow;
+                      const cKey = getContractorIdentityKey(c);
+                      const isLikelyContractor = Boolean(likelyContractorKey && cKey === likelyContractorKey);
 
                       return (
                         <tr
@@ -686,21 +733,22 @@ export default function OutgoingsContractorPickerModal({
                                 </span>
                               )}
                             </div>
-                            {isAdmin && (
+                            {isAdmin && c.sheetRow != null && (
                               <div style={{ fontSize: "var(--pma-text-2xs, 10px)", color: "#94a3b8" }}>Row {c.sheetRow}</div>
                             )}
                           </td>
 
                           {/* Month Cells */}
                           {visibleMonths.map(m => {
-                            const cell = c.cells?.[m.colLetter] || { value: "", note: "", blocks: [] };
-                            const isLikelyCell = isLikelyContractor && (m.colLetter === likelyMonthColLetter);
+                            const mKey = getMonthIdentityKey(m);
+                            const cell = getContractorCell(c, m);
+                            const isLikelyCell = Boolean(isLikelyContractor && likelyMonthKey && mKey === likelyMonthKey);
                             const val = cell.value ? formatCurrency(cell.value) : "—";
                             const blockCount = cell.blocks?.length || 0;
 
                             return (
                               <td
-                                key={m.colLetter}
+                                key={mKey}
                                 style={{
                                   padding: "8px 10px",
                                   textAlign: "center",
@@ -723,7 +771,9 @@ export default function OutgoingsContractorPickerModal({
                                   <button
                                     type="button"
                                     className="triage-btn"
+                                    disabled={isReadOnly}
                                     onClick={() => {
+                                      if (isReadOnly) return;
                                       const allBlocks = cell.blocks || [];
                                       const placeholderBlocks = allBlocks.filter(b => isPlaceholderExpense(b.appId, b.description, b.status));
                                       const expAmt = parseFloat(String(expense?.amount || "0").replace(/[£$€,\s]/g, "")) || 0;
@@ -739,8 +789,10 @@ export default function OutgoingsContractorPickerModal({
                                         setReplacePrompt({
                                           contractor: c,
                                           month: m,
-                                          colLetter: m.colLetter,
+                                          colLetter: m.colLetter || null,
+                                          monthKey: m.isoMonth || m.monthKey || null,
                                           sheetRow: c.sheetRow,
+                                          outgoingItemUuid: c.outgoingItemUuid || null,
                                           cell,
                                           totalManual,
                                           placeholderBlocks,
@@ -755,8 +807,10 @@ export default function OutgoingsContractorPickerModal({
                                         onSelectCell({
                                           contractor: c,
                                           month: m,
-                                          colLetter: m.colLetter,
+                                          colLetter: m.colLetter || null,
+                                          monthKey: m.isoMonth || m.monthKey || null,
                                           sheetRow: c.sheetRow,
+                                          outgoingItemUuid: c.outgoingItemUuid || null,
                                           cell,
                                           mode: "add_alongside"
                                         });
@@ -767,7 +821,8 @@ export default function OutgoingsContractorPickerModal({
                                       borderRadius: "4px",
                                       fontSize: "var(--pma-text-xs, 11px)",
                                       fontWeight: "600",
-                                      cursor: "pointer",
+                                      cursor: isReadOnly ? "not-allowed" : "pointer",
+                                      opacity: isReadOnly ? 0.55 : 1,
                                       border: isLikelyCell ? "1px solid #d97706" : "1px solid #cbd5e1",
                                       background: isLikelyCell ? "#f59e0b" : "#ffffff",
                                       color: isLikelyCell ? "#ffffff" : "#047857"
@@ -791,7 +846,7 @@ export default function OutgoingsContractorPickerModal({
 
         {/* Replace / Use Up / Add Alongside prompt */}
         {replacePrompt && (() => {
-          const { contractor, month, colLetter, sheetRow, cell, totalManual, expAmount, canUseUp } = replacePrompt;
+          const { contractor, month, colLetter, monthKey, sheetRow, outgoingItemUuid, cell, totalManual, expAmount, canUseUp } = replacePrompt;
           return (
             <div
               style={{
@@ -838,11 +893,13 @@ export default function OutgoingsContractorPickerModal({
                   <button
                     type="button"
                     className="triage-btn"
+                    disabled={isReadOnly}
                     onClick={() => {
+                      if (isReadOnly) return;
                       setReplacePrompt(null);
-                      if (onSelectCell) onSelectCell({ contractor, month, colLetter, sheetRow, cell, mode: "add_alongside" });
+                      if (onSelectCell) onSelectCell({ contractor, month, colLetter, monthKey, sheetRow, outgoingItemUuid, cell, mode: "add_alongside" });
                     }}
-                    style={{ padding: "8px 16px", background: "#f0f9ff", border: "1px solid #93c5fd", borderRadius: "6px", cursor: "pointer", fontSize: "var(--pma-text-base, 13px)", fontWeight: "600", color: "#1d4ed8" }}
+                    style={{ padding: "8px 16px", background: "#f0f9ff", border: "1px solid #93c5fd", borderRadius: "6px", cursor: isReadOnly ? "not-allowed" : "pointer", fontSize: "var(--pma-text-base, 13px)", fontWeight: "600", color: "#1d4ed8" }}
                   >
                     Add alongside
                   </button>
@@ -850,11 +907,13 @@ export default function OutgoingsContractorPickerModal({
                     <button
                       type="button"
                       className="triage-btn"
+                      disabled={isReadOnly}
                       onClick={() => {
+                        if (isReadOnly) return;
                         setReplacePrompt(null);
-                        if (onSelectCell) onSelectCell({ contractor, month, colLetter, sheetRow, cell, mode: "use_up" });
+                        if (onSelectCell) onSelectCell({ contractor, month, colLetter, monthKey, sheetRow, outgoingItemUuid, cell, mode: "use_up" });
                       }}
-                      style={{ padding: "8px 16px", background: "#f0fdf4", border: "1px solid #86efac", borderRadius: "6px", cursor: "pointer", fontSize: "var(--pma-text-base, 13px)", fontWeight: "600", color: "#166534" }}
+                      style={{ padding: "8px 16px", background: "#f0fdf4", border: "1px solid #86efac", borderRadius: "6px", cursor: isReadOnly ? "not-allowed" : "pointer", fontSize: "var(--pma-text-base, 13px)", fontWeight: "600", color: "#166534" }}
                     >
                       Use up
                     </button>
@@ -862,11 +921,13 @@ export default function OutgoingsContractorPickerModal({
                   <button
                     type="button"
                     className="triage-btn"
+                    disabled={isReadOnly}
                     onClick={() => {
+                      if (isReadOnly) return;
                       setReplacePrompt(null);
-                      if (onSelectCell) onSelectCell({ contractor, month, colLetter, sheetRow, cell, mode: "replace" });
+                      if (onSelectCell) onSelectCell({ contractor, month, colLetter, monthKey, sheetRow, outgoingItemUuid, cell, mode: "replace" });
                     }}
-                    style={{ padding: "8px 16px", background: "#0284c7", color: "#ffffff", border: "none", borderRadius: "6px", cursor: "pointer", fontSize: "var(--pma-text-base, 13px)", fontWeight: "600" }}
+                    style={{ padding: "8px 16px", background: "#0284c7", color: "#ffffff", border: "none", borderRadius: "6px", cursor: isReadOnly ? "not-allowed" : "pointer", fontSize: "var(--pma-text-base, 13px)", fontWeight: "600" }}
                   >
                     Replace
                   </button>
@@ -875,7 +936,7 @@ export default function OutgoingsContractorPickerModal({
             </div>
           );
         })()}
-        {showNewVendorModal && (
+        {showNewVendorModal && !isReadOnly && (
           <OutgoingsNewVendorModal
             newVendorData={{ exp: expense }}
             outgoingsClient={{ clientId, clientName }}
@@ -883,9 +944,15 @@ export default function OutgoingsContractorPickerModal({
             onCreated={async (newVendor) => {
               if (newVendor?.name) {
                 setContractors(prev => {
-                  if (prev.some(c => c.sheetRow === newVendor.sheetRow || (c.name || "").toLowerCase().trim() === (newVendor.name || "").toLowerCase().trim())) {
-                    return prev;
-                  }
+                  const nvKey = getContractorIdentityKey(newVendor);
+                  const nvNorm = String(newVendor.name || "").toLowerCase().trim();
+                  const exists = prev.some(c => {
+                    const cKey = getContractorIdentityKey(c);
+                    if (nvKey && cKey && nvKey === cKey) return true;
+                    const cNorm = String(c.name || "").toLowerCase().trim();
+                    return Boolean(nvNorm && cNorm && nvNorm === cNorm);
+                  });
+                  if (exists) return prev;
                   return [newVendor, ...prev];
                 });
                 setSearchQuery(newVendor.name);

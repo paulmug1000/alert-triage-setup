@@ -2293,6 +2293,23 @@ export async function handleDeleteRetainer(req, res, sheets) {
           });
         }
       }
+      // Also check direct-cost expense slots: BX:CD (75..81), CE:CK (82..88), CL:CR (89..95)
+      const expSlots = [
+        { desc: rData[75], status: rData[80], appId: rData[81] },
+        { desc: rData[82], status: rData[87], appId: rData[88] },
+        { desc: rData[89], status: rData[94], appId: rData[95] },
+      ];
+      for (const es of expSlots) {
+        const appId = String(es.appId || "").trim();
+        const desc = String(es.desc || "").trim();
+        const status = String(es.status || "").trim().toLowerCase();
+        if ((appId && !isPlaceholderExpense(appId, desc, status)) || status.includes("received") || status.includes("paid")) {
+          return res.status(400).json({
+            success: false,
+            error: `Cannot delete retainer: Found real expense "${appId || desc || status}" on row ${rNum}`
+          });
+        }
+      }
     }
 
     // Clear safe data ranges from Confirmed sheet (and restore JobCosting row formulas when applicable)
@@ -2790,8 +2807,9 @@ export async function handleUpdateVariableRetainerBase(req, res, sheets) {
 export async function handleUpdateVariableRetainerMonth(req, res, sheets) {
   const { clientSheetId, masterSheetId, rowNum, revenue, directCosts, resetToBase = false, jobUuid, retainerSeriesId, retainerPeriodId } = req.body;
   let rNum = parseInt(rowNum, 10);
+  const callerVarMo = req._liveSessionUser || req.sessionUser || getSessionUser(req);
   const isSysAdminMsg = Boolean(
-    !req._liveSessionUser?.isReadOnly && (req._liveSessionUser?.isAdmin || req._liveSessionUser?.role === "Admin")
+    !callerVarMo?.isReadOnly && (callerVarMo?.isAdmin || callerVarMo?.role === "Admin")
   );
   if (!clientSheetId || (!jobUuid && !retainerSeriesId && !retainerPeriodId && (!rNum || rNum < 2))) {
     return res.status(400).json({

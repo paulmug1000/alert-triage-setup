@@ -5,6 +5,7 @@ import UnmappedPlCategoriesBanner from "./UnmappedPlCategoriesBanner";
 import { useAuth } from "../hooks/useAuth";
 import { sanitizeSpreadsheetTerms } from "../utils/helpers";
 import { useModalEscape, MODAL_ESCAPE_PRIORITY } from "../hooks/useModalEscape";
+import { useMobileVisualViewport, getSafeAreaOverlayPadding } from "../hooks/useMobileVisualViewport";
 import { toast, dismissToast } from "../utils/toastManager";
 
 export default function PushOutgoingsTab({
@@ -26,6 +27,7 @@ export default function PushOutgoingsTab({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [showPushHeldWarnModal, setShowPushHeldWarnModal] = useState(false);
+  const mobileViewport = useMobileVisualViewport(Boolean(showPushHeldWarnModal));
 
   // Toggle for including unreconciled items (default: true)
   const [includeUnreconciled, setIncludeUnreconciled] = useState(true);
@@ -269,17 +271,18 @@ export default function PushOutgoingsTab({
       });
       const data = await resp.json().catch(() => ({}));
       if (!resp.ok || !data?.success) {
-        throw new Error(data?.error || "Failed to push outgoings");
+        throw new Error(data?.error || (isAdmin ? "Failed to push outgoings" : "Failed to push expenses"));
       }
 
+      const entityWord = isAdmin ? "Outgoings" : "Expenses";
       const heldAfterPush = Array.isArray(data?.quarantinedCategories) ? data.quarantinedCategories : quarantinedCategories;
       let statusType = "success";
-      let statusText = `Outgoings pushed (${includeUnreconciled ? "including unreconciled items" : "not including unreconciled items"}) for ${selectedCols.length} month${selectedCols.length !== 1 ? "s" : ""}.`;
+      let statusText = `${entityWord} pushed (${includeUnreconciled ? "including unreconciled items" : "not including unreconciled items"}) for ${selectedCols.length} month${selectedCols.length !== 1 ? "s" : ""}.`;
 
       if (heldAfterPush.length > 0) {
         statusType = "warning";
         const catWord = heldAfterPush.length === 1 ? "category is" : "categories are";
-        statusText = `Outgoings pushed for ${selectedCols.length} month${selectedCols.length !== 1 ? "s" : ""}, excluding ${heldAfterPush.length} new accounting ${catWord} held pending mapping below.`;
+        statusText = `${entityWord} pushed for ${selectedCols.length} month${selectedCols.length !== 1 ? "s" : ""}, excluding ${heldAfterPush.length} new accounting ${catWord} held pending mapping below.`;
         if (data.skippedTaskCompleteDueToQuarantine) {
           statusText += " The EoM task was not marked complete because held costs are excluded from the P&L.";
         }
@@ -288,7 +291,7 @@ export default function PushOutgoingsTab({
         if (data.markedTaskDone) {
           statusText += isAdmin
             ? ` Task "Use PLComp..." automatically marked done for ${data.targetMonthLabel || "the current month"}!`
-            : ` Push outgoings task automatically marked done for ${data.targetMonthLabel || "the current month"}!`;
+            : ` Push expenses task automatically marked done for ${data.targetMonthLabel || "the current month"}!`;
           if (onTaskMarkedDone) {
             const clientTask = (eomAllTasks || []).find(t =>
               t.clientName === selectedClient &&
@@ -411,7 +414,7 @@ export default function PushOutgoingsTab({
           )}
           <div>
             <h1 style={{ margin: 0, fontSize: "20px", fontWeight: 700, color: "#1e293b", display: "flex", alignItems: "center", gap: "8px" }}>
-              <span>Push outgoings</span>
+              <span>{isAdmin ? "Push outgoings" : "Push expenses"}</span>
             </h1>
             {selectedClient ? (
               <div style={{ margin: "3px 0 0", fontSize: "14px", fontWeight: 600, color: "#0047AB" }}>
@@ -419,7 +422,7 @@ export default function PushOutgoingsTab({
               </div>
             ) : (
               <p style={{ margin: "4px 0 0", fontSize: "13px", color: "#64748b" }}>
-                Select a client to push outgoings
+                Select a client to push {isAdmin ? "outgoings" : "expenses"}
               </p>
             )}
           </div>
@@ -558,7 +561,7 @@ export default function PushOutgoingsTab({
                 }}
               >
                 {pushingOutgoings ? <Spinner size={14} color="#ffffff" /> : null}
-                <span>{pushingOutgoings ? "Pushing outgoings..." : `Push selected month(s)${selectedColCount > 0 ? ` (${selectedColCount})` : ""}`}</span>
+                <span>{pushingOutgoings ? (isAdmin ? "Pushing outgoings..." : "Pushing expenses...") : `Push selected month(s)${selectedColCount > 0 ? ` (${selectedColCount})` : ""}`}</span>
               </button>
             </div>
           </div>
@@ -593,7 +596,7 @@ export default function PushOutgoingsTab({
             setSelectedClient(name);
           }}
           loading={loading}
-          title="Select a client to push outgoings:"
+          title={`Select a client to push ${isAdmin ? "outgoings" : "expenses"}:`}
         />
       ) : loading ? (
         /* Loading Spinner */
@@ -687,14 +690,17 @@ export default function PushOutgoingsTab({
             <div style={{ display: "flex", gap: "10px" }}>
               <button
                 onClick={() => handleSelectAll(true)}
-                style={{ background: "none", border: "none", color: "#0284c7", cursor: "pointer", fontSize: "12px", fontWeight: "600", padding: 0 }}
+                disabled={isReadOnly}
+                style={{ background: "none", border: "none", color: isReadOnly ? "#94a3b8" : "#0284c7", cursor: isReadOnly ? "not-allowed" : "pointer", fontSize: "12px", fontWeight: "600", padding: 0 }}
               >
                 Select all {(activeData.months || []).length} months
               </button>
               <span style={{ color: "#cbd5e1" }}>|</span>
               <button
+                type="button"
+                disabled={isReadOnly}
                 onClick={() => handleSelectAll(false)}
-                style={{ background: "none", border: "none", color: "#64748b", cursor: "pointer", fontSize: "12px", fontWeight: "500", padding: 0 }}
+                style={{ background: "none", border: "none", color: isReadOnly ? "#94a3b8" : "#64748b", cursor: isReadOnly ? "not-allowed" : "pointer", fontSize: "12px", fontWeight: "500", padding: 0 }}
               >
                 Clear all
               </button>
@@ -732,7 +738,8 @@ export default function PushOutgoingsTab({
                           display: "inline-flex",
                           alignItems: "center",
                           gap: "6px",
-                          cursor: "pointer",
+                          cursor: isReadOnly ? "not-allowed" : "pointer",
+                          opacity: isReadOnly ? 0.6 : 1,
                           background: isChecked ? "#e0f2fe" : "#ffffff",
                           padding: "4px 8px",
                           borderRadius: "6px",
@@ -741,9 +748,10 @@ export default function PushOutgoingsTab({
                         }}>
                           <input
                             type="checkbox"
+                            disabled={isReadOnly}
                             checked={isChecked}
                             onChange={() => toggleMonth(selKey)}
-                            style={{ cursor: "pointer", accentColor: "#0284c7" }}
+                            style={{ cursor: isReadOnly ? "not-allowed" : "pointer", accentColor: "#0284c7" }}
                           />
                           <span style={{
                             fontSize: "11px",
@@ -1007,7 +1015,7 @@ export default function PushOutgoingsTab({
                               <span>Depreciation note</span>
                             </div>
                             <p style={{ margin: "0 0 8px 0", color: "#0369a1" }}>
-                              {section.depreciationInfo.summaryText}
+                              {isAdmin ? section.depreciationInfo.summaryText : sanitizeSpreadsheetTerms(section.depreciationInfo.summaryText)}
                             </p>
 
                             {/* Per-month breakdown comparison cards */}
@@ -1034,7 +1042,7 @@ export default function PushOutgoingsTab({
                                     </span>
                                   </div>
                                   <div style={{ color: "#64748b" }}>
-                                    Outgoings: <strong>{pm.outgoingsTotalFormatted}</strong> − Dep: <strong>{pm.depreciationFormatted}</strong> = <strong>{pm.outgoingsExclDepFormatted}</strong>
+                                    {isAdmin ? "Outgoings" : "Expenses"}: <strong>{pm.outgoingsTotalFormatted}</strong> − Dep: <strong>{pm.depreciationFormatted}</strong> = <strong>{pm.outgoingsExclDepFormatted}</strong>
                                   </div>
                                   <div style={{ color: "#475569" }}>
                                     P&amp;L shown: <strong>{pm.plTotalFormatted}</strong>
@@ -1072,7 +1080,7 @@ export default function PushOutgoingsTab({
                               <span>Recharged expenses recovery note</span>
                             </div>
                             <p style={{ margin: "0 0 8px 0", color: "#166534" }}>
-                              {section.rechargedRecoveryInfo.summaryText}
+                              {isAdmin ? section.rechargedRecoveryInfo.summaryText : sanitizeSpreadsheetTerms(section.rechargedRecoveryInfo.summaryText)}
                             </p>
 
                             <div style={{ display: "flex", flexWrap: "wrap", gap: "8px", marginTop: "8px" }}>
@@ -1098,7 +1106,7 @@ export default function PushOutgoingsTab({
                                     </span>
                                   </div>
                                   <div style={{ color: "#64748b" }}>
-                                    Outgoings: <strong>{pm.outgoingsTotalFormatted}</strong> − Recovery: <strong>{pm.recoveryFormatted}</strong> = <strong>{pm.outgoingsExclRecFormatted}</strong>
+                                    {isAdmin ? "Outgoings" : "Expenses"}: <strong>{pm.outgoingsTotalFormatted}</strong> − Recovery: <strong>{pm.recoveryFormatted}</strong> = <strong>{pm.outgoingsExclRecFormatted}</strong>
                                   </div>
                                   <div style={{ color: "#475569" }}>
                                     P&amp;L shown: <strong>{pm.plTotalFormatted}</strong>
@@ -1190,10 +1198,14 @@ export default function PushOutgoingsTab({
             inset: 0,
             background: "rgba(15, 23, 42, 0.55)",
             display: "flex",
-            alignItems: "center",
+            alignItems: mobileViewport ? "stretch" : "center",
             justifyContent: "center",
             zIndex: 10000,
-            padding: "calc(16px + env(safe-area-inset-top, 0px)) calc(16px + env(safe-area-inset-right, 0px)) calc(16px + env(safe-area-inset-bottom, 0px)) calc(16px + env(safe-area-inset-left, 0px))", boxSizing: "border-box",
+            padding: mobileViewport
+              ? getSafeAreaOverlayPadding(mobileViewport, 12)
+              : "calc(16px + env(safe-area-inset-top, 0px)) calc(16px + env(safe-area-inset-right, 0px)) calc(16px + env(safe-area-inset-bottom, 0px)) calc(16px + env(safe-area-inset-left, 0px))",
+            boxSizing: "border-box",
+            ...(mobileViewport ? { top: `${mobileViewport.offsetTop}px`, height: `${mobileViewport.height}px`, bottom: "auto" } : {}),
           }}
         >
           <div
@@ -1211,14 +1223,14 @@ export default function PushOutgoingsTab({
               Unmapped accounting {quarantinedCategories.length === 1 ? "category" : "categories"} held pending mapping
             </h3>
             <p style={{ margin: "0 0 12px 0", fontSize: "13px", lineHeight: "1.5", color: "#334155" }}>
-              Pushing outgoings now will exclude the following held accounting {quarantinedCategories.length === 1 ? "category" : "categories"} from the P&amp;L until mapped:
+              Pushing {isAdmin ? "outgoings" : "expenses"} now will exclude the following held accounting {quarantinedCategories.length === 1 ? "category" : "categories"} from the P&amp;L until mapped:
             </p>
             <ul style={{ margin: "0 0 16px 0", paddingLeft: "18px", fontSize: "12.5px", color: "#1e293b", maxHeight: "180px", overflowY: "auto" }}>
               {quarantinedCategories.map((cat) => (
                 <li key={cat.categoryName} style={{ marginBottom: "4px" }}>
                   <strong>{cat.cleanName || cat.categoryName}</strong>
                   {Array.isArray(cat.monthlyAmounts) && cat.monthlyAmounts.length > 0
-                    ? ` — ${cat.monthlyAmounts.slice(0, 3).map((m) => `${m.label}: £${Math.abs(Number(m.amount) || 0).toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`).join(", ")}`
+                    ? ` — ${cat.monthlyAmounts.slice(0, 3).map((m) => `${m.label}: ${activeData?.currencySymbol || "£"}${Math.abs(Number(m.amount) || 0).toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`).join(", ")}`
                     : ""}
                 </li>
               ))}

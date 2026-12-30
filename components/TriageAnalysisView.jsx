@@ -731,7 +731,7 @@ export default function TriageAnalysisView({
   };
 
   const executeConfirmedPlacement = async (modalConfirmData = null) => {
-    if (!placementPrompt || !hasTargetClient) return;
+    if (isReadOnly || !placementPrompt || !hasTargetClient) return;
     setIsSavingPlacement(true);
     setAcceptError("");
 
@@ -921,7 +921,7 @@ export default function TriageAnalysisView({
   };
 
   const executeConfirmedJobCreation = async () => {
-    if (!confirmJobModal || !hasTargetClient) return;
+    if (isReadOnly || !confirmJobModal || !hasTargetClient) return;
     const isRetainerModal = String(confirmJobModal.projectRetainer || "").toLowerCase() === "retainer";
     const dateCheck = validateDateRange(confirmJobModal.startDate, confirmJobModal.endDate, {
       allowNoEndDate: isRetainerModal && isNoEndDateSentinel(confirmJobModal.endDate),
@@ -968,7 +968,8 @@ export default function TriageAnalysisView({
       setConfirmJobModal(null);
       await handleResolveAlertAfterPlacement(alert, `Created new job "${confirmJobModal.jobName}" in Pulse from CRM`);
     } catch (err) {
-      setAcceptError(`Error creating job: ${err.message}`);
+      const msg = `Error creating job: ${err?.message || "Unknown error"}`;
+      setAcceptError(isAdmin ? msg : sanitizeSpreadsheetTerms(msg));
     } finally {
       setIsSavingPlacement(false);
     }
@@ -2149,7 +2150,9 @@ export default function TriageAnalysisView({
                           <button
                             type="button"
                             className="triage-btn"
+                            disabled={isReadOnly}
                             onClick={() => {
+                              if (isReadOnly) return;
                               setConfirmJobModal({
                                 client: displayClient,
                                 jobName: displayJob,
@@ -2171,8 +2174,9 @@ export default function TriageAnalysisView({
                               padding: "9px 14px",
                               fontSize: "var(--pma-text-base, 13px)",
                               fontWeight: "600",
-                              background: "#7c3aed",
-                              borderColor: "#6d28d9",
+                              background: isReadOnly ? "#94a3b8" : "#7c3aed",
+                              borderColor: isReadOnly ? "#94a3b8" : "#6d28d9",
+                              cursor: isReadOnly ? "not-allowed" : "pointer",
                               display: "flex",
                               alignItems: "center",
                               justifyContent: "center",
@@ -2240,7 +2244,8 @@ export default function TriageAnalysisView({
                           <button
                             type="button"
                             className="triage-btn"
-                            onClick={() => setShowIgnoreModal(true)}
+                            disabled={isReadOnly}
+                            onClick={() => { if (!isReadOnly) setShowIgnoreModal(true); }}
                             style={{
                               ...styles.buttonSecondary,
                               width: "100%",
@@ -2249,6 +2254,8 @@ export default function TriageAnalysisView({
                               fontWeight: "600",
                               color: "#64748b",
                               borderColor: "#cbd5e1",
+                              cursor: isReadOnly ? "not-allowed" : "pointer",
+                              opacity: isReadOnly ? 0.55 : 1,
                               display: "flex",
                               alignItems: "center",
                               justifyContent: "center",
@@ -3528,13 +3535,14 @@ export default function TriageAnalysisView({
                 </button>
                 <button className="triage-btn"
                   onClick={async () => {
+                    if (isReadOnly) return;
                     await ignoreAlert({ alsoIgnoreInInbox: Boolean(isCurrentAlertMissingInboxItem && alsoIgnoreInInbox) });
                     if (isCurrentAlertMissingInboxItem && alsoIgnoreInInbox && (targetClientId || targetClientName)) {
                       invalidateCachedClientData?.(targetClientId || targetClientName);
                     }
                   }}
-                  disabled={isIgnoring}
-                  style={{ ...styles.ignoreButton, opacity: isIgnoring ? 0.5 : 1 }}
+                  disabled={isIgnoring || isReadOnly}
+                  style={{ ...styles.ignoreButton, opacity: (isIgnoring || isReadOnly) ? 0.5 : 1 }}
                 >
                   {isIgnoring ? <><Spinner />Ignoring...</> : "Confirm ignore"}
                 </button>
@@ -3815,7 +3823,7 @@ export default function TriageAnalysisView({
             onClose={() => !isSavingPlacement && setPlacementPrompt(null)}
             onConfirm={(confirmResult) => executeConfirmedPlacement(confirmResult)}
             isSaving={isSavingPlacement}
-            error={acceptError}
+            error={isAdmin ? acceptError : sanitizeSpreadsheetTerms(acceptError)}
             job={placementPrompt.job || {
               client: placementPrompt.existingJobClient || placementPrompt.jobClient || "",
               jobName: placementPrompt.jobName || "",

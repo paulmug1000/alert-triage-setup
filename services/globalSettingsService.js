@@ -584,17 +584,34 @@ export async function saveGlobalSettings({
 
       const existingExtra = tki.key_info_extra && typeof tki.key_info_extra === "object" ? tki.key_info_extra : {};
       const prevStdLen = Array.isArray(tki.standard_lead_sources) ? tki.standard_lead_sources.length : 0;
-      const clientLeadSources = Array.isArray(existingExtra.clientLeadSources)
-        ? existingExtra.clientLeadSources
-        : Array.isArray(tki.lead_sources)
-          ? tki.lead_sources.slice(prevStdLen)
-          : [];
-
+      const prevStdSet = new Set(
+        (Array.isArray(prevVal.standardLeadSources) ? prevVal.standardLeadSources : [])
+          .map((v) => String(v || "").trim().toLowerCase())
+          .filter(Boolean)
+      );
       const nextStdLeads = leadSourcesChanged
         ? [...nextSettings.standardLeadSources]
         : Array.isArray(tki.standard_lead_sources) && tki.standard_lead_sources.length > 0
           ? tki.standard_lead_sources
           : [...nextSettings.standardLeadSources];
+      const nextStdSet = new Set(
+        nextStdLeads.map((v) => String(v || "").trim().toLowerCase()).filter(Boolean)
+      );
+      const seenClientLeads = new Set();
+      const rawClientLeadSources = Array.isArray(existingExtra.clientLeadSources)
+        ? existingExtra.clientLeadSources
+        : Array.isArray(tki.lead_sources)
+          ? tki.lead_sources.slice(prevStdLen)
+          : [];
+      const clientLeadSources = rawClientLeadSources.filter((v) => {
+        const clean = String(v || "").trim();
+        const key = clean.toLowerCase();
+        if (!key || nextStdSet.has(key) || (prevStdLen === 0 && prevStdSet.has(key)) || seenClientLeads.has(key)) {
+          return false;
+        }
+        seenClientLeads.add(key);
+        return true;
+      });
       const nextCombinedLeads = [...nextStdLeads, ...clientLeadSources];
 
       const matchesPrevDefaultKpi =

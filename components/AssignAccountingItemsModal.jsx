@@ -5,6 +5,7 @@ import DeferredSearchInput from "./DeferredSearchInput";
 import InvoiceDetailsModal from "./InvoiceDetailsModal";
 import ExpenseDetailsModal from "./ExpenseDetailsModal";
 import { getExpenseSourceTypeInfo, getStatusPill, sanitizeSpreadsheetTerms, getRetainerRowMonthLabel } from "../utils/helpers";
+import { parseMoney as parseMoneyUtil } from "../utils/formatMoney";
 import {
   resolveFixedRetainerPlacementPeriod,
   evaluateRetainerDirectCostPlacementPrompt,
@@ -14,12 +15,6 @@ import { useMobileVisualViewport, scrollFieldIntoViewOnMobile, getSafeAreaOverla
 import { useModalEscape } from "../hooks/useModalEscape";
 
 const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
-
-const parseMoney = (val) => {
-  if (typeof val === "number") return Number.isFinite(val) ? val : 0;
-  const n = parseFloat(String(val ?? "").replace(/[£$€,\s]/g, ""));
-  return Number.isFinite(n) ? n : 0;
-};
 
 const formatMoneyWithSep = (val, symbol = "£", thousandsSep = ",") => {
   const num = Number(val) || 0;
@@ -86,6 +81,10 @@ export default function AssignAccountingItemsModal({
   isAdmin = false,
 }) {
   const { addAssignedAppId, removeAssignedAppId, invalidateCachedClientData } = useOptionalAppGlobals();
+  const parseMoney = useCallback(
+    (val) => parseMoneyUtil(val, thousandsSeparator),
+    [thousandsSeparator]
+  );
   const fmtMoney = useCallback(
     (val, symbol = currencySymbol) => formatMoneyWithSep(val, symbol, thousandsSeparator),
     [currencySymbol, thousandsSeparator]
@@ -177,6 +176,7 @@ export default function AssignAccountingItemsModal({
   );
 
   const mountedRef = useRef(true);
+  const catalogReqSeqRef = useRef(0);
   useEffect(() => {
     mountedRef.current = true;
     return () => {
@@ -317,6 +317,7 @@ export default function AssignAccountingItemsModal({
   const fetchCatalog = useCallback(
     async (months, { showSpinner = true } = {}) => {
       if (!clientId || !targetJobPayload) return null;
+      const reqSeq = ++catalogReqSeqRef.current;
       if (showSpinner) setLoading(true);
       setLoadError("");
       try {
@@ -324,16 +325,16 @@ export default function AssignAccountingItemsModal({
           lookbackMonths: months,
           targetJob: targetJobPayload,
         });
-        if (!mountedRef.current) return null;
+        if (!mountedRef.current || reqSeq !== catalogReqSeqRef.current) return null;
         mergeCatalogPreservingSelections(data);
         return data;
       } catch (err) {
-        if (!mountedRef.current) return null;
+        if (!mountedRef.current || reqSeq !== catalogReqSeqRef.current) return null;
         const msg = err?.message || "Failed to load items.";
         setLoadError(isAdmin ? msg : sanitizeSpreadsheetTerms(msg));
         return null;
       } finally {
-        if (mountedRef.current && showSpinner) setLoading(false);
+        if (mountedRef.current && showSpinner && reqSeq === catalogReqSeqRef.current) setLoading(false);
       }
     },
     [clientId, targetJobPayload, callCatalogEndpoint, mergeCatalogPreservingSelections, isAdmin]
@@ -403,7 +404,7 @@ export default function AssignAccountingItemsModal({
       });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isOpen, itemType]);
+  }, [isOpen, itemType, targetJob?.jobUuid, targetJob?.rowNum]);
 
   useModalEscape(Boolean(isOpen), () => onClose?.(), {
     isSaving: Boolean(saving || movingKey),
@@ -504,7 +505,7 @@ export default function AssignAccountingItemsModal({
       unassignSum: round2(unassignSum),
       netDelta: round2(assignSum - unassignSum),
     };
-  }, [catalog, pendingAssignKeys, pendingUnassignKeys]);
+  }, [catalog, pendingAssignKeys, pendingUnassignKeys, parseMoney]);
 
   useEffect(() => {
     setMovedSessionAdj({ invAdded: 0, dcAdded: 0, nextBillable: null, nextDcBudget: null });
@@ -540,7 +541,7 @@ export default function AssignAccountingItemsModal({
       isFixedRetainer: Boolean(targetJob?.isRetainer && !targetJob?.isVariableRetainer),
       isJobCosting: Boolean(targetJob?.isJobCosting),
     };
-  }, [targetJob, catalog, movedSessionAdj]);
+  }, [targetJob, catalog, movedSessionAdj, parseMoney]);
 
   const executeBatchSave = async ({
     increaseBudget = false,

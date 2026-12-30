@@ -153,7 +153,11 @@ export function parseTermDateToSerial(raw) {
   }
   const dt = new Date(s);
   if (!Number.isNaN(dt.getTime())) {
-    return Math.round((Date.UTC(dt.getUTCFullYear(), dt.getUTCMonth(), dt.getUTCDate()) - EXCEL_EPOCH_UTC_MS) / MS_PER_DAY);
+    const hasExplicitTz = /T\d{2}:\d{2}|Z$|[+-]\d{2}:?\d{2}$/i.test(s);
+    const y = hasExplicitTz ? dt.getUTCFullYear() : dt.getFullYear();
+    const m = hasExplicitTz ? dt.getUTCMonth() : dt.getMonth();
+    const d = hasExplicitTz ? dt.getUTCDate() : dt.getDate();
+    return Math.round((Date.UTC(y, m, d) - EXCEL_EPOCH_UTC_MS) / MS_PER_DAY);
   }
   return null;
 }

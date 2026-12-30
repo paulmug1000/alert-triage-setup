@@ -104,15 +104,29 @@ export default async function handler(req, res) {
   }
 
   if (req.method === "GET") {
-    const clientName = String(req.query?.clientName || "").trim();
-    if (!clientName) {
+    const reqClientId = String(req.query?.clientId || "").trim();
+    let clientName = String(req.query?.clientName || "").trim();
+    const masterSheetId = String(req.query?.masterSheetId || "").trim();
+    const clientSheetId = String(req.query?.clientSheetId || "").trim();
+    if (!reqClientId && !clientName && !masterSheetId && !clientSheetId) {
       return res.status(400).json({ success: false, error: "Client name is required." });
-    }
-    if (!sessionUser.isAdmin && !isUserAuthorizedForClient(sessionUser, clientName)) {
-      return res.status(403).json({ success: false, error: "Access denied to this client." });
     }
     try {
       const sheets = await getSheetsClient().catch(() => null);
+      const binding = await assertSetupClientSheetBinding(sessionUser, {
+        clientId: reqClientId,
+        clientName,
+        masterSheetId,
+        clientSheetId,
+        sheets,
+      });
+      if (!binding.authorized) {
+        return res.status(binding.status || 403).json({ success: false, error: binding.error || "Access denied to this client." });
+      }
+      clientName = binding.clientName || clientName;
+      if (!clientName) {
+        return res.status(400).json({ success: false, error: "Client name is required." });
+      }
       const acId = getCanonicalAcSheetId();
       const allUsers = await getAllUsers(sheets, acId, true).catch(() => []);
       const contacts = (allUsers || [])
@@ -153,11 +167,14 @@ export default async function handler(req, res) {
     const sheets = await getSheetsClient().catch(() => null);
 
     if (action === "create_client_user") {
-      const requestedClientName = String(req.body?.clientName || "").trim();
+      const reqClientId = String(req.body?.clientId || "").trim();
+      const masterSheetId = String(req.body?.masterSheetId || "").trim();
+      const clientSheetId = String(req.body?.clientSheetId || "").trim();
+      let requestedClientName = String(req.body?.clientName || "").trim();
       const contactName = String(req.body?.contactName || "").trim();
       const contactEmail = String(req.body?.contactEmail || "").toLowerCase().trim();
 
-      if (!requestedClientName) {
+      if (!reqClientId && !requestedClientName && !masterSheetId && !clientSheetId) {
         return res.status(400).json({ success: false, error: "Client name is required." });
       }
       if (!contactName) {
@@ -165,6 +182,21 @@ export default async function handler(req, res) {
       }
       if (!contactEmail || !SINGLE_EMAIL_REGEX.test(contactEmail)) {
         return res.status(400).json({ success: false, error: "Please enter a valid single client email address." });
+      }
+
+      const binding = await assertSetupClientSheetBinding(sessionUser, {
+        clientId: reqClientId,
+        clientName: requestedClientName,
+        masterSheetId,
+        clientSheetId,
+        sheets,
+      });
+      if (!binding.authorized) {
+        return res.status(binding.status || 403).json({ success: false, error: binding.error || "Access denied to this client." });
+      }
+      requestedClientName = binding.clientName || requestedClientName;
+      if (!requestedClientName) {
+        return res.status(404).json({ success: false, error: "Client not found." });
       }
 
       const clientRecord = await resolveClientRecordByName(requestedClientName, sheets);
@@ -217,26 +249,27 @@ export default async function handler(req, res) {
       const reqClientId = String(req.body?.clientId || "").trim();
       let clientName = String(req.body?.clientName || "").trim();
       const masterSheetId = String(req.body?.masterSheetId || "").trim();
+      const clientSheetId = String(req.body?.clientSheetId || "").trim();
       const toEmail = String(req.body?.toEmail || "").toLowerCase().trim();
       const subject = String(req.body?.subject || "").trim();
       const body = String(req.body?.body || "").trim();
 
-      if (!reqClientId && !clientName) {
+      if (!reqClientId && !clientName && !masterSheetId && !clientSheetId) {
         return res.status(400).json({ success: false, error: "Client identifier is required." });
       }
-      if (reqClientId || masterSheetId) {
-        const binding = await assertSetupClientSheetBinding(sessionUser, {
-          clientId: reqClientId,
-          clientName,
-          masterSheetId,
-          sheets,
-        });
-        if (!binding.authorized) {
-          return res.status(binding.status || 403).json({ success: false, error: binding.error || "Access denied to this client." });
-        }
-        clientName = binding.clientName || clientName;
-      } else if (!isSysAdmin && !isUserAuthorizedForClient(sessionUser, clientName)) {
-        return res.status(403).json({ success: false, error: "Access denied to this client." });
+      const binding = await assertSetupClientSheetBinding(sessionUser, {
+        clientId: reqClientId,
+        clientName,
+        masterSheetId,
+        clientSheetId,
+        sheets,
+      });
+      if (!binding.authorized) {
+        return res.status(binding.status || 403).json({ success: false, error: binding.error || "Access denied to this client." });
+      }
+      clientName = binding.clientName || clientName;
+      if (!clientName) {
+        return res.status(404).json({ success: false, error: "Client not found." });
       }
       if (!toEmail || !SINGLE_EMAIL_REGEX.test(toEmail)) {
         return res.status(400).json({ success: false, error: "Please enter a valid single recipient email address." });

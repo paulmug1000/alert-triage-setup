@@ -80,9 +80,11 @@ function toIsoDate(raw) {
 }
 
 function toPctDisplay(val) {
-  const n = Number(val);
+  const str = String(val ?? "0").trim();
+  const hasPctSign = str.includes("%");
+  const n = Number(str.replace(/[%\s,]/g, ""));
   if (!Number.isFinite(n)) return "0";
-  const pct = n <= 1 && n >= 0 ? n * 100 : n;
+  const pct = !hasPctSign && n > 0 && n <= 1 ? n * 100 : n;
   return String(Math.round(pct * 100) / 100);
 }
 
@@ -142,7 +144,7 @@ export default function EmployeeCareerTermsModal({
   );
 
   useModalEscape(Boolean(isOpen), onClose, {
-    priority: MODAL_ESCAPE_PRIORITY.STANDARD,
+    priority: MODAL_ESCAPE_PRIORITY.MODAL,
     isSaving: Boolean(saving || savingNi),
     hasUnsavedChanges,
   });
@@ -167,7 +169,7 @@ export default function EmployeeCareerTermsModal({
         ? String(parsedSal)
         : String(empSalaryRaw || "").replace(/[£$€,\s]/g, ""),
       fte: String(empFteRaw || "1").replace(/\s/g, ""),
-      deliveryPct: toPctDisplay(String(empDelRaw || "0").replace(/[%\s,]/g, "")),
+      deliveryPct: toPctDisplay(empDelRaw),
       pensionPct: empPenRaw.toLowerCase().startsWith("n") ? "No" : "Yes",
       studentLoanPlan: empSlRaw.toLowerCase().startsWith("y") ? "Yes" : "No",
       note: "",

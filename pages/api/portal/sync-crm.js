@@ -18,6 +18,7 @@ import {
   assertTrustedOrigin,
   getCrmDisplayName,
   sanitizeSpreadsheetTerms,
+  sanitizeNonAdminServerErrorMessage,
 } from "../../../utils/helpers.js";
 
 export const config = {
@@ -27,9 +28,19 @@ export const config = {
 const RUNNING_MAX_AGE_MS = 8 * 60 * 1000;
 const COOLDOWN_SECONDS = 30;
 
-function formatPortalSyncMessage_(rawMsg, displayCrm, isSysAdmin) {
+function formatPortalSyncMessage_(rawMsg, displayCrm, isSysAdmin, isError = false) {
   const msg = String(rawMsg || "").trim();
   if (!msg) return "";
+
+  if (isError && !isSysAdmin) {
+    return sanitizeNonAdminServerErrorMessage(
+      msg,
+      `Unable to sync ${displayCrm} right now. Please try again shortly.`
+    )
+      .replace(/\b(?:Google Apps Script|GAS|Master|Client)\s+Web\s*App\b/gi, "sync service")
+      .replace(/\bWeb\s*App\b/gi, "sync service")
+      .replace(/\bGAS\b/g, "sync service");
+  }
 
   if (/starting automation run|starting crm sequence|contacting client/i.test(msg)) {
     return `Connecting to ${displayCrm}…`;
@@ -232,12 +243,11 @@ export default async function handler(req, res) {
         const progressData = progressRaw ? JSON.parse(progressRaw) : null;
         const entries = Array.isArray(progressData?.entries) ? progressData.entries : [];
         const latestEntry = entries.length > 0 ? entries[entries.length - 1] : null;
-        const latestMsg = formatPortalSyncMessage_(latestEntry?.message || "", displayCrm, isSysAdmin);
-
         const matchesActive = activeRun && activeRun.runId === targetRunId;
         const isError =
           latestEntry?.stage === "error" ||
           (matchesActive && activeRun.status === "error");
+        const latestMsg = formatPortalSyncMessage_(latestEntry?.message || "", displayCrm, isSysAdmin, isError);
         const isDone = Boolean(
           progressData?.done ||
             (matchesActive && (activeRun.status === "completed" || activeRun.status === "error"))
@@ -248,7 +258,8 @@ export default async function handler(req, res) {
             ? formatPortalSyncMessage_(
                 (matchesActive && activeRun.error) || latestEntry?.message || `Could not complete ${displayCrm} sync.`,
                 displayCrm,
-                isSysAdmin
+                isSysAdmin,
+                true
               )
             : null;
           return res.status(200).json({
@@ -322,7 +333,7 @@ export default async function handler(req, res) {
       });
     }
 
-    const rl = await checkRateLimit("portal-sync-crm", getTrustedClientIp(req), 20, 60);
+    const rl = await checkRateLimit("portal-sync-crm", sessionUser.email || getTrustedClientIp(req), 20, 60);
     if (!rl.allowed) {
       return res.status(429).json({
         success: false,

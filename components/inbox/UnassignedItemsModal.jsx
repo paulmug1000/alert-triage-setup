@@ -23,6 +23,7 @@ import {
 import { useModalEscape, MODAL_ESCAPE_PRIORITY } from "../../hooks/useModalEscape";
 import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../../hooks/useMobileVisualViewport";
 import { useOptionalAppGlobals } from "../../hooks/useAppGlobals";
+import { parseMoney } from "../../utils/formatMoney";
 import { useTriage } from "../../contexts/TriageContext";
 import { formatMoney as formatDeepMoney } from "../../services/deepDiveHelper";
 import { formatInvoiceDateDdMmmYy } from "../../utils/portalInvoicesHelpers";
@@ -176,6 +177,7 @@ export default function UnassignedItemsModal({
   thousandsSeparator = ",",
   isLoading = false,
   isSysAdmin = false,
+  isReadOnly = false,
   onClose,
   onOpenItemDetails = null,
   onCreateNewJob = null,
@@ -270,6 +272,7 @@ export default function UnassignedItemsModal({
       setIgnoreSubmitting(false);
       setIgnoreError("");
       setRestoringKey("");
+      setLocalContractors([]);
       return;
     }
     const wantIgnored =
@@ -284,6 +287,11 @@ export default function UnassignedItemsModal({
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen]);
+
+  // Reset local contractors when switching clients
+  useEffect(() => {
+    setLocalContractors([]);
+  }, [clientId, clientName]);
 
   // Auto-select single item when list drops to 1 while open (never wipe during active prompt/save/loading)
   const itemsByIdRef = useRef(new Map());
@@ -582,7 +590,7 @@ export default function UnassignedItemsModal({
   );
 
   const handleConfirmMonthlyAssign = () => {
-    if (!selectedContractor || !selectedYm || selectedItems.length === 0 || isPlacing) return;
+    if (isReadOnly || !selectedContractor || !selectedYm || selectedItems.length === 0 || isPlacing) return;
     const mismatchedBills = checkVendorMismatchForPlacement(selectedContractor.name, selectedItems);
     if (mismatchedBills.length > 0) {
       const monthState = resolveEffectiveContractorMonthState(
@@ -605,7 +613,7 @@ export default function UnassignedItemsModal({
   };
 
   const handleConfirmPermanentIgnore = useCallback(async () => {
-    if (ignoreSubmitting || selectedItems.length === 0) return;
+    if (isReadOnly || ignoreSubmitting || selectedItems.length === 0) return;
     setIgnoreSubmitting(true);
     setIgnoreError("");
     try {
@@ -676,10 +684,10 @@ export default function UnassignedItemsModal({
     } finally {
       setIgnoreSubmitting(false);
     }
-  }, [ignoreSubmitting, selectedItems, isInvoice, isContractors, clientId, clientName, ignoreReasonInput, isMobile, isSysAdmin, appGlobals, onMutated]);
+  }, [isReadOnly, ignoreSubmitting, selectedItems, isInvoice, isContractors, clientId, clientName, ignoreReasonInput, isMobile, isSysAdmin, appGlobals, onMutated]);
 
   const handleRestoreIgnoredItem = useCallback(async (ignoredItem) => {
-    if (!ignoredItem || restoringKey) return;
+    if (isReadOnly || !ignoredItem || restoringKey) return;
     const keyTag = `${ignoredItem.itemType}::${ignoredItem.itemKey}`;
     setRestoringKey(keyTag);
     setIgnoreError("");
@@ -710,7 +718,7 @@ export default function UnassignedItemsModal({
     } finally {
       setRestoringKey("");
     }
-  }, [restoringKey, clientId, clientName, isSysAdmin, appGlobals, onMutated]);
+  }, [isReadOnly, restoringKey, clientId, clientName, isSysAdmin, appGlobals, onMutated]);
 
   const filteredIgnoredItems = useMemo(() => {
     const q = ignoredSearch.trim().toLowerCase();
@@ -1699,7 +1707,7 @@ export default function UnassignedItemsModal({
                     const rawAmt = contractor.amountsByYm?.[activeMonthMeta.ym];
                     const amt = rawAmt !== undefined
                       ? ROUND2(Number(rawAmt) || 0)
-                      : ROUND2(blocks.reduce((s, b) => s + (Number(b?.amount) || 0), 0));
+                      : ROUND2(blocks.reduce((s, b) => s + (parseMoney(b?.amount, thousandsSeparator) || 0), 0));
                     const entries = buildContractorMonthDetailEntries({
                       blocks,
                       amount: amt,
@@ -2404,7 +2412,8 @@ export default function UnassignedItemsModal({
                     currencySymbol={currencySymbol}
                     thousandsSeparator={thousandsSeparator}
                     isSysAdmin={isSysAdmin}
-                    onCreateNewJob={isInvoice ? onCreateNewJob : null}
+                    isReadOnly={isReadOnly}
+                    onCreateNewJob={!isReadOnly && isInvoice ? onCreateNewJob : null}
                     onChildModalChange={setJobWorkspaceChildOpen}
                     onSavingChange={setJobWorkspaceSaving}
                     onMutated={onMutated}
@@ -2446,6 +2455,7 @@ export default function UnassignedItemsModal({
                   currencySymbol={currencySymbol}
                   thousandsSeparator={thousandsSeparator}
                   isSysAdmin={isSysAdmin}
+                  isReadOnly={isReadOnly}
                   onChildModalChange={setJobWorkspaceChildOpen}
                   onSavingChange={setJobWorkspaceSaving}
                   onMutated={onMutated}

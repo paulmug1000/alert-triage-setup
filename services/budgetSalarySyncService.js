@@ -893,7 +893,7 @@ export async function syncBudgetFySalariesFromLive({
   if (unmatchedBudDivs.length > 0) {
     const staleBudDivIds = unmatchedBudDivs.map((b) => b?.id).filter(Boolean);
     if (staleBudDivIds.length > 0) {
-      const { error: delDivErr } = await supabase
+      const { error: delDivErr } = await adminSb
         .from("pulse_budget_items")
         .delete()
         .eq("client_id", sbCtx.clientId)

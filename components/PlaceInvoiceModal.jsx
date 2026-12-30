@@ -5,7 +5,7 @@ import { useMobileVisualViewport, scrollFieldIntoViewOnMobile, getSafeAreaOverla
 import { useModalEscape } from "../hooks/useModalEscape";
 import InvoiceCostMonthControl from "./InvoiceCostMonthControl";
 import { extractSplitMonths } from "../services/splitHelper";
-import { isPlaceholderInvoice, isDraftInvoice, isVariableRetainerRow, evaluateInvoicePlacementDateMismatch } from "../utils/helpers";
+import { isPlaceholderInvoice, isDraftInvoice, isVariableRetainerRow, evaluateInvoicePlacementDateMismatch, parseLocaleNumberInput } from "../utils/helpers";
 import {
   toAssignmentMonthKey,
   shouldExcludeInvoiceSlotFromProjectedTotal,
@@ -13,9 +13,9 @@ import {
 } from "../utils/jobItemsHelpers";
 import { resolveFixedRetainerPlacementPeriod } from "../utils/retainerPlacementPromptHelpers";
 
-const parseMoney = (v) => {
-  const n = parseFloat(String(v ?? "").replace(/[£$€,\s]/g, ""));
-  return isNaN(n) ? 0 : n;
+const parseMoney = (v, sep = ",") => {
+  const n = parseLocaleNumberInput(v, sep);
+  return Number.isFinite(n) ? n : 0;
 };
 
 const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
@@ -57,6 +57,7 @@ export default function PlaceInvoiceModal({
   zIndex = 10065,
 }) {
   const locale = thousandsSeparator === "." ? "de-DE" : "en-GB";
+  const parseMoneyLocal = (v) => parseMoney(v, thousandsSeparator);
   const fmtGBP = (n) => {
     const num = Number(n) || 0;
     const abs = Math.abs(num).toLocaleString(locale, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -129,8 +130,8 @@ export default function PlaceInvoiceModal({
   const getInvKey = (inv, idx) => `${String(inv?.invoiceNo || "").trim()}__${idx}`;
 
   const invoiceAmount = useMemo(
-    () => round2(invoiceList.reduce((sum, inv) => sum + parseMoney(inv?.amount), 0)),
-    [invoiceList]
+    () => round2(invoiceList.reduce((sum, inv) => sum + parseMoney(inv?.amount, thousandsSeparator), 0)),
+    [invoiceList, thousandsSeparator]
   );
 
   const jobFeeRevenue = useMemo(
@@ -321,21 +322,24 @@ export default function PlaceInvoiceModal({
     invoiceList.forEach((inv, idx) => {
       const key = getInvKey(inv, idx);
       const invLineItems = Array.isArray(inv?.lineItems) ? inv.lineItems : [];
-      const invAmt = round2(parseMoney(inv?.amount));
-      const invDetected = round2(parseMoney(inv?.detectedRechargedAmount ?? inv?.rechargedAmount));
+      const invAmt = round2(parseMoneyLocal(inv?.amount));
+      const invAmtAbs = Math.abs(invAmt);
+      const invDetected = round2(parseMoneyLocal(inv?.detectedRechargedAmount ?? inv?.rechargedAmount));
+      const invDetectedAbs = Math.abs(invDetected);
       const initSet = new Set();
       let lineSum = 0;
       invLineItems.forEach((li, liIdx) => {
         if (li.isRecharged) {
           initSet.add(liIdx);
-          if ((Number(li.amountGbp) || 0) > 0) lineSum += Number(li.amountGbp) || 0;
+          const liAmt = Number(li.amountGbp) || 0;
+          if (invAmt < -0.005 ? Math.abs(liAmt) > 0 : liAmt > 0) lineSum += Math.abs(liAmt);
         }
       });
       const rawInitRech =
         initSet.size > 0
-          ? Math.min(round2(lineSum), invAmt)
-          : invDetected > 0
-            ? Math.min(invDetected, invAmt)
+          ? Math.min(round2(lineSum), invAmtAbs)
+          : invDetectedAbs > 0
+            ? Math.min(invDetectedAbs, invAmtAbs)
             : 0;
       const initRech = round2(rawInitRech);
       initMap[key] = {
@@ -447,8 +451,8 @@ export default function PlaceInvoiceModal({
 
   const getInvSignedRecharged_ = (inv, st) => {
     if (!st.hasRechargedExpenses) return 0;
-    const invAmt = round2(parseMoney(inv?.amount));
-    const raw = round2(parseMoney(st.ofWhichRechgd));
+    const invAmt = round2(parseMoneyLocal(inv?.amount));
+    const raw = round2(parseMoneyLocal(st.ofWhichRechgd));
     if (invAmt < -0.005) return raw === 0 ? 0 : -Math.abs(raw);
     return Math.max(0, raw);
   };
@@ -545,7 +549,8 @@ export default function PlaceInvoiceModal({
 
   const handleToggleLineItem = (inv, invIdx, lineIdx) => {
     const invLineItems = Array.isArray(inv?.lineItems) ? inv.lineItems : [];
-    const invAmt = round2(parseMoney(inv?.amount));
+    const invAmt = round2(parseMoneyLocal(inv?.amount));
+    const invAmtAbs = Math.abs(invAmt);
     updateInvState(inv, invIdx, (cur) => {
       if (!cur.hasRechargedExpenses) return cur;
       const nextSet = new Set(cur.selectedLineIndices);
@@ -555,9 +560,9 @@ export default function PlaceInvoiceModal({
       let sum = 0;
       nextSet.forEach((i) => {
         const amt = Number(invLineItems[i]?.amountGbp) || 0;
-        if (amt > 0) sum += amt;
+        if (invAmt < -0.005 ? Math.abs(amt) > 0 : amt > 0) sum += Math.abs(amt);
       });
-      const clamped = Math.min(round2(sum), invAmt);
+      const clamped = Math.min(round2(sum), invAmtAbs);
       return {
         ...cur,
         selectedLineIndices: nextSet,
@@ -827,14 +832,16 @@ export default function PlaceInvoiceModal({
 
   const renderInvoiceRechargedSection = (inv, invIdx, showTopSummary = false) => {
     const invLineItems = Array.isArray(inv?.lineItems) ? inv.lineItems : [];
-    const invAmt = round2(parseMoney(inv?.amount));
-    const invDetectedRech = round2(parseMoney(inv?.detectedRechargedAmount ?? inv?.rechargedAmount));
+    const invAmt = round2(parseMoneyLocal(inv?.amount));
+    const invAmtAbs = Math.abs(invAmt);
+    const invDetectedRech = round2(parseMoneyLocal(inv?.detectedRechargedAmount ?? inv?.rechargedAmount));
+    const invDetectedRechAbs = Math.abs(invDetectedRech);
     const st = getInvState(inv, invIdx);
-    const invOfWhichNum = st.hasRechargedExpenses ? Math.max(0, round2(parseMoney(st.ofWhichRechgd))) : 0;
+    const invOfWhichNum = st.hasRechargedExpenses ? Math.abs(round2(parseMoneyLocal(st.ofWhichRechgd))) : 0;
     const allocatedElsewhere = invoiceList.reduce((sum, otherInv, oIdx) => {
       if (oIdx === invIdx) return sum;
       const oSt = getInvState(otherInv, oIdx);
-      return sum + (oSt.hasRechargedExpenses ? Math.max(0, round2(parseMoney(oSt.ofWhichRechgd))) : 0);
+      return sum + (oSt.hasRechargedExpenses ? Math.abs(round2(parseMoneyLocal(oSt.ofWhichRechgd))) : 0);
     }, 0);
     const remainingUnallocatedForThisInv = Math.max(0, round2(unallocatedJobRecharged - allocatedElsewhere));
 
@@ -973,8 +980,8 @@ export default function PlaceInvoiceModal({
                         costMonth: "",
                       };
                     }
-                    const nextRech = !cur.ofWhichRechgd && invDetectedRech > 0
-                      ? Math.min(invDetectedRech, invAmt).toFixed(2)
+                    const nextRech = !cur.ofWhichRechgd && invDetectedRechAbs > 0
+                      ? Math.min(invDetectedRechAbs, invAmtAbs).toFixed(2)
                       : cur.ofWhichRechgd;
                     return {
                       ...cur,
@@ -992,7 +999,7 @@ export default function PlaceInvoiceModal({
               <span>Includes recharged expenses?</span>
             </label>
 
-            {!st.hasRechargedExpenses && remainingUnallocatedForThisInv > 0.01 && (
+            {!st.hasRechargedExpenses && remainingUnallocatedForThisInv > 0.01 && invAmt > 0.005 && (
               <button
                 type="button"
                 onClick={() => {
@@ -1057,6 +1064,7 @@ export default function PlaceInvoiceModal({
                   totalAmount={invOfWhichNum}
                   invoiceSentDate={inv.sentDate || ""}
                   jobStartDate={job?.rows?.[0]?.startDate || job?.startDate || ""}
+                  currencySymbol={currencySymbol}
                   compact={true}
                 />
               )}

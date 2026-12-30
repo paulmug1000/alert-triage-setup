@@ -9,7 +9,7 @@ import {
 } from "./alertMemory";
 import { logPmaActivity, fetchPmaActivity } from "./pmaLogger";
 import { getSessionUser, resolveLiveSessionUser } from "./authService";
-import { matchesClientName, isUserAuthorizedForClient, canViewSalariesAndDividends } from "./userPermissions";
+import { matchesClientName, isUserAuthorizedForClient, canViewSalariesAndDividends, isReadOnlySession } from "./userPermissions";
 import {
   ADMIN_ONLY_ALERT_TYPES,
   KNOWN_PROACTIVE_ALERT_TYPES,
@@ -198,8 +198,11 @@ export async function handleBulkCreateTasks(req, res, sheets) {
     return res.status(400).json({ success: false, error: "Too many alerts in batch (max 500)." });
   }
 
-  const sessionUser = getSessionUser(req);
+  const sessionUser = req._liveSessionUser || (await resolveLiveSessionUser(req, res)) || getSessionUser(req);
   if (!sessionUser) return res.status(401).json({ success: false, error: "Unauthorized: Active session required" });
+  if (!req.isSystemAuthorized && isReadOnlySession(sessionUser)) {
+    return res.status(403).json({ success: false, error: "Read-only session cannot create tasks." });
+  }
 
   const createdByEmail = sessionUser.email || "";
   const createdByName = sessionUser.name || (sessionUser.email ? sessionUser.email.split("@")[0] : "");
@@ -414,8 +417,11 @@ export async function handleCreateTask(req, res, sheets) {
   const { alert, taskNote, snoozedUntil, automationCommanderSheetId: acId, isProactive, proactiveAlertKey, isInfo, sessionId } = req.body;
   if (!alert || !acId) return res.status(400).json({ success: false, error: "Missing alert or automationCommanderSheetId" });
 
-  const sessionUser = getSessionUser(req);
+  const sessionUser = req._liveSessionUser || (await resolveLiveSessionUser(req, res)) || getSessionUser(req);
   if (!sessionUser) return res.status(401).json({ success: false, error: "Unauthorized" });
+  if (!req.isSystemAuthorized && isReadOnlySession(sessionUser)) {
+    return res.status(403).json({ success: false, error: "Read-only session cannot create tasks." });
+  }
   if (!sessionUser.isAdmin && !isUserAuthorizedForClient(sessionUser, alert.clientName)) {
     return res.status(403).json({ success: false, error: "Access denied to this client" });
   }
@@ -640,7 +646,7 @@ export async function handleGetTasks(req, res, sheets) {
   const { automationCommanderSheetId: acId, filter, bypassCache, clientName, forceRefresh, countsOnly = false } = req.body;
   if (!acId) return res.status(400).json({ success: false, error: "Missing automationCommanderSheetId" });
 
-  const sessionUser = getSessionUser(req);
+  const sessionUser = req._liveSessionUser || (await resolveLiveSessionUser(req, res)) || getSessionUser(req);
   if (!sessionUser) {
     return res.status(401).json({ success: false, error: "Unauthorized: Active session required" });
   }
@@ -854,8 +860,11 @@ export async function handleAddTaskNote(req, res, sheets) {
       return res.status(404).json({ success: false, error: "Task not found" });
     }
 
-    const sessionUser = getSessionUser(req);
+    const sessionUser = req._liveSessionUser || (await resolveLiveSessionUser(req, res)) || getSessionUser(req);
     if (!sessionUser) return res.status(401).json({ success: false, error: "Unauthorized" });
+    if (!req.isSystemAuthorized && isReadOnlySession(sessionUser)) {
+      return res.status(403).json({ success: false, error: "Read-only session cannot modify tasks." });
+    }
     if (!sessionUser.isAdmin && !isUserAuthorizedForClient(sessionUser, memoryRow.clientName)) {
       return res.status(403).json({ success: false, error: "Access denied to this client's tasks" });
     }
@@ -904,8 +913,11 @@ export async function handleSnoozeTask(req, res, sheets) {
   try {
     await ensureAlertMemoryTab(sheets, acId);
     const memoryRows = await queryAlertMemoryTargeted(sheets, acId, { hashes });
-    const sessionUser = getSessionUser(req);
+    const sessionUser = req._liveSessionUser || (await resolveLiveSessionUser(req, res)) || getSessionUser(req);
     if (!sessionUser) return res.status(401).json({ success: false, error: "Unauthorized" });
+    if (!req.isSystemAuthorized && isReadOnlySession(sessionUser)) {
+      return res.status(403).json({ success: false, error: "Read-only session cannot snooze tasks." });
+    }
 
     const batchUpdates = [];
     const snoozedTasks = [];
@@ -1001,8 +1013,11 @@ export async function handleRevertTaskToAlert(req, res, sheets) {
       return res.status(404).json({ success: false, error: "Task not found" });
     }
 
-    const sessionUser = getSessionUser(req);
+    const sessionUser = req._liveSessionUser || (await resolveLiveSessionUser(req, res)) || getSessionUser(req);
     if (!sessionUser) return res.status(401).json({ success: false, error: "Unauthorized" });
+    if (!req.isSystemAuthorized && isReadOnlySession(sessionUser)) {
+      return res.status(403).json({ success: false, error: "Read-only session cannot modify tasks." });
+    }
     if (!sessionUser.isAdmin && !isUserAuthorizedForClient(sessionUser, memoryRow.clientName)) {
       return res.status(403).json({ success: false, error: "Access denied to this client's tasks" });
     }
@@ -1225,7 +1240,10 @@ export async function handleResolveTask(req, res, sheets) {
 export async function handleUpdateTask(req, res, sheets) {
   const { fingerprintHash, newCachedOptionsJSON, newAlertData, unsnooze, automationCommanderSheetId: acId } = req.body;
   if (!fingerprintHash || !acId) return res.status(400).json({ success: false, error: "Missing required fields" });
-  const sessionUser = getSessionUser(req);
+  const sessionUser = req._liveSessionUser || (await resolveLiveSessionUser(req, res)) || getSessionUser(req);
+  if (!req.isSystemAuthorized && (!sessionUser || isReadOnlySession(sessionUser))) {
+    return res.status(403).json({ success: false, error: "Read-only session cannot update tasks." });
+  }
   try {
     await ensureAlertMemoryTab(sheets, acId);
     const memoryRows = await queryAlertMemoryTargeted(sheets, acId, { hashes: [fingerprintHash] });
@@ -1268,7 +1286,7 @@ export async function handleUpdateTask(req, res, sheets) {
 export async function handleCheckExistingTask(req, res, sheets) {
   const { alert, automationCommanderSheetId: acId } = req.body;
   if (!alert || !acId) return res.status(400).json({ success: false, error: "Missing alert or automationCommanderSheetId" });
-  const sessionUser = getSessionUser(req);
+  const sessionUser = req._liveSessionUser || (await resolveLiveSessionUser(req, res)) || getSessionUser(req);
   if (!req.isSystemAuthorized && sessionUser && !sessionUser.isAdmin) {
     if (!alert.clientName || !isUserAuthorizedForClient(sessionUser, alert.clientName)) {
       return res.status(403).json({ success: false, error: "Forbidden: Access denied to this client." });

@@ -1544,14 +1544,14 @@ async function runSingleImmediateClientTabsPass_(
           .select("metadata")
           .eq("id", ctx.clientId)
           .maybeSingle()
-          .then(({ data }) => {
+          .then(async ({ data }) => {
             if (!data) return null;
             const prevMeta = data.metadata && typeof data.metadata === "object" ? data.metadata : {};
             const prevState =
               prevMeta.relational_jobs_state && typeof prevMeta.relational_jobs_state === "object"
                 ? prevMeta.relational_jobs_state
                 : {};
-            return supabase
+            const { error: stampErr } = await supabase
               .from("clients")
               .update({
                 metadata: {
@@ -1564,6 +1564,10 @@ async function runSingleImmediateClientTabsPass_(
                 },
               })
               .eq("id", ctx.clientId);
+            if (stampErr) {
+              console.warn(`[masterEngineService] Failed stamping relational_jobs_state (${ctx.clientName}):`, stampErr.message);
+            }
+            return null;
           })
           .catch(() => { });
         try {
@@ -1858,30 +1862,14 @@ export async function recomputeClientFormulasAfterVirtualWrite_(ctx, updatedTabN
   const runPassPromise = (async () => {
     let needsMasterCompRefresh = false;
     let recomputeAllDomains = false;
-    let crossInstanceRetries = 0;
     const affectedMasterDomains = new Set();
     while (true) {
       const pendingSet = _pendingClientTabsByClient.get(clientKey);
       if (!pendingSet || pendingSet.size === 0) break;
       const allUpdatedTabs = [...pendingSet];
       pendingSet.clear();
-      const unreconciledVirtualJobTabs = new Set();
-      const unreconciledSet = _unreconciledVirtualJobTabsByClient.get(clientKey);
-      if (unreconciledSet) {
-        for (const t of allUpdatedTabs) {
-          if (unreconciledSet.has(t)) {
-            unreconciledVirtualJobTabs.add(t);
-            unreconciledSet.delete(t);
-          }
-        }
-        if (unreconciledSet.size === 0) {
-          _unreconciledVirtualJobTabsByClient.delete(clientKey);
-        }
-      }
-      const passRes = await executeClientFormulaRecomputePass_(ctx, clientKey, allUpdatedTabs, rawSheetsApi, {
-        allowCrossInstanceRetry: crossInstanceRetries < 2,
-        unreconciledVirtualJobTabs,
-      });
+      clearUnreconciledVirtualJobTabs_(clientKey, allUpdatedTabs);
+      const passRes = await executeClientFormulaRecomputePass_(ctx, clientKey, allUpdatedTabs, rawSheetsApi, {});
       if (passRes?.affectsMasterComparisons) {
         needsMasterCompRefresh = true;
         if (passRes.masterCompDomains === null) {
@@ -1952,9 +1940,7 @@ export async function recomputeClientFormulasForBridge(
     !tabs.includes("DataForReport")
   ) {
     const clientKey = String(ctx.clientName || "").toLowerCase();
-    const passRes = await executeClientFormulaRecomputePass_(suppressedCtx, clientKey, tabs, null, {
-      allowClearAllNotesTabs: clearSet,
-    });
+    const passRes = await executeClientFormulaRecomputePass_(suppressedCtx, clientKey, tabs, null, {});
     if (
       passRes?.affectsMasterComparisons &&
       (ctx.masterComputeMode === "native" || ctx.comparisonExecMode === "relational")

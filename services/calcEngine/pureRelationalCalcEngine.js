@@ -2329,6 +2329,7 @@ export function runPureRelationalCalculation(inputs, options = {}) {
       ({ recoveryRow226ByMonth } = computeRechargedExpensesByMonth({
         confirmedJobs: jobs,
         confirmedInvoices: invoices,
+        tenantKeyInfo,
         fyCalendar,
       }));
     }

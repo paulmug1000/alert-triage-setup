@@ -16,10 +16,12 @@ const REASON_TAGS = [
   "Other",
 ];
 
-function fmtMoney(val, symbol = "£") {
+function fmtMoney(val, symbol = "£", thousandsSeparator) {
   if (val === null || val === undefined || !Number.isFinite(Number(val))) return "—";
+  const sep = thousandsSeparator || (symbol === "€" ? "." : ",");
+  const locale = sep === "." ? "de-DE" : "en-GB";
   const n = Number(val);
-  const abs = Math.abs(n).toLocaleString("en-GB", {
+  const abs = Math.abs(n).toLocaleString(locale, {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
   });
@@ -130,6 +132,7 @@ export default function CrossCheckView({
   // Drill-down, Sign-off, Live Revenue Inspection & Reclassification modal
   const [activeDrill, setActiveDrill] = useState(null);
   const [revInspect, setRevInspect] = useState({ loading: false, periodYm: "", data: null, error: "" });
+  const revInspectSeqRef = useRef(0);
   const [signoffReason, setSignoffReason] = useState(REASON_TAGS[0]);
   const [signoffNote, setSignoffNote] = useState("");
   const [savingSignoff, setSavingSignoff] = useState(false);
@@ -376,6 +379,7 @@ export default function CrossCheckView({
 
   const loadLiveRevenueEntries = async (periodYm) => {
     if (!clientData?.clientId || !periodYm) return;
+    const reqSeq = ++revInspectSeqRef.current;
     setRevInspect({ loading: true, periodYm, data: null, error: "" });
     try {
       const res = await fetch("/api/pma/cross-check", {
@@ -388,11 +392,13 @@ export default function CrossCheckView({
         }),
       });
       const json = await res.json();
+      if (revInspectSeqRef.current !== reqSeq) return;
       if (!res.ok || !json.success) {
         throw new Error(json.error || "Failed to inspect live accounting entries.");
       }
       setRevInspect({ loading: false, periodYm, data: json, error: "" });
     } catch (err) {
+      if (revInspectSeqRef.current !== reqSeq) return;
       setRevInspect({
         loading: false,
         periodYm,
@@ -414,6 +420,7 @@ export default function CrossCheckView({
       cell,
       drilldown,
     });
+    revInspectSeqRef.current += 1;
     setRevInspect({ loading: false, periodYm: "", data: null, error: "" });
     setSignoffReason(cell.signoff?.reason_tag || REASON_TAGS[0]);
     setSignoffNote(cell.signoff?.note_text || "");
@@ -705,7 +712,7 @@ export default function CrossCheckView({
       title: "Operating profit & P&L checks",
       subtitle: "Headline profit difference followed directly by the P&L lines that cause it.",
       rows: [
-        { key: "operating_profit_residual", domain: "profit_bridge", label: "Operating profit missing from Pulse", displayMode: "variance", bold: true, hasBridgeToggle: true, help: "Expected minus actual Pulse operating profit (target £0.00 ±£1.00). Positive = profit in accounting missing from Pulse; negative = extra profit in Pulse (e.g. missing costs or extra revenue)." },
+        { key: "operating_profit_residual", domain: "profit_bridge", label: "Operating profit missing from Pulse", displayMode: "variance", bold: true, hasBridgeToggle: true, help: `Expected minus actual Pulse operating profit (target ${currency}0.00 ±${currency}1.00). Positive = profit in accounting missing from Pulse; negative = extra profit in Pulse (e.g. missing costs or extra revenue).` },
         {
           key: "invoiced_vs_acct_revenue",
           domain: "pnl_line",
@@ -3072,7 +3079,7 @@ export default function CrossCheckView({
                         </div>
                         {dc.likelyDlaCoded && (
                           <div style={{ marginTop: "4px", padding: "6px 8px", background: "#eff6ff", border: "1px solid #bfdbfe", borderRadius: "5px", color: "#1d4ed8", fontWeight: 600 }}>
-                            Equity dividends + director loan movement matches Pulse dividends within ±£1.00 — dividends appear coded to the Director&apos;s Loan Account.
+                            Equity dividends + director loan movement matches Pulse dividends within ±{currency}1.00 — dividends appear coded to the Director&apos;s Loan Account.
                           </div>
                         )}
                       </div>

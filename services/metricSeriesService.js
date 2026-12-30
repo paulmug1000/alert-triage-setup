@@ -711,6 +711,13 @@ function reconstructSeriesFromSql_({
       Object.entries(rawOutg.rowValuesBySheetNumObj).map(([k, v]) => [Number(k), v])
     );
   }
+  if (rawOutg.rowValuesByItemIdObj && typeof rawOutg.rowValuesByItemIdObj === "object") {
+    rawOutg.rowValuesByItemId = new Map(
+      Object.entries(rawOutg.rowValuesByItemIdObj).filter(
+        ([k]) => k !== "__proto__" && k !== "constructor" && k !== "prototype"
+      )
+    );
+  }
 
   const sortPls = (pls) =>
     [...pls].sort((a, b) => Number(String(a).replace(/^PL/i, "")) - Number(String(b).replace(/^PL/i, "")));

@@ -10,7 +10,8 @@ import { parseVariableRetainerTag, sanitizeSpreadsheetTerms, formatJobEndDateDis
 export default function UnevenSplitModal({ editSplit, client, tabName, allowEnableSplit, onClose, onUpdateJobsData }) {
   const mobileViewport = useMobileVisualViewport(true);
   const auth = useAuth();
-  const isSysAdmin = Boolean(!auth?.user?.isReadOnly && (auth?.user?.isAdmin || auth?.user?.role === "Admin"));
+  const isReadOnly = Boolean(auth?.user?.isReadOnly);
+  const isSysAdmin = Boolean(!isReadOnly && (auth?.user?.isAdmin || auth?.user?.role === "Admin"));
   const { jobRow } = editSplit;
   const crmOverride = Boolean(editSplit?.crmOverride);
   const canEnableSplit = allowEnableSplit !== undefined
@@ -174,6 +175,7 @@ export default function UnevenSplitModal({ editSplit, client, tabName, allowEnab
   else if (unlockedCount === 0 && Math.abs(remaining) > 0.05) validationError = "Total allocated revenue does not perfectly match the job revenue.";
 
   const handleSave = async (confirmFormulaOverride = false) => {
+    if (isReadOnly) return;
     const isConfirmedOverride = confirmFormulaOverride === true;
     if (isActive && validationError) return;
     setSaving(true);

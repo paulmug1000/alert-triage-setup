@@ -50,6 +50,7 @@ import {
   getAlertExitState,
 } from "../utils/alertExitAnimation";
 import { toast } from "../utils/toastManager";
+import { formatMoney as formatMoneyUtil, parseMoney as parseMoneyUtil } from "../utils/formatMoney";
 import { ADMIN_ONLY_ALERT_TYPES, KNOWN_PROACTIVE_ALERT_TYPES, INFO_ALERT_TYPE_ORDER, PROACTIVE_ALERT_TYPE_ORDER, ALERT_PRIORITY_TIERS, ALERT_PRIORITY_META, getAlertPriorityTier, computeSnoozePresetIso, formatSnoozePresetShortDate, recordRecentCustomSnooze, formatAlertNoteDate, groupAlertsDeterministically, getProactiveAlertBulkKey, stripRowInfo, sanitizeSpreadsheetTerms, parseRetroactiveOutgoingsDetail, parseUnreceivedExpensesDetail, parseStaleExpenseDetail, parseInfoAlertDetail, getInfoCardTitle, getProactiveCardTitle, filterAnalysisResultsForAlert, getNoActionAnalysisBanner, getCleanPLCategoryName, getAlertJobTarget, formatSeenTimestamp, formatLikelihood, parseRevenueMismatchDetail, parseDirectCostsMismatchDetail, toInputDateFormat, parseSheetDate, toSheetDateFormat, isNoEndDateSentinel, formatJobEndDateDisplay, isStaleInvoiceSuppressedByRetainerAlert, isCreditNoteAlert, isPlaceholderExpense, getExpenseSourceTypeInfo, formatSignedGbp } from "../utils/helpers";
 import { AlertSelectionSurfaceSection } from "./alerts/AlertSelectionSurfaceSection";
 
@@ -106,9 +107,14 @@ export default function AlertSelectionView({
     currentUser?.email ||
     (typeof window !== "undefined" ? window.__PULSE_SESSION_USER__?.email : "") ||
     "";
-  const isAdmin = propIsAdmin !== undefined
-    ? propIsAdmin
-    : !!(currentUser?.isAdmin || currentUser?.role === "Admin");
+  const isReadOnly = Boolean(currentUser?.isReadOnly);
+  const isAdmin = Boolean(
+    !isReadOnly &&
+    (propIsAdmin !== undefined
+      ? propIsAdmin
+      : (currentUser?.isAdmin || currentUser?.role === "Admin"))
+  );
+  const cleanErr = (m) => (isAdmin ? String(m || "") : sanitizeSpreadsheetTerms(String(m || "")));
   const [retainerAlertResolution, setRetainerAlertResolution] = useState(null);
   const [retainerSplitInvoice, setRetainerSplitInvoice] = useState(null);
   const [retainerChangeSendDates, setRetainerChangeSendDates] = useState(null);
@@ -741,6 +747,7 @@ export default function AlertSelectionView({
   };
 
   const handleApplyPLClassification = async (alert) => {
+    if (isReadOnly) return;
     const alertKey = alert.alertKey;
     const classification = selectedClassifications[alertKey] || alert.metadata?.suggestedClassification || alert.suggestedClassification || "delivery_expense";
     const categoryName = getCleanPLCategoryName(alert);
@@ -778,13 +785,14 @@ export default function AlertSelectionView({
         });
       }, 250);
     } catch (err) {
-      setClassificationMsg(prev => ({ ...prev, [alertKey]: `Error: ${err.message}` }));
+      setClassificationMsg(prev => ({ ...prev, [alertKey]: `Error: ${cleanErr(err.message)}` }));
     } finally {
       setApplyingClassification(prev => ({ ...prev, [alertKey]: false }));
     }
   };
 
   const handleSavePartPaidDate = async (alert) => {
+    if (isReadOnly) return;
     const alertKey = alert.alertKey;
     const m = alert.metadata || {};
     const defaultIso = m.isoTargetDate || toInputDateFormat(m.targetDate || alert.targetDate);
@@ -853,7 +861,7 @@ export default function AlertSelectionView({
         return a;
       }));
     } catch (err) {
-      setPartPaidMsg(prev => ({ ...prev, [alertKey]: `Error: ${err.message}` }));
+      setPartPaidMsg(prev => ({ ...prev, [alertKey]: `Error: ${cleanErr(err.message)}` }));
     } finally {
       setUpdatingPartPaid(prev => ({ ...prev, [alertKey]: false }));
     }
@@ -873,6 +881,7 @@ export default function AlertSelectionView({
   const [closedMonthDateFeedback, setClosedMonthDateFeedback] = useState({});
 
   const handleResolveClosedMonthDateChange = async (alert, payload = {}) => {
+    if (isReadOnly) return;
     const alertKey = alert.alertKey || (alert.rowIndex != null ? `row-${alert.rowIndex}` : "");
     const m = alert.metadata || {};
     const clientName = alert.clientName || selectedClient?.clientName;
@@ -927,7 +936,7 @@ export default function AlertSelectionView({
     } catch (err) {
       setClosedMonthDateFeedback((prev) => ({
         ...prev,
-        [alertKey]: { type: "error", text: err.message || "Request failed." },
+        [alertKey]: { type: "error", text: cleanErr(err.message || "Request failed.") },
       }));
     } finally {
       setResolvingClosedMonthDate((prev) => ({ ...prev, [alertKey]: null }));
@@ -935,6 +944,7 @@ export default function AlertSelectionView({
   };
 
   const handleResolveCrmOverride = async (alert, payload = {}) => {
+    if (isReadOnly) return;
     const alertKey = alert.alertKey || (alert.rowIndex != null ? `row-${alert.rowIndex}` : "");
     const m = alert.metadata || {};
     const clientName = alert.clientName || selectedClient?.clientName;
@@ -987,7 +997,7 @@ export default function AlertSelectionView({
     } catch (err) {
       setCrmOverrideFeedback(prev => ({
         ...prev,
-        [alertKey]: { type: "error", text: err.message || "Request failed." },
+        [alertKey]: { type: "error", text: cleanErr(err.message || "Request failed.") },
       }));
     } finally {
       setResolvingCrmOverride(prev => ({ ...prev, [alertKey]: null }));
@@ -995,6 +1005,7 @@ export default function AlertSelectionView({
   };
 
   const handleResolveCrmDataCorrection = async (alert, payload = {}) => {
+    if (isReadOnly) return;
     const alertKey = alert.alertKey || (alert.rowIndex != null ? `row-${alert.rowIndex}` : "");
     const m = alert.metadata || {};
     const clientName = alert.clientName || selectedClient?.clientName;
@@ -1056,7 +1067,7 @@ export default function AlertSelectionView({
     } catch (err) {
       setCrmCorrectionFeedback(prev => ({
         ...prev,
-        [alertKey]: { type: "error", text: err.message || "Request failed." },
+        [alertKey]: { type: "error", text: cleanErr(err.message || "Request failed.") },
       }));
     } finally {
       setResolvingCrmCorrection(prev => ({ ...prev, [alertKey]: null }));
@@ -1064,6 +1075,7 @@ export default function AlertSelectionView({
   };
 
   const handleResolveCrmSyncBlock = async (alert, mode) => {
+    if (isReadOnly) return;
     const alertKey = alert.alertKey || (alert.rowIndex != null ? `row-${alert.rowIndex}` : "");
     const m = alert.metadata || {};
     const clientName = alert.clientName || selectedClient?.clientName;
@@ -1115,7 +1127,7 @@ export default function AlertSelectionView({
     } catch (err) {
       setCrmBlockFeedback(prev => ({
         ...prev,
-        [alertKey]: { type: "error", text: err.message || "Request failed." },
+        [alertKey]: { type: "error", text: cleanErr(err.message || "Request failed.") },
       }));
     } finally {
       setResolvingCrmBlock(prev => ({ ...prev, [alertKey]: null }));
@@ -1123,6 +1135,7 @@ export default function AlertSelectionView({
   };
 
   const handleResolveSalaryForecast = async (alert, resolutionAction) => {
+    if (isReadOnly) return;
     const alertKey = alert.alertKey;
     const m = alert.metadata || {};
     const chosenStartDate = salaryForecastStartDates[alertKey] ?? m.suggestedNextStartIso ?? alert.suggestedNextStartIso ?? "";
@@ -1421,6 +1434,7 @@ export default function AlertSelectionView({
   const hasActiveAlertFilters = Boolean(alertSearchQuery.trim() || alertPriorityFilter !== "all" || alertTypeFilter !== "all");
 
   const handleMarkNoActionResolved = (na) => {
+    if (isReadOnly) return;
     const alertId = na.fingerprintHash || `${na.flagType}-${na.flagDetail || ""}`;
     if (!alertId || isAlertExiting(na, { fallbackKey: alertId })) return;
 
@@ -1601,6 +1615,18 @@ export default function AlertSelectionView({
       }
     }
 
+    const targetOutgoingUuid = String(actionTarget.outgoingItemUuid || sourceAlert?.outgoingItemUuid || sourceAlert?.metadata?.outgoingItemUuid || "").trim();
+    const normYm = (raw) => {
+      const s = String(raw || "").trim();
+      if (!s) return "";
+      if (/^\d{4}-\d{2}$/.test(s)) return s;
+      const d = parseSheetDate(s);
+      if (d && !Number.isNaN(d.getTime())) {
+        return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+      }
+      return s.toLowerCase();
+    };
+    const targetPeriodYm = normYm(actionTarget.periodYm || actionTarget.fromMonth || actionTarget.month || sourceAlert?.metadata?.periodYm || sourceAlert?.metadata?.month);
     const targetRowNum = actionTarget.sheetRow ? Number(actionTarget.sheetRow) : (actionTarget.rowNum ? Number(actionTarget.rowNum) : null);
     const contractorName = String(actionTarget.contractor || "").trim().toLowerCase();
     const monthStr = String(actionTarget.fromMonth || actionTarget.month || "").trim().toLowerCase();
@@ -1608,14 +1634,18 @@ export default function AlertSelectionView({
     if (cName) {
       (proactiveAlerts || []).forEach(a => {
         if ((a.clientName === cName || a.metadata?.clientName === cName) && a.alertType === "stale_unrecon_gap") {
+          const aUuid = String(a.outgoingItemUuid || a.metadata?.outgoingItemUuid || "").trim();
+          const aPeriodYm = normYm(a.periodYm || a.metadata?.periodYm || a.metadata?.month || a.month);
           const aRowNum = a.metadata?.rowNum || a.rowNum;
           const aContractor = String(a.metadata?.contractor || a.contractor || "").trim().toLowerCase();
           const aMonth = String(a.metadata?.month || a.month || "").trim().toLowerCase();
           const k = a.alertKey || (a.rowIndex != null ? `row-${a.rowIndex}` : null);
+          const sameYmOk = !targetPeriodYm || !aPeriodYm || aPeriodYm === targetPeriodYm;
           const sameMonthOk = !monthStr || !aMonth || aMonth === monthStr;
-          const isRowMatch = Boolean(targetRowNum && Number(aRowNum) === targetRowNum && sameMonthOk);
-          const isContractorMonthMatch = Boolean(contractorName && monthStr && aContractor === contractorName && aMonth === monthStr);
-          if ((isRowMatch || isContractorMonthMatch) && k && !handledKeys.has(k)) {
+          const isUuidMatch = Boolean(targetOutgoingUuid && aUuid && targetOutgoingUuid === aUuid && sameYmOk);
+          const isRowMatch = Boolean(!aUuid && targetRowNum && Number(aRowNum) === targetRowNum && sameMonthOk);
+          const isContractorMonthMatch = Boolean((!targetOutgoingUuid || !aUuid) && contractorName && monthStr && aContractor === contractorName && (aMonth === monthStr || (targetPeriodYm && aPeriodYm === targetPeriodYm)));
+          if ((isUuidMatch || isRowMatch || isContractorMonthMatch) && k && !handledKeys.has(k)) {
             handledKeys.add(k);
             clearProactiveAlert(a);
           }
@@ -1625,14 +1655,18 @@ export default function AlertSelectionView({
       (clientNoActionAlerts || []).forEach(na => {
         if (na.flagType === "expenseUnreconGaps") {
           const parsed = parseInfoAlertDetail(na.flagType, na.flagDetail);
+          const naUuid = String(na.outgoingItemUuid || parsed?.outgoingItemUuid || "").trim();
+          const naPeriodYm = normYm(na.periodYm || parsed?.periodYm || parsed?.month);
           const naRowNum = parsed?.rowNum || parsed?.outgoingsRow;
           const naContractor = String(parsed?.contractor || "").trim().toLowerCase();
           const naMonth = String(parsed?.month || "").trim().toLowerCase();
           const id = na.fingerprintHash || `${na.flagType}-${na.flagDetail || ""}`;
+          const sameYmOk = !targetPeriodYm || !naPeriodYm || naPeriodYm === targetPeriodYm;
           const sameMonthOk = !monthStr || !naMonth || naMonth === monthStr;
-          const isRowMatch = Boolean(targetRowNum && Number(naRowNum) === targetRowNum && sameMonthOk);
-          const isContractorMonthMatch = Boolean(contractorName && monthStr && naContractor === contractorName && naMonth === monthStr);
-          if ((isRowMatch || isContractorMonthMatch) && id && !handledKeys.has(id)) {
+          const isUuidMatch = Boolean(targetOutgoingUuid && naUuid && targetOutgoingUuid === naUuid && sameYmOk);
+          const isRowMatch = Boolean(!naUuid && targetRowNum && Number(naRowNum) === targetRowNum && sameMonthOk);
+          const isContractorMonthMatch = Boolean((!targetOutgoingUuid || !naUuid) && contractorName && monthStr && naContractor === contractorName && (naMonth === monthStr || (targetPeriodYm && naPeriodYm === targetPeriodYm)));
+          if ((isUuidMatch || isRowMatch || isContractorMonthMatch) && id && !handledKeys.has(id)) {
             handledKeys.add(id);
             handleMarkNoActionResolved(na);
           }
@@ -1711,6 +1745,7 @@ export default function AlertSelectionView({
   }, [showBulkIgnoreModal, clientAlerts, bulkSelected]);
 
   const bulkIgnore = async () => {
+    if (isReadOnly) return;
     const alerts = getBulkSelectedAlerts();
     if (!alerts.length) return;
     try {
@@ -1728,7 +1763,7 @@ export default function AlertSelectionView({
         }),
       });
       const data = await res.json();
-      if (!data.success) { setAcceptError(data.error || "Bulk ignore failed"); return; }
+      if (!data.success) { setAcceptError(cleanErr(data.error || "Bulk ignore failed")); return; }
       if (bulkAlsoIgnoreInInbox) {
         const cid = selectedClient?.clientId || allClientsMap?.[selectedClient?.clientName]?.clientId;
         if (cid) invalidateCachedClientData?.(cid);
@@ -1791,13 +1826,14 @@ export default function AlertSelectionView({
         },
       });
     } catch (err) {
-      setAcceptError(`Bulk ignore error: ${err.message}`);
+      setAcceptError(cleanErr(`Bulk ignore error: ${err.message}`));
     } finally {
       setBulkSubmitting(false);
     }
   };
 
   const bulkCreateTasks = async () => {
+    if (isReadOnly) return;
     const alerts = getBulkSelectedAlerts();
     if (!alerts.length) return;
     try {
@@ -1811,7 +1847,7 @@ export default function AlertSelectionView({
         body: JSON.stringify({ action: "bulk_create_tasks", alerts, taskNote: bulkTaskNote, snoozedUntil, sessionId }),
       });
       const data = await res.json();
-      if (!data.success) { setAcceptError(data.error || "Bulk task creation failed"); return; }
+      if (!data.success) { setAcceptError(cleanErr(data.error || "Bulk task creation failed")); return; }
 
       if (snoozedUntil) {
         recordRecentCustomSnooze(snoozedUntil, { userEmail: effectiveUserEmail });
@@ -1892,13 +1928,14 @@ export default function AlertSelectionView({
         },
       });
     } catch (err) {
-      setAcceptError(`Bulk snooze error: ${err.message}`);
+      setAcceptError(cleanErr(`Bulk snooze error: ${err.message}`));
     } finally {
       setBulkSubmitting(false);
     }
   };
 
   const bulkResolveInfo = async () => {
+    if (isReadOnly) return;
     const alerts = clientNoActionAlerts.filter(a => infoBulkSelected.has(a.fingerprintHash || `${a.flagType}-${a.flagDetail || ""}`));
     if (!alerts.length) return;
     try {
@@ -1975,6 +2012,7 @@ export default function AlertSelectionView({
   };
 
   const infoBulkCreateTasks = async () => {
+    if (isReadOnly) return;
     const alerts = clientNoActionAlerts.filter(a => infoBulkSelected.has(a.fingerprintHash || `${a.flagType}-${a.flagDetail || ""}`));
     if (!alerts.length) return;
     try {
@@ -2103,13 +2141,14 @@ export default function AlertSelectionView({
       });
 
     } catch (err) {
-      setAcceptError(`Bulk snooze error: ${err.message}`);
+      setAcceptError(cleanErr(`Bulk snooze error: ${err.message}`));
     } finally {
       setInfoBulkSubmitting(false);
     }
   };
 
   const bulkAcknowledgeProactive = async () => {
+    if (isReadOnly) return;
     const alerts = proactiveAlerts.filter(a => proactiveBulkSelected.has(getProactiveAlertBulkKey(a)));
     if (!alerts.length) return;
     const alertKeys = alerts.map(a => a.alertKey).filter(Boolean);
@@ -2185,6 +2224,7 @@ export default function AlertSelectionView({
   };
 
   const proactiveBulkCreateTasks = async () => {
+    if (isReadOnly) return;
     const alerts = proactiveAlerts.filter(a => proactiveBulkSelected.has(getProactiveAlertBulkKey(a)));
     if (!alerts.length) return;
     try {
@@ -2314,7 +2354,7 @@ export default function AlertSelectionView({
         },
       });
     } catch (err) {
-      setAcceptError(`Bulk snooze error: ${err.message}`);
+      setAcceptError(cleanErr(`Bulk snooze error: ${err.message}`));
     } finally {
       setProactiveBulkSubmitting(false);
     }
@@ -2456,6 +2496,7 @@ export default function AlertSelectionView({
   };
 
   const proactiveBulkSnooze = async (preset) => {
+    if (isReadOnly) return;
     const alerts = proactiveAlerts.filter(a => proactiveBulkSelected.has(getProactiveAlertBulkKey(a)));
     if (!alerts.length) return;
     const snoozedUntilIso = computeSnoozePresetIso(preset);
@@ -2532,7 +2573,7 @@ export default function AlertSelectionView({
         },
       });
     } catch (err) {
-      setAcceptError(`Bulk snooze error: ${err.message}`);
+      setAcceptError(cleanErr(`Bulk snooze error: ${err.message}`));
     } finally {
       setProactiveBulkSubmitting(false);
     }
@@ -2583,13 +2624,19 @@ export default function AlertSelectionView({
     const isAppDiscr = ft === "crmConfAppDiscr" || ft === "crmPipeAppDiscr";
     const isDashDiscr = ft === "crmPipeDashDiscr" || ft === "crmConfDashDiscr";
 
+    const alertClientInfo = getClientInfoForAlert(alert, alert?.clientName || selectedClient?.clientName);
+    const alertCurrencySym = alertClientInfo?.currencySymbol || selectedClient?.currencySymbol || "£";
+    const alertThousandsSep = alertClientInfo?.thousandsSeparator || selectedClient?.thousandsSeparator || (alertCurrencySym === "€" ? "." : ",");
+    const fmtAlertMoney = (val) => formatMoneyUtil(val, Number(val) % 1 === 0 ? 0 : 2, alertCurrencySym, alertThousandsSep);
+    const fmtAlertMoney2 = (val) => formatMoneyUtil(val, 2, alertCurrencySym, alertThousandsSep);
+
     if (isAppDiscr) {
       const sd = alert.data?.sheetData || [];
       const client = String(sd[0] || alert.data?.crmData?.[1] || alert.options?.[0]?.jobRowsData?.[0]?.client || "").trim() || "(No client)";
       const job = sd[1] || "";
       const code = sd[2] || "";
-      const revVal = sd[3] ? parseFloat(String(sd[3]).replace(/[£$€,\s]/g, "")) : null;
-      const rev = revVal !== null && !isNaN(revVal) ? (revVal % 1 === 0 ? `£${revVal}` : `£${revVal.toFixed(2)}`) : (sd[3] ? `£${sd[3]}` : "");
+      const revVal = sd[3] !== undefined && sd[3] !== null && String(sd[3]).trim() !== "" ? parseMoneyUtil(sd[3], alertThousandsSep) : null;
+      const rev = revVal !== null && Number.isFinite(revVal) ? fmtAlertMoney(revVal) : (sd[3] ? `${alertCurrencySym}${sd[3]}` : "");
       const start = sd[5] || ""; const end = sd[6] || "";
       const likely = sd[7] || "";
       const isPipeline = ft === "crmPipeAppDiscr";
@@ -2625,8 +2672,8 @@ export default function AlertSelectionView({
       const client = String(cd[0] || alert.data?.sheetData?.[1] || alert.options?.[0]?.jobRowsData?.[0]?.client || "").trim() || "(No client)";
       const job = cd[1] || "";
       const code = cd[2] || "";
-      const revVal = cd[3] ? parseFloat(String(cd[3]).replace(/[£$€,\s]/g, "")) : null;
-      const rev = revVal !== null && !isNaN(revVal) ? (revVal % 1 === 0 ? `£${revVal}` : `£${revVal.toFixed(2)}`) : (cd[3] ? `£${cd[3]}` : "");
+      const revVal = cd[3] !== undefined && cd[3] !== null && String(cd[3]).trim() !== "" ? parseMoneyUtil(cd[3], alertThousandsSep) : null;
+      const rev = revVal !== null && Number.isFinite(revVal) ? fmtAlertMoney(revVal) : (cd[3] ? `${alertCurrencySym}${cd[3]}` : "");
       const start = cd[5] || ""; const end = cd[6] || ""; const likely = cd[7] || "";
       const isMismatch = alert.subType === "field_mismatch";
       const isPipeline = ft === "crmPipeDashDiscr";
@@ -2675,12 +2722,12 @@ export default function AlertSelectionView({
 
       let amt = null;
       if (typeof inv.amount === "number") amt = inv.amount;
-      else if (inv.amount) amt = parseFloat(String(inv.amount).replace(/[£$€,\s]/g, ""));
-      else if (acct[2] || acct[3]) amt = parseFloat(String(acct[3] || acct[2]).replace(/,/g, ""));
+      else if (inv.amount) amt = parseMoneyUtil(inv.amount, alertThousandsSep);
+      else if (acct[2] || acct[3]) amt = parseMoneyUtil(acct[3] || acct[2], alertThousandsSep);
 
       const vatIncluded = inv.vatIncluded !== undefined ? inv.vatIncluded : (parseFloat(String(acct[4] || "0")) || 0);
       const vatLabel = vatIncluded && Math.abs(vatIncluded) > 0.005 ? " +VAT" : " (no VAT)";
-      const formattedAmt = amt !== null && !isNaN(amt) ? formatSignedGbp(amt, { useCommas: true }) : "";
+      const formattedAmt = amt !== null && Number.isFinite(amt) ? fmtAlertMoney2(amt) : "";
       const detectedRech = parseFloat(inv.rechargedAmount ?? alert.detectedRechargedAmount ?? 0) || 0;
 
       const title = clientName && invDesc
@@ -2837,12 +2884,12 @@ export default function AlertSelectionView({
 
       let amt = null;
       if (typeof exp.amount === "number") amt = exp.amount;
-      else if (exp.amount) amt = parseFloat(String(exp.amount).replace(/[£$€,\s]/g, ""));
-      else if (acct[2]) amt = parseFloat(String(acct[2]).replace(/,/g, ""));
+      else if (exp.amount) amt = parseMoneyUtil(exp.amount, alertThousandsSep);
+      else if (acct[2]) amt = parseMoneyUtil(acct[2], alertThousandsSep);
 
-      const vatVal = parseFloat(String(exp.vatAmount || acct[8] || "0").replace(/[£$€,\s]/g, "")) || 0;
+      const vatVal = parseMoneyUtil(exp.vatAmount || acct[8] || 0, alertThousandsSep) || 0;
       const vatLabel = vatVal > 0 ? " +VAT" : " (no VAT)";
-      const formattedAmt = amt !== null && !isNaN(amt) ? `£${amt.toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : "";
+      const formattedAmt = amt !== null && Number.isFinite(amt) ? fmtAlertMoney2(amt) : "";
 
       let vendorName = "";
       let cleanDesc = "";

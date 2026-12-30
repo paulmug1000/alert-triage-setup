@@ -670,25 +670,24 @@ export async function syncFixedRetainerPeriodsAndSeriesDirect_(
       })
       .filter((x) => x.targetPeriodId !== x.curPeriodId);
 
-    const linkResults = await Promise.all([
-      ...invUpdates.map((u) =>
-        supabase
+    await Promise.all([
+      ...invUpdates.map(async (u) => {
+        const { error: linkInvErr } = await supabase
           .from("pulse_job_invoices")
           .update({ retainer_period_id: u.targetPeriodId })
           .eq("id", u.id)
-          .eq("client_id", sbCtx.clientId)
-      ),
-      ...expUpdates.map((u) =>
-        supabase
+          .eq("client_id", sbCtx.clientId);
+        if (linkInvErr) throw new Error(`Failed linking retainer period to slot: ${linkInvErr.message}`);
+      }),
+      ...expUpdates.map(async (u) => {
+        const { error: linkExpErr } = await supabase
           .from("pulse_job_expenses")
           .update({ retainer_period_id: u.targetPeriodId })
           .eq("id", u.id)
-          .eq("client_id", sbCtx.clientId)
-      ),
+          .eq("client_id", sbCtx.clientId);
+        if (linkExpErr) throw new Error(`Failed linking retainer period to slot: ${linkExpErr.message}`);
+      }),
     ]);
-    for (const lr of linkResults) {
-      if (lr?.error) throw new Error(`Failed linking retainer period to slot: ${lr.error.message}`);
-    }
 
     return { seriesId, periods: upsertedPeriods || [] };
   }

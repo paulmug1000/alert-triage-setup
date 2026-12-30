@@ -390,7 +390,7 @@ export default function CashOpeningModal({
                     fontSize: "12px",
                   }}
                 >
-                  {data.integrationNote}
+                  {isAdmin ? data.integrationNote : sanitizeSpreadsheetTerms(data.integrationNote)}
                 </div>
               )}
 
@@ -487,7 +487,7 @@ export default function CashOpeningModal({
                               padding: "7px 10px",
                               borderRadius: "7px",
                               border: "1px solid #023f98",
-                              fontSize: "14px",
+                              fontSize: "var(--pma-text-input, 13px)",
                               fontWeight: 700,
                               color: "#0F172A",
                             }}

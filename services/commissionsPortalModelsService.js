@@ -205,6 +205,7 @@ export async function buildPortalScenarioCommissionsModel({
         )
         .eq("client_id", clientId)
         .order("instalment_index", { ascending: true })
+        .order("id", { ascending: true })
     ),
     tenantKeyInfo || series?.tenantKeyInfo || relBundle?.tenantKeyInfo
       ? Promise.resolve(tenantKeyInfo || series?.tenantKeyInfo || relBundle?.tenantKeyInfo)
@@ -952,6 +953,7 @@ export async function buildPortalCommissionExpenseBreakdown({
         )
         .eq("client_id", clientId)
         .order("instalment_index", { ascending: true })
+        .order("id", { ascending: true })
     ),
     tenantKeyInfo || series?.tenantKeyInfo || relBundle?.tenantKeyInfo
       ? Promise.resolve(tenantKeyInfo || series?.tenantKeyInfo || relBundle?.tenantKeyInfo)
@@ -1182,7 +1184,7 @@ export async function buildPortalCommissionExpenseBreakdown({
       const openByYmForAgr = {};
       for (const inst of agrInsts) {
         const amt = round2(toNum(inst.effective_amount, 0));
-        if (amt <= 0) continue;
+        if (Math.abs(amt) < 0.005) continue;
         if (!isExpenseRow && inst.accounting_direct_cost_id) continue;
         const scheduledYm = String(inst.scheduled_ym || "").trim();
         if (!ISO_YM_RE.test(scheduledYm)) continue;

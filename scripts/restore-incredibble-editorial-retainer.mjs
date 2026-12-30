@@ -85,9 +85,10 @@ function compareCalcResults_(before, after) {
     }
   };
   for (const [scope, bObj, aObj] of [
-    ["perf", before?.performanceResult || {}, after?.performanceResult || {}],
-    ["cash", before?.cashResult || {}, after?.cashResult || {}],
-    ["vat", before?.vatResult || {}, after?.vatResult || {}],
+    ["perf", before?.performanceResult?.rows || {}, after?.performanceResult?.rows || {}],
+    ["dash", before?.dashboardResult?.rows || {}, after?.dashboardResult?.rows || {}],
+    ["cash", before?.cashResult?.rows || {}, after?.cashResult?.rows || {}],
+    ["vat", before?.vatResult?.rows || {}, after?.vatResult?.rows || {}],
     ["outg", before?.outgoingsResult || {}, after?.outgoingsResult || {}],
   ]) {
     for (const k of Object.keys({ ...bObj, ...aObj })) {

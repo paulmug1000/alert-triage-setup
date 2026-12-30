@@ -3,20 +3,24 @@ import Spinner from "./Spinner";
 import { useModalScrollLock } from "../hooks/useModalScrollLock";
 import { useModalEscape } from "../hooks/useModalEscape";
 
-export function formatReconMoney(val, symbol = "£") {
+export function formatReconMoney(val, symbol = "£", thousandsSeparator) {
   if (val === null || val === undefined || !Number.isFinite(Number(val))) return "—";
+  const sep = thousandsSeparator || (symbol === "€" ? "." : ",");
+  const locale = sep === "." ? "de-DE" : "en-GB";
   const n = Math.round(Number(val) * 100) / 100;
-  const abs = Math.abs(n).toLocaleString("en-GB", {
+  const abs = Math.abs(n).toLocaleString(locale, {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
   });
   return `${n < 0 ? "-" : ""}${symbol || "£"}${abs}`;
 }
 
-export function formatReconSignedMoney(val, symbol = "£") {
+export function formatReconSignedMoney(val, symbol = "£", thousandsSeparator) {
   if (val === null || val === undefined || !Number.isFinite(Number(val))) return "—";
+  const sep = thousandsSeparator || (symbol === "€" ? "." : ",");
+  const locale = sep === "." ? "de-DE" : "en-GB";
   const n = Math.round(Number(val) * 100) / 100;
-  const abs = Math.abs(n).toLocaleString("en-GB", {
+  const abs = Math.abs(n).toLocaleString(locale, {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
   });

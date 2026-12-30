@@ -1076,18 +1076,22 @@ export async function getClientYeJournalsOverview(
   const [tki, connCfg, plLinesRes, outItemsRes] = await Promise.all([
     loadTenantKeyInfo(ctx.clientId, { supabase: sb }).catch(() => null),
     loadTenantConnectorConfig(ctx, { supabase: sb }).catch(() => /** @type {Record<string, any>} */ ({})),
-    sb
-      .from("accounting_pl_lines")
-      .select("source_tab, account_name, row_kind, monthly_amounts, raw_row")
-      .eq("client_id", ctx.clientId)
-      .limit(1000)
+    fetchAllPagedRows(() =>
+      sb
+        .from("accounting_pl_lines")
+        .select("source_tab, account_name, row_kind, monthly_amounts, raw_row")
+        .eq("client_id", ctx.clientId)
+        .order("id", { ascending: true })
+    )
       .then((r) => (r.error ? { data: [] } : r))
       .catch(() => ({ data: [] })),
-    sb
-      .from("pulse_outgoing_items")
-      .select("name")
-      .eq("client_id", ctx.clientId)
-      .limit(500)
+    fetchAllPagedRows(() =>
+      sb
+        .from("pulse_outgoing_items")
+        .select("name")
+        .eq("client_id", ctx.clientId)
+        .order("id", { ascending: true })
+    )
       .then((r) => (r.error ? { data: [] } : r))
       .catch(() => ({ data: [] })),
   ]);
@@ -1119,12 +1123,14 @@ export async function getClientYeJournalsOverview(
   let storedBoundaryTxns = [];
   const targetYmSet = new Set(targetYms);
   try {
-    const { data, error } = await sb
-      .from("pulse_outgoing_period_transactions")
-      .select("period_ym, txn_date, category, supplier_desc, reference, net_amount, vat_amount")
-      .eq("client_id", ctx.clientId)
-      .ilike("reference", "Manual Journal%")
-      .limit(1000);
+    const { data, error } = await fetchAllPagedRows(() =>
+      sb
+        .from("pulse_outgoing_period_transactions")
+        .select("period_ym, txn_date, category, supplier_desc, reference, net_amount, vat_amount")
+        .eq("client_id", ctx.clientId)
+        .ilike("reference", "Manual Journal%")
+        .order("id", { ascending: true })
+    );
     if (!error && Array.isArray(data)) {
       allManualJournalPeriodTxns = data;
       storedBoundaryTxns = data.filter((tx) => targetYmSet.has(String(tx?.period_ym || "").trim()));
@@ -1904,18 +1910,22 @@ export async function applyYeJournalDecisionsAndResyncClient(
     try {
       const [latest, plLinesRes, outItemsRes] = await Promise.all([
         loadClientYeJournalTreatments(ctx, { supabase: sb }),
-        sb
-          .from("accounting_pl_lines")
-          .select("account_name, row_kind")
-          .eq("client_id", ctx.clientId)
-          .limit(1000)
+        fetchAllPagedRows(() =>
+          sb
+            .from("accounting_pl_lines")
+            .select("account_name, row_kind")
+            .eq("client_id", ctx.clientId)
+            .order("id", { ascending: true })
+        )
           .then((r) => (r.error ? { data: [] } : r))
           .catch(() => ({ data: [] })),
-        sb
-          .from("pulse_outgoing_items")
-          .select("name")
-          .eq("client_id", ctx.clientId)
-          .limit(500)
+        fetchAllPagedRows(() =>
+          sb
+            .from("pulse_outgoing_items")
+            .select("name")
+            .eq("client_id", ctx.clientId)
+            .order("id", { ascending: true })
+        )
           .then((r) => (r.error ? { data: [] } : r))
           .catch(() => ({ data: [] })),
       ]);
@@ -1993,18 +2003,22 @@ export async function getClientYeJournalBadgeSummary(ctx, { supabase = null } = 
   const [tki, connCfg, plLinesRes, outItemsRes] = await Promise.all([
     loadTenantKeyInfo(ctx.clientId, { supabase: sb }).catch(() => null),
     loadTenantConnectorConfig(ctx, { supabase: sb }).catch(() => /** @type {Record<string, any>} */ ({})),
-    sb
-      .from("accounting_pl_lines")
-      .select("account_name, row_kind")
-      .eq("client_id", ctx.clientId)
-      .limit(1000)
+    fetchAllPagedRows(() =>
+      sb
+        .from("accounting_pl_lines")
+        .select("account_name, row_kind")
+        .eq("client_id", ctx.clientId)
+        .order("id", { ascending: true })
+    )
       .then((r) => (r.error ? { data: [] } : r))
       .catch(() => ({ data: [] })),
-    sb
-      .from("pulse_outgoing_items")
-      .select("name")
-      .eq("client_id", ctx.clientId)
-      .limit(500)
+    fetchAllPagedRows(() =>
+      sb
+        .from("pulse_outgoing_items")
+        .select("name")
+        .eq("client_id", ctx.clientId)
+        .order("id", { ascending: true })
+    )
       .then((r) => (r.error ? { data: [] } : r))
       .catch(() => ({ data: [] })),
   ]);
@@ -2031,12 +2045,14 @@ export async function getClientYeJournalBadgeSummary(ctx, { supabase = null } = 
     const boundaryPeriods = computeClientBoundaryMonths(tki?.fy_start_date, { fyCount: tki?.fy_count || 3 });
     const targetYms = boundaryPeriods.map((p) => p.periodYm);
     if (targetYms.length > 0) {
-      const { data: txRows } = await sb
-        .from("pulse_outgoing_period_transactions")
-        .select("period_ym, category, reference")
-        .eq("client_id", ctx.clientId)
-        .in("period_ym", targetYms)
-        .limit(500);
+      const { data: txRows } = await fetchAllPagedRows(() =>
+        sb
+          .from("pulse_outgoing_period_transactions")
+          .select("period_ym, category, reference")
+          .eq("client_id", ctx.clientId)
+          .in("period_ym", targetYms)
+          .order("id", { ascending: true })
+      );
       const decidedPairs = new Set(validTreatments.map((t) => `${t.period_ym}|${t.normalized_account}`));
       const seenUnrev = new Set();
       for (const tx of txRows || []) {

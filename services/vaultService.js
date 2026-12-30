@@ -391,12 +391,30 @@ async function resolveExplicitSharedXeroTenant_({ record, clientKey, masterSheet
         }
         if (targetName) {
           let x2Val = "";
-          const { data: tkiRow } = await sb
+          let { data: tkiRow } = await sb
             .from("tenant_key_info")
             .select("key_info_extra")
             .eq("client_name", targetName)
             .limit(1)
             .maybeSingle();
+          if (!tkiRow) {
+            const normTarget = normalizeKey(targetName);
+            const { data: normClient } = await sb
+              .from("clients")
+              .select("id, client_name")
+              .eq("normalized_key", normTarget)
+              .limit(1)
+              .maybeSingle();
+            if (normClient?.id) {
+              const { data: tkiById } = await sb
+                .from("tenant_key_info")
+                .select("key_info_extra")
+                .eq("client_id", normClient.id)
+                .limit(1)
+                .maybeSingle();
+              if (tkiById) tkiRow = tkiById;
+            }
+          }
           // Never auto-reconnect a client that explicitly disconnected Xero (while preserving active shared grants)
           if (!record && tkiRow?.key_info_extra?.xeroDisconnected === true) {
             return null;
@@ -836,6 +854,7 @@ export async function getIntegrationTokens(arg1, arg2, arg3) {
     const isDedicated = Boolean(record && !record.isSharedGrant && record.encryptedTokens);
     if (isDedicated) {
       let decryptedBundle = null;
+      let decryptFailed = false;
       try {
         const expectedAadKey =
           clientKey && clientKey !== "__shared_xero__"
@@ -844,6 +863,7 @@ export async function getIntegrationTokens(arg1, arg2, arg3) {
         const aad = `${expectedAadKey}:${cleanTool}`;
         decryptedBundle = decryptPayload(record.encryptedTokens, aad);
       } catch (err) {
+        decryptFailed = true;
         console.warn(`Dedicated Xero token decrypt failed for ${record.clientKey}:`, err.message);
       }
       return {
@@ -853,9 +873,9 @@ export async function getIntegrationTokens(arg1, arg2, arg3) {
         masterSheetId: record.masterSheetId,
         tenantId: record.tenantId || "",
         tenantName: record.tenantName || "",
-        status: record.status,
-        reconnectRequired: Boolean(record.reconnectRequired || record.status === "reconnect_required"),
-        lastError: record.lastError || null,
+        status: decryptFailed ? "reconnect_required" : record.status,
+        reconnectRequired: Boolean(decryptFailed || record.reconnectRequired || record.status === "reconnect_required"),
+        lastError: decryptFailed ? "Vault token decryption failed" : (record.lastError || null),
         expiresAt: record.expiresAt,
         tokens: decryptedBundle,
         scope: decryptedBundle?.scope || record.scope || record.metadata?.scope || "",

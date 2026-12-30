@@ -217,6 +217,14 @@ export async function canUserManageSelfServeOnboarding(
   if (sessionUser.isAdmin && !isReadOnlySession(sessionUser)) {
     return { allowed: true, status: 200, membershipRole: "admin", onboardingScope: "full_setup", isSelfServe, isSandboxTest, clientRow };
   }
+  const isSenior = Boolean(
+    sessionUser.isSenior ||
+    sessionUser.role === "Senior (Restricted)" ||
+    String(sessionUser.role || "").toLowerCase().includes("senior")
+  );
+  if (isSenior && !allowReadOnly) {
+    return { allowed: false, status: 403, membershipRole: "", onboardingScope: "", isSelfServe, isSandboxTest, clientRow };
+  }
   if (isInactiveClientRow_(clientRow)) {
     return { allowed: false, status: 403, membershipRole: "", onboardingScope: "", isSelfServe, isSandboxTest, clientRow };
   }
@@ -432,25 +440,36 @@ export async function completeOnboardingInviteOAuthCallback({
       ? currentClients
       : [...currentClients, client.client_name];
 
-  await createOrUpdateUser(null, {
-    email: cleanEmail,
-    name: existing?.name || name || invite.invited_name || cleanEmail.split("@")[0],
-    role: targetRole,
-    assignedClients: nextClients,
-    status: "Active",
-    dailyAlertsEmail: existing?.dailyAlertsEmail || "No",
-  });
+  let sessionRes;
+  try {
+    await createOrUpdateUser(null, {
+      email: cleanEmail,
+      name: existing?.name || name || invite.invited_name || cleanEmail.split("@")[0],
+      role: targetRole,
+      assignedClients: nextClients,
+      status: "Active",
+      dailyAlertsEmail: existing?.dailyAlertsEmail || "No",
+    });
 
-  await upsertWorkspaceMembership({
-    clientId: client.id,
-    userEmail: cleanEmail,
-    membershipRole: "collaborator",
-    onboardingScope: invite.scope || "connect_accounting",
-    invitedBy: invite.invited_by_email,
-    preserveExistingOwner: true,
-  });
+    await upsertWorkspaceMembership({
+      clientId: client.id,
+      userEmail: cleanEmail,
+      membershipRole: "collaborator",
+      onboardingScope: invite.scope || "connect_accounting",
+      invitedBy: invite.invited_by_email,
+      preserveExistingOwner: true,
+    });
 
-  const sessionRes = await createSessionForVerifiedEmail(cleanEmail, res, provider, undefined, clientIp);
+    sessionRes = await createSessionForVerifiedEmail(cleanEmail, res, provider, undefined, clientIp);
+  } catch (err) {
+    const { error: revertErr } = await sb
+      .from("workspace_onboarding_invites")
+      .update({ status: "pending", accepted_at: null, accepted_by_email: null })
+      .eq("id", invite.id)
+      .eq("status", "accepted");
+    if (revertErr) console.warn("[workspaceMembershipService] revert invite warning:", revertErr.message);
+    throw err;
+  }
   if (!sessionRes.success) {
     if (sessionRes.transient) {
       const { error: revertErr } = await sb

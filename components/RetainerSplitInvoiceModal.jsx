@@ -18,9 +18,10 @@ export default function RetainerSplitInvoiceModal({
   zIndex = 10065,
 }) {
   const { allClientsMap, user } = useAppGlobals();
+  const isReadOnly = Boolean(user?.isReadOnly);
   const isAdmin = propIsAdmin !== undefined
     ? Boolean(propIsAdmin)
-    : Boolean(user?.isAdmin || user?.role === "Admin");
+    : Boolean(!isReadOnly && (user?.isAdmin || user?.role === "Admin"));
 
   const effectiveClientName = clientName || alertMeta?.clientName || "";
   const resolvedClientId = clientId
@@ -132,7 +133,7 @@ export default function RetainerSplitInvoiceModal({
   });
 
   const handleConfirm = async () => {
-    if (!preview) return;
+    if (!preview || isReadOnly) return;
     setApplying(true);
     setError("");
     const activeSplitMode = preview.difference > 0 ? splitMode : "extra_revenue";

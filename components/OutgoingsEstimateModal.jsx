@@ -3,7 +3,8 @@ import { createPortal } from "react-dom";
 import Spinner from "./Spinner";
 import { useMobileVisualViewport, scrollFieldIntoViewOnMobile, getSafeAreaOverlayPadding } from "../hooks/useMobileVisualViewport";
 import { useModalEscape } from "../hooks/useModalEscape";
-import { toSheetDateFormat, toInputDateFormat, isValidCalendarIsoDate, MIN_INPUT_DATE, MAX_INPUT_DATE } from "../utils/helpers";
+import { toSheetDateFormat, toInputDateFormat, isValidCalendarIsoDate, sanitizeSpreadsheetTerms, MIN_INPUT_DATE, MAX_INPUT_DATE } from "../utils/helpers";
+import { useAuth } from "../hooks/useAuth";
 
 const MONTH_NAMES = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
@@ -126,6 +127,9 @@ function CalendarDatePicker({ value, onChange, placeholder = "Select date" }) {
 }
 
 export default function OutgoingsEstimateModal({ estimateData, outgoingsData, updateCell, onClose, currencySymbol = "£" }) {
+  const auth = /** @type {any} */ (useAuth?.() || {});
+  const isReadOnly = Boolean(auth?.user?.isReadOnly);
+  const isAdmin = Boolean(!isReadOnly && (auth?.user?.isAdmin || auth?.user?.role === "Admin"));
   const effectiveCurrencySymbol = currencySymbol || outgoingsData?.currencySymbol || "£";
   const { contractor } = estimateData;
   const mobileViewport = useMobileVisualViewport(true);
@@ -164,6 +168,7 @@ export default function OutgoingsEstimateModal({ estimateData, outgoingsData, up
   const isValidPositiveAmount = Number.isFinite(parsedAmountValue) && parsedAmountValue > 0;
 
   const save = async () => {
+    if (isReadOnly) return;
     if (!selectedMonth || !isValidPositiveAmount) {
       setSaveError("Please enter an amount greater than 0.");
       return;
@@ -187,13 +192,14 @@ export default function OutgoingsEstimateModal({ estimateData, outgoingsData, up
       }
       onClose();
     } catch (err) {
-      setSaveError(err?.message || "Failed to save estimate. Please try again.");
+      const msg = err?.message || "Failed to save estimate. Please try again.";
+      setSaveError(isAdmin ? msg : sanitizeSpreadsheetTerms(msg));
     } finally {
       setSaving(false);
     }
   };
 
-  const inputFont = "14px";
+  const inputFont = "var(--pma-text-input, 13px)";
   const modalContent = (
     <div
       role="dialog"

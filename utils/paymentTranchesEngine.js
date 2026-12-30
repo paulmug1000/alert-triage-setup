@@ -375,7 +375,22 @@ export function compileAccountingPaymentsToTranches({
     });
   }
 
-  const remNet = ROUND2(pNet - paidNetSum);
+  let remNet = ROUND2(pNet - paidNetSum);
+  const settledGrossSum = ROUND2(settled.reduce((s, t) => s + t.amountGross, 0));
+  if (
+    settled.length > 1 &&
+    Math.abs(toNum(amountDueGross, 0)) <= 0.01 &&
+    Math.abs(pGross - settledGrossSum) <= 0.02 &&
+    Math.abs(remNet) > 0 &&
+    Math.abs(remNet) <= 0.05
+  ) {
+    const last = settled[settled.length - 1];
+    last.amountNet = ROUND2(last.amountNet + remNet);
+    last.amountVat = effVatRate > 0 ? ROUND2(last.amountGross - last.amountNet) : 0;
+    last.ofWhichRecharged = ROUND2(last.amountNet * rechRatio);
+    paidNetSum = pNet;
+    remNet = 0;
+  }
   const openLegs = [];
 
   if (Math.abs(toNum(amountDueGross, 0)) > 0.01 && Math.abs(remNet) >= 0.01) {

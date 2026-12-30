@@ -76,16 +76,22 @@ function parseAmount(val, thousandsSeparator = null) {
   return parseMoney(val, thousandsSeparator);
 }
 
-function formatGBP(num) {
-  if (num == null || isNaN(num)) return "£0.00";
+function formatGBP(num, symbol = "£", thousandsSeparator) {
+  if (num == null || isNaN(num)) return `${symbol || "£"}0.00`;
+  const sym = symbol || "£";
+  const sep = thousandsSeparator || (sym === "€" ? "." : ",");
+  const locale = sep === "." ? "de-DE" : "en-GB";
   const sign = num < 0 ? "-" : "";
-  return `${sign}£${Math.abs(num).toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  return `${sign}${sym}${Math.abs(num).toLocaleString(locale, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 }
 
-function formatSignedGBP(num) {
-  if (num == null || isNaN(num)) return "£0.00";
+function formatSignedGBP(num, symbol = "£", thousandsSeparator) {
+  if (num == null || isNaN(num)) return `${symbol || "£"}0.00`;
+  const sym = symbol || "£";
+  const sep = thousandsSeparator || (sym === "€" ? "." : ",");
+  const locale = sep === "." ? "de-DE" : "en-GB";
   const sign = num > 0 ? "+" : num < 0 ? "-" : "";
-  return `${sign}£${Math.abs(num).toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  return `${sign}${sym}${Math.abs(num).toLocaleString(locale, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 }
 
 function buildSettlementVarianceClause(items = [], mappedItemType = "") {
@@ -115,6 +121,7 @@ export default function CashflowReconTab({
   const { user } = useAuth();
   const isReadOnly = Boolean(user?.isReadOnly);
   const isAdmin = !isReadOnly && !!(user?.isAdmin || user?.role === "Admin");
+  const cleanErr = useCallback((m) => (isAdmin ? String(m || "") : sanitizeSpreadsheetTerms(String(m || ""))), [isAdmin]);
 
   const [selectedClient, setSelectedClient] = useState(initialClient || managedClient?.clientName || "");
   useEffect(() => {
@@ -212,6 +219,7 @@ export default function CashflowReconTab({
   }, [selectedClient, reconData?.reconTabName, reconData?.targetMonthKey]);
 
   const handleApplySalariesNote = async (noteOverride = null) => {
+    if (isReadOnly) return;
     const noteToSave = typeof noteOverride === "string" && noteOverride.trim() ? noteOverride : reconData?.generatedSalariesNote;
     if (!noteToSave || !currentClientInfo) return;
     const salariesRowObj = (reconData?.rows || []).find(r => r.mappedItemType === "salaries");
@@ -261,6 +269,7 @@ export default function CashflowReconTab({
   };
 
   const handleApplyVarianceNote = async (baseRow, adjRow, adjCell) => {
+    if (isReadOnly) return;
     if (!adjRow || !adjCell || !currentClientInfo || !reconData) return;
     const adjKey = getReconRowKey(adjRow);
     const mappedType = baseRow?.mappedItemType || adjRow?.mappedItemType || "";
@@ -280,7 +289,11 @@ export default function CashflowReconTab({
     });
 
     const varClause = buildSettlementVarianceClause(varSummary.items, mappedType);
-    const varImpactStr = formatSignedGBP(varSummary.totalCashImpact);
+    const varImpactStr = formatSignedGBP(
+      varSummary.totalCashImpact,
+      currentClientInfo?.currencySymbol || reconData?.currencySymbol || "£",
+      currentClientInfo?.thousandsSeparator || reconData?.thousandsSeparator
+    );
     const nextGeneral = existing.generalNote
       ? (existing.generalNote.includes("FX/settlement")
         ? existing.generalNote
@@ -371,8 +384,8 @@ export default function CashflowReconTab({
         percent: 32,
         stage: "syncing",
         message: nextVal
-          ? "Pushing reconciled actuals to Outgoings…"
-          : "Reverting month to forecast in Outgoings…"
+          ? (isAdmin ? "Pushing reconciled actuals to Outgoings…" : "Pushing reconciled actuals to expenses & contractors…")
+          : (isAdmin ? "Reverting month to forecast in Outgoings…" : "Reverting month to forecast in expenses & contractors…")
       });
 
       // Smoothly advance progress bar from 32% to ~88% while backend automation runs
@@ -410,13 +423,15 @@ export default function CashflowReconTab({
           ) / 100;
           const catWord = heldCats.length === 1 ? "category" : "categories";
           const monthSuffix = Math.abs(heldInMonthTotal) >= 0.005
-            ? ` (${formatGBP(heldInMonthTotal)} in ${reconData?.targetMonthLabel || "this month"})`
+            ? ` (${formatGBP(heldInMonthTotal, currentClientInfo?.currencySymbol || reconData?.currencySymbol || "£", currentClientInfo?.thousandsSeparator || reconData?.thousandsSeparator)} in ${reconData?.targetMonthLabel || "this month"})`
             : "";
           setOutgoingsSyncProgress({
             active: true,
             percent: 100,
             stage: "warning",
-            message: `Outgoings updated — ${heldCats.length} new accounting ${catWord} held pending mapping${monthSuffix}`
+            message: isAdmin
+              ? `Outgoings updated — ${heldCats.length} new accounting ${catWord} held pending mapping${monthSuffix}`
+              : `Expenses & contractors updated — ${heldCats.length} new accounting ${catWord} held pending mapping${monthSuffix}`
           });
         } else {
           setOutgoingsSyncProgress({
@@ -424,8 +439,8 @@ export default function CashflowReconTab({
             percent: 100,
             stage: "done",
             message: nextVal
-              ? "✓ Outgoings updated with actuals"
-              : "✓ Outgoings reverted to forecast"
+              ? (isAdmin ? "✓ Outgoings updated with actuals" : "✓ Expenses & contractors updated with actuals")
+              : (isAdmin ? "✓ Outgoings reverted to forecast" : "✓ Expenses & contractors reverted to forecast")
           });
           setTimeout(() => {
             setOutgoingsSyncProgress(prev => (prev.stage === "done" ? { active: false, percent: 0, stage: "", message: "" } : prev));
@@ -1704,7 +1719,7 @@ export default function CashflowReconTab({
       await loadData(selectedClient, { silent: true });
     } catch (err) {
       console.error("Error applying split tax transfer recon:", err);
-      setError(err.message);
+      setError(cleanErr(err.message));
     } finally {
       setSavingTransferSplit(false);
     }
@@ -1712,6 +1727,7 @@ export default function CashflowReconTab({
 
   // Match Actuals: Applies recon figures and marks resolved across all mapped elements in target month
   const executeMatchAllActuals = async () => {
+    if (isReadOnly) return;
     if (!effectiveReconActuals || !targetCol || !currentClientInfo) {
       setError("Cannot match actuals: target month reconciliation actuals are not available.");
       return;
@@ -1885,7 +1901,7 @@ export default function CashflowReconTab({
       await loadData(selectedClient, { silent: true });
     } catch (err) {
       console.error("Error matching actuals:", err);
-      setError(err.message);
+      setError(cleanErr(err.message));
       await loadData(selectedClient, { silent: true });
     } finally {
       setMatchingActuals(false);
@@ -1915,6 +1931,7 @@ export default function CashflowReconTab({
   }, []);
 
   useEffect(() => {
+    if (isReadOnly) return;
     if (!liveSignedActuals || !reconData?.rows || !targetCol || !currentClientInfo) return;
     const prevActuals = prevLiveActualsRef.current;
     prevLiveActualsRef.current = liveSignedActuals;
@@ -2056,7 +2073,7 @@ export default function CashflowReconTab({
         }
       }, 800);
     }
-  }, [liveSignedActuals, reconData?.rows, reconData?.cashTabSheetId, targetCol, currentClientInfo, isCombinedTransferMode, combinedTransferTxVal, applyOptimisticCellUpdates, selectedClient]);
+  }, [isReadOnly, liveSignedActuals, reconData?.rows, reconData?.cashTabSheetId, targetCol, currentClientInfo, isCombinedTransferMode, combinedTransferTxVal, applyOptimisticCellUpdates, selectedClient]);
 
   const executeApplyReconFormula = async (targetRow, colLetter, formula, note = undefined, colIdx = undefined, targetRowKey = null, formulaSpec = null) => {
     if (isReadOnly || !currentClientInfo) return;
@@ -2117,7 +2134,7 @@ export default function CashflowReconTab({
       await loadData(selectedClient, { silent: true });
     } catch (err) {
       console.error("Error applying recon formula:", err);
-      setError(err.message);
+      setError(cleanErr(err.message));
       await loadData(selectedClient, { silent: true });
     } finally {
       setApplyingRecon(false);
@@ -2217,7 +2234,7 @@ export default function CashflowReconTab({
       );
     } catch (err) {
       console.error("Error saving note:", err);
-      setError(err.message);
+      setError(cleanErr(err.message));
     } finally {
       setSavingNote(false);
     }
@@ -2564,7 +2581,7 @@ export default function CashflowReconTab({
       await loadData(selectedClient, { silent: true });
     } catch (err) {
       console.error("Error saving future month offset:", err);
-      setError(err.message);
+      setError(cleanErr(err.message));
       await loadData(selectedClient, { silent: true });
     } finally {
       setSavingOffset(false);
@@ -2824,7 +2841,7 @@ export default function CashflowReconTab({
     const hasComposableNote = Boolean(compEntry?.primaryInternalNote || compEntry?.primaryClientNote);
     const hasNote = Boolean(cell.note || hasComposableNote);
     const noteTooltip = cell.note
-      ? `Note: ${cell.note}`
+      ? `Note: ${isAdmin ? cell.note : sanitizeSpreadsheetTerms(String(cell.note))}`
       : hasComposableNote
         ? "Has adjustment note — click to view or edit"
         : (isAdmin ? "Add cell note" : "Add note");

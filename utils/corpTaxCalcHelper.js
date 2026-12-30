@@ -25,7 +25,12 @@ function round2_(val) {
 function toNum_(val) {
   if (typeof val === "number") return Number.isFinite(val) ? val : 0;
   if (val === null || val === undefined || val === "") return 0;
-  const cleaned = String(val).replace(/[£$€,\s]/g, "");
+  const raw = String(val).trim();
+  if (!raw) return 0;
+  const isParenNeg = raw.startsWith("(") && raw.endsWith(")");
+  let cleaned = raw.replace(/[£$€,\s()]/g, "");
+  if (!cleaned || cleaned === "-") return 0;
+  if (isParenNeg && !cleaned.startsWith("-")) cleaned = `-${cleaned}`;
   const n = Number(cleaned);
   return Number.isFinite(n) ? n : 0;
 }

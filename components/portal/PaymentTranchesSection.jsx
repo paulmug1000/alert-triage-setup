@@ -6,16 +6,12 @@ import {
   resolveEffectiveTrancheDateYmd,
 } from "../../utils/paymentTranchesEngine";
 import { sanitizeSpreadsheetTerms } from "../../utils/helpers";
+import { formatMoney as formatDeepMoney } from "../../services/deepDiveHelper";
 
 const ROUND2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
 
-function fmtMoney(val, symbol = "£") {
-  const n = Number(val) || 0;
-  const abs = Math.abs(n).toLocaleString("en-GB", {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  });
-  return `${n < 0 ? "-" : ""}${symbol}${abs}`;
+function fmtMoney(val, symbol = "£", thousandsSeparator = ",") {
+  return formatDeepMoney(val, 2, symbol, thousandsSeparator);
 }
 
 function makeClientRowKey(t, idx) {
@@ -78,6 +74,7 @@ export default function PaymentTranchesSection({
   vatApplicable = true,
   vatRate = 0.2,
   currencySymbol = "£",
+  thousandsSeparator = ",",
   defaultFirstDateYmd = "",
   initialTranches = null,
   parentStatus = "",
@@ -105,6 +102,8 @@ export default function PaymentTranchesSection({
   });
   const [schemaReady, setSchemaReady] = useState(true);
   const hydratedKeyRef = useRef("");
+  const abortControllerRef = useRef(null);
+  const serverMetaRef = useRef({ hasTotalNet: false, hasVatApplicable: false, hasVatRate: false });
 
   const hasIdentifier = Boolean(
     (clientId || clientName) &&
@@ -112,7 +111,7 @@ export default function PaymentTranchesSection({
   );
   const lookupKey = `${domain}|${clientId}|${jobInvoiceId || ""}|${jobExpenseId || ""}|${contractorEntryId || ""}|${invoiceRef || ""}|${externalAppId || ""}`;
 
-  const hydrateFromServer = useCallback(async () => {
+  const hydrateFromServer = useCallback(async (requestKey, signal) => {
     if (!hasIdentifier) return;
     setLoading(true);
     setError("");
@@ -127,8 +126,9 @@ export default function PaymentTranchesSection({
       if (invoiceRef) qs.set("invoiceRef", invoiceRef);
       if (externalAppId) qs.set("externalAppId", externalAppId);
 
-      const res = await fetch(`/api/portal/payment-tranches?${qs.toString()}`);
+      const res = await fetch(`/api/portal/payment-tranches?${qs.toString()}`, { signal });
       const json = await res.json().catch(() => ({}));
+      if (signal?.aborted || hydratedKeyRef.current !== requestKey) return;
       if (!res.ok || json?.success === false) {
         if (res.status !== 404) {
           setError(sanitizeSpreadsheetTerms(json?.error || "Could not load payment schedule."));
@@ -146,7 +146,14 @@ export default function PaymentTranchesSection({
       const totalNetRaw = Number.isFinite(Number(json?.parentNetAmount))
         ? Number(json.parentNetAmount)
         : (Number.isFinite(Number(json?.parent?.amountNet)) ? Number(json.parent.amountNet) : (Number.isFinite(Number(json?.parent?.amount)) ? Number(json.parent.amount) : null));
-      if (resolvedId || totalNetRaw !== null) {
+      const hasVatApp = json?.vatApplicable !== undefined || json?.parent?.vatApplicable !== undefined;
+      const hasVatRt = Number.isFinite(Number(json?.vatRate)) || Number.isFinite(Number(json?.parent?.vatRate));
+      serverMetaRef.current = {
+        hasTotalNet: totalNetRaw !== null,
+        hasVatApplicable: hasVatApp,
+        hasVatRate: hasVatRt,
+      };
+      if (resolvedId || totalNetRaw !== null || hasVatApp || hasVatRt) {
         setParentMeta({
           totalNet: ROUND2(totalNetRaw !== null ? totalNetRaw : totalNetAmount),
           vatApplicable:
@@ -160,9 +167,12 @@ export default function PaymentTranchesSection({
         });
       }
     } catch (err) {
+      if (err?.name === "AbortError" || signal?.aborted || hydratedKeyRef.current !== requestKey) return;
       setError(sanitizeSpreadsheetTerms(err?.message || "Could not load payment schedule."));
     } finally {
-      setLoading(false);
+      if (!signal?.aborted && hydratedKeyRef.current === requestKey) {
+        setLoading(false);
+      }
     }
   }, [
     hasIdentifier,
@@ -180,12 +190,58 @@ export default function PaymentTranchesSection({
   ]);
 
   useEffect(() => {
-    if (!hasIdentifier || hydratedKeyRef.current === lookupKey) return;
+    if (hydratedKeyRef.current === lookupKey) return;
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+      abortControllerRef.current = null;
+    }
     hydratedKeyRef.current = lookupKey;
-    hydrateFromServer();
-  }, [hasIdentifier, lookupKey, hydrateFromServer]);
+    serverMetaRef.current = { hasTotalNet: false, hasVatApplicable: false, hasVatRate: false };
+    const nextInitialRows = Array.isArray(initialTranches) ? normalizeForEditor(initialTranches) : [];
+    setPersistedTranches(nextInitialRows);
+    setDraftTranches(nextInitialRows);
+    setExpanded(nextInitialRows.length >= 2);
+    setError("");
+    setNotice("");
+    setSchemaReady(true);
+    setParentMeta({
+      totalNet: ROUND2(totalNetAmount),
+      vatApplicable: Boolean(vatApplicable),
+      vatRate: Number.isFinite(Number(vatRate)) ? Number(vatRate) : 0.2,
+      resolvedId: jobInvoiceId || jobExpenseId || contractorEntryId || null,
+    });
+    if (!hasIdentifier) {
+      setLoading(false);
+      return;
+    }
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+    hydrateFromServer(lookupKey, controller.signal);
+    return () => {
+      controller.abort();
+      if (abortControllerRef.current === controller) {
+        abortControllerRef.current = null;
+      }
+    };
+  }, [hasIdentifier, lookupKey, hydrateFromServer, initialTranches, totalNetAmount, vatApplicable, vatRate, jobInvoiceId, jobExpenseId, contractorEntryId]);
 
-  const effectiveTotalNet = ROUND2(parentMeta.totalNet || totalNetAmount);
+  useEffect(() => {
+    const numPropNet = Number(totalNetAmount);
+    setParentMeta((prev) => ({
+      ...prev,
+      totalNet: Number.isFinite(numPropNet) && !serverMetaRef.current.hasTotalNet ? ROUND2(numPropNet) : prev.totalNet,
+      vatApplicable: !serverMetaRef.current.hasVatApplicable ? Boolean(vatApplicable) : prev.vatApplicable,
+      vatRate: Number.isFinite(Number(vatRate)) && !serverMetaRef.current.hasVatRate ? Number(vatRate) : prev.vatRate,
+      resolvedId: prev.resolvedId || jobInvoiceId || jobExpenseId || contractorEntryId || null,
+    }));
+  }, [totalNetAmount, vatApplicable, vatRate, jobInvoiceId, jobExpenseId, contractorEntryId]);
+
+  const propNetNum = Number(totalNetAmount);
+  const effectiveTotalNet = ROUND2(
+    Number.isFinite(parentMeta.totalNet)
+      ? parentMeta.totalNet
+      : (Number.isFinite(propNetNum) ? propNetNum : 0)
+  );
   const settledRows = useMemo(() => draftTranches.filter((t) => isSettledTranche(t)), [draftTranches]);
   const openRows = useMemo(() => draftTranches.filter((t) => !isSettledTranche(t)), [draftTranches]);
   const paidNet = useMemo(
@@ -296,7 +352,7 @@ export default function PaymentTranchesSection({
     setNotice("");
 
     if (mode === "save" && draftTranches.length > 0 && Math.abs(remainingToAllocate) > 0.02) {
-      setError(`Instalments must equal ${fmtMoney(effectiveTotalNet, currencySymbol)} (${fmtMoney(remainingToAllocate, currencySymbol)} remaining).`);
+      setError(`Instalments must equal ${fmtMoney(effectiveTotalNet, currencySymbol, thousandsSeparator)} (${fmtMoney(remainingToAllocate, currencySymbol, thousandsSeparator)} remaining).`);
       return;
     }
 
@@ -394,7 +450,7 @@ export default function PaymentTranchesSection({
           </span>
           {paidNet > 0.01 && (
             <span style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#475569" }}>
-              Paid {fmtMoney(paidNet, currencySymbol)} · Remaining {fmtMoney(ROUND2(effectiveTotalNet - paidNet), currencySymbol)}
+              Paid {fmtMoney(paidNet, currencySymbol, thousandsSeparator)} · Remaining {fmtMoney(ROUND2(effectiveTotalNet - paidNet), currencySymbol, thousandsSeparator)}
             </span>
           )}
         </div>
@@ -480,11 +536,8 @@ export default function PaymentTranchesSection({
               {draftTranches.map((row) => (
                 <div
                   key={row._key}
+                  className="pt-tranche-row"
                   style={{
-                    display: "grid",
-                    gridTemplateColumns: "minmax(95px, 110px) minmax(120px, 138px) minmax(90px, 1fr) auto",
-                    gap: "6px",
-                    alignItems: "center",
                     background: row.isLocked ? "#f1f5f9" : "#ffffff",
                     border: "1px solid #e2e8f0",
                     borderRadius: "6px",
@@ -492,6 +545,7 @@ export default function PaymentTranchesSection({
                   }}
                 >
                   <input
+                    className="pt-tranche-amount"
                     type="number"
                     step="0.01"
                     value={row.amountNet}
@@ -500,6 +554,7 @@ export default function PaymentTranchesSection({
                     aria-label="Instalment net amount"
                     style={{
                       width: "100%",
+                      minWidth: 0,
                       fontSize: "var(--pma-text-sm, 12px)",
                       padding: "4px 6px",
                       borderRadius: "5px",
@@ -508,6 +563,7 @@ export default function PaymentTranchesSection({
                     }}
                   />
                   <input
+                    className="pt-tranche-date"
                     type="date"
                     value={row.effectiveDateYmd || ""}
                     disabled={effectiveReadOnly || row.isLocked || saving}
@@ -515,6 +571,7 @@ export default function PaymentTranchesSection({
                     aria-label="Instalment date"
                     style={{
                       width: "100%",
+                      minWidth: 0,
                       fontSize: "var(--pma-text-sm, 12px)",
                       padding: "4px 6px",
                       borderRadius: "5px",
@@ -523,6 +580,7 @@ export default function PaymentTranchesSection({
                     }}
                   />
                   <input
+                    className="pt-tranche-note"
                     type="text"
                     value={row.notes}
                     placeholder={row.isLocked ? "Paid" : "Note"}
@@ -531,6 +589,7 @@ export default function PaymentTranchesSection({
                     aria-label="Instalment note"
                     style={{
                       width: "100%",
+                      minWidth: 0,
                       fontSize: "var(--pma-text-sm, 12px)",
                       padding: "4px 6px",
                       borderRadius: "5px",
@@ -538,7 +597,7 @@ export default function PaymentTranchesSection({
                       background: row.isLocked ? "#e2e8f0" : "#ffffff",
                     }}
                   />
-                  <div style={{ display: "flex", alignItems: "center", gap: "4px" }}>
+                  <div className="pt-tranche-actions" style={{ display: "flex", alignItems: "center", gap: "4px" }}>
                     <span
                       style={{
                         fontSize: "var(--pma-text-xs, 11px)",
@@ -595,7 +654,7 @@ export default function PaymentTranchesSection({
                   color: Math.abs(remainingToAllocate) <= 0.02 ? "#166534" : "#b91c1c",
                 }}
               >
-                Remaining to allocate: {fmtMoney(remainingToAllocate, currencySymbol)}
+                Remaining to allocate: {fmtMoney(remainingToAllocate, currencySymbol, thousandsSeparator)}
               </div>
               {!effectiveReadOnly && (
                 <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
@@ -648,6 +707,26 @@ export default function PaymentTranchesSection({
           )}
         </div>
       )}
+      <style jsx>{`
+        .pt-tranche-row {
+          display: grid;
+          grid-template-columns: minmax(95px, 110px) minmax(120px, 138px) minmax(90px, 1fr) auto;
+          gap: 6px;
+          align-items: center;
+        }
+        @media (max-width: 640px) {
+          .pt-tranche-row {
+            grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+          }
+          .pt-tranche-note {
+            grid-column: 1 / -1;
+          }
+          .pt-tranche-actions {
+            grid-column: 1 / -1;
+            justify-content: space-between;
+          }
+        }
+      `}</style>
     </div>
   );
 }

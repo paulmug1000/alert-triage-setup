@@ -1088,7 +1088,12 @@ export async function handleAcceptOption(req, res, sheetsArg = null, sessionUser
       });
       if (directDelUpd?.handled) {
         if (directDelUpd.notFound || directDelUpd.statusCode === 404) {
-          return res.status(404).json({ success: false, error: directDelUpd.error });
+          const callerDel = req?._liveSessionUser || sessionUserArg || getSessionUser(req);
+          const delIsAdmin = Boolean(req?.isSystemAuthorized || (!callerDel?.isReadOnly && (callerDel?.isAdmin || callerDel?.role === "Admin")));
+          return res.status(404).json({
+            success: false,
+            error: delIsAdmin ? directDelUpd.error : sanitizeSpreadsheetTerms(directDelUpd.error || "Record not found."),
+          });
         }
         const fp2 = alert.fingerprintHash || buildAlertFingerprint(alert);
         const summary2 = alert.summary?.summary || `Invoice ${keepInv.invoiceNo} (Deleted extra job and adjusted amount)`;
@@ -1540,7 +1545,12 @@ export async function handleAcceptOption(req, res, sheetsArg = null, sessionUser
       });
       if (directCreateTriage?.handled) {
         if (directCreateTriage.statusCode && !directCreateTriage.success) {
-          return res.status(directCreateTriage.statusCode).json({ success: false, error: directCreateTriage.error });
+          const callerCr = req?._liveSessionUser || sessionUserArg || getSessionUser(req);
+          const crIsAdmin = Boolean(req?.isSystemAuthorized || (!callerCr?.isReadOnly && (callerCr?.isAdmin || callerCr?.role === "Admin")));
+          return res.status(directCreateTriage.statusCode).json({
+            success: false,
+            error: crIsAdmin ? directCreateTriage.error : sanitizeSpreadsheetTerms(directCreateTriage.error || "Failed creating job."),
+          });
         }
         const fingerprintHash2 = alert.fingerprintHash || buildAlertFingerprint(alert);
         const createCaller = req?._liveSessionUser || sessionUserArg || getSessionUser(req);

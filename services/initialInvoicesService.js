@@ -617,9 +617,10 @@ async function fetchQuickBooksInvoicesForWindow(
       validLines.forEach((line, index) => {
         const effectiveLineAmt = (Number(line.Amount) || 0) * ratio;
         const lineTaxRaw = rawLineTaxes[index] || 0;
-        const subTotal = round2(effectiveLineAmt / currencyRate);
-        const tax = round2(lineTaxRaw / currencyRate);
-        const total = round2((effectiveLineAmt + lineTaxRaw) / currencyRate);
+        // QuickBooks ExchangeRate is home-currency-per-foreign-unit (native * ExchangeRate = home)
+        const subTotal = round2(effectiveLineAmt * currencyRate);
+        const tax = round2(lineTaxRaw * currencyRate);
+        const total = round2((effectiveLineAmt + lineTaxRaw) * currencyRate);
 
         const rawInvoiceNo = `${baseInvNo}-${index + 1}`;
         const invoiceNo = applyInvFormat(rawInvoiceNo, invFormatRule);
@@ -648,9 +649,10 @@ async function fetchQuickBooksInvoicesForWindow(
         });
       });
     } else {
-      const tax = round2(effectiveTax / currencyRate);
-      const total = round2(effectiveTotal / currencyRate);
-      const subTotal = round2((effectiveTotal - effectiveTax) / currencyRate);
+      // QuickBooks ExchangeRate is home-currency-per-foreign-unit (native * ExchangeRate = home)
+      const tax = round2(effectiveTax * currencyRate);
+      const total = round2(effectiveTotal * currencyRate);
+      const subTotal = round2((effectiveTotal - effectiveTax) * currencyRate);
       const rawInvoiceNo = baseInvNo;
       const invoiceNo = applyInvFormat(rawInvoiceNo, invFormatRule);
       const lineDescs = (inv.Line || [])
@@ -1581,12 +1583,12 @@ async function fetchQuickBooksContactHistory(auth, customerId, { importMode = "W
           const effectiveLineAmt = (Number(line.Amount) || 0) * ratio;
           results.push({
             sendDateIso,
-            subTotal: round2(effectiveLineAmt / currencyRate),
+            subTotal: round2(effectiveLineAmt * currencyRate),
           });
         }
       } else {
         const rawTax = Number(inv.TxnTaxDetail?.TotalTax) || 0;
-        const subTotal = round2((effectiveTotal - rawTax * ratio) / currencyRate);
+        const subTotal = round2((effectiveTotal - rawTax * ratio) * currencyRate);
         results.push({
           sendDateIso,
           subTotal,

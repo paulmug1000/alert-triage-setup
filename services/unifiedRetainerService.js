@@ -414,15 +414,20 @@ async function materializeCompiledSchedule_(supabase, sbCtx, state, nextRawTiers
         delete nextMeta.revenueOverridden;
         delete nextMeta.directCostOverridden;
       } else {
-        nextManual = true;
         if (nextStatus === "paused") nextStatus = "active";
-        if (ov.monthlyRevenue !== null && ov.monthlyRevenue !== undefined) {
+        const hasRevOv = ov.monthlyRevenue !== null && ov.monthlyRevenue !== undefined;
+        const hasDcOv = ov.monthlyDirectCosts !== null && ov.monthlyDirectCosts !== undefined;
+        if (hasRevOv) {
           nextRev = ROUND2(Number(ov.monthlyRevenue) || 0);
           nextMeta.revenueOverridden = true;
         }
-        if (ov.monthlyDirectCosts !== null && ov.monthlyDirectCosts !== undefined) {
+        if (hasDcOv) {
           nextDc = ROUND2(Number(ov.monthlyDirectCosts) || 0);
           nextMeta.directCostOverridden = true;
+        }
+        nextManual = Boolean((hasRevOv && hasDcOv) || (nextMeta.revenueOverridden && nextMeta.directCostOverridden));
+        if (ov.productLine) {
+          nextMeta.productLineOverridden = ov.productLine;
         }
         if (ov.notes) nextMeta.notes = ov.notes;
       }
@@ -464,6 +469,15 @@ async function materializeCompiledSchedule_(supabase, sbCtx, state, nextRawTiers
     const d = ymToStartEndDates(ym);
     const pOv = pauseOverrides instanceof Map ? pauseOverrides.get(ym) : null;
     const mOv = periodOverrides instanceof Map ? periodOverrides.get(ym) : null;
+    const activeTiers = (Array.isArray(nextRawTiers) ? nextRawTiers : []).filter((t) => {
+      const eff = String(t?.effective_from_ym || t?.effectiveFromYm || "").trim();
+      return !eff || ymCompare(eff, ym) <= 0;
+    });
+    const effTier = activeTiers.length > 0 ? activeTiers[activeTiers.length - 1] : null;
+    const tierRev = effTier ? ROUND2(Number(effTier.monthly_revenue ?? effTier.monthlyRevenue ?? seriesRow?.base_revenue ?? 0) || 0) : ROUND2(Number(seriesRow?.base_revenue ?? 0) || 0);
+    const tierDc = effTier ? ROUND2(Number(effTier.monthly_direct_costs ?? effTier.monthlyDirectCosts ?? seriesRow?.base_direct_costs ?? 0) || 0) : ROUND2(Number(seriesRow?.base_direct_costs ?? 0) || 0);
+    const hasRevOv = Boolean(mOv && !mOv.resetToTier && mOv.monthlyRevenue != null);
+    const hasDcOv = Boolean(mOv && !mOv.resetToTier && mOv.monthlyDirectCosts != null);
     mergedPeriodsForCompile.push({
       id: null,
       job_id: jobRow.id,
@@ -471,19 +485,20 @@ async function materializeCompiledSchedule_(supabase, sbCtx, state, nextRawTiers
       period_ym: ym,
       start_date: d.startSheetDate,
       end_date: d.endSheetDate,
-      revenue: mOv && !mOv.resetToTier && mOv.monthlyRevenue != null ? ROUND2(Number(mOv.monthlyRevenue) || 0) : 0,
-      direct_costs: mOv && !mOv.resetToTier && mOv.monthlyDirectCosts != null ? ROUND2(Number(mOv.monthlyDirectCosts) || 0) : 0,
+      revenue: hasRevOv ? ROUND2(Number(mOv.monthlyRevenue) || 0) : tierRev,
+      direct_costs: hasDcOv ? ROUND2(Number(mOv.monthlyDirectCosts) || 0) : tierDc,
       vat_applicable: jobRow.vat_applicable || "Yes",
-      product_line: jobRow.product_line || "",
+      product_line: (mOv && !mOv.resetToTier && mOv.productLine) || jobRow.product_line || "",
       period_status: pOv?.paused ? "paused" : "active",
-      is_manual_override: Boolean(mOv && !mOv.resetToTier),
+      is_manual_override: Boolean(hasRevOv && hasDcOv),
       billing_group_key: "",
       rate_tier_id: null,
       metadata: {
         sourceRowOffset: mergedPeriodsForCompile.length + 1,
         unifiedPeriodAnchor: true,
-        ...(mOv && !mOv.resetToTier && mOv.monthlyRevenue != null ? { revenueOverridden: true } : {}),
-        ...(mOv && !mOv.resetToTier && mOv.monthlyDirectCosts != null ? { directCostOverridden: true } : {}),
+        ...(hasRevOv ? { revenueOverridden: true } : {}),
+        ...(hasDcOv ? { directCostOverridden: true } : {}),
+        ...(mOv && !mOv.resetToTier && mOv.productLine ? { productLineOverridden: mOv.productLine } : {}),
       },
     });
   }
@@ -560,7 +575,7 @@ async function materializeCompiledSchedule_(supabase, sbCtx, state, nextRawTiers
 
   // Replace/upsert periods safely for this job (avoiding (job_id, period_index) vs (job_id, period_ym) 23505 collisions on start-month shifts)
   const keptYms = new Set(periodPayloads.map((p) => String(p.period_ym || "").trim()).filter(Boolean));
-  const existingPeriodRows = Array.isArray(state.periods) ? state.periods : [];
+  const existingPeriodRows = (Array.isArray(existingPeriods) ? existingPeriods : []).filter((p) => p?.id);
   const obsoletePeriods = existingPeriodRows.filter((p) => p?.id && !keptYms.has(String(p.period_ym || "").trim()));
   if (obsoletePeriods.length > 0) {
     const obsIds = obsoletePeriods.map((p) => p.id);
@@ -1128,13 +1143,30 @@ export async function setRetainerPeriodOverride({
     throw new Error(`Month ${ym} is closed (reconciled through ${state.reconciledThroughYm}).`);
   }
 
+  let validatedRev = null;
+  if (monthlyRevenue !== null && monthlyRevenue !== undefined && monthlyRevenue !== "") {
+    const n = Number(monthlyRevenue);
+    if (!Number.isFinite(n) || n < 0) {
+      throw new Error("Monthly revenue must be a finite non-negative number.");
+    }
+    validatedRev = ROUND2(n);
+  }
+  let validatedDc = null;
+  if (monthlyDirectCosts !== null && monthlyDirectCosts !== undefined && monthlyDirectCosts !== "") {
+    const n = Number(monthlyDirectCosts);
+    if (!Number.isFinite(n) || n < 0) {
+      throw new Error("Monthly direct costs must be a finite non-negative number.");
+    }
+    validatedDc = ROUND2(n);
+  }
+
   const periodOverrides = new Map([
     [
       ym,
       {
         resetToTier: Boolean(resetToTier),
-        monthlyRevenue: monthlyRevenue === null || monthlyRevenue === "" ? null : ROUND2(Number(monthlyRevenue)),
-        monthlyDirectCosts: monthlyDirectCosts === null || monthlyDirectCosts === "" ? null : ROUND2(Number(monthlyDirectCosts)),
+        monthlyRevenue: validatedRev,
+        monthlyDirectCosts: validatedDc,
         notes: String(sanitizeFormulaInput(String(notes || "").trim().slice(0, 240))),
       },
     ],
@@ -1352,10 +1384,29 @@ export async function consolidateLegacyVariableRetainerInPlace({
   const combinedBookedMonths = sortedSibs.length;
 
   const sibYmById = new Map();
+  const legacyPeriodOverrides = new Map();
+  const baseRevRef = ROUND2(Number(seriesRow.base_revenue) || 0);
+  const baseDcRef = ROUND2(Number(seriesRow.base_direct_costs) || 0);
+  const basePlRef = String(seriesRow.product_line || "").trim();
   for (const sib of sortedSibs) {
-    if (sib?.id) {
-      const ym = parseJobDateToYmdParts(sib.start_date)?.ym || String(sib.retainer_period_ym || "").trim();
-      if (/^\d{4}-\d{2}$/.test(ym)) sibYmById.set(sib.id, ym);
+    if (!sib?.id) continue;
+    const ym = parseJobDateToYmdParts(sib.start_date)?.ym || String(sib.retainer_period_ym || "").trim();
+    if (!/^\d{4}-\d{2}$/.test(ym)) continue;
+    sibYmById.set(sib.id, ym);
+    const sibRev = ROUND2(Number(sib.revenue) || 0);
+    const sibDc = ROUND2(Number(sib.direct_costs) || 0);
+    const sibPl = String(sib.product_line || "").trim();
+    if (
+      Math.abs(sibRev - baseRevRef) > 0.005 ||
+      Math.abs(sibDc - baseDcRef) > 0.005 ||
+      (sibPl && sibPl !== basePlRef)
+    ) {
+      legacyPeriodOverrides.set(ym, {
+        resetToTier: false,
+        monthlyRevenue: sibRev,
+        monthlyDirectCosts: sibDc,
+        ...(sibPl && sibPl !== basePlRef ? { productLine: sibPl } : {}),
+      });
     }
   }
   const preMigInvYmById = new Map();
@@ -1453,6 +1504,7 @@ export async function consolidateLegacyVariableRetainerInPlace({
   // Refresh state & materialize unified schedule
   const freshState = await loadRetainerState_(supabase, sbCtx, { jobId: anchorJob.id, retainerSeriesId: seriesRow.id });
   const compiled = await materializeCompiledSchedule_(supabase, sbCtx, freshState, freshState.rawTiers, {
+    ...(legacyPeriodOverrides.size > 0 ? { periodOverrides: legacyPeriodOverrides } : {}),
     forceUnifiedAnchor: true,
   });
   // Bind migrated real invoices/expenses to their matching compiled period_id & row_offset, then re-reconcile placeholders
@@ -1494,6 +1546,7 @@ export async function consolidateLegacyVariableRetainerInPlace({
   if (reboundAny) {
     const reboundState = await loadRetainerState_(supabase, sbCtx, { jobId: anchorJob.id, retainerSeriesId: seriesRow.id });
     await materializeCompiledSchedule_(supabase, sbCtx, reboundState, reboundState.rawTiers, {
+      ...(legacyPeriodOverrides.size > 0 ? { periodOverrides: legacyPeriodOverrides } : {}),
       forceUnifiedAnchor: true,
     });
   }

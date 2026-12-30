@@ -116,7 +116,7 @@ export default function OnboardingCrmStep({
         pipelineExcludedStatuses: data.jobDefinitions?.pipelineExcludedStatuses || "",
       });
     } catch (err) {
-      setError(err?.message || "Could not analyse your CRM opportunities.");
+      setError(sanitizeSpreadsheetTerms(err?.message || "Could not analyse your CRM opportunities."));
     } finally {
       setBusy(false);
     }
@@ -143,7 +143,7 @@ export default function OnboardingCrmStep({
           await inspectCrm();
         }
       } catch (err) {
-        setError(err?.message || "Could not load available boards or views.");
+        setError(sanitizeSpreadsheetTerms(err?.message || "Could not load available boards or views."));
       } finally {
         setBusy(false);
       }
@@ -187,13 +187,16 @@ export default function OnboardingCrmStep({
       return;
     }
     if (st === "success") {
-      if (t === "monday" || t === "clickup") {
+      if (CRM_PICKER_TOOL_SET.has(t) && !state?.crmConnected && !isSandboxTest) {
+        setCrmPickerAccount(oauthReturnEvent.account || "");
+        setCrmPickerTool(t);
+      } else if (["monday", "clickup", "asana", "airtable", "notion"].includes(t)) {
         loadContainers(t);
       } else {
         inspectCrm();
       }
     }
-  }, [oauthReturnEvent, loadContainers, inspectCrm]);
+  }, [oauthReturnEvent, loadContainers, inspectCrm, state?.crmConnected, isSandboxTest]);
 
   // Auto-inspect already-connected CRM (e.g. after page reload or collaborator OAuth connection)
   useEffect(() => {
@@ -243,7 +246,7 @@ export default function OnboardingCrmStep({
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data?.success) {
-        setError(data?.error || "Could not save your CRM selection. Please try again.");
+        setError(sanitizeSpreadsheetTerms(data?.error || "Could not save your CRM selection. Please try again."));
         setBusy(false);
         return;
       }
@@ -325,7 +328,7 @@ export default function OnboardingCrmStep({
       await onStateChanged?.();
       await inspectCrm();
     } catch (err) {
-      setError(err?.message || "Could not simulate CRM connection.");
+      setError(sanitizeSpreadsheetTerms(err?.message || "Could not simulate CRM connection."));
     } finally {
       setBusy(false);
     }
@@ -378,7 +381,7 @@ export default function OnboardingCrmStep({
       await onStateChanged?.();
       await inspectCrm();
     } catch (err) {
-      setError(err?.message || "Could not save selection.");
+      setError(sanitizeSpreadsheetTerms(err?.message || "Could not save selection."));
     } finally {
       setBusy(false);
     }
@@ -416,7 +419,7 @@ export default function OnboardingCrmStep({
       }
       await handleGoLive();
     } catch (err) {
-      setError(err?.message || "Could not launch Pulse.");
+      setError(sanitizeSpreadsheetTerms(err?.message || "Could not launch Pulse."));
       setBusy(false);
     }
   };
@@ -447,7 +450,7 @@ export default function OnboardingCrmStep({
       }
       await handleGoLive();
     } catch (err) {
-      setError(err?.message || "Could not launch Pulse.");
+      setError(sanitizeSpreadsheetTerms(err?.message || "Could not launch Pulse."));
       setBusy(false);
     }
   };
@@ -479,7 +482,7 @@ export default function OnboardingCrmStep({
       setInviteName("");
       await onStateChanged?.();
     } catch (err) {
-      setError(err?.message || "Could not send invitation.");
+      setError(sanitizeSpreadsheetTerms(err?.message || "Could not send invitation."));
     } finally {
       setInviteBusy(false);
     }
@@ -522,7 +525,7 @@ export default function OnboardingCrmStep({
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data?.success) {
-        setError(data?.error || "Could not revoke invitation.");
+        setError(sanitizeSpreadsheetTerms(data?.error || "Could not revoke invitation."));
         return;
       }
       await onStateChanged?.();

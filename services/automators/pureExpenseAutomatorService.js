@@ -2047,22 +2047,66 @@ function processPartPaidExpensesOnRepo_(repo, { keyInfoGrid = [], nowDate = new 
     );
     const headerByCol = getOutgoingsMonthHeaders_(repo);
     const items = getAllActiveOutgoingItems_(repo);
+    const sumTxnAmtInBlocks_ = (blocks, txnId) => {
+      let sum = 0;
+      for (const b of blocks) {
+        if (!b.includes(`{App ID: ${txnId}}`) && !b.includes(`{App ID: ${txnId}-P1}`) && !b.includes(`{App ID: ${txnId}-bal}`)) continue;
+        const m = b.match(/\{Amt:\s*(-?[\d.,]+)\}/i);
+        if (m) sum += parseFloat(m[1].replace(/,/g, "")) || 0;
+      }
+      return round2_(sum);
+    };
+    const scaleBillForCellShare_ = (bill, share) => {
+      if (!(share > 0 && share < 1 - 1e-6)) return bill;
+      const rawNet = round2_(bill.rawNet * share);
+      const rawGross = round2_((bill.rawGross || 0) * share);
+      const rawPaid = bill.rawPaid != null ? round2_(bill.rawPaid * share) : undefined;
+      const rawDue = bill.rawDue != null ? round2_(bill.rawDue * share) : undefined;
+      const paidNet = bill.paidNet != null ? round2_(bill.paidNet * share) : undefined;
+      const dueNet = bill.dueNet != null ? round2_(bill.dueNet * share) : undefined;
+      const payments = Array.isArray(bill.payments)
+        ? bill.payments.map((p) => ({ ...p, amount: round2_((Number(p?.amount) || 0) * share) }))
+        : [];
+      return { ...bill, rawNet, rawGross, rawPaid, rawDue, paidNet, dueNet, payments };
+    };
+    const confirmedTxnIds = new Set();
+    for (const job of repo.confirmedJobs || []) {
+      for (const ex of repo.getExpensesForJob(job.id) || []) {
+        const eid = String(ex?.external_app_id || "").trim();
+        if (eid) confirmedTxnIds.add(eid);
+      }
+    }
+    const resolveCellShare_ = (cellAmt, fullRawNet, cellCount, txnId) => {
+      const absFull = Math.abs(fullRawNet || 0);
+      if (absFull <= 0.01 || cellAmt <= 0.01) return 1;
+      const isPartial = cellAmt < absFull - 0.05;
+      if (isPartial && (cellCount > 1 || confirmedTxnIds.has(txnId) || Math.abs(cellAmt - absFull) > 0.05)) {
+        return Math.max(0, Math.min(1, cellAmt / absFull));
+      }
+      return 1;
+    };
 
-    for (const [txnId, exp] of partPaidMap.entries()) {
+    for (const [txnId, rawExp] of partPaidMap.entries()) {
+      const matchingCells = [];
       for (const item of items) {
         for (const c of getColIdxSetForItem_(repo, item, headerByCol)) {
           const note = readOutgoingNote_(repo, item, c);
           if (!note || (!note.includes(`{App ID: ${txnId}}`) && !note.includes(`{App ID: ${txnId}-P1}`) && !note.includes(`{App ID: ${txnId}-bal}`))) {
             continue;
           }
+          matchingCells.push({ item, c, note });
+        }
+      }
+      for (const { item, c, note } of matchingCells) {
           const headerDate = headerByCol.get(c);
-          const recStr = fmtDate_(exp.recDate) || fmtDate_(headerDate);
-          const payStr = fmtDate_(exp.payDate) || recStr;
-
           const firstDataIdx = note.indexOf("{App ID:");
           const topAuditText = firstDataIdx !== -1 ? note.substring(0, firstDataIdx).trim() : "";
           const bottomDataText = firstDataIdx !== -1 ? note.substring(firstDataIdx).trim() : note;
           const rawBlocksPre = bottomDataText.split(/(?=\{App ID:)/).map((s) => s.trim()).filter(Boolean);
+          const cellShare = resolveCellShare_(sumTxnAmtInBlocks_(rawBlocksPre, txnId), rawExp.rawNet, matchingCells.length, txnId);
+          const exp = scaleBillForCellShare_(rawExp, cellShare);
+          const recStr = fmtDate_(exp.recDate) || fmtDate_(headerDate);
+          const payStr = fmtDate_(exp.payDate) || recStr;
 
           let duePayStr = "";
           const existingBalBlock = rawBlocksPre.find(
@@ -2220,11 +2264,11 @@ function processPartPaidExpensesOnRepo_(repo, { keyInfoGrid = [], nowDate = new 
           touchedItemIds.add(item.id);
           totalUpdated++;
           logDetails.push(`[Outgoings] Applied part-payment split for ${item.name} (${exp.ref || txnId})`);
-        }
       }
     }
 
-    for (const [txnId, fullExp] of fullyPaidMap.entries()) {
+    for (const [txnId, rawFullExp] of fullyPaidMap.entries()) {
+      const fpCells = [];
       for (const item of items) {
         for (const c of getColIdxSetForItem_(repo, item, headerByCol)) {
           const note = readOutgoingNote_(repo, item, c);
@@ -2234,12 +2278,11 @@ function processPartPaidExpensesOnRepo_(repo, { keyInfoGrid = [], nowDate = new 
             (note.includes(`{App ID: ${txnId}}`) && (note.includes("Part-paid") || note.includes("part-paid")));
           const hasMulti = note.split(`{App ID: ${txnId}}`).length - 1 > 1;
           if (!hasExplicitPartPaid && !hasMulti) continue;
-
+          fpCells.push({ item, c, note });
+        }
+      }
+      for (const { item, c, note } of fpCells) {
           const headerDate = headerByCol.get(c);
-          const cleanD = fullExp.desc.replace(/\s*\((?:Part payment|Balance|Part \d+)\)/gi, "").trim();
-          const recStr = fmtDate_(fullExp.recDate) || fmtDate_(headerDate);
-          const payStr = fmtDate_(fullExp.payDate) || recStr;
-
           const firstDataIdx = note.indexOf("{App ID:");
           const topAuditText = firstDataIdx !== -1 ? note.substring(0, firstDataIdx).trim() : "";
           const bottomDataText = firstDataIdx !== -1 ? note.substring(firstDataIdx).trim() : note;
@@ -2257,6 +2300,11 @@ function processPartPaidExpensesOnRepo_(repo, { keyInfoGrid = [], nowDate = new 
             const m = rawBlocks[idx].match(/\{Amt:\s*(-?[\d.,]+)\}/i);
             if (m) sumTargetAmts += parseFloat(m[1].replace(/,/g, "")) || 0;
           }
+          const cellShare = resolveCellShare_(sumTargetAmts, rawFullExp.rawNet, fpCells.length, txnId);
+          const fullExp = scaleBillForCellShare_(rawFullExp, cellShare);
+          const cleanD = fullExp.desc.replace(/\s*\((?:Part payment|Balance|Part \d+)\)/gi, "").trim();
+          const recStr = fmtDate_(fullExp.recDate) || fmtDate_(headerDate);
+          const payStr = fmtDate_(fullExp.payDate) || recStr;
           const isClearedByCredit = targetIndices.length > 1 && sumTargetAmts > fullExp.rawNet + 0.05;
           if (isClearedByCredit) {
             const targetIdxSet = new Set(targetIndices);
@@ -2480,7 +2528,6 @@ function processPartPaidExpensesOnRepo_(repo, { keyInfoGrid = [], nowDate = new 
             totalUpdated++;
             logDetails.push(`[Outgoings] Resolved part-payment balance to Paid for ${item.name} (${txnId})`);
           }
-        }
       }
     }
   }
@@ -3411,6 +3458,18 @@ function createOutgoingsContractorRow_(repo, appData, nowDate = new Date()) {
       forceDescUpdate: false,
       nowDate,
     });
+  } else if (/^\d{4}-\d{2}$/.test(targetYm)) {
+    const amt = round2_(parseFloat(appData.amt) || 0);
+    const estDates = calculateEstDates_(appDateObj, "Next", "Next");
+    const recDateStr = fmtDate_(appData.date) || estDates.rec;
+    const payDateStr = fmtDate_(appData.datePaid) || estDates.pay;
+    const timestamp = formatNoteTsLocal_(nowDate);
+    const blk = `{App ID: ${sanitizeOutgoingsNoteField_(appData.id)}}{Amt: ${sanitizeOutgoingsNoteField_(appData.amt)}}{Status: ${sanitizeOutgoingsNoteField_(appData.status)}}{Rec date: ${sanitizeOutgoingsNoteField_(recDateStr)}}{Pay date: ${sanitizeOutgoingsNoteField_(payDateStr)}}{Description: ${sanitizeOutgoingsNoteField_(appData.desc)}}`;
+    newItem.monthly_ym_amounts = { ...(newItem.monthly_ym_amounts || {}), [targetYm]: amt };
+    newItem.field_notes = {
+      ...(newItem.field_notes || {}),
+      [`ym:${targetYm}`]: `${timestamp}: Value updated from 0 to ${amt}\n\n${blk}`,
+    };
   }
   repo.reconcileContractorEntriesFromItemNotes([newItem.id]);
   return newItem;
@@ -4116,9 +4175,10 @@ export async function runPureExpenseSequenceDirect(
     if (typeof onProgress === "function") await Promise.resolve(onProgress({ phase: "expense", message: m })).catch(() => {});
   };
 
+  const effectiveDryRun = Boolean(dryRun || evalOnly);
   let expLockHeld = false;
   let expLockToken = "";
-  if (!evalOnly && !dryRun && ctx?.clientId) {
+  if (!effectiveDryRun && ctx?.clientId) {
     let lockErrMsg = "";
     let lockRes = null;
     try {
@@ -4239,8 +4299,8 @@ export async function runPureExpenseSequenceDirect(
 
     // Step 3: Accounting Direct Costs Download + Breakdown (when !skipPull && !repoOverride)
     if (!skipPull && !repoOverride) {
-      if (!dryRun && (repo.confirmedJobs.length > 0 || repo.outgoingItems.length > 0)) {
-        const midCommit = await repo.commit({ skipRecompute: true, skipComparisonRecompute: true, dryRun: false });
+      if (!effectiveDryRun && (repo.confirmedJobs.length > 0 || repo.outgoingItems.length > 0)) {
+        const midCommit = await repo.commit({ skipRecompute: true, skipComparisonRecompute: true, dryRun: effectiveDryRun });
         hadPreReloadEntityMutations = Boolean(midCommit?.hasEntityMutations);
         for (const tab of midCommit?.bridgeTabs || []) preReloadDirtyBridgeTabs.add(tab);
         if (
@@ -4263,7 +4323,7 @@ export async function runPureExpenseSequenceDirect(
       }
       try {
         const pullRes = await pullNativeAccountingDirectCosts(ctx, {
-          persistToDb: !dryRun,
+          persistToDb: !effectiveDryRun,
           skipComparisonRecompute: true,
         });
         if (pullRes?.success) {
@@ -4278,7 +4338,7 @@ export async function runPureExpenseSequenceDirect(
             const bdRes = await syncExpenseTransactionBreakdownDirect(ctx, {
               sheets,
               injectedExpenseRows: pullRes.allExpenseData,
-              dryRun,
+              dryRun: effectiveDryRun,
               skipComparisonRecompute: true,
             }).catch((bdErr) => ({ success: false, error: bdErr?.message || String(bdErr) }));
             if (bdRes && bdRes.success === false) {
@@ -4288,7 +4348,7 @@ export async function runPureExpenseSequenceDirect(
               if (!firstError) firstError = bdErrMsg;
             }
           }
-          if (!dryRun) {
+          if (!effectiveDryRun) {
             repo = await loadPureAutomatorRepo(ctx, {
               includeConfirmed: true,
               includePipeline: true,

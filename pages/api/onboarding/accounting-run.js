@@ -116,7 +116,8 @@ export default async function handler(req, res) {
             error_message_safe: "Previous import timed out. Retrying now.",
             completed_at: new Date().toISOString(),
           })
-          .eq("id", existingRunning.id);
+          .eq("id", existingRunning.id)
+          .eq("client_id", access.clientRow.id);
         if (staleErr) {
           console.warn("[onboarding/accounting-run] stale mark failed warning:", staleErr.message);
         }

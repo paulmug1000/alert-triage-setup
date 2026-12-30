@@ -332,6 +332,7 @@ async function main() {
         last_seen: u.newTimestamp,
         data_snapshot: u.updatedSnapStr,
       })
+      .eq("client_name", u.clientName)
       .eq("id", u.id);
     if (error) {
       throw new Error(`Failed updating timestamp for ${u.fingerprintHash}: ${error.message}`);
@@ -344,6 +345,7 @@ async function main() {
     const { error } = await sb
       .from("alert_memory")
       .update({ status: "superseded" })
+      .eq("client_name", s.clientName)
       .eq("id", s.id);
     if (error) {
       throw new Error(`Failed superseding ${s.fingerprintHash}: ${error.message}`);

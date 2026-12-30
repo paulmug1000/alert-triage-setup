@@ -1359,7 +1359,7 @@ export async function appendAlertMemoryRow(sheets, automationCommanderSheetId, p
             .select("status, ignore_reason, first_seen, sheet_row_index")
             .eq("fingerprint_hash", fingerprintHash)
             .maybeSingle();
-          if (existingRow && ["accepted", "ignored", "task"].includes(existingRow.status)) {
+          if (existingRow && ["accepted", "ignored", "task", "task_resolved"].includes(existingRow.status)) {
             console.log(`  🛡️ [appendAlertMemoryRow] Supabase guard: preserving handled status "${existingRow.status}" for ${fingerprintHash}`);
             await updateHandledAlertHash(automationCommanderSheetId, fingerprintHash, existingRow.status);
             return {
@@ -2058,7 +2058,7 @@ export async function compactAlertMemory(sheets, automationCommanderSheetId, opt
 
   // Deduplicate rows that share the exact same fingerprintHash + clientName + alertType
   const statusRank = (s) => {
-    if (s === "accepted" || s === "ignored" || s === "task") return 3;
+    if (s === "accepted" || s === "ignored" || s === "task" || s === "task_resolved") return 3;
     if (s === "cached" || s === "pending_automation") return 2;
     return 1;
   };
@@ -2288,6 +2288,7 @@ export async function deleteAlertMemoryRows(sheets, automationCommanderSheetId, 
     try {
       const sb = getSupabaseAdmin();
       if (sb) {
+        const { mirrorDeleteAlertToPulseAlerts } = await import("./relationalAlertsService.js");
         for (let i = 0; i < directHashes.length; i += 200) {
           const chunk = directHashes.slice(i, i + 200);
           const { error: amDelErr } = await sb.from("alert_memory").delete().in("fingerprint_hash", chunk);
@@ -2296,6 +2297,9 @@ export async function deleteAlertMemoryRows(sheets, automationCommanderSheetId, 
             const { error: taskDelErr } = await sb.from("pma_tasks").delete().in("fingerprint_hash", chunk);
             if (taskDelErr) throw new Error(`pma_tasks delete failed: ${taskDelErr.message}`);
           }
+          await Promise.all(
+            chunk.map((h) => mirrorDeleteAlertToPulseAlerts({ sb, fingerprintHash: h }).catch(() => {}))
+          );
         }
 
         if (numericRowIndices.length > 0) {
@@ -2335,6 +2339,7 @@ export async function deleteAlertMemoryRows(sheets, automationCommanderSheetId, 
             }
             for (const h of orphanedHashes) {
               hashesToEvict.add(h);
+              await mirrorDeleteAlertToPulseAlerts({ sb, fingerprintHash: h }).catch(() => {});
             }
           }
         }
@@ -2484,6 +2489,19 @@ export async function deleteAlertMemoryEntryByHash(sheets, automationCommanderSh
         }
         if (existing?.status) {
           deletedStatus = String(existing.status).trim().toLowerCase();
+        }
+        if (!deletedClientName || !deletedStatus) {
+          const { data: paExisting } = await sb
+            .from("pulse_alerts")
+            .select("client_name, status")
+            .eq("legacy_fingerprint_hash", cleanHash)
+            .maybeSingle();
+          if (!deletedClientName && paExisting?.client_name) {
+            deletedClientName = paExisting.client_name;
+          }
+          if (!deletedStatus && paExisting?.status) {
+            deletedStatus = String(paExisting.status).trim().toLowerCase();
+          }
         }
         const [amDelRes, taskDelRes] = await Promise.all([
           sb.from("alert_memory").delete().eq("fingerprint_hash", cleanHash),

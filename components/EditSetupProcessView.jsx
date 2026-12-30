@@ -2,6 +2,7 @@ import React, { useState, useEffect, useCallback, useMemo, useRef } from "react"
 import Spinner from "./Spinner";
 import DeferredSearchInput from "./DeferredSearchInput";
 import { useModalEscape, MODAL_ESCAPE_PRIORITY } from "../hooks/useModalEscape";
+import { useMobileVisualViewport, scrollFieldIntoViewOnMobile, getSafeAreaOverlayPadding } from "../hooks/useMobileVisualViewport";
 import { toast, dismissToast } from "../utils/toastManager";
 
 export default function EditSetupProcessView({ onBack, user, isAdmin }) {
@@ -33,6 +34,7 @@ export default function EditSetupProcessView({ onBack, user, isAdmin }) {
 
   // Edit Step Modal state
   const [isEditModalOpen, setIsEditModalOpen] = useState(false);
+  const mobileViewport = useMobileVisualViewport(Boolean(isAddModalOpen || isEditModalOpen));
   const [editingTask, setEditingTask] = useState(null);
   const [editStepTitle, setEditStepTitle] = useState("");
   const [editStepPhaseId, setEditStepPhaseId] = useState("");
@@ -856,26 +858,27 @@ export default function EditSetupProcessView({ onBack, user, isAdmin }) {
         <div
           style={{
             position: "fixed",
-            top: 0,
-            left: 0,
-            right: 0,
-            bottom: 0,
+            inset: 0,
+            ...(mobileViewport ? { top: `${mobileViewport.offsetTop}px`, height: `${mobileViewport.height}px`, bottom: "auto" } : {}),
             background: "rgba(15, 23, 42, 0.55)",
             backdropFilter: "blur(2px)",
             display: "flex",
-            alignItems: "center",
+            alignItems: mobileViewport ? "stretch" : "center",
             justifyContent: "center",
             zIndex: 1050,
-            padding: "calc(16px + env(safe-area-inset-top, 0px)) calc(16px + env(safe-area-inset-right, 0px)) calc(16px + env(safe-area-inset-bottom, 0px)) calc(16px + env(safe-area-inset-left, 0px))", boxSizing: "border-box"
+            padding: getSafeAreaOverlayPadding(mobileViewport, 8, 16), boxSizing: "border-box"
           }}
           onClick={() => !saving && setIsAddModalOpen(false)}
         >
           <div
+            onFocusCapture={(e) => scrollFieldIntoViewOnMobile(e.target, e.currentTarget)}
             style={{
               background: "#FFFFFF",
               borderRadius: "12px",
               maxWidth: "520px",
               width: "100%",
+              maxHeight: "100%",
+              overflowY: "auto",
               padding: "24px",
               boxShadow: "0 20px 25px -5px rgba(0, 0, 0, 0.1), 0 10px 10px -5px rgba(0, 0, 0, 0.04)"
             }}
@@ -1067,26 +1070,27 @@ export default function EditSetupProcessView({ onBack, user, isAdmin }) {
         <div
           style={{
             position: "fixed",
-            top: 0,
-            left: 0,
-            right: 0,
-            bottom: 0,
+            inset: 0,
+            ...(mobileViewport ? { top: `${mobileViewport.offsetTop}px`, height: `${mobileViewport.height}px`, bottom: "auto" } : {}),
             background: "rgba(15, 23, 42, 0.55)",
             backdropFilter: "blur(2px)",
             display: "flex",
-            alignItems: "center",
+            alignItems: mobileViewport ? "stretch" : "center",
             justifyContent: "center",
             zIndex: 1050,
-            padding: "calc(16px + env(safe-area-inset-top, 0px)) calc(16px + env(safe-area-inset-right, 0px)) calc(16px + env(safe-area-inset-bottom, 0px)) calc(16px + env(safe-area-inset-left, 0px))", boxSizing: "border-box"
+            padding: getSafeAreaOverlayPadding(mobileViewport, 8, 16), boxSizing: "border-box"
           }}
           onClick={() => !saving && setIsEditModalOpen(false)}
         >
           <div
+            onFocusCapture={(e) => scrollFieldIntoViewOnMobile(e.target, e.currentTarget)}
             style={{
               background: "#FFFFFF",
               borderRadius: "12px",
               maxWidth: "520px",
               width: "100%",
+              maxHeight: "100%",
+              overflowY: "auto",
               padding: "24px",
               boxShadow: "0 20px 25px -5px rgba(0, 0, 0, 0.1), 0 10px 10px -5px rgba(0, 0, 0, 0.04)"
             }}

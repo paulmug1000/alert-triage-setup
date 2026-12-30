@@ -3,7 +3,7 @@ import DateInput from "../DateInput";
 import DeferredSearchInput from "../DeferredSearchInput";
 import InvoiceCostMonthControl from "../InvoiceCostMonthControl";
 import { parseMoney } from "../../services/deepDiveHelper";
-import { isPlaceholderInvoice, isPlaceholderExpense, INVOICE_STATUS_OPTIONS, EXPENSE_STATUS_OPTIONS, canonicalizeInvoiceStatus, canonicalizeExpenseStatus, calculatePaymentDate, groupInvoicesForDisplay, groupExpensesForDisplay, getStatusPill, toSheetDateFormat, buildPipelineRetainerRecurrenceLabel, formatInvoiceRefForDisplay } from "../../utils/helpers";
+import { isPlaceholderInvoice, isPlaceholderExpense, INVOICE_STATUS_OPTIONS, EXPENSE_STATUS_OPTIONS, canonicalizeInvoiceStatus, canonicalizeExpenseStatus, calculatePaymentDate, groupInvoicesForDisplay, groupExpensesForDisplay, getStatusPill, toSheetDateFormat, buildPipelineRetainerRecurrenceLabel, formatInvoiceRefForDisplay, sanitizeSpreadsheetTerms } from "../../utils/helpers";
 import { CrmSyncIcon } from "../CrmSyncBadge";
 import PlaceholderPill, { isAutoPlaceholder, generatePlaceholderInvoiceRef, generatePlaceholderExpenseId } from "../PlaceholderPill";
 import PulseNoteTrigger from "./PulseNoteTrigger";
@@ -675,7 +675,8 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                                       });
                                                       const resData = await res.json().catch(() => ({}));
                                                       if (!res.ok || !resData?.success) {
-                                                        alert(resData?.error || "Failed to reset period retainer fee.");
+                                                        const msg = resData?.error || "Failed to reset period retainer fee.";
+                                                        alert(isSysAdmin ? msg : sanitizeSpreadsheetTerms(msg));
                                                         return;
                                                       }
                                                       setEditingJob((prev) => {
@@ -686,7 +687,8 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                                       });
                                                       await onRefresh?.();
                                                     } catch (err) {
-                                                      alert(err?.message || "Failed to reset period retainer fee.");
+                                                      const msg = err?.message || "Failed to reset period retainer fee.";
+                                                      alert(isSysAdmin ? msg : sanitizeSpreadsheetTerms(msg));
                                                     }
                                                   }}
                                                   style={{
@@ -807,7 +809,6 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                             amount: inv.totalAmount,
                                             sentDate: inv.receivedTranches?.[0]?.sendDate || "",
                                             status: inv.isFullyPaid ? "Paid" : "Part-paid",
-                                            currencyCode: "GBP",
                                           },
                                         })
                                       }
@@ -894,7 +895,11 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                     Total: {currencySymbol}{formatSummaryNum(inv.totalAmount)}
                                   </div>
                                   {!isReadOnly && canAssignAccounting && (() => {
-                                    const compIdx = inv.receivedTranches?.[0]?.originalIndex ?? inv.balanceTranche?.originalIndex ?? 0;
+                                    const compIndices = [
+                                      ...(inv.receivedTranches || []).map((t) => t.originalIndex),
+                                      ...(inv.balanceTranche ? [inv.balanceTranche.originalIndex] : []),
+                                    ].filter((n) => Number.isInteger(n));
+                                    const compIdx = compIndices[0] ?? 0;
                                     const firstSlot = (editingJob.invoices || [])[compIdx] || {};
                                     return (
                                       <button
@@ -902,6 +907,7 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                         onClick={() => {
                                           setDeletePromptInvoice({
                                             idx: compIdx,
+                                            slotIndices: compIndices.length > 0 ? compIndices : [compIdx],
                                             inv: { ...firstSlot, ref: inv.ref || firstSlot.ref, amount: String(inv.totalAmount) },
                                             isComposite: true,
                                           });
@@ -1002,7 +1008,7 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                         </label>
                                         <input
                                           type="number"
-                                          value={inv.balanceTranche.days || ""}
+                                          value={inv.balanceTranche.days !== undefined && inv.balanceTranche.days !== null ? inv.balanceTranche.days : ""}
                                           onChange={(e) => updateInvoice(inv.balanceTranche.originalIndex, "days", e.target.value)}
                                           disabled={isReadOnly}
                                           style={{
@@ -1136,7 +1142,7 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                       placeholder="e.g. 0849"
                                       value={inv.ref || ""}
                                       onChange={(e) => updateInvoice(idx, "ref", e.target.value)}
-                                      disabled={isLocked}
+                                      disabled={isLocked || isReadOnly}
                                       title={isLocked ? "Synced from accounting software. To modify invoice number, amount, or sent date, update directly in your accounting software." : undefined}
                                       style={{
                                         ...formInputStyle,
@@ -1474,7 +1480,7 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                       <input
                                         type="number"
                                         placeholder="30"
-                                        value={inv.days || ""}
+                                        value={inv.days !== undefined && inv.days !== null ? inv.days : ""}
                                         onChange={(e) => updateInvoice(idx, "days", e.target.value)}
                                         disabled={isPaid || isAutoLocked || isReadOnly}
                                         title={isAutoLocked ? "Automatic placeholder. Convert to manual placeholder to edit." : (isPaid ? "Days to pay is determined once an invoice is marked as paid." : undefined)}
@@ -1707,8 +1713,77 @@ export default function PortalJobModalItemsSection({ ctx }) {
                           </button>
                           <button
                             type="button"
-                            onClick={() => {
-                              removeInvoice(deletePromptInvoice.idx);
+                            onClick={async () => {
+                              const promptInfo = deletePromptInvoice;
+                              const invObj = promptInfo?.inv || {};
+                              const cleanRefUpper = String(invObj.ref || "").trim().replace(/^#/, "").toUpperCase();
+                              const isRealSyncedInv = Boolean(
+                                hasAccounting &&
+                                cleanRefUpper &&
+                                !isPlaceholderInvoice(invObj.ref, invObj.status) &&
+                                editingJob?.jobUuid
+                              );
+                              if (isRealSyncedInv && (promptInfo.isComposite || canAssignAccounting)) {
+                                try {
+                                  const res = await fetch("/api/portal/assign-job-items", {
+                                    method: "POST",
+                                    headers: { "Content-Type": "application/json" },
+                                    body: JSON.stringify({
+                                      clientId,
+                                      clientName,
+                                      action: "batch_assign",
+                                      itemType: "invoice",
+                                      targetJob: {
+                                        jobUuid: editingJob.jobUuid,
+                                        rowNum: invObj.monthRowNumber || editingJob.rowNumber,
+                                        client: editingJob.client || "",
+                                        jobName: editingJob.jobName || "",
+                                      },
+                                      assignItems: [],
+                                      unassignKeys: [invObj.ref],
+                                    }),
+                                  });
+                                  const resData = await res.json().catch(() => ({}));
+                                  if (!res.ok || !resData?.success) {
+                                    const msg = resData?.error || "Failed to remove invoice from this job.";
+                                    alert(isSysAdmin ? msg : sanitizeSpreadsheetTerms(msg));
+                                    return;
+                                  }
+                                  const removeSet = new Set(Array.isArray(promptInfo.slotIndices) ? promptInfo.slotIndices : [promptInfo.idx]);
+                                  setEditingJob((prev) => prev ? {
+                                    ...prev,
+                                    invoices: (prev.invoices || []).filter((cur, i) => {
+                                      if (removeSet.has(i)) return false;
+                                      if (promptInfo.isComposite && cleanRefUpper) {
+                                        return String(cur?.ref || "").trim().replace(/^#/, "").toUpperCase() !== cleanRefUpper;
+                                      }
+                                      return true;
+                                    }),
+                                  } : prev);
+                                  setDeletePromptInvoice(null);
+                                  await onRefresh?.();
+                                  return;
+                                } catch (err) {
+                                  const msg = err?.message || "Failed to remove invoice from this job.";
+                                  alert(isSysAdmin ? msg : sanitizeSpreadsheetTerms(msg));
+                                  return;
+                                }
+                              }
+                              if (promptInfo?.isComposite || (Array.isArray(promptInfo?.slotIndices) && promptInfo.slotIndices.length > 1)) {
+                                const removeSet = new Set(Array.isArray(promptInfo.slotIndices) ? promptInfo.slotIndices : [promptInfo.idx]);
+                                setEditingJob((prev) => prev ? {
+                                  ...prev,
+                                  invoices: (prev.invoices || []).filter((cur, i) => {
+                                    if (removeSet.has(i)) return false;
+                                    if (cleanRefUpper) {
+                                      return String(cur?.ref || "").trim().replace(/^#/, "").toUpperCase() !== cleanRefUpper;
+                                    }
+                                    return true;
+                                  }),
+                                } : prev);
+                              } else {
+                                removeInvoice(promptInfo.idx);
+                              }
                               setDeletePromptInvoice(null);
                             }}
                             style={{
@@ -2239,7 +2314,8 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                                         });
                                                         const resData = await res.json().catch(() => ({}));
                                                         if (!res.ok || !resData?.success) {
-                                                          alert(resData?.error || "Failed to reset period direct cost budget.");
+                                                          const msg = resData?.error || "Failed to reset period direct cost budget.";
+                                                          alert(isSysAdmin ? msg : sanitizeSpreadsheetTerms(msg));
                                                           return;
                                                         }
                                                         setEditingJob((prev) => {
@@ -2250,7 +2326,8 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                                         });
                                                         await onRefresh?.();
                                                       } catch (err) {
-                                                        alert(err?.message || "Failed to reset period direct cost budget.");
+                                                        const msg = err?.message || "Failed to reset period direct cost budget.";
+                                                        alert(isSysAdmin ? msg : sanitizeSpreadsheetTerms(msg));
                                                       }
                                                     }}
                                                     style={{
@@ -2576,7 +2653,7 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                         </label>
                                         <input
                                           type="number"
-                                          value={exp.balanceTranche.days || ""}
+                                          value={exp.balanceTranche.days !== undefined && exp.balanceTranche.days !== null ? exp.balanceTranche.days : ""}
                                           onChange={(e) => updateExpense(exp.balanceTranche.originalIndex, "days", e.target.value)}
                                           disabled={isReadOnly}
                                           style={{
@@ -3059,7 +3136,7 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                       <input
                                         type="number"
                                         placeholder="30"
-                                        value={exp.days || ""}
+                                        value={exp.days !== undefined && exp.days !== null ? exp.days : ""}
                                         onChange={(e) => updateExpense(idx, "days", e.target.value)}
                                         disabled={isPaid || isAutoLocked || isReadOnly}
                                         title={isAutoLocked ? "Automatic placeholder. Convert to manual placeholder to edit." : (isPaid ? "Days to pay is determined once a bill is marked as paid." : undefined)}

@@ -73,7 +73,7 @@ export default function PortalNBToFindView({
   pmaHeaderActionsEl = null,
 }) {
   const { openNotes, getEntitySummary } = usePulseNotes();
-  const isSysAdmin = Boolean(!isReadOnly && (user?.isAdmin || user?.role === "Admin" || isAdmin));
+  const isSysAdmin = Boolean(!isReadOnly && user?.role !== "ClientManager" && (user?.isAdmin || user?.role === "Admin" || isAdmin));
   const canEditNbToFind = Boolean(!isReadOnly && (isSysAdmin || user?.role === "ClientManager"));
 
   const [fetchedDetailData, setFetchedDetailData] = useState(null);
@@ -143,6 +143,10 @@ export default function PortalNBToFindView({
 
   const activeDetailRef = useRef(activeDetail);
   activeDetailRef.current = activeDetail;
+  const activeClientGenRef = useRef(0);
+  useEffect(() => {
+    activeClientGenRef.current += 1;
+  }, [clientId, clientName]);
 
   const nbData = data?.nbtofind;
   const fallbackDefaultYear = nbData?.currentYear || (activeDetail?.defaultFyIndex !== undefined ? activeDetail.defaultFyIndex + 1 : 1);
@@ -512,6 +516,7 @@ export default function PortalNBToFindView({
       const nextVal = currentVal.toLowerCase() === "no" ? "Yes" : "No";
 
       const prevSnapshot = activeDetailRef.current;
+      const reqGen = activeClientGenRef.current;
       if (prevSnapshot?.sections?.row25?.fyData?.[fyId]?.months) {
         const cloned = JSON.parse(JSON.stringify(prevSnapshot));
         if (cloned.sections.row25.fyData[fyId].months[targetIdx]) {
@@ -534,6 +539,7 @@ export default function PortalNBToFindView({
           }),
         });
         const json = await res.json().catch(() => ({}));
+        if (activeClientGenRef.current !== reqGen) return;
         if (!res.ok || !json.success) {
           throw new Error(json?.error || "Failed to toggle month inclusion.");
         }
@@ -545,11 +551,12 @@ export default function PortalNBToFindView({
         );
         await notifyParentRefresh(true);
       } catch (err) {
+        if (activeClientGenRef.current !== reqGen) return;
         setOptimisticDetailData(null);
         const msg = err?.message || "Failed to toggle month.";
         toast.error(isSysAdmin ? msg : sanitizeSpreadsheetTerms(msg), { id: "portal-nb-error" });
       } finally {
-        setSaving(false);
+        if (activeClientGenRef.current === reqGen) setSaving(false);
       }
     },
     [canEditNbToFind, fyRow25, fyId, saving, clientId, clientName, isSysAdmin, notifyParentRefresh]
@@ -578,6 +585,7 @@ export default function PortalNBToFindView({
       if (closeSetYearModal) setSaving(true);
 
       const prevSnapshot = activeDetailRef.current;
+      const reqGen = activeClientGenRef.current;
       if (prevSnapshot) {
         const optimistic = applyOptimisticNbRowUpdate(prevSnapshot, {
           rowNum,
@@ -606,6 +614,7 @@ export default function PortalNBToFindView({
           }),
         });
         const json = await res.json().catch(() => ({}));
+        if (activeClientGenRef.current !== reqGen) return;
         if (json?.requiresFormulaOverride) {
           if (prevSnapshot) setOptimisticDetailData(prevSnapshot);
           setFormulaOverridePrompt({
@@ -631,16 +640,19 @@ export default function PortalNBToFindView({
         }
         await notifyParentRefresh(true);
       } catch (err) {
+        if (activeClientGenRef.current !== reqGen) return;
         if (prevSnapshot) setOptimisticDetailData(prevSnapshot);
         const msg = err?.message || "Failed to save monthly amounts.";
         toast.error(isSysAdmin ? msg : sanitizeSpreadsheetTerms(msg), { id: "portal-nb-error" });
       } finally {
-        setPendingEntries((prev) => {
-          const next = new Set(prev);
-          entryKeys.forEach((k) => next.delete(k));
-          return next;
-        });
-        if (closeSetYearModal) setSaving(false);
+        if (activeClientGenRef.current === reqGen) {
+          setPendingEntries((prev) => {
+            const next = new Set(prev);
+            entryKeys.forEach((k) => next.delete(k));
+            return next;
+          });
+          if (closeSetYearModal) setSaving(false);
+        }
       }
     },
     [

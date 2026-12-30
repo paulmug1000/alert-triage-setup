@@ -100,7 +100,8 @@ export function parseNbAmount(raw, thousandsSeparator = ",") {
       normalized = str.replace(/\./g, "");
     }
   } else if (lastComma !== -1) {
-    if (thousandsSeparator === "." && /^\d+,\d{1,2}$/.test(str)) {
+    const commaCount = (str.match(/,/g) || []).length;
+    if ((thousandsSeparator === "." && commaCount === 1) || (commaCount === 1 && /^\d+,\d{1,2}$/.test(str))) {
       normalized = str.replace(",", ".");
     } else {
       normalized = str.replace(/,/g, "");

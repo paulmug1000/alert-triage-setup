@@ -288,10 +288,10 @@ export function matchBonusNameToEmployees(rawName, employees = [], aliasMap = {}
 }
 
 /**
- * Parses a bonus numeric string (`171`, `£171.00`, `1,250.50`) or returns null if blank/non-numeric.
+ * Parses a bonus numeric string (`171`, `£171.00`, `1,250.50`, `1.500,25`) or returns null if blank/non-numeric.
  * Rejects formula strings starting with `=`.
  */
-export function parseBonusAmountNumber(raw) {
+export function parseBonusAmountNumber(raw, thousandsSeparator = ",") {
   if (raw === null || raw === undefined) return null;
   if (typeof raw === "number") {
     return Number.isFinite(raw) ? round2(raw) : null;
@@ -304,6 +304,8 @@ export function parseBonusAmountNumber(raw) {
   const isParenNeg = str.startsWith("(") && str.endsWith(")");
   let cleaned = str.replace(/[£$€\s()]/g, "").trim();
   if (!cleaned || cleaned === "-") return null;
+  if (cleaned.startsWith("+")) cleaned = cleaned.slice(1);
+  if (!cleaned || cleaned === "-") return null;
   if (cleaned.includes(".") && cleaned.includes(",")) {
     if (cleaned.lastIndexOf(",") > cleaned.lastIndexOf(".")) {
       cleaned = cleaned.replace(/\./g, "").replace(",", ".");
@@ -311,11 +313,14 @@ export function parseBonusAmountNumber(raw) {
       cleaned = cleaned.replace(/,/g, "");
     }
   } else if (cleaned.includes(",") && !cleaned.includes(".")) {
-    if (/^-?\d+,\d{1,2}$/.test(cleaned)) {
+    const commaCount = (cleaned.match(/,/g) || []).length;
+    if ((thousandsSeparator === "." && commaCount === 1) || (commaCount === 1 && /^-?\d+,\d{1,2}$/.test(cleaned))) {
       cleaned = cleaned.replace(",", ".");
     } else {
       cleaned = cleaned.replace(/,/g, "");
     }
+  } else if (cleaned.includes(".") && thousandsSeparator === "." && /^-?\d{1,3}(?:\.\d{3})+$/.test(cleaned)) {
+    cleaned = cleaned.replace(/\./g, "");
   }
   if (isParenNeg && !cleaned.startsWith("-")) cleaned = `-${cleaned}`;
   if (!/^-?\d+(?:\.\d+)?$/.test(cleaned)) return null;
@@ -635,14 +640,19 @@ export async function parseBonusWorkbookBuffer(arrayBuffer, { sheetName = null }
   return { sheetNames, selectedSheet, parsed };
 }
 
-function computeTaxesVerbatim(monthlySalary, { hasStudentLoan = false, hasPension = true } = {}, tbl = null) {
+function computeTaxesVerbatim(
+  monthlySalary,
+  { hasStudentLoan = false, hasPension = true, niCalculationMethod = "standard", niExempt = false } = {},
+  tbl = null
+) {
   const salary = Number.isFinite(Number(monthlySalary)) ? Number(monthlySalary) : 0;
   if (!tbl || salary <= 0) {
     return { salary, ee_nic: 0, er_nic: 0, student_loan: 0, ee_pension: 0, er_pension: 0, paye: 0 };
   }
 
+  const isNiExempt = niCalculationMethod === "ni_exempt" || niExempt === true;
   let ee_nic = 0;
-  if (salary >= tbl.eeNicPrimaryThreshold) {
+  if (!isNiExempt && salary >= tbl.eeNicPrimaryThreshold) {
     if (salary > tbl.eeNicUel) {
       ee_nic = tbl.eeNicMaxMain + (salary - tbl.eeNicUel) * tbl.eeNicRateAboveUel;
     } else {
@@ -651,7 +661,9 @@ function computeTaxesVerbatim(monthlySalary, { hasStudentLoan = false, hasPensio
   }
 
   const er_nic =
-    salary < tbl.erNicSecondaryThreshold ? 0 : (salary - tbl.erNicSecondaryThreshold) * tbl.erNicRateAboveSt;
+    isNiExempt || salary < tbl.erNicSecondaryThreshold
+      ? 0
+      : (salary - tbl.erNicSecondaryThreshold) * tbl.erNicRateAboveSt;
 
   const student_loan =
     hasStudentLoan && salary > tbl.studentLoanThreshold ? (salary - tbl.studentLoanThreshold) * tbl.studentLoanRate : 0;
@@ -709,13 +721,15 @@ export function computeBonusTaxImpactPreview({
   hasStudentLoan = false,
   hasPension = true,
   taxTable = null,
+  niCalculationMethod = "standard",
+  niExempt = false,
 } = {}) {
   const beforeGross = round2(Math.max(0, Number(baseSalary) || 0) + Math.max(0, Number(existingBonus) || 0));
   const bonus = round2(Math.max(0, Number(newBonus) || 0));
   const afterGross = round2(beforeGross + bonus);
 
-  const before = computeTaxesVerbatim(beforeGross, { hasStudentLoan, hasPension }, taxTable);
-  const after = computeTaxesVerbatim(afterGross, { hasStudentLoan, hasPension }, taxTable);
+  const before = computeTaxesVerbatim(beforeGross, { hasStudentLoan, hasPension, niCalculationMethod, niExempt }, taxTable);
+  const after = computeTaxesVerbatim(afterGross, { hasStudentLoan, hasPension, niCalculationMethod, niExempt }, taxTable);
 
   const deltaEeNic = round2(after.ee_nic - before.ee_nic);
   const deltaErNic = round2(after.er_nic - before.er_nic);

@@ -5,6 +5,7 @@ import {
   getLondonTodayYmd,
 } from "../../../utils/bookingAdjustmentsEngine";
 import { formatMoney as universalFormatMoney } from "../../../services/deepDiveHelper";
+import { sanitizeSpreadsheetTerms } from "../../../utils/helpers";
 
 /**
  * Compact Admin / Client Manager checkbox placed next to Date confirmed / Lead source
@@ -228,7 +229,7 @@ export function JobBookingsHistorySection({
       if (!res.ok || !json?.success) throw new Error(json?.error || "Could not load bookings history.");
       setItems(Array.isArray(json.adjustments) ? json.adjustments : []);
     } catch (err) {
-      setErrorMsg(err?.message || "Could not load bookings history.");
+      setErrorMsg(sanitizeSpreadsheetTerms(err?.message || "Could not load bookings history."));
     } finally {
       setLoading(false);
     }
@@ -257,7 +258,7 @@ export function JobBookingsHistorySection({
       await loadHistory();
       onMutated?.();
     } catch (err) {
-      setErrorMsg(err?.message || "Update failed.");
+      setErrorMsg(sanitizeSpreadsheetTerms(err?.message || "Update failed."));
     } finally {
       setBusyId("");
     }

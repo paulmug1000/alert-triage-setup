@@ -26,7 +26,7 @@ import {
   formatUkFullDate,
 } from "../utils/taxesKpiHelper";
 import { isInternalFySlotLabel } from "../utils/fyLabelHelper";
-import { downloadCsv, sanitizeSpreadsheetTerms } from "../utils/helpers";
+import { downloadCsv, sanitizeSpreadsheetTerms, parseLocaleNumberInput } from "../utils/helpers";
 import {
   readPortalSearchParams,
   syncPortalViewParams,
@@ -910,7 +910,8 @@ export default function VATView({
       }
       await handleTaxBillSaved(resData, "Re-applied tax bill schedule to cashflow");
     } catch (err) {
-      toast.error(err.message || "Failed to re-apply tax schedule", { id: "vat-tax-bill" });
+      const msg = err?.message || "Failed to re-apply tax schedule";
+      toast.error(isSysAdmin ? msg : sanitizeSpreadsheetTerms(msg), { id: "vat-tax-bill" });
     } finally {
       setReapplyingType(null);
     }
@@ -935,7 +936,7 @@ export default function VATView({
     e?.preventDefault?.();
     const cid = getClientId(effectiveClient);
     if (!cid || !canManageTaxes) return;
-    const parsedAmt = parseFloat(String(transferAmountDraft || "").replace(/[£$€,\s]/g, "").trim());
+    const parsedAmt = parseLocaleNumberInput(transferAmountDraft, thousandsSeparator);
     if (!Number.isFinite(parsedAmt) || parsedAmt <= 0) {
       toast.error("Enter a transfer amount greater than zero.", { id: "vat-tax-transfer" });
       return;
@@ -973,7 +974,8 @@ export default function VATView({
       setShowTransferForm(false);
       toast.success("Tax reserve transfer recorded", { id: "vat-tax-transfer", duration: 4000 });
     } catch (err) {
-      toast.error(err.message || "Failed to record tax transfer", { id: "vat-tax-transfer" });
+      const msg = err?.message || "Failed to record tax transfer";
+      toast.error(isSysAdmin ? msg : sanitizeSpreadsheetTerms(msg), { id: "vat-tax-transfer" });
     } finally {
       setSavingTransfer(false);
     }
@@ -1006,7 +1008,8 @@ export default function VATView({
       }
       toast.success("Tax reserve transfer removed", { id: "vat-tax-transfer", duration: 4000 });
     } catch (err) {
-      toast.error(err.message || "Failed to remove tax transfer", { id: "vat-tax-transfer" });
+      const msg = err?.message || "Failed to remove tax transfer";
+      toast.error(isSysAdmin ? msg : sanitizeSpreadsheetTerms(msg), { id: "vat-tax-transfer" });
     } finally {
       setDeletingTransferId(null);
     }

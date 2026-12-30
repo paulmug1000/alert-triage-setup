@@ -74,18 +74,6 @@ export default async function handler(req, res) {
   const clientKey = statePayload?.clientKey || statePayload?.clientName || "";
   const clientName = statePayload?.clientName || clientKey;
 
-  if (error) {
-    const sep = returnUrl.includes("?") ? "&" : "?";
-    const clientParam = clientName && !returnUrl.includes("client=") ? `&client=${encodeURIComponent(clientName)}` : "";
-    return res.redirect(
-      `${returnUrl}${sep}integration=sage&status=denied&error=${encodeURIComponent(String(error_description || error))}${clientParam}`
-    );
-  }
-
-  if (!code || !state) {
-    return res.status(400).json({ error: "Missing authorization code or state parameter." });
-  }
-
   const cookies = parseCookies(req.headers.cookie);
   const savedNonce = cookies.pulse_sage_nonce;
 
@@ -93,7 +81,26 @@ export default async function handler(req, res) {
   const clearCookieOptions = `Path=/api/integrations/sage; HttpOnly; SameSite=Lax; Max-Age=0${isProd ? "; Secure" : ""}`;
   res.setHeader("Set-Cookie", [`pulse_sage_nonce=; ${clearCookieOptions}`]);
 
-  if (!savedNonce || !statePayload?.nonce || !safeCompareSecret(String(statePayload.nonce), String(savedNonce))) {
+  const isNonceValid = Boolean(
+    savedNonce && statePayload?.nonce && safeCompareSecret(String(statePayload.nonce), String(savedNonce))
+  );
+
+  if (error) {
+    const sep = returnUrl.includes("?") ? "&" : "?";
+    if (!isNonceValid) {
+      return res.redirect(`${returnUrl}${sep}integration=sage&status=denied&error=oauth_cancelled`);
+    }
+    const clientParam = clientName && !returnUrl.includes("client=") ? `&client=${encodeURIComponent(clientName)}` : "";
+    return res.redirect(
+      `${returnUrl}${sep}integration=sage&status=denied&error=${encodeURIComponent(String(error_description || error).slice(0, 200))}${clientParam}`
+    );
+  }
+
+  if (!code || !state) {
+    return res.status(400).json({ error: "Missing authorization code or state parameter." });
+  }
+
+  if (!isNonceValid) {
     return res.status(403).json({ error: "State nonce verification failed (potential CSRF attempt)." });
   }
 
@@ -157,12 +164,14 @@ export default async function handler(req, res) {
     }
 
     const bizInfo = await getSageBusinessInfo(tokens.accessToken, existingBizId ? { businessId: existingBizId } : {});
-    if (!bizInfo || bizInfo.authErrorStatus || bizInfo.errorStatus || !bizInfo.businessId) {
+    const sageBizErrorStatus = bizInfo && "errorStatus" in bizInfo ? bizInfo.errorStatus : undefined;
+    const sageBizErrorMessage = bizInfo && "errorMessage" in bizInfo ? bizInfo.errorMessage : undefined;
+    if (!bizInfo || bizInfo.authErrorStatus || sageBizErrorStatus || !bizInfo.businessId) {
       const separator = returnUrl.includes("?") ? "&" : "?";
       const clientParam = clientName && !returnUrl.includes("client=") ? `&client=${encodeURIComponent(clientName)}` : "";
       const rawErrMsg = bizInfo?.authErrorStatus
         ? `Sage authorization failed verification (HTTP ${bizInfo.authErrorStatus}). Please reconnect.`
-        : (bizInfo?.errorMessage || "Sage business verification failed. Please reconnect and try again.");
+        : (sageBizErrorMessage || "Sage business verification failed. Please reconnect and try again.");
       const safeMsg = initiatorCheck?.user?.isAdmin
         ? sanitizeSpreadsheetTerms(rawErrMsg)
         : "Sage business verification failed. Please reconnect and try again.";

@@ -289,10 +289,12 @@ export async function mutateSystemConfigJsonbWithLock({
     if (readErr) {
       return { ok: false, value: null, error: readErr };
     }
-    const baseVal = isPlainObject_(existingRow?.value) ? { ...existingRow.value } : {};
-    const mutated = await mutatorFn(baseVal);
+    const rawBase = isPlainObject_(existingRow?.value) ? existingRow.value : {};
+    const snapshotBefore = structuredClone(rawBase);
+    const mutableCopy = structuredClone(rawBase);
+    const mutated = await mutatorFn(mutableCopy);
     if (mutated && mutated.__abort === true) {
-      return { ok: true, aborted: true, value: baseVal, result: mutated.result };
+      return { ok: true, aborted: true, value: snapshotBefore, result: mutated.result };
     }
     const nextVal = isPlainObject_(mutated?.nextValue) ? mutated.nextValue : mutated;
     const safeNext = isPlainObject_(nextVal) ? nextVal : {};
@@ -301,10 +303,10 @@ export async function mutateSystemConfigJsonbWithLock({
       const topPatch = {};
       for (const [k, v] of Object.entries(safeNext)) {
         if (PROTOTYPE_KEYS.has(k)) continue;
-        if (v !== baseVal[k]) topPatch[k] = v;
+        if (JSON.stringify(v) !== JSON.stringify(snapshotBefore[k])) topPatch[k] = v;
       }
       const deletedKeys = [];
-      for (const k of Object.keys(baseVal)) {
+      for (const k of Object.keys(snapshotBefore)) {
         if (PROTOTYPE_KEYS.has(k)) continue;
         if (!Object.prototype.hasOwnProperty.call(safeNext, k)) deletedKeys.push(k);
       }

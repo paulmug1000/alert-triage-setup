@@ -8,6 +8,8 @@
  * ============================================================================
  */
 
+import { parseMoney } from "./formatMoney.js";
+
 export const CASH_HORIZON_DEFAULT = "7m";
 export const CASH_BASIS_DEFAULT = "confirmed";
 
@@ -310,6 +312,9 @@ export function sliceCashDataForHorizon(data, horizonKey = CASH_HORIZON_DEFAULT)
     _activeHorizonKey: cleanKey,
     rollingMonths: allMonths.slice(startIdx, endIdx),
     rollingMonthKeys: allMonthKeys.slice(startIdx, endIdx),
+    ...(Array.isArray(data.actualClosingValues)
+      ? { actualClosingValues: data.actualClosingValues.slice(startIdx, endIdx) }
+      : {}),
     excludingPipeline: (data.excludingPipeline || []).map(sliceRow),
     includingPipeline: (data.includingPipeline || []).map(sliceRow),
   };
@@ -521,10 +526,24 @@ export function computeCashBasisSeries({
   const actualClosingByRow =
     slicedData?.actualClosingByMonth ||
     (Array.isArray(slicedData?.actualClosingValues) ? slicedData.actualClosingValues : null);
+  const isSlicedFutureHorizon = Boolean(
+    slicedData?._activeHorizonKey && /^fy([2-9]|\d{2,})$/i.test(String(slicedData._activeHorizonKey))
+  );
   const actualMask = Array.from({ length: n }, (_, i) => {
-    if (i === 0 && hasActualClosingForLatest) return true;
-    const raw = Array.isArray(actualClosingByRow) ? actualClosingByRow[i] : actualClosingByRow?.[monthKeys[i]];
-    return raw !== null && raw !== undefined && String(raw).trim() !== "";
+    const ym = monthKeys[i];
+    const mapEntry = !Array.isArray(actualClosingByRow) && actualClosingByRow && ym ? actualClosingByRow[ym] : undefined;
+    if (mapEntry && typeof mapEntry === "object" && Object.prototype.hasOwnProperty.call(mapEntry, "hasActualValue")) {
+      return Boolean(mapEntry.hasActualValue);
+    }
+    const raw = Array.isArray(actualClosingByRow) ? actualClosingByRow[i] : mapEntry;
+    if (raw !== null && raw !== undefined && String(raw).trim() !== "") {
+      if (typeof raw === "number") return Number.isFinite(raw) && Math.abs(raw) > 0.01;
+      const str = String(raw).trim();
+      const parsed = Math.abs(parseMoney(str, thousandsSeparator));
+      return Number.isFinite(parsed) && parsed > 0.01;
+    }
+    if (i === 0 && hasActualClosingForLatest && !isSlicedFutureHorizon) return true;
+    return false;
   });
 
   if (cleanBasis === "confirmed") {

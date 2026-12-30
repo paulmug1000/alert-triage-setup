@@ -2,6 +2,7 @@ import { useMobileVisualViewport, getSafeAreaOverlayPadding } from "../../hooks/
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import Spinner from "../Spinner";
 import { useModalEscape } from "../../hooks/useModalEscape";
+import { sanitizeSpreadsheetTerms } from "../../utils/helpers";
 
 function normalizeName(s) {
   return String(s || "").trim().toLowerCase().replace(/[^a-z0-9]/g, "");
@@ -34,7 +35,7 @@ export default function SelectBankAccountsModal({
   onClose,
   onCompleted,
 }) {
-  const mobileViewport = useMobileVisualViewport(true);
+  const mobileViewport = useMobileVisualViewport(Boolean(isOpen));
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState(null);
@@ -96,13 +97,13 @@ export default function SelectBankAccountsModal({
       const json = await res.json();
       if (reqId !== reqIdRef.current) return;
       if (!json.success) {
-        setFeedback({ type: "error", message: json.error || "Failed to fetch bank accounts." });
+        setFeedback({ type: "error", message: isAdmin ? (json.error || "Failed to fetch bank accounts.") : sanitizeSpreadsheetTerms(json.error || "Failed to fetch bank accounts.") });
       } else {
         hydrate(json);
       }
     } catch (err) {
       if (err?.name === "AbortError" || reqId !== reqIdRef.current) return;
-      setFeedback({ type: "error", message: err?.message || "Failed to fetch bank accounts." });
+      setFeedback({ type: "error", message: isAdmin ? (err?.message || "Failed to fetch bank accounts.") : sanitizeSpreadsheetTerms(err?.message || "Failed to fetch bank accounts.") });
     } finally {
       if (reqId === reqIdRef.current) setLoading(false);
     }
@@ -202,14 +203,14 @@ export default function SelectBankAccountsModal({
       });
       const json = await res.json();
       if (!json.success) {
-        setFeedback({ type: "error", message: json.error || "Failed to save bank accounts." });
+        setFeedback({ type: "error", message: isAdmin ? (json.error || "Failed to save bank accounts.") : sanitizeSpreadsheetTerms(json.error || "Failed to save bank accounts.") });
       } else {
         setFeedback({ type: "success", message: "Bank accounts saved successfully." });
         if (typeof onCompleted === "function") onCompleted(json);
         onClose();
       }
     } catch (err) {
-      setFeedback({ type: "error", message: err?.message || "Failed to save bank accounts." });
+      setFeedback({ type: "error", message: isAdmin ? (err?.message || "Failed to save bank accounts.") : sanitizeSpreadsheetTerms(err?.message || "Failed to save bank accounts.") });
     } finally {
       setSaving(false);
     }

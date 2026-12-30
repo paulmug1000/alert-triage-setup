@@ -5,6 +5,7 @@ import {
   getAlertSnoozePresets,
   getRecentCustomSnoozes,
   recordRecentCustomSnooze,
+  sanitizeSpreadsheetTerms,
 } from "../../utils/helpers";
 import { useOptionalAppGlobals } from "../../hooks/useAppGlobals";
 import { MODAL_ESCAPE_PRIORITY, useModalEscape } from "../../hooks/useModalEscape";
@@ -165,7 +166,7 @@ export default function AlertSnoozeMenu({
         onSnoozed(alert, data, preset);
       }
     } catch (err) {
-      setErrorMsg(err?.message || "Failed to snooze.");
+      setErrorMsg(sanitizeSpreadsheetTerms(err?.message || "Failed to snooze."));
     } finally {
       setBusyPreset("");
     }

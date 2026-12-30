@@ -35,6 +35,7 @@ export default function ReconStep1BalancesAndFeed({
   unreconItems,
   isAdmin = false,
   isReadOnly = false,
+  canViewSalaries = true,
   onTxnsUpdated,
   onReconRefresh,
   onCashMetaReload,
@@ -1586,7 +1587,7 @@ export default function ReconStep1BalancesAndFeed({
                               }}
                               style={{ padding: "2px 6px", fontSize: "11.5px", border: "1px solid #cbd5e1", borderRadius: "4px" }}
                             >
-                              {VALID_RECON_CATEGORIES.map((c) => (
+                              {(canViewSalaries ? VALID_RECON_CATEGORIES : VALID_RECON_CATEGORIES.filter((c) => !["Salaries", "Dividends"].includes(c))).map((c) => (
                                 <option key={c} value={c}>{c}</option>
                               ))}
                               {isSplitTx(it) && (

@@ -543,6 +543,11 @@ async function run() {
       .single(),
   ]);
 
+  if (btbJobsRes?.error) throw new Error(`Failed loading BTB pulse_jobs: ${btbJobsRes.error.message || btbJobsRes.error}`);
+  if (btbAgrsRes?.error) throw new Error(`Failed loading BTB pulse_job_commissions: ${btbAgrsRes.error.message || btbAgrsRes.error}`);
+  if (btbInstsRes?.error) throw new Error(`Failed loading BTB pulse_job_commission_instalments: ${btbInstsRes.error.message || btbInstsRes.error}`);
+  if (btbOut153Res?.error) throw new Error(`Failed loading BTB proposal outgoing item: ${btbOut153Res.error.message || btbOut153Res.error}`);
+
   const rawLiveExpenses = [];
   const seenExpenseKeys = new Set();
   for (const r of [...(xeroRes1.rows || []), ...(xeroRes2.rows || [])]) {

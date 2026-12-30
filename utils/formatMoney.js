@@ -25,12 +25,20 @@ export function getThousandsSeparator(customSeparator) {
 }
 
 export function parseMoney(val, customThousandsSep) {
-  if (typeof val === "number") return isNaN(val) ? 0 : val;
+  if (typeof val === "number") return Number.isFinite(val) ? val : 0;
   if (!val && val !== 0) return 0;
   const rawStr = String(val).trim();
   if (!rawStr || rawStr === "—" || rawStr === "–" || rawStr === "-") return 0;
 
-  const isNeg = rawStr.includes("-") || (rawStr.startsWith("(") && rawStr.endsWith(")"));
+  if (/^[+-]?\d+(?:\.\d+)?e[+-]?\d+$/i.test(rawStr)) {
+    const sci = Number(rawStr);
+    return Number.isFinite(sci) ? sci : 0;
+  }
+
+  const strippedSignStr = rawStr.replace(/[£$€\s]/g, "");
+  const isNeg =
+    /^[-−]|[-−]$/.test(strippedSignStr) ||
+    (rawStr.startsWith("(") && rawStr.endsWith(")"));
   let str = rawStr.replace(/[^0-9.,]/g, "");
   if (!str) return 0;
 
@@ -88,7 +96,7 @@ export function formatMoney(val, decimals = 0, customSymbol, customSeparator) {
   const sep = getThousandsSeparator(customSeparator);
   if (val === null || val === undefined || val === "" || val === "—") return `${sym}0`;
   const num = typeof val === "number" ? val : parseMoney(val, sep);
-  if (isNaN(num)) return `${sym}0`;
+  if (!Number.isFinite(num)) return `${sym}0`;
 
   const sign = num < 0 ? "-" : "";
   const absNum = Math.abs(num);

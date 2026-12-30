@@ -275,7 +275,30 @@ export function buildAlignedComparison(bankItems = [], pulseItems = [], options 
     return s.startsWith("#") || s === "—";
   };
 
-  const parseAmt = (v) => parseFloat(String(v || "0").replace(/[£,\s]/g, "")) || 0;
+  const thousandsSep = options.thousandsSeparator || ",";
+  const parseAmt = (v) => {
+    if (typeof v === "number") return Number.isFinite(v) ? v : 0;
+    const raw = String(v ?? "").trim();
+    if (!raw || raw === "-" || raw === "—") return 0;
+    const isParenNeg = raw.startsWith("(") && raw.endsWith(")");
+    let s = raw.replace(/[£$€\s()]/g, "");
+    if (!s || s === "-") return 0;
+    if (s.includes(".") && s.includes(",")) {
+      s = s.lastIndexOf(",") > s.lastIndexOf(".")
+        ? s.replace(/\./g, "").replace(",", ".")
+        : s.replace(/,/g, "");
+    } else if (s.includes(",")) {
+      const commaCount = (s.match(/,/g) || []).length;
+      if (thousandsSep === "." && commaCount === 1) s = s.replace(",", ".");
+      else if (commaCount === 1 && /^-?\d+,\d{1,2}$/.test(s)) s = s.replace(",", ".");
+      else s = s.replace(/,/g, "");
+    } else if (thousandsSep === "." && /^-?\d{1,3}(?:\.\d{3})+$/.test(s)) {
+      s = s.replace(/\./g, "");
+    }
+    if (isParenNeg && !s.startsWith("-")) s = `-${s}`;
+    const n = parseFloat(s);
+    return Number.isFinite(n) ? n : 0;
+  };
 
   const getExpectedDirAmt = (b) => {
     const inV = parseAmt(b?.inAmt);
@@ -314,8 +337,8 @@ export function buildAlignedComparison(bankItems = [], pulseItems = [], options 
   const extractCandidateRefs = (str) => {
     if (!str) return [];
     const refs = new Set();
-    const s = String(str);
-    const explicit = s.match(/(?:INV|INVOICE|RV|REF|BILL)?[-:\s#]*([A-Z]{0,4}[-:\s#]*\d{2,7})/gi);
+    const s = String(str).slice(0, 500);
+    const explicit = s.match(/(?:(?:INV|INVOICE|RV|REF|BILL)[-:\s#]*)?(?:[A-Z]{1,4}[-:\s#]*)?\d{2,7}/gi);
     if (explicit) {
       explicit.forEach((ex) => {
         const digits = ex.replace(/\D/g, "");
@@ -351,12 +374,12 @@ export function buildAlignedComparison(bankItems = [], pulseItems = [], options 
     const cleanRef = String(refStr).replace(/\D/g, "");
     if (!cleanRef) return false;
     if (String(b.ref || "").replace(/\D/g, "") === cleanRef) return true;
-    const combined = `${b.particulars || ""} ${b.ref || ""} ${b.payee || ""}`;
+    const combined = `${b.particulars || ""} ${b.ref || ""} ${b.payee || ""}`.slice(0, 500);
     const escaped = cleanRef.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    const explicitPattern = new RegExp(`(?:inv|invoice|rv|bill|ref)[-:\\s#]*[a-z]{0,4}[-:\\s#]*0*${escaped}\\b`, "i");
+    const explicitPattern = new RegExp(`(?:inv|invoice|rv|bill|ref)[-:\\s#]*(?:[a-z]{1,4}[-:\\s#]*)?0*${escaped}\\b`, "i");
     if (explicitPattern.test(combined)) return true;
     if (cleanRef.length >= 4) {
-      const partAndRef = `${b.particulars || ""} ${b.ref || ""}`;
+      const partAndRef = `${b.particulars || ""} ${b.ref || ""}`.slice(0, 500);
       if (new RegExp(`\\b0*${escaped}\\b`, "i").test(partAndRef)) return true;
     }
     return false;

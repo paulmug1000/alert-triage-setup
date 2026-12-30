@@ -7,6 +7,7 @@ import Spinner from "../Spinner";
 import TaxTransferBreakdownDrawer from "../TaxTransferBreakdownDrawer";
 import { dismissToast } from "../../utils/toastManager";
 import { formatDateDMmmYy, formatTaxTotalTooltip } from "../../utils/cashflowComparisonHelpers";
+import { sanitizeSpreadsheetTerms } from "../../utils/helpers";
 import { AlignedBreakdownView, CATEGORY_COLORS, VALID_RECON_CATEGORIES, formatAmount2DP, formatGBP, parseAmount } from "../CashflowWorkbenchView";
 
 export function CashflowWorkbenchSurfaceSection({ ctx }) {
@@ -265,7 +266,7 @@ export function CashflowWorkbenchSurfaceSection({ ctx }) {
           {/* Messages */}
           {tabError && (
             <div style={{ padding: "8px 12px", background: "#fef2f2", border: "1px solid #fecaca", borderRadius: "6px", fontSize: "12px", color: "#991b1b", marginBottom: "10px" }}>
-              {tabError}
+              {isAdmin ? tabError : sanitizeSpreadsheetTerms(tabError)}
             </div>
           )}
 
@@ -2577,7 +2578,7 @@ export function CashflowWorkbenchSurfaceSection({ ctx }) {
             </div>
 
             <div style={{ padding: "20px", fontSize: "13px", color: "#334155", lineHeight: "1.5" }}>
-              {customModal.message}
+              {isAdmin ? customModal.message : sanitizeSpreadsheetTerms(customModal.message)}
             </div>
 
             <div style={{

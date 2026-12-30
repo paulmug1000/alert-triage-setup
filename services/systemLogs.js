@@ -1,5 +1,6 @@
 import { withRetry } from "./sheetsClient.js";
 import { getSupabaseAdmin, isSupabaseConfigured } from "./supabaseClient.js";
+import { mutateSystemConfigJsonbWithLock } from "./systemConfigAtomicService.js";
 
 export const PROACTIVE_CHECK_LOG_TAB = "ProactiveCheckLog";
 export const FLAG_SWEEP_LOG_TAB = "FlagSweepLog";
@@ -29,14 +30,16 @@ async function readSystemConfigLogEntries_(key) {
 async function writeSystemConfigLogEntries_(key, description, entries, maxEntries) {
   const sb = getSupabaseAdmin();
   if (!sb) return;
-  const trimmed = (Array.isArray(entries) ? entries : []).slice(-maxEntries);
-  const { error } = await sb.from("system_config").upsert({
+  const incoming = Array.isArray(entries) ? entries : [];
+  const res = await mutateSystemConfigJsonbWithLock({
+    supabase: sb,
     key,
-    value: { entries: trimmed },
     description,
-    updated_at: new Date().toISOString(),
+    mutatorFn: () => ({ entries: incoming.slice(-maxEntries) }),
   });
-  if (error) throw new Error(error.message);
+  if (!res?.ok) {
+    throw new Error(res?.error?.message || `Failed writing system log ${key}`);
+  }
 }
 
 export async function ensureProactiveCheckLogTab(sheets, automationCommanderSheetId) {

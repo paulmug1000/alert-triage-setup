@@ -170,12 +170,14 @@ describe("Cat67 — Phase 7–10 Forensic Audit Wave B (Jobs, Portal, Catalog & 
 
   it("Wave B source guards: critical multi-file fixes are wired cleanly across Catalog, Jobs, Portal & Retainers", () => {
     const catalogSrc = readRel("services/relationalWorkspaceCatalogService.js");
-    assert.match(catalogSrc, /sent_to_contact/);
-    assert.match(catalogSrc, /isQb \? \(parseFloat\(v\) \|\| 0\) \* rate : \(parseFloat\(v\) \|\| 0\) \/ rate/);
-    assert.match(catalogSrc, /"LineBreakdown"/);
-    assert.match(catalogSrc, /formatInvoiceRefForDisplay\(rawInvNo, invFormatRule/);
-    assert.match(catalogSrc, /resolveCrmSyncLockStateDirect_/);
-    assert.match(catalogSrc, /checkCrmGuard/);
+    const catalogHelperSrc = readRel("services/utils/jobSlotMoveMetaHelpers.js");
+    const catalogCombinedSrc = `${catalogSrc}\n${catalogHelperSrc}`;
+    assert.match(catalogCombinedSrc, /sent_to_contact/);
+    assert.match(catalogCombinedSrc, /isQb \? \(parseFloat\(v\) \|\| 0\) \* rate : \(parseFloat\(v\) \|\| 0\) \/ rate/);
+    assert.match(catalogCombinedSrc, /"LineBreakdown"/);
+    assert.match(catalogCombinedSrc, /formatInvoiceRefForDisplay(?:Fn)?\(rawInvNo, invFormatRule/);
+    assert.match(catalogCombinedSrc, /resolveCrmSyncLockStateDirect_/);
+    assert.match(catalogCombinedSrc, /checkCrmGuard/);
 
     const deleteApiSrc = readRel("pages/api/portal/delete-job.js");
     assert.match(deleteApiSrc, /checkCrmGuard:\s*true/);

@@ -548,7 +548,7 @@ function extractBreakdownRows(bdToBrRows, startRow1, endRow1, offsetRow1 = 1) {
       monthly.push(val);
       sum += val;
     }
-    const total = round2(row[13] !== undefined && row[13] !== "" ? parseYear0Number(row[13]) : sum);
+    const total = round2(row[14] !== undefined && row[14] !== "" ? parseYear0Number(row[14]) : sum);
     if (Math.abs(total) < 0.005 && monthly.every((v) => Math.abs(v) < 0.005)) continue;
     items.push({ rowNum: r1, label, monthly, total });
   }
@@ -590,7 +590,7 @@ function buildYear0FullGridFromRelational_(baseGrid = [], year0Rows = []) {
       for (let m = 0; m < 12; m++) {
         target[56 + m] = bd.months12[m];
       }
-      target[68] = bd.total !== null ? bd.total : "";
+      target[69] = bd.total !== null ? bd.total : "";
     }
     if (Array.isArray(rec.fy0_months)) {
       for (let m = 0; m < Math.min(12, rec.fy0_months.length); m++) {
@@ -683,10 +683,10 @@ async function persistEvaluatedYear0Relational_({
       const bdMonths = hasRowBdMonths
         ? Array.from({ length: 12 }, (_, m) => row[56 + m] ?? "")
         : (Array.isArray(prev?.breakdown_months) ? prev.breakdown_months : []);
-      const hasBdTotal = row[68] !== "" && row[68] !== null && row[68] !== undefined;
+      const hasBdTotal = row[69] !== "" && row[69] !== null && row[69] !== undefined;
       rec.breakdown_label = bdLabel;
       rec.breakdown_months = bdMonths;
-      rec.breakdown_total = hasBdTotal ? parseYear0Number(row[68]) : (prev?.breakdown_total ?? null);
+      rec.breakdown_total = hasBdTotal ? parseYear0Number(row[69]) : (prev?.breakdown_total ?? null);
     }
     upserts.push(rec);
   }
@@ -1024,11 +1024,15 @@ export async function pullYear0PL({ clientName, masterSheetId }) {
     const supabase = isSupabaseConfigured() ? getSupabaseAdmin() : null;
     if (!supabase) throw new Error("Supabase admin client unavailable.");
 
+    const p12StatusPull = await checkPhase12Stage2SchemaStatus({ supabase });
+    const y0ColsPull = p12StatusPull.year0BreakdownReady
+      ? "row_index, line_label, fy0_months, fy0_total, breakdown_label, breakdown_months, breakdown_total, raw_row"
+      : "row_index, line_label, fy0_months, fy0_total, raw_row";
     const [tki, y0Res] = await Promise.all([
       loadTenantKeyInfo(sbCtx.clientId),
       supabase
         .from("pulse_year0_lines")
-        .select("row_index, line_label, fy0_months, fy0_total, raw_row")
+        .select(y0ColsPull)
         .eq("client_id", sbCtx.clientId)
         .order("row_index", { ascending: true }),
     ]);
@@ -1784,12 +1788,16 @@ export async function saveYear0Adjustments({
     const supabase = isSupabaseConfigured() ? getSupabaseAdmin() : null;
     if (!supabase) throw new Error("Supabase admin client unavailable.");
 
+    const p12StatusSave = await checkPhase12Stage2SchemaStatus({ supabase });
+    const y0ColsSave = p12StatusSave.year0BreakdownReady
+      ? "row_index, line_label, fy0_months, fy0_total, breakdown_label, breakdown_months, breakdown_total, raw_row"
+      : "row_index, line_label, fy0_months, fy0_total, raw_row";
     const [tki, syncCfg, y0Res, y0PlRes] = await Promise.all([
       loadTenantKeyInfo(sbCtx.clientId),
       loadTenantConnectorConfig(sbCtx, { supabase }).catch(() => null),
       supabase
         .from("pulse_year0_lines")
-        .select("row_index, line_label, fy0_months, fy0_total, raw_row")
+        .select(y0ColsSave)
         .eq("client_id", sbCtx.clientId)
         .order("row_index", { ascending: true }),
       fetchAllPagedRows((from, to) =>

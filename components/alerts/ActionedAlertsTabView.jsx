@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useMemo } from "react";
+import React, { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import Spinner from "../Spinner";
 import { useTasks } from "../../contexts/TaskContext";
 import {
@@ -38,8 +38,11 @@ export default function ActionedAlertsTabView({
     [isAdmin]
   );
 
+  const reqSeqRef = useRef(0);
+
   const loadActioned = useCallback(
     async (selectedDays = days) => {
+      const seq = ++reqSeqRef.current;
       try {
         setLoading(true);
         setError("");
@@ -54,15 +57,17 @@ export default function ActionedAlertsTabView({
           body: JSON.stringify(payload),
         });
         const data = await res.json().catch(() => ({}));
+        if (seq !== reqSeqRef.current) return;
         if (!res.ok || !data?.success) {
           throw new Error(data?.error || "Failed to load actioned alerts.");
         }
         setItems(Array.isArray(data.actionedAlerts) ? data.actionedAlerts : []);
         setVisibleLimit(PAGE_STEP);
       } catch (err) {
+        if (seq !== reqSeqRef.current) return;
         setError(cleanText(err?.message || "Failed to load actioned alerts."));
       } finally {
-        setLoading(false);
+        if (seq === reqSeqRef.current) setLoading(false);
       }
     },
     [days, managedClient?.clientName, cleanText]

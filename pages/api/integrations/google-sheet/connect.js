@@ -55,8 +55,8 @@ export default async function handler(req, res) {
   let resolvedClientUuid = "";
   let resolvedMasterSheetId = masterSheetId || "";
   let resolvedClientSheetId = clientSheetId || "";
-  if (reqClientId || masterSheetId || clientSheetId) {
-    const sheets = await getSheetsClient();
+  {
+    const sheets = await getSheetsClient().catch(() => null);
     const bindAuth = await assertSetupClientSheetBinding(sessionUser, {
       clientId: reqClientId,
       clientName: resolvedClientName,
@@ -69,8 +69,8 @@ export default async function handler(req, res) {
     }
     resolvedClientName = bindAuth.clientName || resolvedClientName;
     resolvedClientUuid = bindAuth.clientId || reqClientId || "";
-    resolvedMasterSheetId = resolvedMasterSheetId || bindAuth.masterSheetId || "";
-    resolvedClientSheetId = resolvedClientSheetId || bindAuth.clientSheetId || "";
+    resolvedMasterSheetId = bindAuth.masterSheetId || resolvedMasterSheetId || "";
+    resolvedClientSheetId = bindAuth.clientSheetId || resolvedClientSheetId || "";
   }
 
   const connectGate = await assertPortalClientIntegrationConnectAllowed(sessionUser, {

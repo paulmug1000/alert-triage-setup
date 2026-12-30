@@ -372,7 +372,7 @@ export default function JobPhasingScheduleSection({
             <div style={{ display: "flex", gap: "6px", flexWrap: "wrap", marginBottom: "8px" }}>
               {[
                 ["straight_line", "Straight-line"],
-                ["custom_schedule", "Custom £ schedule"],
+                ["custom_schedule", `Custom ${currencySymbol || "£"} schedule`],
                 ["milestone_pct", "Milestone %"],
               ].map(([val, label]) => (
                 <button

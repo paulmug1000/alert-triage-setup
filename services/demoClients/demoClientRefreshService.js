@@ -1014,7 +1014,7 @@ export async function runDemoClientClosingBalanceUpdate({
   const calculatedPrevClosing = Number(r34Arr[prevIdx]) || 125000;
   const closingBalanceValue = round2(Math.max(45000, calculatedPrevClosing));
   const bm = prevIdx - windowOffsetMonths;
-  const sheetCol = bm >= 0 && bm < 36 ? bm + 1 : prevIdx + 1;
+  const sheetCol = bm >= 0 && bm < 36 ? bm + 1 : null;
 
   if (dryRun) {
     return {
@@ -1087,7 +1087,7 @@ export async function runDemoClientClosingBalanceUpdate({
   let bridgeError = "";
   if (syncSheetBridge && ctx.sheetBridgeMode === "live") {
     try {
-      await pushSupabaseClientToSheet(canonicalName, { triggerSource: "demo_closing_balance" });
+      await pushSupabaseClientToSheet(canonicalName);
       bridgeSynced = true;
     } catch (err) {
       bridgeError = err?.message || String(err);
@@ -1380,7 +1380,7 @@ export async function runDemoClientRefresh({
   let bridgeError = "";
   if (syncSheetBridge && config.syncSheetBridgeOnRefresh && ctx.sheetBridgeMode === "live") {
     try {
-      await pushSupabaseClientToSheet(canonicalName, { triggerSource: "demo_refresh" });
+      await pushSupabaseClientToSheet(canonicalName);
       bridgeSynced = true;
     } catch (err) {
       bridgeError = err?.message || String(err);

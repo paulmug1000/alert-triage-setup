@@ -17,7 +17,7 @@
  * ============================================================================
  */
 
-import { isPlaceholderInvoice, isDraftInvoice, classifyRevenueMismatchInvoiceSlot, toSheetDateFormat, parseVariableRetainerTag, computeInclusiveRetainerMonths, isNoEndDateSentinel, resolveFixedRetainerPeriodTargetDirectCosts, resolveFixedRetainerPeriodTargetRevenue, resolveFixedRetainerPeriodRevenueOverride, DEFAULT_POST_MONTH_END_ALERT_DAYS, parsePostMonthEndAlertDays, buildAllocatedInvoiceRefVariants } from "../utils/helpers.js";
+import { isPlaceholderInvoice, isDraftInvoice, classifyRevenueMismatchInvoiceSlot, toSheetDateFormat, parseVariableRetainerTag, computeInclusiveRetainerMonths, isNoEndDateSentinel, resolveFixedRetainerPeriodTargetDirectCosts, resolveFixedRetainerPeriodTargetRevenue, resolveFixedRetainerPeriodRevenueOverride, DEFAULT_POST_MONTH_END_ALERT_DAYS, parsePostMonthEndAlertDays, buildAllocatedInvoiceRefVariants, parseAutoLogTimestampMs } from "../utils/helpers.js";
 import { extractCreditNoteMetaFromInvoiceRow } from "./phase12SchemaStatus.js";
 import { colIndexToLetter } from "./sheetUtils.js";
 import { buildPhase8PlacedJobsList_ } from "./relationalJobsService.js";
@@ -2043,6 +2043,8 @@ function getRetainerCommissionSummary_(bundle, job) {
 function parseLogEntryAgeMs_(entry, nowMs) {
   const rawTs = String(entry?.timestampFormatted || entry?.createdAt || "").trim();
   if (!rawTs) return null;
+  const autoMs = parseAutoLogTimestampMs(rawTs);
+  if (autoMs !== null && Number.isFinite(autoMs)) return nowMs - autoMs;
   const d = parseConfirmedDate_(rawTs);
   if (d && !isNaN(d.getTime())) return nowMs - d.getTime();
   const iso = Date.parse(rawTs);
@@ -2450,6 +2452,8 @@ export async function checkRetainerInvoicesFromEntities_(clientName, sharedData)
           jobName,
           endClientName: clientNameRow,
           confirmedRow: job.baseRow,
+          ...(job.id ? { jobUuid: job.id } : {}),
+          ...(job.rawJob?.retainer_series_id ? { retainerSeriesId: job.rawJob.retainer_series_id } : {}),
           stableJobKey: `${clientNameRow}|${jobName}`,
           revenue: String(job.revenueRaw || ""),
           startDate: startDate ? fmtDateShort_(startDate) : "",
@@ -2591,6 +2595,8 @@ export async function checkRetainerInvoicesFromEntities_(clientName, sharedData)
           jobName,
           endClientName: clientNameRow,
           confirmedRow: job.baseRow,
+          ...(job.id ? { jobUuid: job.id } : {}),
+          ...(job.rawJob?.retainer_series_id ? { retainerSeriesId: job.rawJob.retainer_series_id } : {}),
           stableJobKey: `${clientNameRow}|${jobName}`,
           revenue: String(job.revenueRaw || ""),
           startDate: startDate ? fmtDateShort_(startDate) : "",
@@ -2668,6 +2674,8 @@ export async function checkRetainerInvoicesFromEntities_(clientName, sharedData)
           jobName,
           endClientName: clientNameRow,
           confirmedRow: job.baseRow,
+          ...(job.id ? { jobUuid: job.id } : {}),
+          ...(job.rawJob?.retainer_series_id ? { retainerSeriesId: job.rawJob.retainer_series_id } : {}),
           stableJobKey: `${clientNameRow}|${jobName}`,
           revenue: String(job.revenueRaw || ""),
           startDate: fmtDateShort_(mStart),
@@ -3307,6 +3315,7 @@ export function checkPipelineConfirmedOverlapFromEntities_(clientName, sharedDat
     for (const pj of pipelineJobs) {
       if (!pj.customerName && !pj.jobName && !pj.projectCode) continue;
       const pipeInfo = {
+        id: pj.id || null,
         sheetRow: pj.baseRow,
         likelihood: String(pj.likelihoodRaw ?? "").trim(),
         copiedToConf: pj.copiedToConfirmed,
@@ -3450,6 +3459,7 @@ export function checkUninvoicedNewJobsFromEntities_(clientName, sharedData) {
         endClientName: job.customerName,
         projectCode: job.projectCode,
         confirmedRow: job.baseRow,
+        ...(job.id ? { jobUuid: job.id } : {}),
         revenue: billableAmt.toFixed(2),
         feeRevenue: revenueAmt.toFixed(2),
         rechargedExpenses: rechargedAmt.toFixed(2),
@@ -3464,6 +3474,7 @@ export function checkUninvoicedNewJobsFromEntities_(clientName, sharedData) {
           endClientName: job.customerName,
           projectCode: job.projectCode,
           confirmedRow: job.baseRow,
+          ...(job.id ? { jobUuid: job.id } : {}),
           revenue: billableAmt.toFixed(2),
           feeRevenue: revenueAmt.toFixed(2),
           rechargedExpenses: rechargedAmt.toFixed(2),

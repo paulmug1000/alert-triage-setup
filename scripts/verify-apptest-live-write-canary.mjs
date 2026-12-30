@@ -188,7 +188,7 @@ async function main() {
         isSysAdmin: true,
       });
       assert.equal(updRes?.handled, true, "updateJobFieldDirect must handle AG update");
-      assert.equal(updRes?.success, true, "updateJobFieldDirect must succeed");
+      assert.equal("success" in updRes && updRes.success, true, "updateJobFieldDirect must succeed");
 
       const { data: updatedJobRow, error: jobLookupErr } = await supabase
         .from("pulse_jobs")

@@ -239,8 +239,9 @@ export default function PortalSalariesView({
       ? rawDataProp.data
       : rawDataProp;
   const userRole = String(user?.role || "").trim();
-  const isSysAdmin = Boolean(!isReadOnly && (user?.isAdmin || userRole === "Admin" || isAdmin));
+  const isSysAdmin = Boolean(!isReadOnly && userRole !== "ClientManager" && (user?.isAdmin || userRole === "Admin" || isAdmin));
   const canEnterFormula = Boolean(isAdmin && surface !== "portal");
+  const effectiveCanEnterFormula = Boolean(canEnterFormula && isSysAdmin);
   const isClientManager = Boolean(!isReadOnly && userRole === "ClientManager");
   const canManagePayroll = Boolean(!isReadOnly && !isSeniorRestricted);
   const salariesData = data?.salaries;
@@ -727,7 +728,7 @@ export default function PortalSalariesView({
             opt ? opt[0] : s.name || "",
             opt ? opt[1] : s.role || "",
             opt ? opt[2] : normalizedSalary,
-            opt ? opt[3] : String(s.fte || "1.00").trim(),
+            opt ? opt[3] : (s.fte !== undefined && s.fte !== null && String(s.fte).trim() !== "" ? String(s.fte).trim() : "1.00"),
             opt ? opt[4] : formatToDMmmYy(s.startDate),
             opt ? opt[5] : formatToDMmmYy(s.endDate),
             opt ? opt[6] : String(s.deliveryPct || "0%").trim(),
@@ -861,7 +862,10 @@ export default function PortalSalariesView({
         employeeId: e.employeeUuid,
         name: String(e.cells?.[0] || "").trim(),
         fteSalary: parseMoney(e.cells?.[2], thousandsSeparator) || 0,
-        fte: parseFloat(String(e.cells?.[3] || "1")) || 1,
+        fte: (() => {
+          const parsedFte = parseFloat(String(e.cells?.[3] ?? ""));
+          return Number.isFinite(parsedFte) ? parsedFte : 1;
+        })(),
       }))
       .filter((e) => e.name !== "")
       .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }));
@@ -881,7 +885,10 @@ export default function PortalSalariesView({
         name: String(e.cells?.[0] || "").trim(),
         role: String(e.cells?.[1] || "").trim(),
         fteSalary: parseMoney(e.cells?.[2], thousandsSeparator) || 0,
-        fte: parseFloat(String(e.cells?.[3] || "1")) || 1,
+        fte: (() => {
+          const parsedFte = parseFloat(String(e.cells?.[3] ?? ""));
+          return Number.isFinite(parsedFte) ? parsedFte : 1;
+        })(),
         startDate: e.cells?.[4] || "",
         endDate: e.cells?.[5] || "",
         deliveryPct: e.cells?.[6] || "0%",
@@ -1002,17 +1009,17 @@ export default function PortalSalariesView({
     if (val === undefined || val === null) return "";
     const s = String(val).trim();
     if (!s || s === "—" || s === "-") return "";
-    if (canEnterFormula && s.startsWith("=")) return s;
+    if (effectiveCanEnterFormula && s.startsWith("=")) return s;
     const num = Math.round((parseMoney(s, thousandsSeparator) || 0) * 100) / 100;
     return Number.isFinite(num) ? String(num) : "";
-  }, [canEnterFormula, thousandsSeparator]);
+  }, [effectiveCanEnterFormula, thousandsSeparator]);
 
   const formatSalaryCellDisplay = useCallback((emp, colIdx) => {
     if (!emp) return "";
     const raw = isEditing ? (editValues[emp.empKey]?.[colIdx] ?? emp.cells[colIdx]) : emp.cells[colIdx];
     const str = raw !== undefined && raw !== null ? String(raw) : "";
     if (colIdx === 2) {
-      if (canEnterFormula && str.trim().startsWith("=")) return str.trim();
+      if (effectiveCanEnterFormula && str.trim().startsWith("=")) return str.trim();
       const n = parseMoney(str, thousandsSeparator);
       return formatMoney(n, 0, currencySymbol, thousandsSeparator);
     }
@@ -1023,7 +1030,7 @@ export default function PortalSalariesView({
       return str.toLowerCase().startsWith("y") ? "Yes" : "No";
     }
     return str;
-  }, [isEditing, editValues, canEnterFormula, thousandsSeparator, currencySymbol]);
+  }, [isEditing, editValues, effectiveCanEnterFormula, thousandsSeparator, currencySymbol]);
 
   const applyDirectSalaryChanges = useCallback(async (
     rawChanges,
@@ -1063,7 +1070,7 @@ export default function PortalSalariesView({
         nextCells[5] = nextCells[5] ? formatToDMmmYy(nextCells[5]) : "";
         nextCells[7] = String(nextCells[7] || "").toLowerCase().startsWith("y") ? "Yes" : "No";
         nextCells[8] = String(nextCells[8] || "").toLowerCase().startsWith("y") ? "Yes" : "No";
-        if (!(canEnterFormula && String(nextCells[2] || "").trim().startsWith("="))) {
+        if (!(effectiveCanEnterFormula && String(nextCells[2] || "").trim().startsWith("="))) {
           const salNum = parseMoney(nextCells[2], thousandsSeparator);
           nextCells[2] = formatMoney(salNum, 0, currencySymbol, thousandsSeparator);
         }
@@ -1072,7 +1079,7 @@ export default function PortalSalariesView({
           nextCells[0] || "",
           nextCells[1] || "",
           serializeSalaryForSave(nextCells[2]),
-          nextCells[3] || "1.00",
+          nextCells[3] !== undefined && nextCells[3] !== null && String(nextCells[3]).trim() !== "" ? String(nextCells[3]).trim() : "1.00",
           nextCells[4],
           nextCells[5],
           nextCells[6],
@@ -1201,7 +1208,7 @@ export default function PortalSalariesView({
     allEmployees,
     headers.length,
     showGridNotice,
-    canEnterFormula,
+    effectiveCanEnterFormula,
     isSysAdmin,
     thousandsSeparator,
     currencySymbol,
@@ -1266,7 +1273,7 @@ export default function PortalSalariesView({
     if (initialText !== null) {
       seedVal = String(initialText);
     } else if (colIdx === 2) {
-      if (canEnterFormula && String(curDisplay).trim().startsWith("=")) {
+      if (effectiveCanEnterFormula && String(curDisplay).trim().startsWith("=")) {
         seedVal = String(curDisplay).trim();
       } else {
         const curNum = Math.round(parseMoney(curDisplay, thousandsSeparator) * 100) / 100;
@@ -1289,7 +1296,7 @@ export default function PortalSalariesView({
     setInlineEdit(nextEdit);
     setInlineEditValue(seedVal);
     setSaveError(null);
-  }, [isReadOnly, isEditing, headers.length, formatSalaryCellDisplay, canEnterFormula, thousandsSeparator, setSaveError]);
+  }, [isReadOnly, isEditing, headers.length, formatSalaryCellDisplay, effectiveCanEnterFormula, thousandsSeparator, setSaveError]);
 
   const commitInlineSalaryEdit = useCallback((navDir = null, { wrapHorizontal = false } = {}) => {
     const active = inlineEditRef.current;
@@ -1311,7 +1318,7 @@ export default function PortalSalariesView({
       parseMoneyFn: parseMoney,
       toInputDateYmdFn: toInputDateYMD,
       formatToDMmmYyFn: formatToDMmmYy,
-      allowFormula: Boolean(canEnterFormula),
+      allowFormula: Boolean(effectiveCanEnterFormula),
     });
 
     if (!norm.valid) {
@@ -1350,7 +1357,7 @@ export default function PortalSalariesView({
   }, [
     currencySymbol,
     thousandsSeparator,
-    canEnterFormula,
+    effectiveCanEnterFormula,
     showGridNotice,
     empOrderMap,
     headers.length,
@@ -1417,7 +1424,7 @@ export default function PortalSalariesView({
         parseMoneyFn: parseMoney,
         toInputDateYmdFn: toInputDateYMD,
         formatToDMmmYyFn: formatToDMmmYy,
-        allowFormula: Boolean(canEnterFormula),
+        allowFormula: Boolean(effectiveCanEnterFormula),
       });
       if (!norm.valid) {
         skippedInvalid += 1;
@@ -1441,7 +1448,7 @@ export default function PortalSalariesView({
     headers.length,
     currencySymbol,
     thousandsSeparator,
-    canEnterFormula,
+    effectiveCanEnterFormula,
     showGridNotice,
   ]);
 
@@ -1538,7 +1545,7 @@ export default function PortalSalariesView({
         parseMoneyFn: parseMoney,
         toInputDateYmdFn: toInputDateYMD,
         formatToDMmmYyFn: formatToDMmmYy,
-        allowFormula: Boolean(canEnterFormula),
+        allowFormula: Boolean(effectiveCanEnterFormula),
       });
       if (!norm.valid) {
         skippedInvalid += 1;
@@ -1558,7 +1565,7 @@ export default function PortalSalariesView({
     headers.length,
     currencySymbol,
     thousandsSeparator,
-    canEnterFormula,
+    effectiveCanEnterFormula,
     applyBatchEditUpdates,
     showGridNotice,
   ]);
@@ -1794,7 +1801,7 @@ export default function PortalSalariesView({
           return;
         }
         if (cIdx === 2) {
-          if (/^[0-9.]$/.test(e.key) || e.key === currencySymbol || (canEnterFormula && e.key === "=")) {
+          if (/^[0-9.]$/.test(e.key) || e.key === currencySymbol || (effectiveCanEnterFormula && e.key === "=")) {
             e.preventDefault();
             startInlineSalaryEdit(emp, cIdx, {
               initialText: e.key === currencySymbol ? "" : e.key,
@@ -1867,7 +1874,7 @@ export default function PortalSalariesView({
     showGridNotice,
     currencySymbol,
     thousandsSeparator,
-    canEnterFormula,
+    effectiveCanEnterFormula,
     formatSalaryCellDisplay,
     applyPasteToActiveCell,
   ]);
@@ -1912,7 +1919,7 @@ export default function PortalSalariesView({
           edits[0] || "",
           edits[1] || "",
           serializeSalaryForSave(edits[2]),
-          edits[3] || "1.00",
+          edits[3] !== undefined && edits[3] !== null && String(edits[3]).trim() !== "" ? String(edits[3]).trim() : "1.00",
           finalStart,
           finalEnd,
           finalDel,
@@ -3994,8 +4001,10 @@ export default function PortalSalariesView({
               boxShadow: "0 20px 35px rgba(0, 0, 0, 0.22)",
               width: "100%",
               maxWidth: addEmpMobileViewport ? "100%" : "520px",
+              height: addEmpMobileViewport ? "100%" : undefined,
               maxHeight: addEmpMobileViewport ? "100%" : "min(90vh, 100%)",
               overflowY: "auto",
+              WebkitOverflowScrolling: "touch",
               overscrollBehavior: "contain",
               border: "1px solid #cbd5e1",
             }}
@@ -4028,8 +4037,8 @@ export default function PortalSalariesView({
                   {addEmployeeError}
                 </div>
               )}
-              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "12px" }}>
-                <div style={{ gridColumn: "span 2" }}>
+              <div className="psal-add-emp-grid">
+                <div className="psal-add-emp-span2">
                   <label style={{ display: "block", fontSize: "var(--pma-text-sm, 12px)", fontWeight: 600, color: "#334155", marginBottom: "4px" }}>
                     Name *
                   </label>
@@ -4044,7 +4053,7 @@ export default function PortalSalariesView({
                     style={inlineInputStyle}
                   />
                 </div>
-                <div style={{ gridColumn: "span 2" }}>
+                <div className="psal-add-emp-span2">
                   <label style={{ display: "block", fontSize: "var(--pma-text-sm, 12px)", fontWeight: 600, color: "#334155", marginBottom: "4px" }}>
                     Role
                   </label>
@@ -4724,6 +4733,14 @@ export default function PortalSalariesView({
       `}</style>
 
       <style jsx>{`
+        .psal-add-emp-grid {
+          display: grid;
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+          gap: 12px;
+        }
+        .psal-add-emp-span2 {
+          grid-column: span 2;
+        }
         .portal-table-scroll-hint {
           display: none;
         }
@@ -4792,6 +4809,12 @@ export default function PortalSalariesView({
           }
         }
         @media (max-width: 640px) {
+          .psal-add-emp-grid {
+            grid-template-columns: minmax(0, 1fr);
+          }
+          .psal-add-emp-span2 {
+            grid-column: span 1;
+          }
           .portal-title-row h2 {
             font-size: 1.25rem !important;
             line-height: 1.25 !important;

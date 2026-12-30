@@ -564,6 +564,15 @@ export async function applyBankReconRuleToMonth(supabase, ctx, rule, monthKeyInp
       } catch {
         continue;
       }
+      const { data: prevSplits } = await fetchAllPagedRows((from, to) =>
+        supabase
+          .from("pulse_bank_recon_item_splits")
+          .select("client_id, client_name, bank_recon_item_id, month_key, split_index, cash_category, pl_category, vat_applies, net_amount, vat_amount, gross_amount, note, updated_at")
+          .eq("client_id", ctx.clientId)
+          .eq("bank_recon_item_id", item.id)
+          .order("split_index", { ascending: true })
+          .range(from, to)
+      );
       const { error: delErr } = await supabase
         .from("pulse_bank_recon_item_splits")
         .delete()
@@ -585,8 +594,33 @@ export async function applyBankReconRuleToMonth(supabase, ctx, rule, monthKeyInp
         note: leg.note,
         updated_at: nowIso,
       }));
+      const restorePrevRuleSplits_ = async () => {
+        try {
+          const { error: rbDelErr } = await supabase
+            .from("pulse_bank_recon_item_splits")
+            .delete()
+            .eq("client_id", ctx.clientId)
+            .eq("bank_recon_item_id", item.id);
+          if (rbDelErr) console.warn("[bankReconRulesAndSplitsService] rule rollback delete warning:", rbDelErr.message);
+        } catch (rbDelEx) {
+          console.warn("[bankReconRulesAndSplitsService] rule rollback delete error:", rbDelEx?.message || rbDelEx);
+        }
+        if (Array.isArray(prevSplits) && prevSplits.length > 0) {
+          try {
+            const { error: rbInsErr } = await supabase
+              .from("pulse_bank_recon_item_splits")
+              .insert(prevSplits);
+            if (rbInsErr) console.warn("[bankReconRulesAndSplitsService] rule rollback insert warning:", rbInsErr.message);
+          } catch (rbInsEx) {
+            console.warn("[bankReconRulesAndSplitsService] rule rollback insert error:", rbInsEx?.message || rbInsEx);
+          }
+        }
+      };
       const { error: insErr } = await supabase.from("pulse_bank_recon_item_splits").insert(insertRows);
-      if (insErr) throw new Error(`Failed applying split rule: ${insErr.message}`);
+      if (insErr) {
+        await restorePrevRuleSplits_();
+        throw new Error(`Failed applying split rule: ${insErr.message}`);
+      }
 
       const nextRaw = Array.isArray(item.raw_row) && item.raw_row.length > 0 ? [...item.raw_row] : null;
       if (nextRaw) {
@@ -599,7 +633,10 @@ export async function applyBankReconRuleToMonth(supabase, ctx, rule, monthKeyInp
         .update({ category: SPLIT_RECON_CATEGORY, ...(nextRaw ? { raw_row: nextRaw } : {}), updated_at: nowIso })
         .eq("id", item.id)
         .eq("client_id", ctx.clientId);
-      if (updErr) throw new Error(`Failed updating split parent item: ${updErr.message}`);
+      if (updErr) {
+        await restorePrevRuleSplits_();
+        throw new Error(`Failed updating split parent item: ${updErr.message}`);
+      }
       if (item.item_type === "unreconciled") touchedUnrecon = true;
       appliedCount += 1;
     } else if (rule.action_mode === "single" && rule.target_cash_category) {
@@ -784,12 +821,44 @@ export async function saveBankReconItemSplits(
   const normalizedLegs = validateAndNormalizeItemSplits(parentSignedGross, splits, DEFAULT_VALID_RECON_CATEGORIES);
   const nowIso = new Date().toISOString();
 
+  const { data: prevItemSplits } = await fetchAllPagedRows((from, to) =>
+    supabase
+      .from("pulse_bank_recon_item_splits")
+      .select("client_id, client_name, bank_recon_item_id, month_key, split_index, cash_category, pl_category, vat_applies, net_amount, vat_amount, gross_amount, note, updated_at")
+      .eq("client_id", ctx.clientId)
+      .eq("bank_recon_item_id", targetItem.id)
+      .order("split_index", { ascending: true })
+      .range(from, to)
+  );
   const { error: delErr } = await supabase
     .from("pulse_bank_recon_item_splits")
     .delete()
     .eq("client_id", ctx.clientId)
     .eq("bank_recon_item_id", targetItem.id);
   if (delErr) throw new Error(`Failed replacing existing splits: ${delErr.message}`);
+
+  const restorePrevItemSplits_ = async () => {
+    try {
+      const { error: rbDelErr } = await supabase
+        .from("pulse_bank_recon_item_splits")
+        .delete()
+        .eq("client_id", ctx.clientId)
+        .eq("bank_recon_item_id", targetItem.id);
+      if (rbDelErr) console.warn("[bankReconRulesAndSplitsService] split rollback delete warning:", rbDelErr.message);
+    } catch (rbDelEx) {
+      console.warn("[bankReconRulesAndSplitsService] split rollback delete error:", rbDelEx?.message || rbDelEx);
+    }
+    if (Array.isArray(prevItemSplits) && prevItemSplits.length > 0) {
+      try {
+        const { error: rbInsErr } = await supabase
+          .from("pulse_bank_recon_item_splits")
+          .insert(prevItemSplits);
+        if (rbInsErr) console.warn("[bankReconRulesAndSplitsService] split rollback insert warning:", rbInsErr.message);
+      } catch (rbInsEx) {
+        console.warn("[bankReconRulesAndSplitsService] split rollback insert error:", rbInsEx?.message || rbInsEx);
+      }
+    }
+  };
 
   const insertRows = normalizedLegs.map((leg) => ({
     client_id: ctx.clientId,
@@ -811,7 +880,10 @@ export async function saveBankReconItemSplits(
     .from("pulse_bank_recon_item_splits")
     .insert(insertRows)
     .select("*");
-  if (insErr) throw new Error(`Failed saving split lines: ${insErr.message}`);
+  if (insErr) {
+    await restorePrevItemSplits_();
+    throw new Error(`Failed saving split lines: ${insErr.message}`);
+  }
 
   const nextRaw = Array.isArray(targetItem.raw_row) && targetItem.raw_row.length > 0 ? [...targetItem.raw_row] : null;
   if (nextRaw) {
@@ -828,7 +900,10 @@ export async function saveBankReconItemSplits(
     })
     .eq("id", targetItem.id)
     .eq("client_id", ctx.clientId);
-  if (updItemErr) throw new Error(`Failed marking parent transaction as split: ${updItemErr.message}`);
+  if (updItemErr) {
+    await restorePrevItemSplits_();
+    throw new Error(`Failed marking parent transaction as split: ${updItemErr.message}`);
+  }
 
   await recomputeAndPersistPeriodSummary_(supabase, ctx, targetItem.month_key || cleanMonth, {
     refreshPlAdds: targetItem.item_type === "unreconciled",

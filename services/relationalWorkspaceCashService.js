@@ -584,7 +584,8 @@ export async function saveNBToFindMonthlyValuesDirect({
       field_formulas: splitNb.fieldFormulas,
       field_notes: splitNb.fieldNotes,
     })
-    .eq("id", existing.id);
+    .eq("id", existing.id)
+    .eq("client_id", sbCtx.clientId);
   if (error) throw new Error(`Failed updating NBtoFind values: ${error.message}`);
 
   if (formulaConflicts.length > 0 && confirmFormulaOverride) {
@@ -712,16 +713,23 @@ export async function createCashAdjustmentBatchWriter_({
 
   const usedIds = new Set();
   const pendingByKey = new Map();
-  const getOrInitAdj = (rowNum, colIdx) => {
-    const key = `${rowNum}:${colIdx}`;
+  const getOrInitAdj = (rowNum, colIdx, explicitPeriodYm = "") => {
+    const cleanExpYm = /^\d{4}-\d{2}$/.test(String(explicitPeriodYm || "").trim())
+      ? String(explicitPeriodYm).trim()
+      : "";
+    const isOutOfWin = Boolean(cleanExpYm && (colIdx === null || colIdx === undefined || !Number.isInteger(Number(colIdx)) || Number(colIdx) > 36));
+    const normColIdx = isOutOfWin ? null : Number(colIdx);
+    const key = isOutOfWin ? `${rowNum}::${cleanExpYm}` : `${rowNum}:${normColIdx}`;
     if (pendingByKey.has(key)) return pendingByKey.get(key);
-    const derivedYm = parseHeaderYearMonth_(headerRow[colIdx]) || cashColIdxToYm(colIdx, fyCalendar);
+    const derivedYm = isOutOfWin
+      ? cleanExpYm
+      : (cleanExpYm || parseHeaderYearMonth_(headerRow[normColIdx]) || cashColIdxToYm(normColIdx, fyCalendar));
     const derivedLineKey = String(cashValuesGrid[rowNum - 1]?.[0] ?? "").trim();
-    const sem = buildCashSemanticKeys_({ rowNum, colIdx, lineKey: derivedLineKey, periodYm: derivedYm });
+    const sem = buildCashSemanticKeys_({ rowNum, colIdx: isOutOfWin ? 0 : normColIdx, lineKey: derivedLineKey, periodYm: derivedYm });
     const sk = `${sem.section_key}::${sem.period_ym}::${sem.semantic_line_key}`;
     const semCand = existingBySem.get(sk);
     let ex = semCand && !usedIds.has(semCand.id) ? semCand : null;
-    if (!ex) {
+    if (!ex && !isOutOfWin) {
       const coordCand = existingByCoord.get(key);
       if (coordCand && !usedIds.has(coordCand.id)) ex = coordCand;
     }
@@ -730,7 +738,7 @@ export async function createCashAdjustmentBatchWriter_({
       ? {
         ...ex,
         sheet_row_num: rowNum,
-        sheet_col_idx: colIdx,
+        sheet_col_idx: normColIdx,
         period_ym: sem.period_ym,
         ...(derivedLineKey ? { line_key: derivedLineKey } : {}),
         ...(cashReady ? { section_key: sem.section_key, semantic_line_key: ex.semantic_line_key || sem.semantic_line_key } : {}),
@@ -740,7 +748,7 @@ export async function createCashAdjustmentBatchWriter_({
         client_id: sbCtx.clientId,
         client_name: sbCtx.clientName,
         sheet_row_num: rowNum,
-        sheet_col_idx: colIdx,
+        sheet_col_idx: normColIdx,
         period_ym: sem.period_ym,
         line_key: derivedLineKey,
         ...(cashReady ? { section_key: sem.section_key, semantic_line_key: sem.semantic_line_key } : {}),
@@ -852,7 +860,7 @@ export async function saveCashBatchDirect({
   const cashVGrid = Array.isArray(bpResp?.data?.values_grid) ? bpResp.data.values_grid : [];
   const headerRow = Array.isArray(cashVGrid[0]) ? cashVGrid[0] : [];
   const headerColMap = parseMonthlyHeaderColMap_(headerRow);
-  const tkiCal = tkiCash?.bridgeFyCalendar || tkiCash?.fyCalendar || (tkiCash?.fy_start_date ? computeFyCalendar(tkiCash.sheet_fy_start_date || tkiCash.fy_start_date, { forwardYearsAfterCurrent: 6 }) : null);
+  const tkiCal = tkiCash?.fyCalendar || tkiCash?.bridgeFyCalendar || (tkiCash?.fy_start_date ? computeFyCalendar(tkiCash.fy_start_date, { fyCount: Math.max(3, Number(tkiCash?.fy_count || 6) || 6) }) : null);
   if (headerColMap.byMonthKey.size === 0 && tkiCal?.months?.length) {
     for (let i = 0; i < tkiCal.months.length && i < 240; i++) {
       if (tkiCal.months[i]?.ym) headerColMap.byMonthKey.set(tkiCal.months[i].ym, 1 + i);
@@ -902,6 +910,7 @@ export async function saveCashBatchDirect({
     }
     let colIdx = NaN;
     const semYm = String(item?.periodYm || item?.monthKey || "").trim();
+    const isValidSemYm = /^\d{4}-\d{2}$/.test(semYm);
     if (semYm && headerColMap.byMonthKey.has(semYm)) {
       colIdx = headerColMap.byMonthKey.get(semYm);
     } else if (item?.colIdx !== undefined && item?.colIdx !== null && item?.colIdx !== "") {
@@ -909,16 +918,18 @@ export async function saveCashBatchDirect({
     } else if (item?.colLetter) {
       colIdx = colLetterToNum(item.colLetter) - 1;
     }
-    return { rowNum, colIdx };
+    const periodYm = isValidSemYm ? semYm : "";
+    const isOutOfWinYm = Boolean(periodYm && (!Number.isInteger(colIdx) || colIdx < 1 || colIdx > 36));
+    return { rowNum, colIdx: isOutOfWinYm ? null : colIdx, periodYm, isOutOfWinYm };
   };
 
   const validValues = [];
   for (const up of updates || []) {
-    const { rowNum, colIdx } = resolveCashTarget(up, 500);
-    if (!Number.isInteger(rowNum) || rowNum < 1 || rowNum > 500 || !Number.isInteger(colIdx) || colIdx < 0 || colIdx > 240) {
-      continue;
-    }
-    if (!isCashCellEditable(rowNum, colIdx)) continue;
+    const { rowNum, colIdx, periodYm, isOutOfWinYm } = resolveCashTarget(up, 500);
+    if (!Number.isInteger(rowNum) || rowNum < 1 || rowNum > 500) continue;
+    if (!isOutOfWinYm && (!Number.isInteger(colIdx) || colIdx < 0 || colIdx > 240)) continue;
+    if (!isOutOfWinYm && !isCashCellEditable(rowNum, colIdx)) continue;
+    if (isOutOfWinYm && !isCashCellEditable(rowNum, 1)) continue;
 
     let cleanVal = sanitizeCashAdjustmentInput(String(up?.value ?? "").trim());
     if (!isAdmin && typeof cleanVal === "string" && cleanVal.startsWith("=")) {
@@ -929,16 +940,15 @@ export async function saveCashBatchDirect({
           : null;
       cleanVal = resolved !== null ? resolved : sanitizeFormulaInput(cleanVal.replace(/^=+/, ""));
     }
-    validValues.push({ rowNum, colIdx, value: cleanVal });
+    validValues.push({ rowNum, colIdx, periodYm, isOutOfWinYm, value: cleanVal });
   }
 
   const validNotes = [];
   for (const cn of cellNotes || []) {
-    const { rowNum, colIdx } = resolveCashTarget(cn, 500);
-    if (!Number.isInteger(rowNum) || rowNum < 1 || rowNum > 500 || !Number.isInteger(colIdx) || colIdx < 1 || colIdx > 240) {
-      continue;
-    }
-    validNotes.push({ rowNum, colIdx, note: String(cn?.note ?? "") });
+    const { rowNum, colIdx, periodYm, isOutOfWinYm } = resolveCashTarget(cn, 500);
+    if (!Number.isInteger(rowNum) || rowNum < 1 || rowNum > 500) continue;
+    if (!isOutOfWinYm && (!Number.isInteger(colIdx) || colIdx < 1 || colIdx > 240)) continue;
+    validNotes.push({ rowNum, colIdx, periodYm, isOutOfWinYm, note: String(cn?.note ?? "") });
   }
 
   if (validValues.length === 0 && validNotes.length === 0) {
@@ -983,15 +993,15 @@ export async function saveCashBatchDirect({
 
   const CASH_USER_ADJ_ROWS = new Set([7, 9, 11, 13, 15, 17, 20, 22, 25, 27, 29, 30, 36]);
   for (const vItem of validValues) {
-    const rec = getOrInitAdj(vItem.rowNum, vItem.colIdx);
+    const rec = getOrInitAdj(vItem.rowNum, vItem.isOutOfWinYm ? null : vItem.colIdx, vItem.periodYm || "");
     const tmpValObj = {};
     const tmpFormObj = {};
-    const norm = applyNormalizedCellWrite_(tmpValObj, tmpFormObj, "v", "Cash", vItem.rowNum - 1, vItem.colIdx, vItem.value, { preserveFormulaEscape: true });
+    const norm = applyNormalizedCellWrite_(tmpValObj, tmpFormObj, "v", "Cash", vItem.rowNum - 1, vItem.isOutOfWinYm ? 1 : vItem.colIdx, vItem.value, { preserveFormulaEscape: true });
     if (norm.formula) {
       delete rec._preserveTombstone;
       rec.formula = norm.formula;
       if (cashSemanticReady) {
-        rec.semantic_formula = compileCashSemanticFormula(norm.formula, vItem.rowNum, vItem.colIdx);
+        rec.semantic_formula = vItem.isOutOfWinYm ? "" : compileCashSemanticFormula(norm.formula, vItem.rowNum, vItem.colIdx);
       }
       const ev = evaluateSafeArithmetic(norm.formula);
       if (typeof ev === "number" && Number.isFinite(ev)) {
@@ -1024,7 +1034,7 @@ export async function saveCashBatchDirect({
   }
 
   for (const nItem of validNotes) {
-    const rec = getOrInitAdj(nItem.rowNum, nItem.colIdx);
+    const rec = getOrInitAdj(nItem.rowNum, nItem.isOutOfWinYm ? null : nItem.colIdx, nItem.periodYm || "");
     rec.cell_note = nItem.note;
   }
 
@@ -1045,7 +1055,7 @@ export async function saveCashBatchDirect({
   const row36Cols = preserveBankBreakdown ? [] : validValues.filter((v) => v.rowNum === 36);
   if (row36Cols.length > 0) {
     for (const u of row36Cols) {
-      const mKey = parseHeaderYearMonth_(headerRow[u.colIdx]) || cashColIdxToYm(u.colIdx, fyCalendar);
+      const mKey = u.periodYm || parseHeaderYearMonth_(headerRow[u.colIdx]) || cashColIdxToYm(u.colIdx, fyCalendar);
       if (mKey) {
         await deleteClientCashBankBreakdownMonth({
           clientName: sbCtx.clientName,
@@ -1119,7 +1129,18 @@ export async function saveCashBankBreakdownDirect({
       const clearCashRes = await saveCashBatchDirect({
         clientName: sbCtx.clientName,
         clientSheetId,
-        updates: [{ sheetRow: 36, colIdx: targetColIdx, colLetter, value: "" }],
+        updates: [{ sheetRow: 36, colIdx: targetColIdx, colLetter, periodYm: cleanMonth, value: "" }],
+        cellNotes: [],
+        isAdmin: true,
+        confirmFormulaOverride: true,
+        preserveBankBreakdown: true,
+      });
+      if (clearCashRes?.handled && !clearCashRes.success) return clearCashRes;
+    } else {
+      const clearCashRes = await saveCashBatchDirect({
+        clientName: sbCtx.clientName,
+        clientSheetId,
+        updates: [{ sheetRow: 36, colIdx: null, colLetter: "", periodYm: cleanMonth, value: "" }],
         cellNotes: [],
         isAdmin: true,
         confirmFormulaOverride: true,
@@ -1180,7 +1201,18 @@ export async function saveCashBankBreakdownDirect({
     const saveCashRes = await saveCashBatchDirect({
       clientName: sbCtx.clientName,
       clientSheetId,
-      updates: [{ sheetRow: 36, colIdx: targetColIdx, colLetter, value: sheetCellValue }],
+      updates: [{ sheetRow: 36, colIdx: targetColIdx, colLetter, periodYm: cleanMonth, value: sheetCellValue }],
+      cellNotes: [],
+      isAdmin: true,
+      confirmFormulaOverride: true,
+      preserveBankBreakdown: true,
+    });
+    if (saveCashRes?.handled && !saveCashRes.success) return saveCashRes;
+  } else {
+    const saveCashRes = await saveCashBatchDirect({
+      clientName: sbCtx.clientName,
+      clientSheetId,
+      updates: [{ sheetRow: 36, colIdx: null, colLetter: "", periodYm: cleanMonth, value: sheetCellValue }],
       cellNotes: [],
       isAdmin: true,
       confirmFormulaOverride: true,

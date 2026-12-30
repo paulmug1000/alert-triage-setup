@@ -252,6 +252,7 @@ export function BudgetSalariesSection({ ctx }) {
                     )}
                     <button
                       type="button"
+                      title={!canEditSalaries ? "View only (locked or synced with live salaries)" : undefined}
                       onClick={() => setSalaryIncreasesOpen(true)}
                       style={{
                         padding: "5px 10px",
@@ -262,12 +263,13 @@ export function BudgetSalariesSection({ ctx }) {
                         fontSize: "var(--pma-text-sm, 12px)",
                         fontWeight: 600,
                         cursor: "pointer",
+                        opacity: canEditSalaries ? 1 : 0.72,
                         display: "inline-flex",
                         alignItems: "center",
                         gap: "5px",
                       }}
                     >
-                      <span>Salary increases</span>
+                      <span>Salary increases{!canEditSalaries ? " (view only)" : ""}</span>
                       {activeSalaryIncreaseRuleCount > 0 && (
                         <span
                           style={{
@@ -321,6 +323,7 @@ export function BudgetSalariesSection({ ctx }) {
                     </button>
                     <button
                       type="button"
+                      title={!canEditSalaries ? "View only (locked or synced with live salaries)" : undefined}
                       onClick={() => setPlannedBonusesOpen(true)}
                       style={{
                         padding: "5px 10px",

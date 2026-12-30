@@ -93,6 +93,7 @@ export default function OnboardingChecklistView({
   const [expandedTaskIds, setExpandedTaskIds] = useState({});
   const [automationRefreshKey, setAutomationRefreshKey] = useState(0);
   const initialPhaseSetForClientRef = useRef("");
+  const loadReqSeqRef = useRef(0);
 
   useEffect(() => {
     if (!isUserAdmin && openPhaseId === "phase_1") {
@@ -198,8 +199,9 @@ export default function OnboardingChecklistView({
     return String(title)
       .replace(/\s*\(KeyInfo[^)]*\)/gi, "")
       .replace(/\s+in KeyInfo\b[^)]*/gi, "")
-      .replace(/\binto Outgoings tab\b/gi, "into Outgoings")
-      .replace(/\bto Outgoings tab\b/gi, "to Outgoings")
+      .replace(/\binto Outgoings tab\b/gi, "into Expenses")
+      .replace(/\bto Outgoings tab\b/gi, "to Expenses")
+      .replace(/\bOutgoings\b/gi, "Expenses")
       .replace(/\bCRMList tab\b/gi, "CRM configuration")
       .replace(/\bDataChgAlert\s*tab\b/gi, "automation settings")
       .replace(/\bMaster sheet\b/gi, "Pulse")
@@ -263,10 +265,12 @@ export default function OnboardingChecklistView({
   // Load checklist data
   const loadChecklist = useCallback(async () => {
     if (!clientName) return;
+    const reqSeq = ++loadReqSeqRef.current;
     setLoading(true);
     try {
       const res = await fetch(`/api/setup/checklist?clientName=${encodeURIComponent(clientName)}${clientId ? `&clientId=${encodeURIComponent(clientId)}` : ""}`);
       const data = await res.json();
+      if (reqSeq !== loadReqSeqRef.current) return;
       if (data.success) {
         setChecklist(data);
         if (data.config) {
@@ -298,10 +302,12 @@ export default function OnboardingChecklistView({
         throw new Error(data.error || "Failed to load onboarding checklist.");
       }
     } catch (err) {
+      if (reqSeq !== loadReqSeqRef.current) return;
       console.error("loadChecklist error:", err);
-      setFeedback({ type: "error", message: err.message });
+      const rawMsg = err?.message || "Failed to load onboarding checklist.";
+      setFeedback({ type: "error", message: isUserAdmin ? rawMsg : sanitizeSpreadsheetTerms(rawMsg) });
     } finally {
-      setLoading(false);
+      if (reqSeq === loadReqSeqRef.current) setLoading(false);
     }
   }, [clientId, clientName, isUserAdmin, setFeedback]);
 
@@ -339,6 +345,7 @@ export default function OnboardingChecklistView({
 
   // Handle task checkbox toggle
   const handleToggleTask = async (task) => {
+    if (isReadOnly) return;
     const newStatus = !task.isCompleted;
     setFeedback(null);
 
@@ -366,7 +373,8 @@ export default function OnboardingChecklistView({
       }
     } catch (err) {
       console.error("Error updating task:", err);
-      setFeedback({ type: "error", message: `Failed to update task: ${err.message}` });
+      const rawMsg = `Failed to update task: ${err?.message || "Unknown error"}`;
+      setFeedback({ type: "error", message: isUserAdmin ? rawMsg : sanitizeSpreadsheetTerms(rawMsg) });
       loadChecklist(); // Revert on error
     }
   };
@@ -480,7 +488,8 @@ export default function OnboardingChecklistView({
       if (onSetupModeToggled) onSetupModeToggled({ setupMode: true, pulseLive: true });
       if (onClientsChanged) onClientsChanged();
     } catch (err) {
-      setFeedback({ type: "error", message: err.message });
+      const rawMsg = err?.message || "Failed to make Pulse live.";
+      setFeedback({ type: "error", message: isUserAdmin ? rawMsg : sanitizeSpreadsheetTerms(rawMsg) });
     } finally {
       setMakingPulseLive(false);
     }
@@ -488,6 +497,7 @@ export default function OnboardingChecklistView({
 
   // Toggle one of the 5 final data capture sub-checkboxes inside Stage 4 Task 2
   const handleToggleFinalCaptureItem = async (task, itemKey) => {
+    if (isReadOnly) return;
     const current = parseFinalDataCaptureMetadata(task?.metadata);
     const nextItems = {
       ...current.items,
@@ -548,7 +558,8 @@ export default function OnboardingChecklistView({
         setChecklist((prev) => (prev ? { ...prev, ...data } : data));
       }
     } catch (err) {
-      setFeedback({ type: "error", message: `Failed to save checklist item: ${err.message}` });
+      const rawMsg = `Failed to save checklist item: ${err?.message || "Unknown error"}`;
+      setFeedback({ type: "error", message: isUserAdmin ? rawMsg : sanitizeSpreadsheetTerms(rawMsg) });
       loadChecklist();
     } finally {
       setSavingCaptureItemKey("");
@@ -987,7 +998,7 @@ export default function OnboardingChecklistView({
               </span>
               <button
                 type="submit"
-                disabled={sendingInviteEmail}
+                disabled={sendingInviteEmail || isReadOnly}
                 style={{
                   padding: "8px 18px",
                   borderRadius: "6px",
@@ -1498,7 +1509,7 @@ export default function OnboardingChecklistView({
                 <button
                   type="button"
                   onClick={handleMakePulseLive}
-                  disabled={makingPulseLive}
+                  disabled={makingPulseLive || isReadOnly}
                   style={{
                     padding: "8px 16px",
                     borderRadius: "6px",
@@ -1580,7 +1591,7 @@ export default function OnboardingChecklistView({
                       <input
                         type="checkbox"
                         checked={isItemDone}
-                        disabled={Boolean(savingCaptureItemKey)}
+                        disabled={Boolean(savingCaptureItemKey) || isReadOnly}
                         onChange={() => handleToggleFinalCaptureItem(task, item.key)}
                         style={{ width: "16px", height: "16px", marginTop: "2px", cursor: savingCaptureItemKey ? "wait" : "pointer", flexShrink: 0 }}
                       />
@@ -1838,9 +1849,10 @@ export default function OnboardingChecklistView({
                               <input
                                 type="checkbox"
                                 checked={task.isCompleted}
+                                disabled={isReadOnly}
                                 onClick={(e) => e.stopPropagation()}
                                 onChange={() => handleToggleTask(task)}
-                                style={{ width: "18px", height: "18px", marginTop: "2px", cursor: "pointer" }}
+                                style={{ width: "18px", height: "18px", marginTop: "2px", cursor: isReadOnly ? "not-allowed" : "pointer" }}
                               />
 
                               <div style={{ flex: 1 }}>
@@ -1924,7 +1936,7 @@ export default function OnboardingChecklistView({
         <button
           type="button"
           onClick={handleCompleteSetup}
-          disabled={completingSetup}
+          disabled={completingSetup || isReadOnly}
           style={{
             padding: "10px 22px",
             borderRadius: "8px",

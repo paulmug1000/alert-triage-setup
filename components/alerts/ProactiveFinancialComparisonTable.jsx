@@ -1,17 +1,15 @@
 import React from "react";
+import { formatMoney } from "../../utils/formatMoney";
 
-function fmtGbp(val) {
-  const num = Number(val);
-  if (!Number.isFinite(num)) return "£0.00";
-  const sign = num < 0 ? "-" : "";
-  return `${sign}£${Math.abs(num).toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+function fmtGbp(val, currencySymbol, thousandsSeparator) {
+  return formatMoney(val, 2, currencySymbol, thousandsSeparator);
 }
 
 /**
  * Compact structured financial comparison table rendered on job proactive alert cards
  * (`revenue_mismatch`, `direct_costs_mismatch`, `uninvoiced_revenue`, `unreceived_expenses`).
  */
-export default function ProactiveFinancialComparisonTable({ alertType, rows = [], actualsHeader = "Actuals", diffHeader = "Difference" }) {
+export default function ProactiveFinancialComparisonTable({ alertType, rows = [], actualsHeader = "Actuals", diffHeader = "Difference", currencySymbol, thousandsSeparator }) {
   if (!Array.isArray(rows) || rows.length === 0) return null;
 
   return (
@@ -53,9 +51,9 @@ export default function ProactiveFinancialComparisonTable({ alertType, rows = []
                 }}
               >
                 <td style={{ padding: "5px 12px", color: "#334155", whiteSpace: "nowrap", verticalAlign: "top" }}>{row.label}</td>
-                <td style={{ padding: "5px 12px", textAlign: "right", color: "#0f172a", whiteSpace: "nowrap", verticalAlign: "top" }}>{fmtGbp(row.budget)}</td>
+                <td style={{ padding: "5px 12px", textAlign: "right", color: "#0f172a", whiteSpace: "nowrap", verticalAlign: "top" }}>{fmtGbp(row.budget, currencySymbol, thousandsSeparator)}</td>
                 <td style={{ padding: "5px 12px", textAlign: "right", color: "#0f172a", whiteSpace: "nowrap", verticalAlign: "top" }}>
-                  <div>{fmtGbp(row.actuals)}</div>
+                  <div>{fmtGbp(row.actuals, currencySymbol, thousandsSeparator)}</div>
                   {row.actualsNote && (
                     <div style={{ fontSize: "var(--pma-text-2xs, 10.5px)", fontWeight: "500", color: "#b45309", marginTop: "2px", whiteSpace: "nowrap" }}>
                       {row.actualsNote}
@@ -63,7 +61,7 @@ export default function ProactiveFinancialComparisonTable({ alertType, rows = []
                   )}
                 </td>
                 <td style={{ padding: "5px 12px", textAlign: "right", fontWeight: "700", color: hasDiff ? "#b91c1c" : "#15803d", whiteSpace: "nowrap", verticalAlign: "top" }}>
-                  {hasDiff ? `${diffPrefix}${fmtGbp(row.diff)}` : "£0.00"}
+                  {hasDiff ? `${diffPrefix}${fmtGbp(row.diff, currencySymbol, thousandsSeparator)}` : fmtGbp(0, currencySymbol, thousandsSeparator)}
                 </td>
               </tr>
             );

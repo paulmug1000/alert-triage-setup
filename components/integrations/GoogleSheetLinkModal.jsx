@@ -72,7 +72,7 @@ export default function GoogleSheetLinkModal({
   connectedAccount = "",
   autoOpenPicker = false
 }) {
-  const mobileViewport = useMobileVisualViewport(true);
+  const mobileViewport = useMobileVisualViewport(Boolean(isOpen));
   const resolvedClientId = client?.clientId || clientId || "";
   const resolvedClientName = client?.clientName || clientName || "";
 
@@ -145,6 +145,37 @@ export default function GoogleSheetLinkModal({
     client?.tenantName ||
     "Google Account";
 
+  const inspectSeqRef = useRef(0);
+  const autoOpenedRef = useRef(false);
+
+  // Re-hydrate state when switching clients or opening/closing modal
+  useEffect(() => {
+    inspectSeqRef.current++;
+    if (!isOpen) {
+      autoOpenedRef.current = false;
+      return;
+    }
+    const cfgUrl =
+      currentConfig?.metadata?.url ||
+      currentConfig?.url ||
+      client?.integrations?.googlesheet?.metadata?.url ||
+      "";
+    const cfgTitle =
+      currentConfig?.metadata?.spreadsheetTitle ||
+      client?.integrations?.googlesheet?.metadata?.spreadsheetTitle ||
+      "";
+    setUrl(cfgUrl);
+    setSelectedSheetTitle(cfgTitle);
+    setIsSheetSelected(Boolean(cfgUrl));
+    setSelectedTab(currentConfig?.metadata?.tabName || currentConfig?.tabName || "");
+    setHeaderRowNum(
+      currentConfig?.metadata?.headerRowNum ? String(currentConfig.metadata.headerRowNum) : ""
+    );
+    setInspectionData(null);
+    setError(null);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen, resolvedClientId, resolvedClientName]);
+
   // Sync url/title if currentConfig updates asynchronously after modal opens
   useEffect(() => {
     const cfgUrl =
@@ -171,6 +202,7 @@ export default function GoogleSheetLinkModal({
       setError("Please select a Google Sheet from Google Drive first.");
       return;
     }
+    const seq = ++inspectSeqRef.current;
     setError(null);
     setInspecting(true);
 
@@ -190,6 +222,7 @@ export default function GoogleSheetLinkModal({
         })
       });
       const data = await res.json();
+      if (seq !== inspectSeqRef.current) return;
       if (!data.success) {
         throw new Error(data.error || "Failed to inspect Google Sheet");
       }
@@ -227,9 +260,10 @@ export default function GoogleSheetLinkModal({
         };
       }
     } catch (err) {
+      if (seq !== inspectSeqRef.current) return;
       setError(err.message);
     } finally {
-      setInspecting(false);
+      if (seq === inspectSeqRef.current) setInspecting(false);
     }
   }, [url, selectedTab, headerRowNum, resolvedClientId, resolvedClientName, selectedSheetTitle]);
 
@@ -338,6 +372,14 @@ export default function GoogleSheetLinkModal({
       handleInspect();
     }
   }, [isOpen, isSheetSelected, isConnected, url, inspectionData, inspecting, isClientView, error, handleInspect]);
+
+  // Auto-open Google Picker on self-serve OAuth return
+  useEffect(() => {
+    if (isOpen && autoOpenPicker && isConnected && !isSheetSelected && !openingPicker && !autoOpenedRef.current) {
+      autoOpenedRef.current = true;
+      handleOpenPicker();
+    }
+  }, [isOpen, autoOpenPicker, isConnected, isSheetSelected, openingPicker, handleOpenPicker]);
 
   const handleTabChange = (e) => {
     const newTab = e.target.value;

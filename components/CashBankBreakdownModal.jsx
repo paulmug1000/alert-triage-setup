@@ -29,6 +29,7 @@ export default function CashBankBreakdownModal({
   isTransfersMode = false,
   taxPotAdequacy = null,
   currencySymbol = "£",
+  thousandsSeparator,
   configuredBankAccounts = [],
   initialBreakdown = null,
   currentCellNumericValue = null,
@@ -39,7 +40,8 @@ export default function CashBankBreakdownModal({
   onClear,
   onClose,
 }) {
-  const mobileViewport = useMobileVisualViewport(true);
+  const resolvedThousandsSep = thousandsSeparator || (currencySymbol === "€" ? "." : ",");
+  const mobileViewport = useMobileVisualViewport(Boolean(isOpen));
   const [rows, setRows] = useState([]);
   const [localError, setLocalError] = useState(null);
   const baselineRowsRef = useRef("");
@@ -166,7 +168,7 @@ export default function CashBankBreakdownModal({
 
   if (!isOpen) return null;
 
-  const formatMoney2 = (v) => universalFormatMoney(v, 2, currencySymbol, ",");
+  const formatMoney2 = (v) => universalFormatMoney(v, 2, currencySymbol, resolvedThousandsSep);
 
   const handleRowChange = (idx, field, val) => {
     setLocalError(null);
@@ -249,7 +251,7 @@ export default function CashBankBreakdownModal({
         background: "rgba(15, 23, 42, 0.48)",
         backdropFilter: "blur(2px)",
         display: "flex",
-        alignItems: "center",
+        alignItems: mobileViewport ? "stretch" : "center",
         justifyContent: "center",
         zIndex: 10000,
         padding: getSafeAreaOverlayPadding(mobileViewport, 8, 16),
@@ -261,6 +263,7 @@ export default function CashBankBreakdownModal({
     >
       <form
         onSubmit={handleSubmit}
+        onFocusCapture={(e) => scrollFieldIntoViewOnMobile(e.target, e.currentTarget)}
         style={{
           background: "#ffffff",
           borderRadius: "12px",
@@ -270,7 +273,6 @@ export default function CashBankBreakdownModal({
           overflowY: "auto",
           boxShadow: "0 20px 25px -5px rgba(0, 0, 0, 0.18), 0 10px 10px -5px rgba(0, 0, 0, 0.08)",
           border: "1px solid #cbd5e1",
-          overflow: "hidden",
           fontFamily: "var(--font-pulse-sans)",
         }}
       >

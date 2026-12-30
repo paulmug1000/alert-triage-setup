@@ -601,6 +601,7 @@ export function JobAssignmentWorkspace({
   currencySymbol = "£",
   thousandsSeparator = ",",
   isSysAdmin = false,
+  isReadOnly = false,
   onAssigned,
   onMutated = null,
   onCreateNewJob = null,
@@ -611,6 +612,7 @@ export function JobAssignmentWorkspace({
   const appGlobals = useOptionalAppGlobals();
   const triageCtx = useTriage();
   const auth = useAuth();
+  const effectiveReadOnly = Boolean(isReadOnly || auth?.user?.isReadOnly);
   const mobileViewport = useMobileVisualViewport(Boolean(isOpen));
   const isMobile = Boolean(mobileViewport);
   const isShortMobile = Boolean(mobileViewport && mobileViewport.height <= 540);
@@ -2098,8 +2100,8 @@ export function JobAssignmentWorkspace({
                 {isInvoice && normalizedItems.length === 1 && typeof onCreateNewJob === "function" && !embedded && (
                   <button
                     type="button"
-                    disabled={saving}
-                    onClick={() => onCreateNewJob(normalizedItems[0])}
+                    disabled={effectiveReadOnly || saving}
+                    onClick={() => { if (!effectiveReadOnly) onCreateNewJob(normalizedItems[0]); }}
                     style={{
                       padding: "6px 11px",
                       borderRadius: "6px",
@@ -2368,8 +2370,8 @@ export function JobAssignmentWorkspace({
                     </span>
                     <button
                       type="button"
-                      disabled={saving}
-                      onClick={() => onCreateNewJob(normalizedItems[0])}
+                      disabled={effectiveReadOnly || saving}
+                      onClick={() => { if (!effectiveReadOnly) onCreateNewJob(normalizedItems[0]); }}
                       style={{
                         minHeight: "36px",
                         padding: "0 12px",

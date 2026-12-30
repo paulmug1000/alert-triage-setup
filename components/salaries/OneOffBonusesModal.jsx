@@ -99,6 +99,7 @@ export default function OneOffBonusesModal({
   initialMonthKey = "",
   initialTab = "add",
   currencySymbol = "£",
+  thousandsSeparator = ",",
   isSysAdmin = false,
   surface = "pma",
   hasBudget = true,
@@ -164,7 +165,7 @@ export default function OneOffBonusesModal({
   );
 
   useModalEscape(isOpen, onClose, {
-    priority: MODAL_ESCAPE_PRIORITY.PRIMARY,
+    priority: MODAL_ESCAPE_PRIORITY.MODAL,
     isSaving: saving || extracting,
   });
 
@@ -282,6 +283,8 @@ export default function OneOffBonusesModal({
               hasStudentLoan: matchedEmp.hasStudentLoan,
               hasPension: matchedEmp.hasPension,
               taxTable,
+              niCalculationMethod: matchedEmp.niCalculationMethod || "standard",
+              niExempt: Boolean(matchedEmp.niExempt || matchedEmp.niCalculationMethod === "ni_exempt"),
             })
           : null;
 
@@ -402,7 +405,7 @@ export default function OneOffBonusesModal({
     );
     const updatedRows = (tableMeta.rawRows || []).map((r, idx) => {
       const cells = r.cells || [];
-      const amt = parseBonusAmountNumber(cells[colIdx]);
+      const amt = parseBonusAmountNumber(cells[colIdx], thousandsSeparator);
       let note = tableMeta.noteColIdx >= 0 ? cells[tableMeta.noteColIdx] || "" : "";
       if (!note && secondaryCols.length > 0) {
         const ctxParts = [];
@@ -624,7 +627,7 @@ export default function OneOffBonusesModal({
         if (row.rowKey !== rowKey) return row;
         const next = { ...row, ...patch };
         if (Object.prototype.hasOwnProperty.call(patch, "amountInput")) {
-          const p = parseBonusAmountNumber(patch.amountInput);
+          const p = parseBonusAmountNumber(patch.amountInput, thousandsSeparator);
           next.amount = p !== null && p > 0 ? p : 0;
         }
         if (Object.prototype.hasOwnProperty.call(patch, "matchedEmployeeId")) {
@@ -675,7 +678,7 @@ export default function OneOffBonusesModal({
       .filter((e) => showInactiveManual || !e.isInactiveInMonth)
       .map((emp) => {
         const draft = manualRows[emp.id] || { amountStr: "", note: "" };
-        const parsedAmt = parseBonusAmountNumber(draft.amountStr);
+        const parsedAmt = parseBonusAmountNumber(draft.amountStr, thousandsSeparator);
         const amount = parsedAmt !== null && parsedAmt > 0 ? parsedAmt : 0;
         const taxImpact =
           amount > 0
@@ -696,10 +699,10 @@ export default function OneOffBonusesModal({
           taxImpact,
         };
       });
-  }, [previewContext, manualRows, showInactiveManual]);
+  }, [previewContext, manualRows, showInactiveManual, thousandsSeparator]);
 
   const handleApplyBulkHelper = () => {
-    const valNum = parseBonusAmountNumber(bulkHelperVal);
+    const valNum = parseBonusAmountNumber(bulkHelperVal, thousandsSeparator);
     if (valNum === null || valNum <= 0) {
       setErrorMsg("Enter a positive amount or percentage to apply.");
       return;
@@ -826,8 +829,11 @@ export default function OneOffBonusesModal({
     }
   };
 
+  const pullReqSeqRef = useRef(0);
+
   const loadPullBudgetPreview = async (requestedFyYm = "") => {
-    if (!selectedClient || pullBudLoading) return;
+    if (!selectedClient) return;
+    const seq = ++pullReqSeqRef.current;
     setPullBudLoading(true);
     setErrorMsg("");
     try {
@@ -843,6 +849,7 @@ export default function OneOffBonusesModal({
         }),
       });
       const d = await res.json();
+      if (seq !== pullReqSeqRef.current) return;
       if (!res.ok || !d.success) {
         throw new Error(d.error || "Failed to preview budget planned bonuses.");
       }
@@ -857,9 +864,10 @@ export default function OneOffBonusesModal({
       );
       setPullBudSelectedIds(selectable);
     } catch (err) {
+      if (seq !== pullReqSeqRef.current) return;
       setErrorMsg(safeErr(err?.message || "Failed to preview budget planned bonuses."));
     } finally {
-      setPullBudLoading(false);
+      if (seq === pullReqSeqRef.current) setPullBudLoading(false);
     }
   };
 
@@ -2043,7 +2051,7 @@ export default function OneOffBonusesModal({
                     <span style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#475569", fontWeight: 600 }}>Budget FY:</span>
                     <select
                       value={pullBudSelectedFyYm}
-                      disabled={pullBudLoading || pullBudApplying}
+                      disabled={pullBudApplying}
                       onChange={(e) => loadPullBudgetPreview(e.target.value)}
                       style={{
                         padding: "5px 8px",

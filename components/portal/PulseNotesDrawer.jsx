@@ -4,6 +4,8 @@ import { getEntityTypeDisplayLabel, getPortalViewForNote } from "../../utils/pul
 import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../../hooks/useMobileVisualViewport";
 import { useModalEscape } from "../../hooks/useModalEscape";
 import { toast } from "../../utils/toastManager";
+import { sanitizeSpreadsheetTerms } from "../../utils/helpers";
+import { formatMoney as universalFormatMoney } from "../../services/deepDiveHelper";
 
 function formatShortUkDate(iso) {
   if (!iso) return "";
@@ -118,8 +120,7 @@ export function ScenarioSnapshotCard({ snapshot }) {
               <ul style={{ margin: "4px 0 0 0", paddingLeft: "16px" }}>
                 {snapshot.adjustments.map((a, i) => (
                   <li key={i}>
-                    {a.category} ({a.month}): {a.currencySymbol || "£"}
-                    {Number(a.amount).toLocaleString("en-GB")}
+                    {a.category} ({a.month}): {universalFormatMoney(Number(a.amount) || 0, 0, a.currencySymbol || "£", a.thousandsSeparator || ",")}
                   </li>
                 ))}
               </ul>
@@ -356,7 +357,7 @@ export default function PulseNotesDrawer({
         if (err?.name === "AbortError" || requestSeqRef.current !== seq || controller.signal.aborted) {
           return;
         }
-        setErrorState({ key: reqKey, message: err.message || "Unable to load notes" });
+        setErrorState({ key: reqKey, message: sanitizeSpreadsheetTerms(err.message || "Unable to load notes") });
       } finally {
         if (requestSeqRef.current === seq) {
           setIsFetching(false);
@@ -472,7 +473,7 @@ export default function PulseNotesDrawer({
       onNotesChangedRef.current?.();
       await fetchNotes({ silent: true });
     } catch (err) {
-      setMutationError(err.message || "Failed to save note");
+      setMutationError(sanitizeSpreadsheetTerms(err.message || "Failed to save note"));
     } finally {
       setSavingMode("");
     }
@@ -520,7 +521,7 @@ export default function PulseNotesDrawer({
       onNotesChangedRef.current?.();
       await fetchNotes({ silent: true });
     } catch (err) {
-      setMutationError(err.message || "Failed to send reply");
+      setMutationError(sanitizeSpreadsheetTerms(err.message || "Failed to send reply"));
     } finally {
       setReplySendingId("");
     }
@@ -574,7 +575,7 @@ export default function PulseNotesDrawer({
         fetchNotes({ silent: true }),
       ]);
     } catch (err) {
-      setMutationError(err.message || "Failed to update note status");
+      setMutationError(sanitizeSpreadsheetTerms(err.message || "Failed to update note status"));
     } finally {
       setBusyAction({ noteId: "", type: "" });
     }
@@ -613,7 +614,7 @@ export default function PulseNotesDrawer({
       onNotesChangedRef.current?.();
       await fetchNotes({ silent: true });
     } catch (err) {
-      setMutationError(err.message || "Failed to edit note");
+      setMutationError(sanitizeSpreadsheetTerms(err.message || "Failed to edit note"));
     } finally {
       setBusyAction({ noteId: "", type: "" });
     }
@@ -645,7 +646,7 @@ export default function PulseNotesDrawer({
       onNotesChangedRef.current?.();
       await fetchNotes({ silent: true });
     } catch (err) {
-      setMutationError(err.message || "Failed to delete note");
+      setMutationError(sanitizeSpreadsheetTerms(err.message || "Failed to delete note"));
     } finally {
       setBusyAction({ noteId: "", type: "" });
     }

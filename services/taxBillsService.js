@@ -1833,6 +1833,7 @@ async function prepareTaxBillsCashSyncPlan_(
       });
       if (compiled.primary) {
         const lineKey = ex?.line_key || compiled.primary.line_key;
+        const primaryManaged = Boolean(compiled.primary.managed_by_tax_bills);
         const rec = {
           client_id: sbCtx.clientId,
           client_name: sbCtx.clientName || "",
@@ -1849,11 +1850,41 @@ async function prepareTaxBillsCashSyncPlan_(
           raw_value: compiled.primary.raw_value,
           cell_note: compiled.primary.cell_note,
           ...(schemaStatus.cashManagedColsReady
-            ? { managed_by_tax_bills: true, managed_tax_bill_ids: desired.billIds }
+            ? { managed_by_tax_bills: primaryManaged, managed_tax_bill_ids: primaryManaged ? desired.billIds : [] }
             : {}),
         };
         if (ex?.id) toUpsert.push({ id: ex.id, ...rec });
         else toInsert.push(rec);
+      }
+      if (compiled.secondary && (taxType === "vat" || taxType === "corp_tax")) {
+        const secDesired = taxType === "vat" ? plan.secondaryDesiredByYm?.get(ym) : null;
+        const secRowNum = taxType === "vat" ? 64 : 62;
+        const secEx = plan.existingSecondaryAdjByYm?.get(ym);
+        const secManaged = Boolean(compiled.secondary.managed_by_tax_bills);
+        const secRec = {
+          client_id: sbCtx.clientId,
+          client_name: sbCtx.clientName || "",
+          sheet_row_num: compiled.secondary.sheet_row_num || secRowNum,
+          sheet_col_idx: compiled.secondary.sheet_col_idx ?? (secEx?.sheet_col_idx ?? null),
+          period_ym: ym,
+          line_key: secEx?.line_key || compiled.secondary.line_key,
+          ...(schema8ef?.cashReady
+            ? { section_key: "secondary", semantic_line_key: secEx?.semantic_line_key || compiled.secondary.semantic_line_key }
+            : {}),
+          formula: compiled.secondary.formula,
+          ...(schema9?.cashSemanticFormulaReady ? { semantic_formula: compiled.secondary.semantic_formula } : {}),
+          numeric_value: compiled.secondary.numeric_value,
+          raw_value: compiled.secondary.raw_value,
+          cell_note: compiled.secondary.cell_note,
+          ...(schemaStatus.cashManagedColsReady
+            ? {
+                managed_by_tax_bills: secManaged,
+                managed_tax_bill_ids: secManaged ? (secDesired?.billIds || desired.billIds) : [],
+              }
+            : {}),
+        };
+        if (secEx?.id) toUpsert.push({ id: secEx.id, ...secRec });
+        else toInsert.push(secRec);
       }
       continue;
     }
@@ -1936,7 +1967,46 @@ async function prepareTaxBillsCashSyncPlan_(
   // B01-02: Keep Cash Table 2 Row 64 paired with Standard-mode confirmed VAT bills so pipeline VAT never leaks
   if (taxType === "vat" && plan.secondaryDesiredByYm instanceof Map) {
     for (const [ym, desired] of plan.secondaryDesiredByYm.entries()) {
+      // Skip YMs already compiled via `compItemsByYm` in the primary loop above
+      if ((compItemsByYm.get(ym) || []).length > 0 && plan.desiredByYm.has(ym)) continue;
       const ex = plan.existingSecondaryAdjByYm?.get(ym);
+      const activeSecCompItems = compItemsByYm.get(ym) || [];
+      if (activeSecCompItems.length > 0) {
+        const compiledSec = compileCategoryMonthProjection({
+          targetRowKey: targetRowKeyForTax,
+          periodYm: ym,
+          activeItems: activeSecCompItems,
+          taxBillDesired: plan.desiredByYm.get(ym) || desired,
+          bridgeColIdx: bridgeYmToColIdx.get(ym) ?? null,
+          pulseColIdx: pulseYmToColIdx.get(ym) ?? null,
+          currencySymbol,
+        });
+        if (compiledSec.secondary) {
+          const secManaged = Boolean(compiledSec.secondary.managed_by_tax_bills);
+          const rec = {
+            client_id: sbCtx.clientId,
+            client_name: sbCtx.clientName || "",
+            sheet_row_num: compiledSec.secondary.sheet_row_num || 64,
+            sheet_col_idx: compiledSec.secondary.sheet_col_idx ?? (ex?.sheet_col_idx ?? null),
+            period_ym: ym,
+            line_key: ex?.line_key || compiledSec.secondary.line_key,
+            ...(schema8ef?.cashReady
+              ? { section_key: "secondary", semantic_line_key: ex?.semantic_line_key || compiledSec.secondary.semantic_line_key }
+              : {}),
+            formula: compiledSec.secondary.formula,
+            ...(schema9?.cashSemanticFormulaReady ? { semantic_formula: compiledSec.secondary.semantic_formula } : {}),
+            numeric_value: compiledSec.secondary.numeric_value,
+            raw_value: compiledSec.secondary.raw_value,
+            cell_note: compiledSec.secondary.cell_note,
+            ...(schemaStatus.cashManagedColsReady
+              ? { managed_by_tax_bills: secManaged, managed_tax_bill_ids: secManaged ? desired.billIds : [] }
+              : {}),
+          };
+          if (ex?.id) toUpsert.push({ id: ex.id, ...rec });
+          else toInsert.push(rec);
+        }
+        continue;
+      }
       if (ex && schemaStatus.cashManagedColsReady && ex.managed_by_tax_bills === false && hasNonEmptyManualAdjustment_(ex) && !forceReapply) {
         continue;
       }
@@ -1970,6 +2040,43 @@ async function prepareTaxBillsCashSyncPlan_(
     }
     for (const obsYm of plan.obsoleteSecondaryManagedYms || []) {
       const ex = plan.existingSecondaryAdjByYm?.get(obsYm);
+      const activeSecCompItems = compItemsByYm.get(obsYm) || [];
+      if (activeSecCompItems.length > 0 && ex?.id) {
+        const compiledSec = compileCategoryMonthProjection({
+          targetRowKey: targetRowKeyForTax,
+          periodYm: obsYm,
+          activeItems: activeSecCompItems,
+          taxBillDesired: null,
+          bridgeColIdx: bridgeYmToColIdx.get(obsYm) ?? null,
+          pulseColIdx: pulseYmToColIdx.get(obsYm) ?? null,
+          currencySymbol,
+        });
+        if (compiledSec.secondary) {
+          toUpsert.push({
+            id: ex.id,
+            client_id: sbCtx.clientId,
+            client_name: sbCtx.clientName || "",
+            sheet_row_num: compiledSec.secondary.sheet_row_num || 64,
+            sheet_col_idx: compiledSec.secondary.sheet_col_idx ?? (ex.sheet_col_idx ?? null),
+            period_ym: obsYm,
+            line_key: ex.line_key || compiledSec.secondary.line_key,
+            ...(schema8ef?.cashReady
+              ? { section_key: "secondary", semantic_line_key: ex.semantic_line_key || compiledSec.secondary.semantic_line_key }
+              : {}),
+            formula: compiledSec.secondary.formula,
+            ...(schema9?.cashSemanticFormulaReady ? { semantic_formula: compiledSec.secondary.semantic_formula } : {}),
+            numeric_value: compiledSec.secondary.numeric_value,
+            raw_value: compiledSec.secondary.raw_value,
+            cell_note: compiledSec.secondary.cell_note,
+            ...(schemaStatus.cashManagedColsReady
+              ? { managed_by_tax_bills: false, managed_tax_bill_ids: [] }
+              : {}),
+          });
+        } else {
+          toDeleteIds.push(ex.id);
+        }
+        continue;
+      }
       if (ex?.id) toDeleteIds.push(ex.id);
     }
   }
@@ -2427,6 +2534,36 @@ export async function deleteClientTaxBill({
       .eq("id", targetRow.id);
     if (delErr) throw new Error(`Failed reverting tax bill: ${delErr.message}`);
     await applyTaxBillsCashSyncPlan_(supabase, sbCtx, delSyncPlan);
+  }
+
+  // Revert matching initialTaxState entry when deleting an actual_bill so the slot isn't permanently stuck "confirmed"
+  try {
+    const tkiForDel = await loadTenantKeyInfo(sbCtx.clientId).catch(() => null);
+    const prevInit = tkiForDel?.key_info_extra?.initialTaxState;
+    if (prevInit && typeof prevInit === "object") {
+      const nowIsoDel = new Date().toISOString();
+      if (targetRow.tax_type === "corp_tax" && prevInit.corpTax?.basis === "actual_bill" && (!prevInit.corpTax.periodKey || prevInit.corpTax.periodKey === targetRow.period_key)) {
+        const { persistInitialTaxState_ } = await import("./taxSetupService.js");
+        await persistInitialTaxState_({
+          supabase,
+          clientId: sbCtx.clientId,
+          clientName: sbCtx.clientName,
+          corpTaxPatch: { status: "unconfigured", basis: null, amount: null, updatedAt: nowIsoDel },
+        });
+      } else if (targetRow.tax_type === "vat" && prevInit.vat?.[targetRow.period_key]?.basis === "actual_bill") {
+        const { persistInitialTaxState_ } = await import("./taxSetupService.js");
+        await persistInitialTaxState_({
+          supabase,
+          clientId: sbCtx.clientId,
+          clientName: sbCtx.clientName,
+          vatPatches: {
+            [targetRow.period_key]: { status: "unconfigured", basis: null, amount: null, updatedAt: nowIsoDel },
+          },
+        });
+      }
+    }
+  } catch (initErr) {
+    console.warn("[taxBillsService] Failed reverting initialTaxState on delete:", initErr?.message || initErr);
   }
 
   await commitDirectRelationalProjectionToEngine_(sbCtx, ["Cash"], {

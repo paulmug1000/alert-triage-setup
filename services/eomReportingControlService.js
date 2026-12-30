@@ -3,9 +3,10 @@ import { getSupabaseAdmin } from "./supabaseClient.js";
 import { patchSystemConfigJsonb, mutateSystemConfigJsonbWithLock } from "./systemConfigAtomicService.js";
 import { logPmaActivity } from "./pmaLogger.js";
 import { getSessionUser } from "./authService.js";
-import { sanitizeFormulaInput, getCanonicalAcSheetId, verifyUserAuthorizedForSheet } from "./userPermissions.js";
+import { assertSetupClientSheetBinding, sanitizeFormulaInput, getCanonicalAcSheetId, verifyUserAuthorizedForSheet } from "./userPermissions.js";
 import { getAllClients, DEFAULT_AC_SHEET_ID } from "./workspaces.js";
 import { postGasWebAppLocked } from "../utils/helpers.js";
+import { evaluateSafeArithmetic } from "../utils/helpersJobsAndAlerts.js";
 import { resolveSupabaseSheetContext, resolveClientSheetIdFromMaster } from "./masterEngineService.js";
 import { unwrapSheetId } from "./sheetTokenService.js";
 import { invalidatePmaClientCache } from "./cacheService.js";
@@ -2119,11 +2120,21 @@ async function readAndParseOverheadExpenses_(sheets, masterSheetId, checkboxOver
             const dVal = it.delivery_pct !== null && it.delivery_pct !== undefined && it.delivery_pct !== "" ? Number(it.delivery_pct) : null;
             delInfo = parseDeliveryPctInfo_(dVal, dVal);
           }
+          const evalCellOrParse_ = (v) => {
+            if (v === "" || v === undefined || v === null) return 0;
+            if (typeof v === "string" && v.trim().startsWith("=")) {
+              try {
+                const ev = evaluateSafeArithmetic(v.trim());
+                if (typeof ev === "number" && Number.isFinite(ev)) return ev;
+              } catch {}
+            }
+            return parseNumericValue_(v) ?? 0;
+          };
           const rawActCell =
             resolvedPeriodYm && it.monthly_ym_amounts && Object.prototype.hasOwnProperty.call(it.monthly_ym_amounts, resolvedPeriodYm)
               ? it.monthly_ym_amounts[resolvedPeriodYm]
               : (g2Col0 >= 0 && it.monthly_amounts ? it.monthly_amounts[String(g2Col0)] : undefined);
-          const unroundedActual = (rawActCell === "" || rawActCell === undefined || rawActCell === null) ? 0 : (parseNumericValue_(rawActCell) ?? 0);
+          const unroundedActual = evalCellOrParse_(rawActCell);
           const entry = {
             category: rawCat,
             categoryLower: rawCat.toLowerCase(),
@@ -2136,14 +2147,31 @@ async function readAndParseOverheadExpenses_(sheets, masterSheetId, checkboxOver
           outgoingsQueuesByCat.get(entry.categoryLower).push(entry);
         }
         const rollRows = inputsBundle?.nbRecord?.outgoings_rollups?.rows || {};
+        const sumEntriesDel = outgoingsEntries.reduce((s, e) => s + (e.isDelivery ? e.unroundedActual : 0), 0);
+        const sumEntriesNonDel = outgoingsEntries.reduce((s, e) => s + (!e.isDelivery ? e.unroundedActual : 0), 0);
         for (const r0 of [224, 225, 226, 227]) {
           const rObj = rollRows[String(r0)];
           if (!rObj || typeof rObj !== "object") continue;
           const rawCat = String(rObj["0"] ?? "").trim();
           if (!rawCat) continue;
           const isDelTotal = /total other expenses\s*-\s*delivery/i.test(rawCat);
-          const rawActCell = g2Col0 >= 0 ? rObj[String(g2Col0)] : undefined;
-          const unroundedActual = (rawActCell === "" || rawActCell === undefined || rawActCell === null) ? 0 : (parseNumericValue_(rawActCell) ?? 0);
+          const isNonDelTotal = /total other expenses\s*-\s*non-del/i.test(rawCat);
+          const rawActCell = g2Col0 >= 0 && g2Col0 <= 47 ? rObj[String(g2Col0)] : undefined;
+          let unroundedActual;
+          if (rawActCell !== undefined && rawActCell !== null && rawActCell !== "") {
+            if (typeof rawActCell === "string" && rawActCell.trim().startsWith("=")) {
+              try {
+                const ev = evaluateSafeArithmetic(rawActCell.trim());
+                unroundedActual = typeof ev === "number" && Number.isFinite(ev) ? ev : (parseNumericValue_(rawActCell) ?? 0);
+              } catch {
+                unroundedActual = parseNumericValue_(rawActCell) ?? 0;
+              }
+            } else {
+              unroundedActual = parseNumericValue_(rawActCell) ?? 0;
+            }
+          } else {
+            unroundedActual = isDelTotal ? sumEntriesDel : isNonDelTotal ? sumEntriesNonDel : (sumEntriesDel + sumEntriesNonDel);
+          }
           const entry = {
             category: rawCat,
             categoryLower: rawCat.toLowerCase(),
@@ -2418,6 +2446,14 @@ export async function handleEomGetOverheadExpenses(req, res, sheets) {
     if (!mId) {
       return res.status(400).json({ success: false, error: "Master Sheet ID is required." });
     }
+    const ohGetBind = await assertSetupClientSheetBinding(sessionUser, {
+      clientName: clientName || "",
+      masterSheetId: mId,
+      sheets,
+    });
+    if (!ohGetBind.authorized) {
+      return res.status(ohGetBind.status || 403).json({ success: false, error: ohGetBind.error || "Forbidden." });
+    }
 
     await ensureOverheadAlignmentAndMonth_(sheets, mId, reportMonthKey, null, clientName);
     const data = await readAndParseOverheadExpenses_(sheets, mId, null, clientName, "", reportMonthKey || null);
@@ -2688,6 +2724,14 @@ export async function handleEomConfirmOverheadExpenses(req, res, sheets) {
     }
     if (!mId) {
       return res.status(400).json({ success: false, error: "Master Sheet ID is required." });
+    }
+    const ohConfirmBind = await assertSetupClientSheetBinding(sessionUser, {
+      clientName: clientName || "",
+      masterSheetId: mId,
+      sheets,
+    });
+    if (!ohConfirmBind.authorized) {
+      return res.status(ohConfirmBind.status || 403).json({ success: false, error: ohConfirmBind.error || "Forbidden." });
     }
     const hasCatMap = Boolean(checkedCategoriesByName && typeof checkedCategoriesByName === "object" && !Array.isArray(checkedCategoriesByName));
     const hasRowMap = Boolean(checkboxOverrides && typeof checkboxOverrides === "object" && !Array.isArray(checkboxOverrides));

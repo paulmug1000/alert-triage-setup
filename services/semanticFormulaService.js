@@ -1074,10 +1074,20 @@ function compareValues_(a, b) {
 /**
  * Safely evaluates a semantic or pure-arithmetic formula string.
  *
+ * Note on `options.strictNoSheetCoords`: The tokenizer never recognizes bare A1
+ * sheet coordinates (e.g. `A1`, `Sheet1!B2`, `$C$4`), so raw spreadsheet
+ * coordinates are always rejected regardless of this flag. Explicit `@{...}`
+ * references (including `recon.MMYY.cell:A1` resolved by `statementsCalc.js`)
+ * are passed through to `resolveMetricFn`.
+ *
  * `resolveMetricFn(refKey, visiting)` may return:
  *   - a number / string / boolean
  *   - `null` / `undefined` (treated as `0` in numeric expressions)
  *   - a `{ value, formula }` object or a nested formula string starting with `=`
+ *
+ * @param {string} expr
+ * @param {((refKey: string, visiting: Set<string>) => any) | null} [resolveMetricFn=null]
+ * @param {{ visiting?: Set<string>, strictNoSheetCoords?: boolean }} [options={}]
  */
 export function evaluateSemanticFormula(expr, resolveMetricFn = null, options = {}) {
   const raw = String(expr ?? "").trim();
@@ -1096,6 +1106,8 @@ export function evaluateSemanticFormula(expr, resolveMetricFn = null, options = 
 
   const tokens = tokRes.tokens;
   const visiting = options.visiting instanceof Set ? options.visiting : new Set();
+  // Bare A1 sheet coords are always rejected by tokenizeSemanticExpr_; reading the flag preserves the caller option contract.
+  void options.strictNoSheetCoords;
   const refsEvaluated = [];
   let pos = 0;
 

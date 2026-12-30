@@ -1,6 +1,7 @@
 import { useMobileVisualViewport, scrollFieldIntoViewOnMobile, getSafeAreaOverlayPadding } from "../../hooks/useMobileVisualViewport";
 import React, { useState, useEffect, useRef } from "react";
 import Spinner from "../Spinner";
+import { sanitizeSpreadsheetTerms } from "../../utils/helpers";
 import { useModalEscape } from "../../hooks/useModalEscape";
 
 export default function CrmMappingSuggestionModal({
@@ -11,7 +12,7 @@ export default function CrmMappingSuggestionModal({
   onApplied,
   isAdmin = false
 }) {
-  const mobileViewport = useMobileVisualViewport(true);
+  const mobileViewport = useMobileVisualViewport(Boolean(isOpen));
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState(null);
@@ -94,12 +95,12 @@ export default function CrmMappingSuggestionModal({
             pipelineExcludedStatuses: nextPipelineExcludedStatuses,
           });
         } else {
-          setFeedback({ type: "error", message: result.error || "Failed to load CRM suggestions." });
+          setFeedback({ type: "error", message: isAdmin ? (result.error || "Failed to load CRM suggestions.") : sanitizeSpreadsheetTerms(result.error || "Failed to load CRM suggestions.") });
         }
       })
       .catch(err => {
         if (!isMounted) return;
-        setFeedback({ type: "error", message: err.message });
+        setFeedback({ type: "error", message: isAdmin ? err.message : sanitizeSpreadsheetTerms(err.message) });
       })
       .finally(() => {
         if (isMounted) setLoading(false);
@@ -108,7 +109,7 @@ export default function CrmMappingSuggestionModal({
     return () => {
       isMounted = false;
     };
-  }, [isOpen, clientId, clientName]);
+  }, [isOpen, clientId, clientName, isAdmin]);
 
   const currentSnap = JSON.stringify({
     fieldMappings,
@@ -174,7 +175,7 @@ export default function CrmMappingSuggestionModal({
         throw new Error(resData.error || "Failed to apply CRM mappings.");
       }
     } catch (err) {
-      setFeedback({ type: "error", message: err.message });
+      setFeedback({ type: "error", message: isAdmin ? err.message : sanitizeSpreadsheetTerms(err.message) });
     } finally {
       setSaving(false);
     }

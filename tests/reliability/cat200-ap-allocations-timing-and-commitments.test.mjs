@@ -730,7 +730,10 @@ test("Cat200.8: preserveContractorEntriesPhase1Meta & syncOutgoingsContractorEnt
   assert.deepEqual(persistedNew.accounting_line_ids, []);
   assert.equal(persistedNew.terms_due_date, "");
 
-  // 3. Rollback restores deleted rows when insert fails
+  // 3. Rollback restores prior rows when inserting a new entry fails (existing IDs preserved via upsert)
+  const noteWithNew3 =
+    noteStr +
+    "\n{App ID: new-3}{Amt: 500}{Status: Paid}{Rec date: 28-Dec-26}{Pay date: 28-Dec-26}{Description: New Bill 3}";
   failNextInsert = true;
   await assert.rejects(
     () =>
@@ -738,7 +741,7 @@ test("Cat200.8: preserveContractorEntriesPhase1Meta & syncOutgoingsContractorEnt
         strictSb,
         sbCtx,
         ymLookups,
-        [{ outgoingItemId: outgId, rowNum: 15, colIdx: 17, periodYm: "2026-12", noteStr, customFormula: "" }],
+        [{ outgoingItemId: outgId, rowNum: 15, colIdx: 17, periodYm: "2026-12", noteStr: noteWithNew3, customFormula: "" }],
         headerRow
       ),
     /simulated insert failure/

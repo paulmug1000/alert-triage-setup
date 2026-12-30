@@ -1,7 +1,7 @@
 import { useMobileVisualViewport, scrollFieldIntoViewOnMobile, getSafeAreaOverlayPadding } from "../../hooks/useMobileVisualViewport";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import Spinner from "../Spinner";
-import { calculateUkTieredCorpTax, parseLocaleNumberInput } from "../../utils/helpers";
+import { calculateUkTieredCorpTax, parseLocaleNumberInput, sanitizeSpreadsheetTerms } from "../../utils/helpers";
 import { useModalEscape } from "../../hooks/useModalEscape";
 import { deriveCalendarFyLabelFromEndYm } from "../../utils/fyLabelHelper";
 
@@ -96,13 +96,13 @@ export default function InitialTaxPaymentsModal({
       const json = await res.json();
       if (reqId !== reqIdRef.current) return;
       if (!json.success) {
-        setFeedback({ type: "error", message: json.error || "Failed to load initial tax estimates." });
+        setFeedback({ type: "error", message: isAdmin ? (json.error || "Failed to load initial tax estimates.") : sanitizeSpreadsheetTerms(json.error || "Failed to load initial tax estimates.") });
       } else {
         hydrate(json);
       }
     } catch (err) {
       if (err?.name === "AbortError" || reqId !== reqIdRef.current) return;
-      setFeedback({ type: "error", message: err?.message || "Failed to load initial tax estimates." });
+      setFeedback({ type: "error", message: isAdmin ? (err?.message || "Failed to load initial tax estimates.") : sanitizeSpreadsheetTerms(err?.message || "Failed to load initial tax estimates.") });
     } finally {
       if (reqId === reqIdRef.current) setLoading(false);
     }
@@ -162,14 +162,14 @@ export default function InitialTaxPaymentsModal({
       });
       const json = await res.json();
       if (!json.success) {
-        setFeedback({ type: "error", message: json.error || "Failed to save initial tax payment amounts." });
+        setFeedback({ type: "error", message: isAdmin ? (json.error || "Failed to save initial tax payment amounts.") : sanitizeSpreadsheetTerms(json.error || "Failed to save initial tax payment amounts.") });
       } else {
         setFeedback({ type: "success", message: "Initial tax payment estimates saved." });
         if (typeof onCompleted === "function") onCompleted(json);
         onClose();
       }
     } catch (err) {
-      setFeedback({ type: "error", message: err?.message || "Failed to save initial tax payment amounts." });
+      setFeedback({ type: "error", message: isAdmin ? (err?.message || "Failed to save initial tax payment amounts.") : sanitizeSpreadsheetTerms(err?.message || "Failed to save initial tax payment amounts.") });
     } finally {
       setSaving(false);
     }

@@ -26,6 +26,7 @@ import { toPositiveRowNum, toNonNegativeColIdx } from "../utils/rowNumHelpers.js
 import { checkCommissionsSchemaStatus, isMissingCommissionsSchemaError } from "./commissionsSchemaStatus.js";
 import { computeDualFyCalendars, computeFyCalendar, loadTenantKeyInfo, monthYmToCashColIdx } from "./tenantKeyInfoService.js";
 import { computePayrollTaxesForMonthlySalary, computeSalariesRollups } from "./calcEngine/salariesCalc.js";
+import { buildMonthMetaFromYm, ukTaxYearCodeForYm } from "../utils/payrollCalcCore.js";
 import { CASH_ROW_TO_SEMANTIC, compileA1FormulaToSemantic } from "./semanticFormulaService.js";
 import { isCanonicalCashBlueprintFormula } from "./calcEngine/statementsCalc.js";
 import { evalSafeArithmeticFormula_ } from "./calcEngine/outgoingsCalc.js";
@@ -559,7 +560,7 @@ async function projectEmployeeCommissionsToSalaries_({
   for (const inst of instalments || []) {
     if (!inst || inst.status === "cancelled") continue;
     const amt = round2(toNum(inst.effective_amount, 0));
-    if (amt <= 0) continue;
+    if (Math.abs(amt) < 0.005) continue;
     const agr = agreementsById.get(inst.commission_id);
     if (!agr || agr.payee_type !== "employee" || !agr.employee_id) continue;
     const ym =
@@ -653,13 +654,13 @@ async function projectEmployeeCommissionsToSalaries_({
 
     for (const [ym, empBucket] of ymMap.entries()) {
       const commAmt = round2(empBucket.total);
-      if (commAmt <= 0) continue;
+      if (Math.abs(commAmt) < 0.005) continue;
 
       // Skip if actual payroll has already been imported for this employee in `ym` (never double-count payslips)
       if (hasEmployeeActualPayrollForYm_(emp, ym)) continue;
 
-      const mInfo = fyCalendar?.monthByYm?.get(ym) || null;
-      const ukTaxYearCode = mInfo?.ukTaxYearCode || "";
+      const mInfo = fyCalendar?.monthByYm?.get(ym) || buildMonthMetaFromYm(ym);
+      const ukTaxYearCode = mInfo?.ukTaxYearCode || ukTaxYearCodeForYm(ym);
       const baseSalary =
         forecastMap[ym]?.salary !== undefined && forecastMap[ym]?.salary !== null
           ? round2(toNum(forecastMap[ym].salary, 0))
@@ -674,7 +675,7 @@ async function projectEmployeeCommissionsToSalaries_({
         ukTaxYearCode
       );
       const combTax = computePayrollTaxesForMonthlySalary(
-        round2(baseSalary + commAmt),
+        Math.max(0, round2(baseSalary + commAmt)),
         { hasStudentLoan, hasPension },
         tenantKeyInfo?.payroll_tax_tables || {},
         ukTaxYearCode
@@ -829,14 +830,14 @@ async function projectEmployeeCommissionsToSalaries_({
       }
 
       // Unsettled portion: allocate gross proportionally across job duration & compute marginal tax per month
-      if (unsettledGross > 0) {
+      if (Math.abs(unsettledGross) >= 0.005) {
         const empKey = String(emp.id);
         if (!unsettledByEmpYm.has(empKey)) unsettledByEmpYm.set(empKey, new Map());
         const empUnsettledMap = unsettledByEmpYm.get(empKey);
         const grossAllocs = allocatePenniesProportionally(unsettledGross, spreadWeights);
         spreadYms.forEach((ym, idx) => {
           const sliceAmt = round2(grossAllocs[idx] || 0);
-          if (sliceAmt <= 0) return;
+          if (Math.abs(sliceAmt) < 0.005) return;
           if (!empUnsettledMap.has(ym)) empUnsettledMap.set(ym, { total: 0, items: [] });
           const rec = empUnsettledMap.get(ym);
           rec.total = round2(rec.total + sliceAmt);
@@ -854,9 +855,9 @@ async function projectEmployeeCommissionsToSalaries_({
 
       for (const [ym, empBucket] of ymMap.entries()) {
         const commAmt = round2(empBucket.total);
-        if (commAmt <= 0) continue;
-        const mInfo = fyCalendar?.monthByYm?.get(ym) || null;
-        const ukTaxYearCode = mInfo?.ukTaxYearCode || "";
+        if (Math.abs(commAmt) < 0.005) continue;
+        const mInfo = fyCalendar?.monthByYm?.get(ym) || buildMonthMetaFromYm(ym);
+        const ukTaxYearCode = mInfo?.ukTaxYearCode || ukTaxYearCodeForYm(ym);
         const baseSalary =
           forecastMap[ym]?.salary !== undefined && forecastMap[ym]?.salary !== null
             ? round2(toNum(forecastMap[ym].salary, 0))
@@ -870,7 +871,7 @@ async function projectEmployeeCommissionsToSalaries_({
           ukTaxYearCode
         );
         const combTax = computePayrollTaxesForMonthlySalary(
-          round2(baseSalary + commAmt),
+          Math.max(0, round2(baseSalary + commAmt)),
           { hasStudentLoan, hasPension },
           tenantKeyInfo?.payroll_tax_tables || {},
           ukTaxYearCode
@@ -1261,7 +1262,7 @@ async function projectExternalCommissionsToExpenses_({
   for (const inst of instalments || []) {
     if (!inst || inst.status === "cancelled") continue;
     const amt = round2(toNum(inst.effective_amount, 0));
-    if (amt <= 0) continue;
+    if (Math.abs(amt) < 0.005) continue;
     const agr = agreementsById.get(inst.commission_id);
     if (!agr || agr.payee_type !== "contractor" || !agr.outgoing_item_id) continue;
     const item = outById.get(String(agr.outgoing_item_id)) || null;

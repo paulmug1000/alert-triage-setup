@@ -45,7 +45,8 @@ function fmtMoney(val, currencySymbol = "£", thousandsSeparator = ",") {
   const fixed = abs.toFixed(2);
   const [intPart, decPart] = fixed.split(".");
   const grouped = intPart.replace(/\B(?=(\d{3})+(?!\d))/g, thousandsSeparator || ",");
-  const formatted = decPart === "00" ? grouped : `${grouped}.${decPart}`;
+  const decimalSep = thousandsSeparator === "." ? "," : ".";
+  const formatted = decPart === "00" ? grouped : `${grouped}${decimalSep}${decPart}`;
   return `${n < 0 ? "-" : ""}${currencySymbol}${formatted}`;
 }
 
@@ -497,7 +498,7 @@ export default function JobCommissionsModal({
       newContractorDeliveryPct: "100",
       calcBasis: agr.calcBasis || "pct_fee_revenue",
       ratePct: agr.ratePct ? String(Math.round(Number(agr.ratePct) * 10000) / 100) : "0",
-      fixedAmount: agr.fixedAmount ? String(agr.fixedAmount) : "",
+      fixedAmount: agr.fixedAmount !== null && agr.fixedAmount !== undefined ? String(agr.fixedAmount) : "",
       paymentTrigger: agr.paymentTrigger || "on_client_payment",
       spreadMonths: String(agr.spreadMonths || 3),
       spreadAnchor: agr.spreadAnchor || "confirmation",

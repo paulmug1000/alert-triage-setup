@@ -27,6 +27,7 @@ import {
   sanitizeSpreadsheetTerms,
   toInputDateFormat,
   toSheetDateFormat,
+  parseLocaleNumberInput,
 } from "../../utils/helpers";
 import {
   addDaysToYmd,
@@ -513,7 +514,7 @@ export default function PortalDirectCostDetailModal({
 
     let parsedAmount = 0;
     if (!resetToBase) {
-      const cleaned = parseFloat(String(newAmount ?? "").replace(/[£$€,\s]/g, ""));
+      const cleaned = parseLocaleNumberInput(newAmount, thousandsSeparator);
       if (!Number.isFinite(cleaned) || cleaned < 0) {
         setActionError("Please enter a valid non-negative direct cost budget.");
         return;
@@ -770,19 +771,24 @@ export default function PortalDirectCostDetailModal({
         const targetExps = replacePlaceholderSlot
           ? rawExistingExps.map((exp, idx) => {
               if (replacedPlaceholder || !exp) return exp;
+              const repUuid = String(replacePlaceholderSlot.expenseUuid || "").trim();
+              const expUuid = String(exp.expenseUuid || exp.uuid || "").trim();
+              const uuidMatch = Boolean(repUuid && expUuid && repUuid === expUuid);
+              const repSlotIdx = replacePlaceholderSlot.slotIndex;
+              const slotIdxMatch = repSlotIdx !== null && repSlotIdx !== undefined && Number.isInteger(Number(repSlotIdx)) && idx === Number(repSlotIdx) && !repUuid;
               const repRow = Number(replacePlaceholderSlot.rowNumber || replacePlaceholderSlot.rowNum || 0);
               const repSlot = Number(replacePlaceholderSlot.slotNum || replacePlaceholderSlot.slotNumber || 0);
               const expRow = Number(exp.rowNumber || exp.childRowNum || exp.rowNum || 0);
               const expSlot = Number(exp.slotNum || exp.slotNumber || idx + 1);
-              const coordMatch = repRow > 0 && repSlot > 0 && expRow === repRow && expSlot === repSlot;
+              const coordMatch = !repUuid && repRow > 0 && repSlot > 0 && expRow === repRow && expSlot === repSlot;
               const repId = String(replacePlaceholderSlot.appId || "").trim().toLowerCase();
               const expId = String(exp.appId || "").trim().toLowerCase();
               const repDesc = String(replacePlaceholderSlot.desc || replacePlaceholderSlot.description || "").trim().toLowerCase();
               const expDesc = String(exp.desc ?? exp.description ?? "").trim().toLowerCase();
               const repAmt = parseMoney(replacePlaceholderSlot.amount, thousandsSeparator) || 0;
               const expAmt = parseMoney(exp.amount, thousandsSeparator) || 0;
-              const sigMatch = (!repRow || !repSlot) && repId === expId && repDesc === expDesc && Math.abs(repAmt - expAmt) < 0.01;
-              if (coordMatch || sigMatch) {
+              const sigMatch = !repUuid && (repSlotIdx === null || repSlotIdx === undefined) && (!repRow || !repSlot) && repId === expId && repDesc === expDesc && Math.abs(repAmt - expAmt) < 0.01;
+              if (uuidMatch || slotIdxMatch || coordMatch || sigMatch) {
                 replacedPlaceholder = true;
                 return { ...exp, ...newSlot };
               }
@@ -1680,23 +1686,33 @@ export default function PortalDirectCostDetailModal({
             />
           )}
 
-          {hasCash && !item.isPlaceholder && !item.isUnassigned && (item.primaryExpenseUuid || item.appId) && (
-            <PaymentTranchesSection
-              domain="ap_job_expense"
-              clientId={clientId}
-              clientName={clientName}
-              jobExpenseId={item.primaryExpenseUuid || null}
-              externalAppId={item.appId || ""}
-              totalNetAmount={item.netAmount ?? 0}
-              vatApplicable={Boolean(item.vatApplicable)}
-              vatRate={Number.isFinite(Number(item.vatRate)) ? Number(item.vatRate) : 0.2}
-              defaultFirstDateYmd={item.paymentDate || item.dueDate || ""}
-              initialTranches={item.paymentTranches || null}
-              parentStatus={item.status || ""}
-              isReadOnly={isReadOnly}
-              onMutated={onMutated}
-            />
-          )}
+          {hasCash && !item.isPlaceholder && !item.isUnassigned && (item.primaryExpenseUuid || item.appId) && (() => {
+            const itemNet = Number(item.netAmount ?? 0);
+            const itemVat = Number(item.vatAmount ?? 0);
+            const hasItemVat = Math.abs(itemVat) > 0.005;
+            const derivedVatRate = hasItemVat && Math.abs(itemNet) > 0.005
+              ? Math.round((Math.abs(itemVat / itemNet)) * 10000) / 10000
+              : (Number.isFinite(Number(item.vatRate)) ? Number(item.vatRate) : 0.2);
+            return (
+              <PaymentTranchesSection
+                domain="ap_job_expense"
+                clientId={clientId}
+                clientName={clientName}
+                jobExpenseId={item.primaryExpenseUuid || null}
+                externalAppId={item.appId || ""}
+                totalNetAmount={itemNet}
+                vatApplicable={hasItemVat}
+                vatRate={derivedVatRate}
+                currencySymbol={currencySymbol}
+                thousandsSeparator={thousandsSeparator}
+                defaultFirstDateYmd={item.paymentDate || item.dueDate || ""}
+                initialTranches={item.paymentTranches || null}
+                parentStatus={item.status || ""}
+                isReadOnly={isReadOnly}
+                onMutated={onMutated}
+              />
+            );
+          })()}
 
           {canAssignCosts && !item.isPlaceholder && (item.accountingDirectCostId || item.hasAccountingMatch) && (
             <BillLineSplitterPanel
@@ -3788,6 +3804,8 @@ export default function PortalDirectCostDetailModal({
             setPlaceholderChoicePrompt(null);
             proceedAfterPlaceholderCheck(ctx.candidate, {
               replacePlaceholderSlot: {
+                expenseUuid: chosen.expenseUuid || chosen.uuid || null,
+                slotIndex: chosen.slotIndex ?? null,
                 slotNum: chosen.slotNumber || chosen.slotNum || 1,
                 rowNumber: chosen.rowNumber || null,
                 appId: chosen.appId || "",

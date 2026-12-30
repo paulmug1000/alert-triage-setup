@@ -1102,8 +1102,9 @@ const uiRetainerRowHasRealData = (row) => {
     if (status.includes("sent") || status.includes("paid")) return true;
   }
   for (const s of (row.expenseSlots || [])) {
-    const id = String(s.ref ?? s.id ?? "").trim();
-    if (id && !isPlaceholderExpense(id, s.status)) return true;
+    const id = String(s.transactionId ?? s.appId ?? s.ref ?? s.id ?? "").trim();
+    const desc = String(s.description ?? s.desc ?? "").trim();
+    if ((id || desc) && !isPlaceholderExpense(id, desc, s.status)) return true;
   }
   return false;
 };

@@ -1078,7 +1078,7 @@ export default function PortalDirectCostsView({
                 padding: "6px 12px",
                 borderRadius: "6px",
                 border: allDatesActive ? "1px solid #cbd5e1" : "1px solid #93c5fd",
-                fontSize: "14.5px",
+                fontSize: "13px",
                 fontWeight: 700,
                 background: allDatesActive ? "#f1f5f9" : "#f8fbff",
                 color: allDatesActive ? "#64748b" : "#0047AB",

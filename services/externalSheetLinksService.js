@@ -954,6 +954,7 @@ export async function syncAllExternalSheetLinks({
   // Build fetch tasks grouped by external spreadsheetId
   const byExternalSpreadsheet = new Map();
   const skipped = [];
+  const resolvedValues = new Map(); // `${job.id}:${fieldType}` -> { ok, value, error }
 
   for (const job of linkedJobs) {
     const cl = clientById.get(job.client_id);
@@ -964,11 +965,45 @@ export async function syncAllExternalSheetLinks({
     const links = job.extra_fields?._externalLinks;
     if (!links || typeof links !== "object") continue;
 
+    const isJobCosting = Boolean(job.is_job_costing);
+    const hasSplitSchedule = /^\[split\]/i.test(String(job.uneven_split || "").trim());
+
     for (const fType of ["revenue", "directCosts"]) {
       if (fieldType !== "all" && fieldType !== fType) continue;
       const cfg = links[fType];
       if (!cfg || !cfg.spreadsheetId || !cfg.sheetName || !cfg.cellRef) continue;
       if (!GOOGLE_SPREADSHEET_ID_RE.test(String(cfg.spreadsheetId)) || !CELL_REF_RE.test(String(cfg.cellRef).toUpperCase())) {
+        continue;
+      }
+      if (isJobCosting) {
+        resolvedValues.set(`${job.id}:${fType}`, {
+          ok: false,
+          error: "Skipped: Job is using Job Costing; external link updates are disabled.",
+        });
+        continue;
+      }
+      if (hasSplitSchedule) {
+        resolvedValues.set(`${job.id}:${fType}`, {
+          ok: false,
+          error: "Skipped: Job has an uneven/closed-month split schedule; external link updates are disabled.",
+        });
+        continue;
+      }
+      const isCrmLocked = await checkJobFieldIsCrmLocked_(
+        {
+          clientId: cl.id,
+          clientName: cl.client_name,
+          clientSheetId: cl.client_sheet_id,
+          masterSheetId: cl.master_sheet_id,
+        },
+        job,
+        fType
+      ).catch(() => false);
+      if (isCrmLocked) {
+        resolvedValues.set(`${job.id}:${fType}`, {
+          ok: false,
+          error: "Skipped: Field is managed by CRM sync.",
+        });
         continue;
       }
       const range = buildQuotedA1Range(cfg.sheetName, String(cfg.cellRef).toUpperCase());
@@ -986,7 +1021,6 @@ export async function syncAllExternalSheetLinks({
   }
 
   // Batch fetch each external spreadsheet (with per-range fallback on error)
-  const resolvedValues = new Map(); // `${job.id}:${fieldType}` -> { ok, value, error }
 
   for (const [extId, tasks] of byExternalSpreadsheet.entries()) {
     await yieldIfInteractiveTrafficActive_();

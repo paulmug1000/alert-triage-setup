@@ -226,8 +226,11 @@ export default function DirectCostPaymentTimingSection({
             <label style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#475569", display: "flex", flexDirection: "column", gap: "3px" }}>
               Custom payment date
               <DateInput
+                outputFormat="iso"
                 value={draftDate}
-                onChange={(val) => setDraftDate(val)}
+                onChange={(e, formatted) => setDraftDate(formatted ?? e?.target?.value ?? "")}
+                disabled={busy}
+                aria-label="Custom expected payment date"
                 style={{
                   fontSize: "var(--pma-text-sm, 12.5px)",
                   padding: "5px 8px",

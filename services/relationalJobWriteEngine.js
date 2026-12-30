@@ -3015,6 +3015,7 @@ export async function persistIsolatedJobPureEntityAdapter_({
     );
     const effectiveInvIsPlaceholder = isRealInvNoRef ? false : Boolean(inv.is_placeholder);
     // Preserve existing invoice timing metadata (and record manual days_to_pay edits as user overrides)
+    const manualTimingDbPatch2 = {};
     if (matchedPre) {
       const prevTiming = extractJobInvoiceTimingMeta(matchedPre);
       const nextFn =
@@ -3036,12 +3037,19 @@ export async function persistIsolatedJobPureEntityAdapter_({
         (!Number.isFinite(prevDays) || Math.round(prevDays) !== Math.round(nextDays)) &&
         Boolean(sendYmdForOv);
       if (manualDaysChanged) {
+        const nextOvDate2 = addDaysYmd(sendYmdForOv, Math.round(nextDays));
         nextFn._paymentTiming = {
           ...prevTiming,
-          overridePaymentDate: addDaysYmd(sendYmdForOv, Math.round(nextDays)),
+          overridePaymentDate: nextOvDate2,
           overrideStatus: "active",
           paymentDateSource: "override",
         };
+        if (matchedPre.override_payment_date !== undefined || matchedPre.payment_date_source !== undefined) {
+          manualTimingDbPatch2.override_payment_date = nextOvDate2;
+          manualTimingDbPatch2.override_status = "active";
+          manualTimingDbPatch2.payment_date_source = "override";
+          manualTimingDbPatch2.override_set_at = new Date().toISOString();
+        }
       } else if (
         prevTiming.termsDueDate ||
         prevTiming.predictedPaymentDate ||
@@ -3093,7 +3101,7 @@ export async function persistIsolatedJobPureEntityAdapter_({
       of_which_recharged: inv.of_which_recharged ?? 0,
       invoice_ref: inv.invoice_ref || "",
       send_date: inv.send_date || "",
-      days_to_pay: inv.days_to_pay ?? 30,
+      days_to_pay: inv.days_to_pay ?? null,
       status: inv.status || "",
       cost_month: inv.cost_month || "",
       description: inv.description || "",
@@ -3105,6 +3113,7 @@ export async function persistIsolatedJobPureEntityAdapter_({
       cell_notes: inv.cell_notes || {},
       field_notes: splitInv.fieldNotes,
       ...lineAllocPatch2,
+      ...manualTimingDbPatch2,
     };
     if (typeof inv.id === "string" && UUID_REGEX.test(inv.id)) {
       keptInvIds.add(inv.id);
@@ -3176,7 +3185,7 @@ export async function persistIsolatedJobPureEntityAdapter_({
       amount: exp.amount ?? 0,
       vat_applicable: exp.vat_applicable || "",
       received_date: exp.received_date || "",
-      days_to_pay: exp.days_to_pay ?? 30,
+      days_to_pay: exp.days_to_pay ?? null,
       status: exp.status || "",
       external_app_id: exp.external_app_id || "",
       is_placeholder: effectiveExpIsPlaceholder,

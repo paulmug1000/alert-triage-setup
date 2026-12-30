@@ -1,4 +1,4 @@
-import { useMobileVisualViewport, getSafeAreaOverlayPadding } from "../hooks/useMobileVisualViewport";
+import { useMobileVisualViewport, scrollFieldIntoViewOnMobile, getSafeAreaOverlayPadding } from "../hooks/useMobileVisualViewport";
 import React, { useState, useEffect, useMemo, useRef } from "react";
 import Spinner from "./Spinner";
 import { formatMoney as universalFormatMoney, parseMoney } from "../services/deepDiveHelper";
@@ -32,7 +32,7 @@ export default function ActualTaxBillModal({
   isSysAdmin = false,
   onSaved,
 }) {
-  const mobileViewport = useMobileVisualViewport(true);
+  const mobileViewport = useMobileVisualViewport(Boolean(isOpen && billContext));
   const isTransfersMode = String(taxPaymentMethod || "").toLowerCase().startsWith("transfer");
 
   const [direction, setDirection] = useState("payable"); // payable | refund | nil
@@ -448,7 +448,7 @@ export default function ActualTaxBillModal({
         zIndex: 1100,
         backgroundColor: "rgba(15, 23, 42, 0.55)",
         display: "flex",
-        alignItems: "center",
+        alignItems: mobileViewport ? "stretch" : "center",
         justifyContent: "center",
         padding: getSafeAreaOverlayPadding(mobileViewport, 8, 16),
         boxSizing: "border-box",
@@ -498,12 +498,20 @@ export default function ActualTaxBillModal({
           </button>
         </div>
 
-        <form onSubmit={handleSave} style={{ overflowY: "auto", padding: "18px 20px", display: "flex", flexDirection: "column", gap: "16px" }}>
+        <form
+          onSubmit={handleSave}
+          onFocusCapture={(e) => scrollFieldIntoViewOnMobile(e.target, e.currentTarget)}
+          style={{ overflowY: "auto", padding: "18px 20px", display: "flex", flexDirection: "column", gap: "16px" }}
+        >
           {/* Context summary bar */}
           <div
             style={{
               display: "grid",
-              gridTemplateColumns: isTransfersMode ? "repeat(3, minmax(0, 1fr))" : "repeat(2, minmax(0, 1fr))",
+              gridTemplateColumns: mobileViewport
+                ? "minmax(0, 1fr)"
+                : isTransfersMode
+                  ? "repeat(3, minmax(0, 1fr))"
+                  : "repeat(2, minmax(0, 1fr))",
               gap: "10px",
               background: "#f8fafc",
               border: "1px solid #e2e8f0",
@@ -563,7 +571,7 @@ export default function ActualTaxBillModal({
               {[
                 { key: "payable", label: "Payable to HMRC" },
                 { key: "refund", label: "Refund from HMRC" },
-                { key: "nil", label: "Nil return (£0)" },
+                { key: "nil", label: `Nil return (${currencySymbol}0)` },
               ].map((opt) => (
                 <button
                   key={opt.key}
@@ -608,7 +616,7 @@ export default function ActualTaxBillModal({
                       padding: "8px 10px 8px 28px",
                       borderRadius: "6px",
                       border: "1px solid #cbd5e1",
-                      fontSize: "14px",
+                      fontSize: "var(--pma-text-input, 13.5px)",
                       fontWeight: 700,
                       fontVariantNumeric: "tabular-nums",
                     }}
@@ -975,7 +983,7 @@ export default function ActualTaxBillModal({
           )}
 
           {/* Provenance & status */}
-          <div style={{ display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: "10px" }}>
+          <div style={{ display: "grid", gridTemplateColumns: mobileViewport ? "minmax(0, 1fr)" : "repeat(3, minmax(0, 1fr))", gap: "10px" }}>
             <div>
               <label style={{ display: "block", fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: 600, color: "#475569", marginBottom: "4px" }}>Source</label>
               <select

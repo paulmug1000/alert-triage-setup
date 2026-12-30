@@ -221,7 +221,7 @@ async function main() {
   await del2TierCache(`pulse:portal:jobs:*${ELEVEN_CLIENT_SHEET_ID}*`).catch(() => {});
 
   // Step 5: Three-way verification assertions (Supabase tables + Rollups + Paired Google Sheet)
-  const [{ data: postInsts }, { data: refRowAfter }, { data: nbAfter }, postPayload, sheetAfter, { data: allInstsAfter }] =
+  const [{ data: postInsts }, { data: refRowAfter }, { data: nbAfter }, postPayload, sheetAfter, { data: allInstsAfter, error: allInstsAfterErr }] =
     await Promise.all([
       supabase
         .from("pulse_job_commission_instalments")
@@ -244,6 +244,7 @@ async function main() {
           .eq("client_id", ELEVEN_CLIENT_ID).order("id", { ascending: true })
       ),
     ]);
+  if (allInstsAfterErr) throw new Error(`Failed loading post-apply instalments: ${allInstsAfterErr.message}`);
 
   const inst1590 = (postInsts || []).find((i) => i.id === INST_INV_1590_ID);
   const inst5 = (postInsts || []).find((i) => i.id === INST_INV_5_ID);

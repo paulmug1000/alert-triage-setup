@@ -480,6 +480,7 @@ export function stripCurrency(v, thousandsSeparator = ",") {
   if (typeof v === "number") return Number.isFinite(v) ? String(v) : "";
   const s = String(v).trim();
   if (s.toLowerCase() === "undefined" || s.toLowerCase() === "null") return "";
+  const isParenNeg = /^\(.*\)$/.test(s) && !s.includes("-");
   let normalized = s.replace(/[^\d.,-]/g, "").trim();
   if (!normalized) return "";
   if (thousandsSeparator === ".") {
@@ -490,7 +491,8 @@ export function stripCurrency(v, thousandsSeparator = ",") {
         normalized = normalized.replace(/,/g, "");
       }
     } else if (normalized.includes(",")) {
-      normalized = /^-?\d+,\d{1,2}$/.test(normalized)
+      const commaCount = (normalized.match(/,/g) || []).length;
+      normalized = commaCount === 1
         ? normalized.replace(",", ".")
         : normalized.replace(/,/g, "");
     } else if (/^-?\d{1,3}(?:\.\d{3})+$/.test(normalized)) {
@@ -499,7 +501,10 @@ export function stripCurrency(v, thousandsSeparator = ",") {
   } else {
     normalized = normalized.replace(/,/g, "");
   }
-  const clean = normalized.replace(/[^\d.-]/g, "").trim();
+  let clean = normalized.replace(/[^\d.-]/g, "").trim();
+  if (isParenNeg && clean && !clean.startsWith("-")) {
+    clean = `-${clean}`;
+  }
   return isNaN(Number(clean)) || clean === "" ? "" : clean;
 }
 
@@ -1820,12 +1825,14 @@ export function sanitizeTriageAlertCollectionForNonAdmin_(alerts) {
     delete copy.clientSheetId;
     delete copy.masterSheetId;
     delete copy.masterId;
+    delete copy.reconSheetId;
     delete copy.reconId;
+    delete copy.cellRef;
     if (copy.clientId && !HELPER_UUID_REGEX.test(String(copy.clientId).trim())) {
       if (copy.pulseClientId) copy.clientId = copy.pulseClientId;
       else delete copy.clientId;
     }
-    for (const k of ["heading", "detail", "message"]) {
+    for (const k of ["heading", "detail", "message", "flagDetail", "alertSummary"]) {
       if (typeof copy[k] === "string" && copy[k]) {
         copy[k] = sanitizeSpreadsheetTerms(copy[k]);
       }
@@ -1877,6 +1884,8 @@ export function sanitizeClientsWithFlagsForNonAdmin_(clients) {
     delete copy.clientSheetId;
     delete copy.masterSheetId;
     delete copy.masterId;
+    delete copy.reconSheetId;
+    delete copy.reconId;
     if (copy.clientId && !HELPER_UUID_REGEX.test(String(copy.clientId).trim())) {
       delete copy.clientId;
     }
@@ -3562,8 +3571,10 @@ export function getProactiveCardTitle(alert, isAdmin = true) {
       return isAdmin
         ? "Retainer contract shrunk - excess child row could not be removed automatically"
         : "Retainer contract shrunk - excess billing period could not be removed automatically";
-    case "retainer_schedule_anomaly":
-      return alert.heading || m.heading || "Retainer billing schedule anomaly";
+    case "retainer_schedule_anomaly": {
+      const rawTitle = alert.heading || m.heading || "Retainer billing schedule anomaly";
+      return isAdmin ? rawTitle : sanitizeSpreadsheetTerms(rawTitle);
+    }
     case "closed_month_date_change": {
       const jobLabel = [m.endClientName, m.jobName].filter(Boolean).join(" — ");
       return jobLabel
@@ -3927,4 +3938,78 @@ export function inferZohoRegionCode(accountsServer = "") {
   if (s.includes("zoho.sa")) return "sa";
   if (s.includes("zoho.com")) return "us";
   return "uk";
+}
+
+const AUTOLOG_MONTHS = {
+  jan: 0, feb: 1, mar: 2, apr: 3, may: 4, jun: 5,
+  jul: 6, aug: 7, sep: 8, oct: 9, nov: 10, dec: 11,
+};
+
+/**
+ * Parses AutoLog / sheet / UK `DD/MM/YYYY` / Excel serial / ISO timestamps into UTC ms.
+ * Mirrors `parseAutoLogTimestampMs_` verbatim without server-only imports.
+ * @param {any} ts
+ * @returns {number | null}
+ */
+export function parseAutoLogTimestampMs(ts) {
+  if (!ts) return null;
+  if (ts instanceof Date) {
+    const t = ts.getTime();
+    return Number.isNaN(t) ? null : t;
+  }
+  if (typeof ts === "number" && Number.isFinite(ts) && ts > 20000 && ts < 90000) {
+    return Math.round((ts - 25569) * 86400000);
+  }
+  const str = String(ts).trim();
+  if (!str) return null;
+  if (/^\d{5}(?:\.\d+)?$/.test(str)) {
+    const num = parseFloat(str);
+    if (Number.isFinite(num) && num > 20000 && num < 90000) {
+      return Math.round((num - 25569) * 86400000);
+    }
+  }
+  const mSheet = str.match(/^(\d{1,2})-([A-Za-z]{3})-(\d{2,4})(?:\s+(\d{1,2}):(\d{2})(?::(\d{2}))?)?$/);
+  if (mSheet) {
+    const mon = AUTOLOG_MONTHS[mSheet[2].toLowerCase()];
+    if (mon !== undefined) {
+      const yr = mSheet[3].length === 2 ? 2000 + parseInt(mSheet[3], 10) : parseInt(mSheet[3], 10);
+      const dd = parseInt(mSheet[1], 10);
+      const hh = mSheet[4] ? parseInt(mSheet[4], 10) : 0;
+      const mm = mSheet[5] ? parseInt(mSheet[5], 10) : 0;
+      const ss = mSheet[6] ? parseInt(mSheet[6], 10) : 0;
+      return Date.UTC(yr, mon, dd, hh, mm, ss);
+    }
+  }
+  const mUk = str.match(/^(\d{1,2})\/(\d{1,2})\/(\d{2,4})(?:[,\s]+(\d{1,2}):(\d{2})(?::(\d{2}))?)?$/);
+  if (mUk) {
+    const yr = mUk[3].length === 2 ? 2000 + parseInt(mUk[3], 10) : parseInt(mUk[3], 10);
+    const mon = parseInt(mUk[2], 10) - 1;
+    const dd = parseInt(mUk[1], 10);
+    const hh = mUk[4] ? parseInt(mUk[4], 10) : 0;
+    const mm = mUk[5] ? parseInt(mUk[5], 10) : 0;
+    const ss = mUk[6] ? parseInt(mUk[6], 10) : 0;
+    return Date.UTC(yr, mon, dd, hh, mm, ss);
+  }
+  const parsed = Date.parse(str);
+  return Number.isNaN(parsed) ? null : parsed;
+}
+
+/**
+ * Returns true when `newTs` represents a strictly newer AutoLog timestamp than `oldTs`.
+ * Mirrors `isAutoLogTimestampNewer_` verbatim.
+ * @param {any} newTs
+ * @param {any} oldTs
+ * @returns {boolean}
+ */
+export function isAutoLogTimestampNewer(newTs, oldTs) {
+  if (!newTs || !oldTs) return false;
+  const newStr = String(newTs).trim();
+  const oldStr = String(oldTs).trim();
+  if (!newStr || !oldStr || newStr === oldStr) return false;
+  const newMs = parseAutoLogTimestampMs(newTs);
+  const oldMs = parseAutoLogTimestampMs(oldTs);
+  if (newMs !== null && oldMs !== null) {
+    return newMs > oldMs;
+  }
+  return newStr !== oldStr;
 }

@@ -23,7 +23,7 @@ import {
   buildCompositeRowDeepDiveData,
   normalizeComparisonMetric,
 } from "../services/figureComparisonHelper";
-import { downloadCsv, sanitizeSpreadsheetTerms } from "../utils/helpers";
+import { downloadCsv, sanitizeSpreadsheetTerms, stripCurrency } from "../utils/helpers";
 import { hydratePortalKeyDataPayload } from "../utils/portalPayloadCompact";
 import { toast, dismissToast } from "../utils/toastManager";
 import {
@@ -994,7 +994,8 @@ export default function BudgetView({
     [allSalaryIncreaseRules, activeFyStartYm, perFyListsEnabled]
   );
   const sourceRuleCountByFyIdx = useMemo(() => {
-    return [0, 1, 2].map((idx) => {
+    const indices = Array.isArray(fyConfigs) && fyConfigs.length > 0 ? fyConfigs.map((_, idx) => idx) : [0, 1, 2];
+    return indices.map((idx) => {
       const fyYm =
         budgetData?.fyStartYms?.[idx] ||
         fyConfigs?.[idx]?.months?.[0]?.parsed?.isoMonth ||
@@ -1495,8 +1496,8 @@ export default function BudgetView({
               let nextFte = resolved.fte;
               let nextPen = resolved.hasPension;
               if (u.field === "fteSalary") {
-                const cleaned = String(u.value ?? "").replace(/[£$€,\s]/g, "").trim();
-                nextFteSalary = cleaned === "" ? 0 : Math.max(0, Math.round((Number(cleaned) || 0) * 100) / 100);
+                const cleaned = stripCurrency(u.value, thousandsSeparator);
+                nextFteSalary = cleaned === "" ? 0 : Math.max(0, Math.round(parseMoney(u.value, thousandsSeparator) * 100) / 100);
               } else if (u.field === "fte") {
                 const parsedF = Number(u.value);
                 nextFte = Number.isFinite(parsedF) && parsedF > 0 ? Math.min(2, parsedF) : resolved.fte;
@@ -1591,7 +1592,7 @@ export default function BudgetView({
         return nextData;
       });
     },
-    [formatOptimisticDisplayVal, getClientId, setCachedClientData, activeFyStartYm, perFyListsEnabled, activeMetaCols.equivCol, formatMoney2]
+    [formatOptimisticDisplayVal, getClientId, setCachedClientData, activeFyStartYm, perFyListsEnabled, activeMetaCols.equivCol, formatMoney2, thousandsSeparator]
   );
 
   const flushPendingSaves = useCallback(
@@ -1883,6 +1884,11 @@ export default function BudgetView({
           sheetRow,
           startColLetter,
           endColLetter,
+          fyIdx: selectedFyIdx,
+          ...(activeFyStartYm ? { fyStartYm: activeFyStartYm } : {}),
+          ...(Array.isArray(currentFy?.months) && currentFy.months.length > 0
+            ? { monthKeys: currentFy.months.map((m) => m?.parsed?.isoMonth || "").filter(Boolean) }
+            : {}),
           values,
           rowDescription:
             sheetRow === 5
@@ -1968,10 +1974,10 @@ export default function BudgetView({
       }
       val = str.replace(/%/g, "").trim();
     } else if (isBudgetMonthColIdx(colIdx) || (sheetRow >= 58 && sheetRow <= 112 && canonColIdx === 1)) {
-      val = String(val).replace(/[£$€,\s]/g, "").trim();
+      val = stripCurrency(val, thousandsSeparator);
     }
     return val;
-  }, [isSysAdmin]);
+  }, [isSysAdmin, thousandsSeparator]);
 
   // ───────────────────────────────────────────────────────────────────────────
   // CLIENT TARGETS STATE & HANDLERS (BOTTOM OF BUDGET SCREEN)
@@ -2728,7 +2734,7 @@ export default function BudgetView({
     const isSaving = savingKey === `${sheetRow}_${colIdx}`;
     const initialEditVal =
       isSemanticFteSalary || isSemanticFte
-        ? String(cellValue ?? "").replace(/[£$€,\s]/g, "").trim()
+        ? stripCurrency(cellValue, thousandsSeparator)
         : formatBudgetCellSeed(sheetRow, colIdx, cellValue);
 
     return {
@@ -3071,7 +3077,7 @@ export default function BudgetView({
 
     const rawFte = parseFloat(String(newEmpFte || "1").trim());
     const cleanFte = Number.isFinite(rawFte) && rawFte > 0 && rawFte <= 2 ? Math.round(rawFte * 10000) / 10000 : 1;
-    const rawSalNum = parseFloat(String(newEmpSalary || "0").replace(/[£$€,\s]/g, ""));
+    const rawSalNum = parseMoney(newEmpSalary || 0, thousandsSeparator);
     const cleanSalNum = Number.isFinite(rawSalNum) && rawSalNum >= 0 ? rawSalNum : 0;
     const equivToSend = isSalaryParityFy ? Math.round(cleanSalNum * cleanFte * 100) / 100 : newEmpSalary;
 
@@ -3193,21 +3199,18 @@ export default function BudgetView({
     (sheetRow) => {
       const row = matrix?.[sheetRow - 1];
       if (!row) return false;
-      const allFyBlocks = [
-        [6, 17],
-        [21, 32],
-        [36, 47],
-      ];
-      for (let f = 0; f < allFyBlocks.length; f++) {
+      const allFyCols = Array.isArray(fyConfigs) && fyConfigs.length > 0
+        ? fyConfigs.map((fc) => (Array.isArray(fc?.monthCols) ? fc.monthCols : []))
+        : [Array.from({ length: 12 }, (_, i) => 6 + i), Array.from({ length: 12 }, (_, i) => 21 + i), Array.from({ length: 12 }, (_, i) => 36 + i)];
+      for (let f = 0; f < allFyCols.length; f++) {
         if (f === selectedFyIdx) continue;
-        const [sC, eC] = allFyBlocks[f];
-        for (let c = sC; c <= eC; c++) {
+        for (const c of allFyCols[f]) {
           if (Math.abs(parseNum(row[c]?.v)) > 0.005) return true;
         }
       }
       return false;
     },
-    [matrix, selectedFyIdx]
+    [matrix, selectedFyIdx, fyConfigs]
   );
 
   const openDeleteBudgetRowPrompt = useCallback(

@@ -44,6 +44,29 @@ const toNum_ = (v, fallback = 0) => {
 const TAG_RE =
   /^\[UnifiedRetainer\]\s*(.*?)\s*\|\s*job:([0-9a-f0-9-]{36})\s*\|\s*ym:(\d{4}-\d{2})(?:\s*\|\s*overflow:(\d+))?$/i;
 
+function resolveJobFxMult_(job, tenantKeyInfo) {
+  const primaryCurrency = String(tenantKeyInfo?.primary_currency || "GBP").trim().toUpperCase();
+  const jobCurrency = String(
+    job?.currency_code || job?.raw_scalars?.currencyCode || job?.raw_scalars?.currency || ""
+  ).trim().toUpperCase();
+  const rawJobFx = Number(
+    job?.fx_rate ?? job?.exchange_rate ?? job?.currency_rate ?? job?.raw_scalars?.exchangeRate ?? job?.raw_scalars?.fxRate
+  );
+  return jobCurrency && jobCurrency !== primaryCurrency && Number.isFinite(rawJobFx) && rawJobFx > 0
+    ? rawJobFx
+    : 1;
+}
+
+function resolveItemFxMult_(item, fxMult, primaryCurrency, isInv) {
+  const cur = String(item?.currency_code || "").trim().toUpperCase();
+  const inHome = Boolean(
+    (isInv ? item?.accounting_invoice_id : item?.accounting_direct_cost_id) ||
+      item?.is_synced ||
+      (cur && cur === primaryCurrency)
+  );
+  return fxMult !== 1 && !inHome ? fxMult : 1;
+}
+
 const PRESERVED_CLEARED_SCALAR_KEYS = new Set([
   "0", "1", "2", "3", "30", "32", "33", "34", "35", "36", "37", "38", "39",
 ]);
@@ -165,6 +188,7 @@ function groupItemsByPeriod_(job, periods, invoices, expenses) {
  * @param {any[]} [params.expenses]
  * @param {any} [params.seriesRecord]
  * @param {any[]} [params.rateTiers]
+ * @param {any} [params.tenantKeyInfo]
  * @returns {boolean}
  */
 export function shouldExpandUnifiedRetainerForBridge({
@@ -174,6 +198,7 @@ export function shouldExpandUnifiedRetainerForBridge({
   expenses = [],
   seriesRecord = null,
   rateTiers = [],
+  tenantKeyInfo = null,
 }) {
   if (!job || String(job.tab_type || "confirmed").toLowerCase() === "pipeline") return false;
   if (!Array.isArray(periods) || periods.length === 0) return false;
@@ -205,8 +230,9 @@ export function shouldExpandUnifiedRetainerForBridge({
     return true;
   }
 
-  const baseRev = toNum_(job.revenue, 0);
-  const baseDc = toNum_(job.direct_costs, 0);
+  const fxMult = resolveJobFxMult_(job, tenantKeyInfo);
+  const baseRev = toNum_(job.revenue, 0) * fxMult;
+  const baseDc = toNum_(job.direct_costs, 0) * fxMult;
   for (const p of periods) {
     const lc = readRetainerPeriodLifecycle(p);
     if (lc.periodStatus === "paused" || Boolean(lc.billingGroupKey)) return true;
@@ -214,8 +240,8 @@ export function shouldExpandUnifiedRetainerForBridge({
       lc.isManualOverride ||
       p?.metadata?.revenueOverridden ||
       p?.metadata?.directCostOverridden ||
-      Math.abs(toNum_(p.revenue, 0) - baseRev) > 0.01 ||
-      Math.abs(toNum_(p.direct_costs, 0) - baseDc) > 0.01
+      Math.abs(toNum_(p.revenue, 0) * fxMult - baseRev) > 0.01 ||
+      Math.abs(toNum_(p.direct_costs, 0) * fxMult - baseDc) > 0.01
     ) {
       return true;
     }
@@ -304,6 +330,7 @@ export function expandUnifiedRetainersForSheetBridge({
         expenses: exps,
         seriesRecord,
         rateTiers,
+        tenantKeyInfo,
       })
     ) {
       nextJobs.push(job);
@@ -312,8 +339,10 @@ export function expandUnifiedRetainersForSheetBridge({
 
     const rawTiers = resolveRawTiers_(rateTiers, seriesRecord);
     const normalizedTiers = normalizeRateTiers(rawTiers, seriesRecord, job);
-    const baseRev = toNum_(job.revenue, 0);
-    const baseDc = toNum_(job.direct_costs, 0);
+    const primaryCurrency = String(tenantKeyInfo?.primary_currency || "GBP").trim().toUpperCase();
+    const fxMult = resolveJobFxMult_(job, tenantKeyInfo);
+    const baseRev = toNum_(job.revenue, 0) * fxMult;
+    const baseDc = toNum_(job.direct_costs, 0) * fxMult;
 
     const { sortedPeriods, invsByPeriodId, expsByPeriodId } = groupItemsByPeriod_(job, periods, invs, exps);
 
@@ -331,18 +360,24 @@ export function expandUnifiedRetainersForSheetBridge({
       let invNetSum = 0;
       for (const inv of cInvs) {
         if (!inv) continue;
-        invNetSum += toNum_(inv.amount, 0) - toNum_(inv.of_which_recharged, 0);
+        const invFx = resolveItemFxMult_(inv, fxMult, primaryCurrency, true);
+        invNetSum += (toNum_(inv.amount, 0) - toNum_(inv.of_which_recharged, 0)) * invFx;
       }
-      const expSum = cExps.reduce((acc, ex) => acc + toNum_(ex?.amount, 0), 0);
+      const expSum = cExps.reduce((acc, ex) => {
+        const expFx = resolveItemFxMult_(ex, fxMult, primaryCurrency, false);
+        return acc + toNum_(ex?.amount, 0) * expFx;
+      }, 0);
       const bgKey = lc.billingGroupKey || "";
+      const tierRevHome = tier?.monthlyRevenue != null ? toNum_(tier.monthlyRevenue, 0) * fxMult : null;
+      const periodRevHome = periodRec?.revenue != null ? toNum_(periodRec.revenue, 0) * fxMult : null;
       const basePeriodTargetRev =
         lc.periodStatus === "paused"
           ? 0
           : lc.isManualOverride || lc.periodStatus === "closed_pin" || periodRec?.metadata?.revenueOverridden
-            ? toNum_(periodRec?.revenue, tier?.monthlyRevenue ?? baseRev)
+            ? (periodRevHome != null ? periodRevHome : (tierRevHome ?? baseRev))
             : toNum_(periodRec?.revenue, 0) > 0
-              ? toNum_(periodRec.revenue, 0)
-              : tier?.monthlyRevenue ?? baseRev;
+              ? periodRevHome
+              : tierRevHome ?? baseRev;
       const info = { periodRec, lc, periodYm, tier, cInvs, cExps, invNetSum, expSum, bgKey, basePeriodTargetRev };
       if (bgKey) {
         if (!bgAgg.has(bgKey)) {
@@ -428,14 +463,16 @@ export function expandUnifiedRetainersForSheetBridge({
         } else {
           cEt = basePeriodTargetRev;
         }
+        const periodDcHome = toNum_(periodRec?.direct_costs, 0) * fxMult;
+        const tierDcHome = tier?.monthlyDirectCosts != null ? toNum_(tier.monthlyDirectCosts, 0) * fxMult : null;
         if (lc.periodStatus === "closed_pin" || lc.isManualOverride || periodRec?.metadata?.directCostOverridden) {
-          cEw = toNum_(periodRec?.direct_costs, 0);
+          cEw = periodDcHome;
         } else if (g.groupHasExpenses && g.activeMembers.length > 0) {
           cEw = g.groupExpSum / g.activeMembers.length;
         } else {
           cEw = toNum_(periodRec?.direct_costs, 0) > 0
-            ? toNum_(periodRec.direct_costs, 0)
-            : tier?.monthlyDirectCosts ?? baseDc;
+            ? periodDcHome
+            : tierDcHome ?? baseDc;
         }
       } else {
         if (cInvs.length > 0 && lc.periodStatus !== "closed_pin") {
@@ -451,9 +488,9 @@ export function expandUnifiedRetainersForSheetBridge({
           periodRec?.metadata?.directCostOverridden ||
           periodRec?.metadata?.unifiedPeriodAnchor === true
         ) {
-          cEw = toNum_(periodRec?.direct_costs, 0);
+          cEw = toNum_(periodRec?.direct_costs, 0) * fxMult;
         } else {
-          cEw = tier?.monthlyDirectCosts ?? baseDc;
+          cEw = tier?.monthlyDirectCosts != null ? toNum_(tier.monthlyDirectCosts, 0) * fxMult : baseDc;
         }
       }
 
@@ -494,24 +531,37 @@ export function expandUnifiedRetainersForSheetBridge({
           }
           return out;
         };
-        const chunkInvs = cInvs.slice(chunkIdx * 3, chunkIdx * 3 + 3).map((inv, idxInChunk) => ({
-          ...inv,
-          id: `${inv.id}__ur_${pSortIdx}_${chunkIdx}_${idxInChunk}`,
-          job_id: synId,
-          row_offset: 0,
-          slot_index: idxInChunk,
-          custom_formulas: stripRowCoordFormulas_(inv.custom_formulas),
-          semantic_formulas: {},
-        }));
-        const chunkExps = cExps.slice(chunkIdx * 3, chunkIdx * 3 + 3).map((exp, idxInChunk) => ({
-          ...exp,
-          id: `${exp.id}__ur_${pSortIdx}_${chunkIdx}_${idxInChunk}`,
-          job_id: synId,
-          row_offset: 0,
-          slot_index: idxInChunk,
-          custom_formulas: stripRowCoordFormulas_(exp.custom_formulas),
-          semantic_formulas: {},
-        }));
+        const chunkInvs = cInvs.slice(chunkIdx * 3, chunkIdx * 3 + 3).map((inv, idxInChunk) => {
+          const invFx = resolveItemFxMult_(inv, fxMult, primaryCurrency, true);
+          return {
+            ...inv,
+            id: `${inv.id}__ur_${pSortIdx}_${chunkIdx}_${idxInChunk}`,
+            job_id: synId,
+            row_offset: 0,
+            slot_index: idxInChunk,
+            ...(invFx !== 1
+              ? {
+                  amount: ROUND2(toNum_(inv.amount, 0) * invFx),
+                  of_which_recharged: ROUND2(toNum_(inv.of_which_recharged, 0) * invFx),
+                }
+              : {}),
+            custom_formulas: stripRowCoordFormulas_(inv.custom_formulas),
+            semantic_formulas: {},
+          };
+        });
+        const chunkExps = cExps.slice(chunkIdx * 3, chunkIdx * 3 + 3).map((exp, idxInChunk) => {
+          const expFx = resolveItemFxMult_(exp, fxMult, primaryCurrency, false);
+          return {
+            ...exp,
+            id: `${exp.id}__ur_${pSortIdx}_${chunkIdx}_${idxInChunk}`,
+            job_id: synId,
+            row_offset: 0,
+            slot_index: idxInChunk,
+            ...(expFx !== 1 ? { amount: ROUND2(toNum_(exp.amount, 0) * expFx) } : {}),
+            custom_formulas: stripRowCoordFormulas_(exp.custom_formulas),
+            semantic_formulas: {},
+          };
+        });
 
         const projJob = {
           ...job,
@@ -567,6 +617,7 @@ export function expandUnifiedRetainersForSheetBridge({
  * @param {any[]} [params.existingJobs]
  * @param {any[]} [params.existingPeriods]
  * @param {any[]} [params.existingSeries]
+ * @param {any} [params.tenantKeyInfo]
  * @returns {any[]}
  */
 export function collapseInboundUnifiedRetainersFromSheetBridge({
@@ -574,6 +625,7 @@ export function collapseInboundUnifiedRetainersFromSheetBridge({
   existingJobs = [],
   existingPeriods = [],
   existingSeries = [],
+  tenantKeyInfo = null,
 }) {
   if (!Array.isArray(parsedJobs) || parsedJobs.length === 0) return parsedJobs;
 
@@ -608,6 +660,7 @@ export function collapseInboundUnifiedRetainersFromSheetBridge({
     emittedJobs.add(tag.jobId);
 
     const existingJob = existingJobById.get(tag.jobId);
+    const fxMult = resolveJobFxMult_(existingJob, tenantKeyInfo);
     const preservedSeriesId = existingJob.retainer_series_id || null;
     const preservedSeriesKey =
       (preservedSeriesId && existingSeriesById.get(preservedSeriesId)?.series_key) || "";
@@ -694,19 +747,21 @@ export function collapseInboundUnifiedRetainersFromSheetBridge({
             pInvs.reduce((acc, inv) => acc + (toNum_(inv?.amount, 0) - toNum_(inv?.of_which_recharged, 0)), 0)
           );
           const pExpSum = ROUND2(pExps.reduce((acc, exp) => acc + toNum_(exp?.amount, 0), 0));
-          const expectedProjRev = pInvs.length > 0 ? pInvNetSum : ROUND2(toNum_(existingPeriod.revenue, 0));
-          const expectedProjDc = pExps.length > 0 ? pExpSum : ROUND2(toNum_(existingPeriod.direct_costs, 0));
+          const existingPeriodRevHome = ROUND2(toNum_(existingPeriod.revenue, 0) * fxMult);
+          const existingPeriodDcHome = ROUND2(toNum_(existingPeriod.direct_costs, 0) * fxMult);
+          const expectedProjRev = pInvs.length > 0 ? pInvNetSum : existingPeriodRevHome;
+          const expectedProjDc = pExps.length > 0 ? pExpSum : existingPeriodDcHome;
           if (
-            Math.abs(inRev - toNum_(existingPeriod.revenue, 0)) > 0.01 &&
+            Math.abs(inRev - existingPeriodRevHome) > 0.01 &&
             Math.abs(inRev - expectedProjRev) > 0.01
           ) {
-            extraFields[`${nextOff}:32`] = ROUND2(inRev);
+            extraFields[`${nextOff}:32`] = ROUND2(inRev / fxMult);
           }
           if (
-            Math.abs(inDc - toNum_(existingPeriod.direct_costs, 0)) > 0.01 &&
+            Math.abs(inDc - existingPeriodDcHome) > 0.01 &&
             Math.abs(inDc - expectedProjDc) > 0.01
           ) {
-            extraFields[`${nextOff}:33`] = ROUND2(inDc);
+            extraFields[`${nextOff}:33`] = ROUND2(inDc / fxMult);
           }
         }
       }

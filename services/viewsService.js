@@ -42,6 +42,7 @@ import {
 import {
   normalizeBudgetNonOperatingByFy,
   normalizeCorpTaxConfig,
+  redactBelowOperatingProfitForRestrictedUser,
 } from "../utils/corpTaxCalcHelper.js";
 import { DEFAULT_MATERNITY_POLICY, normalizeMaternityPolicy } from "../utils/salaryAdjustmentCore.js";
 import { getSupabaseAdmin } from "./supabaseClient.js";
@@ -305,19 +306,38 @@ export function sanitizeViewDataForUser(result, sessionUser) {
             })
           )
         : undefined;
+    const redactedBelowOpByFy =
+      restResult.belowOperatingProfitByFy && typeof restResult.belowOperatingProfitByFy === "object"
+        ? Object.fromEntries(
+            Object.entries(restResult.belowOperatingProfitByFy).map(([k, v]) => [
+              k,
+              v && typeof v === "object" ? redactBelowOperatingProfitForRestrictedUser(v) : v,
+            ])
+          )
+        : undefined;
     return {
       ...restResult,
       salaryIncreaseRules: [],
       temporaryAdjustments: [],
       plannedBonuses: [],
+      commissionsAssumptionsByFy: {},
+      commissionSuggestionsByFy: {},
+      salaryParityByFy: null,
       ...(redactedLocksByFy ? { budgetLocksByFy: redactedLocksByFy } : {}),
+      ...(redactedBelowOpByFy ? { belowOperatingProfitByFy: redactedBelowOpByFy } : {}),
       ...(Object.prototype.hasOwnProperty.call(restResult, "salarySyncByFy") ? { salarySyncByFy: {} } : {}),
       budgetItemMetaByRow: safeMeta,
       ...(safeMetaByFy ? { budgetItemMetaByFyAndRow: safeMetaByFy } : {}),
       matrix: result.matrix.map((row, idx) => {
         const sheetRow = idx + 1;
         if (sheetRow >= 58 && sheetRow <= 120) {
-          return Array.isArray(row) ? row.map((cell, cIdx) => (cIdx === 0 ? cell : null)) : row;
+          return Array.isArray(row) ? row.map(() => null) : row;
+        }
+        if (idx > 0 && Array.isArray(row)) {
+          const lbl = String(row[0]?.v || "");
+          if (SENSITIVE_VIEW_ROW_RE.test(lbl)) {
+            return redactCellRow_(row);
+          }
         }
         return row;
       }),

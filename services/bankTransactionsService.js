@@ -25,6 +25,7 @@ import { getSupabaseAdmin, isSupabaseConfigured, isSupabaseControlPlaneActive } 
 import { fetchClientBankReconciliationStatus } from "./bankReconciliationStatusService.js";
 import { loadTenantReconMeta } from "./stage6SchemaStatus.js";
 import { unwrapSheetId } from "./sheetTokenService.js";
+import { waitUntil } from "@vercel/functions";
 import { normalizeBankAccountKey } from "../utils/bankAccountMatchHelpers.js";
 import {
   VALID_RECON_CATEGORIES,
@@ -855,7 +856,7 @@ export async function fetchClientReconciledBankTransactions({
   // 6. Ingestion: Sage Business Cloud Accounting (v3.1)
   if (activeTool === "sage") {
     let accessToken = activeTokens.tokens?.accessToken;
-    const businessId = activeTokens.tenantId || "";
+    const businessId = activeTokens.businessId || activeTokens.tenantId || "";
 
     const doRefreshSage = async (forceRefresh = true) => {
       console.log(`Bank Recon: Refreshing Sage access token for ${resolvedClient}...`);
@@ -1034,10 +1035,12 @@ export async function fetchClientReconciledBankTransactions({
   let learningMap = prefetchedContext?.learningMap || null;
   if (!learningMap) {
     learningMap = new Map();
-    if (reconSheetId) {
+    const effectiveReconKey = reconSheetId
+      ? (extractSheetIdFromUrl(reconSheetId) || reconSheetId)
+      : (sbCtx?.reconSheetId || resolvedClient || "");
+    if (effectiveReconKey) {
       try {
-        const cleanReconId = extractSheetIdFromUrl(reconSheetId) || reconSheetId;
-        learningMap = await buildLearningMapFromReconSheet(cleanReconId, sheets);
+        learningMap = await buildLearningMapFromReconSheet(effectiveReconKey, sheets);
       } catch (learnErr) {
         console.warn("⚠️ Could not build historical learning map:", learnErr.message);
       }
@@ -1088,21 +1091,26 @@ export async function fetchClientReconciledBankTransactions({
       matchedRuleCounts.set(rid, (matchedRuleCounts.get(rid) || 0) + 1);
     }
   }
-  if (matchedRuleCounts.size > 0 && isSupabaseConfigured() && resolvedClient) {
-    Promise.resolve().then(async () => {
+  if (matchedRuleCounts.size > 0 && isSupabaseConfigured() && (sbCtx?.clientId || resolvedClient)) {
+    const telemetryTask = (async () => {
       const sb = getSupabaseAdmin();
       if (!sb) return;
-      const { data: clRow } = await sb
-        .from("clients")
-        .select("id")
-        .eq("client_name", resolvedClient)
-        .maybeSingle();
-      if (!clRow?.id) return;
+      let targetClientId = sbCtx?.clientId || null;
+      if (!targetClientId) {
+        const escName = String(resolvedClient || "").replace(/[%_\\]/g, "\\$&");
+        const { data: clRow } = await sb
+          .from("clients")
+          .select("id")
+          .ilike("client_name", escName)
+          .maybeSingle();
+        targetClientId = clRow?.id || null;
+      }
+      if (!targetClientId) return;
       const ruleIds = [...matchedRuleCounts.keys()].slice(0, 500);
       const { data: curRules } = await sb
         .from("pulse_bank_recon_rules")
         .select("id, times_matched")
-        .eq("client_id", clRow.id)
+        .eq("client_id", targetClientId)
         .in("id", ruleIds)
         .limit(500);
       const nowIso = new Date().toISOString();
@@ -1115,13 +1123,19 @@ export async function fetchClientReconciledBankTransactions({
             times_matched: (Number(r.times_matched) || 0) + hitCount,
             last_matched_at: nowIso,
           })
-          .eq("client_id", clRow.id)
-          .eq("id", r.id);
+          .eq("client_id", targetClientId)
+          .eq("id", r.id)
+          .eq("times_matched", Number(r.times_matched) || 0);
         if (ruleTelErr) {
           console.warn("[bankTransactionsService] rule telemetry update warning:", ruleTelErr.message);
         }
       }
-    }).catch(() => {});
+    })().catch(() => {});
+    try {
+      waitUntil(telemetryTask);
+    } catch {
+      // Fallback outside Vercel runtime
+    }
   }
 
   return {

@@ -762,7 +762,7 @@ async function fetchXeroCostAndPayrollTransactions(
     });
     const isExcludedParty = /hmrc|nest|pension|director'?s?\s*loan|vat/i.test(vendor);
     if (hasPayrollLine && vendor && !isExcludedParty) {
-      const amt = round2(Number(bt.Total) || 0);
+      const amt = toBaseCurrency(bt.Total, bt.CurrencyCode, bt.CurrencyRate);
       if (amt > 0.01) {
         bankPayrollTxns.push({
           payee: vendor,
@@ -811,9 +811,22 @@ async function fetchQuickBooksCostAndPayrollTransactions(
     return res?.ok ? (res.json || null) : null;
   };
 
-  const [billsJson, purchasesJson] = await Promise.all([
-    qbQuery(`SELECT * FROM Bill WHERE TxnDate >= '${dateStr}' MAXRESULTS 1000`),
-    qbQuery(`SELECT * FROM Purchase WHERE TxnDate >= '${dateStr}' MAXRESULTS 1000`),
+  const qbQueryPaged = async (baseSql, entityKey) => {
+    const out = [];
+    const PAGE = 1000;
+    for (let startPos = 1; startPos <= 20001; startPos += PAGE) {
+      const json = await qbQuery(`${baseSql} STARTPOSITION ${startPos} MAXRESULTS ${PAGE}`);
+      const batch = json?.QueryResponse?.[entityKey];
+      if (!Array.isArray(batch) || batch.length === 0) break;
+      out.push(...batch);
+      if (batch.length < PAGE) break;
+    }
+    return out;
+  };
+
+  const [billRows, purchaseRows] = await Promise.all([
+    qbQueryPaged(`SELECT * FROM Bill WHERE TxnDate >= '${dateStr}'`, "Bill"),
+    qbQueryPaged(`SELECT * FROM Purchase WHERE TxnDate >= '${dateStr}'`, "Purchase"),
   ]);
 
   const contractorTxns = [];
@@ -829,7 +842,7 @@ async function fetchQuickBooksCostAndPayrollTransactions(
     return round2(raw);
   };
 
-  for (const b of billsJson?.QueryResponse?.Bill || []) {
+  for (const b of billRows) {
     const txDate = parseYear0Date(b.TxnDate);
     if (!txDate || txDate < sinceDate) continue;
     const matchLines = (b.Line || []).filter((l) => {
@@ -863,7 +876,7 @@ async function fetchQuickBooksCostAndPayrollTransactions(
     });
   }
 
-  for (const p of purchasesJson?.QueryResponse?.Purchase || []) {
+  for (const p of purchaseRows) {
     const txDate = parseYear0Date(p.TxnDate);
     if (!txDate || txDate < sinceDate) continue;
     const payee = String(p.EntityRef?.name || "").trim();
@@ -903,7 +916,7 @@ async function fetchQuickBooksCostAndPayrollTransactions(
       /wages|payroll|net pay|salaries/i.test(String(l.AccountBasedExpenseLineDetail?.AccountRef?.name || "") + " " + String(l.Description || ""))
     );
     if (isPayroll && payee && !/hmrc|pension|director/i.test(payee)) {
-      const amt = round2(Number(p.TotalAmt) || 0);
+      const amt = qbToBase(p.TotalAmt, p.CurrencyRef?.value, p.ExchangeRate);
       if (amt > 0.01) {
         bankPayrollTxns.push({ payee, amount: amt, monthKey: monthKeyFromDate(txDate), dateObj: txDate });
       }
@@ -1994,9 +2007,9 @@ function findOutgoingsLandmarks(colA = []) {
   const expenseStartRow = otherExpHeaderIdx !== -1 ? otherExpHeaderIdx + 3 : 126;
   let expenseEndRow = totalOtherExpIdx !== -1 ? totalOtherExpIdx : 224;
   if (rechargedIdx !== -1 && rechargedIdx + 1 <= expenseEndRow) {
-    expenseEndRow = rechargedIdx; // 1-based row strictly before Recharged expenses
+    expenseEndRow = Math.min(rechargedIdx, 224); // 1-based row strictly before Recharged expenses
   } else {
-    expenseEndRow = expenseEndRow - 1;
+    expenseEndRow = Math.min(expenseEndRow - 1, 224);
   }
 
   return {

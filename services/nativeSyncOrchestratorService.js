@@ -458,12 +458,14 @@ export async function loadClientExecutionLogGrid(ctx, { limit = 50 } = {}) {
   const supabase = getSupabaseAdmin();
   if (!supabase || !ctx?.clientId) return [GASEXECLOGS_HEADERS];
 
+  const safeLimit = Math.max(1, Math.min(Number(limit) || 50, 200));
+  // bounded-select-ok: capped to <= 200 recent execution log rows
   const { data, error } = await supabase
     .from("pulse_execution_logs")
     .select("timestamp_display, function_name, trigger_source, duration_text, status, summary, transcript")
     .eq("client_id", ctx.clientId)
     .order("sort_seq", { ascending: false })
-    .limit(Math.max(1, Math.min(Number(limit) || 50, 200)));
+    .limit(safeLimit);
 
   if (error) throw new Error(`pulse_execution_logs load failed: ${error.message}`);
 

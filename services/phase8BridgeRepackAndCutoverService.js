@@ -656,7 +656,8 @@ export async function syncJobBridgeLayoutAfterDirectWrite(
     const { error: delLmErr } = await supabase
       .from("pulse_sheet_bridge_layout_map")
       .delete()
-      .in("id", staleLayoutIds);
+      .in("id", staleLayoutIds)
+      .eq("client_id", ctx.clientId);
     if (delLmErr) throw new Error(`Failed deleting stale bridge layout rows: ${delLmErr.message}`);
   }
   for (let i = 0; i < desiredLayoutRows.length; i += 250) {
@@ -1344,7 +1345,8 @@ export async function syncManyJobBridgeLayoutsAfterDirectWrite(
     const { error: delLmErr } = await supabase
       .from("pulse_sheet_bridge_layout_map")
       .delete()
-      .in("id", allStaleLayoutIds.slice(i, i + 200));
+      .in("id", allStaleLayoutIds.slice(i, i + 200))
+      .eq("client_id", ctx.clientId);
     if (delLmErr) throw new Error(`Failed deleting stale bridge layout rows: ${delLmErr.message}`);
   }
   for (let i = 0; i < allDesiredLayoutRows.length; i += 250) {
@@ -1859,7 +1861,11 @@ export async function repackClientBridgeLayoutMap(
         if (dErr) throw new Error(`Failed deleting ghost formula expenses during repack: ${dErr.message}`);
       }
       for (let i = 0; i < staleIds.length; i += 200) {
-        const { error: dErr } = await supabase.from("pulse_sheet_bridge_layout_map").delete().in("id", staleIds.slice(i, i + 200));
+        const { error: dErr } = await supabase
+          .from("pulse_sheet_bridge_layout_map")
+          .delete()
+          .in("id", staleIds.slice(i, i + 200))
+          .eq("client_id", ctx.clientId);
         if (dErr) throw new Error(`Failed deleting stale bridge layout rows during repack: ${dErr.message}`);
       }
       for (let i = 0; i < layoutUpserts.length; i += 250) {

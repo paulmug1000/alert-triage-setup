@@ -294,7 +294,7 @@ export default function ReconStep4CloseAndPush({
             {!scorecard.actual.has
               ? "Actual closing balance missing"
               : inBalance
-                ? "In balance (£0.00)"
+                ? `In balance (${formatReconGBP(0)})`
                 : `Closing difference: ${formatSignedReconGBP(scorecard.diff)}`}
           </span>
         </div>

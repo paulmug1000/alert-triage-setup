@@ -214,6 +214,7 @@ export default function AlertUnassignedModalHost({
         thousandsSeparator={thousandsSeparator}
         isLoading={loading}
         isSysAdmin={isSysAdmin}
+        isReadOnly={isReadOnly}
         onClose={onClose}
         onOpenItemDetails={(it) => setDetailRef({ id: it.id })}
         onCreateNewJob={mode === "invoices" ? (inv) => setNewJobModalInv(inv) : null}
@@ -268,7 +269,7 @@ export default function AlertUnassignedModalHost({
         />
       )}
 
-      {mode === "invoices" && newJobModalInv && (
+      {!isReadOnly && mode === "invoices" && newJobModalInv && (
         <InvoicesNewJobModal
           newJobData={{
             inv: {

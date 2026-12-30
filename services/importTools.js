@@ -1843,7 +1843,17 @@ Return ONLY valid JSON: { "period": "MMM YYYY", "employees": [{ "originalName": 
       const timeWorkMonthKey = eomTargetMonthToWorkMonth_(resolvedTargetMonthKey || monthStrToEomKey_(targetMonthStr));
       await autoCompleteLinkedEomTask_(sheets, automationCommanderSheetId, resolvedClientName, "time_import", timeWorkMonthKey);
     }
-    return res.status(200).json({ success: true, status: "COMPLETE", extractedData, targetMonthKey: resolvedTargetMonthKey, ...writeResult });
+    const isSysAdmin = Boolean(sessionUser?.isAdmin || sessionUser?.role === "Admin");
+    const safeWriteResult = isSysAdmin
+      ? writeResult
+      : {
+          ...writeResult,
+          ...(writeResult && "startCol" in writeResult ? { startCol: undefined } : {}),
+          ...(typeof writeResult?.error === "string"
+            ? { error: sanitizeSpreadsheetTerms(writeResult.error) }
+            : {}),
+        };
+    return res.status(200).json({ success: true, status: "COMPLETE", extractedData, targetMonthKey: resolvedTargetMonthKey, ...safeWriteResult });
   } catch (err) {
     return res.status(500).json({ success: false, error: formatSafeApiError(err, sessionUser, "Request failed.") });
   } finally {

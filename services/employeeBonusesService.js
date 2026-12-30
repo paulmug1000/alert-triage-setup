@@ -442,6 +442,7 @@ export async function syncEmployeeOneOffBonusesToEmployees_({
             .select(EMPLOYEE_SELECT_COLS)
             .eq("client_id", sbCtx.clientId)
             .order("sheet_row_num", { ascending: true })
+        .order("id", { ascending: true })
         ),
     ymLookups ? Promise.resolve(ymLookups) : loadClientYmLookups_(sbCtx, sb),
     tki ? Promise.resolve(tki) : loadTenantKeyInfo(sbCtx.clientId, { supabase: sb }).catch(() => null),
@@ -731,8 +732,8 @@ export async function syncEmployeeOneOffBonusesToEmployees_({
         };
 
         const prevNote = inSheetWindow
-          ? String(cellNotes[String(startColIdx)] || prevFieldNotes[`note:${ym}:salary`] || "")
-          : String(prevFieldNotes[`note:${ym}:salary`] || "");
+          ? String(cellNotes[String(startColIdx)] || prevFieldNotes[`ym:${ym}:salary`] || prevFieldNotes[`note:${ym}:salary`] || "")
+          : String(prevFieldNotes[`ym:${ym}:salary`] || prevFieldNotes[`note:${ym}:salary`] || "");
         const nextNote = composeBonusCellNote(prevNote, {
           baseSalary: baseRes.baseSalary,
           bonusItems: bonusItemsMeta,
@@ -766,7 +767,8 @@ export async function syncEmployeeOneOffBonusesToEmployees_({
             for (let k = 0; k < 7; k++) {
               outOfWindowSemUpdates[`${ym}:${SALARIES_SUBCOL_KEYS[k]}`] = amounts7[k];
             }
-            outOfWindowNotes[`note:${ym}:salary`] = nextNote;
+            outOfWindowNotes[`ym:${ym}:salary`] = nextNote;
+            delete outOfWindowNotes[`note:${ym}:salary`];
           }
           if (nextNote !== prevNote) notesChanged = true;
           forecastMap[ym] = nextMeta;
@@ -774,8 +776,8 @@ export async function syncEmployeeOneOffBonusesToEmployees_({
         }
       } else if (curMeta?.hasOneOffBonus) {
         const prevNote = inSheetWindow
-          ? String(cellNotes[String(startColIdx)] || prevFieldNotes[`note:${ym}:salary`] || "")
-          : String(prevFieldNotes[`note:${ym}:salary`] || "");
+          ? String(cellNotes[String(startColIdx)] || prevFieldNotes[`ym:${ym}:salary`] || prevFieldNotes[`note:${ym}:salary`] || "")
+          : String(prevFieldNotes[`ym:${ym}:salary`] || prevFieldNotes[`note:${ym}:salary`] || "");
         const cleanedNote = stripManagedBonusNoteLines(prevNote);
         if (cleanedNote !== prevNote) {
           notesChanged = true;
@@ -786,7 +788,8 @@ export async function syncEmployeeOneOffBonusesToEmployees_({
           if (cleanedNote) cellNotes[String(startColIdx)] = cleanedNote;
           else delete cellNotes[String(startColIdx)];
         } else {
-          outOfWindowNotes[`note:${ym}:salary`] = cleanedNote;
+          outOfWindowNotes[`ym:${ym}:salary`] = cleanedNote;
+          delete outOfWindowNotes[`note:${ym}:salary`];
         }
 
         if (baseRes.baseSource === "manual" || baseRes.baseSource === "salary_rule" || baseRes.baseSource === "temporary_adjustment") {
@@ -959,6 +962,7 @@ export async function getBonusPreviewContextForClient({
         .select(EMPLOYEE_SELECT_COLS)
         .eq("client_id", sbCtx.clientId)
         .order("sheet_row_num", { ascending: true })
+        .order("id", { ascending: true })
     ),
     loadTenantKeyInfo(sbCtx.clientId, { supabase: sb }).catch(() => null),
     loadClientYmLookups_(sbCtx, sb).catch(() => null),
@@ -2063,12 +2067,15 @@ export async function applyPlannedBonusesToLive({ sbCtx = undefined, bonuses = [
 
   const tki = await loadTenantKeyInfo(sbCtx.clientId, { supabase: sb }).catch(() => null);
   const savedAliases = readSavedEmployeeAliases_(tki);
-  const { data: liveEmps } = await sb
-    .from("pulse_employees")
-    .select("id, sheet_row_num, employee_name, raw_scalars")
-    .eq("client_id", sbCtx.clientId)
-    .range(0, 999)
-    .then((r) => r, () => ({ data: [] }));
+  const liveEmps = await fetchPagedList_((from, to) =>
+    sb
+      .from("pulse_employees")
+      .select("id, sheet_row_num, employee_name, raw_scalars")
+      .eq("client_id", sbCtx.clientId)
+      .order("sheet_row_num", { ascending: true })
+      .order("id", { ascending: true })
+      .range(from, to)
+  );
   const cleanLiveEmps = (Array.isArray(liveEmps) ? liveEmps : []).filter((e) => !e?.raw_scalars?._isSystemCommissionRow);
 
   const items = [];

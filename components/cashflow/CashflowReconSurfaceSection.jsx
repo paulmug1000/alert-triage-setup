@@ -11,6 +11,7 @@ import UnmappedPlCategoriesBanner from "../UnmappedPlCategoriesBanner";
 import { computeSplitTaxTransferAllocation } from "../../utils/cashflowHorizonAndBasisHelper";
 import { formatTaxTotalTooltip } from "../../utils/cashflowComparisonHelpers";
 import { sanitizeSpreadsheetTerms } from "../../utils/helpers";
+import { parseMoney } from "../../utils/formatMoney";
 import { DARK_GREEN, RESOLVED_GREEN, formatGBP, formatSignedGBP, getReconRowKey, getReconTargetAdjRowKey, parseAmount } from "../CashflowReconTab";
 import CashflowWorkbenchView from "../CashflowWorkbenchView";
 
@@ -320,12 +321,12 @@ export function CashflowReconSurfaceSection({ ctx }) {
                           <input
                             type="checkbox"
                             checked={Boolean(reconData?.isReconciledComplete)}
-                            disabled={updatingReconStatus}
+                            disabled={isReadOnly || updatingReconStatus}
                             onChange={handleToggleReconciledComplete}
                             style={{
                               width: "14px",
                               height: "14px",
-                              cursor: "pointer",
+                              cursor: isReadOnly ? "not-allowed" : "pointer",
                               accentColor: reconData?.isReconciledComplete && quarantinedCategories.length > 0 ? "#d97706" : "#15803d"
                             }}
                           />
@@ -434,7 +435,9 @@ export function CashflowReconSurfaceSection({ ctx }) {
 
                   {linkedTask && onTaskMarkedDone && (
                     <button
+                      disabled={isReadOnly}
                       onClick={() => {
+                        if (isReadOnly) return;
                         if (!isLinkedTaskDone && quarantinedCategories.length > 0) {
                           setShowEomCompleteWarnModal(true);
                           return;
@@ -455,7 +458,8 @@ export function CashflowReconSurfaceSection({ ctx }) {
                         borderRadius: "6px",
                         fontSize: "12px",
                         fontWeight: "600",
-                        cursor: "pointer"
+                        cursor: isReadOnly ? "not-allowed" : "pointer",
+                        opacity: isReadOnly ? 0.6 : 1
                       }}
                     >
                       {isLinkedTaskDone ? "✓ EoM task marked complete" : "Mark EoM task complete"}
@@ -570,7 +574,7 @@ export function CashflowReconSurfaceSection({ ctx }) {
       {/* Messages / Alerts */}
       {error && (
         <div style={{ padding: "10px 14px", background: "#fef2f2", border: "1px solid #fecaca", borderRadius: "8px", color: "#b91c1c", fontSize: "13px", marginBottom: "14px" }}>
-          {error}
+          {isAdmin ? error : sanitizeSpreadsheetTerms(error)}
         </div>
       )}
       {reconData && quarantinedCategories.length > 0 && (
@@ -921,17 +925,17 @@ export function CashflowReconSurfaceSection({ ctx }) {
                       <div style={{ display: "flex", alignItems: "center", gap: "12px", flexWrap: "wrap" }}>
                         <button
                           onClick={() => setShowMatchConfirm(true)}
-                          disabled={matchingActuals || !effectiveReconActuals}
+                          disabled={isReadOnly || matchingActuals || !effectiveReconActuals}
                           title="Applies reconciliation figures to adjustments and marks all target month items resolved"
                           style={{
                             padding: "7px 16px",
-                            background: "#15803d",
+                            background: isReadOnly ? "#94a3b8" : "#15803d",
                             color: "#ffffff",
                             border: "none",
                             borderRadius: "6px",
                             fontSize: "12px",
                             fontWeight: "700",
-                            cursor: matchingActuals || !effectiveReconActuals ? "default" : "pointer",
+                            cursor: isReadOnly || matchingActuals || !effectiveReconActuals ? "not-allowed" : "pointer",
                             display: "inline-flex",
                             alignItems: "center",
                             gap: "6px",
@@ -2685,7 +2689,7 @@ export function CashflowReconSurfaceSection({ ctx }) {
               Edit adjustment: {editingCell.label}
             </h4>
             <p style={{ margin: "0 0 14px", fontSize: "12px", color: "#64748b" }}>
-              {isAdmin && <>Cell: <strong>Cash!{editingCell.colLetter}{editingCell.sheetRow}</strong> • </>}Current: {editingCell.currentValue || "0"}
+              {isAdmin && editingCell.colLetter && editingCell.sheetRow != null && <>Cell: <strong>Cash!{editingCell.colLetter}{editingCell.sheetRow}</strong> • </>}Current: {editingCell.currentValue || "0"}
             </p>
 
             <label style={{ display: "block", fontSize: "11px", fontWeight: "700", color: "#475569", marginBottom: "6px" }}>
@@ -2705,7 +2709,7 @@ export function CashflowReconSurfaceSection({ ctx }) {
                 padding: "8px 12px",
                 border: "1px solid #cbd5e1",
                 borderRadius: "6px",
-                fontSize: "14px",
+                fontSize: "var(--pma-text-input, 13px)",
                 boxSizing: "border-box",
                 marginBottom: "14px"
               }}
@@ -2725,7 +2729,7 @@ export function CashflowReconSurfaceSection({ ctx }) {
                 <button
                   type="button"
                   onClick={() => {
-                    const parsedVal = parseFloat(String(editValue || "0").replace(/[£,\s]/g, "")) || parseAmount(editingCell.currentValue);
+                    const parsedVal = parseMoney(editValue) || parseAmount(editingCell.currentValue);
                     const suggested = generateSuggestedNotesForRow({
                       rowLabel: editingCell.label,
                       mappedItemType: editingCell.mappedItemType,
@@ -3006,7 +3010,7 @@ export function CashflowReconSurfaceSection({ ctx }) {
             </div>
 
             <p style={{ margin: "0 0 12px", fontSize: "13px", color: "#334155", lineHeight: "1.5" }}>
-              This action will automatically apply the {isAdmin ? "reconciliation actual formulas" : "reconciliation actuals"} to all adjustment rows and mark all cashflow lines as <strong>resolved</strong> for <strong>{reconData?.targetMonthLabel || "target month"}</strong>{isAdmin ? ` (${targetCol?.colLetter})` : ""}:
+              This action will automatically apply the {isAdmin ? "reconciliation actual formulas" : "reconciliation actuals"} to all {isAdmin ? "adjustment rows" : "adjustment lines"} and mark all cashflow lines as <strong>resolved</strong> for <strong>{reconData?.targetMonthLabel || "target month"}</strong>{isAdmin ? ` (${targetCol?.colLetter})` : ""}:
             </p>
 
             <div style={{
@@ -3146,7 +3150,7 @@ export function CashflowReconSurfaceSection({ ctx }) {
             </div>
             {isAdmin && (
               <p style={{ margin: "0 0 14px", fontSize: "12px", color: "#64748b" }}>
-                Cell: <strong>Cash!{noteModal.colLetter}{noteModal.sheetRow}</strong>
+                {noteModal.colLetter && noteModal.sheetRow != null && <>Cell: <strong>Cash!{noteModal.colLetter}{noteModal.sheetRow}</strong></>}
               </p>
             )}
 
@@ -3247,7 +3251,7 @@ export function CashflowReconSurfaceSection({ ctx }) {
         const permanentFxImpact = offsetModal.hasSettlementVariance ? (offsetModal.permanentFxImpact || 0) : 0;
         const reversibleTargetAdj = Number((effectiveTargetAdj - permanentFxImpact).toFixed(2));
         const timingOnlyOffsetVal = Math.abs(reversibleTargetAdj) < 0.05 ? 0 : Number((-reversibleTargetAdj).toFixed(2));
-        const customOffsetVal = parseFloat(String(offsetModal.customAmount || "0").replace(/[£,\s]/g, "")) || 0;
+        const customOffsetVal = parseMoney(offsetModal.customAmount) || 0;
         const activeNextOffsetVal = offsetModal.offsetMode === "linked" ? linkedOffsetVal : customOffsetVal;
         const nextShortLabel = (nextCol.label || "next month").split(" ")[0];
 

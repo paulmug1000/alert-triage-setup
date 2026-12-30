@@ -753,14 +753,12 @@ function safeQuery_(promiseLike, fallback = { data: [] }) {
   );
 }
 
-function convertDirectCostAmountToHome_(rawAmt, dc, isQbTool = false, accountingTool = "") {
+function convertDirectCostAmountToHome_(rawAmt, dc, isQbTool = false) {
+  const amt = toNum_(rawAmt);
+  if (!isQbTool) return round2_(amt);
   const rateRaw = parseFloat(dc?.currency_rate);
   const rate = Number.isFinite(rateRaw) && rateRaw > 0 ? rateRaw : 1;
-  const amt = toNum_(rawAmt);
-  if (String(accountingTool || "").toLowerCase().includes("freeagent") || String(accountingTool || "").toLowerCase().includes("sage")) {
-    return round2_(amt);
-  }
-  return round2_(isQbTool ? amt * rate : amt / rate);
+  return round2_(amt * rate);
 }
 
 function enrichPayrollEmployeeBreakdown_(salariesResult, targetYm, isSysAdmin) {
@@ -1684,7 +1682,7 @@ export async function evaluateEomSingleMonthCrossCheck(
     if (txnYm !== cleanMonthKey) continue;
     if (!isDirectCostAccount_(dc)) continue;
 
-    const amtHome = convertDirectCostAmountToHome_(dc.net_amount, dc, isQbTool, accountingTool);
+    const amtHome = convertDirectCostAmountToHome_(dc.net_amount, dc, isQbTool);
     if (Math.abs(amtHome) < 0.005) continue;
 
     const ek = normalizeDirectCostAppIdKey(dc.external_id);
@@ -1781,7 +1779,7 @@ export async function evaluateEomSingleMonthCrossCheck(
     if (seenOtherBillKeys.has(bKey)) continue;
     seenOtherBillKeys.add(bKey);
     const oi = outgoingById[ce.outgoing_item_id] || null;
-    const amtHome = convertDirectCostAmountToHome_(dc.net_amount, dc, isQbTool, accountingTool);
+    const amtHome = convertDirectCostAmountToHome_(dc.net_amount, dc, isQbTool);
     billsDatedOtherMonthsRecognisedHere.push({
       ...makeExpenseQuicklink_(dc, amtHome),
       phaseKind: "contractor",
@@ -1809,7 +1807,7 @@ export async function evaluateEomSingleMonthCrossCheck(
     const bKey = `je:${je.id}`;
     if (seenOtherBillKeys.has(bKey)) continue;
     seenOtherBillKeys.add(bKey);
-    const amtHome = convertDirectCostAmountToHome_(dc.net_amount, dc, isQbTool, accountingTool);
+    const amtHome = convertDirectCostAmountToHome_(dc.net_amount, dc, isQbTool);
     billsDatedOtherMonthsRecognisedHere.push({
       ...makeExpenseQuicklink_(dc, amtHome),
       phaseKind: "job",
@@ -2013,7 +2011,7 @@ export async function evaluateEomSingleMonthCrossCheck(
     if (parseToYm_(dc.txn_date) !== cleanMonthKey) continue;
     const accName = String(dc.account_name || "").trim();
     if (!accName) continue;
-    const amtHome = convertDirectCostAmountToHome_(dc.net_amount, dc, isQbTool, accountingTool);
+    const amtHome = convertDirectCostAmountToHome_(dc.net_amount, dc, isQbTool);
     const ql = makeExpenseQuicklink_(dc, amtHome);
     for (const nk of [normalizePlCategoryKey(accName, { fromCoa: false }), normalizePlCategoryKey(accName, { fromCoa: true }), accName.toLowerCase()]) {
       if (!nk || PROTOTYPE_KEYS.has(nk)) continue;

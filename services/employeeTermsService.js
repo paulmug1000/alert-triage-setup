@@ -51,6 +51,20 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
 
 /**
+ * Shifts an ISO `YYYY-MM-DD` date string by `deltaDays` calendar days (UTC-safe).
+ * @param {string} isoDate
+ * @param {number} deltaDays
+ * @returns {string}
+ */
+function shiftIsoDate(isoDate, deltaDays) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(isoDate || "").trim());
+  if (!m) return "";
+  const dt = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]) + deltaDays));
+  if (Number.isNaN(dt.getTime())) return "";
+  return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, "0")}-${String(dt.getUTCDate()).padStart(2, "0")}`;
+}
+
+/**
  * @param {any} errMsg
  * @param {number} statusCode
  */
@@ -643,7 +657,7 @@ export async function saveEmployeeNiSettings({
   let nextTerms = [];
   const cutoffYmd = new Date().toISOString().slice(0, 10);
   if (schemaSt.termsTableReady) {
-    const { data: exTerms, error: exErr } = await supabase
+    const { data: exTermsLoaded, error: exErr } = await supabase
       .from("pulse_employee_terms")
       .select("*")
       .eq("client_id", sbCtx.clientId)
@@ -651,24 +665,33 @@ export async function saveEmployeeNiSettings({
       .order("effective_from_date", { ascending: true })
       .range(0, 499);
     if (exErr) throw makeErr_(`Failed loading employee terms: ${exErr.message}`, 500);
-    if (Array.isArray(exTerms) && exTerms.length > 0) {
-      const { error: updTermsErr } = await supabase
-        .from("pulse_employee_terms")
-        .update({
-          ni_calculation_method: cleanMethod,
-          director_appointed_date: cleanAppDate,
-        })
-        .eq("client_id", sbCtx.clientId)
-        .eq("employee_id", employeeId)
-        .or(`effective_to_date.eq.,effective_to_date.gte.${cutoffYmd}`);
-      if (updTermsErr) throw makeErr_(`Failed updating term NI method: ${updTermsErr.message}`, 500);
-      nextTerms = exTerms.map((t) => {
-        const effTo = String(t.effective_to_date || "").trim();
-        const shouldUpdate = !effTo || effTo >= cutoffYmd;
-        return shouldUpdate
+    if (Array.isArray(exTermsLoaded) && exTermsLoaded.length > 0) {
+      const targetIds = [];
+      for (let i = 0; i < exTermsLoaded.length; i++) {
+        const t = exTermsLoaded[i];
+        const nextT = exTermsLoaded[i + 1];
+        const explicitEnd = String(t.effective_to_date || "").trim();
+        const chainedEnd = explicitEnd || (nextT?.effective_from_date ? shiftIsoDate(nextT.effective_from_date, -1) : "");
+        if (!chainedEnd || chainedEnd >= cutoffYmd) targetIds.push(t.id);
+      }
+      if (targetIds.length > 0) {
+        const { error: updTermsErr } = await supabase
+          .from("pulse_employee_terms")
+          .update({
+            ni_calculation_method: cleanMethod,
+            director_appointed_date: cleanAppDate,
+          })
+          .eq("client_id", sbCtx.clientId)
+          .eq("employee_id", employeeId)
+          .in("id", targetIds);
+        if (updTermsErr) throw makeErr_(`Failed updating term NI method: ${updTermsErr.message}`, 500);
+      }
+      const idSet = new Set(targetIds);
+      nextTerms = exTermsLoaded.map((t) =>
+        idSet.has(t.id)
           ? { ...t, ni_calculation_method: cleanMethod, director_appointed_date: cleanAppDate }
-          : t;
-      });
+          : t
+      );
     }
   } else if (Array.isArray(emp?.metadata?._employeeTerms)) {
     nextTerms = emp.metadata._employeeTerms.map((t) => {
@@ -752,11 +775,18 @@ export async function syncActiveEmployeeTermFromRosterEdit_({ supabase, sbCtx, e
   if (error || !Array.isArray(exTerms) || exTerms.length === 0) return;
 
   const todayIso = new Date().toISOString().slice(0, 10);
-  let target = exTerms.find(
-    (t) =>
-      String(t.effective_from_date) <= todayIso &&
-      (!t.effective_to_date || String(t.effective_to_date) >= todayIso)
-  );
+  // Compute chained effective_to_date and scan newest-first so superseded open-ended historical terms are never overwritten
+  let target = null;
+  for (let i = exTerms.length - 1; i >= 0; i--) {
+    const t = exTerms[i];
+    const nextT = exTerms[i + 1];
+    const explicitEnd = String(t.effective_to_date || "").trim();
+    const chainedEnd = explicitEnd || (nextT?.effective_from_date ? shiftIsoDate(nextT.effective_from_date, -1) : "");
+    if (String(t.effective_from_date) <= todayIso && (!chainedEnd || chainedEnd >= todayIso)) {
+      target = t;
+      break;
+    }
+  }
   if (!target) {
     target = exTerms[exTerms.length - 1];
   }

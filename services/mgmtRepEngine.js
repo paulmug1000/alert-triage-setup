@@ -82,53 +82,112 @@ const MGMT_REP_YEAR_MONTH_BANDS = [
 ];
 
 export function buildStatementRawGrid_(rows, maxRows, maxCols, { year0 = false, statementKind = "dashboard" } = {}) {
+  let effectiveMaxCols = maxCols;
+  if (!year0) {
+    let maxFyCount = 3;
+    for (const r of rows || []) {
+      const byIdx = r?.fy_months_by_index;
+      if (byIdx && typeof byIdx === "object" && !Array.isArray(byIdx)) {
+        for (const k of Object.keys(byIdx)) {
+          const n = Number(k);
+          if (Number.isInteger(n) && n + 1 > maxFyCount) maxFyCount = n + 1;
+        }
+      }
+      const totByIdx = r?.fy_totals_by_index;
+      if (totByIdx && typeof totByIdx === "object" && !Array.isArray(totByIdx)) {
+        for (const k of Object.keys(totByIdx)) {
+          const n = Number(k);
+          if (Number.isInteger(n) && n + 1 > maxFyCount) maxFyCount = n + 1;
+        }
+      }
+    }
+    const dynamicCols = statementKind === "cash" ? 1 + maxFyCount * 13 : 6 + maxFyCount * 15;
+    if (dynamicCols > effectiveMaxCols) effectiveMaxCols = dynamicCols;
+  }
   const grid = Array.from({ length: maxRows }, () => []);
   for (const r of rows || []) {
     const rowIdx = Number(r?.row_index);
     if (!Number.isInteger(rowIdx) || rowIdx < 1 || rowIdx > maxRows) continue;
     const r0 = rowIdx - 1;
     const rawArr = Array.isArray(r.raw_row) ? r.raw_row : [];
-    const out = rawArr.slice(0, maxCols).map((v) => (v === undefined || v === null ? "" : v));
+    const out = rawArr.slice(0, effectiveMaxCols).map((v) => (v === undefined || v === null ? "" : v));
     const isHeaderRow = rowIdx <= 3;
     const setTyped = (c, v) => {
-      if (c >= maxCols || v === undefined || v === null || v === "") return;
+      if (c >= effectiveMaxCols || v === undefined || v === null || v === "") return;
       while (out.length <= c) out.push("");
       if (isHeaderRow && out[c] !== "" && out[c] !== null && out[c] !== undefined) return;
       if (Number(v) === 0 && out[c] !== "" && out[c] !== null && out[c] !== undefined && Number.isNaN(Number(out[c]))) return;
       out[c] = v;
     };
     setTyped(0, r.line_label);
+    const byIdx = r?.fy_months_by_index && typeof r.fy_months_by_index === "object" && !Array.isArray(r.fy_months_by_index)
+      ? r.fy_months_by_index
+      : null;
+    const totByIdx = r?.fy_totals_by_index && typeof r.fy_totals_by_index === "object" && !Array.isArray(r.fy_totals_by_index)
+      ? r.fy_totals_by_index
+      : null;
     if (year0) {
       if (Array.isArray(r.fy0_months)) {
         for (let m = 0; m < 12; m++) setTyped(6 + m, r.fy0_months[m]);
       }
       setTyped(19, r.fy0_total);
     } else if (statementKind === "cash") {
-      if (Array.isArray(r.fy1_months)) {
-        for (let m = 0; m < 12; m++) setTyped(1 + m, r.fy1_months[m]);
+      const legacyBands = [r.fy1_months, r.fy2_months, r.fy3_months];
+      const legacyTotals = [r.fy1_total, r.fy2_total, r.fy3_total];
+      let bandCount = 3;
+      if (byIdx) {
+        for (const k of Object.keys(byIdx)) {
+          const n = Number(k);
+          if (Number.isInteger(n) && n + 1 > bandCount) bandCount = n + 1;
+        }
       }
-      setTyped(13, r.fy1_total);
-      if (Array.isArray(r.fy2_months)) {
-        for (let m = 0; m < 12; m++) setTyped(14 + m, r.fy2_months[m]);
+      let usedAnyBand = false;
+      for (let fy = 0; fy < bandCount; fy++) {
+        const key = String(fy);
+        const startCol = 1 + fy * 13;
+        const totCol = startCol + 12;
+        const monthsArr = Array.isArray(byIdx?.[key]) ? byIdx[key] : legacyBands[fy];
+        if (Array.isArray(monthsArr)) {
+          usedAnyBand = true;
+          for (let m = 0; m < 12; m++) setTyped(startCol + m, monthsArr[m]);
+        }
+        const totVal = totByIdx && totByIdx[key] !== undefined ? totByIdx[key] : legacyTotals[fy];
+        setTyped(totCol, totVal);
       }
-      setTyped(26, r.fy2_total);
-      if (Array.isArray(r.fy3_months)) {
-        for (let m = 0; m < 12; m++) setTyped(27 + m, r.fy3_months[m]);
+      if (!usedAnyBand && Array.isArray(r.monthly_values)) {
+        for (let m = 0; m < r.monthly_values.length; m++) {
+          const fy = Math.floor(m / 12);
+          const mo = m % 12;
+          setTyped(1 + fy * 13 + mo, r.monthly_values[m]);
+        }
       }
-      setTyped(39, r.fy3_total);
     } else {
-      if (Array.isArray(r.fy1_months)) {
-        for (let m = 0; m < 12; m++) setTyped(6 + m, r.fy1_months[m]);
+      const legacyBands = [r.fy1_months, r.fy2_months, r.fy3_months];
+      const legacyTotals = [r.fy1_total, r.fy2_total, r.fy3_total];
+      let bandCount = 3;
+      if (byIdx) {
+        for (const k of Object.keys(byIdx)) {
+          const n = Number(k);
+          if (Number.isInteger(n) && n + 1 > bandCount) bandCount = n + 1;
+        }
       }
-      setTyped(19, r.fy1_total);
-      if (Array.isArray(r.fy2_months)) {
-        for (let m = 0; m < 12; m++) setTyped(21 + m, r.fy2_months[m]);
+      if (totByIdx) {
+        for (const k of Object.keys(totByIdx)) {
+          const n = Number(k);
+          if (Number.isInteger(n) && n + 1 > bandCount) bandCount = n + 1;
+        }
       }
-      setTyped(34, r.fy2_total);
-      if (Array.isArray(r.fy3_months)) {
-        for (let m = 0; m < 12; m++) setTyped(36 + m, r.fy3_months[m]);
+      for (let fy = 0; fy < bandCount; fy++) {
+        const key = String(fy);
+        const startCol = 6 + fy * 15;
+        const totCol = startCol + 13;
+        const monthsArr = Array.isArray(byIdx?.[key]) ? byIdx[key] : legacyBands[fy];
+        if (Array.isArray(monthsArr)) {
+          for (let m = 0; m < 12; m++) setTyped(startCol + m, monthsArr[m]);
+        }
+        const totVal = totByIdx && totByIdx[key] !== undefined ? totByIdx[key] : legacyTotals[fy];
+        setTyped(totCol, totVal);
       }
-      setTyped(49, r.fy3_total);
     }
     grid[r0] = out;
   }
@@ -959,7 +1018,7 @@ export async function computeNativeMgmtRepForClient({
       fetchAllMgmtRepPages_((from, to) =>
         sb
           .from("pulse_financial_statements")
-          .select("row_index, line_label, fy1_months, fy1_total, fy2_months, fy2_total, fy3_months, fy3_total, raw_row")
+          .select("row_index, line_label, fy1_months, fy1_total, fy2_months, fy2_total, fy3_months, fy3_total, fy_months_by_index, fy_totals_by_index, raw_row")
           .eq("client_id", ctx.clientId)
           .eq("statement_type", "dashboard")
           .order("row_index", { ascending: true })
@@ -968,7 +1027,7 @@ export async function computeNativeMgmtRepForClient({
       fetchAllMgmtRepPages_((from, to) =>
         sb
           .from("pulse_cashflow_lines")
-          .select("row_index, line_label, raw_row")
+          .select("row_index, line_label, monthly_values, fy_months_by_index, raw_row")
           .eq("client_id", ctx.clientId)
           .order("row_index", { ascending: true })
           .range(from, to)

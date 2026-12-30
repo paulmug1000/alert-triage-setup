@@ -34,10 +34,10 @@ export default async function handler(req, res) {
     return res.status(403).json({ error: "Forbidden: Senior (Restricted) users cannot disconnect integrations." });
   }
 
-  const { clientId: rawClientId = "", clientKey, clientName, masterSheetId: rawMasterSheetId } = req.body || {};
+  const { clientId: rawClientId = "", clientKey, clientName, masterSheetId: rawMasterSheetId, clientSheetId: rawClientSheetId } = req.body || {};
   const reqClientId = String(rawClientId || "").trim();
 
-  if (!reqClientId && !clientKey && !rawMasterSheetId && !clientName) {
+  if (!reqClientId && !clientKey && !rawMasterSheetId && !rawClientSheetId && !clientName) {
     return res.status(400).json({ error: "Missing required clientId, clientKey, clientName, or masterSheetId parameter." });
   }
 
@@ -55,19 +55,20 @@ export default async function handler(req, res) {
       return res.status(403).json({ error: "Access denied to this client." });
     }
   }
-  if (reqClientId || masterSheetId) {
-    const sheets = await getSheetsClient();
+  {
+    const sheets = await getSheetsClient().catch(() => null);
     const bindAuth = await assertSetupClientSheetBinding(sessionUser, {
       clientId: reqClientId,
       clientName: targetClient,
       masterSheetId,
+      clientSheetId: rawClientSheetId || "",
       sheets,
     });
     if (!bindAuth.authorized) {
       return res.status(bindAuth.status || 403).json({ error: "Access denied to this client." });
     }
     targetClient = bindAuth.clientName || targetClient;
-    masterSheetId = masterSheetId || bindAuth.masterSheetId || "";
+    masterSheetId = bindAuth.masterSheetId || masterSheetId || "";
   }
 
   if (!canAccessPma(sessionUser)) {

@@ -854,7 +854,7 @@ export function buildDemoOutgoingsAndTransactions({
           accounting_direct_cost_id: null,
           entry_type: isPast ? "bill" : "placeholder",
           sheet_row_num: sheetRowNum,
-          sheet_col_idx: colIdx >= 0 ? colIdx : 6 + m,
+          sheet_col_idx: colIdx >= 0 ? colIdx : null,
           fy_index: fy0 + 1,
           month_index: m % 12,
           period_ym: mInfo.ym,
@@ -2724,6 +2724,7 @@ export function simulateDemoDatasetInMemory({
   const { recoveryRow226ByMonth } = computeRechargedExpensesByMonth({
     confirmedJobs: jobs,
     confirmedInvoices: invoices,
+    tenantKeyInfo,
     fyCalendar,
   });
 

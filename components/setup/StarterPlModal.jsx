@@ -18,6 +18,7 @@ import {
   resolveMonthlyDepreciationForYm,
 } from "../../utils/depreciationTreatmentHelpers";
 import { deriveCalendarFyLabelFromMonths } from "../../utils/fyLabelHelper";
+import { parseLocaleNumberInput, sanitizeSpreadsheetTerms } from "../../utils/helpers";
 
 function round2(n) {
   return Math.round((Number(n) || 0) * 100) / 100;
@@ -34,9 +35,9 @@ function formatMoney(val, currency = "GBP", decimals = 0) {
   return num < 0 ? `-${symbol}${formatted}` : `${symbol}${formatted}`;
 }
 
-function parseNumericInput(raw) {
+function parseNumericInput(raw, thousandsSeparator = ",") {
   if (raw === "" || raw === null || raw === undefined) return 0;
-  const parsed = parseFloat(String(raw).replace(/[£$€,\s]/g, ""));
+  const parsed = parseLocaleNumberInput(raw, thousandsSeparator);
   return Number.isFinite(parsed) ? round2(parsed) : 0;
 }
 
@@ -110,7 +111,7 @@ export default function StarterPlModal({
   onClose,
   onCompleted,
 }) {
-  const mobileViewport = useMobileVisualViewport(true);
+  const mobileViewport = useMobileVisualViewport(Boolean(isOpen));
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState(null);
@@ -288,13 +289,13 @@ export default function StarterPlModal({
       const json = await res.json();
       if (reqId !== loadRequestIdRef.current) return;
       if (!json.success) {
-        setFeedback({ type: "error", message: json.error || "Failed to pull P&L and transaction data." });
+        setFeedback({ type: "error", message: isAdmin ? (json.error || "Failed to pull P&L and transaction data.") : sanitizeSpreadsheetTerms(json.error || "Failed to pull P&L and transaction data.") });
       } else {
         hydrateFromPayload(json);
       }
     } catch (err) {
       if (err?.name === "AbortError" || reqId !== loadRequestIdRef.current) return;
-      setFeedback({ type: "error", message: err?.message || (isAdmin ? "Failed to load StarterPL data." : "Failed to load opening P&L data.") });
+      setFeedback({ type: "error", message: isAdmin ? (err?.message || "Failed to load StarterPL data.") : sanitizeSpreadsheetTerms(err?.message || "Failed to load opening P&L data.") });
     } finally {
       if (reqId === loadRequestIdRef.current) {
         setLoading(false);
@@ -469,7 +470,7 @@ export default function StarterPlModal({
       });
       const json = await res.json();
       if (!json.success) {
-        setFeedback({ type: "error", message: json.error || "Failed to update category mapping." });
+        setFeedback({ type: "error", message: isAdmin ? (json.error || "Failed to update category mapping.") : sanitizeSpreadsheetTerms(json.error || "Failed to update category mapping.") });
         return;
       }
 
@@ -496,7 +497,7 @@ export default function StarterPlModal({
             : `Moved "${json.categoryName || categoryName}" to "${secLabel}" and removed it from this list.`,
       });
     } catch (err) {
-      setFeedback({ type: "error", message: err?.message || "Failed to update category mapping." });
+      setFeedback({ type: "error", message: isAdmin ? (err?.message || "Failed to update category mapping.") : sanitizeSpreadsheetTerms(err?.message || "Failed to update category mapping.") });
     } finally {
       setMappingBusyCat("");
     }
@@ -881,7 +882,7 @@ export default function StarterPlModal({
       });
       const json = await res.json();
       if (!json.success) {
-        setFeedback({ type: "error", message: json.error || (isAdmin ? "Failed to save StarterPL setup." : "Failed to save opening P&L setup.") });
+        setFeedback({ type: "error", message: isAdmin ? (json.error || "Failed to save StarterPL setup.") : sanitizeSpreadsheetTerms(json.error || "Failed to save opening P&L setup.") });
       } else {
         setFeedback({ type: "success", message: json.message || (isAdmin ? "StarterPL setup saved." : "Opening P&L setup saved.") });
         if (typeof onCompleted === "function") {
@@ -890,7 +891,7 @@ export default function StarterPlModal({
         onClose();
       }
     } catch (err) {
-      setFeedback({ type: "error", message: err?.message || (isAdmin ? "Failed to save StarterPL setup." : "Failed to save opening P&L setup.") });
+      setFeedback({ type: "error", message: isAdmin ? (err?.message || "Failed to save StarterPL setup.") : sanitizeSpreadsheetTerms(err?.message || "Failed to save opening P&L setup.") });
     } finally {
       setSaving(false);
     }

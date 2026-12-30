@@ -1,12 +1,12 @@
 import crypto from "crypto";
 import { waitUntil } from "@vercel/functions";
-import { redisClient } from "./redisClient.js";
+import { redisClient, ensureRedisConnected } from "./redisClient.js";
 import { getSupabaseAdmin, isSupabaseConfigured, isSupabaseControlPlaneActive, fetchAllPagedRows } from "./supabaseClient.js";
 import { getSheetsClient, withRetry, extractSheetIdFromUrl } from "./sheetsClient.js";
 import { resolveSupabaseSheetContext } from "./masterEngineService.js";
 import { invalidateClientRelationalMasterCache } from "./relationalMasterService.js";
 import { runNativeMasterSync } from "./masterSyncEngine.js";
-import { getSessionUser, safeCompareSecret } from "./authService.js";
+import { getSessionUser, resolveLiveSessionUser, safeCompareSecret } from "./authService.js";
 import { isUserAuthorizedForClient, verifyUserAuthorizedForSheet, getCanonicalAcSheetId, isReadOnlySession } from "./userPermissions.js";
 import { validateDateRange, isNoEndDateSentinel, sanitizeSpreadsheetTerms, isPlaceholderInvoice, isPlaceholderExpense, toSheetDateFormat, NO_END_DATE_SHEET_VALUE } from "../utils/helpers.js";
 import { colLetterToNum } from "./sheetUtils.js";
@@ -40,8 +40,8 @@ import {
 
 async function requireSystemOrAdmin_(req, res) {
   if (req?.isSystemAuthorized) return true;
-  const sessionUser = req?._liveSessionUser || await getSessionUser(req);
-  if (!sessionUser?.isAdmin || sessionUser?.isReadOnly) {
+  const sessionUser = req?._liveSessionUser || (await resolveLiveSessionUser(req, res)) || (await getSessionUser(req));
+  if (!sessionUser?.isAdmin || isReadOnlySession(sessionUser)) {
     res.status(403).json({ success: false, error: "Forbidden: System Administrator privileges required." });
     return false;
   }
@@ -147,7 +147,8 @@ export async function mutateSystemConfigJsonbWithLock(
   _localSysConfigQueues.set(cleanKey, prevChain.then(() => currentChain, () => currentChain));
 
   await prevChain.catch(() => {});
-  const redisLockKey = `pulse:lock:syscfg:${cleanKey}`;
+  await ensureRedisConnected(400).catch(() => {});
+  const redisLockKey = `pulse:sys_cfg_lock:${cleanKey}`;
   const lockToken = crypto.randomUUID();
   let redisLockHeld = false;
   try {
@@ -164,6 +165,9 @@ export async function mutateSystemConfigJsonbWithLock(
       }
       await new Promise((r) => setTimeout(r, 60));
     }
+    if (redisClient?.isOpen && !redisLockHeld) {
+      throw new Error(`System config lock busy for [${cleanKey}]; please retry.`);
+    }
 
     const { data: existingRow, error: readErr } = await supabase
       .from("system_config")
@@ -173,16 +177,55 @@ export async function mutateSystemConfigJsonbWithLock(
     if (readErr) {
       throw new Error(`Failed reading system_config[${cleanKey}]: ${readErr.message}`);
     }
-    const prevVal = existingRow?.value && typeof existingRow.value === "object" ? existingRow.value : null;
-    const nextVal = await mutatorFn(prevVal);
+    const rawPrev = existingRow?.value && typeof existingRow.value === "object" ? existingRow.value : null;
+    const prevSnapshot = rawPrev ? structuredClone(rawPrev) : null;
+    const nextVal = await mutatorFn(rawPrev ? structuredClone(rawPrev) : null);
     if (nextVal === undefined) {
-      return prevVal;
+      return prevSnapshot;
     }
+
+    const effDesc = description || existingRow?.description || "";
+    if (typeof supabase.rpc === "function" && nextVal && typeof nextVal === "object" && !Array.isArray(nextVal)) {
+      const beforeObj = prevSnapshot && typeof prevSnapshot === "object" && !Array.isArray(prevSnapshot) ? prevSnapshot : {};
+      const topPatch = {};
+      for (const [k, v] of Object.entries(nextVal)) {
+        if (k === "__proto__" || k === "constructor" || k === "prototype") continue;
+        if (JSON.stringify(v) !== JSON.stringify(beforeObj[k])) topPatch[k] = v;
+      }
+      const deletedKeys = [];
+      for (const k of Object.keys(beforeObj)) {
+        if (k === "__proto__" || k === "constructor" || k === "prototype") continue;
+        if (!Object.prototype.hasOwnProperty.call(nextVal, k)) deletedKeys.push(k);
+      }
+      const nestedDeletes = deletedKeys.length > 0 ? { "": deletedKeys } : {};
+      const { data: rpcData, error: rpcErr } = await supabase.rpc("patch_system_config_jsonb_tx", {
+        p_key: cleanKey,
+        p_top_patch: topPatch,
+        p_nested_patches: {},
+        p_nested_deletes: nestedDeletes,
+        p_preserve_sub_notes: false,
+        p_min_numeric_cutoff: null,
+        p_description: effDesc || null,
+        p_updated_by: updatedBy || null,
+      });
+      if (!rpcErr && rpcData?.ok) {
+        return rpcData.value;
+      }
+      if (rpcErr) {
+        const code = String(rpcErr.code || "");
+        const msg = String(rpcErr.message || "");
+        const isMissing = code === "PGRST202" || code === "42883" || /patch_system_config_jsonb_tx/i.test(msg);
+        if (!isMissing) {
+          throw new Error(`Failed updating system_config[${cleanKey}] via RPC: ${rpcErr.message}`);
+        }
+      }
+    }
+
     const { error: upsertErr } = await supabase.from("system_config").upsert(
       {
         key: cleanKey,
         value: nextVal,
-        description: description || existingRow?.description || "",
+        description: effDesc,
         updated_by: updatedBy,
       },
       { onConflict: "key" }
@@ -389,24 +432,6 @@ export async function getOrSeedClaudeUsageState_(sheets, automationCommanderShee
   return payload;
 }
 
-async function saveClaudeUsageState_(sb, state) {
-  if (!sb) return;
-  const { error: saveUsageErr } = await sb.from("system_config").upsert({
-    key: CLAUDE_USAGE_STATE_KEY,
-    value: {
-      config: state.config,
-      usageRows: (state.usageRows || []).slice(-MAX_CLAUDE_USAGE_ROWS),
-      seededAt: state.seededAt || new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-    },
-    description: "Claude API budget limits and usage telemetry migrated from ClaudeUsage tab",
-    updated_by: "System (Claude Usage)",
-  });
-  if (saveUsageErr) {
-    throw new Error(`Failed saving claude_usage_state: ${saveUsageErr.message}`);
-  }
-}
-
 export async function logClaudeUsage_(sheets, automationCommanderSheetId, clientName, alertType, inputTokens, outputTokens, source) {
   const acIdClean = extractSheetIdFromUrl(automationCommanderSheetId) || automationCommanderSheetId || getCanonicalAcSheetId();
   const costUsd = ((inputTokens || 0) / 1000000 * 3) + ((outputTokens || 0) / 1000000 * 15);
@@ -533,6 +558,7 @@ export async function handleGetClaudeSettings(req, res, sheets) {
 }
 
 export async function handleSaveClaudeSettings(req, res, sheets) {
+  if (!(await requireSystemOrAdmin_(req, res))) return;
   const { automationCommanderSheetId: acId, hourlyLimit, dailyLimit, anomalyThreshold } = req.body || {};
   const acIdClean = extractSheetIdFromUrl(acId) || acId || getCanonicalAcSheetId();
   if (!isSupabaseConfigured() && !acIdClean) {
@@ -547,9 +573,24 @@ export async function handleSaveClaudeSettings(req, res, sheets) {
 
     const sb = getSupabaseAdmin();
     if (sb) {
-      const state = await getOrSeedClaudeUsageState_(sheets, acIdClean);
-      state.config = nextConfig;
-      await saveClaudeUsageState_(sb, state);
+      const seedState = await getOrSeedClaudeUsageState_(sheets, acIdClean);
+      await mutateSystemConfigJsonbWithLock(
+        sb,
+        CLAUDE_USAGE_STATE_KEY,
+        (prev) => {
+          const base = prev && typeof prev === "object" ? prev : seedState;
+          return {
+            config: nextConfig,
+            usageRows: (Array.isArray(base.usageRows) ? base.usageRows : []).slice(-MAX_CLAUDE_USAGE_ROWS),
+            seededAt: base.seededAt || new Date().toISOString(),
+            updatedAt: new Date().toISOString(),
+          };
+        },
+        {
+          description: "Claude API budget limits and usage telemetry migrated from ClaudeUsage tab",
+          updatedBy: "System (Claude Usage)",
+        }
+      );
     }
 
     const supaControlPlane = await isSupabaseControlPlaneActive().catch(() => false);
@@ -652,6 +693,7 @@ export async function handleGetSweepSchedule(req, res, sheets) {
 }
 
 export async function handleSaveSweepFrequency(req, res, sheets) {
+  if (!(await requireSystemOrAdmin_(req, res))) return;
   const { automationCommanderSheetId: acIdSaveFreq, category, frequencyMinutes } = req.body;
   const cpActive = await isSupabaseControlPlaneActive();
   if (!cpActive && !acIdSaveFreq) return res.status(400).json({ success: false, error: "Missing automationCommanderSheetId" });
@@ -723,8 +765,8 @@ export async function handleTriggerAgentRun(req, res, sheets) {
   if (!acSheetId || !targetClientName || !Array.isArray(types) || types.length === 0) {
     return res.status(400).json({ success: false, error: "Missing automationCommanderSheetId, clientName, or types" });
   }
-  const sessionUser = getSessionUser(req);
-  if (!req.isSystemAuthorized && (!sessionUser || (!sessionUser.isAdmin && !isUserAuthorizedForClient(sessionUser, targetClientName)))) {
+  const sessionUser = req._liveSessionUser || (await resolveLiveSessionUser(req, res)) || getSessionUser(req);
+  if (!req.isSystemAuthorized && (!sessionUser || isReadOnlySession(sessionUser) || (!sessionUser.isAdmin && !isUserAuthorizedForClient(sessionUser, targetClientName)))) {
     return res.status(403).json({ success: false, error: "Forbidden: Access denied to this client." });
   }
   const execControls = await getGlobalExecutionControls({ bypassCache: true });

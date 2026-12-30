@@ -27,6 +27,8 @@ export function stripRowInfo(text) {
     .replace(/\b(?:in|into|on|at)\s+cells?\s+[A-Z]{1,3}\d+(?:\s*,\s*[A-Z]{1,3}\d+)*\b/gi, "")
     .replace(/,\s*cells?\s+[A-Z]{1,3}\d+\b/gi, "")
     .replace(/\bcells?\s+[A-Z]{1,3}\d+\b/gi, "")
+    .replace(/\(\s*\$?[A-Z]{1,3}\$?\d{1,5}\s*\)/g, "")
+    .replace(/\b[Cc][Oo][Ll](?:[Uu][Mm][Nn])?[Ss]?\s+[A-Z]{1,3}\b/g, "")
     .replace(/\b(?:in|into|on|at)\s+(?:(?:exp(?:ense)?|inv(?:oice)?)\s*)?slots?\s*\d+\b/gi, "")
     .replace(/\b(?:in|into|on|at)\s+(?:sheet\s+)?rows?\s+\d+\b/gi, "")
     .replace(/\s*-\s*(?:sheet\s+)?rows?\s+\d+\b/gi, "")
@@ -84,7 +86,7 @@ export function sanitizeSpreadsheetTerms(text) {
     )
     .replace(/\bNBtoFind(?:\s+(?:tab|sheet))?\b/gi, "NB to Find")
     .replace(/\bStarterPL(?:\s+(?:tab|sheet))?\b/gi, "Opening P&L")
-    .replace(/\b(?:KeyInfo|PLComp|InvComp|DirComp|CRMComp|TimeComp|DataFromCRM|CRMList|DataChgAlert|AutoUpdates|OutgNotes|ConfCalcs|PipeCalcs|AppData|PLAdds|Year0Data|GPbyPL|RevenueConf|RevenuePipe|InvoicesSent|CashIncomingConf|CashIncomingPipe|ContrPayments|DataFromTime|ProjectsFromTime|InvFromApp|InvAppList|InvDashList|JnlsFromApp|JnlAppList|DirDashList|PLFromApp|Year0PLFromApp|RevComp|MgmtRep|StarterInv|GasExecLogs|AutoLog|AlertMemory|SweepSchedule|RepControl|ChartRefs)(?:!\$?[A-Za-z]{1,3}\$?\d+(?::\$?[A-Za-z]{1,3}\$?\d*)?)?\b/g, "Pulse configuration")
+    .replace(/\b(?:KeyInfo|PLComp|InvComp|DirComp|CRMComp|TimeComp|DataFromCRM|CRMList|DataChgAlert|AutoUpdates|OutgNotes|ConfCalcs|PipeCalcs|AppData|PLAdds|Year0Data|GPbyPL|RevenueConf|RevenuePipe|InvoicesSent|CashIncomingConf|CashIncomingPipe|ContrPayments|DataFromTime|ProjectsFromTime|InvFromApp|InvAppList|InvDashList|JnlsFromApp|JnlAppList|DirDashList|PLFromApp|Year0PLFromApp|RevComp|MgmtRep|StarterInv|GasExecLogs|AutoLog|AlertMemory|SweepSchedule|RepControl|ChartRefs)(?:!\$?[A-Za-z]{1,3}\$?\d+(?::\$?[A-Za-z]{1,3}\$?\d*)?)?\b/gi, "Pulse configuration")
     .replace(/\b(?:master_sheet_grids|pulse_client_tab_blueprints|pulse_master_sync_configs|pulse_recon_configs|pulse_financial_configs)\b/g, "Pulse data store")
     .replace(/\bGoogle\s+Sheets?\b/gi, "linked data source")
     .replace(/\bGoogle\s+Apps\s+Script\b/gi, "Pulse automation")
@@ -97,4 +99,23 @@ export function sanitizeSpreadsheetTerms(text) {
     .replace(/\b(?:spreadsheet|workbook)s?\b/gi, "Pulse")
     .replace(/\s{2,}/g, " ")
     .trim();
+}
+
+const RAW_CLIENT_CACHE_KEYS = [
+  "clientSheetId",
+  "masterSheetId",
+  "reconSheetId",
+  "reconSheetUrl",
+  "scriptId",
+  "webAppUrl",
+];
+
+/**
+ * Clones a client record and removes raw sheet IDs/script URLs for non-admin sessions.
+ */
+export function stripRawSheetFieldsFromClient(client) {
+  if (!client || typeof client !== "object") return client;
+  const clean = { ...client };
+  for (const key of RAW_CLIENT_CACHE_KEYS) delete clean[key];
+  return clean;
 }

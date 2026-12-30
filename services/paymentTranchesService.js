@@ -47,6 +47,7 @@ import {
   normalizePaymentDateYmd,
 } from "../utils/expensePaymentDateEngine.js";
 import { getTodayLocalIsoDate, toSheetDateFormat } from "../utils/helpers.js";
+import { convertAccountingInvoiceAmountToBase } from "./sharedHelpers.js";
 
 if (typeof window !== "undefined") {
   throw new Error(
@@ -155,7 +156,7 @@ async function loadParentAndAccounting(supabase, clientId, domain, { jobInvoiceI
     }
     if (!parent) return { parent: null, acct: null, vatApplicable: true };
     let acct = null;
-    const baseAcctCols = "id, invoice_number, status, invoice_type, record_kind, sub_total, tax_total, total, amount_paid, amount_due, fully_paid_date, due_date";
+    const baseAcctCols = "id, invoice_number, status, invoice_type, record_kind, sub_total, tax_total, total, amount_paid, amount_due, fully_paid_date, due_date, currency_code, currency_rate";
     const acctCols = status.acctInvoicesPaymentsReady ? `${baseAcctCols}, payments` : baseAcctCols;
     if (parent.accounting_invoice_id) {
       const { data } = await supabase.from("accounting_invoices").select(acctCols).eq("client_id", clientId).eq("id", parent.accounting_invoice_id).maybeSingle();
@@ -198,7 +199,7 @@ async function loadParentAndAccounting(supabase, clientId, domain, { jobInvoiceI
     }
     if (!parent) return { parent: null, acct: null, vatApplicable: true };
     let acct = null;
-    const baseAcctCols = "id, external_id, status, source_type, net_amount, vat_amount, gross_amount, amount_paid, amount_due, paid_date, due_date, bill_details";
+    const baseAcctCols = "id, external_id, status, source_type, net_amount, vat_amount, gross_amount, amount_paid, amount_due, paid_date, due_date, bill_details, currency_code, currency_rate";
     const acctCols = status.acctDirectCostsPaymentsReady ? `${baseAcctCols}, payments` : baseAcctCols;
     if (parent.accounting_direct_cost_id) {
       const { data } = await supabase.from("accounting_direct_costs").select(acctCols).eq("client_id", clientId).eq("id", parent.accounting_direct_cost_id).maybeSingle();
@@ -233,7 +234,7 @@ async function loadParentAndAccounting(supabase, clientId, domain, { jobInvoiceI
   }
   if (!parent) return { parent: null, acct: null, vatApplicable: true };
   let acct = null;
-  const baseAcctCols = "id, external_id, status, net_amount, vat_amount, gross_amount, amount_paid, amount_due, paid_date, due_date, bill_details";
+  const baseAcctCols = "id, external_id, status, source_type, net_amount, vat_amount, gross_amount, amount_paid, amount_due, paid_date, due_date, bill_details, currency_code, currency_rate";
   const acctCols = status.acctDirectCostsPaymentsReady ? `${baseAcctCols}, payments` : baseAcctCols;
   if (parent.accounting_direct_cost_id) {
     const { data } = await supabase.from("accounting_direct_costs").select(acctCols).eq("client_id", clientId).eq("id", parent.accounting_direct_cost_id).maybeSingle();
@@ -371,13 +372,46 @@ export async function getEntityPaymentTranches({
       : Array.isArray(acct.bill_details?.payments)
         ? acct.bill_details.payments
         : [];
-    const rawAcctTotal = acct.total !== null && acct.total !== undefined && acct.total !== "" ? Number(acct.total) : NaN;
-    const rawAcctTax = acct.tax_total !== null && acct.tax_total !== undefined && acct.tax_total !== "" ? Number(acct.tax_total) : NaN;
+    const baseCurrency = String(tki?.currency_code || "GBP").trim().toUpperCase() || "GBP";
+    const acctTool = String(tki?.accounting_tool || "").trim();
+    const acctCurr = String(acct.bill_details?.parentTotals?.currencyCode || acct.currency_code || baseCurrency)
+      .replace(/^'/, "")
+      .trim()
+      .toUpperCase() || baseCurrency;
+    const rateRaw = Number(acct.bill_details?.parentTotals?.currencyRate ?? acct.currency_rate);
+    const acctRate = Number.isFinite(rateRaw) && rateRaw > 0 ? rateRaw : 1;
+    const isQbCost =
+      domain !== "ar_invoice" &&
+      (/quickbooks|\bqbo\b/i.test(acctTool) ||
+        /^qb[-_]/i.test(String(acct.external_id || "")) ||
+        /quickbooks/i.test(String(acct.source_type || "")));
+    const toBaseAmt = (val) => {
+      const n = Number(val) || 0;
+      if (domain === "ar_invoice") {
+        return convertAccountingInvoiceAmountToBase(n, {
+          currencyCode: acctCurr,
+          baseCurrency,
+          currencyRate: acctRate,
+          accountingTool: acctTool,
+          invoiceType: acct.invoice_type || "",
+        });
+      }
+      return isQbCost && acctCurr !== baseCurrency && acctRate !== 1 ? ROUND2(n * acctRate) : ROUND2(n);
+    };
+    const rawGrossVal = domain === "ar_invoice" ? acct.total : (acct.gross_amount ?? acct.total);
+    const rawTaxVal = domain === "ar_invoice" ? acct.tax_total : (acct.vat_amount ?? acct.tax_total);
+    const rawAcctTotal = rawGrossVal !== null && rawGrossVal !== undefined && rawGrossVal !== "" ? Number(rawGrossVal) : NaN;
+    const rawAcctTax = rawTaxVal !== null && rawTaxVal !== undefined && rawTaxVal !== "" ? Number(rawTaxVal) : NaN;
     const parentGross = Number.isFinite(rawAcctTotal) && Math.abs(rawAcctTotal) > 0.005
-      ? ROUND2(rawAcctTotal)
+      ? toBaseAmt(rawAcctTotal)
       : Number.isFinite(rawAcctTax)
-        ? ROUND2(parentNet + rawAcctTax)
+        ? ROUND2(parentNet + toBaseAmt(rawAcctTax))
         : ROUND2(parentNet * (vatApplicable ? 1 + vatRate : 1));
+    const basePayments = rawPays.map((p) => {
+      if (!p || typeof p !== "object") return p;
+      const pAmt = p.amount !== undefined ? toBaseAmt(p.amount) : p.amount;
+      return { ...p, amount: pAmt };
+    });
     const remDueYmd =
       normalizePaymentDateYmd(acct.due_date || "") ||
       (domain === "ap_contractor_entry"
@@ -392,9 +426,9 @@ export async function getEntityPaymentTranches({
       parentRecharged: parentRech,
       vatRate,
       vatApplicable,
-      payments: rawPays,
-      amountPaidGross: Number(acct.amount_paid) || 0,
-      amountDueGross: Number(acct.amount_due) || 0,
+      payments: basePayments,
+      amountPaidGross: toBaseAmt(acct.amount_paid),
+      amountDueGross: toBaseAmt(acct.amount_due),
       fallbackPaidDateYmd: normalizePaymentDateYmd(acct.fully_paid_date || acct.paid_date || ""),
       remainingDueDateYmd: remDueYmd,
       todayYmd,

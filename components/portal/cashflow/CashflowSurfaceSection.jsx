@@ -392,7 +392,7 @@ export default function CashflowSurfaceSection({
       {data?.unscheduledJobsWarning?.totalCount > 0 && (() => {
         const uw = data.unscheduledJobsWarning;
         const jobWord = uw.totalCount === 1 ? "job" : "jobs";
-        const fmtAmt = universalFormatMoney(uw.totalUnscheduledRevenue || 0, 0, propCurrencySymbol || data?.currencySymbol || "£", propThousandsSeparator || data?.thousandsSeparator || ",");
+        const fmtAmt = universalFormatMoney(uw.totalUnscheduledRevenue || 0, 0, currencySymbol || propCurrencySymbol || data?.currencySymbol || "£", propThousandsSeparator || data?.thousandsSeparator || ",");
         return (
           <div
             style={{
@@ -470,7 +470,7 @@ export default function CashflowSurfaceSection({
                       </span>
                     </span>
                     <span style={{ fontWeight: 600, color: "#92400e" }}>
-                      {universalFormatMoney(sj.unscheduledAmount || 0, 0, propCurrencySymbol || data?.currencySymbol || "£", propThousandsSeparator || data?.thousandsSeparator || ",")}
+                      {universalFormatMoney(sj.unscheduledAmount || 0, 0, currencySymbol || propCurrencySymbol || data?.currencySymbol || "£", propThousandsSeparator || data?.thousandsSeparator || ",")}
                     </span>
                   </div>
                 ))}

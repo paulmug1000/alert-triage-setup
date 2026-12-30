@@ -2908,6 +2908,25 @@ export async function moveAccountingItemToJob({
       if (rechSync.write) writeData.push(rechSync.write);
     }
 
+    let targetFormulaRow = null;
+    if (
+      targetGroup?.parentRowNum &&
+      ((itemType === "invoice" && updateJobRevenue && newJobRevenue !== undefined) ||
+        (itemType === "directCost" && updateJobBudget && newJobBudget !== undefined))
+    ) {
+      try {
+        const fResp = await withRetry(() =>
+          sheets.spreadsheets.values.get({
+            spreadsheetId: cleanClientSheetId,
+            range: `Confirmed!A${targetGroup.parentRowNum}:AN${targetGroup.parentRowNum}`,
+            valueRenderOption: "FORMULA",
+          })
+        );
+        targetFormulaRow = fResp.data?.values?.[0] || null;
+      } catch (_) {
+        targetFormulaRow = null;
+      }
+    }
     const { writes: budgetWrites, updatedRevenue, updatedDirectCosts } = buildRevenueOrBudgetWrites_(
       targetGroup,
       itemType,
@@ -2916,7 +2935,8 @@ export async function moveAccountingItemToJob({
         newJobRevenue,
         updateJobBudget,
         newJobBudget,
-        isCreditNotePlacement: itemType === "invoice" && preparedPlacements.some(({ p }) => Number(p?.amount || 0) < -0.005),
+        formulaRow: targetFormulaRow,
+        isCreditNotePlacement: itemType === "invoice" && preparedPlacements.some(({ p }) => parseMoney_(p?.slot?.amount ?? p?.amount) < -0.005),
       }
     );
     if (budgetWrites.length > 0) writeData.push(...budgetWrites);
@@ -3139,10 +3159,25 @@ export async function moveAccountingItemToJob({
     );
     if (slotWrite) confWriteData.push(slotWrite);
 
+    let dcFormulaRow = null;
+    if (targetGroup?.parentRowNum && updateJobBudget && newJobBudget !== undefined) {
+      try {
+        const fResp = await withRetry(() =>
+          sheets.spreadsheets.values.get({
+            spreadsheetId: cleanClientSheetId,
+            range: `Confirmed!A${targetGroup.parentRowNum}:AN${targetGroup.parentRowNum}`,
+            valueRenderOption: "FORMULA",
+          })
+        );
+        dcFormulaRow = fResp.data?.values?.[0] || null;
+      } catch (_) {
+        dcFormulaRow = null;
+      }
+    }
     const { writes: budgetWrites, updatedDirectCosts } = buildRevenueOrBudgetWrites_(
       targetGroup,
       "directCost",
-      { updateJobBudget, newJobBudget }
+      { updateJobBudget, newJobBudget, formulaRow: dcFormulaRow }
     );
     if (budgetWrites.length > 0) confWriteData.push(...budgetWrites);
 

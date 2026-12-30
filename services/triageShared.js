@@ -1288,12 +1288,12 @@ export async function getExcludedClientNamesSet({ bypassCache = false } = {}) {
   try {
     const sb = getSupabaseAdmin();
     if (!sb) return _excludedClientsMemoryCache || new Set();
-    const [{ data: statusRows, error }, { data: setupRows }] = await Promise.all([
-      sb.from("clients").select("id, client_name, status, metadata"),
-      sb.from("client_setup_state").select("normalized_key, setup_status"),
+    const [{ data: statusRows, error }, { data: setupRows, error: setupErr }] = await Promise.all([
+      fetchAllPagedRows(() => sb.from("clients").select("id, client_name, status, metadata").order("id", { ascending: true })),
+      fetchAllPagedRows(() => sb.from("client_setup_state").select("normalized_key, setup_status").order("normalized_key", { ascending: true })),
     ]);
-    if (error || !Array.isArray(statusRows)) {
-      console.warn("⚠️ getExcludedClientNamesSet Supabase query warning:", error?.message || "no rows returned");
+    if (error || setupErr || !Array.isArray(statusRows)) {
+      console.warn("⚠️ getExcludedClientNamesSet Supabase query warning:", error?.message || setupErr?.message || "no rows returned");
       return _excludedClientsMemoryCache || new Set();
     }
     const setupByKey = new Map();
@@ -1474,16 +1474,26 @@ export async function readAutoUpdatesClientRows_(sheets, automationCommanderShee
 
   if (supaControlPlane && sb) {
     try {
-      const [{ data: dbClients, error: cErr }, { data: schedRows }, { data: tkiRows }, { data: setupStateRows }] = await Promise.all([
-        sb
-          .from("clients")
-          .select("client_name, normalized_key, status, metadata, client_sheet_id, master_sheet_id, client_sheet_url, client_script_id")
-          .order("client_name", { ascending: true }),
-        sb.from("sync_schedules").select("*"),
-        sb.from("tenant_key_info").select("client_name, automation_config"),
-        sb.from("client_setup_state").select("client_name, setup_status"),
+      const [
+        { data: dbClients, error: cErr },
+        { data: schedRows, error: schedErr },
+        { data: tkiRows, error: tkiErr },
+        { data: setupStateRows, error: setupErr },
+      ] = await Promise.all([
+        fetchAllPagedRows(() =>
+          sb
+            .from("clients")
+            .select("client_name, normalized_key, status, metadata, client_sheet_id, master_sheet_id, client_sheet_url, client_script_id")
+            .order("client_name", { ascending: true })
+        ),
+        fetchAllPagedRows(() => sb.from("sync_schedules").select("*").order("client_name", { ascending: true })),
+        fetchAllPagedRows(() => sb.from("tenant_key_info").select("client_name, automation_config").order("client_name", { ascending: true })),
+        fetchAllPagedRows(() => sb.from("client_setup_state").select("client_name, setup_status").order("client_name", { ascending: true })),
       ]);
-      if (!cErr && Array.isArray(dbClients) && dbClients.length > 0) {
+      if (schedErr || tkiErr || setupErr) {
+        console.warn("⚠️ readAutoUpdatesClientRows_ partial query error:", schedErr?.message || tkiErr?.message || setupErr?.message);
+      }
+      if (!cErr && !schedErr && !tkiErr && !setupErr && Array.isArray(dbClients) && dbClients.length > 0) {
         const schedByClient = new Map();
         for (const s of (schedRows || [])) {
           if (s.client_name) schedByClient.set(String(s.client_name).trim().toLowerCase(), s);
@@ -2534,10 +2544,12 @@ export async function handleGetPrecomputed(req, res, sheets) {
     if (await isSupabaseControlPlaneActive().catch(() => false)) {
       const sb = getSupabaseAdmin();
       if (sb) {
-        const { data: sbClients } = await sb
-          .from("clients")
-          .select("id, client_name")
-          .limit(500);
+        const { data: sbClients, error: sbClientsErr } = await fetchAllPagedRows(() =>
+          sb.from("clients").select("id, client_name").order("id", { ascending: true })
+        );
+        if (sbClientsErr) {
+          console.warn("⚠️ handleGetPrecomputed clients lookup error:", sbClientsErr.message);
+        }
         for (const row of sbClients || []) {
           const lower = String(row?.client_name || "").trim().toLowerCase();
           if (lower && row?.id) clientUuidByLower.set(lower, row.id);

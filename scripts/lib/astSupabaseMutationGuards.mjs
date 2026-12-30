@@ -454,7 +454,92 @@ function verifyThenCallback(cbNode) {
   return false;
 }
 
+function isPromiseAllSettledCall(callExpr) {
+  return (
+    ts.isCallExpression(callExpr) &&
+    ts.isPropertyAccessExpression(callExpr.expression) &&
+    ts.isIdentifier(callExpr.expression.expression) &&
+    callExpr.expression.expression.text === "Promise" &&
+    callExpr.expression.name.text === "allSettled"
+  );
+}
+
+function hasSettledElementErrorCheck(root, elemIdentName, afterPos = -1) {
+  let found = false;
+  const walk = (n) => {
+    if (found) return;
+    if (
+      (ts.isPropertyAccessExpression(n) || (ts.isPropertyAccessChain && ts.isPropertyAccessChain(n))) &&
+      n.getStart() >= afterPos
+    ) {
+      if (n.name.text === "status" && ts.isIdentifier(n.expression) && n.expression.text === elemIdentName) {
+        found = true;
+        return;
+      }
+      if (
+        n.name.text === "error" &&
+        (ts.isPropertyAccessExpression(n.expression) || (ts.isPropertyAccessChain && ts.isPropertyAccessChain(n.expression))) &&
+        n.expression.name.text === "value" &&
+        ts.isIdentifier(n.expression.expression) &&
+        n.expression.expression.text === elemIdentName
+      ) {
+        found = true;
+        return;
+      }
+    }
+    ts.forEachChild(n, walk);
+  };
+  walk(root);
+  return found;
+}
+
+function hasSettledArrayErrorCheck(root, arrIdentName, afterPos = -1) {
+  let found = false;
+  const walk = (n) => {
+    if (found) return;
+    if (n.getStart() >= afterPos) {
+      if (
+        ts.isForOfStatement(n) &&
+        ts.isIdentifier(n.expression) &&
+        n.expression.text === arrIdentName &&
+        ts.isVariableDeclarationList(n.initializer) &&
+        n.initializer.declarations.length === 1
+      ) {
+        const declName = n.initializer.declarations[0].name;
+        if (ts.isIdentifier(declName) && hasSettledElementErrorCheck(n.statement, declName.text, -1)) {
+          found = true;
+          return;
+        }
+      }
+      if (
+        ts.isCallExpression(n) &&
+        ts.isPropertyAccessExpression(n.expression) &&
+        ts.isIdentifier(n.expression.expression) &&
+        n.expression.expression.text === arrIdentName &&
+        ARRAY_INSPECT_METHODS.has(n.expression.name.text) &&
+        n.arguments.length >= 1
+      ) {
+        const cb = n.arguments[0];
+        if ((ts.isArrowFunction(cb) || ts.isFunctionExpression(cb)) && cb.parameters.length >= 1) {
+          const p0 = cb.parameters[0].name;
+          if (ts.isIdentifier(p0) && hasSettledElementErrorCheck(cb.body, p0.text, -1)) {
+            found = true;
+            return;
+          }
+        }
+      }
+    }
+    ts.forEachChild(n, walk);
+  };
+  walk(root);
+  return found;
+}
+
 function isErrorCheckSatisfiedOnPromiseAll(promiseAllCall, elemIdx, fnScope) {
+  const isSettled = isPromiseAllSettledCall(promiseAllCall);
+  const checkElem = isSettled ? hasSettledElementErrorCheck : hasErrorPropAccess;
+  const checkArr = isSettled ? hasSettledArrayErrorCheck : hasArrayElementErrorCheck;
+
   let target = promiseAllCall;
   while (target.parent && ts.isParenthesizedExpression(target.parent)) target = target.parent;
   if (target.parent && ts.isAwaitExpression(target.parent)) {
@@ -470,21 +555,24 @@ function isErrorCheckSatisfiedOnPromiseAll(promiseAllCall, elemIdx, fnScope) {
     const el = p.name.elements[elemIdx];
     if (!el || ts.isOmittedExpression(el)) return false;
     if (ts.isObjectBindingPattern(el.name)) {
+      if (isSettled) {
+        return el.name.elements.some((e) => !e.dotDotDotToken && ts.isIdentifier(e.name) && ((e.propertyName && ts.isIdentifier(e.propertyName) ? e.propertyName.text : e.name.text) === "status" || (e.propertyName && ts.isIdentifier(e.propertyName) ? e.propertyName.text : e.name.text) === "value"));
+      }
       const errId = getBindingPatternErrorIdent(el.name);
       return Boolean(errId && hasIdentifierRead(findEnclosingBlockOrFunction(p), errId, p.getEnd()));
     }
     if (ts.isIdentifier(el.name)) {
-      return hasErrorPropAccess(fnScope, el.name.text, p.getEnd());
+      return checkElem(fnScope, el.name.text, p.getEnd());
     }
     return false;
   }
   // const results = await Promise.all(...)
   if (ts.isVariableDeclaration(p) && p.initializer === target && ts.isIdentifier(p.name)) {
-    return hasArrayElementErrorCheck(fnScope, p.name.text, p.getEnd());
+    return checkArr(fnScope, p.name.text, p.getEnd());
   }
   // results = await Promise.all(...)
   if (ts.isBinaryExpression(p) && p.operatorToken.kind === ts.SyntaxKind.EqualsToken && p.right === target && ts.isIdentifier(p.left)) {
-    return hasArrayElementErrorCheck(fnScope, p.left.text, p.getEnd());
+    return checkArr(fnScope, p.left.text, p.getEnd());
   }
   // return Promise.all(...)
   if (ts.isReturnStatement(p) && p.expression === target) {
@@ -502,12 +590,12 @@ function isErrorCheckSatisfiedOnPromiseAll(promiseAllCall, elemIdx, fnScope) {
     const cb = p.parent.arguments[0];
     if (cb && (ts.isArrowFunction(cb) || ts.isFunctionExpression(cb)) && cb.parameters.length >= 1) {
       const p0 = cb.parameters[0].name;
-      if (ts.isIdentifier(p0)) return hasArrayElementErrorCheck(cb.body, p0.text, -1);
+      if (ts.isIdentifier(p0)) return checkArr(cb.body, p0.text, -1);
       if (ts.isArrayBindingPattern(p0) && elemIdx !== null) {
         const el = p0.elements[elemIdx];
         if (!el || ts.isOmittedExpression(el)) return false;
-        if (ts.isIdentifier(el.name)) return hasErrorPropAccess(cb.body, el.name.text, -1);
-        if (ts.isObjectBindingPattern(el.name)) {
+        if (ts.isIdentifier(el.name)) return checkElem(cb.body, el.name.text, -1);
+        if (ts.isObjectBindingPattern(el.name) && !isSettled) {
           const errId = getBindingPatternErrorIdent(el.name);
           return Boolean(errId && hasIdentifierRead(cb.body, errId, -1));
         }
@@ -657,7 +745,19 @@ function verifyExpressionConsumed(rawExpr, visitedVars = new Set()) {
         return verifyArrayVarConsumed(mapCall.parent.name.text, findEnclosingFunctionOrSource(mapCall));
       }
     }
-    return true;
+    // Deferred thunk queue: `ops.push(() => { return supabase.from(...).update(...); })`
+    if (
+      ownerFn &&
+      (ts.isArrowFunction(ownerFn) || ts.isFunctionExpression(ownerFn)) &&
+      ownerFn.parent &&
+      ts.isCallExpression(ownerFn.parent) &&
+      ts.isPropertyAccessExpression(ownerFn.parent.expression) &&
+      ownerFn.parent.expression.name.text === "push" &&
+      ownerFn.parent.arguments.includes(ownerFn)
+    ) {
+      return true;
+    }
+    return false;
   }
   if (ts.isArrowFunction(p) && p.body === expr) {
     if (
@@ -684,7 +784,17 @@ function verifyExpressionConsumed(rawExpr, visitedVars = new Set()) {
         return verifyArrayVarConsumed(mapCall.parent.name.text, findEnclosingFunctionOrSource(mapCall));
       }
     }
-    return true;
+    // Deferred thunk queue: `ops.push(() => supabase.from(...).update(...))`
+    if (
+      p.parent &&
+      ts.isCallExpression(p.parent) &&
+      ts.isPropertyAccessExpression(p.parent.expression) &&
+      p.parent.expression.name.text === "push" &&
+      p.parent.arguments.includes(p)
+    ) {
+      return true;
+    }
+    return false;
   }
 
   // 5. Intermediate query variable: `let q = sb.from(...).delete()...` or `q = q.eq(...)`
@@ -889,6 +999,8 @@ export function scanUncheckedSupabaseMutations(
   const files = [
     ...walkCodeFiles(path.join(appRoot, "services"), [".js"], dirCache),
     ...walkCodeFiles(path.join(appRoot, "pages", "api"), [".js"], dirCache),
+    ...walkCodeFiles(path.join(appRoot, "utils"), [".js"], dirCache),
+    ...walkCodeFiles(path.join(appRoot, "lib"), [".js"], dirCache),
     ...walkCodeFiles(path.join(appRoot, "scripts"), [".js", ".mjs"], dirCache),
   ];
   const violations = [];

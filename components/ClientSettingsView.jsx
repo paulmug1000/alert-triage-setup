@@ -7,6 +7,7 @@ import HelpTooltip from "./HelpTooltip";
 import { AUTOMATION_FREQUENCY_OPTIONS, getCrmDisplayName, sanitizeSpreadsheetTerms, toSheetDateFormat } from "../utils/helpers";
 import { useOptionalAppGlobals } from "../hooks/useAppGlobals";
 import { useModalEscape, MODAL_ESCAPE_PRIORITY } from "../hooks/useModalEscape";
+import { useMobileVisualViewport, scrollFieldIntoViewOnMobile, getSafeAreaOverlayPadding } from "../hooks/useMobileVisualViewport";
 import InvoiceNumberFormattingControl from "./setup/InvoiceNumberFormattingControl";
 import AutomationSettingsPanel from "./AutomationSettingsPanel";
 import AdminSheetWindowCard from "./AdminSheetWindowCard";
@@ -401,6 +402,11 @@ export default function ClientSettingsView({
   const router = useRouter();
   const appGlobals = useOptionalAppGlobals();
   const effectiveIsAdmin = Boolean(!user?.isReadOnly && (isAdmin || user?.isAdmin || user?.role === "Admin"));
+  const isReadOnly = Boolean(user?.isReadOnly);
+  const cleanErrMsg = useCallback(
+    (msg) => (effectiveIsAdmin ? String(msg || "") : sanitizeSpreadsheetTerms(String(msg || ""))),
+    [effectiveIsAdmin]
+  );
   const isSysAdmin = effectiveIsAdmin;
 
   // Client selection - user must actively select a client unless managedClient or initialClientName is set
@@ -466,6 +472,7 @@ export default function ClientSettingsView({
   const [fetchingBankAccounts, setFetchingBankAccounts] = useState(false);
   const [bankAccountsError, setBankAccountsError] = useState("");
   const [showBankModal, setShowBankModal] = useState(false);
+  const bankModalViewport = useMobileVisualViewport(Boolean(showBankModal));
   const [bankModalTarget, setBankModalTarget] = useState("cash"); // "cash" | "tax-reserve" | "non-cash"
   const [potentialBankAccounts, setPotentialBankAccounts] = useState([]);
   const [resolvedAccountingTool, setResolvedAccountingTool] = useState("");
@@ -1041,6 +1048,7 @@ export default function ClientSettingsView({
 
   // Save handler - returns boolean success status
   const handleSave = async (options = {}) => {
+    if (isReadOnly) return false;
     if (!settings || !activeClientObj) return false;
 
     setSaving(true);
@@ -1957,6 +1965,7 @@ export default function ClientSettingsView({
   };
 
   const handlePullCrmData = async (forceOverwrite = false) => {
+    if (isReadOnly) return;
     if (!settings || !activeClientObj?.clientId) return;
     const isForce = forceOverwrite === true;
     setPullingCrm(true);
@@ -2027,13 +2036,14 @@ export default function ClientSettingsView({
         { id: "client-settings-crm-test", duration: 6000 }
       );
     } catch (err) {
-      toast.error(err.message || "Failed to pull CRM data", { id: "client-settings-crm-test" });
+      toast.error(cleanErrMsg(err.message || "Failed to pull CRM data"), { id: "client-settings-crm-test" });
     } finally {
       setPullingCrm(false);
     }
   };
 
   const handleTestCrmMappings = async () => {
+    if (isReadOnly) return;
     if (!settings || !activeClientObj?.clientId) return;
     setTestingCrm(true);
     dismissToast("client-settings-crm-test");
@@ -2076,7 +2086,7 @@ export default function ClientSettingsView({
         { id: "client-settings-crm-test", duration: 6000 }
       );
     } catch (err) {
-      toast.error(err.message || "Failed to test CRM mappings", { id: "client-settings-crm-test" });
+      toast.error(cleanErrMsg(err.message || "Failed to test CRM mappings"), { id: "client-settings-crm-test" });
     } finally {
       setTestingCrm(false);
     }
@@ -2188,7 +2198,7 @@ export default function ClientSettingsView({
       }
     } catch (err) {
       console.error("Error checking CRM statuses:", err);
-      toast.error("Error checking CRM statuses: " + (err.message || String(err)), {
+      toast.error(cleanErrMsg("Error checking CRM statuses: " + (err.message || String(err))), {
         id: "client-settings-crm-statuses",
       });
     } finally {
@@ -2380,7 +2390,7 @@ export default function ClientSettingsView({
       }
     } catch (err) {
       console.error("Error checking CRM product lines:", err);
-      toast.error("Failed to check CRM product lines: " + (err.message || String(err)), {
+      toast.error(cleanErrMsg("Failed to check CRM product lines: " + (err.message || String(err))), {
         id: "client-settings-crm-product-lines",
       });
     } finally {
@@ -2482,7 +2492,7 @@ export default function ClientSettingsView({
       }
     } catch (err) {
       console.error("Error checking CRM lead sources:", err);
-      toast.error("Failed to check CRM lead sources: " + (err.message || String(err)), {
+      toast.error(cleanErrMsg("Failed to check CRM lead sources: " + (err.message || String(err))), {
         id: "client-settings-crm-lead-sources",
       });
     } finally {
@@ -2491,6 +2501,7 @@ export default function ClientSettingsView({
   };
 
   const handleFetchChartOfAccounts = async () => {
+    if (isReadOnly) return;
     if (!activeClientObj?.clientId) return;
     setFetchingCoa(true);
     dismissToast("client-settings-coa");
@@ -2529,7 +2540,7 @@ export default function ClientSettingsView({
       });
     } catch (err) {
       console.error("Error refreshing chart of accounts:", err);
-      toast.error("Failed to fetch chart of accounts: " + (err.message || String(err)), {
+      toast.error(cleanErrMsg("Failed to fetch chart of accounts: " + (err.message || String(err))), {
         id: "client-settings-coa",
       });
     } finally {
@@ -2538,6 +2549,7 @@ export default function ClientSettingsView({
   };
 
   const handlePullFreshPL = async () => {
+    if (isReadOnly) return;
     if (!activeClientObj?.clientId) return;
     setPullingPl(true);
     dismissToast("client-settings-pl");
@@ -2577,7 +2589,7 @@ export default function ClientSettingsView({
       });
     } catch (err) {
       console.error("Error pulling P&L:", err);
-      toast.error("Failed to pull P&L: " + (err.message || String(err)), {
+      toast.error(cleanErrMsg("Failed to pull P&L: " + (err.message || String(err))), {
         id: "client-settings-pl",
       });
     } finally {
@@ -3037,7 +3049,7 @@ export default function ClientSettingsView({
               <button
                 type="button"
                 onClick={handleModalSaveAndContinue}
-                disabled={modalSaving}
+                disabled={modalSaving || isReadOnly}
                 style={{
                   padding: "8px 20px",
                   fontSize: "13px",
@@ -3476,26 +3488,25 @@ export default function ClientSettingsView({
           className="client-settings-modal-overlay bank-modal-overlay"
           style={{
             position: "fixed",
-            top: 0,
-            left: 0,
-            right: 0,
-            bottom: 0,
+            inset: 0,
+            ...(bankModalViewport ? { top: `${bankModalViewport.offsetTop}px`, height: `${bankModalViewport.height}px`, bottom: "auto" } : {}),
             background: "rgba(15, 23, 42, 0.6)",
             zIndex: 9999,
             display: "flex",
-            alignItems: "center",
+            alignItems: bankModalViewport ? "stretch" : "center",
             justifyContent: "center",
-            padding: "calc(20px + env(safe-area-inset-top, 0px)) calc(20px + env(safe-area-inset-right, 0px)) calc(20px + env(safe-area-inset-bottom, 0px)) calc(20px + env(safe-area-inset-left, 0px))", boxSizing: "border-box"
+            padding: getSafeAreaOverlayPadding(bankModalViewport, 8, 20), boxSizing: "border-box"
           }}
         >
           <div
             className="client-settings-modal-card bank-modal-card"
+            onFocusCapture={(e) => scrollFieldIntoViewOnMobile(e.target, e.currentTarget)}
             style={{
               background: "#FFFFFF",
               borderRadius: "12px",
               width: "100%",
               maxWidth: "660px",
-              maxHeight: "min(85vh, 100%)",
+              maxHeight: bankModalViewport ? "100%" : "min(85vh, 100%)",
               display: "flex",
               flexDirection: "column",
               boxShadow: "0 20px 25px -5px rgba(0, 0, 0, 0.2), 0 10px 10px -5px rgba(0, 0, 0, 0.04)",

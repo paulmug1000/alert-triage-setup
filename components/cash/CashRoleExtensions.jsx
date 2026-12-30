@@ -1,4 +1,6 @@
-import React, { useState, useEffect, useCallback, useImperativeHandle, forwardRef } from "react";
+import React, { useState, useEffect, useCallback, useImperativeHandle, useRef, forwardRef } from "react";
+import { useModalEscape } from "../../hooks/useModalEscape";
+import { useMobileVisualViewport, scrollFieldIntoViewOnMobile, getSafeAreaOverlayPadding } from "../../hooks/useMobileVisualViewport";
 import CashAdjustmentModal from "./CashAdjustmentModal";
 import CashAdjustmentsDrawer from "./CashAdjustmentsDrawer";
 import ActualTaxBillModal from "../ActualTaxBillModal";
@@ -99,13 +101,38 @@ const CashRoleExtensions = forwardRef(function CashRoleExtensions(
   const [bankSaving, setBankSaving] = useState(false);
   const [bankError, setBankError] = useState("");
   const [reserveModalOpen, setReserveModalOpen] = useState(false);
+  const mobileViewport = useMobileVisualViewport(Boolean(reserveModalOpen));
   const [reserveModeDraft, setReserveModeDraft] = useState("none");
   const [reserveValueDraft, setReserveValueDraft] = useState("");
   const [reserveSaving, setReserveSaving] = useState(false);
   const [reserveError, setReserveError] = useState("");
+  const metaReqSeqRef = useRef(0);
+
+  useModalEscape(Boolean(reserveModalOpen), () => setReserveModalOpen(false), {
+    isSaving: Boolean(reserveSaving),
+  });
+
+  useEffect(() => {
+    setMeta({
+      schemaReady: false,
+      items: [],
+      schedules: [],
+      taxSchedule: null,
+      bankBreakdownsByMonth: {},
+      configuredBankAccounts: [],
+      actualClosingByMonth: {},
+      latestClosedYm: "",
+      taxPaymentMethod: "Standard",
+      isTransfersMode: false,
+      taxPotAdequacy: null,
+      horizonMonths: [],
+      cashReserveConfig: { mode: "none", value: 0 },
+    });
+  }, [clientId, clientName]);
 
   const loadMeta = useCallback(async () => {
     if (!canManageCash || (!clientId && !clientName)) return;
+    const seq = ++metaReqSeqRef.current;
     setLoading(true);
     try {
       const qs = new URLSearchParams();
@@ -113,6 +140,7 @@ const CashRoleExtensions = forwardRef(function CashRoleExtensions(
       if (clientName) qs.set("clientName", clientName);
       const resp = await fetch(`/api/pma/cash-adjustments?${qs.toString()}`);
       const json = await resp.json().catch(() => ({}));
+      if (seq !== metaReqSeqRef.current) return;
       if (resp.ok && json.success) {
         const nextMeta = {
           schemaReady: Boolean(json.schemaReady),
@@ -140,7 +168,7 @@ const CashRoleExtensions = forwardRef(function CashRoleExtensions(
     } catch {
       // Silently tolerate transient network issues
     } finally {
-      setLoading(false);
+      if (seq === metaReqSeqRef.current) setLoading(false);
     }
   }, [canManageCash, clientId, clientName, onMetaLoaded]);
 
@@ -533,6 +561,7 @@ const CashRoleExtensions = forwardRef(function CashRoleExtensions(
         isTransfersMode={Boolean(meta.isTransfersMode)}
         taxPotAdequacy={meta.taxPotAdequacy || null}
         currencySymbol={currencySymbol}
+        thousandsSeparator={thousandsSeparator}
         configuredBankAccounts={meta.configuredBankAccounts}
         initialBreakdown={meta.bankBreakdownsByMonth?.[bankModalState.monthKey] || null}
         currentCellNumericValue={currentBankInfo?.numericValue ?? null}
@@ -553,22 +582,29 @@ const CashRoleExtensions = forwardRef(function CashRoleExtensions(
           style={{
             position: "fixed",
             inset: 0,
+            ...(mobileViewport ? { top: `${mobileViewport.offsetTop}px`, height: `${mobileViewport.height}px`, bottom: "auto" } : {}),
             background: "rgba(15, 23, 42, 0.5)",
             display: "flex",
             alignItems: "center",
             justifyContent: "center",
             zIndex: 10000,
-            padding: "calc(16px + env(safe-area-inset-top, 0px)) calc(16px + env(safe-area-inset-right, 0px)) calc(16px + env(safe-area-inset-bottom, 0px)) calc(16px + env(safe-area-inset-left, 0px))", boxSizing: "border-box",
+            padding: getSafeAreaOverlayPadding(mobileViewport, 8, 16),
+            boxSizing: "border-box",
+            overscrollBehavior: "contain",
           }}
         >
           <div
             onClick={(e) => e.stopPropagation()}
+            onFocusCapture={(e) => scrollFieldIntoViewOnMobile(e.target, e.currentTarget)}
             style={{
               background: "#ffffff",
               borderRadius: "12px",
               padding: "20px 22px",
               width: "100%",
               maxWidth: "400px",
+              maxHeight: mobileViewport ? "100%" : "min(90dvh, 100%)",
+              overflowY: "auto",
+              WebkitOverflowScrolling: "touch",
               boxShadow: "0 18px 40px rgba(15, 23, 42, 0.22)",
             }}
           >

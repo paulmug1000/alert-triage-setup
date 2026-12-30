@@ -692,35 +692,51 @@ export async function reconcileJobBookingOnDelete({
   const effYm = parseBookingDateYm(effDateIso) || effDateIso.slice(0, 7);
   const cancelCode = beforeSnapshot.isRetainer ? "retainer_cancelled" : "project_cancelled";
   const isIgnored = Boolean(allowOptions && safeOpts.ignoreAdjustment);
-  const reductionRow =
-    Math.abs(remPrimary) >= 0.01
-      ? await insertAdjustmentRow_(supabase, status, sbCtx, {
-          job_id: null,
-          retainer_series_id: null,
-          tab_type: "confirmed",
-          customer_name: beforeSnapshot.customerName,
-          job_name: beforeSnapshot.jobName,
-          job_type: beforeSnapshot.jobType,
-          adjustment_kind: "reduction",
-          reason_code: cancelCode,
-          reason_label: getBookingReasonLabel(cancelCode, "reduction"),
-          effective_date: formatBookingDateSheet(effDateIso) || effDateIso,
-          effective_ym: effYm,
-          revenue_delta: -remRev,
-          income_delta: -remInc,
-          lead_source: beforeSnapshot.leadSource || "",
-          original_lead_source: beforeSnapshot.leadSource || "",
-          months_delta: -remMonths,
-          source_origin: sourceOrigin,
-          is_ignored: isIgnored,
-          ignore_reason: isIgnored ? String(safeOpts.ignoreReason || "Ignored by user") : "",
-          created_by: String(sessionUser?.email || sourceOrigin || "system"),
-          metadata: {
-            deletedJobId: beforeSnapshot.jobId,
-            tombstoneAdjustmentId: tombstoneRow?.id || null,
-          },
-        })
-      : null;
+  let reductionRow = null;
+  if (Math.abs(remPrimary) >= 0.01) {
+    try {
+      reductionRow = await insertAdjustmentRow_(supabase, status, sbCtx, {
+        job_id: null,
+        retainer_series_id: null,
+        tab_type: "confirmed",
+        customer_name: beforeSnapshot.customerName,
+        job_name: beforeSnapshot.jobName,
+        job_type: beforeSnapshot.jobType,
+        adjustment_kind: "reduction",
+        reason_code: cancelCode,
+        reason_label: getBookingReasonLabel(cancelCode, "reduction"),
+        effective_date: formatBookingDateSheet(effDateIso) || effDateIso,
+        effective_ym: effYm,
+        revenue_delta: -remRev,
+        income_delta: -remInc,
+        lead_source: beforeSnapshot.leadSource || "",
+        original_lead_source: beforeSnapshot.leadSource || "",
+        months_delta: -remMonths,
+        source_origin: sourceOrigin,
+        is_ignored: isIgnored,
+        ignore_reason: isIgnored ? String(safeOpts.ignoreReason || "Ignored by user") : "",
+        created_by: String(sessionUser?.email || sourceOrigin || "system"),
+        metadata: {
+          deletedJobId: beforeSnapshot.jobId,
+          tombstoneAdjustmentId: tombstoneRow?.id || null,
+        },
+      });
+    } catch (redErr) {
+      if (tombstoneRow?.id) {
+        try {
+          const { error: rbTombErr } = await supabase
+            .from("pulse_booking_adjustments")
+            .delete()
+            .eq("client_id", sbCtx.clientId)
+            .eq("id", tombstoneRow.id);
+          if (rbTombErr) console.warn("[bookingAdjustmentsService] tombstone rollback warning:", rbTombErr.message);
+        } catch (rbTombEx) {
+          console.warn("[bookingAdjustmentsService] tombstone rollback error:", rbTombEx?.message || rbTombEx);
+        }
+      }
+      throw redErr;
+    }
+  }
 
   if (!skipCacheAndDirty) {
     await markClientRelationalInputsDirty(sbCtx.clientId).catch(() => {});
@@ -1008,6 +1024,7 @@ export async function updateBookingAdjustment({
     if (adj.is_ignored === true) {
       throw new Error("Ignored booking adjustments cannot be moved to the original booking. Restore it first.");
     }
+    let rollbackBaseline = null;
     if (adj.job_id) {
       const { data: job } = await supabase
         .from("pulse_jobs")
@@ -1042,6 +1059,14 @@ export async function updateBookingAdjustment({
         curBaseInc = ROUND2((snap?.income ?? 0) - activeAdjInc);
         curBaseMo = Math.max(0, Math.trunc(snap?.months ?? 0) - activeAdjMo);
       }
+      const prevPatch = buildJobBookingsMetaDbPatch(
+        {
+          baselineRevenue: meta.baselineRevenue,
+          baselineIncome: meta.baselineIncome,
+          baselineMonths: meta.baselineMonths,
+        },
+        { jobColsReady: status.jobColsReady, existingExtraFields: job.extra_fields }
+      );
       const nextPatch = buildJobBookingsMetaDbPatch(
         {
           baselineRevenue: ROUND2(curBaseRev + (Number(adj.revenue_delta) || 0)),
@@ -1056,11 +1081,23 @@ export async function updateBookingAdjustment({
         .eq("client_id", sbCtx.clientId)
         .eq("id", job.id);
       if (jbErr) throw new Error(`Failed updating job baseline during correction conversion: ${jbErr.message}`);
+      rollbackBaseline = async () => {
+        try {
+          const { error: rbJobErr } = await supabase
+            .from("pulse_jobs")
+            .update(prevPatch)
+            .eq("client_id", sbCtx.clientId)
+            .eq("id", job.id);
+          if (rbJobErr) console.warn("[bookingAdjustmentsService] job baseline rollback warning:", rbJobErr.message);
+        } catch (rbJobEx) {
+          console.warn("[bookingAdjustmentsService] job baseline rollback error:", rbJobEx?.message || rbJobEx);
+        }
+      };
     } else if (adj.metadata?.tombstoneAdjustmentId) {
       const tombId = String(adj.metadata.tombstoneAdjustmentId);
       const { data: tomb, error: tombLoadErr } = await supabase
         .from("pulse_booking_adjustments")
-        .select("id, revenue_delta, income_delta, months_delta")
+        .select("id, revenue_delta, income_delta, months_delta, updated_by")
         .eq("client_id", sbCtx.clientId)
         .eq("id", tombId)
         .maybeSingle();
@@ -1078,6 +1115,23 @@ export async function updateBookingAdjustment({
         .eq("client_id", sbCtx.clientId)
         .eq("id", tomb.id);
       if (tombUpdErr) throw new Error(`Failed updating cancelled booking baseline: ${tombUpdErr.message}`);
+      rollbackBaseline = async () => {
+        try {
+          const { error: rbTombErr } = await supabase
+            .from("pulse_booking_adjustments")
+            .update({
+              revenue_delta: tomb.revenue_delta,
+              income_delta: tomb.income_delta,
+              months_delta: tomb.months_delta,
+              updated_by: tomb.updated_by ?? "",
+            })
+            .eq("client_id", sbCtx.clientId)
+            .eq("id", tomb.id);
+          if (rbTombErr) console.warn("[bookingAdjustmentsService] cancelled baseline rollback warning:", rbTombErr.message);
+        } catch (rbTombEx) {
+          console.warn("[bookingAdjustmentsService] cancelled baseline rollback error:", rbTombEx?.message || rbTombEx);
+        }
+      };
     } else {
       throw new Error("This adjustment is not linked to an editable original booking.");
     }
@@ -1086,7 +1140,10 @@ export async function updateBookingAdjustment({
       .delete()
       .eq("client_id", sbCtx.clientId)
       .eq("id", adjustmentId);
-    if (delErr) throw new Error(`Failed removing converted adjustment: ${delErr.message}`);
+    if (delErr) {
+      if (rollbackBaseline) await rollbackBaseline();
+      throw new Error(`Failed removing converted adjustment: ${delErr.message}`);
+    }
   } else {
     /** @type {Record<string, any>} */
     const patch = { updated_by: String(sessionUser?.email || "") };
@@ -1340,7 +1397,7 @@ export async function reconcileVariableRetainerSeriesAfterMutation({
       .eq("id", afterSeriesSnap.jobId);
     if (baseErr) throw new Error(`Failed updating variable retainer bookings baseline: ${baseErr.message}`);
     await markClientRelationalInputsDirty(sbCtx.clientId).catch(() => {});
-    await bustLeadSourceCache_(sbCtx.clientSheetId, sbCtx.masterSheetId);
+    await bustLeadSourceCache_(sbCtx.clientSheetId || sbCtx.clientId, sbCtx.masterSheetId);
     return { mode: "update_baseline", adjustment: null, delta };
   }
 
@@ -1411,6 +1468,6 @@ export async function reconcileVariableRetainerSeriesAfterMutation({
     { id: fakeAfterJob.id }
   );
   await markClientRelationalInputsDirty(sbCtx.clientId).catch(() => {});
-  await bustLeadSourceCache_(sbCtx.clientSheetId, sbCtx.masterSheetId);
+  await bustLeadSourceCache_(sbCtx.clientSheetId || sbCtx.clientId, sbCtx.masterSheetId);
   return { mode: "record_adjustment", adjustment: adjRow, delta };
 }

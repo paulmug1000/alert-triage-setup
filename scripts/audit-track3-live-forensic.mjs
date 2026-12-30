@@ -100,7 +100,7 @@ async function fetchPaged(sb, table, selectCols = "*", filterFn = null, orderCol
     if (orderCol) q = q.order(orderCol, { ascending: true });
     q = q.range(from, from + 999);
     const { data, error } = await q;
-    if (error) return { rows: null, error: error.message };
+    if (error) throw new Error(`fetchPaged(${table}) failed: ${error.message}`);
     if (!Array.isArray(data) || data.length === 0) break;
     rows.push(...data);
     if (data.length < 1000) break;
@@ -270,11 +270,10 @@ async function run() {
   }
 
   // Global telemetry & schedule checks (T3.5)
-  const [{ rows: sysConfigs }, { rows: syncScheds }, { rows: integrations }, { rows: triageSessions }] = await Promise.all([
+  const [{ rows: sysConfigs }, { rows: syncScheds }, { rows: integrations }] = await Promise.all([
     fetchPaged(sb, "system_config", "key, value, updated_at", null, "key"),
     fetchPaged(sb, "sync_schedules", "id, client_id, client_name, automation_enabled, inv_freq, last_inv_run, inv_status, crm_freq, last_crm_run, crm_status, exp_freq, last_exp_run, exp_status, flags, updated_at"),
     fetchPaged(sb, "tenant_integrations", "id, client_id, client_key, tool, status, tenant_org_name, updated_at"),
-    fetchPaged(sb, "pulse_triage_sessions", "id, client_name, status, created_at, updated_at"),
   ]);
 
   const telemetrySummary = {};
@@ -378,15 +377,18 @@ async function run() {
       fetchPaged(sb, "pulse_budget_items", "*", (q) => q.eq("client_id", cid)),
       fetchPaged(sb, "pulse_nb_to_find", "*", (q) => q.eq("client_id", cid)),
       fetchPaged(sb, "pulse_cash_adjustments", "*", (q) => q.eq("client_id", cid)),
-      fetchPaged(sb, "pulse_notes", "id, job_id, outgoing_item_id, tab_name, row_num, col_idx, note_text", (q) => q.eq("client_id", cid)),
+      fetchPaged(sb, "pulse_notes", "id, job_id, outgoing_item_id, contractor_entry_id, employee_id", (q) => q.eq("client_id", cid)),
       fetchPaged(sb, "bank_recon_periods", "id, month_key, iso_month, is_complete", (q) => q.eq("client_id", cid)),
       fetchPaged(sb, "bank_recon_items", "id, period_id, month_key, matched_entity_type, matched_entity_id", (q) => q.eq("client_id", cid)),
       fetchPaged(sb, "pulse_bank_recon_breakdowns", "id, period_id, month_key, matched_entity_type, matched_entity_id", (q) => q.eq("client_id", cid)),
-      fetchPaged(sb, "pulse_discrepancies", "id, domain, matched_entity_type, matched_entity_id", (q) => q.eq("client_id", cid)),
+      fetchPaged(sb, "pulse_discrepancies", "id, domain, entity_type, job_id, job_invoice_id, job_expense_id, outgoing_item_id, contractor_entry_id, retainer_period_id", (q) => q.eq("client_id", cid)),
       fetchPaged(sb, "pulse_crm_overrides", "id, job_id, project_code", (q) => q.eq("client_id", cid)),
       fetchPaged(sb, "pulse_sheet_bridge_layout_map", "id, tab_name, entity_type, entity_id, parent_entity_id, sheet_row_num, row_offset, slot_index, needs_repack", (q) => q.eq("client_id", cid)),
       sb.from("pulse_sheet_bridge_baselines").select("*").eq("client_id", cid).maybeSingle(),
     ]);
+    if (baselineRes?.error) {
+      throw new Error(`Failed loading pulse_sheet_bridge_baselines for ${cname}: ${baselineRes.error.message}`);
+    }
 
     const jobs = jobsRes.rows || [];
     const invoices = invRes.rows || [];
@@ -406,6 +408,9 @@ async function run() {
     const outIds = new Set(outgoingItems.map((o) => o.id));
     const invIds = new Set(invoices.map((i) => i.id));
     const expIds = new Set(expenses.map((e) => e.id));
+    const empIds = new Set(employees.map((e) => e.id));
+    const contrIds = new Set(contractorEntries.map((c) => c.id));
+    const retPeriodIds = new Set(retPeriods.map((p) => p.id));
     const reconPeriodIds = new Set((reconPeriodsRes.rows || []).map((p) => p.id));
 
     const addOrphan = (msg) => report.orphanFks.push(msg);
@@ -429,6 +434,8 @@ async function run() {
     for (const n of notesRes.rows || []) {
       if (n.job_id && !jobIds.has(n.job_id)) addOrphan(`pulse_notes ${n.id}: missing job_id ${n.job_id}`);
       if (n.outgoing_item_id && !outIds.has(n.outgoing_item_id)) addOrphan(`pulse_notes ${n.id}: missing outgoing_item_id ${n.outgoing_item_id}`);
+      if (n.contractor_entry_id && !contrIds.has(n.contractor_entry_id)) addOrphan(`pulse_notes ${n.id}: missing contractor_entry_id ${n.contractor_entry_id}`);
+      if (n.employee_id && !empIds.has(n.employee_id)) addOrphan(`pulse_notes ${n.id}: missing employee_id ${n.employee_id}`);
     }
     for (const bri of reconItemsRes.rows || []) {
       if (bri.period_id && !reconPeriodIds.has(bri.period_id)) addOrphan(`bank_recon_items ${bri.id}: missing period_id ${bri.period_id}`);
@@ -440,9 +447,12 @@ async function run() {
       if (ov.job_id && !jobIds.has(ov.job_id)) addOrphan(`pulse_crm_overrides ${ov.id}: missing job_id ${ov.job_id}`);
     }
     for (const d of discrepRes.rows || []) {
-      if (d.matched_entity_type === "job" && d.matched_entity_id && !jobIds.has(d.matched_entity_id)) {
-        addOrphan(`pulse_discrepancies ${d.id}: missing job ${d.matched_entity_id}`);
-      }
+      if (d.job_id && !jobIds.has(d.job_id)) addOrphan(`pulse_discrepancies ${d.id}: missing job_id ${d.job_id}`);
+      if (d.job_invoice_id && !invIds.has(d.job_invoice_id)) addOrphan(`pulse_discrepancies ${d.id}: missing job_invoice_id ${d.job_invoice_id}`);
+      if (d.job_expense_id && !expIds.has(d.job_expense_id)) addOrphan(`pulse_discrepancies ${d.id}: missing job_expense_id ${d.job_expense_id}`);
+      if (d.outgoing_item_id && !outIds.has(d.outgoing_item_id)) addOrphan(`pulse_discrepancies ${d.id}: missing outgoing_item_id ${d.outgoing_item_id}`);
+      if (d.contractor_entry_id && !contrIds.has(d.contractor_entry_id)) addOrphan(`pulse_discrepancies ${d.id}: missing contractor_entry_id ${d.contractor_entry_id}`);
+      if (d.retainer_period_id && !retPeriodIds.has(d.retainer_period_id)) addOrphan(`pulse_discrepancies ${d.id}: missing retainer_period_id ${d.retainer_period_id}`);
     }
     for (const lm of layoutMapRes.rows || []) {
       if (lm.entity_type === "job" && !jobIds.has(lm.entity_id)) {

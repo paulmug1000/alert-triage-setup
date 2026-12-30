@@ -1400,34 +1400,6 @@ export function OutgoingsSurfaceAndModals({ ctx }) {
                     </div>
                   </div>
 
-                  {canManageExpenses && effectiveExpensesPayload && (
-                  <ExpensesEmptyFyQuickBanner
-                    canManageExpenses={canManageExpenses}
-                    expensesData={effectiveExpensesPayload}
-                    budgetExpensesData={budgetExpensesData}
-                    selectedFyIdx={Math.max(0, selectedYear - 1)}
-                    clientId={clientId}
-                    clientName={clientName}
-                    currencySymbol={currencySymbol}
-                    thousandsSeparator={thousandsSeparator}
-                    optimisticFyVis={optimisticFyVis}
-                    togglingVisKey={togglingVisKey}
-                    saving={isSaving || bulkCopySaving}
-                    onSetFyVisibility={(itemsToPin, vis) => {
-                      const mapped = (itemsToPin || []).map((it) => ({
-                        outgoingItemUuid: it.outgoingItemUuid || null,
-                        name: it.category || it.name || "",
-                      }));
-                      return handleSetPortalFyVisibility(mapped, vis);
-                    }}
-                    onOpenCopyModal={(overrides) => openCopyModalWithOverrides(overrides)}
-                    onExecuteBulkCopy={(plan, label, fyIdx) => executeBulkCopyBatch(plan, label, fyIdx)}
-                    onOpenImportModal={() => {
-                      loadPmaExpenses(false);
-                      setImportSpreadsheetOpen(true);
-                    }}
-                  />
-                )}
                 {visibleItemsList.length === 0 && deliveryExpenses.length === 0 && nonDeliveryExpenses.length === 0 && unusedMasterItems.length > 0 && !showUnusedItems && (
                     <div
                       style={{

@@ -13,6 +13,7 @@ import {
   isSystemBudgetCommissionExpenseItem,
 } from "../../utils/budgetCalcHelper";
 import { sanitizeSpreadsheetTerms } from "../../utils/helpers";
+import { parseMoney, formatMoney as formatMoneyBase } from "../../utils/formatMoney";
 
 function round2Local(n) {
   return Math.round((Number(n) || 0) * 100) / 100;
@@ -170,15 +171,12 @@ function RechargedRecoveryHelperBanner({
   );
 }
 
-function parseLocalNum(val) {
+function parseLocalNum(val, thousandsSeparator = ",") {
   if (val === null || val === undefined || val === "") return 0;
   if (typeof val === "number") return Number.isFinite(val) ? val : 0;
   const s = String(val).trim();
   if (!s || s === "-") return 0;
-  const isNeg = (s.startsWith("(") && s.endsWith(")")) || s.startsWith("-");
-  const cleaned = s.replace(/[£$€,\s()]/g, "");
-  const n = parseFloat(cleaned);
-  return Number.isFinite(n) ? (isNeg ? -Math.abs(n) : n) : 0;
+  return parseMoney(s, thousandsSeparator);
 }
 
 /**
@@ -711,7 +709,7 @@ export function PullCurrentExpensesModal({
                     </label>
                     <label style={{ display: "flex", alignItems: "center", gap: "5px", cursor: "pointer" }}>
                       <input type="radio" name="pullCurOv" checked={overwriteMode === "zero-only"} onChange={() => setOverwriteMode("zero-only")} />
-                      <span>{isSingleMonth ? "Only fill zero cells" : "Only fill zero months"}</span>
+                      <span>{isSingleMonth ? (isSysAdmin ? "Only fill zero cells" : "Only fill zero values") : "Only fill zero months"}</span>
                     </label>
                   </div>
                   <label style={{ display: "flex", alignItems: "center", gap: "6px", cursor: "pointer", fontWeight: 600, color: "#334155" }}>
@@ -1701,7 +1699,7 @@ export function PullPrevFyActualsModal({
                               )}
                             </td>
                             <td style={{ padding: "7px 8px", textAlign: "right", fontVariantNumeric: "tabular-nums", color: "#64748b" }}>
-                              {currencySymbol}{c.exactAvg.toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                              {formatMoneyBase(c.exactAvg, 2, currencySymbol)}
                             </td>
                             <td style={{ padding: "5px 8px", textAlign: "right" }}>
                               <input

@@ -1472,8 +1472,8 @@ export async function loadTenantKeyInfo(
     enriched.payroll_tax_tables = JSON.parse(JSON.stringify(DEFAULT_PAYROLL_TAX_TABLES));
   }
 
-  const calendar = computeFyCalendar(enriched.fy_start_date, { fyCount: 3 });
-  const bridgeCalendar = computeFyCalendar(resolvedSheetStart || enriched.fy_start_date, { fyCount: 3 }) || calendar;
+  const calendar = computeFyCalendar(enriched.fy_start_date, { fyCount: resolvedFyCount });
+  const bridgeCalendar = computeFyCalendar(resolvedSheetStart || enriched.fy_start_date, { fyCount: 3 }) || computeFyCalendar(enriched.fy_start_date, { fyCount: 3 }) || calendar;
   const fullRecord = {
     ...enriched,
     fyCalendar: calendar,

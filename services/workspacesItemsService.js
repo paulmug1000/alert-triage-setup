@@ -1317,7 +1317,7 @@ export async function handleAssignInvoiceToJob(req, res, sheets) {
       preloadedTolerances = tols;
       if (createNewRow) {
         const confirmedSheet = metaResp.data.sheets.find(s => s.properties.title === "Confirmed");
-        if (!confirmedSheet) return res.status(400).json({ success: false, error: "Confirmed tab not found" });
+        if (!confirmedSheet) return res.status(400).json({ success: false, error: "Confirmed jobs view not found" });
         gridSheetId = confirmedSheet.properties.sheetId;
         currentMaxRows = confirmedSheet.properties.gridProperties?.rowCount || 5000;
         existingRowGroups = confirmedSheet.rowGroups || [];
@@ -3455,7 +3455,7 @@ export async function handleUpdateInvoiceSlot(req, res, sheets) {
         return res.status(200).json({
           success: true,
           alreadyDeleted: true,
-          message: directInvRes.message || "Invoice reference was not found on the Confirmed tab. It appears to have already been removed.",
+          message: directInvRes.message || "Invoice reference was not found in confirmed jobs. It appears to have already been removed.",
         });
       }
       let retainerFollowUpWarning = null;
@@ -3755,7 +3755,7 @@ export async function handleUpdateInvoiceSlot(req, res, sheets) {
         return res.status(200).json({
           success: true,
           alreadyDeleted: true,
-          message: "Invoice reference was not found on the Confirmed tab. It appears to have already been removed."
+          message: "Invoice reference was not found in confirmed jobs. It appears to have already been removed."
         });
       }
     }

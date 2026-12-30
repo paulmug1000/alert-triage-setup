@@ -3,6 +3,7 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import Spinner from "../Spinner";
 import DateInput from "../DateInput";
 import { useModalEscape } from "../../hooks/useModalEscape";
+import { sanitizeSpreadsheetTerms } from "../../utils/helpers";
 
 function formatMoney(val, currency = "GBP") {
   const num = Number(val) || 0;
@@ -30,7 +31,7 @@ export default function InitialInvoiceSetupModal({
   onClose,
   onCompleted,
 }) {
-  const mobileViewport = useMobileVisualViewport(true);
+  const mobileViewport = useMobileVisualViewport(Boolean(isOpen));
   const [step, setStep] = useState("import"); // "import" | "retainers" | "remaining" | "done"
   const [loading, setLoading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -93,7 +94,7 @@ export default function InitialInvoiceSetupModal({
       });
       const json = await res.json();
       if (!json.success) {
-        setFeedback({ type: "error", message: json.error || "Failed to import invoices." });
+        setFeedback({ type: "error", message: sanitizeSpreadsheetTerms(json.error || "Failed to import invoices.") });
         return;
       }
       setAnalysisData(json);
@@ -107,7 +108,7 @@ export default function InitialInvoiceSetupModal({
       });
       setStep("retainers");
     } catch (err) {
-      setFeedback({ type: "error", message: err.message || "Failed to import invoices." });
+      setFeedback({ type: "error", message: sanitizeSpreadsheetTerms(err.message || "Failed to import invoices.") });
     } finally {
       setLoading(false);
     }
@@ -167,7 +168,7 @@ export default function InitialInvoiceSetupModal({
       });
       const json = await res.json();
       if (!json.success) {
-        setFeedback({ type: "error", message: json.error || "Failed to create retainer jobs." });
+        setFeedback({ type: "error", message: sanitizeSpreadsheetTerms(json.error || "Failed to create retainer jobs.") });
         return;
       }
 
@@ -185,7 +186,7 @@ export default function InitialInvoiceSetupModal({
       });
       moveToRemainingStep(assignedKeys);
     } catch (err) {
-      setFeedback({ type: "error", message: err.message || "Failed to create retainer jobs." });
+      setFeedback({ type: "error", message: sanitizeSpreadsheetTerms(err.message || "Failed to create retainer jobs.") });
     } finally {
       setSubmitting(false);
     }
@@ -230,7 +231,7 @@ export default function InitialInvoiceSetupModal({
       });
       const json = await res.json();
       if (!json.success) {
-        setFeedback({ type: "error", message: json.error || "Failed to create project jobs." });
+        setFeedback({ type: "error", message: sanitizeSpreadsheetTerms(json.error || "Failed to create project jobs.") });
         return;
       }
       setFinalSummary({
@@ -241,7 +242,7 @@ export default function InitialInvoiceSetupModal({
       setStep("done");
       if (onCompleted) onCompleted();
     } catch (err) {
-      setFeedback({ type: "error", message: err.message || "Failed to create project jobs." });
+      setFeedback({ type: "error", message: sanitizeSpreadsheetTerms(err.message || "Failed to create project jobs.") });
     } finally {
       setSubmitting(false);
     }

@@ -350,7 +350,7 @@ function extractTopLevelObjectKeys(objLiteral) {
 }
 
 const PORTAL_SPREAD_RE =
-  /\b(spreadsheet|google sheet|master sheet|client sheet|recon sheet|static sheet|keyinfo|invcomp|dircomp|crmcomp|plcomp|timecomp|confcalcs|pipecalcs|outgnotes|datachgalert|open in sheets)\b/i;
+  /\b(spreadsheet|google sheet|master sheet|client sheet|recon sheet|static sheet|keyinfo|invcomp|dircomp|crmcomp|plcomp|timecomp|confcalcs|pipecalcs|outgnotes|datachgalert|open in sheets|importrange|datafromcrm|crmlist|autoupdates|workbook|confirmed tab|pipeline tab|outgoings tab|performance tab|dashboard tab)\b/i;
 
 function isAllowedPortalLiteral(txt, lineText) {
   if (/^[a-zA-Z0-9_.-]+$/.test(txt)) return true;
@@ -365,6 +365,10 @@ function isAllowedPortalLiteral(txt, lineText) {
   }
   // External CRM Google Sheet linking copy (explicitly allowed by Rule 13)
   if (/google sheet/i.test(txt) && /(external|crm|sync|connect|link|paste|url|sheet\s*id|header|tab|csv|excel)/i.test(txt + " " + lineText)) {
+    return true;
+  }
+  // External CRM Excel workbook linking copy (explicitly allowed by Rule 13)
+  if (/\bworkbook\b/i.test(txt) && /\b(excel|onedrive|sharepoint|microsoft\s*365|cloud\s+workbook|map\s+columns|workbook\s*\/\s*file)\b/i.test(txt + " " + lineText)) {
     return true;
   }
   return false;
@@ -512,7 +516,7 @@ const ADMIN_ONLY_PMA_FILES = new Set([
 ]);
 
 const PMA_SPREAD_RE =
-  /\b(master sheet|client sheet|recon sheet|static sheet|keyinfo|invcomp|dircomp|crmcomp|plcomp|timecomp|confcalcs|pipecalcs|outgnotes|datachgalert|open in sheets|importrange)\b/i;
+  /\b(master sheet|client sheet|recon sheet|static sheet|keyinfo|invcomp|dircomp|crmcomp|plcomp|timecomp|confcalcs|pipecalcs|outgnotes|datachgalert|open in sheets|importrange|datafromcrm|crmlist|autoupdates|workbook|confirmed tab|pipeline tab|outgoings tab|performance tab|dashboard tab)\b/i;
 
 const ADMIN_GUARD_IDENT_RE =
   /\b(?:isSysAdmin|isAdmin|isUserAdmin|effectiveIsAdmin|showAdminDiagnostics|canViewSheetDiagnostics)\b|role\s*===\s*["']Admin["']/;
@@ -882,8 +886,7 @@ export function run() {
   const pmaSpreadLeaks = [];
   const totalFetchCalls = [];
 
-  // 5.1 & 5.2 & 5.3 & 5.4: Scan all fetch("/api/...") calls (static and template literals)
-  const fetchHeadRe = /\bfetch\s*\(\s*(["'`])(\/api\/[^"'`\s]+)\1/g;
+  // 5.1 & 5.2 & 5.3 & 5.4: Scan all fetch("/api/...") calls via TS AST (handles nested quotes/spaces inside `${...}`)
   const uiSrcCache = new Map();
 
   for (const f of uiFiles) {
@@ -900,88 +903,105 @@ export function run() {
       }
     }
 
-    let m;
-    fetchHeadRe.lastIndex = 0;
-    while ((m = fetchHeadRe.exec(src)) !== null) {
-      const rawUrl = m[2];
-      const line = getLineNum(src, m.index);
-      const cleanUrl = rawUrl.split("?")[0];
+    const sfKind = rel.endsWith(".jsx") || rel.endsWith(".tsx") ? ts.ScriptKind.JSX : ts.ScriptKind.JS;
+    const sf = src.includes("fetch(") || rel.startsWith("components/portal/") || rel.startsWith("pages/portal/") || rel.startsWith("pages/pulse/") || /^contexts\/(Portal|Pulse)/.test(rel)
+      ? ts.createSourceFile(rel, src, ts.ScriptTarget.Latest, true, sfKind)
+      : null;
 
-      // Parse balanced options object if comma follows URL argument
-      let optsRaw = "";
-      let cursor = m.index + m[0].length;
-      while (cursor < src.length && /\s/.test(src[cursor])) cursor++;
-      if (src[cursor] === ",") {
-        cursor++;
-        while (cursor < src.length && /\s/.test(src[cursor])) cursor++;
-        if (src[cursor] === "{") {
-          optsRaw = extractBalancedBlock(src, cursor, "{", "}");
-        }
-      }
+    if (sf && src.includes("fetch(")) {
+      const walkFetch = (node) => {
+        if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === "fetch" && node.arguments.length >= 1) {
+          const a0 = node.arguments[0];
+          let rawUrl = null;
+          if (ts.isStringLiteral(a0) || ts.isNoSubstitutionTemplateLiteral(a0)) {
+            rawUrl = a0.text;
+          } else if (ts.isTemplateExpression(a0)) {
+            rawUrl = a0.head.text + a0.templateSpans.map((s) => "$" + "{x}" + s.literal.text).join("");
+          }
+          if (rawUrl && rawUrl.startsWith("/api/")) {
+            const pos = node.getStart(sf);
+            const line = sf.getLineAndCharacterOfPosition(pos).line + 1;
+            const cleanUrl = rawUrl.split("?")[0];
+            const a1 = node.arguments[1];
+            const optsRaw = a1 && ts.isObjectLiteralExpression(a1) ? src.slice(a1.getStart(sf), a1.getEnd()) : "";
 
-      let method = "GET";
-      const methM = optsRaw.match(/\bmethod\s*:\s*["'`](GET|POST|PUT|PATCH|DELETE)["'`]/i);
-      if (methM) method = methM[1].toUpperCase();
+            let method = "GET";
+            if (a1 && ts.isObjectLiteralExpression(a1)) {
+              for (const prop of a1.properties) {
+                if (
+                  ts.isPropertyAssignment(prop) &&
+                  (ts.isIdentifier(prop.name) || ts.isStringLiteral(prop.name)) &&
+                  prop.name.text === "method" &&
+                  (ts.isStringLiteral(prop.initializer) || ts.isNoSubstitutionTemplateLiteral(prop.initializer))
+                ) {
+                  method = prop.initializer.text.toUpperCase();
+                }
+              }
+            }
 
-      totalFetchCalls.push({ file: rel, line, url: cleanUrl, method });
+            totalFetchCalls.push({ file: rel, line, url: cleanUrl, method });
 
-      const resolved = getResolvedRoute(cleanUrl);
-      if (!resolved) {
-        missingRoutes.push({ file: rel, line, url: cleanUrl, method });
-        continue;
-      }
-      const accepted = getAcceptedMethods(resolved);
-      if (accepted.size > 0 && !accepted.has(method)) {
-        methodMismatches.push({
-          file: rel,
-          line,
-          url: cleanUrl,
-          callerMethod: method,
-          routeAccepted: [...accepted],
-        });
-      }
+            const resolved = getResolvedRoute(cleanUrl);
+            if (!resolved) {
+              missingRoutes.push({ file: rel, line, url: cleanUrl, method });
+            } else {
+              const accepted = getAcceptedMethods(resolved);
+              if (accepted.size > 0 && !accepted.has(method)) {
+                methodMismatches.push({
+                  file: rel,
+                  line,
+                  url: cleanUrl,
+                  callerMethod: method,
+                  routeAccepted: [...accepted],
+                });
+              }
 
-      // 5.2 Action & literal payload key validation
-      if (optsRaw) {
-        const routeGraph = getRouteContract(resolved);
-        const bodyMatch = optsRaw.match(/JSON\.stringify\s*\(\s*\{/);
-        if (bodyMatch) {
-          const objIdx = optsRaw.indexOf("{", bodyMatch.index);
-          const bodyObj = extractBalancedBlock(optsRaw, objIdx, "{", "}");
-          const actM = bodyObj.match(/\baction\s*:\s*["']([A-Za-z0-9_:-]+)["']/);
-          if (actM) {
-            const actionName = actM[1];
-            if (!routeGraph.stringLiterals.has(actionName)) {
-              actionMismatches.push({ file: rel, line, url: cleanUrl, action: actionName });
+              // 5.2 Action & literal payload key validation
+              if (optsRaw) {
+                const routeGraph = getRouteContract(resolved);
+                const bodyMatch = optsRaw.match(/JSON\.stringify\s*\(\s*\{/);
+                if (bodyMatch) {
+                  const objIdx = optsRaw.indexOf("{", bodyMatch.index);
+                  const bodyObj = extractBalancedBlock(optsRaw, objIdx, "{", "}");
+                  const actM = bodyObj.match(/\baction\s*:\s*["']([A-Za-z0-9_:-]+)["']/);
+                  if (actM) {
+                    const actionName = actM[1];
+                    if (!routeGraph.stringLiterals.has(actionName)) {
+                      actionMismatches.push({ file: rel, line, url: cleanUrl, action: actionName });
+                    }
+                  }
+                  const keys = extractTopLevelObjectKeys(bodyObj);
+                  if (keys.length > 0 && routeGraph.hasReqBody) {
+                    const unrecognizedKeys = keys.filter((k) => !routeGraph.tokens.has(k));
+                    if (unrecognizedKeys.length > 0) {
+                      payloadKeyMismatches.push({
+                        file: rel,
+                        line,
+                        url: cleanUrl,
+                        unrecognizedKeys,
+                        keys,
+                      });
+                    }
+                  }
+                }
+              }
+
+              if (method !== "GET") {
+                const afterWindow = src.slice(pos, Math.min(src.length, pos + 2400));
+                const hasRefreshOrState =
+                  /invalidate|refresh|reload|fetch|onSave|onSuccess|onUpdate|onClose|onRefresh|dispatch|set[A-Z]\w*\(/.test(
+                    afterWindow
+                  );
+                if (!hasRefreshOrState) {
+                  mutationWithoutRefreshHints.push({ file: rel, line, url: cleanUrl, method });
+                }
+              }
             }
           }
-          // Check every top-level payload key when route/services explicitly inspect req.body
-          const keys = extractTopLevelObjectKeys(bodyObj);
-          if (keys.length > 0 && routeGraph.hasReqBody) {
-            const unrecognizedKeys = keys.filter((k) => !routeGraph.tokens.has(k));
-            if (unrecognizedKeys.length > 0) {
-              payloadKeyMismatches.push({
-                file: rel,
-                line,
-                url: cleanUrl,
-                unrecognizedKeys,
-                keys,
-              });
-            }
-          }
         }
-      }
-
-      if (method !== "GET") {
-        const afterWindow = src.slice(m.index, Math.min(src.length, m.index + 2400));
-        const hasRefreshOrState =
-          /invalidate|refresh|reload|fetch|onSave|onSuccess|onUpdate|onClose|onRefresh|dispatch|set[A-Z]\w*\(/.test(
-            afterWindow
-          );
-        if (!hasRefreshOrState) {
-          mutationWithoutRefreshHints.push({ file: rel, line, url: cleanUrl, method });
-        }
-      }
+        ts.forEachChild(node, walkFetch);
+      };
+      walkFetch(sf);
     }
 
     // 5.5a: Check thin local fetch wrapper calls (`postJson("/api/...")`)
@@ -1008,37 +1028,36 @@ export function run() {
 
     // 5.5b: Check Portal components (`components/portal/` & `pages/portal/`) for unguarded Rule 13 spreadsheet terms
     if (
-      rel.startsWith("components/portal/") ||
-      rel.startsWith("pages/portal/") ||
-      rel.startsWith("pages/pulse/") ||
-      /^contexts\/(Portal|Pulse)/.test(rel)
+      sf &&
+      (rel.startsWith("components/portal/") ||
+        rel.startsWith("pages/portal/") ||
+        rel.startsWith("pages/pulse/") ||
+        /^contexts\/(Portal|Pulse)/.test(rel))
     ) {
-      const stripped = src
-        .replace(/\/\*[\s\S]*?\*\//g, (cm) => cm.replace(/[^\n]/g, " "))
-        .replace(/\/\/[^\n]*/g, "");
-      const sLines = stripped.split(/\r?\n/);
-      for (let li = 0; li < sLines.length; li++) {
-        const l = sLines[li];
-        if (/^\s*import\s+/.test(l)) continue;
-        // String and template literals
-        const strLitRe = /(["'`])([^"'`\n]{3,160})\1/g;
-        let sm;
-        while ((sm = strLitRe.exec(l)) !== null) {
-          const txt = sm[2];
-          if (PORTAL_SPREAD_RE.test(txt) && !isAllowedPortalLiteral(txt, l)) {
-            portalSpreadLeaks.push({ file: rel, line: li + 1, literal: txt });
+      const scanPortalNode = (node) => {
+        if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) return;
+        let txt = "";
+        if (ts.isJsxText(node)) {
+          txt = node.text.replace(/\s+/g, " ").trim();
+        } else if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) {
+          const p = node.parent;
+          if (p && ts.isPropertyAssignment(p) && p.name === node) return;
+          if (p && ts.isBinaryExpression(p) && (p.operatorToken.kind === ts.SyntaxKind.EqualsEqualsEqualsToken || p.operatorToken.kind === ts.SyntaxKind.ExclamationEqualsEqualsToken)) return;
+          if (p && ts.isCaseClause(p) && p.expression === node) return;
+          txt = node.text.trim();
+        } else if (ts.isTemplateHead(node) || ts.isTemplateMiddle(node) || ts.isTemplateTail(node)) {
+          txt = node.text.trim();
+        }
+        if (txt && txt.length >= 3 && PORTAL_SPREAD_RE.test(txt)) {
+          const lineNum = sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1;
+          const lineText = lines[lineNum - 1] || "";
+          if (!isAllowedPortalLiteral(txt, lineText)) {
+            portalSpreadLeaks.push({ file: rel, line: lineNum, literal: txt.slice(0, 140) });
           }
         }
-        // JSX text content between > and <
-        const jsxTextRe = />([^<{}\n]{3,160})</g;
-        let jm;
-        while ((jm = jsxTextRe.exec(l)) !== null) {
-          const txt = jm[1].trim();
-          if (txt && PORTAL_SPREAD_RE.test(txt) && !isAllowedPortalLiteral(txt, l)) {
-            portalSpreadLeaks.push({ file: rel, line: li + 1, literal: txt });
-          }
-        }
-      }
+        ts.forEachChild(node, scanPortalNode);
+      };
+      scanPortalNode(sf);
     } else if (rel.startsWith("components/") || rel.startsWith("pages/")) {
       // 5.5c: AST-accurate Rule 13 check on non-admin-reachable PMA components & pages
       pmaSpreadLeaks.push(...scanPmaNonAdminSpreadsheetJargon(src, rel));

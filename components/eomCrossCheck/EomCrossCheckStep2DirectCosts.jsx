@@ -98,7 +98,7 @@ export default function EomCrossCheckStep2DirectCosts({
             {unmappedCos.length > 0 && (
               <div style={{ padding: "10px 12px", borderRadius: "8px", background: "#fffbeb", border: "1px solid #fde68a", fontSize: "12.5px", color: "#92400e" }}>
                 <div style={{ fontWeight: 700, marginBottom: "4px" }}>
-                  Unmapped Cost of sales accounts ({unmappedCos.length})
+                  Unmapped cost of sales accounts ({unmappedCos.length})
                 </div>
                 <div style={{ display: "flex", flexWrap: "wrap", gap: "6px", marginBottom: "8px" }}>
                   {unmappedCos.map((u, idx) => (
@@ -159,10 +159,10 @@ export default function EomCrossCheckStep2DirectCosts({
             {Math.abs(unexplainedCosPlVariance) > 1 && (
               <div style={{ padding: "10px 12px", borderRadius: "8px", background: "#fef2f2", border: "1px solid #fecaca", fontSize: "12.5px", color: "#991b1b" }}>
                 <div style={{ fontWeight: 700, marginBottom: "4px" }}>
-                  Unexplained {accountingTool} Cost of sales P&amp;L difference ({fmtCrossCheckSigned(unexplainedCosPlVariance, currencySymbol)})
+                  Unexplained {accountingTool} cost of sales P&amp;L difference ({fmtCrossCheckSigned(unexplainedCosPlVariance, currencySymbol)})
                 </div>
                 <div style={{ color: "#475569", marginBottom: onOpenPushOutgoings ? "8px" : 0 }}>
-                  {accountingTool} Cost of sales differs from synced bills and Pulse direct costs without matching phased bills (for example an un-pushed recurring direct cost category or a manual Cost of sales journal). Run Push outgoings to update actuals, or sign off the difference below.
+                  {accountingTool} cost of sales differs from synced bills and Pulse direct costs without matching phased bills (for example an un-pushed recurring direct cost category or a manual cost of sales journal). Run push outgoings to update actuals, or sign off the difference below.
                 </div>
                 {onOpenPushOutgoings && (
                   <button
@@ -170,7 +170,7 @@ export default function EomCrossCheckStep2DirectCosts({
                     onClick={onOpenPushOutgoings}
                     style={{ padding: "4px 10px", fontSize: "11.5px", fontWeight: 600, background: "#ffffff", color: "#991b1b", border: "1px solid #fca5a5", borderRadius: "5px", cursor: "pointer" }}
                   >
-                    Open Push outgoings
+                    Open push outgoings
                   </button>
                 )}
               </div>

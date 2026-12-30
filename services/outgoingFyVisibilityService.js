@@ -40,6 +40,17 @@ import {
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const ALLOWED_VIS_SECTIONS = new Set(["contractor", "expense"]);
 
+function isRestrictedOutgoingRow_(row) {
+  if (!row) return false;
+  if (String(row.section || "").trim().toLowerCase() === "dividend") return true;
+  const rn = Number(row.sheet_row_num);
+  if (Number.isInteger(rn) && ((rn >= 60 && rn <= 77) || (rn >= 113 && rn <= 119))) return true;
+  return (
+    isRestrictedPayrollOrDividendCategory(row.name) ||
+    isRestrictedPayrollOrDividendCategory(row.category_name)
+  );
+}
+
 /**
  * Builds DB column patches for `raw_scalars` (and `fy_visibility` when Migration 0053 is live).
  */
@@ -118,17 +129,6 @@ export async function assertSeniorOutgoingsMutationAllowed(
   if (!sbCtx?.clientId) {
     return { allowed: false, status: 403, error: "Unable to verify workspace permissions." };
   }
-
-  const isRestrictedOutgoingRow_ = (row) => {
-    if (!row) return false;
-    if (String(row.section || "").trim().toLowerCase() === "dividend") return true;
-    const rn = Number(row.sheet_row_num);
-    if (Number.isInteger(rn) && ((rn >= 60 && rn <= 77) || (rn >= 113 && rn <= 119))) return true;
-    return (
-      isRestrictedPayrollOrDividendCategory(row.name) ||
-      isRestrictedPayrollOrDividendCategory(row.category_name)
-    );
-  };
 
   if (cleanItemUuid && UUID_REGEX.test(cleanItemUuid)) {
     const { data: itemRow, error: itemErr } = await supabase
@@ -309,7 +309,7 @@ export async function setOutgoingItemsFyVisibilityDirect({
     if (!ALLOWED_VIS_SECTIONS.has(sec)) continue;
     if (row.is_system_row) continue;
     if (row.row_type === "header") continue;
-    if (rejectRestrictedForSenior && isRestrictedPayrollOrDividendCategory(row.name)) {
+    if (rejectRestrictedForSenior && isRestrictedOutgoingRow_(row)) {
       throw Object.assign(new Error("Forbidden: Senior users cannot modify payroll or dividend items."), {
         statusCode: 403,
       });
@@ -356,7 +356,7 @@ export async function setOutgoingItemsFyVisibilityDirect({
         }
         updatedSummaries.push({
           outgoingItemUuid: row.id,
-          sheetRow: row.sheet_row_num != null ? Number(row.sheet_row_num) : null,
+          ...(rejectRestrictedForSenior ? {} : { sheetRow: row.sheet_row_num != null ? Number(row.sheet_row_num) : null }),
           name: String(row.name || "").trim(),
           section: row.section,
           fyVisibility: nextVisMap,

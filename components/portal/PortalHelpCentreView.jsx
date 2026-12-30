@@ -150,7 +150,7 @@ export default function PortalHelpCentreView({
             padding: "10px 14px",
             borderRadius: "8px",
             border: "1px solid #CBD5E1",
-            fontSize: "14px",
+            fontSize: "13px",
             background: "#F8FAFC",
             color: "#0F172A",
             outline: "none",

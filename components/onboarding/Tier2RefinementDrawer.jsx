@@ -2,12 +2,15 @@ import React, { useState, useEffect, useCallback, useRef } from "react";
 import Link from "next/link";
 import { useMobileVisualViewport, scrollFieldIntoViewOnMobile, getSafeAreaOverlayPadding } from "../../hooks/useMobileVisualViewport";
 import { useModalEscape } from "../../hooks/useModalEscape";
+import { sanitizeSpreadsheetTerms } from "../../utils/helpers";
 
 export default function Tier2RefinementDrawer({
   isOpen,
   onClose,
   clientId = "",
   clientName = "",
+  currencySymbol = "£",
+  isReadOnly = false,
   onNavigateView = null,
   onUpdated = null,
 }) {
@@ -93,7 +96,7 @@ export default function Tier2RefinementDrawer({
       setNotice(successMsg || "Saved and forecast updated.");
       onUpdated?.({ section, tier2Checklist: json.tier2Checklist });
     } catch (err) {
-      setError(err?.message || "Could not save changes.");
+      setError(sanitizeSpreadsheetTerms(err?.message || "Could not save changes."));
     } finally {
       setSavingSection("");
     }
@@ -106,7 +109,7 @@ export default function Tier2RefinementDrawer({
     checklist.topLineMode,
     checklist.categoriesAndContractors,
     checklist.teamAndDelivery,
-    checklist.retainersAndBudget,
+    Boolean(checklist.retainersReviewed || checklist.retainersAndBudget),
     checklist.crmRefinement,
   ].filter(Boolean).length;
 
@@ -375,7 +378,7 @@ export default function Tier2RefinementDrawer({
                       }}
                     >
                       <span>Team member</span>
-                      {canViewSalaries && <span>Salary (£)</span>}
+                      {canViewSalaries && <span>Salary ({currencySymbol})</span>}
                       <span>Delivery (%)</span>
                     </div>
                     {employeesDraft.map((emp) => (
@@ -469,9 +472,9 @@ export default function Tier2RefinementDrawer({
                   )}
                   <button
                     type="button"
-                    disabled={Boolean(savingSection)}
-                    onClick={() => saveSection("retainers_reviewed", {}, "Retainers marked reviewed.")}
-                    style={{ padding: "7px 12px", borderRadius: "7px", border: "none", background: "#0047AB", color: "#fff", fontSize: "12px", fontWeight: 600, cursor: "pointer" }}
+                    disabled={isReadOnly || Boolean(savingSection)}
+                    onClick={() => { if (!isReadOnly) saveSection("retainers_reviewed", {}, "Retainers marked reviewed."); }}
+                    style={{ padding: "7px 12px", borderRadius: "7px", border: "none", background: isReadOnly ? "#94a3b8" : "#0047AB", color: "#fff", fontSize: "12px", fontWeight: 600, cursor: isReadOnly ? "not-allowed" : "pointer" }}
                   >
                     Mark reviewed
                   </button>

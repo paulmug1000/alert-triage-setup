@@ -268,19 +268,67 @@ function isRealExpenseSlot(sl) {
   );
 }
 
-function matchesExcludedSlot(rowNum, slot, targetRowNum, targetSlotNum, replacePlaceholderSlot, incomingRefs = [], itemType = "invoice") {
+function matchesExcludedSlot(
+  rowNum,
+  slot,
+  targetRowNum,
+  targetSlotNum,
+  replacePlaceholderSlot,
+  incomingRefs = [],
+  itemType = "invoice",
+  meta = null
+) {
   const slNum = Number(slot?.slotNum || slot?.slotNumber || 0);
+  const slotUuid = itemType === "invoice" ? slot?.invoiceUuid : slot?.expenseUuid;
+  const repUuid =
+    itemType === "invoice"
+      ? replacePlaceholderSlot?.invoiceUuid
+      : replacePlaceholderSlot?.expenseUuid;
+  const uuidMatches = Boolean(repUuid && slotUuid && String(repUuid) === String(slotUuid));
+  const repPeriodId = replacePlaceholderSlot?.retainerPeriodId;
+  const periodIdMatches = Boolean(
+    !uuidMatches &&
+    repPeriodId &&
+    meta?.retainerPeriodId &&
+    String(repPeriodId) === String(meta.retainerPeriodId) &&
+    Number(replacePlaceholderSlot?.slotNum || replacePlaceholderSlot?.slotNumber || 0) > 0 &&
+    slNum === Number(replacePlaceholderSlot.slotNum || replacePlaceholderSlot.slotNumber)
+  );
+  const repRowOffset = replacePlaceholderSlot?.rowOffset;
+  const rowOffsetMatches = Boolean(
+    !uuidMatches &&
+    !periodIdMatches &&
+    repRowOffset !== undefined &&
+    repRowOffset !== null &&
+    meta?.rowOffset !== undefined &&
+    meta?.rowOffset !== null &&
+    Number(repRowOffset) === Number(meta.rowOffset) &&
+    Number(replacePlaceholderSlot?.slotNum || replacePlaceholderSlot?.slotNumber || 0) > 0 &&
+    slNum === Number(replacePlaceholderSlot.slotNum || replacePlaceholderSlot.slotNumber)
+  );
+  const rowNumVal = Number(rowNum);
+  const targetRowVal = Number(targetRowNum);
+  const repRowVal = Number(replacePlaceholderSlot?.rowNumber || replacePlaceholderSlot?.rowNum || 0);
   const coordMatches =
+    uuidMatches ||
+    periodIdMatches ||
+    rowOffsetMatches ||
     (targetRowNum != null &&
       targetSlotNum != null &&
-      Number(rowNum) === Number(targetRowNum) &&
+      Number.isFinite(rowNumVal) &&
+      rowNumVal > 0 &&
+      Number.isFinite(targetRowVal) &&
+      targetRowVal > 0 &&
+      rowNumVal === targetRowVal &&
       slNum === Number(targetSlotNum)) ||
     Boolean(
       replacePlaceholderSlot &&
         typeof replacePlaceholderSlot === "object" &&
-        Number(replacePlaceholderSlot.rowNumber || replacePlaceholderSlot.rowNum || 0) > 0 &&
+        Number.isFinite(rowNumVal) &&
+        rowNumVal > 0 &&
+        repRowVal > 0 &&
         Number(replacePlaceholderSlot.slotNum || replacePlaceholderSlot.slotNumber || 0) > 0 &&
-        Number(rowNum) === Number(replacePlaceholderSlot.rowNumber || replacePlaceholderSlot.rowNum || 0) &&
+        rowNumVal === repRowVal &&
         slNum === Number(replacePlaceholderSlot.slotNum || replacePlaceholderSlot.slotNumber || 0)
     );
   if (!coordMatches) return false;
@@ -381,10 +429,18 @@ export function resolveFixedRetainerPlacementPeriod({
         if (isAuto || isEmpty) hasOpenSlot = true;
         if (isReal) hasReal = true;
         if (!isReal && !isAuto && Math.abs(amt) > 0.005) {
-          slotForecastFee += amt < 0 ? amt - rech : Math.max(0, amt - rech);
+          const absRech = Math.min(Math.abs(amt), Math.abs(rech));
+          slotForecastFee += amt < 0 ? Math.min(0, amt + absRech) : Math.max(0, amt - Math.max(0, rech));
         }
-        if (isReal && !matchesExcludedSlot(r.rowNum, sl, targetRowNum, targetSlotNum, replacePlaceholderSlot, incomingRefs, "invoice")) {
-          existingCommittedAmount += amt < 0 ? amt - rech : Math.max(0, amt - rech);
+        if (
+          isReal &&
+          !matchesExcludedSlot(r.rowNum, sl, targetRowNum, targetSlotNum, replacePlaceholderSlot, incomingRefs, "invoice", {
+            rowOffset,
+            retainerPeriodId: periodRow?.id || periodRow?.retainerPeriodId || null,
+          })
+        ) {
+          const absRech = Math.min(Math.abs(amt), Math.abs(rech));
+          existingCommittedAmount += amt < 0 ? Math.min(0, amt + absRech) : Math.max(0, amt - Math.max(0, rech));
         }
       }
       if (slots.length < 3) hasOpenSlot = true;
@@ -504,6 +560,12 @@ export function resolveFixedRetainerPlacementPeriod({
     const repOff = replacePlaceholderSlot.rowOffset;
     if (repOff !== undefined && repOff !== null && Number.isFinite(Number(repOff))) {
       matched = periods.find((p) => p.rowOffset === Number(repOff)) || null;
+    }
+    if (!matched) {
+      const repPeriodId = replacePlaceholderSlot.retainerPeriodId;
+      if (repPeriodId) {
+        matched = periods.find((p) => p.retainerPeriodId && String(p.retainerPeriodId) === String(repPeriodId)) || null;
+      }
     }
     if (!matched) {
       const repRow = Number(replacePlaceholderSlot.rowNumber || replacePlaceholderSlot.rowNum || 0);

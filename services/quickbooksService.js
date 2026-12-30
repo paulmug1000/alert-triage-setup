@@ -399,9 +399,10 @@ export async function fetchQuickBooksAccountTransactions({ accessToken, realmId,
     );
   };
 
-  const runQbQueryPaged = async (baseSql, entityKey, { allow400 = false, maxPages = 20 } = {}) => {
+  const runQbQueryPaged = async (baseSql, entityKey, { allow400 = false, maxPages = 20, entityKeys = null } = {}) => {
     const allItems = [];
     const pageSize = 1000;
+    const keys = Array.isArray(entityKeys) && entityKeys.length > 0 ? entityKeys : [entityKey];
     for (let page = 0; page < maxPages; page++) {
       const startPos = page * pageSize + 1;
       const res = await runQbQuery(`${baseSql} startposition ${startPos} maxresults ${pageSize}`, entityKey);
@@ -409,7 +410,13 @@ export async function fetchQuickBooksAccountTransactions({ accessToken, realmId,
         if (allow400 && res.status === 400) return { ok: true, items: [], skipped400: true };
         return { ok: false, status: res.status, items: allItems };
       }
-      const batch = Array.isArray(res.json?.QueryResponse?.[entityKey]) ? res.json.QueryResponse[entityKey] : [];
+      let batch = [];
+      for (const k of keys) {
+        if (Array.isArray(res.json?.QueryResponse?.[k])) {
+          batch = res.json.QueryResponse[k];
+          break;
+        }
+      }
       allItems.push(...batch);
       if (batch.length < pageSize) break;
     }
@@ -423,8 +430,8 @@ export async function fetchQuickBooksAccountTransactions({ accessToken, realmId,
     const payRes = await runQbQueryPaged(`select * from Payment where TxnDate >= '${startDate}' and TxnDate <= '${endDate}'`, "Payment");
     if (payRes.ok) {
       payRes.items.forEach(p => {
-        if (p.DepositToAccountRef?.value !== String(accountId)) return;
-        const total = Math.abs(parseFloat(p.HomeTotalAmt != null && p.HomeTotalAmt !== "" ? p.HomeTotalAmt : p.TotalAmt) || 0);
+        if (String(p.DepositToAccountRef?.value || "").trim() !== cleanAccountId) return;
+        const total = resolveQbHomeAmount_(p, "TotalAmt");
         const payee = p.CustomerRef?.name || "";
         const memo = p.PrivateNote || `Payment from ${payee}`;
 
@@ -455,8 +462,8 @@ export async function fetchQuickBooksAccountTransactions({ accessToken, realmId,
     const srRes = await runQbQueryPaged(`select * from SalesReceipt where TxnDate >= '${startDate}' and TxnDate <= '${endDate}'`, "SalesReceipt");
     if (srRes.ok) {
       srRes.items.forEach(sr => {
-        if (sr.DepositToAccountRef?.value !== String(accountId)) return;
-        const total = Math.abs(parseFloat(sr.HomeTotalAmt != null && sr.HomeTotalAmt !== "" ? sr.HomeTotalAmt : sr.TotalAmt) || 0);
+        if (String(sr.DepositToAccountRef?.value || "").trim() !== cleanAccountId) return;
+        const total = resolveQbHomeAmount_(sr, "TotalAmt");
         const payee = sr.CustomerRef?.name || "";
         const memo = sr.PrivateNote || sr.Line?.[0]?.Description || `Sales receipt from ${payee}`;
 
@@ -487,8 +494,8 @@ export async function fetchQuickBooksAccountTransactions({ accessToken, realmId,
     const depRes = await runQbQueryPaged(`select * from Deposit where TxnDate >= '${startDate}' and TxnDate <= '${endDate}'`, "Deposit");
     if (depRes.ok) {
       depRes.items.forEach(dep => {
-        if (dep.DepositToAccountRef?.value !== String(accountId)) return;
-        const total = Math.abs(parseFloat(dep.HomeTotalAmt != null && dep.HomeTotalAmt !== "" ? dep.HomeTotalAmt : dep.TotalAmt) || 0);
+        if (String(dep.DepositToAccountRef?.value || "").trim() !== cleanAccountId) return;
+        const total = resolveQbHomeAmount_(dep, "TotalAmt");
         const payee = dep.Line?.[0]?.DepositLineDetail?.Entity?.DisplayName || "";
         const memo = dep.PrivateNote || dep.Line?.[0]?.Description || payee;
 
@@ -519,11 +526,11 @@ export async function fetchQuickBooksAccountTransactions({ accessToken, realmId,
     const trRes = await runQbQueryPaged(`select * from Transfer where TxnDate >= '${startDate}' and TxnDate <= '${endDate}'`, "Transfer");
     if (trRes.ok) {
       trRes.items.forEach(tr => {
-        const toAcc = tr.ToAccountRef?.value;
-        const fromAcc = tr.FromAccountRef?.value;
+        const toAcc = String(tr.ToAccountRef?.value || "").trim();
+        const fromAcc = String(tr.FromAccountRef?.value || "").trim();
         const toName = (tr.ToAccountRef?.name || "").trim();
         const fromName = (tr.FromAccountRef?.name || "").trim();
-        const amount = Math.abs(parseFloat(tr.Amount) || 0);
+        const amount = resolveQbHomeAmount_(tr, "Amount");
 
         // Safe exclusion of internal pot/space transfers within the same bank account:
         // The transfers setting is designed to work with EXTERNAL bank accounts.
@@ -545,7 +552,7 @@ export async function fetchQuickBooksAccountTransactions({ accessToken, realmId,
           return;
         }
 
-        if (toAcc === String(accountId)) {
+        if (toAcc === cleanAccountId) {
           results.push({
             sourceId: tr.Id,
             sourceType: "qb_transfer",
@@ -560,7 +567,7 @@ export async function fetchQuickBooksAccountTransactions({ accessToken, realmId,
             suggestedCategory: "Transfer",
             category: "Transfer"
           });
-        } else if (fromAcc === String(accountId)) {
+        } else if (fromAcc === cleanAccountId) {
           results.push({
             sourceId: tr.Id,
             sourceType: "qb_transfer",
@@ -589,8 +596,8 @@ export async function fetchQuickBooksAccountTransactions({ accessToken, realmId,
     const purRes = await runQbQueryPaged(`select * from Purchase where TxnDate >= '${startDate}' and TxnDate <= '${endDate}'`, "Purchase");
     if (purRes.ok) {
       purRes.items.forEach(pur => {
-        if (pur.AccountRef?.value !== String(cleanAccountId)) return;
-        const total = Math.abs(parseFloat(pur.HomeTotalAmt != null && pur.HomeTotalAmt !== "" ? pur.HomeTotalAmt : pur.TotalAmt) || 0);
+        if (String(pur.AccountRef?.value || "").trim() !== cleanAccountId) return;
+        const total = resolveQbHomeAmount_(pur, "TotalAmt");
         const payee = pur.EntityRef?.name || "";
         const memo = pur.PrivateNote || pur.Line?.[0]?.Description || payee;
         const isCreditRefund = Boolean(pur.Credit === true || String(pur.Credit || "").toLowerCase() === "true");
@@ -621,9 +628,9 @@ export async function fetchQuickBooksAccountTransactions({ accessToken, realmId,
     const bpRes = await runQbQueryPaged(`select * from BillPayment where TxnDate >= '${startDate}' and TxnDate <= '${endDate}'`, "BillPayment");
     if (bpRes.ok) {
       bpRes.items.forEach(bp => {
-        const bankRef = bp.CheckPayment?.BankAccountRef?.value || bp.CreditCardPayment?.CCAccountRef?.value;
-        if (bankRef !== String(accountId)) return;
-        const total = Math.abs(parseFloat(bp.HomeTotalAmt != null && bp.HomeTotalAmt !== "" ? bp.HomeTotalAmt : bp.TotalAmt) || 0);
+        const bankRef = String(bp.CheckPayment?.BankAccountRef?.value || bp.CreditCardPayment?.CCAccountRef?.value || "").trim();
+        if (bankRef !== cleanAccountId) return;
+        const total = resolveQbHomeAmount_(bp, "TotalAmt");
         const payee = bp.VendorRef?.name || "";
 
         results.push({
@@ -789,11 +796,13 @@ export async function fetchQuickBooksAccountTransactions({ accessToken, realmId,
 
   // 10. Credit Card Payments ("Pay down credit card": BankAccountRef -> CreditCardAccountRef)
   try {
-    const ccpQuery = `select * from CreditCardPayment where TxnDate >= '${startDate}' and TxnDate <= '${endDate}' maxresults 1000`;
-    const ccpRes = await runQbQuery(ccpQuery, "CreditCardPayment");
+    const ccpRes = await runQbQueryPaged(
+      `select * from CreditCardPayment where TxnDate >= '${startDate}' and TxnDate <= '${endDate}'`,
+      "CreditCardPayment",
+      { entityKeys: ["CreditCardPaymentTxn", "CreditCardPayment"] }
+    );
     if (ccpRes.ok) {
-      const ccpData = ccpRes.json;
-      const ccpList = ccpData?.QueryResponse?.CreditCardPaymentTxn || ccpData?.QueryResponse?.CreditCardPayment || [];
+      const ccpList = ccpRes.items;
       ccpList.forEach(ccp => {
         const bankAccId = String(ccp.BankAccountRef?.value || "").trim();
         const ccAccId = String(ccp.CreditCardAccountRef?.value || "").trim();

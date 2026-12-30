@@ -2543,7 +2543,8 @@ export async function backfillPhase8Foundation({
           const { error: dErr } = await supabase
             .from("pulse_retainer_periods")
             .delete()
-            .in("id", stalePeriodIds.slice(i, i + 200));
+            .in("id", stalePeriodIds.slice(i, i + 200))
+            .eq("client_id", ctx.clientId);
           if (dErr) throw new Error(`retainer_periods delete failed: ${dErr.message}`);
         }
 
@@ -2599,7 +2600,8 @@ export async function backfillPhase8Foundation({
           const { error: dlErr } = await supabase
             .from("pulse_sheet_bridge_layout_map")
             .delete()
-            .in("id", staleLayoutIds.slice(i, i + 200));
+            .in("id", staleLayoutIds.slice(i, i + 200))
+            .eq("client_id", ctx.clientId);
           if (dlErr) throw new Error(`layout_map stale delete failed: ${dlErr.message}`);
         }
 

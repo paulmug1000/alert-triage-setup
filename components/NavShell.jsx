@@ -1736,7 +1736,7 @@ export default function NavShell({
                     <a key={item.key} href={getNavHref(item.key)} className="triage-btn"
                       onClick={(e) => {
                         handleNavClick(e, () => {
-                          item.handler();
+                          item.handler?.();
                           setShowMore(false);
                         });
                       }}

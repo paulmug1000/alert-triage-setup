@@ -362,7 +362,10 @@ export function parseBudgetDateToSerial(val) {
   const parsed = Date.parse(s);
   if (Number.isFinite(parsed)) {
     const dt = new Date(parsed);
-    return utcYmdToSerial(dt.getUTCFullYear(), dt.getUTCMonth() + 1, dt.getUTCDate());
+    const hasExplicitTz = /T\d{2}:\d{2}|Z$|[+-]\d{2}:?\d{2}$/i.test(s);
+    return hasExplicitTz
+      ? utcYmdToSerial(dt.getUTCFullYear(), dt.getUTCMonth() + 1, dt.getUTCDate())
+      : utcYmdToSerial(dt.getFullYear(), dt.getMonth() + 1, dt.getDate());
   }
   return null;
 }

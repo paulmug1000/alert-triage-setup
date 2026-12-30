@@ -489,6 +489,7 @@ export async function getSalariesData({ clientName, masterSheetId, clientSheetId
       });
     }
 
+    const overflowRelEmpByIndex = new Map();
     const overflowRelEmployees = usedRelReads
       ? relBundleEmployees
           .filter((e) => e && (e.sheet_row_num === null || e.sheet_row_num === undefined))
@@ -498,13 +499,16 @@ export async function getSalariesData({ clientName, masterSheetId, clientSheetId
       const name = String(oe.employee_name || "").trim();
       if (!name) continue;
       const pctNum = Number(oe.delivery_pct);
-      const delStr = Number.isFinite(pctNum) ? `${Math.round(pctNum * 100)}%` : "0%";
-      const penPct = Number(oe.pension_pct);
-      const penStr = Number.isFinite(penPct) && penPct > 0 ? `${Math.round(penPct * 100)}%` : "";
+      const delStr = Number.isFinite(pctNum) ? `${Number((pctNum * 100).toFixed(2))}%` : "0%";
+      const hasRawPen = oe.pension_pct !== null && oe.pension_pct !== undefined && String(oe.pension_pct).trim() !== "";
+      const penPct = hasRawPen ? Number(oe.pension_pct) : NaN;
+      const penStr = hasRawPen && Number.isFinite(penPct) && penPct >= 0 ? `${Number((penPct * 100).toFixed(2))}%` : "";
+      const empIdx = employees.length;
+      overflowRelEmpByIndex.set(empIdx, oe);
       employees.push({
         sheetRow: null,
         employeeUuid: oe.id || null,
-        index: employees.length,
+        index: empIdx,
         name,
         role: String(oe.role_title || "").trim(),
         fteSalary: String(oe.fte_salary ?? ""),
@@ -516,18 +520,17 @@ export async function getSalariesData({ clientName, masterSheetId, clientSheetId
         pension: penStr,
         notes: {
           name: String(oe.cell_notes?.["0"] ?? oe.field_notes?.employee_name ?? ""),
-          role: "",
-          fteSalary: "",
-          fte: "",
-          startDate: "",
-          endDate: "",
-          deliveryPct: "",
-          studentLoan: "",
-          pension: "",
+          role: String(oe.cell_notes?.["1"] ?? oe.field_notes?.role_title ?? ""),
+          fteSalary: String(oe.cell_notes?.["2"] ?? oe.field_notes?.fte_salary ?? ""),
+          fte: String(oe.cell_notes?.["3"] ?? oe.field_notes?.fte ?? ""),
+          startDate: String(oe.cell_notes?.["4"] ?? oe.field_notes?.start_date ?? ""),
+          endDate: String(oe.cell_notes?.["5"] ?? oe.field_notes?.end_date ?? ""),
+          deliveryPct: String(oe.cell_notes?.["6"] ?? oe.field_notes?.delivery_pct ?? ""),
+          studentLoan: String(oe.cell_notes?.["7"] ?? oe.field_notes?.student_loan_plan ?? ""),
+          pension: String(oe.cell_notes?.["8"] ?? oe.field_notes?.pension_pct ?? ""),
         },
         isPopulated: true,
         isSystemCommissionRow: Boolean(oe?.raw_scalars?._isSystemCommissionRow),
-        _relEmp: oe,
       });
     }
 
@@ -580,7 +583,7 @@ export async function getSalariesData({ clientName, masterSheetId, clientSheetId
         const actVals = [0, 1, 2, 3, 4, 5, 6].map((sub) => actRow[colOffset + sub]);
         const hasAct = actVals.some((v) => v !== undefined && v !== null && String(v).trim() !== "");
         if (!hasAct) continue;
-        const relEmp = relLookup?.employeesByRow?.get(emp.sheetRow) || emp._relEmp || null;
+        const relEmp = relLookup?.employeesByRow?.get(emp.sheetRow) || overflowRelEmpByIndex.get(emp.index) || null;
         const rawFcOv = readEntityMetaField(relEmp, "_forecastOverrideMonths");
         const fcOvMap = rawFcOv && typeof rawFcOv === "object" ? rawFcOv : null;
         if (fcOvMap && Object.prototype.hasOwnProperty.call(fcOvMap, isoMonth)) continue;
@@ -595,7 +598,7 @@ export async function getSalariesData({ clientName, masterSheetId, clientSheetId
 
       for (let oi = 50; oi < employees.length; oi++) {
         const emp = employees[oi];
-        const oe = emp._relEmp || {};
+        const oe = overflowRelEmpByIndex.get(emp.index) || {};
         const ymOv = oe.monthly_ym_overrides && typeof oe.monthly_ym_overrides === "object" ? oe.monthly_ym_overrides : {};
         const subKeys = ["salary", "ee_nic", "er_nic", "student_loan", "ee_pension", "er_pension", "paye"];
         const hasAct = subKeys.some((sk) => ymOv[`${isoMonth}:${sk}`] !== undefined && ymOv[`${isoMonth}:${sk}`] !== "");
@@ -782,7 +785,7 @@ export async function getSalariesData({ clientName, masterSheetId, clientSheetId
           (v) => v !== undefined && v !== null && String(v).trim() !== ""
         );
 
-        const relEmp = relLookup?.employeesByRow?.get(emp.sheetRow) || emp._relEmp || null;
+        const relEmp = relLookup?.employeesByRow?.get(emp.sheetRow) || overflowRelEmpByIndex.get(emp.index) || null;
         const rawFcOv = readEntityMetaField(relEmp, "_forecastOverrideMonths");
         const fcOvMap = rawFcOv && typeof rawFcOv === "object" ? rawFcOv : null;
         const hasExplicitFcOv = Boolean(
@@ -936,7 +939,7 @@ export async function getSalariesData({ clientName, masterSheetId, clientSheetId
 
       for (let oi = 50; oi < employees.length; oi++) {
         const emp = employees[oi];
-        const oe = emp._relEmp || {};
+        const oe = overflowRelEmpByIndex.get(emp.index) || {};
         const ymOv = oe.monthly_ym_overrides && typeof oe.monthly_ym_overrides === "object" ? oe.monthly_ym_overrides : {};
         const ymFc = oe.monthly_ym_forecasts && typeof oe.monthly_ym_forecasts === "object" ? oe.monthly_ym_forecasts : {};
         const ymEff = oe.monthly_ym_effective && typeof oe.monthly_ym_effective === "object" ? oe.monthly_ym_effective : {};
@@ -968,7 +971,15 @@ export async function getSalariesData({ clientName, masterSheetId, clientSheetId
         const empEePenNum = pickSub("ee_pension");
         const empErPenNum = pickSub("er_pension");
         const empPayeNum = pickSub("paye");
-        const hasAny = Math.abs(empSalaryNum) + Math.abs(empEeNicNum) + Math.abs(empErNicNum) + Math.abs(empPayeNum) > 0;
+        const hasAny =
+          hasAct ||
+          Math.abs(empSalaryNum) +
+            Math.abs(empEeNicNum) +
+            Math.abs(empErNicNum) +
+            Math.abs(empStudLoanNum) +
+            Math.abs(empEePenNum) +
+            Math.abs(empErPenNum) +
+            Math.abs(empPayeNum) > 0;
         const empNetNum = hasAny ? computeSalaryNetPaymentNumeric_(empSalaryNum, empEeNicNum, empStudLoanNum, empEePenNum, empPayeNum) : 0;
         const fmtVal = (v) => (hasAny ? formatSalaryTwoDecCurrency_(v, monthCurrencySym) : "");
         const rawCommMapOv = readEntityMetaField(oe, "_commissionForecastByYm");
@@ -1022,6 +1033,7 @@ export async function getSalariesData({ clientName, masterSheetId, clientSheetId
           employeeIndex: oi,
           sheetRow: null,
           employeeUuid: emp.employeeUuid || null,
+          isSystemCommissionRow: Boolean(emp.isSystemCommissionRow),
           name: emp.name,
           isActual,
           isForecastOverride,

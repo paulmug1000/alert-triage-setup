@@ -152,6 +152,10 @@ async function run() {
     ),
   ]);
 
+  if (clientsRes?.error) throw new Error(`Failed loading clients: ${clientsRes.error.message || clientsRes.error}`);
+  if (memRes?.error) throw new Error(`Failed loading alert_memory: ${memRes.error.message || memRes.error}`);
+  if (tasksRes?.error) throw new Error(`Failed loading pma_tasks: ${tasksRes.error.message || tasksRes.error}`);
+
   const clientsByLower = new Map();
   for (const c of clientsRes?.data || []) {
     if (c?.client_name) {
@@ -375,9 +379,14 @@ async function run() {
       const obsoleteIds = (existingAll || [])
         .filter((r) => !r.beyond_legacy_grid_cap && !dedupedByKey.has(`${r.client_id}|${r.alert_type}|${r.subject_key}`))
         .map((r) => r.id);
+      const targetClientIds = [...new Set(
+        [...dedupedByKey.values()].map((r) => r.client_id).filter(Boolean)
+      )];
       for (let i = 0; i < obsoleteIds.length; i += 200) {
         const idChunk = obsoleteIds.slice(i, i + 200);
-        const { error: delErr } = await sb.from("pulse_alerts").delete().in("id", idChunk);
+        let delQ = sb.from("pulse_alerts").delete().in("id", idChunk);
+        if (targetClientIds.length > 0) delQ = delQ.in("client_id", targetClientIds);
+        const { error: delErr } = await delQ;
         if (delErr) throw new Error(`Failed pruning obsolete rows at offset ${i}: ${delErr.message}`);
         prunedCount += idChunk.length;
       }
@@ -410,7 +419,7 @@ async function run() {
         snoozed_until_ts: toIsoOrNull(t.snoozed_until),
       };
       if (!patch.client_id) continue;
-      const { error } = await sb.from("pma_tasks").update(patch).eq("id", t.id);
+      const { error } = await sb.from("pma_tasks").update(patch).eq("id", t.id).eq("client_name", t.client_name);
       if (error) {
         throw new Error(`Failed linking pma_tasks row ${t.id}: ${error.message}`);
       }

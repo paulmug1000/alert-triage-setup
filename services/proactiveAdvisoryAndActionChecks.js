@@ -398,14 +398,28 @@ export async function handleRevalidateProactiveAlert(sheets, {
 
   const outMatch = isSysAdmin
     ? activeMatch
-    : {
-        ...activeMatch,
-        detail: typeof activeMatch.detail === "string" ? sanitizeSpreadsheetTerms(activeMatch.detail) : activeMatch.detail,
-        confirmedRow: undefined,
-        metadata: activeMatch.metadata
-          ? { ...activeMatch.metadata, confirmedRow: undefined }
-          : activeMatch.metadata,
-      };
+    : (() => {
+        const scrubAlertObj_ = (obj) => {
+          if (!obj || typeof obj !== "object") return obj;
+          const copy = { ...obj };
+          delete copy.confirmedRow;
+          delete copy.rowNum;
+          delete copy.cellCoord;
+          delete copy.cellRef;
+          delete copy.sourceTab;
+          delete copy.tabName;
+          delete copy.sheetBridgeMode;
+          return copy;
+        };
+        const base = scrubAlertObj_(activeMatch);
+        return {
+          ...base,
+          heading: typeof base.heading === "string" ? sanitizeSpreadsheetTerms(base.heading) : base.heading,
+          detail: typeof base.detail === "string" ? sanitizeSpreadsheetTerms(base.detail) : base.detail,
+          explanation: typeof base.explanation === "string" ? sanitizeSpreadsheetTerms(base.explanation) : base.explanation,
+          metadata: base.metadata ? scrubAlertObj_(base.metadata) : base.metadata,
+        };
+      })();
 
   return {
     success: true,
@@ -2548,14 +2562,24 @@ export async function checkStaleCashReconCarryovers_(clientId, clientName = "", 
     const schema = await checkCashAdjustmentsSchemaStatus(supabase);
     if (!schema.itemsTableReady || !schema.itemsMetadataReady) return alerts;
 
-    const { data: carryRows, error: cErr } = await supabase
-      .from("pulse_cash_adjustment_items")
-      .select("id, target_row_key, period_ym, amount, title, is_active, metadata")
-      .eq("client_id", clientId)
-      .eq("source_kind", "recon_carryover")
-      .eq("is_active", true)
-      .limit(500);
-    if (cErr) {
+    let carryRows;
+    try {
+      const carryRes = await fetchAllPagedRows((from, to) =>
+        supabase
+          .from("pulse_cash_adjustment_items")
+          .select("id, target_row_key, period_ym, amount, title, is_active, metadata")
+          .eq("client_id", clientId)
+          .eq("source_kind", "recon_carryover")
+          .eq("is_active", true)
+          .order("id", { ascending: true })
+          .range(from, to)
+      );
+      if (carryRes?.error) {
+        markProactiveCheckFailed_(sharedData, "stale_cash_recon_carryover");
+        return alerts;
+      }
+      carryRows = carryRes?.data || [];
+    } catch {
       markProactiveCheckFailed_(sharedData, "stale_cash_recon_carryover");
       return alerts;
     }
@@ -3551,23 +3575,29 @@ export async function checkPendingYeJournals_({
       }
       if (plLines === null) {
         loads.push(
-          sb
-            .from("accounting_pl_lines")
-            .select("account_name, row_kind")
-            .eq("client_id", clientId)
-            .limit(1000)
-            .then((res) => { plLines = !res?.error && Array.isArray(res?.data) ? res.data : []; })
+          fetchAllPagedRows((from, to) =>
+            sb
+              .from("accounting_pl_lines")
+              .select("account_name, row_kind")
+              .eq("client_id", clientId)
+              .order("id", { ascending: true })
+              .range(from, to)
+          )
+            .then((rows) => { plLines = Array.isArray(rows) ? rows : []; })
             .catch(() => { plLines = []; })
         );
       }
       if (outItems === null) {
         loads.push(
-          sb
-            .from("pulse_outgoing_items")
-            .select("name")
-            .eq("client_id", clientId)
-            .limit(500)
-            .then((res) => { outItems = !res?.error && Array.isArray(res?.data) ? res.data : []; })
+          fetchAllPagedRows((from, to) =>
+            sb
+              .from("pulse_outgoing_items")
+              .select("name")
+              .eq("client_id", clientId)
+              .order("id", { ascending: true })
+              .range(from, to)
+          )
+            .then((rows) => { outItems = Array.isArray(rows) ? rows : []; })
             .catch(() => { outItems = []; })
         );
       }

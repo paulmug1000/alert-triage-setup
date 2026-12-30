@@ -832,7 +832,7 @@ export default function ContractorExpenseModal({
           </div>
 
           {/* Amount & VAT */}
-          <div style={{ display: "grid", gridTemplateColumns: "2fr 1fr", gap: "0.75rem" }}>
+          <div style={{ display: "grid", gridTemplateColumns: mobileViewport ? "minmax(0, 1fr)" : "minmax(0, 2fr) minmax(0, 1fr)", gap: "0.75rem" }}>
             <div title={lockTooltip}>
               <label style={labelStyle}>Amount (excl. VAT) *</label>
               <input
@@ -866,7 +866,7 @@ export default function ContractorExpenseModal({
           </div>
 
           {/* Receive date & Pay date */}
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "0.75rem" }}>
+          <div style={{ display: "grid", gridTemplateColumns: mobileViewport ? "minmax(0, 1fr)" : "repeat(2, minmax(0, 1fr))", gap: "0.75rem" }}>
             <div title={lockTooltip}>
               <label style={labelStyle}>Received date</label>
               <DateInput
@@ -942,6 +942,8 @@ export default function ContractorExpenseModal({
               externalAppId={String(currentAppId || "").trim()}
               totalNetAmount={parseMoney(amount || item?.amount || 0, thousandsSeparator)}
               vatApplicable={effectiveVatYes}
+              currencySymbol={currencySymbol}
+              thousandsSeparator={thousandsSeparator}
               defaultFirstDateYmd={payDate || item?.payDate || ""}
               initialTranches={item?.paymentTranches || null}
               parentStatus={item?.status || ""}

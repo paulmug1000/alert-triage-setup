@@ -1042,7 +1042,7 @@ function storeClientSettingsInCacheAndSetup_({
   if (includeCrmPreview) return;
   const cachedPayload =
     settings && typeof settings === "object"
-      ? { ...settings, _cachedAt: new Date().toISOString() }
+      ? { ...settings, _cachedAt: Date.now() }
       : settings;
   memoryCache.set(redisKey, cachedPayload, L1_SETTINGS_TTL);
 
@@ -1144,7 +1144,7 @@ export async function getClientSettings({
         if (cached) {
           const parsed = JSON.parse(cached);
           const invTs = await readEffectiveCacheKeyInvalidationTs(cleanMasterIdForInv, redisKey).catch(() => 0);
-          if (invTs > 0 && (Number(parsed?._cachedAt) || 0) <= invTs) {
+          if (invTs > 0 && ((typeof parsed?._cachedAt === "number" ? parsed._cachedAt : Date.parse(parsed?._cachedAt || "") || 0) <= invTs)) {
             await redisClient.del(redisKey).catch(() => {});
           } else {
             memoryCache.set(redisKey, parsed, L1_SETTINGS_TTL);
@@ -4921,7 +4921,7 @@ export async function setPortalPageVisibility({
   invalidateTenantKeyInfoCache(existingTki?.client_name || cleanClientName);
 
   // Best-effort Master Sheet bridge sync for sheet-backed flags (`Budget`, `Cash`)
-  const realMasterSheetId = cleanMasterId && !cleanMasterId.startsWith("sb-client-") ? cleanMasterId : "";
+  const realMasterSheetId = cleanMasterId && !cleanMasterId.startsWith("sb-") ? cleanMasterId : "";
   if (spec.sheetCell && realMasterSheetId) {
     try {
       const sheets = await getSheetsClient();
@@ -4942,20 +4942,13 @@ export async function setPortalPageVisibility({
   const resolvedClientSheet = cleanClientSheetId || sbCtx?.clientSheetId || `sb-client-${targetClientId}`;
   clearClientSettingsMemoryCache_(resolvedName);
   clearPortalFeatureFlagsMemoryCache(resolvedClientSheet);
-  if (cleanClientSheetId && cleanClientSheetId !== resolvedClientSheet) {
-    clearPortalFeatureFlagsMemoryCache(cleanClientSheetId);
-  }
+  if (cleanClientSheetId && cleanClientSheetId !== resolvedClientSheet) clearPortalFeatureFlagsMemoryCache(cleanClientSheetId);
+  const pKeys = [resolvedClientSheet, targetClientId].filter(Boolean).flatMap((id) => [`pulse:portal:payload:${id}`, `pulse:portal:cash:${id}`, `pulse:portal:performance:${id}`]);
+  for (const k of pKeys) memoryCache.del(k);
   await invalidatePmaClientCache(resolvedClientSheet, null, ["vat", "budget", "cash", "views", "dashboard"]).catch(() => {});
-  if (redisClient?.isOpen) {
-    try {
-      await ensureRedisConnected(300).catch(() => {});
-      const keys = [
-        getSettingsRedisKey(resolvedName),
-        `portal_payload_${resolvedClientSheet}`,
-      ].filter(Boolean);
-      if (keys.length > 0) await redisClient.del(keys);
-    } catch { }
-  }
+  await ensureRedisConnected(300).catch(() => {});
+  if (redisClient?.isOpen) { try { await redisClient.del([getSettingsRedisKey(resolvedName), ...pKeys].filter(Boolean)); } catch { } }
+  if (sbCtx?.sheetBridgeMode === "live") import("./clientSheetBridgeService.js").then(({ scheduleOutboundSheetBridgeSync }) => scheduleOutboundSheetBridgeSync(resolvedName, ["KeyInfo"])).catch(() => {});
 
   const { logPmaActivity } = await import("./pmaLogger.js");
   await logPmaActivity({

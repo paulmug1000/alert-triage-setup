@@ -1426,6 +1426,7 @@ export function BudgetLowerSections({ ctx }) {
                                     setExpColMenu(null);
                                     setExpCellCtxMenu({
                                       sheetRow,
+                                      budgetItemUuid: rowMeta?.id || null,
                                       colIdx: cIdx,
                                       mIdx,
                                       value: parseNum(cell?.v),
@@ -2766,7 +2767,7 @@ export function BudgetModalsAndMenus({ ctx }) {
                 style={{
                   width: "100%",
                   padding: "10px 12px",
-                  fontSize: "14px",
+                  fontSize: "var(--pma-text-input, 13px)",
                   fontWeight: 600,
                   border: "1px solid #cbd5e1",
                   borderRadius: "6px",
@@ -2799,7 +2800,7 @@ export function BudgetModalsAndMenus({ ctx }) {
                     style={{
                       width: "100%",
                       padding: "9px 12px",
-                      fontSize: "15px",
+                      fontSize: "var(--pma-text-input, 13px)",
                       fontWeight: 600,
                       border: "1px solid #cbd5e1",
                       borderRadius: "6px",
@@ -3307,13 +3308,13 @@ export function BudgetModalsAndMenus({ ctx }) {
           <button
             type="button"
             onClick={() => {
-              const { sheetRow, name } = expCellCtxMenu;
+              const { sheetRow, budgetItemUuid, name } = expCellCtxMenu;
               setExpCellCtxMenu(null);
-              openDeleteBudgetRowPrompt("expense", sheetRow, name);
+              openDeleteBudgetRowPrompt("expense", sheetRow, name, budgetItemUuid || null);
             }}
             style={{ width: "100%", textAlign: "left", padding: "7px 12px", background: "none", border: "none", cursor: "pointer", color: "#dc2626", fontWeight: 600, borderTop: "1px solid #f1f5f9" }}
           >
-            Delete expense row
+            {isSysAdmin ? "Delete expense row" : "Delete expense category"}
           </button>
         </div>
       )}
@@ -3534,7 +3535,7 @@ export function BudgetModalsAndMenus({ ctx }) {
                         Unlock and update salaries from live
                       </span>
                       <span style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#115e59" }}>
-                        Unlocks this financial year and refreshes employees, dividends, salary increases, bonuses, and temporary adjustments from Live Salaries.
+                        Unlocks this financial year and refreshes employees, dividends, salary increases, bonuses, and temporary adjustments from Live salaries.
                       </span>
                     </button>
                   )}

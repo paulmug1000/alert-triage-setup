@@ -44,6 +44,7 @@ export default async function handler(req, res) {
   const action = String(body.action || "").trim();
   const reqClientId = String(body.clientId || "").trim();
   const reqClientSheetId = String(body.clientSheetId || "").trim();
+  const reqMasterSheetId = String(body.masterSheetId || "").trim();
   const reqClientName = String(body.clientName || "").trim();
   const isSysAdmin = Boolean(!sessionUser.isReadOnly && (sessionUser.isAdmin || sessionUser.role === "Admin"));
 
@@ -60,6 +61,7 @@ export default async function handler(req, res) {
     let auth = await resolveAuthorizedApiTenant(sessionUser, {
       clientId: reqClientId,
       clientSheetId: reqClientSheetId,
+      masterSheetId: reqMasterSheetId,
       clientName: reqClientName,
       sheets: null,
     });
@@ -68,6 +70,7 @@ export default async function handler(req, res) {
       auth = await resolveAuthorizedApiTenant(sessionUser, {
         clientId: reqClientId,
         clientSheetId: reqClientSheetId,
+        masterSheetId: reqMasterSheetId,
         clientName: reqClientName,
         sheets,
       });
@@ -88,6 +91,7 @@ export default async function handler(req, res) {
     req.body = {
       ...body,
       clientSheetId: auth.clientSheetId,
+      masterSheetId: auth.masterSheetId || "",
       clientName: verifiedClientName,
       automationCommanderSheetId: getCanonicalAcSheetId(),
     };

@@ -87,8 +87,12 @@ export function normalizeAmountFingerprint(val) {
   if (typeof val === "number") {
     return Number.isFinite(val) ? val.toFixed(2) : "";
   }
-  const cleaned = String(val).replace(/[£$€,\s]/g, "").trim();
-  if (!cleaned) return "";
+  const raw = String(val).trim();
+  if (!raw) return "";
+  const isParenNeg = raw.startsWith("(") && raw.endsWith(")");
+  let cleaned = raw.replace(/[£$€,\s()]/g, "").trim();
+  if (!cleaned || cleaned === "-") return "";
+  if (isParenNeg && !cleaned.startsWith("-")) cleaned = `-${cleaned}`;
   const num = parseFloat(cleaned);
   return Number.isFinite(num) ? num.toFixed(2) : "";
 }

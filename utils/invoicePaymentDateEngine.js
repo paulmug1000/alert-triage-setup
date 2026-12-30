@@ -136,8 +136,12 @@ export function normalizePaymentDateYmd(raw) {
   const parsed = Date.parse(s);
   if (!Number.isFinite(parsed)) return "";
   const dt = new Date(parsed);
-  if (dt.getUTCFullYear() < 1990 || dt.getUTCFullYear() > 2100) return "";
-  return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, "0")}-${String(dt.getUTCDate()).padStart(2, "0")}`;
+  const hasExplicitTz = /T\d{2}:\d{2}|Z$|[+-]\d{2}:?\d{2}$/i.test(s);
+  const y = hasExplicitTz ? dt.getUTCFullYear() : dt.getFullYear();
+  const m = (hasExplicitTz ? dt.getUTCMonth() : dt.getMonth()) + 1;
+  const d = hasExplicitTz ? dt.getUTCDate() : dt.getDate();
+  if (y < 1990 || y > 2100) return "";
+  return `${y}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
 }
 
 export function addDaysYmd(ymd, days) {

@@ -69,11 +69,18 @@ export default function CashForecastAccuracyDrawer({
   const [error, setError] = useState("");
   const [report, setReport] = useState(null);
   const [expandedKey, setExpandedKey] = useState("");
+  const reqSeqRef = React.useRef(0);
 
   useModalEscape(Boolean(isOpen), onClose, { isSaving: Boolean(capturing) });
 
+  useEffect(() => {
+    setReport(null);
+    setExpandedKey("");
+  }, [clientId, periodYm]);
+
   const loadReport = useCallback(async () => {
     if (!isOpen || !clientId || !periodYm) return;
+    const seq = ++reqSeqRef.current;
     setLoading(true);
     setError("");
     try {
@@ -84,15 +91,17 @@ export default function CashForecastAccuracyDrawer({
       });
       const resp = await fetch(`/api/pma/cashflow-snapshots?${qs.toString()}`);
       const json = await resp.json().catch(() => ({}));
+      if (seq !== reqSeqRef.current) return;
       if (!resp.ok || !json.success) {
         throw new Error(json.error || "Failed to load forecast accuracy report.");
       }
       setReport(json);
     } catch (err) {
+      if (seq !== reqSeqRef.current) return;
       const msg = err?.message || "Failed to load forecast accuracy report.";
       setError(isAdmin ? msg : sanitizeSpreadsheetTerms(msg));
     } finally {
-      setLoading(false);
+      if (seq === reqSeqRef.current) setLoading(false);
     }
   }, [isOpen, clientId, clientName, periodYm, isAdmin]);
 
@@ -429,7 +438,7 @@ export default function CashForecastAccuracyDrawer({
                                           </span>
                                         )}
                                         {it.clientNote && (
-                                          <span style={{ marginLeft: "6px", color: "#64748b" }}>— {it.clientNote}</span>
+                                          <span style={{ marginLeft: "6px", color: "#64748b" }}>— {isAdmin ? it.clientNote : sanitizeSpreadsheetTerms(it.clientNote)}</span>
                                         )}
                                       </div>
                                       <div

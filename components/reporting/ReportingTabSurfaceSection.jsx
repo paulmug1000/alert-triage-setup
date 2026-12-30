@@ -1848,7 +1848,7 @@ export default function ReportingTabSurfaceSection({
                             }}
                           >
                             {addingBudgetCategory === "__ALL__" && <Spinner size="12px" color="#ffffff" />}
-                            <span>Add all £0 budget categories ({divZeroCategories.length})</span>
+                            <span>Add all {overheadData?.currencySymbol || "£"}0 budget categories ({divZeroCategories.length})</span>
                           </button>
                         )}
                       </div>
@@ -2096,7 +2096,7 @@ export default function ReportingTabSurfaceSection({
                               ) : (
                                 (overheadData.rightRows || []).map((row) => (
                                   <tr
-                                    key={row.outgoingItemUuid || row.id || row.sheetRow}
+                                    key={getOhRowKey_(row)}
                                     style={{
                                       borderBottom: "1px solid #f1f5f9",
                                       background: row.hasDivZeroError ? "#fef2f2" : (row.isDelivery ? "#fffbeb" : "#ffffff")
@@ -2163,7 +2163,7 @@ export default function ReportingTabSurfaceSection({
                                             }}
                                           >
                                             {addingBudgetCategory === row.category && <Spinner size="10px" color="#b91c1c" />}
-                                            <span>Add £0 budget category</span>
+                                            <span>Add {overheadData?.currencySymbol || "£"}0 budget category</span>
                                           </button>
                                         </div>
                                       ) : (

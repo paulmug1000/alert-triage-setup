@@ -34,7 +34,8 @@ export function parseYear0InputsToNumbers(arr, thousandsSeparator = ",") {
         cleaned = cleaned.replace(/,/g, "");
       }
     } else if (cleaned.includes(",") && !cleaned.includes(".")) {
-      cleaned = /^-?\d+,\d{1,2}$/.test(cleaned)
+      const commaCount = (cleaned.match(/,/g) || []).length;
+      cleaned = (thousandsSeparator === "." && commaCount === 1) || (commaCount === 1 && /^-?\d+,\d{1,2}$/.test(cleaned))
         ? cleaned.replace(",", ".")
         : cleaned.replace(/,/g, "");
     } else if (thousandsSeparator === "." && /^-?\d{1,3}(?:\.\d{3})+$/.test(cleaned)) {
@@ -66,6 +67,7 @@ export function computeYear0PnL({
   revAdjInputs = [],
   cosAdjInputs = [],
   ohAdjInputs = [],
+  thousandsSeparator = ",",
 }) {
   const months =
     data?.months && data.months.length === 12
@@ -81,10 +83,10 @@ export function computeYear0PnL({
   const pctNum = Math.max(0, Math.min(100, parseFloat(String(deliveryPct || "0")) || 0));
   const pctRatio = pctNum / 100;
 
-  const divNums = parseYear0InputsToNumbers(dividendInputs);
-  const revAdjs = parseYear0InputsToNumbers(revAdjInputs);
-  const cosAdjs = parseYear0InputsToNumbers(cosAdjInputs);
-  const ohAdjs = parseYear0InputsToNumbers(ohAdjInputs);
+  const divNums = parseYear0InputsToNumbers(dividendInputs, thousandsSeparator);
+  const revAdjs = parseYear0InputsToNumbers(revAdjInputs, thousandsSeparator);
+  const cosAdjs = parseYear0InputsToNumbers(cosAdjInputs, thousandsSeparator);
+  const ohAdjs = parseYear0InputsToNumbers(ohAdjInputs, thousandsSeparator);
 
   const cosDiv = divNums.map((d) => roundYear0(d * pctRatio));
   const nonCosDiv = divNums.map((d, i) => roundYear0(d - cosDiv[i]));

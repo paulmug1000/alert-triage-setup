@@ -9,6 +9,7 @@ import { toast } from "../../../utils/toastManager";
 import {
   formatReconGBP,
   formatSignedReconGBP,
+  parseReconMoney,
   round2,
   parseReconNoteParts,
   formatReconCombinedNote,
@@ -134,7 +135,7 @@ export default function ReconTimingShiftDrawer({
     const carryAmt =
       mode === "carry_full"
         ? (Math.abs(settlementImpact) >= 0.01 ? timingOnlyCarry : fullLinkedCarry)
-        : Number(String(customAmount).replace(/[£,\s]/g, "")) || 0;
+        : parseReconMoney(customAmount);
     return `Timing difference of ${formatSignedReconGBP(carryAmt)} carried from ${targetLabel} into ${nextLabel}.`;
   };
 
@@ -229,7 +230,7 @@ export default function ReconTimingShiftDrawer({
         const carryAmt =
           mode === "carry_full"
             ? (Math.abs(settlementImpact) >= 0.05 ? timingOnlyCarry : fullLinkedCarry)
-            : round2(parseFloat(String(customAmount || "0").replace(/[£,\s]/g, "")) || 0);
+            : round2(parseReconMoney(customAmount));
 
         const fingerprints =
           selectedUnreconList.length > 0

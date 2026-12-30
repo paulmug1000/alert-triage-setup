@@ -117,6 +117,10 @@ export default function MasterComparisonSheetModal({
   const reqIdRef = useRef(0);
   const recomputingRef = useRef(false);
   const autoRecomputedKeyRef = useRef("");
+  const activeTabRef = useRef(activeTab);
+  const clientNameRef = useRef(clientName);
+  useEffect(() => { activeTabRef.current = activeTab; }, [activeTab]);
+  useEffect(() => { clientNameRef.current = clientName; }, [clientName]);
 
   useEffect(() => {
     if (isOpen) {
@@ -173,10 +177,13 @@ export default function MasterComparisonSheetModal({
           throw new Error(data.error || "Recompute comparisons failed.");
         }
         invalidateComparisonModalCache(clientName);
-        const freshPayload = await fetchComparisonTabPayload(clientName, tabForReload);
-        setGridData(freshPayload);
+        const currentTab = activeTabRef.current || tabForReload;
+        const freshPayload = await fetchComparisonTabPayload(clientName, currentTab);
+        if (clientNameRef.current === clientName && activeTabRef.current === currentTab) {
+          setGridData(freshPayload);
+        }
         for (const otherTab of COMPARISON_TABS) {
-          if (otherTab !== tabForReload) {
+          if (otherTab !== currentTab) {
             prefetchComparisonTab(clientName, otherTab);
           }
         }

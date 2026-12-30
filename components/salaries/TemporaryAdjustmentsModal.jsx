@@ -3,7 +3,7 @@ import React, { useState, useEffect, useMemo, useCallback, useRef } from "react"
 import Spinner from "../Spinner";
 import DateInput from "../DateInput";
 import { useModalEscape, MODAL_ESCAPE_PRIORITY } from "../../hooks/useModalEscape";
-import { sanitizeSpreadsheetTerms } from "../../utils/helpers";
+import { sanitizeSpreadsheetTerms, parseLocaleNumberInput } from "../../utils/helpers";
 import {
   ADJUSTMENT_TYPES,
   ADJUSTMENT_TYPE_LIST,
@@ -87,6 +87,7 @@ export default function TemporaryAdjustmentsModal({
   salaryIncreaseRules = [],
   payrollTaxTables = null,
   currencySymbol = "£",
+  thousandsSeparator = ",",
   isSysAdmin = false,
   mode = "live", // "live" | "budget"
   surface = "pma", // "pma" | "portal"
@@ -98,7 +99,7 @@ export default function TemporaryAdjustmentsModal({
   readOnly = false,
   onSaved,
 }) {
-  const mobileViewport = useMobileVisualViewport(true);
+  const mobileViewport = useMobileVisualViewport(Boolean(isOpen));
   const isBudgetMode = mode === "budget";
   const isPortalSurface = surface === "portal";
   const cleanClientId = getClientIdFromSelected(selectedClient);
@@ -160,8 +161,12 @@ export default function TemporaryAdjustmentsModal({
     [isSysAdmin, isPortalSurface]
   );
 
+  const loadAdjSeqRef = useRef(0);
+  const loadPullSeqRef = useRef(0);
+
   const loadAdjustments = useCallback(async () => {
     if (!isOpen || !cleanClientId) return;
+    const seq = ++loadAdjSeqRef.current;
     setLoading(true);
     setError("");
     try {
@@ -177,6 +182,7 @@ export default function TemporaryAdjustmentsModal({
           }),
         });
         data = await res.json();
+        if (seq !== loadAdjSeqRef.current) return;
         if (!res.ok || !data?.success) {
           throw new Error(data?.error || "Failed to load temporary adjustments.");
         }
@@ -189,6 +195,7 @@ export default function TemporaryAdjustmentsModal({
         });
         const res = await fetch(`/api/pma/salary-adjustments?${qs.toString()}`);
         data = await res.json();
+        if (seq !== loadAdjSeqRef.current) return;
         if (!res.ok || !data?.success) {
           throw new Error(data?.error || "Failed to load temporary adjustments.");
         }
@@ -203,9 +210,10 @@ export default function TemporaryAdjustmentsModal({
         setLoadedTaxTables(data.payrollTaxTables);
       }
     } catch (err) {
+      if (seq !== loadAdjSeqRef.current) return;
       setError(cleanErr(err?.message || "Failed to load temporary adjustments."));
     } finally {
-      setLoading(false);
+      if (seq === loadAdjSeqRef.current) setLoading(false);
     }
   }, [isOpen, cleanClientId, clientName, isPortalSurface, isBudgetMode, fyStartYm, cleanErr]);
 
@@ -224,6 +232,7 @@ export default function TemporaryAdjustmentsModal({
 
   const loadPullPreview = useCallback(async () => {
     if (!isBudgetMode || !cleanClientId || isPortalSurface) return;
+    const seq = ++loadPullSeqRef.current;
     setPullLoading(true);
     setError("");
     try {
@@ -239,6 +248,7 @@ export default function TemporaryAdjustmentsModal({
         }),
       });
       const data = await res.json();
+      if (seq !== loadPullSeqRef.current) return;
       if (!res.ok || !data?.success) {
         throw new Error(data?.error || "Failed to load live temporary adjustments.");
       }
@@ -248,9 +258,10 @@ export default function TemporaryAdjustmentsModal({
         new Set(cands.filter((c) => c.canPull && !c.alreadyExists && c.overlapsTargetFy).map((c) => c.sourceAdjustmentId))
       );
     } catch (err) {
+      if (seq !== loadPullSeqRef.current) return;
       setError(cleanErr(err?.message || "Failed to preview live adjustments."));
     } finally {
-      setPullLoading(false);
+      if (seq === loadPullSeqRef.current) setPullLoading(false);
     }
   }, [isBudgetMode, cleanClientId, clientName, isPortalSurface, fyIdx, fyStartYm, cleanErr]);
 
@@ -300,8 +311,11 @@ export default function TemporaryAdjustmentsModal({
 
   const eligibilityInfo = useMemo(() => {
     if (!selectedEmpObj) return { warnings: [] };
-    const fteSal = Number(selectedEmpObj.fteSalary ?? selectedEmpObj.fte_salary ?? selectedEmpObj.equivSalary) || 0;
-    const fte = Number(selectedEmpObj.fte) || 1;
+    const fteSalRaw = selectedEmpObj.fteSalary ?? selectedEmpObj.fte_salary ?? selectedEmpObj.equivSalary;
+    const fteSalParsed = parseLocaleNumberInput(fteSalRaw, thousandsSeparator);
+    const fteSal = Number.isFinite(fteSalParsed) ? fteSalParsed : 0;
+    const rawFte = Number(selectedEmpObj.fte);
+    const fte = Number.isFinite(rawFte) ? rawFte : 1;
     const awe =
       Number(draft.config?.aweOverrideWeekly) > 0
         ? Number(draft.config.aweOverrideWeekly)
@@ -313,7 +327,7 @@ export default function TemporaryAdjustmentsModal({
       aweWeekly: awe,
       payrollTaxTables: loadedTaxTables,
     });
-  }, [selectedEmpObj, draft.adjustmentType, draft.startDate, draft.config?.aweOverrideWeekly, loadedTaxTables]);
+  }, [selectedEmpObj, draft.adjustmentType, draft.startDate, draft.config?.aweOverrideWeekly, loadedTaxTables, thousandsSeparator]);
 
   const schedulePreview = useMemo(() => {
     if (!selectedEmpObj || !draft.startDate || !draft.endDate || draft.endDate < draft.startDate) {
@@ -430,6 +444,7 @@ export default function TemporaryAdjustmentsModal({
   };
 
   const handleToggle = async (adj) => {
+    if (readOnly) return;
     setSaving(true);
     setError("");
     try {
@@ -447,6 +462,7 @@ export default function TemporaryAdjustmentsModal({
   };
 
   const handleDelete = async (adj) => {
+    if (readOnly) return;
     setSaving(true);
     setError("");
     try {
@@ -464,6 +480,7 @@ export default function TemporaryAdjustmentsModal({
   };
 
   const handleSavePolicies = async () => {
+    if (readOnly) return;
     setSaving(true);
     setError("");
     setSuccessMsg("");
@@ -487,7 +504,7 @@ export default function TemporaryAdjustmentsModal({
   };
 
   const handleApplyPull = async () => {
-    if (pullSelectedIds.size === 0) return;
+    if (readOnly || pullSelectedIds.size === 0) return;
     setSaving(true);
     setError("");
     try {

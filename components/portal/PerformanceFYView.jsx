@@ -315,9 +315,16 @@ export default function PerformanceFYView({
   const currencySymbol = propCurrencySymbol || keyData?.currencySymbol || "£";
   const thousandsSeparator = propThousandsSeparator || keyData?.thousandsSeparator || ",";
 
-  // Parse numerical money string (e.g. "£45,270" -> 45270, "(£12,000)" -> -12000)
+  // Parse numerical money string (e.g. "£45,270", "€45.270,50" -> 45270.5)
   const parseNum = (val) => {
-    return parseMoney(val);
+    if (typeof val === "number") return val;
+    if (!val) return 0;
+    const str = String(val).trim();
+    if (str.includes("%")) {
+      const clean = str.replace(/%/g, "").replace(",", ".").trim();
+      return (parseFloat(clean) || 0) / 100;
+    }
+    return parseMoney(val, thousandsSeparator);
   };
 
   // Strictly target Total Income / Total Revenue, never Confirmed or Pipeline
@@ -594,7 +601,7 @@ export default function PerformanceFYView({
     const ddType = getDeepDiveType(rowLabel, { isNoGrossProfitMode });
     const norm = normalizeComparisonMetric(rowLabel);
     const isComposite = COMPOSITE_METRIC_KEYS.has(norm.metricKey);
-    if ((!ddType && !isComposite) || !val || val === "—" || val === "" || Math.abs(parseMoney(val)) < 0.001) return;
+    if ((!ddType && !isComposite) || !val || val === "—" || val === "" || Math.abs(parseMoney(val, thousandsSeparator)) < 0.001) return;
 
     const rect = e.currentTarget.getBoundingClientRect();
     const isFYTotal = mIdx === -1;
@@ -1050,7 +1057,7 @@ export default function PerformanceFYView({
       return;
     }
 
-    if (cellVal === null || cellVal === undefined || cellVal === "" || cellVal === "—" || Math.abs(parseMoney(cellVal)) < 0.001) {
+    if (cellVal === null || cellVal === undefined || cellVal === "" || cellVal === "—" || Math.abs(parseMoney(cellVal, thousandsSeparator)) < 0.001) {
       return;
     }
     const rect = e.currentTarget.getBoundingClientRect();
@@ -2273,7 +2280,7 @@ export default function PerformanceFYView({
                       const ddType = !isPercentageRow && !rowStyle.isHeader ? getDeepDiveType(label, { isNoGrossProfitMode }) : null;
                       const normMetric = normalizeComparisonMetric(label);
                       const isCompositeRow = COMPOSITE_METRIC_KEYS.has(normMetric.metricKey);
-                      const isClickable = !isYear0 && Boolean((ddType || isCompositeRow) && val && val !== "—" && val !== "" && Math.abs(parseMoney(val)) >= 0.001);
+                      const isClickable = !isYear0 && Boolean((ddType || isCompositeRow) && val && val !== "—" && val !== "" && Math.abs(parseMoney(val, thousandsSeparator)) >= 0.001);
                       const monthLabel = activeYear.headerMonths?.[mIdx] || `Month ${mIdx + 1}`;
                       const displayVal = val === "—" ? "" : formatCurrencyString(val, null, currencySymbol, thousandsSeparator);
                       const st = String((activeYear.statusValues || activeYear.monthStatuses || [])[mIdx] || "").trim().toLowerCase();
@@ -2430,7 +2437,7 @@ export default function PerformanceFYView({
                       const ddType = !isPercentageRow && !rowStyle.isHeader ? getDeepDiveType(label, { isNoGrossProfitMode }) : null;
                       const normMetric = normalizeComparisonMetric(label);
                       const isCompositeRow = COMPOSITE_METRIC_KEYS.has(normMetric.metricKey);
-                      const isClickable = !isYear0 && Boolean((ddType || isCompositeRow) && totalVal && totalVal !== "—" && totalVal !== "" && Math.abs(parseMoney(totalVal)) >= 0.001);
+                      const isClickable = !isYear0 && Boolean((ddType || isCompositeRow) && totalVal && totalVal !== "—" && totalVal !== "" && Math.abs(parseMoney(totalVal, thousandsSeparator)) >= 0.001);
                       const displayTotal = totalVal === "—" ? "" : formatCurrencyString(totalVal, null, currencySymbol, thousandsSeparator);
                       const totalColBg = "rgba(0, 71, 171, 0.04)";
                       const totalPeriodLabel = `${activeYear.fyLabel} Total`;

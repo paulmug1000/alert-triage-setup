@@ -49,7 +49,8 @@ function fmtMoney(val, currencySymbol = "£", thousandsSeparator = ",") {
   const fixed = abs.toFixed(2);
   const [intPart, decPart] = fixed.split(".");
   const grouped = intPart.replace(/\B(?=(\d{3})+(?!\d))/g, thousandsSeparator || ",");
-  const formatted = decPart === "00" ? grouped : `${grouped}.${decPart}`;
+  const decSep = thousandsSeparator === "." ? "," : ".";
+  const formatted = decPart === "00" ? grouped : `${grouped}${decSep}${decPart}`;
   return `${n < 0 ? "-" : ""}${currencySymbol}${formatted}`;
 }
 

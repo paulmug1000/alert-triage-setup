@@ -4149,7 +4149,7 @@ export function reconcileCosmeticGroupRequestsAgainstLiveGroups(requests = [], l
   const out = [];
   for (const req of requests || []) {
     if (!req || typeof req !== "object") continue;
-    if (req.updateDimensionProperties) {
+    if (req.updateDimensionProperties || req.repeatCell) {
       out.push(req);
       continue;
     }
@@ -4265,6 +4265,7 @@ function rewriteStructuralRequestSheetId_(req, realGid) {
     cloned.updateDimensionGroup.dimensionGroup.range.sheetId = realGid;
   }
   if (cloned.updateDimensionProperties?.range) cloned.updateDimensionProperties.range.sheetId = realGid;
+  if (cloned.repeatCell?.range) cloned.repeatCell.range.sheetId = realGid;
   return cloned;
 }
 

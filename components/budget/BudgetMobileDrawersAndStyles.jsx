@@ -136,6 +136,7 @@ export function BudgetMobileDrawersAndStyles({ ctx }) {
                     setMobileManageSalOpen(false);
                     setSalaryIncreasesOpen(true);
                   }}
+                  title={!canEditSalaries ? "View only" : undefined}
                   style={{
                     width: "100%",
                     padding: "9px 12px",
@@ -146,9 +147,10 @@ export function BudgetMobileDrawersAndStyles({ ctx }) {
                     fontSize: "var(--pma-text-base, 13px)",
                     fontWeight: 600,
                     cursor: "pointer",
+                    opacity: canEditSalaries ? 1 : 0.72,
                   }}
                 >
-                  Salary increases{activeSalaryIncreaseRuleCount > 0 ? ` (${activeSalaryIncreaseRuleCount})` : ""}
+                  Salary increases{activeSalaryIncreaseRuleCount > 0 ? ` (${activeSalaryIncreaseRuleCount})` : ""}{!canEditSalaries ? " (view only)" : ""}
                 </button>
                 <button
                   type="button"
@@ -179,6 +181,7 @@ export function BudgetMobileDrawersAndStyles({ ctx }) {
                     setMobileManageSalOpen(false);
                     setPlannedBonusesOpen(true);
                   }}
+                  title={!canEditSalaries ? "View only" : undefined}
                   style={{
                     width: "100%",
                     padding: "9px 12px",
@@ -189,9 +192,10 @@ export function BudgetMobileDrawersAndStyles({ ctx }) {
                     fontSize: "var(--pma-text-base, 13px)",
                     fontWeight: 600,
                     cursor: "pointer",
+                    opacity: canEditSalaries ? 1 : 0.72,
                   }}
                 >
-                  Planned bonuses{activePlannedBonusCount > 0 ? ` (${activePlannedBonusCount})` : ""}
+                  Planned bonuses{activePlannedBonusCount > 0 ? ` (${activePlannedBonusCount})` : ""}{!canEditSalaries ? " (view only)" : ""}
                 </button>
               </>
             )}

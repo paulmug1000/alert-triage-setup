@@ -125,7 +125,11 @@ async function run() {
   let clients = await fetchAllPaginated(sb, "clients", "id, client_name, normalized_key, status, metadata");
   clients.sort((a, b) => a.client_name.localeCompare(b.client_name));
   if (!opts.includeArchived) {
-    clients = clients.filter((c) => String(c.status || "").toLowerCase() !== "archived");
+    const INACTIVE_STATUSES = new Set(["archived", "inactive", "suspended"]);
+    clients = clients.filter((c) => {
+      const effStatus = String(c?.metadata?.statusOverride || c?.status || "").trim().toLowerCase();
+      return !INACTIVE_STATUSES.has(effStatus);
+    });
   }
   if (opts.client) {
     clients = clients.filter((c) => c.client_name.toLowerCase() === opts.client.toLowerCase());

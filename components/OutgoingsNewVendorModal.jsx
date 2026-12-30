@@ -18,7 +18,8 @@ export default function OutgoingsNewVendorModal({
   onCreated,
 }) {
   const auth = /** @type {any} */ (useAuth?.() || {});
-  const isAdmin = Boolean(!auth?.user?.isReadOnly && (auth?.user?.isAdmin || auth?.user?.role === "Admin"));
+  const isReadOnly = Boolean(auth?.user?.isReadOnly);
+  const isAdmin = Boolean(!isReadOnly && (auth?.user?.isAdmin || auth?.user?.role === "Admin"));
   const mobileViewport = useMobileVisualViewport(true);
   const bodyRef = useRef(null);
   const exp = newVendorData?.exp || null;
@@ -65,6 +66,7 @@ export default function OutgoingsNewVendorModal({
   });
 
   const save = async () => {
+    if (isReadOnly) return;
     if (!vendorName.trim()) { setError("Please enter a vendor name"); return; }
     const parsedPct = parseFloat(String(deliveryPct).replace(/%/g, "").trim());
     if (isNaN(parsedPct) || parsedPct < 0 || parsedPct > 100) {
@@ -96,6 +98,7 @@ export default function OutgoingsNewVendorModal({
       
       const createdVendor = data.vendor || {
         sheetRow: data.sheetRow,
+        outgoingItemUuid: data.outgoingItemUuid || null,
         name: vendorName.trim(),
         vatFlag,
         invTiming,
@@ -119,7 +122,7 @@ export default function OutgoingsNewVendorModal({
     }
   };
 
-  const inputFont = "14px";
+  const inputFont = "var(--pma-text-input, 13px)";
   const modalContent = (
     <div
       role="dialog"

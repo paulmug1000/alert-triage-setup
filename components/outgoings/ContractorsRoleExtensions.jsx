@@ -816,7 +816,8 @@ export function MakingUpCosInlineTargetEditor({
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
-    const clean = String(targetPctLabel || "0%").replace(/[^0-9]/g, "") || "0";
+    const num = parseFloat(String(targetPctLabel || "0").replace(/[^0-9.]/g, ""));
+    const clean = Number.isFinite(num) ? String(Math.round(num * 100) / 100) : "0";
     setPctDraft(clean);
   }, [targetPctLabel]);
 
@@ -927,6 +928,7 @@ export function MakingUpCosInlineTargetEditor({
 export function MakingUpCosZeroMonthsTableRow({
   clientId,
   clientName,
+  currencySymbol = "£",
   showDeliveryPct = false,
   months = [],
   isReadOnly = false,
@@ -973,7 +975,7 @@ export function MakingUpCosZeroMonthsTableRow({
       }}
     >
       <td
-        title="Tick months where Making up CoS should be forced to £0"
+        title={`Tick months where Making up CoS should be forced to ${currencySymbol}0`}
         style={{
           padding: "5px 8px",
           position: "sticky",
@@ -1013,7 +1015,7 @@ export function MakingUpCosZeroMonthsTableRow({
                   ? `Reconciled month (${m.label})`
                   : isZeroed
                     ? `Click to restore Making up CoS for ${m.label}`
-                    : `Click to set Making up CoS to £0 for ${m.label}`
+                    : `Click to set Making up CoS to ${currencySymbol}0 for ${m.label}`
               }
               onClick={() => handleToggleZeroMonth(m)}
               style={{
@@ -1048,7 +1050,7 @@ export function MakingUpCosZeroMonthsTableRow({
               {savingYm === m.periodYm ? (
                 <Spinner size={9} color={isZeroed ? "#991b1b" : "#0047AB"} />
               ) : isZeroed ? (
-                "£0"
+                `${currencySymbol}0`
               ) : (
                 "—"
               )}
@@ -1079,18 +1081,20 @@ export function MakingUpCosAdminBar({
   targetPct = "0%",
   onUpdated,
   isSysAdmin = false,
+  isReadOnly = false,
 }) {
   const [editingPct, setEditingPct] = useState(false);
   const [pctDraft, setPctDraft] = useState("");
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
-    const clean = String(targetPct || "0%").replace(/[^0-9]/g, "") || "0";
+    const num = parseFloat(String(targetPct || "0").replace(/[^0-9.]/g, ""));
+    const clean = Number.isFinite(num) ? String(Math.round(num * 100) / 100) : "0";
     setPctDraft(clean);
   }, [targetPct]);
 
   const handleSaveTarget = async () => {
-    if (!clientId || saving) return;
+    if (!clientId || saving || isReadOnly) return;
     setSaving(true);
     try {
       const res = await fetch("/api/portal/making-up-cos", {
@@ -1168,19 +1172,21 @@ export function MakingUpCosAdminBar({
         ) : (
           <button
             type="button"
-            onClick={() => setEditingPct(true)}
+            disabled={isReadOnly}
+            onClick={() => { if (!isReadOnly) setEditingPct(true); }}
             style={{
               padding: "3px 8px",
               borderRadius: "5px",
               border: "1px solid #bfdbfe",
               background: "#eff6ff",
-              color: "#0047AB",
+              color: isReadOnly ? "#94a3b8" : "#0047AB",
               fontSize: "var(--pma-text-sm, 12px)",
               fontWeight: 700,
-              cursor: "pointer",
+              cursor: isReadOnly ? "not-allowed" : "pointer",
+              opacity: isReadOnly ? 0.6 : 1,
             }}
           >
-            {targetPct || "0%"} · Edit
+            {targetPct || "0%"}{!isReadOnly ? " · Edit" : ""}
           </button>
         )}
       </div>

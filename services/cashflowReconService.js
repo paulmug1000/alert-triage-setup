@@ -166,10 +166,10 @@ export function sanitizeCashAdjustmentInput(val) {
     let stripped = str.slice(1);
     // Strip allowed function names
     stripped = stripped.replace(/\b(SUM|ROUND|ABS|MIN|MAX|AVERAGE|SUBTOTAL|IF|INT)\s*\(/gi, "(");
-    // Validate that any cell coordinate only references valid Cash tab columns (B..AK) and rows (1..80)
+    // Validate that any cell coordinate only references valid Cash tab columns (B..ZZ, up to col 260) and rows (1..80)
     const cellTokens = stripped.match(/\$?[A-Z]+\$?[0-9]+/gi) || [];
     for (const tok of cellTokens) {
-      if (!/^\$?(?:[B-Z]|A[A-K])\$?(?:[1-9]|[1-7][0-9]|80)$/i.test(tok)) {
+      if (!/^\$?(?:[B-Z]|[A-Z]{2})\$?(?:[1-9]|[1-7][0-9]|80)$/i.test(tok)) {
         return `'${str}`;
       }
     }
@@ -551,12 +551,17 @@ export async function getCashflowReconData({
   let taxPaymentMethodRaw = "";
   if (useRelFinReads) {
     const cashRec = finPrefetch?.finGridsRes?.tabs?.Cash;
+    const relFyCount = Math.max(
+      3,
+      Number(finPrefetch?.kiCtx?.fyCount || finPrefetch?.kiCtx?.tki?.fy_count || finPrefetch?.kiCtx?.tki?.fyCalendar?.fyCount || 3) || 3
+    );
+    const dynamicEndCol0 = Math.min(260, Math.max(36, relFyCount * 12));
     rowData = cashRec
       ? buildFinancialSheetRowData(cashRec, "Cash", {
         startRow0: 0,
         endRow0: 79,
         startCol0: 0,
-        endCol0: 36,
+        endCol0: dynamicEndCol0,
         includeFormulas: true,
       })
       : [];
@@ -607,14 +612,20 @@ export async function getCashflowReconData({
     }
   }
 
-  // Fallback if exact columns not found: default to rolling first 3 data columns
-  if (targetColIdx === -1 && row0.length > 2) {
-    targetColIdx = 2;
-    prevColIdx = 1;
-    nextColIdx = 3 < row0.length ? 3 : -1;
-  }
-
   const resolvedTargetMonthKey = `${targetYear}-${String(targetMonth + 1).padStart(2, "0")}`;
+  // Never silently show/overwrite FY1 months under an FY4+ header when an explicit targetMonthKey is out of range
+  if (targetColIdx === -1) {
+    if (targetMonthKey && /^\d{4}-\d{2}$/.test(targetMonthKey)) {
+      const err = new Error(`Target month ${resolvedTargetMonthKey} is outside this workspace's Cash horizon.`);
+      err.statusCode = 400;
+      throw err;
+    }
+    if (row0.length > 2) {
+      targetColIdx = 2;
+      prevColIdx = 1;
+      nextColIdx = 3 < row0.length ? 3 : -1;
+    }
+  }
   const shiftYmStr = (ymStr, delta) => {
     const m = /^(\d{4})-(\d{2})$/.exec(String(ymStr || "").trim());
     if (!m) return "";
@@ -2403,9 +2414,9 @@ export async function updateCashAdjustment({
     if (!sheets) sheets = await getSheetsClient();
     return sheets;
   };
-  const cleanClientSheetId = extractSheetIdFromUrl(clientSheetId) || clientSheetId;
+  const cleanClientSheetId = unwrapSheetId(extractSheetIdFromUrl(clientSheetId) || clientSheetId);
   const ALLOWED_ADJUSTMENT_ROWS = new Set([7, 9, 11, 13, 14, 15, 17, 19, 20, 21, 22, 25, 27, 29, 30]);
-  if (!ALLOWED_ADJUSTMENT_ROWS.has(rowNum) || !/^[B-Z]$|^A[A-K]$/.test(cleanCol)) {
+  if (!ALLOWED_ADJUSTMENT_ROWS.has(rowNum) || !/^[B-Z]$|^[A-Z]{2}$/.test(cleanCol) || !Number.isInteger(resolvedColIdx) || resolvedColIdx < 1 || resolvedColIdx > 260) {
     throw new Error("Invalid adjustment row or column");
   }
   const cellRange = `Cash!${cleanCol}${rowNum}`;
@@ -2545,8 +2556,8 @@ export async function toggleCashCellResolved({
     if (!sheets) sheets = await getSheetsClient();
     return sheets;
   };
-  const cleanClientSheetId = extractSheetIdFromUrl(clientSheetId) || clientSheetId;
-  if (isNaN(rowNum) || rowNum < 3 || rowNum > 80 || isNaN(colIndex) || colIndex < 1 || colIndex > 50) {
+  const cleanClientSheetId = unwrapSheetId(extractSheetIdFromUrl(clientSheetId) || clientSheetId);
+  if (isNaN(rowNum) || rowNum < 3 || rowNum > 80 || isNaN(colIndex) || colIndex < 1 || colIndex > 260) {
     throw new Error("Invalid Cash row or column index");
   }
   const targetBg = resolved ? RESOLVED_GREEN_RGB : WHITE_RGB;
@@ -2641,8 +2652,8 @@ export async function updateCashCellNote({
     if (!sheets) sheets = await getSheetsClient();
     return sheets;
   };
-  const cleanClientSheetId = extractSheetIdFromUrl(clientSheetId) || clientSheetId;
-  if (isNaN(rowNum) || rowNum < 3 || rowNum > 80 || isNaN(colIndex) || colIndex < 1 || colIndex > 50) {
+  const cleanClientSheetId = unwrapSheetId(extractSheetIdFromUrl(clientSheetId) || clientSheetId);
+  if (isNaN(rowNum) || rowNum < 3 || rowNum > 80 || isNaN(colIndex) || colIndex < 1 || colIndex > 260) {
     throw new Error("Invalid Cash row or column index");
   }
 
@@ -2755,10 +2766,10 @@ export async function applyCashFutureOffset({
     if (!sheets) sheets = await getSheetsClient();
     return sheets;
   };
-  const cleanClientSheetId = extractSheetIdFromUrl(clientSheetId) || clientSheetId;
+  const cleanClientSheetId = unwrapSheetId(extractSheetIdFromUrl(clientSheetId) || clientSheetId);
   const ALLOWED_ADJUSTMENT_ROWS = new Set([7, 9, 11, 13, 14, 15, 17, 19, 20, 21, 22, 25, 27, 29, 30]);
 
-  if (!ALLOWED_ADJUSTMENT_ROWS.has(rowNum) || !/^[B-Z]$|^A[A-K]$/.test(cleanNextCol)) {
+  if (!ALLOWED_ADJUSTMENT_ROWS.has(rowNum) || !/^[B-Z]$|^[A-Z]{2}$/.test(cleanNextCol) || !Number.isInteger(resolvedNextColIdx) || resolvedNextColIdx < 1 || resolvedNextColIdx > 260) {
     throw new Error("Invalid adjustment row or column");
   }
 
@@ -2786,7 +2797,7 @@ export async function applyCashFutureOffset({
 
   const directUpdates = [];
   const directNotes = [];
-  if (effectiveTargetValue !== undefined && cleanTargetCol && /^[B-Z]$|^A[A-K]$/.test(cleanTargetCol)) {
+  if (effectiveTargetValue !== undefined && cleanTargetCol && /^[B-Z]$|^[A-Z]{2}$/.test(cleanTargetCol)) {
     directUpdates.push({
       rowNum,
       colIdx: Number.isInteger(resolvedTargetColIdx) ? resolvedTargetColIdx : colLetterToNum(cleanTargetCol) - 1,
@@ -3033,7 +3044,7 @@ export async function applyCashFutureOffset({
 
     // 2. Update value(s) / formula(s)
     const valueData = [];
-    if (effectiveTargetValue !== undefined && cleanTargetCol && /^[B-Z]$|^A[A-K]$/.test(cleanTargetCol)) {
+    if (effectiveTargetValue !== undefined && cleanTargetCol && /^[B-Z]$|^[A-Z]{2}$/.test(cleanTargetCol)) {
       const cleanTargetVal = typeof effectiveTargetValue === "string" ? effectiveTargetValue.trim().replace(/^['’]=/, "=") : effectiveTargetValue;
       let safeTargetVal = sanitizeCashAdjustmentInput(cleanTargetVal ?? "");
       if (!isAdmin && typeof safeTargetVal === "string" && safeTargetVal.startsWith("=")) {
@@ -3128,9 +3139,9 @@ export async function batchMatchCashflowActuals({
     if (!sheets) sheets = await getSheetsClient();
     return sheets;
   };
-  const cleanClientSheetId = extractSheetIdFromUrl(clientSheetId) || clientSheetId;
+  const cleanClientSheetId = unwrapSheetId(extractSheetIdFromUrl(clientSheetId) || clientSheetId);
   const ALLOWED_ADJUSTMENT_ROWS = new Set([7, 9, 11, 13, 14, 15, 17, 19, 20, 21, 22, 25, 27, 29, 30]);
-  if (!/^[B-Z]$|^A[A-K]$/.test(cleanCol) || isNaN(colIndex) || colIndex < 1 || colIndex > 36 || colIndexToLetter(colIndex + 1) !== cleanCol) {
+  if (!/^[B-Z]$|^[A-Z]{2}$/.test(cleanCol) || isNaN(colIndex) || colIndex < 1 || colIndex > 260 || colIndexToLetter(colIndex + 1) !== cleanCol) {
     throw new Error("Invalid Cash column");
   }
 

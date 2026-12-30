@@ -18,7 +18,7 @@ import {
   SubtleExpansionArrow,
   PerformanceExpandedRows,
 } from "./PerformanceExpandedRows";
-import { downloadCsv } from "../../utils/helpers";
+import { downloadCsv, sanitizeSpreadsheetTerms } from "../../utils/helpers";
 import PulseNoteTrigger from "./PulseNoteTrigger";
 import PulseCompareTrigger, { CompareSelectionBadge, getCompareCellOverlayStyle } from "./PulseCompareTrigger";
 import { usePulseCompareOptional } from "../../contexts/PulseCompareContext";
@@ -62,6 +62,105 @@ import {
 import CashRoleExtensions from "../cash/CashRoleExtensions";
 import WeeklyCashflowView, { WeeklyKpiStrip } from "../cash/WeeklyCashflowView";
 import CashWhatIfSandboxBar from "../cash/CashWhatIfSandboxBar";
+
+const CASH_ADJ_TARGET_TO_METRIC_KEY = {
+  cash_incoming_adjustment: "cash_incoming_adjustment",
+  salaries_adjustment: "salaries_adjustment",
+  dividends_adjustment: "dividends_adjustment",
+  contractors_adjustment: "contractors_adjustment",
+  direct_costs_adjustment: "direct_costs_adjustment",
+  other_expenses_adjustment: "other_expenses_adjustment",
+  corporation_tax_adjustment: "corp_tax_adjustment",
+  vat_adjustment: "vat_adjustment",
+  non_operating_income_adjustment: "non_op_income_adjustment",
+  non_operating_expenses_adjustment: "non_op_expenses_adjustment",
+  other_cash_movements: "other_cash_movements",
+  other_adjustments: "other_cash_adjustments",
+};
+
+/**
+ * Shared cash adjustment item resolver used by both CashflowView and
+ * CashflowBreakdownView so supersededByRecon items, confirmed tax_bill rows
+ * already folded into actual tax lines, and pin_total / recon_pin deltas
+ * stay reconciled across both views.
+ */
+export function resolveCashAdjustmentItems({
+  monthBucket,
+  catKeys = [],
+  sectionKey = "incl",
+  sectionRows = [],
+  monthTaxMeta = null,
+  mIdx = 0,
+  thousandsSeparator = ",",
+  filterBySection = true,
+  useAllValues = false,
+}) {
+  if (!monthBucket || typeof monthBucket !== "object" || !Array.isArray(catKeys) || catKeys.length === 0) {
+    return [];
+  }
+  const rawList = [];
+  for (const ck of catKeys) {
+    const listForCat = monthBucket[ck];
+    if (!Array.isArray(listForCat)) continue;
+    for (const it of listForCat) {
+      if (!it) continue;
+      if (it.supersededByRecon && it.sourceKind !== "recon_pin") continue;
+      if (filterBySection && !doesCashAdjustmentApplyToTableSection(it, sectionKey)) continue;
+      if (it.sourceKind === "tax_bill") {
+        const isVatBill = it.targetRowKey === "vat_adjustment" || it.categoryKey === "vatCash";
+        const slot = isVatBill ? monthTaxMeta?.vat : monthTaxMeta?.corpTax;
+        if (slot?.isActual) continue;
+      }
+      rawList.push(it);
+    }
+  }
+  if (rawList.length === 0) return [];
+
+  const nonPinSumsByTarget = new Map();
+  for (const it of rawList) {
+    const mode = String(it.effectMode || "delta").toLowerCase();
+    if (mode === "pin_total" || mode === "recon_pin") continue;
+    const tk = String(it.targetRowKey || "");
+    nonPinSumsByTarget.set(tk, (nonPinSumsByTarget.get(tk) || 0) + (Number(it.amount) || 0));
+  }
+
+  const readMetricAdjVal = (targetRowKey) => {
+    const mKey = CASH_ADJ_TARGET_TO_METRIC_KEY[targetRowKey];
+    if (!mKey) return null;
+    const rowObj = (sectionRows || []).find((r) => r?.metricKey === mKey);
+    if (!rowObj) return null;
+    const rawArr = useAllValues && Array.isArray(rowObj.allRawValues) ? rowObj.allRawValues : rowObj.rollingRawValues;
+    const valArr = useAllValues && Array.isArray(rowObj.allValues) ? rowObj.allValues : rowObj.rollingValues;
+    const rv = rawArr?.[mIdx];
+    if (typeof rv === "number" && Number.isFinite(rv)) return rv;
+    const parsed = universalParseMoney(valArr?.[mIdx], thousandsSeparator);
+    return Number.isFinite(parsed) ? parsed : 0;
+  };
+
+  const enriched = [];
+  for (const it of rawList) {
+    const mode = String(it.effectMode || "delta").toLowerCase();
+    const isPin = mode === "pin_total" || mode === "recon_pin";
+    const tk = String(it.targetRowKey || "");
+    let resolvedDelta = Math.round((Number(it.amount) || 0) * 100) / 100;
+    if (isPin) {
+      const liveAdj = readMetricAdjVal(tk);
+      if (liveAdj !== null) {
+        resolvedDelta = Math.round((liveAdj - (nonPinSumsByTarget.get(tk) || 0)) * 100) / 100;
+      }
+      if (Math.abs(resolvedDelta) < 0.005) continue;
+    }
+    const meta = formatCashAdjustmentDisplayMeta(it);
+    enriched.push({
+      ...it,
+      resolvedDelta,
+      displayTitle: meta.displayTitle,
+      fullDescription: meta.fullDescription,
+      sourceBadge: meta.sourceBadge,
+    });
+  }
+  return enriched;
+}
 
 export default function CashflowView({
   user = null,
@@ -114,21 +213,6 @@ export default function CashflowView({
     otherMoveCash: ["otherMoveCash"],
   };
 
-  const TARGET_KEY_TO_METRIC_KEY = {
-    cash_incoming_adjustment: "cash_incoming_adjustment",
-    salaries_adjustment: "salaries_adjustment",
-    dividends_adjustment: "dividends_adjustment",
-    contractors_adjustment: "contractors_adjustment",
-    direct_costs_adjustment: "direct_costs_adjustment",
-    other_expenses_adjustment: "other_expenses_adjustment",
-    corporation_tax_adjustment: "corp_tax_adjustment",
-    vat_adjustment: "vat_adjustment",
-    non_operating_income_adjustment: "non_op_income_adjustment",
-    non_operating_expenses_adjustment: "non_op_expenses_adjustment",
-    other_cash_movements: "other_cash_movements",
-    other_adjustments: "other_cash_adjustments",
-  };
-
   const resolveAdjustmentItems = (mIdx, ddType, sectionKey) => {
     const sliced =
       horizonKey === CASH_HORIZON_DEFAULT
@@ -157,65 +241,17 @@ export default function CashflowView({
     const sectionRows = (isIncl ? sliced?.includingPipeline : sliced?.excludingPipeline) || [];
     const monthTaxMeta = mk && data?.taxBillMetaByMonth ? data.taxBillMetaByMonth[mk] : null;
 
-    const rawList = [];
-    for (const ck of catKeys) {
-      const listForCat = monthBucket[ck];
-      if (!Array.isArray(listForCat)) continue;
-      for (const it of listForCat) {
-        if (!it || it.supersededByRecon) continue;
-        if (!doesCashAdjustmentApplyToTableSection(it, sectionKey)) continue;
-        if (it.sourceKind === "tax_bill") {
-          const isVatBill = it.targetRowKey === "vat_adjustment" || it.categoryKey === "vatCash";
-          const slot = isVatBill ? monthTaxMeta?.vat : monthTaxMeta?.corpTax;
-          if (slot?.isActual) continue;
-        }
-        rawList.push(it);
-      }
-    }
-    if (rawList.length === 0) return null;
-
-    // Sum non-pin deltas grouped by targetRowKey so each pin_total resolves its own exact delta
-    const nonPinSumsByTarget = new Map();
-    for (const it of rawList) {
-      const mode = String(it.effectMode || "delta").toLowerCase();
-      if (mode === "pin_total" || mode === "recon_pin") continue;
-      const tk = String(it.targetRowKey || "");
-      nonPinSumsByTarget.set(tk, (nonPinSumsByTarget.get(tk) || 0) + (Number(it.amount) || 0));
-    }
-
-    const readMetricAdjVal = (targetRowKey) => {
-      const mKey = TARGET_KEY_TO_METRIC_KEY[targetRowKey];
-      if (!mKey) return null;
-      const rowObj = sectionRows.find((r) => r?.metricKey === mKey);
-      if (!rowObj) return null;
-      const rv = rowObj.rollingRawValues?.[mIdx];
-      if (typeof rv === "number" && Number.isFinite(rv)) return rv;
-      const parsed = universalParseMoney(rowObj.rollingValues?.[mIdx], propThousandsSeparator || keyData?.thousandsSeparator || ",");
-      return Number.isFinite(parsed) ? parsed : 0;
-    };
-
-    const enriched = [];
-    for (const it of rawList) {
-      const mode = String(it.effectMode || "delta").toLowerCase();
-      const isPin = mode === "pin_total" || mode === "recon_pin";
-      const tk = String(it.targetRowKey || "");
-      let resolvedDelta = Math.round((Number(it.amount) || 0) * 100) / 100;
-      if (isPin) {
-        const liveAdj = readMetricAdjVal(tk);
-        if (liveAdj !== null) {
-          resolvedDelta = Math.round((liveAdj - (nonPinSumsByTarget.get(tk) || 0)) * 100) / 100;
-        }
-        if (Math.abs(resolvedDelta) < 0.005) continue;
-      }
-      const meta = formatCashAdjustmentDisplayMeta(it);
-      enriched.push({
-        ...it,
-        resolvedDelta,
-        displayTitle: meta.displayTitle,
-        fullDescription: meta.fullDescription,
-        sourceBadge: meta.sourceBadge,
-      });
-    }
+    const enriched = resolveCashAdjustmentItems({
+      monthBucket,
+      catKeys,
+      sectionKey,
+      sectionRows,
+      monthTaxMeta,
+      mIdx,
+      thousandsSeparator: propThousandsSeparator || keyData?.thousandsSeparator || ",",
+      filterBySection: true,
+      useAllValues: false,
+    });
 
     return enriched.length > 0 ? enriched : null;
   };
@@ -484,7 +520,7 @@ export default function CashflowView({
         }
         setWeeklyData(payload);
       } catch (err) {
-        if (!cancelled && !cachedWeekly) setWeeklyError(err?.message || "Unable to load 13-week cashflow.");
+        if (!cancelled && !cachedWeekly) setWeeklyError(sanitizeSpreadsheetTerms(err?.message || "Unable to load 13-week cashflow."));
       } finally {
         if (!cancelled) setWeeklyLoading(false);
       }

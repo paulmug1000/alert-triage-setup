@@ -268,6 +268,7 @@ async function step4RestoreRascalAcceptedDrafts(supabase, apply) {
         data_snapshot: JSON.stringify(nextSnap),
         updated_at: nowIso,
       })
+      .eq("client_name", RASCAL_CLIENT)
       .eq("id", row.id);
     if (mUpdErr) throw new Error(`Failed updating alert_memory ${row.id}: ${mUpdErr.message}`);
   }
@@ -294,6 +295,7 @@ async function step4RestoreRascalAcceptedDrafts(supabase, apply) {
         payload: nextPayload,
         updated_at: nowIso,
       })
+      .eq("client_name", RASCAL_CLIENT)
       .eq("id", row.id);
     if (pUpdErr) throw new Error(`Failed updating pulse_alerts ${row.id}: ${pUpdErr.message}`);
   }

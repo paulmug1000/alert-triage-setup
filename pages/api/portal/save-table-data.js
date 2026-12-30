@@ -1,7 +1,7 @@
 import { installSheetIdBoundary } from "../../../services/sheetTokenService.js";
 import { resolveLiveSessionUser, checkRateLimit, getTrustedClientIp } from "../../../services/authService.js";
 import { getSheetsClient, withRetry, colLetterToNum } from "../../../services/sheetsClient.js";
-import { resolveAuthorizedApiTenant, isUuidString, sanitizeFormulaInput, formatTextForSheetUserEntered, isReadOnlySession, isRestrictedPayrollOrDividendCategory } from "../../../services/userPermissions.js";
+import { resolveAuthorizedApiTenant, isUuidString, sanitizeFormulaInput, formatTextForSheetUserEntered, isReadOnlySession, isRestrictedPayrollOrDividendCategory, canAccessPma } from "../../../services/userPermissions.js";
 import { assertClientPortalLive } from "../../../services/setupService.js";
 import { redisClient } from "../../../services/redisClient.js";
 import { memoryCache, invalidatePmaClientCache, del2TierCache } from "../../../services/cacheService.js";
@@ -123,6 +123,13 @@ export default async function handler(req, res) {
     cleanClientSheetId = auth.clientSheetId;
     const liveGate = await assertClientPortalLive(sessionUser, verifiedClientName, res);
     if (!liveGate.allowed) return;
+
+    if (canonicalSheetName === "NBtoFind" && !canAccessPma(sessionUser)) {
+      return res.status(403).json({
+        success: false,
+        error: "Forbidden: Only Admin and Client Manager accounts can edit NB to find.",
+      });
+    }
 
     const isSenior = sessionUser.isSenior || sessionUser.role === "Senior (Restricted)" || String(sessionUser.role || "").toLowerCase().includes("senior");
     if (isSenior) {

@@ -2,6 +2,8 @@ import React, { useState, useEffect, useCallback, useRef } from "react";
 import { createPortal } from "react-dom";
 import Spinner from "../Spinner";
 import { useModalEscape } from "../../hooks/useModalEscape";
+import { useMobileVisualViewport, scrollFieldIntoViewOnMobile, getSafeAreaOverlayPadding } from "../../hooks/useMobileVisualViewport";
+import { sanitizeSpreadsheetTerms } from "../../utils/helpers";
 import { useAppGlobals } from "../../hooks/useAppGlobals";
 import { broadcastClientDataChanged } from "../../utils/clientDataSync";
 import DepreciationTreatmentPanel from "./DepreciationTreatmentPanel";
@@ -39,8 +41,11 @@ export default function YeJournalReviewModal({
   originAlertKey = "",
   sessionId = "",
   isReadOnly = false,
+  isSysAdmin = false,
   onSaved,
 }) {
+  const mobileViewport = useMobileVisualViewport(Boolean(isOpen));
+  const cleanErr = useCallback((msg) => (isSysAdmin ? String(msg ?? "") : sanitizeSpreadsheetTerms(String(msg ?? ""))), [isSysAdmin]);
   const { invalidateCachedClientData } = useAppGlobals() || {};
   const [activeTab, setActiveTab] = useState(initialTab === "depreciation" ? "depreciation" : "journals");
   const [loading, setLoading] = useState(false);
@@ -84,7 +89,7 @@ export default function YeJournalReviewModal({
         setJournals(Array.isArray(retryData.journals) ? retryData.journals : []);
         setFyList(Array.isArray(retryData.fyList) ? retryData.fyList : []);
         setDepConfig(normalizeDepreciationTreatmentConfig(retryData.depreciationTreatment));
-        setWarning(retryData.warning || "");
+        setWarning(cleanErr(retryData.warning || ""));
         const nextSelRetry = {};
         for (const j of retryData.journals || []) {
           for (const ln of j.lines || []) {
@@ -108,7 +113,7 @@ export default function YeJournalReviewModal({
       setJournals(Array.isArray(data.journals) ? data.journals : []);
       setFyList(Array.isArray(data.fyList) ? data.fyList : []);
       setDepConfig(normalizeDepreciationTreatmentConfig(data.depreciationTreatment));
-      setWarning(data.warning || "");
+      setWarning(cleanErr(data.warning || ""));
 
       const nextSel = {};
       for (const j of data.journals || []) {
@@ -126,11 +131,11 @@ export default function YeJournalReviewModal({
       setHasUnsaved(false);
     } catch (err) {
       if (loadSeqRef.current !== reqSeq) return;
-      setError(err?.message || "Failed to load year-end journals.");
+      setError(cleanErr(err?.message || "Failed to load year-end journals."));
     } finally {
       if (loadSeqRef.current === reqSeq) setLoading(false);
     }
-  }, [clientId, clientName]);
+  }, [clientId, clientName, cleanErr]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -189,6 +194,7 @@ export default function YeJournalReviewModal({
   };
 
   const handleSaveJournals = async () => {
+    if (isReadOnly) return;
     setSaving(true);
     setError("");
     try {
@@ -263,13 +269,14 @@ export default function YeJournalReviewModal({
       if (typeof onSaved === "function") onSaved(data);
       onClose();
     } catch (err) {
-      setError(err?.message || "Failed to save journal treatments.");
+      setError(cleanErr(err?.message || "Failed to save journal treatments."));
     } finally {
       setSaving(false);
     }
   };
 
   const handleSaveDepreciation = async () => {
+    if (isReadOnly) return;
     setSaving(true);
     setError("");
     try {
@@ -295,7 +302,7 @@ export default function YeJournalReviewModal({
       if (typeof onSaved === "function") onSaved(data);
       onClose();
     } catch (err) {
-      setError(err?.message || "Failed to save depreciation treatment.");
+      setError(cleanErr(err?.message || "Failed to save depreciation treatment."));
     } finally {
       setSaving(false);
     }
@@ -408,25 +415,29 @@ export default function YeJournalReviewModal({
       style={{
         position: "fixed",
         inset: 0,
+        ...(mobileViewport ? { top: `${mobileViewport.offsetTop}px`, height: `${mobileViewport.height}px`, bottom: "auto" } : {}),
         backgroundColor: "rgba(15, 23, 42, 0.6)",
         backdropFilter: "blur(3px)",
         display: "flex",
         alignItems: "center",
         justifyContent: "center",
         zIndex: 10050,
-        padding: "calc(16px + env(safe-area-inset-top, 0px)) calc(16px + env(safe-area-inset-right, 0px)) calc(16px + env(safe-area-inset-bottom, 0px)) calc(16px + env(safe-area-inset-left, 0px))", boxSizing: "border-box",
+        padding: getSafeAreaOverlayPadding(mobileViewport, 8, 16),
+        boxSizing: "border-box",
+        overscrollBehavior: "contain",
       }}
       onClick={(e) => {
         if (e.target === e.currentTarget && !saving) onClose();
       }}
     >
       <div
+        onFocusCapture={(e) => scrollFieldIntoViewOnMobile(e.target, e.currentTarget)}
         style={{
           background: "#FFFFFF",
           borderRadius: "12px",
           width: "100%",
           maxWidth: "960px",
-          maxHeight: "min(90vh, 100%)",
+          maxHeight: mobileViewport ? "100%" : "min(90dvh, 100%)",
           display: "flex",
           flexDirection: "column",
           overflow: "hidden",
@@ -990,12 +1001,13 @@ export default function YeJournalReviewModal({
           }}
         >
           <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#64748B" }}>
-            {depConfig?.mode === "fixed_per_month" &&
+            {(depConfig?.defaultMode === "fixed_per_month" ||
+              Object.values(depConfig?.byFyStartYm || {}).some((v) => v?.mode === "fixed_per_month")) &&
             journals.some((j) =>
               (j.lines || []).some(
                 (l) =>
                   l.plBucket === "depreciation" &&
-                  (selections[`${j.journalKey}::${l.lineKey}`] || l.treatment) === "spread_fy"
+                  (selections[`${j.periodYm}|${l.lineKey}`] || l.treatment) === "spread_fy"
               )
             )
               ? "Note: fixed monthly depreciation is active and overrides spread-FY depreciation journal lines in expenses."
@@ -1021,18 +1033,18 @@ export default function YeJournalReviewModal({
             </button>
             <button
               type="button"
-              disabled={loading || saving || (activeTab === "journals" && displayedJournals.length === 0)}
+              disabled={isReadOnly || loading || saving || (activeTab === "journals" && displayedJournals.length === 0)}
               onClick={activeTab === "depreciation" ? handleSaveDepreciation : handleSaveJournals}
               style={{
                 padding: "8px 18px",
                 borderRadius: "6px",
                 border: "none",
-                background: "#023f98",
+                background: isReadOnly ? "#94a3b8" : "#023f98",
                 color: "#FFFFFF",
                 fontSize: "var(--pma-text-base, 13px)",
                 fontWeight: 700,
-                cursor: (loading || saving || (activeTab === "journals" && displayedJournals.length === 0)) ? "not-allowed" : "pointer",
-                opacity: (activeTab === "journals" && displayedJournals.length === 0) ? 0.6 : 1,
+                cursor: (isReadOnly || loading || saving || (activeTab === "journals" && displayedJournals.length === 0)) ? "not-allowed" : "pointer",
+                opacity: (isReadOnly || (activeTab === "journals" && displayedJournals.length === 0)) ? 0.6 : 1,
                 display: "inline-flex",
                 alignItems: "center",
                 gap: "8px",

@@ -23,7 +23,7 @@ import {
 } from "./employeeAdjustmentsSchemaStatus.js";
 import { logPmaActivity } from "./pmaLogger.js";
 import { invalidatePmaClientCache } from "./cacheService.js";
-import { loadTenantKeyInfo, upsertTenantKeyInfo, computeFyCalendar } from "./tenantKeyInfoService.js";
+import { loadTenantKeyInfo, upsertTenantKeyInfo, computeFyCalendar, computeDualFyCalendars } from "./tenantKeyInfoService.js";
 import { assertBudgetFyEditableForClient } from "./budgetSalarySyncService.js";
 import { parseDateToExcelSerial } from "./calcEngine/jobVectors.js";
 import { commitDirectRelationalProjectionToEngine_ } from "./masterEngineService.js";
@@ -180,6 +180,7 @@ export async function syncEmployeeTemporaryAdjustmentsToEmployees_({
             .select(EMPLOYEE_SELECT_COLS)
             .eq("client_id", sbCtx.clientId)
             .order("sheet_row_num", { ascending: true })
+        .order("id", { ascending: true })
         ),
     ymLookups ? Promise.resolve(ymLookups) : loadClientYmLookups_(sbCtx, sb),
     tki ? Promise.resolve(tki) : loadTenantKeyInfo(sbCtx.clientId, { supabase: sb }).catch(() => null),
@@ -218,7 +219,13 @@ export async function syncEmployeeTemporaryAdjustmentsToEmployees_({
         ),
   ]);
 
-  const fyCalendar = computeFyCalendar(resolvedTki?.fy_start_date);
+  const fyCountFull = Math.max(
+    3,
+    Number(resolvedTki?.fy_count || resolvedTki?.key_info_extra?.fy_count || 3) || 3
+  );
+  const fyCalendar =
+    computeDualFyCalendars(resolvedTki)?.pulseFyCalendar ||
+    computeFyCalendar(resolvedTki?.fy_start_date, { fyCount: fyCountFull });
   let salLookup = resolvedLookups?.Salaries;
   if (!salLookup) {
     return { updatedCount: 0, schemaReady: true, notesChanged: false, notesCleared: false };
@@ -368,8 +375,8 @@ export async function syncEmployeeTemporaryAdjustmentsToEmployees_({
             .join(", ") + (adjRes.phaseSummary ? ` — ${adjRes.phaseSummary}` : "");
 
         const prevNote = inSheetWindow
-          ? String(cellNotes[String(startColIdx)] || prevFieldNotes[`note:${ym}:salary`] || "")
-          : String(prevFieldNotes[`note:${ym}:salary`] || "");
+          ? String(cellNotes[String(startColIdx)] || prevFieldNotes[`ym:${ym}:salary`] || prevFieldNotes[`note:${ym}:salary`] || "")
+          : String(prevFieldNotes[`ym:${ym}:salary`] || prevFieldNotes[`note:${ym}:salary`] || "");
         const nextNote = mergeManagedAdjustmentNoteLines(prevNote, summaryLine);
 
         const alreadyMatches =
@@ -399,7 +406,8 @@ export async function syncEmployeeTemporaryAdjustmentsToEmployees_({
             for (let k = 0; k < 7; k++) {
               outOfWindowSemUpdates[`${ym}:${SALARIES_SUBCOL_KEYS[k]}`] = amounts7[k];
             }
-            outOfWindowNotes[`note:${ym}:salary`] = nextNote;
+            outOfWindowNotes[`ym:${ym}:salary`] = nextNote;
+            delete outOfWindowNotes[`note:${ym}:salary`];
           }
           if (nextNote !== prevNote) notesChanged = true;
           forecastMap[ym] = {
@@ -417,8 +425,8 @@ export async function syncEmployeeTemporaryAdjustmentsToEmployees_({
         }
       } else if (curMeta?.managedByTemporaryAdjustment) {
         const prevNote = inSheetWindow
-          ? String(cellNotes[String(startColIdx)] || prevFieldNotes[`note:${ym}:salary`] || "")
-          : String(prevFieldNotes[`note:${ym}:salary`] || "");
+          ? String(cellNotes[String(startColIdx)] || prevFieldNotes[`ym:${ym}:salary`] || prevFieldNotes[`note:${ym}:salary`] || "")
+          : String(prevFieldNotes[`ym:${ym}:salary`] || prevFieldNotes[`note:${ym}:salary`] || "");
         const cleanedNote = stripManagedAdjustmentNoteLines(prevNote);
         if (cleanedNote !== prevNote) {
           notesChanged = true;
@@ -437,7 +445,8 @@ export async function syncEmployeeTemporaryAdjustmentsToEmployees_({
           for (const sk of SALARIES_SUBCOL_KEYS) {
             outOfWindowSemDeletes.push(`${ym}:${sk}`);
           }
-          outOfWindowNotes[`note:${ym}:salary`] = cleanedNote;
+          outOfWindowNotes[`ym:${ym}:salary`] = cleanedNote;
+          delete outOfWindowNotes[`note:${ym}:salary`];
         }
         delete forecastMap[ym];
         empDirty = true;
@@ -1317,6 +1326,7 @@ export async function previewPullLiveTemporaryAdjustments({
         .select("id, sheet_row_num, employee_name, raw_scalars")
         .eq("client_id", sbCtx.clientId)
         .order("sheet_row_num", { ascending: true })
+        .order("id", { ascending: true })
     ),
     fetchPagedList_(() =>
       supabase
@@ -1324,6 +1334,7 @@ export async function previewPullLiveTemporaryAdjustments({
         .select(BUDGET_ITEM_SELECT_COLS)
         .eq("client_id", sbCtx.clientId)
         .order("sheet_row_num", { ascending: true })
+        .order("id", { ascending: true })
     ),
     fetchPagedList_(() =>
       supabase
@@ -1342,14 +1353,17 @@ export async function previewPullLiveTemporaryAdjustments({
   ]);
 
   const fyStartYms = [6, 21, 36].map((c) => String(ymLookups?.Budget?.colToYm?.get(c) || "").trim());
-  const cleanIdx = Number.isInteger(Number(fyIdx)) ? Math.max(0, Math.min(2, Number(fyIdx))) : 0;
+  const cleanIdx = Number.isInteger(Number(fyIdx)) ? Math.max(0, Math.min(9, Number(fyIdx))) : 0;
   const resolvedFyStartYm =
     YM_RE.test(String(fyStartYm || "").trim())
       ? String(fyStartYm).trim()
       : fyStartYms[cleanIdx] || "";
 
   const perFyEnabled = isBudgetPerFyEnabled(budItems, nbRes?.data?.budget_rollups || null);
-  const fyCalendar = computeFyCalendar(tki?.fy_start_date);
+  const prevFyCount = Math.max(3, Number(tki?.fy_count || tki?.key_info_extra?.fy_count || cleanIdx + 1 || 3) || 3);
+  const fyCalendar =
+    computeDualFyCalendars(tki)?.pulseFyCalendar ||
+    computeFyCalendar(tki?.fy_start_date, { fyCount: prevFyCount });
   const fyIdxInCal = resolvedFyStartYm
     ? (fyCalendar?.months || []).findIndex((m) => m.ym === resolvedFyStartYm)
     : cleanIdx * 12;

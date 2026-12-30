@@ -291,7 +291,12 @@ function parsePlMonthHeaderToYm_(raw) {
 function toSignedNum_(raw) {
   if (typeof raw === "number") return Number.isFinite(raw) ? raw : 0;
   if (raw === null || raw === undefined || raw === "") return 0;
-  const cleaned = String(raw).replace(/[£$€,\s]/g, "");
+  const str = String(raw).trim();
+  if (!str) return 0;
+  const isParenNeg = str.startsWith("(") && str.endsWith(")");
+  let cleaned = str.replace(/[£$€,\s()]/g, "");
+  if (!cleaned || cleaned === "-") return 0;
+  if (isParenNeg && !cleaned.startsWith("-")) cleaned = `-${cleaned}`;
   const n = parseFloat(cleaned);
   return Number.isFinite(n) ? n : 0;
 }

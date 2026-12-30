@@ -80,8 +80,13 @@ const YM_RE = /^\d{4}-\d{2}$/;
 
 function toNum_(val, fallback = 0, thousandsSeparator = ",") {
   if (typeof val === "number") return Number.isFinite(val) ? val : fallback;
-  let cleaned = String(val ?? "").replace(/[£$€\s]/g, "").trim();
-  if (!cleaned) return fallback;
+  const raw = String(val ?? "").trim();
+  if (!raw) return fallback;
+  const isParenNeg = raw.startsWith("(") && raw.endsWith(")");
+  let cleaned = raw.replace(/[£$€\s()]/g, "").trim();
+  if (!cleaned || cleaned === "-") return fallback;
+  if (cleaned.startsWith("+")) cleaned = cleaned.slice(1);
+  if (!cleaned || cleaned === "-") return fallback;
   if (thousandsSeparator === ".") {
     if (cleaned.includes(".") && cleaned.includes(",")) {
       if (cleaned.lastIndexOf(",") > cleaned.lastIndexOf(".")) {
@@ -90,7 +95,8 @@ function toNum_(val, fallback = 0, thousandsSeparator = ",") {
         cleaned = cleaned.replace(/,/g, "");
       }
     } else if (cleaned.includes(",")) {
-      cleaned = /^-?\d+,\d{1,2}$/.test(cleaned)
+      const commaCount = (cleaned.match(/,/g) || []).length;
+      cleaned = commaCount === 1
         ? cleaned.replace(",", ".")
         : cleaned.replace(/,/g, "");
     } else if (/^-?\d{1,3}(?:\.\d{3})+$/.test(cleaned)) {
@@ -99,6 +105,7 @@ function toNum_(val, fallback = 0, thousandsSeparator = ",") {
   } else {
     cleaned = cleaned.replace(/,/g, "");
   }
+  if (isParenNeg && !cleaned.startsWith("-")) cleaned = `-${cleaned}`;
   const n = Number(cleaned);
   return Number.isFinite(n) ? n : fallback;
 }
@@ -831,6 +838,8 @@ export function computeConfirmedBookingEditDelta({
  *   configuredSources?: string[],
  *   todayYmd?: string,
  *   thousandsSeparator?: string,
+ *   primaryCurrency?: string,
+ *   dateAdjustmentRules?: any,
  * }} params
  */
 export function estimateModalBookingsDeltaPreview({
@@ -840,6 +849,8 @@ export function estimateModalBookingsDeltaPreview({
   configuredSources = [],
   todayYmd = getLondonTodayYmd(),
   thousandsSeparator = ",",
+  primaryCurrency = "GBP",
+  dateAdjustmentRules = null,
 }) {
   if (!editingJob || editingJob.id === "new" || !editingJob.jobUuid) return null;
   if (String(editingJob.type || "").toLowerCase() !== "confirmed") return null;
@@ -853,10 +864,29 @@ export function estimateModalBookingsDeltaPreview({
   const tki = {
     revenue_or_income_mode: revenueOrIncomeMode,
     no_end_date_retainer_months: noEndDateRetainerMonths,
+    primary_currency: editingJob.primaryCurrency || primaryCurrency || "GBP",
+    ...(dateAdjustmentRules || editingJob.dateAdjustmentRules
+      ? { date_adjustment_rules: dateAdjustmentRules || editingJob.dateAdjustmentRules }
+      : {}),
   };
   const isBeforeRet = String(editingJob.originalProjectRetainer || editingJob.projectRetainer || "").toLowerCase().includes("retainer");
   const isRet = String(editingJob.projectRetainer || "").toLowerCase().includes("retainer");
   const parseMoney = (v) => toNum_(v, 0, thousandsSeparator);
+
+  const sharedFxFields = {
+    ...(editingJob.currencyCode || editingJob.currency_code
+      ? { currency_code: editingJob.currencyCode || editingJob.currency_code }
+      : {}),
+    ...(editingJob.fxRate !== undefined || editingJob.fx_rate !== undefined || editingJob.exchangeRate !== undefined
+      ? { fx_rate: editingJob.fxRate ?? editingJob.fx_rate ?? editingJob.exchangeRate }
+      : {}),
+  };
+  const beforeExtra = editingJob.originalExtraFields || editingJob.extraFields || editingJob.extra_fields || null;
+  const afterExtra = editingJob.extraFields || editingJob.extra_fields || null;
+  const beforePeriods = editingJob.originalRetainerPeriods || editingJob.retainerPeriods || editingJob.periods || null;
+  const afterPeriods = editingJob.retainerPeriods || editingJob.periods || null;
+  const beforeTiers = editingJob.originalRateTiers || editingJob.rateTiers || null;
+  const afterTiers = editingJob.rateTiers || null;
 
   const beforeJob = {
     job_type: isBeforeRet ? "Retainer" : "Project",
@@ -866,6 +896,8 @@ export function estimateModalBookingsDeltaPreview({
     end_date: editingJob.originalEndDate ?? editingJob.endDate,
     no_end_date: Boolean(editingJob.originalNoEndDate ?? editingJob.noEndDate),
     date_confirmed: editingJob.originalDateConfirmed || editingJob.dateConfirmed,
+    ...sharedFxFields,
+    ...(beforeExtra ? { extra_fields: beforeExtra } : {}),
   };
   const afterJob = {
     job_type: isRet ? "Retainer" : "Project",
@@ -875,15 +907,28 @@ export function estimateModalBookingsDeltaPreview({
     end_date: editingJob.endDate,
     no_end_date: Boolean(editingJob.noEndDate),
     date_confirmed: editingJob.dateConfirmed,
+    ...sharedFxFields,
+    ...(afterExtra ? { extra_fields: afterExtra } : {}),
   };
 
   const beforeSnap = {
-    ...computeScheduledBookedTotalsForJob({ job: beforeJob, tenantKeyInfo: tki }),
+    ...computeScheduledBookedTotalsForJob({
+      job: beforeJob,
+      tenantKeyInfo: tki,
+      periods: beforePeriods || undefined,
+      rateTiers: beforeTiers || undefined,
+    }),
     dateConfirmed: beforeJob.date_confirmed,
     excludeFromBookings: false,
+    ...(editingJob.cumulativeBooked !== undefined ? { cumulativeBooked: editingJob.cumulativeBooked } : {}),
   };
   const afterSnap = {
-    ...computeScheduledBookedTotalsForJob({ job: afterJob, tenantKeyInfo: tki }),
+    ...computeScheduledBookedTotalsForJob({
+      job: afterJob,
+      tenantKeyInfo: tki,
+      periods: afterPeriods || undefined,
+      rateTiers: afterTiers || undefined,
+    }),
     dateConfirmed: afterJob.date_confirmed,
     excludeFromBookings: false,
   };

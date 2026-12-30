@@ -1021,6 +1021,10 @@ async function run() {
     liveSb.from("pulse_vat_period_actuals").select("*").eq("client_id", BTB_CLIENT_ID),
   ]);
 
+  if (outItemsRes?.error) throw new Error(`Failed loading pulse_outgoing_items: ${outItemsRes.error.message || outItemsRes.error}`);
+  if (dcRes?.error) throw new Error(`Failed loading accounting_direct_costs: ${dcRes.error.message || dcRes.error}`);
+  if (instRes?.error) throw new Error(`Failed loading pulse_job_commission_instalments: ${instRes.error.message || instRes.error}`);
+  if (periodTxnsRes?.error) throw new Error(`Failed loading pulse_outgoing_period_transactions: ${periodTxnsRes.error.message || periodTxnsRes.error}`);
   const propOutItem = (outItemsRes.data || []).find((o) => o.id === BTB_OUTGOING_PROPOSAL_ID);
   if (!propOutItem) {
     throw new Error(`PRE-FLIGHT ABORT: Outgoing item ${BTB_OUTGOING_PROPOSAL_ID} not found.`);
@@ -1455,12 +1459,14 @@ async function run() {
       (x) => x.tab_type === "confirmed" && Number(x.jc_prop_succ_fee_pct || 0) > 0
     ).length;
 
-    const { data: postAgrs } = await fetchAllPagedRows(() =>
+    const { data: postAgrs, error: postAgrsErr } = await fetchAllPagedRows(() =>
       sb.from("pulse_job_commissions").select("*").eq("client_id", BTB_CLIENT_ID).order("id", { ascending: true })
     );
-    const { data: postInsts } = await fetchAllPagedRows(() =>
+    if (postAgrsErr) throw new Error(`Failed loading clone pulse_job_commissions: ${postAgrsErr.message}`);
+    const { data: postInsts, error: postInstsErr } = await fetchAllPagedRows(() =>
       sb.from("pulse_job_commission_instalments").select("*").eq("client_id", BTB_CLIENT_ID).order("id", { ascending: true })
     );
+    if (postInstsErr) throw new Error(`Failed loading clone pulse_job_commission_instalments: ${postInstsErr.message}`);
     const byStatus = {};
     for (const inst of postInsts || []) {
       const st = inst.status || "unknown";
@@ -1567,8 +1573,10 @@ async function run() {
     fetchAllPagedRows(() => liveSb.from("pulse_jobs").select("id, tab_type, jc_prop_succ_fee_pct, direct_costs").eq("client_id", BTB_CLIENT_ID).order("id", { ascending: true })),
     liveSb.from("pulse_outgoing_items").select("sheet_row_num, name, monthly_ym_amounts, fy_totals").eq("client_id", BTB_CLIENT_ID).eq("id", BTB_OUTGOING_PROPOSAL_ID).single(),
     loadClientCommissionsPayload({ clientId: BTB_CLIENT_ID, supabase: liveSb }),
-    evaluateClientAccountingCrossCheck({ clientId: BTB_CLIENT_ID, sb: liveSb }),
+    evaluateClientAccountingCrossCheck(BTB_CLIENT_ID, { supabase: liveSb }),
   ]);
+  if (postExpsRes?.error) throw new Error(`Failed loading post-apply pulse_job_expenses: ${postExpsRes.error.message}`);
+  if (postJobsRes?.error) throw new Error(`Failed loading post-apply pulse_jobs: ${postJobsRes.error.message}`);
 
   let afterNon403Count = 0;
   let afterNon403Sum = 0;

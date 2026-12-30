@@ -18,7 +18,8 @@ export default function RetainerChangeSendDatesModal({
   const globals = useOptionalAppGlobals() || {};
   const allClientsMap = globals.allClientsMap || {};
   const user = userProp || globals.user || null;
-  const isAdmin = Boolean(user?.isAdmin || user?.role === "Admin");
+  const isReadOnly = Boolean(user?.isReadOnly);
+  const isAdmin = Boolean(!isReadOnly && (user?.isAdmin || user?.role === "Admin"));
 
   const [sendDay, setSendDay] = useState("28");
   const [customDay, setCustomDay] = useState("");
@@ -65,6 +66,7 @@ export default function RetainerChangeSendDatesModal({
   };
 
   const handleSave = async () => {
+    if (isReadOnly) return;
     if (!resolvedClientId) {
       setError("Could not find client configuration in Pulse.");
       return;

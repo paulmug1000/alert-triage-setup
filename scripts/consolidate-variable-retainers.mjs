@@ -94,9 +94,10 @@ function compareCalcResults(before, after, { maxMonthIdxInclusive = null } = {})
   };
 
   for (const [scope, bObj, aObj] of [
-    ["perf", before?.performanceResult || {}, after?.performanceResult || {}],
-    ["cash", before?.cashResult || {}, after?.cashResult || {}],
-    ["vat", before?.vatResult || {}, after?.vatResult || {}],
+    ["perf", before?.performanceResult?.rows || {}, after?.performanceResult?.rows || {}],
+    ["dash", before?.dashboardResult?.rows || {}, after?.dashboardResult?.rows || {}],
+    ["cash", before?.cashResult?.rows || {}, after?.cashResult?.rows || {}],
+    ["vat", before?.vatResult?.rows || {}, after?.vatResult?.rows || {}],
     ["outg", before?.outgoingsResult || {}, after?.outgoingsResult || {}],
   ]) {
     for (const k of Object.keys({ ...bObj, ...aObj })) {
@@ -185,9 +186,12 @@ async function main() {
               .eq("client_id", cl.id)
               .order("retainer_series_id", { ascending: true })
               .range(from, to)
-          ).catch(() => ({ data: [] }))
-        : Promise.resolve({ data: [] }),
+          )
+        : Promise.resolve({ data: [], error: null }),
     ]);
+    if (existingTiersRes?.error) {
+      throw new Error(`Failed loading pulse_retainer_rate_tiers for ${cl.client_name}: ${existingTiersRes.error.message || existingTiersRes.error}`);
+    }
 
     const existingTiersBySeries = new Set((existingTiersRes?.data || []).map((t) => t.retainer_series_id));
     const jobs = inputs.jobs || [];
@@ -629,25 +633,27 @@ async function main() {
             ["crm_deals_raw", "matched_job_id"],
             ["pulse_crm_overrides", "job_id"],
             ["pulse_discrepancies", "job_id"],
-            ["pulse_direct_cost_allocations", "job_id"],
+            ["pulse_alerts", "job_id"],
+            ["pulse_alerts", "secondary_job_id"],
+            ["pulse_job_recognition_schedules", "job_id"],
           ]) {
-            try {
-              const { error: fkErr } = await supabase
-                .from(tbl)
-                .update({ [fk]: plan.canonicalJobId })
-                .eq("client_id", cl.id)
-                .in(fk, plan.mergedJobIds);
-              if (fkErr) { /* non-fatal: optional FK table may have no rows or be absent */ }
-            } catch { /* non-fatal */ }
-          }
-          try {
-            const { error: lmErr } = await supabase
-              .from("pulse_sheet_bridge_layout_map")
-              .delete()
+            const { error: fkErr } = await supabase
+              .from(tbl)
+              .update({ [fk]: plan.canonicalJobId })
               .eq("client_id", cl.id)
-              .in("entity_id", plan.mergedJobIds);
-            if (lmErr) { /* non-fatal */ }
-          } catch { /* non-fatal */ }
+              .in(fk, plan.mergedJobIds);
+            if (fkErr && fkErr.code !== "42P01") {
+              throw new Error(`Re-link FK ${tbl}.${fk} failed (${plan.seriesName}): ${fkErr.message}`);
+            }
+          }
+          const { error: lmErr } = await supabase
+            .from("pulse_sheet_bridge_layout_map")
+            .delete()
+            .eq("client_id", cl.id)
+            .in("entity_id", plan.mergedJobIds);
+          if (lmErr && lmErr.code !== "42P01") {
+            throw new Error(`Delete merged layout_map entries failed (${plan.seriesName}): ${lmErr.message}`);
+          }
           const { error: delErr } = await supabase.from("pulse_jobs").delete().eq("client_id", cl.id).in("id", plan.mergedJobIds);
           if (delErr) throw new Error(`Delete merged sibling var jobs failed (${plan.seriesName}): ${delErr.message}`);
         }

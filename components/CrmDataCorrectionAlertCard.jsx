@@ -12,6 +12,8 @@ export default function CrmDataCorrectionAlertCard({
   feedback = null,
   canAct = true,
   isSysAdmin = false,
+  currencySymbol = "£",
+  thousandsSeparator,
   onResolve,
 }) {
   const cleanMsg = (txt) => (isSysAdmin ? String(txt ?? "") : sanitizeSpreadsheetTerms(String(txt ?? "")));
@@ -92,7 +94,9 @@ export default function CrmDataCorrectionAlertCard({
     if (val === "" || val === null || val === undefined) return "—";
     const num = Number(val);
     if (!Number.isFinite(num)) return String(val);
-    return `£${num.toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+    const sep = thousandsSeparator || (currencySymbol === "€" ? "." : ",");
+    const locale = sep === "." ? "de-DE" : "en-GB";
+    return `${num < 0 ? "-" : ""}${currencySymbol}${Math.abs(num).toLocaleString(locale, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
   };
 
   const formatLike = (val) => {

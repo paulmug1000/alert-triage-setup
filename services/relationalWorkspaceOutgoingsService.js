@@ -17,6 +17,10 @@ import { checkContractorCategoriesSchemaStatus } from "./contractorCategoriesSch
 import { checkOutgoingFyVisibilitySchemaStatus, invalidateOutgoingFyVisibilitySchemaStatusCache, isMissingOutgoingFyVisibilitySchemaError } from "./outgoingFyVisibilitySchemaStatus.js";
 import { checkOutgoingsCashScheduleSchemaStatus } from "./outgoingsCashScheduleSchemaStatus.js";
 import { preserveContractorEntriesPhase1Meta } from "./apTimingAndAllocationsSchemaStatus.js";
+import {
+  applyContractorEntryDiffSafely,
+  syncOutgoingsContractorEntriesForCellsHelper,
+} from "./utils/outgoingsContractorEntriesHelper.js";
 import { buildOutgoingFyVisibilityDbColumns } from "./outgoingFyVisibilityService.js";
 import { ISO_FY_YM_RE, applyFyVisibilityPatch, extractOutgoingFyVisibility, isOutgoingPinnedInFy, normalizeOutgoingMatchName, isSystemManagedCommissionExpenseLabel, isSystemManagedCommissionOutgoingRow } from "../utils/outgoingFyVisibilityHelpers.js";
 import { planOutgoingsContractorCategoryLayout_, applyContractorCategoryLayoutUpdates_ } from "./contractorCategoriesService.js";
@@ -886,6 +890,20 @@ export async function saveExpenseBatchDirect({
       if (Number.isNaN(colIdx) && rawColLetter) {
         colIdx = resolveMonthlyColIdx_(rawColLetter, ymLookups.Outgoings.ymToCol);
       }
+      const isOutOfWinNewCat = Boolean(
+        rawYm &&
+        /^\d{4}-\d{2}$/.test(rawYm) &&
+        (Number.isNaN(colIdx) || !OUTGOINGS_MONTHLY_COL_SET.has(colIdx))
+      );
+      if (isOutOfWinNewCat) {
+        targetCat.entryMap.set(`ym:${rawYm}`, {
+          colIdx: null,
+          outOfWindowYm: rawYm,
+          cleanLetter: rawYm,
+          value: sanitizeFormulaInput(String(me?.value ?? "").trim()),
+        });
+        continue;
+      }
       if (Number.isNaN(colIdx) || !OUTGOINGS_MONTHLY_COL_SET.has(colIdx)) continue;
       const cleanLetter = colIdxToLetter_(colIdx);
       const resolvedYm = ymLookups.Outgoings.colToYm.get(colIdx);
@@ -965,6 +983,7 @@ export async function saveExpenseBatchDirect({
               rowNum: matchRowNum,
               outgoingItemUuid: existingMatch.id,
               colIdx: mEntry.colIdx,
+              ...(mEntry.outOfWindowYm ? { outOfWindowYm: mEntry.outOfWindowYm } : {}),
               value: mEntry.value,
             });
           }
@@ -1756,7 +1775,7 @@ export async function updateOutgoingsVendorDirect({
 
   let savedUuid = existing?.id || null;
   if (existing?.id) {
-    const { error } = await supabase.from("pulse_outgoing_items").update(payload).eq("id", existing.id);
+    const { error } = await supabase.from("pulse_outgoing_items").update(payload).eq("id", existing.id).eq("client_id", sbCtx.clientId);
     if (error) throw new Error(`Failed updating contractor: ${error.message}`);
   } else {
     const { data: inserted, error } = await supabase.from("pulse_outgoing_items").insert(payload).select("id").single();
@@ -1977,7 +1996,7 @@ export async function setMakingUpCosZeroDirect({
     };
 
     if (existing?.id) {
-      const { error } = await supabase.from("pulse_outgoing_items").update(payload).eq("id", existing.id);
+      const { error } = await supabase.from("pulse_outgoing_items").update(payload).eq("id", existing.id).eq("client_id", sbCtx.clientId);
       if (error) throw new Error(`Failed updating Making up CoS row 112: ${error.message}`);
     } else {
       const { error } = await supabase.from("pulse_outgoing_items").insert(payload);
@@ -2002,7 +2021,8 @@ export async function setMakingUpCosZeroDirect({
               cell_notes: cleaned.cellNotes,
               field_notes: cleaned.fieldNotes,
             })
-            .eq("id", row111Existing.id);
+            .eq("id", row111Existing.id)
+            .eq("client_id", sbCtx.clientId);
           if (r111Err) throw new Error(`Failed clearing Making up CoS row 111 notes: ${r111Err.message}`);
         }
       }
@@ -2162,7 +2182,7 @@ export async function setMakingUpCosTargetDirect({
     };
 
     if (existing?.id) {
-      const { error } = await supabase.from("pulse_outgoing_items").update(payload).eq("id", existing.id);
+      const { error } = await supabase.from("pulse_outgoing_items").update(payload).eq("id", existing.id).eq("client_id", sbCtx.clientId);
       if (error) throw new Error(`Failed updating Making up CoS target: ${error.message}`);
     } else {
       const { error } = await supabase.from("pulse_outgoing_items").insert(payload);
@@ -2219,7 +2239,8 @@ export async function setMakingUpCosTargetDirect({
               cell_notes: cleaned.cellNotes,
               field_notes: cleaned.fieldNotes,
             })
-            .eq("id", row111Existing.id);
+            .eq("id", row111Existing.id)
+            .eq("client_id", sbCtx.clientId);
           if (r111Err) throw new Error(`Failed clearing Making up CoS row 111 notes: ${r111Err.message}`);
         }
       }
@@ -2410,219 +2431,20 @@ export function formatOutgoingsNoteBlocksLocal_(topNote, blocks = [], { blankLin
 }
 
 export async function syncOutgoingsContractorEntriesForCells_(supabase, sbCtx, ymLookups, cellPayloads = [], headerRow = []) {
-  const validPayloads = (cellPayloads || []).filter(
-    (p) =>
-      (OUTGOINGS_MONTHLY_COL_SET.has(p.colIdx) || (Boolean(p.outgoingItemId) && /^\d{4}-\d{2}$/.test(String(p.periodYm || "")))) &&
-      (Boolean(p.outgoingItemId) || (Number.isInteger(p.rowNum) && p.rowNum >= 13 && p.rowNum <= 111))
-  );
-  if (validPayloads.length === 0) return;
-
-  // Collect real appIds in non-empty notes to resolve accounting_direct_cost_id FKs in one query
-  const candidateAppIds = new Set();
-  for (const p of validPayloads) {
-    if (!p.noteStr || !p.noteStr.includes("{App ID:")) continue;
-    const { blocks } = parseOutgoingsNotePartsLocal_(p.noteStr);
-    for (const b of blocks) {
-      if (b.appId && !isPlaceholderExpense(b.appId, b.description, b.status)) {
-        candidateAppIds.add(String(b.appId).trim());
-      }
-    }
-  }
-  const accCostFkByExtId = new Map();
-  if (candidateAppIds.size > 0) {
-    const cleanLowerSet = new Set();
-    const candidateVariants = new Set();
-    for (const rawId of candidateAppIds) {
-      const s = String(rawId || "").trim();
-      if (!s) continue;
-      cleanLowerSet.add(s.toLowerCase());
-      candidateVariants.add(s);
-      candidateVariants.add(s.toLowerCase());
-      candidateVariants.add(s.toUpperCase());
-    }
-    const variantList = [...candidateVariants];
-    for (let i = 0; i < variantList.length; i += 200) {
-      const chunk = variantList.slice(i, i + 200);
-      const { data: fastRows, error: fastErr } = await supabase
-        .from("accounting_direct_costs")
-        .select("id, external_id")
-        .eq("client_id", sbCtx.clientId)
-        .in("external_id", chunk);
-      if (fastErr) throw new Error(`Failed loading accounting_direct_costs FKs: ${fastErr.message}`);
-      for (const r of fastRows || []) {
-        const k = String(r.external_id || "").trim().toLowerCase();
-        if (k) accCostFkByExtId.set(k, r.id);
-      }
-    }
-    const hasUnresolved = [...cleanLowerSet].some((k) => !accCostFkByExtId.has(k));
-    if (hasUnresolved) {
-      const { data: accRows, error: accErr } = await fetchAllPagedRows(() =>
-        supabase
-          .from("accounting_direct_costs")
-          .select("id, external_id")
-          .eq("client_id", sbCtx.clientId)
-          .order("id", { ascending: true })
-      );
-      if (accErr) throw new Error(`Failed loading accounting_direct_costs FKs: ${accErr.message}`);
-      for (const r of accRows || []) {
-        const k = String(r.external_id || "").trim().toLowerCase();
-        if (k && !accCostFkByExtId.has(k)) accCostFkByExtId.set(k, r.id);
-      }
-    }
-  }
-
-  const delTasks = [];
-  const allEntriesToInsert = [];
-  const effectiveHeaderRow = Array.isArray(headerRow) && headerRow.length > 0 ? headerRow : buildOutgoingsHeaderRowFromLookups_(ymLookups);
-
-  for (const p of validPayloads) {
-    if (Number.isInteger(p.rowNum) && Number.isInteger(p.colIdx)) {
-      delTasks.push(() =>
-        supabase
-          .from("pulse_contractor_entries")
-          .delete()
-          .eq("client_id", sbCtx.clientId)
-          .eq("sheet_row_num", p.rowNum)
-          .eq("sheet_col_idx", p.colIdx)
-          .then(({ error: delErr }) => {
-            if (delErr) throw new Error(`Failed clearing contractor entries row ${p.rowNum} col ${p.colIdx}: ${delErr.message}`);
-          })
-      );
-    }
-
-    const resolvedPeriodYm = String(p.periodYm || ymLookups?.Outgoings?.colToYm?.get(p.colIdx) || "").trim();
-    if (p.outgoingItemId && resolvedPeriodYm) {
-      delTasks.push(() =>
-        supabase
-          .from("pulse_contractor_entries")
-          .delete()
-          .eq("client_id", sbCtx.clientId)
-          .eq("outgoing_item_id", p.outgoingItemId)
-          .eq("period_ym", resolvedPeriodYm)
-          .then(({ error: delItemErr }) => {
-            if (delItemErr) throw new Error(`Failed clearing contractor entries item ${p.outgoingItemId} ym ${resolvedPeriodYm}: ${delItemErr.message}`);
-          })
-      );
-    }
-
-    const cleanNote = String(p.noteStr || "");
-    if (!cleanNote.trim()) continue;
-
-    const synthRowNum = Number.isInteger(p.rowNum) && p.rowNum >= 13 && p.rowNum <= 111 ? p.rowNum : 13;
-    const isInWindowCol = OUTGOINGS_MONTHLY_COL_SET.has(p.colIdx);
-    const synthColIdx = isInWindowCol ? p.colIdx : 6;
-    const valuesGrid = [];
-    const formulasGrid = [];
-    valuesGrid[0] = effectiveHeaderRow;
-    if (!isInWindowCol && resolvedPeriodYm) {
-      valuesGrid[0] = [...valuesGrid[0]];
-      valuesGrid[0][synthColIdx] = resolvedPeriodYm;
-    }
-    valuesGrid[synthRowNum - 1] = [];
-    valuesGrid[synthRowNum - 1][synthColIdx] = cleanNote;
-
-    const rawEntries = parseOutgNotesTabToContractorEntries({
-      clientId: sbCtx.clientId,
-      clientName: sbCtx.clientName,
-      valuesGrid,
-      formulasGrid,
-      outgoingItemByRow: new Map([[synthRowNum, { id: p.outgoingItemId || null }]]),
-      accCostFkByExtId,
-      colToYm: isInWindowCol ? (ymLookups?.Outgoings?.colToYm || null) : new Map([[synthColIdx, resolvedPeriodYm]]),
-    });
-    for (const ent of rawEntries) {
-      allEntriesToInsert.push({
-        ...ent,
-        ...(Number.isInteger(p.rowNum) ? {} : { sheet_row_num: null }),
-        ...(isInWindowCol ? {} : { sheet_col_idx: null, period_ym: resolvedPeriodYm }),
-      });
-    }
-  }
-
-  await preserveContractorEntriesPhase1Meta({ supabase, clientId: sbCtx.clientId, entriesToInsert: allEntriesToInsert });
-
-  // Snapshot existing rows before deletion so a failed insert can restore them
-  const prevSnapshotsById = new Map();
-  const snapTasks = [];
-  for (const p of validPayloads) {
-    if (Number.isInteger(p.rowNum) && Number.isInteger(p.colIdx)) {
-      snapTasks.push(async () => {
-        const { data: rows, error: snapErr } = await fetchAllPagedRows((from, to) =>
-          supabase
-            .from("pulse_contractor_entries")
-            .select("*")
-            .eq("client_id", sbCtx.clientId)
-            .eq("sheet_row_num", p.rowNum)
-            .eq("sheet_col_idx", p.colIdx)
-            .order("id", { ascending: true })
-            .range(from, to)
-        );
-        if (snapErr) throw new Error(`Failed snapshotting contractor entries row ${p.rowNum} col ${p.colIdx}: ${snapErr.message}`);
-        for (const r of rows || []) {
-          if (r?.id) prevSnapshotsById.set(r.id, r);
-        }
-      });
-    }
-    const resolvedPeriodYm = String(p.periodYm || ymLookups?.Outgoings?.colToYm?.get(p.colIdx) || "").trim();
-    if (p.outgoingItemId && resolvedPeriodYm) {
-      snapTasks.push(async () => {
-        const { data: rows, error: snapErr } = await fetchAllPagedRows((from, to) =>
-          supabase
-            .from("pulse_contractor_entries")
-            .select("*")
-            .eq("client_id", sbCtx.clientId)
-            .eq("outgoing_item_id", p.outgoingItemId)
-            .eq("period_ym", resolvedPeriodYm)
-            .order("id", { ascending: true })
-            .range(from, to)
-        );
-        if (snapErr) throw new Error(`Failed snapshotting contractor entries item ${p.outgoingItemId} ym ${resolvedPeriodYm}: ${snapErr.message}`);
-        for (const r of rows || []) {
-          if (r?.id) prevSnapshotsById.set(r.id, r);
-        }
-      });
-    }
-  }
-  for (let i = 0; i < snapTasks.length; i += 10) {
-    await Promise.all(snapTasks.slice(i, i + 10).map((fn) => fn()));
-  }
-
-  for (let i = 0; i < delTasks.length; i += 10) {
-    await Promise.all(delTasks.slice(i, i + 10).map((fn) => fn()));
-  }
-
-  let insertedChunks = 0;
-  try {
-    for (let i = 0; i < allEntriesToInsert.length; i += 200) {
-      const { error: insErr } = await supabase.from("pulse_contractor_entries").insert(allEntriesToInsert.slice(i, i + 200));
-      if (insErr) throw new Error(`Failed inserting contractor entries: ${insErr.message}`);
-      insertedChunks++;
-    }
-  } catch (insCatchErr) {
-    if (insertedChunks > 0) {
-      for (let i = 0; i < delTasks.length; i += 10) {
-        await Promise.all(
-          delTasks.slice(i, i + 10).map((fn) =>
-            fn().catch((rbDelErr) => {
-              console.warn("[relationalWorkspaceOutgoingsService] Rollback clear warning:", rbDelErr?.message || rbDelErr);
-            })
-          )
-        );
-      }
-    }
-    const prevRows = [...prevSnapshotsById.values()];
-    if (prevRows.length > 0) {
-      for (let i = 0; i < prevRows.length; i += 200) {
-        const { error: rbErr } = await supabase
-          .from("pulse_contractor_entries")
-          .upsert(prevRows.slice(i, i + 200), { onConflict: "id" });
-        if (rbErr) {
-          console.warn("[relationalWorkspaceOutgoingsService] Rollback restore warning:", rbErr.message);
-        }
-      }
-    }
-    throw insCatchErr;
-  }
+  return syncOutgoingsContractorEntriesForCellsHelper({
+    supabase,
+    sbCtx,
+    ymLookups,
+    cellPayloads,
+    headerRow,
+    monthlyColSet: OUTGOINGS_MONTHLY_COL_SET,
+    parseOutgoingsNotePartsFn: parseOutgoingsNotePartsLocal_,
+    isPlaceholderExpenseFn: isPlaceholderExpense,
+    fetchAllPagedRowsFn: fetchAllPagedRows,
+    buildHeaderRowFromLookupsFn: buildOutgoingsHeaderRowFromLookups_,
+    parseOutgNotesTabToContractorEntriesFn: parseOutgNotesTabToContractorEntries,
+    preserveContractorEntriesPhase1MetaFn: preserveContractorEntriesPhase1Meta,
+  });
 }
 
 export async function recomputeMakingUpCosNotesForCols_(supabase, sbCtx, ymLookups, touchedColIndices = []) {
@@ -3719,7 +3541,7 @@ export async function writeOutgoingsExpenseDirect({
       field_notes: blankSplit.fieldNotes,
     };
     if (existingBlank?.id) {
-      const { data: upd, error: uErr } = await supabase.from("pulse_outgoing_items").update(basePayload).eq("id", existingBlank.id).select("*").single();
+      const { data: upd, error: uErr } = await supabase.from("pulse_outgoing_items").update(basePayload).eq("id", existingBlank.id).eq("client_id", sbCtx.clientId).select("*").single();
       if (uErr) throw new Error(`Failed initializing contractor row ${sheetRow}: ${uErr.message}`);
       matchedItem = upd;
     } else {
@@ -3864,29 +3686,12 @@ export async function writeOutgoingsExpenseDirect({
         .range(from, to)
     );
     if (snapOowErr) throw new Error(`Failed snapshotting out-of-window contractor entries (${ymKey}): ${snapOowErr.message}`);
-    const { error: delCeErr } = await supabase
-      .from("pulse_contractor_entries")
-      .delete()
-      .eq("client_id", sbCtx.clientId)
-      .eq("outgoing_item_id", matchedItem.id)
-      .eq("period_ym", ymKey);
-    if (delCeErr) throw new Error(`Failed clearing out-of-window contractor entries (${ymKey}): ${delCeErr.message}`);
-    if (ceInserts.length > 0) {
-      const { error: ceErr } = await supabase.from("pulse_contractor_entries").insert(ceInserts);
-      if (ceErr) {
-        if (Array.isArray(prevOowRows) && prevOowRows.length > 0) {
-          for (let i = 0; i < prevOowRows.length; i += 200) {
-            const { error: rbOowErr } = await supabase
-              .from("pulse_contractor_entries")
-              .upsert(prevOowRows.slice(i, i + 200), { onConflict: "id" });
-            if (rbOowErr) {
-              console.warn(`[relationalWorkspaceOutgoingsService] Rollback restore warning (${ymKey}):`, rbOowErr.message);
-            }
-          }
-        }
-        throw new Error(`Failed syncing out-of-window contractor entries (${ymKey}): ${ceErr.message}`);
-      }
-    }
+    await applyContractorEntryDiffSafely({
+      supabase,
+      clientId: sbCtx.clientId,
+      existingRows: prevOowRows || [],
+      incomingEntries: ceInserts,
+    });
     await commitDirectRelationalProjectionToEngine_(sbCtx, ["Outgoings", "OutgNotes"], {
       notesChangedTabs: ["Outgoings"],
       allowClearAllNotesTabs: !newNote ? ["Outgoings"] : [],
@@ -4915,8 +4720,10 @@ export async function verifyExpenseInPulseDirect({
       if (Number.isInteger(ci) && ci >= 6) colSet.add(ci);
     }
     const sortedCols = Array.from(colSet).sort((a, b) => a - b);
+    const seenCheckedYms = new Set();
     for (const colIdx of sortedCols) {
       const ym = ymLookups.Outgoings.colToYm.get(colIdx) || "";
+      if (ym) seenCheckedYms.add(ym);
       const note =
         (ym && (fieldNotes[`ym:${ym}`] || fieldNotes[ym] || fieldNotes[`note:${ym}`])) ||
         cellNotes[String(colIdx)] ||
@@ -4940,6 +4747,36 @@ export async function verifyExpenseInPulseDirect({
             colLetter,
             categoryName: categoryName || String(jobName || "Overheads").trim(),
             monthLabel: monthLabel || colLetter,
+            topNote: parts.topNote || "",
+            remainingBlocks,
+            removedBlock: matchedBlock,
+          },
+        };
+      }
+    }
+    // Also scan out-of-window FY4+ `ym:YYYY-MM` notes stored directly in field_notes
+    for (const [fk, rawNote] of Object.entries(fieldNotes)) {
+      const cleanYm = fk.startsWith("ym:") ? fk.slice(3).trim() : (fk.startsWith("note:") ? fk.slice(5).trim() : fk.trim());
+      if (!/^\d{4}-\d{2}$/.test(cleanYm) || seenCheckedYms.has(cleanYm)) continue;
+      const note = String(rawNote || "");
+      if (!note || !/\{app\s*id:/i.test(note)) continue;
+      const parts = parseOutgoingsNotePartsLocal_(note);
+      const matchedBlock = parts.blocks.find((b) => String(b.appId || "").trim().toLowerCase() === cleanTargetRef);
+      if (matchedBlock) {
+        const remainingBlocks = parts.blocks.filter((b) => String(b.appId || "").trim().toLowerCase() !== cleanTargetRef);
+        const monthLabel = formatOutgoingsHeaderLabel_([], null, cleanYm) || cleanYm;
+        return {
+          handled: true,
+          payload: {
+            success: true,
+            found: true,
+            locationType: "outgoings",
+            outgoingItemUuid: item.id,
+            periodYm: cleanYm,
+            sheetRow,
+            colLetter: "",
+            categoryName: categoryName || String(jobName || "Overheads").trim(),
+            monthLabel,
             topNote: parts.topNote || "",
             remainingBlocks,
             removedBlock: matchedBlock,

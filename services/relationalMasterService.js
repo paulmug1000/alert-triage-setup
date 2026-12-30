@@ -2293,9 +2293,19 @@ async function runSingleMasterReconcilePass_(ctx, tabNames = ALL_PHASE4_MASTER_T
   if (needsTimeComp) tabsToLoad.add("TimeComp");
 
   const gridsMap = {};
+  const providedTabs = new Set();
   const gridsOverride = options?.gridsOverride && typeof options.gridsOverride === "object" ? options.gridsOverride : null;
   for (const t of tabsToLoad) {
-    gridsMap[t] = gridsOverride && Array.isArray(gridsOverride[t]) ? gridsOverride[t] : [];
+    const raw = gridsOverride ? gridsOverride[t] : undefined;
+    if (Array.isArray(raw)) {
+      gridsMap[t] = raw;
+      providedTabs.add(t);
+    } else if (raw && typeof raw === "object" && Array.isArray(raw.values)) {
+      gridsMap[t] = raw.values;
+      providedTabs.add(t);
+    } else {
+      gridsMap[t] = null;
+    }
   }
 
   const summary = {
@@ -2308,13 +2318,41 @@ async function runSingleMasterReconcilePass_(ctx, tabNames = ALL_PHASE4_MASTER_T
     timeEntriesCount: 0,
   };
 
-  if (needsConfig && !options?.skipConfigUpsert) {
-    const cfg = extractMasterSyncConfigFromGrids(ctx.clientId, ctx.clientName, gridsMap);
-    const { client_id: _cid, client_name: _cname, ...connPatch } = cfg;
-    await patchTenantConnectorConfig(ctx, connPatch, { supabase, clientName: ctx.clientName });
+  if (needsConfig && !options?.skipConfigUpsert && providedTabs.size > 0) {
+    const safeGridsForCfg = {};
+    for (const [k, v] of Object.entries(gridsMap)) {
+      if (v !== null) safeGridsForCfg[k] = v;
+    }
+    const cfg = extractMasterSyncConfigFromGrids(ctx.clientId, ctx.clientName, safeGridsForCfg);
+    const { client_id: _cid, client_name: _cname, ...rawConnPatch } = cfg;
+    const filteredConnPatch = {};
+    const domainTabs = {
+      inv_headers: ["InvFromApp"],
+      inv_app_list_meta: ["InvAppList"],
+      rev_headers: ["RevFromApp"],
+      jnl_headers: ["JnlsFromApp"],
+      jnl_app_list_meta: ["JnlAppList"],
+      pl_headers: ["PLFromApp"],
+      year0_pl_headers: ["Year0PLFromApp"],
+      pl_comp_meta: ["PLComp"],
+      crm_headers: ["DataFromCRM"],
+      crm_list_meta: ["CRMList"],
+      time_headers: ["DataFromTime"],
+      time_project_headers: ["ProjectsFromTime"],
+      time_comp_meta: ["TimeComp"],
+    };
+    for (const [k, v] of Object.entries(rawConnPatch)) {
+      const reqTabs = domainTabs[k];
+      if (!reqTabs || reqTabs.some((rt) => providedTabs.has(rt))) {
+        filteredConnPatch[k] = v;
+      }
+    }
+    if (Object.keys(filteredConnPatch).length > 0) {
+      await patchTenantConnectorConfig(ctx, filteredConnPatch, { supabase, clientName: ctx.clientName });
+    }
   }
 
-  if (needsInv) {
+  if (needsInv && providedTabs.has("InvFromApp")) {
     const parsedInv = parseInvFromAppGrid({
       clientId: ctx.clientId,
       clientName: ctx.clientName,
@@ -2335,7 +2373,7 @@ async function runSingleMasterReconcilePass_(ctx, tabNames = ALL_PHASE4_MASTER_T
     summary.invoicesCount = parsedInv.rows.length;
   }
 
-  if (needsRev) {
+  if (needsRev && providedTabs.has("RevFromApp")) {
     const parsedRev = parseRevFromAppGrid({
       clientId: ctx.clientId,
       clientName: ctx.clientName,
@@ -2356,7 +2394,7 @@ async function runSingleMasterReconcilePass_(ctx, tabNames = ALL_PHASE4_MASTER_T
     summary.revenueLinesCount = parsedRev.rows.length;
   }
 
-  if (needsDir) {
+  if (needsDir && providedTabs.has("JnlsFromApp")) {
     const parsedDir = parseJnlsFromAppGrid({
       clientId: ctx.clientId,
       clientName: ctx.clientName,
@@ -2377,35 +2415,60 @@ async function runSingleMasterReconcilePass_(ctx, tabNames = ALL_PHASE4_MASTER_T
     summary.directCostsCount = parsedDir.rows.length;
   }
 
-  if (needsPl) {
-    const plMain = parsePLTabGrid({
-      clientId: ctx.clientId,
-      clientName: ctx.clientName,
-      sourceTab: "PLFromApp",
-      grid: gridsMap.PLFromApp || [],
-    });
-    const plYear0 = parsePLTabGrid({
-      clientId: ctx.clientId,
-      clientName: ctx.clientName,
-      sourceTab: "Year0PLFromApp",
-      grid: gridsMap.Year0PLFromApp || [],
-    });
+  if (needsPl && (providedTabs.has("PLFromApp") || providedTabs.has("Year0PLFromApp"))) {
+    const plMain = providedTabs.has("PLFromApp")
+      ? parsePLTabGrid({
+          clientId: ctx.clientId,
+          clientName: ctx.clientName,
+          sourceTab: "PLFromApp",
+          grid: gridsMap.PLFromApp || [],
+        })
+      : { rows: [] };
+    const plYear0 = providedTabs.has("Year0PLFromApp")
+      ? parsePLTabGrid({
+          clientId: ctx.clientId,
+          clientName: ctx.clientName,
+          sourceTab: "Year0PLFromApp",
+          grid: gridsMap.Year0PLFromApp || [],
+        })
+      : { rows: [] };
     const allPlRows = [...plMain.rows, ...plYear0.rows];
-    await syncMasterIngestionRowsAdaptive_(supabase, {
-      table: "accounting_pl_lines",
-      clientId: ctx.clientId,
-      rows: allPlRows,
-      semanticOnConflict: "client_id,source_tab,source_record_key",
-      legacyOnConflict: "client_id,source_tab,sheet_row_num",
-      staleKeyFnSemantic: (r) => `${r.source_tab}::${r.source_record_key}`,
-      staleKeyFnLegacy: (r) => `${r.source_tab}::${r.sheet_row_num}`,
-      selectColsSemantic: "id, source_tab, source_record_key",
-      selectColsLegacy: "id, source_tab, sheet_row_num",
-    });
+    if (providedTabs.has("PLFromApp") && providedTabs.has("Year0PLFromApp")) {
+      await syncMasterIngestionRowsAdaptive_(supabase, {
+        table: "accounting_pl_lines",
+        clientId: ctx.clientId,
+        rows: allPlRows,
+        semanticOnConflict: "client_id,source_tab,source_record_key",
+        legacyOnConflict: "client_id,source_tab,sheet_row_num",
+        staleKeyFnSemantic: (r) => `${r.source_tab}::${r.source_record_key}`,
+        staleKeyFnLegacy: (r) => `${r.source_tab}::${r.sheet_row_num}`,
+        selectColsSemantic: "id, source_tab, source_record_key",
+        selectColsLegacy: "id, source_tab, sheet_row_num",
+      });
+    } else {
+      for (const [srcTab, partRows] of [
+        ["PLFromApp", providedTabs.has("PLFromApp") ? plMain.rows : null],
+        ["Year0PLFromApp", providedTabs.has("Year0PLFromApp") ? plYear0.rows : null],
+      ]) {
+        if (!partRows) continue;
+        await syncMasterIngestionRowsAdaptive_(supabase, {
+          table: "accounting_pl_lines",
+          clientId: ctx.clientId,
+          rows: partRows,
+          partitionFilter: { source_tab: srcTab },
+          semanticOnConflict: "client_id,source_tab,source_record_key",
+          legacyOnConflict: "client_id,source_tab,sheet_row_num",
+          staleKeyFnSemantic: (r) => `${r.source_tab}::${r.source_record_key}`,
+          staleKeyFnLegacy: (r) => `${r.source_tab}::${r.sheet_row_num}`,
+          selectColsSemantic: "id, source_tab, source_record_key",
+          selectColsLegacy: "id, source_tab, sheet_row_num",
+        });
+      }
+    }
     summary.plLinesCount = allPlRows.length;
   }
 
-  if (needsCrm) {
+  if (needsCrm && (providedTabs.has("DataFromCRM") || providedTabs.has("CRMList"))) {
     const parsedCrm = parseCrmDealsFromGrids({
       clientId: ctx.clientId,
       clientName: ctx.clientName,
@@ -2430,14 +2493,14 @@ async function runSingleMasterReconcilePass_(ctx, tabNames = ALL_PHASE4_MASTER_T
     const parsedTime = parseTimeTablesFromGrids({
       clientId: ctx.clientId,
       clientName: ctx.clientName,
-      dataFromTimeGrid: needsTimeData ? gridsMap.DataFromTime || [] : [],
-      projectsFromTimeGrid: needsTimeProjects ? gridsMap.ProjectsFromTime || [] : [],
-      timeCompGrid: needsTimeComp ? gridsMap.TimeComp || [] : [],
+      dataFromTimeGrid: needsTimeData && providedTabs.has("DataFromTime") ? gridsMap.DataFromTime || [] : [],
+      projectsFromTimeGrid: needsTimeProjects && providedTabs.has("ProjectsFromTime") ? gridsMap.ProjectsFromTime || [] : [],
+      timeCompGrid: needsTimeComp && providedTabs.has("TimeComp") ? gridsMap.TimeComp || [] : [],
     });
     const timePartitions = [
-      { enabled: needsTimeData, entryKind: "staff_month" },
-      { enabled: needsTimeProjects, entryKind: "project_month" },
-      { enabled: needsTimeComp, entryKind: "staff_config" },
+      { enabled: needsTimeData && providedTabs.has("DataFromTime"), entryKind: "staff_month" },
+      { enabled: needsTimeProjects && providedTabs.has("ProjectsFromTime"), entryKind: "project_month" },
+      { enabled: needsTimeComp && providedTabs.has("TimeComp"), entryKind: "staff_config" },
     ];
     let totalTimeSynced = 0;
     for (const part of timePartitions) {

@@ -1,9 +1,10 @@
 import React, { useState, useEffect } from "react";
 
-function fmtMoney(amount) {
-  const num = Number(amount);
-  const safe = Number.isFinite(num) ? num : 0;
-  return `£${safe.toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+import { formatMoney } from "../../utils/formatMoney";
+import { sanitizeSpreadsheetTerms } from "../../utils/helpers";
+
+function fmtMoney(amount, currencySymbol, thousandsSeparator) {
+  return formatMoney(amount, 2, currencySymbol, thousandsSeparator);
 }
 
 /**
@@ -49,10 +50,14 @@ export default function UnlinkedCommissionPayeeCard({
   clientId = "",
   clientName = "",
   sessionId = "",
+  currencySymbol = undefined,
+  thousandsSeparator = undefined,
   invalidateCachedClientData = null,
   onResolved = null,
   onOpenCommissions = null,
 }) {
+  const isSysAdmin = Boolean(user?.isAdmin || user?.role === "Admin");
+  const cleanErr = (msg) => (isSysAdmin ? String(msg ?? "") : sanitizeSpreadsheetTerms(String(msg ?? "")));
   const m = alert?.metadata || {};
   const resolvedClientId = clientId || m.clientId || alert?.clientId || alert?.pulseClientId || "";
   const resolvedClientName = clientName || alert?.clientName || "";
@@ -95,8 +100,24 @@ export default function UnlinkedCommissionPayeeCard({
   }, [aliasRaw]);
 
   useEffect(() => {
+    setContractors(Array.isArray(m.contractorOptions) ? m.contractorOptions : []);
+    setExternalPayees(Array.isArray(m.externalPayeeOptions) ? m.externalPayeeOptions : []);
+    setExpenseCategories(Array.isArray(m.expenseCategoryOptions) ? m.expenseCategoryOptions : []);
+    setEmployees(Array.isArray(m.employeeOptions) ? m.employeeOptions : []);
+    setSelectedContractorId("");
+    setSelectedExternalName("");
+    setSelectedExpenseItemId("");
+    setSelectedEmployeeId("");
+    setFeedback(null);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [resolvedClientId]);
+
+  useEffect(() => {
     if (!canEdit || !resolvedClientId) return;
-    if (externalPayees.length > 0 || expenseCategories.length > 0 || contractors.length > 0 || employees.length > 0) return;
+    const needsExternal = externalPayees.length === 0 && contractors.length === 0;
+    const needsEmployees = employees.length === 0;
+    const needsExpenseCats = expenseCategories.length === 0;
+    if (!needsExternal && !needsEmployees && !needsExpenseCats) return;
     let cancelled = false;
     fetchCommissionPayeeMetaCoalesced_(resolvedClientId, resolvedClientName)
       .then((d) => {
@@ -191,7 +212,7 @@ export default function UnlinkedCommissionPayeeCard({
         setTimeout(() => onResolved(alert), 220);
       }
     } catch (err) {
-      setFeedback({ type: "error", text: err?.message || "Failed to link payee." });
+      setFeedback({ type: "error", text: cleanErr(err?.message || "Failed to link payee.") });
     } finally {
       setSaving(false);
     }
@@ -204,7 +225,7 @@ export default function UnlinkedCommissionPayeeCard({
           <strong>CRM payee name:</strong> {aliasRaw}
         </span>
         <span style={{ padding: "1px 8px", borderRadius: "999px", fontSize: "var(--pma-text-xs, 11px)", fontWeight: 600, background: "#fef2f2", color: "#b91c1c", border: "1px solid #fecaca" }}>
-          {agreementCount} {agreementCount === 1 ? "agreement" : "agreements"} · {fmtMoney(totalEffectiveAmount)}
+          {agreementCount} {agreementCount === 1 ? "agreement" : "agreements"} · {fmtMoney(totalEffectiveAmount, currencySymbol, thousandsSeparator)}
         </span>
       </div>
 
@@ -216,7 +237,7 @@ export default function UnlinkedCommissionPayeeCard({
                 {d.customerName ? `${d.customerName} — ` : ""}{d.jobName || "Untitled job"}
                 <span style={{ color: "#64748b", fontWeight: 400 }}> ({d.tabType === "pipeline" ? "Pipeline" : "Confirmed"})</span>
               </span>
-              <span style={{ fontWeight: 600, color: "#0f172a", whiteSpace: "nowrap" }}>{fmtMoney(d.effectiveAmount)}</span>
+              <span style={{ fontWeight: 600, color: "#0f172a", whiteSpace: "nowrap" }}>{fmtMoney(d.effectiveAmount, currencySymbol, thousandsSeparator)}</span>
             </div>
           ))}
           {deals.length > 5 && (

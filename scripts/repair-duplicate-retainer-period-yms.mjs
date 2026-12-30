@@ -64,9 +64,10 @@ function compareCalcResults(before, after) {
     }
   };
   for (const [scope, bObj, aObj] of [
-    ["perf", before?.performanceResult || {}, after?.performanceResult || {}],
-    ["cash", before?.cashResult || {}, after?.cashResult || {}],
-    ["vat", before?.vatResult || {}, after?.vatResult || {}],
+    ["perf", before?.performanceResult?.rows || {}, after?.performanceResult?.rows || {}],
+    ["dash", before?.dashboardResult?.rows || {}, after?.dashboardResult?.rows || {}],
+    ["cash", before?.cashResult?.rows || {}, after?.cashResult?.rows || {}],
+    ["vat", before?.vatResult?.rows || {}, after?.vatResult?.rows || {}],
     ["outg", before?.outgoingsResult || {}, after?.outgoingsResult || {}],
   ]) {
     for (const k of Object.keys({ ...bObj, ...aObj })) {
@@ -102,13 +103,17 @@ async function main() {
   const [
     { getSupabaseAdmin, fetchAllPagedRows },
     { extractFixedRetainerPeriodsForJob },
-    { loadPureRelationalInputs, runPureRelationalCalculation },
+    { loadPureRelationalInputs, runPureRelationalCalculation, markClientRelationalInputsDirty },
+    { recalculateClientPureRelational },
     { invalidatePmaClientCache },
+    { pushSupabaseClientToSheet },
   ] = await Promise.all([
     import("../services/supabaseClient.js"),
     import("../services/phase8BridgeLayoutService.js"),
     import("../services/calcEngine/pureRelationalCalcEngine.js"),
+    import("../services/calcEngine/pureRelationalRecalcRunner.js"),
     import("../services/cacheService.js"),
+    import("../services/clientSheetBridgeSyncAndParityService.js"),
   ]);
 
   const supabase = getSupabaseAdmin();
@@ -175,7 +180,7 @@ async function main() {
     ),
     supabase
       .from("clients")
-      .select("id, client_name, status, client_sheet_id, master_sheet_id"),
+      .select("id, client_name, status, client_sheet_id, master_sheet_id, metadata"),
   ]);
 
   if (jobsRes.error) throw new Error(`Failed loading pulse_jobs: ${jobsRes.error.message}`);
@@ -333,12 +338,22 @@ async function main() {
 
   for (const clientId of updatesByClientId.keys()) {
     const client = clientById.get(clientId);
-    if (client && String(client.status || "").toLowerCase() === "live") {
+    if (!client) continue;
+    await markClientRelationalInputsDirty(clientId);
+    await recalculateClientPureRelational({
+      clientId,
+      clientName: client.client_name,
+      persist: true,
+    });
+    if (String(client.status || "").toLowerCase() === "live") {
       await invalidatePmaClientCache(
         client.client_sheet_id || client.id,
         client.master_sheet_id || null,
         ["jobs", "retainers", "views"]
       ).catch(() => {});
+    }
+    if (String(client.metadata?.sheet_bridge_mode || "").toLowerCase() === "live" && client.client_sheet_id) {
+      await pushSupabaseClientToSheet(client.client_name);
     }
   }
 

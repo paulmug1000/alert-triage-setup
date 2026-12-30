@@ -105,7 +105,10 @@ export default async function handler(req, res) {
     const wantsBudgetSync = body.alsoSyncBudget !== false;
     let canSyncBudget = false;
     if (wantsBudgetSync) {
-      const budgetGate = await assertPortalBudgetAllowed(sessionUser, verifiedClientName).catch(() => ({ allowed: false }));
+      const budgetGate = await assertPortalBudgetAllowed(sessionUser, {
+        clientId: auth.clientId || reqClientId,
+        clientName: verifiedClientName,
+      }).catch(() => ({ allowed: false }));
       canSyncBudget = Boolean(budgetGate?.allowed);
     }
     if (action === "save_employee_term") {

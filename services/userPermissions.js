@@ -524,6 +524,15 @@ export async function resolveAuthorizedApiTenant(
   if (!sessionUser) {
     return { authorized: false, status: 401, error: "Unauthorized: Active session required" };
   }
+  const hasAnyId = Boolean(
+    String(clientId || "").trim() ||
+    String(clientName || "").trim() ||
+    String(masterSheetId || "").trim() ||
+    String(clientSheetId || "").trim()
+  );
+  if (!hasAnyId) {
+    return { authorized: false, status: 400, error: "Missing required client or workspace identifier." };
+  }
 
   const liveRes = await resolveLiveEffectiveUser_(sessionUser, sheets);
   if (liveRes.suspendedOrMissing) {
@@ -678,6 +687,13 @@ export async function verifyUserAuthorizedForSheet(arg1, arg2, arg3, arg4, _igno
   if (!sessionUser) {
     return { authorized: false, status: 401, error: "Unauthorized: Active session required" };
   }
+  const hasAnyId = Boolean(
+    String(sheetId || "").trim() ||
+    String(clientNameClaim || "").trim()
+  );
+  if (!hasAnyId) {
+    return { authorized: false, status: 400, error: "Missing required client or workspace identifier." };
+  }
 
   // Refresh permissions from live user directory so client assignment / role / suspension changes apply immediately
   // (Skip duplicate lookup when resolveLiveSessionUser just verified this user on the active request.)
@@ -793,6 +809,15 @@ export async function assertSetupClientSheetBinding(
   if (!sessionUser) {
     return { authorized: false, status: 401, error: "Unauthorized: Active session required" };
   }
+  const hasAnyId = Boolean(
+    String(clientId || "").trim() ||
+    String(clientName || "").trim() ||
+    String(masterSheetId || "").trim() ||
+    String(clientSheetId || "").trim()
+  );
+  if (!hasAnyId) {
+    return { authorized: false, status: 400, error: "Missing required client or workspace identifier." };
+  }
   let activeSheets = sheets || null;
   const getLazyFallbackSheets = async () => {
     if (activeSheets) return activeSheets;
@@ -893,6 +918,9 @@ export async function assertSetupClientSheetBinding(
 
   if (!resolvedEntry && boundClient) {
     resolvedEntry = await resolveClientRecordByName(boundClient, activeSheets);
+  }
+  if (!boundClient && !resolvedEntry?.clientId) {
+    return { authorized: false, status: 400, error: "Missing required client or workspace identifier." };
   }
 
   return {

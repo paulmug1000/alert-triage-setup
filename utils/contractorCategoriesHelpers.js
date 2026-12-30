@@ -346,10 +346,26 @@ export function computeCategoryMonthlySubtotals(
           if (typeof v === "number") return Number.isFinite(v) ? v : 0;
           const s = String(v ?? "").trim();
           if (!s) return 0;
-          const cleaned =
-            thousandsSeparator === "."
-              ? s.replace(/[£$€\s]/g, "").replace(/\./g, "").replace(",", ".")
-              : s.replace(/[£$€,\s]/g, "");
+          const isParenNeg = s.startsWith("(") && s.endsWith(")");
+          let cleaned = s.replace(/[£$€\s()]/g, "");
+          if (!cleaned || cleaned === "-") return 0;
+          if (thousandsSeparator === ".") {
+            if (cleaned.includes(".") && cleaned.includes(",")) {
+              cleaned = cleaned.lastIndexOf(",") > cleaned.lastIndexOf(".")
+                ? cleaned.replace(/\./g, "").replace(",", ".")
+                : cleaned.replace(/,/g, "");
+            } else if (cleaned.includes(",")) {
+              const commaCount = (cleaned.match(/,/g) || []).length;
+              cleaned = commaCount === 1
+                ? cleaned.replace(",", ".")
+                : cleaned.replace(/,/g, "");
+            } else if (/^-?\d{1,3}(?:\.\d{3})+$/.test(cleaned)) {
+              cleaned = cleaned.replace(/\./g, "");
+            }
+          } else {
+            cleaned = cleaned.replace(/,/g, "");
+          }
+          if (isParenNeg && !cleaned.startsWith("-")) cleaned = `-${cleaned}`;
           const n = parseFloat(cleaned);
           return Number.isFinite(n) ? n : 0;
         };

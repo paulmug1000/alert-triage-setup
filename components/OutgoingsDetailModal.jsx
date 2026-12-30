@@ -325,7 +325,11 @@ export default function OutgoingsDetailModal({
       }
     }
 
-    return { client, clientId };
+    return {
+      client,
+      clientId,
+      clientName: client?.clientName || target?.clientName || "",
+    };
   }, [target, allClientsMap]);
 
   const hydrateEditorFromBlock = (blk, fallbackTarget = target, fallbackDates = { rec: "", pay: "" }) => {
@@ -2390,7 +2394,7 @@ export default function OutgoingsDetailModal({
                     {!isCommissionBlock && !isPaidBlock && isRealBill && effectiveAppId && (
                       <DirectCostPaymentTimingSection
                         clientId={resolvedClientInfo?.clientId || ""}
-                        clientName={resolvedClientInfo?.clientName || ""}
+                        clientName={resolvedClientInfo?.clientName || clientDisplayName || ""}
                         contractorEntryId={selectedBlock?.contractorEntryUuid || selectedBlock?.entryId || selectedBlock?.id || null}
                         externalAppId={effectiveAppId}
                         status={selectedBlock?.status || target.status || ""}
@@ -2417,7 +2421,7 @@ export default function OutgoingsDetailModal({
                       <PaymentTranchesSection
                         domain="ap_contractor_entry"
                         clientId={resolvedClientInfo?.clientId || ""}
-                        clientName={resolvedClientInfo?.clientName || ""}
+                        clientName={resolvedClientInfo?.clientName || clientDisplayName || ""}
                         contractorEntryId={selectedBlock?.contractorEntryUuid || selectedBlock?.entryId || selectedBlock?.id || null}
                         externalAppId={effectiveAppId}
                         totalNetAmount={Number(selectedBlock?.amount ?? target?.amount ?? 0)}
@@ -2434,7 +2438,7 @@ export default function OutgoingsDetailModal({
                     {!isCommissionBlock && isRealBill && effectiveAppId && canEditActiveMonth && (
                       <BillLineSplitterPanel
                         clientId={resolvedClientInfo?.clientId || ""}
-                        clientName={resolvedClientInfo?.clientName || ""}
+                        clientName={resolvedClientInfo?.clientName || clientDisplayName || ""}
                         externalAppId={effectiveAppId}
                         billNetAmount={Number(selectedBlock?.amount ?? target?.amount ?? 0)}
                         billVatApplicable={selectedBlock?.vatApplicable === false ? "No" : "Yes"}
@@ -2954,7 +2958,7 @@ export default function OutgoingsDetailModal({
               {outgoingItemUuid && (
                 <ContractorCommitmentsPanel
                   clientId={resolvedClientInfo?.clientId || ""}
-                  clientName={resolvedClientInfo?.clientName || ""}
+                  clientName={resolvedClientInfo?.clientName || clientDisplayName || ""}
                   outgoingItemId={outgoingItemUuid}
                   contractorName={String(target?.contractor || matchedContractorObj?.name || "").trim()}
                   currencySymbol={currencySymbol || "£"}

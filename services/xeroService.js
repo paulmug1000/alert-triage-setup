@@ -418,7 +418,10 @@ export async function fetchXeroAccountTransactions({ accessToken, tenantId, acco
     for (let page = 1; page <= MAX_XERO_PAGES; page++) {
       const btUrl = `https://api.xero.com/api.xro/2.0/BankTransactions?where=BankAccount.AccountID%3D%3Dguid(%22${cleanAccountId}%22)%20AND%20${encodeURIComponent(dateClause)}&page=${page}`;
       const btRes = await fetchXeroWithRetry_(btUrl, { method: "GET", headers }, `Xero BankTransactions (page ${page})`);
-      if (!btRes.ok) break;
+      if (!btRes.ok) {
+        const errText = await btRes.text().catch(() => "");
+        throw new Error(`Xero BankTransactions HTTP ${btRes.status}: ${errText.slice(0, 200)}`);
+      }
       const btData = await btRes.json();
       const batch = btData?.BankTransactions || [];
       batch.forEach(tx => {
@@ -469,6 +472,7 @@ export async function fetchXeroAccountTransactions({ accessToken, tenantId, acco
     }
   } catch (err) {
     console.warn("⚠️ Error fetching Xero BankTransactions:", err.message);
+    throw err;
   }
 
   // 2. Fetch Invoice & Bill Payments (and Credit Note / Overpayment / Prepayment Refunds) tied to this Bank Account
@@ -476,7 +480,10 @@ export async function fetchXeroAccountTransactions({ accessToken, tenantId, acco
     for (let page = 1; page <= MAX_XERO_PAGES; page++) {
       const payUrl = `https://api.xero.com/api.xro/2.0/Payments?where=Account.AccountID%3D%3Dguid(%22${cleanAccountId}%22)%20AND%20${encodeURIComponent(dateClause)}&page=${page}`;
       const payRes = await fetchXeroWithRetry_(payUrl, { method: "GET", headers }, `Xero Payments (page ${page})`);
-      if (!payRes.ok) break;
+      if (!payRes.ok) {
+        const errText = await payRes.text().catch(() => "");
+        throw new Error(`Xero Payments HTTP ${payRes.status}: ${errText.slice(0, 200)}`);
+      }
       const payData = await payRes.json();
       const batch = payData?.Payments || [];
       batch.forEach(p => {
@@ -561,13 +568,18 @@ export async function fetchXeroAccountTransactions({ accessToken, tenantId, acco
     }
   } catch (err) {
     console.warn("⚠️ Error fetching Xero Payments:", err.message);
+    throw err;
   }
 
   // 3. Fetch Bank Transfers
   try {
     const xferUrl = `https://api.xero.com/api.xro/2.0/BankTransfers?where=${encodeURIComponent(dateClause)}`;
     const xferRes = await fetchXeroWithRetry_(xferUrl, { method: "GET", headers }, "Xero BankTransfers");
-    if (xferRes.ok) {
+    if (!xferRes.ok) {
+      const errText = await xferRes.text().catch(() => "");
+      throw new Error(`Xero BankTransfers HTTP ${xferRes.status}: ${errText.slice(0, 200)}`);
+    }
+    {
       const xferData = await xferRes.json();
       (xferData?.BankTransfers || []).forEach(xf => {
         const fromId = xf.FromBankAccount?.AccountID;
@@ -632,6 +644,7 @@ export async function fetchXeroAccountTransactions({ accessToken, tenantId, acco
     }
   } catch (err) {
     console.warn("⚠️ Error fetching Xero BankTransfers:", err.message);
+    throw err;
   }
 
   return results;

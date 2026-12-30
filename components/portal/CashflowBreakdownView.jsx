@@ -9,6 +9,7 @@ import { usePulseNotes } from "../../contexts/PulseNotesContext";
 import { usePortalJobModal } from "../../contexts/PortalJobModalContext";
 import { buildScreenNoteKey } from "../../utils/pulseNotesKeys";
 import { PortalHeaderMobileOverflow } from "./PortalMobileDrawer";
+import { resolveCashAdjustmentItems } from "./CashflowView";
 
 const cfJobLinkBtnStyle = {
   background: "none",
@@ -822,14 +823,26 @@ export default function CashflowBreakdownView({
       cashOther: ["nonOpIncCash", "nonOpExpCash", "otherMoveCash"],
     };
     const keys = catKeyMap[activeCategory] || [];
-    const collected = [];
-    for (const k of keys) {
-      if (Array.isArray(byCat[k])) {
-        collected.push(...byCat[k]);
-      }
-    }
-    return collected;
-  }, [data, activeCategory, selectedMonthIdx, isPassThrough, isSenior]);
+    const sectionRows = data?.includingPipeline || data?.excludingPipeline || [];
+    const monthTaxMeta = mk && data?.taxBillMetaByMonth ? data.taxBillMetaByMonth[mk] : null;
+    const useAllValues = Boolean(data?.allMonths && data.allMonths.length > 0);
+    const enriched = resolveCashAdjustmentItems({
+      monthBucket: byCat,
+      catKeys: keys,
+      sectionKey: "incl",
+      sectionRows,
+      monthTaxMeta,
+      mIdx: selectedMonthIdx,
+      thousandsSeparator,
+      filterBySection: false,
+      useAllValues,
+    });
+    return enriched.map((it) => ({
+      ...it,
+      rawAmount: it.amount,
+      amount: it.resolvedDelta,
+    }));
+  }, [data, activeCategory, selectedMonthIdx, isPassThrough, isSenior, thousandsSeparator]);
 
   const isTableLayout = ["cashConfInc", "cashPipeInc", "cashDirCosts"].includes(activeCategory);
 

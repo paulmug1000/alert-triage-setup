@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from "react";
+import { formatMoney } from "../../utils/formatMoney";
 import { createPortal } from "react-dom";
 import Spinner from "../Spinner";
 import { useMobileVisualViewport, scrollFieldIntoViewOnMobile, getSafeAreaOverlayPadding } from "../../hooks/useMobileVisualViewport";
@@ -14,24 +15,16 @@ export const EOM_SIGNOFF_REASON_TAGS = [
   "Other",
 ];
 
-export function fmtCrossCheckMoney(val, symbol = "£") {
+export function fmtCrossCheckMoney(val, symbol = "£", thousandsSeparator = undefined) {
   if (val === null || val === undefined || !Number.isFinite(Number(val))) return "—";
-  const n = Number(val);
-  const abs = Math.abs(n).toLocaleString("en-GB", {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  });
-  return `${n < -0.004 ? "-" : ""}${symbol}${abs}`;
+  return formatMoney(Number(val), 2, symbol, thousandsSeparator);
 }
 
-export function fmtCrossCheckSigned(val, symbol = "£") {
+export function fmtCrossCheckSigned(val, symbol = "£", thousandsSeparator = undefined) {
   if (val === null || val === undefined || !Number.isFinite(Number(val))) return "—";
   const n = Number(val);
-  const abs = Math.abs(n).toLocaleString("en-GB", {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  });
-  return `${n > 0.004 ? "+" : n < -0.004 ? "-" : ""}${symbol}${abs}`;
+  const prefix = n > 0.004 ? "+" : "";
+  return `${prefix}${formatMoney(n, 2, symbol, thousandsSeparator)}`;
 }
 
 export function StepStatusBadge({ status, labelOverride = "" }) {
@@ -478,7 +471,7 @@ export default function EomCrossCheckDetailModal({
                     }}
                     style={{ padding: "6px 12px", fontSize: "12px", fontWeight: 600, background: "#0047AB", color: "#ffffff", border: "none", borderRadius: "6px", cursor: "pointer" }}
                   >
-                    Open Setup to map accounts
+                    Open setup to map accounts
                   </button>
                 </div>
               )}

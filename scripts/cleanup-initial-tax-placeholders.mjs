@@ -80,13 +80,14 @@ function isSentinelCfRule(rule) {
   });
 }
 
+const CT_PLACEHOLDER_RE = /(?<![0-9.])-1000000(?![0-9.])/g;
+
 function replaceCtFormulaPlaceholder(rawFormula) {
   const str = String(rawFormula ?? "").trim();
   if (!str) return null;
-  if (str.includes("-1000000")) {
-    return str.replace(/-1000000/g, "0");
+  if (/(?<![0-9.])-1000000(?![0-9.])/.test(str)) {
+    return str.replace(CT_PLACEHOLDER_RE, "0");
   }
-  if (str === "-1000000") return "0";
   return null;
 }
 
@@ -270,6 +271,9 @@ async function main() {
     ),
   ]);
 
+  if (cashAdjRes?.error) throw new Error(`Failed loading pulse_cash_adjustments: ${cashAdjRes.error.message || cashAdjRes.error}`);
+  if (vatSchedRes?.error) throw new Error(`Failed loading pulse_vat_schedules: ${vatSchedRes.error.message || vatSchedRes.error}`);
+
   for (const c of clients || []) {
     const cRep = {
       client: c.client_name,
@@ -287,11 +291,11 @@ async function main() {
     const adjUpdates = [];
     for (const a of myAdjs) {
       const fStr = String(a.formula ?? "");
-      const hasFormulaPh = fStr.includes("-1000000");
+      const hasFormulaPh = /(?<![0-9.])-1000000(?![0-9.])/.test(fStr);
       const hasNumPh = a.numeric_value !== null && a.numeric_value !== undefined && Math.abs(Number(a.numeric_value) + 1000000) < 1;
       if (!hasFormulaPh && !hasNumPh) continue;
 
-      const nextFormula = hasFormulaPh ? fStr.replace(/-1000000/g, "0") : fStr;
+      const nextFormula = hasFormulaPh ? fStr.replace(CT_PLACEHOLDER_RE, "0") : fStr;
       const isTransfersFormula = nextFormula.toUpperCase().includes('KEYINFO!$B$10="TRANSFERS"');
       const nextRaw = hasNumPh ? (isTransfersFormula ? null : 0) : a.raw_value;
       const nextNum = hasNumPh ? (isTransfersFormula ? null : 0) : a.numeric_value;
@@ -356,6 +360,7 @@ async function main() {
         const { error } = await sb
           .from("pulse_cash_adjustments")
           .update({ formula: u.formula, raw_value: u.raw_value, numeric_value: u.numeric_value })
+          .eq("client_id", c.id)
           .eq("id", u.id);
         if (error) throw new Error(`[${c.client_name}] Failed updating cash adjustment ${u.id}: ${error.message}`);
       }
@@ -365,6 +370,7 @@ async function main() {
         const { error } = await sb
           .from("pulse_vat_schedules")
           .update(patch)
+          .eq("client_id", c.id)
           .eq("id", u.id);
         if (error) throw new Error(`[${c.client_name}] Failed updating vat schedule ${u.id}: ${error.message}`);
       }
@@ -418,6 +424,7 @@ async function main() {
           const { error: seriesErr } = await sb
             .from("pulse_metric_series")
             .update({ numeric_value: 0 })
+            .eq("client_id", c.id)
             .in("id", toZeroIds);
           if (seriesErr) {
             throw new Error(`Failed zeroing pulse_metric_series for ${c.client_name}: ${seriesErr.message}`);

@@ -783,8 +783,8 @@ export async function updateJobFieldDirect({
         return {
           handled: true,
           success: false,
-          statusCode: provRes.statusCode || 400,
-          error: provRes.error || "Failed provisioning retainer child rows.",
+          statusCode: 400,
+          error: "Failed provisioning retainer child rows.",
         };
       }
     }
@@ -1649,9 +1649,9 @@ export async function updateJobFieldsDirect({
       if (provRes?.handled && !provRes.success) {
         return {
           handled: true,
-          statusCode: provRes.statusCode || 400,
+          statusCode: 400,
           success: false,
-          error: provRes.error || "Failed provisioning retainer child rows.",
+          error: "Failed provisioning retainer child rows.",
           resolvedClient: sbCtx.clientName,
           effectiveClient,
           effectiveJobName,
@@ -3016,6 +3016,16 @@ export async function reconcileAndPersistJobSlotsDirect_({
       record: pExp,
       tabName,
     });
+    if (matchedPre?.field_notes && typeof matchedPre.field_notes === "object") {
+      const nextExpFn = expSplit.fieldNotes && typeof expSplit.fieldNotes === "object" ? { ...expSplit.fieldNotes } : {};
+      if (matchedPre.field_notes._paymentTiming && !nextExpFn._paymentTiming) {
+        nextExpFn._paymentTiming = matchedPre.field_notes._paymentTiming;
+      }
+      if (matchedPre.field_notes._lineAllocations && !nextExpFn._lineAllocations) {
+        nextExpFn._lineAllocations = matchedPre.field_notes._lineAllocations;
+      }
+      expSplit.fieldNotes = nextExpFn;
+    }
     const stExpLow = String(pExp.status || "").trim().toLowerCase();
     const isRealExpNoId = Boolean(
       !extLow &&
@@ -3036,6 +3046,11 @@ export async function reconcileAndPersistJobSlotsDirect_({
       client_name: sbCtx.clientName,
       retainer_period_id: Number(pExp.row_offset) >= 1 ? (periodIdByIdx.get(Number(pExp.row_offset) - 1) || null) : null,
       accounting_direct_cost_id: resolvedAccDcId,
+      ...(Array.isArray(pExp.accounting_line_ids)
+        ? { accounting_line_ids: pExp.accounting_line_ids }
+        : (matchedPre && !effectiveExpIsPlaceholder && Array.isArray(matchedPre.accounting_line_ids)
+            ? { accounting_line_ids: matchedPre.accounting_line_ids }
+            : {})),
       row_offset: pExp.row_offset,
       slot_index: pExp.slot_index,
       slot_order: pExp.slot_order ?? idx,

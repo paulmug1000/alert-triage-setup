@@ -117,7 +117,7 @@ export default function OnboardingAccountingStep({
         }
         await onStateChanged?.();
       } catch (err) {
-        setError(err?.message || "Could not run accounting setup.");
+        setError(sanitizeSpreadsheetTerms(err?.message || "Could not run accounting setup."));
       } finally {
         setBusy(false);
       }
@@ -138,7 +138,7 @@ export default function OnboardingAccountingStep({
       } else {
         setOrgItems([]);
         setNeedsOrgPick(false);
-        setError(data?.error || `No organisations were returned from ${activeTool === "sage" ? "Sage" : "Xero"}. Please reconnect or choose another provider.`);
+        setError(sanitizeSpreadsheetTerms(data?.error || `No organisations were returned from ${activeTool === "sage" ? "Sage" : "Xero"}. Please reconnect or choose another provider.`));
       }
     } catch {
       setOrgItems([]);
@@ -231,7 +231,7 @@ export default function OnboardingAccountingStep({
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data?.success) {
-        setError(data?.error || "Could not save your accounting software selection. Please try again.");
+        setError(sanitizeSpreadsheetTerms(data?.error || "Could not save your accounting software selection. Please try again."));
         setBusy(false);
         return;
       }
@@ -290,7 +290,7 @@ export default function OnboardingAccountingStep({
       }
       await runAccountingBackfill({ sandboxPreset: selectedPreset });
     } catch (err) {
-      setError(err?.message || "Could not simulate accounting connection.");
+      setError(sanitizeSpreadsheetTerms(err?.message || "Could not simulate accounting connection."));
     } finally {
       setBusy(false);
     }
@@ -320,7 +320,7 @@ export default function OnboardingAccountingStep({
       setNeedsOrgPick(false);
       await runAccountingBackfill({ sandboxPreset: isSandboxTest ? selectedPreset : "" });
     } catch (err) {
-      setError(err?.message || "Could not confirm organisation.");
+      setError(sanitizeSpreadsheetTerms(err?.message || "Could not confirm organisation."));
     } finally {
       setBusy(false);
     }
@@ -357,7 +357,7 @@ export default function OnboardingAccountingStep({
       setInviteName("");
       await onStateChanged?.();
     } catch (err) {
-      setError(err?.message || "Could not send invitation.");
+      setError(sanitizeSpreadsheetTerms(err?.message || "Could not send invitation."));
     } finally {
       setInviteBusy(false);
     }
@@ -373,7 +373,7 @@ export default function OnboardingAccountingStep({
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data?.success) {
-        setError(data?.error || "Could not revoke invitation.");
+        setError(sanitizeSpreadsheetTerms(data?.error || "Could not revoke invitation."));
         return;
       }
       await onStateChanged?.();

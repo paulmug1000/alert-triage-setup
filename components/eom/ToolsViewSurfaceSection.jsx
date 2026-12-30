@@ -1,5 +1,7 @@
 // Split surface component from components/ToolsView.jsx — verbatim extraction (no logic changes).
 import React, { useMemo } from "react";
+import { useMobileVisualViewport, scrollFieldIntoViewOnMobile, getSafeAreaOverlayPadding } from "../../hooks/useMobileVisualViewport";
+import { useModalEscape } from "../../hooks/useModalEscape";
 import BankReconDetailModal, { BankReconStatusBadge, formatReconDate, formatReconMoney, formatReconSignedMoney } from "../BankReconDetailModal";
 import DateInput from "../DateInput";
 import FormulaOverrideConfirmModal from "../FormulaOverrideConfirmModal";
@@ -299,14 +301,18 @@ export default function ToolsViewSurfaceSection({
     return map;
   }, [eomStatusOverrides]);
 
+  const cleanErr = (msg) => (isAdmin ? String(msg ?? "") : sanitizeSpreadsheetTerms(String(msg ?? "")));
+  const noteletVp = useMobileVisualViewport(Boolean(eomEditingNotelet));
+  useModalEscape(Boolean(eomEditingNotelet), () => setEomEditingNotelet(null), { isSaving: Boolean(eomNoteletSaving) });
+
   return (
     <div className="pma-page-container" style={{ padding: "20px 32px 60px", width: "100%", maxWidth: "100%", margin: "0 auto", boxSizing: "border-box" }}>
       {eomEditingNotelet && (() => {
         const [y, m] = eomMonthKey.split("-").map(Number);
         const monthLabel = new Date(y, m - 1, 1).toLocaleDateString("en-GB", { month: "long", year: "numeric" });
         return (
-          <div style={styles.modalOverlay} onClick={e => { if (e.target === e.currentTarget) setEomEditingNotelet(null); }}>
-            <div style={styles.modalCard}>
+          <div style={{ ...styles.modalOverlay, ...(noteletVp ? { top: `${noteletVp.offsetTop}px`, height: `${noteletVp.height}px`, bottom: "auto" } : {}), padding: getSafeAreaOverlayPadding(noteletVp, 8, 16), boxSizing: "border-box", overscrollBehavior: "contain" }} onClick={e => { if (e.target === e.currentTarget) setEomEditingNotelet(null); }}>
+            <div onFocusCapture={(e) => scrollFieldIntoViewOnMobile(e.target, e.currentTarget)} style={{ ...styles.modalCard, maxHeight: noteletVp ? "100%" : "min(90dvh, 100%)", overflowY: "auto", WebkitOverflowScrolling: "touch" }}>
               <h3 style={styles.modalTitle}>Month-specific note</h3>
               <p style={styles.modalSubtitle}>Applies only to {eomEditingNotelet.clientName} for {monthLabel}.</p>
               <textarea value={eomNoteletDraft} onChange={e => setEomNoteletDraft(e.target.value)}
@@ -526,8 +532,8 @@ export default function ToolsViewSurfaceSection({
               )}
             </div>
 
-            {eomStatusError && <div style={{ color: "#dc2626", fontSize: "13px", marginBottom: "14px" }}>{eomStatusError}</div>}
-            {eomBankReconError && <div style={{ color: "#dc2626", fontSize: "12.5px", marginBottom: "12px" }}>{eomBankReconError}</div>}
+            {eomStatusError && <div style={{ color: "#dc2626", fontSize: "13px", marginBottom: "14px" }}>{cleanErr(eomStatusError)}</div>}
+            {eomBankReconError && <div style={{ color: "#dc2626", fontSize: "12.5px", marginBottom: "12px" }}>{cleanErr(eomBankReconError)}</div>}
 
             {overviewReconValues.length > 0 && (
               <div
@@ -1024,7 +1030,7 @@ export default function ToolsViewSurfaceSection({
             <h3 style={{ margin: "0 0 14px", fontSize: "16px", fontWeight: "700" }}>Manage templates</h3>
 
             {eomManagerLoading && <div style={{ fontSize: "13px", color: "#666", marginBottom: "14px" }}><Spinner /> Loading...</div>}
-            {eomManagerError && <div style={{ color: "#dc2626", fontSize: "13px", marginBottom: "14px" }}>{eomManagerError}</div>}
+            {eomManagerError && <div style={{ color: "#dc2626", fontSize: "13px", marginBottom: "14px" }}>{cleanErr(eomManagerError)}</div>}
 
             <div style={{ background: "#fff", borderRadius: "10px", border: "1px solid #e0e0e0", marginBottom: "16px" }}>
               {(eomManagerTemplates || []).slice().sort((a, b) => a.sortOrder - b.sortOrder).map((tpl, i) => (
@@ -1220,7 +1226,7 @@ export default function ToolsViewSurfaceSection({
             </div>
 
             {eomDefaultTasksLoading && <div style={{ fontSize: "13px", color: "#666", marginBottom: "14px" }}><Spinner /> Loading default tasks...</div>}
-            {eomDefaultTasksError && <div style={{ color: "#dc2626", fontSize: "13px", marginBottom: "14px" }}>{eomDefaultTasksError}</div>}
+            {eomDefaultTasksError && <div style={{ color: "#dc2626", fontSize: "13px", marginBottom: "14px" }}>{cleanErr(eomDefaultTasksError)}</div>}
 
             <div style={{ background: "#fff", borderRadius: "10px", border: "1px solid #e0e0e0", marginBottom: "16px" }}>
               {(eomDefaultTasks || []).slice().sort((a, b) => a.sortOrder - b.sortOrder).map((task, i) => (
@@ -1591,8 +1597,8 @@ export default function ToolsViewSurfaceSection({
               );
             })()}
 
-            {eomStatusError && <div style={{ color: "#dc2626", fontSize: "13px", marginBottom: "14px" }}>{eomStatusError}</div>}
-            {eomClientTasksError && <div style={{ color: "#dc2626", fontSize: "13px", marginBottom: "14px" }}>{eomClientTasksError}</div>}
+            {eomStatusError && <div style={{ color: "#dc2626", fontSize: "13px", marginBottom: "14px" }}>{cleanErr(eomStatusError)}</div>}
+            {eomClientTasksError && <div style={{ color: "#dc2626", fontSize: "13px", marginBottom: "14px" }}>{cleanErr(eomClientTasksError)}</div>}
 
             <div style={{ background: "#fff", borderRadius: "10px", border: "1px solid #e0e0e0", marginBottom: "16px" }}>
               {activeTasks.map((t, i) => (
@@ -1862,7 +1868,7 @@ export default function ToolsViewSurfaceSection({
                         )}
                         {!isAdmin && eomDefaultTasksError && (
                           <div style={{ fontSize: "11px", color: "#dc2626", marginTop: "4px" }}>
-                            {eomDefaultTasksError} - <button onClick={loadDefaultTasks} style={{ background: "none", border: "none", color: "#0066cc", cursor: "pointer", fontSize: "11px", padding: 0, textDecoration: "underline" }}>retry</button>
+                            {sanitizeSpreadsheetTerms(eomDefaultTasksError)} - <button onClick={loadDefaultTasks} style={{ background: "none", border: "none", color: "#0066cc", cursor: "pointer", fontSize: "11px", padding: 0, textDecoration: "underline" }}>retry</button>
                           </div>
                         )}
                       </div>
@@ -2037,7 +2043,7 @@ export default function ToolsViewSurfaceSection({
                               </>
                             ) : (
                               <>
-                                , but {blockingWarnings.length} validation issue{blockingWarnings.length !== 1 ? "s require" : " requires"} review below. The linked End of Month salaries task was not auto-completed.
+                                , but {blockingWarnings.length} validation issue{blockingWarnings.length !== 1 ? "s require" : " requires"} review below. The linked end-of-month salaries task was not auto-completed.
                               </>
                             )}
                           </div>
@@ -2421,7 +2427,7 @@ export default function ToolsViewSurfaceSection({
                                         {emp.startDate && <span style={{ fontSize: "11px", color: "#64748b", marginLeft: "8px" }}>Start date: {emp.startDate}</span>}
                                         {emp.contractorAmount > 0 && (
                                           <span style={{ marginLeft: "8px", fontSize: "11px", padding: "1px 7px", borderRadius: "10px", background: "#fffbeb", border: "1px solid #fde68a", color: "#92400e", fontWeight: "700" }}>
-                                            Also in Contractors: {fmtCurrency(emp.contractorAmount)}
+                                            Also in contractors: {fmtCurrency(emp.contractorAmount)}
                                           </span>
                                         )}
                                       </div>
@@ -2890,7 +2896,7 @@ export default function ToolsViewSurfaceSection({
                 )}
               </div>
               {eomCashAutofetchError && (
-                <div style={{ marginBottom: "12px", fontSize: "12px", color: "#dc2626" }}>{eomCashAutofetchError}</div>
+                <div style={{ marginBottom: "12px", fontSize: "12px", color: "#dc2626" }}>{cleanErr(eomCashAutofetchError)}</div>
               )}
               {eomBankAccountsLoadResult && (
                 eomBankAccountsLoadResult.error ? (
@@ -3073,7 +3079,7 @@ export default function ToolsViewSurfaceSection({
                       <span>No accounting integration connected</span>
                     )}
                     {!isClientFetching && clientFetched?.status === "error" && (
-                      <span style={{ color: "#b45309" }}>{clientFetched.note || "Could not fetch accounting balances."}</span>
+                      <span style={{ color: "#b45309" }}>{cleanErr(clientFetched.note || "Could not fetch accounting balances.")}</span>
                     )}
                     {!isClientFetching && toolLabel && clientFetched?.status !== "error" && (
                       <span style={{ color: verifiedMatchedCount === 0 && unverifiedMatchedCount > 0 ? "#92400e" : "#64748b" }}>
@@ -3329,7 +3335,7 @@ export default function ToolsViewSurfaceSection({
                         setEomCashEntryAmounts(prev => ({ ...prev, [accountName]: e.target.value }));
                       }}
                       placeholder="0.00"
-                      style={{ width: "100%", padding: "8px 10px", border: "1px solid #ddd", borderRadius: "6px", fontSize: "14px", boxSizing: "border-box" }} />
+                      style={{ width: "100%", padding: "8px 10px", border: "1px solid #ddd", borderRadius: "6px", fontSize: "var(--pma-text-input, 13px)", boxSizing: "border-box" }} />
                     {enteredVsLedgerDiff !== null && toolLabel && (
                       <div style={{
                         marginTop: "4px",
@@ -3371,7 +3377,7 @@ export default function ToolsViewSurfaceSection({
               )}
             </div>
 
-            {eomCashSaveStatus === "error" && <div style={{ color: "#dc2626", fontSize: "13px", marginBottom: "12px" }}>{eomCashSaveError}</div>}
+            {eomCashSaveStatus === "error" && <div style={{ color: "#dc2626", fontSize: "13px", marginBottom: "12px" }}>{cleanErr(eomCashSaveError)}</div>}
 
             <div className="eom-cash-buttons" style={{ display: "flex", gap: "10px" }}>
               <button disabled={eomCashSaveStatus === "saving"} onClick={handleCashSave}
@@ -3739,7 +3745,7 @@ export default function ToolsViewSurfaceSection({
 
                 {eomNbExcludeError && (
                   <div style={{ marginTop: "14px", padding: "10px 12px", background: "#fef2f2", border: "1px solid #fecaca", borderRadius: "6px", color: "#b91c1c", fontSize: "12px" }}>
-                    {eomNbExcludeError}
+                    {cleanErr(eomNbExcludeError)}
                   </div>
                 )}
               </div>

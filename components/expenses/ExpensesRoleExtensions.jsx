@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo, useRef, useCallback } from "react";
 import Spinner from "../Spinner";
 import { useModalEscape } from "../../hooks/useModalEscape";
+import { useMobileVisualViewport, scrollFieldIntoViewOnMobile, getSafeAreaOverlayPadding } from "../../hooks/useMobileVisualViewport";
 import { evaluatePmaExpenseFyRelevance } from "../../utils/outgoingFyVisibilityHelpers";
 import { sanitizeSpreadsheetTerms } from "../../utils/helpers";
 import { toast } from "../../utils/toastManager";
@@ -445,12 +446,14 @@ export function CopyExpensesModal({
   onLoadBudgetExpenses,
   selectedFyIdx = 0,
   currencySymbol = "£",
+  thousandsSeparator = ",",
   isSysAdmin = false,
   saving = false,
   onClose,
   onExecuteBulkCopy,
   onExecuteBudgetCopyWithNewCategories,
 }) {
+  const mobileViewport = useMobileVisualViewport(Boolean(isOpen && expensesData));
   const fys = useMemo(() => expensesData?.fyConfigs || [], [expensesData?.fyConfigs]);
   const allEditableExpenses = useMemo(
     () =>
@@ -470,7 +473,7 @@ export function CopyExpensesModal({
       allEditableExpenses.forEach((exp) => {
         const months = exp.fyData?.[fy.id]?.months || [];
         months.forEach((m, idx) => {
-          mTotals[idx] += parseNum(m?.value);
+          mTotals[idx] += parseNum(m?.value, thousandsSeparator);
         });
       });
       map[fy.id] = {
@@ -479,7 +482,7 @@ export function CopyExpensesModal({
       };
     });
     return map;
-  }, [fys, allEditableExpenses]);
+  }, [fys, allEditableExpenses, thousandsSeparator]);
 
   const [copyState, setCopyState] = useState({
     sourceMode: "month",
@@ -583,13 +586,14 @@ export function CopyExpensesModal({
       categoryScope: copyState.categoryScope,
       overwriteMode: copyState.overwriteMode,
       currencySymbol,
+      thousandsSeparator,
       createMissingCategories: copyState.createMissingCategories,
       newCategoryVatMap: copyState.newCategoryVatMap,
       deductRecharged: copyState.deductRecharged,
       rechargedMode: copyState.rechargedMode,
       rechargedTargetKey: copyState.rechargedTargetKey,
     });
-  }, [isOpen, expensesData, budgetExpensesData, copyState, currencySymbol]);
+  }, [isOpen, expensesData, budgetExpensesData, copyState, currencySymbol, thousandsSeparator]);
 
   if (!isOpen || !expensesData) return null;
 
@@ -602,7 +606,7 @@ export function CopyExpensesModal({
     .map((m, idx) => {
       if (m.isReconciled) return -1;
       const totalForM = allEditableExpenses.reduce(
-        (sum, exp) => sum + Math.abs(parseNum(exp.fyData?.[targetFyObj.id]?.months?.[idx]?.value)),
+        (sum, exp) => sum + Math.abs(parseNum(exp.fyData?.[targetFyObj.id]?.months?.[idx]?.value, thousandsSeparator)),
         0
       );
       return totalForM === 0 ? idx : -1;
@@ -654,16 +658,20 @@ export function CopyExpensesModal({
       style={{
         position: "fixed",
         inset: 0,
+        ...(mobileViewport ? { top: `${mobileViewport.offsetTop}px`, height: `${mobileViewport.height}px`, bottom: "auto" } : {}),
         background: "rgba(0, 0, 0, 0.5)",
         display: "flex",
         alignItems: "center",
         justifyContent: "center",
         zIndex: 9999,
-        padding: "calc(16px + env(safe-area-inset-top, 0px)) calc(16px + env(safe-area-inset-right, 0px)) calc(16px + env(safe-area-inset-bottom, 0px)) calc(16px + env(safe-area-inset-left, 0px))", boxSizing: "border-box",
+        padding: getSafeAreaOverlayPadding(mobileViewport, 8, 16),
+        boxSizing: "border-box",
+        overscrollBehavior: "contain",
       }}
     >
       <div
         onClick={(e) => e.stopPropagation()}
+        onFocusCapture={(e) => scrollFieldIntoViewOnMobile(e.target, e.currentTarget)}
         style={{
           background: "#ffffff",
           padding: "22px 24px",
@@ -671,8 +679,9 @@ export function CopyExpensesModal({
           boxShadow: "0 15px 35px rgba(0,0,0,0.22)",
           width: "100%",
           maxWidth: "560px",
-          maxHeight: "min(90vh, 100%)",
+          maxHeight: mobileViewport ? "100%" : "min(90dvh, 100%)",
           overflowY: "auto",
+          WebkitOverflowScrolling: "touch",
         }}
       >
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: "14px" }}>
@@ -1474,6 +1483,7 @@ export function EditExpenseCategoryModal({
   onClose,
   onSaved,
 }) {
+  const editVp = useMobileVisualViewport(Boolean(isOpen && item));
   const [nameInput, setNameInput] = useState("");
   const [vatInput, setVatInput] = useState("No");
   const [deliveryPctInput, setDeliveryPctInput] = useState("0");
@@ -1624,22 +1634,29 @@ export function EditExpenseCategoryModal({
       style={{
         position: "fixed",
         inset: 0,
+        ...(editVp ? { top: `${editVp.offsetTop}px`, height: `${editVp.height}px`, bottom: "auto" } : {}),
         background: "rgba(15, 23, 42, 0.5)",
         display: "flex",
         alignItems: "center",
         justifyContent: "center",
         zIndex: 9999,
-        padding: "calc(16px + env(safe-area-inset-top, 0px)) calc(16px + env(safe-area-inset-right, 0px)) calc(16px + env(safe-area-inset-bottom, 0px)) calc(16px + env(safe-area-inset-left, 0px))", boxSizing: "border-box",
+        padding: getSafeAreaOverlayPadding(editVp, 8, 16),
+        boxSizing: "border-box",
+        overscrollBehavior: "contain",
       }}
     >
       <div
         onClick={(e) => e.stopPropagation()}
+        onFocusCapture={(e) => scrollFieldIntoViewOnMobile(e.target, e.currentTarget)}
         style={{
           background: "#ffffff",
           borderRadius: "12px",
           padding: "20px 22px",
           width: "100%",
           maxWidth: "420px",
+          maxHeight: editVp ? "100%" : "min(90dvh, 100%)",
+          overflowY: "auto",
+          WebkitOverflowScrolling: "touch",
           boxShadow: "0 18px 40px rgba(15, 23, 42, 0.22)",
         }}
       >

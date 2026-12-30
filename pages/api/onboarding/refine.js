@@ -1,7 +1,7 @@
 import { resolveLiveSessionUser, checkRateLimit, getTrustedClientIp } from "../../../services/authService.js";
 import { installApi500TelemetryHook } from "../../../services/apiErrorTelemetryService.js";
 import { installSheetIdBoundary } from "../../../services/sheetTokenService.js";
-import { resolveClientRecordByName, isReadOnlySession, isUuidString, canViewSalariesAndDividends } from "../../../services/userPermissions.js";
+import { resolveClientRecordByName, isReadOnlySession, isUuidString, canViewSalariesAndDividends, matchesClientName } from "../../../services/userPermissions.js";
 import { canUserManageSelfServeOnboarding } from "../../../services/workspaceMembershipService.js";
 import { loadTenantKeyInfo, invalidateTenantKeyInfoCache } from "../../../services/tenantKeyInfoService.js";
 import { saveClientSettings } from "../../../services/clientSettingsService.js";
@@ -43,6 +43,9 @@ export default async function handler(req, res) {
   });
   if (!access.allowed || !access.clientRow) {
     return res.status(access.status || 403).json({ success: false, error: "Access denied for this workspace." });
+  }
+  if (clientName && !matchesClientName(clientName, access.clientRow.client_name)) {
+    return res.status(403).json({ success: false, error: "Workspace identifier mismatch." });
   }
 
   const canViewSalaries = canViewSalariesAndDividends(sessionUser);

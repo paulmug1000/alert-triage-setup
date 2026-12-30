@@ -18,7 +18,7 @@ import { getSupabaseAdmin, isSupabaseConfigured, fetchAllPagedRows } from "./sup
 import { loadTenantKeyInfo } from "./tenantKeyInfoService.js";
 import { loadIgnoredAccountingItemsForClient } from "./ignoredAccountingItemsService.js";
 import { extractSheetIdFromUrl } from "./sheetsClient.js";
-import { getSessionUser } from "./authService.js";
+import { resolveLiveSessionUser } from "./authService.js";
 import { unwrapSheetId } from "./userPermissions.js";
 import { isPlaceholderExpense, sanitizeSpreadsheetTerms } from "../utils/helpers.js";
 import {
@@ -636,7 +636,10 @@ export async function handleGetContractorRelatedExpenses(req, res) {
     ? excludeAppIds.slice(0, 100).map((v) => String(v || "").trim()).filter(Boolean)
     : [];
 
-  const sessionUser = getSessionUser(req);
+  const sessionUser = req._liveSessionUser || (await resolveLiveSessionUser(req, res));
+  if (!sessionUser) {
+    return res.status(401).json({ success: false, error: "Unauthorized: Active session required" });
+  }
   const isSysAdmin = Boolean(sessionUser && !sessionUser.isReadOnly && (sessionUser.isAdmin || sessionUser.role === "Admin"));
 
   try {

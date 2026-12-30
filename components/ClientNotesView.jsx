@@ -1,8 +1,10 @@
-import React, { useState, useEffect, useCallback, useMemo } from "react";
+import React, { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import Spinner from "./Spinner";
 import DeferredSearchInput from "./DeferredSearchInput";
 import { ScenarioSnapshotCard } from "./portal/PulseNotesDrawer";
 import { getEntityTypeDisplayLabel, getPortalViewForNote } from "../utils/pulseNotesKeys";
+import { sanitizeSpreadsheetTerms } from "../utils/helpers";
+import { useAuth } from "../hooks/useAuth";
 
 function formatUkDateTime(iso) {
   if (!iso) return "";
@@ -39,6 +41,13 @@ export default function ClientNotesView({
   onClearManagedClient,
   onNotesCountChange,
 }) {
+  const { user } = useAuth();
+  const isReadOnly = Boolean(user?.isReadOnly);
+  const isSysAdmin = Boolean(!isReadOnly && (user?.isAdmin || user?.role === "Admin"));
+  const cleanErr = useCallback((m) => (isSysAdmin ? String(m || "") : sanitizeSpreadsheetTerms(String(m || ""))), [isSysAdmin]);
+  const notesReqSeqRef = useRef(0);
+  const notesAbortRef = useRef(null);
+
   const [statusFilter, setStatusFilter] = useState("open"); // "open" | "replied" | "resolved" | "all"
   const [selectedClientFilter, setSelectedClientFilter] = useState("");
   const [searchTerm, setSearchTerm] = useState("");
@@ -61,6 +70,14 @@ export default function ClientNotesView({
   }, [initialNoteId]);
 
   const loadNotes = useCallback(async () => {
+    const reqSeq = ++notesReqSeqRef.current;
+    if (notesAbortRef.current) {
+      try {
+        notesAbortRef.current.abort();
+      } catch { }
+    }
+    const controller = new AbortController();
+    notesAbortRef.current = controller;
     setLoading(true);
     setError("");
     try {
@@ -71,8 +88,9 @@ export default function ClientNotesView({
       if (effectiveClient) qs.set("clientName", effectiveClient);
       if (searchTerm.trim()) qs.set("search", searchTerm.trim());
 
-      const res = await fetch(`/api/pma/notes?${qs.toString()}`);
+      const res = await fetch(`/api/pma/notes?${qs.toString()}`, { signal: controller.signal });
       const data = await res.json();
+      if (reqSeq !== notesReqSeqRef.current) return;
       if (!data.success) {
         throw new Error(data.error || "Failed to load client notes");
       }
@@ -82,14 +100,28 @@ export default function ClientNotesView({
         onNotesCountChange?.(Number(data.counts.open || 0));
       }
     } catch (err) {
-      setError(err.message || "Unable to load client notes");
+      if (err?.name === "AbortError" || reqSeq !== notesReqSeqRef.current) return;
+      setError(cleanErr(err.message || "Unable to load client notes"));
     } finally {
-      setLoading(false);
+      if (reqSeq === notesReqSeqRef.current) {
+        setLoading(false);
+      }
+      if (notesAbortRef.current === controller) {
+        notesAbortRef.current = null;
+      }
     }
-  }, [statusFilter, effectiveClient, searchTerm, onNotesCountChange]);
+  }, [statusFilter, effectiveClient, searchTerm, onNotesCountChange, cleanErr]);
 
   useEffect(() => {
     loadNotes();
+    return () => {
+      if (notesAbortRef.current) {
+        try {
+          notesAbortRef.current.abort();
+        } catch { }
+        notesAbortRef.current = null;
+      }
+    };
   }, [loadNotes]);
 
   const sortedClientOptions = useMemo(() => {
@@ -100,6 +132,7 @@ export default function ClientNotesView({
   }, [clients]);
 
   const handleSendReply = async (noteId) => {
+    if (isReadOnly) return;
     const body = String(replyDrafts[noteId] || "").trim();
     if (!body) return;
     setReplyBusyId(noteId);
@@ -119,13 +152,14 @@ export default function ClientNotesView({
       setReplyDrafts((prev) => ({ ...prev, [noteId]: "" }));
       await loadNotes();
     } catch (err) {
-      setError(err.message || "Failed to send reply");
+      setError(cleanErr(err.message || "Failed to send reply"));
     } finally {
       setReplyBusyId("");
     }
   };
 
   const handleToggleStatus = async (note) => {
+    if (isReadOnly) return;
     const action = note.status === "resolved" ? "reopen" : "resolve";
     setStatusBusyId(note.id);
     setError("");
@@ -142,7 +176,7 @@ export default function ClientNotesView({
       if (!data.success) throw new Error(data.error || "Failed to update status");
       await loadNotes();
     } catch (err) {
-      setError(err.message || "Failed to update status");
+      setError(cleanErr(err.message || "Failed to update status"));
     } finally {
       setStatusBusyId("");
     }
@@ -538,9 +572,10 @@ export default function ClientNotesView({
                 >
                   <textarea
                     rows={2}
+                    disabled={isReadOnly}
                     value={replyDrafts[note.id] || ""}
                     onChange={(e) => setReplyDrafts((prev) => ({ ...prev, [note.id]: e.target.value }))}
-                    placeholder="Write a reply to the client (they will be notified by email)..."
+                    placeholder={isReadOnly ? "Read-only session" : "Write a reply to the client (they will be notified by email)..."}
                     style={{
                       flex: "1 1 280px",
                       padding: "8px 10px",
@@ -555,7 +590,7 @@ export default function ClientNotesView({
                   <div style={{ display: "flex", gap: "8px", alignItems: "center" }}>
                     <button
                       type="button"
-                      disabled={replyBusyId === note.id || !String(replyDrafts[note.id] || "").trim()}
+                      disabled={isReadOnly || replyBusyId === note.id || !String(replyDrafts[note.id] || "").trim()}
                       onClick={() => handleSendReply(note.id)}
                       style={{
                         padding: "8px 14px",
@@ -566,11 +601,11 @@ export default function ClientNotesView({
                         border: "none",
                         borderRadius: "7px",
                         cursor:
-                          replyBusyId === note.id || !String(replyDrafts[note.id] || "").trim()
+                          isReadOnly || replyBusyId === note.id || !String(replyDrafts[note.id] || "").trim()
                             ? "not-allowed"
                             : "pointer",
                         opacity:
-                          replyBusyId === note.id || !String(replyDrafts[note.id] || "").trim()
+                          isReadOnly || replyBusyId === note.id || !String(replyDrafts[note.id] || "").trim()
                             ? 0.6
                             : 1,
                         fontFamily: "inherit",
@@ -581,7 +616,7 @@ export default function ClientNotesView({
 
                     <button
                       type="button"
-                      disabled={statusBusyId === note.id}
+                      disabled={isReadOnly || statusBusyId === note.id}
                       onClick={() => handleToggleStatus(note)}
                       style={{
                         padding: "8px 12px",
@@ -591,8 +626,8 @@ export default function ClientNotesView({
                         color: note.status === "resolved" ? "#475569" : "#15803d",
                         border: `1px solid ${note.status === "resolved" ? "#cbd5e1" : "#86efac"}`,
                         borderRadius: "7px",
-                        cursor: statusBusyId === note.id ? "wait" : "pointer",
-                        opacity: statusBusyId === note.id ? 0.75 : 1,
+                        cursor: isReadOnly ? "not-allowed" : statusBusyId === note.id ? "wait" : "pointer",
+                        opacity: isReadOnly ? 0.6 : statusBusyId === note.id ? 0.75 : 1,
                         display: "inline-flex",
                         alignItems: "center",
                         gap: "6px",

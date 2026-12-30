@@ -456,7 +456,7 @@ export default function DeepDivePopover({
                     : Boolean(sec.defaultExpanded);
                 const isAdjustment = Boolean(sec.isAdjustment);
 
-                if (isAdjustment) {
+                if (isAdjustment && !sec.sourceBadge && !sec.subtitle) {
                   return (
                     <div
                       key={secKey}

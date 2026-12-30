@@ -59,36 +59,26 @@ export function round2(n) {
   return Math.round((Number(n) || 0) * 100) / 100;
 }
 
-export function parseReconMoney(val) {
+import { parseMoney, formatMoney } from "../../../utils/formatMoney.js";
+
+export function parseReconMoney(val, thousandsSeparator = undefined) {
   if (val == null || val === "") return 0;
   if (typeof val === "number") return Number.isFinite(val) ? val : 0;
   const str = String(val).trim();
   if (!str) return 0;
-  const isParen = /^\(.*\)$/.test(str);
-  const clean = str.replace(/[£$€,\s()]/g, "");
-  const num = parseFloat(clean);
-  if (!Number.isFinite(num)) return 0;
-  return isParen ? -num : num;
+  return parseMoney(str, thousandsSeparator);
 }
 
-export function formatReconGBP(num, currencySymbol = "£") {
-  if (num == null || Number.isNaN(Number(num))) return `${currencySymbol}0.00`;
-  const val = Number(num);
-  const sign = val < 0 ? "-" : "";
-  return `${sign}${currencySymbol}${Math.abs(val).toLocaleString("en-GB", {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  })}`;
+export function formatReconGBP(num, currencySymbol = undefined, thousandsSeparator = undefined) {
+  if (num == null || Number.isNaN(Number(num))) return formatMoney(0, 2, currencySymbol, thousandsSeparator);
+  return formatMoney(Number(num), 2, currencySymbol, thousandsSeparator);
 }
 
-export function formatSignedReconGBP(num, currencySymbol = "£") {
-  if (num == null || Number.isNaN(Number(num))) return `${currencySymbol}0.00`;
+export function formatSignedReconGBP(num, currencySymbol = undefined, thousandsSeparator = undefined) {
+  if (num == null || Number.isNaN(Number(num))) return formatMoney(0, 2, currencySymbol, thousandsSeparator);
   const val = Number(num);
-  const sign = val > 0 ? "+" : val < 0 ? "-" : "";
-  return `${sign}${currencySymbol}${Math.abs(val).toLocaleString("en-GB", {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  })}`;
+  const prefix = val > 0 ? "+" : "";
+  return `${prefix}${formatMoney(val, 2, currencySymbol, thousandsSeparator)}`;
 }
 
 export function getReconRowKey(rowOrObj) {

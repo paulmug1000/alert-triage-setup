@@ -138,7 +138,8 @@ export function formatJsDate(date) {
  */
 export function edate(date, months) {
   const d = new Date(date.getTime());
-  const targetMonth = d.getUTCMonth() + (Number(months) || 0);
+  const wholeMonths = Math.trunc(Number(months) || 0);
+  const targetMonth = d.getUTCMonth() + wholeMonths;
   d.setUTCMonth(targetMonth);
   const expectedMonth = ((targetMonth % 12) + 12) % 12;
   if (d.getUTCMonth() !== expectedMonth) {
@@ -324,7 +325,7 @@ export function transformCrmRows({
 
       const edateMinusOneStr = (m) => {
         const ed = edate(startDateObj, m);
-        ed.setDate(ed.getDate() - 1);
+        ed.setUTCDate(ed.getUTCDate() - 1);
         return formatJsDate(ed);
       };
 

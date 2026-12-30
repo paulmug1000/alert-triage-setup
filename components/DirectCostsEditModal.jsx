@@ -14,6 +14,7 @@ import {
   sanitizeSpreadsheetTerms,
   getRetainerRowMonthLabel,
 } from "../utils/helpers";
+import { formatMoney as formatMoneyUtil, parseMoney as parseMoneyUtil } from "../utils/formatMoney";
 import {
   groupAssignmentJobsForDisplay,
   getVisibleVarSeriesMonths,
@@ -49,11 +50,24 @@ export default function DirectCostsEditModal({
   const isReadOnly = Boolean(auth.user?.isReadOnly);
   const isAdmin = propIsAdmin !== undefined ? propIsAdmin : (!isReadOnly && !!(auth.user?.isAdmin || auth.user?.role === "Admin"));
   const { rowNum, slotNum, slot, jobName, jobClient, tabName, job } = editSlot;
-  const mobileViewport = useMobileVisualViewport(true);
+  const resolvedClientObj = useMemo(() => {
+    const cName = client?.clientName || client?.name || jobClient || editSlot?.jobClient;
+    if (cName && allClientsMap) {
+      return allClientsMap[cName] || Object.values(allClientsMap).find((c) => String(c.clientName || "").toLowerCase() === String(cName).toLowerCase()) || null;
+    }
+    return null;
+  }, [client, jobClient, editSlot?.jobClient, allClientsMap]);
+  const currencySymbol = client?.currencySymbol || job?.currencySymbol || resolvedClientObj?.currencySymbol || "£";
+  const thousandsSeparator = client?.thousandsSeparator || job?.thousandsSeparator || resolvedClientObj?.thousandsSeparator || (currencySymbol === "€" ? "." : ",");
+  const fmtMoney2 = useCallback(
+    (v) => formatMoneyUtil(v, 2, currencySymbol, thousandsSeparator),
+    [currencySymbol, thousandsSeparator]
+  );
+  const mobileViewport = useMobileVisualViewport(Boolean(editSlot));
   const bodyRef = useRef(null);
 
   const [description, setDescription] = useState(slot.description || "");
-  const [amount, setAmount] = useState(stripCurrency(slot.amount));
+  const [amount, setAmount] = useState(stripCurrency(slot.amount, thousandsSeparator));
   const [vat, setVat] = useState(/^[£$€]?\d/.test(String(slot.vat || "")) ? "" : (slot.vat || "No"));
   const [date, setDate] = useState(slot.date || "");
   const [daysToPay, setDaysToPay] = useState(() => {
@@ -237,7 +251,7 @@ export default function DirectCostsEditModal({
 
   const initialDcRef = useRef({
     description: slot.description || "",
-    amount: stripCurrency(slot.amount),
+    amount: stripCurrency(slot.amount, thousandsSeparator),
     vat: /^[£$€]?\d/.test(String(slot.vat || "")) ? "" : (slot.vat || "No"),
     date: slot.date || "",
     daysToPay: (() => {
@@ -402,12 +416,11 @@ export default function DirectCostsEditModal({
       !job.isJobCosting &&
       !isConfirmedFixedRetainerJob(job)
     ) {
-      const oldAmtNum = parseFloat(stripCurrency(slot.amount)) || 0;
+      const oldAmtNum = parseMoneyUtil(slot.amount, thousandsSeparator);
       const newAmtNum = isLocked
-        ? (oldAmtNum || parseFloat(stripCurrency(amount)) || 0)
-        : (parseFloat(stripCurrency(amount)) || 0);
-      const jobDcBudget =
-        parseFloat(String(job.rows?.[0]?.directCosts ?? job.directCosts ?? "0").replace(/[£$€,\s]/g, "")) || 0;
+        ? (oldAmtNum || parseMoneyUtil(amount, thousandsSeparator))
+        : parseMoneyUtil(amount, thousandsSeparator);
+      const jobDcBudget = parseMoneyUtil(job.rows?.[0]?.directCosts ?? job.directCosts ?? 0, thousandsSeparator);
       let otherRealCosts = 0;
       const currentExpUuid = editSlot.expenseUuid || slot?.expenseUuid || null;
       (job.rows || []).forEach((r) => {
@@ -421,7 +434,7 @@ export default function DirectCostsEditModal({
           const slDesc = String(sl.description || "").trim();
           const slStatus = String(sl.status || "").trim();
           if ((slId || slDesc) && !isPlaceholderExpense(slId, slDesc, slStatus)) {
-            otherRealCosts += parseFloat(String(sl.amount).replace(/[£$€,\s]/g, "")) || 0;
+            otherRealCosts += parseMoneyUtil(sl.amount, thousandsSeparator);
           }
         });
       });
@@ -445,8 +458,8 @@ export default function DirectCostsEditModal({
     if (isReadOnly || !fixedRetainerPeriodCtx) return;
     let parsedAmt = 0;
     if (!resetToBase) {
-      const cleaned = parseFloat(String(newAmount ?? "").replace(/[£$€,\s]/g, ""));
-      if (!Number.isFinite(cleaned) || cleaned < 0) {
+      const cleaned = parseMoneyUtil(newAmount, thousandsSeparator);
+      if (String(newAmount ?? "").trim() === "" || !Number.isFinite(cleaned) || cleaned < 0) {
         alert("Please enter a valid non-negative direct cost budget.");
         return;
       }
@@ -731,7 +744,7 @@ export default function DirectCostsEditModal({
       return;
     }
 
-    const targetBudget = parseFloat(String(targetJob.rows?.[0]?.directCosts || "0").replace(/[£$€,\s]/g, "")) || 0;
+    const targetBudget = parseMoneyUtil(targetJob.rows?.[0]?.directCosts || 0, thousandsSeparator);
 
     let targetRealCostsTotal = 0;
     (targetJob.rows || []).forEach((r) => {
@@ -740,7 +753,7 @@ export default function DirectCostsEditModal({
         const slDesc = String(sl.description || "").trim();
         const slStatus = String(sl.status || "").trim();
         if ((slId || slDesc) && !isPlaceholderExpense(slId, slDesc, slStatus)) {
-          targetRealCostsTotal += parseFloat(String(sl.amount).replace(/[£$€,\s]/g, "")) || 0;
+          targetRealCostsTotal += parseMoneyUtil(sl.amount, thousandsSeparator);
         }
       });
     });
@@ -994,17 +1007,17 @@ export default function DirectCostsEditModal({
               {re ? (
                 isUnderrun ? (
                   <>
-                    Moving this expense brings {re.periodLabel} direct costs on <strong>&ldquo;{budgetPrompt.targetJobName}&rdquo;</strong> to <strong>£{re.projectedTotal.toFixed(2)}</strong>, against the current {re.periodLabel} budget of <strong>£{re.currentBudget.toFixed(2)}</strong>.
-                    <br />If no more bills are expected for {re.periodLabel}, set this month&apos;s budget to remove the £{re.remainingPlaceholderIfKept.toFixed(2)} placeholder.
+                    Moving this expense brings {re.periodLabel} direct costs on <strong>&ldquo;{budgetPrompt.targetJobName}&rdquo;</strong> to <strong>{fmtMoney2(re.projectedTotal)}</strong>, against the current {re.periodLabel} budget of <strong>{fmtMoney2(re.currentBudget)}</strong>.
+                    <br />If no more bills are expected for {re.periodLabel}, set this month&apos;s budget to remove the {fmtMoney2(re.remainingPlaceholderIfKept)} placeholder.
                   </>
                 ) : (
                   <>
-                    Moving this expense brings {re.periodLabel} direct costs on <strong>&ldquo;{budgetPrompt.targetJobName}&rdquo;</strong> to <strong>£{re.projectedTotal.toFixed(2)}</strong>, which exceeds the current {re.periodLabel} budget of <strong>£{re.currentBudget.toFixed(2)}</strong>.
+                    Moving this expense brings {re.periodLabel} direct costs on <strong>&ldquo;{budgetPrompt.targetJobName}&rdquo;</strong> to <strong>{fmtMoney2(re.projectedTotal)}</strong>, which exceeds the current {re.periodLabel} budget of <strong>{fmtMoney2(re.currentBudget)}</strong>.
                   </>
                 )
               ) : (
                 <>
-                  {budgetPrompt.mode === "save" ? "Saving this expense" : "Moving this expense"} brings total direct costs on <strong>&ldquo;{budgetPrompt.targetJobName}&rdquo;</strong> to <strong>£{budgetPrompt.projectedTotal.toFixed(2)}</strong>, which exceeds its current direct costs budget of <strong>£{budgetPrompt.currentBudget.toFixed(2)}</strong>.
+                  {budgetPrompt.mode === "save" ? "Saving this expense" : "Moving this expense"} brings total direct costs on <strong>&ldquo;{budgetPrompt.targetJobName}&rdquo;</strong> to <strong>{fmtMoney2(budgetPrompt.projectedTotal)}</strong>, which exceeds its current direct costs budget of <strong>{fmtMoney2(budgetPrompt.currentBudget)}</strong>.
                   <br />Would you like to increase the job&apos;s direct costs budget to match?
                 </>
               )}
@@ -1033,7 +1046,7 @@ export default function DirectCostsEditModal({
                 style={{ padding: "6px 14px", background: "#2563eb", border: "none", borderRadius: "5px", fontSize: "var(--pma-text-sm, 12px)", fontWeight: "600", color: "#ffffff", cursor: "pointer" }}
               >
                 {re
-                  ? `${isUnderrun ? "Set" : "Update"} ${re.periodLabel} budget to £${re.projectedTotal.toFixed(2)}`
+                  ? `${isUnderrun ? "Set" : "Update"} ${re.periodLabel} budget to ${fmtMoney2(re.projectedTotal)}`
                   : "Yes, increase direct costs"}
               </button>
             </div>
@@ -1080,12 +1093,12 @@ export default function DirectCostsEditModal({
         ) : movingExpense ? (
           <div>
             <div style={{ fontSize: "var(--pma-text-base, 13px)", color: "#475569", marginBottom: "12px" }}>
-              Select a new destination job for <strong>{cleanModalLabel || "this expense"}</strong> (£{fullExpenseAmount.toFixed(2)}):
+              Select a new destination job for <strong>{cleanModalLabel || "this expense"}</strong> ({fmtMoney2(fullExpenseAmount)}):
             </div>
 
             {partPaidOverview && (
               <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#0369a1", background: "#f0f9ff", border: "1px solid #bae6fd", borderRadius: "6px", padding: "8px 10px", marginBottom: "12px" }}>
-                Part-paid bill ({partPaidOverview.siblingSlots.length} entries, total £{partPaidOverview.totalAmount.toFixed(2)}) — moving applies to all entries together.
+                Part-paid bill ({partPaidOverview.siblingSlots.length} entries, total {fmtMoney2(partPaidOverview.totalAmount)}) — moving applies to all entries together.
               </div>
             )}
 
@@ -1162,7 +1175,7 @@ export default function DirectCostsEditModal({
                             {visibleMonths.map((mrJob, mIdx) => {
                               const jr = mrJob.rows?.[0] || {};
                               const mLabel = formatAssignmentMonthYear(jr.startDate) || getRetainerRowMonthLabel(jr, mIdx, mrJob);
-                              const dcBudget = parseFloat(String(jr.directCosts || "0").replace(/[£$€,\s]/g, "")) || 0;
+                              const dcBudget = parseMoneyUtil(jr.directCosts || 0, thousandsSeparator);
                               const isMovingToThis = Boolean(
                                 saving &&
                                 selectedTargetJob &&
@@ -1197,7 +1210,7 @@ export default function DirectCostsEditModal({
                                   </div>
                                   <div style={{ textAlign: "right" }}>
                                     <div style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: "600", color: "#0f172a" }}>
-                                      {dcBudget > 0 ? `£${dcBudget.toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : "—"}
+                                      {dcBudget > 0 ? fmtMoney2(dcBudget) : "—"}
                                     </div>
                                     <div style={{ fontSize: "var(--pma-text-2xs, 10px)", color: "#64748b" }}>Direct costs</div>
                                   </div>
@@ -1223,7 +1236,7 @@ export default function DirectCostsEditModal({
                   }
 
                   const jKey = j.jobUuid || `${j.client}|||${j.jobName}|||${j.rows?.[0]?.rowNum || ""}`;
-                  const dcBudget = parseFloat(String(j.rows?.[0]?.directCosts || "0").replace(/[£$€,\s]/g, "")) || 0;
+                  const dcBudget = parseMoneyUtil(j.rows?.[0]?.directCosts || 0, thousandsSeparator);
                   const isMovingToThis = Boolean(
                     saving &&
                     selectedTargetJob &&
@@ -1261,7 +1274,7 @@ export default function DirectCostsEditModal({
                       </div>
                       <div style={{ textAlign: "right" }}>
                         <div style={{ fontSize: "var(--pma-text-sm, 12px)", fontWeight: "600", color: "#0f172a" }}>
-                          {dcBudget > 0 ? `£${dcBudget.toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : "—"}
+                          {dcBudget > 0 ? fmtMoney2(dcBudget) : "—"}
                         </div>
                         <div style={{ fontSize: "var(--pma-text-2xs, 10.5px)", color: "#64748b" }}>Direct costs</div>
                       </div>
@@ -1295,7 +1308,7 @@ export default function DirectCostsEditModal({
                 marginBottom: "14px",
                 lineHeight: "1.4",
               }}>
-                Part-paid bill ({partPaidOverview.siblingSlots.length} entries, total £{partPaidOverview.totalAmount.toFixed(2)}) — deleting or moving applies to all entries together.
+                Part-paid bill ({partPaidOverview.siblingSlots.length} entries, total {fmtMoney2(partPaidOverview.totalAmount)}) — deleting or moving applies to all entries together.
               </div>
             )}
 
@@ -1333,7 +1346,7 @@ export default function DirectCostsEditModal({
                         onClick={() => doUpdatePeriodBudget({ newAmount: fixedRetainerPeriodCtx.committedTotal })}
                         style={{ padding: "5px 10px", borderRadius: "5px", border: "none", background: "#4f46e5", color: "#ffffff", fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: "600", cursor: "pointer" }}
                       >
-                        Set {fixedRetainerPeriodCtx.periodLabel} budget to £{fixedRetainerPeriodCtx.committedTotal.toFixed(2)}
+                        Set {fixedRetainerPeriodCtx.periodLabel} budget to {fmtMoney2(fixedRetainerPeriodCtx.committedTotal)}
                       </button>
                       <button
                         type="button"
@@ -1427,7 +1440,7 @@ export default function DirectCostsEditModal({
                 <input
                   style={{
                     ...inputStyle,
-                    fontSize: "14px",
+                    fontSize: "var(--pma-text-input, 13px)",
                     fontWeight: "600",
                     color: isFieldLocked ? "#64748b" : "#0f172a",
                     border: "1px solid #94a3b8",
@@ -1442,7 +1455,7 @@ export default function DirectCostsEditModal({
               </div>
               <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "10px" }}>
                 <div>
-                  <label style={labelStyle}>Amount (£)</label>
+                  <label style={labelStyle}>Amount ({currencySymbol})</label>
                   <input
                     style={{
                       ...inputStyle,
@@ -1574,7 +1587,7 @@ export default function DirectCostsEditModal({
                       onClick={() => doUpdatePeriodBudget({ newAmount: fixedRetainerPeriodCtx.committedTotal })}
                       style={{ padding: "7px 12px", background: "#4f46e5", border: "none", borderRadius: "6px", cursor: saving ? "default" : "pointer", fontSize: "var(--pma-text-sm, 12.5px)", color: "#ffffff", fontWeight: "600" }}
                     >
-                      Set {fixedRetainerPeriodCtx.periodLabel} budget to £{fixedRetainerPeriodCtx.committedTotal.toFixed(2)}
+                      Set {fixedRetainerPeriodCtx.periodLabel} budget to {fmtMoney2(fixedRetainerPeriodCtx.committedTotal)}
                     </button>
                   )}
                   {canMoveSlot && (

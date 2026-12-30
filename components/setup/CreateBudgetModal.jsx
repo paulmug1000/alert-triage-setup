@@ -8,7 +8,7 @@ import {
 } from "../../utils/starterPlCalc";
 import { handleAlwaysRenderedGridKeyDown } from "../../utils/spreadsheetNav";
 import { deriveCalendarFyLabelFromMonths } from "../../utils/fyLabelHelper";
-import { parseLocaleNumberInput } from "../../utils/helpers";
+import { parseLocaleNumberInput, sanitizeSpreadsheetTerms } from "../../utils/helpers";
 
 function round2(n) {
   return Math.round((Number(n) || 0) * 100) / 100;
@@ -128,13 +128,13 @@ export default function CreateBudgetModal({
       const json = await res.json();
       if (reqId !== loadReqIdRef.current) return;
       if (!json.success) {
-        setFeedback({ type: "error", message: json.error || "Failed to load budget setup data." });
+        setFeedback({ type: "error", message: isAdmin ? (json.error || "Failed to load budget setup data.") : sanitizeSpreadsheetTerms(json.error || "Failed to load budget setup data.") });
       } else {
         hydrate(json);
       }
     } catch (err) {
       if (err?.name === "AbortError" || reqId !== loadReqIdRef.current) return;
-      setFeedback({ type: "error", message: err?.message || "Failed to load budget setup data." });
+      setFeedback({ type: "error", message: isAdmin ? (err?.message || "Failed to load budget setup data.") : sanitizeSpreadsheetTerms(err?.message || "Failed to load budget setup data.") });
     } finally {
       if (reqId === loadReqIdRef.current) setLoading(false);
     }
@@ -337,14 +337,14 @@ export default function CreateBudgetModal({
       });
       const json = await res.json();
       if (!json.success) {
-        setFeedback({ type: "error", message: json.error || "Failed to save budget." });
+        setFeedback({ type: "error", message: isAdmin ? (json.error || "Failed to save budget.") : sanitizeSpreadsheetTerms(json.error || "Failed to save budget.") });
       } else {
         setFeedback({ type: "success", message: "Budget saved successfully." });
         if (typeof onCompleted === "function") onCompleted(json);
         onClose();
       }
     } catch (err) {
-      setFeedback({ type: "error", message: err?.message || "Failed to save budget." });
+      setFeedback({ type: "error", message: isAdmin ? (err?.message || "Failed to save budget.") : sanitizeSpreadsheetTerms(err?.message || "Failed to save budget.") });
     } finally {
       setSaving(false);
     }

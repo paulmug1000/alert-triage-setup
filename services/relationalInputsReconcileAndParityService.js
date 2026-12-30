@@ -2229,14 +2229,21 @@ export async function preloadClientRelationalInputsBundle(
     await Promise.all([
       includeSalaries ? fetchAllRowsForClient_(supabase, "pulse_employees", ctx.clientId) : Promise.resolve([]),
       needAdjustments && adjStatus.schemaReady
-        ? Promise.resolve(
-            supabase
-              .from("pulse_employee_adjustments")
-              .select("id, client_id, client_name, scope, employee_id, budget_item_id, sheet_row_num, fy_start_ym, adjustment_type, label, start_date, end_date, enabled, config, note")
-              .eq("client_id", ctx.clientId)
-              .order("start_date", { ascending: true })
-              .range(0, 999)
-          ).then((r) => (Array.isArray(r?.data) ? r.data : []), () => [])
+        ? fetchPaginatedInputTable_(
+            supabase,
+            "pulse_employee_adjustments",
+            "id, client_id, client_name, scope, employee_id, budget_item_id, sheet_row_num, fy_start_ym, adjustment_type, label, start_date, end_date, enabled, config, note",
+            ctx.clientId
+          )
+            .then(
+              (rows) =>
+                (Array.isArray(rows) ? rows : []).sort(
+                  (a, b) =>
+                    String(a?.start_date || "").localeCompare(String(b?.start_date || "")) ||
+                    String(a?.id || "").localeCompare(String(b?.id || ""))
+                ),
+              () => []
+            )
         : Promise.resolve([]),
       includeOutgoings ? fetchAllRowsForClient_(supabase, "pulse_outgoing_items", ctx.clientId) : Promise.resolve([]),
       includeOutgNotes ? fetchAllRowsForClient_(supabase, "pulse_contractor_entries", ctx.clientId) : Promise.resolve([]),

@@ -62,6 +62,7 @@ async function main() {
 
   // 1. Incredibble duplicate Yondr rows 97..111
   const inc = cByName.get("Incredibble");
+  if (!inc) throw new Error('Active client "Incredibble" not found in clients table.');
   const { data: incDupRows, error: incDupErr } = await sb
     .from("pulse_jobs")
     .select("id, sheet_row_num, customer_name, job_name, revenue, direct_costs, start_date, end_date")
@@ -94,6 +95,7 @@ async function main() {
 
   // 2. Thrive Paul Ingram row 27 (dummy 9999)
   const thr = cByName.get("Thrive Recruitment Marketing");
+  if (!thr) throw new Error('Active client "Thrive Recruitment Marketing" not found in clients table.');
   const thrTargetId = "0fb9a967-d443-4e6c-9b7e-8b3d17be98e7";
   const thrKeepId = "ae6c02b7-9792-42ec-8cc9-64edecf3468d";
   const { data: thrJobs, error: thrJobsErr } = await sb
@@ -127,13 +129,15 @@ async function main() {
 
   // 3. Eleven Kormotech row 371 VAT? Yes -> No
   const elv = cByName.get("Eleven");
+  if (!elv) throw new Error('Active client "Eleven" not found in clients table.');
   const elvTargetId = "4dc4bac8-727c-4776-9ade-ca528dde68c6";
-  const { data: elvJob } = await sb
+  const { data: elvJob, error: elvErr } = await sb
     .from("pulse_jobs")
     .select("id, sheet_row_num, customer_name, job_name, vat_applicable, raw_scalars")
     .eq("client_id", elv.id)
     .eq("id", elvTargetId)
     .maybeSingle();
+  if (elvErr) throw new Error(`Failed loading Eleven Kormotech job: ${elvErr.message}`);
   console.log(`[3] Eleven Kormotech row ${elvJob?.sheet_row_num}: vat_applicable=${elvJob?.vat_applicable} -> No`);
 
   if (!APPLY) {

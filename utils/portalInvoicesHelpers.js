@@ -92,15 +92,19 @@ export function parseInvoiceDateToYmd(val) {
     }
   }
 
+  const formatValidYmd = (y, m, d) => {
+    if (y < 1900 || y > 2100 || m < 1 || m > 12 || d < 1 || d > 31) return "";
+    const dt = new Date(Date.UTC(y, m - 1, d));
+    if (dt.getUTCFullYear() !== y || dt.getUTCMonth() + 1 !== m || dt.getUTCDate() !== d) return "";
+    return `${y}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
+  };
+
   // YYYY-MM-DD or YYYY/MM/DD (with optional time)
   const isoMatch = str.match(/^(\d{4})[\/\-](\d{1,2})[\/\-](\d{1,2})/);
   if (isoMatch) {
-    const y = parseInt(isoMatch[1], 10);
-    const m = parseInt(isoMatch[2], 10);
-    const d = parseInt(isoMatch[3], 10);
-    if (y >= 1900 && y <= 2100 && m >= 1 && m <= 12 && d >= 1 && d <= 31) {
-      return `${y}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
-    }
+    const valid = formatValidYmd(parseInt(isoMatch[1], 10), parseInt(isoMatch[2], 10), parseInt(isoMatch[3], 10));
+    if (valid) return valid;
+    return "";
   }
 
   // DD/MM/YYYY or DD-MM-YYYY
@@ -108,11 +112,9 @@ export function parseInvoiceDateToYmd(val) {
   if (ukMatch) {
     let y = parseInt(ukMatch[3], 10);
     if (y < 100) y += 2000;
-    const m = parseInt(ukMatch[2], 10);
-    const d = parseInt(ukMatch[1], 10);
-    if (y >= 1900 && y <= 2100 && m >= 1 && m <= 12 && d >= 1 && d <= 31) {
-      return `${y}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
-    }
+    const valid = formatValidYmd(y, parseInt(ukMatch[2], 10), parseInt(ukMatch[1], 10));
+    if (valid) return valid;
+    return "";
   }
 
   // DD-Mmm-YY or DD Mmm YYYY
@@ -121,10 +123,11 @@ export function parseInvoiceDateToYmd(val) {
     const mi = MONTH_NAME_INDEX[dmyMatch[2].toLowerCase()];
     let y = parseInt(dmyMatch[3], 10);
     if (y < 100) y += 2000;
-    const d = parseInt(dmyMatch[1], 10);
-    if (mi !== undefined && y >= 1900 && y <= 2100 && d >= 1 && d <= 31) {
-      return `${y}-${String(mi + 1).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
+    if (mi !== undefined) {
+      const valid = formatValidYmd(y, mi + 1, parseInt(dmyMatch[1], 10));
+      if (valid) return valid;
     }
+    return "";
   }
 
   // Mmm-YY or Mmm YYYY (e.g. "Dec-26", "Dec 2026")

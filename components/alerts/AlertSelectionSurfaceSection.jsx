@@ -1,6 +1,7 @@
 // Extracted verbatim from components/AlertSelectionView.jsx (main JSX surface & styled-jsx).
 
 import React from "react";
+import { useMobileVisualViewport, scrollFieldIntoViewOnMobile, getSafeAreaOverlayPadding } from "../../hooks/useMobileVisualViewport";
 import { ADMIN_ONLY_ALERT_TYPES, ALERT_PRIORITY_META, ALERT_PRIORITY_TIERS, filterAnalysisResultsForAlert, formatJobEndDateDisplay, formatSeenTimestamp, formatSignedGbp, getAlertJobTarget, getInfoCardTitle, getNoActionAnalysisBanner, getProactiveAlertBulkKey, getProactiveCardTitle, isCreditNoteAlert, isNoEndDateSentinel, isPlaceholderExpense, parseDirectCostsMismatchDetail, parseInfoAlertDetail, parseRetroactiveOutgoingsDetail, parseRevenueMismatchDetail, parseSheetDate, parseUnreceivedExpensesDetail, resolveInfoAlertClientJob, sanitizeSpreadsheetTerms, stripRowInfo, toInputDateFormat, toSheetDateFormat } from "../../utils/helpers";
 import AlertSnoozeMenu from "./AlertSnoozeMenu";
 import AnimatedAlertExitWrapper from "./AnimatedAlertExitWrapper";
@@ -228,6 +229,21 @@ export function AlertSelectionSurfaceSection({ ctx }) {
     visibleNoActionAlerts,
     yeJournalModalTarget,
   } = ctx;
+  const bulkModalOpen = Boolean(showInfoBulkTaskModal || showProactiveBulkTaskModal || showBulkIgnoreModal || showBulkTaskModal);
+  const mobileViewport = useMobileVisualViewport(bulkModalOpen);
+  const bulkOverlayStyle = {
+    ...styles.modalOverlay,
+    ...(mobileViewport ? { top: `${mobileViewport.offsetTop}px`, height: `${mobileViewport.height}px`, bottom: "auto" } : {}),
+    padding: getSafeAreaOverlayPadding(mobileViewport, 8, 16),
+    boxSizing: "border-box",
+    overscrollBehavior: "contain",
+  };
+  const bulkCardStyle = {
+    ...styles.modalCard,
+    maxHeight: mobileViewport ? "100%" : "min(90dvh, 100%)",
+    overflowY: "auto",
+    WebkitOverflowScrolling: "touch",
+  };
   return (
 
     <div className="pma-page-container" style={styles.container}>
@@ -413,7 +429,17 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                 <div>
                   {Object.keys(groupedAlerts).map((type) => {
                     const groupAlerts = groupedAlerts[type];
-                    const groupKeys = groupAlerts.map((alert, idx) => getDiscrepancyAlertIdentityKey(alert, idx));
+                    const isInvoiceType = type === "invoiceDashboardDiscr";
+                    const drafts = isInvoiceType
+                      ? groupAlerts.filter(a => (a.summary?.status || "").toLowerCase() === "draft")
+                          .sort((a, b) => parseInt(a.summary?.invoiceNo || 0) - parseInt(b.summary?.invoiceNo || 0))
+                      : [];
+                    const nonDrafts = isInvoiceType
+                      ? groupAlerts.filter(a => (a.summary?.status || "").toLowerCase() !== "draft")
+                          .sort((a, b) => parseInt(a.summary?.invoiceNo || 0) - parseInt(b.summary?.invoiceNo || 0))
+                      : [];
+                    const orderedGroupAlerts = isInvoiceType ? [...nonDrafts, ...drafts] : groupAlerts;
+                    const groupKeys = orderedGroupAlerts.map((alert, idx) => getDiscrepancyAlertIdentityKey(alert, idx));
                     const allSelected = groupKeys.every(k => bulkSelected.has(k));
                     const anySelected = groupKeys.some(k => bulkSelected.has(k));
                     return (
@@ -439,18 +465,13 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                         </div>
                         <div style={{ display: "flex", flexDirection: "column", gap: 0, marginBottom: "-8px" }}>
                           {(() => {
-                            const isInvoiceType = type === "invoiceDashboardDiscr";
                             if (isInvoiceType) {
-                              const drafts = groupAlerts.filter(a => (a.summary?.status || "").toLowerCase() === "draft")
-                                .sort((a, b) => parseInt(a.summary?.invoiceNo || 0) - parseInt(b.summary?.invoiceNo || 0));
-                              const nonDrafts = groupAlerts.filter(a => (a.summary?.status || "").toLowerCase() !== "draft")
-                                .sort((a, b) => parseInt(a.summary?.invoiceNo || 0) - parseInt(b.summary?.invoiceNo || 0));
                               const renderGroup = (alerts, label, globalOffset) => alerts.length === 0 ? null : (
                                 <div key={label} style={{ marginBottom: "16px", width: "100%" }}>
                                   <div style={{ fontSize: "var(--pma-text-xs, 11px)", fontWeight: "700", color: "#888", textTransform: "uppercase", letterSpacing: "0.05em", padding: "6px 0 6px" }}>{label}</div>
                                   <div style={{ display: "flex", flexDirection: "column", gap: 0, marginBottom: "-10px", width: "100%" }}>
                                     {alerts.map((alert, localIdx) => {
-                                      const selKey = getDiscrepancyAlertIdentityKey(alert, localIdx);
+                                      const selKey = getDiscrepancyAlertIdentityKey(alert, globalOffset + localIdx);
                                       const isChecked = bulkSelected.has(selKey);
                                       const exitState = getAlertExitState(exitingAlerts, alert, selKey);
 
@@ -924,8 +945,8 @@ export function AlertSelectionSurfaceSection({ ctx }) {
 
             {/* Info bulk snooze modal */}
             {showInfoBulkTaskModal && (
-              <div style={styles.modalOverlay} onClick={e => { if (e.target === e.currentTarget && !infoBulkSubmitting) setShowInfoBulkTaskModal(false); }}>
-                <div style={styles.modalCard}>
+              <div style={bulkOverlayStyle} onClick={e => { if (e.target === e.currentTarget && !infoBulkSubmitting) setShowInfoBulkTaskModal(false); }}>
+                <div onFocusCapture={(e) => scrollFieldIntoViewOnMobile(e.target, e.currentTarget)} style={bulkCardStyle}>
                   <h3 style={styles.modalTitle}>Snooze {infoBulkSelected.size} alert{infoBulkSelected.size !== 1 ? "s" : ""}</h3>
                   <p style={styles.modalSubtitle}>Snoozed alerts move to the Snoozed tab and are shared with everyone assigned to this client. They will return automatically when the snooze date arrives.</p>
                   <textarea value={infoBulkTaskNote} onChange={e => setInfoBulkTaskNote(e.target.value)}
@@ -1312,11 +1333,14 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                             ] : []),
                                             { label: "Total billable", budget: parseFloat(revTotalStr || 0), actuals: parseFloat(invTotalStr || 0), diff: uninvNum, isTotal: true },
                                           ];
+                                          const uninvClient = getClientInfoForAlert(alert, alert.clientName || selectedClient?.clientName || "");
                                           return (
                                             <ProactiveFinancialComparisonTable
                                               alertType="uninvoiced_revenue"
                                               actualsHeader="Invoiced (real)"
                                               diffHeader="Uninvoiced"
+                                              currencySymbol={uninvClient?.currencySymbol || selectedClient?.currencySymbol || alert?.currencySymbol || "£"}
+                                              thousandsSeparator={uninvClient?.thousandsSeparator || selectedClient?.thousandsSeparator || alert?.thousandsSeparator || ","}
                                               rows={compRows}
                                             />
                                           );
@@ -1396,11 +1420,14 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                             const budgetNum = parseFloat(dCosts || 0);
                                             const unrecNum = parseFloat(unrecAmt || 0);
                                             const receivedNum = Math.max(0, Math.round((budgetNum - unrecNum) * 100) / 100);
+                                            const unrecClient = getClientInfoForAlert(alert, alert.clientName || selectedClient?.clientName || "");
                                             return (
                                               <ProactiveFinancialComparisonTable
                                                 alertType="unreceived_expenses"
                                                 actualsHeader="Received (real)"
                                                 diffHeader="Unreceived"
+                                                currencySymbol={unrecClient?.currencySymbol || selectedClient?.currencySymbol || alert?.currencySymbol || "£"}
+                                                thousandsSeparator={unrecClient?.thousandsSeparator || selectedClient?.thousandsSeparator || alert?.thousandsSeparator || ","}
                                                 rows={[{ label: "Direct costs", budget: budgetNum, actuals: receivedNum, diff: unrecNum, isTotal: true }]}
                                               />
                                             );
@@ -1892,6 +1919,7 @@ export function AlertSelectionSurfaceSection({ ctx }) {
 
                                     {alert.alertType === "crm_data_auto_corrected" && (() => {
                                       const corrKey = alert.alertKey || (alert.rowIndex != null ? `row-${alert.rowIndex}` : "");
+                                      const corrClient = getClientInfoForAlert(alert, alert.clientName || selectedClient?.clientName || "");
                                       return (
                                         <CrmDataCorrectionAlertCard
                                           alert={alert}
@@ -1899,6 +1927,8 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                           styles={styles}
                                           busyMode={resolvingCrmCorrection[corrKey]}
                                           feedback={crmCorrectionFeedback[corrKey]}
+                                          currencySymbol={corrClient?.currencySymbol || selectedClient?.currencySymbol || alert?.currencySymbol || "£"}
+                                          thousandsSeparator={corrClient?.thousandsSeparator || selectedClient?.thousandsSeparator || alert?.thousandsSeparator || ","}
                                           onResolve={handleResolveCrmDataCorrection}
                                         />
                                       );
@@ -1930,6 +1960,8 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                           feedback={closedMonthDateFeedback[cmKey]}
                                           canAct={!currentUser?.isReadOnly}
                                           isSysAdmin={Boolean(isAdmin)}
+                                          currencySymbol={selectedClient?.currencySymbol || alert?.currencySymbol}
+                                          thousandsSeparator={selectedClient?.thousandsSeparator || alert?.thousandsSeparator}
                                           onResolve={handleResolveClosedMonthDateChange}
                                         />
                                       );
@@ -1991,6 +2023,8 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                             alertType="revenue_mismatch"
                                             actualsHeader="Invoiced"
                                             diffHeader="Difference"
+                                            currencySymbol={getClientInfoForAlert(alert, alert.clientName || selectedClient?.clientName || "")?.currencySymbol || selectedClient?.currencySymbol || alert?.currencySymbol || "£"}
+                                            thousandsSeparator={getClientInfoForAlert(alert, alert.clientName || selectedClient?.clientName || "")?.thousandsSeparator || selectedClient?.thousandsSeparator || alert?.thousandsSeparator || ","}
                                             rows={[
                                               ...(hasRechargedContext ? [
                                                 { label: "Fee revenue", budget: feeRevNum, actuals: feeInvNum, diff: feeInvNum - feeRevNum, signedDiff: true },
@@ -2104,11 +2138,14 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                           {(() => {
                                             const budgetVal = parseFloat(m.expectedForRow ?? alert.expectedForRow ?? dCosts ?? 0);
                                             const expVal = parseFloat(expenses || 0);
+                                            const dcClient = getClientInfoForAlert(alert, alert.clientName || selectedClient?.clientName || "");
                                             return (
                                               <ProactiveFinancialComparisonTable
                                                 alertType="direct_costs_mismatch"
                                                 actualsHeader="Expenses"
                                                 diffHeader="Difference"
+                                                currencySymbol={dcClient?.currencySymbol || selectedClient?.currencySymbol || alert?.currencySymbol || "£"}
+                                                thousandsSeparator={dcClient?.thousandsSeparator || selectedClient?.thousandsSeparator || alert?.thousandsSeparator || ","}
                                                 rows={[{ label: "Direct costs", budget: budgetVal, actuals: expVal, diff: expVal - budgetVal, signedDiff: true, isTotal: true }]}
                                               />
                                             );
@@ -2150,8 +2187,8 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                           <div style={{ paddingLeft: "8px", marginBottom: "2px" }}>&quot;Copied to confirmed?&quot;: <strong>{md.copiedToConf || "(blank)"}</strong></div>
                                           <div style={{ marginTop: "4px", color: "#0369a1", fontStyle: "italic" }}>Expected fix: set Pipeline likelihood to 0% or mark &quot;Copied to confirmed?&quot; as Yes.</div>
                                           <ProactiveFinancialImpactNote alert={alert} />
-                                          {md.pipelineRow && (() => {
-                                            const overlapKey = alert.alertKey || alert.rowIndex || md.pipelineRow;
+                                          {(md.pipelineJobUuid || md.jobUuid || md.pipelineRow) && (() => {
+                                            const overlapKey = alert.alertKey || alert.rowIndex || md.pipelineJobUuid || md.jobUuid || md.pipelineRow;
                                             const isMarking = markingOverlapId === overlapKey;
                                             return (
                                               <div style={{ marginTop: "8px", paddingTop: "8px", borderTop: "1px solid #e2e8f0" }}>
@@ -2741,6 +2778,8 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                           clientId={tClientId}
                                           clientName={cName}
                                           sessionId={sessionId}
+                                          currencySymbol={cInfo?.currencySymbol || selectedClient?.currencySymbol}
+                                          thousandsSeparator={cInfo?.thousandsSeparator || selectedClient?.thousandsSeparator}
                                           invalidateCachedClientData={invalidateCachedClientData}
                                           onResolved={() => removeResolvedProactiveAlert(alert.alertKey, alert.rowIndex)}
                                           onOpenCommissions={
@@ -2768,6 +2807,8 @@ export function AlertSelectionSurfaceSection({ ctx }) {
                                           clientId={tClientId}
                                           clientName={cName}
                                           sessionId={sessionId}
+                                          currencySymbol={cInfo?.currencySymbol || selectedClient?.currencySymbol}
+                                          thousandsSeparator={cInfo?.thousandsSeparator || selectedClient?.thousandsSeparator}
                                           invalidateCachedClientData={invalidateCachedClientData}
                                           onResolved={() => removeResolvedProactiveAlert(alert.alertKey, alert.rowIndex)}
                                           onOpenCommissions={
@@ -3115,8 +3156,8 @@ export function AlertSelectionSurfaceSection({ ctx }) {
 
         {/* Proactive bulk snooze modal */}
         {showProactiveBulkTaskModal && (
-          <div style={styles.modalOverlay} onClick={e => { if (e.target === e.currentTarget && !proactiveBulkSubmitting) setShowProactiveBulkTaskModal(false); }}>
-            <div style={styles.modalCard}>
+          <div style={bulkOverlayStyle} onClick={e => { if (e.target === e.currentTarget && !proactiveBulkSubmitting) setShowProactiveBulkTaskModal(false); }}>
+            <div onFocusCapture={(e) => scrollFieldIntoViewOnMobile(e.target, e.currentTarget)} style={bulkCardStyle}>
               <h3 style={styles.modalTitle}>Snooze {proactiveBulkSelected.size} alert{proactiveBulkSelected.size !== 1 ? "s" : ""}</h3>
               <p style={styles.modalSubtitle}>Snoozed alerts move to the Snoozed tab and are shared with everyone assigned to this client. They will return automatically when the snooze date arrives.</p>
               <textarea value={proactiveBulkTaskNote} onChange={e => setProactiveBulkTaskNote(e.target.value)}
@@ -3157,8 +3198,8 @@ export function AlertSelectionSurfaceSection({ ctx }) {
 
         {/* Bulk ignore modal */}
         {showBulkIgnoreModal && (
-          <div style={styles.modalOverlay} onClick={e => { if (e.target === e.currentTarget && !bulkSubmitting) setShowBulkIgnoreModal(false); }}>
-            <div style={styles.modalCard}>
+          <div style={bulkOverlayStyle} onClick={e => { if (e.target === e.currentTarget && !bulkSubmitting) setShowBulkIgnoreModal(false); }}>
+            <div onFocusCapture={(e) => scrollFieldIntoViewOnMobile(e.target, e.currentTarget)} style={bulkCardStyle}>
               <h3 style={styles.modalTitle}>Ignore {bulkSelected.size} alert{bulkSelected.size !== 1 ? "s" : ""}</h3>
               <p style={styles.modalSubtitle}>These alerts will be marked as ignored and removed from future triage runs.</p>
               <textarea value={bulkIgnoreReason} onChange={e => setBulkIgnoreReason(e.target.value)}
@@ -3235,8 +3276,8 @@ export function AlertSelectionSurfaceSection({ ctx }) {
 
         {/* Bulk snooze modal */}
         {showBulkTaskModal && (
-          <div style={styles.modalOverlay} onClick={e => { if (e.target === e.currentTarget && !bulkSubmitting) setShowBulkTaskModal(false); }}>
-            <div style={styles.modalCard}>
+          <div style={bulkOverlayStyle} onClick={e => { if (e.target === e.currentTarget && !bulkSubmitting) setShowBulkTaskModal(false); }}>
+            <div onFocusCapture={(e) => scrollFieldIntoViewOnMobile(e.target, e.currentTarget)} style={bulkCardStyle}>
               <h3 style={styles.modalTitle}>Snooze {bulkSelected.size} alert{bulkSelected.size !== 1 ? "s" : ""}</h3>
               <p style={styles.modalSubtitle}>Snoozed alerts move to the Snoozed tab and are shared with everyone assigned to this client. They will return automatically when the snooze date arrives.</p>
               <textarea value={bulkTaskNote} onChange={e => setBulkTaskNote(e.target.value)}

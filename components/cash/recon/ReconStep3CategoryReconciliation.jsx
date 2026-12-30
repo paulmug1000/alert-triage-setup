@@ -7,7 +7,7 @@ import { buildAlignedComparison, formatDateDMmmYy } from "../../../utils/cashflo
 import { computeSplitTaxTransferAllocation } from "../../../utils/cashflowHorizonAndBasisHelper";
 import { normalizeEffectiveVatRate } from "../../../utils/outgoingsCashScheduleHelpers";
 import { useModalEscape } from "../../../hooks/useModalEscape";
-import { useMobileVisualViewport, getSafeAreaOverlayPadding } from "../../../hooks/useMobileVisualViewport";
+import { useMobileVisualViewport, scrollFieldIntoViewOnMobile, getSafeAreaOverlayPadding } from "../../../hooks/useMobileVisualViewport";
 import { sanitizeSpreadsheetTerms } from "../../../utils/helpers";
 import { broadcastClientDataChanged } from "../../../utils/clientDataSync";
 import { toast } from "../../../utils/toastManager";
@@ -222,6 +222,7 @@ export default function ReconStep3CategoryReconciliation({
   const [customShiftDates, setCustomShiftDates] = useState({});
   const [scheduleModalOpen, setScheduleModalOpen] = useState(false);
   const [splitTransferModal, setSplitTransferModal] = useState(null);
+  const mobileViewport = useMobileVisualViewport(Boolean(splitTransferModal));
   const [savingSplit, setSavingSplit] = useState(false);
 
   useModalEscape(Boolean(splitTransferModal), () => setSplitTransferModal(null), { isSaving: savingSplit });
@@ -560,7 +561,7 @@ export default function ReconStep3CategoryReconciliation({
                     <div key={idx} style={{ padding: "8px 10px", background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "7px", fontSize: "12px" }}>
                       <div style={{ display: "flex", justifyContent: "space-between", gap: "8px" }}>
                         <span style={{ fontWeight: "600", color: "#0f172a" }}>{b.payee || b.particulars || "Bank item"}</span>
-                        <span style={{ fontWeight: "700", fontVariantNumeric: "tabular-nums" }}>{b.inAmt || b.outAmt || "£0.00"}</span>
+                        <span style={{ fontWeight: "700", fontVariantNumeric: "tabular-nums" }}>{b.inAmt || b.outAmt || formatReconGBP(0)}</span>
                       </div>
                       <div style={{ fontSize: "11px", color: "#64748b", marginTop: "2px" }}>
                         {formatDateDMmmYy(b.date) || "—"}{b.ref ? ` · Ref: ${b.ref}` : ""}
@@ -837,7 +838,7 @@ export default function ReconStep3CategoryReconciliation({
             fontWeight: "700",
             color: Math.abs(el.variance) < 0.05 ? "#15803d" : "#991b1b",
           }}>
-            {Math.abs(el.variance) < 0.05 ? "£0.00" : formatSignedReconGBP(el.variance)}
+            {Math.abs(el.variance) < 0.05 ? formatReconGBP(0) : formatSignedReconGBP(el.variance)}
           </div>
           <div style={{ textAlign: "center" }}>
             <span style={{
@@ -1021,8 +1022,8 @@ export default function ReconStep3CategoryReconciliation({
               }}
             >
               {showInactive
-                ? `Hide ${inactiveCategories.length} inactive categor${inactiveCategories.length === 1 ? "y" : "ies"} (£0.00) ▴`
-                : `Show ${inactiveCategories.length} inactive categor${inactiveCategories.length === 1 ? "y" : "ies"} (£0.00) ▾`}
+                ? `Hide ${inactiveCategories.length} inactive categor${inactiveCategories.length === 1 ? "y" : "ies"} (${formatReconGBP(0)}) ▴`
+                : `Show ${inactiveCategories.length} inactive categor${inactiveCategories.length === 1 ? "y" : "ies"} (${formatReconGBP(0)}) ▾`}
             </button>
             {showInactive && inactiveCategories.map(renderCategoryRow)}
           </div>
@@ -1074,9 +1075,11 @@ export default function ReconStep3CategoryReconciliation({
         onSaved={onReconRefresh}
       />
 
-      {splitTransferModal && (
-        <div style={{ position: "fixed", inset: 0, background: "rgba(15, 23, 42, 0.45)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 1030, padding: "calc(16px + env(safe-area-inset-top, 0px)) calc(16px + env(safe-area-inset-right, 0px)) calc(16px + env(safe-area-inset-bottom, 0px)) calc(16px + env(safe-area-inset-left, 0px))", boxSizing: "border-box" }}>
-          <div style={{ width: "100%", maxWidth: "480px", background: "#ffffff", borderRadius: "12px", padding: "20px 22px", boxShadow: "0 20px 30px rgba(15, 23, 42, 0.18)" }}>
+      {splitTransferModal && (() => {
+        const splitVp = mobileViewport;
+        return (
+        <div style={{ position: "fixed", inset: 0, ...(splitVp ? { top: `${splitVp.offsetTop}px`, height: `${splitVp.height}px`, bottom: "auto" } : {}), background: "rgba(15, 23, 42, 0.45)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 1030, padding: getSafeAreaOverlayPadding(splitVp, 8, 16), boxSizing: "border-box", overscrollBehavior: "contain" }}>
+          <div onFocusCapture={(e) => scrollFieldIntoViewOnMobile(e.target, e.currentTarget)} style={{ width: "100%", maxWidth: "480px", maxHeight: splitVp ? "100%" : "min(90dvh, 100%)", overflowY: "auto", WebkitOverflowScrolling: "touch", background: "#ffffff", borderRadius: "12px", padding: "20px 22px", boxShadow: "0 20px 30px rgba(15, 23, 42, 0.18)" }}>
             <h4 style={{ margin: "0 0 6px", fontSize: "16px", fontWeight: "700", color: "#0f172a" }}>
               Split tax transfer reconciliation
             </h4>
@@ -1087,7 +1090,7 @@ export default function ReconStep3CategoryReconciliation({
               {[
                 { id: "corp_first", label: "Allocate to corporation tax first, remainder to VAT" },
                 { id: "vat_first", label: "Allocate to VAT first, remainder to corporation tax" },
-                { id: "missed", label: "Missed transfer (£0.00 actual for both)" },
+                { id: "missed", label: `Missed transfer (${formatReconGBP(0)} actual for both)` },
               ].map((opt) => (
                 <label key={opt.id} style={{ display: "flex", alignItems: "center", gap: "8px", padding: "8px 10px", border: "1px solid #cbd5e1", borderRadius: "7px", cursor: "pointer" }}>
                   <input
@@ -1119,7 +1122,8 @@ export default function ReconStep3CategoryReconciliation({
             </div>
           </div>
         </div>
-      )}
+        );
+      })()}
     </div>
   );
 }

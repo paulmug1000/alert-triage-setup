@@ -99,7 +99,7 @@ async function main() {
   const adjRowNums = CASH_COMPOSABLE_CATEGORIES.flatMap((c) => [c.primaryAdjRow, c.secondaryAdjRow]);
   let clientsQuery = supabase
     .from("clients")
-    .select("id, client_name, client_sheet_id, status")
+    .select("id, client_name, client_sheet_id, master_sheet_id, status")
     .order("client_name", { ascending: true });
   if (!includeArchived) {
     clientsQuery = clientsQuery.eq("status", "live");
@@ -149,6 +149,9 @@ async function main() {
           .order("id", { ascending: true })
       ),
     ]);
+
+    if (itemsRes?.error) throw new Error(`Failed loading pulse_cash_adjustment_items for ${client.client_name}: ${itemsRes.error.message || itemsRes.error}`);
+    if (rawAdjsRes?.error) throw new Error(`Failed loading pulse_cash_adjustments for ${client.client_name}: ${rawAdjsRes.error.message || rawAdjsRes.error}`);
 
     const items = itemsRes?.data || [];
     const rawAdjs = (rawAdjsRes?.data || []).filter((r) => r && r.managed_by_tax_bills !== true);

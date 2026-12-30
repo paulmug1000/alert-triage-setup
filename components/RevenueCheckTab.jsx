@@ -253,10 +253,11 @@ export default function RevenueCheckTab({
       const json = await postMutation({ action: "sync_and_evaluate" });
       setCheckData(json);
       const warns = Array.isArray(json.warnings) ? json.warnings : [];
+      const cleanWarns = warns.map((w) => (isSysAdmin ? w : sanitizeSpreadsheetTerms(w)));
       setStatusMsg({
         type: warns.length > 0 ? "warning" : "success",
         text: warns.length > 0
-          ? `Synced with warnings: ${warns.join("; ")}`
+          ? `Synced with warnings: ${cleanWarns.join("; ")}`
           : `Cross check updated for ${selectedClient} (${targetMonthLabel}).`,
       });
     } catch (err) {

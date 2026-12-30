@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { cleanUserFacingText } from "../../utils/helpers";
+import { cleanUserFacingText, sanitizeSpreadsheetTerms } from "../../utils/helpers";
 
 function buildInitialEntry_(item) {
   const existing = Array.isArray(item?.existingOptions) ? item.existingOptions : [];
@@ -144,14 +144,14 @@ export default function UnmappedCrmValueMappingCard({
       });
       const data = await res.json().catch(() => null);
       if (!res.ok || !data?.success) {
-        setErrorMsg(data?.error || "Could not save mapping. Please try again.");
+        setErrorMsg(sanitizeSpreadsheetTerms(data?.error || "Could not save mapping. Please try again."));
         return;
       }
       if (typeof onSuccess === "function") {
         onSuccess(data);
       }
     } catch (err) {
-      setErrorMsg(err?.message || "Network error while saving mapping.");
+      setErrorMsg(sanitizeSpreadsheetTerms(err?.message || "Network error while saving mapping."));
     } finally {
       setIsSaving(false);
     }

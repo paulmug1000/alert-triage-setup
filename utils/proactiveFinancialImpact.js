@@ -11,7 +11,13 @@ function r2_(n) {
 function toMoneyNum_(val) {
   if (val === "" || val === null || val === undefined) return 0;
   if (typeof val === "number") return Number.isFinite(val) ? val : 0;
-  const n = parseFloat(String(val).replace(/[£$€,\s]/g, ""));
+  const raw = String(val).trim();
+  if (!raw) return 0;
+  const isParenNeg = raw.startsWith("(") && raw.endsWith(")");
+  let cleaned = raw.replace(/[£$€,\s()]/g, "");
+  if (!cleaned || cleaned === "-") return 0;
+  if (isParenNeg && !cleaned.startsWith("-")) cleaned = `-${cleaned}`;
+  const n = parseFloat(cleaned);
   return Number.isFinite(n) ? n : 0;
 }
 

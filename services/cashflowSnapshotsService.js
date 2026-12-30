@@ -277,6 +277,7 @@ export async function runMonthlyCashflowSnapshotSweep({
     sb.from("client_setup_state").select("client_name, setup_status"),
   ]);
   if (clientsRes.error) throw new Error(`Failed loading clients: ${clientsRes.error.message}`);
+  if (setupRes.error) throw new Error(`Snapshot sweep failed loading setup states: ${setupRes.error.message}`);
 
   const setupInProgress = new Set();
   for (const s of setupRes?.data || []) {

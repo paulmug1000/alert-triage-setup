@@ -455,8 +455,18 @@ export async function saveJobRecognitionSchedule({
     (r) => (r?.revenue_mode ?? r?.revenueMode) === "closed_pin" || (r?.direct_cost_mode ?? r?.directCostMode) === "closed_pin"
   );
 
-  const prevRecMode = String(jobRow.recognition_mode || "straight_line").trim().toLowerCase();
-  const prevDcMode = String(jobRow.direct_cost_phasing_mode || "follow_revenue").trim().toLowerCase();
+  const fb = !status.schedulesTableReady ? extractFallbackJobRecognitionSchedule(jobRow) : null;
+  const prevRecMode = String(
+    (status.jobsModeColsReady ? jobRow.recognition_mode : fb?.recognitionMode) ||
+      (/^\[split\]/i.test(String(jobRow.uneven_split || "").trim()) ? "custom_schedule" : "straight_line")
+  )
+    .trim()
+    .toLowerCase();
+  const prevDcMode = String(
+    (status.jobsModeColsReady ? jobRow.direct_cost_phasing_mode : fb?.directCostPhasingMode) || "follow_revenue"
+  )
+    .trim()
+    .toLowerCase();
   const hasClosedDeliveryMonths = Boolean(
     reconciledThroughYm && months.some((m) => m?.periodYm && m.periodYm <= reconciledThroughYm)
   );
@@ -555,7 +565,36 @@ export async function saveJobRecognitionSchedule({
           continue;
         }
         if (!prev && inc) {
-          throw new Error(`Month ${ym} is closed. Admin/ClientManager unlock is required to override closed months.`);
+          const incRevAmt = ROUND2(Number(inc.revenueAmount ?? inc.revenue_amount ?? 0));
+          const incDcAmt = ROUND2(Number(inc.directCostAmount ?? inc.direct_cost_amount ?? 0));
+          const baseRevAmt = ROUND2(Number(base?.revenueAmount ?? 0));
+          const baseDcAmt = ROUND2(Number(base?.directCostAmount ?? 0));
+          const incMilestonePct = Number(inc.milestonePct ?? inc.milestone_pct ?? 0);
+          const incRevMode = String(inc.revenueMode ?? inc.revenue_mode ?? "auto").trim().toLowerCase();
+          const incDcMode = String(inc.directCostMode ?? inc.direct_cost_mode ?? "follow_revenue").trim().toLowerCase();
+          const isUnchangedBaseline =
+            Boolean(base) &&
+            Math.abs(incRevAmt - baseRevAmt) <= 0.01 &&
+            Math.abs(incDcAmt - baseDcAmt) <= 0.01 &&
+            incRevMode !== "paused" &&
+            incDcMode !== "paused" &&
+            !(incRevMode === "milestone_pct" && Math.abs(incMilestonePct) > 0.0001);
+          if (!isUnchangedBaseline) {
+            throw new Error(`Month ${ym} is closed. Admin/ClientManager unlock is required to override closed months.`);
+          }
+          nextRows.push({
+            periodYm: ym,
+            revenueMode: "closed_pin",
+            revenueAmount: Number(base.revenueAmount ?? 0),
+            milestonePct: 0,
+            milestoneLabel: String(inc?.milestoneLabel ?? inc?.milestone_label ?? ""),
+            directCostMode: "closed_pin",
+            directCostAmount: Number(base.directCostAmount ?? 0),
+            lockedAt: nowIso,
+            lockedBy: actor,
+            notes: String(inc?.notes ?? "Closed month preserved"),
+          });
+          continue;
         }
         if (!prev && !inc && base) {
           nextRows.push({

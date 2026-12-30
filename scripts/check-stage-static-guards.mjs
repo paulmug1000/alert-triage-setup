@@ -542,7 +542,10 @@ function scanSupabaseChains(src, relPath, { schema, enforcePaginationAndColumns 
       }
       if (step.name === "limit") {
         const args = splitTopLevelJsArgs(step.rawArgs);
-        const litVal = Number(String(args[0] || "").trim());
+        const rawLim = String(args[0] || "").trim().replace(/_/g, "");
+        const isNumLit = /^-?\d+(?:\.\d+)?$/.test(rawLim);
+        const litVal = isNumLit ? Number(rawLim) : NaN;
+        const isMathMinBounded = /^Math\.min\s*\([\s\S]*,\s*(\d+)\s*\)$/.exec(rawLim);
         if (Number.isFinite(litVal) && litVal > 1000) {
           violations.push({
             rule: "POSTGREST_TRUNCATION_LIMIT",
@@ -550,7 +553,9 @@ function scanSupabaseChains(src, relPath, { schema, enforcePaginationAndColumns 
             line: step.line,
             message: `.from("${tableLiteral}").limit(${litVal}) exceeds PostgREST max_rows=1000; use fetchAllPagedRows().`,
           });
-        } else {
+        } else if (isNumLit && litVal <= 1000) {
+          isBounded = true;
+        } else if (isMathMinBounded && Number(isMathMinBounded[1]) <= 1000) {
           isBounded = true;
         }
       }
@@ -559,8 +564,12 @@ function scanSupabaseChains(src, relPath, { schema, enforcePaginationAndColumns 
       }
       if (step.name === "range") {
         const args = splitTopLevelJsArgs(step.rawArgs);
-        const a = Number(String(args[0] || "").trim());
-        const b = Number(String(args[1] || "").trim());
+        const rawA = String(args[0] || "").trim().replace(/_/g, "");
+        const rawB = String(args[1] || "").trim().replace(/_/g, "");
+        const isALit = /^-?\d+$/.test(rawA);
+        const isBLit = /^-?\d+$/.test(rawB);
+        const a = isALit ? Number(rawA) : NaN;
+        const b = isBLit ? Number(rawB) : NaN;
         if (Number.isFinite(a) && Number.isFinite(b) && b - a + 1 > 1000) {
           violations.push({
             rule: "POSTGREST_TRUNCATION_RANGE",
@@ -569,8 +578,16 @@ function scanSupabaseChains(src, relPath, { schema, enforcePaginationAndColumns 
             message: `.from("${tableLiteral}").range(${a}, ${b}) spans ${b - a + 1} rows (> PostgREST max_rows=1000); paginate in <=1000 chunks.`,
           });
         }
-        hasRangeCall = true;
-        isBounded = true;
+        const relSpanMatch = rawA && new RegExp(`^${rawA.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*\\+\\s*(\\d+)$`).exec(rawB);
+        const inPaginatedContext =
+          (Number.isFinite(a) && Number.isFinite(b) && b - a + 1 <= 1000) ||
+          (relSpanMatch && Number(relSpanMatch[1]) + 1 <= 1000) ||
+          /\b(?:from|offset|start|pageStart)\b/i.test(rawA) ||
+          /\b(?:fetchAllPaged|fetchPaged|fetchAllPaginated|fetchPaginated)\b/.test(src.slice(Math.max(0, m.index - 600), m.index));
+        if (inPaginatedContext) {
+          hasRangeCall = true;
+          isBounded = true;
+        }
       }
       if (step.name === "eq" || step.name === "in") {
         const args = splitTopLevelJsArgs(step.rawArgs);
@@ -752,8 +769,8 @@ function scanSupabaseChains(src, relPath, { schema, enforcePaginationAndColumns 
     }
   }
 
-  // Check 5: Indirect pagination helper calls (`fetchAllPaginated(sb, "table", "cols")`, etc.)
-  const helperRe = /\b(?:fetchAllPaginated|fetchPaginated|fetchPaginatedRows_|fetchPaginatedInputTable_|fetchPaginatedTableForClient_|fetchSingleByClientId|fetchPaginatedByClientId)\s*\(\s*[A-Za-z_$][A-Za-z0-9_$]*\s*,\s*(["'`])([a-z0-9_]+)\1\s*,\s*(["'`])([^"'`]+)\3/gi;
+  // Check 5: Indirect pagination helper calls (`fetchAllPaginated(sb, "table", "cols")`, `fetchPaged(sb, "table", "cols")`, etc.)
+  const helperRe = /\b(?:fetchAllPaginated|fetchPaginated|fetchPaged|fetchPaged_|fetchPaginatedRows_|fetchPaginatedInputTable_|fetchPaginatedTableForClient_|fetchSingleByClientId|fetchPaginatedByClientId)\s*\(\s*[A-Za-z_$][A-Za-z0-9_$]*\s*,\s*(["'`])([a-z0-9_]+)\1\s*,\s*(["'`])([^"'`]+)\3/gi;
   let hm;
   while ((hm = helperRe.exec(src)) !== null) {
     const tableLiteral = hm[2];
@@ -770,7 +787,17 @@ function scanSupabaseChains(src, relPath, { schema, enforcePaginationAndColumns 
       continue;
     }
     const tableCols = schema.tables.get(tableName);
-    if (!tableCols) continue;
+    if (!tableCols) {
+      if (!schema.views.has(tableName)) {
+        violations.push({
+          rule: "UNKNOWN_TABLE",
+          file: relPath,
+          line: helperLine,
+          message: `Pagination helper references unknown table/view "${tableLiteral}".`,
+        });
+      }
+      continue;
+    }
     for (const col of parseSelectColumnNames(colsRaw)) {
       if (!tableCols.has(col)) {
         violations.push({

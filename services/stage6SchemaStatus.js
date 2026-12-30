@@ -379,73 +379,136 @@ export async function patchTenantConnectorConfig(
   const st6 = await checkStage6SchemaStatus({ supabase: sb });
 
   if (st6.stage6Ready) {
-    const { data: existing, error: readErr } = await sb
-      .from("tenant_key_info")
-      .select("client_id, client_name, accounting_coa_categories, connector_state")
-      .eq("client_id", resolved.clientId)
-      .maybeSingle();
-    if (readErr) {
-      throw new Error(`tenant_key_info connector read failed: ${readErr.message}`);
-    }
-
-    const prevState =
-      existing?.connector_state && typeof existing.connector_state === "object" && !Array.isArray(existing.connector_state)
-        ? { ...existing.connector_state }
-        : {};
+    const mergeKeys = ["script_properties", "year0_formula_rows", "client_key_info_notes"];
+    const connectorPatch = {};
     for (const k of CONNECTOR_STATE_KEYS) {
       if (PROTOTYPE_KEYS.has(k) || !Object.prototype.hasOwnProperty.call(patch, k)) continue;
       if (patch[k] === undefined) continue;
-      if (
-        (k === "script_properties" || k === "year0_formula_rows" || k === "client_key_info_notes") &&
-        patch[k] &&
-        typeof patch[k] === "object" &&
-        !Array.isArray(patch[k])
-      ) {
-        prevState[k] = { ...(prevState[k] || {}), ...patch[k] };
-      } else {
-        prevState[k] = patch[k];
+      connectorPatch[k] = patch[k];
+    }
+    const setCoa = Object.prototype.hasOwnProperty.call(patch, "accounting_coa_categories");
+    const coaPayload = setCoa
+      ? (Array.isArray(patch.accounting_coa_categories) ? patch.accounting_coa_categories : [])
+      : null;
+
+    let rpcHandled = false;
+    let finalClientName = resolved.clientName;
+    let finalCoa = coaPayload || [];
+    let finalState = connectorPatch;
+
+    if (typeof sb.rpc === "function") {
+      try {
+        const { data: rpcData, error: rpcErr } = await sb.rpc("patch_tenant_connector_state_tx", {
+          p_client_id: resolved.clientId,
+          p_connector_patch: connectorPatch,
+          p_set_coa: setCoa,
+          p_accounting_coa_categories: coaPayload,
+          p_merge_keys: mergeKeys,
+          p_client_name: resolved.clientName || null,
+        });
+        if (!rpcErr && rpcData && typeof rpcData === "object") {
+          rpcHandled = true;
+          finalClientName = rpcData.client_name || resolved.clientName;
+          finalCoa = Array.isArray(rpcData.accounting_coa_categories) ? rpcData.accounting_coa_categories : [];
+          finalState =
+            rpcData.connector_state && typeof rpcData.connector_state === "object" && !Array.isArray(rpcData.connector_state)
+              ? rpcData.connector_state
+              : {};
+        } else if (rpcErr) {
+          const code = String(rpcErr.code || "");
+          const msg = String(rpcErr.message || "");
+          const isMissingRpc =
+            code === "PGRST202" ||
+            code === "42883" ||
+            /patch_tenant_connector_state_tx/i.test(msg) && /not found|does not exist|schema cache/i.test(msg);
+          if (!isMissingRpc) {
+            throw new Error(`tenant_key_info connector RPC update failed: ${rpcErr.message}`);
+          }
+        }
+      } catch (rpcThrown) {
+        const code = String(rpcThrown?.code || "");
+        const msg = String(rpcThrown?.message || "");
+        const isMissingRpc =
+          code === "PGRST202" ||
+          code === "42883" ||
+          (/patch_tenant_connector_state_tx/i.test(msg) && /not found|does not exist|schema cache/i.test(msg));
+        if (!isMissingRpc) throw rpcThrown;
       }
     }
 
-    const nextCoa = Object.prototype.hasOwnProperty.call(patch, "accounting_coa_categories")
-      ? (Array.isArray(patch.accounting_coa_categories) ? patch.accounting_coa_categories : [])
-      : (Array.isArray(existing?.accounting_coa_categories) ? existing.accounting_coa_categories : []);
-
-    if (existing?.client_id) {
-      const { error: updErr } = await sb
+    if (!rpcHandled) {
+      // Pre-0093 live compatibility fallback (read-modify-write)
+      const { data: existing, error: readErr } = await sb
         .from("tenant_key_info")
-        .update({
-          accounting_coa_categories: nextCoa,
-          connector_state: prevState,
-          updated_at: nowIso,
-        })
-        .eq("client_id", resolved.clientId);
-      if (updErr) throw new Error(`tenant_key_info connector update failed: ${updErr.message}`);
-    } else {
-      const { data: clientRow } = await sb
-        .from("clients")
-        .select("client_name, normalized_key")
-        .eq("id", resolved.clientId)
+        .select("client_id, client_name, accounting_coa_categories, connector_state")
+        .eq("client_id", resolved.clientId)
         .maybeSingle();
-      const effClientName = String(clientRow?.client_name || resolved.clientName || resolved.clientId).trim();
-      const effNormalizedKey =
-        String(clientRow?.normalized_key || "").trim() ||
-        effClientName.toLowerCase().replace(/[^a-z0-9_-]/g, "_") ||
-        resolved.clientId;
-      const { error: insErr } = await sb
-        .from("tenant_key_info")
-        .upsert(
-          {
-            client_id: resolved.clientId,
-            client_name: effClientName,
-            normalized_key: effNormalizedKey,
+      if (readErr) {
+        throw new Error(`tenant_key_info connector read failed: ${readErr.message}`);
+      }
+
+      const prevState =
+        existing?.connector_state && typeof existing.connector_state === "object" && !Array.isArray(existing.connector_state)
+          ? { ...existing.connector_state }
+          : {};
+      for (const k of CONNECTOR_STATE_KEYS) {
+        if (PROTOTYPE_KEYS.has(k) || !Object.prototype.hasOwnProperty.call(patch, k)) continue;
+        if (patch[k] === undefined) continue;
+        if (
+          mergeKeys.includes(k) &&
+          patch[k] &&
+          typeof patch[k] === "object" &&
+          !Array.isArray(patch[k])
+        ) {
+          prevState[k] = { ...(prevState[k] || {}), ...patch[k] };
+        } else {
+          prevState[k] = patch[k];
+        }
+      }
+
+      const nextCoa = setCoa
+        ? coaPayload
+        : (Array.isArray(existing?.accounting_coa_categories) ? existing.accounting_coa_categories : []);
+
+      if (existing?.client_id) {
+        const { error: updErr } = await sb
+          .from("tenant_key_info")
+          .update({
             accounting_coa_categories: nextCoa,
             connector_state: prevState,
             updated_at: nowIso,
-          },
-          { onConflict: "client_id" }
-        );
-      if (insErr) throw new Error(`tenant_key_info connector upsert failed: ${insErr.message}`);
+          })
+          .eq("client_id", resolved.clientId);
+        if (updErr) throw new Error(`tenant_key_info connector update failed: ${updErr.message}`);
+      } else {
+        const { data: clientRow } = await sb
+          .from("clients")
+          .select("client_name, normalized_key")
+          .eq("id", resolved.clientId)
+          .maybeSingle();
+        const effClientName = String(clientRow?.client_name || resolved.clientName || resolved.clientId).trim();
+        const effNormalizedKey =
+          String(clientRow?.normalized_key || "").trim() ||
+          effClientName.toLowerCase().replace(/[^a-z0-9_-]/g, "_") ||
+          resolved.clientId;
+        const { error: insErr } = await sb
+          .from("tenant_key_info")
+          .upsert(
+            {
+              client_id: resolved.clientId,
+              client_name: effClientName,
+              normalized_key: effNormalizedKey,
+              accounting_coa_categories: nextCoa,
+              connector_state: prevState,
+              updated_at: nowIso,
+            },
+            { onConflict: "client_id" }
+          );
+        if (insErr) throw new Error(`tenant_key_info connector upsert failed: ${insErr.message}`);
+      }
+      finalClientName = existing?.client_name || resolved.clientName;
+      finalCoa = nextCoa;
+      finalState = prevState;
     }
 
     try {
@@ -456,9 +519,9 @@ export async function patchTenantConnectorConfig(
 
     return buildConnectorConfigView_({
       clientId: resolved.clientId,
-      clientName: existing?.client_name || resolved.clientName,
-      coa: nextCoa,
-      connectorState: prevState,
+      clientName: finalClientName,
+      coa: finalCoa,
+      connectorState: finalState,
       updatedAt: nowIso,
     });
   }

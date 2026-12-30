@@ -308,6 +308,10 @@ export default function Year0EditView({
     handleDetectDividends();
   }, [selectedClient?.clientName, year0Data?.hasYear0PL, year0Data?.accountingTool, dividendHints, detectingDividends, handleDetectDividends]);
 
+  // Currency & formatting matching BudgetView
+  const currencySymbol = resolveYear0CurrencySymbol(year0Data?.currencySymbol, year0Data?.currency || "GBP");
+  const thousandsSeparator = year0Data?.thousandsSeparator || (currencySymbol === "€" ? "." : ",");
+
   // Compute live P&L metrics across all 12 months
   const computed = useMemo(
     () =>
@@ -318,8 +322,9 @@ export default function Year0EditView({
         revAdjInputs,
         cosAdjInputs,
         ohAdjInputs,
+        thousandsSeparator,
       }),
-    [year0Data, deliveryPct, dividendInputs, revAdjInputs, cosAdjInputs, ohAdjInputs]
+    [year0Data, deliveryPct, dividendInputs, revAdjInputs, cosAdjInputs, ohAdjInputs, thousandsSeparator]
   );
 
   // Determine dirty state against last saved/loaded snapshot
@@ -537,9 +542,6 @@ export default function Year0EditView({
     isSaving: Boolean(saving),
   });
 
-  // Currency & formatting matching BudgetView
-  const currencySymbol = resolveYear0CurrencySymbol(year0Data?.currencySymbol, year0Data?.currency || "GBP");
-  const thousandsSeparator = year0Data?.thousandsSeparator || (currencySymbol === "€" ? "." : ",");
   const thresholds = year0Data?.thresholds || [];
   const revLabel = year0Data?.revOrInc || "Revenue";
   const isIncomeMode = revLabel.toLowerCase() === "income";

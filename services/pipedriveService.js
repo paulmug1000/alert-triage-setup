@@ -23,8 +23,11 @@ export function getPipedriveCredentials(customClientId, customClientSecret) {
   return { clientId, clientSecret };
 }
 
-export function buildPipedriveAuthUrl({ redirectUri, state }) {
-  const { clientId } = getPipedriveCredentials();
+export function buildPipedriveAuthUrl({ redirectUri, state, customClientId = undefined }) {
+  const clientId = customClientId || process.env.PIPEDRIVE_CLIENT_ID;
+  if (!clientId) {
+    throw new Error("Pipedrive OAuth credentials missing (PIPEDRIVE_CLIENT_ID not set).");
+  }
 
   const url = new URL(PIPEDRIVE_AUTH_URL);
   url.searchParams.set("client_id", clientId);

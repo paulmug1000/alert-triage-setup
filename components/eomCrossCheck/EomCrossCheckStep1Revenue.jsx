@@ -1,4 +1,5 @@
 import React, { useState, useMemo, useEffect } from "react";
+import { sanitizeSpreadsheetTerms } from "../../utils/helpers";
 import Spinner from "../Spinner";
 import DeferredSearchInput from "../DeferredSearchInput";
 import {
@@ -596,7 +597,7 @@ export default function EomCrossCheckStep1Revenue({
                   {liveRevInspect?.loading ? "Checking accounting entries..." : "Inspect live non-invoice entries"}
                 </button>
                 {liveRevInspect?.error && (
-                  <div style={{ marginTop: "6px", fontSize: "12px", color: "#b91c1c" }}>{liveRevInspect.error}</div>
+                  <div style={{ marginTop: "6px", fontSize: "12px", color: "#b91c1c" }}>{sanitizeSpreadsheetTerms(liveRevInspect.error)}</div>
                 )}
                 {liveRevInspect?.data?.entries?.length > 0 && (
                   <div style={{ marginTop: "8px", border: "1px solid #e2e8f0", borderRadius: "6px", overflowX: "auto" }}>

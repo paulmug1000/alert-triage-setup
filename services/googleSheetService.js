@@ -12,7 +12,7 @@
  * - Auth options: User-delegated OAuth (offline access) or direct URL via Service Account.
  */
 
-import { getSheetsClient, extractSheetIdFromUrl, withRetry } from "./sheetsClient.js";
+import { getSheetsClient, extractSheetIdFromUrl, withRetry, sanitizeFormulaInput } from "./sheetsClient.js";
 import { redisClient } from "./redisClient.js";
 import { getSupabaseAdmin, isSupabaseConfigured } from "./supabaseClient.js";
 import { saveIntegrationTokens, getIntegrationTokens, deleteIntegrationTokens } from "./vaultService.js";
@@ -602,15 +602,16 @@ export async function linkGoogleSheetToClient({
   if (!masterSheetId) throw new Error("Missing or invalid masterSheetId parameter");
   if (!url) throw new Error("Missing Google Sheet URL");
 
-  const targetId = extractSheetIdFromUrl(url);
-  if (!targetId) throw new Error("Could not parse spreadsheet ID from URL");
+  const targetId = extractCanonicalGoogleSheetId_(url);
+  if (!targetId) throw new Error("Invalid Google Sheet URL format.");
+  const canonicalUrl = `https://docs.google.com/spreadsheets/d/${targetId}/edit`;
 
   const sheets = await getSheetsClient();
   await assertExternalCrmSpreadsheet(sheets, targetId);
 
-  const cleanTab = String(tabName || "").trim() || "Sheet1";
+  const cleanTab = sanitizeFormulaInput(String(tabName || "").trim() || "Sheet1");
   const rowNumStr = String(headerRowNum || 1);
-  const cleanKeyHeaders = String(keyHeaders || "").trim();
+  const cleanKeyHeaders = sanitizeFormulaInput(String(keyHeaders || "").trim());
   const cleanTitle = String(spreadsheetTitle || "").trim();
 
   const sbCtx = await resolveSupabaseSheetContext({
@@ -664,7 +665,7 @@ export async function linkGoogleSheetToClient({
     await saveSpreadsheetCrmIntegrationDirect(sbCtx, {
       crmTool: "Google Sheet",
       googleSheet: {
-        url: url.trim(),
+        url: canonicalUrl,
         tab: cleanTab,
         keyHeaders: cleanKeyHeaders,
         headerRow: rowNumStr,
@@ -675,7 +676,7 @@ export async function linkGoogleSheetToClient({
   } else {
     // Write to KeyInfo!X11:X14, clear legacy X15, and set Q8 to Google Sheet
     const batchData = [
-      { range: "KeyInfo!X11", values: [[url.trim()]] },
+      { range: "KeyInfo!X11", values: [[canonicalUrl]] },
       { range: "KeyInfo!X12", values: [[cleanTab]] },
       { range: "KeyInfo!X13", values: [[cleanKeyHeaders]] },
       { range: "KeyInfo!X14", values: [[rowNumStr]] },

@@ -97,7 +97,7 @@ export default function EomCrossCheckStep4Overheads({
               onClick={onOpenPushOutgoings}
               style={{ padding: "5px 11px", fontSize: "12px", fontWeight: 600, background: "#eff6ff", color: "#1d4ed8", border: "1px solid #bfdbfe", borderRadius: "6px", cursor: "pointer" }}
             >
-              Open Push outgoings
+              Open push outgoings
             </button>
           )}
         </div>

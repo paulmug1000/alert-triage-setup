@@ -6,6 +6,7 @@ import DeferredSearchInput from "./DeferredSearchInput";
 import JobMatchCard from "./JobMatchCard";
 import ExpenseDetailsModal from "./ExpenseDetailsModal";
 import { useModalEscape } from "../hooks/useModalEscape";
+import { useMobileVisualViewport, scrollFieldIntoViewOnMobile, getSafeAreaOverlayPadding } from "../hooks/useMobileVisualViewport";
 import { isPlaceholderInvoice, isDraftInvoice, toSheetDateFormat, getStatusPill, isCreditNoteAlert, formatSignedGbp } from "../utils/helpers";
 
 export default function ExploreJobsModal({
@@ -88,6 +89,7 @@ export default function ExploreJobsModal({
   }, [isOpen, clientId, activeTab, isAdmin]);
 
   useModalEscape(Boolean(isOpen), onClose);
+  const mobileViewport = useMobileVisualViewport(Boolean(isOpen));
 
   // Prioritize jobs with uninvoiced revenue at the top of the list, then filter by search
   const sortedAndFilteredJobs = useMemo(() => {
@@ -221,24 +223,26 @@ export default function ExploreJobsModal({
       style={{
         position: "fixed",
         inset: 0,
+        ...(mobileViewport ? { top: `${mobileViewport.offsetTop}px`, height: `${mobileViewport.height}px`, bottom: "auto" } : {}),
         background: "rgba(15, 23, 42, 0.65)",
         backdropFilter: "blur(4px)",
         zIndex: 1050,
         display: "flex",
-        alignItems: "center",
+        alignItems: mobileViewport ? "stretch" : "center",
         justifyContent: "center",
-        padding: "calc(20px + env(safe-area-inset-top, 0px)) calc(20px + env(safe-area-inset-right, 0px)) calc(20px + env(safe-area-inset-bottom, 0px)) calc(20px + env(safe-area-inset-left, 0px))", boxSizing: "border-box"
+        padding: getSafeAreaOverlayPadding(mobileViewport, 8, 20), boxSizing: "border-box"
       }}
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
       <div
+        onFocusCapture={(e) => scrollFieldIntoViewOnMobile(e.target, e.currentTarget)}
         style={{
           background: "#ffffff",
           borderRadius: "12px",
           width: "min(96vw, 880px)",
-          maxHeight: "min(88vh, 100%)",
+          maxHeight: mobileViewport ? "100%" : "min(88vh, 100%)",
           display: "flex",
           flexDirection: "column",
           boxShadow: "0 25px 50px -12px rgba(0, 0, 0, 0.25)",
@@ -426,7 +430,7 @@ export default function ExploreJobsModal({
                 padding: "9px 48px 9px 36px",
                 borderRadius: "8px",
                 border: "1px solid #cbd5e1",
-                fontSize: "14px",
+                fontSize: "var(--pma-text-input, 13px)",
                 outline: "none",
                 boxSizing: "border-box"
               }}
@@ -527,7 +531,7 @@ export default function ExploreJobsModal({
 
           {!loading && !error && activeTab === "Confirmed" && sortedAndFilteredJobs.map((job) => (
             <JobMatchCard
-              key={job.id || `explore-job-${job.rows?.[0]?.rowNum || job.jobName}`}
+              key={job.jobUuid || job.id || `explore-job-${job.rows?.[0]?.rowNum || job.jobName}`}
               job={job}
               mode={mode}
               isAdmin={isAdmin}
@@ -543,6 +547,7 @@ export default function ExploreJobsModal({
                     clientName: j.client || clientName,
                     jobName: j.jobName,
                     rowNum: j.rows?.[0]?.rowNum || j.rowNum,
+                    jobUuid: j.jobUuid || null,
                     tabName: j.tabName || "Confirmed"
                   });
                 }
@@ -559,7 +564,7 @@ export default function ExploreJobsModal({
             const jobType = pRow.projectRetainer || job.projectRetainer || "Project";
             return (
               <div
-                key={job.id || `explore-pipe-${rowNum || job.jobName}`}
+                key={job.jobUuid || job.id || `explore-pipe-${rowNum || job.jobName}`}
                 style={{
                   background: "#ffffff",
                   border: "1px solid #fcd34d",
@@ -608,6 +613,7 @@ export default function ExploreJobsModal({
                         jobName: job.jobName,
                         projectCode: job.projectCode || "",
                         rowNum,
+                        jobUuid: job.jobUuid || null,
                         tabName: "Pipeline",
                       })}
                       style={{

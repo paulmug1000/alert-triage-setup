@@ -608,7 +608,19 @@ function addMonthsToIsoYm_(ym, deltaMonths = 0) {
 }
 
 export function resolveBudgetFyContext_(ymLookups, { fyIdx = null, fyStartYm = "" } = {}) {
-  const fyStartYms = [6, 21, 36].map((c) => String(ymLookups?.Budget?.colToYm?.get(c) || "").trim());
+  const bridgeFyStartYms = [6, 21, 36].map((c) => String(ymLookups?.Budget?.colToYm?.get(c) || "").trim());
+  const cleanReqYmRaw = /^\d{4}-\d{2}$/.test(String(fyStartYm || "").trim())
+    ? String(fyStartYm).trim()
+    : "";
+  const needsExtendedHorizon =
+    (fyIdx !== null && fyIdx !== undefined && fyIdx !== "" && Number(fyIdx) >= 3) ||
+    (cleanReqYmRaw && /^\d{4}-\d{2}$/.test(bridgeFyStartYms[0] || "") && !bridgeFyStartYms.includes(cleanReqYmRaw));
+  const fyStartYms =
+    needsExtendedHorizon && /^\d{4}-\d{2}$/.test(bridgeFyStartYms[0] || "")
+      ? Array.from({ length: 10 }, (_, idx) =>
+          idx < 3 ? (bridgeFyStartYms[idx] || addMonthsToIsoYm_(bridgeFyStartYms[0], idx * 12)) : addMonthsToIsoYm_(bridgeFyStartYms[0], idx * 12)
+        )
+      : bridgeFyStartYms;
   const cleanReqYm = /^\d{4}-\d{2}$/.test(String(fyStartYm || "").trim())
     ? String(fyStartYm).trim()
     : "";
@@ -704,14 +716,11 @@ function hasResidualBudgetRowData_(row, ymLookups = null) {
 
 function hasOtherFyBudgetActivity_(row, selectedFyIdx, ymLookups = null) {
   if (!row || typeof row !== "object") return false;
-  const startCol = selectedFyIdx === 0 ? 6 : selectedFyIdx === 1 ? 21 : 36;
-  const isTargetCol = (c) => Number.isInteger(c) && c >= startCol && c <= startCol + 11;
+  const fyCtx = resolveBudgetFyContext_(ymLookups, { fyIdx: selectedFyIdx });
+  const isTargetCol = (c) =>
+    !fyCtx.isBeyondBridgeWindow && Number.isInteger(c) && fyCtx.monthCols.includes(c);
 
-  const targetYms = new Set();
-  for (let m = 0; m < 12; m++) {
-    const ym = ymLookups?.Budget?.colToYm?.get(startCol + m);
-    if (ym) targetYms.add(ym);
-  }
+  const targetYms = new Set((fyCtx.monthYms || []).filter(Boolean));
 
   const mv = resolveSemanticMonthlyColMap_(row, "monthly_ym_values", "monthly_values", ymLookups?.Budget?.ymToCol);
   for (const c of MONTHLY_36_COLS) {

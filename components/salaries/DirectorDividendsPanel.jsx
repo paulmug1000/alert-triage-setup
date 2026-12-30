@@ -1,5 +1,7 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from "react";
-import { sanitizeSpreadsheetTerms } from "../../utils/helpers";
+import { sanitizeSpreadsheetTerms, parseLocaleNumberInput } from "../../utils/helpers";
+import { useModalEscape } from "../../hooks/useModalEscape";
+import { useMobileVisualViewport, scrollFieldIntoViewOnMobile, getSafeAreaOverlayPadding } from "../../hooks/useMobileVisualViewport";
 import { toast } from "../../utils/toastManager";
 
 const inputStyle = {
@@ -53,11 +55,14 @@ export default function DirectorDividendsPanel({
   selectedYear = 1,
   onSelectYear,
   currencySymbol = "£",
+  thousandsSeparator = ",",
   isReadOnly = false,
+  isSysAdmin = false,
   onRefresh,
   onSchedulesChange = null,
   children,
 }) {
+  const cleanErr = useCallback((msg) => (isSysAdmin ? String(msg ?? "") : sanitizeSpreadsheetTerms(String(msg ?? ""))), [isSysAdmin]);
   const apiUrl =
     surface === "pma"
       ? "/api/pma/employee-terms-and-dividends"
@@ -76,6 +81,8 @@ export default function DirectorDividendsPanel({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [modalOpen, setModalOpen] = useState(false);
+  const mobileViewport = useMobileVisualViewport(Boolean(modalOpen));
+  useModalEscape(Boolean(modalOpen), () => setModalOpen(false), { isSaving: Boolean(saving) });
   const [editingSchedId, setEditingSchedId] = useState(null);
   const [editingCell, setEditingCell] = useState(null); // { scheduleId, ym, value }
 
@@ -102,7 +109,7 @@ export default function DirectorDividendsPanel({
       const json = await res.json();
       if (loadDivSeqRef.current !== reqSeq) return;
       if (!res.ok || !json?.success) {
-        setError(json?.error || "Failed to load director dividends.");
+        setError(cleanErr(json?.error || "Failed to load director dividends."));
         return;
       }
       const nextScheds = Array.isArray(json.dividendSchedules) ? json.dividendSchedules : [];
@@ -112,9 +119,9 @@ export default function DirectorDividendsPanel({
       setHorizonYms(Array.isArray(json.horizonYms) ? json.horizonYms : []);
     } catch (err) {
       if (loadDivSeqRef.current !== reqSeq) return;
-      setError(err?.message || "Failed to load director dividends.");
+      setError(cleanErr(err?.message || "Failed to load director dividends."));
     }
-  }, [clientId, clientName, apiUrl, onSchedulesChange]);
+  }, [clientId, clientName, apiUrl, onSchedulesChange, cleanErr]);
 
   useEffect(() => {
     setSchedules([]);
@@ -272,8 +279,8 @@ export default function DirectorDividendsPanel({
   const handleCommitCell = async (scheduleId, ym, rawVal) => {
     setEditingCell(null);
     if (isReadOnly) return;
-    const clean = String(rawVal ?? "").replace(/[£$€,\s]/g, "").trim();
-    const num = clean === "" ? 0 : Number(clean);
+    const rawStr = String(rawVal ?? "").trim();
+    const num = rawStr === "" ? 0 : parseLocaleNumberInput(rawStr, thousandsSeparator);
     if (!Number.isFinite(num) || num < 0) return;
     try {
       const res = await fetch(apiUrl, {
@@ -570,24 +577,30 @@ export default function DirectorDividendsPanel({
           style={{
             position: "fixed",
             inset: 0,
+            ...(mobileViewport ? { top: `${mobileViewport.offsetTop}px`, height: `${mobileViewport.height}px`, bottom: "auto" } : {}),
             background: "rgba(15, 23, 42, 0.55)",
             display: "flex",
             alignItems: "center",
             justifyContent: "center",
             zIndex: 10030,
-            padding: "calc(16px + env(safe-area-inset-top, 0px)) calc(16px + env(safe-area-inset-right, 0px)) calc(16px + env(safe-area-inset-bottom, 0px)) calc(16px + env(safe-area-inset-left, 0px))", boxSizing: "border-box",
+            padding: getSafeAreaOverlayPadding(mobileViewport, 8, 16),
+            boxSizing: "border-box",
+            overscrollBehavior: "contain",
           }}
         >
           <div
             onClick={(e) => e.stopPropagation()}
+            onFocusCapture={(e) => scrollFieldIntoViewOnMobile(e.target, e.currentTarget)}
             style={{
               background: "#ffffff",
               borderRadius: "10px",
               width: "100%",
               maxWidth: "480px",
+              maxHeight: mobileViewport ? "100%" : "min(90dvh, 100%)",
               border: "1px solid #cbd5e1",
               boxShadow: "0 20px 35px rgba(15, 23, 42, 0.25)",
-              overflow: "hidden",
+              overflowY: "auto",
+              WebkitOverflowScrolling: "touch",
             }}
           >
             <div style={{ padding: "12px 18px", background: "#0047AB", color: "#ffffff", display: "flex", justifyContent: "space-between", alignItems: "center" }}>

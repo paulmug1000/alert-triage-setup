@@ -2,6 +2,7 @@ import React, { useState, useEffect, useCallback } from "react";
 import Spinner from "./Spinner";
 import { useAppGlobals } from "../hooks/useAppGlobals";
 import { sanitizeSpreadsheetTerms } from "../utils/helpers";
+import { useMobileVisualViewport, getSafeAreaOverlayPadding } from "../hooks/useMobileVisualViewport";
 import { MODAL_ESCAPE_PRIORITY, useModalEscape } from "../hooks/useModalEscape";
 
 export default function RetainerAlertResolutionModal({
@@ -16,9 +17,11 @@ export default function RetainerAlertResolutionModal({
   onResolved
 }) {
   const { allClientsMap, user } = useAppGlobals();
+  const isReadOnly = Boolean(user?.isReadOnly);
   const isAdmin = propIsAdmin !== undefined
     ? Boolean(propIsAdmin)
-    : Boolean(user?.isAdmin || user?.role === "Admin");
+    : Boolean(!isReadOnly && (user?.isAdmin || user?.role === "Admin"));
+  const mobileViewport = useMobileVisualViewport(true);
 
   const effectiveClientName = clientName || alertMeta?.clientName || "";
   const resolvedClientId = clientId
@@ -120,7 +123,7 @@ export default function RetainerAlertResolutionModal({
   });
 
   const handleConfirm = async () => {
-    if (!preview) return;
+    if (!preview || isReadOnly) return;
     setApplying(true);
     setError("");
     try {
@@ -206,7 +209,20 @@ export default function RetainerAlertResolutionModal({
 
   return (
     <div
-      style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.5)", zIndex: 1050, display: "flex", alignItems: "center", justifyContent: "center", padding: "calc(16px + env(safe-area-inset-top, 0px)) calc(16px + env(safe-area-inset-right, 0px)) calc(16px + env(safe-area-inset-bottom, 0px)) calc(16px + env(safe-area-inset-left, 0px))", boxSizing: "border-box" }}
+      style={{
+        position: "fixed",
+        inset: 0,
+        background: "rgba(0,0,0,0.5)",
+        zIndex: 1050,
+        display: "flex",
+        alignItems: mobileViewport ? "stretch" : "center",
+        justifyContent: "center",
+        padding: mobileViewport
+          ? getSafeAreaOverlayPadding(mobileViewport, 12)
+          : "calc(16px + env(safe-area-inset-top, 0px)) calc(16px + env(safe-area-inset-right, 0px)) calc(16px + env(safe-area-inset-bottom, 0px)) calc(16px + env(safe-area-inset-left, 0px))",
+        boxSizing: "border-box",
+        ...(mobileViewport ? { top: `${mobileViewport.offsetTop}px`, height: `${mobileViewport.height}px`, bottom: "auto" } : {}),
+      }}
       onClick={e => { if (e.target === e.currentTarget) close(); }}
     >
       <div style={{ background: "#fff", borderRadius: "12px", padding: "24px", width: "min(92vw, 480px)", maxHeight: "min(88vh, 100%)", overflowY: "auto", boxShadow: "0 20px 60px rgba(0,0,0,0.3)" }}>
@@ -287,8 +303,8 @@ export default function RetainerAlertResolutionModal({
               <button
                 type="button"
                 onClick={handleConfirm}
-                disabled={applying}
-                style={{ padding: "8px 22px", background: resolutionType === "end" ? "#dc2626" : "#7c3aed", color: "#fff", border: "none", borderRadius: "6px", cursor: "pointer", fontSize: "var(--pma-text-base, 13px)", fontWeight: "600" }}
+                disabled={applying || isReadOnly}
+                style={{ padding: "8px 22px", background: isReadOnly ? "#94a3b8" : (resolutionType === "end" ? "#dc2626" : "#7c3aed"), color: "#fff", border: "none", borderRadius: "6px", cursor: isReadOnly ? "not-allowed" : "pointer", fontSize: "var(--pma-text-base, 13px)", fontWeight: "600" }}
               >
                 Confirm {resolutionType === "end" ? "end retainer" : "change amount"}
               </button>

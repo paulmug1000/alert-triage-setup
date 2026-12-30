@@ -3823,7 +3823,8 @@ export async function setReconDa1PlatformDirect({
         pl_adds_json: nextPeriod.pl_adds_json,
         updated_at: nowIso,
       })
-      .eq("id", period.id);
+      .eq("id", period.id)
+      .eq("client_id", ctx.clientId);
     if (pErr) throw new Error(`bank_recon_periods update failed: ${pErr.message}`);
 
     if (updatedUnreconItems.length > 0) {
@@ -3841,12 +3842,10 @@ export async function setReconDa1PlatformDirect({
 
     const s4Status = await checkStage4SchemaStatus({ supabase });
     if (s4Status?.reconNormalizedReady) {
-      await syncNormalizedBreakdownsAndPlAdjustments_({
+      await syncPlAdjustmentsOnly_({
         supabase,
         clientId: ctx.clientId,
         targetMonths: [cleanTab],
-        periodIdByMonth: new Map([[cleanTab, period.id]]),
-        bdByMonth: new Map(),
         plAdjByMonth: new Map([[cleanTab, plAdjustmentRows]]),
       });
     }
@@ -3925,7 +3924,8 @@ export async function setReconMonthReadyStatusDirect({
         period_frame: frame,
         updated_at: nowIso,
       })
-      .eq("id", period.id);
+      .eq("id", period.id)
+      .eq("client_id", ctx.clientId);
     if (pErr) throw new Error(`bank_recon_periods update failed: ${pErr.message}`);
 
     await refreshClientReconLearningMap(ctx, { invalidateCache: false });

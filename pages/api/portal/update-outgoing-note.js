@@ -56,6 +56,7 @@ export default async function handler(req, res) {
   const {
     clientId: reqClientId = "",
     clientSheetId = "",
+    masterSheetId: reqMasterSheetId = "",
     clientName,
     contractorName,
     sheetRow,
@@ -82,6 +83,7 @@ export default async function handler(req, res) {
     const auth = await resolveAuthorizedApiTenant(sessionUser, {
       clientId: reqClientId,
       clientSheetId,
+      masterSheetId: String(reqMasterSheetId || "").trim(),
       clientName,
       sheets,
     });
@@ -309,6 +311,7 @@ export default async function handler(req, res) {
     req.body = {
       ...req.body,
       clientSheetId: cleanSheetId,
+      masterSheetId: auth.masterSheetId || "",
       clientName: verifiedClientName,
       automationCommanderSheetId: getCanonicalAcSheetId(),
       sheetRow: Number.isInteger(parsedRow) ? parsedRow : null,

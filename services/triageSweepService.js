@@ -3240,6 +3240,7 @@ export async function handleStorePrecomputed(req, res, sheets) {
               const fullHandled = {};
               const pageSize = 1000;
               for (let off = 0; ; off += pageSize) {
+                // bounded-select-ok: paginated loop in 1000-row range slices
                 const { data: hRows, error: hErr } = await sbWarm
                   .from("alert_memory")
                   .select("fingerprint_hash, status")

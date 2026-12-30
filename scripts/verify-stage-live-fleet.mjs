@@ -162,13 +162,14 @@ async function run() {
 
   const { data: allClients, error: cErr } = await sb
     .from("clients")
-    .select("id, client_name, status")
+    .select("id, client_name, status, metadata")
     .order("client_name", { ascending: true });
   if (cErr) throw new Error(`Failed loading clients: ${cErr.message}`);
 
-  let activeClients = (allClients || []).filter(
-    (c) => !INACTIVE_STATUSES.has(String(c.status || "").trim().toLowerCase())
-  );
+  let activeClients = (allClients || []).filter((c) => {
+    const effStatus = String(c?.metadata?.statusOverride || c?.status || "").trim().toLowerCase();
+    return !INACTIVE_STATUSES.has(effStatus);
+  });
   if (opts.client) {
     activeClients = activeClients.filter(
       (c) => String(c.client_name || "").trim().toLowerCase() === opts.client.toLowerCase()
@@ -706,11 +707,17 @@ async function run() {
 
   if (opts.full) {
     const activeNamesCsv = activeClients.map((c) => c.client_name).join(",");
+    const clientFlag = opts.client ? ["--client", opts.client] : [];
     const childSteps = [
-      runChildStep("Phase 9A Parity", ["scripts/verify-phase9a-parity.mjs", "--stage", "all"]),
+      runChildStep("Phase 9A Parity", ["scripts/verify-phase9a-parity.mjs", "--stage", "all", ...clientFlag]),
       runChildStep("Phase 9B-1 Views Parity", ["scripts/verify-phase9b1-views-parity.mjs", "--clients", activeNamesCsv]),
-      runChildStep("Phase 9B-2 Parity (All Active)", ["scripts/verify-phase9b2-parity.mjs", "--all-active"]),
-      runChildStep("Live Google Sheets Parity", ["scripts/verify-live-sheets-parity.mjs"]),
+      runChildStep(
+        "Phase 9B-2 Parity",
+        opts.client
+          ? ["scripts/verify-phase9b2-parity.mjs", "--grid-clients", opts.client, "--recon-clients", opts.client]
+          : ["scripts/verify-phase9b2-parity.mjs", "--all-active"]
+      ),
+      runChildStep("Live Google Sheets Parity", ["scripts/verify-live-sheets-parity.mjs", ...clientFlag]),
     ];
     console.table(childSteps);
     if (childSteps.some((s) => !s.passed)) anyFail = true;

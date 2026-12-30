@@ -218,6 +218,7 @@ async function getCachedPortalFeatureFlags(cleanClientId, clientName = "") {
 
     let flags = null;
     let commConfig = null;
+    let corpTaxConfig = null;
     if (resolvedName) {
       const { data: tkiRows } = await supabase
         .from("tenant_key_info")
@@ -226,6 +227,20 @@ async function getCachedPortalFeatureFlags(cleanClientId, clientName = "") {
         .limit(1);
       flags = tkiRows?.[0]?.portal_feature_flags || null;
       commConfig = tkiRows?.[0]?.key_info_extra?.commissions || null;
+      corpTaxConfig = tkiRows?.[0]?.key_info_extra?.corpTaxConfig || null;
+    }
+
+    let hasNBToFindMenu = false;
+    if (clientRow?.id) {
+      try {
+        const { data: nbMetaRow } = await supabase
+          .from("pulse_nb_to_find")
+          .select("use_targets")
+          .eq("client_id", clientRow.id)
+          .limit(1)
+          .maybeSingle();
+        hasNBToFindMenu = String(nbMetaRow?.use_targets || "").trim().toLowerCase() === "yes";
+      } catch { }
     }
 
     const commVis = await resolvePortalCommissionsVisibility_(supabase, clientRow?.id || "", flags, commConfig);
@@ -233,6 +248,8 @@ async function getCachedPortalFeatureFlags(cleanClientId, clientName = "") {
     const result = {
       ...(flags && typeof flags === "object" ? flags : {}),
       _commConfig: commConfig,
+      _corpTaxConfig: corpTaxConfig,
+      _hasNBToFindMenu: hasNBToFindMenu,
       showCommissions: commVis.showCommissions,
       commissionsEnabled: commVis.commissionsEnabled,
       version:
@@ -1380,7 +1397,7 @@ export async function warmPortalHomeFromVirtualGrids({
   }
   const keyInfoRulesDisp = formatGridForDisplay("client", "KeyInfo", keyInfoRulesSlice, 122, 1, keyInfoValues);
 
-  const dashMath = dashboardValues.slice(0, 34).map((r) => (Array.isArray(r) ? r.slice(0, 50) : []));
+  const dashMath = dashboardValues.slice(0, 38).map((r) => (Array.isArray(r) ? r.slice() : []));
   const dashDisp = formatGridForDisplay("client", "Dashboard", dashMath, 0, 0, dashboardValues);
 
   const year0Math = year0Values.slice(0, 34).map((r) => (Array.isArray(r) ? r.slice(6, 20) : []));
@@ -1442,7 +1459,10 @@ export async function warmPortalHomeFromVirtualGrids({
       dbFallbackFlags?.showExpansionBreakdowns,
       "Yes"
     ),
+    ...(dbFallbackFlags?._hasNBToFindMenu ? { hasNBToFindMenu: true } : {}),
   };
+
+  const corpTaxConfig = dbFallbackFlags?._corpTaxConfig || null;
 
   const payload = buildPortalPayloadFromGrids({
     keyInfoData,
@@ -1453,6 +1473,7 @@ export async function warmPortalHomeFromVirtualGrids({
     thresholdsRaw,
     featureFlags,
     clientName,
+    corpTaxConfig,
   });
 
   const performanceData = buildPortalPerformanceFromGrids({
@@ -1463,6 +1484,7 @@ export async function warmPortalHomeFromVirtualGrids({
     year0Math,
     thresholdsRaw,
     featureFlags,
+    corpTaxConfig,
   });
 
   savePortalHomeToCaches_(cleanClientId, payload, performanceData);

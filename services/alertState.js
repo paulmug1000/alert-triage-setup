@@ -23,6 +23,7 @@ import {
   sanitizeTriageAlertCollectionForNonAdmin_,
   sanitizeClientsWithFlagsForNonAdmin_,
 } from "../utils/helpers.js";
+import { sanitizeSpreadsheetTerms } from "../utils/sanitizeSpreadsheetTerms.js";
 import { getAllClients } from "./workspaces.js";
 import { invalidatePrecomputedMemoryCache, getExcludedClientNamesSet, readPrecomputedCache, writePrecomputedCache, bumpPrecomputedCacheVersion } from "./triageEngine.js";
 import { hydrateExpenseAlertSourceTypes_, hydrateRevenueMismatchPlaceholderInfo_ } from "./triageShared.js";
@@ -2823,6 +2824,8 @@ export async function handleGetIgnoredAlerts(req, res, sheets) {
           lastSeen: r.lastSeen,
           ignoredAt,
           ignoredBy,
+          isSensitiveCategory: Boolean(snap?.isSensitiveCategory || snap?.metadata?.isSensitiveCategory),
+          targetRowKey: String(snap?.metadata?.targetRowKey || "").trim(),
           status: r.status,
           reviewAfterDate: revDate,
           isReviewDue: Boolean(revDate && revDate <= todayIso),
@@ -2839,8 +2842,12 @@ export async function handleGetIgnoredAlerts(req, res, sheets) {
       ignoredAlerts = ignoredAlerts.filter(a =>
         assignedList.some(assigned => matchesClientName(assigned, a.clientName)) &&
         !ADMIN_ONLY_ALERT_TYPES.has(a.alertType) &&
-        (allowSalaries || (a.alertType !== "salary_forecast_in_actual_month" && a.alertType !== "unlinked_commission_payee" && a.alertType !== "commission_payable_on_payment" && !(a.alertType === "stale_cash_recon_carryover" && (a.isSensitiveCategory || a.metadata?.isSensitiveCategory || ["salaries_adjustment", "dividends_adjustment"].includes(a.metadata?.targetRowKey)))))
-      );
+        (allowSalaries || (a.alertType !== "salary_forecast_in_actual_month" && a.alertType !== "unlinked_commission_payee" && a.alertType !== "commission_payable_on_payment" && !(a.alertType === "stale_cash_recon_carryover" && (a.isSensitiveCategory || a.metadata?.isSensitiveCategory || ["salaries_adjustment", "dividends_adjustment"].includes(a.targetRowKey || a.metadata?.targetRowKey)))))
+      ).map((a) => ({
+        ...a,
+        alertSummary: sanitizeSpreadsheetTerms(a.alertSummary || ""),
+        ignoreReason: sanitizeSpreadsheetTerms(a.ignoreReason || ""),
+      }));
     }
 
     ignoredAlerts.sort((a, b) => {
@@ -2999,14 +3006,15 @@ export async function handleGetProactiveAlerts(req, res, sheets) {
           let relJobById = new Map();
           let amCol = null;
           if (useSupaEndDate) {
-            const jobRows = await fetchAllPagedRows(() =>
+            const { data: jobRows } = await fetchAllPagedRows((from, to) =>
               sbPro
                 .from("pulse_jobs")
                 .select("id, sheet_row_num, end_date")
                 .eq("client_id", cMeta.clientId)
                 .eq("tab_type", "confirmed")
                 .order("id", { ascending: true })
-            ).catch(() => []);
+                .range(from, to)
+            ).catch(() => ({ data: [] }));
             if (Array.isArray(jobRows) && jobRows.length > 0) {
               for (const jr of jobRows) {
                 if (jr?.id) relJobById.set(jr.id, jr);
@@ -3015,7 +3023,7 @@ export async function handleGetProactiveAlerts(req, res, sheets) {
             }
           }
           if (!useSupaEndDate || (relJobByRow.size === 0 && relJobById.size === 0)) {
-            if (!cSheetId) continue;
+            if (!sheets || !cSheetId || String(cSheetId).startsWith("sb-")) continue;
             const maxRow = Math.max(...cAlerts.map(x => Number(x.confirmedRow || x.metadata?.confirmedRow) || 2), 10) + 5;
             const amRes = await sheets.spreadsheets.values.get({
               spreadsheetId: cSheetId,
@@ -3073,9 +3081,16 @@ export async function handleGetProactiveAlerts(req, res, sheets) {
     }
 
     const hydratedAlertsOut = await hydrateRevenueMismatchPlaceholderInfo_(alerts);
-    return res.status(200).json({ success: true, alerts: hydratedAlertsOut, countsByClient });
+    const sessionUserPro = req._liveSessionUser || (await resolveLiveSessionUser(req, res).catch(() => null));
+    const isAdminPro = Boolean(sessionUserPro && !sessionUserPro.isReadOnly && (sessionUserPro.isAdmin || sessionUserPro.role === "Admin"));
+    const finalAlertsOut = isAdminPro
+      ? hydratedAlertsOut
+      : sanitizeTriageAlertCollectionForNonAdmin_(hydratedAlertsOut);
+    return res.status(200).json({ success: true, alerts: finalAlertsOut, countsByClient });
   } catch (err) {
     console.error(`❌ Error in get_proactive_alerts:`, err);
-    return res.status(500).json({ success: false, error: err.message });
+    const sessionUserErr = req?._liveSessionUser || null;
+    const isAdminErr = Boolean(sessionUserErr && !sessionUserErr.isReadOnly && (sessionUserErr.isAdmin || sessionUserErr.role === "Admin"));
+    return res.status(500).json({ success: false, error: isAdminErr ? err.message : sanitizeSpreadsheetTerms(err.message || "Failed to load proactive alerts.") });
   }
 }

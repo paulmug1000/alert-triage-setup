@@ -22,8 +22,11 @@ export function getMondayCredentials(customClientId, customClientSecret) {
   return { clientId, clientSecret };
 }
 
-export function buildMondayAuthUrl({ redirectUri, state }) {
-  const { clientId } = getMondayCredentials();
+export function buildMondayAuthUrl({ redirectUri, state, customClientId = undefined }) {
+  const clientId = customClientId || process.env.MONDAY_CLIENT_ID;
+  if (!clientId) {
+    throw new Error("Monday.com OAuth credentials missing (MONDAY_CLIENT_ID not set).");
+  }
 
   const url = new URL(MONDAY_AUTH_URL);
   url.searchParams.set("client_id", clientId);
@@ -37,6 +40,7 @@ export async function exchangeMondayCodeForTokens({ code, redirectUri, customCli
   const { clientId, clientSecret } = getMondayCredentials(customClientId, customClientSecret);
 
   const bodyParams = new URLSearchParams({
+    grant_type: "authorization_code",
     client_id: clientId,
     client_secret: clientSecret,
     code,
@@ -74,6 +78,7 @@ export async function refreshMondayTokens(refreshToken, customClientId, customCl
   const { clientId, clientSecret } = getMondayCredentials(customClientId, customClientSecret);
 
   const bodyParams = new URLSearchParams({
+    grant_type: "refresh_token",
     client_id: clientId,
     client_secret: clientSecret,
     refresh_token: refreshToken

@@ -262,13 +262,14 @@ async function run() {
   if (opts.allActive) {
     const { data: allClients, error: allErr } = await sb
       .from("clients")
-      .select("id, client_name, client_sheet_id, master_sheet_id, recon_sheet_id, status")
+      .select("id, client_name, client_sheet_id, master_sheet_id, recon_sheet_id, status, metadata")
       .order("client_name", { ascending: true });
     if (allErr) throw allErr;
     const INACTIVE_STATUSES = new Set(["archived", "inactive", "suspended"]);
-    clients = (allClients || []).filter(
-      (c) => !INACTIVE_STATUSES.has(String(c.status || "").trim().toLowerCase())
-    );
+    clients = (allClients || []).filter((c) => {
+      const effStatus = String(c?.metadata?.statusOverride || c?.status || "").trim().toLowerCase();
+      return !INACTIVE_STATUSES.has(effStatus);
+    });
     const activeNames = clients.map((c) => c.client_name);
     opts.gridClients = activeNames;
     opts.reconClients = activeNames;

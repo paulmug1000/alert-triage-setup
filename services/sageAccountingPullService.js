@@ -390,6 +390,26 @@ export async function fetchSageInvoicesRows_({
       .map((a) => String(a?.date || a?.paid_on || "").slice(0, 10))
       .filter(Boolean)
       .sort();
+    const refundPaymentDates = allocs
+      .filter((a) => {
+        const txType = String(
+          a?.artefact?.transaction_type?.id ||
+          a?.transaction_type?.id ||
+          a?.payment?.transaction_type?.id ||
+          a?.links?.find?.((l) => l?.rel === "self")?.href ||
+          ""
+        ).toUpperCase();
+        const disp = String(a?.displayed_as || a?.artefact?.displayed_as || "").toUpperCase();
+        return (
+          txType.includes("CUSTOMER_REFUND") ||
+          txType.includes("OTHER_PAYMENT") ||
+          txType.includes("BANK_PAYMENT") ||
+          /\bREFUND\b/.test(disp)
+        );
+      })
+      .map((a) => String(a?.date || a?.paid_on || "").slice(0, 10))
+      .filter(Boolean)
+      .sort();
     const latestAllocDate = allocationDates[allocationDates.length - 1] || String(cn?.last_paid || "").slice(0, 10);
     const cnMetaJson = JSON.stringify({
       isCreditNote: true,
@@ -400,8 +420,8 @@ export async function fetchSageInvoicesRows_({
         .map((a) => String(a?.artefact?.id || a?.allocated_artefact_id || "").trim())
         .filter(Boolean),
       allocationDates,
-      hasCashRefund: Boolean(latestAllocDate && status === "PAID"),
-      refundPaymentDates: latestAllocDate && status === "PAID" ? [latestAllocDate] : [],
+      hasCashRefund: refundPaymentDates.length > 0,
+      refundPaymentDates,
       remainingCredit: absDue,
     });
 

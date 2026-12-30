@@ -1220,6 +1220,7 @@ export async function reorderContractorDirect({
         outgoingItemUuid: r.id,
         sheetRow: r.sheet_row_num != null ? Number(r.sheet_row_num) : null,
         name: String(r.name || "").trim(),
+        fyVisibility: extractOutgoingFyVisibility(r),
       }));
     return {
       handled: true,

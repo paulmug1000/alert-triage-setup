@@ -1979,6 +1979,8 @@ export async function changeRetainerMonthlyAmountDirect({
         jobUuid: job.id,
         retainerSeriesId: job.retainer_series_id || null,
         isAdmin,
+        sessionUser,
+        bookingOptions,
       });
     }
 
@@ -2000,6 +2002,8 @@ export async function changeRetainerMonthlyAmountDirect({
         jobUuid: job.id,
         retainerSeriesId: job.retainer_series_id || null,
         isAdmin,
+        sessionUser,
+        bookingOptions,
       });
       if (!tailRes?.success) return tailRes;
       const headRes = await changeRetainerMonthlyAmountDirect({
@@ -2018,6 +2022,8 @@ export async function changeRetainerMonthlyAmountDirect({
         jobUuid: job.id,
         retainerSeriesId: job.retainer_series_id || null,
         isAdmin,
+        sessionUser,
+        bookingOptions,
       });
       return {
         ...(headRes || tailRes),
@@ -2418,12 +2424,22 @@ export async function changeRetainerMonthlyAmountDirect({
     const existingOldExp = expsMoved.find(
       (o) => Number(o.row_offset) === oldOrigOffset && Number(o.slot_index) === Number(pExp.slot_index)
     );
-    const mergedExpNotes = { ...(existingOldExp?.cell_notes || {}), ...(pExp.cell_notes || {}) };
+    const mergedExpNotes = {
+      ...(existingOldExp?.field_notes?._paymentTiming ? { _paymentTiming: existingOldExp.field_notes._paymentTiming } : {}),
+      ...(existingOldExp?.cell_notes || {}),
+      ...(pExp.cell_notes || {}),
+    };
     const sp = splitEntityFormulasAndNotes({
       entityType: "job_expense",
       record: { ...pExp, cell_notes: mergedExpNotes },
       tabName: "Confirmed",
     });
+    if (existingOldExp?.field_notes?._paymentTiming && !sp.fieldNotes._paymentTiming) {
+      sp.fieldNotes._paymentTiming = existingOldExp.field_notes._paymentTiming;
+    }
+    if (existingOldExp?.field_notes?._lineAllocations && !sp.fieldNotes._lineAllocations) {
+      sp.fieldNotes._lineAllocations = existingOldExp.field_notes._lineAllocations;
+    }
     if (existingOldExp) {
       expUpdateTasks.push(() =>
         supabase
@@ -2432,6 +2448,10 @@ export async function changeRetainerMonthlyAmountDirect({
             job_id: insertedNewJob.id,
             retainer_period_id: null,
             accounting_direct_cost_id: existingOldExp.accounting_direct_cost_id || null,
+            ...(Array.isArray(existingOldExp.accounting_line_ids) ? { accounting_line_ids: existingOldExp.accounting_line_ids } : {}),
+            ...(existingOldExp.override_payment_date !== undefined ? { override_payment_date: existingOldExp.override_payment_date } : {}),
+            ...(existingOldExp.override_status !== undefined ? { override_status: existingOldExp.override_status } : {}),
+            ...(existingOldExp.payment_date_source !== undefined ? { payment_date_source: existingOldExp.payment_date_source } : {}),
             row_offset: pExp.row_offset,
             slot_index: pExp.slot_index,
             slot_order: pExp.slot_order ?? 0,
@@ -2765,21 +2785,53 @@ export async function changeRetainerMonthlyAmountDirect({
           },
         ]
       : null;
+  let tailSplitRes = null;
+  if (singleMonthOnly && hasBeforePeriod && hasAfterPeriod && insertedNewJob?.id) {
+    tailSplitRes = await changeRetainerMonthlyAmountDirect({
+      clientSheetId,
+      masterSheetId,
+      client,
+      clientName,
+      jobName: newJobName,
+      parentRowNum: null,
+      changeMonth: nextPeriodMonth,
+      changeYear: nextPeriodYear,
+      newMonthlyAmount: currentMonthlyRev,
+      changeWholeRetainer: false,
+      singleMonthOnly: false,
+      allowPlacedTargetPeriod,
+      jobUuid: insertedNewJob.id,
+      retainerSeriesId: insertedNewJob.retainer_series_id || null,
+      isAdmin,
+      sessionUser,
+      bookingOptions,
+      skipBookingReconcile: true,
+    });
+    if (!tailSplitRes?.success) return tailSplitRes;
+  }
+
   if (beforeEndBookingSnap && !skipBookingReconcile && !beforeEndBookingSnap.excludeFromBookings) {
     try {
       const baMod = await import("./bookingAdjustmentsService.js");
-      const [afterOldSnap, afterNewSnap] = await Promise.all([
+      const snapPromises = [
         baMod.captureJobBookingSnapshot(supabase, sbCtx.clientId, job.id).catch(() => null),
         baMod.captureJobBookingSnapshot(supabase, sbCtx.clientId, insertedNewJob.id).catch(() => null),
-      ]);
+      ];
+      if (tailSplitRes?.newJobUuid && tailSplitRes.newJobUuid !== insertedNewJob.id) {
+        snapPromises.push(
+          baMod.captureJobBookingSnapshot(supabase, sbCtx.clientId, tailSplitRes.newJobUuid).catch(() => null)
+        );
+      }
+      const [afterOldSnap, afterNewSnap, afterTailSnap] = await Promise.all(snapPromises);
       if (afterOldSnap && afterNewSnap) {
+        const extraTail = afterTailSnap || null;
         const combinedAfter = {
           ...afterOldSnap,
-          revenue: Math.round((afterOldSnap.revenue + afterNewSnap.revenue) * 100) / 100,
-          income: Math.round((afterOldSnap.income + afterNewSnap.income) * 100) / 100,
-          months: (afterOldSnap.months || 0) + (afterNewSnap.months || 0),
-          isNoEnd: Boolean(afterOldSnap.isNoEnd || afterNewSnap.isNoEnd),
-          endDate: afterNewSnap.endDate || afterOldSnap.endDate,
+          revenue: Math.round((afterOldSnap.revenue + afterNewSnap.revenue + (extraTail?.revenue || 0)) * 100) / 100,
+          income: Math.round((afterOldSnap.income + afterNewSnap.income + (extraTail?.income || 0)) * 100) / 100,
+          months: (afterOldSnap.months || 0) + (afterNewSnap.months || 0) + (extraTail?.months || 0),
+          isNoEnd: Boolean(afterOldSnap.isNoEnd || afterNewSnap.isNoEnd || extraTail?.isNoEnd),
+          endDate: extraTail?.endDate || afterNewSnap.endDate || afterOldSnap.endDate,
         };
         // Record net split delta against beforeEndBookingSnap without double-counting the new row's locked 0 baseline
         await baMod.reconcileJobBookingAfterMutation({
@@ -2813,31 +2865,10 @@ export async function changeRetainerMonthlyAmountDirect({
     .maybeSingle();
   if (finalNewErr) throw new Error(`Failed loading split retainer job row: ${finalNewErr.message}`);
 
-  if (singleMonthOnly && hasBeforePeriod && hasAfterPeriod && insertedNewJob?.id) {
-    const tailSplitRes = await changeRetainerMonthlyAmountDirect({
-      clientSheetId,
-      masterSheetId,
-      client,
-      clientName,
-      jobName: newJobName,
-      parentRowNum: null,
-      changeMonth: nextPeriodMonth,
-      changeYear: nextPeriodYear,
-      newMonthlyAmount: currentMonthlyRev,
-      changeWholeRetainer: false,
-      singleMonthOnly: false,
-      allowPlacedTargetPeriod,
-      jobUuid: insertedNewJob.id,
-      retainerSeriesId: insertedNewJob.retainer_series_id || null,
-      isAdmin,
-      skipBookingReconcile: true,
-    });
-    if (!tailSplitRes?.success) return tailSplitRes;
-  }
-
   return {
     handled: true,
     success: true,
+    newJobUuid: insertedNewJob.id,
     newParentRowNum: parseValidRowNum_(finalNewJobRow?.sheet_row_num ?? newParentRowNum),
     newJobName,
     relabelledRows: relabelCount,

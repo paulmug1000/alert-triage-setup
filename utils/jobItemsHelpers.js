@@ -155,7 +155,7 @@ export const getJobInvoiceItems = (job, isRetainer) => {
             : (isPlace ? "Placeholder" : (isPartPaid ? "Part payment" : monthLabel));
           items.push({
             ...s,
-            id: `ret_inv_${r.rowNum}_${s.slotNum}`,
+            id: s.invoiceUuid || `ret_inv_${r.rowNum ?? `idx${rIdx}`}_${s.slotNum}`,
             rowNum: r.rowNum,
             slotNum: s.slotNum,
             ref: s.ref || "",
@@ -171,7 +171,7 @@ export const getJobInvoiceItems = (job, isRetainer) => {
       });
     });
   } else {
-    job.rows.forEach((r) => {
+    job.rows.forEach((r, rIdx) => {
       const slots = r.invoiceSlots || [];
       slots.forEach((s) => {
         const hasRef = Boolean(s.ref && String(s.ref).trim() !== "");
@@ -184,7 +184,7 @@ export const getJobInvoiceItems = (job, isRetainer) => {
             : (isPlace ? "Placeholder" : "Invoice");
           items.push({
             ...s,
-            id: `proj_inv_${r.rowNum}_${s.slotNum}`,
+            id: s.invoiceUuid || `proj_inv_${r.rowNum ?? `idx${rIdx}`}_${s.slotNum}`,
             rowNum: r.rowNum,
             slotNum: s.slotNum,
             ref: s.ref || "",
@@ -227,7 +227,7 @@ export const getJobExpenseItems = (job, isRetainer) => {
               : (isPlace ? "Placeholder" : `${monthLabel} direct cost`));
           items.push({
             ...s,
-            id: `ret_exp_${r.rowNum}_${s.slotNum}`,
+            id: s.expenseUuid || `ret_exp_${r.rowNum ?? `idx${rIdx}`}_${s.slotNum}`,
             rowNum: r.rowNum,
             slotNum: s.slotNum,
             description: s.description || "",
@@ -244,7 +244,7 @@ export const getJobExpenseItems = (job, isRetainer) => {
       });
     });
   } else {
-    job.rows.forEach((r) => {
+    job.rows.forEach((r, rIdx) => {
       const slots = r.expenseSlots || [];
       slots.forEach((s) => {
         const hasDesc = Boolean(s.description && String(s.description).trim() !== "");
@@ -260,7 +260,7 @@ export const getJobExpenseItems = (job, isRetainer) => {
               : (isPlace ? "Placeholder" : "Direct cost"));
           items.push({
             ...s,
-            id: `proj_exp_${r.rowNum}_${s.slotNum}`,
+            id: s.expenseUuid || `proj_exp_${r.rowNum ?? `idx${rIdx}`}_${s.slotNum}`,
             rowNum: r.rowNum,
             slotNum: s.slotNum,
             description: s.description || "",
@@ -687,10 +687,52 @@ export function shouldExcludeInvoiceSlotFromProjectedTotal({
   isReplacingManualChosenSlot = false,
   targetSlotObj = null,
   incomingInvoiceNos = [],
+  rowOffset = undefined,
+  retainerPeriodId = undefined,
+  targetRowOffset = undefined,
+  targetRetainerPeriodId = undefined,
+  targetInvoiceUuid = undefined,
 } = {}) {
-  if (!slot || createNewRow || targetRowNum == null || targetSlotNum == null) return false;
+  if (!slot || createNewRow) return false;
   if (isMulti && !isReplacingManualChosenSlot) return false;
-  if (Number(rowNum) !== Number(targetRowNum) || Number(slot.slotNum) !== Number(targetSlotNum)) return false;
+  const effTargetUuid = targetInvoiceUuid || targetSlotObj?.invoiceUuid || null;
+  const slotUuid = slot?.invoiceUuid || null;
+  const uuidMatches = Boolean(effTargetUuid && slotUuid && String(effTargetUuid) === String(slotUuid));
+  const effTargetPeriodId = targetRetainerPeriodId || targetSlotObj?.retainerPeriodId || null;
+  const periodIdMatches = Boolean(
+    !uuidMatches &&
+    effTargetPeriodId &&
+    retainerPeriodId &&
+    String(effTargetPeriodId) === String(retainerPeriodId) &&
+    targetSlotNum != null &&
+    Number(slot.slotNum) === Number(targetSlotNum)
+  );
+  const effTargetRowOffset =
+    targetRowOffset !== undefined ? targetRowOffset : targetSlotObj?.rowOffset;
+  const rowOffsetMatches = Boolean(
+    !uuidMatches &&
+    !periodIdMatches &&
+    effTargetRowOffset !== undefined &&
+    effTargetRowOffset !== null &&
+    rowOffset !== undefined &&
+    rowOffset !== null &&
+    Number(rowOffset) === Number(effTargetRowOffset) &&
+    targetSlotNum != null &&
+    Number(slot.slotNum) === Number(targetSlotNum)
+  );
+  const rowNumMatches = Boolean(
+    !uuidMatches &&
+    !periodIdMatches &&
+    !rowOffsetMatches &&
+    targetRowNum != null &&
+    Number(targetRowNum) > 0 &&
+    rowNum != null &&
+    Number(rowNum) > 0 &&
+    targetSlotNum != null &&
+    Number(rowNum) === Number(targetRowNum) &&
+    Number(slot.slotNum) === Number(targetSlotNum)
+  );
+  if (!uuidMatches && !periodIdMatches && !rowOffsetMatches && !rowNumMatches) return false;
 
   const refStr = String(slot.ref || "").trim();
   const statusStr = String(slot.status || "").trim();
@@ -735,8 +777,9 @@ export function sumRealInvoicesFromGridRows(allRows = [], rowNums = [], { includ
       if (!ref || isPlaceholderInvoice(ref, st) || (!includeDrafts && isDraftInvoice(ref, st))) continue;
       const amt = parseMoneyLocal(rArr[base]);
       const rech = parseMoneyLocal(rArr[base + 5]);
+      const absRech = Math.min(Math.abs(amt), Math.abs(rech));
       realInvoiced += amt;
-      realFeeInvoiced += amt < 0 ? amt - rech : Math.max(0, amt - rech);
+      realFeeInvoiced += amt < 0 ? Math.min(0, amt + absRech) : Math.max(0, amt - Math.max(0, rech));
       realInvCount++;
     }
   }
@@ -765,8 +808,9 @@ export function sumRealInvoicesFromEntities(invoices = []) {
     if (!ref || isPlaceholderInvoice(ref, st) || isDraftInvoice(ref, st)) continue;
     const amt = parseMoneyLocal(inv.amount);
     const rech = parseMoneyLocal(inv.of_which_recharged);
+    const absRech = Math.min(Math.abs(amt), Math.abs(rech));
     realInvoiced += amt;
-    realFeeInvoiced += amt < 0 ? amt - rech : Math.max(0, amt - rech);
+    realFeeInvoiced += amt < 0 ? Math.min(0, amt + absRech) : Math.max(0, amt - Math.max(0, rech));
   }
   return {
     realInvoiced: round2(realInvoiced),
@@ -895,9 +939,21 @@ export function pickFirstAvailableMoveTargetSlot(targetJob, mode = "invoice", pr
   const isMultiRowFixedRetainer = Boolean(isRet && !isVarRet && rows.length > 1);
   const candidateRows = isMultiRowFixedRetainer ? rows.slice(1) : rows;
   const preferredRow =
-    preferredRowNum !== null && preferredRowNum !== undefined
+    preferredRowNum !== null && preferredRowNum !== undefined && Number(preferredRowNum) > 0
       ? candidateRows.find((r) => Number(r?.rowNum) === Number(preferredRowNum)) || null
       : null;
+
+  const rowResult = (row, slotNum, createNew = false) => {
+    const out = {
+      foundTargetRowNum: row ? (row.rowNum ?? null) : null,
+      foundTargetSlotNum: slotNum,
+      createNewRow: createNew,
+    };
+    if (row && row.rowOffset !== undefined && row.rowOffset !== null) out.foundTargetRowOffset = row.rowOffset;
+    if (row && row.periodYm !== undefined && row.periodYm !== null && row.periodYm !== "") out.foundTargetPeriodYm = row.periodYm;
+    if (row && row.retainerPeriodId !== undefined && row.retainerPeriodId !== null && row.retainerPeriodId !== "") out.foundRetainerPeriodId = row.retainerPeriodId;
+    return out;
+  };
 
   if (mode === "invoice") {
     if (isMultiRowFixedRetainer) {
@@ -909,7 +965,7 @@ export function pickFirstAvailableMoveTargetSlot(targetJob, mode = "invoice", pr
           const st = String(ex?.status || "").trim();
           const amt = Math.abs(parseMoneyLocal(ex?.amount));
           if (!ex || (!ref && amt < 0.005 && !st) || isPlaceholderInvoice(ref, st)) {
-            return { foundTargetRowNum: preferredRow.rowNum, foundTargetSlotNum: n, createNewRow: false };
+            return rowResult(preferredRow, n, false);
           }
         }
         // All 3 slots on preferredRow occupied — fall through to scan candidateRows
@@ -921,14 +977,11 @@ export function pickFirstAvailableMoveTargetSlot(targetJob, mode = "invoice", pr
         const st = String(slot1?.status || "").trim();
         const amt = Math.abs(parseMoneyLocal(slot1?.amount));
         if (!slot1 || (!ref && amt < 0.005 && !st) || isPlaceholderInvoice(ref, st)) {
-          return { foundTargetRowNum: r.rowNum, foundTargetSlotNum: 1, createNewRow: false };
+          return rowResult(r, 1, false);
         }
       }
-      return {
-        foundTargetRowNum: candidateRows[candidateRows.length - 1]?.rowNum || parentRow?.rowNum || null,
-        foundTargetSlotNum: 1,
-        createNewRow: false,
-      };
+      const fallbackRow = candidateRows[candidateRows.length - 1] || parentRow || null;
+      return rowResult(fallbackRow, 1, false);
     }
 
     for (const r of candidateRows) {
@@ -940,7 +993,7 @@ export function pickFirstAvailableMoveTargetSlot(targetJob, mode = "invoice", pr
           (!String(existing.ref || "").trim() && Math.abs(parseMoneyLocal(existing.amount)) < 0.005) ||
           String(existing.ref || "").trim().toUpperCase().startsWith("PLACE-");
         if (isEmptyOrAuto) {
-          return { foundTargetRowNum: r.rowNum, foundTargetSlotNum: n, createNewRow: false };
+          return rowResult(r, n, false);
         }
       }
     }
@@ -949,11 +1002,11 @@ export function pickFirstAvailableMoveTargetSlot(targetJob, mode = "invoice", pr
       for (const n of [1, 2, 3]) {
         const existing = slotsArr.find((s) => Number(s?.slotNum) === n);
         if (existing && isPlaceholderInvoice(existing.ref, existing.status)) {
-          return { foundTargetRowNum: r.rowNum, foundTargetSlotNum: n, createNewRow: false };
+          return rowResult(r, n, false);
         }
       }
     }
-    return { foundTargetRowNum: null, foundTargetSlotNum: 1, createNewRow: true };
+    return rowResult(null, 1, true);
   }
 
   // Expense mode
@@ -967,7 +1020,7 @@ export function pickFirstAvailableMoveTargetSlot(targetJob, mode = "invoice", pr
         const st = String(ex?.status || "").trim();
         const amt = parseMoneyLocal(ex?.amount);
         if (!ex || (!id && !desc && !st && Math.abs(amt) < 0.005) || isPlaceholderExpense(id, desc, st)) {
-          return { foundTargetRowNum: preferredRow.rowNum, foundTargetSlotNum: n, createNewRow: false };
+          return rowResult(preferredRow, n, false);
         }
       }
       // All 3 slots on preferredRow occupied — fall through to scan candidateRows
@@ -979,14 +1032,11 @@ export function pickFirstAvailableMoveTargetSlot(targetJob, mode = "invoice", pr
       const desc = String(slot1?.description ?? slot1?.desc ?? "").trim();
       const amt = parseMoneyLocal(slot1?.amount);
       if (!slot1 || (!id && !desc && Math.abs(amt) < 0.005) || isPlaceholderExpense(id, desc, slot1?.status)) {
-        return { foundTargetRowNum: r.rowNum, foundTargetSlotNum: 1, createNewRow: false };
+        return rowResult(r, 1, false);
       }
     }
-    return {
-      foundTargetRowNum: candidateRows[candidateRows.length - 1]?.rowNum || parentRow?.rowNum || null,
-      foundTargetSlotNum: 1,
-      createNewRow: false,
-    };
+    const fallbackRow = candidateRows[candidateRows.length - 1] || parentRow || null;
+    return rowResult(fallbackRow, 1, false);
   }
 
   for (const r of candidateRows) {
@@ -1001,11 +1051,11 @@ export function pickFirstAvailableMoveTargetSlot(targetJob, mode = "invoice", pr
         (!id && !desc && Math.abs(amt) < 0.005) ||
         String(id || desc).trim().toUpperCase().startsWith("PLACE-");
       if (isOpen) {
-        return { foundTargetRowNum: r.rowNum, foundTargetSlotNum: n, createNewRow: false };
+        return rowResult(r, n, false);
       }
     }
   }
-  return { foundTargetRowNum: null, foundTargetSlotNum: 1, createNewRow: true };
+  return rowResult(null, 1, true);
 }
 
 /**

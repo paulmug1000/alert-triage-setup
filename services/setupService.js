@@ -665,9 +665,14 @@ export async function saveClientSetupConfig({
             invalidatePmaClientCache(
               existingClient.client_sheet_id || existingClient.id,
               existingClient.master_sheet_id || masterSheetId || null,
-              ["setup", "settings", "jobs", "views"]
+              ["setup", "settings", "jobs", "views", "portal"]
             )
           ),
+          invalidateAllClientsRedisKeys(),
+          Promise.resolve().then(() => {
+            clearAllClientsMemoryCache();
+            clearSsrClientsMemoryCache();
+          }),
           import("./masterEngineService.js").then(({ invalidateSheetContextCache }) => {
             invalidateSheetContextCache();
           }),
@@ -1172,12 +1177,36 @@ export function revalidateClientsSetupInBackground(clients = []) {
               console.log(`🔄 Setup Background Sync: Updated config for "${c.clientName}" in Redis: Acc=${sheetQ4}, CRM=${sheetQ8}, Mode=${sheetB15}/${sheetD8}`);
             }
 
+            let preservedSetupMode = config?.setupMode;
+            let preservedPulseLive = config?.pulseLive;
+            let preservedReqConns = config?.requestConnections;
+            if ((!config || preservedSetupMode === undefined) && isSupabaseConfigured()) {
+              try {
+                const sbMeta = getSupabaseAdmin();
+                if (sbMeta) {
+                  const normCKey = String(c.clientName || "").trim().toLowerCase().replace(/[^a-z0-9_-]/g, "_");
+                  const { data: clMetaRow } = await sbMeta
+                    .from("clients")
+                    .select("metadata")
+                    .eq("normalized_key", normCKey)
+                    .maybeSingle();
+                  const cm = clMetaRow?.metadata && typeof clMetaRow.metadata === "object" ? clMetaRow.metadata : null;
+                  if (cm) {
+                    if (preservedSetupMode === undefined) preservedSetupMode = cm.setupMode === true;
+                    if (preservedPulseLive === undefined) preservedPulseLive = cm.pulseLive === true;
+                    if (preservedReqConns === undefined) preservedReqConns = cm.requestConnections === true;
+                  }
+                }
+              } catch { }
+            }
+
             const updatedRecord = {
               ...(config || {}),
               clientName: c.clientName,
-              masterSheetId: c.masterSheetId,
-              setupMode: config?.setupMode === true,
-              requestConnections: config?.requestConnections === true,
+              masterSheetId: cleanMasterId || unwrapSheetId(c.masterSheetId),
+              setupMode: preservedSetupMode === true,
+              pulseLive: preservedPulseLive !== undefined ? Boolean(preservedPulseLive) : !(preservedSetupMode === true),
+              requestConnections: preservedReqConns === true,
               accountingTool: sheetQ4,
               crmTool: sheetQ8,
               crmDrives: sheetQ9,

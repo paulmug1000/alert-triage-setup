@@ -144,8 +144,11 @@ export async function fetchSageWithRetry_(
     ...(init.headers && typeof init.headers === "object" ? init.headers : {}),
   };
   const cleanBiz = String(businessId || "").trim();
-  if (cleanBiz && SAGE_BUSINESS_ID_RE.test(cleanBiz) && !reqHeaders["X-Business"] && !reqHeaders["x-business"]) {
-    reqHeaders["X-Business"] = cleanBiz;
+  if (cleanBiz) {
+    assertValidSageBusinessId(cleanBiz);
+    if (!reqHeaders["X-Business"] && !reqHeaders["x-business"]) {
+      reqHeaders["X-Business"] = cleanBiz;
+    }
   }
 
   /** @type {RequestInit} */
@@ -596,8 +599,10 @@ export async function getSageBusinessInfo(
       accountingType: String(fs.accounting_type || "").trim(),
     };
   } catch (err) {
+    const status = err?.status || 502;
     return {
-      errorStatus: err?.status || 502,
+      ...(status === 401 || status === 403 ? { authErrorStatus: status } : {}),
+      errorStatus: status,
       errorMessage: err?.message || "Sage business verification failed.",
     };
   }
@@ -751,7 +756,7 @@ export async function fetchSageBankAccounts(
       code: nominalCode,
       accountNumber: String(acc?.bank_account_details?.account_number || "").trim(),
       currency: String(acc?.currency?.id || "GBP").trim().toUpperCase() || "GBP",
-      status: acc?.deletable === false && acc?.is_active === false ? "ARCHIVED" : "ACTIVE",
+      status: acc?.is_active === false ? "ARCHIVED" : "ACTIVE",
       type: isCc ? "CREDIT_CARD" : "BANK",
       subType: isCc ? "Credit card" : (acc?.bank_account_type?.displayed_as || "Current account"),
       accountType: isCc ? "Credit card" : "Bank",

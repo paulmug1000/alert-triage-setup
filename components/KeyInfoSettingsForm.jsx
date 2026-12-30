@@ -21,6 +21,7 @@ function deriveVatMonthsFromQuarters(vatQuarters) {
 
 export default function KeyInfoSettingsForm({ clientId, clientName, onSaved, isAdmin = false }) {
   const appGlobals = useOptionalAppGlobals();
+  const isReadOnly = Boolean(appGlobals?.user?.isReadOnly);
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const setFeedback = (next) => {
@@ -421,16 +422,16 @@ export default function KeyInfoSettingsForm({ clientId, clientName, onSaved, isA
       <div style={{ display: "flex", justifyContent: "flex-end" }}>
         <button
           type="submit"
-          disabled={saving}
+          disabled={saving || isReadOnly}
           style={{
             padding: "8px 18px",
             borderRadius: "6px",
             border: "none",
-            background: "#023f98",
+            background: isReadOnly ? "#94a3b8" : "#023f98",
             color: "#FFFFFF",
             fontWeight: "700",
             fontSize: "13px",
-            cursor: saving ? "wait" : "pointer",
+            cursor: saving ? "wait" : isReadOnly ? "not-allowed" : "pointer",
             display: "inline-flex",
             alignItems: "center",
             gap: "6px"

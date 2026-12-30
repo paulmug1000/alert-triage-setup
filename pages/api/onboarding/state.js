@@ -1,7 +1,7 @@
 import { resolveLiveSessionUser, checkRateLimit, getTrustedClientIp } from "../../../services/authService.js";
 import { installApi500TelemetryHook } from "../../../services/apiErrorTelemetryService.js";
 import { installSheetIdBoundary } from "../../../services/sheetTokenService.js";
-import { resolveClientRecordByName, isReadOnlySession } from "../../../services/userPermissions.js";
+import { resolveClientRecordByName, isReadOnlySession, matchesClientName } from "../../../services/userPermissions.js";
 import { canUserManageSelfServeOnboarding } from "../../../services/workspaceMembershipService.js";
 import { getSanitizedOnboardingState } from "../../../services/selfServeOnboardingService.js";
 import { getSupabaseAdmin } from "../../../services/supabaseClient.js";
@@ -65,6 +65,12 @@ export default async function handler(req, res) {
     return res.status(access.status || 403).json({
       success: false,
       error: "You do not have permission to manage onboarding for this workspace.",
+    });
+  }
+  if (clientName && !matchesClientName(clientName, access.clientRow.client_name)) {
+    return res.status(403).json({
+      success: false,
+      error: "Workspace identifier mismatch.",
     });
   }
 

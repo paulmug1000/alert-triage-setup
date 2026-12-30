@@ -102,6 +102,7 @@ export async function checkApPhase1SchemaStatus({ supabase = null, bypassCache =
     tenantKeyInfoRunConfigReady,
     allocationsTableReady,
     commitmentsTableReady,
+    jobExpensesOriginalRecReady,
   ] = await Promise.all([
     probeCol("pulse_job_expenses", "override_payment_date"),
     probeCol("pulse_job_expenses", "accounting_line_ids"),
@@ -112,6 +113,7 @@ export async function checkApPhase1SchemaStatus({ supabase = null, bypassCache =
     probeCol("tenant_key_info", "ap_payment_run_config"),
     probeCol("pulse_direct_cost_allocations", "id"),
     probeCol("pulse_contractor_commitments", "id"),
+    probeCol("pulse_job_expenses", "original_received_date"),
   ]);
 
   const status = {
@@ -135,6 +137,7 @@ export async function checkApPhase1SchemaStatus({ supabase = null, bypassCache =
     tenantKeyInfoRunConfigReady,
     allocationsTableReady,
     commitmentsTableReady,
+    jobExpensesOriginalRecReady,
   };
 
   if (!supabase) {
@@ -275,6 +278,60 @@ export function buildJobExpenseTimingPatch(
     overrideSetAt: clean.override_set_at,
     paymentDateSource: clean.payment_date_source,
   };
+  return { field_notes: nextFieldNotes };
+}
+
+/**
+ * Extracts normalized YYYY-MM-DD original scheduled received date from a
+ * `pulse_job_expenses` record (preferring typed Migration 0094 column
+ * `original_received_date`, falling back to `field_notes._receiveTiming.originalReceivedDate`).
+ */
+export function extractJobExpenseOriginalReceivedDate(exp) {
+  if (!exp || typeof exp !== "object") return "";
+  const raw =
+    exp.original_received_date ||
+    exp.originalReceivedDate ||
+    exp.field_notes?._receiveTiming?.originalReceivedDate ||
+    exp.field_notes?._receiveTiming?.original_received_date ||
+    exp.cell_notes?._receiveTiming?.originalReceivedDate ||
+    exp.cell_notes?._receiveTiming?.original_received_date ||
+    "";
+  return normalizePaymentDateYmd(raw);
+}
+
+/**
+ * Builds a pre-migration-safe DB patch for `pulse_job_expenses.original_received_date`
+ * (typed column when Migration 0094 is live, `field_notes._receiveTiming` fallback otherwise).
+ */
+export function buildJobExpenseOriginalReceivedPatch(
+  originalRecDateYmd = "",
+  { typedReady = false, existingFieldNotes = null } = {}
+) {
+  const clean = normalizePaymentDateYmd(originalRecDateYmd);
+  if (typedReady) {
+    const out = { original_received_date: clean };
+    if (
+      !clean &&
+      existingFieldNotes &&
+      typeof existingFieldNotes === "object" &&
+      existingFieldNotes._receiveTiming !== undefined
+    ) {
+      const nextFieldNotes = { ...existingFieldNotes };
+      delete nextFieldNotes._receiveTiming;
+      out.field_notes = nextFieldNotes;
+    }
+    return out;
+  }
+
+  const nextFieldNotes =
+    existingFieldNotes && typeof existingFieldNotes === "object"
+      ? { ...existingFieldNotes }
+      : {};
+  if (clean) {
+    nextFieldNotes._receiveTiming = { originalReceivedDate: clean };
+  } else {
+    delete nextFieldNotes._receiveTiming;
+  }
   return { field_notes: nextFieldNotes };
 }
 

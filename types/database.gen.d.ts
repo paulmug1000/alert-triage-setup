@@ -1218,6 +1218,7 @@ export interface PulseJobExpensesRow {
   id: string;
   is_placeholder: boolean;
   job_id: string;
+  original_received_date: string;
   override_note: string;
   override_payment_date: string;
   override_set_at: string | null;
@@ -1257,6 +1258,7 @@ export interface PulseJobInvoicesRow {
   is_placeholder: boolean;
   job_id: string;
   of_which_recharged: number;
+  original_send_date: string;
   override_note: string;
   override_payment_date: string;
   override_set_at: string | null;

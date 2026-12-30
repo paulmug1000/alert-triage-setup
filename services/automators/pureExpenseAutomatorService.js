@@ -35,6 +35,7 @@ import {
 } from "../relationalComparisonEngine.js";
 import {
   extractApPaymentRunConfig,
+  extractJobExpenseOriginalReceivedDate,
   extractJobExpenseTimingMeta,
 } from "../apTimingAndAllocationsSchemaStatus.js";
 import {
@@ -91,6 +92,7 @@ import {
 } from "../nativeExpenseAutomatorService.js";
 import {
   DEFAULT_STALE_PUSH_DAYS,
+  DEFAULT_STALE_ROLL_GRACE_DAYS,
   isJobCostingStyle,
   parseStalePushDays,
   resolveDirectCostPlaceholderVat,
@@ -1629,9 +1631,12 @@ function createNewPlaceholderExpenseObj_(
 // 2. STALE CONFIRMED & OVERDUE OUTGOINGS SWEEPS ON REPO
 // ============================================================================
 
-function updateStaleExpensesInConfirmedOnRepo_(repo, { alertGrid = [], keyInfoGrid = [], nowDate = new Date(), pushDays = DEFAULT_STALE_PUSH_DAYS } = {}) {
+function updateStaleExpensesInConfirmedOnRepo_(repo, { alertGrid = [], keyInfoGrid = [], nowDate = new Date(), pushDays = DEFAULT_STALE_PUSH_DAYS, graceDays = DEFAULT_STALE_ROLL_GRACE_DAYS } = {}) {
   const effectivePushDays = parseStalePushDays(pushDays, DEFAULT_STALE_PUSH_DAYS);
   if (effectivePushDays <= 0) return { count: 0, logs: [] };
+  const effectiveGraceDays = Number.isFinite(Number(graceDays))
+    ? Math.max(0, Math.trunc(Number(graceDays)))
+    : DEFAULT_STALE_ROLL_GRACE_DAYS;
   const { alertGrid: resolvedAlertGrid } = resolvePureAutomatorConfig(repo, {
     keyInfoGrid,
     alertGrid,
@@ -1667,6 +1672,19 @@ function updateStaleExpensesInConfirmedOnRepo_(repo, { alertGrid = [], keyInfoGr
 
       if (statusVal === "") {
         if (recDate.getTime() < today.getTime()) {
+          const recUtcMs = Date.UTC(recDate.getFullYear(), recDate.getMonth(), recDate.getDate());
+          const todayUtcMs = Date.UTC(today.getFullYear(), today.getMonth(), today.getDate());
+          const daysOverdue = Math.round((todayUtcMs - recUtcMs) / 86400000);
+          if (daysOverdue < effectiveGraceDays) continue;
+
+          const existingOrigRec = extractJobExpenseOriginalReceivedDate(exp);
+          const origRecYmd = existingOrigRec || normalizePaymentDateYmd(recDate);
+          if (origRecYmd) {
+            exp.original_received_date = origRecYmd;
+            if (!exp.field_notes || typeof exp.field_notes !== "object") exp.field_notes = {};
+            exp.field_notes._receiveTiming = { originalReceivedDate: origRecYmd };
+          }
+
           exp.received_date = formatShortDateLocal_(targetDate);
           appendExpFieldNote_(
             exp,
@@ -3520,9 +3538,10 @@ function findConfirmedMatchOnRepo_(repo, appData, toleranceMonths) {
       const sheetDate = parseDateAnyLocal_(exp.received_date) || new Date(NaN);
       const isPlaceholderDesc = !sheetDesc || /^placeholder/i.test(sheetDesc);
       const recNote = getExpRecDateNote_(exp);
+      const origRecYmd = extractJobExpenseOriginalReceivedDate(exp);
 
       if (isManualPlaceholder && !isPlaceholderDesc) {
-        if (!appDate || (!checkDateTolerance_(appDate, sheetDate, toleranceMonths) && !checkExpenseStaleNoteDateGrace_(appDate, sheetDate, recNote, toleranceMonths))) {
+        if (!appDate || (!checkDateTolerance_(appDate, sheetDate, toleranceMonths) && !checkExpenseStaleNoteDateGrace_(appDate, sheetDate, recNote, toleranceMonths, origRecYmd))) {
           continue;
         }
         if (!isFuzzyMatch_(appDesc, sheetDesc)) continue;
@@ -3531,7 +3550,7 @@ function findConfirmedMatchOnRepo_(repo, appData, toleranceMonths) {
       } else if (isAutoPlaceholder || (isManualPlaceholder && isPlaceholderDesc)) {
         const dateOk =
           (appDate && checkDateTolerance_(appDate, sheetDate, toleranceMonths)) ||
-          (appDate && checkExpenseStaleNoteDateGrace_(appDate, sheetDate, recNote, toleranceMonths)) ||
+          (appDate && checkExpenseStaleNoteDateGrace_(appDate, sheetDate, recNote, toleranceMonths, origRecYmd)) ||
           checkJobWindow(appDate, job.start_date, job.end_date);
         if (!dateOk) continue;
         if (matchesOutgoingsContractor) continue;
@@ -3735,6 +3754,12 @@ function updateConfirmedExpenseOnRepo_(repo, job, exp, appData, { skipAmountUpda
 
   exp.external_app_id = String(appData.id);
   exp.is_placeholder = isPlaceholderExpenseId_(appData.id);
+  if (!exp.is_placeholder) {
+    exp.original_received_date = "";
+    if (exp.field_notes && typeof exp.field_notes === "object" && exp.field_notes._receiveTiming !== undefined) {
+      delete exp.field_notes._receiveTiming;
+    }
+  }
 
   if (!hasIgnore("Pay date mismatch?") && String(appData.status || "").toUpperCase() === "PAID" && appData.datePaid) {
     const existingDays = parseInt(exp.days_to_pay, 10);

@@ -25,6 +25,10 @@ import { parseDateToExcelSerial } from "./calcEngine/jobVectors.js";
 import { sanitizeFormulaInput } from "./userPermissions.js";
 import { normalizeCellForStorage } from "./utils/sheetValueUtils.js";
 import { extractJobInvoiceTimingMeta } from "./invoiceTimingSchemaStatus.js";
+import {
+  syncOriginalReceivedDateOnManualExpenseSave,
+  syncOriginalSendDateOnManualInvoiceSave,
+} from "./utils/retainerMatchingAndOriginalDateHelpers.js";
 import { reconcileJobRecognitionScheduleOnJobMutation } from "./jobRecognitionScheduleService.js";
 import {
   buildJobInvoiceLineIdsDbPatch,
@@ -1490,6 +1494,13 @@ function normalizeDirectCostPhasingMode_(val, fallback = "follow_revenue") {
       ) {
         nextFn._paymentTiming = prevTiming;
       }
+      syncOriginalSendDateOnManualInvoiceSave({
+        matchedPre,
+        nextSendRaw: pInv.send_date,
+        isPlaceholder: effectiveInvIsPlaceholder,
+        nextFieldNotes: nextFn,
+        dbPatch: manualTimingDbPatch,
+      });
       invSplit.fieldNotes = nextFn;
     }
     const resolvedAccInvId = !effectiveInvIsPlaceholder
@@ -1626,6 +1637,15 @@ function normalizeDirectCostPhasingMode_(val, fallback = "follow_revenue") {
           : null
       : null;
 
+    const expOrigSync = syncOriginalReceivedDateOnManualExpenseSave({
+      matchedPre,
+      nextRecRaw: pExp.received_date,
+      isPlaceholder: effectiveExpIsPlaceholder,
+      fieldNotes: expSplit.fieldNotes,
+    });
+    expSplit.fieldNotes = expOrigSync.fieldNotes;
+    const manualExpRecPatch = expOrigSync.dbPatch;
+
     const payload = {
       job_id: targetJobId,
       client_id: sbCtx.clientId,
@@ -1651,6 +1671,7 @@ function normalizeDirectCostPhasingMode_(val, fallback = "follow_revenue") {
       semantic_formulas: pExp.semantic_formulas || {},
       cell_notes: pExp.cell_notes || {},
       field_notes: expSplit.fieldNotes,
+      ...manualExpRecPatch,
     };
 
     if (matchedPre) expsToUpdate.push({ id: matchedPre.id, payload });
@@ -2831,6 +2852,9 @@ export async function persistIsolatedJobPureEntityAdapter_({
             ...(metaSrc.field_notes._paymentTiming !== undefined
               ? { _paymentTiming: safeJsonClone_(metaSrc.field_notes._paymentTiming) }
               : {}),
+            ...(rPh && metaSrc.field_notes._sendTiming !== undefined
+              ? { _sendTiming: safeJsonClone_(metaSrc.field_notes._sendTiming) }
+              : {}),
           }
         : rec.field_notes;
     return {
@@ -2863,11 +2887,19 @@ export async function persistIsolatedJobPureEntityAdapter_({
     }
     if (match) usedExpIds.add(match.id);
     const pRec = Number(rec.row_offset) >= 1 ? periodByIdx.get(Number(rec.row_offset) - 1) || null : null;
+    const nextExpFieldNotes =
+      rPh && match?.field_notes?._receiveTiming !== undefined
+        ? {
+            ...(rec.field_notes && typeof rec.field_notes === "object" ? rec.field_notes : {}),
+            _receiveTiming: safeJsonClone_(match.field_notes._receiveTiming),
+          }
+        : rec.field_notes;
     return {
       ...rec,
       id: match?.id || `tmp-exp-${idx}`,
       retainer_period_id: pRec?.id || match?.retainer_period_id || null,
       accounting_direct_cost_id: match?.accounting_direct_cost_id ?? null,
+      ...(nextExpFieldNotes && typeof nextExpFieldNotes === "object" ? { field_notes: nextExpFieldNotes } : {}),
       semantic_formulas: match?.semantic_formulas ? safeJsonClone_(match.semantic_formulas) : {},
     };
   });
@@ -3058,6 +3090,13 @@ export async function persistIsolatedJobPureEntityAdapter_({
       ) {
         nextFn._paymentTiming = prevTiming;
       }
+      syncOriginalSendDateOnManualInvoiceSave({
+        matchedPre,
+        nextSendRaw: inv.send_date,
+        isPlaceholder: effectiveInvIsPlaceholder,
+        nextFieldNotes: nextFn,
+        dbPatch: manualTimingDbPatch2,
+      });
       splitInv.fieldNotes = nextFn;
     }
     const accInvId = !effectiveInvIsPlaceholder
@@ -3172,6 +3211,14 @@ export async function persistIsolatedJobPureEntityAdapter_({
           ? matchedPre.accounting_direct_cost_id ?? null
           : null
       : null;
+    const expOrigSync2 = syncOriginalReceivedDateOnManualExpenseSave({
+      matchedPre,
+      nextRecRaw: exp.received_date,
+      isPlaceholder: effectiveExpIsPlaceholder,
+      fieldNotes: splitExp.fieldNotes,
+    });
+    splitExp.fieldNotes = expOrigSync2.fieldNotes;
+    const manualExpRecPatch2 = expOrigSync2.dbPatch;
     const payload = {
       job_id: jobId,
       client_id: sbCtx.clientId,
@@ -3195,6 +3242,7 @@ export async function persistIsolatedJobPureEntityAdapter_({
       semantic_formulas: exp.semantic_formulas || {},
       cell_notes: exp.cell_notes || {},
       field_notes: splitExp.fieldNotes,
+      ...manualExpRecPatch2,
     };
     if (typeof exp.id === "string" && UUID_REGEX.test(exp.id)) {
       keptExpIds.add(exp.id);

@@ -40,8 +40,10 @@ import { preloadClientRelationalInputsBundle } from "../relationalInputsService.
 import { isPlaceholderExpense, formatInvoiceRefForDisplay } from "../../utils/helpers.js";
 import { preloadClientRelationalMasterBundle } from "../relationalMasterService.js";
 import {
+  buildJobInvoiceOriginalSendPatch,
   buildJobInvoiceTimingPatch,
   checkInvoiceTimingSchemaStatus,
+  extractJobInvoiceOriginalSendDate,
   extractJobInvoiceTimingMeta,
 } from "../invoiceTimingSchemaStatus.js";
 import {
@@ -50,9 +52,11 @@ import {
 } from "../invoiceLineAllocationsSchemaStatus.js";
 import {
   buildContractorEntryTimingPatch,
+  buildJobExpenseOriginalReceivedPatch,
   buildJobExpenseTimingPatch,
   checkApPhase1SchemaStatus,
   extractContractorEntryTimingMeta,
+  extractJobExpenseOriginalReceivedDate,
   extractJobExpenseTimingMeta,
 } from "../apTimingAndAllocationsSchemaStatus.js";
 import {
@@ -289,7 +293,7 @@ function cleanJobRowPayload_(j, clientId, clientName) {
   return out;
 }
 
-function cleanInvRowPayload_(inv, clientId, clientName, { timingReady = false, lineAllocationsReady = false } = {}) {
+function cleanInvRowPayload_(inv, clientId, clientName, { timingReady = false, lineAllocationsReady = false, originalSendReady = false } = {}) {
   const base = {
     id: inv.id,
     client_id: clientId,
@@ -333,6 +337,12 @@ function cleanInvRowPayload_(inv, clientId, clientName, { timingReady = false, l
     });
     base.field_notes = patch.field_notes;
   }
+  const origSendDate = extractJobInvoiceOriginalSendDate(inv);
+  if (originalSendReady) {
+    Object.assign(base, buildJobInvoiceOriginalSendPatch(origSendDate, { typedReady: true, existingFieldNotes: base.field_notes }));
+  } else if (origSendDate || (base.field_notes && base.field_notes._sendTiming !== undefined)) {
+    Object.assign(base, buildJobInvoiceOriginalSendPatch(origSendDate, { typedReady: false, existingFieldNotes: base.field_notes }));
+  }
   const linePatch = buildJobInvoiceLineIdsDbPatch(inv, {
     typedReady: lineAllocationsReady,
     existingFieldNotes: base.field_notes,
@@ -341,7 +351,7 @@ function cleanInvRowPayload_(inv, clientId, clientName, { timingReady = false, l
   return base;
 }
 
-function cleanExpRowPayload_(exp, clientId, clientName, { timingReady = false, lineAllocReady = false } = {}) {
+function cleanExpRowPayload_(exp, clientId, clientName, { timingReady = false, lineAllocReady = false, originalRecReady = false } = {}) {
   const base = {
     id: exp.id,
     client_id: clientId,
@@ -369,6 +379,12 @@ function cleanExpRowPayload_(exp, clientId, clientName, { timingReady = false, l
   };
   if (timingReady) {
     Object.assign(base, buildJobExpenseTimingPatch(extractJobExpenseTimingMeta(exp), { typedReady: true }));
+  }
+  const origRecDate = extractJobExpenseOriginalReceivedDate(exp);
+  if (originalRecReady) {
+    Object.assign(base, buildJobExpenseOriginalReceivedPatch(origRecDate, { typedReady: true, existingFieldNotes: base.field_notes }));
+  } else if (origRecDate || (base.field_notes && base.field_notes._receiveTiming !== undefined)) {
+    Object.assign(base, buildJobExpenseOriginalReceivedPatch(origRecDate, { typedReady: false, existingFieldNotes: base.field_notes }));
   }
   if (lineAllocReady) {
     base.accounting_line_ids = Array.isArray(exp.accounting_line_ids) ? exp.accounting_line_ids : [];
@@ -913,10 +929,12 @@ export async function loadPureAutomatorRepo(
   const invTimingOpts = {
     timingReady: Boolean(invoiceTimingSchemaStatus?.jobInvoicesTimingReady),
     lineAllocationsReady: Boolean(lineAllocSchemaStatus?.lineAllocationsReady),
+    originalSendReady: Boolean(invoiceTimingSchemaStatus?.jobInvoicesOriginalSendReady),
   };
   const expApOpts = {
     timingReady: Boolean(apPhase1SchemaStatus?.jobExpensesTimingReady),
     lineAllocReady: Boolean(apPhase1SchemaStatus?.jobExpensesLineAllocReady),
+    originalRecReady: Boolean(apPhase1SchemaStatus?.jobExpensesOriginalRecReady),
   };
   const ceApOpts = {
     timingReady: Boolean(apPhase1SchemaStatus?.contractorEntriesTimingReady),

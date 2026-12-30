@@ -743,7 +743,10 @@ export async function checkRetainerInvoices_(clientName, clientSheetId, masterSh
 
       if (hasUnsentScheduled) {
         sentInvoices.sort((a, b) => a.getTime() - b.getTime());
-        const lastRealSent = sentInvoices.length > 0 ? sentInvoices[sentInvoices.length - 1] : null;
+        const priorSentInvoices = unsentSendDate
+          ? sentInvoices.filter((d) => d.getTime() < unsentSendDate.getTime())
+          : sentInvoices;
+        const lastRealSent = priorSentInvoices.length > 0 ? priorSentInvoices[priorSentInvoices.length - 1] : null;
         const possibleMatch1 = await findPossibleRetainerInvoice_(masterSheetId, clientSheetId, clientNameRow, unsentSendDate, sharedData, sheets, r);
         let detail1 = `${clientNameRow} - ${jobName}: invoice was scheduled for ${fmtDate(unsentSendDate)} but has no reference number - it may not have been sent yet.`;
         let possibleMatchCase1 = "";

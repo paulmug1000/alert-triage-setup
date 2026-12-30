@@ -110,6 +110,7 @@ import {
 import {
   DEFAULT_AUTO_MATCH_DRAFTS,
   DEFAULT_STALE_PUSH_DAYS,
+  DEFAULT_STALE_ROLL_GRACE_DAYS,
   formatVarRetainerMonthJobName,
   parseAutoMatchDrafts,
   parseStalePushDays,
@@ -121,6 +122,12 @@ import {
   extractJobInvoiceTimingMeta,
   getFallbackAccountingOverridesMap,
 } from "../invoiceTimingSchemaStatus.js";
+import {
+  buildConfirmedPeriodYmMaps,
+  buildConfirmedTabAdapter,
+  clearOriginalSendDateOnSlot,
+  recordOriginalSendDateOnRoll,
+} from "../utils/retainerMatchingAndOriginalDateHelpers.js";
 import {
   computePredictedInvoiceTiming,
   normalizePaymentDateYmd,
@@ -458,6 +465,7 @@ function buildConfirmedSlotProjection_(repo) {
       invMap.set(`${off}:${slot}`, inv);
     }
 
+    const { periodById, periodYmByOff } = buildConfirmedPeriodYmMaps(isFixedRetainerJob_(repo, job), periods);
     const { raw: vrRaw } = getVarRetainerTagFromJob_(job);
     const parsedStart = parseDateAny_(job.start_date) || "";
     const parsedEnd = job.no_end_date && isCellEmpty_(job.end_date) ? new Date(2050, 11, 31) : (parseDateAny_(job.end_date) || "");
@@ -505,19 +513,15 @@ function buildConfirmedSlotProjection_(repo) {
         }
       }
       data.push(row);
-      rowMeta.push({ job, rowOffset: off, invMap });
+      const slot0Inv = invMap.get(`${off}:0`) || null;
+      const rowPeriodYm =
+        (slot0Inv?.retainer_period_id && periodById.get(slot0Inv.retainer_period_id)?.period_ym) ||
+        periodYmByOff.get(off) ||
+        "";
+      rowMeta.push({ job, rowOffset: off, invMap, periodYm: String(rowPeriodYm || "").trim() });
     }
   }
-  const confirmedTabAdapter = {
-    getNote(r1, c1) {
-      const m = rowMeta[r1 - 1];
-      if (!m) return "";
-      const slotIdx = c1 === 44 ? 0 : c1 === 51 ? 1 : c1 === 58 ? 2 : -1;
-      if (slotIdx < 0) return "";
-      const inv = m.invMap?.get(`${m.rowOffset}:${slotIdx}`);
-      return inv ? getInvSendDateNoteText_(inv) : "";
-    },
-  };
+  const confirmedTabAdapter = buildConfirmedTabAdapter(rowMeta, getInvSendDateNoteText_);
   return { data, headerMap: CONFIRMED_PROJ_HEADER_MAP, rowMeta, confirmedTabAdapter };
 }
 
@@ -570,6 +574,7 @@ function upsertSlotInvoiceOnJob_(repo, job, rowOffset, slotIdx, mutatorFn) {
   }
   mutatorFn(inv);
   inv.is_placeholder = Boolean(isPlaceholderInvoice_(inv.invoice_ref));
+  if (!inv.is_placeholder) clearOriginalSendDateOnSlot(inv);
   repo.syncInvoiceRawCells(inv);
   repo.upsertInvoice(inv);
   if (rowOffset > (Number(job.sheet_child_row_count) || 0)) {
@@ -2051,9 +2056,12 @@ export function auditInvoiceGapsOnRepo(
 // 3. STALE UNSENT & OVERDUE SWEEPS ON REPO
 // ============================================================================
 
-export function updateStaleUnsentInvoicesOnRepo_(repo, { keyInfoGrid = [], nowDate = new Date(), pushDays = DEFAULT_STALE_PUSH_DAYS } = {}) {
+export function updateStaleUnsentInvoicesOnRepo_(repo, { keyInfoGrid = [], nowDate = new Date(), pushDays = DEFAULT_STALE_PUSH_DAYS, graceDays = DEFAULT_STALE_ROLL_GRACE_DAYS } = {}) {
   const effectivePushDays = parseStalePushDays(pushDays, DEFAULT_STALE_PUSH_DAYS);
   if (effectivePushDays <= 0) return { count: 0, logs: [] };
+  const effectiveGraceDays = Number.isFinite(Number(graceDays))
+    ? Math.max(0, Math.trunc(Number(graceDays)))
+    : DEFAULT_STALE_ROLL_GRACE_DAYS;
   const logs = [];
   let updatedCount = 0;
 
@@ -2078,7 +2086,10 @@ export function updateStaleUnsentInvoicesOnRepo_(repo, { keyInfoGrid = [], nowDa
 
       const prevSendStr = formatShortDateLocal_(sendDay);
       const isPh = isPlaceholderInvoice_(ref);
-      const daysSinceOriginal = calculateDaysBetween_(sendDay, todayMid);
+      const daysSinceOriginal = Number(calculateDaysBetween_(sendDay, todayMid)) || 0;
+      if (daysSinceOriginal < effectiveGraceDays) continue;
+      recordOriginalSendDateOnRoll(inv, sendDay);
+
       inv.send_date = targetStr;
       clearInvoiceSendDateFormulas_(inv);
       appendInvFieldNote_(

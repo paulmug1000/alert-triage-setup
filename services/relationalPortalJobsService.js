@@ -741,6 +741,9 @@ async function persistSingleIsolatedJobGridDirect_({
             ...(matchedCarry.field_notes._paymentTiming !== undefined && sp.fieldNotes?._paymentTiming === undefined
               ? { _paymentTiming: matchedCarry.field_notes._paymentTiming }
               : {}),
+            ...(inv.is_placeholder && matchedCarry.field_notes._sendTiming !== undefined && sp.fieldNotes?._sendTiming === undefined
+              ? { _sendTiming: matchedCarry.field_notes._sendTiming }
+              : {}),
           }
         : sp.fieldNotes;
     const lineIdPatch = buildJobInvoiceLineIdsDbPatch(

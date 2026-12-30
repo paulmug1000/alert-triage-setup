@@ -2337,6 +2337,9 @@ export async function changeRetainerMonthlyAmountDirect({
     if (existingOldInv?.field_notes?._paymentTiming && !nextFieldNotes._paymentTiming) {
       nextFieldNotes._paymentTiming = existingOldInv.field_notes._paymentTiming;
     }
+    if (!sourceInvoiceRef && existingOldInv?.is_placeholder && existingOldInv?.field_notes?._sendTiming && !nextFieldNotes._sendTiming) {
+      nextFieldNotes._sendTiming = existingOldInv.field_notes._sendTiming;
+    }
     const isAdoptingFirst = pInv.row_offset === 1 && pInv.slot_index === 0 && Boolean(sourceInvoiceRef);
     const fkId = isAdoptingFirst ? sourceAccInvId : (existingOldInv?.accounting_invoice_id || null);
     const preservedLineIds = !isAdoptingFirst && existingOldInv ? extractJobInvoiceLineIds(existingOldInv) : [];
@@ -2441,6 +2444,9 @@ export async function changeRetainerMonthlyAmountDirect({
     });
     if (existingOldExp?.field_notes?._paymentTiming && !sp.fieldNotes._paymentTiming) {
       sp.fieldNotes._paymentTiming = existingOldExp.field_notes._paymentTiming;
+    }
+    if (existingOldExp?.is_placeholder && existingOldExp?.field_notes?._receiveTiming && !sp.fieldNotes._receiveTiming) {
+      sp.fieldNotes._receiveTiming = existingOldExp.field_notes._receiveTiming;
     }
     if (existingOldExp?.field_notes?._lineAllocations && !sp.fieldNotes._lineAllocations) {
       sp.fieldNotes._lineAllocations = existingOldExp.field_notes._lineAllocations;

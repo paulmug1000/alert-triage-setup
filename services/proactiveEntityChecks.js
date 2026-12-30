@@ -19,6 +19,7 @@
 
 import { isPlaceholderInvoice, isDraftInvoice, classifyRevenueMismatchInvoiceSlot, toSheetDateFormat, parseVariableRetainerTag, computeInclusiveRetainerMonths, isNoEndDateSentinel, resolveFixedRetainerPeriodTargetDirectCosts, resolveFixedRetainerPeriodTargetRevenue, resolveFixedRetainerPeriodRevenueOverride, DEFAULT_POST_MONTH_END_ALERT_DAYS, parsePostMonthEndAlertDays, buildAllocatedInvoiceRefVariants, parseAutoLogTimestampMs } from "../utils/helpers.js";
 import { extractCreditNoteMetaFromInvoiceRow } from "./phase12SchemaStatus.js";
+import { extractJobInvoiceOriginalSendDate } from "./invoiceTimingSchemaStatus.js";
 import { colIndexToLetter } from "./sheetUtils.js";
 import { buildPhase8PlacedJobsList_ } from "./relationalJobsService.js";
 import { parseSalaryCellNum_ } from "./salariesService.js";
@@ -528,6 +529,7 @@ function normalizeInvoiceEntity_(inv, rowOffset, slotIndex, baseRow) {
     amountNum: parseMoney_(amountRaw),
     invoiceRef: String(refRaw ?? "").trim(),
     sendDateRaw,
+    originalSendDate: extractJobInvoiceOriginalSendDate(inv),
     daysToPayRaw,
     status: String(statusRaw ?? "").trim(),
     rechargedRaw,
@@ -2326,6 +2328,7 @@ export async function checkRetainerInvoicesFromEntities_(clientName, sharedData)
         : [];
       let hasUnsentScheduled = false;
       let unsentSendDate = null;
+      let unsentBucketIdx = -1;
       let unsentExpectedPeriodAmount = expectedPeriodAmount;
       for (let k = 0; k < job.childBuckets.length; k++) {
         const cb = job.childBuckets[k];
@@ -2386,24 +2389,33 @@ export async function checkRetainerInvoicesFromEntities_(clientName, sharedData)
 
           let effectiveSendDate2 = rawSentDate2;
           if (inv.slotIndex === 0) {
-            let schedMonthVal = null;
-            if (anchorChildIdx !== -1 && anchorMonthVal !== null) {
-              schedMonthVal = anchorMonthVal - (anchorChildIdx - k) * intervalMonths;
-            } else if (startDate) {
-              schedMonthVal = startDate.getFullYear() * 12 + startDate.getMonth() + k * intervalMonths;
-            }
-            const rawMonthVal = rawSentDate2.getFullYear() * 12 + rawSentDate2.getMonth();
-            if (schedMonthVal !== null && rawMonthVal > schedMonthVal) {
-              const schedYear = Math.floor(schedMonthVal / 12);
-              const schedMonth0 = ((schedMonthVal % 12) + 12) % 12;
-              const maxDay = new Date(schedYear, schedMonth0 + 1, 0).getDate();
-              effectiveSendDate2 = new Date(schedYear, schedMonth0, Math.min(28, maxDay));
+            const origParsed = inv.originalSendDate ? parseConfirmedDate_(inv.originalSendDate) : null;
+            if (origParsed) {
+              effectiveSendDate2 = origParsed;
+            } else {
+              let schedMonthVal = null;
+              const ymMatch = /^(\d{4})-(\d{2})$/.exec(String(matchedRetPeriod?.period_ym || "").trim());
+              if (ymMatch) {
+                schedMonthVal = parseInt(ymMatch[1], 10) * 12 + (parseInt(ymMatch[2], 10) - 1);
+              } else if (anchorChildIdx !== -1 && anchorMonthVal !== null) {
+                schedMonthVal = anchorMonthVal - (anchorChildIdx - k) * intervalMonths;
+              } else if (startDate) {
+                schedMonthVal = startDate.getFullYear() * 12 + startDate.getMonth() + k * intervalMonths;
+              }
+              const rawMonthVal = rawSentDate2.getFullYear() * 12 + rawSentDate2.getMonth();
+              if (schedMonthVal !== null && rawMonthVal > schedMonthVal) {
+                const schedYear = Math.floor(schedMonthVal / 12);
+                const schedMonth0 = ((schedMonthVal % 12) + 12) % 12;
+                const maxDay = new Date(schedYear, schedMonth0 + 1, 0).getDate();
+                effectiveSendDate2 = new Date(schedYear, schedMonth0, Math.min(28, maxDay));
+              }
             }
           }
 
           if (effectiveSendDate2 < today) {
             hasUnsentScheduled = true;
             unsentSendDate = effectiveSendDate2;
+            unsentBucketIdx = k;
             unsentExpectedPeriodAmount = periodRevTarget.isOverridden
               ? periodRevTarget.targetRevenue
               : expectedPeriodAmount;
@@ -2417,7 +2429,10 @@ export async function checkRetainerInvoicesFromEntities_(clientName, sharedData)
       const jobName = job.jobName;
       if (hasUnsentScheduled) {
         sentInvoices.sort((a, b) => a.getTime() - b.getTime());
-        const lastRealSent = sentInvoices.length > 0 ? sentInvoices[sentInvoices.length - 1] : null;
+        const priorSentInvoices = unsentSendDate
+          ? sentInvoices.filter((d) => d.getTime() < unsentSendDate.getTime())
+          : sentInvoices;
+        const lastRealSent = priorSentInvoices.length > 0 ? priorSentInvoices[priorSentInvoices.length - 1] : null;
         const possibleMatch1 = findPossibleRetainerInvoiceFromEntities_(
           clientNameRow,
           unsentSendDate,
@@ -2425,6 +2440,28 @@ export async function checkRetainerInvoicesFromEntities_(clientName, sharedData)
           job
         );
         let detail1 = `${clientNameRow} - ${jobName}: invoice was scheduled for ${fmtDateShort_(unsentSendDate)} but has no reference number - it may not have been sent yet.`;
+        let laterMisplacedNote = "";
+        if (unsentBucketIdx >= 0 && unsentSendDate) {
+          const nearWindowMs = 14 * 24 * 60 * 60 * 1000;
+          for (let li = unsentBucketIdx + 1; li < job.childBuckets.length; li++) {
+            const laterCb = job.childBuckets[li];
+            for (const laterInv of laterCb.invoices) {
+              if (!laterInv.invoiceRef || isPlaceholderInvoice(laterInv.invoiceRef)) continue;
+              const stLow = String(laterInv.status || "").toLowerCase();
+              if (stLow !== "sent" && stLow !== "paid" && !stLow.includes("part-paid")) continue;
+              const laterDate = parseConfirmedDate_(laterInv.sendDateRaw);
+              if (!laterDate) continue;
+              if (Math.abs(laterDate.getTime() - unsentSendDate.getTime()) <= nearWindowMs) {
+                laterMisplacedNote = `\nNote: invoice ${laterInv.invoiceRef} for £${laterInv.amountNum.toFixed(2)} (sent ${fmtDateShort_(laterDate)}) is attached to a later period on this retainer - check whether it belongs to this period.`;
+                break;
+              }
+            }
+            if (laterMisplacedNote) break;
+          }
+        }
+        if (laterMisplacedNote) {
+          detail1 += laterMisplacedNote;
+        }
         let possibleMatchCase1 = "";
         if (possibleMatch1) {
           const match1Status = String(possibleMatch1.status || "").toLowerCase();

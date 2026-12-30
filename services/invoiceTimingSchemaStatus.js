@@ -18,6 +18,7 @@
  */
 
 import { getSupabaseAdmin, isSupabaseConfigured } from "./supabaseClient.js";
+import { normalizePaymentDateYmd } from "../utils/invoicePaymentDateEngine.js";
 
 if (typeof window !== "undefined") {
   throw new Error(
@@ -94,11 +95,12 @@ export async function checkInvoiceTimingSchemaStatus({ supabase = null, bypassCa
     }
   };
 
-  const [tenantKeyInfoModeReady, jobInvoicesTimingReady, accountingInvoicesTimingReady] =
+  const [tenantKeyInfoModeReady, jobInvoicesTimingReady, accountingInvoicesTimingReady, jobInvoicesOriginalSendReady] =
     await Promise.all([
       probeCol("tenant_key_info", "expected_payment_date_mode"),
       probeCol("pulse_job_invoices", "override_payment_date"),
       probeCol("accounting_invoices", "override_payment_date"),
+      probeCol("pulse_job_invoices", "original_send_date"),
     ]);
 
   const status = {
@@ -108,6 +110,7 @@ export async function checkInvoiceTimingSchemaStatus({ supabase = null, bypassCa
     tenantKeyInfoModeReady,
     jobInvoicesTimingReady,
     accountingInvoicesTimingReady,
+    jobInvoicesOriginalSendReady,
   };
 
   if (!supabase) {
@@ -315,4 +318,58 @@ export function extractAccountingInvoiceOverrideMeta(rec, fallbackMap = null) {
     overrideSetBy: safeStr(rec.override_set_by || rec.overrideSetBy).slice(0, 120),
     overrideSetAt: rec.override_set_at || rec.overrideSetAt || null,
   };
+}
+
+/**
+ * Extracts normalized YYYY-MM-DD original scheduled send date from a
+ * `pulse_job_invoices` record (preferring typed Migration 0094 column
+ * `original_send_date`, falling back to `field_notes._sendTiming.originalSendDate`).
+ */
+export function extractJobInvoiceOriginalSendDate(inv) {
+  if (!inv || typeof inv !== "object") return "";
+  const raw =
+    inv.original_send_date ||
+    inv.originalSendDate ||
+    inv.field_notes?._sendTiming?.originalSendDate ||
+    inv.field_notes?._sendTiming?.original_send_date ||
+    inv.cell_notes?._sendTiming?.originalSendDate ||
+    inv.cell_notes?._sendTiming?.original_send_date ||
+    "";
+  return normalizePaymentDateYmd(raw);
+}
+
+/**
+ * Builds a pre-migration-safe DB patch for `pulse_job_invoices.original_send_date`
+ * (typed column when Migration 0094 is live, `field_notes._sendTiming` fallback otherwise).
+ */
+export function buildJobInvoiceOriginalSendPatch(
+  originalSendDateYmd = "",
+  { typedReady = false, existingFieldNotes = null } = {}
+) {
+  const clean = normalizePaymentDateYmd(originalSendDateYmd);
+  if (typedReady) {
+    const out = { original_send_date: clean };
+    if (
+      !clean &&
+      existingFieldNotes &&
+      typeof existingFieldNotes === "object" &&
+      existingFieldNotes._sendTiming !== undefined
+    ) {
+      const nextFieldNotes = { ...existingFieldNotes };
+      delete nextFieldNotes._sendTiming;
+      out.field_notes = nextFieldNotes;
+    }
+    return out;
+  }
+
+  const nextFieldNotes =
+    existingFieldNotes && typeof existingFieldNotes === "object"
+      ? { ...existingFieldNotes }
+      : {};
+  if (clean) {
+    nextFieldNotes._sendTiming = { originalSendDate: clean };
+  } else {
+    delete nextFieldNotes._sendTiming;
+  }
+  return { field_notes: nextFieldNotes };
 }

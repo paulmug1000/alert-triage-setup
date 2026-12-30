@@ -114,17 +114,22 @@ function parseShortDdMmmYyExp_(raw) {
   return Number.isNaN(d.getTime()) ? null : d;
 }
 
-export function checkExpenseStaleNoteDateGrace_(appDate, sheetDate, noteText, toleranceMonths) {
-  if (!noteText || !(appDate instanceof Date) || Number.isNaN(appDate.getTime())) return false;
+export function checkExpenseStaleNoteDateGrace_(appDate, sheetDate, noteText, toleranceMonths, originalReceivedDateYmd = "") {
+  if (!(appDate instanceof Date) || Number.isNaN(appDate.getTime())) return false;
   if (!(sheetDate instanceof Date) || Number.isNaN(sheetDate.getTime())) return false;
-  const re = /Receive date changed from\s+(\d{1,2}-[A-Za-z]{3}-\d{2,4})/gi;
   let earliestFromYm = null;
-  let match;
-  while ((match = re.exec(String(noteText))) !== null) {
-    const parsed = parseShortDdMmmYyExp_(match[1]);
-    if (!parsed) continue;
-    const ym = parsed.getFullYear() * 12 + parsed.getMonth();
-    if (earliestFromYm === null || ym < earliestFromYm) earliestFromYm = ym;
+  const origMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(originalReceivedDateYmd || "").trim());
+  if (origMatch) {
+    earliestFromYm = parseInt(origMatch[1], 10) * 12 + (parseInt(origMatch[2], 10) - 1);
+  } else if (noteText) {
+    const re = /Receive date changed from\s+(\d{1,2}-[A-Za-z]{3}-\d{2,4})/gi;
+    let match;
+    while ((match = re.exec(String(noteText))) !== null) {
+      const parsed = parseShortDdMmmYyExp_(match[1]);
+      if (!parsed) continue;
+      const ym = parsed.getFullYear() * 12 + parsed.getMonth();
+      if (earliestFromYm === null || ym < earliestFromYm) earliestFromYm = ym;
+    }
   }
   if (earliestFromYm === null) return false;
   const slotYm = sheetDate.getFullYear() * 12 + sheetDate.getMonth();

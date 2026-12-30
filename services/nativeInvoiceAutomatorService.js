@@ -23,6 +23,11 @@ import {
   shouldBlockConsolidatedClientAutoMatch_,
   evaluateDraftMatchPolicy_,
 } from "./invoiceMatchingHelpers.js";
+import {
+  checkStructuredOrNoteDateGrace,
+  resolveFirstUninvoicedChildYmVal,
+  shouldBlockRetainerPeriodLeapfrog,
+} from "./utils/retainerMatchingAndOriginalDateHelpers.js";
 
 if (typeof window !== "undefined") {
   throw new Error("SECURITY VIOLATION: services/nativeInvoiceAutomatorService.js must never run in browser code.");
@@ -726,25 +731,15 @@ export function parseShortDdMmmYy_(raw) {
   return Number.isNaN(d.getTime()) ? null : d;
 }
 
-export function checkStaleNoteDateGrace_(sourceDate, slotDateObj, noteText, toleranceMonths) {
-  if (!noteText || !(sourceDate instanceof Date) || Number.isNaN(sourceDate.getTime())) return false;
-  if (!(slotDateObj instanceof Date) || Number.isNaN(slotDateObj.getTime())) return false;
-  const re = /Send date of stale unsent invoice changed from\s+(\d{1,2}-[A-Za-z]{3}-\d{2,4})/gi;
-  let earliestFromYm = null;
-  let match;
-  while ((match = re.exec(String(noteText))) !== null) {
-    const parsed = parseShortDdMmmYy_(match[1]);
-    if (!parsed) continue;
-    const ym = parsed.getFullYear() * 12 + parsed.getMonth();
-    if (earliestFromYm === null || ym < earliestFromYm) earliestFromYm = ym;
-  }
-  if (earliestFromYm === null) return false;
-  const slotYm = slotDateObj.getFullYear() * 12 + slotDateObj.getMonth();
-  const sourceYm = sourceDate.getFullYear() * 12 + sourceDate.getMonth();
-  const tol = Number(toleranceMonths) || 0;
-  const minYm = Math.min(earliestFromYm, slotYm) - tol;
-  const maxYm = Math.max(earliestFromYm, slotYm) + tol;
-  return sourceYm >= minYm && sourceYm <= maxYm;
+export function checkStaleNoteDateGrace_(sourceDate, slotDateObj, noteText, toleranceMonths, originalSendDateYmd = "") {
+  return checkStructuredOrNoteDateGrace(
+    sourceDate,
+    slotDateObj,
+    noteText,
+    toleranceMonths,
+    originalSendDateYmd,
+    /Send date of stale unsent invoice changed from\s+(\d{1,2}-[A-Za-z]{3}-\d{2,4})/gi
+  );
 }
 
 export function checkJobDateWindow_(sourceDate, jobStart, jobEnd, toleranceMonths) {
@@ -925,6 +920,8 @@ export function findSlotWithTolerance_(
     const groupRows = [{ row: confirmedData[parentIdx], rowIdx: parentIdx }];
     let firstUninvoicedChildIdx = -1;
     let firstUninvoicedChildAmt = 0;
+    let firstUninvoicedChildOffset = -1;
+    let firstUninvoicedChildDateRaw = null;
     let childOffset = -1;
     let intervalMonths = 1;
 
@@ -990,6 +987,8 @@ export function findSlotWithTolerance_(
           if (!cOccupied && !Number.isNaN(cAmt) && cAmt > 0) {
             firstUninvoicedChildIdx = c;
             firstUninvoicedChildAmt = cAmt;
+            firstUninvoicedChildOffset = cIdx;
+            firstUninvoicedChildDateRaw = cDateRaw;
           }
         }
         cIdx++;
@@ -1023,6 +1022,17 @@ export function findSlotWithTolerance_(
       }
     }
 
+    const firstUninvoicedChildYmVal = resolveFirstUninvoicedChildYmVal({
+      isFixedRetainer,
+      firstUninvoicedChildIdx,
+      headerMap,
+      confirmedTab,
+      firstUninvoicedChildDateRaw,
+      effStart,
+      firstUninvoicedChildOffset,
+      intervalMonths,
+    });
+
     return {
       parentIdx,
       effectiveJobRev: effRev + effRech,
@@ -1033,6 +1043,7 @@ export function findSlotWithTolerance_(
       groupRows,
       firstUninvoicedChildIdx,
       firstUninvoicedChildAmt,
+      firstUninvoicedChildYmVal,
       childOffset,
       intervalMonths,
     };
@@ -1153,10 +1164,25 @@ export function findSlotWithTolerance_(
         if (!Number.isNaN(targetAmount) && targetAmount !== 0) {
           if (isMatch(targetAmount, sourceAmount)) {
             if (isRetainer && j === 1 && ctx.firstUninvoicedChildIdx !== -1 && i > ctx.firstUninvoicedChildIdx) {
-              if (isMatch(ctx.firstUninvoicedChildAmt, targetAmount)) continue;
+              if (
+                isMatch(ctx.firstUninvoicedChildAmt, targetAmount) ||
+                shouldBlockRetainerPeriodLeapfrog({
+                  sourceDate,
+                  firstYmVal: ctx.firstUninvoicedChildYmVal,
+                  confirmedTab,
+                  rowIdx: i,
+                  targetDateRaw,
+                  effectiveJobStart,
+                  childOffset: ctx.childOffset,
+                  intervalMonths: ctx.intervalMonths,
+                })
+              ) {
+                continue;
+              }
             }
             if (effectiveJobRev > 0) {
-              if (!checkCapacity_(row, headerMap, sourceAmount, j, effectiveJobRev, groupRows, i, isForeign)) continue;
+              const effCapRev = isRetainer && targetAmount > effectiveJobRev ? targetAmount : effectiveJobRev;
+              if (!checkCapacity_(row, headerMap, sourceAmount, j, effCapRev, groupRows, i, isForeign)) continue;
             }
             const slotHasDate = !isCellEmpty_(targetDateRaw) && !Number.isNaN(new Date(targetDateRaw).getTime());
             const isFirstBlankRetainerChild = isRetainer && j === 1 && i === ctx.firstUninvoicedChildIdx;
@@ -1179,6 +1205,10 @@ export function findSlotWithTolerance_(
               confirmedTab && headerMap[dateHeader] !== undefined
                 ? confirmedTab.getNote(i + 1, headerMap[dateHeader] + 1) || ""
                 : "";
+            const getSlotOriginalSendDate = () =>
+              confirmedTab && headerMap[dateHeader] !== undefined && typeof confirmedTab.getOriginalSendDate === "function"
+                ? confirmedTab.getOriginalSendDate(i + 1, headerMap[dateHeader] + 1) || ""
+                : "";
 
             let slotMatched = false;
             if (isAutoPlaceholder) {
@@ -1188,14 +1218,14 @@ export function findSlotWithTolerance_(
                 slotHasDate &&
                 (checkDateWindow_(sourceDate, slotDateObj, toleranceMonths) ||
                   checkRetainerFirstSlotWindow(slotDateObj) ||
-                  checkStaleNoteDateGrace_(sourceDate, slotDateObj, getSlotDateNote(), toleranceMonths));
+                  checkStaleNoteDateGrace_(sourceDate, slotDateObj, getSlotDateNote(), toleranceMonths, getSlotOriginalSendDate()));
               if (jobWindowOk || slotWindowOk) slotMatched = true;
             } else if (slotHasDate) {
               const slotDateObj = new Date(targetDateRaw);
               if (
                 checkDateWindow_(sourceDate, slotDateObj, toleranceMonths) ||
                 checkRetainerFirstSlotWindow(slotDateObj) ||
-                checkStaleNoteDateGrace_(sourceDate, slotDateObj, getSlotDateNote(), toleranceMonths)
+                checkStaleNoteDateGrace_(sourceDate, slotDateObj, getSlotDateNote(), toleranceMonths, getSlotOriginalSendDate())
               ) {
                 slotMatched = true;
               }

@@ -10,6 +10,7 @@ import { redactBelowOperatingProfitForRestrictedUser } from "./corpTaxCalcHelper
 import { isSupportedAccountingTool } from "./accountingProviderRegistry.js";
 
 export const DEFAULT_STALE_PUSH_DAYS = 10;
+export const DEFAULT_STALE_ROLL_GRACE_DAYS = 5;
 
 export function parseStalePushDays(raw, fallback = DEFAULT_STALE_PUSH_DAYS) {
   if (raw === undefined || raw === null) return fallback;

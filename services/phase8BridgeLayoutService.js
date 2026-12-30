@@ -1844,8 +1844,9 @@ export function packTabJobsToVirtualLayout({
         if (!invByOff.has(off)) invByOff.set(off, []);
         invByOff.get(off).push(inv);
       }
-      for (const [off, list] of invByOff.entries()) {
-        list.sort((a, b) => (Number(a.slot_order) || 0) - (Number(b.slot_order) || 0));
+      for (const off of [...invByOff.keys()].sort((a, b) => a - b)) {
+        const list = invByOff.get(off);
+        list.sort((a, b) => (Number(a.slot_order) || 0) - (Number(b.slot_order) || 0) || (Number(a.slot_index) || 0) - (Number(b.slot_index) || 0));
         list.forEach((inv, i) => {
           const pin = honorPinnedBridgeLayout ? bridgeLayoutByEntityKey?.get(`job_invoice:${inv.id}`) : null;
           const rowOff = pin && Number.isInteger(pin.row_offset) ? pin.row_offset : off + Math.floor(i / 3);
@@ -1867,8 +1868,9 @@ export function packTabJobsToVirtualLayout({
         if (!expByOff.has(off)) expByOff.set(off, []);
         expByOff.get(off).push(exp);
       }
-      for (const [off, list] of expByOff.entries()) {
-        list.sort((a, b) => (Number(a.slot_order) || 0) - (Number(b.slot_order) || 0));
+      for (const off of [...expByOff.keys()].sort((a, b) => a - b)) {
+        const list = expByOff.get(off);
+        list.sort((a, b) => (Number(a.slot_order) || 0) - (Number(b.slot_order) || 0) || (Number(a.slot_index) || 0) - (Number(b.slot_index) || 0));
         list.forEach((exp, i) => {
           const pin = honorPinnedBridgeLayout ? bridgeLayoutByEntityKey?.get(`job_expense:${exp.id}`) : null;
           const rowOff = pin && Number.isInteger(pin.row_offset) ? pin.row_offset : off + Math.floor(i / 3);

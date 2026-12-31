@@ -135,6 +135,7 @@ import {
   applyCreditAdjustedRetainerMatchOnRepo_,
   finalizeCreditAdjustedRetainerMatchesPostCommit_,
 } from "../retainerCreditAdjustedInvoiceService.js";
+import { applyRechargedExpensesUpdateOnRepo_ } from "../utils/rechargedFeeInvoiceMatcher.js";
 export { clearInvoiceAmountFormulas_, clearInvoiceDaysToPayFormulas_, clearInvoiceSendDateFormulas_ };
 import {
   computePredictedInvoiceTiming,
@@ -3786,6 +3787,7 @@ function pushMatchedInvoicesOnRepo_(repo, { alertGrid = undefined, keyInfoGrid =
               matchType: slotRes.matchType || "Full",
               updateRevenueTo: slotRes.updateRevenueTo,
               creditAdjustedMeta: slotRes.creditAdjustedMeta || null,
+              matchedExclRecharged: Boolean(slotRes.matchedExclRecharged),
             };
           }
         }
@@ -3892,7 +3894,7 @@ function pushMatchedInvoicesOnRepo_(repo, { alertGrid = undefined, keyInfoGrid =
       }
 
       if (matched) {
-        const { job, rowOffset, slotIdx, matchType, updateRevenueTo, creditAdjustedMeta } = matched;
+        const { job, rowOffset, slotIdx, matchType, updateRevenueTo, creditAdjustedMeta, matchedExclRecharged } = matched;
         const sentStr = srcSentDate ? formatShortDateLocal_(srcSentDate) : "";
         const paidDays =
           srcStatus.toLowerCase() === "paid" && srcSentDate && srcPaidDate
@@ -3912,13 +3914,23 @@ function pushMatchedInvoicesOnRepo_(repo, { alertGrid = undefined, keyInfoGrid =
           inv.invoice_ref = canonicalRef;
           inv.send_date = sentStr;
           clearInvoiceSendDateFormulas_(inv);
-          if (wasPlaceholder && (Number(invoiceData.rechargedAmount) || 0) > 0.005) {
+          if ((wasPlaceholder || matchedExclRecharged) && (Number(invoiceData.rechargedAmount) || 0) > 0.005) {
             inv.of_which_recharged = round2_(invoiceData.rechargedAmount);
+            if (inv.field_formulas && typeof inv.field_formulas === "object") {
+              delete inv.field_formulas.of_which_recharged;
+            }
+            if (inv.custom_formulas && typeof inv.custom_formulas === "object") {
+              delete inv.custom_formulas["5"];
+            }
           }
           if (matchedAcctRec?.id) inv.accounting_invoice_id = matchedAcctRec.id;
           if (allLineIds.length > 0) applyJobInvoiceLineIdsToMemory(inv, allLineIds);
           applyResolvedTimingToSlot_(inv, paidDays);
           inv.status = srcStatus;
+        });
+
+        const rechargedLogSuffix = applyRechargedExpensesUpdateOnRepo_(repo, {
+          job, canonicalRef, invoiceData, matchedExclRecharged, matchType, parseMoneyLocal_, round2_, logs,
         });
 
         if (matchType === "RetainerCreditAdjusted") {
@@ -3943,7 +3955,7 @@ function pushMatchedInvoicesOnRepo_(repo, { alertGrid = undefined, keyInfoGrid =
         processedNormKeys.add(normalizeInvoiceRef(canonicalRef));
         processedInvoices.add(canonicalRef);
         logs.push(
-          `[Confirmed] Matched Missing Invoice ${canonicalRef} (${matchType}): ${job.customer_name} | ${job.job_name}, RowOffset ${rowOffset}, Slot ${slotIdx + 1}`
+          `[Confirmed] Matched Missing Invoice ${canonicalRef} (${matchType}): ${job.customer_name} | ${job.job_name}, RowOffset ${rowOffset}, Slot ${slotIdx + 1}${rechargedLogSuffix}`
         );
       } else if (missingHandlingMethod === "Create new job" || missingHandlingMethod === "Look then create") {
         // Create new Confirmed job for unmatched accounting invoice

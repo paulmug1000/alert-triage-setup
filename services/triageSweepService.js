@@ -1064,6 +1064,7 @@ export async function readInvCompAlerts(sheets, spreadsheetId, cachedData = null
 
           const invDiscCfg = tki?.automation_config?.invoices?.discrepancies || {};
           const isInvRuleIgnore = (k) => String(invDiscCfg[k] || "").trim().toLowerCase() === "ignore";
+          const isMissingInvAutoMatchExcluded = String(invDiscCfg.missingInvoice || "").trim().toLowerCase() === "exclude";
           const ignoredLookupRuleRel = String(tki?.automation_config?.invoiceNumberFormatting || invFormatRuleRel || "").trim();
           const ignoredInvLookup = buildIgnoredItemsLookup(ignoredInvRows, "invoice", ignoredLookupRuleRel);
           const relAlerts = [];
@@ -1120,6 +1121,7 @@ export async function readInvCompAlerts(sheets, spreadsheetId, cachedData = null
               data: { accounting, confirmed, flags },
               flagColumns: flagCols,
               entityMeta: buildDiscrepancyEntityMeta_(dRow, sbCtx.clientId),
+              ...(effMissing && isMissingInvAutoMatchExcluded ? { missingInvoiceAutoMatchExcluded: true } : {}),
               ...(app.isCreditNote ? { isCreditNote: true } : {}),
               ...(app.invoiceType ? { invoiceType: app.invoiceType } : {}),
             };

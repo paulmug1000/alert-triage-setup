@@ -427,12 +427,30 @@ export function compileRetainerContractTimeline({
     const interval = tier ? tier.billingIntervalMonths : 1;
     const timing = tier ? tier.billingTiming : "upfront";
 
+    const extLinks = existing?.metadata?._externalLinks && typeof existing.metadata._externalLinks === "object"
+      ? existing.metadata._externalLinks
+      : null;
+    const hasExtRevLink = Boolean(extLinks?.revenue?.spreadsheetId);
+    const hasExtDcLink = Boolean(extLinks?.directCosts?.spreadsheetId);
+
     /** @type {import("../types/pulse-domain.js").RetainerPeriodStatus} */
     let status = lc.periodStatus;
-    if (tier?.tierStatus === "paused" && status !== "closed_pin" && !lc.isManualOverride) {
+    if (tier?.tierStatus === "paused" && status !== "closed_pin" && !lc.isManualOverride && !hasExtRevLink && !hasExtDcLink) {
       status = "paused";
     }
-    const isManualOverride = Boolean(lc.isManualOverride);
+    const isManualOverride = Boolean(lc.isManualOverride || hasExtRevLink || hasExtDcLink);
+
+    const hasWholeOverride = Boolean(lc.wholePeriodManualOverride);
+    const revenueOverridden = Boolean(
+      existing &&
+        status !== "paused" &&
+        (existing.metadata?.revenueOverridden === true || hasExtRevLink || hasWholeOverride || status === "closed_pin")
+    );
+    const directCostOverridden = Boolean(
+      existing &&
+        status !== "paused" &&
+        (existing.metadata?.directCostOverridden === true || hasExtDcLink || hasWholeOverride || status === "closed_pin")
+    );
 
     let effRev = tierRev;
     let effDc = tierDc;
@@ -442,13 +460,10 @@ export function compileRetainerContractTimeline({
       hasPausedPeriods = true;
     } else if (status === "closed_pin" || isManualOverride) {
       if (existing) {
-        const hasWholeOverride = Boolean(lc.wholePeriodManualOverride);
-        const hasExplicitRev = existing.metadata?.revenueOverridden === true || hasWholeOverride || status === "closed_pin";
-        const hasExplicitDc = existing.metadata?.directCostOverridden === true || hasWholeOverride || status === "closed_pin";
-        if (hasExplicitRev && (Number(existing.revenue) > 0 || hasWholeOverride || status === "closed_pin")) {
+        if (revenueOverridden && (Number(existing.revenue) > 0 || hasExtRevLink || hasWholeOverride || status === "closed_pin")) {
           effRev = ROUND2(toNum(existing.revenue, tierRev));
         }
-        if (hasExplicitDc) {
+        if (directCostOverridden) {
           effDc = ROUND2(toNum(existing.direct_costs, tierDc));
         }
       }
@@ -471,6 +486,9 @@ export function compileRetainerContractTimeline({
       rateTierId: tier?.id || lc.rateTierId || null,
       periodStatus: status,
       isManualOverride,
+      revenueOverridden,
+      directCostOverridden,
+      externalLinks: extLinks,
       monthlyRevenue: effRev,
       monthlyDirectCosts: effDc,
       tierMonthlyRevenue: tierRev,
@@ -488,6 +506,7 @@ export function compileRetainerContractTimeline({
       isClosedMonth,
       hasRealInvoice,
       invoiceRefs: uniqInvs.map((inv) => String(inv.invoice_ref || "").trim()).filter(Boolean),
+      realInvoiceRefs: realInvs.map((inv) => String(inv.invoice_ref || "").trim()).filter(Boolean),
       invoiceStatuses: uniqInvs.map((inv) => String(inv.status || "").trim()).filter(Boolean),
       existingPeriodId: existing?.id ? String(existing.id) : null,
       notes: String(existing?.field_notes?.notes ?? existing?.metadata?.notes ?? "").trim(),

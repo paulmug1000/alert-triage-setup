@@ -1791,6 +1791,12 @@ export function sanitizeTriageOptionsForNonAdmin_(options) {
         ...(typeof copy.matchAnalysis.discrepancyExplanation === "string"
           ? { discrepancyExplanation: sanitizeSpreadsheetTerms(copy.matchAnalysis.discrepancyExplanation) }
           : {}),
+        ...(typeof copy.matchAnalysis.amountMatch === "string"
+          ? { amountMatch: sanitizeSpreadsheetTerms(copy.matchAnalysis.amountMatch) }
+          : {}),
+        ...(typeof copy.matchAnalysis.whyItDidntAutoMatch === "string"
+          ? { whyItDidntAutoMatch: sanitizeSpreadsheetTerms(copy.matchAnalysis.whyItDidntAutoMatch) }
+          : {}),
       };
     }
     if (copy.matchingDetails && typeof copy.matchingDetails === "object") {

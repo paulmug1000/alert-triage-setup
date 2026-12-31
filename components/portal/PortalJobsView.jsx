@@ -3266,63 +3266,56 @@ export default function PortalJobsView({
     });
   };
 
-  const handleSplitFixedRetainer = async () => {
+  const handleSplitFixedRetainer = async (overrideOpts = null) => {
     if (!editingJob || splitSaving || isReadOnly) return;
-    const rawMonth = String(splitMonth || "").trim();
+    const isOptsObj = overrideOpts && typeof overrideOpts === "object" && !overrideOpts.nativeEvent && !overrideOpts.target;
+    const rawMonth = String(isOptsObj && overrideOpts.splitMonthOverride !== undefined ? overrideOpts.splitMonthOverride : (splitMonth || "")).trim();
     if (!/^\d{4}-\d{2}$/.test(rawMonth)) {
       setSplitError("Please choose a valid effective month.");
-      return;
+      return false;
     }
     const [yrStr, moStr] = rawMonth.split("-");
     const changeYear = parseInt(yrStr, 10);
     const changeMonth = parseInt(moStr, 10) - 1;
     if (!Number.isFinite(changeYear) || !Number.isFinite(changeMonth) || changeMonth < 0 || changeMonth > 11) {
       setSplitError("Please choose a valid effective month.");
-      return;
+      return false;
     }
-    const parsedAmt = parseMoney(splitNewAmount, thousandsSeparator);
-    const isSingleMonth = splitScope === "single_month";
-    if (!Number.isFinite(parsedAmt) || (isSingleMonth ? parsedAmt < 0 : parsedAmt <= 0)) {
-      setSplitError(
-        isSingleMonth
-          ? `Please enter a valid non-negative fee amount (${currencySymbol || "£"}0.00 to pause this month).`
-          : "Please enter a valid positive monthly revenue amount."
-      );
-      return;
+    const revInput = isOptsObj && overrideOpts.newMonthlyRevenueOverride !== undefined ? overrideOpts.newMonthlyRevenueOverride : splitNewAmount;
+    const parsedAmt = parseMoney(revInput, thousandsSeparator);
+    if (!Number.isFinite(parsedAmt) || parsedAmt <= 0) {
+      setSplitError("Please enter a valid positive monthly revenue amount.");
+      return false;
+    }
+    const hasDcOverride = isOptsObj && overrideOpts.newMonthlyDirectCostsOverride !== undefined && String(overrideOpts.newMonthlyDirectCostsOverride).trim() !== "";
+    const parsedDc = hasDcOverride ? parseMoney(overrideOpts.newMonthlyDirectCostsOverride, thousandsSeparator) : NaN;
+    if (hasDcOverride && (!Number.isFinite(parsedDc) || parsedDc < 0)) {
+      setSplitError("Please enter a valid non-negative monthly direct costs amount.");
+      return false;
     }
 
     setSplitSaving(true);
     setSplitError("");
     try {
-      const requestBody = isSingleMonth
-        ? {
-            action: "update_fixed_retainer_period_revenue",
-            clientId,
-            clientName,
-            rowNumber: editingJob.rowNumber,
-            ...(editingJob.jobUuid ? { jobUuid: editingJob.jobUuid } : {}),
-            ...(editingJob.retainerSeriesId ? { retainerSeriesId: editingJob.retainerSeriesId } : {}),
-            periodYm: rawMonth,
-            newPeriodRevenue: parsedAmt,
-          }
-        : {
-            action: "change_retainer_monthly_amount",
-            clientId,
-            clientName,
-            client: editingJob.client || "",
-            jobName: editingJob.jobName || "",
-            rowNumber: editingJob.rowNumber,
-            code: editingJob.projectCode || "",
-            ...(editingJob.jobUuid ? { jobUuid: editingJob.jobUuid } : {}),
-            ...(editingJob.retainerSeriesId ? { retainerSeriesId: editingJob.retainerSeriesId } : {}),
-            changeMonth,
-            changeYear,
-            newMonthlyAmount: parsedAmt,
-            ...(canManageAdvanced && isCrmModalUnlocked
-              ? { crmOverride: true, ...(crmUnlockNote ? { crmOverrideNote: crmUnlockNote } : {}) }
-              : {}),
-            ...(canManageAdvanced && Object.keys(bookingOptions || {}).length > 0 ? { bookingOptions } : {}),
-          };
+      const requestBody = {
+        action: "change_retainer_monthly_amount",
+        clientId,
+        clientName,
+        client: editingJob.client || "",
+        jobName: editingJob.jobName || "",
+        rowNumber: editingJob.rowNumber,
+        code: editingJob.projectCode || "",
+        ...(editingJob.jobUuid ? { jobUuid: editingJob.jobUuid } : {}),
+        ...(editingJob.retainerSeriesId ? { retainerSeriesId: editingJob.retainerSeriesId } : {}),
+        changeMonth,
+        changeYear,
+        newMonthlyAmount: parsedAmt,
+        ...(hasDcOverride ? { newMonthlyDirectCosts: parsedDc } : {}),
+        ...(canManageAdvanced && isCrmModalUnlocked
+          ? { crmOverride: true, ...(crmUnlockNote ? { crmOverrideNote: crmUnlockNote } : {}) }
+          : {}),
+        ...(canManageAdvanced && Object.keys(bookingOptions || {}).length > 0 ? { bookingOptions } : {}),
+      };
       const res = await fetch("/api/portal/save-job", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -3330,19 +3323,21 @@ export default function PortalJobsView({
       });
       const resData = await res.json().catch(() => ({}));
       if (!res.ok || !resData?.success) {
-        const rawErr = resData?.error || (isSingleMonth ? "Failed to update month fee." : "Failed to split retainer.");
+        const rawErr = resData?.error || "Failed to split retainer.";
         setSplitError(isSysAdmin ? rawErr : sanitizeSpreadsheetTerms(rawErr));
-        return;
+        return false;
       }
       setSplitPanelOpen(false);
-      setSplitScope("single_month");
+      setSplitScope("from_month_onward");
       setSplitMonth("");
       setSplitNewAmount("");
       setEditingJob(null);
       if (onRefresh) await onRefresh();
+      return true;
     } catch (err) {
       const rawErr = err?.message || "Failed to split retainer.";
       setSplitError(isSysAdmin ? rawErr : sanitizeSpreadsheetTerms(rawErr));
+      return false;
     } finally {
       setSplitSaving(false);
     }

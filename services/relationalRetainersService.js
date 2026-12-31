@@ -35,11 +35,8 @@ import { allocateSheetRowsAtomic, applyA1BatchToVirtualGrid_, applyNormalizedCel
 import { isJobCostingStyle, getJobCostingRowFormulasLetterMap, isNoEndDateSentinel, NO_END_DATE_SHEET_VALUE, isPlaceholderInvoice, isPlaceholderExpense, stripSheetTextEscape, canonicalizeInvoiceStatus, canonicalizeExpenseStatus, parseVariableRetainerTag, formatVariableRetainerTag, formatVarRetainerMonthJobName, computeInclusiveRetainerMonths, toSheetDateFormat, ALLOWED_JOB_ADDED_SOURCES, buildJobAddedMeta, normalizePeriodDirectCostOverridesMap, normalizePeriodRevenueOverridesMap } from "../utils/helpers.js";
 import { PROTOTYPE_KEYS, buildVarSeriesKey_, deleteJobsAndChildrenDirect_, isPureRelationalCtx_, loadConfirmedRetainerContextDirect_, loadRetainerEntityTabMeta_, nonFormulaStr_, normText_, parseNonNegDays_, parseValidRowNum_, parseYmKeyFromDateObj_, projectSingleConfirmedRetainerGrid_, repackConfirmedAndSyncBridgeSafely_, safeDateCell_, safeMoneyCell_, syncFixedRetainerPeriodsAndSeriesDirect_, syncPureRetainerJobSemanticFormulasDirect_ } from "./relationalRetainersShared.js";
 import { buildJobInvoiceLineIdsDbPatch, checkInvoiceLineAllocationsSchemaStatus, extractJobInvoiceLineIds } from "./invoiceLineAllocationsSchemaStatus.js";
-import {
-  initConfirmedJobBookingsSafe,
-  captureConfirmedJobBookingsBeforeSafe,
-  reconcileConfirmedJobBookingsAfterSafe,
-} from "./utils/jobSlotMoveMetaHelpers.js";
+import { initConfirmedJobBookingsSafe, captureConfirmedJobBookingsBeforeSafe, reconcileConfirmedJobBookingsAfterSafe } from "./utils/jobSlotMoveMetaHelpers.js";
+import { parseOptionalSplitDirectCosts, applySplitDirectCostsToChildRow, seedBaselineTierForSplitRetainerSeries } from "./retainerSplitDirectCostsHelper.js";
 
 // FIXED RETAINER DIRECT WRITERS (100% VERBATIM SERVICES/RETAINERS.JS PARITY)
 // ============================================================================
@@ -1685,28 +1682,13 @@ export async function changeRetainerMonthlyAmountDirect({
   clientName = "",
   jobName = "",
   parentRowNum = null,
-  changeMonth,
-  changeYear,
-  newMonthlyAmount,
-  changeWholeRetainer = false,
-  singleMonthOnly = false,
-  sourceInvoiceRef = null,
-  sourceInvoiceSentDate = null,
-  sourceInvoiceDaysToPay = null,
-  sourceInvoiceStatus = null,
-  sourceConfirmedRow = null,
-  jobUuid = null,
-  retainerSeriesId = null,
-  retainerPeriodId = null,
-  allowPlacedTargetPeriod = false,
-  isAdmin = false,
-  skipBookingReconcile = false,
-  sessionUser = null,
-  bookingOptions = null,
+  changeMonth, changeYear, newMonthlyAmount, newMonthlyDirectCosts = undefined,
+  changeWholeRetainer = false, singleMonthOnly = false,
+  sourceInvoiceRef = null, sourceInvoiceSentDate = null, sourceInvoiceDaysToPay = null, sourceInvoiceStatus = null, sourceConfirmedRow = null,
+  jobUuid = null, retainerSeriesId = null, retainerPeriodId = null, allowPlacedTargetPeriod = false,
+  isAdmin = false, skipBookingReconcile = false, sessionUser = null, bookingOptions = null,
 }) {
-  if (!clientSheetId || newMonthlyAmount === undefined || newMonthlyAmount === null || newMonthlyAmount === "") {
-    return { handled: false };
-  }
+  if (!clientSheetId || newMonthlyAmount === undefined || newMonthlyAmount === null || newMonthlyAmount === "") return { handled: false };
   const parsedAmount = parseFloat(newMonthlyAmount);
   if (Number.isNaN(parsedAmount) || parsedAmount < 0) {
     return { handled: true, success: false, statusCode: 400, error: "Monthly amount must be a valid non-negative number." };
@@ -1714,6 +1696,10 @@ export async function changeRetainerMonthlyAmountDirect({
   if (!singleMonthOnly && parsedAmount <= 0) {
     return { handled: true, success: false, statusCode: 400, error: "Monthly amount must be greater than zero." };
   }
+  const dcOpt = parseOptionalSplitDirectCosts(newMonthlyDirectCosts);
+  if (dcOpt.error) return { handled: true, success: false, statusCode: 400, error: dcOpt.error };
+  const hasExplicitNewDc = dcOpt.hasValue;
+  const parsedDirectCosts = dcOpt.value ?? 0;
 
   const sbCtx = await resolveDirectWriteContext_({ spreadsheetId: clientSheetId, clientName });
   if (!isDirectRelationalWriteEnabled(sbCtx, "jobs")) return { handled: false };
@@ -1804,14 +1790,25 @@ export async function changeRetainerMonthlyAmountDirect({
       skipCommit: true,
       mutateProjectedGridFn: async ({ valuesGrid, formulasGrid, writeCell }) => {
         writeCell(1, revColIdx, parsedAmount);
+        if (hasExplicitNewDc) {
+          if (isJobCosting) writeCell(1, 10, parsedDirectCosts);
+          else writeCell(1, 33, parsedDirectCosts);
+        }
         for (const cr of childRows) {
           const refStr = String(cr.row?.[42] ?? "").trim();
           const stStr = String(cr.row?.[45] ?? "").trim();
           const isRealInv = Boolean(refStr && !isPlaceholderInvoice(refStr, stStr));
-          if (allowPlacedTargetPeriod && isRealInv) continue;
-          const existingRech = retMod.retParseMoney(cr.row[46]);
-          const grossAmt = Math.round((perInvoiceAmount + existingRech) * 100) / 100;
-          writeCell(cr.rowNum - 1, 41, grossAmt);
+          if (!(allowPlacedTargetPeriod && isRealInv)) {
+            const existingRech = retMod.retParseMoney(cr.row[46]);
+            writeCell(cr.rowNum - 1, 41, Math.round((perInvoiceAmount + existingRech) * 100) / 100);
+          }
+          if (hasExplicitNewDc) {
+            applySplitDirectCostsToChildRow({
+              srcV: valuesGrid[cr.rowNum - 1] || cr.row, srcF: formulasGrid[cr.rowNum - 1] || [],
+              dstR0: cr.rowNum - 1, dirCostVal: parsedDirectCosts, intervalMonths,
+              vatFallback: String(parentRow[34] || "Yes"), fallbackDate: String(cr.row?.[43] || ""), writeCell,
+            });
+          }
         }
         return {};
       },
@@ -2051,7 +2048,7 @@ export async function changeRetainerMonthlyAmountDirect({
   const oldJobEndFormatted = retMod.retFmtDate(oldJobNewEndDate);
   const newJobStartFormatted = retMod.retFmtDate(newJobStartDate);
   const newJobEndFormatted = oldEndDate ? retMod.retFmtDate(oldEndDate) : sanitizeFormulaInput(nonFormulaStr_(parentRow[38]));
-  const dirCostVal = safeMoneyCell_(retMod, parentRow, 33, 10, isJobCosting);
+  const dirCostVal = hasExplicitNewDc ? parsedDirectCosts : safeMoneyCell_(retMod, parentRow, 33, 10, isJobCosting);
   const newPerInvoiceAmount = parsedAmount * intervalMonths;
 
   const newParentRowNum = validRealParent !== null ? validRealParent + splitOffset : null;
@@ -2162,6 +2159,13 @@ export async function changeRetainerMonthlyAmountDirect({
     if (!srcApFormula && !srcIsRealInv) {
       const existingRech = retMod.retParseMoney(srcV[46]);
       writeVirtualGridCell_(splitVGrid, splitFGrid, "Confirmed", dstR0, 41, Math.round((newPerInvoiceAmount + existingRech) * 100) / 100);
+    }
+    if (hasExplicitNewDc) {
+      applySplitDirectCostsToChildRow({
+        srcV, srcF, dstR0, dirCostVal, intervalMonths,
+        vatFallback: String(parentRow[34] || "Yes"), fallbackDate: newJobStartFormatted,
+        writeCell: (r0, c0, val) => writeVirtualGridCell_(splitVGrid, splitFGrid, "Confirmed", r0, c0, val),
+      });
     }
 
     if (k === 0 && (sourceInvoiceRef || sourceInvoiceSentDate)) {
@@ -2694,6 +2698,13 @@ export async function changeRetainerMonthlyAmountDirect({
     }),
   ]);
   const newSplitSeriesId = newSeriesSync?.seriesId || insertedNewJob?.retainer_series_id || null;
+  if (newSplitSeriesId) {
+    await seedBaselineTierForSplitRetainerSeries({
+      supabase, sbCtx, seriesId: newSplitSeriesId, effectiveFromYm: parseYmKeyFromDateObj_(newJobStartDate),
+      monthlyRevenue: parsedAmount, monthlyDirectCosts: dirCostVal, billingIntervalMonths: intervalMonths,
+      productLine: String(parsedNewJob.product_line || ""), userEmail: String(sessionUser?.email || ""),
+    });
+  }
 
   {
     const { relinkCommissionsForJobTransition, propagateCommissionsForRetainerSplit } = await import("./commissionsService.js");

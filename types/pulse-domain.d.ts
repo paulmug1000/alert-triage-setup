@@ -350,6 +350,9 @@ export interface CompiledRetainerPeriodPlan {
   rateTierId: string | null;
   periodStatus: RetainerPeriodStatus;
   isManualOverride: boolean;
+  revenueOverridden?: boolean;
+  directCostOverridden?: boolean;
+  externalLinks?: Record<string, any> | null;
   monthlyRevenue: number;
   monthlyDirectCosts: number;
   tierMonthlyRevenue: number;
@@ -367,6 +370,7 @@ export interface CompiledRetainerPeriodPlan {
   isClosedMonth: boolean;
   hasRealInvoice: boolean;
   invoiceRefs: string[];
+  realInvoiceRefs?: string[];
   invoiceStatuses: string[];
   existingPeriodId: string | null;
   notes: string;

@@ -684,6 +684,8 @@ export function RoleModalExtensionsHost({
           clientId={clientId}
           clientName={clientName}
           jobUuid={extLinkModalTarget.jobUuid || null}
+          retainerPeriodId={extLinkModalTarget.retainerPeriodId || null}
+          periodYm={extLinkModalTarget.periodYm || ""}
           tabName={extLinkModalTarget.tabName || "Confirmed"}
           rowNum={extLinkModalTarget.rowNum}
           jobLabel={extLinkModalTarget.jobLabel || ""}

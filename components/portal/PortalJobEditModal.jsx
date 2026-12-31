@@ -15,7 +15,7 @@ import JobCommissionsModal from "../JobCommissionsModal";
 import PulseNoteTrigger from "./PulseNoteTrigger";
 import { buildJobNoteKey, buildJobNoteLabel } from "../../utils/pulseNotesKeys";
 import RetainerChangeSendDatesModal from "../RetainerChangeSendDatesModal";
-import { CrmModalOverrideBanner, ExternalSheetFieldTrigger, ExternalSheetModalToggle, MarkPipelineAlreadyConfirmedButton, AdminDeleteJobDiagnostics, AdminCrmDeleteOverrideCheckbox, RoleModalExtensionsHost } from "../jobs/JobsRoleExtensions";
+import { CrmModalOverrideBanner, ExternalSheetFieldTrigger, MarkPipelineAlreadyConfirmedButton, AdminDeleteJobDiagnostics, AdminCrmDeleteOverrideCheckbox, RoleModalExtensionsHost } from "../jobs/JobsRoleExtensions";
 import PortalJobModalItemsSection from "./PortalJobModalItemsSection";
 import JobPhasingScheduleSection from "./jobs/JobPhasingScheduleSection";
 import RetainerLifecycleSection from "./jobs/RetainerLifecycleSection";
@@ -199,6 +199,7 @@ export default function PortalJobEditModal({ ctx }) {
   const [activePhasingMode, setActivePhasingMode] = React.useState(
     () => String(editingJob?.recognitionMode || "straight_line")
   );
+  const [extLinkSaveSeq, setExtLinkSaveSeq] = React.useState(0);
   const phasingCompiledSplitRef = React.useRef(null);
   const lifecycleMutatedRef = React.useRef(false);
   React.useEffect(() => {
@@ -309,23 +310,6 @@ export default function PortalJobEditModal({ ctx }) {
                 )}
               </div>
               <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-                {isPersistedEditingJob && !editingJob.isVariableRetainerSeries && (
-                  <ExternalSheetModalToggle
-                    canManageAdvanced={canManageAdvanced}
-                    externalSheetLinkingEnabled={externalSheetLinkingEnabled}
-                    externalSheetLinks={editingJob.externalSheetLinks || null}
-                    onLinkField={(ft) =>
-                      setExtLinkModalTarget({
-                        jobUuid: editingJob.jobUuid || null,
-                        tabName: String(editingJob.type || "").toLowerCase() === "pipeline" ? "Pipeline" : "Confirmed",
-                        rowNum: editingJob.rowNumber,
-                        jobLabel: `${editingJob.client ? `${editingJob.client} - ` : ""}${editingJob.jobName || ""}`,
-                        fieldType: ft,
-                        currentLink: editingJob.externalSheetLinks?.[ft] || null,
-                      })
-                    }
-                  />
-                )}
                 {modalOnly && isPersistedEditingJob && typeof onViewInJobs === "function" && (
                   <a
                     href={typeof getViewInJobsHref === "function" ? getViewInJobsHref(editingJob) : "/pulse?view=jobs&period=all"}
@@ -568,8 +552,17 @@ export default function PortalJobEditModal({ ctx }) {
                     </div>
                   </div>
 
-                  {/* Row 2: Type | Status | % likelihood (Pipeline only) */}
-                  <div className="modal-form-row modal-form-row-2" style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: "0.75rem" }}>
+                  {/* Row 2: Type | Status | Invoicing frequency (Retainer) | % likelihood (Pipeline) */}
+                  {(() => {
+                    const showInvFreqCol =
+                      editingJob.projectRetainer === "Retainer" &&
+                      !editingJob.isVariableRetainer &&
+                      !editingJob.isVariableRetainerSeries &&
+                      !(isPersistedEditingJob && editingJob.originalIsVariableRetainer);
+                    const showLikelihoodCol = String(editingJob.type || "").toLowerCase() === "pipeline";
+                    const row2Cols = showInvFreqCol && showLikelihoodCol ? "repeat(4, 1fr)" : "repeat(3, 1fr)";
+                    return (
+                  <div className="modal-form-row modal-form-row-2" style={{ display: "grid", gridTemplateColumns: row2Cols, gap: "0.75rem" }}>
                     <div title={getFieldLockTitle("projectRetainer")}>
                       <label style={formLabelStyle} title="Compulsory field">Type *</label>
                       <select
@@ -597,7 +590,7 @@ export default function PortalJobEditModal({ ctx }) {
                         <option value="Project">Project</option>
                         <option value="Retainer">Retainer</option>
                       </select>
-                      {editingJob.isVariableRetainerSeries || (isPersistedEditingJob && editingJob.originalIsVariableRetainer) ? (
+                      {(editingJob.isVariableRetainerSeries || (isPersistedEditingJob && editingJob.originalIsVariableRetainer)) && (
                         <div style={{ marginTop: "6px" }}>
                           <span
                             style={{
@@ -614,131 +607,7 @@ export default function PortalJobEditModal({ ctx }) {
                             Variable monthly amount
                           </span>
                         </div>
-                      ) : (!isPersistedEditingJob && editingJob.projectRetainer === "Retainer") ? (
-                        <label
-                          style={{
-                            display: "flex",
-                            alignItems: "center",
-                            gap: "5px",
-                            marginTop: "6px",
-                            fontSize: "var(--pma-text-xs, 11px)",
-                            fontWeight: 600,
-                            color: editingJob.isVariableRetainer ? "#0369a1" : "#475569",
-                            cursor: isReadOnly ? "default" : "pointer",
-                            userSelect: "none",
-                          }}
-                        >
-                          <input
-                            type="checkbox"
-                            disabled={isReadOnly}
-                            checked={Boolean(editingJob.isVariableRetainer)}
-                            onChange={(e) => setEditingJob({ ...editingJob, isVariableRetainer: e.target.checked })}
-                            style={{ margin: 0 }}
-                          />
-                          Variable monthly amount
-                        </label>
-                      ) : (isPersistedEditingJob && editingJob.projectRetainer === "Retainer" && existingVarConvertEligibility) ? (
-                        <div
-                          style={{ marginTop: "6px" }}
-                          title={existingVarConvertEligibility.eligible ? "Convert to a variable-rate retainer" : existingVarConvertEligibility.reason}
-                        >
-                          <label
-                            title={existingVarConvertEligibility.eligible ? "Convert to a variable-rate retainer" : existingVarConvertEligibility.reason}
-                            style={{
-                              display: "inline-flex",
-                              alignItems: "center",
-                              gap: "5px",
-                              fontSize: "var(--pma-text-xs, 11px)",
-                              fontWeight: 600,
-                              color: !existingVarConvertEligibility.eligible
-                                ? "#94a3b8"
-                                : (editingJob.isVariableRetainer ? "#0369a1" : "#475569"),
-                              opacity: !existingVarConvertEligibility.eligible ? 0.65 : 1,
-                              cursor: (isReadOnly || !existingVarConvertEligibility.eligible) ? "not-allowed" : "pointer",
-                              userSelect: "none",
-                            }}
-                          >
-                            <input
-                              type="checkbox"
-                              disabled={isReadOnly || !existingVarConvertEligibility.eligible}
-                              checked={Boolean(editingJob.isVariableRetainer)}
-                              title={existingVarConvertEligibility.eligible ? "Convert to a variable-rate retainer" : existingVarConvertEligibility.reason}
-                              onChange={(e) => {
-                                if (!existingVarConvertEligibility.eligible) return;
-                                const checked = e.target.checked;
-                                if (checked) {
-                                  setEnableSplit(false);
-                                  setLockedMonths({});
-                                  lockedMonthsRef.current = {};
-                                }
-                                setEditingJob({
-                                  ...editingJob,
-                                  isVariableRetainer: checked,
-                                  ...(checked ? { hasRechargedExpenses: false, rechargedExpenses: "", sendDay: editingJob.sendDay || "28" } : {}),
-                                });
-                              }}
-                              style={{
-                                margin: 0,
-                                opacity: !existingVarConvertEligibility.eligible ? 0.65 : 1,
-                                cursor: (isReadOnly || !existingVarConvertEligibility.eligible) ? "not-allowed" : "pointer",
-                              }}
-                            />
-                            Variable monthly amount
-                          </label>
-                        </div>
-                      ) : null}
-                      {editingJob.projectRetainer === "Retainer" &&
-                        !editingJob.isVariableRetainer &&
-                        !editingJob.isVariableRetainerSeries &&
-                        !(isPersistedEditingJob && editingJob.originalIsVariableRetainer) && (() => {
-                          const hasRealInvForFreq = Boolean(
-                            isPersistedEditingJob &&
-                            editingJob.type === "Confirmed" &&
-                            (editingJob.invoices || []).some((inv) => {
-                              const r = String(inv?.ref || "").trim();
-                              const st = String(inv?.status || "").trim().toLowerCase();
-                              return (r && !isPlaceholderInvoice(r, st)) || st.includes("sent") || st.includes("paid");
-                            })
-                          );
-                          const freqDisabled = Boolean(isReadOnly || hasRealInvForFreq);
-                          return (
-                            <div style={{ marginTop: "8px" }}>
-                              <label style={{ display: "block", fontSize: "var(--pma-text-xs, 11px)", fontWeight: 600, color: "#475569", marginBottom: "3px" }}>
-                                Invoicing frequency
-                              </label>
-                              <select
-                                value={editingJob.invoiceFrequency === "quarterly" ? "quarterly" : "monthly"}
-                                disabled={freqDisabled}
-                                title={hasRealInvForFreq ? "Invoicing frequency cannot be changed after real invoices have been recorded on this retainer." : undefined}
-                                onChange={(e) => {
-                                  if (freqDisabled) return;
-                                  setEditingJob({
-                                    ...editingJob,
-                                    invoiceFrequency: e.target.value === "quarterly" ? "quarterly" : "monthly",
-                                  });
-                                }}
-                                style={{
-                                  ...formSelectStyle,
-                                  padding: "4px 8px",
-                                  fontSize: "var(--pma-text-sm, 12px)",
-                                  ...(freqDisabled ? { cursor: "not-allowed", backgroundColor: "#f8fafc", opacity: 0.78 } : {}),
-                                }}
-                              >
-                                <option value="monthly">Monthly</option>
-                                <option value="quarterly">Quarterly</option>
-                              </select>
-                              {hasRealInvForFreq ? (
-                                <div style={{ fontSize: "var(--pma-text-2xs, 10.5px)", color: "#64748b", marginTop: "3px", lineHeight: 1.35 }}>
-                                  Locked because real invoices have already been recorded.
-                                </div>
-                              ) : editingJob.invoiceFrequency === "quarterly" ? (
-                                <div style={{ fontSize: "var(--pma-text-2xs, 10.5px)", color: "#64748b", marginTop: "3px", lineHeight: 1.35 }}>
-                                  Quarterly invoices bill 3 × monthly revenue every 3 months. Always enter revenue as monthly.
-                                </div>
-                              ) : null}
-                            </div>
-                          );
-                        })()}
+                      )}
                     </div>
                     <div title={crmLockedTooltip}>
                       <label style={formLabelStyle} title="Compulsory field">Status *</label>
@@ -806,7 +675,52 @@ export default function PortalJobEditModal({ ctx }) {
                         <option value="Pipeline">Pipeline</option>
                       </select>
                     </div>
-                    {String(editingJob.type || "").toLowerCase() === "pipeline" && (
+                    {showInvFreqCol && (() => {
+                      const hasRealInvForFreq = Boolean(
+                        isPersistedEditingJob &&
+                        editingJob.type === "Confirmed" &&
+                        (editingJob.invoices || []).some((inv) => {
+                          const r = String(inv?.ref || "").trim();
+                          const st = String(inv?.status || "").trim().toLowerCase();
+                          return (r && !isPlaceholderInvoice(r, st)) || st.includes("sent") || st.includes("paid");
+                        })
+                      );
+                      const freqDisabled = Boolean(isReadOnly || hasRealInvForFreq);
+                      return (
+                        <div>
+                          <label style={formLabelStyle}>Invoicing frequency</label>
+                          <select
+                            value={editingJob.invoiceFrequency === "quarterly" ? "quarterly" : "monthly"}
+                            disabled={freqDisabled}
+                            title={hasRealInvForFreq ? "Invoicing frequency cannot be changed after real invoices have been recorded on this retainer." : undefined}
+                            onChange={(e) => {
+                              if (freqDisabled) return;
+                              setEditingJob({
+                                ...editingJob,
+                                invoiceFrequency: e.target.value === "quarterly" ? "quarterly" : "monthly",
+                              });
+                            }}
+                            style={{
+                              ...formSelectStyle,
+                              ...(freqDisabled ? { cursor: "not-allowed", backgroundColor: "#f8fafc", opacity: 0.78 } : {}),
+                            }}
+                          >
+                            <option value="monthly">Monthly</option>
+                            <option value="quarterly">Quarterly</option>
+                          </select>
+                          {hasRealInvForFreq ? (
+                            <div style={{ fontSize: "var(--pma-text-2xs, 10.5px)", color: "#64748b", marginTop: "3px", lineHeight: 1.35 }}>
+                              Locked because real invoices have already been recorded.
+                            </div>
+                          ) : editingJob.invoiceFrequency === "quarterly" ? (
+                            <div style={{ fontSize: "var(--pma-text-2xs, 10.5px)", color: "#64748b", marginTop: "3px", lineHeight: 1.35 }}>
+                              Quarterly invoices bill 3 × monthly revenue every 3 months. Always enter revenue as monthly.
+                            </div>
+                          ) : null}
+                        </div>
+                      );
+                    })()}
+                    {showLikelihoodCol && (
                     <div title={getFieldLockTitle("likelihood")}>
                       <label style={formLabelStyle}>% likelihood</label>
                       <input
@@ -877,57 +791,6 @@ export default function PortalJobEditModal({ ctx }) {
                     </div>
                     )}
                   </div>
-
-                  {/* Variable conversion panel when converting an existing job */}
-                  {isConvertingExistingToVar && (() => {
-                    const invCnt = existingVarConvertEligibility?.realInvoiceCount || 0;
-                    const expCnt = existingVarConvertEligibility?.realExpenseCount || 0;
-                    const hasAct = invCnt > 0 || expCnt > 0;
-                    const actMonth = existingVarConvertEligibility?.actualMonthLabel || "";
-                    const actParts = [];
-                    if (invCnt > 0) actParts.push(`${invCnt} ${invCnt === 1 ? "invoice" : "invoices"}`);
-                    if (expCnt > 0) actParts.push(`${expCnt} ${expCnt === 1 ? "expense" : "expenses"}`);
-                    const willBeConfirmed = String(editingJob.type || "").toLowerCase() === "confirmed";
-                    return (
-                      <div
-                        style={{
-                          padding: "10px 12px",
-                          borderRadius: "8px",
-                          background: "#f0f9ff",
-                          border: "1px solid #bae6fd",
-                          display: "flex",
-                          alignItems: "center",
-                          justifyContent: "space-between",
-                          gap: "12px",
-                          flexWrap: "wrap",
-                        }}
-                      >
-                        <div style={{ flex: "1 1 260px", fontSize: "var(--pma-text-sm, 12px)", color: "#0369a1", lineHeight: 1.45 }}>
-                          <div style={{ fontWeight: 600 }}>Converting to variable-rate retainer</div>
-                          <div>
-                            {willBeConfirmed
-                              ? "Saving will convert this job into monthly variable-rate entries using your base revenue and direct costs."
-                              : "Saving will mark this pipeline job as a variable-rate retainer and create monthly entries when confirmed."}
-                          </div>
-                          {hasAct && (
-                            <div style={{ marginTop: "4px", fontWeight: 600 }}>
-                              Existing assigned items{actMonth ? ` for ${actMonth}` : ""} ({actParts.join(", ")}) will be kept on the {actMonth || "corresponding"} month.
-                            </div>
-                          )}
-                        </div>
-                        <div style={{ width: "160px" }}>
-                          <label style={formLabelStyle}>Invoice send day (1–28)</label>
-                          <input
-                            type="number"
-                            min="1"
-                            max="28"
-                            disabled={isReadOnly}
-                            value={editingJob.sendDay ?? "28"}
-                            onChange={(e) => setEditingJob({ ...editingJob, sendDay: e.target.value })}
-                            style={formInputStyle}
-                          />
-                        </div>
-                      </div>
                     );
                   })()}
 
@@ -998,7 +861,7 @@ export default function PortalJobEditModal({ ctx }) {
                               <label style={formLabelStyle} title="Compulsory field">
                                 {isVarRetainerRow3 ? "Base monthly revenue (excl. VAT) *" : (isRetainerRow3 ? "Monthly revenue (excl. VAT) *" : "Revenue (excl. VAT) *")}
                               </label>
-                              {isPersistedEditingJob && !editingJob.isVariableRetainerSeries && (
+                              {isPersistedEditingJob && !isRetainerRow3 && !editingJob.isVariableRetainerSeries && (
                                 <ExternalSheetFieldTrigger
                                   canManageAdvanced={canManageAdvanced}
                                   externalSheetLinkingEnabled={externalSheetLinkingEnabled}
@@ -1269,7 +1132,7 @@ export default function PortalJobEditModal({ ctx }) {
                           <label style={formLabelStyle} title="Compulsory field">
                             {isVarRetainerRow3 ? "Base monthly revenue (excl. VAT) *" : (isRetainerRow3 ? "Monthly revenue (excl. VAT) *" : "Revenue (excl. VAT) *")}
                           </label>
-                          {isPersistedEditingJob && !editingJob.isVariableRetainerSeries && (
+                          {isPersistedEditingJob && !isRetainerRow3 && !editingJob.isVariableRetainerSeries && (
                             <ExternalSheetFieldTrigger
                               canManageAdvanced={canManageAdvanced}
                               externalSheetLinkingEnabled={externalSheetLinkingEnabled}
@@ -1321,222 +1184,6 @@ export default function PortalJobEditModal({ ctx }) {
                             Base monthly forecast for uninvoiced future months
                           </div>
                         ) : null}
-                        {!isReadOnly &&
-                          isPersistedEditingJob &&
-                          editingJob.type === "Confirmed" &&
-                          isRetainerRow3 &&
-                          !isVarRetainerRow3 && (() => {
-                            const hasRealSentOrPaidInv = (editingJob.invoices || []).some((inv) => {
-                              const r = String(inv?.ref || "").trim();
-                              const st = String(inv?.status || "").trim().toLowerCase();
-                              return (r && !isPlaceholderInvoice(r, st)) || st.includes("sent") || st.includes("paid");
-                            });
-                            return (
-                              <div style={{ marginTop: "6px" }}>
-                                <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-                                  {hasRealSentOrPaidInv && (
-                                    <span style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b" }}>
-                                      Past sent or paid invoices remain unchanged.
-                                    </span>
-                                  )}
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      setSplitError("");
-                                      if (!splitMonth) setSplitMonth(String(todayYmd || "").slice(0, 7));
-                                      if (splitPanelOpen && splitScope === "single_month") {
-                                        setSplitPanelOpen(false);
-                                      } else {
-                                        setSplitScope?.("single_month");
-                                        setSplitPanelOpen(true);
-                                      }
-                                    }}
-                                    style={{
-                                      background: splitPanelOpen && splitScope === "single_month" ? "#eff6ff" : "#f8fafc",
-                                      border: "1px solid #bfdbfe",
-                                      color: "#0047AB",
-                                      fontSize: "var(--pma-text-xs, 11px)",
-                                      fontWeight: 600,
-                                      padding: "2px 8px",
-                                      borderRadius: "5px",
-                                      cursor: "pointer",
-                                    }}
-                                  >
-                                    {splitPanelOpen && splitScope === "single_month" ? "Hide override" : "Override month fee…"}
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      setSplitError("");
-                                      if (!splitMonth) setSplitMonth(String(todayYmd || "").slice(0, 7));
-                                      if (splitPanelOpen && splitScope === "from_month_onward") {
-                                        setSplitPanelOpen(false);
-                                      } else {
-                                        setSplitScope?.("from_month_onward");
-                                        setSplitPanelOpen(true);
-                                      }
-                                    }}
-                                    style={{
-                                      background: splitPanelOpen && splitScope === "from_month_onward" ? "#eff6ff" : "#f8fafc",
-                                      border: "1px solid #bfdbfe",
-                                      color: "#0047AB",
-                                      fontSize: "var(--pma-text-xs, 11px)",
-                                      fontWeight: 600,
-                                      padding: "2px 8px",
-                                      borderRadius: "5px",
-                                      cursor: "pointer",
-                                    }}
-                                  >
-                                    {splitPanelOpen && splitScope === "from_month_onward" ? "Hide split" : "Split retainer from month…"}
-                                  </button>
-                                </div>
-                                {splitPanelOpen && (
-                                  <div
-                                    style={{
-                                      marginTop: "8px",
-                                      padding: "10px",
-                                      borderRadius: "6px",
-                                      border: "1px solid #bfdbfe",
-                                      background: "#f8fafc",
-                                      display: "flex",
-                                      flexDirection: "column",
-                                      gap: "8px",
-                                    }}
-                                  >
-                                    <div style={{ fontSize: "var(--pma-text-xs, 11.5px)", fontWeight: 700, color: "#0f172a" }}>
-                                      {splitScope === "single_month"
-                                        ? "Override a single unbilled month's fee"
-                                        : "Split retainer fee from a chosen month"}
-                                    </div>
-                                    <div style={{ display: "inline-flex", background: "#e2e8f0", padding: "2px", borderRadius: "6px", width: "fit-content", gap: "2px" }}>
-                                      <button
-                                        type="button"
-                                        disabled={splitSaving}
-                                        onClick={() => {
-                                          setSplitScope?.("single_month");
-                                          setSplitError("");
-                                        }}
-                                        style={{
-                                          padding: "3px 9px",
-                                          borderRadius: "5px",
-                                          border: "none",
-                                          background: splitScope === "single_month" ? "#ffffff" : "transparent",
-                                          color: splitScope === "single_month" ? "#0047AB" : "#475569",
-                                          fontSize: "var(--pma-text-xs, 11px)",
-                                          fontWeight: 600,
-                                          cursor: "pointer",
-                                          boxShadow: splitScope === "single_month" ? "0 1px 2px rgba(0,0,0,0.08)" : "none",
-                                        }}
-                                      >
-                                        Single month only
-                                      </button>
-                                      <button
-                                        type="button"
-                                        disabled={splitSaving}
-                                        onClick={() => {
-                                          setSplitScope?.("from_month_onward");
-                                          setSplitError("");
-                                        }}
-                                        style={{
-                                          padding: "3px 9px",
-                                          borderRadius: "5px",
-                                          border: "none",
-                                          background: splitScope === "from_month_onward" ? "#ffffff" : "transparent",
-                                          color: splitScope === "from_month_onward" ? "#0047AB" : "#475569",
-                                          fontSize: "var(--pma-text-xs, 11px)",
-                                          fontWeight: 600,
-                                          cursor: "pointer",
-                                          boxShadow: splitScope === "from_month_onward" ? "0 1px 2px rgba(0,0,0,0.08)" : "none",
-                                        }}
-                                      >
-                                        From this month onward
-                                      </button>
-                                    </div>
-                                    <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "8px", alignItems: "end" }}>
-                                      <div>
-                                        <label style={{ display: "block", fontSize: "var(--pma-text-xs, 11px)", fontWeight: 600, color: "#475569", marginBottom: "3px" }}>
-                                          {splitScope === "single_month" ? "Billing month" : "Effective from month"}
-                                        </label>
-                                        <input
-                                          type="month"
-                                          min={MIN_INPUT_MONTH}
-                                          max={MAX_INPUT_MONTH}
-                                          value={splitMonth}
-                                          disabled={splitSaving}
-                                          onChange={(e) => setSplitMonth(e.target.value)}
-                                          style={{ ...formInputStyle, padding: "5px 8px", fontSize: "var(--pma-text-sm, 12px)" }}
-                                        />
-                                      </div>
-                                      <div>
-                                        <label style={{ display: "block", fontSize: "var(--pma-text-xs, 11px)", fontWeight: 600, color: "#475569", marginBottom: "3px" }}>
-                                          {splitScope === "single_month"
-                                            ? `Fee for this month (excl. VAT, ${currencySymbol || "£"}0 to pause)`
-                                            : "New monthly revenue (excl. VAT)"}
-                                        </label>
-                                        <input
-                                          type="text"
-                                          value={splitNewAmount}
-                                          disabled={splitSaving}
-                                          placeholder={editingJob.revenue || "0.00"}
-                                          onChange={(e) => setSplitNewAmount(e.target.value)}
-                                          style={{ ...formInputStyle, padding: "5px 8px", fontSize: "var(--pma-text-sm, 12px)" }}
-                                        />
-                                      </div>
-                                    </div>
-                                    {splitError && (
-                                      <div style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#b91c1c", background: "#fef2f2", border: "1px solid #fecaca", borderRadius: "4px", padding: "6px 8px" }}>
-                                        {splitError}
-                                      </div>
-                                    )}
-                                    <div style={{ display: "flex", justifyContent: "flex-end", gap: "6px" }}>
-                                      <button
-                                        type="button"
-                                        disabled={splitSaving}
-                                        onClick={() => {
-                                          setSplitPanelOpen(false);
-                                          setSplitError("");
-                                        }}
-                                        style={{
-                                          padding: "4px 10px",
-                                          borderRadius: "5px",
-                                          border: "1px solid #cbd5e1",
-                                          background: "#ffffff",
-                                          color: "#475569",
-                                          fontSize: "var(--pma-text-xs, 11.5px)",
-                                          fontWeight: 600,
-                                          cursor: splitSaving ? "not-allowed" : "pointer",
-                                        }}
-                                      >
-                                        Cancel
-                                      </button>
-                                      <button
-                                        type="button"
-                                        disabled={splitSaving}
-                                        onClick={handleSplitFixedRetainer}
-                                        style={{
-                                          padding: "4px 12px",
-                                          borderRadius: "5px",
-                                          border: "none",
-                                          background: "#0047AB",
-                                          color: "#ffffff",
-                                          fontSize: "var(--pma-text-xs, 11.5px)",
-                                          fontWeight: 600,
-                                          cursor: splitSaving ? "not-allowed" : "pointer",
-                                          display: "inline-flex",
-                                          alignItems: "center",
-                                          gap: "5px",
-                                        }}
-                                      >
-                                        {splitSaving
-                                          ? <><Spinner size={12} color="#ffffff" style={{ marginRight: 0 }} /> Applying…</>
-                                          : (splitScope === "single_month" ? "Apply month fee" : "Apply split")}
-                                      </button>
-                                    </div>
-                                  </div>
-                                )}
-                              </div>
-                            );
-                          })()}
                         {editingJobInvoiceMatchInfo?.isConfirmed && !editingJobInvoiceMatchInfo.isRetainer && !editingJobInvoiceMatchInfo.isVariableRetainer && (
                           editingJobInvoiceMatchInfo.liveComp.leftToInvoice > 0.01 ||
                           (editingJobInvoiceMatchInfo.matchInvoicedTarget && !stdRevDisabled)
@@ -1619,7 +1266,7 @@ export default function PortalJobEditModal({ ctx }) {
                           <label style={formLabelStyle} title="Compulsory field">
                             {isVarRetainerRow3 ? "Base monthly direct costs (excl. VAT) *" : (isRetainerRow3 ? "Monthly direct costs (excl. VAT) *" : "Direct costs (excl. VAT) *")}
                           </label>
-                          {isPersistedEditingJob && !editingJob.isVariableRetainerSeries && (
+                          {isPersistedEditingJob && !isRetainerRow3 && !editingJob.isVariableRetainerSeries && (
                             <ExternalSheetFieldTrigger
                               canManageAdvanced={canManageAdvanced}
                               externalSheetLinkingEnabled={externalSheetLinkingEnabled}
@@ -2557,6 +2204,20 @@ export default function PortalJobEditModal({ ctx }) {
                         thousandsSeparator={thousandsSeparator}
                         canUnlockClosedMonths={Boolean(isSysAdmin || canManageAdvanced)}
                         canManageBookings={Boolean(!isReadOnly && (isSysAdmin || canManageAdvanced))}
+                        canManageAdvanced={Boolean(canManageAdvanced)}
+                        externalSheetLinkingEnabled={Boolean(externalSheetLinkingEnabled)}
+                        isSysAdmin={Boolean(isSysAdmin)}
+                        invoiceNumberFormatting={invoiceNumberFormatting || "Full"}
+                        jobLabel={`${editingJob.client ? `${editingJob.client} - ` : ""}${editingJob.jobName || ""}`}
+                        tabName={String(editingJob.type || "").toLowerCase() === "pipeline" ? "Pipeline" : "Confirmed"}
+                        externalLinkSaveSeq={extLinkSaveSeq}
+                        onOpenExternalFieldLink={(linkTarget) => setExtLinkModalTarget(linkTarget)}
+                        defaultMonthlyRevenue={editingJob.revenue || ""}
+                        defaultMonthlyDirectCosts={editingJob.directCosts || ""}
+                        onSplitRetainer={handleSplitFixedRetainer}
+                        splitSaving={Boolean(splitSaving)}
+                        splitError={splitError || ""}
+                        onClearSplitError={() => setSplitError?.("")}
                         leadSourceOptions={leadSourceOptions}
                         dateConfirmed={editingJob.originalDateConfirmed || editingJob.dateConfirmed || ""}
                         excludeFromBookings={Boolean(editingJob.excludeFromBookings)}
@@ -3722,10 +3383,15 @@ export default function PortalJobEditModal({ ctx }) {
         onCloseExtLinkModal={() => setExtLinkModalTarget(null)}
         onSavedExtLink={(savedInfo) => {
           setExtLinkModalTarget(null);
+          if (savedInfo?.periodYm || savedInfo?.retainerPeriodId) {
+            setExtLinkSaveSeq((n) => n + 1);
+            onRefresh?.();
+            return;
+          }
           if (savedInfo?.fieldType) {
             setEditingJob((prev) => {
               if (!prev) return prev;
-              const nextLinkVal = savedInfo.removed ? null : (savedInfo.link || { linked: true });
+              const nextLinkVal = (savedInfo.removed || savedInfo.unlinked) ? null : (savedInfo.link || { linked: true });
               if (prev.isVariableRetainerSeries && (savedInfo.jobUuid || savedInfo.rowNum)) {
                 const nextMonths = (prev.varMonthForecasts || []).map((mf) => {
                   const matches = savedInfo.jobUuid

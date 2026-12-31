@@ -10,6 +10,7 @@ import {
   toAssignmentMonthKey,
   shouldExcludeInvoiceSlotFromProjectedTotal,
   normalizeInvoiceRefKeyForMatch,
+  computeSelectedRechargedLinesTotal,
 } from "../utils/jobItemsHelpers";
 import { resolveFixedRetainerPlacementPeriod } from "../utils/retainerPlacementPromptHelpers";
 
@@ -327,17 +328,17 @@ export default function PlaceInvoiceModal({
       const invDetected = round2(parseMoneyLocal(inv?.detectedRechargedAmount ?? inv?.rechargedAmount));
       const invDetectedAbs = Math.abs(invDetected);
       const initSet = new Set();
-      let lineSum = 0;
       invLineItems.forEach((li, liIdx) => {
         if (li.isRecharged) {
           initSet.add(liIdx);
-          const liAmt = Number(li.amountGbp) || 0;
-          if (invAmt < -0.005 ? Math.abs(liAmt) > 0 : liAmt > 0) lineSum += Math.abs(liAmt);
         }
       });
+      const lineSum = initSet.size > 0
+        ? computeSelectedRechargedLinesTotal(invLineItems, initSet, invAmt)
+        : 0;
       const rawInitRech =
         initSet.size > 0
-          ? Math.min(round2(lineSum), invAmtAbs)
+          ? lineSum
           : invDetectedAbs > 0
             ? Math.min(invDetectedAbs, invAmtAbs)
             : 0;
@@ -550,19 +551,13 @@ export default function PlaceInvoiceModal({
   const handleToggleLineItem = (inv, invIdx, lineIdx) => {
     const invLineItems = Array.isArray(inv?.lineItems) ? inv.lineItems : [];
     const invAmt = round2(parseMoneyLocal(inv?.amount));
-    const invAmtAbs = Math.abs(invAmt);
     updateInvState(inv, invIdx, (cur) => {
       if (!cur.hasRechargedExpenses) return cur;
       const nextSet = new Set(cur.selectedLineIndices);
       if (nextSet.has(lineIdx)) nextSet.delete(lineIdx);
       else nextSet.add(lineIdx);
 
-      let sum = 0;
-      nextSet.forEach((i) => {
-        const amt = Number(invLineItems[i]?.amountGbp) || 0;
-        if (invAmt < -0.005 ? Math.abs(amt) > 0 : amt > 0) sum += Math.abs(amt);
-      });
-      const clamped = Math.min(round2(sum), invAmtAbs);
+      const clamped = computeSelectedRechargedLinesTotal(invLineItems, nextSet, invAmt);
       return {
         ...cur,
         selectedLineIndices: nextSet,

@@ -35,7 +35,8 @@ import {
   getDiscrepancyAlertIdentityKey,
 } from "../utils/alertIdentityKeys";
 import { formatSnoozeFeedback } from "../utils/alertExitAnimation";
-import { toAssignmentMonthKey } from "../utils/jobItemsHelpers";
+import { toAssignmentMonthKey, shouldExcludeInvoiceSlotFromProjectedTotal } from "../utils/jobItemsHelpers";
+import { buildQuickPlaceInvoicePayload } from "../utils/rechargedMatchHelpers";
 import { evaluateRetainerDirectCostPlacementPrompt } from "../utils/retainerPlacementPromptHelpers";
 
 export default function TriageAnalysisView({
@@ -759,6 +760,24 @@ export default function TriageAnalysisView({
     } finally {
       setIsCheckingCell(false);
     }
+  };
+
+  const handleQuickPlaceInvoiceOnJob = async (jobRow, slotNum, slot, rowNum, createNewRow = false, customLabel = null, option = null) => {
+    if (isReadOnly || !hasTargetClient || !jobRow) return;
+    const { invNo, updateJobRecharged, totalNonAutoRechgd, body } = buildQuickPlaceInvoicePayload({ alert, jobRow, slotNum, slot, rowNum, createNewRow, option, targetClientId, tenantClientName: selectedClient?.clientName || targetClientName, detectedRechargedAmount: resolveEffectiveAlertRechargedAmount(alert, { isCreditNote: false }), shouldExcludeSlotFn: shouldExcludeInvoiceSlotFromProjectedTotal });
+    const isRetainer = String(jobRow.projectRetainer || jobRow.jobType || "").toLowerCase().includes("retainer");
+    setIsSavingPlacement(true); setAcceptError("");
+    try {
+      const res = await fetch("/api/triage", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+      const data = await res.json();
+      if (!data.success) throw new Error(data.error || "Failed to place invoice");
+      if (addAssignedAppId && invNo) addAssignedAppId(invNo, selectedClient?.clientName);
+      const rechSuffix = updateJobRecharged ? ` and updated recharged expenses to ${fmtClientMoney(totalNonAutoRechgd, 2)}` : "";
+      const slotSuffix = isRetainer && customLabel && !isPlaceholderInvoice(customLabel) && !customLabel.toLowerCase().includes("invoice") && !customLabel.toLowerCase().includes("placeholder") ? ` (${customLabel})` : "";
+      await handleResolveAlertAfterPlacement(alert, `Placed invoice #${invNo} on ${jobRow.jobName}${slotSuffix}${rechSuffix}`);
+    } catch (err) {
+      setAcceptError(`Error placing invoice: ${isSysAdmin ? err.message : sanitizeSpreadsheetTerms(err.message || "Failed to place invoice")}`);
+    } finally { setIsSavingPlacement(false); }
   };
 
   const executeConfirmedPlacement = async (modalConfirmData = null) => {
@@ -2420,9 +2439,16 @@ export default function TriageAnalysisView({
                         (Math.abs(alertAmtNum) <= 0.005 || Math.abs(nonZeroLinesSum - alertAmtNum) <= Math.max(5, Math.abs(alertAmtNum) * 0.05))
                       );
                       const isManualSplitExpanded = Boolean(splitInvoiceOptions.length === 0 && linesSumMatchesWholeInvoice && manualSplitExpandedByAlert[splitAlertKey]);
+                      const isMissingInvoiceExcluded = Boolean(alert?.missingInvoiceAutoMatchExcluded || candidateJobOptions.some((o) => o?.rechargedMatchDetails?.missingInvoiceExcluded || o?.missingInvoiceExcluded));
 
                       return (
                         <div>
+                          {isMissingInvoice && isMissingInvoiceExcluded && candidateJobOptions.length === 0 && (
+                            <div style={{ padding: "10px 14px", backgroundColor: "#fffbeb", border: "1px solid #fde68a", borderLeft: "3px solid #f59e0b", borderRadius: "8px", color: "#92400e", fontSize: "var(--pma-text-sm, 12.5px)", marginBottom: "14px", lineHeight: "1.45" }}>
+                              Held for manual review — missing invoices are set to exclude in this client&apos;s invoice automation settings.
+                            </div>
+                          )}
+
                           {splitInvoiceOptions.length === 0 && !isManualSplitExpanded && candidateJobOptions.length === 0 && otherOptions.length === 0 && (
                             <div style={{
                               padding: "14px 18px",
@@ -2539,16 +2565,11 @@ export default function TriageAnalysisView({
 
                             return (
                               <JobMatchCard
-                                key={`candidate-job-${idx}`}
-                                candidateIndex={idx}
-                                job={candidateJob}
-                                jobDetails={fbDetails}
-                                mode={isExpenseType ? "expense" : "invoice"}
-                                isAdmin={isAdmin}
-                                confidence={conf}
-                                recommendationReason={reason}
-                                alertSummary={alert.summary}
+                                key={`candidate-job-${idx}`} candidateIndex={idx} job={candidateJob} jobDetails={fbDetails} option={option}
+                                mode={isExpenseType ? "expense" : "invoice"} isAdmin={isAdmin} isReadOnly={isReadOnly} isSavingDirect={isSavingPlacement} missingInvoiceExcluded={isMissingInvoiceExcluded}
+                                confidence={conf} recommendationReason={reason} alertSummary={alert.summary}
                                 onPlaceSlot={(job, slotNum, slot, rowNum, createNewRow, customLabel) => handleInitiatePlaceOnJob(job, slotNum, slot, rowNum, createNewRow, customLabel)}
+                                onQuickPlace={isExpenseType ? undefined : handleQuickPlaceInvoiceOnJob}
                                 onViewJob={(job) => {
                                   setViewingJobTarget({
                                     ...(targetClientId ? { clientId: targetClientId } : {}),

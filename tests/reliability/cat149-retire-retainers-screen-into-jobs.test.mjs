@@ -132,7 +132,15 @@ test("Cat149.4: Variable retainer display rate helper resolves current-month ove
 });
 
 test("Cat149.5: PortalJobsView enforces Stage 7B forbidden-token ban and exposes unified retainer controls", () => {
-  const src = (readModuleFamilySource(process.cwd(), "components/portal/PortalJobsView.jsx") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/portal/PortalJobEditModal.jsx"), "utf8") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/portal/PortalJobModalItemsSection.jsx"), "utf8"));
+  const src = (
+    readModuleFamilySource(process.cwd(), "components/portal/PortalJobsView.jsx") +
+    "\n" +
+    fs.readFileSync(path.join(process.cwd(), "components/portal/PortalJobEditModal.jsx"), "utf8") +
+    "\n" +
+    fs.readFileSync(path.join(process.cwd(), "components/portal/PortalJobModalItemsSection.jsx"), "utf8") +
+    "\n" +
+    fs.readFileSync(path.join(process.cwd(), "components/portal/jobs/RetainerLifecycleSection.jsx"), "utf8")
+  );
   assert.equal(
     /\b(parentRowNum|sheetRow|rowIndex|colLetter|colIndex|clientSheetId|masterSheetId|reconSheetId)\b/.test(src),
     false,
@@ -143,7 +151,7 @@ test("Cat149.5: PortalJobsView enforces Stage 7B forbidden-token ban and exposes
   assert.ok(src.includes("Invoicing frequency"));
   assert.ok(src.includes("Quarterly invoices bill 3 × monthly revenue every 3 months"));
   assert.ok(src.includes("Change send dates"));
-  assert.ok(src.includes("Split retainer from month…"));
+  assert.ok(src.includes("Split retainer"));
   assert.ok(src.includes("handleSplitFixedRetainer"));
   assert.ok(src.includes("/mo"));
 

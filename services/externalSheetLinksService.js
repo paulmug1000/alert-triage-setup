@@ -615,6 +615,8 @@ export async function linkJobFieldToExternalSheet({
   ctx,
   sheets = null,
   jobUuid = null,
+  retainerPeriodId = null,
+  periodYm = "",
   tabName = "Confirmed",
   rowNum = null,
   fieldType,
@@ -622,7 +624,25 @@ export async function linkJobFieldToExternalSheet({
   sheetName,
   cellRef,
   userEmail = "",
+  sessionUser = null,
 }) {
+  if (retainerPeriodId || String(periodYm || "").trim()) {
+    const { linkRetainerPeriodFieldToExternalSheet } = await import("./externalSheetPeriodLinksService.js");
+    return linkRetainerPeriodFieldToExternalSheet({
+      ctx,
+      sheets,
+      jobUuid,
+      retainerPeriodId,
+      periodYm,
+      tabName,
+      fieldType,
+      spreadsheetUrl,
+      sheetName,
+      cellRef,
+      userEmail,
+      sessionUser,
+    });
+  }
   if (fieldType !== "revenue" && fieldType !== "directCosts") {
     throw Object.assign(new Error("Invalid fieldType. Must be revenue or directCosts."), { statusCode: 400 });
   }
@@ -768,10 +788,22 @@ export async function unlinkJobExternalSheetField({
   sheets = null,
   jobUuid = null,
   jobUuids = null,
+  retainerPeriodId = null,
+  periodYm = "",
   tabName = "Confirmed",
   rowNum = null,
   fieldType = "all",
 }) {
+  if (retainerPeriodId || String(periodYm || "").trim()) {
+    const { unlinkRetainerPeriodExternalSheetField } = await import("./externalSheetPeriodLinksService.js");
+    return unlinkRetainerPeriodExternalSheetField({
+      ctx,
+      jobUuid,
+      retainerPeriodId,
+      periodYm,
+      fieldType,
+    });
+  }
   if (!["all", "revenue", "directCosts"].includes(fieldType)) {
     throw Object.assign(new Error("Invalid fieldType."), { statusCode: 400 });
   }
@@ -853,10 +885,23 @@ export async function syncSingleJobExternalLinks({
   ctx,
   sheets = null,
   jobUuid = null,
+  retainerPeriodId = null,
+  periodYm = "",
   tabName = "Confirmed",
   rowNum = null,
   fieldType = "all",
 }) {
+  if (retainerPeriodId || String(periodYm || "").trim()) {
+    const { syncSingleRetainerPeriodExternalLinks } = await import("./externalSheetPeriodLinksService.js");
+    return syncSingleRetainerPeriodExternalLinks({
+      ctx,
+      sheets,
+      jobUuid,
+      retainerPeriodId,
+      periodYm,
+      fieldType,
+    });
+  }
   const sb = getSupabaseAdmin();
   const safeCtx = {
     ...ctx,
@@ -921,6 +966,10 @@ export async function syncAllExternalSheetLinks({
     if (!Array.isArray(page) || page.length < PAGE_SIZE) break;
   }
   if (!Array.isArray(linkedJobs) || linkedJobs.length === 0) {
+    if (!jobUuid) {
+      const { syncAllExternalSheetPeriodLinks } = await import("./externalSheetPeriodLinksService.js");
+      return syncAllExternalSheetPeriodLinks({ clientName, fieldType, sheets, forceWrite });
+    }
     return { success: true, checked: 0, updated: 0, errors: 0, details: [] };
   }
 
@@ -1311,6 +1360,21 @@ export async function syncAllExternalSheetLinks({
     invalidateMasterEngineCache(cl.client_name, "client", ["Confirmed", "Pipeline"], { invalidateSheetContext: false });
   }
 
+  if (!jobUuid) {
+    try {
+      const { syncAllExternalSheetPeriodLinks } = await import("./externalSheetPeriodLinksService.js");
+      const perRes = await syncAllExternalSheetPeriodLinks({ clientName, fieldType, sheets: sheetsApi, forceWrite });
+      return {
+        success: true,
+        checked: checked + (perRes.checked || 0),
+        updated: updated + (perRes.updated || 0),
+        errors: errors + (perRes.errors || 0),
+        details: [...details, ...(perRes.details || [])],
+      };
+    } catch (perErr) {
+      console.warn("[externalSheetLinks] Retainer period sync error:", perErr?.message || perErr);
+    }
+  }
   return { success: true, checked, updated, errors, details };
 }
 
@@ -1367,5 +1431,7 @@ export async function getExternalSheetLinkErrorsForClient(clientId) {
       }
     }
   }
-  return out;
+  const { getExternalSheetPeriodLinkErrorsForClient } = await import("./externalSheetPeriodLinksService.js");
+  const periodErrors = await getExternalSheetPeriodLinkErrorsForClient(clientId);
+  return [...out, ...periodErrors];
 }

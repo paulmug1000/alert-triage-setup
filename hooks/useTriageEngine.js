@@ -13,6 +13,7 @@ import {
   ACTIONABLE_ALERT_TYPE_ORDER,
   groupAlertsDeterministically,
   isCreditNoteAlert,
+  resolveEffectiveAlertRechargedAmount,
 } from "../utils/helpers";
 import { toast, dismissToast } from "../utils/toastManager";
 import { alertsShareIdentity, getDiscrepancyAlertIdentityKey } from "../utils/alertIdentityKeys";
@@ -887,6 +888,16 @@ export function useTriageEngine({
         if (isInvoiceAlert && isCreditNoteAlert(alert)) {
           const cnTxt = `${opt.title || ""} ${opt.explanation || ""} ${opt.actionButtonText || ""}`;
           if (/£-\d/.test(cnTxt) || (isInvMissing && /\binvoice\b/i.test(cnTxt) && !/\bcredit note\b/i.test(cnTxt))) return true;
+        }
+        if (
+          isInvoiceAlert &&
+          isInvMissing &&
+          alert.options.some((o) => o?.matchType === "existing_job") &&
+          !alert.options.some((o) => o?.rechargedMatchChecked === true) &&
+          (Math.abs(resolveEffectiveAlertRechargedAmount(alert, { isCreditNote: isCreditNoteAlert(alert) })) > 0.005 ||
+            Boolean(alert.missingInvoiceAutoMatchExcluded))
+        ) {
+          return true;
         }
         if (isCrmMismatch && (!opt.actionButtonText || alert.options.length !== 2 || String(opt.actionButtonText).includes("Mark as reviewed") || opt.matchType === "info")) return true;
         if (isExpMismatch && (!opt.actionButtonText || alert.options.length > 2 || String(opt.actionButtonText).includes("Mark as reviewed") || opt.matchType === "info")) return true;

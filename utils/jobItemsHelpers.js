@@ -1073,3 +1073,5 @@ export function computeReplacedBlankForecastDeduction(replacePlaceholderSlot) {
   const n = parseFloat(String(replacePlaceholderSlot.amount ?? "").replace(/[£$€,\s]/g, ""));
   return Number.isFinite(n) ? Math.max(0, Math.round(n * 100) / 100) : 0;
 }
+
+export { computeSelectedRechargedLinesTotal } from "./rechargedMatchHelpers.js";

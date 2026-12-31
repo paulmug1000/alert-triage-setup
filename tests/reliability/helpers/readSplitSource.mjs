@@ -144,6 +144,10 @@ export const SPLIT_MODULE_FAMILIES = {
     "components/VATView.jsx",
     "components/taxes/VATViewSurfaceSection.jsx",
   ],
+  "services/unifiedRetainerService.js": [
+    "services/unifiedRetainerService.js",
+    "services/unifiedRetainerConsolidationHelper.js",
+  ],
 };
 
 function normalizeRelKey(relPath) {

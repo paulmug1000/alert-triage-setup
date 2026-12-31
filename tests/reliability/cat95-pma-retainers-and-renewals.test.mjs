@@ -234,11 +234,19 @@ test("Cat95.2: Retainers domain helpers handle billing health, cadence detection
 });
 
 test("Cat95.3: Unified Jobs retainer UI and backend endpoints enforce Rule 11/13 and schemaV=2 parity", () => {
-  const portalJobsSrc = (fs.readFileSync(path.join(process.cwd(), "components/portal/PortalJobsView.jsx"), "utf8") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/portal/PortalJobEditModal.jsx"), "utf8") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/portal/PortalJobModalItemsSection.jsx"), "utf8"));
+  const portalJobsSrc = (
+    fs.readFileSync(path.join(process.cwd(), "components/portal/PortalJobsView.jsx"), "utf8") +
+    "\n" +
+    fs.readFileSync(path.join(process.cwd(), "components/portal/PortalJobEditModal.jsx"), "utf8") +
+    "\n" +
+    fs.readFileSync(path.join(process.cwd(), "components/portal/PortalJobModalItemsSection.jsx"), "utf8") +
+    "\n" +
+    fs.readFileSync(path.join(process.cwd(), "components/portal/jobs/RetainerLifecycleSection.jsx"), "utf8")
+  );
   assert.ok(!/[\u{1F300}-\u{1FAFF}]/u.test(portalJobsSrc), "PortalJobsView must not contain decorative emojis");
   assert.ok(portalJobsSrc.includes("RetainerChangeSendDatesModal"), "PortalJobsView must wire RetainerChangeSendDatesModal");
   assert.ok(portalJobsSrc.includes("Add renewal"), "PortalJobsView must provide one-click '+ Add renewal' action");
-  assert.ok(portalJobsSrc.includes("Split retainer from month"), "PortalJobsView must support mid-contract fixed retainer splits");
+  assert.ok(portalJobsSrc.includes("Split retainer"), "PortalJobsView must support mid-contract fixed retainer splits");
   assert.ok(portalJobsSrc.includes('data-current-month={isCurMonthRow ? "true" : undefined}'), "PortalJobsView must expose current-month scroll anchor");
   assert.ok(portalJobsSrc.includes("usePortalApi={true}"), "PortalJobsView must mount RetainerChangeSendDatesModal with usePortalApi");
 

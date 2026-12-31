@@ -43,6 +43,8 @@ export default function ExternalSheetLinkModal({
   clientId = "",
   clientName,
   jobUuid,
+  retainerPeriodId = null,
+  periodYm = "",
   tabName = "Confirmed",
   rowNum,
   jobLabel = "",
@@ -116,7 +118,7 @@ export default function ExternalSheetLinkModal({
       handleInspectUrl(currentLink.spreadsheetUrl, { preserveSheetName: currentLink.sheetName });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isOpen, fieldType, rowNum, jobUuid]);
+  }, [isOpen, fieldType, rowNum, jobUuid, retainerPeriodId, periodYm]);
 
   const busy = inspecting || previewing || submitting || syncingNow || unlinking;
   const hasUnsavedChanges = Boolean(
@@ -240,6 +242,8 @@ export default function ExternalSheetLinkModal({
           ...(clientId ? { clientId } : {}),
           clientName,
           jobUuid,
+          ...(retainerPeriodId ? { retainerPeriodId } : {}),
+          ...(periodYm ? { periodYm } : {}),
           tabName,
           rowNum,
           jobLabel,
@@ -275,6 +279,8 @@ export default function ExternalSheetLinkModal({
           ...(clientId ? { clientId } : {}),
           clientName,
           jobUuid,
+          ...(retainerPeriodId ? { retainerPeriodId } : {}),
+          ...(periodYm ? { periodYm } : {}),
           tabName,
           rowNum,
           fieldType,
@@ -321,6 +327,8 @@ export default function ExternalSheetLinkModal({
           ...(clientId ? { clientId } : {}),
           clientName,
           jobUuid,
+          ...(retainerPeriodId ? { retainerPeriodId } : {}),
+          ...(periodYm ? { periodYm } : {}),
           tabName,
           rowNum,
           jobLabel,

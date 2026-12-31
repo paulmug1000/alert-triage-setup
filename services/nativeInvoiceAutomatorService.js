@@ -29,6 +29,7 @@ import {
   shouldBlockRetainerPeriodLeapfrog,
 } from "./utils/retainerMatchingAndOriginalDateHelpers.js";
 import { findCreditAdjustedRetainerSlot_ } from "./utils/retainerCreditAdjustedMatcher.js";
+import { getSlotRechargedColIdx_, findRechargedFeeSlot_, findRechargedFeeSplitSlot_ } from "./utils/rechargedFeeInvoiceMatcher.js";
 
 if (typeof window !== "undefined") {
   throw new Error("SECURITY VIOLATION: services/nativeInvoiceAutomatorService.js must never run in browser code.");
@@ -857,6 +858,9 @@ export function findSlotWithTolerance_(
 
   const cleanSourceAmt = String(invoiceData.totalExclVat).replace(/,/g, "");
   const sourceAmount = Math.round(parseFloat(cleanSourceAmt) * 100);
+  const rawRechNum = Number(invoiceData.rechargedAmount) || 0;
+  const rechargedPence = rawRechNum > 0.005 ? Math.round(rawRechNum * 100) : 0;
+  const feeSourceAmount = rechargedPence > 0 && sourceAmount > rechargedPence ? sourceAmount - rechargedPence : 0;
   const sourceDate = new Date(invoiceData.sentDate);
   if (Number.isNaN(sourceAmount) || Number.isNaN(sourceDate.getTime())) return null;
 
@@ -922,6 +926,7 @@ export function findSlotWithTolerance_(
     const groupRows = [{ row: confirmedData[parentIdx], rowIdx: parentIdx }];
     let firstUninvoicedChildIdx = -1;
     let firstUninvoicedChildAmt = 0;
+    let firstUninvoicedChildFeeAmt = 0;
     let firstUninvoicedChildOffset = -1;
     let firstUninvoicedChildDateRaw = null;
     let childOffset = -1;
@@ -984,11 +989,15 @@ export function findSlotWithTolerance_(
         if (firstUninvoicedChildIdx === -1 && slot1AmtIdx !== undefined && slot1RefIdx !== undefined) {
           const cAmtRaw = String(cRow[slot1AmtIdx] || "").replace(/,/g, "");
           const cAmt = Math.round(parseFloat(cAmtRaw) * 100);
+          const s1RechIdx = getSlotRechargedColIdx_(headerMap, 1);
+          const cRechRaw = s1RechIdx !== undefined ? String(cRow[s1RechIdx] || "").replace(/,/g, "") : "";
+          const cRech = Math.round((parseFloat(cRechRaw) || 0) * 100);
           const cRef = cRow[slot1RefIdx];
           const cOccupied = !isCellEmpty_(cRef) && cRef !== 0 && !isPlaceholderInvoice_(cRef);
           if (!cOccupied && !Number.isNaN(cAmt) && cAmt > 0) {
             firstUninvoicedChildIdx = c;
             firstUninvoicedChildAmt = cAmt;
+            firstUninvoicedChildFeeAmt = Math.max(0, cAmt - cRech);
             firstUninvoicedChildOffset = cIdx;
             firstUninvoicedChildDateRaw = cDateRaw;
           }
@@ -1038,6 +1047,7 @@ export function findSlotWithTolerance_(
     return {
       parentIdx,
       effectiveJobRev: effRev + effRech,
+      effectiveFeeRev: effRev,
       effectiveJobStart: effStart,
       effectiveJobEnd: effEnd,
       isRetainer: isFixedRetainer,
@@ -1045,6 +1055,7 @@ export function findSlotWithTolerance_(
       groupRows,
       firstUninvoicedChildIdx,
       firstUninvoicedChildAmt,
+      firstUninvoicedChildFeeAmt,
       firstUninvoicedChildYmVal,
       childOffset,
       intervalMonths,
@@ -1318,6 +1329,11 @@ export function findSlotWithTolerance_(
   const bestPass1 = selectBestSlotCandidate_(pass1Candidates);
   if (bestPass1) return bestPass1;
 
+  if (rechargedPence > 0 && feeSourceAmount > 0) {
+    const bestRechargedFee = findRechargedFeeSlot_({ invoiceData, confirmedData, headerMap, toleranceMonths, confirmedTab, autoMatchDrafts, sourceClient, feeSourceAmount, sourceDate, isForeign, isMatch, resolveJobGroupContext_, checkCandidateBlocked_, computeJobHintBonus_, computeSlotDateDiffDays_, findNextEmptySlot_, checkDateWindow_, checkJobDateWindow_, checkStaleNoteDateGrace_, isCellEmpty_, isPlaceholderInvoice_, normalizeClientMatchText_, scoreClientMatch_, selectBestSlotCandidate_ });
+    if (bestRechargedFee) return bestRechargedFee;
+  }
+
   // Pass 1B: Credit-Adjusted Retainer Auto-match (positive retainer fee line(s) + negative credit line(s))
   const creditAdjustedMatch = findCreditAdjustedRetainerSlot_({
     invoiceData,
@@ -1416,11 +1432,13 @@ export function findSlotWithTolerance_(
         },
       }).allowed
     ) {
+      const varTargetFeePence = rechargedPence > 0 && feeSourceAmount > 0 ? feeSourceAmount : sourceAmount;
       return {
         row: chosenVar.rowIdx + 1,
         invSection: 1,
         matchType: "VariableRetainerAuto",
-        updateRevenueTo: Math.round((sourceAmount / 100) * 100) / 100,
+        updateRevenueTo: Math.round((varTargetFeePence / 100) * 100) / 100,
+        ...(rechargedPence > 0 && feeSourceAmount > 0 ? { matchedExclRecharged: true } : {}),
       };
     }
   }
@@ -1494,6 +1512,17 @@ export function findSlotWithTolerance_(
     }
     const bestPass2 = selectBestSlotCandidate_(pass2Candidates);
     if (bestPass2) return bestPass2;
+
+    if (rechargedPence > 0 && feeSourceAmount > 0) {
+      const bestPass2Rech = findRechargedFeeSplitSlot_({
+        invoiceData, confirmedData, headerMap, toleranceMonths, autoMatchDrafts,
+        sourceClient, feeSourceAmount, sourceDate, isForeign, isMatch,
+        resolveJobGroupContext_, checkCandidateBlocked_, computeJobHintBonus_,
+        computeSlotDateDiffDays_, findNextEmptySlot_, checkJobDateWindow_,
+        normalizeClientMatchText_, scoreClientMatch_, selectBestSlotCandidate_,
+      });
+      if (bestPass2Rech) return bestPass2Rech;
+    }
   }
 
   return null;

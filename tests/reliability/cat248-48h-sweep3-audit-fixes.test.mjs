@@ -1,3 +1,4 @@
+import { readModuleFamilySource } from "./helpers/readSplitSource.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -268,7 +269,7 @@ test("cat248.8 reconcileJobBookingOnDelete nets extended cancellation and delete
 });
 
 test("cat248.9 source-level checks for unifiedRetainerService, setupService, employeeBonusesService & 0091 SQL", () => {
-  const ursSrc = fs.readFileSync(path.join(APP_ROOT, "services/unifiedRetainerService.js"), "utf8");
+  const ursSrc = readModuleFamilySource(APP_ROOT, "services/unifiedRetainerService.js");
   assert.match(ursSrc, /siblingVarJobs,\s*\n\s*rawTiers,/);
   for (const tbl of ["pulse_notes", "crm_deals_raw", "pulse_crm_overrides", "pulse_booking_adjustments"]) {
     assert.ok(ursSrc.includes(`"${tbl}"`), `consolidateLegacyVariableRetainerInPlace must re-parent ${tbl}`);

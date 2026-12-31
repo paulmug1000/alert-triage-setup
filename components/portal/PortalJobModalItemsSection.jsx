@@ -91,6 +91,17 @@ export default function PortalJobModalItemsSection({ ctx }) {
 
   const canAssignAccounting = Boolean(canAssignAccountingProp ?? canManageAdvanced);
 
+  const resolvePaidDateLabel = (baseDateStr, daysVal, explicitPaidDate = "") => {
+    if (explicitPaidDate) {
+      const fmt = toSheetDateFormat(explicitPaidDate);
+      if (fmt) return fmt;
+    }
+    if (daysVal !== undefined && daysVal !== null && String(daysVal).trim() !== "") {
+      return calculatePaymentDate(baseDateStr, daysVal) || "";
+    }
+    return "";
+  };
+
   return (
     <>
                   {/* Invoices & Direct Costs Sections */}
@@ -601,117 +612,7 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                       </button>
                                     </div>
                                   )}
-                                  {!isPipelineFixedRetainerModal && !isPipelineModalJob && String(editingJob?.type || "").toLowerCase() === "confirmed" && String(editingJob?.projectRetainer || "").toLowerCase().includes("retainer") && !editingJob?.isVariableRetainer && !editingJob?.isVariableRetainerSeries && editingJob?.periodRevenueOverrides && Object.keys(editingJob.periodRevenueOverrides).length > 0 && (() => {
-                                    const SHORT_MO = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-                                    const formatPeriodYm = (ym, pIdx) => {
-                                      const m = /^(\d{4})-(\d{2})$/.exec(String(ym || "").trim());
-                                      if (m) {
-                                        const moIdx = parseInt(m[2], 10) - 1;
-                                        if (moIdx >= 0 && moIdx < 12) return `${SHORT_MO[moIdx]} ${m[1]}`;
-                                      }
-                                      return `Period ${Number(pIdx) + 1}`;
-                                    };
-                                    const entries = Object.entries(editingJob.periodRevenueOverrides)
-                                      .filter(([, v]) => v && Number.isFinite(Number(v.amount)))
-                                      .sort((a, b) => Number(a[0]) - Number(b[0]));
-                                    if (entries.length === 0) return null;
-                                    return (
-                                      <div
-                                        style={{
-                                          marginBottom: "8px",
-                                          padding: "8px 10px",
-                                          borderRadius: "6px",
-                                          background: "#fffbeb",
-                                          border: "1px solid #fde68a",
-                                          display: "flex",
-                                          flexDirection: "column",
-                                          gap: "5px",
-                                        }}
-                                      >
-                                        <div style={{ fontSize: "var(--pma-text-xs, 11px)", fontWeight: 700, color: "#92400e" }}>
-                                          Custom period retainer fees
-                                        </div>
-                                        {entries.map(([key, ov]) => {
-                                          const pIdx = parseInt(key, 10);
-                                          const pLabel = formatPeriodYm(ov.ym, pIdx);
-                                          const pAmt = Number(ov.amount) || 0;
-                                          return (
-                                            <div
-                                              key={key}
-                                              style={{
-                                                display: "flex",
-                                                justifyContent: "space-between",
-                                                alignItems: "center",
-                                                flexWrap: "wrap",
-                                                gap: "8px",
-                                                fontSize: "var(--pma-text-xs, 11.5px)",
-                                                color: "#78350f",
-                                              }}
-                                            >
-                                              <span>
-                                                {pLabel} retainer fee set to{" "}
-                                                <strong>{formatGBP(pAmt)}</strong>
-                                              </span>
-                                              {!isReadOnly && (
-                                                <button
-                                                  type="button"
-                                                  onClick={async () => {
-                                                    try {
-                                                      const res = await fetch("/api/portal/save-job", {
-                                                        method: "POST",
-                                                        headers: { "Content-Type": "application/json" },
-                                                        body: JSON.stringify({
-                                                          action: "update_fixed_retainer_period_revenue",
-                                                          clientId,
-                                                          clientName,
-                                                          jobUuid: editingJob.jobUuid || null,
-                                                          retainerSeriesId: editingJob.retainerSeriesId || null,
-                                                          retainerPeriodId: ov.retainerPeriodId || null,
-                                                          periodIndex: pIdx,
-                                                          rowOffset: ov.rowOffset ?? (pIdx + 1),
-                                                          periodYm: ov.ym || "",
-                                                          resetToBase: true,
-                                                        }),
-                                                      });
-                                                      const resData = await res.json().catch(() => ({}));
-                                                      if (!res.ok || !resData?.success) {
-                                                        const msg = resData?.error || "Failed to reset period retainer fee.";
-                                                        alert(isSysAdmin ? msg : sanitizeSpreadsheetTerms(msg));
-                                                        return;
-                                                      }
-                                                      setEditingJob((prev) => {
-                                                        if (!prev?.periodRevenueOverrides) return prev;
-                                                        const next = { ...prev.periodRevenueOverrides };
-                                                        delete next[key];
-                                                        return { ...prev, periodRevenueOverrides: next };
-                                                      });
-                                                      await onRefresh?.();
-                                                    } catch (err) {
-                                                      const msg = err?.message || "Failed to reset period retainer fee.";
-                                                      alert(isSysAdmin ? msg : sanitizeSpreadsheetTerms(msg));
-                                                    }
-                                                  }}
-                                                  style={{
-                                                    padding: "2px 8px",
-                                                    borderRadius: "5px",
-                                                    border: "1px solid #fcd34d",
-                                                    background: "#ffffff",
-                                                    color: "#92400e",
-                                                    fontSize: "var(--pma-text-xs, 11px)",
-                                                    fontWeight: 600,
-                                                    cursor: "pointer",
-                                                  }}
-                                                >
-                                                  Reset
-                                                </button>
-                                              )}
-                                            </div>
-                                          );
-                                        })}
-                                      </div>
-                                    );
-                                  })()}
-                                  <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
+                                  <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
                       {groupInvoicesForDisplay(editingJob.invoices || [])
                         .filter((inv) => {
                           if (!editingJob.isVariableRetainerSeries || !varItemMonthFilter || varItemMonthFilter === "all") return true;
@@ -732,11 +633,11 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                 background: "#ffffff",
                                 border: "1px solid #bfdbfe",
                                 borderRadius: "8px",
-                                padding: "10px 12px",
+                                padding: "7px 10px",
                                 boxShadow: "0 1px 3px rgba(0, 0, 0, 0.04)",
                                 display: "flex",
                                 flexDirection: "column",
-                                gap: "8px",
+                                gap: "5px",
                               }}
                             >
                               {/* Header */}
@@ -934,76 +835,91 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                 </div>
                               </div>
 
-                              {/* Progress Bar */}
-                              <div style={{ width: "100%", height: "6px", background: "#f1f5f9", borderRadius: "3px", overflow: "hidden", display: "flex" }}>
-                                <div
-                                  style={{
-                                    width: `${Math.min(100, Math.max(0, inv.percentPaid))}%`,
-                                    background: "#10b981",
-                                    borderRadius: "3px 0 0 3px",
-                                    transition: "width 0.3s ease",
-                                  }}
-                                  title={`Received: ${currencySymbol}${formatSummaryNum(inv.receivedAmount)}`}
-                                />
-                              </div>
+                              {/* Progress Bar (part-paid only) */}
+                              {!inv.isFullyPaid && (
+                                <div style={{ width: "100%", height: "5px", background: "#f1f5f9", borderRadius: "3px", overflow: "hidden", display: "flex" }}>
+                                  <div
+                                    style={{
+                                      width: `${Math.min(100, Math.max(0, inv.percentPaid))}%`,
+                                      background: "#10b981",
+                                      borderRadius: "3px 0 0 3px",
+                                      transition: "width 0.3s ease",
+                                    }}
+                                    title={`Received: ${currencySymbol}${formatSummaryNum(inv.receivedAmount)}`}
+                                  />
+                                </div>
+                              )}
 
-                              {/* Tranches Grid */}
+                              {/* Compact Tranches Strip */}
                               {inv.isFullyPaid ? (
-                                <div className="modal-tranche-grid" style={{ display: "grid", gridTemplateColumns: inv.receivedTranches.length === 2 ? "1fr 1fr" : "repeat(auto-fit, minmax(130px, 1fr))", gap: "10px", background: "#f8fafc", padding: "8px 10px", borderRadius: "6px", border: "1px solid #e2e8f0" }}>
-                                  {inv.receivedTranches.map((t, tIdx) => (
-                                    <div key={tIdx}>
-                                      <div style={{ display: "flex", alignItems: "center", gap: "4px", fontSize: "var(--pma-text-2xs, 10px)", fontWeight: 700, color: "#166534" }}>
-                                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#166534" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-                                          <polyline points="20 6 9 17 4 12" />
-                                        </svg>
-                                        <span>Payment {tIdx + 1}</span>
+                                <div style={{ display: "flex", flexDirection: "column", gap: "4px", background: "#f8fafc", padding: "5px 8px", borderRadius: "6px", border: "1px solid #e2e8f0" }}>
+                                  {inv.receivedTranches.map((t, tIdx) => {
+                                    const tPaidDate = resolvePaidDateLabel(t.sendDate, t.days, t.paidDate || t.fullyPaidDate || "");
+                                    return (
+                                      <div key={tIdx} style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: "6px 10px", fontSize: "var(--pma-text-xs, 11.5px)" }}>
+                                        <span style={{ display: "inline-flex", alignItems: "center", gap: "4px", fontWeight: 700, color: "#166534" }}>
+                                          <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="#166534" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+                                            <polyline points="20 6 9 17 4 12" />
+                                          </svg>
+                                          Payment {tIdx + 1}
+                                        </span>
+                                        <span style={{ color: "#cbd5e1" }}>·</span>
+                                        <span style={{ fontWeight: 600, color: "#0f172a" }}>
+                                          {currencySymbol}{formatSummaryNum(parseMoney(t.amount, thousandsSeparator))}
+                                        </span>
+                                        <span style={{ color: "#cbd5e1" }}>·</span>
+                                        <span style={{ color: "#64748b" }}>Sent: <strong style={{ color: "#334155", fontWeight: 600 }}>{toSheetDateFormat(t.sendDate) || "-"}</strong></span>
+                                        {tPaidDate && (
+                                          <>
+                                            <span style={{ color: "#cbd5e1" }}>·</span>
+                                            <span style={{ color: "#64748b" }}>Paid: <strong style={{ color: "#166534", fontWeight: 600 }}>{tPaidDate}</strong></span>
+                                          </>
+                                        )}
                                       </div>
-                                      <div style={{ fontSize: "var(--pma-text-sm, 12.5px)", fontWeight: 600, color: "#0f172a", marginTop: "2px" }}>
-                                        {currencySymbol}{formatSummaryNum(parseMoney(t.amount, thousandsSeparator))}
-                                      </div>
-                                      <div style={{ fontSize: "var(--pma-text-2xs, 10px)", color: "#64748b", marginTop: "2px" }}>
-                                        Sent: {toSheetDateFormat(t.sendDate) || "-"}
-                                        {t.days ? <span> · Paid in {t.days} days</span> : ""}
-                                      </div>
-                                    </div>
-                                  ))}
+                                    );
+                                  })}
                                 </div>
                               ) : (
-                                <div className="modal-tranche-grid" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "10px", background: "#f8fafc", padding: "8px 10px", borderRadius: "6px", border: "1px solid #e2e8f0" }}>
-                                  {/* Received Tranche */}
-                                  <div>
-                                    <div style={{ display: "flex", alignItems: "center", gap: "4px", fontSize: "var(--pma-text-2xs, 10px)", fontWeight: 700, color: "#166534" }}>
-                                      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#166534" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-                                        <polyline points="20 6 9 17 4 12" />
-                                      </svg>
-                                      <span>Received payment</span>
-                                    </div>
-                                    <div style={{ fontSize: "var(--pma-text-sm, 12.5px)", fontWeight: 600, color: "#0f172a", marginTop: "2px" }}>
-                                      {currencySymbol}{formatSummaryNum(inv.receivedAmount)}
-                                    </div>
-                                    <div style={{ fontSize: "var(--pma-text-2xs, 10px)", color: "#64748b", marginTop: "2px" }}>
-                                      Sent: {toSheetDateFormat(inv.receivedTranches[0]?.sendDate) || "-"}
-                                      {inv.receivedTranches[0]?.days ? (
-                                        <span> · Paid in {inv.receivedTranches[0].days} days</span>
-                                      ) : ""}
-                                    </div>
-                                  </div>
-
-                                  {/* Balance Tranche */}
-                                  <div>
-                                    <div style={{ display: "flex", alignItems: "center", gap: "4px", fontSize: "var(--pma-text-2xs, 10px)", fontWeight: 700, color: "#b45309" }}>
-                                      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#b45309" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                                        <circle cx="12" cy="12" r="10" />
-                                        <polyline points="12 6 12 12 16 14" />
-                                      </svg>
-                                      <span>Remaining balance</span>
-                                    </div>
-                                    <div style={{ fontSize: "var(--pma-text-sm, 12.5px)", fontWeight: 600, color: "#b45309", marginTop: "2px" }}>
-                                      {currencySymbol}{formatSummaryNum(inv.balanceAmount)}
+                                <div style={{ display: "flex", flexDirection: "column", gap: "5px", background: "#f8fafc", padding: "5px 8px", borderRadius: "6px", border: "1px solid #e2e8f0" }}>
+                                  {(() => {
+                                    const firstR = inv.receivedTranches[0];
+                                    const rPaidDate = resolvePaidDateLabel(firstR?.sendDate, firstR?.days, firstR?.paidDate || firstR?.fullyPaidDate || "");
+                                    return (
+                                      <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: "6px 10px", fontSize: "var(--pma-text-xs, 11.5px)" }}>
+                                        <span style={{ display: "inline-flex", alignItems: "center", gap: "4px", fontWeight: 700, color: "#166534" }}>
+                                          <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="#166534" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+                                            <polyline points="20 6 9 17 4 12" />
+                                          </svg>
+                                          Payment received
+                                        </span>
+                                        <span style={{ color: "#cbd5e1" }}>·</span>
+                                        <span style={{ fontWeight: 600, color: "#0f172a" }}>{currencySymbol}{formatSummaryNum(inv.receivedAmount)}</span>
+                                        <span style={{ color: "#cbd5e1" }}>·</span>
+                                        <span style={{ color: "#64748b" }}>Sent: <strong style={{ color: "#334155", fontWeight: 600 }}>{toSheetDateFormat(firstR?.sendDate) || "-"}</strong></span>
+                                        {rPaidDate && (
+                                          <>
+                                            <span style={{ color: "#cbd5e1" }}>·</span>
+                                            <span style={{ color: "#64748b" }}>Paid: <strong style={{ color: "#166534", fontWeight: 600 }}>{rPaidDate}</strong></span>
+                                          </>
+                                        )}
+                                      </div>
+                                    );
+                                  })()}
+                                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: "6px 10px", fontSize: "var(--pma-text-xs, 11.5px)", paddingTop: "3px", borderTop: "1px dashed #e2e8f0" }}>
+                                    <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: "6px 8px" }}>
+                                      <span style={{ display: "inline-flex", alignItems: "center", gap: "4px", fontWeight: 700, color: "#b45309" }}>
+                                        <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="#b45309" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                          <circle cx="12" cy="12" r="10" />
+                                          <polyline points="12 6 12 12 16 14" />
+                                        </svg>
+                                        Remaining balance
+                                      </span>
+                                      <span style={{ color: "#cbd5e1" }}>·</span>
+                                      <span style={{ fontWeight: 600, color: "#b45309" }}>{currencySymbol}{formatSummaryNum(inv.balanceAmount)}</span>
                                     </div>
                                     {inv.balanceTranche ? (
-                                      <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: "6px", marginTop: "4px" }}>
-                                        <label style={{ fontSize: "var(--pma-text-2xs, 10px)", color: "#64748b", fontWeight: 600, whiteSpace: "nowrap" }}>
+                                      <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: "6px" }}>
+                                        <label style={{ fontSize: "var(--pma-text-2xs, 10.5px)", color: "#64748b", fontWeight: 600, whiteSpace: "nowrap" }}>
                                           Days to pay:
                                         </label>
                                         <input
@@ -1099,10 +1015,10 @@ export default function PortalJobModalItemsSection({ ctx }) {
                               border: "1px solid #e2e8f0",
                               background: "#ffffff",
                               borderRadius: "8px",
-                              padding: "10px 12px",
+                              padding: "7px 10px",
                               display: "flex",
                               flexDirection: "column",
-                              gap: "8px",
+                              gap: "5px",
                               boxShadow: "0 1px 2px rgba(0,0,0,0.03)"
                             }}
                           >
@@ -1386,56 +1302,52 @@ export default function PortalJobModalItemsSection({ ctx }) {
                               </div>
                             </div>
 
-                            {/* Progress Bar (100% green if Paid) */}
-                            {isPaid && (
-                              <div style={{ width: "100%", height: "6px", background: "#f1f5f9", borderRadius: "3px", overflow: "hidden", display: "flex" }}>
-                                <div
-                                  style={{
-                                    width: "100%",
-                                    background: "#10b981",
-                                    borderRadius: "3px",
-                                    transition: "width 0.3s ease",
-                                  }}
-                                  title={`Paid: ${currencySymbol}${formatSummaryNum(parseMoney(inv.amount, thousandsSeparator))}`}
-                                />
-                              </div>
-                            )}
-
-                            {/* Inner Details Card */}
-                            <div style={{ background: "#f8fafc", padding: "8px 10px", borderRadius: "6px", border: "1px solid #e2e8f0" }}>
-                              {isPaid ? (
-                                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px" }}>
-                                  <div>
-                                    <div style={{ display: "flex", alignItems: "center", gap: "4px", fontSize: "var(--pma-text-2xs, 10px)", fontWeight: 700, color: "#166534" }}>
-                                      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#166534" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+                            {/* Inner Compact Single-Line Details Strip */}
+                            <div style={{ background: "#f8fafc", padding: "5px 8px", borderRadius: "6px", border: "1px solid #e2e8f0" }}>
+                              {isPaid ? (() => {
+                                const paidDateStr = resolvePaidDateLabel(inv.sendDate, inv.days, inv.paidDate || inv.fullyPaidDate || "");
+                                return (
+                                  <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: "6px 10px", fontSize: "var(--pma-text-xs, 11.5px)" }}>
+                                    <span style={{ display: "inline-flex", alignItems: "center", gap: "4px", fontWeight: 700, color: "#166534" }}>
+                                      <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="#166534" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
                                         <polyline points="20 6 9 17 4 12" />
                                       </svg>
-                                      <span>Payment received</span>
-                                    </div>
-                                    <div style={{ fontSize: "var(--pma-text-sm, 12.5px)", fontWeight: 600, color: "#0f172a", marginTop: "2px" }}>
+                                      Payment received
+                                    </span>
+                                    <span style={{ color: "#cbd5e1" }}>·</span>
+                                    <span style={{ fontWeight: 600, color: "#0f172a" }}>
                                       {currencySymbol}{formatSummaryNum(parseMoney(inv.amount, thousandsSeparator))}
-                                    </div>
-                                    <div style={{ fontSize: "var(--pma-text-2xs, 10px)", color: "#64748b", marginTop: "2px" }}>
-                                      Sent: {toSheetDateFormat(inv.sendDate) || "-"}
-                                      {inv.days ? <span> · Paid in {inv.days} days</span> : ""}
-                                    </div>
+                                    </span>
+                                    <span style={{ color: "#cbd5e1" }}>·</span>
+                                    <span style={{ color: "#64748b" }}>
+                                      Sent: <strong style={{ color: "#334155", fontWeight: 600 }}>{toSheetDateFormat(inv.sendDate) || "-"}</strong>
+                                    </span>
+                                    {paidDateStr && (
+                                      <>
+                                        <span style={{ color: "#cbd5e1" }}>·</span>
+                                        <span style={{ color: "#64748b" }}>
+                                          Paid: <strong style={{ color: "#166534", fontWeight: 600 }}>{paidDateStr}</strong>
+                                        </span>
+                                      </>
+                                    )}
                                   </div>
-                                </div>
-                              ) : (
-                                <div className="modal-tranche-grid" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "10px" }}>
-                                  {/* Left: Amount & send date */}
-                                  <div>
+                                );
+                              })() : (
+                                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: "6px 12px", fontSize: "var(--pma-text-xs, 11.5px)" }}>
+                                  {/* Left: Amount & send date inline */}
+                                  <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: "6px 10px" }}>
                                     {isFieldLocked ? (
                                       <>
-                                        <div style={{ fontSize: "var(--pma-text-sm, 12.5px)", fontWeight: 600, color: "#0f172a" }}>
+                                        <span style={{ fontWeight: 600, color: "#0f172a" }}>
                                           {currencySymbol}{formatSummaryNum(parseMoney(inv.amount, thousandsSeparator))}
-                                        </div>
-                                        <div style={{ fontSize: "var(--pma-text-2xs, 10px)", color: "#64748b", marginTop: "2px" }}>
-                                          Sent: {toSheetDateFormat(inv.sendDate) || "Unsent"}
-                                        </div>
+                                        </span>
+                                        <span style={{ color: "#cbd5e1" }}>·</span>
+                                        <span style={{ color: "#64748b" }}>
+                                          Sent: <strong style={{ color: "#334155", fontWeight: 600 }}>{toSheetDateFormat(inv.sendDate) || "Unsent"}</strong>
+                                        </span>
                                       </>
                                     ) : (
-                                      <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
+                                      <>
                                         <input
                                           type="text"
                                           placeholder="Amount"
@@ -1444,14 +1356,14 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                           disabled={isReadOnly}
                                           style={{
                                             ...formInputStyle,
-                                            width: "105px",
+                                            width: "95px",
                                             padding: "2px 5px",
-                                            fontSize: "var(--pma-text-sm, 11px)",
+                                            fontSize: "var(--pma-text-sm, 11.5px)",
                                             fontWeight: 600
                                           }}
                                         />
-                                        <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: "4px" }}>
-                                          <label style={{ fontSize: "var(--pma-text-2xs, 9.5px)", color: "#64748b", fontWeight: 600, whiteSpace: "nowrap" }}>Sent:</label>
+                                        <div style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}>
+                                          <label style={{ fontSize: "var(--pma-text-2xs, 10.5px)", color: "#64748b", fontWeight: 600, whiteSpace: "nowrap" }}>Sent:</label>
                                           <DateInput
                                             outputFormat="iso"
                                             value={inv.sendDate || ""}
@@ -1463,42 +1375,40 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                               minWidth: 0,
                                               maxWidth: "100%",
                                               padding: "2px 4px",
-                                              fontSize: "var(--pma-text-xs, 10px)"
+                                              fontSize: "var(--pma-text-xs, 10.5px)"
                                             }}
                                           />
                                         </div>
-                                      </div>
+                                      </>
                                     )}
                                   </div>
 
-                                  {/* Right: Days to pay & projected collection */}
-                                  <div style={{ display: "flex", alignItems: "center" }}>
-                                    <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: "6px" }}>
-                                      <label style={{ fontSize: "var(--pma-text-2xs, 10px)", color: "#64748b", fontWeight: 600, whiteSpace: "nowrap" }}>
-                                        Days to pay:
-                                      </label>
-                                      <input
-                                        type="number"
-                                        placeholder="30"
-                                        value={inv.days !== undefined && inv.days !== null ? inv.days : ""}
-                                        onChange={(e) => updateInvoice(idx, "days", e.target.value)}
-                                        disabled={isPaid || isAutoLocked || isReadOnly}
-                                        title={isAutoLocked ? "Automatic placeholder. Convert to manual placeholder to edit." : (isPaid ? "Days to pay is determined once an invoice is marked as paid." : undefined)}
-                                        style={{
-                                          ...formInputStyle,
-                                          width: "55px",
-                                          padding: "2px 5px",
-                                          fontSize: "var(--pma-text-sm, 11px)",
-                                          textAlign: "center",
-                                          background: (isPaid || isAutoLocked) ? "#f8fafc" : "#ffffff",
-                                        }}
-                                      />
-                                      {calculatePaymentDate(inv.sendDate, inv.days) && (
-                                        <span style={{ fontSize: "var(--pma-text-2xs, 10px)", color: "#64748b", whiteSpace: "normal" }}>
-                                          Expected payment date: <strong style={{ color: "#0f172a" }}>{calculatePaymentDate(inv.sendDate, inv.days)}</strong>
-                                        </span>
-                                      )}
-                                    </div>
+                                  {/* Right: Days to pay & expected payment date inline */}
+                                  <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: "6px" }}>
+                                    <label style={{ fontSize: "var(--pma-text-2xs, 10.5px)", color: "#64748b", fontWeight: 600, whiteSpace: "nowrap" }}>
+                                      Days to pay:
+                                    </label>
+                                    <input
+                                      type="number"
+                                      placeholder="30"
+                                      value={inv.days !== undefined && inv.days !== null ? inv.days : ""}
+                                      onChange={(e) => updateInvoice(idx, "days", e.target.value)}
+                                      disabled={isPaid || isAutoLocked || isReadOnly}
+                                      title={isAutoLocked ? "Automatic placeholder. Convert to manual placeholder to edit." : (isPaid ? "Days to pay is determined once an invoice is marked as paid." : undefined)}
+                                      style={{
+                                        ...formInputStyle,
+                                        width: "52px",
+                                        padding: "2px 5px",
+                                        fontSize: "var(--pma-text-sm, 11.5px)",
+                                        textAlign: "center",
+                                        background: (isPaid || isAutoLocked) ? "#f8fafc" : "#ffffff",
+                                      }}
+                                    />
+                                    {calculatePaymentDate(inv.sendDate, inv.days) && (
+                                      <span style={{ fontSize: "var(--pma-text-2xs, 10.5px)", color: "#64748b", whiteSpace: "normal" }}>
+                                        Expected payment date: <strong style={{ color: "#0f172a" }}>{calculatePaymentDate(inv.sendDate, inv.days)}</strong>
+                                      </span>
+                                    )}
                                   </div>
                                 </div>
                               )}
@@ -2240,117 +2150,7 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                         </button>
                                       </div>
                                     )}
-                                    {!isPipelineFixedRetainerModal && !isPipelineModalJob && String(editingJob?.type || "").toLowerCase() === "confirmed" && String(editingJob?.projectRetainer || "").toLowerCase().includes("retainer") && !editingJob?.isVariableRetainer && !editingJob?.isVariableRetainerSeries && editingJob?.periodDirectCostOverrides && Object.keys(editingJob.periodDirectCostOverrides).length > 0 && (() => {
-                                      const SHORT_MO = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-                                      const formatPeriodYm = (ym, pIdx) => {
-                                        const m = /^(\d{4})-(\d{2})$/.exec(String(ym || "").trim());
-                                        if (m) {
-                                          const moIdx = parseInt(m[2], 10) - 1;
-                                          if (moIdx >= 0 && moIdx < 12) return `${SHORT_MO[moIdx]} ${m[1]}`;
-                                        }
-                                        return `Period ${Number(pIdx) + 1}`;
-                                      };
-                                      const entries = Object.entries(editingJob.periodDirectCostOverrides)
-                                        .filter(([, v]) => v && Number.isFinite(Number(v.amount)))
-                                        .sort((a, b) => Number(a[0]) - Number(b[0]));
-                                      if (entries.length === 0) return null;
-                                      return (
-                                        <div
-                                          style={{
-                                            marginBottom: "8px",
-                                            padding: "8px 10px",
-                                            borderRadius: "6px",
-                                            background: "#fffbeb",
-                                            border: "1px solid #fde68a",
-                                            display: "flex",
-                                            flexDirection: "column",
-                                            gap: "5px",
-                                          }}
-                                        >
-                                          <div style={{ fontSize: "var(--pma-text-xs, 11px)", fontWeight: 700, color: "#92400e" }}>
-                                            Custom period direct cost budgets
-                                          </div>
-                                          {entries.map(([key, ov]) => {
-                                            const pIdx = parseInt(key, 10);
-                                            const pLabel = formatPeriodYm(ov.ym, pIdx);
-                                            const pAmt = Number(ov.amount) || 0;
-                                            return (
-                                              <div
-                                                key={key}
-                                                style={{
-                                                  display: "flex",
-                                                  justifyContent: "space-between",
-                                                  alignItems: "center",
-                                                  flexWrap: "wrap",
-                                                  gap: "8px",
-                                                  fontSize: "var(--pma-text-xs, 11.5px)",
-                                                  color: "#78350f",
-                                                }}
-                                              >
-                                                <span>
-                                                  {pLabel} direct cost budget set to{" "}
-                                                  <strong>{formatGBP(pAmt)}</strong>
-                                                </span>
-                                                {!isReadOnly && (
-                                                  <button
-                                                    type="button"
-                                                    onClick={async () => {
-                                                      try {
-                                                        const res = await fetch("/api/portal/save-job", {
-                                                          method: "POST",
-                                                          headers: { "Content-Type": "application/json" },
-                                                          body: JSON.stringify({
-                                                            action: "update_fixed_retainer_period_direct_cost",
-                                                            clientId,
-                                                            clientName,
-                                                            jobUuid: editingJob.jobUuid || null,
-                                                            retainerSeriesId: editingJob.retainerSeriesId || null,
-                                                            retainerPeriodId: ov.retainerPeriodId || null,
-                                                            periodIndex: pIdx,
-                                                            rowOffset: ov.rowOffset ?? (pIdx + 1),
-                                                            periodYm: ov.ym || "",
-                                                            resetToBase: true,
-                                                          }),
-                                                        });
-                                                        const resData = await res.json().catch(() => ({}));
-                                                        if (!res.ok || !resData?.success) {
-                                                          const msg = resData?.error || "Failed to reset period direct cost budget.";
-                                                          alert(isSysAdmin ? msg : sanitizeSpreadsheetTerms(msg));
-                                                          return;
-                                                        }
-                                                        setEditingJob((prev) => {
-                                                          if (!prev?.periodDirectCostOverrides) return prev;
-                                                          const next = { ...prev.periodDirectCostOverrides };
-                                                          delete next[key];
-                                                          return { ...prev, periodDirectCostOverrides: next };
-                                                        });
-                                                        await onRefresh?.();
-                                                      } catch (err) {
-                                                        const msg = err?.message || "Failed to reset period direct cost budget.";
-                                                        alert(isSysAdmin ? msg : sanitizeSpreadsheetTerms(msg));
-                                                      }
-                                                    }}
-                                                    style={{
-                                                      padding: "2px 8px",
-                                                      borderRadius: "5px",
-                                                      border: "1px solid #fcd34d",
-                                                      background: "#ffffff",
-                                                      color: "#92400e",
-                                                      fontSize: "var(--pma-text-xs, 11px)",
-                                                      fontWeight: 600,
-                                                      cursor: "pointer",
-                                                    }}
-                                                  >
-                                                    Reset
-                                                  </button>
-                                                )}
-                                              </div>
-                                            );
-                                          })}
-                                        </div>
-                                      );
-                                    })()}
-                                    <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
+                                    <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
                       {groupExpensesForDisplay(editingJob.directExpenses || [])
                         .filter((exp) => {
                           if (!editingJob.isVariableRetainerSeries || !varItemMonthFilter || varItemMonthFilter === "all") return true;
@@ -2376,11 +2176,11 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                 background: "#ffffff",
                                 border: "1px solid #bfdbfe",
                                 borderRadius: "8px",
-                                padding: "10px 12px",
+                                padding: "7px 10px",
                                 boxShadow: "0 1px 3px rgba(0, 0, 0, 0.04)",
                                 display: "flex",
                                 flexDirection: "column",
-                                gap: "8px",
+                                gap: "5px",
                               }}
                             >
                               {/* Header */}
@@ -2579,76 +2379,91 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                 </div>
                               </div>
 
-                              {/* Progress Bar */}
-                              <div style={{ width: "100%", height: "6px", background: "#f1f5f9", borderRadius: "3px", overflow: "hidden", display: "flex" }}>
-                                <div
-                                  style={{
-                                    width: `${Math.min(100, Math.max(0, exp.percentPaid))}%`,
-                                    background: "#10b981",
-                                    borderRadius: "3px 0 0 3px",
-                                    transition: "width 0.3s ease",
-                                  }}
-                                  title={`Paid: ${currencySymbol}${formatSummaryNum(exp.paidAmount)}`}
-                                />
-                              </div>
+                              {/* Progress Bar (part-paid only) */}
+                              {!exp.isFullyPaid && (
+                                <div style={{ width: "100%", height: "5px", background: "#f1f5f9", borderRadius: "3px", overflow: "hidden", display: "flex" }}>
+                                  <div
+                                    style={{
+                                      width: `${Math.min(100, Math.max(0, exp.percentPaid))}%`,
+                                      background: "#10b981",
+                                      borderRadius: "3px 0 0 3px",
+                                      transition: "width 0.3s ease",
+                                    }}
+                                    title={`Paid: ${currencySymbol}${formatSummaryNum(exp.paidAmount)}`}
+                                  />
+                                </div>
+                              )}
 
-                              {/* Tranches Grid */}
+                              {/* Compact Tranches Strip */}
                               {exp.isFullyPaid ? (
-                                <div className="modal-tranche-grid" style={{ display: "grid", gridTemplateColumns: exp.paidTranches.length === 2 ? "1fr 1fr" : "repeat(auto-fit, minmax(130px, 1fr))", gap: "10px", background: "#f8fafc", padding: "8px 10px", borderRadius: "6px", border: "1px solid #e2e8f0" }}>
-                                  {exp.paidTranches.map((t, tIdx) => (
-                                    <div key={tIdx}>
-                                      <div style={{ display: "flex", alignItems: "center", gap: "4px", fontSize: "var(--pma-text-2xs, 10px)", fontWeight: 700, color: "#166534" }}>
-                                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#166534" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-                                          <polyline points="20 6 9 17 4 12" />
-                                        </svg>
-                                        <span>Payment {tIdx + 1}</span>
+                                <div style={{ display: "flex", flexDirection: "column", gap: "4px", background: "#f8fafc", padding: "5px 8px", borderRadius: "6px", border: "1px solid #e2e8f0" }}>
+                                  {exp.paidTranches.map((t, tIdx) => {
+                                    const tPaidDate = resolvePaidDateLabel(t.recDate, t.days, t.paidDate || "");
+                                    return (
+                                      <div key={tIdx} style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: "6px 10px", fontSize: "var(--pma-text-xs, 11.5px)" }}>
+                                        <span style={{ display: "inline-flex", alignItems: "center", gap: "4px", fontWeight: 700, color: "#166534" }}>
+                                          <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="#166534" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+                                            <polyline points="20 6 9 17 4 12" />
+                                          </svg>
+                                          Payment {tIdx + 1}
+                                        </span>
+                                        <span style={{ color: "#cbd5e1" }}>·</span>
+                                        <span style={{ fontWeight: 600, color: "#0f172a" }}>
+                                          {currencySymbol}{formatSummaryNum(parseMoney(t.amount, thousandsSeparator))}
+                                        </span>
+                                        <span style={{ color: "#cbd5e1" }}>·</span>
+                                        <span style={{ color: "#64748b" }}>Received: <strong style={{ color: "#334155", fontWeight: 600 }}>{toSheetDateFormat(t.recDate) || "-"}</strong></span>
+                                        {tPaidDate && (
+                                          <>
+                                            <span style={{ color: "#cbd5e1" }}>·</span>
+                                            <span style={{ color: "#64748b" }}>Paid: <strong style={{ color: "#166534", fontWeight: 600 }}>{tPaidDate}</strong></span>
+                                          </>
+                                        )}
                                       </div>
-                                      <div style={{ fontSize: "var(--pma-text-sm, 12.5px)", fontWeight: 600, color: "#0f172a", marginTop: "2px" }}>
-                                        {currencySymbol}{formatSummaryNum(parseMoney(t.amount, thousandsSeparator))}
-                                      </div>
-                                      <div style={{ fontSize: "var(--pma-text-2xs, 10px)", color: "#64748b", marginTop: "2px" }}>
-                                        Date: {toSheetDateFormat(t.recDate) || "-"}
-                                        {t.days ? <span> · Paid in {t.days} days</span> : ""}
-                                      </div>
-                                    </div>
-                                  ))}
+                                    );
+                                  })}
                                 </div>
                               ) : (
-                                <div className="modal-tranche-grid" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "10px", background: "#f8fafc", padding: "8px 10px", borderRadius: "6px", border: "1px solid #e2e8f0" }}>
-                                  {/* Paid Tranche */}
-                                  <div>
-                                    <div style={{ display: "flex", alignItems: "center", gap: "4px", fontSize: "var(--pma-text-2xs, 10px)", fontWeight: 700, color: "#166534" }}>
-                                      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#166534" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-                                        <polyline points="20 6 9 17 4 12" />
-                                      </svg>
-                                      <span>Paid payment</span>
-                                    </div>
-                                    <div style={{ fontSize: "var(--pma-text-sm, 12.5px)", fontWeight: 600, color: "#0f172a", marginTop: "2px" }}>
-                                      {currencySymbol}{formatSummaryNum(exp.paidAmount)}
-                                    </div>
-                                    <div style={{ fontSize: "var(--pma-text-2xs, 10px)", color: "#64748b", marginTop: "2px" }}>
-                                      Date: {toSheetDateFormat(exp.paidTranches[0]?.recDate) || "-"}
-                                      {exp.paidTranches[0]?.days ? (
-                                        <span> · Paid in {exp.paidTranches[0].days} days</span>
-                                      ) : ""}
-                                    </div>
-                                  </div>
-
-                                  {/* Balance Tranche */}
-                                  <div>
-                                    <div style={{ display: "flex", alignItems: "center", gap: "4px", fontSize: "var(--pma-text-2xs, 10px)", fontWeight: 700, color: "#b45309" }}>
-                                      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#b45309" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                                        <circle cx="12" cy="12" r="10" />
-                                        <polyline points="12 6 12 12 16 14" />
-                                      </svg>
-                                      <span>Remaining balance</span>
-                                    </div>
-                                    <div style={{ fontSize: "var(--pma-text-sm, 12.5px)", fontWeight: 600, color: "#b45309", marginTop: "2px" }}>
-                                      {currencySymbol}{formatSummaryNum(exp.balanceAmount)}
+                                <div style={{ display: "flex", flexDirection: "column", gap: "5px", background: "#f8fafc", padding: "5px 8px", borderRadius: "6px", border: "1px solid #e2e8f0" }}>
+                                  {(() => {
+                                    const firstP = exp.paidTranches[0];
+                                    const pPaidDate = resolvePaidDateLabel(firstP?.recDate, firstP?.days, firstP?.paidDate || "");
+                                    return (
+                                      <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: "6px 10px", fontSize: "var(--pma-text-xs, 11.5px)" }}>
+                                        <span style={{ display: "inline-flex", alignItems: "center", gap: "4px", fontWeight: 700, color: "#166534" }}>
+                                          <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="#166534" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+                                            <polyline points="20 6 9 17 4 12" />
+                                          </svg>
+                                          Payment settled
+                                        </span>
+                                        <span style={{ color: "#cbd5e1" }}>·</span>
+                                        <span style={{ fontWeight: 600, color: "#0f172a" }}>{currencySymbol}{formatSummaryNum(exp.paidAmount)}</span>
+                                        <span style={{ color: "#cbd5e1" }}>·</span>
+                                        <span style={{ color: "#64748b" }}>Received: <strong style={{ color: "#334155", fontWeight: 600 }}>{toSheetDateFormat(firstP?.recDate) || "-"}</strong></span>
+                                        {pPaidDate && (
+                                          <>
+                                            <span style={{ color: "#cbd5e1" }}>·</span>
+                                            <span style={{ color: "#64748b" }}>Paid: <strong style={{ color: "#166534", fontWeight: 600 }}>{pPaidDate}</strong></span>
+                                          </>
+                                        )}
+                                      </div>
+                                    );
+                                  })()}
+                                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: "6px 10px", fontSize: "var(--pma-text-xs, 11.5px)", paddingTop: "3px", borderTop: "1px dashed #e2e8f0" }}>
+                                    <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: "6px 8px" }}>
+                                      <span style={{ display: "inline-flex", alignItems: "center", gap: "4px", fontWeight: 700, color: "#b45309" }}>
+                                        <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="#b45309" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                          <circle cx="12" cy="12" r="10" />
+                                          <polyline points="12 6 12 12 16 14" />
+                                        </svg>
+                                        Remaining balance
+                                      </span>
+                                      <span style={{ color: "#cbd5e1" }}>·</span>
+                                      <span style={{ fontWeight: 600, color: "#b45309" }}>{currencySymbol}{formatSummaryNum(exp.balanceAmount)}</span>
                                     </div>
                                     {exp.balanceTranche ? (
-                                      <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: "6px", marginTop: "4px" }}>
-                                        <label style={{ fontSize: "var(--pma-text-2xs, 10px)", color: "#64748b", fontWeight: 600, whiteSpace: "nowrap" }}>
+                                      <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: "6px" }}>
+                                        <label style={{ fontSize: "var(--pma-text-2xs, 10.5px)", color: "#64748b", fontWeight: 600, whiteSpace: "nowrap" }}>
                                           Days to pay:
                                         </label>
                                         <input
@@ -2709,11 +2524,11 @@ export default function PortalJobModalItemsSection({ ctx }) {
                               background: "#ffffff",
                               border: "1px solid #bfdbfe",
                               borderRadius: "8px",
-                              padding: "10px 12px",
+                              padding: "7px 10px",
                               boxShadow: "0 1px 3px rgba(0, 0, 0, 0.04)",
                               display: "flex",
                               flexDirection: "column",
-                              gap: "8px",
+                              gap: "5px",
                             }}
                           >
                             {/* Top Bar: Description / Placeholder + Status Badge + VAT + Synced + Total + Delete */}
@@ -3042,56 +2857,52 @@ export default function PortalJobModalItemsSection({ ctx }) {
                               </div>
                             </div>
 
-                            {/* Progress Bar (100% green if Paid) */}
-                            {isPaid && (
-                              <div style={{ width: "100%", height: "6px", background: "#f1f5f9", borderRadius: "3px", overflow: "hidden", display: "flex" }}>
-                                <div
-                                  style={{
-                                    width: "100%",
-                                    background: "#10b981",
-                                    borderRadius: "3px",
-                                    transition: "width 0.3s ease",
-                                  }}
-                                  title={`Paid: ${currencySymbol}${formatSummaryNum(parseMoney(exp.amount, thousandsSeparator))}`}
-                                />
-                              </div>
-                            )}
-
-                            {/* Inner Details Card */}
-                            <div style={{ background: "#f8fafc", padding: "8px 10px", borderRadius: "6px", border: "1px solid #e2e8f0" }}>
-                              {isPaid ? (
-                                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px" }}>
-                                  <div>
-                                    <div style={{ display: "flex", alignItems: "center", gap: "4px", fontSize: "var(--pma-text-2xs, 10px)", fontWeight: 700, color: "#166534" }}>
-                                      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#166534" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+                            {/* Inner Compact Single-Line Details Strip */}
+                            <div style={{ background: "#f8fafc", padding: "5px 8px", borderRadius: "6px", border: "1px solid #e2e8f0" }}>
+                              {isPaid ? (() => {
+                                const paidDateStr = resolvePaidDateLabel(exp.recDate, exp.days, exp.paidDate || "");
+                                return (
+                                  <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: "6px 10px", fontSize: "var(--pma-text-xs, 11.5px)" }}>
+                                    <span style={{ display: "inline-flex", alignItems: "center", gap: "4px", fontWeight: 700, color: "#166534" }}>
+                                      <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="#166534" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
                                         <polyline points="20 6 9 17 4 12" />
                                       </svg>
-                                      <span>Payment settled</span>
-                                    </div>
-                                    <div style={{ fontSize: "var(--pma-text-sm, 12.5px)", fontWeight: 600, color: "#0f172a", marginTop: "2px" }}>
+                                      Payment settled
+                                    </span>
+                                    <span style={{ color: "#cbd5e1" }}>·</span>
+                                    <span style={{ fontWeight: 600, color: "#0f172a" }}>
                                       {currencySymbol}{formatSummaryNum(parseMoney(exp.amount, thousandsSeparator))}
-                                    </div>
-                                    <div style={{ fontSize: "var(--pma-text-2xs, 10px)", color: "#64748b", marginTop: "2px" }}>
-                                      Received date: {toSheetDateFormat(exp.recDate) || "-"}
-                                      {exp.days ? <span> · Paid in {exp.days} days</span> : ""}
-                                    </div>
+                                    </span>
+                                    <span style={{ color: "#cbd5e1" }}>·</span>
+                                    <span style={{ color: "#64748b" }}>
+                                      Received: <strong style={{ color: "#334155", fontWeight: 600 }}>{toSheetDateFormat(exp.recDate) || "-"}</strong>
+                                    </span>
+                                    {paidDateStr && (
+                                      <>
+                                        <span style={{ color: "#cbd5e1" }}>·</span>
+                                        <span style={{ color: "#64748b" }}>
+                                          Paid: <strong style={{ color: "#166534", fontWeight: 600 }}>{paidDateStr}</strong>
+                                        </span>
+                                      </>
+                                    )}
                                   </div>
-                                </div>
-                              ) : (
-                                <div className="modal-tranche-grid" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "10px" }}>
-                                  {/* Left: Amount & receive date */}
-                                  <div>
+                                );
+                              })() : (
+                                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: "6px 12px", fontSize: "var(--pma-text-xs, 11.5px)" }}>
+                                  {/* Left: Amount & receive date inline */}
+                                  <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: "6px 10px" }}>
                                     {isFieldLocked ? (
                                       <>
-                                        <div style={{ fontSize: "var(--pma-text-sm, 12.5px)", fontWeight: 600, color: "#0f172a" }}>
+                                        <span style={{ fontWeight: 600, color: "#0f172a" }}>
                                           {currencySymbol}{formatSummaryNum(parseMoney(exp.amount, thousandsSeparator))}
-                                        </div>
-                                        <div style={{ fontSize: "var(--pma-text-2xs, 10px)", color: "#64748b", marginTop: "2px" }}>
-                                          Received date: {toSheetDateFormat(exp.recDate) || "Unset"}
-                                        </div>
+                                        </span>
+                                        <span style={{ color: "#cbd5e1" }}>·</span>
+                                        <span style={{ color: "#64748b" }}>
+                                          Received: <strong style={{ color: "#334155", fontWeight: 600 }}>{toSheetDateFormat(exp.recDate) || "Unset"}</strong>
+                                        </span>
                                       </>
                                     ) : (
-                                      <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
+                                      <>
                                         <input
                                           type="text"
                                           placeholder="Amount"
@@ -3100,14 +2911,14 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                           disabled={isReadOnly}
                                           style={{
                                             ...formInputStyle,
-                                            width: "105px",
+                                            width: "95px",
                                             padding: "2px 5px",
-                                            fontSize: "var(--pma-text-sm, 11px)",
+                                            fontSize: "var(--pma-text-sm, 11.5px)",
                                             fontWeight: 600
                                           }}
                                         />
-                                        <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: "4px" }}>
-                                          <label style={{ fontSize: "var(--pma-text-2xs, 9.5px)", color: "#64748b", fontWeight: 600, whiteSpace: "nowrap" }}>Received date:</label>
+                                        <div style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}>
+                                          <label style={{ fontSize: "var(--pma-text-2xs, 10.5px)", color: "#64748b", fontWeight: 600, whiteSpace: "nowrap" }}>Received:</label>
                                           <DateInput
                                             outputFormat="iso"
                                             value={exp.recDate || ""}
@@ -3119,42 +2930,40 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                               minWidth: 0,
                                               maxWidth: "100%",
                                               padding: "2px 4px",
-                                              fontSize: "var(--pma-text-xs, 10px)"
+                                              fontSize: "var(--pma-text-xs, 10.5px)"
                                             }}
                                           />
                                         </div>
-                                      </div>
+                                      </>
                                     )}
                                   </div>
 
-                                  {/* Right: Payment timing */}
-                                  <div style={{ display: "flex", alignItems: "center" }}>
-                                    <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: "6px" }}>
-                                      <label style={{ fontSize: "var(--pma-text-2xs, 10px)", color: "#64748b", fontWeight: 600, whiteSpace: "nowrap" }}>
-                                        Days to pay:
-                                      </label>
-                                      <input
-                                        type="number"
-                                        placeholder="30"
-                                        value={exp.days !== undefined && exp.days !== null ? exp.days : ""}
-                                        onChange={(e) => updateExpense(idx, "days", e.target.value)}
-                                        disabled={isPaid || isAutoLocked || isReadOnly}
-                                        title={isAutoLocked ? "Automatic placeholder. Convert to manual placeholder to edit." : (isPaid ? "Days to pay is determined once a bill is marked as paid." : undefined)}
-                                        style={{
-                                          ...formInputStyle,
-                                          width: "55px",
-                                          padding: "2px 5px",
-                                          fontSize: "var(--pma-text-sm, 11px)",
-                                          textAlign: "center",
-                                          background: (isPaid || isAutoLocked) ? "#f8fafc" : "#ffffff",
-                                        }}
-                                      />
-                                      {calculatePaymentDate(exp.recDate, exp.days) && (
-                                        <span style={{ fontSize: "var(--pma-text-2xs, 10px)", color: "#64748b", whiteSpace: "normal" }}>
-                                          Expected payment date: <strong style={{ color: "#0f172a" }}>{calculatePaymentDate(exp.recDate, exp.days)}</strong>
-                                        </span>
-                                      )}
-                                    </div>
+                                  {/* Right: Days to pay & expected payment date inline */}
+                                  <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: "6px" }}>
+                                    <label style={{ fontSize: "var(--pma-text-2xs, 10.5px)", color: "#64748b", fontWeight: 600, whiteSpace: "nowrap" }}>
+                                      Days to pay:
+                                    </label>
+                                    <input
+                                      type="number"
+                                      placeholder="30"
+                                      value={exp.days !== undefined && exp.days !== null ? exp.days : ""}
+                                      onChange={(e) => updateExpense(idx, "days", e.target.value)}
+                                      disabled={isPaid || isAutoLocked || isReadOnly}
+                                      title={isAutoLocked ? "Automatic placeholder. Convert to manual placeholder to edit." : (isPaid ? "Days to pay is determined once a bill is marked as paid." : undefined)}
+                                      style={{
+                                        ...formInputStyle,
+                                        width: "52px",
+                                        padding: "2px 5px",
+                                        fontSize: "var(--pma-text-sm, 11.5px)",
+                                        textAlign: "center",
+                                        background: (isPaid || isAutoLocked) ? "#f8fafc" : "#ffffff",
+                                      }}
+                                    />
+                                    {calculatePaymentDate(exp.recDate, exp.days) && (
+                                      <span style={{ fontSize: "var(--pma-text-2xs, 10.5px)", color: "#64748b", whiteSpace: "normal" }}>
+                                        Expected payment date: <strong style={{ color: "#0f172a" }}>{calculatePaymentDate(exp.recDate, exp.days)}</strong>
+                                      </span>
+                                    )}
                                   </div>
                                 </div>
                               )}

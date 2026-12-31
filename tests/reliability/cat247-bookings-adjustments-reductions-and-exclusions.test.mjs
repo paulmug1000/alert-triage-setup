@@ -1,3 +1,4 @@
+import { readModuleFamilySource } from "./helpers/readSplitSource.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -384,7 +385,7 @@ test("Cat247: Security, RBAC, non-admin redaction & Bugs 1-3 regression guards",
   assert.match(lsApiSrc, /schemaVersion === 3/);
   assert.match(lsApiSrc, /canManageExclusions/);
 
-  const unifiedRetSrc = fs.readFileSync(path.join(ROOT, "services/unifiedRetainerService.js"), "utf8");
+  const unifiedRetSrc = readModuleFamilySource(ROOT, "services/unifiedRetainerService.js");
   assert.match(unifiedRetSrc, /consolidateLegacyVariableRetainerInPlace/);
   assert.match(unifiedRetSrc, /initializeConfirmedJobBookingsBaseline/);
 

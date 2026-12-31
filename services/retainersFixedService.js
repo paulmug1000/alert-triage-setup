@@ -2277,7 +2277,7 @@ export async function handleChangeRetainerSendDates(req, res, sheets) {
 
 export async function handleChangeRetainerMonthlyAmount(req, res, sheets) {
   let {
-    clientSheetId, client, clientName, jobName, parentRowNum, changeMonth, changeYear, newMonthlyAmount,
+    clientSheetId, client, clientName, jobName, parentRowNum, changeMonth, changeYear, newMonthlyAmount, newMonthlyDirectCosts,
     changeWholeRetainer, singleMonthOnly = false,
     sourceInvoiceRef, sourceInvoiceSentDate, sourceInvoiceDaysToPay, sourceInvoiceStatus, sourceConfirmedRow,
     jobUuid, retainerSeriesId, retainerPeriodId,
@@ -2297,27 +2297,11 @@ export async function handleChangeRetainerMonthlyAmount(req, res, sheets) {
   try {
     const sheetIdClean = extractSheetIdFromUrl(clientSheetId) || clientSheetId;
     const directAmt = await changeRetainerMonthlyAmountDirect({
-      clientSheetId: sheetIdClean,
-      client: client || "",
-      clientName: clientName || "",
-      jobName: jobName || "",
-      parentRowNum,
-      changeMonth,
-      changeYear,
-      newMonthlyAmount,
-      changeWholeRetainer: Boolean(changeWholeRetainer),
-      singleMonthOnly: Boolean(singleMonthOnly),
-      sourceInvoiceRef,
-      sourceInvoiceSentDate,
-      sourceInvoiceDaysToPay,
-      sourceInvoiceStatus,
-      sourceConfirmedRow,
-      jobUuid: jobUuid || null,
-      retainerSeriesId: retainerSeriesId || null,
-      retainerPeriodId: retainerPeriodId || null,
-      isAdmin,
-      sessionUser: callerSession || null,
-      bookingOptions: req.body?.bookingOptions || null,
+      clientSheetId: sheetIdClean, client: client || "", clientName: clientName || "", jobName: jobName || "", parentRowNum,
+      changeMonth, changeYear, newMonthlyAmount, newMonthlyDirectCosts, changeWholeRetainer: Boolean(changeWholeRetainer), singleMonthOnly: Boolean(singleMonthOnly),
+      sourceInvoiceRef, sourceInvoiceSentDate, sourceInvoiceDaysToPay, sourceInvoiceStatus, sourceConfirmedRow,
+      jobUuid: jobUuid || null, retainerSeriesId: retainerSeriesId || null, retainerPeriodId: retainerPeriodId || null,
+      isAdmin, sessionUser: callerSession || null, bookingOptions: req.body?.bookingOptions || null,
     });
     if (directAmt?.handled) {
       if (!directAmt.success) {
@@ -2434,15 +2418,15 @@ export async function handleChangeRetainerMonthlyAmount(req, res, sheets) {
       const parsedAmount = parseFloat(newMonthlyAmount);
       const perInvoiceAmount = parsedAmount * intervalMonths;
 
+      const hasDcLeg = newMonthlyDirectCosts !== undefined && newMonthlyDirectCosts !== null && String(newMonthlyDirectCosts).trim() !== "";
+      const parsedDcLeg = hasDcLeg ? parseFloat(newMonthlyDirectCosts) : NaN;
       const updateData = [
         { range: `Confirmed!${revCol}${parentRowNum}`, values: [[parsedAmount]] },
+        ...(hasDcLeg && Number.isFinite(parsedDcLeg) && parsedDcLeg >= 0 ? [{ range: `Confirmed!AH${parentRowNum}`, values: [[parsedDcLeg]] }] : []),
         ...childRows.map((cr) => {
           const rech1 = retParseMoney(cr.row[46]);
           const grossAmt = Math.round((perInvoiceAmount + rech1) * 100) / 100;
-          return {
-            range: `Confirmed!AP${cr.rowNum}`,
-            values: [[grossAmt]],
-          };
+          return { range: `Confirmed!AP${cr.rowNum}`, values: [[grossAmt]] };
         }),
       ];
 
@@ -2690,9 +2674,11 @@ export async function handleChangeRetainerMonthlyAmount(req, res, sheets) {
       allWriteData.push({ range: `Confirmed!${colLetter}${newParentRowNum}`, values: [[sanitizeFormulaInput(String(val))]] });
     }
     const agToAmCols = ["AG", "AH", "AI", "AJ", "AK", "AL", "AM"];
+    const hasDcSplit = newMonthlyDirectCosts !== undefined && newMonthlyDirectCosts !== null && String(newMonthlyDirectCosts).trim() !== "";
+    const parsedDcSplit = hasDcSplit ? parseFloat(newMonthlyDirectCosts) : NaN;
+    const dirCostVal = hasDcSplit && Number.isFinite(parsedDcSplit) && parsedDcSplit >= 0 ? Math.round(parsedDcSplit * 100) / 100 : retParseMoney(copiedAGtoAM[1]);
     if (isJobCosting) {
       const newEndVal = oldEndDate ? retFmtDate(oldEndDate) : sanitizeFormulaInput(String(copiedAGtoAM[6] || ""));
-      const dirCostVal = retParseMoney(copiedAGtoAM[1]);
       allWriteData.push(
         { range: `Confirmed!AG${newParentRowNum}`, values: [[newMonthlyAmount]] },
         { range: `Confirmed!AI${newParentRowNum}`, values: [[sanitizeFormulaInput(String(copiedAGtoAM[2] ?? ""))]] },
@@ -2701,19 +2687,15 @@ export async function handleChangeRetainerMonthlyAmount(req, res, sheets) {
         { range: `Confirmed!AL${newParentRowNum}`, values: [[retFmtDate(newJobStartDate)]] },
         { range: `Confirmed!AM${newParentRowNum}`, values: [[newEndVal]] },
       );
-      if (dirCostVal > 0) {
-        allWriteData.push({ range: `Confirmed!K${newParentRowNum}`, values: [[dirCostVal]] });
-      }
+      if (dirCostVal > 0) allWriteData.push({ range: `Confirmed!K${newParentRowNum}`, values: [[dirCostVal]] });
       const jcFormulas = getJobCostingRowFormulasLetterMap("Confirmed", newParentRowNum, { hasExplicitContractorCosts: dirCostVal > 0 });
-      for (const [fCol, fStr] of Object.entries(jcFormulas)) {
-        allWriteData.push({ range: `Confirmed!${fCol}${newParentRowNum}`, values: [[fStr]] });
-      }
+      for (const [fCol, fStr] of Object.entries(jcFormulas)) allWriteData.push({ range: `Confirmed!${fCol}${newParentRowNum}`, values: [[fStr]] });
     } else {
       for (let i = 0; i < agToAmCols.length; i++) {
         const colLetter = agToAmCols[i];
         let val = copiedAGtoAM[i] !== undefined ? copiedAGtoAM[i] : "";
         if (colLetter === "AG") val = newMonthlyAmount;
-        else if (colLetter === "AH") val = retParseMoney(val);
+        else if (colLetter === "AH") val = dirCostVal;
         else if (colLetter === "AL") val = retFmtDate(newJobStartDate);
         else if (colLetter === "AM") val = oldEndDate ? retFmtDate(oldEndDate) : sanitizeFormulaInput(String(copiedAGtoAM[i] || ""));
         else val = formatTextForSheetUserEntered(String(val));

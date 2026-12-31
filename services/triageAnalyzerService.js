@@ -278,6 +278,8 @@ import {
   scoreClientMatch_,
   normalizeClientMatchText_,
 } from "./nativeInvoiceAutomatorService.js";
+import { buildMissingInvRechargedMatchDetails } from "../utils/rechargedMatchHelpers.js";
+import { parseMoney } from "../utils/formatMoney.js";
 
 /**
  * Computes integer "Days to pay" from an issue/receive date and a paid date.
@@ -1838,6 +1840,10 @@ export async function handleAnalyzeAlert(req, res, sheets) {
             if (/£-\d/.test(cnText) || (!isInvMismatch && /\binvoice\b/i.test(cnText) && !/\bcredit note\b/i.test(cnText))) return true;
             if (isInvMismatch && /£-\d/.test(cnText)) return true;
           }
+          if (
+            isInvAlert && !isInvMismatch && validCachedOptions.some((o) => o?.matchType === "existing_job") && !validCachedOptions.some((o) => o?.rechargedMatchChecked === true) &&
+            (Math.abs(resolveEffectiveAlertRechargedAmount(alert, { isCreditNote: isCreditNoteAlert(alert) })) > 0.005 || Boolean(alert.missingInvoiceAutoMatchExcluded))
+          ) return true;
           const isCrmAlert = alert.type === "crm" || alert.sheetName === "CRMComp" || Boolean(alert.alertType?.startsWith("crm")) || Boolean(alert.flagType?.startsWith("crm"));
           const isCrmMismatch = isCrmAlert && alert.subType === "field_mismatch";
           const hasUnmappedCrmFields = Boolean(
@@ -3152,18 +3158,15 @@ export async function handleAnalyzeAlert(req, res, sheets) {
     let primaryCurrency = "GBP";
     let retainerDurationMode = "Raw date rounding";
     let invoiceMethod = "Whole";
+    let missingInvoiceRule = alert?.missingInvoiceAutoMatchExcluded ? "Exclude" : "Include";
     try {
       const masterMetaInv = await relLoader.getMasterMeta();
       if (masterMetaInv) {
-        primaryCurrency = String(
-          masterMetaInv.tki?.primary_currency || "GBP"
-        ).trim().toUpperCase();
-        retainerDurationMode = String(
-          masterMetaInv.tki?.date_adjustment_rules?.retainerDur || tolerances.retainerDurationMode || "Raw date rounding"
-        ).trim() || "Raw date rounding";
-        invoiceMethod = String(
-          masterMetaInv.tki?.invoice_method || "Whole"
-        ).trim() || "Whole";
+        primaryCurrency = String(masterMetaInv.tki?.primary_currency || "GBP").trim().toUpperCase();
+        retainerDurationMode = String(masterMetaInv.tki?.date_adjustment_rules?.retainerDur || tolerances.retainerDurationMode || "Raw date rounding").trim() || "Raw date rounding";
+        invoiceMethod = String(masterMetaInv.tki?.invoice_method || "Whole").trim() || "Whole";
+        const rawMissingRule = String(masterMetaInv.tki?.automation_config?.invoices?.discrepancies?.missingInvoice || "").trim();
+        if (rawMissingRule) missingInvoiceRule = rawMissingRule;
       } else {
         const keyInfoResp = await sheets.spreadsheets.values.batchGet({
           spreadsheetId: alert.clientId,
@@ -3223,11 +3226,14 @@ export async function handleAnalyzeAlert(req, res, sheets) {
       return Math.abs(Math.round(slotAmt * 100) - Math.round(invoiceAmtForMatch * 100)) <= limitPence;
     };
 
+    const isMissingInvoiceExcluded = String(missingInvoiceRule || "").trim().toLowerCase() === "exclude";
+    const buildMissingInvRechargedMatchDetails_ = (args) => buildMissingInvRechargedMatchDetails({ ...args, invoiceAmtForMatch, missingInvRecharged, missingInvLineItems, isCn, daysToPayValue, isMissingInvoiceExcluded });
+
     // Slot column definitions
     const INV_SLOT_DEFS = [
-      { amtIdx: 41, refIdx: 42, sentIdx: 43, slotNum: 1, amtCol: "AP", refCol: "AQ", sentCol: "AR", daysCol: "AS", statusCol: "AT", rechCol: "AU", cmCol: "AV" },
-      { amtIdx: 48, refIdx: 49, sentIdx: 50, slotNum: 2, amtCol: "AW", refCol: "AX", sentCol: "AY", daysCol: "AZ", statusCol: "BA", rechCol: "BB", cmCol: "BC" },
-      { amtIdx: 55, refIdx: 56, sentIdx: 57, slotNum: 3, amtCol: "BD", refCol: "BE", sentCol: "BF", daysCol: "BG", statusCol: "BH", rechCol: "BI", cmCol: "BJ" },
+      { amtIdx: 41, refIdx: 42, sentIdx: 43, rechIdx: 46, slotNum: 1, amtCol: "AP", refCol: "AQ", sentCol: "AR", daysCol: "AS", statusCol: "AT", rechCol: "AU", cmCol: "AV" },
+      { amtIdx: 48, refIdx: 49, sentIdx: 50, rechIdx: 53, slotNum: 2, amtCol: "AW", refCol: "AX", sentCol: "AY", daysCol: "AZ", statusCol: "BA", rechCol: "BB", cmCol: "BC" },
+      { amtIdx: 55, refIdx: 56, sentIdx: 57, rechIdx: 60, slotNum: 3, amtCol: "BD", refCol: "BE", sentCol: "BF", daysCol: "BG", statusCol: "BH", rechCol: "BI", cmCol: "BJ" },
     ];
 
     // slotMatches and candidateJobs declared here so Tier 1 and Tier 2 can access them regardless of isMissingInvoice
@@ -3327,6 +3333,8 @@ export async function handleAnalyzeAlert(req, res, sheets) {
               totalPlaceholderAmts += amt;
             }
 
+            const rawRechSlot = jr[sd.rechIdx];
+            const ofWhichRechgd = (rawRechSlot !== undefined && rawRechSlot !== "") ? parseMoney(rawRechSlot, ",") : 0;
             const slotObj = {
               sheetRow: rNum,
               slotNum: sd.slotNum,
@@ -3339,6 +3347,7 @@ export async function handleAnalyzeAlert(req, res, sheets) {
               cmCol: sd.cmCol,
               rawAmt,
               amt,
+              ofWhichRechgd,
               ref,
               slotDate,
               isAuto,
@@ -3491,6 +3500,8 @@ export async function handleAnalyzeAlert(req, res, sheets) {
             sentCol: slot.sentCol,
             daysCol: slot.daysCol,
             statusCol: slot.statusCol,
+            rechCol: slot.rechCol,
+            ofWhichRechgd: slot.ofWhichRechgd,
             isManual: slot.isManual,
             isAuto: slot.isAuto,
             isManualPlaceholder: slot.isManualPlaceholder,
@@ -3535,7 +3546,11 @@ export async function handleAnalyzeAlert(req, res, sheets) {
                 sentCol: firstSlot.sentCol,
                 daysCol: firstSlot.daysCol,
                 statusCol: firstSlot.statusCol,
+                rechCol: firstSlot.rechCol,
+                ofWhichRechgd: firstSlot.ofWhichRechgd,
                 isManual: true,
+                isAuto: false,
+                isManualPlaceholder: false,
                 isJobTotalMatch: true,
                 manualSlotsToClear: manualSlots.length,
               });
@@ -3843,22 +3858,24 @@ INSTRUCTIONS FOR USING THESE MATCHES:
       const tier1AmtStr = invoiceAmtForMatch.toFixed(2);
       const tier1DaysStr = String(daysToPayValue || 30);
       const tier1StatusStr = String(invoiceStatus || "Sent");
-      const tier1CellUpdates = [
-        { cell: `${slotColLetter}${rowNum}`, value: tier1AmtStr },
-        { cell: `${refColLetter}${rowNum}`, value: String(invoiceRef ?? "") },
-        { cell: `${sentColLetter}${rowNum}`, value: String(sentDate || "") },
-        { cell: `${daysColLetter}${rowNum}`, value: tier1DaysStr },
-        { cell: `${statColLetter}${rowNum}`, value: tier1StatusStr },
-      ];
+      const tier1ParentJob = candidateJobs.find((j) => j.parentRowNum === parentRow) || null;
+      const tier1RevFallback = parseMoney(m.revenue || 0, ",");
+      const tier1RechargedMatchDetails = buildMissingInvRechargedMatchDetails_({ job: tier1ParentJob || { client: m.client, jobName: m.jobName, feeRevenueNum: tier1RevFallback, rechargedExpensesNum: 0, revenueNum: tier1RevFallback, slots: [] }, targetSlot: { sheetRow: rowNum, slotNum, isManual: m.isManual, isAuto: m.isAuto, isManualPlaceholder: m.isManualPlaceholder }, isRechargedFeeMatch: false, effectiveInvClient: tier1InvClient });
+      const tier1CellUpdates = [{ cell: `${slotColLetter}${rowNum}`, value: tier1AmtStr }, { cell: `${refColLetter}${rowNum}`, value: String(invoiceRef ?? "") }, { cell: `${sentColLetter}${rowNum}`, value: String(sentDate || "") }, { cell: `${daysColLetter}${rowNum}`, value: tier1DaysStr }, { cell: `${statColLetter}${rowNum}`, value: tier1StatusStr }];
+      const tier1WriteFields = [`write ${tier1AmtStr} to ${slotColLetter}${rowNum} (${docLabel} ${slotNum} amount)`, `write ${qT1(invoiceRef)} to ${refColLetter}${rowNum} (${docLabel} ${slotNum} reference)`, `write ${qT1(sentDate || "")} to ${sentColLetter}${rowNum} (${docLabel} ${slotNum} ${sentFieldName})`, `write ${tier1DaysStr} to ${daysColLetter}${rowNum} (${docLabel} ${slotNum} days to pay)`, `write ${qT1(tier1StatusStr)} to ${statColLetter}${rowNum} (${docLabel} ${slotNum} status)`];
+      if (!isCn && missingInvRecharged > 0.005 && m.rechCol) {
+        const tier1RechStr = missingInvRecharged.toFixed(2);
+        tier1CellUpdates.push({ cell: `${m.rechCol}${rowNum}`, value: tier1RechStr });
+        tier1WriteFields.push(`write ${tier1RechStr} to ${m.rechCol}${rowNum} (${docLabel} ${slotNum} of which recharged)`);
+        if (tier1RechargedMatchDetails.willUpdateJobRecharged) {
+          const newJobRechStr = tier1RechargedMatchDetails.newJobRecharged.toFixed(2);
+          tier1CellUpdates.push({ cell: `R${parentRow}`, value: newJobRechStr });
+          tier1WriteFields.push(`write ${newJobRechStr} to R${parentRow} (job recharged expenses)`);
+        }
+      }
       const tier1RecActions = [
         `Place ${docLabel} ${invoiceRef} (${fmtGbp(invoiceAmtForMatch)}) in ${m.client} - ${m.jobName} (${isManual ? slotDesc : "matching entry"})`,
-        [
-          `write ${tier1AmtStr} to ${slotColLetter}${rowNum} (${docLabel} ${slotNum} amount)`,
-          `write ${qT1(invoiceRef)} to ${refColLetter}${rowNum} (${docLabel} ${slotNum} reference)`,
-          `write ${qT1(sentDate || "")} to ${sentColLetter}${rowNum} (${docLabel} ${slotNum} ${sentFieldName})`,
-          `write ${tier1DaysStr} to ${daysColLetter}${rowNum} (${docLabel} ${slotNum} days to pay)`,
-          `write ${qT1(tier1StatusStr)} to ${statColLetter}${rowNum} (${docLabel} ${slotNum} status)`,
-        ].join(", "),
+        tier1WriteFields.join(", "),
       ];
       if (tier1InvClient && tier1InvClient.toLowerCase() !== String(m.client || "").trim().toLowerCase()) {
         const targetClientRows = m.jobRowNums?.length ? m.jobRowNums : [parentRow];
@@ -3876,8 +3893,13 @@ INSTRUCTIONS FOR USING THESE MATCHES:
       const tier1Option = {
         optionId: 1,
         title: `Place ${docLabel} in ${m.client} - ${m.jobName} - ${isExactTier1Amt ? "exact amount match" : "amount match"}, ${isManual ? "replacing placeholder" : "date match"}`,
-        actionButtonText: isCn ? "Place credit note in job" : "Place invoice in job",
+        actionButtonText: tier1RechargedMatchDetails.willUpdateJobRecharged
+          ? "Place invoice & update recharged expenses"
+          : (isCn ? "Place credit note in job" : "Place invoice in job"),
         matchType: "existing_job",
+        rechargedMatchChecked: true,
+        missingInvoiceExcluded: isMissingInvoiceExcluded,
+        rechargedMatchDetails: tier1RechargedMatchDetails,
         jobRow: parentRow,
         ...(tier1JobUuid ? { jobUuid: tier1JobUuid } : {}),
         jobName: m.jobName,
@@ -3901,6 +3923,9 @@ INSTRUCTIONS FOR USING THESE MATCHES:
           matchConfidence: "High",
           reasonForChoice: `${isExactTier1Amt ? `Amount exact match (${fmtGbp(invoiceAmtForMatch)})` : `Amount match within tolerance (${docLabel} ${fmtGbp(invoiceAmtForMatch)} vs expected ${fmtGbp(m.slotAmt || 0)})`}. Client name match (${m.client}). ${DocLabel} ${sentVerb} ${sentDate} vs expected date ${m.slotDate} - within tolerance.`,
           discrepancies: "None",
+          ...(isMissingInvoiceExcluded
+            ? { whyItDidntAutoMatch: "Missing invoices are set to exclude in this client's invoice automation settings." }
+            : {}),
         },
         cellUpdates: tier1CellUpdates,
         recommendedActions: tier1RecActions,
@@ -4191,6 +4216,10 @@ Return a JSON array of options. Each option: optionId, title, matchType (existin
       let optExplanation = "";
       let confidence = "Medium";
 
+      const tier2RechargedMatchDetails = (missingInvRecharged > 0.005 || isMissingInvoiceExcluded) ? buildMissingInvRechargedMatchDetails_({ job, targetSlot, isRechargedFeeMatch, effectiveInvClient, feeOnlyAmt: feeOnlyAmtForMatch }) : null;
+      const willUpdateJobRecharged = Boolean(tier2RechargedMatchDetails?.willUpdateJobRecharged);
+      const effectiveBillableForDisplay = tier2RechargedMatchDetails ? tier2RechargedMatchDetails.newJobBillable : job.revenueNum;
+
       if (job.isVariableRetainer && (signalType === "Signal A" || signalType === "Signal B")) {
         confidence = dateMatch ? "High" : "Medium";
         if (job.totalRealInvoiced === 0) {
@@ -4207,15 +4236,19 @@ Return a JSON array of options. Each option: optionId, title, matchType (existin
         optExplanation = `Credit note allocates directly to invoice ${allocStr} on this job. ${dateNote}.`;
       } else if (isRechargedFeeMatch) {
         confidence = dateMatch ? "High" : "Medium";
-        optTitle = `Place ${docLabel} in ${job.client} - ${job.jobName} - fee + ${fmtGbp(missingInvRecharged)} recharged expenses`;
-        optExplanation = `${DocLabel} fee (${fmtGbp(feeOnlyAmtForMatch)}) plus ${fmtGbp(missingInvRecharged)} recharged expenses matches ${Math.abs(targetSlot.amt) > 0.005 ? `expected ${fmtGbp(targetSlot.amt)}` : `remaining job fee (${fmtGbp(job.uninvoicedRevenue)})`}. ${dateNote}.`;
+        optTitle = willUpdateJobRecharged
+          ? `Place ${docLabel} in ${job.client} - ${job.jobName} and update recharged expenses (${fmtGbp(tier2RechargedMatchDetails.currentJobRecharged)} → ${fmtGbp(tier2RechargedMatchDetails.newJobRecharged)})`
+          : `Place ${docLabel} in ${job.client} - ${job.jobName} - fee + ${fmtGbp(missingInvRecharged)} recharged expenses`;
+        optExplanation = `${DocLabel} fee (${fmtGbp(feeOnlyAmtForMatch)}) plus ${fmtGbp(missingInvRecharged)} recharged expenses matches ${Math.abs(targetSlot.amt) > 0.005 ? `expected ${fmtGbp(targetSlot.amt)}` : `remaining job fee (${fmtGbp(job.uninvoicedRevenue)})`}.${willUpdateJobRecharged ? ` Job recharged expenses will update from ${fmtGbp(tier2RechargedMatchDetails.currentJobRecharged)} to ${fmtGbp(tier2RechargedMatchDetails.newJobRecharged)}.` : ""} ${dateNote}.`;
       } else if (signalType === "Signal A") {
         confidence = dateMatch ? "High" : "Medium";
         if (isJobTotalMatch) {
           optTitle = `Place ${docLabel} in ${job.client} - ${job.jobName} - covers full job revenue, replacing placeholders`;
           optExplanation = `${DocLabel} amount (${fmtGbp(invoiceAmtForMatch)}) matches total placeholders across job. Placing on this job and clearing other placeholders.`;
         } else {
-          optTitle = `Place ${docLabel} in ${job.client} - ${job.jobName} - amount match, ${slotDesc}`;
+          optTitle = willUpdateJobRecharged
+            ? `Place ${docLabel} in ${job.client} - ${job.jobName} and update recharged expenses (${fmtGbp(tier2RechargedMatchDetails.currentJobRecharged)} → ${fmtGbp(tier2RechargedMatchDetails.newJobRecharged)})`
+            : `Place ${docLabel} in ${job.client} - ${job.jobName} - amount match, ${slotDesc}`;
           optExplanation = `${DocLabel} amount ${fmtGbp(invoiceAmtForMatch)} matches expected ${fmtGbp(targetSlot.amt)}. ${dateNote}.`;
         }
       } else if (signalType === "Signal B") {
@@ -4231,11 +4264,12 @@ Return a JSON array of options. Each option: optionId, title, matchType (existin
       }
 
       const slotLines = [`${job.jobName}: ${invoiceRef} ${fmtGbp(invoiceAmtForMatch)} ← this ${docLabel}`];
-      const revPrefix = job.rechargedExpensesNum > 0
-        ? `Billable budget: £${job.revenueNum.toFixed(2)} (£${job.feeRevenueNum.toFixed(2)} fee + £${job.rechargedExpensesNum.toFixed(2)} recharged)`
-        : `Revenue: £${job.revenueNum.toFixed(2)}`;
-      const revLine = job.revenueNum > 0
-        ? `${revPrefix} | Invoiced to date (real): £${job.totalRealInvoiced.toFixed(2)} | New total: £${newTotal.toFixed(2)} | Remaining: £${(job.revenueNum - newTotal).toFixed(2)}`
+      const displayJobRech = tier2RechargedMatchDetails ? tier2RechargedMatchDetails.newJobRecharged : job.rechargedExpensesNum;
+      const revPrefix = displayJobRech > 0
+        ? `Billable budget: £${effectiveBillableForDisplay.toFixed(2)} (£${job.feeRevenueNum.toFixed(2)} fee + £${displayJobRech.toFixed(2)} recharged)`
+        : `Revenue: £${effectiveBillableForDisplay.toFixed(2)}`;
+      const revLine = effectiveBillableForDisplay > 0
+        ? `${revPrefix} | Invoiced to date (real): £${job.totalRealInvoiced.toFixed(2)} | New total: £${newTotal.toFixed(2)} | Remaining: £${(effectiveBillableForDisplay - newTotal).toFixed(2)}`
         : `Revenue: unknown`;
 
       const qT2 = (v) => `"${String(v ?? "").replace(/"/g, "'")}"`;
@@ -4256,10 +4290,15 @@ Return a JSON array of options. Each option: optionId, title, matchType (existin
         `write ${tier2DaysStr} to ${targetSlot.daysCol}${targetSlot.sheetRow}`,
         `write ${qT2(tier2StatusStr)} to ${targetSlot.statusCol}${targetSlot.sheetRow}`,
       ];
-      if (isRechargedFeeMatch && targetSlot.rechCol) {
+      if (!isCn && missingInvRecharged > 0.005 && targetSlot.rechCol) {
         const rechStr = missingInvRecharged.toFixed(2);
         slotWriteFields.push(`write ${rechStr} to ${targetSlot.rechCol}${targetSlot.sheetRow}`);
         tier2CellUpdates.push({ cell: `${targetSlot.rechCol}${targetSlot.sheetRow}`, value: rechStr });
+        if (willUpdateJobRecharged) {
+          const newJobRechStr = tier2RechargedMatchDetails.newJobRecharged.toFixed(2);
+          slotWriteFields.push(`write ${newJobRechStr} to R${job.parentRowNum}`);
+          tier2CellUpdates.push({ cell: `R${job.parentRowNum}`, value: newJobRechStr });
+        }
       }
       const recActions = [
         `Place ${docLabel} ${invoiceRef} (${fmtGbp(invoiceAmtForMatch)}) in ${job.client} - ${job.jobName}, ${slotDesc}`,
@@ -4297,8 +4336,9 @@ Return a JSON array of options. Each option: optionId, title, matchType (existin
       tier2Options.push({
         optionId: tier2Options.length + 1,
         title: optTitle,
-        actionButtonText: isCn ? "Place credit note in job" : "Place invoice in job",
-        matchType: "existing_job",
+        actionButtonText: willUpdateJobRecharged ? "Place invoice & update recharged expenses" : (isCn ? "Place credit note in job" : "Place invoice in job"),
+        matchType: "existing_job", rechargedMatchChecked: true, missingInvoiceExcluded: isMissingInvoiceExcluded,
+        ...(tier2RechargedMatchDetails ? { rechargedMatchDetails: tier2RechargedMatchDetails } : {}),
         jobRow: job.parentRowNum,
         jobName: job.jobName,
         jobRevenue: job.revenue,
@@ -4338,16 +4378,16 @@ Return a JSON array of options. Each option: optionId, title, matchType (existin
         },
         matchAnalysis: {
           matchConfidence: confidence,
-          amountMatch: isAmountMatch ? `YES - ${docLabel} ${fmtGbp(invoiceAmtForMatch)} matches slot ${fmtGbp(targetSlot.amt)} (within tolerance)` : `NO - ${docLabel} is ${fmtGbp(invoiceAmtForMatch)}${Math.abs(targetSlot.amt) > 0.005 ? `, slot is ${fmtGbp(targetSlot.amt)}` : ""}`,
+          amountMatch: isRechargedFeeMatch ? `YES - fee excl. recharged (${fmtGbp(feeOnlyAmtForMatch)}) matches expected ${fmtGbp(targetSlot.amt)}; +${fmtGbp(missingInvRecharged)} recharged expenses` : (isAmountMatch ? `YES - ${docLabel} ${fmtGbp(invoiceAmtForMatch)} matches slot ${fmtGbp(targetSlot.amt)} (within tolerance)` : `NO - ${docLabel} is ${fmtGbp(invoiceAmtForMatch)}${Math.abs(targetSlot.amt) > 0.005 ? `, slot is ${fmtGbp(targetSlot.amt)}` : ""}`),
           dateRangeMatch: dateMatch === null ? (targetDate ? "UNKNOWN" : "N/A") : (dateMatch ? "YES" : "PARTIAL - outside date tolerance"),
           projectCodeMatch: "N/A",
           reasonForChoice: optExplanation,
           discrepancies: dateMatch ? "None" : `Date outside tolerance: ${dateNote}`,
-          whyItDidntAutoMatch: "Multiple slot matches, client mismatch, or foreign currency - system presented candidate options",
+          whyItDidntAutoMatch: isMissingInvoiceExcluded ? "Missing invoices are set to exclude in this client's invoice automation settings." : "Multiple slot matches, client mismatch, or foreign currency - system presented candidate options",
         },
         cellUpdates: tier2CellUpdates,
         recommendedActions: recActions,
-        slotBreakdown: { lines: slotLines, correctedTotal: fmtGbp(newTotal), currentRevenue: `£${job.revenueNum.toFixed(2)}`, revLine },
+        slotBreakdown: { lines: slotLines, correctedTotal: fmtGbp(newTotal), currentRevenue: `£${effectiveBillableForDisplay.toFixed(2)}`, revLine },
         _signalType: signalType,
         _allocatedMatch: job.hasAllocatedRefMatch ? 1 : 0,
         _clientRank: clientRank,

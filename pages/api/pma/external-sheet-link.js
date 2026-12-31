@@ -160,6 +160,8 @@ export default async function handler(req, res) {
         ctx,
         sheets,
         jobUuid: body.jobUuid || null,
+        retainerPeriodId: body.retainerPeriodId || null,
+        periodYm: body.periodYm || "",
         tabName: body.tabName || "Confirmed",
         rowNum: body.rowNum || null,
         fieldType: body.fieldType,
@@ -167,6 +169,7 @@ export default async function handler(req, res) {
         sheetName: body.sheetName,
         cellRef: body.cellRef,
         userEmail: sessionUser.email || "",
+        sessionUser,
       });
       const fieldLabel = body.fieldType === "directCosts" ? "direct costs" : "revenue";
       const jobLbl = body.jobLabel ? ` (${String(body.jobLabel).trim()})` : "";
@@ -188,6 +191,8 @@ export default async function handler(req, res) {
         sheets,
         jobUuid: body.jobUuid || null,
         jobUuids: Array.isArray(body.jobUuids) ? body.jobUuids : null,
+        retainerPeriodId: body.retainerPeriodId || null,
+        periodYm: body.periodYm || "",
         tabName: body.tabName || "Confirmed",
         rowNum: body.rowNum || null,
         fieldType: body.fieldType || "all",
@@ -210,6 +215,8 @@ export default async function handler(req, res) {
         ctx,
         sheets,
         jobUuid: body.jobUuid || null,
+        retainerPeriodId: body.retainerPeriodId || null,
+        periodYm: body.periodYm || "",
         tabName: body.tabName || "Confirmed",
         rowNum: body.rowNum || null,
         fieldType: body.fieldType || "all",

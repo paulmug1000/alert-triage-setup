@@ -6,8 +6,9 @@ import {
   getJobExpenseItems,
   getJobFinancialMetrics
 } from "./jobsViewHelpers";
-import { isPlaceholderInvoice, isPlaceholderExpense, cleanUserFacingText, sanitizeSpreadsheetTerms, getRetainerRowMonthLabel, formatLikelihood, formatJobEndDateDisplay } from "../utils/helpers";
-import { resolveJobMatchCardPlacementTarget } from "../utils/jobItemsHelpers";
+import { isPlaceholderInvoice, isPlaceholderExpense, isDraftInvoice, isVariableRetainerRow, cleanUserFacingText, sanitizeSpreadsheetTerms, getRetainerRowMonthLabel, formatLikelihood, formatJobEndDateDisplay, evaluateInvoicePlacementDateMismatch, resolveEffectiveAlertRechargedAmount } from "../utils/helpers";
+import { resolveJobMatchCardPlacementTarget, shouldExcludeInvoiceSlotFromProjectedTotal } from "../utils/jobItemsHelpers";
+import { parseMoney } from "../utils/formatMoney";
 
 const fmtGBP = (val) => {
   const num = typeof val === "number" ? val : (parseFloat(String(val || "0").replace(/[£$€,\s]/g, "")) || 0);
@@ -266,10 +267,15 @@ export default function JobMatchCard({
   job,
   jobRow = undefined,
   jobDetails = undefined,
+  option = null,
   mode = "invoice", // "invoice" | "expense"
   onPlaceSlot = undefined,
+  onQuickPlace = undefined,
   onViewJob,
   isAdmin = false,
+  isReadOnly = false,
+  isSavingDirect = false,
+  missingInvoiceExcluded = false,
   confidence = undefined,
   recommendationReason = undefined,
   candidateIndex = undefined,
@@ -408,6 +414,102 @@ export default function JobMatchCard({
   };
 
   const activeTargetLabel = getCleanTargetLabel(activeTarget);
+  const rechargedMatchDetails = mode === "invoice" ? (option?.rechargedMatchDetails || null) : null;
+  const isMissingInvExcludedCard = Boolean(
+    missingInvoiceExcluded ||
+    option?.missingInvoiceExcluded ||
+    rechargedMatchDetails?.missingInvoiceExcluded
+  );
+  const isVarRetainer = Boolean(
+    normalizedJob.isVariableRetainer ||
+    parentRow?.isVariableRetainer ||
+    isVariableRetainerRow(parentRow || normalizedJob)
+  );
+  const isFixedRetainer = Boolean(isRetainer && !isVarRetainer);
+  const parseMoneyCard_ = (v) => parseMoney(v, ",");
+  const round2Card_ = (n) => Math.round((Number(n) || 0) * 100) / 100;
+  const jobRechargedNum = round2Card_(parseMoneyCard_(parentRow?.rechargedExpenses ?? normalizedJob.rechargedExpenses ?? jobDetails?.rechargedExpenses ?? 0));
+  const incomingInvAmt = round2Card_(parseMoneyCard_(alertSummary?.amount ?? 0));
+  const incomingIsCn = Boolean(alertSummary?.isCreditNote || incomingInvAmt < -0.005);
+  const incomingDetectedRech = mode === "invoice"
+    ? resolveEffectiveAlertRechargedAmount({ summary: alertSummary }, { isCreditNote: incomingIsCn })
+    : 0;
+  const effectiveInvFeeAmt = mode === "invoice"
+    ? round2Card_(
+        rechargedMatchDetails?.invoiceFeeAmount !== undefined
+          ? rechargedMatchDetails.invoiceFeeAmount
+          : Math.max(0, incomingInvAmt - (incomingIsCn ? -Math.abs(incomingDetectedRech) : Math.abs(incomingDetectedRech)))
+      )
+    : 0;
+  const effectiveInvRechAmt = mode === "invoice" && !incomingIsCn
+    ? round2Card_(
+        rechargedMatchDetails?.invoiceRechargedAmount !== undefined
+          ? rechargedMatchDetails.invoiceRechargedAmount
+          : Math.max(0, incomingDetectedRech)
+      )
+    : 0;
+
+  let canQuickPlace = false;
+  if (!infoOnly && onQuickPlace && !isReadOnly && mode === "invoice" && activeTarget && !incomingIsCn && !isVarRetainer) {
+    const tgtSlot = activeTarget.slot || null;
+    const isReplacingRealSlot = Boolean(
+      tgtSlot &&
+      (tgtSlot.ref || Math.abs(parseMoneyCard_(tgtSlot.amount)) > 0.005) &&
+      !isPlaceholderInvoice(tgtSlot.ref, tgtSlot.status) &&
+      !tgtSlot._isBlankStatusRef &&
+      String(tgtSlot.status || "").trim() !== ""
+    );
+    const dateMismatchRes = evaluateInvoicePlacementDateMismatch({
+      invoiceList: alertSummary ? [{ amount: incomingInvAmt, sentDate: alertSummary.sentDate || "", status: alertSummary.status || "Sent" }] : [],
+      job: normalizedJob,
+      isRetainer,
+      isVarRetainer,
+    });
+    const dateMismatchRequiresAck = Boolean(dateMismatchRes?.requireAck);
+
+    let realInv = 0;
+    let otherNonAutoRech = 0;
+    for (const r of normalizedJob.rows || []) {
+      for (const sl of r.invoiceSlots || []) {
+        const isTargetSlot = shouldExcludeInvoiceSlotFromProjectedTotal({
+          slot: sl,
+          rowNum: r.rowNum,
+          targetRowNum: activeTarget.rowNum,
+          targetSlotNum: activeTarget.slotNum,
+          createNewRow: Boolean(activeTarget.createNewRow),
+          isMulti: false,
+          isReplacingManualChosenSlot: Boolean(tgtSlot && (tgtSlot._isBlankStatusRef || isPlaceholderInvoice(tgtSlot.ref, tgtSlot.status))),
+          targetSlotObj: tgtSlot,
+          incomingInvoiceNos: alertSummary?.invoiceNo ? [alertSummary.invoiceNo] : [],
+        });
+        if (isTargetSlot) continue;
+        const refStr = String(sl.ref || "").trim();
+        const amt = parseMoneyCard_(sl.amount);
+        const rech = parseMoneyCard_(sl.ofWhichRechgd);
+        if (refStr && !isPlaceholderInvoice(refStr, sl.status) && !isDraftInvoice(refStr, sl.status)) {
+          realInv += amt;
+        }
+        const isAuto = refStr.toUpperCase().startsWith("PLACE-INV-");
+        if (!isAuto && (refStr || Math.abs(amt) >= 0.005 || Math.abs(rech) >= 0.005)) {
+          otherNonAutoRech += rech;
+        }
+      }
+    }
+    const feeRev = round2Card_(parseMoneyCard_(parentRow?.revenue ?? normalizedJob.revenue ?? jobDetails?.revenue ?? 0));
+    const plannedJobRech = Math.max(jobRechargedNum, round2Card_(otherNonAutoRech + effectiveInvRechAmt));
+    const plannedBillable = round2Card_(feeRev + plannedJobRech);
+    let hasRemainingFeeOverrun = false;
+    if (isFixedRetainer) {
+      const slotAmt = parseMoneyCard_(tgtSlot?.amount ?? 0);
+      const slotRech = parseMoneyCard_(tgtSlot?.ofWhichRechgd ?? 0);
+      const expectedSlotFee = slotAmt > 0.005 ? Math.max(0, round2Card_(slotAmt - slotRech)) : feeRev;
+      hasRemainingFeeOverrun = expectedSlotFee <= 0.005 || Math.abs(effectiveInvFeeAmt - expectedSlotFee) > 0.05;
+    } else if (plannedBillable > 0) {
+      hasRemainingFeeOverrun = round2Card_(realInv + incomingInvAmt) > plannedBillable + 0.01;
+    }
+
+    canQuickPlace = !isReplacingRealSlot && !dateMismatchRequiresAck && !hasRemainingFeeOverrun;
+  }
 
   // Confidence text in sentence case
   const formatConfidence = (conf) => {
@@ -418,6 +520,15 @@ export default function JobMatchCard({
     if (s.toLowerCase().includes("low")) return "Possible match · Low confidence";
     return s;
   };
+  const confidenceBadgeLabel = formatConfidence(confidence);
+  const confidenceTone = String(confidence || "").toLowerCase().includes("high")
+    ? { bg: "#dcfce7", color: "#166534", border: "#86efac" }
+    : String(confidence || "").toLowerCase().includes("medium")
+      ? { bg: "#dbeafe", color: "#1d4ed8", border: "#93c5fd" }
+      : { bg: "#f1f5f9", color: "#475569", border: "#cbd5e1" };
+  const safeReasonText = recommendationReason
+    ? (isAdmin ? cleanUserFacingText(recommendationReason) : sanitizeSpreadsheetTerms(cleanUserFacingText(recommendationReason)))
+    : "";
 
   return (
     <div
@@ -472,6 +583,23 @@ export default function JobMatchCard({
                 }}
               >
                 {projectCode}
+              </span>
+            )}
+
+            {confidenceBadgeLabel && !infoOnly && (
+              <span
+                style={{
+                  fontSize: "var(--pma-text-xs, 11px)",
+                  fontWeight: "600",
+                  background: confidenceTone.bg,
+                  color: confidenceTone.color,
+                  border: `1px solid ${confidenceTone.border}`,
+                  padding: "2px 8px",
+                  borderRadius: "12px",
+                  whiteSpace: "nowrap"
+                }}
+              >
+                {confidenceBadgeLabel}
               </span>
             )}
 
@@ -558,6 +686,19 @@ export default function JobMatchCard({
             {isRetainer && <span style={{ fontSize: "var(--pma-text-xs, 11px)", fontWeight: "normal", color: "#64748b" }}> / mo</span>}
           </strong>
         </div>
+
+        {isConfirmed && (jobRechargedNum > 0.005 || rechargedMatchDetails?.willUpdateJobRecharged) && (
+          <div>
+            <span style={{ color: "#64748b", fontWeight: "500" }}>Recharged expenses: </span>
+            {rechargedMatchDetails?.willUpdateJobRecharged ? (
+              <strong style={{ color: "#1d4ed8" }}>
+                {fmtGBP(rechargedMatchDetails.currentJobRecharged)} → {fmtGBP(rechargedMatchDetails.newJobRecharged)}
+              </strong>
+            ) : (
+              <strong style={{ color: "#111827" }}>{fmtGBP(jobRechargedNum)}</strong>
+            )}
+          </div>
+        )}
 
         <div>
           <span style={{ color: "#64748b", fontWeight: "500" }}>Retainer / project: </span>
@@ -722,6 +863,112 @@ export default function JobMatchCard({
         </div>
       )}
 
+      {/* ── Proposed Match & Actions (Invoice matches) ── */}
+      {!infoOnly && mode === "invoice" && (rechargedMatchDetails || safeReasonText || isMissingInvExcludedCard) && (
+        <div
+          style={{
+            marginTop: "12px",
+            padding: "12px 14px",
+            background: "#f0f9ff",
+            border: "1px solid #bae6fd",
+            borderLeft: "3px solid #0284c7",
+            borderRadius: "8px",
+            fontSize: "var(--pma-text-sm, 12.5px)",
+            color: "#0c4a6e",
+            display: "flex",
+            flexDirection: "column",
+            gap: "8px",
+          }}
+        >
+          <div style={{ fontWeight: "700", fontSize: "var(--pma-text-base, 13px)", color: "#0c4a6e" }}>
+            Proposed match and actions
+          </div>
+
+          {isMissingInvExcludedCard && (
+            <div
+              style={{
+                padding: "6px 10px",
+                borderRadius: "6px",
+                background: "#fffbeb",
+                border: "1px solid #fde68a",
+                color: "#92400e",
+                fontSize: "var(--pma-text-sm, 12px)",
+                lineHeight: "1.45",
+              }}
+            >
+              Held for manual review — missing invoices are set to exclude in this client&apos;s invoice automation settings.
+            </div>
+          )}
+
+          {safeReasonText && (
+            <div style={{ color: "#0f172a", lineHeight: "1.45" }}>
+              {safeReasonText}
+            </div>
+          )}
+
+          {rechargedMatchDetails && effectiveInvRechAmt > 0.005 && (
+            <div style={{ display: "flex", flexWrap: "wrap", gap: "6px", fontSize: "var(--pma-text-xs, 11.5px)" }}>
+              <span style={{ background: "#ffffff", border: "1px solid #bae6fd", borderRadius: "6px", padding: "3px 8px", color: "#0369a1" }}>
+                <strong>Fee excl. recharged:</strong> {fmtGBP(effectiveInvFeeAmt)}
+              </span>
+              <span style={{ background: "#ffffff", border: "1px solid #bae6fd", borderRadius: "6px", padding: "3px 8px", color: "#1d4ed8" }}>
+                <strong>Recharged expenses:</strong> {fmtGBP(effectiveInvRechAmt)}
+              </span>
+              <span style={{ background: "#ffffff", border: "1px solid #bae6fd", borderRadius: "6px", padding: "3px 8px", color: "#0f172a" }}>
+                <strong>Total excl. VAT:</strong> {fmtGBP(rechargedMatchDetails.invoiceTotalExclVat ?? incomingInvAmt)}
+              </span>
+            </div>
+          )}
+
+          {Array.isArray(rechargedMatchDetails?.rechargedLines) && rechargedMatchDetails.rechargedLines.length > 0 && (
+            <div style={{ background: "#ffffff", border: "1px solid #bae6fd", borderRadius: "6px", padding: "8px 10px" }}>
+              <div style={{ fontSize: "var(--pma-text-xs, 11px)", fontWeight: "700", color: "#0369a1", marginBottom: "4px" }}>
+                Detected recharged invoice lines
+              </div>
+              <div style={{ display: "flex", flexDirection: "column", gap: "3px", fontSize: "var(--pma-text-xs, 11.5px)", color: "#1e293b" }}>
+                {rechargedMatchDetails.rechargedLines.map((li, lIdx) => (
+                  <div key={`${li.description || "line"}-${lIdx}`} style={{ display: "flex", justifyContent: "space-between", gap: "10px" }}>
+                    <span style={{ minWidth: 0, overflowWrap: "anywhere" }}>
+                      {li.description || "Recharged expense"}
+                      {li.accountName ? <span style={{ color: "#64748b" }}> ({li.accountName})</span> : null}
+                    </span>
+                    <span style={{ fontWeight: "600", whiteSpace: "nowrap", color: Number(li.amountGbp) < 0 ? "#b91c1c" : "#0f172a" }}>
+                      {Number(li.amountGbp) < 0 ? `-${fmtGBP(Math.abs(Number(li.amountGbp)))}` : fmtGBP(li.amountGbp)}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          <div style={{ borderTop: "1px solid #bae6fd", paddingTop: "8px" }}>
+            <div style={{ fontSize: "var(--pma-text-xs, 11px)", fontWeight: "700", color: "#0369a1", marginBottom: "4px" }}>
+              Actions that will be applied
+            </div>
+            <ul style={{ margin: 0, paddingLeft: "18px", display: "flex", flexDirection: "column", gap: "3px", color: "#0f172a", fontSize: "var(--pma-text-sm, 12px)", lineHeight: "1.45" }}>
+              <li>
+                Place invoice {alertSummary?.invoiceNo ? `#${String(alertSummary.invoiceNo).replace(/^#/, "")} ` : ""}
+                ({fmtGBP(rechargedMatchDetails?.invoiceTotalExclVat ?? incomingInvAmt)} excl. VAT
+                {effectiveInvRechAmt > 0.005 ? `, of which ${fmtGBP(effectiveInvRechAmt)} recharged` : ""}) onto &ldquo;{jobName}&rdquo;
+                {rechargedMatchDetails?.replacesPlaceholder ? " (replacing placeholder)" : " (into available entry)"}
+              </li>
+              {rechargedMatchDetails?.willUpdateJobRecharged && (
+                <li>
+                  Update job recharged expenses from <strong>{fmtGBP(rechargedMatchDetails.currentJobRecharged)}</strong> to{" "}
+                  <strong>{fmtGBP(rechargedMatchDetails.newJobRecharged)}</strong> (keeps fee revenue at{" "}
+                  {fmtGBP(rechargedMatchDetails.currentJobFeeRevenue)}; billable total {fmtGBP(rechargedMatchDetails.newJobBillable)})
+                </li>
+              )}
+              {rechargedMatchDetails?.clientNameWillUpdate && rechargedMatchDetails.toClientName && (
+                <li>
+                  Update job client name from &ldquo;{rechargedMatchDetails.fromClientName}&rdquo; to &ldquo;{rechargedMatchDetails.toClientName}&rdquo;
+                </li>
+              )}
+            </ul>
+          </div>
+        </div>
+      )}
+
       {/* ── Primary Action Bar ── */}
       {!infoOnly && activeTarget && (
         <div
@@ -733,43 +980,115 @@ export default function JobMatchCard({
             borderRadius: "8px",
             display: "flex",
             alignItems: "center",
-            justifyContent: "flex-start"
+            justifyContent: "flex-start",
+            flexWrap: "wrap",
+            gap: "10px",
           }}
         >
-          <button
-            type="button"
-            className="triage-btn"
-            onClick={() => onPlaceSlot && onPlaceSlot(
-              normalizedJob,
-              activeTarget.slotNum,
-              activeTarget.slot,
-              activeTarget.rowNum,
-              Boolean(activeTarget.createNewRow),
-              activeTargetLabel
-            )}
-            style={{
-              padding: "8px 18px",
-              borderRadius: "6px",
-              border: "1px solid #15803d",
-              background: "#16a34a",
-              color: "#ffffff",
-              fontSize: "var(--pma-text-base, 13px)",
-              fontWeight: "700",
-              cursor: "pointer",
-              display: "inline-flex",
-              alignItems: "center",
-              gap: "6px",
-              boxShadow: "0 1px 3px rgba(22, 163, 74, 0.25)"
-            }}
-          >
-            {mode === "invoice"
-              ? (isRetainer && activeTargetLabel && activeTargetLabel !== "invoice" && activeTargetLabel !== "retainer"
-                  ? `Place on ${activeTargetLabel}`
-                  : "Place invoice on job")
-              : (isRetainer && activeTargetLabel && activeTargetLabel !== "direct cost"
-                  ? `Allocate to ${activeTargetLabel}`
-                  : "Place expense on job")}
-          </button>
+          {canQuickPlace ? (
+            <>
+              <button
+                type="button"
+                className="triage-btn"
+                disabled={isSavingDirect}
+                onClick={() => onQuickPlace(
+                  normalizedJob,
+                  activeTarget.slotNum,
+                  activeTarget.slot,
+                  activeTarget.rowNum,
+                  Boolean(activeTarget.createNewRow),
+                  activeTargetLabel,
+                  option
+                )}
+                style={{
+                  padding: "8px 18px",
+                  borderRadius: "6px",
+                  border: "1px solid #15803d",
+                  background: "#16a34a",
+                  color: "#ffffff",
+                  fontSize: "var(--pma-text-base, 13px)",
+                  fontWeight: "700",
+                  cursor: isSavingDirect ? "default" : "pointer",
+                  opacity: isSavingDirect ? 0.75 : 1,
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: "6px",
+                  boxShadow: "0 1px 3px rgba(22, 163, 74, 0.25)"
+                }}
+              >
+                {isSavingDirect
+                  ? "Saving..."
+                  : rechargedMatchDetails?.willUpdateJobRecharged
+                    ? "Place invoice & update recharged expenses"
+                    : (isRetainer && activeTargetLabel && activeTargetLabel !== "invoice" && activeTargetLabel !== "retainer"
+                        ? `Place on ${activeTargetLabel}`
+                        : "Place invoice on job")}
+              </button>
+              <button
+                type="button"
+                className="triage-btn"
+                disabled={isSavingDirect}
+                onClick={() => onPlaceSlot && onPlaceSlot(
+                  normalizedJob,
+                  activeTarget.slotNum,
+                  activeTarget.slot,
+                  activeTarget.rowNum,
+                  Boolean(activeTarget.createNewRow),
+                  activeTargetLabel
+                )}
+                style={{
+                  padding: "8px 14px",
+                  borderRadius: "6px",
+                  border: "1px solid #cbd5e1",
+                  background: "#ffffff",
+                  color: "#334155",
+                  fontSize: "var(--pma-text-base, 13px)",
+                  fontWeight: "600",
+                  cursor: isSavingDirect ? "default" : "pointer",
+                  opacity: isSavingDirect ? 0.65 : 1,
+                }}
+              >
+                Customise placement
+              </button>
+            </>
+          ) : (
+            <button
+              type="button"
+              className="triage-btn"
+              onClick={() => onPlaceSlot && onPlaceSlot(
+                normalizedJob,
+                activeTarget.slotNum,
+                activeTarget.slot,
+                activeTarget.rowNum,
+                Boolean(activeTarget.createNewRow),
+                activeTargetLabel
+              )}
+              style={{
+                padding: "8px 18px",
+                borderRadius: "6px",
+                border: "1px solid #15803d",
+                background: "#16a34a",
+                color: "#ffffff",
+                fontSize: "var(--pma-text-base, 13px)",
+                fontWeight: "700",
+                cursor: "pointer",
+                display: "inline-flex",
+                alignItems: "center",
+                gap: "6px",
+                boxShadow: "0 1px 3px rgba(22, 163, 74, 0.25)"
+              }}
+            >
+              {mode === "invoice"
+                ? (rechargedMatchDetails?.willUpdateJobRecharged
+                    ? "Review & place invoice"
+                    : (isRetainer && activeTargetLabel && activeTargetLabel !== "invoice" && activeTargetLabel !== "retainer"
+                        ? `Place on ${activeTargetLabel}`
+                        : "Place invoice on job"))
+                : (isRetainer && activeTargetLabel && activeTargetLabel !== "direct cost"
+                    ? `Allocate to ${activeTargetLabel}`
+                    : "Place expense on job")}
+            </button>
+          )}
         </div>
       )}
     </div>

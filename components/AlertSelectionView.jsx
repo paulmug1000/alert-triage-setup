@@ -2854,8 +2854,13 @@ export default function AlertSelectionView({
             </div>
           )}
           {isMissing ? (
-            <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#c62828", marginTop: "4px", wordBreak: "break-word" }}>
-              {isCn ? "Credit note in accounting - not in Pulse confirmed jobs" : "In accounting - not in Pulse confirmed jobs"}
+            <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#c62828", marginTop: "4px", wordBreak: "break-word", display: "flex", alignItems: "center", flexWrap: "wrap", gap: "6px" }}>
+              <span>{isCn ? "Credit note in accounting - not in Pulse confirmed jobs" : "In accounting - not in Pulse confirmed jobs"}</span>
+              {alert.missingInvoiceAutoMatchExcluded && (
+                <span style={{ fontSize: "var(--pma-text-2xs, 10.5px)", fontWeight: "600", background: "#fef3c7", color: "#92400e", border: "1px solid #fde68a", padding: "1px 7px", borderRadius: "10px" }}>
+                  Manual review (missing invoices excluded)
+                </span>
+              )}
             </div>
           ) : activeMismatches.length > 0 ? (
             <div style={{ fontSize: "var(--pma-text-sm, 12px)", color: "#d97706", marginTop: "4px", wordBreak: "break-word" }}>

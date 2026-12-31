@@ -104,6 +104,7 @@ export default async function handler(req, res) {
 
     if (req.method === "GET") {
       const result = await getRetainerLifecycleTimeline({
+        sessionUser,
         clientId: auth.clientId,
         clientSheetId: auth.clientSheetId,
         clientName: verifiedName,

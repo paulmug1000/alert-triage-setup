@@ -13,9 +13,9 @@ const { computeNbToFindKpis } = require(path.join(ROOT, "utils/portalKeyDataKpis
 const { assembleUnifiedPortalDirectCosts } = require(path.join(ROOT, "utils/portalDirectCostsHelpers.js"));
 
 test("Cat150.1: Split retainer card aligns inputs and Confirmed Fixed Retainers allow editing invoicing frequency when uninvoiced", () => {
-  const portalJobsSrc = (fs.readFileSync(path.join(process.cwd(), "components/portal/PortalJobsView.jsx"), "utf8") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/portal/PortalJobEditModal.jsx"), "utf8") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/portal/PortalJobModalItemsSection.jsx"), "utf8"));
+  const portalJobsSrc = (fs.readFileSync(path.join(process.cwd(), "components/portal/PortalJobsView.jsx"), "utf8") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/portal/PortalJobEditModal.jsx"), "utf8") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/portal/PortalJobModalItemsSection.jsx"), "utf8") + "\n" + fs.readFileSync(path.join(process.cwd(), "components/portal/jobs/RetainerLifecycleSection.jsx"), "utf8"));
   assert.ok(
-    portalJobsSrc.includes('gridTemplateColumns: "1fr 1fr", gap: "8px", alignItems: "end"'),
+    portalJobsSrc.includes('gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: "8px", alignItems: "end"'),
     "Split retainer inline card must align grid inputs on bottom edge"
   );
   assert.ok(portalJobsSrc.includes("originalInvoiceFrequency"), "handleOpenEditJob must capture originalInvoiceFrequency");

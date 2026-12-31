@@ -51,6 +51,7 @@ import {
 import { hasCustomOutgoingMonthlyCashOrVat } from "../../utils/outgoingsCashScheduleHelpers.js";
 import { isOverridableJobCostingDefaultFormula_ } from "../formulaOverrideHelper.js";
 import { isJobCostingStyle } from "../../utils/helpers.js";
+import { isWave10DirectCostsV2Active } from "../calcEngine/wave10DirectCostsVersion.js";
 import { parseBtbConversationsCell, DEFAULT_BTB_CONVERSATIONS_CELL } from "../../utils/btbTasksHelpers.js";
 import {
   getBudgetColFyIdx,
@@ -363,7 +364,9 @@ export async function projectRelationalTabsForBridge(
         ? buildClientHeaderYmLookups({ rollups: inputsBundle.rollups, inputsBundle })
         : null;
 
+  const isWave10V2Tenant = isWave10DirectCostsV2Active(tenantKeyInfo);
   const isJobCostingTenant =
+    isWave10V2Tenant ||
     String(tenantKeyInfo?.job_costing_style || "").trim().toLowerCase() === "jobcosting" ||
     Boolean((jobsBundle?.jobsByTab?.Confirmed || []).some((j) => Boolean(j?.is_job_costing))) ||
     Boolean((jobsBundle?.jobsByTab?.Pipeline || []).some((j) => Boolean(j?.is_job_costing)));
@@ -377,7 +380,7 @@ export async function projectRelationalTabsForBridge(
   for (const tabName of reqTabs) {
     if ((tabName === "Confirmed" || tabName === "Pipeline") && jobsBundle) {
       const jobs = tabName === "Pipeline" ? jobsBundle.jobsByTab?.Pipeline || [] : jobsBundle.jobsByTab?.Confirmed || [];
-      const effBaseVals = [buildCanonicalJobTabHeaderRow(tabName, { isJobCosting: isJobCostingTenant })];
+      const effBaseVals = [buildCanonicalJobTabHeaderRow(tabName, { isJobCosting: isJobCostingTenant, isWave10V2: isWave10V2Tenant })];
       const projected = projectPhase8ModelToTabGrid({
         tabName,
         jobs,

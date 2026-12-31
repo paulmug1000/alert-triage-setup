@@ -41,6 +41,7 @@ import { buildClientHeaderYmLookups } from "./phase8BridgeLayoutService.js";
 import { preloadClientRelationalMasterBundle, synthesizeAccountingInvoiceRow } from "./relationalMasterService.js";
 import { evaluateRelationalDomainPayload } from "./relationalComparisonEngine.js";
 import { loadTenantKeyInfo, patchMasterGridsFromTenantKeyInfo } from "./tenantKeyInfoService.js";
+import { extractExpenseCostCategoryForRead, extractWave10JobModalFieldsFromRelJob } from "./directCostsV2JobReadWriteHelpers.js";
 import { buildJobDeliveryMonthsList, compileJobRecognitionSchedule } from "../utils/jobRecognitionScheduleEngine.js";
 import { extractJobBookingsMeta } from "../utils/bookingAdjustmentsEngine.js";
 import { isSupportedAccountingTool } from "../utils/accountingProviderRegistry.js";
@@ -1141,6 +1142,7 @@ export function buildPortalJobsDirectFromBundle(
                 overrideStatus: String(relExp.override_status || "").trim(),
                 termsDueDate: String(relExp.terms_due_date || "").trim(),
                 paymentDateSource: String(relExp.payment_date_source || "").trim(),
+                ...extractExpenseCostCategoryForRead(relExp, bundle?.tenantKeyInfo || null),
                 ...attachExpTranches_(relExp),
               }
             : {}),
@@ -1173,6 +1175,7 @@ export function buildPortalJobsDirectFromBundle(
                   overrideStatus: String(relExp.override_status || "").trim(),
                   termsDueDate: String(relExp.terms_due_date || "").trim(),
                   paymentDateSource: String(relExp.payment_date_source || "").trim(),
+                  ...extractExpenseCostCategoryForRead(relExp, bundle?.tenantKeyInfo || null),
                   ...attachExpTranches_(relExp),
                 }
               : {}),
@@ -1237,6 +1240,7 @@ export function buildPortalJobsDirectFromBundle(
             invNo: "",
           }
         : {}),
+      ...extractWave10JobModalFieldsFromRelJob(relJob, cells, bundle?.tenantKeyInfo || null),
       ...(relJob?.extra_fields?._matchContractorToBills ? { matchContractorToBills: true } : {}),
       leftToInvoice: cells[74] !== undefined ? String(cells[74]).trim() : "",
       grossProfit: getByH(cells, ["gross profit"]),
@@ -1716,6 +1720,11 @@ export function buildAllClientJobsDirectFromBundle(
             invNo: "",
           }
         : {}),
+      ...extractWave10JobModalFieldsFromRelJob(
+        rowsByNum?.get(rowNum)?.relJob || relLookup?.jobsByTabAndRow?.get(`${currentTab.toLowerCase()}:${rowNum}`) || null,
+        cells,
+        tki || relBundle?.tenantKeyInfo || null
+      ),
       ...(rowsByNum?.get(rowNum)?.relJob?.extra_fields?._matchContractorToBills || relLookup?.jobsByTabAndRow?.get(`${currentTab.toLowerCase()}:${rowNum}`)?.extra_fields?._matchContractorToBills
         ? { matchContractorToBills: true }
         : {}),

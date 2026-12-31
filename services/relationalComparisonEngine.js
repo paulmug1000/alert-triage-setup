@@ -18,6 +18,7 @@
 import fs from "fs";
 import path from "path";
 import { getSupabaseAdmin } from "./supabaseClient.js";
+import { isWave10DirectCostsV2Active } from "./calcEngine/wave10DirectCostsVersion.js";
 import { isQuickBooksAccountingTool } from "../utils/accountingProviderRegistry.js";
 import { createBoundedMap } from "../utils/boundedLruMap.js";
 import { buildPhase8PlacedJobsList_ } from "./relationalJobsService.js";
@@ -276,10 +277,11 @@ function buildExpenseCategoryConfigFromTki_(tki, keyInfoGrid = []) {
   }
   const revFocus = String(tki.revenue_or_income_mode || getCell(keyInfoGrid, 14, 1) || "Revenue").trim();
   const rawDcMode = String(tki.direct_costs_mode || getCell(keyInfoGrid, 7, 3) || "Contractors").trim();
-  const directCostsMode =
-    revFocus.toLowerCase() === "income"
+  const directCostsMode = isWave10DirectCostsV2Active(tki)
+    ? "Dual"
+    : (revFocus.toLowerCase() === "income"
       ? "Pass-through"
-      : (rawDcMode === "Pass-through" ? "Pass-through" : "Contractors");
+      : (rawDcMode === "Pass-through" ? "Pass-through" : "Contractors"));
   const cleanList = (arr) =>
     (Array.isArray(arr) ? arr : []).map((v) => String(v ?? "").trim()).filter(Boolean);
   return {
@@ -2014,7 +2016,6 @@ export function evaluateRelationalDirDomain({
   const hc1Match0 = matchInRow0(ha1SortHeader, et2Headers);
   const hc1Col1 = hc1Match0 >= 0 ? hc1Match0 + 1 : 7;
 
-  const f2Mode = String(getCell(jnlAppListSeed, 1, 5) || "Xero conv").trim();
   const cb2SortHeader = String(getCell(jnlAppListSeed, 1, 79) || "Date").trim();
 
   // Always compute DirDashList slots/outgoings (matches masterFormulaEngine behavior where DirDashList does not exit on DirComp!E2=FALSE)
@@ -2236,9 +2237,10 @@ export function evaluateRelationalDirDomain({
 
   const controls = {
     hc1Col1,
-    d2EffectiveOff: expCfg.directCostsMode === "Pass-through" ? passThroughCutoff : contractorCutoff,
+    d2EffectiveOff: expCfg.directCostsMode === "Dual"
+      ? Math.min(passThroughCutoff || Infinity, contractorCutoff || Infinity) === Infinity ? passThroughCutoff : Math.min(passThroughCutoff || Infinity, contractorCutoff || Infinity)
+      : (expCfg.directCostsMode === "Pass-through" ? passThroughCutoff : contractorCutoff),
     isOff,
-    f2Mode,
     cb2SortHeader,
     contractorCutoff,
     passThroughCutoff,
@@ -2343,14 +2345,14 @@ export function evaluateRelationalDirDomain({
         getCell(keyInfoGrid, 3, 16) ||
         ""
     ).trim();
-    const isQbDir = isQuickBooksAccountingTool(dirTool) && !gsEq(f2Mode, "Xero conv");
+    const isQbDir = isQuickBooksAccountingTool(dirTool);
     const convDirCost = (v) => gsRound(isQbDir ? toNumOrZero(v) * rate : toNumOrZero(v), 2);
     const C = isBlankCell(AD) ? "" : convDirCost(AD);
-    /** @type {any} */
-    let F = "";
-    if (gsEq(f2Mode, "Actual")) F = AG;
-    else if (gsEq(f2Mode, "Xero conv")) F = gsEq(AG, "PAID") ? "Paid" : gsEq(AG, "AUTHORISED") ? "Received" : "";
-    else F = gsEq(AG, "PAID") ? "Paid" : gsEq(AG, "UNPAID") ? "Received" : "";
+    const F = gsEq(AG, "PAID")
+      ? "Paid"
+      : gsEq(AG, "AUTHORISED") || gsEq(AG, "UNPAID")
+        ? "Received"
+        : "";
 
     const I = isBlankCell(AJ) ? "" : convDirCost(AJ);
     const J = isBlankCell(AK) ? "" : convDirCost(AK);
@@ -2511,9 +2513,11 @@ export function evaluateRelationalDirDomain({
   }
 
   const d2Effective =
-    expCfg.directCostsMode === "Pass-through" || hasPreStartConfirmedSlot
-      ? passThroughCutoff
-      : contractorCutoff;
+    expCfg.directCostsMode === "Dual"
+      ? Math.min(passThroughCutoff || Infinity, contractorCutoff || Infinity) === Infinity ? passThroughCutoff : Math.min(passThroughCutoff || Infinity, contractorCutoff || Infinity)
+      : (expCfg.directCostsMode === "Pass-through" || hasPreStartConfirmedSlot
+        ? passThroughCutoff
+        : contractorCutoff);
   controls.d2Effective = d2Effective;
 
   // DirComp left base
@@ -3557,9 +3561,15 @@ export function evaluateRelationalCrmDomain({
 
   const af2DirectCostHeader = String(getCell(crmListSeed, 1, 31) ?? "").trim();
   const isDirectCostsMapped = hasExplicitFieldMappings
-    ? isCrmExtraFieldMapped(tkiEntity.crm_field_mappings, "directCosts", {
+    ? (isCrmExtraFieldMapped(tkiEntity.crm_field_mappings, "directCosts", {
         crmRawHeaders: rawCrmHeaders,
-      })
+      }) ||
+      isCrmExtraFieldMapped(tkiEntity.crm_field_mappings, "directContractorCosts", {
+        crmRawHeaders: rawCrmHeaders,
+      }) ||
+      isCrmExtraFieldMapped(tkiEntity.crm_field_mappings, "directPassthroughCosts", {
+        crmRawHeaders: rawCrmHeaders,
+      }))
     : (af2DirectCostHeader !== "" && (rawCrmHeaders.length === 0 || abColMap[4] >= 0));
 
   const tkiCrmRules = tkiEntity?.automation_config?.crm?.rules || null;

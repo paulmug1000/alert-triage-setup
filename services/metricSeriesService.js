@@ -14,6 +14,7 @@
  */
 
 import { getSupabaseAdmin } from "./supabaseClient.js";
+import { isWave10DirectCostsV2Active } from "./calcEngine/wave10DirectCostsVersion.js";
 import { checkStage5SchemaStatus } from "./stage5SchemaStatus.js";
 import { checkStage7SchemaStatus } from "./stage7SchemaStatus.js";
 import { normalizeOutgoingPeriodTransactionEntry } from "./stage3SchemaStatus.js";
@@ -1461,7 +1462,11 @@ export function buildPortalHomeAndPerformanceFromSeries({
     lineItemLabels.push(String(baseLabels[i] || "").trim());
   }
   if (!isNoGrossProfitMode && mode.toLowerCase() !== "income" && lineItemLabels.length > 13 && lineItemLabels[11]) {
-    if (directCostsMode === "Contractors") {
+    if (isWave10DirectCostsV2Active(series?.tenantKeyInfo)) {
+      const hasAnyPt = (dashScope?.rowsByKey?.R13 || []).some((v) => Math.abs(Number(v) || 0) > 0.005);
+      lineItemLabels[12] = hasAnyPt ? "Direct pass-through costs" : "Hide";
+      lineItemLabels[13] = "Other expenses - delivery";
+    } else if (directCostsMode === "Contractors") {
       lineItemLabels[12] = "Other expenses - delivery";
       lineItemLabels[13] = "Hide";
     } else if (directCostsMode === "Pass-through") {

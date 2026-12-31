@@ -170,6 +170,18 @@ export function normalizeSingleRateTier(raw) {
     effectiveToYm: toYm && ymCompare(toYm, fromYm) >= 0 ? toYm : null,
     monthlyRevenue: ROUND2(toNum(raw.monthlyRevenue ?? raw.monthly_revenue, 0)),
     monthlyDirectCosts: ROUND2(toNum(raw.monthlyDirectCosts ?? raw.monthly_direct_costs, 0)),
+    monthlyContractorCosts:
+      raw.monthlyContractorCosts !== undefined && raw.monthlyContractorCosts !== null
+        ? ROUND2(toNum(raw.monthlyContractorCosts, 0))
+        : raw.monthly_contractor_costs !== undefined && raw.monthly_contractor_costs !== null
+          ? ROUND2(toNum(raw.monthly_contractor_costs, 0))
+          : undefined,
+    monthlyPassthroughCosts:
+      raw.monthlyPassthroughCosts !== undefined && raw.monthlyPassthroughCosts !== null
+        ? ROUND2(toNum(raw.monthlyPassthroughCosts, 0))
+        : raw.monthly_passthrough_costs !== undefined && raw.monthly_passthrough_costs !== null
+          ? ROUND2(toNum(raw.monthly_passthrough_costs, 0))
+          : undefined,
     billingIntervalMonths: interval,
     billingTiming: timing,
     invoiceSendDay: sendDay,
@@ -214,6 +226,18 @@ export function normalizeRateTiers(rawTiers = [], fallbackSeries = null, fallbac
         effectiveToYm: endParsed && ymCompare(endParsed.ym, fromYm) >= 0 ? endParsed.ym : null,
         monthlyRevenue: ROUND2(toNum(fallbackSeries?.base_revenue ?? fallbackJob?.revenue, 0)),
         monthlyDirectCosts: ROUND2(toNum(fallbackSeries?.base_direct_costs ?? fallbackJob?.direct_costs, 0)),
+        monthlyContractorCosts:
+          fallbackSeries?.base_contractor_costs !== undefined && fallbackSeries?.base_contractor_costs !== null
+            ? ROUND2(toNum(fallbackSeries.base_contractor_costs, 0))
+            : fallbackJob?.jc_contractor_costs !== undefined && fallbackJob?.jc_contractor_costs !== null
+              ? ROUND2(toNum(fallbackJob.jc_contractor_costs, 0))
+              : undefined,
+        monthlyPassthroughCosts:
+          fallbackSeries?.base_passthrough_costs !== undefined && fallbackSeries?.base_passthrough_costs !== null
+            ? ROUND2(toNum(fallbackSeries.base_passthrough_costs, 0))
+            : fallbackJob?.jc_external_costs !== undefined && fallbackJob?.jc_external_costs !== null
+              ? ROUND2(toNum(fallbackJob.jc_external_costs, 0))
+              : undefined,
         billingIntervalMonths: VALID_BILLING_INTERVALS.has(rawInt) ? rawInt : 1,
         billingTiming: "upfront",
         invoiceSendDay: Math.max(1, Math.min(31, Math.trunc(Number(fallbackSeries?.invoice_send_day ?? 28) || 28))),

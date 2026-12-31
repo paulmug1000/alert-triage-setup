@@ -128,6 +128,7 @@ import {
   resolvePipelineBlankZeroCell_,
   valuesAreDifferent_,
 } from "../nativeCrmAutomatorService.js";
+import { isWave10DirectCostsV2Active, resolveDirectCostsSettings } from "../calcEngine/wave10DirectCostsVersion.js";
 
 if (typeof window !== "undefined") {
   throw new Error("SECURITY VIOLATION: services/automators/pureCrmAutomatorService.js must never run in browser code.");
@@ -579,7 +580,19 @@ function writeJobColFromCrmCell_(repo, job, col0, rawVal, { isTextCol = false } 
       cleaned = isPctCol && hasPct && Number.isFinite(numVal) ? numVal / 100 : numVal;
     }
     const finalNum = Number.isFinite(cleaned) ? cleaned : (meta.type === "numZeroBlank" ? 0 : null);
-    repo.syncJobRawScalars(job, { [meta.field]: finalNum });
+    const numPatch = { [meta.field]: finalNum };
+    if (isWave10DirectCostsV2Active(repo?.tenantKeyInfo)) {
+      if (col0 === 10) {
+        numPatch.direct_costs = Math.round(((finalNum ?? 0) + (Number(job.jc_external_costs) || 0)) * 100) / 100;
+      } else if (col0 === 16) {
+        numPatch.direct_costs = Math.round(((Number(job.jc_contractor_costs) || 0) + (finalNum ?? 0)) * 100) / 100;
+      } else if (col0 === 33) {
+        const dcCfg = resolveDirectCostsSettings(repo.tenantKeyInfo);
+        if (dcCfg.useDirectContractorCosts || !dcCfg.useDirectPassthroughCosts) numPatch.jc_contractor_costs = finalNum;
+        else numPatch.jc_external_costs = finalNum;
+      }
+    }
+    repo.syncJobRawScalars(job, numPatch);
     job.raw_scalars[String(col0)] = Number.isFinite(cleaned) ? cleaned : (sanitized ?? "");
     return;
   }

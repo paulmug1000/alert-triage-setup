@@ -8,10 +8,12 @@ import {
   OPERATIONAL_ALERT_VIEWS,
   validateAlertTypeManifestCompleteness,
   deriveAlertSubjectAndCondition,
+  createProactiveSweepSubjectMatcher,
   resolveCanonicalAlertTypeAndCategory,
   normalizeCanonicalAlertCategory,
 } from "../../services/relationalAlertsIdentityService.js";
 import {
+  loadProactiveSweepSubjectMatcher,
   reconcileClientPulseAlerts,
   setClientAlertsExecMode,
   syncAlertMemoryRowsToPulseAlerts,
@@ -2134,4 +2136,108 @@ test("Cat166.16: Full-snapshot ignored CRM alerts supersede cleanly without cros
   const parity = await verifyRelationalAlertsParity({ clientName: "Rascal Test", onlyActive: false, supabase: sb });
   assert.equal(parity.parityReport.results[0].matched, true, JSON.stringify(parity.parityReport.results[0]));
   assert.equal(parity.parityReport.results[0].mismatchCount, 0);
+});
+
+test("Cat166.17: Proactive sweep subject matcher stays rename-proof across jobUuid and project-code lookups", async () => {
+  const jobCfiId = "980e8ff7-e095-49ad-a89c-194b589acdb2";
+  const jobOmnId = "5d8a9397-45c0-4ab4-b263-3d310bd18a7f";
+  const sb = createInMemorySupabase(
+    {
+      clients: [
+        { id: CLIENT_ID, client_name: "Rascal Test", status: "live", alerts_exec_mode: "shadow", metadata: { alerts_exec_mode: "shadow" } },
+      ],
+      pulse_jobs: [
+        {
+          id: jobCfiId,
+          client_id: CLIENT_ID,
+          tab_type: "confirmed",
+          sheet_row_num: 206,
+          customer_name: "Community Foundation Ireland",
+          job_name: "CFI : Donor Research Agent and Reports",
+          project_code: "RSC-2235",
+          revenue: 12852.14,
+        },
+        {
+          id: jobOmnId,
+          client_id: CLIENT_ID,
+          tab_type: "confirmed",
+          sheet_row_num: 226,
+          customer_name: "Omnis Intelligence Limited",
+          job_name: "OMN : Strategy and GTM Proposition",
+          project_code: "RSC-2424",
+          revenue: 32050.0,
+        },
+      ],
+      pulse_job_invoices: [],
+      pulse_job_expenses: [],
+      pulse_retainer_series: [],
+      pulse_retainer_periods: [],
+      pulse_outgoing_items: [],
+      pulse_contractor_entries: [],
+      pulse_employees: [],
+      accounting_invoices: [],
+      accounting_direct_costs: [],
+      crm_deals_raw: [],
+    },
+    { strictSchema: true }
+  );
+
+  const matcher = await loadProactiveSweepSubjectMatcher({
+    sb,
+    clientChunk: [{ clientName: "Rascal Test", _sbCtx: { clientId: CLIENT_ID } }],
+  });
+
+  // 1. Snoozed uninvoiced_revenue row keeps matching after ClickUp rename ("CFI:" -> "CFI :")
+  const oldCfiTaskRow = {
+    fingerprintHash: "2a003c2c21c4898d",
+    alertType: "uninvoiced_revenue",
+    clientName: "Rascal Test",
+    alertSummary: "Completed job has uninvoiced revenue",
+    dataSnapshot: JSON.stringify({
+      alertType: "uninvoiced_revenue",
+      alertKey: "uninvoiced_revenue|Rascal Test|Community Foundation Ireland|community foundation ireland|cfi: donor research agent and reports|code:rsc-2235|uninv:6435.52",
+      jobUuid: jobCfiId,
+      projectCode: "RSC-2235",
+      jobName: "CFI: Donor Research Agent and Reports",
+    }),
+  };
+  const renamedCfiAlert = {
+    alertType: "uninvoiced_revenue",
+    alertKey: "uninvoiced_revenue|Rascal Test|Community Foundation Ireland|community foundation ireland|cfi : donor research agent and reports|code:rsc-2235|uninv:6435.52",
+    jobUuid: jobCfiId,
+    projectCode: "RSC-2235",
+    jobName: "CFI : Donor Research Agent and Reports",
+  };
+  assert.equal(matcher.getMemoryRowSubject(oldCfiTaskRow), `job:${jobCfiId}`);
+  assert.equal(matcher.getAlertSubject("Rascal Test", "uninvoiced_revenue", renamedCfiAlert), `job:${jobCfiId}`);
+
+  // 2. Historical Nov 8 revenue_mismatch row without jobUuid matches renamed job via project code lookup
+  const oldOmnAcceptedRow = {
+    fingerprintHash: "9317302aa8df9f63",
+    alertType: "revenue_mismatch",
+    clientName: "Rascal Test",
+    alertSummary: "Revenue / total invoiced mismatch",
+    dataSnapshot: JSON.stringify({
+      alertType: "revenue_mismatch",
+      alertKey: "revenue_mismatch|Rascal Test|Omnis Intelligence Limited|Omnis : Strategy and GTM Proposition|RSC-2424|rev:32050.00|inv:32158.90",
+      projectCode: "RSC-2424",
+      jobName: "Omnis : Strategy and GTM Proposition",
+      endClientName: "Omnis Intelligence Limited",
+    }),
+  };
+  const renamedOmnAlert = {
+    alertType: "revenue_mismatch",
+    alertKey: "revenue_mismatch|Rascal Test|Omnis Intelligence Limited|OMN : Strategy and GTM Proposition|RSC-2424|rev:32050.00|inv:32158.90",
+    jobUuid: jobOmnId,
+    projectCode: "RSC-2424",
+    jobName: "OMN : Strategy and GTM Proposition",
+    endClientName: "Omnis Intelligence Limited",
+  };
+  assert.equal(matcher.getMemoryRowSubject(oldOmnAcceptedRow), `job:${jobOmnId}`);
+  assert.equal(matcher.getAlertSubject("Rascal Test", "revenue_mismatch", renamedOmnAlert), `job:${jobOmnId}`);
+
+  // 3. normalizeJobSubject aligns job_period:<uuid>:<ym> with job:<uuid> for uninvoiced_new_job supersession
+  const bare = createProactiveSweepSubjectMatcher();
+  assert.equal(bare.normalizeJobSubject(`job_period:${jobCfiId}:2026-12`), `job:${jobCfiId}`);
+  assert.equal(bare.normalizeJobSubject(`job:${jobCfiId}`), `job:${jobCfiId}`);
 });

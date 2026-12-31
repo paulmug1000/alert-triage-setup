@@ -1,4 +1,5 @@
 import { extractSheetIdFromUrl } from "./sheetUtils.js";
+import { isWave10DirectCostsV2Active } from "./calcEngine/wave10DirectCostsVersion.js";
 import { unwrapSheetId } from "./sheetTokenService.js";
 import { checkCommissionsSchemaStatus } from "./commissionsSchemaStatus.js";
 import { memoryCache, trackRedisKeyForClient, encodeRedisPayload, decodeRedisPayload } from "./cacheService.js";
@@ -960,7 +961,13 @@ export function buildPortalPerformanceFromGrids({
     lineItemLabels.push(labelGrid[i]?.[0] !== undefined ? String(labelGrid[i][0]).trim() : "");
   }
   if (!isNoGrossProfitMode && mode.toLowerCase() !== "income" && lineItemLabels.length > 13 && lineItemLabels[11]) {
-    if (directCostsMode === "Contractors") {
+    if (isWave10DirectCostsV2Active(keyInfoData)) {
+      const hasAnyPt = yearBlockConfigs.some((blk) =>
+        Array.from({ length: 12 }, (_, j) => Number(blk.math?.[12]?.[blk.start + j]) || 0).some((v) => Math.abs(v) > 0.005)
+      );
+      lineItemLabels[12] = hasAnyPt ? "Direct pass-through costs" : "Hide";
+      lineItemLabels[13] = "Other expenses - delivery";
+    } else if (directCostsMode === "Contractors") {
       lineItemLabels[12] = "Other expenses - delivery";
       lineItemLabels[13] = "Hide";
     } else if (directCostsMode === "Pass-through") {

@@ -21,6 +21,8 @@
  */
 
 import { isWave9FormulaV2Active } from "./wave9FormulaVersion.js";
+import { isWave10DirectCostsV2Active } from "./wave10DirectCostsVersion.js";
+import { resolveBudgetDirectCostsMonth, resolveNbToFindDualPcts } from "./directCostsV2Helpers.js";
 import { toPositiveRowNum } from "../../utils/rowNumHelpers.js";
 import { parseDateToExcelSerial, computeContractorCashScheduleFromEntries } from "./jobVectors.js";
 import { evaluateSemanticFormula } from "../semanticFormulaService.js";
@@ -438,6 +440,7 @@ export function computeBudgetModel({
   const fyStartYmByFyIdx = Array.from({ length: fyCount }, (_, fy) => String(months[fy * 12]?.ym || "").trim());
   const isIncome = String(tenantKeyInfo.revenue_or_income_mode || "Revenue").trim().toLowerCase() === "income";
   const isContrDC = String(tenantKeyInfo.direct_costs_mode || "Contractors").trim().toLowerCase() === "contractors";
+  const v10Bud = isWave10DirectCostsV2Active(tenantKeyInfo);
   const useGpNo = isNo_(tenantKeyInfo.use_gross_profit_method);
   const profitSharePct = toNumOrZero(tenantKeyInfo.profit_share_pct);
   const profitShareNone = String(tenantKeyInfo.profit_share_accrual || "None").trim().toLowerCase() === "none";
@@ -533,6 +536,7 @@ export function computeBudgetModel({
   const rows = {
     R5: zerosN(totalMonths), R6: zerosN(totalMonths), R7: zerosN(totalMonths), R8: zerosN(totalMonths), R9: zerosN(totalMonths), R10: zerosN(totalMonths),
     R13: zerosN(totalMonths), R14: zerosN(totalMonths), R15: zerosN(totalMonths), R16: zerosN(totalMonths), R17: zerosN(totalMonths), R18: zerosN(totalMonths),
+    R18_contractor: zerosN(totalMonths), R18_passthrough: zerosN(totalMonths),
     R21: blanksN(totalMonths), R22: blanksN(totalMonths), R23: blanksN(totalMonths), R24: blanksN(totalMonths), R25: blanksN(totalMonths), R26: zerosN(totalMonths),
     R29: blanksN(totalMonths), R30: blanksN(totalMonths), R31: blanksN(totalMonths), R33: blanksN(totalMonths), R35: blanksN(totalMonths), R37: blanksN(totalMonths),
     R40: zerosN(totalMonths), R41: zerosN(totalMonths), R43: zerosN(totalMonths), R45: blanksN(totalMonths), R47: zerosN(totalMonths), R49: blanksN(totalMonths),
@@ -765,35 +769,17 @@ export function computeBudgetModel({
 
     // Direct costs R13..R17 + any unpinned direct-cost items (or Assumed Direct Costs % override for the FY)
     const mInFy = m % 12;
-    const assumedDcPct = resolveAssumedDirectCostPctForMonth(normAssumedDcByFy[curFyStartYm], mInFy);
-    let r18 = 0;
-    let unpinnedDcSum = 0;
-    if (assumedDcPct !== null) {
-      rows.R13[m] = round2_(Math.max(0, rows.R5[m]) * assumedDcPct);
-      rows.R14[m] = round2_(Math.max(0, rows.R6[m]) * assumedDcPct);
-      rows.R15[m] = round2_(Math.max(0, rows.R7[m]) * assumedDcPct);
-      rows.R16[m] = round2_(Math.max(0, rows.R8[m]) * assumedDcPct);
-      rows.R17[m] = round2_(Math.max(0, rows.R9[m]) * assumedDcPct);
-      unpinnedDcSum = round2_(Math.max(0, unpinnedRevSum) * assumedDcPct);
-      r18 = rows.R13[m] + rows.R14[m] + rows.R15[m] + rows.R16[m] + rows.R17[m] + unpinnedDcSum;
-    } else {
-      for (const rn of dcRows) {
-        const it = itemsByRowNum.get(rn);
-        const val = it ? resolveMonthlyLineCell_(it, m, ym, { semanticCtx: budgetSemanticCtx, windowOffsetMonths }).value : 0;
-        rows[`R${rn}`][m] = val;
-        r18 += val;
-      }
-      for (const it of unpinnedDcItems) {
-        unpinnedDcSum += resolveMonthlyLineCell_(it, m, ym, { semanticCtx: budgetSemanticCtx, windowOffsetMonths }).value;
-      }
-      r18 += unpinnedDcSum;
-    }
-    rows.R18[m] = r18;
+    const { r18, r18Contr, r18Pt, unpinnedDcSum } = resolveBudgetDirectCostsMonth({
+      v10Bud, tenantKeyInfo, curFyStartYm, m, mInFy, ym, rows, dcRows, unpinnedDcItems, unpinnedRevSum,
+      itemsByRowNum, assumedDcByFy: normAssumedDcByFy, resolveAssumedPctFn: resolveAssumedDirectCostPctForMonth,
+      resolveLineCellFn: resolveMonthlyLineCell_, budgetSemanticCtx, windowOffsetMonths, isIncome, isContrDC, round2Fn: round2_,
+    });
 
     // Income block R21..R25 & Total Revenue/Income R26
-    rows.R21[m] = rows.R5[m] - rows.R13[m];
-    rows.R22[m] = rows.R6[m] - rows.R14[m];
-    rows.R23[m] = rows.R7[m] - rows.R15[m];
+    const budPtRatio = v10Bud && r18 !== 0 ? r18Pt / r18 : (v10Bud ? 0 : 1);
+    rows.R21[m] = rows.R5[m] - rows.R13[m] * budPtRatio;
+    rows.R22[m] = rows.R6[m] - rows.R14[m] * budPtRatio;
+    rows.R23[m] = rows.R7[m] - rows.R15[m] * budPtRatio;
     for (const rn of incManualRows) {
       const it = itemsByRowNum.get(rn);
       const cell = it ? resolveMonthlyLineCell_(it, m, ym, { semanticCtx: budgetSemanticCtx, windowOffsetMonths }) : { value: 0, isBlank: true };
@@ -810,7 +796,7 @@ export function computeBudgetModel({
         toNumOrZero(rows.R23[m]) +
         toNumOrZero(rows.R24[m]) +
         toNumOrZero(rows.R25[m]) +
-        (unpinnedRevSum - unpinnedDcSum) +
+        (unpinnedRevSum - unpinnedDcSum * budPtRatio) +
         unpinnedIncSum
       : r10;
     rows.R26[m] = r26;
@@ -1209,9 +1195,9 @@ export function computeBudgetModel({
     rows.R252[m] = r252;
     rows.R253[m] = r253;
 
-    const r30 = useGpNo ? "" : (isIncome || isContrDC ? r252 : r18);
-    const r31 = useGpNo ? "" : (isIncome || isContrDC ? "" : r252);
-    const r41 = useGpNo ? (isIncome || isContrDC ? r252 + toNumOrZero(r253) : r252 + toNumOrZero(r253) + r18) : toNumOrZero(r253);
+    const r30 = useGpNo ? "" : (v10Bud ? (isIncome ? r252 : r18Pt) : (isIncome || isContrDC ? r252 : r18));
+    const r31 = useGpNo ? "" : (v10Bud ? (isIncome ? "" : r252) : (isIncome || isContrDC ? "" : r252));
+    const r41 = useGpNo ? (v10Bud ? (isIncome ? r252 + toNumOrZero(r253) : r252 + toNumOrZero(r253) + r18Pt) : (isIncome || isContrDC ? r252 + toNumOrZero(r253) : r252 + toNumOrZero(r253) + r18)) : toNumOrZero(r253);
     rows.R30[m] = r30;
     rows.R31[m] = r31;
     rows.R41[m] = r41;
@@ -1255,9 +1241,9 @@ export function computeBudgetModel({
 
       let nextR142 = 0;
       if (b142 !== 0) {
-        const raw142 = isIncome
-          ? r26 * b142 - toNumOrZero(r30) - r113 - r121 - nextR259 - c126Del
-          : r10 * b142 - r18 - (isContrDC ? toNumOrZero(r30) : toNumOrZero(r31)) - r113 - r121 - nextR259 - c126Del;
+        const raw142 = v10Bud
+          ? (isIncome ? r26 * b142 - toNumOrZero(r30) - r18Contr - r113 - r121 - nextR259 - c126Del : r10 * b142 - r18 - toNumOrZero(r31) - r113 - r121 - nextR259 - c126Del)
+          : (isIncome ? r26 * b142 - toNumOrZero(r30) - r113 - r121 - nextR259 - c126Del : r10 * b142 - r18 - (isContrDC ? toNumOrZero(r30) : toNumOrZero(r31)) - r113 - r121 - nextR259 - c126Del);
         nextR142 = raw142 < 0 ? 0 : raw142;
       }
 
@@ -1284,7 +1270,7 @@ export function computeBudgetModel({
     rows.R260[m] = r260;
 
     // Summary rows R29..R49
-    const dcPlusContrForR29 = !isIncome && isContrDC ? r18 : 0;
+    const dcPlusContrForR29 = v10Bud ? r18Contr : (!isIncome && isContrDC ? r18 : 0);
     const r29 = useGpNo ? "" : r113 + r121 + r144 + r259 + dcPlusContrForR29;
     const r33 = useGpNo ? "" : toNumOrZero(r29) + toNumOrZero(r30) + toNumOrZero(r31);
     const r35 = useGpNo ? "" : r26 - /** @type {number} */ (r33);
@@ -1691,9 +1677,11 @@ export function computeNbToFind({
   const isIncome = String(tenantKeyInfo.revenue_or_income_mode || "Revenue").trim().toLowerCase() === "income";
   const nb = nbToFindRow || {};
 
+  const v10 = isWave10DirectCostsV2Active(tenantKeyInfo);
   const useTargets = isYes_(nb.use_targets);
   const useBudget = isYes_(nb.use_budget_for_targets);
-  const dcPct = toNumOrZero(nb.direct_costs_pct);
+  const dualNbPcts = v10 ? resolveNbToFindDualPcts(nb, tenantKeyInfo) : null;
+  const dcPct = dualNbPcts ? dualNbPcts.totalPct : toNumOrZero(nb.direct_costs_pct);
   const targetsConfig = normalizeTargetsConfig(nb?.budget_rollups?.targetsConfig);
 
   const R3 = zerosN(totalMonths);
@@ -1704,6 +1692,8 @@ export function computeNbToFind({
   const R18 = zerosN(totalMonths);
   const R20 = blanksN(totalMonths);
   const R23 = zerosN(totalMonths);
+  const R23_contractor = zerosN(totalMonths);
+  const R23_passthrough = zerosN(totalMonths);
   const R25 = new Array(totalMonths).fill("Yes");
 
   for (let m = 0; m < totalMonths; m++) {
@@ -1842,9 +1832,25 @@ export function computeNbToFind({
 
     const r23 = useNbNo ? 0 : (r20 === "" ? manualDc : toNumOrZero(r20));
     R23[m] = r23;
+    if (dualNbPcts) {
+      if (useNbNo || r23 === 0) {
+        R23_contractor[m] = 0;
+        R23_passthrough[m] = 0;
+      } else if (dualNbPcts.totalPct > 0) {
+        const cAmt = r23 * (dualNbPcts.contractorPct / dualNbPcts.totalPct);
+        R23_contractor[m] = cAmt;
+        R23_passthrough[m] = r23 - cAmt;
+      } else {
+        R23_contractor[m] = r23;
+        R23_passthrough[m] = 0;
+      }
+    } else {
+      R23_contractor[m] = isIncome ? 0 : r23;
+      R23_passthrough[m] = isIncome ? r23 : 0;
+    }
   }
 
-  return { R3, R5, R10, R12, R14, R18, R20, R23, R25 };
+  return { R3, R5, R10, R12, R14, R18, R20, R23, R23_contractor, R23_passthrough, R25 };
 }
 
 // ============================================================================
@@ -1877,8 +1883,10 @@ export function computeOutgoingsRollups({
   const fyCount = Math.max(3, Math.ceil(totalMonths / 12));
   const isIncome = String(tenantKeyInfo.revenue_or_income_mode || "Revenue").trim().toLowerCase() === "income";
   const isContrDC = String(tenantKeyInfo.direct_costs_mode || "Contractors").trim().toLowerCase() === "contractors";
+  const v10Bud = isWave10DirectCostsV2Active(tenantKeyInfo);
   const useGpNo = isNo_(tenantKeyInfo.use_gross_profit_method);
   const v91 = isWave9FormulaV2Active(tenantKeyInfo);
+  const v10 = isWave10DirectCostsV2Active(tenantKeyInfo);
   const vatRate = toNumOrZero(tenantKeyInfo.vat_rate ?? 0.2);
   const profitSharePct = toNumOrZero(tenantKeyInfo.profit_share_pct);
   const profitShareAccrual = String(tenantKeyInfo.profit_share_accrual || "None").trim();
@@ -2214,10 +2222,16 @@ export function computeOutgoingsRollups({
 
     const confRev = toNumOrZero(c.confirmed_revenue);
     const confDc = toNumOrZero(c.confirmed_direct_costs);
+    const confContrDc = v10 ? toNumOrZero(c.confirmed_contractor_costs) : (isIncome ? 0 : isContrDC ? confDc : 0);
+    const confPtDc = v10 ? toNumOrZero(c.confirmed_passthrough_costs) : (isIncome || !isContrDC ? confDc : 0);
     const pipeRev = toNumOrZero(c.pipeline_revenue);
     const pipeDc = toNumOrZero(c.pipeline_direct_costs);
-    const perfR18 = confDc + pipeDc + nb23;
-    R9[m] = isIncome ? 0 : (isContrDC ? perfR18 : 0);
+    const pipeContrDc = v10 ? toNumOrZero(c.pipeline_contractor_costs) : (isIncome ? 0 : isContrDC ? pipeDc : 0);
+    const pipePtDc = v10 ? toNumOrZero(c.pipeline_passthrough_costs) : (isIncome || !isContrDC ? pipeDc : 0);
+    const nbContrDc = v10 ? toNumOrZero(nbToFindResult?.R23_contractor?.[m]) : (isIncome ? 0 : isContrDC ? nb23 : 0);
+    const nbPtDc = v10 ? toNumOrZero(nbToFindResult?.R23_passthrough?.[m]) : (isIncome || !isContrDC ? nb23 : 0);
+    const perfR18 = v10 ? confPtDc + pipePtDc + nbPtDc : confDc + pipeDc + nb23;
+    R9[m] = v10 ? confContrDc + pipeContrDc + nbContrDc : (isIncome ? 0 : (isContrDC ? perfR18 : 0));
 
     let r118 = 0;
     let divDelTotal = 0;
@@ -2256,16 +2270,22 @@ export function computeOutgoingsRollups({
     R228[m] = r228;
 
     // Dashboard invariants needed inside Outgoings R111 & R233
-    const perfR26 = isIncome
-      ? (confRev - confDc) + (pipeRev - pipeDc) + (nb18 - nb23)
-      : confRev + pipeRev + nb18;
+    const perfR26 = v10
+      ? (isIncome ? (confRev - confPtDc) + (pipeRev - pipePtDc) + (nb18 - nbPtDc) : confRev + pipeRev + nb18)
+      : (isIncome ? (confRev - confDc) + (pipeRev - pipeDc) + (nb18 - nb23) : confRev + pipeRev + nb18);
     const dashR9 = perfR26;
-    const dashR4 = isIncome ? confRev - confDc : confRev;
-    const dashR13 = useGpNo ? 0 : (isIncome || isContrDC ? r227 : perfR18);
-    const dashR14 = useGpNo ? 0 : (isIncome || isContrDC ? 0 : r227);
-    const dashR24 = useGpNo
-      ? (isIncome || isContrDC ? r227 : r227 + perfR18)
-      : toNumOrZero(r228);
+    const dashR4 = v10
+      ? (isIncome ? confRev - confPtDc : confRev)
+      : (isIncome ? confRev - confDc : confRev);
+    const dashR13 = v10
+      ? (useGpNo ? 0 : (isIncome ? r227 : perfR18))
+      : (useGpNo ? 0 : (isIncome || isContrDC ? r227 : perfR18));
+    const dashR14 = v10
+      ? (useGpNo ? 0 : (isIncome ? 0 : r227))
+      : (useGpNo ? 0 : (isIncome || isContrDC ? 0 : r227));
+    const dashR24 = v10
+      ? (useGpNo ? (isIncome ? r227 : r227 + perfR18) : toNumOrZero(r228))
+      : (useGpNo ? (isIncome || isContrDC ? r227 : r227 + perfR18) : toNumOrZero(r228));
 
     // Contractor R12..R110 sums
     let cSum = 0;
@@ -2335,7 +2355,9 @@ export function computeOutgoingsRollups({
     R123[m] = useGpNo ? "" : r7Num + r114Val + divNonDelTotal + r236Val;
 
     // Verbatim Outgoings!R237 & Outgoings!R245 / R116 (confirmed only)
-    const confDcExpr = isIncome ? dashR13 : confDc + (isContrDC ? dashR13 : dashR14);
+    const confDcExpr = v10
+      ? (isIncome ? dashR13 + confContrDc : confContrDc + confPtDc + dashR14)
+      : (isIncome ? dashR13 : confDc + (isContrDC ? dashR13 : dashR14));
     const innerBase = dashR4 * a112 - confDcExpr - r6 - cDel - divDelTotal;
     const innerPos = innerBase < 0 ? 0 : innerBase;
     const confProfit = dashR4 - confDcExpr - dashR24 - r6 - r7Num - cDel - cNonDel - r118 - innerPos;

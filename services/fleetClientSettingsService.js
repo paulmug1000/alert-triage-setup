@@ -20,6 +20,8 @@ import {
   saveClientSettings,
 } from "./clientSettingsService.js";
 import { invalidateTenantKeyInfoCache } from "./tenantKeyInfoService.js";
+import { checkDirectCostsV2SchemaStatus } from "./directCostsV2SchemaStatus.js";
+import { resolveDirectCostsSettings } from "./calcEngine/wave10DirectCostsVersion.js";
 import { patchTenantConnectorConfig } from "./stage6SchemaStatus.js";
 import { saveNBToFindSettingsDirect } from "./relationalWorkspaceCashService.js";
 import { recalculateClientPureRelational } from "./calcEngine/pureRelationalCalcEngine.js";
@@ -242,6 +244,7 @@ function buildClientMatrixEntry_(clientRow, tki, sched, nb, out112, defaultKpiCo
       : tki?.making_up_cos_pct;
 
   const revFocus = String(tki?.revenue_or_income_mode || "Revenue").trim() || "Revenue";
+  const dcCfgV10 = resolveDirectCostsSettings(tki || {});
   const dcMode =
     revFocus === "Income"
       ? "Pass-through"
@@ -275,12 +278,14 @@ function buildClientMatrixEntry_(clientRow, tki, sched, nb, out112, defaultKpiCo
     "main.useGrossProfitMethod": tki?.use_gross_profit_method || "Yes",
     "main.revenueSpreadMethod": tki?.revenue_spread_method || "EvenByMonth",
     "main.unevenSplit": tki?.uneven_split || "Yes",
-    "main.qbTaxRegion": extra.qbTaxRegion || "",
     "main.hoursPerWorkday": tki?.hours_per_workday ?? 7.5,
     "main.personalIncomeTaxManaged": tki?.personal_income_tax_managed || "Yes",
     "main.externalSheetLinking": tki?.external_sheet_linking || "No",
     "customisation.revenueFocus": revFocus,
     "customisation.directCostsMode": dcMode,
+    "customisation.useDirectContractorCosts": dcCfgV10.useDirectContractorCosts ? "Yes" : "No",
+    "customisation.useDirectPassthroughCosts": dcCfgV10.useDirectPassthroughCosts ? "Yes" : "No",
+    "jobs.jobCostingPct": dcCfgV10.jobCostingPct,
     "customisation.taxPaymentMethod": tki?.tax_payment_method || "Standard",
     "customisation.currencySymbol": tki?.currency_symbol || "£",
     "customisation.thousandsSeparator": tki?.thousands_separator || ",",
@@ -307,7 +312,6 @@ function buildClientMatrixEntry_(clientRow, tki, sched, nb, out112, defaultKpiCo
     "accounting.rechargedExpensesDeliveryPct":
       Number(tki?.recharged_expenses_delivery_pct ?? 1) === 0 ? "0%" : "100%",
     "accounting.invoiceNumberFormatting": auto.invoiceNumberFormatting || "StripPre",
-    "accounting.expenseStatusMapping": auto.expenseStatusMapping || "Actual",
     "accounting.cashBankAccountsSummary": `${Array.isArray(tki?.tracked_bank_accounts) ? tki.tracked_bank_accounts.length : 0} linked`,
     "accounting.taxReserveBankAccountsSummary": `${Array.isArray(extra.trackedTaxReserveAccounts) ? extra.trackedTaxReserveAccounts.length : 0} linked`,
     "accounting.nonCashBankAccountsSummary": `${Array.isArray(tki?.tracked_non_cash_accounts) ? tki.tracked_non_cash_accounts.length : 0} linked`,
@@ -430,6 +434,11 @@ export async function getFleetClientSettingsMatrix({ supabase = null } = {}) {
   const sb = supabase || getSupabaseAdmin();
   if (!sb) throw new Error("Supabase admin client is not configured.");
 
+  const v10SchemaSt = await checkDirectCostsV2SchemaStatus({ supabase: sb }).catch(() => ({ tenantKeyInfoReady: false }));
+  const effectiveTkiSelect = v10SchemaSt.tenantKeyInfoReady
+    ? `${TKI_SELECT_COLUMNS}, use_direct_contractor_costs, use_direct_passthrough_costs, job_costing_pct`
+    : TKI_SELECT_COLUMNS;
+
   const [clientsRes, tkiRes, schedRes, nbRes, out112Res, globalRes] = await Promise.all([
     fetchAllPagedRows((from, to) =>
       sb
@@ -441,7 +450,7 @@ export async function getFleetClientSettingsMatrix({ supabase = null } = {}) {
     fetchAllPagedRows((from, to) =>
       sb
         .from("tenant_key_info")
-        .select(TKI_SELECT_COLUMNS)
+        .select(effectiveTkiSelect)
         .order("client_id", { ascending: true })
         .range(from, to)
     ),
@@ -586,8 +595,6 @@ function buildSaveClientSettingsPatch_(changes, tki, defaultKpiColourRules) {
       setNested_(patch, "crm.crmDrives", val);
     } else if (settingId === "accounting.invoiceNumberFormatting") {
       setNested_(patch, "accounting.invoiceNumberFormatting", val);
-    } else if (settingId === "accounting.expenseStatusMapping") {
-      setNested_(patch, "accounting.expenseStatusMapping", val);
     } else if (settingId === "accounting.rechargedExpensesDeliveryPct") {
       setNested_(patch, "accounting.rechargedExpensesDeliveryPct", val);
     } else if (settingId.startsWith("main.")) {
@@ -603,7 +610,11 @@ function buildSaveClientSettingsPatch_(changes, tki, defaultKpiColourRules) {
     }
   }
 
-  if (changes["customisation.revenueFocus"] !== undefined && patch.customisation?.directCostsMode === undefined) {
+  if (
+    changes["customisation.revenueFocus"] !== undefined &&
+    patch.customisation?.directCostsMode === undefined &&
+    changes["customisation.useDirectContractorCosts"] === undefined
+  ) {
     setNested_(
       patch,
       "customisation.directCostsMode",

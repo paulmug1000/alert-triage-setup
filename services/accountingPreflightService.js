@@ -138,7 +138,6 @@ export function computeInvoiceSettingsHash({ tki = null, keyInfoGrid = [], dcaGr
         extra: {
           xeroTenantId: tki.key_info_extra?.xeroTenantId || "",
           qbRealmId: tki.key_info_extra?.qbRealmId || "",
-          qbTaxRegion: tki.key_info_extra?.qbTaxRegion || "",
           ...(tki.key_info_extra?.freeagentSubdomain ? { freeagentSubdomain: tki.key_info_extra.freeagentSubdomain } : {}),
           ...(tki.key_info_extra?.sageBusinessId ? { sageBusinessId: tki.key_info_extra.sageBusinessId } : {}),
         },
@@ -153,7 +152,7 @@ export function computeInvoiceSettingsHash({ tki = null, keyInfoGrid = [], dcaGr
         ],
         keyInfoD: sliceGridRect_(keyInfoGrid, 10, 15, 3, 3),   // D11:D16
         keyInfoQ4: keyInfoGrid?.[3]?.[16] ?? "",               // Q4
-        keyInfoX: sliceGridRect_(keyInfoGrid, 1, 4, 23, 23),   // X2:X5
+        keyInfoX: sliceGridRect_(keyInfoGrid, 1, 3, 23, 23),   // X2:X4
         dcaInvRules: sliceGridRect_(dcaGrid, 37, 44, 0, 8),    // A38:I45
         dcaInvOpts: sliceGridRect_(dcaGrid, 46, 52, 1, 1),     // B47:B53
       };
@@ -176,7 +175,6 @@ export function computeExpenseSettingsHash({ tki = null, keyInfoGrid = [], dcaGr
         extra: {
           xeroTenantId: tki.key_info_extra?.xeroTenantId || "",
           qbRealmId: tki.key_info_extra?.qbRealmId || "",
-          qbTaxRegion: tki.key_info_extra?.qbTaxRegion || "",
           ...(tki.key_info_extra?.freeagentSubdomain ? { freeagentSubdomain: tki.key_info_extra.freeagentSubdomain } : {}),
           ...(tki.key_info_extra?.sageBusinessId ? { sageBusinessId: tki.key_info_extra.sageBusinessId } : {}),
         },
@@ -198,7 +196,7 @@ export function computeExpenseSettingsHash({ tki = null, keyInfoGrid = [], dcaGr
           keyInfoGrid?.[0]?.[6] ?? "",  // G1
         ],
         keyInfoQ4: keyInfoGrid?.[3]?.[16] ?? "",               // Q4
-        keyInfoX: sliceGridRect_(keyInfoGrid, 1, 4, 23, 23),   // X2:X5
+        keyInfoX: sliceGridRect_(keyInfoGrid, 1, 3, 23, 23),   // X2:X4
         keyInfoAT: sliceGridRect_(keyInfoGrid, 3, 39, 45, 45), // AT4:AT40
         dcaSharedOpts: sliceGridRect_(dcaGrid, 46, 52, 1, 1),  // B47:B53
         dcaExpModes: sliceGridRect_(dcaGrid, 100, 106, 1, 1),  // B101:B107

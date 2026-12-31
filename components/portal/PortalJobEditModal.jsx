@@ -17,6 +17,7 @@ import { buildJobNoteKey, buildJobNoteLabel } from "../../utils/pulseNotesKeys";
 import RetainerChangeSendDatesModal from "../RetainerChangeSendDatesModal";
 import { CrmModalOverrideBanner, ExternalSheetFieldTrigger, MarkPipelineAlreadyConfirmedButton, AdminDeleteJobDiagnostics, AdminCrmDeleteOverrideCheckbox, RoleModalExtensionsHost } from "../jobs/JobsRoleExtensions";
 import PortalJobModalItemsSection from "./PortalJobModalItemsSection";
+import PortalJobDirectCostsSection from "./jobs/PortalJobDirectCostsSection";
 import JobPhasingScheduleSection from "./jobs/JobPhasingScheduleSection";
 import RetainerLifecycleSection from "./jobs/RetainerLifecycleSection";
 import ClosedMonthDateChangeModal from "./jobs/ClosedMonthDateChangeModal";
@@ -795,7 +796,31 @@ export default function PortalJobEditModal({ ctx }) {
                   })()}
 
                   {/* Row 3: Revenue | Direct Costs | VAT */}
-                  {Boolean(editingJob.isJobCosting || isClientJobCosting) ? (() => {
+                  {Boolean(editingJob.isDualDirectCostsV2) ? (
+                    <PortalJobDirectCostsSection
+                      editingJob={editingJob}
+                      updateJobCostingField={updateJobCostingField}
+                      setEditingJob={setEditingJob}
+                      formLabelStyle={formLabelStyle}
+                      formInputStyle={formInputStyle}
+                      getFieldInputStyle={getFieldInputStyle}
+                      getFieldLockTitle={getFieldLockTitle}
+                      isEditFieldLocked={isEditFieldLocked}
+                      isReadOnly={isReadOnly}
+                      isSysAdmin={isSysAdmin}
+                      currencySymbol={currencySymbol}
+                      thousandsSeparator={thousandsSeparator}
+                      showRechRow={editingJob.type === "Confirmed" && !isConvertingExistingToVar && !(isPersistedEditingJob && editingJob.originalIsVariableRetainer) && isRechargedActiveForJob(editingJob)}
+                      isRetainerRow3={String(editingJob.projectRetainer || "").toLowerCase() === "retainer"}
+                      isVarRetainerRow3={Boolean(editingJob.isVariableRetainerSeries || isConvertingExistingToVar || (isPersistedEditingJob && editingJob.originalIsVariableRetainer))}
+                      jcRevDisabled={Boolean(isEditFieldLocked("revenue") || editingJob?.externalSheetLinks?.revenue?.linked)}
+                      jcRevLockedTitle={editingJob?.externalSheetLinks?.revenue?.linked ? "Synced with linked source" : getFieldLockTitle("revenue")}
+                      applyRechargedSmartAllocation={applyRechargedSmartAllocation}
+                      editingJobInvoiceMatchInfo={editingJobInvoiceMatchInfo}
+                      editingJobCostMatchInfo={editingJobCostMatchInfo}
+                      totalBillableFormatted={computeJobCostingTotals(editingJob).totalRevFormatted}
+                    />
+                  ) : Boolean(editingJob.isJobCosting || isClientJobCosting) ? (() => {
                     const jcTotals = computeJobCostingTotals(editingJob);
                     const rechActive = !isConvertingExistingToVar && !(isPersistedEditingJob && editingJob.originalIsVariableRetainer) && isRechargedActiveForJob(editingJob);
                     const showRechRow = editingJob.type === "Confirmed" && rechActive;

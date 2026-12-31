@@ -58,6 +58,11 @@ import { invalidatePmaClientCache } from "../cacheService.js";
 import { invalidateClientActivityCache } from "../activityService.js";
 import { reconcileClientContractorCommissionBills } from "../commissionsService.js";
 import { reconcileClientContractorCommitments } from "../contractorCommitmentsService.js";
+import { isWave10DirectCostsV2Active } from "../calcEngine/wave10DirectCostsVersion.js";
+import {
+  computeWave10LockedContractorFromExpenses,
+  resolveExpenseAutoCostCategoryForRepo,
+} from "../directCostsV2JobReadWriteHelpers.js";
 import {
   markClientRelationalInputsDirty,
   recalculateClientPureRelational,
@@ -2787,6 +2792,7 @@ function processPartPaidExpensesOnRepo_(repo, { keyInfoGrid = [], nowDate = new 
           semantic_formulas: {},
         };
         repo.syncExpenseRawCells(createdBal);
+        resolveExpenseAutoCostCategoryForRepo(repo, { accountCode: primary.account_code, accountName: primary.account_name }, createdBal);
         repo.upsertExpense(createdBal);
       }
 
@@ -3654,21 +3660,28 @@ function applyLockedContractorCostsOnRepoJob_(repo, job) {
     return false;
   }
   if (isFixedRetainerJob_(repo, job) || Boolean(getVarRetainerTagFromJob_(job).meta)) return false;
+  const v10Active = isWave10DirectCostsV2Active(repo.tenantKeyInfo);
   const isJc = Boolean(
     job.is_job_costing ||
       isJobCostingStyle({ keyInfoD11: repo.tenantKeyInfo?.job_costing_style })
   );
-  if (!isJc) return false;
+  if (!isJc && !v10Active) return false;
 
   const exps = repo.getExpensesForJob(job.id) || [];
-  const realAttachedBills = sumRealReceivedJobExpenses(exps);
-  const extNum = Math.max(0, parseMoneyLocal_(job.jc_external_costs));
-  const nextContractor = computeJobCostingContractorFromBills({
-    realAttachedBills,
-    externalCosts: extNum,
-    legacyPropSuccFeeAmt: 0,
-  });
-  const nextDirectCosts = round2_(nextContractor + extNum);
+  let nextContractor;
+  let nextDirectCosts;
+  if (v10Active) {
+    ({ nextContractor, nextDirectCosts } = computeWave10LockedContractorFromExpenses(exps, job, repo.tenantKeyInfo));
+  } else {
+    const realAttachedBills = sumRealReceivedJobExpenses(exps);
+    const extNum = Math.max(0, parseMoneyLocal_(job.jc_external_costs));
+    nextContractor = computeJobCostingContractorFromBills({
+      realAttachedBills,
+      externalCosts: extNum,
+      legacyPropSuccFeeAmt: 0,
+    });
+    nextDirectCosts = round2_(nextContractor + extNum);
+  }
 
   const hasContractorFormula =
     Boolean(job.field_formulas?.jc_contractor_costs && String(job.field_formulas.jc_contractor_costs).trim().startsWith("=")) ||
@@ -3775,6 +3788,7 @@ function updateConfirmedExpenseOnRepo_(repo, job, exp, appData, { skipAmountUpda
     }
   }
 
+  resolveExpenseAutoCostCategoryForRepo(repo, appData, exp);
   repo.syncExpenseRawCells(exp);
   repo.upsertExpense(exp);
   applyLockedContractorCostsOnRepoJob_(repo, job);

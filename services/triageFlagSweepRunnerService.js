@@ -16,7 +16,7 @@ import { loadTenantKeyInfo } from "./tenantKeyInfoService.js";
 import { resolveSupabaseSheetContext, isVirtualSupabaseSheetId, yieldIfInteractiveTrafficActive_ } from "./masterEngineService.js";
 import { ensureFreshMasterComparisons } from "./masterSyncEngine.js";
 import { preloadClientRelationalProactiveBundle, isInvoicePlaceholderActiveFromBundle, isExpensePlaceholderActiveFromBundle, runRelationalProactiveChecksForClient } from "./relationalProactiveService.js";
-import { ALERT_TYPE_MANIFEST } from "./relationalAlertsIdentityService.js";
+import { ALERT_TYPE_MANIFEST, createProactiveSweepSubjectMatcher } from "./relationalAlertsIdentityService.js";
 import { preloadClientRelationalJobsBundle, buildRelationalFormattedTabRowsFromBundle } from "./relationalJobsService.js";
 import { setTriageRefreshStatus, readAutoUpdatesClientRows_, AUTOLOG_TYPE_PATTERNS, isValidFrequency, readRecentAutoLogEntries_, evaluateAutomationStatus_, isMissingItemAlertForPipelineCheck_, hasPipelineOrEmptyMissingOptions_ } from "./triageShared.js";
 import { handleAnalyzeAlert } from "./triageAnalyzerService.js";
@@ -1228,6 +1228,14 @@ export async function handleRunFlagSweep(req, res, sheets) {
         }
       }
 
+      let proactiveSubjMatcher = createProactiveSweepSubjectMatcher();
+      if (sweepItems.some(it => it.category === "proactive") || memoryRows.some(r => r.alertType === "uninvoiced_new_job" || r.alertType === "uninvoiced_revenue")) {
+        try {
+          const sbPro = getSupabaseAdmin();
+          if (sbPro) proactiveSubjMatcher = await (await import("./relationalAlertsService.js")).loadProactiveSweepSubjectMatcher({ sb: sbPro, clientChunk, resolveClientContext: (cl) => resolveSupabaseSheetContext({ clientName: cl.clientName, spreadsheetId: cl.clientSheetId, masterSheetId: cl.masterSheetId }) });
+        } catch (_) { }
+      }
+
       // Auto-resolve any legacy/cached "uninvoiced_new_job" rows superseded by "uninvoiced_revenue" for the same job
       const revenueJobKeys = new Set();
       memoryRows.forEach(r => {
@@ -1236,6 +1244,8 @@ export async function handleRunFlagSweep(req, res, sheets) {
             const snap = JSON.parse(r.dataSnapshot || "{}");
             const jobKey = snap.stableJobKey || snap.metadata?.stableJobKey;
             if (jobKey) revenueJobKeys.add(`${r.clientName}:::${jobKey}`);
+            const subj = proactiveSubjMatcher.normalizeJobSubject(proactiveSubjMatcher.getMemoryRowSubject(r, snap));
+            if (subj) revenueJobKeys.add(`${r.clientName}:::subj:${subj}`);
           } catch (e) { }
         }
       });
@@ -1244,6 +1254,8 @@ export async function handleRunFlagSweep(req, res, sheets) {
           (item.alerts || []).forEach(a => {
             const jobKey = a.stableJobKey || a.metadata?.stableJobKey;
             if (jobKey) revenueJobKeys.add(`${item.clientName}:::${jobKey}`);
+            const subj = proactiveSubjMatcher.normalizeJobSubject(proactiveSubjMatcher.getAlertSubject(item.clientName, "uninvoiced_revenue", a));
+            if (subj) revenueJobKeys.add(`${item.clientName}:::subj:${subj}`);
           });
         }
       });
@@ -1256,7 +1268,9 @@ export async function handleRunFlagSweep(req, res, sheets) {
             try {
               const snap = JSON.parse(r.dataSnapshot || "{}");
               const jobKey = snap.stableJobKey || snap.metadata?.stableJobKey;
-              return jobKey && revenueJobKeys.has(`${r.clientName}:::${jobKey}`);
+              if (jobKey && revenueJobKeys.has(`${r.clientName}:::${jobKey}`)) return true;
+              const subj = proactiveSubjMatcher.normalizeJobSubject(proactiveSubjMatcher.getMemoryRowSubject(r, snap));
+              return Boolean(subj && revenueJobKeys.has(`${r.clientName}:::subj:${subj}`));
             } catch (e) { return false; }
           })()
         );
@@ -1345,6 +1359,7 @@ export async function handleRunFlagSweep(req, res, sheets) {
             item.category === "proactive"
               ? memoryRows.filter((r) => r.clientName === item.clientName && r.alertType === item.alertType)
               : [];
+          const currentItemProactiveSubjs = item.category === "proactive" ? proactiveSubjMatcher.collectAlertSubjectsSet(item.clientName, item.alertType, item.alerts) : null;
           (item.alerts || []).forEach(a => {
             if (a._fingerprint) freshHashes.add(a._fingerprint);
             if (a._legacyFingerprint) freshHashes.add(a._legacyFingerprint);
@@ -1352,13 +1367,14 @@ export async function handleRunFlagSweep(req, res, sheets) {
               a._matchedLegacyFingerprints.forEach(h => freshHashes.add(h));
             }
             if (item.category === "proactive") {
+              const aSubj = proactiveSubjMatcher.getAlertSubject(item.clientName, item.alertType, a);
               clientProactiveMemRows.forEach(r => {
                 try {
                   let snap = parsedSnapCache.get(r.fingerprintHash);
-                  if (!snap) {
-                    snap = JSON.parse(r.dataSnapshot || "{}");
-                    parsedSnapCache.set(r.fingerprintHash, snap);
-                  }
+                  if (!snap) { snap = JSON.parse(r.dataSnapshot || "{}"); parsedSnapCache.set(r.fingerprintHash, snap); }
+                  const rSubj = proactiveSubjMatcher.getMemoryRowSubject(r, snap);
+                  if (aSubj && rSubj === aSubj) { freshHashes.add(r.fingerprintHash); return; }
+                  if (rSubj && currentItemProactiveSubjs?.has(rSubj)) return;
                   const snapKey = snap.alertKey || "";
                   const snapLegacy = snap.legacyAlertKey || "";
                   if (
@@ -1479,6 +1495,7 @@ export async function handleRunFlagSweep(req, res, sheets) {
 
         const currentItemFingerprints = new Set((item.alerts || []).map(a => a._fingerprint).filter(Boolean));
         const currentItemAlertKeys = new Set((item.alerts || []).map(a => a.alertKey).filter(Boolean));
+        const currentItemProactiveSubjs = item.category === "proactive" ? proactiveSubjMatcher.collectAlertSubjectsSet(item.clientName, item.alertType, item.alerts) : null;
         const claimedMemoryRowIndices = new Set();
         const getMemoryClaimKey = (r) => r?.fingerprintHash || (r?.rowIndex != null ? `row:${r.rowIndex}` : null);
         const stagedNewAlerts = [];
@@ -1563,6 +1580,7 @@ export async function handleRunFlagSweep(req, res, sheets) {
               }
               return parsedSnapCache.get(row);
             };
+            const alertProactiveSubj = item.category === "proactive" ? proactiveSubjMatcher.getAlertSubject(item.clientName, item.alertType, alert) : "";
             const candidateMatches = memoryRows.filter(r => {
               if (r.clientName !== item.clientName) return false;
               const claimKey = getMemoryClaimKey(r);
@@ -1579,6 +1597,9 @@ export async function handleRunFlagSweep(req, res, sheets) {
               if (item.category === "proactive" && r.alertType === item.alertType) {
                 if (item.alertType === "sub_zero_cash_dip") return true;
                 const snap = getSnap(r);
+                const rSubj = proactiveSubjMatcher.getMemoryRowSubject(r, snap);
+                if (alertProactiveSubj && rSubj === alertProactiveSubj) return true;
+                if (rSubj && currentItemProactiveSubjs?.has(rSubj) && rSubj !== alertProactiveSubj) return false;
                 const snapKey = snap.alertKey || "";
                 const snapLegacy = snap.legacyAlertKey || "";
                 if (snapKey && currentItemAlertKeys.has(snapKey) && snapKey !== alert.alertKey) return false;
@@ -1596,9 +1617,9 @@ export async function handleRunFlagSweep(req, res, sheets) {
             // Tie-break: if both are active ("cached"), prefer the row that already has cachedOptionsJSON and earliest firstSeen
             const isExactMemoryMatch = (r) => {
               if (r.fingerprintHash === alert._fingerprint) return true;
-              if (item.category === "proactive" && alert.alertKey) {
+              if (item.category === "proactive") {
                 const snap = getSnap(r);
-                if (snap.alertKey && snap.alertKey === alert.alertKey) return true;
+                if ((alert.alertKey && snap.alertKey === alert.alertKey) || (alertProactiveSubj && proactiveSubjMatcher.getMemoryRowSubject(r, snap) === alertProactiveSubj)) return true;
               }
               return false;
             };

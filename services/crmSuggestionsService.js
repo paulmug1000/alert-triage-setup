@@ -102,6 +102,19 @@ const CRM_KNOWN_FIELD_MATCHERS = {
     /^disbursements?$/i,
     /^expenses?$/i
   ],
+  directContractorCosts: [
+    /^direct\s*contractor\s*costs?$/i,
+    /^contractor\s*costs?$/i,
+    /^freelancer?\s*costs?$/i,
+    /^sub[\s-]?contractor\s*costs?$/i,
+  ],
+  directPassthroughCosts: [
+    /^direct\s*pass[\s-]?through\s*costs?$/i,
+    /^pass[\s-]?through\s*costs?$/i,
+    /^external\s*costs?$/i,
+    /^third[\s-]*party\s*costs?$/i,
+    /^disbursements?$/i,
+  ],
   startDate: [
     /^start\s*date$/i,
     /^start\s*on$/i,

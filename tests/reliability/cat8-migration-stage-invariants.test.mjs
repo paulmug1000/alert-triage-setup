@@ -993,7 +993,6 @@ test("Cat8.9: Stage 9B-2b clientSettings relational round-trip, Azure secret red
         useGrossProfitMethod: "No",
         revenueSpreadMethod: "EvenByDayFlatMonths",
         unevenSplit: "No",
-        qbTaxRegion: "US",
         hoursPerWorkday: "8",
         primaryCurrency: "GBP",
         externalSheetLinking: "No",
@@ -1019,7 +1018,6 @@ test("Cat8.9: Stage 9B-2b clientSettings relational round-trip, Azure secret red
       accounting: {
         toolInUse: "Xero",
         invoiceNumberFormatting: "Actual",
-        expenseStatusMapping: "Estimated",
         bankAccounts: ["Operating", "Savings"],
         bankAccountIds: ["id-op", "id-sav"],
         bankAccountDetails: [
@@ -1139,7 +1137,7 @@ test("Cat8.9: Stage 9B-2b clientSettings relational round-trip, Azure secret red
   assert.equal(savedTki.revenue_spread_method, "EvenByDayFlatMonths");
   assert.equal(savedTki.uneven_split, "No");
   assert.equal(savedTki.hours_per_workday, 8);
-  assert.equal(savedTki.key_info_extra?.qbTaxRegion, "US");
+  assert.equal(savedTki.key_info_extra?.qbTaxRegion, undefined);
 
   // Outgoings!A112 synchronized
   const { data: out112 } = await supabase
@@ -1164,7 +1162,7 @@ test("Cat8.9: Stage 9B-2b clientSettings relational round-trip, Azure secret red
   assert.equal(secretRows.length, 1);
   assert.ok(!String(secretRows[0].encrypted_payload || "").includes(AZURE_SECRET), "Azure secret must not be stored in plaintext");
   assert.equal(savedTki.cashflow_contractors_method, "Cell values");
-  assert.equal(savedTki.key_info_extra?.qbTaxRegion, "US");
+  assert.equal(savedTki.key_info_extra?.qbTaxRegion, undefined);
   assert.equal(savedTki.hours_per_workday, 8);
 
   // Read back via getClientSettings with 0 Google Sheets calls
@@ -1180,12 +1178,13 @@ test("Cat8.9: Stage 9B-2b clientSettings relational round-trip, Azure secret red
   assert.equal(readBack.main.useGrossProfitMethod, "No");
   assert.equal(readBack.main.revenueSpreadMethod, "EvenByDayFlatMonths");
   assert.equal(readBack.main.unevenSplit, "No");
-  assert.equal(readBack.main.qbTaxRegion, "US");
+  assert.equal(Object.prototype.hasOwnProperty.call(readBack.main, "qbTaxRegion"), false);
   assert.equal(readBack.main.hoursPerWorkday, "8");
   assert.equal(readBack.customisation.makingUpCostOfSalePercent, "12.5%");
   assert.equal(readBack.customisation.kpiColouring.grossProfit.greenAbove, "52.00%");
   assert.equal(readBack.accounting.invoiceNumberFormatting, "Actual");
-  assert.equal(readBack.accounting.expenseStatusMapping, "Estimated");
+  assert.equal(savedTki.automation_config?.expenseStatusMapping, undefined);
+  assert.equal(Object.prototype.hasOwnProperty.call(readBack.accounting, "expenseStatusMapping"), false);
   assert.equal(readBack.accounting.rechargedExpensesDeliveryPct, "0%");
   assert.deepEqual(readBack.accounting.sheetRemainingCategories, ["Description", "Advertising"]);
   assert.equal(readBack.crm.excel.azureClientSecret, "••••••••");

@@ -3468,6 +3468,12 @@ export async function seedNewClientTemplatesToSupabase(
     direct_costs_mode: effectiveDirectCostsMode,
   });
 
+  const effectiveJobCostingPct = Number(pMain.jobCostingPct ?? 0) || 0;
+  const effectiveUseDirectContractorCosts =
+    effectiveJobCostingPct > 0 ? "Yes" : (pMain.useDirectContractorCosts === "Yes" ? "Yes" : "No");
+  const effectiveUseDirectPassthroughCosts =
+    pMain.useDirectPassthroughCosts === "Yes" ? "Yes" : "No";
+
   // 1. Seed canonical typed KeyInfo row
   await upsertTenantKeyInfo(
     { clientId, clientName, normalizedKey: resolvedNorm },
@@ -3479,6 +3485,9 @@ export async function seedNewClientTemplatesToSupabase(
       fy_count: pMain.fyCount,
       revenue_or_income_mode: pMain.revenueOrIncomeMode,
       direct_costs_mode: effectiveDirectCostsMode,
+      use_direct_contractor_costs: effectiveUseDirectContractorCosts,
+      use_direct_passthrough_costs: effectiveUseDirectPassthroughCosts,
+      job_costing_pct: effectiveJobCostingPct,
       accounting_tool: accountingTool || "None",
       crm_tool: crmTool || "None",
       crm_drives: crmDrives || "NA",
@@ -3543,7 +3552,6 @@ export async function seedNewClientTemplatesToSupabase(
       payroll_tax_tables: payrollTaxTables,
       automation_config: {
         invoiceNumberFormatting: pAuto.invoiceNumberFormatting,
-        expenseStatusMapping: pAuto.expenseStatusMapping,
         frequencies: { ...pAuto.frequencies },
         invoices: {
           ...pAuto.invoices,
@@ -3626,7 +3634,6 @@ export async function seedNewClientTemplatesToSupabase(
             "CurrencyCode", "CurrencyRate", "AmountDue", "AmountPaid", "DueDate",
           ];
           const row1 = new Array(80).fill("");
-          row1[5] = "Xero conv";
           row1[79] = "Date";
           const row2 = new Array(93).fill("");
           jnlCanonicalHeaders.forEach((h, i) => {

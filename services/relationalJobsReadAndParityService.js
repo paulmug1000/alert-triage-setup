@@ -1022,7 +1022,7 @@ export async function preloadClientRelationalJobsBundle(
  * `pulse_job_invoices`, `pulse_job_expenses`, and stored `tabHeaders`) without
  * reading `master_sheet_grids` or Google Sheets.
  */
-export function buildCanonicalJobTabHeaderRow(tabName = "Confirmed", { isJobCosting = false } = {}) {
+export function buildCanonicalJobTabHeaderRow(tabName = "Confirmed", { isJobCosting = false, isWave10V2 = false } = {}) {
   const isPipeline = tabName === "Pipeline";
   const row = new Array(isPipeline ? 108 : 107).fill("");
   row[0] = "Client";
@@ -1030,7 +1030,13 @@ export function buildCanonicalJobTabHeaderRow(tabName = "Confirmed", { isJobCost
   row[2] = "Project code";
   row[3] = isPipeline ? "Date originally added to pipeline" : "Date conf";
   row[4] = "Lead src";
-  if (isJobCosting) {
+  if (isWave10V2) {
+    row[10] = "Direct contractor costs";
+    row[12] = "";
+    row[13] = "Equiv. contractor costs";
+    row[14] = "Contractor costs check";
+    row[16] = "Direct pass-through costs";
+  } else if (isJobCosting) {
     row[10] = "Contractor costs";
     row[12] = "Equiv no of days in project";
     row[13] = "Equiv contr costs";
@@ -1042,7 +1048,7 @@ export function buildCanonicalJobTabHeaderRow(tabName = "Confirmed", { isJobCost
   }
   row[30] = "RevUnevenSplit";
   row[32] = "Revenue (Proj total / Ongoing pm) - excl VAT";
-  row[33] = "Direct costs (Proj total / Ongoing pm) - excl VAT";
+  row[33] = isWave10V2 ? "Total direct costs" : "Direct costs (Proj total / Ongoing pm) - excl VAT";
   row[34] = "VAT?";
   row[35] = "Project / retainer";
   row[36] = "Prod. line";

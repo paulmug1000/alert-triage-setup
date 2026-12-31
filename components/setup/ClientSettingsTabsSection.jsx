@@ -7,10 +7,11 @@ import AutomationSettingsPanel from "../AutomationSettingsPanel";
 import DepreciationTreatmentPanel from "../expenses/DepreciationTreatmentPanel";
 import InvoiceNumberFormattingControl from "./InvoiceNumberFormattingControl";
 import CrmExpandedToolConfigFields from "./CrmExpandedToolConfigFields";
+import DirectCostsSettingsFields from "./DirectCostsSettingsFields";
 import Spinner from "../Spinner";
 import { formatExcelOrStringDate } from "../../utils/crmPreviewHelpers";
 import { normalizeMaternityPolicy } from "../../utils/salaryAdjustmentCore";
-import { ACCOUNTING_TOOL_OPTIONS, CONTRACTORS_HANDLING_OPTIONS, CRM_COMMISSION_FIELDS, CRM_DRIVES_OPTIONS, CRM_PULSE_FIELDS, CRM_START_DATE_RULES, CRM_TOOL_OPTIONS, CURRENCY_SYMBOL_OPTIONS, ChipInput, DIRECT_COSTS_MODE_OPTIONS, EXPENSE_STATUS_MAPPING_OPTIONS, HOURS_PER_WORKDAY_OPTIONS, INVOICE_METHOD_OPTIONS, MOVE_CRM_DATES_OPTIONS, PAYE_CYCLE_OPTIONS, PRIMARY_CURRENCY_OPTIONS, PROFIT_SHARE_ACCRUE_OPTIONS, PROFIT_SHARE_PAYMENT_OPTIONS, PROJECT_DATE_ADJUST_OPTIONS, QB_TAX_REGION_OPTIONS, RETAINER_DATES_OPTIONS, RETAINER_DUR_OPTIONS, REVENUE_FOCUS_OPTIONS, REVENUE_SPREAD_OPTIONS, TAX_PAYMENT_METHOD_OPTIONS, THOUSANDS_SEPARATOR_OPTIONS, VAT_PAYMENT_SCHEME_OPTIONS, VAT_QUARTERS_OPTIONS, YES_NO_OPTIONS, formatDefaultCommissionTermsPreview } from "../ClientSettingsView";
+import { ACCOUNTING_TOOL_OPTIONS, CONTRACTORS_HANDLING_OPTIONS, CRM_COMMISSION_FIELDS, CRM_DRIVES_OPTIONS, CRM_PULSE_FIELDS, CRM_START_DATE_RULES, CRM_TOOL_OPTIONS, CURRENCY_SYMBOL_OPTIONS, ChipInput, DIRECT_COSTS_MODE_OPTIONS, HOURS_PER_WORKDAY_OPTIONS, INVOICE_METHOD_OPTIONS, MOVE_CRM_DATES_OPTIONS, PAYE_CYCLE_OPTIONS, PRIMARY_CURRENCY_OPTIONS, PROFIT_SHARE_ACCRUE_OPTIONS, PROFIT_SHARE_PAYMENT_OPTIONS, PROJECT_DATE_ADJUST_OPTIONS, RETAINER_DATES_OPTIONS, RETAINER_DUR_OPTIONS, REVENUE_FOCUS_OPTIONS, REVENUE_SPREAD_OPTIONS, TAX_PAYMENT_METHOD_OPTIONS, THOUSANDS_SEPARATOR_OPTIONS, VAT_PAYMENT_SCHEME_OPTIONS, VAT_QUARTERS_OPTIONS, YES_NO_OPTIONS, formatDefaultCommissionTermsPreview } from "../ClientSettingsView";
 
 export function ClientSettingsTabsSection({ ctx }) {
   const {
@@ -522,26 +523,6 @@ export function ClientSettingsTabsSection({ ctx }) {
                         {renderCellRef("KeyInfo!D16")}
                       </div>
 
-                      <div data-setting-id="setting-main-qbTaxRegion" style={settingHighlightStyle("setting-main-qbTaxRegion")}>
-                        <label style={{ fontSize: "12px", fontWeight: "600", color: "#334155", display: "flex", alignItems: "center", gap: "5px", marginBottom: "4px" }}>
-                          <span>QuickBooks tax region</span>
-                          {renderAdminNote("main.qbTaxRegion")}
-                        </label>
-                        <select
-                          value={settings.main?.qbTaxRegion || ""}
-                          onChange={(e) => updateSettingsField(prev => ({ ...prev, main: { ...prev.main, qbTaxRegion: e.target.value } }))}
-                          style={{ width: "100%", padding: "8px 12px", borderRadius: "6px", border: "1px solid #CBD5E1", fontSize: "13px", boxSizing: "border-box" }}
-                        >
-                          {QB_TAX_REGION_OPTIONS.map(opt => (
-                            <option key={opt.value || "none"} value={opt.value}>{opt.label}</option>
-                          ))}
-                          {settings.main?.qbTaxRegion && !QB_TAX_REGION_OPTIONS.some(o => o.value === settings.main.qbTaxRegion) && (
-                            <option value={settings.main.qbTaxRegion}>{settings.main.qbTaxRegion}</option>
-                          )}
-                        </select>
-                        {renderCellRef("KeyInfo!X5")}
-                      </div>
-
                       <div data-setting-id="setting-main-hoursPerWorkday" style={settingHighlightStyle("setting-main-hoursPerWorkday")}>
                         <label style={{ fontSize: "12px", fontWeight: "600", color: "#334155", display: "flex", alignItems: "center", gap: "5px", marginBottom: "4px" }}>
                           <span>Hours per workday</span>
@@ -617,6 +598,22 @@ export function ClientSettingsTabsSection({ ctx }) {
                           <span>Direct costs considered as</span>
                           {renderAdminNote("main.directCostsMode")}
                         </label>
+                        {settings.customisation?.wave10DirectCostsActive ? (
+                          <DirectCostsSettingsFields
+                            useDirectContractorCosts={settings.customisation?.useDirectContractorCosts || "No"}
+                            useDirectPassthroughCosts={settings.customisation?.useDirectPassthroughCosts || "No"}
+                            jobCostingPct={settings.customisation?.jobCostingPct ?? settings.jobs?.jobCostingPct ?? 0}
+                            isSysAdmin={isSysAdmin}
+                            renderCellRef={renderCellRef}
+                            hasStalePassthroughCats={Array.isArray(settings.accounting?.passThroughManual) && settings.accounting.passThroughManual.length > 0}
+                            onChange={(patch) => updateSettingsField(prev => ({
+                              ...prev,
+                              customisation: { ...prev.customisation, ...patch },
+                              jobs: { ...prev.jobs, jobCostingPct: patch.jobCostingPct },
+                            }))}
+                          />
+                        ) : (
+                        <>
                         <select
                           value={(settings.customisation?.revenueFocus || "Revenue") === "Income" ? "Pass-through" : (settings.customisation?.directCostsMode || "Contractors")}
                           disabled={(settings.customisation?.revenueFocus || "Revenue") === "Income"}
@@ -644,6 +641,8 @@ export function ClientSettingsTabsSection({ ctx }) {
                           </div>
                         )}
                         {renderCellRef("KeyInfo!D8")}
+                        </>
+                        )}
                       </div>
 
                       <div data-setting-id="setting-main-taxPaymentMethod" style={settingHighlightStyle("setting-main-taxPaymentMethod")}>
@@ -2227,68 +2226,6 @@ export function ClientSettingsTabsSection({ ctx }) {
                     />
                   </div>
 
-                  {/* Expense status mapping (JnlAppList!F2) - Admin only */}
-                  {effectiveIsAdmin && (
-                    <div data-setting-id="setting-accounting-expenseStatusMapping" style={{ marginBottom: "28px", background: "#FFFFFF", borderRadius: "10px", padding: "20px", border: "1px solid #E2E8F0", boxShadow: "0 1px 3px rgba(0,0,0,0.02)", ...settingHighlightStyle("setting-accounting-expenseStatusMapping") }}>
-                      <div style={{ marginBottom: "16px", borderBottom: "1px solid #F1F5F9", paddingBottom: "12px" }}>
-                        <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-                          <h4 style={{ margin: "0 0 4px", fontSize: "16px", fontWeight: "700", color: "#0F172A", display: "flex", alignItems: "center", gap: "6px" }}>
-                            <span>Expense status mapping</span>
-                            {renderAdminNote("accounting.expenseStatusMapping")}
-                          </h4>
-                          <span style={{ fontSize: "10px", fontWeight: "700", textTransform: "uppercase", letterSpacing: "0.05em", color: "#7C3AED", background: "#F5F3FF", border: "1px solid #DDD6FE", padding: "2px 6px", borderRadius: "4px" }}>
-                            Admin only
-                          </span>
-                        </div>
-                        <p style={{ margin: 0, fontSize: "13px", color: "#64748B" }}>
-                          Configure how journal and expense statuses are mapped from your accounting tool.
-                        </p>
-                        {renderCellRef("JnlAppList!F2")}
-                      </div>
-
-                      <div style={{ maxWidth: "340px" }}>
-                        <label style={{ fontSize: "12px", fontWeight: "600", color: "#334155", display: "block", marginBottom: "6px" }}>
-                          Mapping rule
-                        </label>
-                        <select
-                          value={settings.accounting?.expenseStatusMapping || "Actual"}
-                          disabled={!effectiveIsAdmin}
-                          onChange={(e) => {
-                            if (!effectiveIsAdmin) return;
-                            updateSettingsField(prev => ({
-                              ...prev,
-                              accounting: {
-                                ...prev.accounting,
-                                expenseStatusMapping: e.target.value
-                              }
-                            }));
-                          }}
-                          style={{
-                            width: "100%",
-                            padding: "9px 12px",
-                            borderRadius: "6px",
-                            border: "1px solid #CBD5E1",
-                            fontSize: "13px",
-                            color: "#0F172A",
-                            background: "#FFFFFF",
-                            boxSizing: "border-box"
-                          }}
-                        >
-                          {EXPENSE_STATUS_MAPPING_OPTIONS.map(opt => (
-                            <option key={opt.value} value={opt.value}>
-                              {opt.label}
-                            </option>
-                          ))}
-                        </select>
-                        {effectiveIsAdmin && showCellRefs && (
-                          <div style={{ fontSize: "11px", color: "#64748B", marginTop: "6px" }}>
-                            Stored in Master Sheet cell <code style={{ background: "#F1F5F9", padding: "1px 4px", borderRadius: "4px" }}>JnlAppList!F2</code>
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                  )}
-
                   {/* Manual Tracking Categories (KeyInfo!AT4:AT40) */}
                   <div data-setting-id="setting-accounting-manualCategories" style={{ marginBottom: "28px", background: "#F8FAFC", borderRadius: "10px", padding: "16px", border: "1px solid #E2E8F0", ...settingHighlightStyle("setting-accounting-manualCategories") }}>
                     <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", flexWrap: "wrap", gap: "12px", marginBottom: "14px" }}>
@@ -2355,7 +2292,7 @@ export function ClientSettingsTabsSection({ ctx }) {
                         })}
                       </div>
 
-                      {((settings.customisation?.revenueFocus || "Revenue") === "Income" || settings.customisation?.directCostsMode === "Pass-through") && (
+                      {((settings.customisation?.wave10DirectCostsActive ? settings.customisation?.useDirectPassthroughCosts === "Yes" : ((settings.customisation?.revenueFocus || "Revenue") === "Income" || settings.customisation?.directCostsMode === "Pass-through")) || (Array.isArray(settings.accounting?.passThroughManual) && settings.accounting.passThroughManual.length > 0)) && (
                         <div style={{ background: "#FFFFFF", padding: "14px", borderRadius: "8px", border: "1px solid #E2E8F0", minWidth: 0, width: "100%", boxSizing: "border-box" }}>
                           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "8px", minWidth: 0, gap: "6px" }}>
                             <label style={{ fontSize: "12px", fontWeight: "700", color: "#1E293B", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>

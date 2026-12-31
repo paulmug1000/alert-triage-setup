@@ -1901,9 +1901,16 @@ export function normalizeAssumedDirectCostsByFy(rawMap) {
         overrides[String(mIdx)] = clampBudgetPct_(mVal, 0, 0, 100);
       }
     }
+    const hasSplit = rawCfg.contractorPctOfRevenue !== undefined || rawCfg.passthroughPctOfRevenue !== undefined;
+    const contractorPctOfRevenue = hasSplit ? clampBudgetPct_(rawCfg.contractorPctOfRevenue, 0, 0, 100) : undefined;
+    const passthroughPctOfRevenue = hasSplit ? clampBudgetPct_(rawCfg.passthroughPctOfRevenue, 0, 0, 100) : undefined;
+    const totalPct = hasSplit
+      ? Math.min(100, Math.round(((contractorPctOfRevenue || 0) + (passthroughPctOfRevenue || 0)) * 100) / 100)
+      : clampBudgetPct_(rawCfg.pctOfRevenue, 0, 0, 100);
     out[cleanFy] = {
       enabled: Boolean(rawCfg.enabled),
-      pctOfRevenue: clampBudgetPct_(rawCfg.pctOfRevenue, 0, 0, 100),
+      pctOfRevenue: totalPct,
+      ...(hasSplit ? { contractorPctOfRevenue, passthroughPctOfRevenue } : {}),
       monthlyPctOverrides: overrides,
     };
   }

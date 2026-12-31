@@ -169,7 +169,6 @@ function seedThreeClients() {
           },
           automation_config: {
             invoiceNumberFormatting: "StripPre",
-            expenseStatusMapping: "Actual",
             frequencies: { invoices: "Daily", crm: "Daily", expenses: "Daily" },
             invoices: { monthsToCompare: "6", monthsForOthers: "6", handlingMethod: "Look for slot" },
             expenses: { monthsToCompare: "6", monthsForOthers: "6", handlingMethod: "Look for slot" },
@@ -236,7 +235,6 @@ function seedThreeClients() {
           date_adjustment_rules: { noEndDateRetainerMonths: 18 },
           automation_config: {
             invoiceNumberFormatting: "StripPre",
-            expenseStatusMapping: "Actual",
             frequencies: { invoices: "2 hrs", crm: "1 hr", expenses: "2 hrs" },
           },
           portal_feature_flags: {

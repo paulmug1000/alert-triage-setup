@@ -35,6 +35,7 @@ import {
 import { loadTenantFinancialTabMeta, patchTenantFinancialTabMeta } from "../stage6SchemaStatus.js";
 import { isCanonicalCashBlueprintFormula } from "../calcEngine/statementsCalc.js";
 import { isOverridableJobCostingDefaultFormula_ } from "../formulaOverrideHelper.js";
+import { isWave10DirectCostsV2Active } from "../calcEngine/wave10DirectCostsVersion.js";
 import {
   buildJobSemanticPeerData,
   compileJobEntityA1FormulaToSemantic,
@@ -160,7 +161,7 @@ async function compileAndPersistJobSemanticFormulas_(supabase, ctx, jobTabs, ten
         };
       });
 
-      const isJobCosting = Boolean(job.is_job_costing);
+      const isJobCosting = Boolean(job.is_job_costing) || isWave10DirectCostsV2Active(tenantKeyInfo);
       const jobColToField = getCompilerJobColToFieldMap(isJobCosting);
       const lookupColField = (m, idx) =>
         m instanceof Map

@@ -30,6 +30,12 @@ import {
   extractJobBookingsMeta,
   computeScheduledBookedTotalsForJob,
 } from "../../utils/bookingAdjustmentsEngine.js";
+import { isWave10DirectCostsV2Active, resolveDirectCostsSettings } from "./wave10DirectCostsVersion.js";
+import {
+  applyDualDirectCostRollupsToMonth,
+  resolveJobDualDirectCostsV2,
+  splitChildExpensesByCategory,
+} from "./directCostsV2Helpers.js";
 
 if (typeof window !== "undefined") {
   throw new Error("calcEngine/jobVectors.js is server-only and must not be imported in client code.");
@@ -719,10 +725,18 @@ export function computeJobVectors({
     const revenue = (hasKeyInfoRates
       ? resolveJobCostingScalarSemantic_(job, "revenue", tenantKeyInfo, baseRevenue)
       : baseRevenue) * fxMult;
-    const directCosts = (hasKeyInfoRates
-      ? resolveJobCostingScalarSemantic_(job, "direct_costs", tenantKeyInfo, baseDirectCosts)
-      : baseDirectCosts) * fxMult;
-    const income = revenue - directCosts;
+    const v10Job = isWave10DirectCostsV2Active(tenantKeyInfo);
+    const v10Dc = v10Job
+      ? resolveJobDualDirectCostsV2({ job, revenue, baseDirectCosts, fxMult, tenantKeyInfo, resolveExactFn: resolveFullPrecisionAmount_ })
+      : null;
+    const directCosts = v10Dc
+      ? v10Dc.totalDirectCosts
+      : (hasKeyInfoRates
+        ? resolveJobCostingScalarSemantic_(job, "direct_costs", tenantKeyInfo, baseDirectCosts)
+        : baseDirectCosts) * fxMult;
+    const contractorCosts = v10Dc ? v10Dc.contractorCosts : directCosts;
+    const passthroughCosts = v10Dc ? v10Dc.passthroughCosts : 0;
+    const income = v10Dc ? v10Dc.income : revenue - directCosts;
     const rowVatYes = isYes_(job.vat_applicable);
     const likelihoodPct = normalizeLikelihoodPct_(job.likelihood_pct, isPipeline ? "pipeline" : "confirmed");
     const copiedToConfirmed = isPipeline && isYes_(job.copied_to_confirmed);
@@ -1227,6 +1241,8 @@ export function computeJobVectors({
       probMult,
       revenue,
       directCosts,
+      contractorCosts,
+      passthroughCosts,
       income,
       eoRev: revenue,
       epInc: income,
@@ -1252,6 +1268,8 @@ export function computeJobVectors({
               toYm: t.effectiveToYm || null,
               rev: toNum_(t.monthlyRevenue, 0) * fxMult,
               dc: toNum_(t.monthlyDirectCosts, 0) * fxMult,
+              contrDc: t.monthlyContractorCosts != null ? toNum_(t.monthlyContractorCosts, 0) * fxMult : undefined,
+              ptDc: t.monthlyPassthroughCosts != null ? toNum_(t.monthlyPassthroughCosts, 0) * fxMult : undefined,
               status: t.tierStatus,
               plCode: normalizePlCode_(t.productLine || job.product_line),
             }))
@@ -1457,7 +1475,13 @@ export function computeJobVectors({
             }
           }
 
-          const cEu = cEt - cEw;
+          const v10ChildDefCat = resolveDirectCostsSettings(tenantKeyInfo).useDirectContractorCosts ? "contractor" : "passthrough";
+          const uChildSplit = v10Job
+            ? splitChildExpensesByCategory(cExps, { primaryCurrency, fxMult, resolveExactFn: resolveFullPrecisionAmount_, defaultCategory: v10ChildDefCat })
+            : null;
+          const uEwContr = uChildSplit ? uChildSplit.contractor : cEw;
+          const uEwPt = uChildSplit ? uChildSplit.passthrough : 0;
+          const cEu = v10Job ? cEt - uEwPt : cEt - cEw;
           vectors.push({
             jobId: job.id,
             tabType: "confirmed",
@@ -1488,6 +1512,8 @@ export function computeJobVectors({
             etRevPm: cEt,
             euIncPm: cEu,
             ewCostPm: cEw,
+            ewContractorPm: uEwContr,
+            ewPassthroughPm: uEwPt,
             iyOrigBaseRev: 0,
             izOrigBaseInc: 0,
             hasSplit: false,
@@ -1619,7 +1645,14 @@ export function computeJobVectors({
         runningPrevSpanFee += (useLegacyRetainerSlot1Only ? cApNet : cPeriodSpanFee);
 
         const cEw = cEt - cEu;
-        const cVector = {
+    const v10ChildDefCat = resolveDirectCostsSettings(tenantKeyInfo).useDirectContractorCosts ? "contractor" : "passthrough";
+    const childExpSplit = v10Job
+      ? splitChildExpensesByCategory(cExps, { primaryCurrency, fxMult, resolveExactFn: resolveFullPrecisionAmount_, defaultCategory: v10ChildDefCat })
+      : null;
+    const cEwContractorPm = childExpSplit ? (cEs > 0 ? childExpSplit.contractor / Math.max(1, cEs) : 0) : cEw;
+    const cEwPassthroughPm = childExpSplit ? (cEs > 0 ? childExpSplit.passthrough / Math.max(1, cEs) : 0) : 0;
+    const cEuEff = v10Job ? (cEs > 0 ? cEt - cEwPassthroughPm : 0) : cEu;
+    const cVector = {
           jobId: job.id,
           tabType: "confirmed",
           isChildRow: true,
@@ -1647,8 +1680,10 @@ export function computeJobVectors({
           erSerial: cEr,
           esMonths: cEs,
           etRevPm: cEt,
-          euIncPm: cEu,
+          euIncPm: cEuEff,
           ewCostPm: cEw,
+          ewContractorPm: cEwContractorPm,
+          ewPassthroughPm: cEwPassthroughPm,
           iyOrigBaseRev: 0,
           izOrigBaseInc: 0,
           hasSplit: false,
@@ -2100,6 +2135,12 @@ export function computeCalcsRollups({
       );
     }
 
+    const v10Rollup = isWave10DirectCostsV2Active(tenantKeyInfo);
+    const dualRes = v10Rollup
+      ? applyDualDirectCostRollupsToMonth({ confirmedVectors, pipelineVectors, confAll, pipeAll, plBreakdowns, plCodesSet, mStart, mEnd, mTag, unevenSplitEnabled, spreadMethodKey, daysInM, isChildPeriodActiveFn: isChildPeriodActive_, fracFn: computeProjectMonthFraction_, tierFbFn: resolveRetainerTierFallbackForMonth_ })
+      : null;
+    const dualConfCost = dualRes?.dualConf || null;
+    const dualPipeCost = dualRes?.dualPipe || null;
     return {
       monthIndex: mInfo.index,
       fyIndex: mInfo.fyIndex,
@@ -2110,11 +2151,15 @@ export function computeCalcsRollups({
       endSerial: mEnd,
       // Canonical Calcs totals matching pulse_job_monthly_rollups
       confirmed_revenue: confAll.totalRevenue,
-      confirmed_net_income: confAll.totalIncome,
-      confirmed_direct_costs: confAll.totalDirectCosts,
+      confirmed_net_income: dualConfCost ? confAll.totalRevenue - dualConfCost.passthrough : confAll.totalIncome,
+      confirmed_direct_costs: dualConfCost ? dualConfCost.contractor + dualConfCost.passthrough : confAll.totalDirectCosts,
+      confirmed_contractor_costs: dualConfCost ? dualConfCost.contractor : confAll.totalDirectCosts,
+      confirmed_passthrough_costs: dualConfCost ? dualConfCost.passthrough : 0,
       pipeline_revenue: pipeAll.totalRevenue,
-      pipeline_income: pipeAll.totalIncome,
-      pipeline_direct_costs: pipeAll.totalDirectCosts,
+      pipeline_income: dualPipeCost ? pipeAll.totalRevenue - dualPipeCost.passthrough : pipeAll.totalIncome,
+      pipeline_direct_costs: dualPipeCost ? dualPipeCost.contractor + dualPipeCost.passthrough : pipeAll.totalDirectCosts,
+      pipeline_contractor_costs: dualPipeCost ? dualPipeCost.contractor : pipeAll.totalDirectCosts,
+      pipeline_passthrough_costs: dualPipeCost ? dualPipeCost.passthrough : 0,
       pipeline_revenue_unweighted: pipeUnweighted.totalRevenue,
       confirmed_cash_in: confCashIn,
       pipeline_cash_in: pipeCashIn,

@@ -159,9 +159,13 @@ export const KEYINFO_CELL_TO_FIELD = Object.freeze({
   G1: "recon_sheet_url",
 });
 
+/** @type {Map<string, string>} */
 const FIELD_TO_KEYINFO_CELL = new Map(
   Object.entries(KEYINFO_CELL_TO_FIELD).map(([cellRef, field]) => [field, cellRef])
 );
+FIELD_TO_KEYINFO_CELL.set("use_direct_contractor_costs", "D8");
+FIELD_TO_KEYINFO_CELL.set("use_direct_passthrough_costs", "D11");
+FIELD_TO_KEYINFO_CELL.set("job_costing_pct", "D12");
 
 export function colLetterToIdx0(letter) {
   const clean = String(letter || "").replace(/\$/g, "").trim().toUpperCase();

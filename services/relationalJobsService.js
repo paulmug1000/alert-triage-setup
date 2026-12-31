@@ -43,6 +43,9 @@ import {
 } from "./sheetBridge/unifiedRetainerBridgeCodec.js";
 import { reconcileJobRecognitionScheduleOnJobMutation } from "./jobRecognitionScheduleService.js";
 import { formatInvoiceRefForDisplay, isJobCostingStyle, isNoEndDateSentinel, isPlaceholderInvoice, isPlaceholderExpense, mapWithConcurrency, parseAccountingFloat, parseVariableRetainerTag, toSheetDateFormat } from "../utils/helpers.js";
+import { isWave10DirectCostsV2Active, resolveDirectCostsSettings } from "./calcEngine/wave10DirectCostsVersion.js";
+import { readJobCostingOptOut } from "./directCostsV2SchemaStatus.js";
+import { enrichWave10JobForSheetBridgeProjection } from "./sheetBridge/wave10SheetFormulas.js";
 
 if (typeof window !== "undefined") {
   throw new Error("SECURITY VIOLATION: services/relationalJobsService.js must never run in browser code.");
@@ -912,7 +915,10 @@ export function parseTabGridToRelationalModel({
 }) {
   const tabType = tabName === "Pipeline" ? "pipeline" : "confirmed";
   const headerRow = Array.isArray(valuesGrid[0]) ? valuesGrid[0] : [];
-  const isJobCosting = isJobCostingStyle({ headers: headerRow });
+  const isWave10Header =
+    String(headerRow[10] || "").trim().toLowerCase() === "direct contractor costs" ||
+    String(headerRow[16] || "").trim().toLowerCase() === "direct pass-through costs";
+  const isJobCosting = isWave10Header || isJobCostingStyle({ headers: headerRow });
   const notesByRow = parseNotesByRowCol_(notesGrid);
   const dateCellsMap = notesGrid?.__dateCells || null;
   const calcsDateCellsMap = calcsNotesGrid?.__dateCells || null;
@@ -1845,6 +1851,8 @@ export function projectPhase8ModelToTabGrid({
   const enrichedInvMap = new Map();
   const enrichedExpMap = new Map();
 
+  const v10ProjectionActive = isWave10DirectCostsV2Active(tenantKeyInfo);
+  const v10DcCfg = v10ProjectionActive ? resolveDirectCostsSettings(tenantKeyInfo) : null;
   for (const pj of placedJobs) {
     const { job, jobPin, baseRow, maxChild, periods, periodBaseOffByIdx, periodSpanByIdx, mappedInvMeta, mappedExpMeta } = pj;
 
@@ -2039,14 +2047,19 @@ export function projectPhase8ModelToTabGrid({
       };
     });
 
-    enrichedJobs.push({
+    const rawEnrichedJob = {
       ...job,
       sheet_row_num: baseRow,
       sheet_child_row_count: Math.max(0, maxChild),
       extra_fields: synthExtra,
       custom_formulas: mergedJobFormulas,
       cell_notes: mergedJobNotes,
-    });
+    };
+    enrichedJobs.push(
+      v10ProjectionActive
+        ? enrichWave10JobForSheetBridgeProjection(rawEnrichedJob, baseRow, v10DcCfg, { optOut: readJobCostingOptOut(job) })
+        : rawEnrichedJob
+    );
     if (job.id) {
       enrichedInvMap.set(job.id, mappedInvs);
       enrichedExpMap.set(job.id, mappedExps);

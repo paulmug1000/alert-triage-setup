@@ -141,9 +141,6 @@ export default function NewClientDefaultsSection({
   const updateMainField = (field, nextVal) => {
     updateProfile((base) => {
       const nextMain = { ...base.main, [field]: nextVal };
-      if (field === "revenueOrIncomeMode" && nextVal === "Income") {
-        nextMain.directCostsMode = "Pass-through";
-      }
       return { ...base, main: nextMain };
     });
   };
@@ -468,14 +465,18 @@ export default function NewClientDefaultsSection({
               (v) => updateMainField("revenueOrIncomeMode", v)
             )}
             {renderSelect(
-              "Direct costs considered as",
-              isIncomeMode ? "Pass-through" : (pMain.directCostsMode || "Contractors"),
-              NEW_CLIENT_DEFAULTS_OPTIONS.directCostsMode,
-              (v) => updateMainField("directCostsMode", v),
-              {
-                disabled: isIncomeMode,
-                helperText: isIncomeMode ? "Income mode requires pass-through direct costs." : "",
-              }
+              "Use direct contractor costs?",
+              pMain.useDirectContractorCosts || "No",
+              ["No", "Yes"],
+              (v) => updateMainField("useDirectContractorCosts", v),
+              { helperText: "Default for new clients is No." }
+            )}
+            {renderSelect(
+              "Use direct pass-through costs?",
+              pMain.useDirectPassthroughCosts || "No",
+              ["No", "Yes"],
+              (v) => updateMainField("useDirectPassthroughCosts", v),
+              { helperText: "Default for new clients is No." }
             )}
             {renderSelect(
               "Contractors handling",
@@ -604,23 +605,11 @@ export default function NewClientDefaultsSection({
               NEW_CLIENT_DEFAULTS_OPTIONS.hoursPerWorkday,
               (v) => updateMainField("hoursPerWorkday", Number(v) || 7.5)
             )}
-            {renderSelect(
-              "Job table style",
-              pMain.jobCostingStyle || "Standard",
-              NEW_CLIENT_DEFAULTS_OPTIONS.jobCostingStyle,
-              (v) => updateMainField("jobCostingStyle", v)
-            )}
             {renderNumberField(
-              "Standard charge-out day rate",
-              pMain.standardChargeOutRate ?? 2750,
-              (n) => updateMainField("standardChargeOutRate", Math.max(0, n)),
-              { min: 0, max: 1000000 }
-            )}
-            {renderNumberField(
-              "Contractor day rate",
-              pMain.contractorDayRate ?? 2000,
-              (n) => updateMainField("contractorDayRate", Math.max(0, n)),
-              { min: 0, max: 1000000 }
+              "Job costing %",
+              Math.round((Number(pMain.jobCostingPct) || 0) * 10000) / 100,
+              (n) => updateMainField("jobCostingPct", Math.max(0, Math.min(100, n)) / 100),
+              { min: 0, max: 100, step: 0.01, helperText: "0% disables automatic contractor cost calculation." }
             )}
             {renderSelect(
               "Recharged expenses delivery %",
@@ -736,12 +725,6 @@ export default function NewClientDefaultsSection({
               pAuto.invoiceNumberFormatting || "StripPre",
               NEW_CLIENT_DEFAULTS_OPTIONS.invoiceNumberFormatting,
               (v) => updateAutoField("invoiceNumberFormatting", v)
-            )}
-            {renderSelect(
-              "Expense status mapping",
-              pAuto.expenseStatusMapping || "Actual",
-              NEW_CLIENT_DEFAULTS_OPTIONS.expenseStatusMapping,
-              (v) => updateAutoField("expenseStatusMapping", v)
             )}
             {renderSelect(
               "Default CRM deal type",

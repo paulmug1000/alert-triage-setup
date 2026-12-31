@@ -1208,6 +1208,7 @@ export interface PulseJobExpensesRow {
   cell_notes: any;
   client_id: string;
   client_name: string;
+  cost_category: string;
   created_at: string;
   custom_formulas: any;
   days_to_pay: number | null;
@@ -1382,6 +1383,7 @@ export interface PulseJobsRow {
   jc_prop_succ_fee_pct: number | null;
   jc_prop_succ_fee_rec: string;
   jc_start_date: string;
+  job_costing_opt_out: boolean;
   job_name: string;
   job_type: string;
   lead_owner: string;
@@ -1434,7 +1436,9 @@ export interface PulseNbToFindRow {
   created_at: string;
   custom_formulas: any;
   dc_calc_row: any;
+  direct_contractor_costs_pct: string;
   direct_costs_pct: string;
+  direct_passthrough_costs_pct: string;
   field_formulas: any;
   field_notes: any;
   id: string;
@@ -1694,7 +1698,9 @@ export interface PulseRetainerRateTiersRow {
   effective_to_ym: string | null;
   id: string;
   invoice_send_day: number;
+  monthly_contractor_costs: number;
   monthly_direct_costs: number;
+  monthly_passthrough_costs: number;
   monthly_revenue: number;
   product_line: string;
   retainer_series_id: string;
@@ -1703,7 +1709,9 @@ export interface PulseRetainerRateTiersRow {
 }
 
 export interface PulseRetainerSeriesRow {
+  base_contractor_costs: number;
   base_direct_costs: number;
+  base_passthrough_costs: number;
   base_revenue: number;
   billing_interval_months: number;
   client_id: string;
@@ -1713,6 +1721,7 @@ export interface PulseRetainerSeriesRow {
   end_date: string;
   id: string;
   invoice_send_day: number;
+  job_costing_opt_out: boolean;
   lead_source: string;
   metadata: any;
   no_end_date: boolean;
@@ -1962,6 +1971,7 @@ export interface TenantKeyInfoRow {
   fy_start_date: string | null;
   hours_per_workday: number;
   invoice_method: string | null;
+  job_costing_pct: number;
   job_costing_style: string;
   key_info_extra: any;
   kpi_colour_rules: any;
@@ -2000,6 +2010,8 @@ export interface TenantKeyInfoRow {
   tracked_non_cash_accounts: any;
   uneven_split: string;
   updated_at: string;
+  use_direct_contractor_costs: string;
+  use_direct_passthrough_costs: string;
   use_gross_profit_method: string;
   vat_payment_months: string;
   vat_payment_scheme: string;

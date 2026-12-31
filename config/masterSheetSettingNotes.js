@@ -36,12 +36,6 @@ export const MASTER_SHEET_SETTING_NOTES = {
       text: "Enables or disables custom [SPLIT] uneven monthly revenue allocations on Confirmed and Pipeline jobs."
     }
   ],
-  "main.qbTaxRegion": [
-    {
-      source: "KeyInfo!X5",
-      text: "QuickBooks tax region (UK or US). Used by QuickBooks settings and tax code mapping (for example mapping TAX / NON when set to US)."
-    }
-  ],
   "main.hoursPerWorkday": [
     {
       source: "KeyInfo!B22",

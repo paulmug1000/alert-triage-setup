@@ -33,6 +33,14 @@ import {
 } from "../utils/helpers.js";
 import { resolveExpectedPaymentDateMode } from "../utils/invoicePaymentDateEngine.js";
 import { checkInvoiceTimingSchemaStatus } from "./invoiceTimingSchemaStatus.js";
+import {
+  applyDirectCostsV2ToKeyInfoGrid,
+  checkDirectCostsV2SchemaStatus,
+  DIRECT_COSTS_V2_TKI_COLUMNS,
+  mirrorDirectCostsV2ToKeyInfoExtra,
+  projectTenantKeyInfoDirectCostsV2,
+} from "./directCostsV2SchemaStatus.js";
+import { isWave10DirectCostsV2Active } from "./calcEngine/wave10DirectCostsVersion.js";
 
 if (typeof window !== "undefined") {
   throw new Error("SECURITY VIOLATION: services/tenantKeyInfoService.js must never run in browser code.");
@@ -757,7 +765,6 @@ export function extractTypedKeyInfoFromGrids({
   dataChgAlertGrid = null,
   outgoingsA112 = null,
   invAppListF1 = null,
-  jnlAppListF2 = null,
   crmListRow2 = null,
   existingTenantKeyInfo = null,
   preserveMasterOnlyFields = false,
@@ -1022,9 +1029,6 @@ export function extractTypedKeyInfoFromGrids({
   }
   if (invAppListF1 !== null && invAppListF1 !== undefined) {
     automationConfig = { ...automationConfig, invoiceNumberFormatting: String(invAppListF1 || "StripPre").trim() };
-  }
-  if (jnlAppListF2 !== null && jnlAppListF2 !== undefined) {
-    automationConfig = { ...automationConfig, expenseStatusMapping: String(jnlAppListF2 || "Actual").trim() };
   }
   let crmFieldMappings =
     existing.crm_field_mappings && typeof existing.crm_field_mappings === "object"
@@ -1292,7 +1296,6 @@ export function extractTypedKeyInfoFromGrids({
         currencyRanges: cell(6, "D") || existingExtra.currencyRanges || "",
         fyStartSerial: typeof rawFyStart === "number" ? rawFyStart : existingExtra.fyStartSerial ?? null,
         parentTemplateUrl: (extractMasterFields ? mCell(1, "E") : "") || existingExtra.parentTemplateUrl || "",
-        qbTaxRegion: (extractMasterFields ? mCell(5, "X") : "") || existingExtra.qbTaxRegion || "",
         clientLeadSources,
       }
       : existingExtra,
@@ -1447,7 +1450,7 @@ export async function loadTenantKeyInfo(
       : (row.key_info_extra?.extended_fy_meta && typeof row.key_info_extra.extended_fy_meta === "object")
         ? row.key_info_extra.extended_fy_meta
         : {};
-  const enriched = row;
+  const enriched = projectTenantKeyInfoDirectCostsV2(row);
 
   enriched.sheet_fy_start_date = resolvedSheetStart;
   enriched.fy_count = resolvedFyCount;
@@ -1509,13 +1512,14 @@ export async function upsertTenantKeyInfo(ctx, typedPayload, { supabase = null }
   }
   if (!sb) return { ok: false, reason: "no_supabase" };
 
-  const [{ checkApPhase1SchemaStatus }, status, horizonStatus, timingStatus] = await Promise.all([
+  const [{ checkApPhase1SchemaStatus }, status, horizonStatus, timingStatus, dcV2Status] = await Promise.all([
     import("./apTimingAndAllocationsSchemaStatus.js").catch(() => ({
       checkApPhase1SchemaStatus: async () => ({ tenantKeyInfoRunConfigReady: false }),
     })),
     checkPhase9FoundationSchemaStatus({ supabase: sb }),
     checkHorizonSchemaStatus({ supabase: sb }),
     checkInvoiceTimingSchemaStatus({ supabase: sb }),
+    checkDirectCostsV2SchemaStatus({ supabase: sb }),
   ]);
   const apStatus = await checkApPhase1SchemaStatus({ supabase: sb }).catch(() => ({
     tenantKeyInfoRunConfigReady: false,
@@ -1527,6 +1531,7 @@ export async function upsertTenantKeyInfo(ctx, typedPayload, { supabase = null }
     ...(horizonStatus.tenantKeyInfoHorizonReady ? HORIZON_TENANT_KEY_INFO_COLUMNS : []),
     ...(timingStatus.tenantKeyInfoModeReady ? ["expected_payment_date_mode"] : []),
     ...(apStatus?.tenantKeyInfoRunConfigReady ? ["ap_payment_run_config"] : []),
+    ...(dcV2Status?.tenantKeyInfoReady ? DIRECT_COSTS_V2_TKI_COLUMNS : []),
   ];
 
   let prevRow = null;
@@ -1713,6 +1718,9 @@ export async function upsertTenantKeyInfo(ctx, typedPayload, { supabase = null }
     baseExtra.apPaymentRunConfig = effectivePayload.ap_payment_run_config;
     cleanPayload.key_info_extra = baseExtra;
   }
+
+  // Mirror Wave 10 direct cost toggles into key_info_extra for pre-0096 compatibility
+  await mirrorDirectCostsV2ToKeyInfoExtra(sb, ctx.clientId, effectivePayload, cleanPayload, status.tenantKeyInfoExpandedReady);
 
   cleanPayload.updated_at = new Date().toISOString();
 
@@ -2102,14 +2110,18 @@ function applySharedKeyInfoCellsToGrid_(grid, tki, derived, { resetKpiToParent =
 
   setGridCell1_(grid, 4, "D", tki.currency_symbol || "£");
   setGridCell1_(grid, 5, "D", tki.thousands_separator || ",");
-  setGridCell1_(grid, 8, "D", tki.direct_costs_mode || "Contractors");
-  setGridCell1_(grid, 9, "D", derived.setupWarning || "OK");
-  setGridCell1_(grid, 11, "C", "Job costing style");
-  setGridCell1_(grid, 11, "D", tki.job_costing_style || "Standard");
-  setGridCell1_(grid, 12, "C", "Standard charge out rate");
-  setGridCell1_(grid, 12, "D", tki.standard_charge_out_rate ?? 0);
-  setGridCell1_(grid, 13, "C", "Standard contractor day rate");
-  setGridCell1_(grid, 13, "D", tki.contractor_day_rate ?? 0);
+  if (isWave10DirectCostsV2Active(tki)) {
+    applyDirectCostsV2ToKeyInfoGrid(grid, tki, derived, setGridCell1_);
+  } else {
+    setGridCell1_(grid, 8, "D", tki.direct_costs_mode || "Contractors");
+    setGridCell1_(grid, 9, "D", derived.setupWarning || "OK");
+    setGridCell1_(grid, 11, "C", "Job costing style");
+    setGridCell1_(grid, 11, "D", tki.job_costing_style || "Standard");
+    setGridCell1_(grid, 12, "C", "Standard charge out rate");
+    setGridCell1_(grid, 12, "D", tki.standard_charge_out_rate ?? 0);
+    setGridCell1_(grid, 13, "C", "Standard contractor day rate");
+    setGridCell1_(grid, 13, "D", tki.contractor_day_rate ?? 0);
+  }
   setGridCell1_(grid, 15, "D", tki.revenue_spread_method || "EvenByMonth");
   setGridCell1_(grid, 16, "D", tki.uneven_split || "Yes");
   setGridCell1_(grid, 18, "D", tki.no_end_date_retainer_months ?? 18);
@@ -2246,9 +2258,6 @@ export function patchMasterGridsFromTenantKeyInfo(
     // Master-only KeyInfo columns
     if (tki.key_info_extra?.parentTemplateUrl !== undefined) {
       setGridCell1_(keyInfoGrid, 1, "E", tki.key_info_extra.parentTemplateUrl || "");
-    }
-    if (tki.key_info_extra?.qbTaxRegion !== undefined) {
-      setGridCell1_(keyInfoGrid, 5, "X", tki.key_info_extra.qbTaxRegion || "");
     }
     setGridCell1_(keyInfoGrid, 4, "Q", tki.accounting_tool || "None");
     setGridCell1_(keyInfoGrid, 8, "Q", tki.crm_tool || "None");

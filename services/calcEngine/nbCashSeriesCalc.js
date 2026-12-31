@@ -34,6 +34,7 @@
  */
 
 import { isWave9FormulaV2Active } from "./wave9FormulaVersion.js";
+import { isWave10DirectCostsV2Active } from "./wave10DirectCostsVersion.js";
 import { toNumOrZero } from "./outgoingsCalc.js";
 import { computeVatQuarterIndex } from "./statementsCalc.js";
 
@@ -102,6 +103,7 @@ export function computeNbToFindCashflowSeries({
   const isTransfersTax = String(tenantKeyInfo?.tax_payment_method || "Standard").trim().toLowerCase().includes("transfer");
   const isIncome = String(tenantKeyInfo?.revenue_or_income_mode || "Revenue").trim().toLowerCase() === "income";
   const isContrDC = String(tenantKeyInfo?.direct_costs_mode || "Contractors").trim().toLowerCase() === "contractors";
+  const v10 = isWave10DirectCostsV2Active(tenantKeyInfo);
   const useGpNo = String(tenantKeyInfo?.use_gross_profit_method || "Yes").trim().toLowerCase() === "no";
   const profitSharePct = Math.max(0, toNumOrZero(tenantKeyInfo?.profit_share_pct ?? 0));
   const profitShareNone = String(tenantKeyInfo?.profit_share_accrual || "None").trim().toLowerCase() === "none";
@@ -126,10 +128,14 @@ export function computeNbToFindCashflowSeries({
   // Extract monthly NBtoFind gross revenue (R18 / Performance R7) and direct costs (R23 / Performance R15)
   const nb18Vec = new Array(totalMonths).fill(0);
   const nb23Vec = new Array(totalMonths).fill(0);
+  const nbContrVec = new Array(totalMonths).fill(0);
+  const nbPtVec = new Array(totalMonths).fill(0);
   let hasAnyNb = false;
   for (let m = 0; m < totalMonths; m++) {
     const rawR15 = nbToFindResult?.R23?.[m] ?? performanceResult?.rows?.R15?.[m];
     const d = Math.abs(toNumOrZero(rawR15));
+    const cD = v10 ? Math.abs(toNumOrZero(nbToFindResult?.R23_contractor?.[m])) : (isContrDC ? d : 0);
+    const pD = v10 ? Math.abs(toNumOrZero(nbToFindResult?.R23_passthrough?.[m])) : (isContrDC ? 0 : d);
     const hasPerfR7 = performanceResult?.rows?.R7?.[m] !== undefined && performanceResult?.rows?.R7?.[m] !== null && performanceResult?.rows?.R7?.[m] !== "";
     const rawR18 =
       nbToFindResult?.R18?.[m] ??
@@ -141,6 +147,8 @@ export function computeNbToFindCashflowSeries({
     const r = toNumOrZero(rawR18);
     nb18Vec[m] = r;
     nb23Vec[m] = d;
+    nbContrVec[m] = cD;
+    nbPtVec[m] = pD;
     if (Math.abs(r) > 0.005 || Math.abs(d) > 0.005) hasAnyNb = true;
   }
 
@@ -203,16 +211,30 @@ export function computeNbToFindCashflowSeries({
     const hasPositiveR111 = Boolean(Array.isArray(r111Vec) && toNumOrZero(r111Vec[m]) > 0.005);
     const makingUpActiveForMonth = !useGpNo && a112Pct > 0 && !isHardZero && hasPositiveR111;
 
-    if (nb23 > 0 && !(isContrDC && makingUpActiveForMonth) && cashTarget < totalMonths) {
-      nb_direct_costs_out[cashTarget] -= nb23 * (1 + (isContrDC ? vatRate : 0));
-    }
+    if (v10) {
+      const cCost = nbContrVec[m];
+      const pCost = nbPtVec[m];
+      if (cashTarget < totalMonths) {
+        if (cCost > 0 && !makingUpActiveForMonth) nb_direct_costs_out[cashTarget] -= cCost * (1 + vatRate);
+        if (pCost > 0) nb_direct_costs_out[cashTarget] -= pCost;
+      }
+      const vatIdx = isCashVat ? cashTarget : m;
+      if (vatIdx < totalMonths) {
+        outputVatDelta[vatIdx] += nb18 * vatRate;
+        if (cCost > 0 && !makingUpActiveForMonth) inputVatDelta[vatIdx] += cCost * vatRate;
+      }
+    } else {
+      if (nb23 > 0 && !(isContrDC && makingUpActiveForMonth) && cashTarget < totalMonths) {
+        nb_direct_costs_out[cashTarget] -= nb23 * (1 + (isContrDC ? vatRate : 0));
+      }
 
-    // 3) Output & Input VAT deltas on non-double-counted NBtoFind cash lines
-    const vatIdx = isCashVat ? cashTarget : m;
-    if (vatIdx < totalMonths) {
-      outputVatDelta[vatIdx] += nb18 * vatRate;
-      if (nb23 > 0 && isContrDC && !makingUpActiveForMonth) {
-        inputVatDelta[vatIdx] += nb23 * vatRate;
+      // 3) Output & Input VAT deltas on non-double-counted NBtoFind cash lines
+      const vatIdx = isCashVat ? cashTarget : m;
+      if (vatIdx < totalMonths) {
+        outputVatDelta[vatIdx] += nb18 * vatRate;
+        if (nb23 > 0 && isContrDC && !makingUpActiveForMonth) {
+          inputVatDelta[vatIdx] += nb23 * vatRate;
+        }
       }
     }
 
@@ -220,7 +242,9 @@ export function computeNbToFindCashflowSeries({
     //    (Making up CoS -> R54, Profit Share -> R8/R50, Corp Tax -> R61)
     const deltaM = !useGpNo && a112Pct > 0 && !isHardZero ? Math.max(0, nb18 * a112Pct) : 0;
     // Subtract nb23 in No-GP mode (where R111/R227 do not absorb delivery CoS); keep GP-mode Revenue+Contractors contract (cat191.4, B03-03)
-    const prePsOp = !isIncome && isContrDC && !useGpNo ? nb18 - deltaM : nb18 - nb23 - deltaM;
+    const prePsOp = v10
+      ? (!useGpNo ? nb18 - nbPtVec[m] - deltaM : nb18 - nb23 - deltaM)
+      : (!isIncome && isContrDC && !useGpNo ? nb18 - deltaM : nb18 - nb23 - deltaM);
     const deltaPs = psRatio > 0 && prePsOp > 0 ? prePsOp * psRatio : 0;
     const deltaOp = prePsOp - deltaPs;
 

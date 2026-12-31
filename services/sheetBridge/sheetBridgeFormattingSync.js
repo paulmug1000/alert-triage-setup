@@ -17,6 +17,8 @@
  * ============================================================================
  */
 
+import { buildWave10JobRowFormulas } from "./wave10SheetFormulas.js";
+
 if (typeof window !== "undefined") {
   throw new Error(
     "SECURITY VIOLATION: services/sheetBridge/sheetBridgeFormattingSync.js must never run in browser code."
@@ -512,6 +514,7 @@ export function buildCanonicalInsertedRowFormulaRequests_({
   startIndex = undefined,
   endIndex = undefined,
   isJobCosting = false,
+  isWave10DirectCosts = false,
   commissionsEnabled = false,
   canonicalBwTemplate = null,
   canonicalDcTemplate = null,
@@ -537,7 +540,14 @@ export function buildCanonicalInsertedRowFormulaRequests_({
     const r1 = r0 + 1;
     /** @type {Array<[number, string]>} */
     const cellEntries = [];
-    if (isJobCosting) {
+    if (isWave10DirectCosts) {
+      const wf = buildWave10JobRowFormulas(r1);
+      cellEntries.push(
+        [13, wf.equivContractorFormula],
+        [14, wf.contractorCheckFormula],
+        [33, wf.totalDirectCostsFormula]
+      );
+    } else if (isJobCosting) {
       cellEntries.push(
         [10, `=M${r1}*KeyInfo!$D$13`],
         [12, `=AG${r1}/KeyInfo!$D$12`],

@@ -1007,3 +1007,91 @@ export function deriveAlertSubjectAndCondition(
     staleFksCleared,
   };
 }
+
+/**
+ * Builds a WeakMap-cached canonical `subjectKey` matcher so legacy proactive
+ * sweeps (`triageFlagSweepRunnerService.js`) match renamed jobs/entities by
+ * immutable UUID-backed subject rather than mutable job-name alertKeys.
+ *
+ * @param {Map<string, { clientId: string | null, lookups: any }>} [lookupsByClientLower]
+ */
+export function createProactiveSweepSubjectMatcher(lookupsByClientLower = new Map()) {
+  const alertSubjCache = new WeakMap();
+  const rowSubjCache = new WeakMap();
+  const normKey = (name) => String(name || "").trim().toLowerCase();
+
+  const normalizeJobSubject = (subjectKey) => {
+    const s = String(subjectKey || "");
+    const m = s.match(/^job(?:_period)?:([0-9a-f-]{36})(?::|$)/i);
+    return m ? `job:${m[1].toLowerCase()}` : s;
+  };
+
+  const getAlertSubject = (clientName, alertType, alert) => {
+    if (!alert || typeof alert !== "object") return "";
+    const cacheKey = `${normKey(clientName)}|${alertType || ""}`;
+    const prev = alertSubjCache.get(alert);
+    if (prev && prev.cacheKey === cacheKey) return prev.subj;
+    const ctx = lookupsByClientLower.get(normKey(clientName)) || null;
+    const subj = deriveAlertSubjectAndCondition(
+      { ...alert, clientName, alertType },
+      {
+        clientId: ctx?.clientId || null,
+        clientName,
+        alertTypeOverride: alertType,
+        categoryOverride: "proactive",
+        entityLookups: ctx?.lookups || null,
+      }
+    ).subjectKey || "";
+    alertSubjCache.set(alert, { cacheKey, subj });
+    return subj;
+  };
+
+  const getMemoryRowSubject = (row, parsedSnap = null) => {
+    if (!row || typeof row !== "object") return "";
+    const cached = rowSubjCache.get(row);
+    if (cached !== undefined) return cached;
+    let snap = parsedSnap;
+    if (!snap || typeof snap !== "object") {
+      try {
+        snap = JSON.parse(row.dataSnapshot || "{}");
+      } catch {
+        snap = {};
+      }
+    }
+    const ctx = lookupsByClientLower.get(normKey(row.clientName)) || null;
+    const subj = deriveAlertSubjectAndCondition(
+      {
+        ...snap,
+        clientName: row.clientName,
+        alertType: row.alertType || snap.alertType || "",
+        fingerprintHash: row.fingerprintHash || "",
+        alertSummary: row.alertSummary || "",
+      },
+      {
+        clientId: ctx?.clientId || null,
+        clientName: row.clientName,
+        alertTypeOverride: row.alertType || "",
+        categoryOverride: "proactive",
+        entityLookups: ctx?.lookups || null,
+      }
+    ).subjectKey || "";
+    rowSubjCache.set(row, subj);
+    return subj;
+  };
+
+  const collectAlertSubjectsSet = (clientName, alertType, alerts) => {
+    const out = new Set();
+    for (const a of Array.isArray(alerts) ? alerts : []) {
+      const subj = getAlertSubject(clientName, alertType, a);
+      if (subj) out.add(subj);
+    }
+    return out;
+  };
+
+  return {
+    getAlertSubject,
+    getMemoryRowSubject,
+    normalizeJobSubject,
+    collectAlertSubjectsSet,
+  };
+}

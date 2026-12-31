@@ -30,6 +30,13 @@ import {
   syncOriginalSendDateOnManualInvoiceSave,
 } from "./utils/retainerMatchingAndOriginalDateHelpers.js";
 import { reconcileJobRecognitionScheduleOnJobMutation } from "./jobRecognitionScheduleService.js";
+import { checkDirectCostsV2SchemaStatus } from "./directCostsV2SchemaStatus.js";
+import {
+  applyWave10ExpenseWriteCategory,
+  buildPureJobSqlPayload_,
+  computeWave10LockedContractorFromExpenses,
+} from "./directCostsV2JobReadWriteHelpers.js";
+import { isWave10DirectCostsV2Active } from "./calcEngine/wave10DirectCostsVersion.js";
 import {
   buildJobInvoiceLineIdsDbPatch,
   checkInvoiceLineAllocationsSchemaStatus,
@@ -1317,12 +1324,14 @@ export async function persistPureJobStateDiffDirect_({
   deferComparisonRecompute = true,
   hasMutatedChildGrid = false,
 }) {
-  const [{ invFkByRef, expFkByExtId }, lineAllocSchema] = await Promise.all([
+  const [{ invFkByRef, expFkByExtId }, lineAllocSchema, v10SchemaSt, tkiForV10] = await Promise.all([
     resolveSlotFkMapsEngine_(supabase, sbCtx.clientId, {
       invoiceRefs: nextInvs.filter((i) => !i.is_placeholder && i.invoice_ref).map((i) => i.invoice_ref),
       expenseIds: nextExps.filter((e) => !e.is_placeholder && e.external_app_id).map((e) => e.external_app_id),
     }),
     checkInvoiceLineAllocationsSchemaStatus({ supabase }).catch(() => ({ lineAllocationsReady: false })),
+    checkDirectCostsV2SchemaStatus({ supabase }).catch(() => ({ jobsReady: false, jobExpensesReady: false })),
+    loadTenantKeyInfo(sbCtx.clientId, { supabase }).catch(() => null),
   ]);
   const lineAllocationsReady = Boolean(lineAllocSchema?.lineAllocationsReady);
 
@@ -1347,45 +1356,12 @@ function normalizeDirectCostPhasingMode_(val, fallback = "follow_revenue") {
 }
 
   const jobSplit = splitEntityFormulasAndNotes({ entityType: "job", record: nextJob, tabName });
-  const jobPayload = {
-    sheet_child_row_count: Math.max(Number(nextJob.sheet_child_row_count) || 0, maxOffset),
-    customer_name: nextJob.customer_name || "",
-    job_name: nextJob.job_name || "",
-    project_code: nextJob.project_code || "",
-    lead_owner: nextJob.lead_owner || "",
-    date_confirmed: nextJob.date_confirmed || "",
-    lead_source: nextJob.lead_source || "",
-    uneven_split: nextJob.uneven_split || "",
-    revenue: nextJob.revenue ?? 0,
-    direct_costs: nextJob.direct_costs ?? 0,
-    recharged_expenses: nextJob.recharged_expenses ?? 0,
-    vat_applicable: nextJob.vat_applicable || "",
-    job_type: nextJob.job_type || "",
-    product_line: nextJob.product_line || "",
-    start_date: nextJob.start_date || "",
-    end_date: nextJob.end_date || "",
-    no_end_date: Boolean(nextJob.no_end_date),
-    likelihood_pct: nextJob.likelihood_pct ?? null,
-    copied_to_confirmed: nextJob.copied_to_confirmed || "",
-    is_job_costing: Boolean(nextJob.is_job_costing),
-    jc_start_date: nextJob.jc_start_date || "",
-    jc_end_date: nextJob.jc_end_date || "",
-    jc_fixed_variable: nextJob.jc_fixed_variable || "",
-    jc_job_revenue: nextJob.jc_job_revenue ?? null,
-    jc_likelihood_input: nextJob.jc_likelihood_input ?? null,
-    jc_contractor_costs: nextJob.jc_contractor_costs ?? null,
-    jc_external_costs: nextJob.jc_external_costs ?? null,
-    jc_prop_succ_fee_pct: nextJob.jc_prop_succ_fee_pct ?? null,
-    jc_prop_succ_fee_rec: nextJob.jc_prop_succ_fee_rec || "",
-    jc_inv_no: nextJob.jc_inv_no || "",
-    raw_scalars: nextJob.raw_scalars || {},
-    custom_formulas: nextJob.custom_formulas || {},
-    field_formulas: jobSplit.fieldFormulas,
-    semantic_formulas: nextJob.semantic_formulas || {},
-    extra_fields: nextJob.extra_fields || {},
-    cell_notes: nextJob.cell_notes || {},
-    field_notes: jobSplit.fieldNotes,
-  };
+  const jobPayload = buildPureJobSqlPayload_(
+    nextJob,
+    jobSplit,
+    { sheet_child_row_count: Math.max(Number(nextJob.sheet_child_row_count) || 0, maxOffset) },
+    { tenantKeyInfo: tkiForV10, jobsReady: Boolean(v10SchemaSt?.jobsReady) }
+  );
 
   const isInsertOp = Boolean(insertNewJob || !existingJob?.id);
   const preAssignedJobId = isInsertOp ? crypto.randomUUID() : existingJob.id;
@@ -1646,7 +1622,7 @@ function normalizeDirectCostPhasingMode_(val, fallback = "follow_revenue") {
     expSplit.fieldNotes = expOrigSync.fieldNotes;
     const manualExpRecPatch = expOrigSync.dbPatch;
 
-    const payload = {
+    const payload = applyWave10ExpenseWriteCategory({
       job_id: targetJobId,
       client_id: sbCtx.clientId,
       client_name: sbCtx.clientName,
@@ -1672,7 +1648,7 @@ function normalizeDirectCostPhasingMode_(val, fallback = "follow_revenue") {
       cell_notes: pExp.cell_notes || {},
       field_notes: expSplit.fieldNotes,
       ...manualExpRecPatch,
-    };
+    }, pExp, tkiForV10, { jobExpensesReady: Boolean(v10SchemaSt?.jobExpensesReady) });
 
     if (matchedPre) expsToUpdate.push({ id: matchedPre.id, payload });
     else expsToInsert.push(payload);
@@ -2471,13 +2447,14 @@ export async function reconcileJobPureEntityAdapter_({
   });
   const isConfirmedProjectJob =
     tabName === "Confirmed" && existingRetPeriods.length === 0 && !evalRes.job?.is_retainer;
-  if (isJobCostingCtx && isConfirmedProjectJob && evalRes.job?.extra_fields?._matchContractorToBills === true) {
-    const realAttachedBills = sumRealReceivedJobExpenses(evalRes.expenses);
-    const nextContractor = computeJobCostingContractorFromBills({
-      realAttachedBills,
-      externalCosts: evalRes.job.jc_external_costs,
-      legacyPropSuccFeeAmt: 0,
-    });
+  if ((isJobCostingCtx || isWave10DirectCostsV2Active(tenantKeyInfo)) && isConfirmedProjectJob && evalRes.job?.extra_fields?._matchContractorToBills === true) {
+    const nextContractor = isWave10DirectCostsV2Active(tenantKeyInfo)
+      ? computeWave10LockedContractorFromExpenses(evalRes.expenses, evalRes.job, tenantKeyInfo).nextContractor
+      : computeJobCostingContractorFromBills({
+          realAttachedBills: sumRealReceivedJobExpenses(evalRes.expenses),
+          externalCosts: evalRes.job.jc_external_costs,
+          legacyPropSuccFeeAmt: 0,
+        });
     const prevContractor = Number(evalRes.job.jc_contractor_costs);
     const hadContractorFormula =
       isFormulaStr_(evalRes.job.field_formulas?.jc_contractor_costs) ||
@@ -2916,10 +2893,13 @@ export async function persistIsolatedJobPureEntityAdapter_({
   });
 
   const jobSplit = splitEntityFormulasAndNotes({ entityType: "job", record: evalRes.job, tabName });
-  const { invFkByRef, expFkByExtId } = await resolveSlotFkMapsEngine_(supabase, sbCtx.clientId, {
-    invoiceRefs: evalRes.invoices.filter((i) => !i.is_placeholder && i.invoice_ref).map((i) => i.invoice_ref),
-    expenseIds: evalRes.expenses.filter((e) => !e.is_placeholder && e.external_app_id).map((e) => e.external_app_id),
-  });
+  const [{ invFkByRef, expFkByExtId }, v10SchemaSt2] = await Promise.all([
+    resolveSlotFkMapsEngine_(supabase, sbCtx.clientId, {
+      invoiceRefs: evalRes.invoices.filter((i) => !i.is_placeholder && i.invoice_ref).map((i) => i.invoice_ref),
+      expenseIds: evalRes.expenses.filter((e) => !e.is_placeholder && e.external_app_id).map((e) => e.external_app_id),
+    }),
+    checkDirectCostsV2SchemaStatus({ supabase }).catch(() => ({ jobsReady: false, jobExpensesReady: false })),
+  ]);
 
   const tabType = tabName === "Pipeline" ? "pipeline" : "confirmed";
   const bridgeOff = isClientSheetBridgeOff(sbCtx);
@@ -2940,52 +2920,21 @@ export async function persistIsolatedJobPureEntityAdapter_({
     }
   }
 
-  const jobPayload = {
-    client_id: sbCtx.clientId,
-    client_name: sbCtx.clientName,
-    tab_type: tabType,
-    retainer_series_id: retainerSeriesId ?? existingJob?.retainer_series_id ?? evalRes.job.retainer_series_id ?? null,
-    retainer_period_ym: evalRes.job.retainer_period_ym || existingJob?.retainer_period_ym || "",
-    sort_order: resolvedSortOrder,
-    sheet_row_num: bridgeOff ? (existingJob ? existingJob.sheet_row_num : null) : realParentRowNum,
-    sheet_child_row_count: Math.max(0, mixedRows.length - 1),
-    customer_name: evalRes.job.customer_name || "",
-    job_name: evalRes.job.job_name || "",
-    project_code: evalRes.job.project_code || "",
-    lead_owner: evalRes.job.lead_owner || "",
-    date_confirmed: evalRes.job.date_confirmed || "",
-    lead_source: evalRes.job.lead_source || "",
-    uneven_split: evalRes.job.uneven_split || "",
-    revenue: evalRes.job.revenue ?? 0,
-    direct_costs: evalRes.job.direct_costs ?? 0,
-    recharged_expenses: evalRes.job.recharged_expenses ?? 0,
-    vat_applicable: evalRes.job.vat_applicable || "",
-    job_type: evalRes.job.job_type || "",
-    product_line: evalRes.job.product_line || "",
-    start_date: evalRes.job.start_date || "",
-    end_date: evalRes.job.end_date || "",
-    no_end_date: Boolean(evalRes.job.no_end_date),
-    likelihood_pct: evalRes.job.likelihood_pct ?? null,
-    copied_to_confirmed: evalRes.job.copied_to_confirmed || "",
-    is_job_costing: Boolean(evalRes.job.is_job_costing),
-    jc_start_date: evalRes.job.jc_start_date || "",
-    jc_end_date: evalRes.job.jc_end_date || "",
-    jc_fixed_variable: evalRes.job.jc_fixed_variable || "",
-    jc_job_revenue: evalRes.job.jc_job_revenue ?? null,
-    jc_likelihood_input: evalRes.job.jc_likelihood_input ?? null,
-    jc_contractor_costs: evalRes.job.jc_contractor_costs ?? null,
-    jc_external_costs: evalRes.job.jc_external_costs ?? null,
-    jc_prop_succ_fee_pct: evalRes.job.jc_prop_succ_fee_pct ?? null,
-    jc_prop_succ_fee_rec: evalRes.job.jc_prop_succ_fee_rec || "",
-    jc_inv_no: evalRes.job.jc_inv_no || "",
-    raw_scalars: evalRes.job.raw_scalars || {},
-    custom_formulas: evalRes.job.custom_formulas || {},
-    field_formulas: jobSplit.fieldFormulas,
-    semantic_formulas: evalRes.job.semantic_formulas || {},
-    extra_fields: evalRes.job.extra_fields || {},
-    cell_notes: evalRes.job.cell_notes || {},
-    field_notes: jobSplit.fieldNotes,
-  };
+  const jobPayload = buildPureJobSqlPayload_(
+    evalRes.job,
+    jobSplit,
+    {
+      client_id: sbCtx.clientId,
+      client_name: sbCtx.clientName,
+      tab_type: tabType,
+      retainer_series_id: retainerSeriesId ?? existingJob?.retainer_series_id ?? evalRes.job.retainer_series_id ?? null,
+      retainer_period_ym: evalRes.job.retainer_period_ym || existingJob?.retainer_period_ym || "",
+      sort_order: resolvedSortOrder,
+      sheet_row_num: bridgeOff ? (existingJob ? existingJob.sheet_row_num : null) : realParentRowNum,
+      sheet_child_row_count: Math.max(0, mixedRows.length - 1),
+    },
+    { tenantKeyInfo, jobsReady: Boolean(v10SchemaSt2?.jobsReady) }
+  );
 
   let savedJobRow;
   if (existingJob?.id) {
@@ -3219,7 +3168,7 @@ export async function persistIsolatedJobPureEntityAdapter_({
     });
     splitExp.fieldNotes = expOrigSync2.fieldNotes;
     const manualExpRecPatch2 = expOrigSync2.dbPatch;
-    const payload = {
+    const payload = applyWave10ExpenseWriteCategory({
       job_id: jobId,
       client_id: sbCtx.clientId,
       client_name: sbCtx.clientName,
@@ -3243,7 +3192,7 @@ export async function persistIsolatedJobPureEntityAdapter_({
       cell_notes: exp.cell_notes || {},
       field_notes: splitExp.fieldNotes,
       ...manualExpRecPatch2,
-    };
+    }, exp, tenantKeyInfo, { jobExpensesReady: Boolean(v10SchemaSt2?.jobExpensesReady) });
     if (typeof exp.id === "string" && UUID_REGEX.test(exp.id)) {
       keptExpIds.add(exp.id);
       expUpserts.push({ id: exp.id, payload });

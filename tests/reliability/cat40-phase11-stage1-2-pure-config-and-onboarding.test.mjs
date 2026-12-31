@@ -494,7 +494,6 @@ test("Cat40.6: New client defaults (standard & self-serve) persist without propa
         automation: {
           automationEnabled: false,
           invoiceNumberFormatting: "Full",
-          expenseStatusMapping: "Xero conv",
           crmDefaultDealType: "All retainer",
           frequencies: { invoices: "4 hrs", crm: "8 hrs", expenses: "12 hrs" },
           invoices: {
@@ -594,7 +593,7 @@ test("Cat40.6: New client defaults (standard & self-serve) persist without propa
   assert.equal(stdTki.portal_feature_flags.showLeadSourceAnalysis, "Yes");
   assert.equal(stdTki.portal_feature_flags.showBudget, "No");
   assert.equal(stdTki.automation_config.invoiceNumberFormatting, "Full");
-  assert.equal(stdTki.automation_config.expenseStatusMapping, "Xero conv");
+  assert.equal(stdTki.automation_config.expenseStatusMapping, undefined);
   assert.equal(stdTki.automation_config.invoices.autoMatchDrafts, "Exact match only");
   assert.equal(stdTki.automation_config.invoices.discrepancies.duplicateInvNo, "Exclude");
   assert.equal(stdTki.automation_config.expenses.defaultDirectCostDetails, "25-75");

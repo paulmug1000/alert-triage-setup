@@ -680,13 +680,13 @@ test("Cat103: Stage 2 UI components render cleanly via SSR", () => {
   assert.match(htmlResults.modalHtml, /Total commission/);
   assert.match(htmlResults.modalHtml, /Commission payable on/);
   assert.match(htmlResults.modalHtml, /Full revenue \(£10,000\)/);
-  assert.match(htmlResults.modalHtml, /Revenue minus direct costs \(£9,000\)/);
+  assert.match(htmlResults.modalHtml, /Revenue minus pass-through costs \(£9,000\)/);
   assert.doesNotMatch(htmlResults.modalHtml, /Gross margin|Margin after commission/);
 
   assert.match(htmlResults.jcModalHtml, /External costs/);
   assert.match(htmlResults.jcModalHtml, /£1,540/);
   assert.match(htmlResults.jcModalHtml, /Full revenue \(£6,000\)/);
-  assert.match(htmlResults.jcModalHtml, /Revenue minus external costs \(£4,460\)/);
+  assert.match(htmlResults.jcModalHtml, /Revenue minus pass-through costs \(£4,460\)/);
   assert.match(htmlResults.pmaSettingsHtml, /Names imported from CRM/);
   assert.match(htmlResults.pmaSettingsHtml, /Patrick \(4\)/);
   assert.match(htmlResults.pmaSettingsHtml, /Direct cost contractors/);

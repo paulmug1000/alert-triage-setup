@@ -28,6 +28,7 @@ import {
   normalizePeriodRevenueOverridesMap,
   normalizePeriodDirectCostOverridesMap,
 } from "./helpers.js";
+import { isWave10DirectCostsV2Active } from "../services/calcEngine/wave10DirectCostsVersion.js";
 
 export const DEFAULT_STRETCH_LEAD_SOURCE = "STN - Stretch (non-proactive)";
 
@@ -373,9 +374,11 @@ export function computeScheduledBookedTotalsForJob({
   const fxMult =
     jobCurrency && jobCurrency !== primaryCurrency && Number.isFinite(rawJobFx) && rawJobFx > 0 ? rawJobFx : 1;
 
+  const v10Bookings = isWave10DirectCostsV2Active(tenantKeyInfo);
   const baseMonthlyRev = ROUND2(toNum_(job.revenue, 0) * fxMult);
   const baseMonthlyDc = ROUND2(toNum_(job.direct_costs, 0) * fxMult);
-  const baseMonthlyInc = ROUND2(baseMonthlyRev - baseMonthlyDc);
+  const baseMonthlyPtDc = ROUND2(toNum_(job.jc_external_costs, 0) * fxMult);
+  const baseMonthlyInc = ROUND2(baseMonthlyRev - (v10Bookings ? baseMonthlyPtDc : baseMonthlyDc));
 
   if (!isRetainer) {
     return {
@@ -570,7 +573,7 @@ export function computeScheduledBookedTotalsForJob({
       pausedCount += 1;
     }
 
-    const mInc = ROUND2(mRev - mDc);
+    const mInc = ROUND2(v10Bookings ? mRev - (cp?.monthlyPassthroughCosts != null ? toNum_(cp.monthlyPassthroughCosts, 0) * fxMult : 0) : mRev - mDc);
     totalRev = ROUND2(totalRev + mRev);
     totalInc = ROUND2(totalInc + mInc);
     periodAmountsByYm[ym] = {
@@ -588,7 +591,9 @@ export function computeScheduledBookedTotalsForJob({
     const lastActive = activeTiers[activeTiers.length - 1] || compiled.tiers[compiled.tiers.length - 1];
     if (lastActive) {
       ongoingMonthlyRev = ROUND2(toNum_(lastActive.monthlyRevenue, baseMonthlyRev) * fxMult);
-      ongoingMonthlyInc = ROUND2((toNum_(lastActive.monthlyRevenue, baseMonthlyRev) - toNum_(lastActive.monthlyDirectCosts, baseMonthlyDc)) * fxMult);
+      ongoingMonthlyInc = ROUND2(v10Bookings
+        ? (toNum_(lastActive.monthlyRevenue, baseMonthlyRev) - (lastActive.monthlyPassthroughCosts != null ? toNum_(lastActive.monthlyPassthroughCosts, 0) : 0)) * fxMult
+        : (toNum_(lastActive.monthlyRevenue, baseMonthlyRev) - toNum_(lastActive.monthlyDirectCosts, baseMonthlyDc)) * fxMult);
     }
   }
 

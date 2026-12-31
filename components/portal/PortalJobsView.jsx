@@ -4093,6 +4093,7 @@ export default function PortalJobsView({
       directCosts: serializeAmountForSave(editingJob.directCosts),
       ...(editingJob.contractorCosts !== undefined ? { contractorCosts: serializeAmountForSave(editingJob.contractorCosts) } : {}),
       ...(editingJob.externalCosts !== undefined ? { externalCosts: serializeAmountForSave(editingJob.externalCosts) } : {}),
+      ...(editingJob.jobCostingOptOut !== undefined ? { jobCostingOptOut: Boolean(editingJob.jobCostingOptOut) } : {}),
       matchContractorToBills: Boolean(
         isTargetConfirmedJob &&
         !isRetainerSaving &&

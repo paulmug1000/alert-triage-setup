@@ -363,14 +363,13 @@ export default function CommissionsSettingsPanel({
             >
               <option value="none">None (require CRM rate or manual entry)</option>
               <option value="pct_fee_revenue">Percentage of full revenue</option>
-              <option value="pct_gross_margin">
-                {isJobCostingClient ? "Percentage of revenue minus external costs" : "Percentage of revenue minus direct costs"}
-              </option>
+              <option value="pct_gross_margin">Percentage of revenue minus pass-through costs</option>
+              <option value="pct_all_direct_margin">Percentage of revenue minus all direct costs</option>
               <option value="fixed_amount">Fixed amount</option>
             </select>
           </label>
 
-          {(settingsForm.defaultCalcBasis === "pct_fee_revenue" || settingsForm.defaultCalcBasis === "pct_gross_margin") && (
+          {(settingsForm.defaultCalcBasis === "pct_fee_revenue" || settingsForm.defaultCalcBasis === "pct_gross_margin" || settingsForm.defaultCalcBasis === "pct_all_direct_margin") && (
             <label style={{ display: "flex", flexDirection: "column", gap: "4px", fontSize: "var(--pma-text-sm, 12px)", fontWeight: 600, color: "#334155" }}>
               <span>Default commission rate (%)</span>
               <input

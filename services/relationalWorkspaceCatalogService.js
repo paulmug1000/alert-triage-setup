@@ -2219,10 +2219,9 @@ async function loadAccountingInvoicesDirect_(sbCtx, supabase, { onlyKeys = null 
   });
 }
 
-function mapAccountingDirectCostRowsDirect_(dcRows, cfg, tki, buildExpenseDescFn) {
+function mapAccountingDirectCostRowsDirect_(dcRows, _cfg, tki, buildExpenseDescFn) {
   const accountingTool = String(tki?.accounting_tool ?? "None").trim();
-  const f2Mode = String(cfg?.jnl_app_list_meta?.headerRows?.[1]?.[5] ?? "").trim().toLowerCase();
-  const isQbDir = /quickbooks/i.test(accountingTool) && f2Mode !== "xero conv";
+  const isQbDir = /quickbooks/i.test(accountingTool);
 
   const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
   const items = [];

@@ -70,11 +70,6 @@ const CONTRACTORS_HANDLING_OPTIONS = [
 ];
 const REVENUE_SPREAD_OPTIONS = ["EvenByMonth", "EvenByDay", "EvenByDayFlatMonths"];
 const HOURS_PER_WORKDAY_OPTIONS = ["7", "7.5", "8"];
-const QB_TAX_REGION_OPTIONS = [
-  { value: "", label: "-- Not set --" },
-  { value: "UK", label: "UK" },
-  { value: "US", label: "US" }
-];
 
 const PROFIT_SHARE_ACCRUE_OPTIONS = ["None", "Monthly"];
 const PROFIT_SHARE_PAYMENT_OPTIONS = [
@@ -141,18 +136,14 @@ const MOVE_CRM_DATES_OPTIONS = [
 
 const CRM_START_DATE_RULES = ["1", "2", "3", "4", "5", "6"];
 
-const EXPENSE_STATUS_MAPPING_OPTIONS = [
-  { value: "Actual", label: "Actual" },
-  { value: "Xero conv", label: "Xero conv" },
-  { value: "QB conv", label: "QB conv" }
-];
-
 const CRM_PULSE_FIELDS = [
   { key: "client", label: "Client", colLetter: "A", crmColLetter: "AB", defaultFormat: "Other", formatOptions: ["Other", "String"] },
   { key: "job", label: "Job", colLetter: "B", crmColLetter: "AC", defaultFormat: "", formatOptions: [] },
   { key: "projectCode", label: "Project code", colLetter: "C", crmColLetter: "AD", defaultFormat: "", formatOptions: [] },
   { key: "revenue", label: "Revenue", colLetter: "D", crmColLetter: "AE", defaultFormat: "Actual", formatOptions: ["Actual", "Strip value"] },
   { key: "directCosts", label: "Direct costs", colLetter: "E", crmColLetter: "AF", defaultFormat: "", formatOptions: [] },
+  { key: "directContractorCosts", label: "Direct contractor costs", colLetter: "K", crmColLetter: "AF", defaultFormat: "", formatOptions: [] },
+  { key: "directPassthroughCosts", label: "Direct pass-through costs", colLetter: "Q", crmColLetter: "AF", defaultFormat: "", formatOptions: [] },
   { key: "startDate", label: "Start date", colLetter: "F", crmColLetter: "AG", defaultFormat: "Actual", formatOptions: ["Actual", "Convert US", "Actual OR by Status"] },
   {
     key: "endDate",
@@ -4065,4 +4056,4 @@ export default function ClientSettingsView({
 }
 
 
-export { ACCOUNTING_TOOL_OPTIONS, CONTRACTORS_HANDLING_OPTIONS, CRM_COMMISSION_FIELDS, CRM_DRIVES_OPTIONS, CRM_PULSE_FIELDS, CRM_START_DATE_RULES, CRM_TOOL_OPTIONS, CURRENCY_SYMBOL_OPTIONS, ChipInput, DIRECT_COSTS_MODE_OPTIONS, EXPENSE_STATUS_MAPPING_OPTIONS, HOURS_PER_WORKDAY_OPTIONS, INVOICE_METHOD_OPTIONS, MOVE_CRM_DATES_OPTIONS, PAYE_CYCLE_OPTIONS, PRIMARY_CURRENCY_OPTIONS, PROFIT_SHARE_ACCRUE_OPTIONS, PROFIT_SHARE_PAYMENT_OPTIONS, PROJECT_DATE_ADJUST_OPTIONS, QB_TAX_REGION_OPTIONS, RETAINER_DATES_OPTIONS, RETAINER_DUR_OPTIONS, REVENUE_FOCUS_OPTIONS, REVENUE_SPREAD_OPTIONS, TAX_PAYMENT_METHOD_OPTIONS, THOUSANDS_SEPARATOR_OPTIONS, VAT_PAYMENT_SCHEME_OPTIONS, VAT_QUARTERS_OPTIONS, YES_NO_OPTIONS, formatDefaultCommissionTermsPreview };
+export { ACCOUNTING_TOOL_OPTIONS, CONTRACTORS_HANDLING_OPTIONS, CRM_COMMISSION_FIELDS, CRM_DRIVES_OPTIONS, CRM_PULSE_FIELDS, CRM_START_DATE_RULES, CRM_TOOL_OPTIONS, CURRENCY_SYMBOL_OPTIONS, ChipInput, DIRECT_COSTS_MODE_OPTIONS, HOURS_PER_WORKDAY_OPTIONS, INVOICE_METHOD_OPTIONS, MOVE_CRM_DATES_OPTIONS, PAYE_CYCLE_OPTIONS, PRIMARY_CURRENCY_OPTIONS, PROFIT_SHARE_ACCRUE_OPTIONS, PROFIT_SHARE_PAYMENT_OPTIONS, PROJECT_DATE_ADJUST_OPTIONS, RETAINER_DATES_OPTIONS, RETAINER_DUR_OPTIONS, REVENUE_FOCUS_OPTIONS, REVENUE_SPREAD_OPTIONS, TAX_PAYMENT_METHOD_OPTIONS, THOUSANDS_SEPARATOR_OPTIONS, VAT_PAYMENT_SCHEME_OPTIONS, VAT_QUARTERS_OPTIONS, YES_NO_OPTIONS, formatDefaultCommissionTermsPreview };

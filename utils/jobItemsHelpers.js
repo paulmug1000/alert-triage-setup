@@ -1075,3 +1075,9 @@ export function computeReplacedBlankForecastDeduction(replacePlaceholderSlot) {
 }
 
 export { computeSelectedRechargedLinesTotal } from "./rechargedMatchHelpers.js";
+export {
+  classifyExpenseCostCategoryFromCoa,
+  normalizeExpenseCostCategory,
+  getExpenseCostCategoryFromItem,
+  computeDualBucketExpenseSummary,
+} from "./directCostCategoryHelper.js";

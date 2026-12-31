@@ -47,6 +47,8 @@ import { invalidateIntegrationsCache } from "./vaultService.js";
 import { getSupabaseAdmin } from "./supabaseClient.js";
 import { resolveExpectedPaymentDateMode } from "../utils/invoicePaymentDateEngine.js";
 import { checkInvoiceTimingSchemaStatus } from "./invoiceTimingSchemaStatus.js";
+import { resolveDirectCostsSettings } from "./calcEngine/wave10DirectCostsVersion.js";
+import { resolveClientSettingsDirectCostsV2Save } from "./directCostsV2SchemaStatus.js";
 import { normalizeApPaymentRunConfig } from "../utils/expensePaymentDateEngine.js";
 import { checkApPhase1SchemaStatus, extractApPaymentRunConfig } from "./apTimingAndAllocationsSchemaStatus.js";
 import { clearPortalFeatureFlagsMemoryCache } from "./portalDataService.js";
@@ -96,6 +98,16 @@ import {
 } from "./relationalReconService.js";
 import { computeAndPersistNativeMasterComparisons } from "./nativeMasterComparisonService.js";
 import { syncEomCachedBankAccountsForClient } from "./eomToolsCore.js";
+import {
+  CRM_PULSE_FIELDS,
+  CRM_PULSE_FIELDS_V2,
+  CRM_COMMISSION_OPTIONAL_FIELDS,
+  resolveCrmPulseFieldLabel_,
+  buildCrmFieldMappingsForSettingsResponse,
+  normalizeCrmFieldMappingsPayload,
+} from "./crmDirectCostsV2Helper.js";
+
+export { CRM_PULSE_FIELDS, CRM_PULSE_FIELDS_V2, CRM_COMMISSION_OPTIONAL_FIELDS, resolveCrmPulseFieldLabel_ };
 
 const REDIS_SETTINGS_PREFIX = "pulse:client_settings:";
 const REDIS_CRM_PREVIEW_PREFIX = "pulse:client_settings_crm:";
@@ -165,76 +177,6 @@ function extractCrmCommissionDefaults_(commCfg) {
     defaultRetainerDurationMode: commCfg.defaultRetainerDurationMode,
     defaultRetainerDurationMonths: commCfg.defaultRetainerDurationMonths,
   };
-}
-
-/**
- * Pulse required CRM fields mapping configuration
- */
-export const CRM_PULSE_FIELDS = [
-  { key: "client", label: "Client", colLetter: "A", crmColLetter: "AB", defaultFormat: "Other", formatOptions: ["Other", "String"] },
-  { key: "job", label: "Job", colLetter: "B", crmColLetter: "AC", defaultFormat: "", formatOptions: [] },
-  { key: "projectCode", label: "Project code", colLetter: "C", crmColLetter: "AD", defaultFormat: "", formatOptions: [] },
-  { key: "revenue", label: "Revenue", colLetter: "D", crmColLetter: "AE", defaultFormat: "Actual", formatOptions: ["Actual", "Strip value"] },
-  { key: "directCosts", label: "Direct costs", colLetter: "E", crmColLetter: "AF", defaultFormat: "", formatOptions: [] },
-  { key: "startDate", label: "Start date", colLetter: "F", crmColLetter: "AG", defaultFormat: "Actual", formatOptions: ["Actual", "Convert US", "Actual OR by Status"] },
-  {
-    key: "endDate",
-    label: "End date",
-    colLetter: "G",
-    crmColLetter: "AH",
-    defaultFormat: "Actual",
-    formatOptions: [
-      "Actual",
-      "Months",
-      "AddRetEnd",
-      "2MonthsForAll",
-      "3MonthsForAll",
-      "4MonthsForAll",
-      "ActualOr2MonthsForAll",
-      "ActualOr3MonthsForAll",
-      "ActualOr4MonthsForAll",
-      "MonthsOr2MonthsForAll",
-      "MonthsOr3MonthsForAll",
-      "MonthsOr4MonthsForAll",
-      "2MonthsProj6MonthsRet",
-      "ActualOrAddRetEndOr2MonthsProj",
-      "ActualOrAddRetEndOr3MonthsProj",
-      "ActualOrAddRetEndOr4MonthsProj"
-    ]
-  },
-  { key: "likelihood", label: "Likelihood", colLetter: "H", crmColLetter: "AI", defaultFormat: "Actual", formatOptions: ["Actual", "Divide by 100", "Mapped", "ActualOrMappedByStatus"] },
-  { key: "status", label: "Status", colLetter: "I", crmColLetter: "AJ", defaultFormat: "", formatOptions: [] },
-  {
-    key: "projectRetainer",
-    label: "Project / retainer",
-    colLetter: "J",
-    crmColLetter: "AK",
-    defaultFormat: "From CRM",
-    formatOptions: [
-      "From CRM",
-      "All project",
-      "All retainer",
-      "FromCRMOrAllProject",
-      "FromCRMOrAllRetainer",
-      "FromCRMConvertOrAllProject",
-      "FromCRMConvertOrAllRetainer"
-    ]
-  },
-  { key: "leadSource", label: "Lead source", colLetter: "K", crmColLetter: "AL", defaultFormat: "Mapped", formatOptions: ["Mapped", "Actual"] },
-  { key: "dateAddedToPipeline", label: "Date added to pipeline", colLetter: "L", crmColLetter: "AM", defaultFormat: "", formatOptions: [] },
-  { key: "productLine", label: "Product line", colLetter: "M", crmColLetter: "AN", defaultFormat: "Mapped", formatOptions: ["Mapped", "Actual"] }
-];
-
-export const CRM_COMMISSION_OPTIONAL_FIELDS = [
-  { key: "commissionPayee", label: "Commission payee" },
-  { key: "commissionRateOrAmount", label: "Commission rate / amount" },
-  { key: "commissionTerms", label: "Commission terms" },
-];
-
-export function resolveCrmPulseFieldLabel_(field, isJobCosting = false) {
-  if (!field) return "";
-  if (isJobCosting && field.key === "directCosts") return "External costs";
-  return field.label;
 }
 
 /**
@@ -315,9 +257,14 @@ function sanitizeCachedSettings_(parsed) {
   if (clone.customisation && typeof clone.customisation === "object") {
     const rf = String(clone.customisation.revenueFocus || "Revenue").trim();
     const dcm = String(clone.customisation.directCostsMode || "Contractors").trim();
+    const hasV10Flag = clone.customisation.useDirectContractorCosts !== undefined;
     clone.customisation = {
       ...clone.customisation,
-      directCostsMode: rf === "Income" ? "Pass-through" : (dcm === "Pass-through" ? "Pass-through" : "Contractors"),
+      ...(hasV10Flag
+        ? {}
+        : {
+            directCostsMode: rf === "Income" ? "Pass-through" : (dcm === "Pass-through" ? "Pass-through" : "Contractors"),
+          }),
     };
   }
   if (clone.pulse && typeof clone.pulse === "object") {
@@ -350,13 +297,12 @@ function sanitizeCachedSettings_(parsed) {
 
 /**
  * Reads sparse scalar/single-row cells from large Supabase virtual tabs
- * (InvAppList, JnlAppList, CRMList row 2, DataFromCRM row 1, Outgoings!A112)
+ * (InvAppList, CRMList row 2, DataFromCRM row 1, Outgoings!A112)
  * using PostgREST JSONB path selection so megabyte grids are not transferred.
  */
 async function readSparseTabsFromSupabase_({ clientName, masterSheetId, clientSheetId }) {
   const result = {
     invAppList: null,
-    jnlAppList: null,
     crmListRow2: null,
     dataFromCrmRow1: null,
     outgoingsA112: null,
@@ -400,10 +346,6 @@ async function readSparseTabsFromSupabase_({ clientName, masterSheetId, clientSh
                 }
                 result.invAppList = { invF1, rawInvRows };
               }
-              const jnlMeta = syncCfg.jnl_app_list_meta;
-              if (jnlMeta && Array.isArray(jnlMeta.headerRows) && jnlMeta.headerRows.length > 0) {
-                result.jnlAppList = String(formatCellForDisplay("master", "JnlAppList", 1, 5, jnlMeta.headerRows?.[1]?.[5]) || "Actual").trim() || "Actual";
-              }
               const crmRow2 = syncCfg.crm_list_config?.headerRows?.[1];
               if (Array.isArray(crmRow2)) {
                 const crmFormatRules = [];
@@ -434,9 +376,6 @@ async function readSparseTabsFromSupabase_({ clientName, masterSheetId, clientSh
               invF1: "StripPre",
               rawInvRows: Array.from({ length: 17 }, () => [""]),
             };
-          }
-          if (!result.jnlAppList) {
-            result.jnlAppList = "Actual";
           }
         })()
       );
@@ -503,12 +442,6 @@ function normalizeRevenueSpreadMethod_(val, fallback = "EvenByMonth") {
   if (lower === "evenbyday") return "EvenByDay";
   if (lower === "evenbydayflatmonths") return "EvenByDayFlatMonths";
   return fallback;
-}
-
-function normalizeQbTaxRegion_(val) {
-  const raw = String(sanitizeFormulaInput(String(val ?? ""))).trim().toUpperCase();
-  if (!raw) return "";
-  return /^[A-Z]{2,5}$/.test(raw) ? raw : "";
 }
 
 function normalizeHoursPerWorkday_(val, fallback = 7.5) {
@@ -643,13 +576,6 @@ function buildSettingsObjectFromRelational_({
   }
   const sampleInvoiceNumbers = Array.from(new Set(extraInvVals)).slice(0, 5);
 
-  const jnlMeta = syncCfg?.jnl_app_list_meta || {};
-  const expStatusMapping =
-    String(effectiveTki?.automation_config?.expenseStatusMapping || "").trim() ||
-    (Array.isArray(jnlMeta.headerRows) && jnlMeta.headerRows.length > 0
-      ? String(formatCellForDisplay("master", "JnlAppList", 1, 5, jnlMeta.headerRows?.[1]?.[5]) || "Actual").trim() || "Actual"
-      : "Actual");
-
   const bankDetails = (Array.isArray(effectiveTki?.bank_account_details) ? effectiveTki.bank_account_details : [])
     .map((d) => ({
       name: String(d?.name || "").trim(),
@@ -695,26 +621,12 @@ function buildSettingsObjectFromRelational_({
       : {};
   const isJobCosting =
     String(effectiveTki?.job_costing_style || "").trim().toLowerCase() === "jobcosting";
-  const fieldMappings = CRM_PULSE_FIELDS.map((f, idx) => {
-    const typed = typedCrmFields[f.key];
-    const crmField =
-      typed?.crmField !== undefined
-        ? String(typed.crmField || "").trim()
-        : crmRow2
-          ? String(formatCellForDisplay("master", "CRMList", 1, 27 + idx, crmRow2[27 + idx]) || "").trim()
-          : "";
-    const rawFmt =
-      typed?.formatRule !== undefined
-        ? String(typed.formatRule || "").trim()
-        : crmRow2
-          ? String(formatCellForDisplay("master", "CRMList", 1, idx, crmRow2[idx]) || "").trim()
-          : "";
-    return {
-      key: f.key,
-      label: resolveCrmPulseFieldLabel_(f, isJobCosting),
-      crmField,
-      formatRule: rawFmt !== "" ? rawFmt : f.defaultFormat,
-    };
+  const fieldMappings = buildCrmFieldMappingsForSettingsResponse({
+    typedCrmFields,
+    crmRow2,
+    isJobCosting,
+    tenantKeyInfo: effectiveTki,
+    formatCellFn: (r, c, v) => formatCellForDisplay("master", "CRMList", r, c, v),
   });
 
   const typedJobDefs = effectiveTki?.automation_config?.crmJobDefinitions || null;
@@ -824,7 +736,6 @@ function buildSettingsObjectFromRelational_({
       useGrossProfitMethod: normalizeYesNo_(effectiveTki?.use_gross_profit_method, "Yes"),
       revenueSpreadMethod: normalizeRevenueSpreadMethod_(effectiveTki?.revenue_spread_method, "EvenByMonth"),
       unevenSplit: normalizeYesNo_(effectiveTki?.uneven_split, "Yes"),
-      qbTaxRegion: normalizeQbTaxRegion_(effectiveTki?.key_info_extra?.qbTaxRegion),
       hoursPerWorkday: String(normalizeHoursPerWorkday_(effectiveTki?.hours_per_workday, 7.5)),
       primaryCurrency: String(effectiveTki?.primary_currency || "").trim(),
       externalSheetLinking:
@@ -833,6 +744,7 @@ function buildSettingsObjectFromRelational_({
     customisation: {
       revenueFocus: revFocus,
       directCostsMode: dcMode,
+      ...(() => { const s = resolveDirectCostsSettings(effectiveTki); return { wave10DirectCostsActive: s.wave10Active, useDirectContractorCosts: s.useDirectContractorCosts ? "Yes" : "No", useDirectPassthroughCosts: s.useDirectPassthroughCosts ? "Yes" : "No", jobCostingPct: s.jobCostingPct }; })(),
       taxPaymentMethod: String(effectiveTki?.tax_payment_method || "Standard").trim(),
       currencySymbol: String(effectiveTki?.currency_symbol || "£").trim(),
       thousandsSeparator: String(effectiveTki?.thousands_separator || ",").trim(),
@@ -858,7 +770,6 @@ function buildSettingsObjectFromRelational_({
       toolInUse: String(effectiveTki?.accounting_tool || "None").trim(),
       invoiceNumberFormatting: invF1,
       sampleInvoiceNumbers,
-      expenseStatusMapping: expStatusMapping,
       bankAccounts: bankDetails.map((d) => d.name),
       bankAccountIds: bankDetails.map((d) => d.id),
       bankAccountDetails: bankDetails,
@@ -935,6 +846,7 @@ function buildSettingsObjectFromRelational_({
     crmStatusMapping: Array.isArray(effectiveTki?.crm_status_mappings) ? effectiveTki.crm_status_mappings : [],
     jobs: {
       jobCostingStyle: String(effectiveTki?.job_costing_style || "Standard").trim() || "Standard",
+      jobCostingPct: resolveDirectCostsSettings(effectiveTki).jobCostingPct,
       standardChargeOutRate: stdRateStr,
       contractorDayRate: conRateStr,
       dateAdjustment: {
@@ -1233,7 +1145,7 @@ export async function getClientSettings({
   // 2. Legacy Sheets / Virtual Proxy path
   const sheets = await getSheetsClient();
 
-  // Indices 0..24 correspond to KeyInfo and DataChgAlert ranges only (fast & lightweight)
+  // Indices 0..23 correspond to KeyInfo and DataChgAlert ranges only (fast & lightweight)
   const coreMasterRanges = [
     "KeyInfo!A1:I22",         // [0] Main (incl. external sheet linking H3:I3 & hours per workday B22), Customisation, Date Adjust, Recharged expenses delivery % (C21:D21)
     "KeyInfo!Q1:Q10",         // [1] Q4 tool, Q8 CRM, Q9 drives
@@ -1258,8 +1170,7 @@ export async function getClientSettings({
     "KeyInfo!AW2:AW",         // [20] Chart of Accounts from accounting tool
     "KeyInfo!BE2:BE",         // [21] Full list of P&L categories
     "KeyInfo!G32:G60",        // [22] Standard lead sources
-    "KeyInfo!BG2:BG",         // [23] Remaining unmapped P&L categories
-    "KeyInfo!X5"              // [24] QuickBooks tax region
+    "KeyInfo!BG2:BG"          // [23] Remaining unmapped P&L categories
   ];
 
   const [masterResp, masterFormulaResp, sparse] = await Promise.all([
@@ -1287,9 +1198,6 @@ export async function getClientSettings({
   if (!sparse.invAppList) {
     addFallbackMaster("invF1", "InvAppList!F1");
     addFallbackMaster("invSample", "InvAppList!N4:N20");
-  }
-  if (sparse.jnlAppList === null) {
-    addFallbackMaster("expStatus", "JnlAppList!F2");
   }
   if (!sparse.crmListRow2) {
     addFallbackMaster("crmFields", "CRMList!AB2:AN2");
@@ -1350,7 +1258,6 @@ export async function getClientSettings({
   const dcaB82 = mVals[17]?.values?.[0]?.[0] || "";
   const keyH12I21 = mVals[18]?.values || [];
   const keyH23I28 = mVals[19]?.values || [];
-  const keyX5 = String(mVals[24]?.values?.[0]?.[0] || "").trim();
 
   const invF1 = sparse.invAppList
     ? sparse.invAppList.invF1
@@ -1361,10 +1268,6 @@ export async function getClientSettings({
   const sampleInvoiceNumbers = Array.from(new Set(
     rawInvRows.map(r => String(r[0] || "").trim()).filter(v => v && !v.startsWith("#"))
   )).slice(0, 5);
-
-  const expStatusMapping = sparse.jnlAppList !== null
-    ? sparse.jnlAppList
-    : (String(getFb("expStatus")?.[0]?.[0] || "Actual").trim() || "Actual");
 
   const crmMappedCols = sparse.crmListRow2
     ? sparse.crmListRow2.crmMappedCols
@@ -1579,7 +1482,6 @@ export async function getClientSettings({
       useGrossProfitMethod: normalizeYesNo_(keyA1F20[15]?.[1], "Yes"),     // B16
       revenueSpreadMethod: normalizeRevenueSpreadMethod_(keyA1F20[14]?.[3], "EvenByMonth"), // D15
       unevenSplit: normalizeYesNo_(keyA1F20[15]?.[3], "Yes"),              // D16
-      qbTaxRegion: normalizeQbTaxRegion_(keyX5),                           // X5
       hoursPerWorkday: String(normalizeHoursPerWorkday_(keyA1F20[21]?.[1], 7.5)), // B22
       primaryCurrency: String(keyA1F20[16]?.[1] || "").trim(), // B17
       externalSheetLinking: String(keyA1F20[2]?.[8] || "No").trim().toLowerCase() === "yes" ? "Yes" : "No", // I3
@@ -1627,7 +1529,6 @@ export async function getClientSettings({
       toolInUse: String(keyQ1Q10[3]?.[0] || "None").trim(), // Q4
       invoiceNumberFormatting: invF1 || "StripPre",
       sampleInvoiceNumbers: sampleInvoiceNumbers,
-      expenseStatusMapping: expStatusMapping,
       bankAccounts: (keyH12I21 || [])
         .map(r => String(r[0] || "").trim())
         .filter(n => n && !n.toLowerCase().includes("non-cash") && !n.endsWith(":")),
@@ -2245,9 +2146,6 @@ async function saveClientSettingsRelational_({
   const hoursPerWorkday = settings.main?.hoursPerWorkday !== undefined
     ? normalizeHoursPerWorkday_(settings.main.hoursPerWorkday, 7.5)
     : normalizeHoursPerWorkday_(tki.hours_per_workday, 7.5);
-  const qbTaxRegion = settings.main?.qbTaxRegion !== undefined
-    ? normalizeQbTaxRegion_(settings.main.qbTaxRegion)
-    : normalizeQbTaxRegion_(tki.key_info_extra?.qbTaxRegion);
   const externalSheetLinking = settings.main?.externalSheetLinking !== undefined
     ? (String(settings.main.externalSheetLinking || "No").trim().toLowerCase() === "yes" ? "Yes" : "No")
     : (String(tki.external_sheet_linking || "No").trim().toLowerCase() === "yes" ? "Yes" : "No");
@@ -2369,11 +2267,8 @@ async function saveClientSettingsRelational_({
     : {};
   let rechargedExpensesDeliveryPct = tki.recharged_expenses_delivery_pct ?? 1;
   let invNumFmt = tki.automation_config?.invoiceNumberFormatting;
-  let expStatusMap = tki.automation_config?.expenseStatusMapping;
   let nextInvMeta = /** @type {any} */ (syncCfg).inv_app_list_meta ? { .../** @type {any} */ (syncCfg).inv_app_list_meta } : null;
   let invMetaChanged = false;
-  let nextJnlMeta = /** @type {any} */ (syncCfg).jnl_app_list_meta ? { .../** @type {any} */ (syncCfg).jnl_app_list_meta } : null;
-  let jnlMetaChanged = false;
 
   if (settings.accounting) {
     const acc = settings.accounting;
@@ -2474,18 +2369,6 @@ async function saveClientSettingsRelational_({
       nextInvMeta = { ...(nextInvMeta || {}), headerRows };
       invMetaChanged = true;
     }
-    if (acc.expenseStatusMapping !== undefined) {
-      expStatusMap = sTrim(acc.expenseStatusMapping);
-      const headerRows = Array.isArray(nextJnlMeta?.headerRows)
-        ? nextJnlMeta.headerRows.map((r) => (Array.isArray(r) ? [...r] : []))
-        : [[], []];
-      while (headerRows.length < 2) headerRows.push([]);
-      if (!headerRows[1]) headerRows[1] = [];
-      while (headerRows[1].length <= 5) headerRows[1].push("");
-      headerRows[1][5] = expStatusMap;
-      nextJnlMeta = { ...(nextJnlMeta || {}), headerRows };
-      jnlMetaChanged = true;
-    }
     if (acc.rechargedExpensesDeliveryPct !== undefined) {
       const rawPct = String(acc.rechargedExpensesDeliveryPct ?? "").trim();
       rechargedExpensesDeliveryPct = rawPct === "0" || rawPct === "0%" || rawPct === "0.0%" ? 0 : 1;
@@ -2528,20 +2411,14 @@ async function saveClientSettingsRelational_({
       return headerRows;
     };
 
-    if (Array.isArray(crm.fieldMappings) && crm.fieldMappings.length === 13) {
+    if (Array.isArray(crm.fieldMappings) && (crm.fieldMappings.length === 13 || crm.fieldMappings.length === 14)) {
       const headerRows = ensureCrmListRow2();
-      const nextMap = {};
-      crm.fieldMappings.forEach((f, idx) => {
-        const key = CRM_LIST_FIELD_KEYS_ORDER[idx] || f?.key || `field_${idx}`;
-        const crmField = sTrim(f?.crmField);
-        const formatRule = sTrim(f?.formatRule);
-        nextMap[key] = { crmField, formatRule };
-        headerRows[1][idx] = formatRule;
-        headerRows[1][27 + idx] = crmField;
-      });
-      crmFieldMappings = nextMap;
-      nextCrmListConfig = { ...(nextCrmListConfig || {}), headerRows };
-      crmListConfigChanged = true;
+      const nextMap = normalizeCrmFieldMappingsPayload(crm.fieldMappings, CRM_LIST_FIELD_KEYS_ORDER, headerRows, sTrim);
+      if (nextMap) {
+        crmFieldMappings = nextMap;
+        nextCrmListConfig = { ...(nextCrmListConfig || {}), headerRows };
+        crmListConfigChanged = true;
+      }
     }
 
     if (crm.jobDefinitions) {
@@ -2729,10 +2606,10 @@ async function saveClientSettingsRelational_({
 
   // Merge Section 7: AUTOMATION
   const prevAuto = tki.automation_config && typeof tki.automation_config === "object" ? tki.automation_config : {};
+  const { expenseStatusMapping: _droppedExpenseStatusMapping, ...cleanPrevAuto } = prevAuto;
   let automationConfig = {
-    ...prevAuto,
+    ...cleanPrevAuto,
     ...(invNumFmt !== undefined ? { invoiceNumberFormatting: invNumFmt } : {}),
-    ...(expStatusMap !== undefined ? { expenseStatusMapping: expStatusMap } : {}),
     ...(crmJobDefinitions !== undefined ? { crmJobDefinitions } : {}),
   };
   if (settings.automation) {
@@ -2955,6 +2832,8 @@ async function saveClientSettingsRelational_({
       ? Math.max(3, Math.min(12, Math.round(Number(rawFyCountInput))))
       : NaN;
   const nextFyCount = Number.isFinite(parsedFyCount) ? parsedFyCount : undefined;
+  const dcV2Save = resolveClientSettingsDirectCostsV2Save(tki, settings, resolveDirectCostsSettings);
+  const { qbTaxRegion: _droppedQbTaxRegion, ...cleanExistingExtra } = existingExtra;
   const nextTki = {
     ...tki,
     client_id: sbCtx.clientId,
@@ -2981,6 +2860,7 @@ async function saveClientSettingsRelational_({
     external_sheet_linking: externalSheetLinking,
     revenue_or_income_mode: revFocus,
     direct_costs_mode: dcMode,
+    ...dcV2Save.tkiPatch,
     currency_symbol: currencySymbol,
     thousands_separator: thousandsSeparator,
     invoice_method: invoiceMethod,
@@ -3022,11 +2902,10 @@ async function saveClientSettingsRelational_({
       ? { ap_payment_run_config: nextApPaymentRunConfig }
       : {}),
     key_info_extra: {
-      ...existingExtra,
+      ...cleanExistingExtra,
       fyStartSerial: derived.fyStartSerial,
       setupWarning: derived.setupWarning,
-      parentTemplateUrl: existingExtra.parentTemplateUrl || "",
-      qbTaxRegion,
+      parentTemplateUrl: cleanExistingExtra.parentTemplateUrl || "",
       clientLeadSources,
       kpiParentFormula,
       employmentAllowanceOpeningBalance,
@@ -3041,6 +2920,7 @@ async function saveClientSettingsRelational_({
       ...(hasApRunConfigUpdate ? { apPaymentRunConfig: nextApPaymentRunConfig } : {}),
       ...(hasTaxReserveUpdate ? { trackedTaxReserveAccounts: nextTaxReserveAccounts } : {}),
       ...(nextCommissionsConfig ? { commissions: nextCommissionsConfig } : {}),
+      ...dcV2Save.tkiPatch,
     },
   };
 
@@ -3348,7 +3228,6 @@ async function saveClientSettingsRelational_({
 
   const syncPatch = {};
   if (invMetaChanged && nextInvMeta) syncPatch.inv_app_list_meta = nextInvMeta;
-  if (jnlMetaChanged && nextJnlMeta) syncPatch.jnl_app_list_meta = nextJnlMeta;
   if (crmListConfigChanged && nextCrmListConfig) syncPatch.crm_list_config = nextCrmListConfig;
   if (crmCompControlsChanged && nextCrmCompControls) syncPatch.crm_comp_controls = nextCrmCompControls;
 
@@ -3671,9 +3550,6 @@ export async function saveClientSettings({
     if (settings.main.unevenSplit !== undefined) {
       addMasterCell("KeyInfo!D16", normalizeYesNo_(settings.main.unevenSplit, "Yes"));
     }
-    if (settings.main.qbTaxRegion !== undefined) {
-      addMasterCell("KeyInfo!X5", normalizeQbTaxRegion_(settings.main.qbTaxRegion));
-    }
     if (settings.main.hoursPerWorkday !== undefined) {
       addMasterCell("KeyInfo!B22", String(normalizeHoursPerWorkday_(settings.main.hoursPerWorkday, 7.5)));
     }
@@ -3828,9 +3704,6 @@ export async function saveClientSettings({
     if (settings.accounting.invoiceNumberFormatting !== undefined) {
       addMasterCell("InvAppList!F1", "Full");
     }
-    if (settings.accounting.expenseStatusMapping !== undefined) {
-      addMasterCell("JnlAppList!F2", settings.accounting.expenseStatusMapping);
-    }
     if (settings.accounting.rechargedExpensesDeliveryPct !== undefined) {
       const rawPct = String(settings.accounting.rechargedExpensesDeliveryPct ?? "").trim();
       const numVal = rawPct === "0" || rawPct === "0%" || rawPct === "0.0%" ? 0 : 1;
@@ -3855,17 +3728,22 @@ export async function saveClientSettings({
     if (settings.crm.crmDrives) addMasterCell("KeyInfo!Q9", settings.crm.crmDrives);
 
     // CRM Field Mappings (CRMList!AB2:AN2 and CRMList!A2:M2)
-    if (Array.isArray(settings.crm.fieldMappings) && settings.crm.fieldMappings.length === 13) {
-      const crmFieldsRow = settings.crm.fieldMappings.map(f => String(sanitizeFormulaInput(String(f.crmField || "").trim())));
-      const formatRulesRow = settings.crm.fieldMappings.map(f => String(sanitizeFormulaInput(String(f.formatRule !== undefined ? f.formatRule : "").trim())));
-      masterUpdates.push({
-        range: "CRMList!AB2:AN2",
-        values: [crmFieldsRow]
-      });
-      masterUpdates.push({
-        range: "CRMList!A2:M2",
-        values: [formatRulesRow]
-      });
+    if (Array.isArray(settings.crm.fieldMappings) && (settings.crm.fieldMappings.length === 13 || settings.crm.fieldMappings.length === 14)) {
+      const legacyMappings13 = settings.crm.fieldMappings.length === 14
+        ? settings.crm.fieldMappings.filter((f) => f?.key !== "directPassthroughCosts")
+        : settings.crm.fieldMappings;
+      if (legacyMappings13.length === 13) {
+        const crmFieldsRow = legacyMappings13.map(f => String(sanitizeFormulaInput(String(f.crmField || "").trim())));
+        const formatRulesRow = legacyMappings13.map(f => String(sanitizeFormulaInput(String(f.formatRule !== undefined ? f.formatRule : "").trim())));
+        masterUpdates.push({
+          range: "CRMList!AB2:AN2",
+          values: [crmFieldsRow]
+        });
+        masterUpdates.push({
+          range: "CRMList!A2:M2",
+          values: [formatRulesRow]
+        });
+      }
     }
 
     // Confirmed & Pipeline Definitions (CRMList!DD2, DF2, DH2, EE2)

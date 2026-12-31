@@ -35,8 +35,8 @@ const ISO_YM_RE = /^\d{4}-\d{2}$/;
 const ISO_YMD_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 export const VALID_PAYEE_TYPES = new Set(["employee", "contractor", "unlinked"]);
-export const VALID_CALC_BASES = new Set(["fixed_amount", "pct_fee_revenue", "pct_gross_margin"]);
-export const VALID_DEFAULT_CALC_BASES = new Set(["none", "fixed_amount", "pct_fee_revenue", "pct_gross_margin"]);
+export const VALID_CALC_BASES = new Set(["fixed_amount", "pct_fee_revenue", "pct_gross_margin", "pct_all_direct_margin"]);
+export const VALID_DEFAULT_CALC_BASES = new Set(["none", "fixed_amount", "pct_fee_revenue", "pct_gross_margin", "pct_all_direct_margin"]);
 export const VALID_PAYMENT_TRIGGERS = new Set([
   "on_confirmation",
   "on_client_payment",
@@ -163,7 +163,7 @@ export function normalizeClientCommissionsConfig(rawConfig = null) {
   const defBasisCand = String(src.defaultCalcBasis || "none").trim();
   const defaultCalcBasis = VALID_DEFAULT_CALC_BASES.has(defBasisCand) ? defBasisCand : "none";
   const defaultRatePct =
-    defaultCalcBasis === "pct_fee_revenue" || defaultCalcBasis === "pct_gross_margin"
+    defaultCalcBasis === "pct_fee_revenue" || defaultCalcBasis === "pct_gross_margin" || defaultCalcBasis === "pct_all_direct_margin"
       ? Math.max(0, Math.min(1, normalizePercentRate(src.defaultRatePct ?? 0)))
       : 0;
   const defaultFixedAmount =
@@ -756,21 +756,23 @@ export function computeJobFeeAndMarginForCommission(job, invoices = []) {
     if (invFeeSum > 0) feeRevenue = round2(invFeeSum);
   }
 
-  const externalCosts = isJc ? round2(Math.max(0, toNum(job.jc_external_costs, 0))) : 0;
+  const hasDualCols = job.jc_external_costs !== null && job.jc_external_costs !== undefined || job.jc_contractor_costs !== null && job.jc_contractor_costs !== undefined;
+  const externalCosts = (isJc || hasDualCols) ? round2(Math.max(0, toNum(job.jc_external_costs, 0))) : 0;
   let directCosts = toNum(job.direct_costs, 0);
-  if (isJc && directCosts === 0) {
+  if ((isJc || hasDualCols) && directCosts === 0) {
     const jcDc = toNum(job.jc_contractor_costs, 0) + externalCosts;
     if (jcDc > 0) directCosts = jcDc;
   }
 
   feeRevenue = round2(Math.max(0, feeRevenue));
   directCosts = round2(Math.max(0, directCosts));
-  const deductibleCosts = isJc ? externalCosts : directCosts;
+  const deductibleCosts = (isJc || hasDualCols) ? externalCosts : directCosts;
   const grossMargin = round2(feeRevenue - deductibleCosts);
-  return { feeRevenue, directCosts, externalCosts, deductibleCosts, grossMargin, isJobCosting: isJc };
+  const allDirectMargin = round2(feeRevenue - directCosts);
+  return { feeRevenue, directCosts, externalCosts, deductibleCosts, grossMargin, allDirectMargin, isJobCosting: isJc || hasDualCols };
 }
 
-export function computeCommissionAgreementTotal({ agreement, feeRevenue = 0, grossMargin = 0 }) {
+export function computeCommissionAgreementTotal({ agreement, feeRevenue = 0, grossMargin = 0, allDirectMargin = undefined }) {
   if (!agreement) return 0;
   const basis = String(agreement.calc_basis || "pct_fee_revenue").trim();
   if (basis === "fixed_amount") {
@@ -779,6 +781,10 @@ export function computeCommissionAgreementTotal({ agreement, feeRevenue = 0, gro
   const rate = normalizePercentRate(agreement.rate_pct);
   if (basis === "pct_gross_margin") {
     return round2(Math.max(0, grossMargin * rate));
+  }
+  if (basis === "pct_all_direct_margin") {
+    const effAll = allDirectMargin !== undefined ? allDirectMargin : grossMargin;
+    return round2(Math.max(0, effAll * rate));
   }
   // Default: pct_fee_revenue (strictly excludes recharged expenses)
   return round2(Math.max(0, feeRevenue * rate));
@@ -1423,13 +1429,15 @@ export function generateCommissionInstalments({
         );
         const rawPeriodDc = round2(Math.max(0, toNum(p.direct_costs, 0)));
         const fallbackBaseDc = round2(Math.max(0, toNum(retainerSeries?.base_direct_costs ?? pJob?.direct_costs, 0)));
-        const pDc = isJcPeriod
+        const pAllDirectDc = rawPeriodDc > 0 ? rawPeriodDc : fallbackBaseDc;
+        const pPtDc = isJcPeriod
           ? round2(Math.max(0, toNum(pJob?.jc_external_costs, 0)))
-          : (rawPeriodDc > 0 ? rawPeriodDc : fallbackBaseDc);
+          : pAllDirectDc;
         const pAmt = computeCommissionAgreementTotal({
           agreement,
           feeRevenue: pFee,
-          grossMargin: round2(pFee - pDc),
+          grossMargin: round2(pFee - pPtDc),
+          allDirectMargin: round2(pFee - pAllDirectDc),
         });
         periodsList.push({
           idx: i,

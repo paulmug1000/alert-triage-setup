@@ -160,16 +160,6 @@ export const CLIENT_SETTINGS_SEARCH_INDEX = [
     adminOnly: true,
   },
   {
-    id: "setting-main-qbTaxRegion",
-    section: "main",
-    sectionLabel: "Main",
-    group: "Core financial settings",
-    label: "QuickBooks tax region",
-    keywords: "quickbooks qb tax region uk us",
-    cellRef: "KeyInfo!X5",
-    adminOnly: true,
-  },
-  {
     id: "setting-main-hoursPerWorkday",
     section: "main",
     sectionLabel: "Main",
@@ -412,16 +402,6 @@ export const CLIENT_SETTINGS_SEARCH_INDEX = [
     keywords: "invoice number formatting strippre actual prefix",
     cellRef: "InvAppList!F1",
     adminOnly: false,
-  },
-  {
-    id: "setting-accounting-expenseStatusMapping",
-    section: "accounting",
-    sectionLabel: "Accounting",
-    group: "Invoice & expense formatting",
-    label: "Expense status mapping",
-    keywords: "expense status mapping actual xero qb conv",
-    cellRef: "JnlAppList!F2",
-    adminOnly: true,
   },
   {
     id: "setting-accounting-manualCategories",

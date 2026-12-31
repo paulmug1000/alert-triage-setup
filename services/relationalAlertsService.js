@@ -31,6 +31,7 @@ import {
   ALERTS_SHADOW_BURNIN_REQUIRED_DAYS,
   VALID_ALERTS_EXEC_MODES,
   NON_UNIQUE_CRM_EXT_ID_RE,
+  createProactiveSweepSubjectMatcher,
   deriveAlertSubjectAndCondition,
   normalizeCanonicalAlertCategory,
 } from "./relationalAlertsIdentityService.js";
@@ -4337,4 +4338,32 @@ export async function autoResolveProactivePulseAlertsForJob({
     console.warn("[relationalAlertsService] autoResolveProactivePulseAlertsForJob warning:", err?.message || err);
     return { skipped: true, error: err?.message || String(err) };
   }
+}
+
+/**
+ * Preloads per-client entity lookup maps for rename-proof proactive alert
+ * matching inside `triageFlagSweepRunnerService.js`.
+ */
+export async function loadProactiveSweepSubjectMatcher({
+  sb = null,
+  clientChunk = [],
+  resolveClientContext = null,
+} = {}) {
+  const lookupsByClientLower = new Map();
+  if (sb && Array.isArray(clientChunk)) {
+    for (const cl of clientChunk) {
+      if (!cl?.clientName || cl.setupMode) continue;
+      const cKey = String(cl.clientName).trim().toLowerCase();
+      if (!cKey || lookupsByClientLower.has(cKey)) continue;
+      let clientId = cl._sbCtx?.clientId || null;
+      if (!clientId && typeof resolveClientContext === "function") {
+        const ctx = await resolveClientContext(cl).catch(() => null);
+        clientId = ctx?.clientId || null;
+      }
+      if (!clientId) continue;
+      const lookups = await loadClientAlertEntityLookups(sb, clientId).catch(() => null);
+      lookupsByClientLower.set(cKey, { clientId, lookups });
+    }
+  }
+  return createProactiveSweepSubjectMatcher(lookupsByClientLower);
 }

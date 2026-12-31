@@ -41,6 +41,7 @@ import {
 } from "./relationalFinancialViewHelper.js";
 import { deriveCalendarFyLabelFromEndYm, resolveCalendarFyLabel, isInternalFySlotLabel } from "../utils/fyLabelHelper.js";
 import { loadTenantKeyInfo } from "./tenantKeyInfoService.js";
+import { resolveNbToFindDualPcts } from "./calcEngine/directCostsV2Helpers.js";
 import { getSupabaseAdmin } from "./supabaseClient.js";
 import {
   ISO_YM_RE,
@@ -116,6 +117,7 @@ export async function fetchNBToFindData(clientName, clientSheetId, bypassCache =
     let keyInfoD8 = "";
     let usedRelReads = false;
     let relBundleRef = null;
+    let relTkiForNb = null;
     let dash88Row = null;
     let dash4Row = null;
     let dash5Row = null;
@@ -170,6 +172,7 @@ export async function fetchNBToFindData(clientName, clientSheetId, bypassCache =
       if (relBundle?.nbRecord?.reconciled_rollups?._nbMeta || (isPureRel && relBundle)) {
         usedRelReads = true;
         const relTki = isPureRel ? await loadTenantKeyInfo(sbCtx.clientId).catch(() => null) : null;
+        relTkiForNb = relTki;
         const relFyCount = isPureRel ? Math.max(3, Number(relTki?.fy_count) || 3) : 3;
         const nbState = reconstructRelationalTabFromBundle(relBundle, "NBtoFind");
         rows = relFyCount > 3
@@ -565,6 +568,13 @@ export async function fetchNBToFindData(clientName, clientSheetId, bypassCache =
           useBudgetForIncomeTargets, // Cell A12
           useBudgetByFy,
           directCostsPercentage,     // Cell A21
+          ...(relBundleRef?.nbRecord ? (() => {
+            const dualPcts = resolveNbToFindDualPcts(relBundleRef.nbRecord, relTkiForNb);
+            return {
+              directContractorCostsPct: dualPcts.contractorPct,
+              directPassthroughCostsPct: dualPcts.passthroughPct,
+            };
+          })() : {}),
           revenueFocus,
           modeTerm,
           directCostsMode,

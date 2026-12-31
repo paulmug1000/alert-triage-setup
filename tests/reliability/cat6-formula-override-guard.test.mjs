@@ -223,7 +223,7 @@ test("Cat6 Formula Override Guard: protects custom-tab and local formulas unless
   assert.equal(warnAdminRes.statusCode, 409);
   assert.equal(warnAdminRes.requiresFormulaOverride, true);
   assert.equal(warnAdminRes.formulaConflicts.length, 1);
-  assert.equal(warnAdminRes.formulaConflicts[0].fieldName, "Direct costs");
+  assert.equal(warnAdminRes.formulaConflicts[0].fieldName, "Total direct costs");
   assert.equal(warnAdminRes.formulaConflicts[0].formula, "=Yondr!I202");
   assert.equal(warnAdminRes.formulaConflicts[0].cellRef, "AH52");
   assert.equal(warnAdminRes.formulaConflicts[0].isExternalOrCustomTab, true);

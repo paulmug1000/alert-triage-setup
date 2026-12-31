@@ -14,6 +14,8 @@ export default function BudgetAssumptionsBar({
   isIncomeMode = false,
   useGpMethod = true,
   commissionsEnabled = true,
+  useDirectContractorCosts = true,
+  useDirectPassthroughCosts = false,
   assumedDirectCostsConfig = null,
   commissionsConfig = null,
   commissionSuggestion = null,
@@ -27,6 +29,9 @@ export default function BudgetAssumptionsBar({
   const [dcOpen, setDcOpen] = useState(false);
   const [dcEnabled, setDcEnabled] = useState(Boolean(assumedDirectCostsConfig?.enabled));
   const [dcPct, setDcPct] = useState(String(assumedDirectCostsConfig?.pctOfRevenue ?? 0));
+  const [dcContrPct, setDcContrPct] = useState(String(assumedDirectCostsConfig?.contractorPctOfRevenue ?? ""));
+  const [dcPtPct, setDcPtPct] = useState(String(assumedDirectCostsConfig?.passthroughPctOfRevenue ?? ""));
+  const isDualDcMode = Boolean(useDirectContractorCosts && useDirectPassthroughCosts);
   const [dcMonthlyOv, setDcMonthlyOv] = useState(() => ({ ...(assumedDirectCostsConfig?.monthlyPctOverrides || {}) }));
   const [dcShowMonthly, setDcShowMonthly] = useState(false);
   const [dcSaving, setDcSaving] = useState(false);
@@ -53,6 +58,8 @@ export default function BudgetAssumptionsBar({
   useEffect(() => {
     setDcEnabled(Boolean(assumedDirectCostsConfig?.enabled));
     setDcPct(String(assumedDirectCostsConfig?.pctOfRevenue ?? 0));
+    setDcContrPct(String(assumedDirectCostsConfig?.contractorPctOfRevenue ?? ""));
+    setDcPtPct(String(assumedDirectCostsConfig?.passthroughPctOfRevenue ?? ""));
     setDcMonthlyOv({ ...(assumedDirectCostsConfig?.monthlyPctOverrides || {}) });
     setDcError("");
     setDcShowMonthly(Object.keys(assumedDirectCostsConfig?.monthlyPctOverrides || {}).length > 0);
@@ -91,7 +98,11 @@ export default function BudgetAssumptionsBar({
     setDcSaving(true);
     setDcError("");
     try {
-      const parsedPct = parseFloat(String(dcPct || "0").replace(/[%\s,]/g, ""));
+      const cNum = isDualDcMode ? parseFloat(String(dcContrPct || "0").replace(/%/g, "")) : 0;
+      const pNum = isDualDcMode ? parseFloat(String(dcPtPct || "0").replace(/%/g, "")) : 0;
+      const parsedPct = isDualDcMode
+        ? ((Number.isFinite(cNum) ? cNum : 0) + (Number.isFinite(pNum) ? pNum : 0))
+        : parseFloat(String(dcPct || "0").replace(/%/g, ""));
       if (dcEnabled && (!Number.isFinite(parsedPct) || parsedPct < 0 || parsedPct > 100)) {
         throw new Error("Assumed direct costs percentage must be between 0% and 100%.");
       }
@@ -99,7 +110,7 @@ export default function BudgetAssumptionsBar({
       for (const [mKey, val] of Object.entries(dcMonthlyOv || {})) {
         const s = String(val ?? "").trim();
         if (!s) continue;
-        const n = parseFloat(s.replace(/[%\s,]/g, ""));
+        const n = parseFloat(s.replace(/%/g, ""));
         if (!Number.isFinite(n) || n < 0 || n > 100) {
           throw new Error("Monthly direct cost overrides must be between 0% and 100%.");
         }
@@ -118,6 +129,12 @@ export default function BudgetAssumptionsBar({
           config: {
             enabled: Boolean(dcEnabled),
             pctOfRevenue: Number.isFinite(parsedPct) ? Math.max(0, Math.min(100, Math.round(parsedPct * 100) / 100)) : 0,
+            ...(isDualDcMode
+              ? {
+                  contractorPctOfRevenue: Number.isFinite(cNum) ? Math.max(0, Math.min(100, Math.round(cNum * 100) / 100)) : 0,
+                  passthroughPctOfRevenue: Number.isFinite(pNum) ? Math.max(0, Math.min(100, Math.round(pNum * 100) / 100)) : 0,
+                }
+              : {}),
             monthlyPctOverrides: cleanMonthly,
           },
         }),
@@ -311,6 +328,20 @@ export default function BudgetAssumptionsBar({
                   <span>Assume direct costs as % of revenue in {activeFyLabel}</span>
                 </label>
 
+                {isDualDcMode ? (
+                  <>
+                    <label style={{ display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "var(--pma-text-sm, 12px)", color: "#334155" }}>
+                      <span>Direct contractor costs %</span>
+                      <input type="number" min="0" max="100" step="0.1" disabled={!dcEnabled} value={dcContrPct} onChange={(e) => setDcContrPct(e.target.value)} style={{ width: "68px", padding: "4px 6px", borderRadius: "4px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-sm, 12.5px)", textAlign: "right" }} />
+                      <span>%</span>
+                    </label>
+                    <label style={{ display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "var(--pma-text-sm, 12px)", color: "#334155" }}>
+                      <span>Direct pass-through costs %</span>
+                      <input type="number" min="0" max="100" step="0.1" disabled={!dcEnabled} value={dcPtPct} onChange={(e) => setDcPtPct(e.target.value)} style={{ width: "68px", padding: "4px 6px", borderRadius: "4px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-sm, 12.5px)", textAlign: "right" }} />
+                      <span>%</span>
+                    </label>
+                  </>
+                ) : (
                 <label style={{ display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "var(--pma-text-sm, 12px)", color: "#334155" }}>
                   <span>Default % of revenue</span>
                   <input
@@ -332,6 +363,7 @@ export default function BudgetAssumptionsBar({
                   />
                   <span>%</span>
                 </label>
+                )}
 
                 <button
                   type="button"

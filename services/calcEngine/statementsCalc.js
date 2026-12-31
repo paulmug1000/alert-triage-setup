@@ -15,6 +15,7 @@
  */
 
 import { isWave9FormulaV2Active } from "./wave9FormulaVersion.js";
+import { isWave10DirectCostsV2Active } from "./wave10DirectCostsVersion.js";
 import { CASH_ROW_TO_SEMANTIC, compileA1FormulaToSemantic, evaluateSemanticFormula } from "../semanticFormulaService.js";
 import {
   blanks36,
@@ -95,6 +96,7 @@ export function computePerformance({
   const isContrDC = String(tenantKeyInfo.direct_costs_mode || "Contractors").trim().toLowerCase() === "contractors";
   const useGpNo = isNo_(tenantKeyInfo.use_gross_profit_method);
   const v91 = isWave9FormulaV2Active(tenantKeyInfo);
+  const v10Active = isWave10DirectCostsV2Active(tenantKeyInfo);
 
   const actualMonthFlags = normalizeN_(perfMeta.actualMonthFlags, totalMonths, /** @type {any} */ ("Forecast"));
   const manual = perfMeta.manualRows || {};
@@ -139,9 +141,9 @@ export function computePerformance({
     const v7 = nb18;
     const v10 = isIncome ? v5 + v6 + v7 + toNumOrZero(r8[m]) + toNumOrZero(r9[m]) : "";
 
-    const v13 = toNumOrZero(c.confirmed_direct_costs);
-    const v14 = toNumOrZero(c.pipeline_direct_costs);
-    const v15 = nb23;
+    const v13 = v10Active ? toNumOrZero(c.confirmed_passthrough_costs) : toNumOrZero(c.confirmed_direct_costs);
+    const v14 = v10Active ? toNumOrZero(c.pipeline_passthrough_costs) : toNumOrZero(c.pipeline_direct_costs);
+    const v15 = v10Active ? toNumOrZero(nbToFindResult?.R23_passthrough?.[m]) : nb23;
     const v18 = v13 + v14 + v15 + toNumOrZero(r16[m]) + toNumOrZero(r17[m]);
 
     const v21 = isIncome ? v5 - v13 : "";
@@ -158,14 +160,14 @@ export function computePerformance({
     const outg228 = toNumOrZero(outgoingsResult?.R228?.[m]);
 
     const v29 = useGpNo ? "" : outg122;
-    const v30 = useGpNo ? "" : (isIncome || isContrDC ? outg227 : v18);
-    const v31 = useGpNo ? "" : (isIncome || isContrDC ? "" : outg227);
+    const v30 = useGpNo ? "" : (v10Active ? (isIncome ? outg227 : v18) : (isIncome || isContrDC ? outg227 : v18));
+    const v31 = useGpNo ? "" : (v10Active ? (isIncome ? "" : outg227) : (isIncome || isContrDC ? "" : outg227));
     const v33 = useGpNo ? "" : toNumOrZero(v29) + toNumOrZero(v30) + toNumOrZero(v31) + toNumOrZero(r32[m]);
     const v35 = useGpNo ? "" : v26 - /** @type {number} */ (v33);
     const v37 = useGpNo ? "" : v26 === 0 ? "" : /** @type {number} */ (v35) / v26;
 
     const v40 = useGpNo ? outg122 : outg123;
-    const v41 = useGpNo ? (isIncome || isContrDC ? outg227 : outg227 + v18) : outg228;
+    const v41 = useGpNo ? (v10Active ? (isIncome ? outg227 : outg227 + v18) : (isIncome || isContrDC ? outg227 : outg227 + v18)) : outg228;
     const v43 = v40 + v41 + toNumOrZero(r42[m]);
     const v45 = useGpNo ? "" : v26 === 0 ? "" : v43 / v26;
     const v47 = useGpNo ? v26 - v43 : /** @type {number} */ (v35) - v43;
@@ -176,7 +178,8 @@ export function computePerformance({
     const v57 = v47 + outg118;
     const v58 = v57 * rate55;
     const v60 = v47 - v58;
-    const v63 = (v57 - (isIncome ? toNumOrZero(v22) : v6 - v14)) * rate55;
+    const pipeTotalDcV10 = v10Active ? toNumOrZero(c.pipeline_direct_costs) : v14;
+    const v63 = (v57 - (isIncome ? toNumOrZero(v22) : v6 - pipeTotalDcV10)) * rate55;
 
     const rate72 = taxRateDisplayByFy[fy] ?? 0.19;
     const v74 = v47 + outg118;

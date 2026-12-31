@@ -70,13 +70,20 @@ export function formulaRefsExternalOrCustomTab_(formulaStr) {
  * when explicit contractor costs are saved.
  */
 export function isOverridableJobCostingDefaultFormula_(tabName, col0, formulaStr, isJobCosting) {
-  if (!isJobCosting || (tabName !== "Confirmed" && tabName !== "Pipeline") || typeof formulaStr !== "string") {
+  if ((tabName !== "Confirmed" && tabName !== "Pipeline") || typeof formulaStr !== "string") {
     return false;
   }
   const f = formulaStr.trim();
   if (col0 === 10) {
-    return /^=\s*\$?M\$?\d+\s*\*\s*KeyInfo!\$?D\$?13\s*$/i.test(f);
+    if (/^=\s*IF\s*\(\s*\$?AG\$?\d+\s*=\s*""\s*,\s*""\s*,\s*\$?AG\$?\d+\s*\*\s*KeyInfo!\$?D\$?12\s*\)\s*$/i.test(f)) {
+      return true;
+    }
+    if (/^=\s*\$?AG\$?\d+\s*\*\s*KeyInfo!\$?D\$?12\s*$/i.test(f)) {
+      return true;
+    }
+    return Boolean(isJobCosting) && /^=\s*\$?M\$?\d+\s*\*\s*KeyInfo!\$?D\$?13\s*$/i.test(f);
   }
+  if (!isJobCosting) return false;
   // Pre-cutover legacy JobCosting mirror formulas on unified AG/AL/AM/AN may be cleanly replaced by direct writes
   if (col0 === 32) {
     return (
@@ -105,8 +112,9 @@ export function getJobFieldLabelByColLetter_(colLetters, tabName = "Confirmed") 
   if (up === "G" || up === "AM") return "End date";
   if (up === "H") return "Fixed or variable";
   if (up === "I" || up === "AG") return "Revenue";
-  if (up === "K" || up === "AH") return "Direct costs";
-  if (up === "Q") return "External costs";
+  if (up === "K") return "Direct contractor costs";
+  if (up === "AH") return "Total direct costs";
+  if (up === "Q") return "Direct pass-through costs";
   if (up === "R") return "Recharged expenses";
   if (up === "T") return "Proposal success fee %";
   if (up === "V") return "Proposal success fee recipient";

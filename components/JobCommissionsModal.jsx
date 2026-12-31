@@ -17,9 +17,8 @@ const TRIGGER_LABELS = {
 function getBasisLabels(isJobCosting = false) {
   return {
     pct_fee_revenue: "Percentage of full revenue",
-    pct_gross_margin: isJobCosting
-      ? "Percentage of revenue minus external costs"
-      : "Percentage of revenue minus direct costs",
+    pct_gross_margin: "Percentage of revenue minus pass-through costs",
+    pct_all_direct_margin: "Percentage of revenue minus all direct costs",
     fixed_amount: "Fixed amount",
   };
 }
@@ -1605,7 +1604,25 @@ export default function JobCommissionsModal({
                         fontFamily: "inherit",
                       }}
                     >
-                      {isJobCostingDeal ? "Revenue minus external costs" : "Revenue minus direct costs"} ({fmtMoney(Math.max(0, netCommissionableRevNum), currencySymbol, thousandsSeparator)})
+                      Revenue minus pass-through costs ({fmtMoney(Math.max(0, netCommissionableRevNum), currencySymbol, thousandsSeparator)})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setForm((p) => ({ ...p, calcBasis: "pct_all_direct_margin" }))}
+                      style={{
+                        textAlign: "left",
+                        padding: "7px 10px",
+                        borderRadius: "6px",
+                        border: form.calcBasis === "pct_all_direct_margin" ? "1.5px solid #0047AB" : "1px solid #cbd5e1",
+                        background: form.calcBasis === "pct_all_direct_margin" ? "#eff6ff" : "#ffffff",
+                        color: form.calcBasis === "pct_all_direct_margin" ? "#0047AB" : "#334155",
+                        fontSize: "var(--pma-text-sm, 12px)",
+                        fontWeight: 600,
+                        cursor: "pointer",
+                        fontFamily: "inherit",
+                      }}
+                    >
+                      Revenue minus all direct costs
                     </button>
                   </div>
                 </div>

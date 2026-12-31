@@ -209,6 +209,8 @@ export interface DirectCostAllocationLegInput {
   accountingLineIds?: string[];
   updateJobBudget?: boolean;
   addToOverheadForecast?: boolean;
+  costCategory?: string;
+  cost_category?: string;
 }
 
 export interface ContractorCommitmentInput {
@@ -331,6 +333,8 @@ export interface RetainerRateTierRow {
   effectiveToYm?: string | null;
   monthlyRevenue: number;
   monthlyDirectCosts: number;
+  monthlyContractorCosts?: number;
+  monthlyPassthroughCosts?: number;
   billingIntervalMonths: number;
   billingTiming: RetainerBillingTiming;
   invoiceSendDay: number;
@@ -355,6 +359,8 @@ export interface CompiledRetainerPeriodPlan {
   externalLinks?: Record<string, any> | null;
   monthlyRevenue: number;
   monthlyDirectCosts: number;
+  monthlyContractorCosts?: number;
+  monthlyPassthroughCosts?: number;
   tierMonthlyRevenue: number;
   tierMonthlyDirectCosts: number;
   productLine: string;

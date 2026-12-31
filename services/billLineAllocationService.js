@@ -38,6 +38,9 @@ import {
   normalizeDirectCostLineIds,
 } from "./apTimingAndAllocationsSchemaStatus.js";
 import { normalizePaymentDateYmd, diffDaysYmd } from "../utils/expensePaymentDateEngine.js";
+import { classifyExpenseCostCategoryFromCoa, normalizeExpenseCostCategory } from "../utils/directCostCategoryHelper.js";
+import { attachExpenseCostCategoryPayload, checkDirectCostsV2SchemaStatus } from "./directCostsV2SchemaStatus.js";
+import { isWave10DirectCostsV2Active } from "./calcEngine/wave10DirectCostsVersion.js";
 import { toSheetDateFormat } from "../utils/helpers.js";
 import { computeAndPersistNativeMasterComparisons, invalidateClientNativeMasterCompCache } from "./nativeMasterComparisonService.js";
 import { resolveAssignedAlertsInMemoryAndCache } from "./alertState.js";
@@ -338,6 +341,7 @@ export async function allocateSupplierBillAcrossTargets({
       accountingLineIds: lineIds,
       updateJobBudget: Boolean(raw.updateJobBudget),
       addToOverheadForecast: Boolean(raw.addToOverheadForecast),
+      costCategory: raw.costCategory || raw.cost_category || "",
     });
     legNetSum = ROUND2(legNetSum + netAmt);
   }
@@ -668,7 +672,16 @@ export async function allocateSupplierBillAcrossTargets({
           { accounting_line_ids: leg.accountingLineIds, field_notes: {} },
           { typedReady: status.jobExpensesLineAllocReady, existingFieldNotes: {} }
         );
-        rpcJobExps.push({
+        const legCostCat = leg.costCategory
+          ? normalizeExpenseCostCategory(leg.costCategory, "contractor")
+          : classifyExpenseCostCategoryFromCoa({
+              accountName: acctRow.account_name || "",
+              accountCode: acctRow.account_code || "",
+              contractorCategories: tki?.contractor_categories || [],
+              passthroughCategories: tki?.passthrough_categories || [],
+            });
+        const dcV2St = await checkDirectCostsV2SchemaStatus({ supabase }).catch(() => ({ jobExpensesReady: false }));
+        const expRowPayload = attachExpenseCostCategoryPayload({
           id: expUuid,
           client_id: cid,
           client_name: resolvedClientName,
@@ -696,7 +709,8 @@ export async function allocateSupplierBillAcrossTargets({
             canonicalExtId,
           ],
           accounting_line_ids: Array.isArray(linePatch.accounting_line_ids) ? linePatch.accounting_line_ids : leg.accountingLineIds,
-        });
+        }, legCostCat, { jobExpensesReady: Boolean(dcV2St?.jobExpensesReady) });
+        rpcJobExps.push(expRowPayload);
         if (leg.updateJobBudget && Math.abs(leg.netAmount) > 0.005) {
           const priorSub =
             replaceExistingAllocations && !rpcSubtractedJobs.has(job.id)
@@ -705,7 +719,15 @@ export async function allocateSupplierBillAcrossTargets({
           rpcSubtractedJobs.add(job.id);
           const nextDc = ROUND2((rpcJobDcWorking.get(job.id) || 0) - priorSub + leg.netAmount);
           rpcJobDcWorking.set(job.id, nextDc);
-          rpcJobBudgetPatches.set(job.id, { id: job.id, direct_costs: nextDc });
+          const budPatch = { id: job.id, direct_costs: nextDc };
+          if (isWave10DirectCostsV2Active(tki)) {
+            if (legCostCat === "passthrough") {
+              budPatch.jc_external_costs = ROUND2(Math.max(0, (Number(job.jc_external_costs) || 0) - priorSub + leg.netAmount));
+            } else {
+              budPatch.jc_contractor_costs = ROUND2(Math.max(0, (Number(job.jc_contractor_costs) || 0) - priorSub + leg.netAmount));
+            }
+          }
+          rpcJobBudgetPatches.set(job.id, budPatch);
         }
         rpcAllocs.push({
           id: crypto.randomUUID(),
@@ -953,9 +975,18 @@ export async function allocateSupplierBillAcrossTargets({
           billStatus,
           canonicalExtId,
         ];
+        const fallbackCostCat = leg.costCategory
+          ? normalizeExpenseCostCategory(leg.costCategory, "contractor")
+          : classifyExpenseCostCategoryFromCoa({
+              accountName: acctRow.account_name || "",
+              accountCode: acctRow.account_code || "",
+              contractorCategories: tki?.contractor_categories || [],
+              passthroughCategories: tki?.passthrough_categories || [],
+            });
+        const dcV2FbSt = await checkDirectCostsV2SchemaStatus({ supabase }).catch(() => ({ jobExpensesReady: false }));
         const { data: insExp, error: insExpErr } = await supabase
           .from("pulse_job_expenses")
-          .insert({
+          .insert(attachExpenseCostCategoryPayload({
             client_id: cid,
             client_name: resolvedClientName,
             job_id: job.id,
@@ -974,7 +1005,7 @@ export async function allocateSupplierBillAcrossTargets({
             is_placeholder: false,
             raw_cells: rawCells,
             ...linePatch,
-          })
+          }, fallbackCostCat, { jobExpensesReady: Boolean(dcV2FbSt?.jobExpensesReady) }))
           .select("id")
           .single();
         if (insExpErr) throw new Error(`Failed creating job expense allocation: ${insExpErr.message}`);

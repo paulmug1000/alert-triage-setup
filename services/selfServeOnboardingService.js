@@ -1132,6 +1132,9 @@ export async function getSanitizedOnboardingState(clientRow, membershipRole = "o
     tier2Dismissed: meta.tier2Dismissed === true,
     revenueOrIncomeMode: tki?.revenue_or_income_mode || "Revenue",
     directCostsMode: tki?.direct_costs_mode || "Contractors",
+    useDirectContractorCosts: tki?.use_direct_contractor_costs || tki?.key_info_extra?.use_direct_contractor_costs || "No",
+    useDirectPassthroughCosts: tki?.use_direct_passthrough_costs || tki?.key_info_extra?.use_direct_passthrough_costs || "No",
+    jobCostingPct: Number(tki?.job_costing_pct ?? tki?.key_info_extra?.job_costing_pct ?? 0) || 0,
     runs: runsByPhase,
     invites: pendingInvites,
   };

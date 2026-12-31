@@ -143,11 +143,6 @@ export default async function handler(req, res) {
         delete safeSettings.main;
         delete safeSettings.automation;
         delete safeSettings.pulse;
-        if (safeSettings.accounting && typeof safeSettings.accounting === "object") {
-          const safeAccounting = { ...safeSettings.accounting };
-          delete safeAccounting.expenseStatusMapping;
-          safeSettings.accounting = safeAccounting;
-        }
         if (safeSettings.customisation?.kpiColouring && typeof safeSettings.customisation.kpiColouring === "object") {
           const safeKpi = { ...safeSettings.customisation.kpiColouring };
           delete safeKpi.parentTemplateUrl;
@@ -268,7 +263,6 @@ export default async function handler(req, res) {
       delete settings.pulse;
       if (settings.accounting) {
         delete settings.accounting.toolInUse;
-        delete settings.accounting.expenseStatusMapping;
       }
       if (settings.crm) {
         delete settings.crm.toolInUse;

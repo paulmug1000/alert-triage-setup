@@ -1,0 +1,185 @@
+/**
+ * ============================================================================
+ * WAVE 10 UNIFIED DUAL DIRECT COSTS — SHEET FORMULA BUILDERS (`v10.0`)
+ * ============================================================================
+ * Pure JS module (zero Sheets/Supabase imports).
+ * Universal paired Client Google Sheet layout (`Rule 17`):
+ *   - `KeyInfo!D8`  = `Use direct contractor costs?` ("Yes" | "No")
+ *   - `KeyInfo!D9`  = `Setup warning` ("OK")
+ *   - `KeyInfo!D11` = `Use direct pass-through costs?` ("Yes" | "No")
+ *   - `KeyInfo!D12` = `Job costing %` (decimal ratio 0..10, e.g. 0.72727273)
+ *   - `KeyInfo!D13` = "" (retired contractor day rate)
+ *   - `Confirmed` / `Pipeline`:
+ *       Col K (idx 10): Direct contractor costs
+ *       Col M (idx 12): Retired (`""`, always hidden)
+ *       Col N (idx 13): Equiv. contractor costs (`=IF(OR(AG{r}="",KeyInfo!$D$12=0),"",AG{r}*KeyInfo!$D$12)`)
+ *       Col O (idx 14): Contractor costs check (`=IF(AND(N{r}="",K{r}=""),"",N(N{r})-N(K{r}))`)
+ *       Col Q (idx 16): Direct pass-through costs
+ *       Col AG (idx 32): Revenue
+ *       Col AH (idx 33): Total direct costs (`=IF(N(K{r})+N(Q{r})=0,"",N(K{r})+N(Q{r}))`)
+ * ============================================================================
+ */
+
+export const WAVE10_JOB_COL_HEADERS = Object.freeze({
+  10: "Direct contractor costs",
+  12: "",
+  13: "Equiv. contractor costs",
+  14: "Contractor costs check",
+  16: "Direct pass-through costs",
+  33: "Total direct costs",
+});
+
+export function buildWave10JobRowFormulas(row1) {
+  const r = Math.max(2, Math.trunc(Number(row1) || 2));
+  return {
+    equivContractorFormula: `=IF(OR(AG${r}="",KeyInfo!$D$12=0),"",AG${r}*KeyInfo!$D$12)`,
+    contractorCheckFormula: `=IF(AND(N${r}="",K${r}=""),"",N(N${r})-N(K${r}))`,
+    totalDirectCostsFormula: `=IF(N(K${r})+N(Q${r})=0,"",N(K${r})+N(Q${r}))`,
+    autoContractorFormula: `=IF(AG${r}="","",AG${r}*KeyInfo!$D$12)`,
+  };
+}
+
+export function buildWave10PerformanceR30Formula(colLetter) {
+  return `=IF(KeyInfo!$B$16="No","",IF(KeyInfo!$B$15="Income",Outgoings!${colLetter}227,${colLetter}18))`;
+}
+
+export function buildWave10PerformanceR31Formula(colLetter) {
+  return `=IF(KeyInfo!$B$16="No","",IF(KeyInfo!$B$15="Income","",Outgoings!${colLetter}227))`;
+}
+
+export function buildWave10PerformanceR41Formula(colLetter) {
+  return `=IF(KeyInfo!$B$16="No",IF(KeyInfo!$B$15="Income",Outgoings!${colLetter}227,Outgoings!${colLetter}227+${colLetter}18),Outgoings!${colLetter}228)`;
+}
+
+export function buildWave10OutgoingsR111Formula(colLetter, hasRow119 = false) {
+  const divExpr = hasRow119
+    ? `(${colLetter}$118*$E$118+${colLetter}$119*$E$119)`
+    : `(${colLetter}$118*$E$118)`;
+  return `=IF(OR($A$112=0,KeyInfo!$B$16="No"),"",IF(${colLetter}112="ZERO",0,MAX(0,(Dashboard!${colLetter}$9*$A$112)-Dashboard!${colLetter}$13-N(Dashboard!${colLetter}$14)-${colLetter}$6-${colLetter}$9-${colLetter}$235-SUMPRODUCT(${colLetter}$12:${colLetter}$110,$E$12:$E$110)-${divExpr})))`;
+}
+
+export function resolveWave10JobColumnVisibility({
+  useDirectContractorCosts = false,
+  useDirectPassthroughCosts = false,
+  jobCostingPct = 0,
+  hasNonZeroColK = false,
+  hasNonZeroColQ = false,
+} = {}) {
+  const showK = Boolean(useDirectContractorCosts || hasNonZeroColK);
+  const showQ = Boolean(useDirectPassthroughCosts || hasNonZeroColQ);
+  const showNO = Number(jobCostingPct) > 0;
+  return {
+    hideCols0: [
+      12, // Col M always hidden (retired Equiv days)
+      ...(!showK ? [10] : []),
+      ...(!showNO ? [13, 14] : []),
+      ...(!showQ ? [16] : []),
+    ],
+    showCols0: [
+      ...(showK ? [10] : []),
+      ...(showNO ? [13, 14] : []),
+      ...(showQ ? [16] : []),
+      33, // Col AH Total direct costs
+    ],
+  };
+}
+
+/**
+ * Rewrites `ConfCalcs`, `PipeCalcs`, and `Calcs` formulas that previously
+ * subtracted total `AH` (`K + Q`) so `Income` and `Performance!R13:R18`
+ * deduct ONLY `Col Q` (`Direct pass-through costs`).
+ */
+export function rewriteCalcsIncomeFormulaToPassthroughColQ(formulaStr) {
+  if (typeof formulaStr !== "string" || !formulaStr.trim().startsWith("=")) return formulaStr;
+  return formulaStr
+    .replace(/\$AH\$2:\$AH\$/g, "$Q$2:$Q$")
+    .replace(/(?<![A-Za-z0-9_])AH(\d+):AH(\d+)/g, "Q$1:Q$2")
+    .replace(/(?<![A-Za-z0-9_$])AH(\d+)\b/g, "Q$1");
+}
+
+/**
+ * Builds exact standalone `Calcs!JZ` (Confirmed contractor costs) or `Calcs!KA`
+ * (Pipeline contractor costs @ %) formula aggregating `Col K` directly across
+ * retainers, standard projects (even-by-month / even-by-day / flat), and split
+ * projects — zero reliance on `IZ` / `JK` pass-through columns.
+ */
+export function buildWave10CalcsContractorRollupFormula(_sourceFormula, { row1 = 2, isPipeline = false } = {}) {
+  const r = Math.max(2, Math.trunc(Number(row1) || 2));
+  if (isPipeline) {
+    return `=IF(OR(B${r}="",C${r}=""),"",LET(m_start,B${r},m_end,C${r},ret_k,SUMPRODUCT((PipeCalcs!$AJ$2:$AJ$1000="Retainer")*(LOWER(TRIM(PipeCalcs!$DD$2:$DD$1000))<>"yes")*(PipeCalcs!$ER$2:$ER$1000>=m_start)*(PipeCalcs!$EQ$2:$EQ$1000<=m_end)*N(PipeCalcs!$K$2:$K$1000)*PipeCalcs!$AN$2:$AN$1000),proj_k,SUM(ARRAYFORMULA(IFERROR(LET(ok,(PipeCalcs!$AJ$2:$AJ$1000<>"Retainer")*(PipeCalcs!$AJ$2:$AJ$1000<>"")*(LOWER(TRIM(PipeCalcs!$DD$2:$DD$1000))<>"yes")*(PipeCalcs!$ER$2:$ER$1000>=m_start)*(PipeCalcs!$EQ$2:$EQ$1000<=m_end),k_col,IF(ISNUMBER(PipeCalcs!$K$2:$K$1000),PipeCalcs!$K$2:$K$1000,0),m_cnt,IF(ISNUMBER(PipeCalcs!$IX$2:$IX$1000)*(PipeCalcs!$IX$2:$IX$1000>0),PipeCalcs!$IX$2:$IX$1000,1),prob,IF(ISNUMBER(PipeCalcs!$AN$2:$AN$1000),PipeCalcs!$AN$2:$AN$1000,0),ok*(k_col/m_cnt)*prob),0))),ret_k+proj_k))`;
+  }
+  return `=IF(OR(B${r}="",C${r}=""),"",LET(m_start,B${r},m_end,C${r},c_mask,ARRAYFORMULA((ConfCalcs!$AJ$2:$AJ$5002="")*(ConfCalcs!$ES$2:$ES$5002>0)*(ConfCalcs!$ER$2:$ER$5002>=m_start)*(ConfCalcs!$EQ$2:$EQ$5002<=m_end)),has_child,COUNTIF(c_mask,1)>0,parent_k,IF(has_child,LET(ck,FILTER(ConfCalcs!$A$2:$A$5002&"|"&ConfCalcs!$B$2:$B$5002,c_mask=1),SUM(IFERROR(FILTER(N(ConfCalcs!$K$2:$K$5002),(ConfCalcs!$AJ$2:$AJ$5002="Retainer")*(ConfCalcs!$ER$2:$ER$5002>=m_start)*(ConfCalcs!$EQ$2:$EQ$5002<=m_end)*(COUNTIF(ck,ConfCalcs!$A$2:$A$5002&"|"&ConfCalcs!$B$2:$B$5002)=0)),0))),SUMIFS(ConfCalcs!$K$2:$K$5002,ConfCalcs!$AJ$2:$AJ$5002,"Retainer",ConfCalcs!$ER$2:$ER$5002,">="&m_start,ConfCalcs!$EQ$2:$EQ$5002,"<="&m_end)),proj_k,SUM(ARRAYFORMULA(IFERROR(LET(ok,(ConfCalcs!$AJ$2:$AJ$5002<>"Retainer")*(ConfCalcs!$AJ$2:$AJ$5002<>"")*(ConfCalcs!$ER$2:$ER$5002>=m_start)*(ConfCalcs!$EQ$2:$EQ$5002<=m_end),k_col,IF(ISNUMBER(ConfCalcs!$K$2:$K$5002),ConfCalcs!$K$2:$K$5002,0),m_cnt,IF(ISNUMBER(ConfCalcs!$IX$2:$IX$5002)*(ConfCalcs!$IX$2:$IX$5002>0),ConfCalcs!$IX$2:$IX$5002,1),ok*(k_col/m_cnt)),0))),parent_k+proj_k))`;
+}
+
+/**
+ * `ConfCalcs` / `PipeCalcs` col `EP` (Income = Revenue - Direct pass-through costs).
+ */
+export function buildWave10ConfCalcsEpFormula(row1) {
+  const r = Math.max(2, Math.trunc(Number(row1) || 2));
+  return `=AG${r}-N(Q${r})`;
+}
+
+/**
+ * `ConfCalcs` col `EU` (Income pm): child rows deduct pass-through expenses only
+ * when pass-through costs are enabled without contractor costs; parent rows use `EP`.
+ */
+export function buildWave10ConfCalcsEuFormula(row1) {
+  const r = Math.max(2, Math.trunc(Number(row1) || 2));
+  return `=IFERROR(IF(AJ${r}="",IF(EQ${r}<>"",ET${r}-IF(AND(KeyInfo!$D$11="Yes",KeyInfo!$D$8="No"),(N(BY${r})+N(CF${r})+N(CM${r}))/MAX(1,ES${r}),0),0),IF(LOWER(AJ${r})="project",EP${r}/ES${r},EP${r})),0)`;
+}
+
+/**
+ * `Outgoings!R9` (Delivery contractor costs from jobs): always pulls `Col K`
+ * contractor rollups from `Calcs!JZ` (Confirmed) + `Calcs!KA` (Pipeline @ %)
+ * whenever `Use direct contractor costs?` (`KeyInfo!$D$8`) = `"Yes"`, under
+ * BOTH `Revenue` focus and `Income` focus.
+ */
+export function buildWave10OutgoingsR9Formula(monthIdx1Based) {
+  const row1 = Math.max(2, Math.trunc(Number(monthIdx1Based) || 1) + 1);
+  return `=IF(KeyInfo!$D$8="Yes",N(Calcs!JZ${row1})+N(Calcs!KA${row1}),0)`;
+}
+
+/**
+ * Canonical Wave 10 `Performance` & `Dashboard` label formulas.
+ */
+export const WAVE10_PERFORMANCE_LABEL_FORMULAS = Object.freeze({
+  A12: "Direct pass-through costs",
+  A13: "Confirmed direct pass-through costs",
+  A14: "Pipeline direct pass-through costs",
+  A15: "NB to find direct pass-through costs",
+  A18: "Total direct pass-through costs",
+  A30: '=IF(KeyInfo!$B$16="No","",IF(KeyInfo!$B$15="Income","Other expenses - delivery","Direct pass-through costs"))',
+  A31: '=IF(KeyInfo!$B$16="No","",IF(KeyInfo!$B$15="Income","","Other expenses - delivery"))',
+});
+
+/**
+ * Enriches a Wave 10 job object before `projectRelationalModelToTabGrid`:
+ * - Leaves `Col M` (`12`) blank/retired
+ * - Applies `Col K` auto-formula `=IF(AG{r}="","",AG{r}*KeyInfo!$D$12)` when
+ *   `useDirectContractorCosts && jobCostingPct > 0 && !job_costing_opt_out`
+ *   and no explicit override is present
+ * - Projects `Col N`, `Col O`, `Col AH` Wave 10 formulas cleanly
+ */
+export function enrichWave10JobForSheetBridgeProjection(job, baseRow, dcCfg = {}, { optOut = false } = {}) {
+  const r = Math.max(2, Math.trunc(Number(baseRow) || 2));
+  const f = buildWave10JobRowFormulas(r);
+  const nextCustom = { ...(job.custom_formulas || {}) };
+  delete nextCustom["0:12"];
+  delete nextCustom["fg:0:12"];
+  nextCustom["0:13"] = f.equivContractorFormula;
+  nextCustom["0:14"] = f.contractorCheckFormula;
+  nextCustom["0:33"] = f.totalDirectCostsFormula;
+
+  const hasExplicitK =
+    (job.jc_contractor_costs !== null && job.jc_contractor_costs !== undefined && String(job.jc_contractor_costs).trim() !== "") ||
+    (typeof nextCustom["0:10"] === "string" && nextCustom["0:10"].trim().startsWith("="));
+  if (!hasExplicitK && dcCfg.useDirectContractorCosts && Number(dcCfg.jobCostingPct) > 0 && !optOut) {
+    nextCustom["0:10"] = f.autoContractorFormula;
+  }
+
+  return {
+    ...job,
+    is_job_costing: true,
+    custom_formulas: nextCustom,
+  };
+}

@@ -169,6 +169,9 @@ const SERVER_ONLY_IMPORTS = [
   "relationalComparisonPersistenceService",
   "mgmtRepChartsAndSlidesService",
   "systemHealthNotifierAndStageAudits",
+  "directCostsV2SchemaStatus",
+  "directCostsV2JobReadWriteHelpers",
+  "crmDirectCostsV2Helper",
 ];
 
 const STAGE3_AUTOMATOR_FORBIDDEN_TOKENS = [

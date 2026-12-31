@@ -596,7 +596,7 @@ const CASH_ROW_LABELS = Object.freeze({
   76: "Closing bank balance",
 });
 
-export const DAG_VECTORS_VERSION = 9;
+export const DAG_VECTORS_VERSION = 10;
 const RETAINER_SERIES_SELECT_COLS =
   "id, client_id, tab_type, series_type, series_key, series_name, product_line, base_revenue, base_direct_costs, billing_interval_months, invoice_send_day, start_date, end_date, no_end_date, metadata";
 const PROTOTYPE_KEYS = new Set(["__proto__", "constructor", "prototype"]);

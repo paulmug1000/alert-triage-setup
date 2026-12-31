@@ -73,7 +73,6 @@ export const NEW_CLIENT_DEFAULTS_OPTIONS = Object.freeze({
   ]),
   frequencies: Object.freeze(["", "Daily", ...AUTOMATION_FREQUENCY_OPTIONS]),
   invoiceNumberFormatting: INVOICE_NUMBER_FORMATTING_OPTIONS,
-  expenseStatusMapping: Object.freeze(["Actual", "Xero conv", "QB conv"]),
   crmDefaultDealType: Object.freeze([
     "From CRM",
     "All project",
@@ -110,6 +109,9 @@ const BUILTIN_COMMON_MAIN = Object.freeze({
   fyCount: 3,
   revenueOrIncomeMode: "Revenue",
   directCostsMode: "Contractors",
+  useDirectContractorCosts: "No",
+  useDirectPassthroughCosts: "No",
+  jobCostingPct: 0,
   cashflowContractorsMethod: "Notes metadata",
   useGrossProfitMethod: "Yes",
   primaryCurrency: "GBP",
@@ -195,6 +197,8 @@ const BUILTIN_COMMON_NB_TO_FIND = Object.freeze({
   useTargets: "No",
   useBudgetForTargets: "Yes",
   directCostsPct: "0%",
+  directContractorCostsPct: "0%",
+  directPassthroughCostsPct: "0%",
   perFyListsEnabled: true,
 });
 
@@ -214,7 +218,6 @@ export const BUILTIN_STANDARD_NEW_CLIENT_DEFAULTS = Object.freeze({
   automation: Object.freeze({
     automationEnabled: true,
     invoiceNumberFormatting: "StripPre",
-    expenseStatusMapping: "Actual",
     crmDefaultDealType: "From CRM",
     frequencies: Object.freeze({
       invoices: "Daily",
@@ -244,7 +247,6 @@ export const BUILTIN_SELF_SERVE_NEW_CLIENT_DEFAULTS = Object.freeze({
   automation: Object.freeze({
     automationEnabled: false,
     invoiceNumberFormatting: "StripPre",
-    expenseStatusMapping: "Actual",
     crmDefaultDealType: "All project",
     frequencies: Object.freeze({
       invoices: "2 hrs",
@@ -381,6 +383,21 @@ export function normalizeNewClientDefaultsProfile(
   );
   const directCostsMode =
     revenueOrIncomeMode === "Income" ? "Pass-through" : rawDirectCostsMode;
+  const rawJobCostingPct = getOwn_(srcMain, "jobCostingPct");
+  const parsedJobCostingPct =
+    rawJobCostingPct !== undefined && rawJobCostingPct !== null && String(rawJobCostingPct).trim() !== ""
+      ? parseDecimalRatio_(rawJobCostingPct, fbMain.jobCostingPct ?? 0)
+      : parseDecimalRatio_(fbMain.jobCostingPct ?? 0, 0);
+  const jobCostingPct = Math.max(0, Math.min(10, Math.round(parsedJobCostingPct * 1e8) / 1e8));
+  const rawUseContr = pickYesNo_(
+    getOwn_(srcMain, "useDirectContractorCosts"),
+    fbMain.useDirectContractorCosts || "No"
+  );
+  const useDirectContractorCosts = jobCostingPct > 0 ? "Yes" : rawUseContr;
+  const useDirectPassthroughCosts = pickYesNo_(
+    getOwn_(srcMain, "useDirectPassthroughCosts"),
+    fbMain.useDirectPassthroughCosts || "No"
+  );
 
   const main = {
     fyCount: parseClampedNumber_(getOwn_(srcMain, "fyCount"), {
@@ -391,6 +408,9 @@ export function normalizeNewClientDefaultsProfile(
     }),
     revenueOrIncomeMode,
     directCostsMode,
+    useDirectContractorCosts,
+    useDirectPassthroughCosts,
+    jobCostingPct,
     cashflowContractorsMethod: normalizeContractorsHandling_(
       getOwn_(srcMain, "cashflowContractorsMethod"),
       fbMain.cashflowContractorsMethod || "Notes metadata"
@@ -564,11 +584,6 @@ export function normalizeNewClientDefaultsProfile(
       getOwn_(srcAuto, "invoiceNumberFormatting"),
       INVOICE_FORMATTING_VALUES,
       fbAuto.invoiceNumberFormatting || "StripPre"
-    ),
-    expenseStatusMapping: pickEnum_(
-      getOwn_(srcAuto, "expenseStatusMapping"),
-      NEW_CLIENT_DEFAULTS_OPTIONS.expenseStatusMapping,
-      fbAuto.expenseStatusMapping || "Actual"
     ),
     crmDefaultDealType: pickEnum_(
       getOwn_(srcAuto, "crmDefaultDealType"),
@@ -805,6 +820,14 @@ export function normalizeNewClientDefaultsProfile(
     directCostsPct: parsePercentString_(
       getOwn_(srcNb, "directCostsPct"),
       fbNb.directCostsPct || "0%"
+    ),
+    directContractorCostsPct: parsePercentString_(
+      getOwn_(srcNb, "directContractorCostsPct"),
+      fbNb.directContractorCostsPct || "0%"
+    ),
+    directPassthroughCostsPct: parsePercentString_(
+      getOwn_(srcNb, "directPassthroughCostsPct"),
+      fbNb.directPassthroughCostsPct || "0%"
     ),
     perFyListsEnabled:
       typeof getOwn_(srcNb, "perFyListsEnabled") === "boolean"

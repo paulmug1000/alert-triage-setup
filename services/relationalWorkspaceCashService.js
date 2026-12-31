@@ -18,6 +18,8 @@ import { convertColMapToYmMap, splitEntityFormulasAndNotes, syncJobBridgeLayoutA
 import { commitDirectRelationalProjectionToEngine_, resolveStage2WriteMode_ } from "./masterEngineService.js";
 import { loadTenantFinancialTabMeta, patchTenantFinancialTabMeta } from "./stage6SchemaStatus.js";
 import { loadTenantKeyInfo, computeFyCalendar, computeDualFyCalendars, MONTHLY_36_BAND_COLS } from "./tenantKeyInfoService.js";
+import { checkDirectCostsV2SchemaStatus } from "./directCostsV2SchemaStatus.js";
+import { resolveNbDualDirectCostsPctUpdate } from "./directCostsV2JobReadWriteHelpers.js";
 import { detectNonJobExternalFormulaConflicts_, recordNonJobFormulaOverrides_ } from "./formulaOverrideHelper.js";
 import {
   DANGEROUS_FORMULA_FN_RE,
@@ -167,6 +169,8 @@ export async function saveNBToFindSettingsDirect({
   useBudgetForIncomeTargets = undefined,
   fyStartYm = "",
   directCostsPercentage = undefined,
+  directContractorCostsPct = undefined,
+  directPassthroughCostsPct = undefined,
   skipCommit = false,
 }) {
   const sbCtx = await resolveDirectWriteContext_({ spreadsheetId: clientSheetId, clientName });
@@ -304,10 +308,14 @@ export async function saveNBToFindSettingsDirect({
     updated++;
   }
 
-  let nextDcPct = existing.direct_costs_pct || "0%";
-  if (directCostsPercentage !== undefined) {
-    const pctNum = parseFloat(String(directCostsPercentage ?? "").replace(/%/g, "").trim());
-    nextDcPct = Number.isFinite(pctNum) ? `${Math.max(0, Math.min(100, pctNum))}%` : "0%";
+  const nbDcRes = resolveNbDualDirectCostsPctUpdate({
+    existingPct: existing.direct_costs_pct || "0%",
+    directCostsPercentage,
+    directContractorCostsPct,
+    directPassthroughCostsPct,
+  });
+  const nextDcPct = nbDcRes.nextDcPct;
+  if (nbDcRes.changed) {
     applyNormalizedCellWrite_(rawCells, customFormulas, "20:0", "NBtoFind", 20, 0, nextDcPct);
     updated++;
   }
@@ -334,8 +342,17 @@ export async function saveNBToFindSettingsDirect({
     custom_formulas: customFormulas,
     cell_notes: cellNotes,
     field_formulas: splitNb.fieldFormulas,
-    field_notes: splitNb.fieldNotes,
+    field_notes: nbDcRes.hasDualPcts
+      ? { ...(splitNb.fieldNotes || {}), _directContractorCostsPct: nbDcRes.contrRatio, _directPassthroughCostsPct: nbDcRes.ptRatio }
+      : splitNb.fieldNotes,
   };
+  if (nbDcRes.hasDualPcts) {
+    const v10NbSt = await checkDirectCostsV2SchemaStatus({ supabase }).catch(() => ({ nbToFindReady: false }));
+    if (v10NbSt.nbToFindReady) {
+      updatePatch.direct_contractor_costs_pct = nbDcRes.contrRatio;
+      updatePatch.direct_passthrough_costs_pct = nbDcRes.ptRatio;
+    }
+  }
   if (useBudgetForIncomeTargets !== undefined) {
     updatePatch.budget_rollups = nextBudRollups;
     if (r10Touched) {

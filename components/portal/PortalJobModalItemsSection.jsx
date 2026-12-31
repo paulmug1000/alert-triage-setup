@@ -2975,6 +2975,27 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                 <div style={{ fontSize: "var(--pma-text-base, 13px)", fontWeight: 700, color: "#0f172a" }}>
                                   Total: {currencySymbol}{formatSummaryNum(parseMoney(exp.amount, thousandsSeparator))}
                                 </div>
+                                {Boolean(editingJob?.useDirectContractorCosts && editingJob?.useDirectPassthroughCosts) && (
+                                  <select
+                                    aria-label="Direct cost category"
+                                    disabled={isReadOnly}
+                                    value={exp.costCategory || "contractor"}
+                                    onChange={(e) => updateExpense(idx, "costCategory", e.target.value)}
+                                    style={{
+                                      fontSize: "var(--pma-text-2xs, 11px)",
+                                      fontWeight: 600,
+                                      padding: "2px 6px",
+                                      borderRadius: "6px",
+                                      border: "1px solid #cbd5e1",
+                                      background: isReadOnly ? "#f1f5f9" : "#ffffff",
+                                      color: "#334155",
+                                      cursor: isReadOnly ? "not-allowed" : "pointer",
+                                    }}
+                                  >
+                                    <option value="contractor">Contractor</option>
+                                    <option value="passthrough">Pass-through</option>
+                                  </select>
+                                )}
                                 {!isReadOnly && (!isActual || canAssignAccounting) && (
                                   <button
                                     type="button"

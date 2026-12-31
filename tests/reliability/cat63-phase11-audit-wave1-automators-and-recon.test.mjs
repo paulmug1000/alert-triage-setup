@@ -307,5 +307,55 @@ describe("Cat63 — Phase 11 Forensic Audit Wave 1 (Automators, Comparisons & Re
     const dirSrc = fs.readFileSync(path.join(REPO_ROOT, "services/relationalComparisonEngine.js"), "utf8");
     assert.equal(typeof evaluateRelationalDirDomain, "function");
     assert.ok(dirSrc.includes("isQbDir ? toNumOrZero(v) * rate : toNumOrZero(v)"));
+
+    // Verify automatic tool-based direct cost status mapping & FX conversion across all 4 tools
+    const runToolDir = (tool, rate, statuses, staleF2 = "Xero conv") =>
+      evaluateRelationalDirDomain({
+        clientId: "test-dir-auto",
+        clientName: "Dir Auto Test",
+        masterBundle: {
+          tenantKeyInfo: { accounting_tool: tool, fy_start_date: "2020-01-01" },
+          config: { jnl_headers: [] },
+          accountingDirectCosts: statuses.map((status, idx) => ({
+            id: `${tool}-${idx}`,
+            sort_order: idx + 1,
+            txn_date: "2026-12-01",
+            supplier_name: `Vendor ${idx}`,
+            net_amount: 100,
+            vat_amount: 0,
+            gross_amount: 100,
+            currency_code: "USD",
+            currency_rate: rate,
+            status,
+            external_id: `${tool}-tx-${idx}`,
+          })),
+        },
+        jnlAppListSeed: [[], ["", "", "", "", "", staleF2], []],
+        dirDashListSeed: [[], []],
+        dirCompSeed: [[], ["All", "Rec date", "", "", true], [], [], []],
+      });
+
+    // QuickBooks converts by currency_rate even if legacy JnlAppList!F2 says "Xero conv"
+    const qbRes = runToolDir("QuickBooks", 0.8, ["UNPAID", "PAID"], "Xero conv");
+    assert.deepEqual(
+      qbRes.leftBaseRows.map((r) => [r[2], r[5]]),
+      [
+        [80, "Received"],
+        [80, "Paid"],
+      ]
+    );
+
+    // Xero, FreeAgent, and Sage keep home-currency amounts and map AUTHORISED/PAID identically
+    for (const tool of ["Xero", "FreeAgent", "Sage"]) {
+      const toolRes = runToolDir(tool, 1.25, ["AUTHORISED", "PAID"], "Actual");
+      assert.deepEqual(
+        toolRes.leftBaseRows.map((r) => [r[2], r[5]]),
+        [
+          [100, "Received"],
+          [100, "Paid"],
+        ],
+        `${tool} direct cost status/FX mapping mismatch`
+      );
+    }
   });
 });

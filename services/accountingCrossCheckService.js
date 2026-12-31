@@ -20,6 +20,7 @@
  */
 
 import { getSupabaseAdmin, fetchAllPagedRows } from "./supabaseClient.js";
+import { isWave10DirectCostsV2Active } from "./calcEngine/wave10DirectCostsVersion.js";
 import { extractFreeAgentIdFromUrl, fetchFreeAgentCategories, fetchFreeAgentPaginated_ } from "./freeagentService.js";
 import { fetchSageLedgerAccounts, fetchSagePaginated_ } from "./sageService.js";
 import { isQuickBooksAccountingTool, isSupportedAccountingTool, toCanonicalForeignPerHomeRateFromSage } from "../utils/accountingProviderRegistry.js";
@@ -1128,6 +1129,7 @@ export function parseAccountingPlByYm({
     ? tki.accounting_category_mappings
     : {};
   const isContrDirectCostsMode =
+    isWave10DirectCostsV2Active(tki) ||
     String(tki?.direct_costs_mode || "Contractors").trim().toLowerCase() === "contractors";
 
   const revSet = buildCategorySet_(accMap.revenue || []);
@@ -1620,7 +1622,7 @@ export async function evaluateClientAccountingCrossCheck(
       .catch(() => ({ data: [] })),
     sb
       .from("pulse_nb_to_find")
-      .select("salaries_rollups")
+      .select("salaries_rollups, outgoings_rollups")
       .eq("client_id", ctx.clientId)
       .maybeSingle()
       .then((r) => r)
@@ -1806,7 +1808,8 @@ export async function evaluateClientAccountingCrossCheck(
 
   const useGpNo = String(safeTki?.use_gross_profit_method || "").trim().toLowerCase() === "no";
   const isIncomeMode = String(safeTki?.revenue_or_income_mode || "Revenue").trim().toLowerCase() === "income";
-  const isContrDirectCostsMode = String(safeTki?.direct_costs_mode || "Contractors").trim().toLowerCase() === "contractors";
+  const isWave10 = isWave10DirectCostsV2Active(safeTki);
+  const isContrDirectCostsMode = isWave10 || String(safeTki?.direct_costs_mode || "Contractors").trim().toLowerCase() === "contractors";
   const isAccrualVat = String(safeTki?.vat_payment_scheme || "Accrual").trim().toLowerCase() !== "cash";
   const vatRate = toNum_(safeTki?.vat_rate ?? 0.2);
 
@@ -2458,9 +2461,12 @@ export async function evaluateClientAccountingCrossCheck(
     }
 
     const pulseMakingUpCos = round2_(outgMakingUpCosByYm[ym] || 0);
-    const pulseJobDirectInStaff = (!isYear0 && !isIncomeMode && isContrDirectCostsMode)
-      ? round2_(toNum_(perfRows[18]?.[calIdx] ?? perfRows[13]?.[calIdx]))
-      : 0;
+    const outgRollupsMeta = nbToFindRes?.data?.outgoings_rollups || {};
+    const pulseJobDirectInStaff = isWave10
+      ? (!isYear0 ? round2_(toNum_(outgRollupsMeta?.R9?.[calIdx] ?? outgRollupsMeta?.ymRows?.R9?.[ym])) : 0)
+      : ((!isYear0 && !isIncomeMode && isContrDirectCostsMode)
+        ? round2_(toNum_(perfRows[18]?.[calIdx] ?? perfRows[13]?.[calIdx]))
+        : 0);
     const outgContractors = round2_(outgContractorsByYm[ym] || 0);
     const pulseContractorsTotal = round2_(outgContractors + pulseJobDirectInStaff);
     const pulseTotalStaffRaw = round2_(pulseCosStaff + pulseOhStaff);

@@ -12,6 +12,8 @@ resetOfflineHarness();
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const require = createRequire(import.meta.url);
 
+const _transpiledCodeCache = new Map();
+
 function withMockedFrontendLoader(fn) {
   const origResolve = Module._resolveFilename;
   const origLoad = Module._load;
@@ -21,19 +23,24 @@ function withMockedFrontendLoader(fn) {
   const loadedFiles = [];
 
   const compileFile = (mod, filename) => {
-    const src = fs.readFileSync(filename, "utf8");
-    const out = ts.transpileModule(src, {
-      fileName: filename,
-      compilerOptions: {
-        jsx: ts.JsxEmit.React,
-        module: ts.ModuleKind.CommonJS,
-        target: ts.ScriptTarget.ES2020,
-        esModuleInterop: true,
-        allowJs: true,
-      },
-    });
+    let outputText = _transpiledCodeCache.get(filename);
+    if (outputText === undefined) {
+      const src = fs.readFileSync(filename, "utf8");
+      const out = ts.transpileModule(src, {
+        fileName: filename,
+        compilerOptions: {
+          jsx: ts.JsxEmit.React,
+          module: ts.ModuleKind.CommonJS,
+          target: ts.ScriptTarget.ES2020,
+          esModuleInterop: true,
+          allowJs: true,
+        },
+      });
+      outputText = out.outputText;
+      _transpiledCodeCache.set(filename, outputText);
+    }
     loadedFiles.push(filename);
-    mod._compile(out.outputText, filename);
+    mod._compile(outputText, filename);
   };
 
   Module._resolveFilename = function (request, parent, isMain, options) {

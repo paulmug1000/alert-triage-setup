@@ -19,16 +19,37 @@ import os from "node:os";
 import path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
+import {
+  computeAdaptiveTestConcurrency,
+  readJsonCacheSafe,
+  resolveCanonicalAppRoot,
+  writeJsonCacheAtomic,
+} from "./lib/verificationCacheUtils.mjs";
+
+const PURE_BATCH_SIZE = 8;
+const PURE_DISQUALIFIER_RE =
+  /services\/|pages\/api\/|\bresetOfflineHarness\b|\bregisterHooks\b|\bglobalThis\b|\bglobal\.|\bprocess\.env\b|\bModule\._|\brequire\.extensions\b|\bcreateInMemory|\bexecFileSync\b|\bspawnSync\b|\bexecSync\b|\bLinter\b|\btypescript\b|\bsetTimeout\b|process\.exit\(|process\.chdir/;
 
 function resolveAppRoot() {
-  if (fs.existsSync(path.join(process.cwd(), "tests", "reliability"))) {
-    return process.cwd();
+  return resolveCanonicalAppRoot(["tests", "reliability"]);
+}
+
+function isPureStatelessTestFile(testFile) {
+  try {
+    const src = fs.readFileSync(testFile, "utf8");
+    return !PURE_DISQUALIFIER_RE.test(src);
+  } catch {
+    return false;
   }
-  const sub = path.join(process.cwd(), "pulse-management-system");
-  if (fs.existsSync(path.join(sub, "tests", "reliability"))) {
-    return sub;
-  }
-  throw new Error("Run from pulse-management-system or pulse-ecosystem root.");
+}
+
+function runPrecheckScript(appRoot, scriptRelPath, args = []) {
+  const res = spawnSync(process.execPath, [path.join(appRoot, scriptRelPath), ...args], {
+    cwd: appRoot,
+    env: process.env,
+    stdio: "inherit",
+  });
+  return res.status === 0;
 }
 
 function parseFooterCounts(stdout) {
@@ -43,18 +64,20 @@ function parseFooterCounts(stdout) {
   return counts;
 }
 
-function runSingleFileWorker({ testFile, appRoot, harnessUrl, flags, hasIsolationFlag, hasTimeoutFlag, fileTimeoutMs }) {
+function runFileListWorker({ testFiles, appRoot, harnessUrl, flags, hasIsolationFlag, hasTimeoutFlag, fileTimeoutMs, workerEnv }) {
   return new Promise((resolve) => {
-    const relPath = path.relative(appRoot, testFile).replace(/\\/g, "/");
-    if (!fs.existsSync(testFile)) {
+    const relPaths = testFiles.map((tf) => path.relative(appRoot, tf).replace(/\\/g, "/"));
+    const relPath = relPaths.join(", ");
+    const missing = testFiles.find((tf) => !fs.existsSync(tf));
+    if (missing) {
       resolve({
-        testFile,
+        testFiles,
         relPath,
         code: 1,
         timedOut: false,
         elapsedMs: 0,
         stdout: "",
-        stderr: `Missing test file: ${testFile}`,
+        stderr: `Missing test file: ${missing}`,
         counts: { tests: 0, pass: 0, fail: 1, skipped: 0, cancelled: 0 },
       });
       return;
@@ -67,13 +90,13 @@ function runSingleFileWorker({ testFile, appRoot, harnessUrl, flags, hasIsolatio
       ...(hasIsolationFlag ? [] : ["--test-isolation=none"]),
       ...(hasTimeoutFlag ? [] : ["--test-timeout=60000"]),
       ...flags,
-      testFile,
+      ...testFiles,
     ];
 
     const start = performance.now();
     const child = spawn(process.execPath, nodeArgs, {
       cwd: appRoot,
-      env: process.env,
+      env: workerEnv || process.env,
       stdio: ["ignore", "pipe", "pipe"],
     });
 
@@ -106,7 +129,7 @@ function runSingleFileWorker({ testFile, appRoot, harnessUrl, flags, hasIsolatio
       clearTimeout(watchdog);
       const elapsedMs = performance.now() - start;
       resolve({
-        testFile,
+        testFiles,
         relPath,
         code: 1,
         timedOut,
@@ -126,7 +149,7 @@ function runSingleFileWorker({ testFile, appRoot, harnessUrl, flags, hasIsolatio
         counts.fail = 1;
       }
       resolve({
-        testFile,
+        testFiles,
         relPath,
         code: exitCode,
         timedOut,
@@ -137,6 +160,10 @@ function runSingleFileWorker({ testFile, appRoot, harnessUrl, flags, hasIsolatio
       });
     });
   });
+}
+
+function runSingleFileWorker(opts) {
+  return runFileListWorker({ ...opts, testFiles: [opts.testFile] });
 }
 
 async function main() {
@@ -182,17 +209,11 @@ async function main() {
   // so genuinely slow compute suites start immediately at t=0.
   const timingsPath = path.join(appRoot, ".next", "cache", "test-timings.json");
   /** @type {Record<string, number>} */
-  let cachedTimings = {};
-  try {
-    if (fs.existsSync(timingsPath)) {
-      const parsed = JSON.parse(fs.readFileSync(timingsPath, "utf8"));
-      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-        cachedTimings = parsed;
-      }
-    }
-  } catch {
-    cachedTimings = {};
-  }
+  const parsedTimings = readJsonCacheSafe(timingsPath);
+  const cachedTimings =
+    parsedTimings && typeof parsedTimings === "object" && !Array.isArray(parsedTimings)
+      ? parsedTimings
+      : {};
   const getRel = (absPath) => path.relative(appRoot, absPath).replace(/\\/g, "/");
   const getWeight = (absPath) => {
     const rel = getRel(absPath);
@@ -235,68 +256,132 @@ async function main() {
     process.exit(res.status ?? 1);
   }
 
+  let workerEnv = process.env;
+  if (fileArgs.length === 0 && testFiles.length > 1 && process.env.PULSE_OFFLINE_GATE_DEDUPE !== "1") {
+    const staticOk = runPrecheckScript(appRoot, "scripts/check-stage-static-guards.mjs");
+    const contractsOk = staticOk && runPrecheckScript(appRoot, "scripts/audit-track5-ui-api-contracts.mjs");
+    if (!staticOk || !contractsOk) {
+      process.exit(1);
+    }
+    workerEnv = { ...process.env, PULSE_OFFLINE_GATE_DEDUPE: "1" };
+  }
+
   const cpuCount = typeof os.availableParallelism === "function"
     ? os.availableParallelism()
     : (os.cpus()?.length || 4);
   const cliConcurrency = hasConcurrencyFlag ? Number(hasConcurrencyFlag.split("=")[1]) : NaN;
   const envConcurrency = Number(process.env.PULSE_TEST_CONCURRENCY);
-  const defaultConcurrency = Math.min(14, Math.max(4, cpuCount - 2));
-  const requestedConcurrency =
-    Number.isFinite(cliConcurrency) && cliConcurrency > 0
-      ? Math.floor(cliConcurrency)
-      : Number.isFinite(envConcurrency) && envConcurrency > 0
-        ? Math.floor(envConcurrency)
-        : defaultConcurrency;
-  const concurrency = Math.min(testFiles.length, requestedConcurrency);
+  const requestedConcurrency = computeAdaptiveTestConcurrency({
+    cpuCount,
+    totalMemBytes: os.totalmem(),
+    freeMemBytes: os.freemem(),
+    cliConcurrency,
+    envConcurrency,
+  });
   const fileTimeoutMs = Number(process.env.PULSE_TEST_FILE_TIMEOUT_MS) || 180_000;
 
+  /** @type {Array<{ files: string[], isPureBatch: boolean }>} */
+  const workUnits = [];
+  if (testFiles.length >= 16) {
+    const pureFiles = [];
+    for (const tf of testFiles) {
+      if (isPureStatelessTestFile(tf)) pureFiles.push(tf);
+      else workUnits.push({ files: [tf], isPureBatch: false });
+    }
+    for (let i = 0; i < pureFiles.length; i += PURE_BATCH_SIZE) {
+      const chunk = pureFiles.slice(i, i + PURE_BATCH_SIZE);
+      workUnits.push({ files: chunk, isPureBatch: chunk.length > 1 });
+    }
+  } else {
+    for (const tf of testFiles) {
+      workUnits.push({ files: [tf], isPureBatch: false });
+    }
+  }
+
+  const concurrency = Math.min(workUnits.length, requestedConcurrency);
   const wallStart = performance.now();
-  const results = new Array(testFiles.length);
+  const unitResults = new Array(workUnits.length);
   let cursor = 0;
 
   async function worker() {
     while (true) {
       const idx = cursor++;
-      if (idx >= testFiles.length) break;
-      results[idx] = await runSingleFileWorker({
-        testFile: testFiles[idx],
+      if (idx >= workUnits.length) break;
+      const unit = workUnits[idx];
+      if (!unit.isPureBatch) {
+        unitResults[idx] = [
+          await runSingleFileWorker({
+            testFile: unit.files[0],
+            appRoot,
+            harnessUrl,
+            flags: workerFlags,
+            hasIsolationFlag,
+            hasTimeoutFlag,
+            fileTimeoutMs,
+            workerEnv,
+          }),
+        ];
+        continue;
+      }
+      const batchRes = await runFileListWorker({
+        testFiles: unit.files,
         appRoot,
         harnessUrl,
         flags: workerFlags,
         hasIsolationFlag,
         hasTimeoutFlag,
         fileTimeoutMs,
+        workerEnv,
       });
+      if (batchRes.code === 0) {
+        const perFileMs = batchRes.elapsedMs / unit.files.length;
+        unitResults[idx] = unit.files.map((tf, fIdx) => ({
+          testFile: tf,
+          relPath: getRel(tf),
+          code: 0,
+          timedOut: false,
+          elapsedMs: perFileMs,
+          stdout: "",
+          stderr: "",
+          counts:
+            fIdx === 0
+              ? batchRes.counts
+              : { tests: 0, pass: 0, fail: 0, skipped: 0, cancelled: 0 },
+        }));
+      } else {
+        const fallback = [];
+        for (const tf of unit.files) {
+          fallback.push(
+            await runSingleFileWorker({
+              testFile: tf,
+              appRoot,
+              harnessUrl,
+              flags: workerFlags,
+              hasIsolationFlag,
+              hasTimeoutFlag,
+              fileTimeoutMs,
+              workerEnv,
+            })
+          );
+        }
+        unitResults[idx] = fallback;
+      }
     }
   }
 
   await Promise.all(Array.from({ length: concurrency }, () => worker()));
+  const results = unitResults.flat();
   const wallMs = performance.now() - wallStart;
 
   if (results.length >= 2) {
-    try {
-      /** @type {Record<string, number>} */
-      const nextTimings = { ...cachedTimings };
-      for (const r of results) {
-        if (r && r.relPath && Number.isFinite(r.elapsedMs)) {
-          nextTimings[r.relPath] = Math.round(r.elapsedMs);
-        }
+    /** @type {Record<string, number>} */
+    const nextTimings = { ...cachedTimings };
+    for (const r of results) {
+      if (r && r.relPath && Number.isFinite(r.elapsedMs)) {
+        nextTimings[r.relPath] = Math.round(r.elapsedMs);
       }
-      fs.mkdirSync(path.dirname(timingsPath), { recursive: true });
-      const tmpTimings = `${timingsPath}.${process.pid}.tmp`;
-      fs.writeFileSync(tmpTimings, JSON.stringify(nextTimings), "utf8");
-      try {
-        fs.renameSync(tmpTimings, timingsPath);
-      } catch {
-        try {
-          fs.unlinkSync(tmpTimings);
-        } catch {
-          // ignore cleanup failure
-        }
-      }
-    } catch {
-      // Non-fatal cache write failure
     }
+    writeJsonCacheAtomic(timingsPath, nextTimings);
   }
 
   let filesPassed = 0;

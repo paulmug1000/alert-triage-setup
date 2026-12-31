@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { registerHooks } from "node:module";
 import { createInMemorySupabase } from "./in-memory-supabase.mjs";
 import { createInMemorySheets } from "./in-memory-sheets.mjs";
@@ -329,6 +329,21 @@ function bootstrapGlobalsAndHooks() {
       if (specifier === "google-auth-library") {
         return { url: "pulse-offline:google-auth-library", shortCircuit: true };
       }
+      const isCjsRequire =
+        Array.isArray(context.conditions) && context.conditions.includes("require");
+      if (
+        !isCjsRequire &&
+        (specifier.startsWith("./") || specifier.startsWith("../")) &&
+        !path.extname(specifier) &&
+        context.parentURL?.startsWith("file:") &&
+        !context.parentURL.includes("/node_modules/")
+      ) {
+        const parentDir = path.dirname(fileURLToPath(context.parentURL));
+        const jsCandidate = path.resolve(parentDir, `${specifier}.js`);
+        if (fs.existsSync(jsCandidate)) {
+          return nextResolve(pathToFileURL(jsCandidate).href, context);
+        }
+      }
       return nextResolve(specifier, context);
     },
     load(url, context, nextLoad) {
@@ -463,15 +478,6 @@ export async function withRedisTimeout(promiseOrFn, timeoutMs = 2500, label = "r
 }
 `,
         };
-      }
-      if (
-        normUrl.startsWith("file:") &&
-        !normUrl.includes("/node_modules/") &&
-        normUrl.endsWith(".js") &&
-        /\/(?:services|pages\/api|utils|config)\//.test(normUrl)
-      ) {
-        const source = fs.readFileSync(fileURLToPath(url), "utf8");
-        return { format: "module", shortCircuit: true, source };
       }
       return nextLoad(url, context);
     },

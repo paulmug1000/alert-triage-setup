@@ -22,6 +22,11 @@
 import fs from "node:fs";
 import path from "node:path";
 import ts from "typescript";
+import {
+  isRealPulseAppRoot,
+  readJsonCacheSafe,
+  writeJsonCacheAtomic,
+} from "./verificationCacheUtils.mjs";
 
 const DEFAULT_SCAN_DIRS = ["pages", "services", "utils", "components", "lib", "hooks", "contexts", "config", "scripts"];
 const SCAN_EXTS = new Set([".js", ".jsx", ".mjs"]);
@@ -328,6 +333,32 @@ function isScalarParamName(name) {
   return SCALAR_PARAM_EXACT_RE.test(name) || SCALAR_PARAM_SUFFIX_RE.test(name);
 }
 
+function serializeSig(sig) {
+  return {
+    isAsync: Boolean(sig.isAsync),
+    maxArity: sig.maxArity === Infinity ? null : sig.maxArity,
+    paramShapes: (sig.paramShapes || []).map((ps) =>
+      ps.keys instanceof Set ? { ...ps, keys: [...ps.keys] } : { ...ps }
+    ),
+    closedReturnKeys: sig.closedReturnKeys instanceof Set ? [...sig.closedReturnKeys] : null,
+    alwaysArray: Boolean(sig.alwaysArray),
+    strictlySyncNonPromise: Boolean(sig.strictlySyncNonPromise),
+  };
+}
+
+function deserializeSig(raw) {
+  return {
+    isAsync: Boolean(raw.isAsync),
+    maxArity: raw.maxArity === null ? Infinity : raw.maxArity,
+    paramShapes: (raw.paramShapes || []).map((ps) =>
+      Array.isArray(ps.keys) ? { ...ps, keys: new Set(ps.keys) } : { ...ps }
+    ),
+    closedReturnKeys: Array.isArray(raw.closedReturnKeys) ? new Set(raw.closedReturnKeys) : null,
+    alwaysArray: Boolean(raw.alwaysArray),
+    strictlySyncNonPromise: Boolean(raw.strictlySyncNonPromise),
+  };
+}
+
 export function scanAstCallAndReturnShapes(
   appRoot,
   { fileCache = null, astCache = null, scanDirs = DEFAULT_SCAN_DIRS } = {}
@@ -336,13 +367,55 @@ export function scanAstCallAndReturnShapes(
   const fileSet = new Set(files);
   const violations = [];
 
-  const asts = new Map();
+  const syntaxErrorFiles = new Set();
   const rawExports = new Map();
   const localFnsByFile = new Map();
   const reExports = new Map();
 
+  const useSigCache =
+    isRealPulseAppRoot(appRoot) &&
+    scanDirs === DEFAULT_SCAN_DIRS &&
+    process.env.PULSE_DISABLE_STATIC_CACHE !== "1";
+  const sigCachePath = path.join(appRoot, ".next", "cache", "ast-call-sigs-v1.json");
+  let prevSigEntries = {};
+  let nextSigEntries = {};
+  let sigCacheDirty = false;
+  if (useSigCache) {
+    const parsed = readJsonCacheSafe(sigCachePath);
+    if (parsed && parsed.v === 1 && parsed.appRoot === appRoot && parsed.entries && typeof parsed.entries === "object") {
+      prevSigEntries = parsed.entries;
+    } else {
+      sigCacheDirty = true;
+    }
+  }
+
   for (const file of files) {
     const absPath = path.join(appRoot, file);
+    let mtimeMs = 0;
+    let size = 0;
+    if (useSigCache) {
+      try {
+        const st = fs.statSync(absPath);
+        mtimeMs = Math.trunc(st.mtimeMs);
+        size = st.size;
+        const cached = prevSigEntries[file];
+        if (cached && cached.mtimeMs === mtimeMs && cached.size === size) {
+          const exp = new Map();
+          for (const [k, v] of Object.entries(cached.exports || {})) exp.set(k, deserializeSig(v));
+          const loc = new Map();
+          for (const [k, v] of Object.entries(cached.localFns || {})) loc.set(k, deserializeSig(v));
+          rawExports.set(file, exp);
+          localFnsByFile.set(file, loc);
+          reExports.set(file, Array.isArray(cached.reExports) ? cached.reExports : []);
+          nextSigEntries[file] = cached;
+          continue;
+        }
+      } catch {
+        // fall through to parse
+      }
+      sigCacheDirty = true;
+    }
+
     let src = fileCache?.get(absPath)?.src;
     if (typeof src !== "string") {
       src = fs.readFileSync(absPath, "utf8");
@@ -354,10 +427,10 @@ export function scanAstCallAndReturnShapes(
       sf = ts.createSourceFile(file, src, ts.ScriptTarget.Latest, true, kind);
       if (astCache) astCache.set(absPath, sf);
     }
-    asts.set(file, sf);
 
     const parseDiagnostics = /** @type {any} */ (sf).parseDiagnostics;
     if (Array.isArray(parseDiagnostics) && parseDiagnostics.length > 0) {
+      syntaxErrorFiles.add(file);
       for (const diag of parseDiagnostics) {
         const pos = typeof diag.start === "number" ? sf.getLineAndCharacterOfPosition(diag.start).line + 1 : 1;
         const msg = ts.flattenDiagnosticMessageText(diag.messageText, " ");
@@ -429,6 +502,17 @@ export function scanAstCallAndReturnShapes(
     rawExports.set(file, exp);
     localFnsByFile.set(file, loc);
     reExports.set(file, reExp);
+    if (useSigCache && size >= 0) {
+      const serExp = {};
+      for (const [k, v] of exp.entries()) serExp[k] = serializeSig(v);
+      const serLoc = {};
+      for (const [k, v] of loc.entries()) serLoc[k] = serializeSig(v);
+      nextSigEntries[file] = { mtimeMs, size, exports: serExp, localFns: serLoc, reExports: reExp };
+    }
+  }
+
+  if (useSigCache && (sigCacheDirty || Object.keys(prevSigEntries).length !== Object.keys(nextSigEntries).length)) {
+    writeJsonCacheAtomic(sigCachePath, { v: 1, appRoot, entries: nextSigEntries });
   }
 
   const resolveExportSig = (file, name, visited = new Set()) => {
@@ -449,8 +533,21 @@ export function scanAstCallAndReturnShapes(
     return null;
   };
 
-  for (const [file, sf] of asts.entries()) {
-    if (Array.isArray(sf.parseDiagnostics) && sf.parseDiagnostics.length > 0) continue;
+  for (const file of files) {
+    if (syntaxErrorFiles.has(file)) continue;
+    const absPath = path.join(appRoot, file);
+    let src = fileCache?.get(absPath)?.src;
+    if (typeof src !== "string") {
+      src = fs.readFileSync(absPath, "utf8");
+      if (fileCache) fileCache.set(absPath, { src, codeOnly: null });
+    }
+    let sf = astCache?.get(absPath) || null;
+    if (!sf) {
+      const kind = file.endsWith(".jsx") ? ts.ScriptKind.JSX : ts.ScriptKind.JS;
+      sf = ts.createSourceFile(file, src, ts.ScriptTarget.Latest, true, kind);
+      if (astCache) astCache.set(absPath, sf);
+    }
+    if (Array.isArray(/** @type {any} */ (sf).parseDiagnostics) && /** @type {any} */ (sf).parseDiagnostics.length > 0) continue;
 
     const staticBindings = new Map();
     for (const st of sf.statements) {

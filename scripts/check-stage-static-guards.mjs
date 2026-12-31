@@ -33,6 +33,7 @@ import {
 import { buildDatabaseDtsContent } from "./generate-supabase-types.mjs";
 import { runCheckJsTypeGuards } from "./lib/checkJsTypeGuards.mjs";
 import { scanAstSweepPreventionGuards } from "./lib/astSweepPreventionGuards.mjs";
+import { resolveCanonicalAppRoot, tryReadStaticGuardsStamp, updateStaticGuardsStamp } from "./lib/verificationCacheUtils.mjs";
 
 const FILTER_ORDER_METHODS = new Set([
   "eq",
@@ -182,10 +183,7 @@ const STAGE3_AUTOMATOR_FORBIDDEN_TOKENS = [
 ];
 
 function resolveAppRoot() {
-  if (fs.existsSync(path.join(process.cwd(), "supabase", "migrations"))) return process.cwd();
-  const sub = path.join(process.cwd(), "pulse-management-system");
-  if (fs.existsSync(path.join(sub, "supabase", "migrations"))) return sub;
-  throw new Error("Run from pulse-management-system or pulse-ecosystem root.");
+  return resolveCanonicalAppRoot(["supabase", "migrations"]);
 }
 
 function walkFiles(dir, exts) {
@@ -2175,7 +2173,7 @@ export function runStaticStageGuards({ skipTypes = false, quiet = false } = {}) 
 
   const schema = parseSupabaseMigrationsSchema(path.join(appRoot, "supabase", "migrations"));
   const fileCache = new Map();
-  const astCache = new Map();
+  const astCache = null;
   const dirCache = new Map();
 
   const serviceAndApiFiles = [
@@ -2197,6 +2195,9 @@ export function runStaticStageGuards({ skipTypes = false, quiet = false } = {}) 
     ...walkFilesCached(path.join(appRoot, "hooks"), [".js", ".jsx"], dirCache),
     ...walkFilesCached(path.join(appRoot, "contexts"), [".js", ".jsx"], dirCache),
   ];
+  const allAbsFiles = [...serviceAndApiFiles, ...scriptFiles, ...utilFiles, ...uiPageFiles, ...clientFiles];
+  const stamp = tryReadStaticGuardsStamp(appRoot, { skipTypes, allAbsFiles });
+  if (stamp.hit) return { appRoot, filesScanned: allAbsFiles.length, tablesParsed: schema.tables.size, violations: [] };
 
   const violations = [];
   violations.push(...validateFreshnessRegistry(appRoot, schema, fileCache));
@@ -2287,14 +2288,10 @@ export function runStaticStageGuards({ skipTypes = false, quiet = false } = {}) 
     pushUniqueViolations(scanAstSupabaseRpcAndExtendedChains(src, relPath, { schema, enforceColumns: true, astCache, absPath }));
   }
 
+  updateStaticGuardsStamp(appRoot, { stampHash: stamp.stampHash, violations });
   return {
     appRoot,
-    filesScanned:
-      serviceAndApiFiles.length +
-      scriptFiles.length +
-      utilFiles.length +
-      uiPageFiles.length +
-      clientFiles.length,
+    filesScanned: allAbsFiles.length,
     tablesParsed: schema.tables.size,
     violations,
   };

@@ -197,3 +197,51 @@ test("Cat263.4: unifiedRetainerService upserts pulse_retainer_periods by primary
     "period_index pre-shift must be gated behind needsCollisionClear"
   );
 });
+
+test("Cat263.5: compileRetainerContractTimeline treats retainer_period_id as authoritative over shifted row_offset", () => {
+  const compiled = compileRetainerContractTimeline({
+    series: {
+      id: "ser-yondr",
+      series_type: "unified",
+      base_revenue: 4170,
+      base_direct_costs: 2250,
+      start_date: "1-Sep-26",
+      end_date: "31-Jan-27",
+      no_end_date: false,
+      billing_interval_months: 1,
+      invoice_send_day: 26,
+    },
+    job: {
+      id: "job-yondr",
+      revenue: 4170,
+      direct_costs: 2250,
+      start_date: "1-Sep-26",
+      end_date: "31-Jan-27",
+      no_end_date: false,
+    },
+    existingPeriods: [
+      { id: "p-sep", period_index: 7, period_ym: "2026-09", revenue: 3647.51, direct_costs: 1930, metadata: { sourceRowOffset: 8 } },
+      { id: "p-oct", period_index: 8, period_ym: "2026-10", revenue: 2539, direct_costs: 1085, metadata: { sourceRowOffset: 9 } },
+      { id: "p-nov", period_index: 9, period_ym: "2026-11", revenue: 3246, direct_costs: 1590, metadata: { sourceRowOffset: 10 } },
+      { id: "p-dec", period_index: 10, period_ym: "2026-12", revenue: 4195.88, direct_costs: 2212.5, metadata: { sourceRowOffset: 11 } },
+      { id: "p-jan", period_index: 11, period_ym: "2027-01", revenue: 4170, direct_costs: 2250, metadata: { sourceRowOffset: 12 } },
+    ],
+    invoices: [
+      { id: "i-sep", retainer_period_id: "p-sep", row_offset: 11, invoice_ref: "T305879577", status: "Paid", is_placeholder: false },
+      { id: "i-oct", retainer_period_id: "p-oct", row_offset: 12, invoice_ref: "T305879583", status: "Paid", is_placeholder: false },
+      { id: "i-nov", retainer_period_id: "p-nov", row_offset: 13, invoice_ref: "T305879586", status: "Paid", is_placeholder: false },
+      { id: "i-dec", retainer_period_id: "p-dec", row_offset: 14, invoice_ref: "T305879590", status: "Sent", is_placeholder: false },
+      { id: "i-jan", retainer_period_id: "p-jan", row_offset: 12, invoice_ref: "PLACE-INV-Jan-27-1632", status: "", is_placeholder: true },
+    ],
+    todayYm: "2026-12",
+  });
+
+  const sep = compiled.periods.find((p) => p.periodYm === "2026-09");
+  const dec = compiled.periods.find((p) => p.periodYm === "2026-12");
+  const jan = compiled.periods.find((p) => p.periodYm === "2027-01");
+
+  assert.deepEqual(sep.realInvoiceRefs, ["T305879577"]);
+  assert.deepEqual(dec.realInvoiceRefs, ["T305879590"]);
+  assert.equal(jan.hasRealInvoice, false);
+  assert.deepEqual(jan.realInvoiceRefs, []);
+});

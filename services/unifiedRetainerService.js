@@ -557,10 +557,28 @@ async function materializeCompiledSchedule_(supabase, sbCtx, state, nextRawTiers
     const ym = String(ep?.period_ym || "").trim();
     if (ym && !existingByYm.has(ym)) existingByYm.set(ym, ep);
   }
+  const rowOffsetByYm = new Map();
+  let nextRowCursor = 1;
+  for (const cp of compiled.periods) {
+    const prev = existingByYm.get(cp.periodYm);
+    const prevId = prev?.id || null;
+    const pInvs = prevId ? invoices.filter((inv) => inv.retainer_period_id === prevId) : [];
+    const pExps = prevId ? expenses.filter((exp) => exp.retainer_period_id === prevId) : [];
+    const keptInvsCount = pInvs.some(isRealInvoiceRow_)
+      ? pInvs.filter(isRealInvoiceRow_).length
+      : (tabType === "confirmed" && cp.expectsInvoice && cp.expectedGroupInvoiceNet > 0.005 ? 1 : 0);
+    const keptExpsCount = pExps.some(isRealExpenseRow_)
+      ? pExps.filter((exp) => !exp.is_placeholder).length
+      : (tabType === "confirmed" && cp.expectsInvoice && cp.expectedGroupDirectCosts > 0.005 ? 1 : 0);
+    const chunkCount = Math.max(1, Math.ceil(Math.max(keptInvsCount, keptExpsCount) / 3));
+    rowOffsetByYm.set(cp.periodYm, nextRowCursor);
+    nextRowCursor += chunkCount;
+  }
+  const totalChildRowCount = Math.max(compiled.periods.length, nextRowCursor - 1);
   const periodPayloads = compiled.periods.map((cp) => {
     const prev = existingByYm.get(cp.periodYm);
     const prevMeta = prev?.metadata && typeof prev.metadata === "object" ? { ...prev.metadata } : {};
-    prevMeta.sourceRowOffset = cp.periodIndex + 1;
+    prevMeta.sourceRowOffset = rowOffsetByYm.get(cp.periodYm) ?? (cp.periodIndex + 1);
     prevMeta.childCols = {
       ...(prevMeta.childCols && typeof prevMeta.childCols === "object" ? prevMeta.childCols : {}),
       "0": String(jobRow.customer_name || ""),
@@ -689,7 +707,7 @@ async function materializeCompiledSchedule_(supabase, sbCtx, state, nextRawTiers
 
   for (const cp of compiled.periods) {
     const pId = periodIdByYm.get(cp.periodYm) || cp.existingPeriodId;
-    const rowOff = cp.periodIndex + 1;
+    const rowOff = rowOffsetByYm.get(cp.periodYm) ?? (cp.periodIndex + 1);
     const pInvs = invoices.filter(
       (inv) => (pId && inv.retainer_period_id === pId) || (cp.existingPeriodId && inv.retainer_period_id === cp.existingPeriodId)
     );
@@ -783,7 +801,7 @@ async function materializeCompiledSchedule_(supabase, sbCtx, state, nextRawTiers
   // Update job child count so Sheet Bridge stays sized cleanly
   const { error: jobChildErr } = await supabase
     .from("pulse_jobs")
-    .update({ sheet_child_row_count: compiled.periods.length })
+    .update({ sheet_child_row_count: totalChildRowCount })
     .eq("client_id", sbCtx.clientId)
     .eq("id", jobRow.id);
   if (jobChildErr) throw new Error(`Failed updating retainer child row count: ${jobChildErr.message}`);

@@ -330,9 +330,11 @@ export function compileRetainerContractTimeline({
 
   const tiers = normalizeRateTiers(rateTiers, series, job);
   const existingByYm = new Map();
+  const knownPeriodIds = new Set();
   let maxExistingYm = "";
   let minExistingYm = "";
   for (const ep of Array.isArray(existingPeriods) ? existingPeriods : []) {
+    if (ep?.id) knownPeriodIds.add(ep.id);
     const ym = String(ep?.period_ym ?? ep?.periodYm ?? "").trim();
     if (!YM_RE.test(ym)) continue;
     existingByYm.set(ym, ep);
@@ -344,9 +346,10 @@ export function compileRetainerContractTimeline({
   const invByRowOffset = new Map();
   for (const inv of Array.isArray(invoices) ? invoices : []) {
     if (!inv) continue;
-    if (inv.retainer_period_id) {
+    if (inv.retainer_period_id && knownPeriodIds.has(inv.retainer_period_id)) {
       if (!invByPeriodId.has(inv.retainer_period_id)) invByPeriodId.set(inv.retainer_period_id, []);
       invByPeriodId.get(inv.retainer_period_id).push(inv);
+      continue;
     }
     const ro = Number(inv.row_offset);
     if (Number.isInteger(ro) && ro >= 1) {

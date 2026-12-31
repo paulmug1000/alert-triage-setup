@@ -4,8 +4,15 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { Linter } from "eslint";
+import {
+  canonicalizePath,
+  isRealPulseAppRoot,
+  readJsonCacheSafe,
+  writeJsonCacheAtomic,
+} from "../../scripts/lib/verificationCacheUtils.mjs";
 
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
+const THIS_FILE = fileURLToPath(import.meta.url);
+const ROOT = canonicalizePath(path.resolve(path.dirname(THIS_FILE), "../.."));
 
 const SYNC_ARRAY_METHODS = new Set([
   "map",
@@ -78,7 +85,8 @@ const syncTdzRule = {
   },
 };
 
-function scanSyncTdzViolations(dirs) {
+export function scanSyncTdzViolations(dirs, { rootDir = ROOT, useCache = true } = {}) {
+  const canonicalRoot = canonicalizePath(rootDir);
   const files = [];
   function walk(d) {
     for (const entry of fs.readdirSync(d, { withFileTypes: true })) {
@@ -88,11 +96,43 @@ function scanSyncTdzViolations(dirs) {
     }
   }
   for (const d of dirs) {
-    const absDir = path.join(ROOT, d);
+    const absDir = path.join(canonicalRoot, d);
     if (fs.existsSync(absDir)) walk(absDir);
   }
 
-  const linter = new Linter({ configType: "flat" });
+  const canUseCache =
+    useCache &&
+    isRealPulseAppRoot(canonicalRoot) &&
+    process.env.PULSE_DISABLE_TDZ_CACHE !== "1";
+  const cachePath = path.join(canonicalRoot, ".next", "cache", "sync-tdz-v1.json");
+  let ruleStamp = "";
+  let prevEntries = {};
+  let nextEntries = {};
+  let cacheDirty = false;
+  if (canUseCache) {
+    try {
+      const ruleSt = fs.statSync(THIS_FILE);
+      ruleStamp = `${Math.trunc(ruleSt.mtimeMs)}:${ruleSt.size}`;
+    } catch {
+      ruleStamp = "";
+    }
+    const parsed = readJsonCacheSafe(cachePath);
+    if (
+      parsed &&
+      parsed.v === 1 &&
+      parsed.appRoot === canonicalRoot &&
+      parsed.ruleStamp === ruleStamp &&
+      parsed.entries &&
+      typeof parsed.entries === "object"
+    ) {
+      prevEntries = parsed.entries;
+      nextEntries = { ...prevEntries };
+    } else {
+      cacheDirty = true;
+    }
+  }
+
+  let linter = null;
   const config = [
     {
       files: ["**/*.{js,jsx,mjs}"],
@@ -108,14 +148,40 @@ function scanSyncTdzViolations(dirs) {
 
   const violations = [];
   for (const f of files) {
+    const rel = path.relative(canonicalRoot, f).replace(/\\/g, "/");
+    let mtimeMs = 0;
+    let size = 0;
+    if (canUseCache && ruleStamp) {
+      try {
+        const st = fs.statSync(f);
+        mtimeMs = Math.trunc(st.mtimeMs);
+        size = st.size;
+        const cached = prevEntries[rel];
+        if (cached && cached.mtimeMs === mtimeMs && cached.size === size && Array.isArray(cached.violations)) {
+          violations.push(...cached.violations);
+          nextEntries[rel] = cached;
+          continue;
+        }
+      } catch {
+        // fall through to lint
+      }
+      cacheDirty = true;
+    }
+
+    if (!linter) linter = new Linter({ configType: "flat" });
     const src = fs.readFileSync(f, "utf8");
     const msgs = linter
       .verify(src, config, { filename: f })
       .filter((m) => m.ruleId === "local/sync-tdz");
-    for (const m of msgs) {
-      const rel = path.relative(ROOT, f).replace(/\\/g, "/");
-      violations.push(`${rel}:${m.line}:${m.column} ${m.message}`);
+    const fileViolations = msgs.map((m) => `${rel}:${m.line}:${m.column} ${m.message}`);
+    violations.push(...fileViolations);
+    if (canUseCache && ruleStamp && size >= 0) {
+      nextEntries[rel] = { mtimeMs, size, violations: fileViolations };
     }
+  }
+
+  if (canUseCache && ruleStamp && cacheDirty) {
+    writeJsonCacheAtomic(cachePath, { v: 1, appRoot: canonicalRoot, ruleStamp, entries: nextEntries });
   }
   return violations;
 }

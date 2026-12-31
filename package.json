@@ -10,7 +10,7 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "eslint --cache --cache-location .next/cache/eslint/.eslintcache --max-warnings 0 pages components hooks contexts services utils config scripts",
+    "lint": "node scripts/run-lint.mjs",
     "test": "node scripts/run-tests.mjs",
     "check:static": "node scripts/check-stage-static-guards.mjs",
     "gen:types": "node scripts/generate-supabase-types.mjs",

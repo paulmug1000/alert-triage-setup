@@ -22,6 +22,13 @@
 import fs from "node:fs";
 import path from "node:path";
 import ts from "typescript";
+import {
+  canonicalizePath,
+  computeFilesFingerprint,
+  readJsonCacheSafe,
+  removeFileSafe,
+  writeJsonCacheAtomic,
+} from "./verificationCacheUtils.mjs";
 
 export const CHECKJS_ENFORCED_FILES = Object.freeze([
   "services/invoiceLineAllocationsSchemaStatus.js",
@@ -148,6 +155,7 @@ export function runCheckJsTypeGuards(
     fileCache = null,
   } = {}
 ) {
+  appRoot = canonicalizePath(appRoot);
   const violations = [];
   const allSourceFiles = discoverFiles(appRoot, { onlyTsCheck: false, fileCache });
 
@@ -215,6 +223,39 @@ export function runCheckJsTypeGuards(
     "cache",
     checkAll ? "checkjs-all.tsbuildinfo" : "checkjs.tsbuildinfo"
   );
+  const stampPath = path.join(
+    appRoot,
+    ".next",
+    "cache",
+    "checkjs-all.clean-stamp.json"
+  );
+  const canUseCleanStamp =
+    useIncremental &&
+    checkAll &&
+    extraFiles.length === 0 &&
+    cleanPrefixes.length === 0 &&
+    process.env.PULSE_DISABLE_CHECKJS_STAMP !== "1";
+  let stampHash = null;
+  if (canUseCleanStamp) {
+    const trackedRelFiles = [
+      ...checkedFiles,
+      ...dtsFiles.map((abs) => path.relative(appRoot, abs).replace(/\\/g, "/")),
+      ...["package.json", "package-lock.json", "jsconfig.json", "scripts/lib/checkJsTypeGuards.mjs"].filter((rel) =>
+        fs.existsSync(path.join(appRoot, rel))
+      ),
+    ];
+    stampHash = computeFilesFingerprint(appRoot, trackedRelFiles, [
+      "checkjs-stamp-v1",
+      ts.version,
+      String(Boolean(enforceBaseline)),
+    ]);
+    if (violations.length === 0 && stampHash && fs.existsSync(tsBuildInfoFile)) {
+      const cachedStamp = readJsonCacheSafe(stampPath);
+      if (cachedStamp && cachedStamp.v === 1 && cachedStamp.stampHash === stampHash) {
+        return { checkedFiles: filesToReport, totalChecked: checkedFiles.length, violations: [] };
+      }
+    }
+  }
 
   /** @type {ts.CompilerOptions} */
   const compilerOptions = {
@@ -316,13 +357,21 @@ export function runCheckJsTypeGuards(
       ? violations.filter((v) => cleanPrefixes.some((p) => v.file === p || v.file.startsWith(p)))
       : violations;
 
+  if (canUseCleanStamp) {
+    if (filteredViolations.length === 0 && stampHash) {
+      writeJsonCacheAtomic(stampPath, { v: 1, appRoot, stampHash });
+    } else {
+      removeFileSafe(stampPath);
+    }
+  }
+
   return { checkedFiles: filesToReport, totalChecked: checkedFiles.length, violations: filteredViolations };
 }
 
 function resolveAppRoot() {
-  if (fs.existsSync(path.join(process.cwd(), "supabase", "migrations"))) return process.cwd();
+  if (fs.existsSync(path.join(process.cwd(), "supabase", "migrations"))) return canonicalizePath(process.cwd());
   const sub = path.join(process.cwd(), "pulse-management-system");
-  if (fs.existsSync(path.join(sub, "supabase", "migrations"))) return sub;
+  if (fs.existsSync(path.join(sub, "supabase", "migrations"))) return canonicalizePath(sub);
   throw new Error("Run from pulse-management-system or pulse-ecosystem root.");
 }
 

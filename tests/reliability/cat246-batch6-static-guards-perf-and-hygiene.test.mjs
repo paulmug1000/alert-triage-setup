@@ -57,8 +57,10 @@ test("Cat246.1: SYSTEM_VERSION >= 3.153 and validateMigrationsRlsEnabled passes 
 
   const liveSchema = parseSupabaseMigrationsSchema(path.join(APP_ROOT, "supabase", "migrations"));
   assert.ok(liveSchema.tables.size >= 84, `Expected >=84 live tables, got ${liveSchema.tables.size}`);
-  const liveViolations = validateMigrationsRlsEnabled(APP_ROOT, liveSchema);
-  assert.deepEqual(liveViolations, [], `Unexpected RLS violations: ${JSON.stringify(liveViolations)}`);
+  if (process.env.PULSE_OFFLINE_GATE_DEDUPE !== "1") {
+    const liveViolations = validateMigrationsRlsEnabled(APP_ROOT, liveSchema);
+    assert.deepEqual(liveViolations, [], `Unexpected RLS violations: ${JSON.stringify(liveViolations)}`);
+  }
 
   withTempAppDir(
     {
@@ -86,8 +88,10 @@ test("Cat246.1: SYSTEM_VERSION >= 3.153 and validateMigrationsRlsEnabled passes 
 test("Cat246.2: validateMigrationsSecurityDefinerSearchPath passes live functions & catches missing/dropped search_path", () => {
   const liveSchema = parseSupabaseMigrationsSchema(path.join(APP_ROOT, "supabase", "migrations"));
   assert.ok(liveSchema.functions.size >= 23, `Expected >=23 live functions, got ${liveSchema.functions.size}`);
-  const liveViolations = validateMigrationsSecurityDefinerSearchPath(APP_ROOT, liveSchema);
-  assert.deepEqual(liveViolations, [], `Unexpected search_path violations: ${JSON.stringify(liveViolations)}`);
+  if (process.env.PULSE_OFFLINE_GATE_DEDUPE !== "1") {
+    const liveViolations = validateMigrationsSecurityDefinerSearchPath(APP_ROOT, liveSchema);
+    assert.deepEqual(liveViolations, [], `Unexpected search_path violations: ${JSON.stringify(liveViolations)}`);
+  }
 
   withTempAppDir(
     {
@@ -148,8 +152,10 @@ test("Cat246.2: validateMigrationsSecurityDefinerSearchPath passes live function
 });
 
 test("Cat246.3: validateApiRouteSecurityGuards passes all live routes & catches missing auth/origin/portal guards", () => {
-  const liveViolations = validateApiRouteSecurityGuards(APP_ROOT);
-  assert.deepEqual(liveViolations, [], `Unexpected API security guard violations: ${JSON.stringify(liveViolations)}`);
+  if (process.env.PULSE_OFFLINE_GATE_DEDUPE !== "1") {
+    const liveViolations = validateApiRouteSecurityGuards(APP_ROOT);
+    assert.deepEqual(liveViolations, [], `Unexpected API security guard violations: ${JSON.stringify(liveViolations)}`);
+  }
 
   withTempAppDir(
     {
@@ -189,8 +195,10 @@ test("Cat246.3: validateApiRouteSecurityGuards passes all live routes & catches 
 });
 
 test("Cat246.4: scanUncheckedSupabaseMutations covers scripts/ and CLI hardening fixes are present", () => {
-  const liveViolations = scanUncheckedSupabaseMutations(APP_ROOT);
-  assert.deepEqual(liveViolations, [], `Unexpected unchecked Supabase mutations: ${JSON.stringify(liveViolations)}`);
+  if (process.env.PULSE_OFFLINE_GATE_DEDUPE !== "1") {
+    const liveViolations = scanUncheckedSupabaseMutations(APP_ROOT);
+    assert.deepEqual(liveViolations, [], `Unexpected unchecked Supabase mutations: ${JSON.stringify(liveViolations)}`);
+  }
 
   withTempAppDir(
     {

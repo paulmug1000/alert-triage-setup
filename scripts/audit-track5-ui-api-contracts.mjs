@@ -27,10 +27,20 @@
 import fs from "node:fs";
 import path from "node:path";
 import ts from "typescript";
+import {
+  canonicalizePath,
+  computeFilesFingerprint,
+  isRealPulseAppRoot,
+  readJsonCacheSafe,
+  removeFileSafe,
+  writeJsonCacheAtomic,
+} from "./lib/verificationCacheUtils.mjs";
 
-const APP_ROOT = fs.existsSync(path.join(process.cwd(), "pages"))
-  ? process.cwd()
-  : path.join(process.cwd(), "pulse-management-system");
+const APP_ROOT = canonicalizePath(
+  fs.existsSync(path.join(process.cwd(), "pages"))
+    ? process.cwd()
+    : path.join(process.cwd(), "pulse-management-system")
+);
 
 function walkFiles(dir, exts) {
   if (!fs.existsSync(dir)) return [];
@@ -853,6 +863,63 @@ export function run() {
   }
 
   const apiFiles = walkFiles(path.join(APP_ROOT, "pages", "api"), [".js"]);
+  const serviceFiles = walkFiles(path.join(APP_ROOT, "services"), [".js"]);
+  const utilFiles = walkFiles(path.join(APP_ROOT, "utils"), [".js"]);
+  const configFiles = walkFiles(path.join(APP_ROOT, "config"), [".js"]);
+  const track5CachePath = path.join(APP_ROOT, ".next", "cache", "track5-contracts-v1.json");
+  const canUseTrack5Cache =
+    isRealPulseAppRoot(APP_ROOT) && process.env.PULSE_DISABLE_TRACK5_CACHE !== "1";
+  let track5Fingerprint = null;
+  const printTrack5Summary = (summary, reportPath) => {
+    console.log("\n=== TRACK 5 UI-TO-API & ROLE-REDACTION SWEEP ===");
+    console.log(`UI files scanned: ${summary.uiFilesScanned}, API routes: ${summary.apiRoutesIndexed}, fetch() calls: ${summary.totalStaticFetchCalls}`);
+    console.log(`Missing API routes: ${summary.missingRoutes.length}`);
+    console.log(`HTTP method mismatches: ${summary.methodMismatches.length}`);
+    console.log(`Action mismatches: ${summary.actionMismatches.length}`);
+    console.log(`Payload key mismatches: ${summary.payloadKeyMismatches.length}`);
+    console.log(`Response key mismatches: ${summary.responseKeyMismatches.length}`);
+    console.log(`Retired backupSheetUrl/Id hits: ${summary.retiredBackupSheetHits.length}`);
+    console.log(`Mutations without refresh/state hints: ${summary.mutationWithoutRefreshHints.length}`);
+    console.log(`Portal spreadsheet-jargon literal hits: ${summary.portalSpreadLeaks.length}`);
+    console.log(`PMA non-admin spreadsheet-jargon hits: ${summary.pmaSpreadLeaks.length}`);
+    console.log(`Raw non-admin UI err.message hits: ${summary.rawNonAdminUiErrorHits.length}`);
+    console.log(`Unscoped pulse_cached_* localStorage hits: ${summary.unscopedCachedLocalStorageHits.length}`);
+    console.log(`Broadened isAdmin w/o isSysAdmin hits: ${summary.broadenedIsAdminWithoutSysAdminHits.length}`);
+    if (summary.missingRoutes.length > 0) console.log("Missing routes:", summary.missingRoutes);
+    if (summary.methodMismatches.length > 0) console.log("Method mismatches:", summary.methodMismatches);
+    if (summary.actionMismatches.length > 0) console.log("Action mismatches:", summary.actionMismatches);
+    if (summary.payloadKeyMismatches.length > 0) console.log("Payload key mismatches:", summary.payloadKeyMismatches);
+    if (summary.responseKeyMismatches.length > 0) console.log("Response key mismatches:", summary.responseKeyMismatches);
+    if (summary.retiredBackupSheetHits.length > 0) console.log("Retired backup refs:", summary.retiredBackupSheetHits);
+    if (summary.portalSpreadLeaks.length > 0) console.log("Portal leaks:", summary.portalSpreadLeaks);
+    if (summary.pmaSpreadLeaks.length > 0) console.log("PMA non-admin leaks:", summary.pmaSpreadLeaks);
+    if (summary.rawNonAdminUiErrorHits.length > 0) console.log("Raw non-admin UI err.message hits:", summary.rawNonAdminUiErrorHits);
+    if (summary.unscopedCachedLocalStorageHits.length > 0) console.log("Unscoped pulse_cached_* localStorage hits:", summary.unscopedCachedLocalStorageHits);
+    if (summary.broadenedIsAdminWithoutSysAdminHits.length > 0) console.log("Broadened isAdmin w/o isSysAdmin hits:", summary.broadenedIsAdminWithoutSysAdminHits);
+    console.log(`Report written to: ${reportPath}`);
+  };
+  if (canUseTrack5Cache) {
+    const trackedRel = [
+      ...uiFiles,
+      ...apiFiles,
+      ...serviceFiles,
+      ...utilFiles,
+      ...configFiles,
+    ].map((abs) => path.relative(APP_ROOT, abs).replace(/\\/g, "/"));
+    trackedRel.push("scripts/audit-track5-ui-api-contracts.mjs");
+    track5Fingerprint = computeFilesFingerprint(APP_ROOT, trackedRel, ["track5-v1"]);
+    if (track5Fingerprint) {
+      const cached = readJsonCacheSafe(track5CachePath);
+      if (cached && cached.v === 1 && cached.appRoot === APP_ROOT && cached.fingerprint === track5Fingerprint && cached.report) {
+        const freshOut = { ...cached.report, generatedAt: new Date().toISOString() };
+        const outFile = path.join(APP_ROOT, "scratch/track5-ui-api-report.json");
+        fs.mkdirSync(path.dirname(outFile), { recursive: true });
+        fs.writeFileSync(outFile, JSON.stringify(freshOut, null, 2), "utf8");
+        printTrack5Summary(freshOut, outFile);
+        return;
+      }
+    }
+  }
   const handlerCache = new Map();
   const resolvedRouteCache = new Map();
   const acceptedMethodsCache = new Map();
@@ -1161,34 +1228,9 @@ export function run() {
   fs.mkdirSync(path.dirname(outFile), { recursive: true });
   fs.writeFileSync(outFile, JSON.stringify(out, null, 2), "utf8");
 
-  console.log("\n=== TRACK 5 UI-TO-API & ROLE-REDACTION SWEEP ===");
-  console.log(`UI files scanned: ${uiFiles.length}, API routes: ${apiFiles.length}, fetch() calls: ${totalFetchCalls.length}`);
-  console.log(`Missing API routes: ${missingRoutes.length}`);
-  console.log(`HTTP method mismatches: ${methodMismatches.length}`);
-  console.log(`Action mismatches: ${actionMismatches.length}`);
-  console.log(`Payload key mismatches: ${payloadKeyMismatches.length}`);
-  console.log(`Response key mismatches: ${responseKeyMismatches.length}`);
-  console.log(`Retired backupSheetUrl/Id hits: ${retiredFieldHits.length}`);
-  console.log(`Mutations without refresh/state hints: ${mutationWithoutRefreshHints.length}`);
-  console.log(`Portal spreadsheet-jargon literal hits: ${portalSpreadLeaks.length}`);
-  console.log(`PMA non-admin spreadsheet-jargon hits: ${pmaSpreadLeaks.length}`);
-  console.log(`Raw non-admin UI err.message hits: ${rawNonAdminUiErrorHits.length}`);
-  console.log(`Unscoped pulse_cached_* localStorage hits: ${unscopedCachedLocalStorageHits.length}`);
-  console.log(`Broadened isAdmin w/o isSysAdmin hits: ${broadenedIsAdminWithoutSysAdminHits.length}`);
-  if (missingRoutes.length > 0) console.log("Missing routes:", missingRoutes);
-  if (methodMismatches.length > 0) console.log("Method mismatches:", methodMismatches);
-  if (actionMismatches.length > 0) console.log("Action mismatches:", actionMismatches);
-  if (payloadKeyMismatches.length > 0) console.log("Payload key mismatches:", payloadKeyMismatches);
-  if (responseKeyMismatches.length > 0) console.log("Response key mismatches:", responseKeyMismatches);
-  if (retiredFieldHits.length > 0) console.log("Retired backup refs:", retiredFieldHits);
-  if (portalSpreadLeaks.length > 0) console.log("Portal leaks:", portalSpreadLeaks);
-  if (pmaSpreadLeaks.length > 0) console.log("PMA non-admin leaks:", pmaSpreadLeaks);
-  if (rawNonAdminUiErrorHits.length > 0) console.log("Raw non-admin UI err.message hits:", rawNonAdminUiErrorHits);
-  if (unscopedCachedLocalStorageHits.length > 0) console.log("Unscoped pulse_cached_* localStorage hits:", unscopedCachedLocalStorageHits);
-  if (broadenedIsAdminWithoutSysAdminHits.length > 0) console.log("Broadened isAdmin w/o isSysAdmin hits:", broadenedIsAdminWithoutSysAdminHits);
-  console.log(`Report written to: ${outFile}`);
+  printTrack5Summary(out, outFile);
 
-  if (
+  const hasViolations =
     missingRoutes.length > 0 ||
     methodMismatches.length > 0 ||
     actionMismatches.length > 0 ||
@@ -1200,8 +1242,15 @@ export function run() {
     pmaSpreadLeaks.length > 0 ||
     rawNonAdminUiErrorHits.length > 0 ||
     unscopedCachedLocalStorageHits.length > 0 ||
-    broadenedIsAdminWithoutSysAdminHits.length > 0
-  ) {
+    broadenedIsAdminWithoutSysAdminHits.length > 0;
+  if (canUseTrack5Cache) {
+    if (!hasViolations && track5Fingerprint) {
+      writeJsonCacheAtomic(track5CachePath, { v: 1, appRoot: APP_ROOT, fingerprint: track5Fingerprint, report: out });
+    } else {
+      removeFileSafe(track5CachePath);
+    }
+  }
+  if (hasViolations) {
     process.exitCode = 1;
   }
 }

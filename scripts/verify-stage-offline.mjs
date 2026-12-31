@@ -15,19 +15,12 @@
  */
 
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { spawn } from "node:child_process";
+import { resolveCanonicalAppRoot } from "./lib/verificationCacheUtils.mjs";
 
 function resolveAppRoot() {
-  if (fs.existsSync(path.join(process.cwd(), "scripts", "run-tests.mjs"))) {
-    return process.cwd();
-  }
-  const sub = path.join(process.cwd(), "pulse-management-system");
-  if (fs.existsSync(path.join(sub, "scripts", "run-tests.mjs"))) {
-    return sub;
-  }
-  throw new Error("Run from pulse-management-system or pulse-ecosystem root.");
+  return resolveCanonicalAppRoot(["scripts", "run-tests.mjs"]);
 }
 
 function runTask({ name, cmd, args, cwd, env }) {
@@ -93,13 +86,11 @@ async function main() {
   }
 
   const wallStart = performance.now();
-  const cpuCount = typeof os.availableParallelism === "function"
-    ? os.availableParallelism()
-    : (os.cpus()?.length || 4);
-  const testConcurrency = String(Math.min(12, Math.max(4, cpuCount - 4)));
-  console.log("Running offline stage gate in parallel (check:static, check:types, verify:audit:contracts, test, lint)...\n");
+  const failFast = process.argv.includes("--fail-fast");
+  const withBuild = process.argv.includes("--with-build");
+  console.log("Running offline stage gate Wave 1 in parallel (check:static, check:types, verify:audit:contracts, lint)...\n");
 
-  const tasks = [
+  const wave1Tasks = [
     {
       name: "check:static",
       cmd: process.execPath,
@@ -119,42 +110,33 @@ async function main() {
       cwd: appRoot,
     },
     {
-      name: "test",
-      cmd: process.execPath,
-      args: [path.join(appRoot, "scripts", "run-tests.mjs")],
-      cwd: appRoot,
-      env: {
-        ...process.env,
-        PULSE_OFFLINE_GATE_DEDUPE: "1",
-        PULSE_TEST_CONCURRENCY: process.env.PULSE_TEST_CONCURRENCY || testConcurrency,
-      },
-    },
-    {
       name: "lint",
       cmd: process.execPath,
-      args: [
-        eslintBin,
-        "--cache",
-        "--cache-location",
-        path.join(appRoot, ".next", "cache", "eslint", ".eslintcache"),
-        "--max-warnings",
-        "0",
-        "pages",
-        "components",
-        "hooks",
-        "contexts",
-        "services",
-        "utils",
-        "config",
-        "scripts",
-      ],
+      args: [path.join(appRoot, "scripts", "run-lint.mjs")],
       cwd: appRoot,
     },
   ];
 
-  const results = await Promise.all(tasks.map(runTask));
-  const withBuild = process.argv.includes("--with-build");
+  const results = await Promise.all(wave1Tasks.map(runTask));
   let anyFailed = results.some((r) => r.code !== 0);
+
+  if (!(failFast && anyFailed)) {
+    const testEnv = {
+      ...process.env,
+      PULSE_OFFLINE_GATE_DEDUPE: "1",
+    };
+    const testRes = await runTask({
+      name: "test",
+      cmd: process.execPath,
+      args: [path.join(appRoot, "scripts", "run-tests.mjs")],
+      cwd: appRoot,
+      env: testEnv,
+    });
+    results.push(testRes);
+    anyFailed = anyFailed || testRes.code !== 0;
+  } else {
+    console.log("SKIP  test (--fail-fast aborted after Wave 1 failure)");
+  }
 
   if (withBuild && !anyFailed) {
     const nextBin = path.join(appRoot, "node_modules", "next", "dist", "bin", "next");

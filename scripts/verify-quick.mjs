@@ -20,6 +20,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { SPLIT_MODULE_FAMILIES } from "../tests/reliability/helpers/readSplitSource.mjs";
+import { resolveCanonicalAppRoot } from "./lib/verificationCacheUtils.mjs";
 
 const LINT_ROOT_PREFIXES = ["pages/", "components/", "hooks/", "contexts/", "services/", "utils/", "config/", "scripts/", "tests/"];
 const LINT_EXT_RE = /\.(?:js|jsx|mjs|ts|tsx)$/i;
@@ -42,14 +43,7 @@ const LITERAL_REPO_PATH_RE =
   /["'`]((?:services|components|pages|utils|hooks|contexts|config|scripts|supabase\/migrations)\/[A-Za-z0-9_./-]+\.(?:js|jsx|mjs|sql))["'`]/g;
 
 function resolveAppRoot() {
-  if (fs.existsSync(path.join(process.cwd(), "scripts", "run-tests.mjs"))) {
-    return process.cwd();
-  }
-  const sub = path.join(process.cwd(), "pulse-management-system");
-  if (fs.existsSync(path.join(sub, "scripts", "run-tests.mjs"))) {
-    return sub;
-  }
-  throw new Error("Run from pulse-management-system or pulse-ecosystem root.");
+  return resolveCanonicalAppRoot(["scripts", "run-tests.mjs"]);
 }
 
 function walkRepoFiles(appRoot, relDir, out) {
@@ -495,6 +489,12 @@ async function main() {
 
   const eslintBin = path.join(appRoot, "node_modules", "eslint", "bin", "eslint.js");
   if (lintFiles.length > 0 && fs.existsSync(eslintBin)) {
+    const compileCacheDir = path.join(appRoot, ".next", "cache", "node-compile-cache");
+    try {
+      fs.mkdirSync(compileCacheDir, { recursive: true });
+    } catch {
+      // non-fatal
+    }
     tasks.push({
       name: `eslint (${lintFiles.length} file${lintFiles.length === 1 ? "" : "s"})`,
       cmd: process.execPath,
@@ -508,24 +508,38 @@ async function main() {
         ...lintFiles,
       ],
       cwd: appRoot,
+      env: {
+        ...process.env,
+        NODE_COMPILE_CACHE: process.env.NODE_COMPILE_CACHE || compileCacheDir,
+      },
     });
   } else {
     console.log("SKIP  eslint (no modified app source files)");
   }
 
-  if (targetTests.length > 0) {
-    tasks.push({
-      name: `test (${targetTests.length} file${targetTests.length === 1 ? "" : "s"})`,
-      cmd: process.execPath,
-      args: [path.join(appRoot, "scripts", "run-tests.mjs"), ...targetTests],
-      cwd: appRoot,
-      env: { ...process.env, PULSE_OFFLINE_GATE_DEDUPE: "1" },
-    });
-  } else {
-    console.log("SKIP  test (no test args or affected *.test.mjs files)");
-  }
+  const testTask =
+    targetTests.length > 0
+      ? {
+          name: `test (${targetTests.length} file${targetTests.length === 1 ? "" : "s"})`,
+          cmd: process.execPath,
+          args: [path.join(appRoot, "scripts", "run-tests.mjs"), ...targetTests],
+          cwd: appRoot,
+          env: { ...process.env, PULSE_OFFLINE_GATE_DEDUPE: "1" },
+        }
+      : null;
 
-  const results = await Promise.all(tasks.map(runTask));
+  let results;
+  if (testTask && targetTests.length <= 4) {
+    tasks.push(testTask);
+    results = await Promise.all(tasks.map(runTask));
+  } else {
+    results = await Promise.all(tasks.map(runTask));
+    if (testTask) {
+      results.push(await runTask(testTask));
+    } else {
+      console.log("SKIP  test (no test args or affected *.test.mjs files)");
+    }
+  }
   const wallSec = (performance.now() - wallStart) / 1000;
 
   for (const res of results) {

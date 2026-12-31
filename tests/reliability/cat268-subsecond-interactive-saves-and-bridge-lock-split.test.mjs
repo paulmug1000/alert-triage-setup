@@ -340,11 +340,13 @@ test("Cat268.3: non-colliding syncJobBridgeLayoutAfterDirectWrite does not wait 
 test("Cat268.4: AST guards reject recalc-inside-loop and blocking modal resolve_proactive_alert fetch", () => {
   const os = fs.existsSync("/tmp") ? null : null;
   void os;
-  const liveViolations = scanAstSweepPreventionGuards(APP_ROOT);
-  const perfViolations = liveViolations.filter(
-    (v) => v.rule === "RECALC_INSIDE_LOOP_FORBIDDEN" || v.rule === "MODAL_SEQUENTIAL_RESOLVE_FETCH_FORBIDDEN"
-  );
-  assert.equal(perfViolations.length, 0, `Expected 0 live repo violations, got: ${JSON.stringify(perfViolations)}`);
+  if (process.env.PULSE_OFFLINE_GATE_DEDUPE !== "1") {
+    const liveViolations = scanAstSweepPreventionGuards(APP_ROOT);
+    const perfViolations = liveViolations.filter(
+      (v) => v.rule === "RECALC_INSIDE_LOOP_FORBIDDEN" || v.rule === "MODAL_SEQUENTIAL_RESOLVE_FETCH_FORBIDDEN"
+    );
+    assert.equal(perfViolations.length, 0, `Expected 0 live repo violations, got: ${JSON.stringify(perfViolations)}`);
+  }
 
   // Isolate synthetic violations in a temp appRoot so parallel check:static never sees them
   const tmpRoot = fs.mkdtempSync(path.join(path.dirname(APP_ROOT), ".cat268-ast-"));

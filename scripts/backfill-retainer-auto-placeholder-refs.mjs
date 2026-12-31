@@ -40,7 +40,8 @@ import {
 } from "../utils/helpers.js";
 import { resolveSupabaseSheetContext } from "../services/masterEngineService.js";
 import { computeAndPersistRelationalDiscrepancies } from "../services/relationalComparisonPersistenceService.js";
-import { checkAndSyncClientSheetBridge } from "../services/clientSheetBridgeService.js";
+import { markClientRelationalInputsDirty, recalculateClientPureRelational } from "../services/calcEngine/pureRelationalCalcEngine.js";
+import { checkAndSyncClientSheetBridge, waitForPendingOutboundSheetBridge } from "../services/clientSheetBridgeService.js";
 import { invalidatePmaClientCache } from "../services/cacheService.js";
 
 function loadEnvLocalIfNeeded() {
@@ -69,12 +70,14 @@ function loadEnvLocalIfNeeded() {
 function parseArgs(argv) {
   let apply = false;
   let client = null;
+  let forceRecalc = false;
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === "--apply") apply = true;
     else if (argv[i] === "--dry-run") apply = false;
+    else if (argv[i] === "--force-recalc") forceRecalc = true;
     else if (argv[i] === "--client" && argv[i + 1]) client = String(argv[++i]).trim();
   }
-  return { apply, client };
+  return { apply, client, forceRecalc };
 }
 
 function resolveTierForYm(tiers, ym) {
@@ -91,7 +94,7 @@ function resolveTierForYm(tiers, ym) {
 
 async function run() {
   loadEnvLocalIfNeeded();
-  const { apply, client: clientFilter } = parseArgs(process.argv.slice(2));
+  const { apply, client: clientFilter, forceRecalc } = parseArgs(process.argv.slice(2));
   const supabase = getSupabaseAdmin();
   if (!supabase) throw new Error("Supabase admin client unavailable.");
 
@@ -350,10 +353,12 @@ async function run() {
     totalRestore += toInsert.length;
     totalSkippedManual += skippedManual.length;
 
-    if (toUpdate.length === 0 && toInsert.length === 0 && skippedManual.length === 0) continue;
+    const hasWork = toUpdate.length > 0 || toInsert.length > 0 || forceRecalc;
+    if (!hasWork && skippedManual.length === 0) continue;
 
     console.log(
       `  ${clientName}: eligible_update=${toUpdate.length}, eligible_restore=${toInsert.length}, skipped_manual=${skippedManual.length}` +
+        (forceRecalc ? " [force recalc]" : "") +
         (isLiveBridge ? " [live bridge]" : "")
     );
     if (!apply && skippedManual.length > 0) {
@@ -367,7 +372,7 @@ async function run() {
       }
     }
 
-    if (!apply || (toUpdate.length === 0 && toInsert.length === 0)) continue;
+    if (!apply || !hasWork) continue;
 
     for (const item of toUpdate) {
       const nextRow = { ...item.inv, invoice_ref: item.nextRef, is_placeholder: true };
@@ -396,18 +401,46 @@ async function run() {
       }
     }
 
+    await markClientRelationalInputsDirty(clientId).catch(() => {});
+    const recalcRes = await recalculateClientPureRelational({ clientId, clientName, persist: true });
     await computeAndPersistRelationalDiscrepancies(clientName, { domains: ["inv"] });
+    const bridgeTabs = new Set(["Confirmed"]);
+    if (toInsert.length > 0 || forceRecalc) {
+      for (const t of ["Cash", "Performance", "Dashboard", "VAT"]) bridgeTabs.add(t);
+    }
+    for (const dom of recalcRes?.commSyncDirtyDomains || []) {
+      if (dom === "salaries") bridgeTabs.add("Salaries");
+      if (dom === "outgoings") {
+        bridgeTabs.add("Outgoings");
+        bridgeTabs.add("OutgNotes");
+      }
+      if (dom === "cash") bridgeTabs.add("Cash");
+    }
     if (isLiveBridge) {
-      await checkAndSyncClientSheetBridge(clientName, {
+      const bridgeRes = await checkAndSyncClientSheetBridge(clientName, {
         direction: "both",
-        dirtyTabsHint: ["Confirmed"],
+        dirtyTabsHint: [...bridgeTabs],
       });
+      await waitForPendingOutboundSheetBridge(clientName);
+      if (bridgeRes?.inboundChanged) {
+        await markClientRelationalInputsDirty(clientId).catch(() => {});
+        await recalculateClientPureRelational({ clientId, clientName, persist: true });
+        await checkAndSyncClientSheetBridge(clientName, {
+          direction: "outbound",
+          dirtyTabsHint: [...bridgeTabs],
+        });
+        await waitForPendingOutboundSheetBridge(clientName);
+      }
     }
     const ctx = await resolveSupabaseSheetContext({ clientName }).catch(() => null);
     await invalidatePmaClientCache(ctx?.clientSheetId || clientId, ctx?.masterSheetId || null, [
       "jobs",
       "invoices",
       "retainers",
+      "outgoings",
+      "salaries",
+      "commissions",
+      "cash",
       "views",
     ]).catch(() => {});
   }

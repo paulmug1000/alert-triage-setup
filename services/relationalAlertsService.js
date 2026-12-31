@@ -31,7 +31,7 @@ import {
   ALERTS_SHADOW_BURNIN_REQUIRED_DAYS,
   VALID_ALERTS_EXEC_MODES,
   NON_UNIQUE_CRM_EXT_ID_RE,
-  createProactiveSweepSubjectMatcher,
+  consolidateSingletonAlertCandidates, createProactiveSweepSubjectMatcher,
   deriveAlertSubjectAndCondition,
   normalizeCanonicalAlertCategory,
 } from "./relationalAlertsIdentityService.js";
@@ -1950,12 +1950,13 @@ export async function reconcileClientPulseAlerts(
         return (Date.parse(String(b.last_seen_at || "")) || 0) - (Date.parse(String(a.last_seen_at || "")) || 0);
       });
 
-      const winner = candidates[0];
+      const { winner, extraSuperseded } = consolidateSingletonAlertCandidates({ alertType: derived.alertType, canonicalSubjectKey: derived.subjectKey, candidates, nowIso });
       entry.existing = winner;
       claimedExistingRows.add(winner);
-
+      for (const s of extraSuperseded) { claimedExistingRows.add(s); toUpsert.push(s); resolvedCount.autoResolved++; }
       // Supersede lower-priority duplicate active/pending rows sharing the same identity
-      for (const dup of candidates.slice(1)) {
+      for (const dup of candidates) {
+        if (dup === winner || claimedExistingRows.has(dup)) continue;
         claimedExistingRows.add(dup);
         if (dup.status === "active" || dup.status === "pending_automation") {
           dup.status = "auto_resolved";

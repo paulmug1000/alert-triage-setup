@@ -60,6 +60,7 @@ import { detectPLSectionForAccount } from "./plQuarantineService.js";
 
 import { parseSheetDate } from "../utils/helpers.js";
 import { classifyRetroactiveOutgoingsYeJournalLink } from "../utils/yeJournalHelpers.js";
+import { pickTypedOverRawValue } from "./utils/sheetPrimitives.js";
 
 if (typeof window !== "undefined") {
   throw new Error(
@@ -478,15 +479,20 @@ function resolveJobScalar_(job, colIdx, scalarFallback) {
   const rawScalars =
     job?.raw_scalars && typeof job.raw_scalars === "object" ? job.raw_scalars : {};
   const k = String(colIdx);
-  let val = "";
-  if (Object.prototype.hasOwnProperty.call(rawScalars, k)) {
-    val = rawScalars[k] ?? "";
-  } else if (
-    Object.prototype.hasOwnProperty.call(scalarFallback, colIdx) &&
-    isNonEmptyVal_(scalarFallback[colIdx]) &&
-    !((colIdx === 17 || colIdx === 32 || colIdx === 33) && Number(scalarFallback[colIdx]) === 0)
-  ) {
-    val = scalarFallback[colIdx];
+  const hasRawKey = Object.prototype.hasOwnProperty.call(rawScalars, k);
+  const rawVal = hasRawKey ? rawScalars[k] : undefined;
+  const hasNonEmptyRaw = hasRawKey && rawVal !== "" && rawVal !== null && rawVal !== undefined;
+  /** @type {any} */ let val = "";
+  if (Object.prototype.hasOwnProperty.call(scalarFallback, colIdx)) {
+    const typedVal = scalarFallback[colIdx];
+    const typedNum = typedVal !== "" && typedVal !== null && typedVal !== undefined ? Number(typedVal) : NaN;
+    if (NUMERIC_JOB_SCALAR_COLS.has(colIdx) && typeof rawVal === "number" && Number.isFinite(rawVal) && Number.isFinite(typedNum) && Math.abs(Math.round(rawVal * 100) / 100 - Math.round(typedNum * 100) / 100) < 1e-6) {
+      val = rawVal;
+    } else {
+      val = pickTypedOverRawValue({ typedVal, rawVal, hasRaw: hasNonEmptyRaw, isDateCol: colIdx === 3 || colIdx === 37 || colIdx === 38, suppressZeroWithoutRaw: colIdx === 17 || colIdx === 32 || colIdx === 33 });
+    }
+  } else if (hasRawKey) {
+    val = rawVal ?? "";
   }
   if (
     NUMERIC_JOB_SCALAR_COLS.has(colIdx) &&

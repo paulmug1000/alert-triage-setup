@@ -1095,3 +1095,113 @@ export function createProactiveSweepSubjectMatcher(lookupsByClientLower = new Ma
     collectAlertSubjectsSet,
   };
 }
+
+/**
+ * Consolidates duplicate singleton alert rows (currently `sub_zero_cash_dip`)
+ * so winning handled/status state always lives on the canonical `subject_key`
+ * (`cash_dip:client`) instead of remaining stranded on legacy hashed keys.
+ *
+ * Expects `candidates` to already be sorted by priority (`candidates[0]` wins).
+ */
+export function consolidateSingletonAlertCandidates({
+  alertType,
+  canonicalSubjectKey,
+  candidates,
+  nowIso,
+}) {
+  if (
+    alertType !== "sub_zero_cash_dip" ||
+    !canonicalSubjectKey ||
+    !Array.isArray(candidates) ||
+    candidates.length <= 1
+  ) {
+    return { winner: candidates?.[0] || null, extraSuperseded: [] };
+  }
+
+  const ts = nowIso || new Date().toISOString();
+  const winner = candidates[0];
+  const canonicalRow = candidates.find((r) => r && r.subject_key === canonicalSubjectKey) || null;
+  const extraSuperseded = [];
+  const supersededSet = new Set();
+
+  let effectiveWinner = winner;
+  if (winner.subject_key !== canonicalSubjectKey && canonicalRow && canonicalRow !== winner) {
+    const winFirstMs = Date.parse(String(winner.first_seen_at || ""));
+    const canFirstMs = Date.parse(String(canonicalRow.first_seen_at || ""));
+    const earliestFirstSeen =
+      Number.isFinite(winFirstMs) && Number.isFinite(canFirstMs)
+        ? (winFirstMs <= canFirstMs ? winner.first_seen_at : canonicalRow.first_seen_at)
+        : (winner.first_seen_at || canonicalRow.first_seen_at);
+
+    const mergedHistory = Array.isArray(winner.history) ? [...winner.history] : [];
+    mergedHistory.push({
+      at: ts,
+      event: "consolidated_legacy_subject_key",
+      from: winner.subject_key,
+      status: winner.status,
+    });
+
+    const copyFields = [
+      "status",
+      "condition_hash",
+      "handled_condition_hash",
+      "legacy_fingerprint_hash",
+      "legacy_alert_key",
+      "alert_summary",
+      "ignore_reason",
+      "previous_ignore_reason",
+      "previous_ack_info",
+      "review_after_date",
+      "snoozed_until",
+      "task_note",
+      "further_notes",
+      "was_accepted",
+      "permanently_ignored_in_inbox",
+      "actioned_at",
+      "actioned_by_email",
+      "actioned_by_name",
+      "action_kind",
+      "action_taken",
+      "payload",
+      "last_seen_at",
+    ];
+    for (const f of copyFields) {
+      if (Object.prototype.hasOwnProperty.call(winner, f)) {
+        canonicalRow[f] = winner[f];
+      }
+    }
+    canonicalRow.first_seen_at = earliestFirstSeen;
+    canonicalRow.auto_resolved_reason = "";
+    canonicalRow.history = mergedHistory;
+
+    winner.status = "auto_resolved";
+    winner.auto_resolved_reason = `Consolidated onto canonical ${canonicalSubjectKey} row`;
+    winner.last_rechecked_at = ts;
+    winner.history = [
+      ...(Array.isArray(winner.history) ? winner.history : []),
+      { at: ts, event: "consolidated_into_canonical", status: "auto_resolved" },
+    ];
+    extraSuperseded.push(winner);
+    supersededSet.add(winner);
+    effectiveWinner = canonicalRow;
+  }
+
+  for (const dup of candidates) {
+    if (!dup || dup === effectiveWinner || dup.subject_key === canonicalSubjectKey || supersededSet.has(dup)) {
+      continue;
+    }
+    if (dup.status !== "auto_resolved" && dup.status !== "snoozed_resolved") {
+      dup.status = "auto_resolved";
+      dup.auto_resolved_reason = `Consolidated onto canonical ${canonicalSubjectKey} row`;
+      dup.last_rechecked_at = ts;
+      dup.history = [
+        ...(Array.isArray(dup.history) ? dup.history : []),
+        { at: ts, event: "consolidated_into_canonical", status: "auto_resolved" },
+      ];
+      extraSuperseded.push(dup);
+      supersededSet.add(dup);
+    }
+  }
+
+  return { winner: effectiveWinner, extraSuperseded };
+}

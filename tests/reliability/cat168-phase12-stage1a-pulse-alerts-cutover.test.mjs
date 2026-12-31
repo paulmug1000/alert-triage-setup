@@ -591,3 +591,79 @@ test("Cat168.7: relational_read preserves independent raw alert_memory reads, pr
     invalidateClientsAlertsExecModeCache();
   }
 });
+
+test("Cat168.8 — consolidateSingletonAlertCandidates consolidates legacy sub_zero_cash_dip keys onto cash_dip:client", async () => {
+  const { consolidateSingletonAlertCandidates } = await import("../../services/relationalAlertsIdentityService.js");
+  const nowIso = "2026-12-31T19:15:00.000Z";
+
+  // Scenario A (Incredibbles): legacy hashed row is accepted (higher priority) while canonical cash_dip:client is active
+  const legacyAccepted = {
+    id: "4e94ff84",
+    subject_key: "cash_dip:23c1caee3ff7c0fc",
+    status: "accepted",
+    condition_hash: "cond-win",
+    handled_condition_hash: "hcond-win",
+    legacy_fingerprint_hash: "a45c112588eb295f",
+    legacy_alert_key: "sub_zero_cash_dip|Incredibble|2026-12|incl_pipe",
+    alert_summary: "Dip -£5,174",
+    actioned_at: "2026-12-24T09:35:29Z",
+    actioned_by_email: "paul@gothrive.uk",
+    actioned_by_name: "Paul",
+    payload: { worstBalance: -5173.65 },
+    first_seen_at: "2026-12-19T19:00:47Z",
+    last_seen_at: "2026-12-24T09:35:29Z",
+    history: [{ at: "2026-12-24T09:35:29Z", event: "accepted", status: "accepted" }],
+  };
+  const canonicalActive = {
+    id: "973ac1b6",
+    subject_key: "cash_dip:client",
+    status: "active",
+    condition_hash: "cond-old",
+    legacy_fingerprint_hash: "a45c112588eb295f",
+    actioned_by_email: "",
+    payload: { worstBalance: -13123.14 },
+    first_seen_at: "2026-12-22T13:30:59Z",
+    last_seen_at: "2026-12-31T13:42:45Z",
+    history: [{ at: "2026-12-31T13:42:45Z", event: "revived", status: "active" }],
+  };
+
+  const resA = consolidateSingletonAlertCandidates({
+    alertType: "sub_zero_cash_dip",
+    canonicalSubjectKey: "cash_dip:client",
+    candidates: [legacyAccepted, canonicalActive],
+    nowIso,
+  });
+  assert.equal(resA.winner, canonicalActive, "Canonical cash_dip:client row must become the winning row");
+  assert.equal(canonicalActive.status, "accepted");
+  assert.equal(canonicalActive.actioned_by_email, "paul@gothrive.uk");
+  assert.equal(canonicalActive.payload.worstBalance, -5173.65);
+  assert.equal(canonicalActive.first_seen_at, "2026-12-19T19:00:47Z");
+  assert.ok(canonicalActive.history.some((h) => h.event === "consolidated_legacy_subject_key" && h.from === "cash_dip:23c1caee3ff7c0fc"));
+  assert.equal(resA.extraSuperseded.length, 1);
+  assert.equal(legacyAccepted.status, "auto_resolved");
+  assert.match(legacyAccepted.auto_resolved_reason, /cash_dip:client/);
+
+  // Scenario B (Orinoco): canonical cash_dip:client is accepted AND legacy hashed row is also accepted
+  const oriCanonical = {
+    id: "a9934738",
+    subject_key: "cash_dip:client",
+    status: "accepted",
+    history: [],
+  };
+  const oriLegacy = {
+    id: "2480e236",
+    subject_key: "cash_dip:23c1caee3ff7c0fc",
+    status: "accepted",
+    history: [],
+  };
+  const resB = consolidateSingletonAlertCandidates({
+    alertType: "sub_zero_cash_dip",
+    canonicalSubjectKey: "cash_dip:client",
+    candidates: [oriCanonical, oriLegacy],
+    nowIso,
+  });
+  assert.equal(resB.winner, oriCanonical);
+  assert.equal(oriCanonical.status, "accepted");
+  assert.equal(resB.extraSuperseded.length, 1);
+  assert.equal(oriLegacy.status, "auto_resolved");
+});

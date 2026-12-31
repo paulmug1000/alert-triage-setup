@@ -11,6 +11,7 @@ import { loadClientRetainerRateTiersBundle } from "./retainerLifecycleSchemaStat
 import { checkDirectCostsV2SchemaStatus, isMissingDirectCostsV2ColumnError } from "./directCostsV2SchemaStatus.js";
 import { resolveClientReconciledThroughYm, loadSignedOffClosedMonthsSet } from "./jobRecognitionScheduleService.js";
 import { formatCellForDisplay } from "./utils/sheetValueUtils.js";
+import { pickTypedOverRawValue } from "./utils/sheetPrimitives.js";
 import { buildJobDeliveryMonthsList, compileJobRecognitionSchedule } from "../utils/jobRecognitionScheduleEngine.js";
 import { canonicalizeInvoiceStatus, canonicalizeExpenseStatus, formatLikelihood, isActiveClientRow, isJobCostingStyle, normalizePeriodDirectCostOverridesMap, normalizePeriodRevenueOverridesMap, isNoEndDateSentinel, mapWithConcurrency, parseVariableRetainerTag } from "../utils/helpers.js";
 import { JC_RETIRED_COLS_SET, LIVE_VECTOR_CALCS_COL_SET, ROLLUP_CALCS_COL_SET, UUID_REGEX, buildLiveJobCalcsLookupFromBundle, buildPhase8PlacedJobsList_, buildRetainerPeriodsByJobOffsetMap_, checkPhase2RelationalSchemaStatus, compareGridsStrict_, computeLiveJobParentAndChildRollupCols, extractJobAddedMeta, fetchAllRowsForClient_, getExpenseSlotDefs_, getInvoiceSlotDefs_, isNonEmptyCell_, parseTabGridToRelationalModel, parseValidNonNegInt_, parseValidSheetRow_, projectRelationalModelToTabGrid, reconcileClientRelationalJobsFromGrids, resolveLiveJobCalcsRow, trimTrailingEmptyGridCells_ } from "./relationalJobsService.js";
@@ -1326,15 +1327,12 @@ export function buildRelationalFormattedTabRowsFromBundle(
         const k = `${off}:${c}`;
         let val = "";
         if (off === 0) {
-          if (Object.prototype.hasOwnProperty.call(rawScalars, String(c))) {
-            val = rawScalars[String(c)];
-          } else if (
-            Object.prototype.hasOwnProperty.call(scalarFallback, c) &&
-            isNonEmptyCell_(scalarFallback[c]) &&
-            !((c === 17 || c === 32 || c === 33) && Number(scalarFallback[c]) === 0)
-          ) {
-            val = scalarFallback[c];
-          }
+          const hasRaw = Object.prototype.hasOwnProperty.call(rawScalars, String(c));
+          const rawVal = hasRaw ? rawScalars[String(c)] : undefined;
+          const hasNonEmptyRaw = hasRaw && rawVal !== "" && rawVal !== null && rawVal !== undefined;
+          val = Object.prototype.hasOwnProperty.call(scalarFallback, c)
+            ? pickTypedOverRawValue({ typedVal: scalarFallback[c], rawVal, hasRaw: hasNonEmptyRaw, isDateCol: c === 3 || c === 37 || c === 38, suppressZeroWithoutRaw: c === 17 || c === 32 || c === 33 })
+            : (hasRaw ? rawVal : "");
         } else if (Object.prototype.hasOwnProperty.call(extraFields, k)) {
           val = extraFields[k];
         }

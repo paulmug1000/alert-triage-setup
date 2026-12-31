@@ -762,3 +762,99 @@ test("Cat237.13 — Wave 10 Confirmed never restores legacy Col M formulas or tr
   const row2ColKInbound = merge.inboundCellChanges.filter((c) => c.row0 === 1 && c.col0 === 10);
   assert.equal(row2ColKInbound.length, 1, "Wave 10 Row 2 Col K formula stays governed normally (not flagged as broken legacy Col M dependency)");
 });
+
+test("Cat237.14 — Proactive checks prefer typed SQL direct_costs over stale Wave 10 raw_scalars while preserving matching float precision", async () => {
+  const { getProactiveEntitiesFromBundle, checkDirectCostsMismatchFromEntities_ } = await import("../../services/proactiveEntityChecks.js");
+  const { checkUnreceivedExpensesFromEntities_ } = await import("../../services/proactiveEntitySecondaryChecks.js");
+
+  const makeBundle = (rawDc, rawK = rawDc) => ({
+    tenantKeyInfo: { job_costing_style: "JobCosting", use_direct_contractor_costs: "Yes", use_direct_passthrough_costs: "Yes", job_costing_pct: 2000 / 2750 },
+    confirmedJobs: [
+      {
+        id: "b7a5f248-04d3-42ba-90dd-a1619972b066",
+        tab_type: "confirmed",
+        sheet_row_num: 149,
+        customer_name: "Transform UK",
+        job_name: "Jane Barrett Coaching (Q3/Q4 2026)",
+        project_code: "e93d92ef-0731-4a76-abfd-5f0637e65837",
+        revenue: 3500,
+        direct_costs: 2545.45,
+        jc_contractor_costs: 2545.45,
+        jc_external_costs: 0,
+        is_job_costing: true,
+        job_type: "Project",
+        start_date: "20-Aug-26",
+        end_date: "4-Dec-26",
+        no_end_date: false,
+        raw_scalars: {
+          0: "Transform UK",
+          1: "Jane Barrett Coaching (Q3/Q4 2026)",
+          2: "e93d92ef-0731-4a76-abfd-5f0637e65837",
+          10: rawK,
+          32: 3500,
+          33: rawDc,
+          35: "Project",
+          37: "20-Aug-26",
+          38: "4-Dec-26",
+        },
+      },
+    ],
+    pipelineJobs: [],
+    invoicesByJobId: new Map(),
+    expensesByJobId: new Map([
+      [
+        "b7a5f248-04d3-42ba-90dd-a1619972b066",
+        [
+          {
+            id: "exp-real-1",
+            job_id: "b7a5f248-04d3-42ba-90dd-a1619972b066",
+            row_offset: 0,
+            slot_index: 0,
+            amount: 1516.67,
+            external_app_id: "BILL-1",
+            description: "Delivered coaching",
+            status: "Received",
+            received_date: "1-Nov-26",
+          },
+          {
+            id: "exp-ph-1",
+            job_id: "b7a5f248-04d3-42ba-90dd-a1619972b066",
+            row_offset: 0,
+            slot_index: 1,
+            amount: 1028.78,
+            external_app_id: "PLACE-EXP-1",
+            description: "Estimate remaining",
+            status: "Estimate",
+            received_date: "1-Dec-26",
+          },
+        ],
+      ],
+    ]),
+    retainerPeriodsByJobId: new Map(),
+    seriesById: new Map(),
+    outgoingItems: [],
+    contractorEntries: [],
+    employees: [],
+    bridgeByTab: {},
+  });
+
+  // Case 1: Stale £9,625,000 raw_scalars from pre-repair Wave 10 keyinfo bug MUST be ignored in favor of typed SQL direct_costs (£2,545.45)
+  const staleBundle = makeBundle(9625000);
+  const { confirmedJobs: staleJobs } = getProactiveEntitiesFromBundle(staleBundle);
+  assert.equal(staleJobs.length, 1);
+  assert.equal(staleJobs[0].directCostsRaw, 2545.45, "Typed SQL direct_costs must beat stale raw_scalars[33]");
+
+  const sharedStale = { relationalBundle: staleBundle, now: new Date("2026-12-31T18:00:00Z") };
+  const unrecAlerts = checkUnreceivedExpensesFromEntities_("Beyond the Blueprint", sharedStale);
+  assert.equal(unrecAlerts.length, 1);
+  assert.equal(unrecAlerts[0].directCosts, "2545.45");
+  assert.equal(unrecAlerts[0].unreceivedAmount, "1028.78");
+
+  const mismatchAlerts = checkDirectCostsMismatchFromEntities_("Beyond the Blueprint", sharedStale);
+  assert.equal(mismatchAlerts.length, 0, "1516.67 + 1028.78 == 2545.45 must produce zero direct_costs_mismatch alert");
+
+  // Case 2: Matching unrounded float precision (2545.454555 vs typed 2545.45) MUST be preserved
+  const preciseBundle = makeBundle(2545.454555);
+  const { confirmedJobs: preciseJobs } = getProactiveEntitiesFromBundle(preciseBundle);
+  assert.equal(preciseJobs[0].directCostsRaw, 2545.454555, "Matching raw_scalars float precision at 2dp must be preserved");
+});

@@ -313,6 +313,30 @@ function planClientMigration(tki, jobs, exps, accDcById, retSeries, retTiers, nb
       if (ffDirty) { update.field_formulas = ff; dirty = true; }
       if (sfDirty) { update.semantic_formulas = sf; dirty = true; }
       if (extraDirty) { update.extra_fields = extra; dirty = true; }
+
+      // Keep legacy `raw_scalars` mirror synced with repaired K/AH and clear retired Col M (`12`)
+      const rs = j.raw_scalars && typeof j.raw_scalars === "object" ? { ...j.raw_scalars } : {};
+      let rsDirty = false;
+      if (Object.prototype.hasOwnProperty.call(rs, "12")) {
+        delete rs["12"];
+        rsDirty = true;
+      }
+      const effK = Object.prototype.hasOwnProperty.call(update, "jc_contractor_costs") ? update.jc_contractor_costs : j.jc_contractor_costs;
+      const effDc = Object.prototype.hasOwnProperty.call(update, "direct_costs") ? update.direct_costs : j.direct_costs;
+      if (effK === null || effK === undefined) {
+        if (Object.prototype.hasOwnProperty.call(rs, "10") && rs["10"] !== "" && rs["10"] !== null) {
+          delete rs["10"];
+          rsDirty = true;
+        }
+      } else if (Object.prototype.hasOwnProperty.call(rs, "10") && Math.abs(Number(rs["10"]) - Number(effK)) > 0.01) {
+        rs["10"] = effK;
+        rsDirty = true;
+      }
+      if (effDc !== null && effDc !== undefined && Object.prototype.hasOwnProperty.call(rs, "33") && Math.abs(Number(rs["33"]) - Number(effDc)) > 0.01) {
+        rs["33"] = effDc;
+        rsDirty = true;
+      }
+      if (rsDirty) { update.raw_scalars = rs; dirty = true; }
     } else {
       // Standard client: migrate non-zero direct_costs -> K (contractor) or Q (passthrough)
       const dc = Number(j.direct_costs) || 0;
@@ -559,7 +583,7 @@ async function main() {
       fetchAllPagedRows((from, to) =>
         sb
           .from("pulse_jobs")
-          .select("id, sheet_row_num, revenue, direct_costs, jc_contractor_costs, jc_external_costs, job_costing_opt_out, extra_fields, field_formulas, custom_formulas, semantic_formulas")
+          .select("id, sheet_row_num, revenue, direct_costs, jc_contractor_costs, jc_external_costs, job_costing_opt_out, raw_scalars, extra_fields, field_formulas, custom_formulas, semantic_formulas")
           .eq("client_id", c.id)
           .order("id", { ascending: true })
           .range(from, to)

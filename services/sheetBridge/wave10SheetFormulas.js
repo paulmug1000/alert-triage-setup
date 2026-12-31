@@ -100,6 +100,21 @@ export function rewriteCalcsIncomeFormulaToPassthroughColQ(formulaStr) {
 export const WAVE10_DASHBOARD_A13_FORMULA = '=IF(AND(KeyInfo!$B$15<>"Income",KeyInfo!$D$11="No",SUM(Performance!G18:AU18)=0),"Hide",Performance!A30)';
 export const WAVE10_DASHBOARD_A14_FORMULA = '=IF(KeyInfo!$B$15="Income","Hide",Performance!A31)';
 
+export function isWave10DualDirectCostsHeader(headers) {
+  if (!Array.isArray(headers)) return false;
+  const h10 = String(headers[10] || "").trim().toLowerCase();
+  const h16 = String(headers[16] || "").trim().toLowerCase();
+  const h33 = String(headers[33] || "").trim().toLowerCase();
+  return h10 === "direct contractor costs" || h16 === "direct pass-through costs" || h33 === "total direct costs";
+}
+
+export function buildWave10PerformanceR63Formula(colLetter, monthIdx1Based) {
+  const m1 = Math.max(1, Math.trunc(Number(monthIdx1Based) || 1));
+  const calcsRow1 = m1 + 1;
+  const taxCol = m1 <= 12 ? "G" : m1 <= 24 ? "V" : "AK";
+  return `=(${colLetter}57-IF(KeyInfo!$B$15="Income",${colLetter}22,${colLetter}6-(${colLetter}14+IF(KeyInfo!$D$8="Yes",N(Calcs!KA${calcsRow1}),0))))*$${taxCol}$55`;
+}
+
 /**
  * Builds exact standalone `Calcs!JZ` (Confirmed contractor costs) or `Calcs!KA`
  * (Pipeline contractor costs @ %) formula aggregating `Col K` directly across

@@ -224,6 +224,44 @@ function planClientMigration(tki, jobs, exps, accDcById, retSeries, retTiers, nb
         sf.jc_contractor_costs = "=IF(@{job.revenue}=\"\",\"\",@{job.revenue}*@{keyinfo.job_costing_pct})";
         sfDirty = true;
       }
+      // Repair corrupted Wave 10 KeyInfo!$D$12 semantic formulas compiled as standard_charge_out_rate (2750) instead of job_costing_pct
+      let repairedStdRate = false;
+      for (const sfKey of ["jc_contractor_costs", "jc_equiv_contractor_costs"]) {
+        if (typeof sf[sfKey] === "string" && sf[sfKey].includes("@{keyinfo.standard_charge_out_rate}")) {
+          sf[sfKey] = sf[sfKey].replace(/@\{keyinfo\.standard_charge_out_rate\}/g, "@{keyinfo.job_costing_pct}");
+          sfDirty = true;
+          repairedStdRate = true;
+        }
+      }
+      if (repairedStdRate) {
+        if (sf._computed && typeof sf._computed === "object") {
+          sf._computed = { ...sf._computed };
+          delete sf._computed.jc_equiv_contractor_costs;
+          delete sf._computed.jc_contractor_costs_check;
+          delete sf._computed.jc_contractor_costs;
+        }
+        if (sf._exact && typeof sf._exact === "object") {
+          sf._exact = { ...sf._exact };
+          delete sf._exact.jc_equiv_contractor_costs;
+          delete sf._exact.jc_contractor_costs_check;
+          delete sf._exact.jc_contractor_costs;
+        }
+        const revNum = Number(j.revenue) || 0;
+        const extNum = Number(j.jc_external_costs) || 0;
+        const kFormNorm = String(cf["0:10"] || ff.jc_contractor_costs || "").trim().replace(/\s+/g, "").toLowerCase();
+        const isAutoColK = kFormNorm === `=if(ag${rowNum}="","",ag${rowNum}*keyinfo!$d$12)`;
+        if (isAutoColK && jcPct > 0) {
+          const fixedK = Math.round(revNum * jcPct * 100) / 100;
+          update.jc_contractor_costs = fixedK;
+          update.direct_costs = Math.round((fixedK + extNum) * 100) / 100;
+          formulaRewrites++;
+          dirty = true;
+        } else if ((j.job_costing_opt_out === true || extra.job_costing_opt_out === true) && !kFormNorm) {
+          update.jc_contractor_costs = null;
+          update.direct_costs = Math.round(extNum * 100) / 100;
+          dirty = true;
+        }
+      }
 
       // Delete retired Col M (idx 12) formulas and update N/O/AH
       for (const mk of ["0:12", "12", "fg:0:12"]) {
@@ -487,7 +525,7 @@ async function main() {
       fetchAllPagedRows((from, to) =>
         sb
           .from("pulse_jobs")
-          .select("id, sheet_row_num, direct_costs, jc_contractor_costs, jc_external_costs, job_costing_opt_out, extra_fields, field_formulas, custom_formulas, semantic_formulas")
+          .select("id, sheet_row_num, revenue, direct_costs, jc_contractor_costs, jc_external_costs, job_costing_opt_out, extra_fields, field_formulas, custom_formulas, semantic_formulas")
           .eq("client_id", c.id)
           .order("id", { ascending: true })
           .range(from, to)

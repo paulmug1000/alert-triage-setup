@@ -52,6 +52,7 @@ import { hasCustomOutgoingMonthlyCashOrVat } from "../../utils/outgoingsCashSche
 import { isOverridableJobCostingDefaultFormula_ } from "../formulaOverrideHelper.js";
 import { isJobCostingStyle } from "../../utils/helpers.js";
 import { isWave10DirectCostsV2Active } from "../calcEngine/wave10DirectCostsVersion.js";
+import { isWave10DualDirectCostsHeader } from "./wave10SheetFormulas.js";
 import { parseBtbConversationsCell, DEFAULT_BTB_CONVERSATIONS_CELL } from "../../utils/btbTasksHelpers.js";
 import {
   getBudgetColFyIdx,
@@ -1171,7 +1172,7 @@ export function compareBridgeProjectedEditableCells(
     (Array.isArray(dVals[0]) && dVals[0].length > 0 ? dVals[0] : []);
   const isJobCosting =
     tabName === "Confirmed" || tabName === "Pipeline"
-      ? isJobCostingStyle({ headers: headerRow })
+      ? (isJobCostingStyle({ headers: headerRow }) || isWave10DualDirectCostsHeader(headerRow))
       : false;
 
   const isJobsTab = tabName === "Confirmed" || tabName === "Pipeline";

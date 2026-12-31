@@ -319,3 +319,70 @@ test("Cat237.9 — Budget assumed direct costs supports split contractor + pass-
   assert.equal(norm["2027-01"].pctOfRevenue, 25);
   assert.equal(norm["2027-01"].contractorPctOfRevenue, undefined);
 });
+
+test("Cat237.10 — Unified retainer Sheet Bridge codec projects per-period dual costs and blanks overflow rows", async () => {
+  const { expandUnifiedRetainersForSheetBridge, collapseInboundUnifiedRetainersFromSheetBridge } = await import(
+    "../../services/sheetBridge/unifiedRetainerBridgeCodec.js"
+  );
+  const tki = {
+    use_direct_contractor_costs: "Yes",
+    use_direct_passthrough_costs: "No",
+    job_costing_pct: 0,
+    key_info_extra: { wave10DirectCostsMigrated: true, templateVersion: "v10.0" },
+  };
+  const job = {
+    id: "2d24fa06-5c3f-4c84-b726-f451b85e30c0",
+    customer_name: "Yondr",
+    job_name: "Editorial",
+    job_type: "Retainer",
+    revenue: 4170,
+    direct_costs: 2250,
+    jc_contractor_costs: 2250,
+    jc_external_costs: 0,
+    job_costing_opt_out: false,
+    sheet_row_num: 40,
+    sheet_child_row_count: 1,
+    retainer_series_id: "70d04366-1a6c-45dc-a8a8-fa8e78678c2f",
+  };
+  const periods = [
+    { id: "p-1", job_id: job.id, retainer_series_id: job.retainer_series_id, period_ym: "2026-02", revenue: 2963.51, direct_costs: 800, metadata: { unifiedPeriodAnchor: true } },
+    { id: "p-2", job_id: job.id, retainer_series_id: job.retainer_series_id, period_ym: "2026-03", revenue: 7420.8, direct_costs: 4022, metadata: { unifiedPeriodAnchor: true, sheetCellFormulas: { 33: "=Yondr!I202" } } },
+  ];
+  const exps = [
+    { id: "e-1", job_id: job.id, retainer_period_id: "p-1", amount: 800, cost_category: "contractor" },
+    { id: "e-2", job_id: job.id, retainer_period_id: "p-2", amount: 1000, cost_category: "contractor" },
+    { id: "e-3", job_id: job.id, retainer_period_id: "p-2", amount: 1000, cost_category: "contractor" },
+    { id: "e-4", job_id: job.id, retainer_period_id: "p-2", amount: 1000, cost_category: "contractor" },
+    { id: "e-5", job_id: job.id, retainer_period_id: "p-2", amount: 1022, cost_category: "contractor" },
+  ];
+  const expanded = expandUnifiedRetainersForSheetBridge({
+    jobs: [job],
+    invoicesByJobId: new Map([[job.id, []]]),
+    expensesByJobId: new Map([[job.id, exps]]),
+    retainerPeriodsByJobId: new Map([[job.id, periods]]),
+    seriesById: new Map([[job.retainer_series_id, { id: job.retainer_series_id, base_revenue: 4170, base_direct_costs: 2250, base_contractor_costs: 2250 }]]),
+    retainerRateTiersBySeriesId: new Map(),
+    tenantKeyInfo: tki,
+  });
+  assert.equal(expanded.jobs.length, 3); // Feb + Mar + Mar (cont. 2)
+  assert.equal(expanded.jobs[0].jc_contractor_costs, 800);
+  assert.equal(expanded.jobs[0].jc_external_costs, null);
+  assert.equal(expanded.jobs[1].jc_contractor_costs, 4022);
+  assert.equal(expanded.jobs[1].custom_formulas["0:10"], "=Yondr!I202");
+  assert.equal(expanded.jobs[1].custom_formulas["0:33"], undefined);
+  assert.equal(expanded.jobs[2].jc_contractor_costs, null);
+  assert.equal(expanded.jobs[2].jc_external_costs, null);
+  assert.equal(expanded.jobs[2].job_costing_opt_out, true);
+
+  const collapsed = collapseInboundUnifiedRetainersFromSheetBridge({
+    parsedJobs: expanded.jobs.map((pj) => ({ ...pj, invoices: [], expenses: [] })),
+    existingJobs: [job],
+    existingPeriods: periods,
+    existingSeries: [{ id: job.retainer_series_id, series_key: "yondr" }],
+    tenantKeyInfo: tki,
+  });
+  assert.equal(collapsed.length, 1);
+  assert.equal(collapsed[0].jc_contractor_costs, 2250);
+  assert.equal(collapsed[0].jc_external_costs, 0);
+  assert.equal(collapsed[0].job_costing_opt_out, false);
+});

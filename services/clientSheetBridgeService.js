@@ -23,6 +23,7 @@ import { isJobTabRowOccupied, parseNotesByRowCol_ } from "./relationalJobsServic
 import { isJobCostingStyle, toSheetDateFormat, parseSheetDate, isPlaceholderInvoice } from "../utils/helpers.js";
 import { BRIDGE_RELATIONAL_SYNC_TABLES } from "./relationalDomainTables.js";
 import { formulaRefsExternalOrCustomTab_, isOverridableJobCostingDefaultFormula_, NON_JOB_FORMULA_OVERRIDE_TABS } from "./formulaOverrideHelper.js";
+import { isWave10DualDirectCostsHeader } from "./sheetBridge/wave10SheetFormulas.js";
 import { isCanonicalCashBlueprintFormula } from "./calcEngine/statementsCalc.js";
 import { colIdxForMonth36 } from "./calcEngine/outgoingsCalc.js";
 import { isBudgetSalaryTemplateFormula } from "../utils/budgetCalcHelper.js";
@@ -1072,7 +1073,7 @@ export function isCellInEditableBridgePosition(tabName, row0, col0, options = {}
       options.isJobCosting !== undefined
         ? options.isJobCosting
         : options.headerRow
-          ? isJobCostingStyle({ headers: options.headerRow })
+          ? (isJobCostingStyle({ headers: options.headerRow }) || isWave10DualDirectCostsHeader(options.headerRow))
           : false
     );
     if (isJc) {
@@ -1312,7 +1313,7 @@ export function isCellAllowedForOutboundBridgeWrite(
       options.isJobCosting !== undefined
         ? options.isJobCosting
         : options.headerRow
-          ? isJobCostingStyle({ headers: options.headerRow })
+          ? (isJobCostingStyle({ headers: options.headerRow }) || isWave10DualDirectCostsHeader(options.headerRow))
           : false
     );
     if (
@@ -1569,7 +1570,7 @@ export function computeThreeWayTabMerge({
     [];
   const isJobCosting =
     tabName === "Confirmed" || tabName === "Pipeline"
-      ? isJobCostingStyle({ headers: headerRow })
+      ? (isJobCostingStyle({ headers: headerRow }) || isWave10DualDirectCostsHeader(headerRow))
       : false;
 
   const maxRows = Math.max(baselineValues.length, sheetValues.length, supaValues.length);

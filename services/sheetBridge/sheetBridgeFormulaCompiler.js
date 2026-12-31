@@ -27,6 +27,7 @@ import {
   MAX_FORMULA_LENGTH,
 } from "../semanticFormulaService.js";
 import { formulaRefsExternalOrCustomTab_ } from "../formulaOverrideHelper.js";
+import { isWave10DirectCostsV2Active } from "../calcEngine/wave10DirectCostsVersion.js";
 import { toSheetDateFormat } from "../../utils/helpers.js";
 
 if (typeof window !== "undefined") {
@@ -194,12 +195,21 @@ export function getCompilerJobFieldToColMap(isJobCosting = false) {
   return isJobCosting ? JC_JOB_FIELD_TO_COL : STANDARD_JOB_FIELD_TO_COL;
 }
 
+/** @type {Map<string, string> | null} */
 let _keyInfoFieldToCellMap = null;
 function getKeyInfoFieldToCellMap_() {
   if (!_keyInfoFieldToCellMap) {
-    _keyInfoFieldToCellMap = new Map(
+    /** @type {Map<string, string>} */
+    const m = new Map(
       Object.entries(KEYINFO_CELL_TO_FIELD).map(([cellRef, field]) => [field, cellRef])
     );
+    m.set("direct_costs_mode", "D8");
+    m.set("job_costing_style", "D11");
+    m.set("standard_charge_out_rate", "D12");
+    m.set("use_direct_contractor_costs", "D8");
+    m.set("use_direct_passthrough_costs", "D11");
+    m.set("job_costing_pct", "D12");
+    _keyInfoFieldToCellMap = m;
   }
   return _keyInfoFieldToCellMap;
 }
@@ -397,7 +407,12 @@ export function compileJobEntityA1FormulaToSemantic(rawFormula, context = {}) {
     invPlacements = [],
     expPlacements = [],
     peerByRow1 = null,
+    isWave10V2 = undefined,
+    tenantKeyInfo = null,
   } = context || {};
+  const effWave10V2 = isWave10V2 !== undefined
+    ? Boolean(isWave10V2)
+    : Boolean(tenantKeyInfo && isWave10DirectCostsV2Active(tenantKeyInfo));
 
   const { invByCoord, expByCoord } = buildPlacementIndex_(Number(parentRow1 || 0), invPlacements, expPlacements);
   const jobColMap = isJobCosting ? JC_JOB_COL_TO_FIELD : STANDARD_JOB_COL_TO_FIELD;
@@ -415,7 +430,10 @@ export function compileJobEntityA1FormulaToSemantic(rawFormula, context = {}) {
         const targetTab = crossSheetRef.slice(0, bangIdx).replace(/^'+|'+$/g, "").trim();
         const refPart = crossSheetRef.slice(bangIdx + 1).replace(/\$/g, "").toUpperCase();
         if (targetTab === "KeyInfo" && Object.prototype.hasOwnProperty.call(KEYINFO_CELL_TO_FIELD, refPart)) {
-          const kiField = KEYINFO_CELL_TO_FIELD[refPart];
+          let kiField = KEYINFO_CELL_TO_FIELD[refPart];
+          if (effWave10V2 && refPart === "D12") kiField = "job_costing_pct";
+          if (effWave10V2 && refPart === "D11") kiField = "use_direct_passthrough_costs";
+          if (effWave10V2 && refPart === "D8") kiField = "use_direct_contractor_costs";
           if (PROTOTYPE_KEYS.has(kiField)) {
             forceExternal = true;
             return match;

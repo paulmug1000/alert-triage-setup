@@ -10,6 +10,7 @@ import { invalidatePmaClientCache } from "./cacheService.js";
 import { preloadClientRelationalJobsBundle, verifyRelationalJobsParity } from "./relationalJobsService.js";
 import { verifyRelationalInputsParity } from "./relationalInputsService.js";
 import { isActiveClientRow, isJobCostingStyle, mapWithConcurrency } from "../utils/helpers.js";
+import { isWave10DualDirectCostsHeader } from "./sheetBridge/wave10SheetFormulas.js";
 import { computePipelineBridge3SlotAdjustedGrids } from "./calcEngine/pureRelationalCalcEngine.js";
 import { isEmployeeCommissionExpenseLabel, isEmployeeCommissionOutgoingRow } from "../utils/outgoingFyVisibilityHelpers.js";
 import { markMasterComparisonsFresh } from "./masterSyncEngine.js";
@@ -1003,7 +1004,7 @@ export async function checkAndSyncClientSheetBridge(
           ).catch(() => null);
           const tForms = tRes?.data?.values || [];
           const info = {
-            isJobCosting: isJobCostingStyle({ headers: tForms[0] || [] }),
+            isJobCosting: isJobCostingStyle({ headers: tForms[0] || [] }) || isWave10DualDirectCostsHeader(tForms[0] || []),
             ...extractCanonicalJobTabFormulaTemplates_(tForms),
           };
           jobTabTemplateCache[tabName] = info;
@@ -1697,7 +1698,7 @@ export async function checkAndSyncClientSheetBridge(
                   sheetId: props.sheetId,
                   startIndex: postRows,
                   endIndex: reqMaxRow + 15,
-                  isJobCosting: isJobCostingStyle({ headers: tForms[0] || sheetBundle?.resultByTab?.[tName]?.values?.[0] || [] }),
+                  isJobCosting: isJobCostingStyle({ headers: tForms[0] || sheetBundle?.resultByTab?.[tName]?.values?.[0] || [] }) || isWave10DualDirectCostsHeader(tForms[0] || sheetBundle?.resultByTab?.[tName]?.values?.[0] || []),
                   commissionsEnabled: bridgeCommissionsEnabled,
                   canonicalBwTemplate: tmpl.canonicalBwTemplate,
                   canonicalDcTemplate: tmpl.canonicalDcTemplate,
@@ -2961,7 +2962,7 @@ export async function pushSupabaseClientToSheet(clientName, options = {}) {
               sheetId: props.sheetId,
               startIndex: props.rowCount,
               endIndex: reqMaxRow + 15,
-              isJobCosting: isJobCostingStyle({ headers: tForms[0] || sheetBundle?.resultByTab?.[tName]?.values?.[0] || [] }),
+              isJobCosting: isJobCostingStyle({ headers: tForms[0] || sheetBundle?.resultByTab?.[tName]?.values?.[0] || [] }) || isWave10DualDirectCostsHeader(tForms[0] || sheetBundle?.resultByTab?.[tName]?.values?.[0] || []),
               commissionsEnabled: pushCommissionsEnabled,
               canonicalBwTemplate: tmpl.canonicalBwTemplate,
               canonicalDcTemplate: tmpl.canonicalDcTemplate,

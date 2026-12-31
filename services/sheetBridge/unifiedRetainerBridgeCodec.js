@@ -27,6 +27,9 @@ import {
 } from "../../utils/retainerLifecycleEngine.js";
 import { parseJobDateToYmdParts } from "../../utils/jobRecognitionScheduleEngine.js";
 import { isPlaceholderExpense, isPlaceholderInvoice } from "../../utils/helpers.js";
+import { isWave10DirectCostsV2Active, resolveDirectCostsSettings } from "../calcEngine/wave10DirectCostsVersion.js";
+import { readExpenseCostCategory } from "../directCostsV2SchemaStatus.js";
+import { splitScheduledDirectCostProRata } from "../calcEngine/directCostsV2Helpers.js";
 
 if (typeof window !== "undefined") {
   throw new Error(
@@ -287,6 +290,10 @@ export function expandUnifiedRetainersForSheetBridge({
   const nextPeriodsByJob = new Map(retainerPeriodsByJobId instanceof Map ? retainerPeriodsByJobId : []);
   const extraRangesToClear = [];
 
+  const isWave10V2 = isWave10DirectCostsV2Active(tenantKeyInfo);
+  const dcCfg = isWave10V2 ? resolveDirectCostsSettings(tenantKeyInfo) : null;
+  const defBucket = dcCfg && !dcCfg.useDirectContractorCosts && dcCfg.useDirectPassthroughCosts ? "passthrough" : "contractor";
+
   const noEndMonths = Math.max(
     1,
     Math.trunc(
@@ -363,10 +370,16 @@ export function expandUnifiedRetainersForSheetBridge({
         const invFx = resolveItemFxMult_(inv, fxMult, primaryCurrency, true);
         invNetSum += (toNum_(inv.amount, 0) - toNum_(inv.of_which_recharged, 0)) * invFx;
       }
-      const expSum = cExps.reduce((acc, ex) => {
+      let expSum = 0;
+      let expContrSum = 0;
+      let expPtSum = 0;
+      for (const ex of cExps) {
         const expFx = resolveItemFxMult_(ex, fxMult, primaryCurrency, false);
-        return acc + toNum_(ex?.amount, 0) * expFx;
-      }, 0);
+        const amt = toNum_(ex?.amount, 0) * expFx;
+        expSum += amt;
+        if (readExpenseCostCategory(ex, defBucket) === "passthrough") expPtSum += amt;
+        else expContrSum += amt;
+      }
       const bgKey = lc.billingGroupKey || "";
       const tierRevHome = tier?.monthlyRevenue != null ? toNum_(tier.monthlyRevenue, 0) * fxMult : null;
       const periodRevHome = periodRec?.revenue != null ? toNum_(periodRec.revenue, 0) * fxMult : null;
@@ -378,13 +391,15 @@ export function expandUnifiedRetainersForSheetBridge({
             : toNum_(periodRec?.revenue, 0) > 0
               ? periodRevHome
               : tierRevHome ?? baseRev;
-      const info = { periodRec, lc, periodYm, tier, cInvs, cExps, invNetSum, expSum, bgKey, basePeriodTargetRev };
+      const info = { periodRec, lc, periodYm, tier, cInvs, cExps, invNetSum, expSum, expContrSum, expPtSum, bgKey, basePeriodTargetRev };
       if (bgKey) {
         if (!bgAgg.has(bgKey)) {
           bgAgg.set(bgKey, {
             groupNetFee: 0,
             groupHasInvoices: false,
             groupExpSum: 0,
+            groupExpContrSum: 0,
+            groupExpPtSum: 0,
             groupHasExpenses: false,
             activeMembers: [],
             lockedRevSum: 0,
@@ -399,6 +414,8 @@ export function expandUnifiedRetainersForSheetBridge({
         if (cExps.length > 0) {
           g.groupHasExpenses = true;
           g.groupExpSum += expSum;
+          g.groupExpContrSum += expContrSum;
+          g.groupExpPtSum += expPtSum;
         }
         if (lc.periodStatus !== "paused") {
           g.activeMembers.push(info);
@@ -438,13 +455,26 @@ export function expandUnifiedRetainersForSheetBridge({
     let rowCursor = 0;
     for (let pSortIdx = 0; pSortIdx < enriched.length; pSortIdx++) {
       const info = enriched[pSortIdx];
-      const { periodRec, lc, periodYm, tier, cInvs, cExps, invNetSum, expSum, bgKey, basePeriodTargetRev } = info;
+      const { periodRec, lc, periodYm, tier, cInvs, cExps, invNetSum, expSum, expContrSum, expPtSum, bgKey, basePeriodTargetRev } = info;
 
       let cEt = 0;
       let cEw = 0;
+      let cEwContr = 0;
+      let cEwPt = 0;
+      const splitScheduled_ = (amt) => {
+        const tC = toNum_(tier?.monthlyContractorCosts, 0);
+        const tP = toNum_(tier?.monthlyPassthroughCosts, 0);
+        if (tC + tP > 0) return splitScheduledDirectCostProRata(amt, tC, tP);
+        const jC = toNum_(job?.jc_contractor_costs, 0);
+        const jP = toNum_(job?.jc_external_costs, 0);
+        if (jC + jP > 0) return splitScheduledDirectCostProRata(amt, jC, jP);
+        return defBucket === "passthrough" ? splitScheduledDirectCostProRata(amt, 0, 1) : splitScheduledDirectCostProRata(amt, 1, 0);
+      };
       if (lc.periodStatus === "paused") {
         cEt = 0;
         cEw = 0;
+        cEwContr = 0;
+        cEwPt = 0;
       } else if (bgKey && bgAgg.has(bgKey)) {
         const g = bgAgg.get(bgKey);
         if (lc.periodStatus === "closed_pin" || lc.isManualOverride) {
@@ -467,12 +497,20 @@ export function expandUnifiedRetainersForSheetBridge({
         const tierDcHome = tier?.monthlyDirectCosts != null ? toNum_(tier.monthlyDirectCosts, 0) * fxMult : null;
         if (lc.periodStatus === "closed_pin" || lc.isManualOverride || periodRec?.metadata?.directCostOverridden) {
           cEw = periodDcHome;
+          const sp = splitScheduled_(cEw);
+          cEwContr = sp.contractor;
+          cEwPt = sp.passthrough;
         } else if (g.groupHasExpenses && g.activeMembers.length > 0) {
           cEw = g.groupExpSum / g.activeMembers.length;
+          cEwContr = g.groupExpContrSum / g.activeMembers.length;
+          cEwPt = g.groupExpPtSum / g.activeMembers.length;
         } else {
           cEw = toNum_(periodRec?.direct_costs, 0) > 0
             ? periodDcHome
             : tierDcHome ?? baseDc;
+          const sp = splitScheduled_(cEw);
+          cEwContr = sp.contractor;
+          cEwPt = sp.passthrough;
         }
       } else {
         if (cInvs.length > 0 && lc.periodStatus !== "closed_pin") {
@@ -482,6 +520,8 @@ export function expandUnifiedRetainersForSheetBridge({
         }
         if (cExps.length > 0 && lc.periodStatus !== "closed_pin") {
           cEw = expSum;
+          cEwContr = expContrSum;
+          cEwPt = expPtSum;
         } else if (
           lc.isManualOverride ||
           lc.periodStatus === "closed_pin" ||
@@ -489,8 +529,14 @@ export function expandUnifiedRetainersForSheetBridge({
           periodRec?.metadata?.unifiedPeriodAnchor === true
         ) {
           cEw = toNum_(periodRec?.direct_costs, 0) * fxMult;
+          const sp = splitScheduled_(cEw);
+          cEwContr = sp.contractor;
+          cEwPt = sp.passthrough;
         } else {
           cEw = tier?.monthlyDirectCosts != null ? toNum_(tier.monthlyDirectCosts, 0) * fxMult : baseDc;
+          const sp = splitScheduled_(cEw);
+          cEwContr = sp.contractor;
+          cEwPt = sp.passthrough;
         }
       }
 
@@ -514,7 +560,14 @@ export function expandUnifiedRetainersForSheetBridge({
             const isCrossTab = fs.includes("!");
             const isPureArithmetic = !/[A-Za-z_!$:]/.test(fs.slice(1));
             if (isCrossTab || isPureArithmetic) {
-              chunkFormulas[`0:${colKey}`] = fs;
+              if (isWave10V2 && colKey === "33") {
+                const isSumFormula = /k\d+\+.*q\d+/i.test(fs.replace(/\s+/g, ""));
+                if (!isSumFormula) {
+                  chunkFormulas[defBucket === "passthrough" ? "0:16" : "0:10"] = fs;
+                }
+              } else {
+                chunkFormulas[`0:${colKey}`] = fs;
+              }
             }
           }
         }
@@ -578,6 +631,20 @@ export function expandUnifiedRetainersForSheetBridge({
               : `[UnifiedRetainer] ${job.job_name} | job:${job.id} | ym:${periodYm} | overflow:${chunkIdx}`,
           revenue: chunkIdx === 0 ? ROUND2(cEt) : 0,
           direct_costs: chunkIdx === 0 ? ROUND2(cEw) : 0,
+          ...(isWave10V2
+            ? chunkIdx > 0
+              ? { jc_contractor_costs: null, jc_external_costs: null, job_costing_opt_out: true }
+              : {
+                  jc_contractor_costs:
+                    ROUND2(cEwContr) === 0 && !chunkFormulas["0:10"]
+                      ? (dcCfg && dcCfg.jobCostingPct > 0 ? 0 : null)
+                      : ROUND2(cEwContr),
+                  jc_external_costs:
+                    ROUND2(cEwPt) === 0 && !chunkFormulas["0:16"] ? null : ROUND2(cEwPt),
+                  job_costing_opt_out:
+                    ROUND2(cEwContr) === 0 && !chunkFormulas["0:10"] ? true : Boolean(job.job_costing_opt_out),
+                }
+            : {}),
           product_line: effPl,
           vat_applicable: String(periodRec.vat_applicable || job.vat_applicable || "Yes").trim() || "Yes",
           job_type: "Retainer",
@@ -742,7 +809,13 @@ export function collapseInboundUnifiedRetainersFromSheetBridge({
         const lc = readRetainerPeriodLifecycle(existingPeriod);
         if (lc.periodStatus !== "paused" && lc.periodStatus !== "closed_pin") {
           const inRev = toNum_(primaryRow?.revenue, 0);
-          const inDc = toNum_(primaryRow?.direct_costs, 0);
+          const hasDualLegs =
+            isWave10DirectCostsV2Active(tenantKeyInfo) &&
+            ((primaryRow?.jc_contractor_costs !== null && primaryRow?.jc_contractor_costs !== undefined) ||
+              (primaryRow?.jc_external_costs !== null && primaryRow?.jc_external_costs !== undefined));
+          const inDc = hasDualLegs
+            ? toNum_(primaryRow?.jc_contractor_costs, 0) + toNum_(primaryRow?.jc_external_costs, 0)
+            : toNum_(primaryRow?.direct_costs, 0);
           const pInvNetSum = ROUND2(
             pInvs.reduce((acc, inv) => acc + (toNum_(inv?.amount, 0) - toNum_(inv?.of_which_recharged, 0)), 0)
           );
@@ -821,6 +894,9 @@ export function collapseInboundUnifiedRetainersFromSheetBridge({
       uneven_split: "",
       revenue: existingJob.revenue,
       direct_costs: existingJob.direct_costs,
+      jc_contractor_costs: existingJob.jc_contractor_costs,
+      jc_external_costs: existingJob.jc_external_costs,
+      job_costing_opt_out: existingJob.job_costing_opt_out,
       vat_applicable: existingJob.vat_applicable,
       job_type: existingJob.job_type || "Retainer",
       product_line: existingJob.product_line,

@@ -221,6 +221,7 @@ async function compileAndPersistJobSemanticFormulas_(supabase, ctx, jobTabs, ten
             slotIndex,
             invPlacements,
             expPlacements,
+            isWave10V2: isWave10DirectCostsV2Active(tenantKeyInfo),
           });
           if (compiled.ok && compiled.kind === "semantic" && compiled.semanticFormula) {
             nextSem[fieldName] = compiled.semanticFormula;
@@ -236,6 +237,7 @@ async function compileAndPersistJobSemanticFormulas_(supabase, ctx, jobTabs, ten
             slotIndex,
             invPlacements,
             expPlacements,
+            isWave10V2: isWave10DirectCostsV2Active(tenantKeyInfo),
           });
           if (compiled.ok && compiled.kind === "semantic" && compiled.semanticFormula) {
             if (!nextSem._child || typeof nextSem._child !== "object") nextSem._child = {};

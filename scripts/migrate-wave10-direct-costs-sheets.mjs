@@ -42,6 +42,7 @@ import {
   buildWave10PerformanceR30Formula,
   buildWave10PerformanceR31Formula,
   buildWave10PerformanceR41Formula,
+  buildWave10PerformanceR63Formula,
   resolveWave10JobColumnVisibility,
   rewriteCalcsIncomeFormulaToPassthroughColQ,
 } from "../services/sheetBridge/wave10SheetFormulas.js";
@@ -548,11 +549,13 @@ async function main() {
       for (const [cell, formulaOrLabel] of Object.entries(WAVE10_PERFORMANCE_LABEL_FORMULAS)) {
         updates.push({ range: `Performance!${cell}`, values: [[formulaOrLabel]] });
       }
-      for (const col of monthCols36) {
+      for (let mi = 0; mi < monthCols36.length; mi++) {
+        const col = monthCols36[mi];
         updates.push(
           { range: `Performance!${col}30`, values: [[buildWave10PerformanceR30Formula(col)]] },
           { range: `Performance!${col}31`, values: [[buildWave10PerformanceR31Formula(col)]] },
           { range: `Performance!${col}41`, values: [[buildWave10PerformanceR41Formula(col)]] },
+          { range: `Performance!${col}63`, values: [[buildWave10PerformanceR63Formula(col, mi + 1)]] },
         );
       }
     }
@@ -611,6 +614,7 @@ async function main() {
         "Calcs!E1:O37",
         "Calcs!JZ1:KA37",
         "Performance!G29:AX43",
+        "Performance!G55:AX66",
         "Dashboard!A1:AX26",
         "Outgoings!G9:AX9",
         "Outgoings!G111:AX111",

@@ -1751,6 +1751,7 @@ export const ADMIN_ONLY_PROACTIVE_TYPES = new Set([
   "autolog_error",
   "infinite_loop",
   "accounting_cross_check_drift",
+  "external_sheet_sync_error",
 ]);
 
 export const ADMIN_ONLY_ALERT_TYPES = new Set([

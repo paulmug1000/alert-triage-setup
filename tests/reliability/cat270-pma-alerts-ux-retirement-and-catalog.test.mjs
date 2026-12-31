@@ -11,6 +11,8 @@ const {
   computeClientVisibleAlertCount,
   detectCrmCopiedDeleteSourceTab,
   resolveCrmCopiedDeleteLabel,
+  ADMIN_ONLY_PROACTIVE_TYPES,
+  ADMIN_ONLY_ALERT_TYPES,
 } = await import("../../utils/helpers.js");
 const { AUTOLOG_TYPE_PATTERNS } = await import("../../services/triageShared.js");
 const { ALERT_TYPE_MANIFEST, validateAlertTypeManifestCompleteness } = await import(
@@ -293,4 +295,12 @@ test("Cat270.7: Unified PMA Settings Alert Definitions catalog covers 100% of ac
   const settingsSrc = fs.readFileSync(path.join(ROOT, "components/SettingsView.jsx"), "utf8");
   assert.match(settingsSrc, /<PmaAlertDefinitionsSection/);
   assert.doesNotMatch(settingsSrc, /The 17 proactive checks/);
+});
+
+test("Cat270.8: external_sheet_sync_error is strictly admin-only across helpers, manifest, and catalog", () => {
+  assert.equal(ADMIN_ONLY_PROACTIVE_TYPES.has("external_sheet_sync_error"), true);
+  assert.equal(ADMIN_ONLY_ALERT_TYPES.has("external_sheet_sync_error"), true);
+  assert.equal(ALERT_TYPE_MANIFEST.external_sheet_sync_error.adminOnly, true);
+  const catalogEntry = ALL_PMA_ALERT_DEFINITIONS.find((d) => d.key === "external_sheet_sync_error");
+  assert.equal(catalogEntry?.adminOnly, true);
 });

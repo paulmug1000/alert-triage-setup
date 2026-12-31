@@ -149,9 +149,16 @@ test("Cat263.3: Unified retainer modal UX, zero legacy controls, and compact sin
   assert.equal(modalSrc.includes("Split retainer from month"), false);
   // Invoicing frequency sits inside Row 2 grid
   const row2Start = modalSrc.indexOf('className="modal-form-row modal-form-row-2"');
-  const row2End = modalSrc.indexOf("Recharged expenses toggle");
+  const row2End = modalSrc.indexOf("Row 3: Revenue");
   assert.ok(row2Start > 0 && row2End > row2Start);
   assert.ok(modalSrc.slice(row2Start, row2End).includes("Invoicing frequency"));
+  // Recharged expenses toggle sits below Row 3 and above Row 4, with subgrid + uniform 36px input alignment
+  const rechIdx = modalSrc.indexOf("Recharged expenses toggle");
+  const row4Idx = modalSrc.indexOf("Row 4: Start date");
+  assert.ok(rechIdx > row2End && row4Idx > rechIdx, "Recharged expenses toggle must sit below Row 3 and above Row 4");
+  assert.ok(modalSrc.includes("modal-row3-label-wrap"));
+  assert.ok(modalSrc.includes("grid-template-rows: subgrid"));
+  assert.ok(modalSrc.includes("height: 36px"));
   // Top-level external sheet triggers are hidden for retainers
   assert.ok(modalSrc.includes("isPersistedEditingJob && !isRetainerRow3 && !editingJob.isVariableRetainerSeries"));
 

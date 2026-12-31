@@ -794,50 +794,6 @@ export default function PortalJobEditModal({ ctx }) {
                     );
                   })()}
 
-                  {/* Recharged expenses toggle (Confirmed jobs only) */}
-                  {editingJob.type === "Confirmed" && !editingJob.isVariableRetainerSeries && !isConvertingExistingToVar && !(isPersistedEditingJob && editingJob.originalIsVariableRetainer) && (() => {
-                    const isRechOn = isRechargedActiveForJob(editingJob);
-                    return (
-                    <div
-                      style={{
-                        display: "flex",
-                        alignItems: "center",
-                        flexWrap: "wrap",
-                        gap: "6px",
-                        padding: isRechOn ? "6px 10px" : "2px 0",
-                        borderRadius: isRechOn ? "6px" : 0,
-                        background: isRechOn ? "#eff6ff" : "transparent",
-                        border: isRechOn ? "1px solid #bfdbfe" : "none",
-                      }}
-                    >
-                      <label
-                        title="Costs incurred on behalf of clients and added to invoices (excluded from revenue)"
-                        style={{
-                          display: "inline-flex",
-                          alignItems: "center",
-                          gap: "7px",
-                          fontSize: "var(--pma-text-sm, 12.5px)",
-                          fontWeight: 600,
-                          color: isRechOn ? "#0047AB" : "#334155",
-                          cursor: isReadOnly ? "default" : "pointer",
-                          margin: 0,
-                          userSelect: "none",
-                        }}
-                      >
-                        <input
-                          type="checkbox"
-                          checked={isRechOn}
-                          disabled={isReadOnly}
-                          title="Costs incurred on behalf of clients and added to invoices (excluded from revenue)"
-                          onChange={(e) => toggleRechargedExpenses(e.target.checked)}
-                          style={{ cursor: isReadOnly ? "default" : "pointer" }}
-                        />
-                        <span>Recharged expenses?</span>
-                      </label>
-                    </div>
-                    );
-                  })()}
-
                   {/* Row 3: Revenue | Direct Costs | VAT */}
                   {Boolean(editingJob.isJobCosting || isClientJobCosting) ? (() => {
                     const jcTotals = computeJobCostingTotals(editingJob);
@@ -857,7 +813,7 @@ export default function PortalJobEditModal({ ctx }) {
                       <div style={{ display: "flex", flexDirection: "column", gap: "0.75rem", background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: "8px", padding: "0.85rem" }}>
                         <div className="modal-form-row modal-form-row-3" style={{ display: "grid", gridTemplateColumns: showRechRow ? "2fr 2fr 2fr 1fr" : "2fr 1fr", gap: "0.75rem" }}>
                           <div title={jcRevLockedTitle}>
-                            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "6px" }}>
+                            <div className="modal-row3-label-wrap" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "6px" }}>
                               <label style={formLabelStyle} title="Compulsory field">
                                 {isVarRetainerRow3 ? "Base monthly revenue (excl. VAT) *" : (isRetainerRow3 ? "Monthly revenue (excl. VAT) *" : "Revenue (excl. VAT) *")}
                               </label>
@@ -903,6 +859,7 @@ export default function PortalJobEditModal({ ctx }) {
                                 ...(jcRevExtLinked ? { backgroundColor: "#f0f9ff", color: "#0369a1", borderColor: "#bae6fd", cursor: "not-allowed", fontWeight: 600 } : {}),
                               }}
                             />
+                            <div className="modal-row3-help-wrap">
                             {jcRevExtLinked ? (
                               <div style={{ display: "inline-flex", alignItems: "center", gap: "4px", fontSize: "var(--pma-text-xs, 11px)", color: "#0369a1", fontWeight: 600, marginTop: "4px" }}>
                                 <CrmSyncIcon size={11} color="#0369a1" strokeWidth={2.2} />
@@ -958,11 +915,14 @@ export default function PortalJobEditModal({ ctx }) {
                                 )}
                               </div>
                             )}
+                            </div>
                           </div>
                           {showRechRow && (
                             <>
                               <div>
-                                <label style={formLabelStyle}>Recharged expenses (excl. VAT)</label>
+                                <div className="modal-row3-label-wrap">
+                                  <label style={formLabelStyle}>Recharged expenses (excl. VAT)</label>
+                                </div>
                                 <input
                                   type="text"
                                   disabled={isReadOnly}
@@ -974,7 +934,9 @@ export default function PortalJobEditModal({ ctx }) {
                                 />
                               </div>
                               <div>
-                                <label style={formLabelStyle}>Total billable (excl. VAT)</label>
+                                <div className="modal-row3-label-wrap">
+                                  <label style={formLabelStyle}>Total billable (excl. VAT)</label>
+                                </div>
                                 <input
                                   type="text"
                                   readOnly
@@ -986,7 +948,9 @@ export default function PortalJobEditModal({ ctx }) {
                             </>
                           )}
                           <div title={getFieldLockTitle("vat")}>
-                            <label style={formLabelStyle} title="Compulsory field">VAT? *</label>
+                            <div className="modal-row3-label-wrap">
+                              <label style={formLabelStyle} title="Compulsory field">VAT? *</label>
+                            </div>
                             <select
                               value={editingJob.vat || "Yes"}
                               disabled={isEditFieldLocked("vat")}
@@ -1002,7 +966,9 @@ export default function PortalJobEditModal({ ctx }) {
 
                         <div className="modal-form-row modal-form-row-jc" style={{ display: "grid", gridTemplateColumns: "2fr 2fr 2fr", gap: "0.75rem" }}>
                           <div>
-                            <label style={formLabelStyle}>Contractor costs (override)</label>
+                            <div className="modal-row3-label-wrap">
+                              <label style={formLabelStyle}>Contractor costs (override)</label>
+                            </div>
                             <input
                               type="text"
                               disabled={isReadOnly}
@@ -1011,6 +977,7 @@ export default function PortalJobEditModal({ ctx }) {
                               onChange={(e) => updateJobCostingField({ contractorCosts: e.target.value })}
                               style={formInputStyle}
                             />
+                            <div className="modal-row3-help-wrap">
                             <div style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b", marginTop: "3px" }}>
                               {editingJob.matchContractorToBills
                                 ? `Auto-matching ${formatGBP(editingJobCostMatchInfo?.realAttachedBills || 0)} attached bills`
@@ -1080,9 +1047,12 @@ export default function PortalJobEditModal({ ctx }) {
                                 </div>
                               </div>
                             )}
+                            </div>
                           </div>
                           <div>
-                            <label style={formLabelStyle}>External costs</label>
+                            <div className="modal-row3-label-wrap">
+                              <label style={formLabelStyle}>External costs</label>
+                            </div>
                             <input
                               type="text"
                               disabled={isReadOnly}
@@ -1093,9 +1063,11 @@ export default function PortalJobEditModal({ ctx }) {
                             />
                           </div>
                           <div>
-                            <label style={formLabelStyle}>
-                              {isRetainerRow3 ? "Total monthly direct costs (excl. VAT)" : "Total direct costs (excl. VAT)"}
-                            </label>
+                            <div className="modal-row3-label-wrap">
+                              <label style={formLabelStyle}>
+                                {isRetainerRow3 ? "Total monthly direct costs (excl. VAT)" : "Total direct costs (excl. VAT)"}
+                              </label>
+                            </div>
                             <input
                               type="text"
                               readOnly
@@ -1128,7 +1100,7 @@ export default function PortalJobEditModal({ ctx }) {
                     return (
                     <div className="modal-form-row modal-form-row-3" style={{ display: "grid", gridTemplateColumns: stdRechActive ? "2fr 2fr 2fr 2fr 1fr" : "2fr 2fr 1fr", gap: "0.75rem" }}>
                       <div title={stdRevTitle}>
-                        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "6px" }}>
+                        <div className="modal-row3-label-wrap" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "6px" }}>
                           <label style={formLabelStyle} title="Compulsory field">
                             {isVarRetainerRow3 ? "Base monthly revenue (excl. VAT) *" : (isRetainerRow3 ? "Monthly revenue (excl. VAT) *" : "Revenue (excl. VAT) *")}
                           </label>
@@ -1174,6 +1146,7 @@ export default function PortalJobEditModal({ ctx }) {
                             ...(stdRevExtLinked ? { backgroundColor: "#f0f9ff", color: "#0369a1", borderColor: "#bae6fd", cursor: "not-allowed", fontWeight: 600 } : {}),
                           }}
                         />
+                        <div className="modal-row3-help-wrap">
                         {stdRevExtLinked ? (
                           <div style={{ display: "inline-flex", alignItems: "center", gap: "4px", fontSize: "var(--pma-text-xs, 11px)", color: "#0369a1", fontWeight: 600, marginTop: "4px" }}>
                             <CrmSyncIcon size={11} color="#0369a1" strokeWidth={2.2} />
@@ -1234,11 +1207,14 @@ export default function PortalJobEditModal({ ctx }) {
                             )}
                           </div>
                         )}
+                        </div>
                       </div>
                       {stdRechActive && (
                         <>
                           <div>
-                            <label style={formLabelStyle}>Recharged expenses (excl. VAT)</label>
+                            <div className="modal-row3-label-wrap">
+                              <label style={formLabelStyle}>Recharged expenses (excl. VAT)</label>
+                            </div>
                             <input
                               type="text"
                               disabled={isReadOnly}
@@ -1250,7 +1226,9 @@ export default function PortalJobEditModal({ ctx }) {
                             />
                           </div>
                           <div>
-                            <label style={formLabelStyle}>Total billable (excl. VAT)</label>
+                            <div className="modal-row3-label-wrap">
+                              <label style={formLabelStyle}>Total billable (excl. VAT)</label>
+                            </div>
                             <input
                               type="text"
                               readOnly
@@ -1262,7 +1240,7 @@ export default function PortalJobEditModal({ ctx }) {
                         </>
                       )}
                       <div title={stdDcTitle}>
-                        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "6px" }}>
+                        <div className="modal-row3-label-wrap" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "6px" }}>
                           <label style={formLabelStyle} title="Compulsory field">
                             {isVarRetainerRow3 ? "Base monthly direct costs (excl. VAT) *" : (isRetainerRow3 ? "Monthly direct costs (excl. VAT) *" : "Direct costs (excl. VAT) *")}
                           </label>
@@ -1308,6 +1286,7 @@ export default function PortalJobEditModal({ ctx }) {
                             ...(stdDcExtLinked ? { backgroundColor: "#f0f9ff", color: "#0369a1", borderColor: "#bae6fd", cursor: "not-allowed", fontWeight: 600 } : {}),
                           }}
                         />
+                        <div className="modal-row3-help-wrap">
                         {stdDcExtLinked && (
                           <div style={{ display: "inline-flex", alignItems: "center", gap: "4px", fontSize: "var(--pma-text-xs, 11px)", color: "#0369a1", fontWeight: 600, marginTop: "4px" }}>
                             <CrmSyncIcon size={11} color="#0369a1" strokeWidth={2.2} />
@@ -1350,9 +1329,12 @@ export default function PortalJobEditModal({ ctx }) {
                             </button>
                           </div>
                         )}
+                        </div>
                       </div>
                       <div title={getFieldLockTitle("vat")}>
-                        <label style={formLabelStyle} title="Compulsory field">VAT? *</label>
+                        <div className="modal-row3-label-wrap">
+                          <label style={formLabelStyle} title="Compulsory field">VAT? *</label>
+                        </div>
                         <select
                           value={editingJob.vat || "Yes"}
                           disabled={isEditFieldLocked("vat")}
@@ -1364,6 +1346,51 @@ export default function PortalJobEditModal({ ctx }) {
                           <option value="No">No</option>
                         </select>
                       </div>
+                    </div>
+                    );
+                  })()}
+
+                  {/* Recharged expenses toggle (Confirmed jobs only) */}
+                  {editingJob.type === "Confirmed" && !editingJob.isVariableRetainerSeries && !isConvertingExistingToVar && !(isPersistedEditingJob && editingJob.originalIsVariableRetainer) && (() => {
+                    const isRechOn = isRechargedActiveForJob(editingJob);
+                    return (
+                    <div
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        flexWrap: "wrap",
+                        gap: "6px",
+                        marginTop: "-0.35rem",
+                        padding: isRechOn ? "6px 10px" : "2px 0",
+                        borderRadius: isRechOn ? "6px" : 0,
+                        background: isRechOn ? "#eff6ff" : "transparent",
+                        border: isRechOn ? "1px solid #bfdbfe" : "none",
+                      }}
+                    >
+                      <label
+                        title="Costs incurred on behalf of clients and added to invoices (excluded from revenue)"
+                        style={{
+                          display: "inline-flex",
+                          alignItems: "center",
+                          gap: "7px",
+                          fontSize: "var(--pma-text-sm, 12.5px)",
+                          fontWeight: 600,
+                          color: isRechOn ? "#0047AB" : "#334155",
+                          cursor: isReadOnly ? "default" : "pointer",
+                          margin: 0,
+                          userSelect: "none",
+                        }}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={isRechOn}
+                          disabled={isReadOnly}
+                          title="Costs incurred on behalf of clients and added to invoices (excluded from revenue)"
+                          onChange={(e) => toggleRechargedExpenses(e.target.checked)}
+                          style={{ cursor: isReadOnly ? "default" : "pointer" }}
+                        />
+                        <span>Recharged expenses?</span>
+                      </label>
                     </div>
                     );
                   })()}
@@ -3470,6 +3497,38 @@ export default function PortalJobEditModal({ ctx }) {
           max-width: 100%;
           min-width: 0;
           box-sizing: border-box;
+        }
+        .modal-form-row-3 input:not([type="checkbox"]):not([type="radio"]),
+        .modal-form-row-3 select,
+        .modal-form-row-jc input:not([type="checkbox"]):not([type="radio"]),
+        .modal-form-row-jc select {
+          height: 36px;
+          box-sizing: border-box;
+        }
+        @media (min-width: 769px) {
+          .modal-form-row-3,
+          .modal-form-row-jc {
+            grid-template-rows: auto auto auto;
+          }
+          .modal-form-row-3 > div,
+          .modal-form-row-jc > div {
+            display: grid;
+            grid-row: span 3;
+            grid-template-rows: subgrid;
+            row-gap: 0;
+          }
+          .modal-form-row-3 > div > .modal-row3-label-wrap,
+          .modal-form-row-jc > div > .modal-row3-label-wrap {
+            display: flex;
+            align-items: flex-end;
+            justify-content: space-between;
+            gap: 6px;
+            margin-bottom: 4px;
+          }
+          .modal-form-row-3 > div > .modal-row3-label-wrap label,
+          .modal-form-row-jc > div > .modal-row3-label-wrap label {
+            margin-bottom: 0 !important;
+          }
         }
         @media (max-width: 640px) {
           .portal-job-modal-card { height: 100% !important; max-height: 100% !important; border-radius: 10px !important; }

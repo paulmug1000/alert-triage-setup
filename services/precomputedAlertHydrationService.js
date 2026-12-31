@@ -259,7 +259,7 @@ export async function hydrateRevenueMismatchPlaceholderInfo_(alerts, { supabase 
       const { data: jobRows, error: jobsErr } = await fetchAllPagedRows(() =>
         sb
           .from("pulse_jobs")
-          .select("id, client_id, sheet_row_num, customer_name, job_name, project_code, job_type, uneven_split, revenue, direct_costs")
+          .select("id, client_id, sheet_row_num, customer_name, job_name, project_code, job_type, uneven_split, revenue, direct_costs, jc_contractor_costs, jc_external_costs, job_costing_opt_out")
           .eq("tab_type", "confirmed")
           .in("client_id", idChunk)
           .order("id", { ascending: true })

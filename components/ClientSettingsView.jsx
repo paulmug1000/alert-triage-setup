@@ -1100,7 +1100,7 @@ export default function ClientSettingsView({
       const data = await res.json();
       if (data.success) {
         appGlobals?.invalidateCachedClientData?.(activeClientObj?.clientId);
-        if (settingsToSave?.accounting || settingsToSave?.crm || settingsToSave?.customisation || settingsToSave?.main) {
+        if (settingsToSave?.accounting || settingsToSave?.crm || settingsToSave?.customisation || settingsToSave?.main || settingsToSave?.jobs) {
           onClientsChanged?.();
         }
         if (Array.isArray(data.warnings) && data.warnings.length > 0) {

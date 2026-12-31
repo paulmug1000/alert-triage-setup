@@ -149,6 +149,8 @@ const MONTHLY_36_BAND_MAP = new Map(MONTHLY_36_BAND_COLS.map((col, idx) => [col,
 
 const _tenantKeyInfoCache = createBoundedMap(150, {
   isExpired: (e) => !e || Date.now() >= e.expiresAt,
+  cloneOnRead: true,
+  freezeInTests: true,
 });
 let _schemaStatusCache = { value: null, expiresAt: 0 };
 let _horizonSchemaStatusCache = { value: null, expiresAt: 0 };

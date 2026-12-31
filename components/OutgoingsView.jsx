@@ -494,11 +494,11 @@ export default function OutgoingsView({
   const selectorClients = useMemo(() => {
     const list = Array.isArray(allOutgoingsClients) ? allOutgoingsClients : [];
     const hasModeMeta = list.some(
-      (c) => c?.wave10DirectCostsActive || c?.directCostsMode || c?.revenueOrIncomeMode
+      (c) => c?.wave10DirectCostsActive || c?.isDualDirectCostsV2 || c?.directCostsMode || c?.revenueOrIncomeMode
     );
     if (!hasModeMeta) return list;
     return list.filter((c) => {
-      if (c?.wave10DirectCostsActive) {
+      if (c?.wave10DirectCostsActive || c?.isDualDirectCostsV2) {
         return Boolean(isPassThroughScreen ? c.useDirectPassthroughCosts : c.useDirectContractorCosts);
       }
       return isPassThroughScreen

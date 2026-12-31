@@ -287,7 +287,7 @@ export async function loadClientCustomerPaymentStats(
   const res = await fetchAllPagedRows((from, to) =>
     supabase
       .from("accounting_invoices")
-      .select("id, contact_name, issue_date, due_date, fully_paid_date, status, invoice_type, record_kind, total")
+      .select("id, contact_name, issue_date, due_date, fully_paid_date, status, invoice_type, record_kind, total, currency_code, currency_rate")
       .eq("client_id", cid)
       .in("record_kind", ["invoice", "credit_note"])
       .order("id", { ascending: true })

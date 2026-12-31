@@ -808,6 +808,7 @@ export default function PortalJobEditModal({ ctx }) {
                       isEditFieldLocked={isEditFieldLocked}
                       isReadOnly={isReadOnly}
                       isSysAdmin={isSysAdmin}
+                      pmaMode={surface === "pma"}
                       currencySymbol={currencySymbol}
                       thousandsSeparator={thousandsSeparator}
                       showRechRow={editingJob.type === "Confirmed" && !isConvertingExistingToVar && !(isPersistedEditingJob && editingJob.originalIsVariableRetainer) && isRechargedActiveForJob(editingJob)}

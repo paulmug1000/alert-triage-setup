@@ -2,6 +2,7 @@
 import { getSupabaseAdmin, isSupabaseConfigured, fetchAllPagedRows } from "./supabaseClient.js";
 import { redisClient } from "./redisClient.js";
 import { extractSheetIdFromUrl } from "./sheetUtils.js";
+import { asCleanString } from "../utils/helpers.js";
 import { formatCellForDisplay, normalizeCellForStorage } from "./utils/sheetValueUtils.js";
 import { compactGrid2D } from "./utils/sheetPrimitives.js";
 import { extractTypedKeyInfoFromGrids, upsertTenantKeyInfo } from "./tenantKeyInfoService.js";
@@ -576,18 +577,16 @@ export async function resolveSupabaseSheetContext({
     );
   };
 
-  if (typeof clientId === "string") {
-    const trimmedClientId = clientId.trim();
-    if (trimmedClientId && UUID_REGEX_CTX.test(trimmedClientId)) {
-      const matchedById = _sheetContextCache.byClientId?.get(trimmedClientId.toLowerCase());
-      if (matchedById) {
-        return hasValidClientNameClaim_(matchedById) ? matchedById : null;
-      }
+  const trimmedClientId = asCleanString(clientId);
+  if (trimmedClientId && UUID_REGEX_CTX.test(trimmedClientId)) {
+    const matchedById = _sheetContextCache.byClientId?.get(trimmedClientId.toLowerCase());
+    if (matchedById) {
+      return hasValidClientNameClaim_(matchedById) ? matchedById : null;
     }
   }
-  const effectiveSpreadsheetId = spreadsheetId || clientSheetId || masterSheetId || reconSheetId;
-  if (typeof effectiveSpreadsheetId === "string") {
-    const trimmedSp = effectiveSpreadsheetId.trim();
+  const effectiveSpreadsheetId = asCleanString(spreadsheetId) || asCleanString(clientSheetId) || asCleanString(masterSheetId) || asCleanString(reconSheetId);
+  if (effectiveSpreadsheetId) {
+    const trimmedSp = effectiveSpreadsheetId;
     if (trimmedSp) {
       if (UUID_REGEX_CTX.test(trimmedSp)) {
         const matchedById = _sheetContextCache.byClientId?.get(trimmedSp.toLowerCase());
@@ -602,12 +601,10 @@ export async function resolveSupabaseSheetContext({
       }
     }
   }
-  if (typeof clientName === "string") {
-    const cleanName = clientName.trim().toLowerCase();
-    if (cleanName) {
-      const matched = _sheetContextCache.byClientName.get(cleanName) || _sheetContextCache.byClientName.get(normalizeClientKey_(cleanName));
-      if (matched) return matched;
-    }
+  const cleanName = asCleanString(clientName).toLowerCase();
+  if (cleanName) {
+    const matched = _sheetContextCache.byClientName.get(cleanName) || _sheetContextCache.byClientName.get(normalizeClientKey_(cleanName));
+    if (matched) return matched;
   }
   return null;
 }

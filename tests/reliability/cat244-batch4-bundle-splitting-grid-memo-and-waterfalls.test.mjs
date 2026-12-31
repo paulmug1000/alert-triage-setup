@@ -150,11 +150,11 @@ test("Cat244.3: Grid memoization guards and CashflowView Rules-of-Hooks safety",
   assert.match(cfWb, /visibleReconCategories/);
 });
 
-test("Cat244.4: Batch API/UI waterfalls eliminated and PMA commissions recalc propagates errors", () => {
+test("Cat244.4: Batch API/UI waterfalls eliminated and PMA commissions recalc uses scheduleOrRunInteractivePureRecalc", () => {
   const pmaComm = readSrc("pages/api/pma/commissions.js");
-  assert.match(pmaComm, /try\s*\{\s*await\s+recalculateClientPureRelational\(/);
-  assert.match(pmaComm, /finally\s*\{\s*await\s+invalidatePmaClientCache\(/);
-  assert.doesNotMatch(pmaComm, /recalculateClientPureRelational\([\s\S]{0,300}\)\s*\.catch\(/);
+  assert.match(pmaComm, /await\s+scheduleOrRunInteractivePureRecalc\(/);
+  assert.match(pmaComm, /invalidatePmaClientCache\(/);
+  assert.doesNotMatch(pmaComm, /recalculateClientPureRelational\s*\(/);
 
   const saveTable = readSrc("pages/api/portal/save-table-data.js");
   const hoistIdx = saveTable.indexOf("const restrictedOutgoingsRowNums = new Set()");

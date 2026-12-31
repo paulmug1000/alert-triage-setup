@@ -557,6 +557,7 @@ async function loadClientsArrayFromSupabaseFallback_() {
         useDirectPassthroughCosts: dcSettings.useDirectPassthroughCosts,
         jobCostingPct: dcSettings.jobCostingPct,
         isDualDirectCostsV2,
+        wave10DirectCostsActive: isDualDirectCostsV2,
         hasAccountingIntegration: hasActiveAccountingIntegration(accountingTool),
         clientMode: "supabase",
         masterMode: "supabase",

@@ -247,8 +247,27 @@ function serializeSchemaForCache(fingerprint, schema) {
       };
     }
   }
+  /** @type {Record<string, Record<string, string[]>>} */
+  const enumChecksObj = {};
+  if (schema.enumChecks instanceof Map) {
+    for (const [tbl, colMap] of schema.enumChecks.entries()) {
+      /** @type {Record<string, string[]>} */
+      const inner = {};
+      for (const [col, valsSet] of colMap.entries()) {
+        inner[col] = [...valsSet];
+      }
+      enumChecksObj[tbl] = inner;
+    }
+  }
+  /** @type {Record<string, string[]>} */
+  const partialUniqueObj = {};
+  if (schema.partialUniqueIndexes instanceof Map) {
+    for (const [tbl, tuplesSet] of schema.partialUniqueIndexes.entries()) {
+      partialUniqueObj[tbl] = [...tuplesSet];
+    }
+  }
   return JSON.stringify({
-    v: 2,
+    v: 3,
     fingerprint,
     migrationCount: schema.migrationCount,
     tables: tablesObj,
@@ -256,12 +275,17 @@ function serializeSchemaForCache(fingerprint, schema) {
     views: [...schema.views],
     functions: functionsObj,
     strippedMigrations: schema.strippedMigrations,
+    enumChecks: enumChecksObj,
+    partialUniqueIndexes: partialUniqueObj,
+    rpcInsertColumnsRegressions: Array.isArray(schema.rpcInsertColumnsRegressions)
+      ? schema.rpcInsertColumnsRegressions
+      : [],
   });
 }
 
 function deserializeSchemaFromCache(rawJson, resolvedDir, expectedFingerprint) {
   const parsed = JSON.parse(rawJson);
-  if (!parsed || parsed.v !== 2 || parsed.fingerprint !== expectedFingerprint) return null;
+  if (!parsed || parsed.v !== 3 || parsed.fingerprint !== expectedFingerprint) return null;
   if (
     !parsed.tables ||
     !parsed.columnTypes ||
@@ -301,6 +325,26 @@ function deserializeSchemaFromCache(rawJson, resolvedDir, expectedFingerprint) {
       });
     }
   }
+  /** @type {Map<string, Map<string, Set<string>>>} */
+  const enumChecks = new Map();
+  if (parsed.enumChecks && typeof parsed.enumChecks === "object") {
+    for (const [tbl, colsObj] of Object.entries(parsed.enumChecks)) {
+      const inner = new Map();
+      if (colsObj && typeof colsObj === "object") {
+        for (const [col, arr] of Object.entries(colsObj)) {
+          if (Array.isArray(arr)) inner.set(col, new Set(arr));
+        }
+      }
+      enumChecks.set(tbl, inner);
+    }
+  }
+  /** @type {Map<string, Set<string>>} */
+  const partialUniqueIndexes = new Map();
+  if (parsed.partialUniqueIndexes && typeof parsed.partialUniqueIndexes === "object") {
+    for (const [tbl, arr] of Object.entries(parsed.partialUniqueIndexes)) {
+      if (Array.isArray(arr)) partialUniqueIndexes.set(tbl, new Set(arr));
+    }
+  }
   return {
     migrationsDir: resolvedDir,
     migrationCount: Number(parsed.migrationCount) || parsed.strippedMigrations.length,
@@ -309,6 +353,11 @@ function deserializeSchemaFromCache(rawJson, resolvedDir, expectedFingerprint) {
     views: new Set(parsed.views),
     functions,
     strippedMigrations: parsed.strippedMigrations,
+    enumChecks,
+    partialUniqueIndexes,
+    rpcInsertColumnsRegressions: Array.isArray(parsed.rpcInsertColumnsRegressions)
+      ? parsed.rpcInsertColumnsRegressions
+      : [],
   };
 }
 
@@ -389,7 +438,78 @@ function parseSqlFunctionParams(paramsInner) {
   return { params, hasVariadic };
 }
 
-function collectSqlFunctionsFromMigration(sql, fileName, functionsMap) {
+/**
+ * Compares `INSERT INTO public.<table> (<colList>)` statements between a previous
+ * SQL function body and its replacement body, returning any `NOT NULL` or
+ * `original_send_date` / `original_received_date` columns that disappeared.
+ * @param {string} prevBodySql
+ * @param {string} nextBodySql
+ * @param {Map<string, Map<string, { sqlType: string, nullable: boolean }>>} [columnTypes]
+ * @returns {Array<{ table: string, droppedColumn: string }>}
+ */
+export function detectRpcDroppedInsertColumns(prevBodySql, nextBodySql, columnTypes = null) {
+  const parseInserts = (body) => {
+    /** @type {Map<string, Set<string>>} */
+    const map = new Map();
+    const clean = stripSqlComments(String(body || ""));
+    const re = /\bINSERT\s+INTO\s+(?:public\.)?"?([a-zA-Z0-9_]+)"?\s*\(([^)]+)\)/gi;
+    let m;
+    while ((m = re.exec(clean)) !== null) {
+      const tbl = m[1].toLowerCase();
+      if (!map.has(tbl)) map.set(tbl, new Set());
+      const colsSet = map.get(tbl);
+      for (const rawCol of m[2].split(",")) {
+        const col = normalizeIdentifier(rawCol);
+        if (col) colsSet.add(col);
+      }
+    }
+    return map;
+  };
+  const prevMap = parseInserts(prevBodySql);
+  const nextMap = parseInserts(nextBodySql);
+  const dropped = [];
+  for (const [tbl, prevCols] of prevMap.entries()) {
+    const nextCols = nextMap.get(tbl);
+    if (!nextCols) continue;
+    const tCols = columnTypes?.get(tbl) || null;
+    for (const col of prevCols) {
+      if (nextCols.has(col)) continue;
+      if (tCols && !tCols.has(col)) continue;
+      const isWatchCol = col === "original_send_date" || col === "original_received_date";
+      const isNotNull = tCols?.get(col)?.nullable === false;
+      if (isWatchCol || isNotNull) {
+        dropped.push({ table: tbl, droppedColumn: col });
+      }
+    }
+  }
+  return dropped;
+}
+
+function parseSimpleEnumCheck_(text) {
+  const m = String(text || "").match(
+    /\bCHECK\s*\(\s*"?([a-zA-Z_][a-zA-Z0-9_]*)"?\s+IN\s*\(([^)]+)\)\s*\)/i
+  );
+  if (!m) return null;
+  const col = normalizeIdentifier(m[1]);
+  const rawItems = splitTopLevelCommas(m[2]);
+  if (rawItems.length === 0) return null;
+  const values = [];
+  for (const it of rawItems) {
+    const lit = it.trim().match(/^'([^']*)'$/);
+    if (!lit) return null;
+    values.push(lit[1]);
+  }
+  return { col, values };
+}
+
+function normalizeIndexColsTuple_(rawColsInner) {
+  return splitTopLevelCommas(rawColsInner)
+    .map((part) => normalizeIdentifier(part.trim().split(/\s+/)[0]))
+    .filter(Boolean)
+    .join(",");
+}
+
+function collectSqlFunctionsFromMigration(sql, fileName, functionsMap, columnTypes = null, regressionsOut = null) {
   /** @type {Array<{ kind: "drop" | "create", index: number, rawName: string, openParenIdx?: number }>} */
   const events = [];
   const dropFnRe = /\bDROP\s+FUNCTION\s+(?:IF\s+EXISTS\s+)?([a-zA-Z0-9_."]+)/gi;
@@ -407,6 +527,8 @@ function collectSqlFunctionsFromMigration(sql, fileName, functionsMap) {
     });
   }
   events.sort((a, b) => a.index - b.index);
+  const migNumMatch = String(fileName || "").match(/^(\d+)/);
+  const migNum = migNumMatch ? Number(migNumMatch[1]) : 0;
   for (const ev of events) {
     if (!isPublicOrUnqualifiedSchema(ev.rawName)) continue;
     const fnName = normalizeTableName(ev.rawName);
@@ -418,6 +540,13 @@ function collectSqlFunctionsFromMigration(sql, fileName, functionsMap) {
       if (!paramsBlock) continue;
       const { params, hasVariadic } = parseSqlFunctionParams(paramsBlock.inner);
       const bodySql = readFunctionBodyAfterParams(sql, paramsBlock.endIdx + 1);
+      const prevMeta = functionsMap.get(fnName);
+      if (prevMeta && regressionsOut && migNum >= 97) {
+        const dropped = detectRpcDroppedInsertColumns(prevMeta.bodySql, bodySql, columnTypes);
+        for (const d of dropped) {
+          regressionsOut.push({ fnName, fileName, prevFileName: prevMeta.fileName, table: d.table, droppedColumn: d.droppedColumn });
+        }
+      }
       functionsMap.set(fnName, { params, hasVariadic, fileName, bodySql });
     }
   }
@@ -474,6 +603,26 @@ export function parseSupabaseMigrationsSchema(migrationsDir = null, { useCache =
   const functions = new Map();
   /** @type {Array<{ fileName: string, sql: string }>} */
   const strippedMigrations = [];
+  /** @type {Map<string, Map<string, { col: string, values: string[] }>>} */
+  const namedEnumChecks = new Map();
+  /** @type {Map<string, Set<string>>} */
+  const fullUniqueTuples = new Map();
+  /** @type {Map<string, { table: string, tuple: string }>} */
+  const partialUniqueByIdx = new Map();
+  /** @type {Map<string, { table: string, tuple: string }>} */
+  const fullUniqueByIdx = new Map();
+  /** @type {Array<{ fnName: string, fileName: string, prevFileName: string, table: string, droppedColumn: string }>} */
+  const rpcInsertColumnsRegressions = [];
+  const addFullUnique = (tbl, tuple) => {
+    if (!tbl || !tuple) return;
+    if (!fullUniqueTuples.has(tbl)) fullUniqueTuples.set(tbl, new Set());
+    fullUniqueTuples.get(tbl).add(tuple);
+  };
+  const recordEnumCheck = (tbl, constraintName, col, values) => {
+    if (!tbl || !col || !values?.length) return;
+    if (!namedEnumChecks.has(tbl)) namedEnumChecks.set(tbl, new Map());
+    namedEnumChecks.get(tbl).set(String(constraintName || `anon_${tbl}_${col}`).toLowerCase(), { col, values });
+  };
 
   const extractColDefMeta = (clauseText) => {
     const trimmed = String(clauseText || "").trim();
@@ -508,11 +657,26 @@ export function parseSupabaseMigrationsSchema(migrationsDir = null, { useCache =
       const typesMap = columnTypes.get(tableName);
       for (const item of splitTopLevelCommas(block.inner)) {
         const trimmed = item.trim();
-        if (!trimmed || TABLE_CONSTRAINT_PREFIX_RE.test(trimmed)) continue;
+        if (!trimmed) continue;
+        if (TABLE_CONSTRAINT_PREFIX_RE.test(trimmed)) {
+          const pkM = trimmed.match(/\bPRIMARY\s+KEY\s*\(([^)]+)\)/i);
+          if (pkM) addFullUnique(tableName, normalizeIndexColsTuple_(pkM[1]));
+          const uqM = trimmed.match(/\bUNIQUE\s*\(([^)]+)\)/i);
+          if (uqM) addFullUnique(tableName, normalizeIndexColsTuple_(uqM[1]));
+          const ec = parseSimpleEnumCheck_(trimmed);
+          if (ec) {
+            const cnM = trimmed.match(/^CONSTRAINT\s+"?([a-zA-Z0-9_]+)"?/i);
+            recordEnumCheck(tableName, cnM ? cnM[1] : `${tableName}_${ec.col}_check`, ec.col, ec.values);
+          }
+          continue;
+        }
         const meta = extractColDefMeta(trimmed);
         if (meta) {
           cols.add(meta.colName);
           typesMap.set(meta.colName, { sqlType: meta.sqlType, nullable: meta.nullable });
+          if (/\b(?:PRIMARY\s+KEY|UNIQUE)\b/i.test(trimmed)) addFullUnique(tableName, meta.colName);
+          const ec = parseSimpleEnumCheck_(trimmed);
+          if (ec) recordEnumCheck(tableName, `${tableName}_${meta.colName}_check`, meta.colName, ec.values);
         }
       }
     }
@@ -603,12 +767,69 @@ export function parseSupabaseMigrationsSchema(migrationsDir = null, { useCache =
           const colName = normalizeIdentifier(dropNotNullM[1]);
           const prev = typesMap.get(colName);
           if (prev) typesMap.set(colName, { sqlType: prev.sqlType, nullable: true });
+          continue;
         }
+
+        const dropConstM = clause.match(/^DROP\s+CONSTRAINT\s+(?:IF\s+EXISTS\s+)?("?[a-zA-Z0-9_]+"?)/i);
+        if (dropConstM) {
+          namedEnumChecks.get(tableName)?.delete(normalizeIdentifier(dropConstM[1]));
+          continue;
+        }
+
+        const addConstCheckM = clause.match(/^ADD\s+(?:CONSTRAINT\s+"?([a-zA-Z0-9_]+)"?\s+)?CHECK\b/i);
+        if (addConstCheckM) {
+          const ec = parseSimpleEnumCheck_(clause);
+          if (ec) recordEnumCheck(tableName, addConstCheckM[1] || `${tableName}_${ec.col}_check`, ec.col, ec.values);
+          continue;
+        }
+
+        const addConstUqM = clause.match(/^ADD\s+(?:CONSTRAINT\s+"?[a-zA-Z0-9_]+"?\s+)?UNIQUE\s*\(([^)]+)\)/i);
+        if (addConstUqM) addFullUnique(tableName, normalizeIndexColsTuple_(addConstUqM[1]));
+      }
+    }
+
+    // 4b. DROP INDEX / CREATE UNIQUE INDEX (partial vs full)
+    const dropIdxRe = /\bDROP\s+INDEX\s+(?:CONCURRENTLY\s+)?(?:IF\s+EXISTS\s+)?(?:public\.)?"?([a-zA-Z0-9_]+)"?/gi;
+    while ((m = dropIdxRe.exec(sql)) !== null) {
+      const idxName = normalizeIdentifier(m[1]);
+      partialUniqueByIdx.delete(idxName);
+      fullUniqueByIdx.delete(idxName);
+    }
+    const createUqIdxRe = /\bCREATE\s+UNIQUE\s+INDEX\s+(?:CONCURRENTLY\s+)?(?:IF\s+NOT\s+EXISTS\s+)?("?[a-zA-Z0-9_]+"?)\s+ON\s+(?:ONLY\s+)?([a-zA-Z0-9_."]+)\s*(?:USING\s+[a-zA-Z0-9_]+\s*)?\(([^)]+)\)/gi;
+    while ((m = createUqIdxRe.exec(sql)) !== null) {
+      const idxName = normalizeIdentifier(m[1]);
+      const tbl = normalizeTableName(m[2]);
+      const tuple = normalizeIndexColsTuple_(m[3]);
+      if (!tbl || !tuple) continue;
+      const tailStmt = readUntilSemicolon(sql, m.index + m[0].length);
+      if (/\bWHERE\b/i.test(tailStmt.text)) {
+        partialUniqueByIdx.set(idxName, { table: tbl, tuple });
+      } else {
+        fullUniqueByIdx.set(idxName, { table: tbl, tuple });
       }
     }
 
     // 5. DROP FUNCTION / CREATE [OR REPLACE] FUNCTION (in source-offset order)
-    collectSqlFunctionsFromMigration(sql, fileName, functions);
+    collectSqlFunctionsFromMigration(sql, fileName, functions, columnTypes, rpcInsertColumnsRegressions);
+  }
+
+  for (const { table, tuple } of fullUniqueByIdx.values()) addFullUnique(table, tuple);
+  /** @type {Map<string, Set<string>>} */
+  const partialUniqueIndexes = new Map();
+  for (const { table, tuple } of partialUniqueByIdx.values()) {
+    if (fullUniqueTuples.get(table)?.has(tuple)) continue;
+    if (!partialUniqueIndexes.has(table)) partialUniqueIndexes.set(table, new Set());
+    partialUniqueIndexes.get(table).add(tuple);
+  }
+  /** @type {Map<string, Map<string, Set<string>>>} */
+  const enumChecks = new Map();
+  for (const [tbl, cMap] of namedEnumChecks.entries()) {
+    for (const { col, values } of cMap.values()) {
+      if (!enumChecks.has(tbl)) enumChecks.set(tbl, new Map());
+      if (!enumChecks.get(tbl).has(col)) enumChecks.get(tbl).set(col, new Set());
+      const target = enumChecks.get(tbl).get(col);
+      for (const v of values) target.add(v);
+    }
   }
 
   const schema = {
@@ -619,6 +840,9 @@ export function parseSupabaseMigrationsSchema(migrationsDir = null, { useCache =
     views,
     functions,
     strippedMigrations,
+    enumChecks,
+    partialUniqueIndexes,
+    rpcInsertColumnsRegressions,
   };
 
   if (canUseDiskCache && fingerprint) {

@@ -42,6 +42,174 @@ const BRIDGE_ARRAY_36M_RE = /\[\s*6\s*,\s*21\s*,\s*36\s*\]/;
 
 const BASELINE_PATH_REL = "scripts/lib/sweepGuardRatchetBaseline.json";
 
+const SANCTIONED_PULSE_JOBS_DELETE_FILES = new Set([
+  "services/proactiveAdvisoryAndActionChecks.js",
+  "services/relationalJobsService.js",
+  "services/relationalPortalJobsService.js",
+  "services/relationalRetainersShared.js",
+  "services/relationalTriageService.js",
+  "services/relationalVariableRetainersService.js",
+  "services/relationalWorkspaceCatalogService.js",
+  "services/unifiedRetainerConsolidationHelper.js",
+]);
+
+/**
+ * Blocks direct `recalculateClientPureRelational(` calls inside interactive
+ * `/api/pma/*` and `/api/portal/*` handlers (must use `scheduleOrRunInteractivePureRecalc`).
+ * @param {string} src
+ * @param {string} relPath
+ */
+export function scanInteractiveApiSyncRecalc(src, relPath) {
+  /** @type {Array<{ rule: string, file: string, line: number, message: string }>} */
+  const violations = [];
+  if (!relPath.startsWith("pages/api/pma/") && !relPath.startsWith("pages/api/portal/")) return violations;
+  const lines = String(src || "").split(/\r?\n/);
+  for (let i = 0; i < lines.length; i++) {
+    const code = stripSingleLineComment(lines[i]);
+    const prev = i > 0 ? lines[i - 1] : "";
+    if (/\brecalculateClientPureRelational\s*\(/.test(code) && !/sync-recalc-ok:/i.test(lines[i]) && !/sync-recalc-ok:/i.test(prev)) {
+      violations.push({
+        rule: "INTERACTIVE_API_SYNC_RECALC_FORBIDDEN",
+        file: relPath,
+        line: i + 1,
+        message: `Direct recalculateClientPureRelational() in interactive API route "${relPath}:${i + 1}". Use scheduleOrRunInteractivePureRecalc() instead or annotate // sync-recalc-ok: <reason>.`,
+      });
+    }
+  }
+  return violations;
+}
+
+/**
+ * Flags `withDeferredClientCommit(...)` expression statements whose return value
+ * is discarded even though the callback returns an object containing `success`,
+ * `error`, or `statusCode`.
+ * @param {ts.SourceFile} sf
+ * @param {string} relPath
+ */
+export function scanDiscardedDeferredCommitResult(sf, relPath) {
+  /** @type {Array<{ rule: string, file: string, line: number, message: string }>} */
+  const violations = [];
+  const hasResultObjectReturn = (fnNode) => {
+    let found = false;
+    const visitFn = (n) => {
+      if (found) return;
+      // Do not descend into nested functions inside the callback
+      if (n !== fnNode && (ts.isFunctionDeclaration(n) || ts.isFunctionExpression(n) || ts.isArrowFunction(n))) return;
+      if (ts.isReturnStatement(n) && n.expression && ts.isObjectLiteralExpression(n.expression)) {
+        for (const prop of n.expression.properties) {
+          const name = prop.name && (ts.isIdentifier(prop.name) || ts.isStringLiteral(prop.name)) ? prop.name.text : "";
+          if (name === "success" || name === "error" || name === "statusCode") {
+            found = true;
+            return;
+          }
+        }
+      }
+      ts.forEachChild(n, visitFn);
+    };
+    if (fnNode.body) visitFn(fnNode.body);
+    return found;
+  };
+  const visit = (node) => {
+    if (ts.isExpressionStatement(node)) {
+      let expr = node.expression;
+      if (ts.isAwaitExpression(expr)) expr = expr.expression;
+      if (
+        ts.isCallExpression(expr) &&
+        ts.isIdentifier(expr.expression) &&
+        expr.expression.text === "withDeferredClientCommit" &&
+        expr.arguments.length >= 2 &&
+        (ts.isArrowFunction(expr.arguments[1]) || ts.isFunctionExpression(expr.arguments[1])) &&
+        hasResultObjectReturn(expr.arguments[1])
+      ) {
+        const line = sf.getLineAndCharacterOfPosition(expr.getStart(sf)).line + 1;
+        violations.push({
+          rule: "DISCARDED_DEFERRED_COMMIT_RESULT",
+          file: relPath,
+          line,
+          message: `withDeferredClientCommit() return value is discarded even though its callback returns { success/error/statusCode }. Capture and propagate the return value.`,
+        });
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
+  return violations;
+}
+
+/**
+ * Flags duplicate non-retired `cellRef` mappings in `utils/fleetClientSettingsCoreDefs.js`.
+ * @param {string} src
+ * @param {string} relPath
+ */
+export function scanDuplicateActiveFleetCellRefs(src, relPath) {
+  /** @type {Array<{ rule: string, file: string, line: number, message: string }>} */
+  const violations = [];
+  if (relPath !== "utils/fleetClientSettingsCoreDefs.js") return violations;
+  const sf = ts.createSourceFile(relPath, src, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
+  /** @type {Map<string, Array<{ id: string, line: number }>>} */
+  const byCellRef = new Map();
+  const visit = (node) => {
+    if (ts.isObjectLiteralExpression(node)) {
+      let id = "";
+      let cellRef = "";
+      let retired = false;
+      for (const prop of node.properties) {
+        if (!ts.isPropertyAssignment(prop) || !prop.name) continue;
+        const k = ts.isIdentifier(prop.name) || ts.isStringLiteral(prop.name) ? prop.name.text : "";
+        if (k === "id" && ts.isStringLiteral(prop.initializer)) id = prop.initializer.text;
+        else if (k === "cellRef" && ts.isStringLiteral(prop.initializer)) cellRef = prop.initializer.text.trim();
+        else if (k === "retired" && prop.initializer.kind === ts.SyntaxKind.TrueKeyword) retired = true;
+      }
+      if (id && cellRef && !retired) {
+        const line = sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1;
+        if (!byCellRef.has(cellRef)) byCellRef.set(cellRef, []);
+        byCellRef.get(cellRef).push({ id, line });
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
+  for (const [cellRef, entries] of byCellRef.entries()) {
+    if (entries.length > 1) {
+      violations.push({
+        rule: "DUPLICATE_ACTIVE_FLEET_CELL_REF",
+        file: relPath,
+        line: entries[1].line,
+        message: `Duplicate active (non-retired) cellRef "${cellRef}" mapped by: ${entries.map((e) => e.id).join(", ")}. Mark the superseded entry retired: true.`,
+      });
+    }
+  }
+  return violations;
+}
+
+/**
+ * Blocks new direct `.from("pulse_jobs").delete()` calls outside the audited
+ * FK-repointing helper files (`ON DELETE CASCADE` safety).
+ * @param {string} src
+ * @param {string} relPath
+ */
+export function scanUnsafePulseJobsDirectDelete(src, relPath) {
+  /** @type {Array<{ rule: string, file: string, line: number, message: string }>} */
+  const violations = [];
+  if ((!relPath.startsWith("services/") && !relPath.startsWith("pages/api/")) || SANCTIONED_PULSE_JOBS_DELETE_FILES.has(relPath)) {
+    return violations;
+  }
+  const re = /\.from\(\s*["']pulse_jobs["']\s*\)[\s\S]{0,120}?\.delete\s*\(/g;
+  let m;
+  while ((m = re.exec(src)) !== null) {
+    const lineIdx = src.slice(0, m.index).split(/\r?\n/).length - 1;
+    const prev = lineIdx > 0 ? (String(src).split(/\r?\n/)[lineIdx - 1] || "") : "";
+    if (/cascade-delete-ok:/i.test(prev)) continue;
+    violations.push({
+      rule: "UNSAFE_PULSE_JOBS_DIRECT_DELETE",
+      file: relPath,
+      line: lineIdx + 1,
+      message: `Direct .from("pulse_jobs").delete() outside sanctioned FK-repointing helpers. Use deleteJobDirect / repointJobTransitionForeignKeys to protect ON DELETE CASCADE child tables.`,
+    });
+  }
+  return violations;
+}
+
 /**
  * Walk JS/JSX/MJS files recursively under `dirAbs`.
  * @param {string} dirAbs
@@ -370,10 +538,14 @@ export function scanAstSweepPreventionGuards(appRoot, { fileCache = null, astCac
 
       // 1. Line-level hard-zero rules
       violations.push(...scanSweepLineRules(src, relPath));
+      violations.push(...scanInteractiveApiSyncRecalc(src, relPath));
+      violations.push(...scanDuplicateActiveFleetCellRefs(src, relPath));
+      violations.push(...scanUnsafePulseJobsDirectDelete(src, relPath));
 
       // 2. AST hard-zero rules
       const needsDateInputAst = relPath.endsWith(".jsx") && src.includes("<DateInput");
       const needsPagedAst = src.includes("fetchAllPagedRows");
+      const needsDeferredCommitAst = src.includes("withDeferredClientCommit");
       const needsRecalcLoopAst =
         (relPath.startsWith("services/") || relPath.startsWith("pages/api/")) &&
         (src.includes("recalculateClientPureRelational") || src.includes("commitDirectRelationalProjectionToEngine_"));
@@ -381,13 +553,16 @@ export function scanAstSweepPreventionGuards(appRoot, { fileCache = null, astCac
         relPath.startsWith("components/") &&
         relPath.endsWith("Modal.jsx") &&
         src.includes("resolve_proactive_alert");
-      if (needsDateInputAst || needsPagedAst || needsRecalcLoopAst || needsModalResolveFetchAst) {
+      if (needsDateInputAst || needsPagedAst || needsDeferredCommitAst || needsRecalcLoopAst || needsModalResolveFetchAst) {
         const sf = getOrParseAst(absPath, src, astCache);
         if (needsDateInputAst) {
           violations.push(...scanDateInputSyntheticEventTraps(sf, relPath));
         }
         if (needsPagedAst && relPath !== "scripts/lib/cliSafetyHarness.mjs") {
           violations.push(...scanFetchAllPagedRowsShapeMisuse(sf, src, relPath));
+        }
+        if (needsDeferredCommitAst) {
+          violations.push(...scanDiscardedDeferredCommitResult(sf, relPath));
         }
         if (needsRecalcLoopAst) {
           const srcLines = src.split(/\r?\n/);

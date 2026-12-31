@@ -650,6 +650,7 @@ export const FLEET_CORE_SETTING_DEFS = Object.freeze([
     kind: "select",
     tier: 3,
     options: CRM_DRIVES_OPTIONS,
+    optionLabels: Object.freeze({ NA: "Not used", Pipeline: "From CRM (pipeline only)", PipeAndConf: "From CRM and confirmed" }),
     defaultValue: "NA",
     jumpSection: "main",
     jumpSettingId: "setting-main-crmDrives",

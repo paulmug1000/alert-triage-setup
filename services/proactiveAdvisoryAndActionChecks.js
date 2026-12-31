@@ -3934,7 +3934,7 @@ export async function checkClosedMonthDateChanges_({
       const { data: rows, error } = await fetchAllPagedRows(() =>
         supabase
           .from("pulse_jobs")
-          .select("id, tab_type, job_type, customer_name, job_name, project_code, start_date, end_date, no_end_date, revenue, direct_costs, uneven_split, extra_fields")
+          .select("id, tab_type, job_type, customer_name, job_name, project_code, start_date, end_date, no_end_date, revenue, direct_costs, jc_contractor_costs, jc_external_costs, job_costing_opt_out, uneven_split, extra_fields")
           .eq("client_id", cid)
           .eq("tab_type", "confirmed")
           .order("id", { ascending: true })

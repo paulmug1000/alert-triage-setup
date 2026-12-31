@@ -17,6 +17,7 @@ export default function PortalJobModalDirectCostsSection({
   isEditFieldLocked,
   isReadOnly = false,
   isSysAdmin = false,
+  pmaMode = false,
   currencySymbol = "£",
   thousandsSeparator = ",",
   showRechRow = false,
@@ -138,7 +139,7 @@ export default function PortalJobModalDirectCostsSection({
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "6px", marginBottom: "2px" }}>
                 <label style={formLabelStyle}>
                   Direct contractor costs
-                  {isSysAdmin ? <span style={{ marginLeft: "5px", fontSize: "10px", color: "#94a3b8" }}>Col K</span> : null}
+                  {isSysAdmin && pmaMode ? <span style={{ marginLeft: "5px", fontSize: "10px", color: "#94a3b8" }}>Col K</span> : null}
                 </label>
                 {jcPct > 0 && !isReadOnly && (
                   <label style={{ display: "inline-flex", alignItems: "center", gap: "4px", fontSize: "11px", color: "#475569", cursor: "pointer" }}>
@@ -188,7 +189,7 @@ export default function PortalJobModalDirectCostsSection({
             <div>
               <label style={formLabelStyle}>
                 Direct pass-through costs
-                {isSysAdmin ? <span style={{ marginLeft: "5px", fontSize: "10px", color: "#94a3b8" }}>Col Q</span> : null}
+                {isSysAdmin && pmaMode ? <span style={{ marginLeft: "5px", fontSize: "10px", color: "#94a3b8" }}>Col Q</span> : null}
               </label>
               <input
                 type="text"

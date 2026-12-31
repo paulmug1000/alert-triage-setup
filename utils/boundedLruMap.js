@@ -21,6 +21,41 @@ export function safeCloneCacheValue(value) {
   }
 }
 
+/**
+ * Recursively freezes an object/array tree in non-production test environments
+ * so accidental in-place mutation of L1 cache entries throws loudly in tests.
+ * @template T
+ * @param {T} value
+ * @param {WeakSet<object>} [seen]
+ * @returns {T}
+ */
+export function deepFreezeInTests(value, seen = new WeakSet()) {
+  if (
+    !(
+      process.env.NODE_ENV === "test" ||
+      process.env.NODE_TEST_CONTEXT ||
+      /** @type {any} */ (globalThis).__pulseOfflineFetchInstalled
+    )
+  ) {
+    return value;
+  }
+  if (value === null || value === undefined || typeof value !== "object") return value;
+  if (seen.has(value)) return value;
+  seen.add(value);
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i++) deepFreezeInTests(value[i], seen);
+    return Object.freeze(value);
+  }
+  if (value instanceof Map || value instanceof Set || value instanceof Date || value instanceof RegExp) {
+    return value;
+  }
+  const keys = Object.keys(value);
+  for (let i = 0; i < keys.length; i++) {
+    deepFreezeInTests(value[keys[i]], seen);
+  }
+  return Object.freeze(value);
+}
+
 export class BoundedLruMap {
   /**
    * @param {number} maxEntries Maximum entries retained in memory (min 1)
@@ -28,12 +63,16 @@ export class BoundedLruMap {
    * @param {(value: any, key: any) => boolean} [options.isExpired] Optional predicate returning true when an entry is expired
    * @param {(key: any, value: any) => void} [options.onEvict] Optional callback invoked when an entry is expired or evicted
    * @param {number} [options.sweepEveryWrites] Opportunistically sweep expired entries every N writes
+   * @param {boolean} [options.cloneOnRead] Return a defensive clone from `.get()`
+   * @param {boolean} [options.freezeInTests] Clone + deep-freeze stored values in test environments
    */
   constructor(maxEntries = 100, options = {}) {
     this._maxEntries = Math.max(1, Math.trunc(Number(maxEntries) || 100));
     this._isExpired = typeof options.isExpired === "function" ? options.isExpired : null;
     this._onEvict = typeof options.onEvict === "function" ? options.onEvict : null;
     this._sweepEveryWrites = Math.max(1, Math.trunc(Number(options.sweepEveryWrites) || 16));
+    this._cloneOnRead = Boolean(options.cloneOnRead);
+    this._freezeInTests = Boolean(options.freezeInTests);
     this._writesSinceSweep = 0;
     this._map = new Map();
   }
@@ -101,7 +140,7 @@ export class BoundedLruMap {
     // Promote hit to most-recently-used tail
     this._map.delete(key);
     this._map.set(key, entry);
-    return entry;
+    return this._cloneOnRead ? safeCloneCacheValue(entry) : entry;
   }
 
   set(key, value) {
@@ -126,7 +165,8 @@ export class BoundedLruMap {
         }
       }
     }
-    this._map.set(key, value);
+    const storedVal = this._freezeInTests ? deepFreezeInTests(safeCloneCacheValue(value)) : value;
+    this._map.set(key, storedVal);
     return this;
   }
 

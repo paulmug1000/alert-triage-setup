@@ -36,7 +36,7 @@ function withTempAppDir(filesMap, fn) {
   }
 }
 
-test("Cat234.1: parseSupabaseMigrationsSchema parses live SQL functions, honors DROP+CREATE order, skips OUT params, and validates v2 cache", () => {
+test("Cat234.1: parseSupabaseMigrationsSchema parses live SQL functions, honors DROP+CREATE order, skips OUT params, and validates v3 cache", () => {
   const liveSchema = parseSupabaseMigrationsSchema(path.join(APP_ROOT, "supabase", "migrations"));
   assert.ok(liveSchema.functions instanceof Map, "schema.functions should be a Map");
   assert.ok(liveSchema.functions.size >= 20, `expected >=20 live SQL functions, got ${liveSchema.functions.size}`);
@@ -49,11 +49,11 @@ test("Cat234.1: parseSupabaseMigrationsSchema parses live SQL functions, honors 
   assert.ok(saveJobMeta.params.includes("p_job_row"));
   assert.equal(validateSqlFunctionTableReferences(liveSchema).length, 0, "all live migration SQL functions must pass table-ref validation");
 
-  // Cache file should be v2
+  // Cache file should be v3
   const cachePath = path.join(APP_ROOT, ".next", "cache", "parsed-migrations-schema.json");
   if (fs.existsSync(cachePath)) {
     const parsed = JSON.parse(fs.readFileSync(cachePath, "utf8"));
-    assert.equal(parsed.v, 2, "parsed migrations schema cache must use version v: 2");
+    assert.equal(parsed.v, 3, "parsed migrations schema cache must use version v: 3");
     assert.ok(parsed.functions && typeof parsed.functions === "object");
   }
 

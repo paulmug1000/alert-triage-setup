@@ -873,7 +873,9 @@ export function ClientSettingsTabsSection({ ctx }) {
                           style={{ width: "100%", padding: "8px 12px", borderRadius: "6px", border: "1px solid #CBD5E1", fontSize: "13px", boxSizing: "border-box" }}
                         >
                           {CRM_DRIVES_OPTIONS.map(opt => (
-                            <option key={opt} value={opt}>{opt}</option>
+                            <option key={opt} value={opt}>
+                              {opt === "NA" ? "Not used" : opt === "Pipeline" ? "From CRM (pipeline only)" : opt === "PipeAndConf" ? "From CRM and confirmed" : opt}
+                            </option>
                           ))}
                         </select>
                         {renderCellRef("KeyInfo!Q9")}

@@ -426,6 +426,7 @@ export function tryCaptureDeferredPureRecalc_({
  * @param {string[] | null | undefined} [params.dirtyDomains]
  * @param {boolean} [params.awaitRecalc=false]
  * @param {boolean} [params.forceBackgroundInTests=false]
+ * @param {boolean} [params.skipCommissionsSync=false]
  * @param {((res: any) => Promise<void> | void) | null} [params.onPersisted=null]
  * @returns {Promise<{ deferred: boolean, result: any, promise?: Promise<any> }>}
  */
@@ -435,6 +436,7 @@ export async function scheduleOrRunInteractivePureRecalc({
   dirtyDomains = undefined,
   awaitRecalc = false,
   forceBackgroundInTests = false,
+  skipCommissionsSync = false,
   onPersisted = null,
 }) {
   const cid = String(clientId || "").trim();
@@ -452,6 +454,7 @@ export async function scheduleOrRunInteractivePureRecalc({
       clientName,
       persist: true,
       ...(Array.isArray(dirtyDomains) && dirtyDomains.length > 0 ? { dirtyDomains } : {}),
+      ...(skipCommissionsSync ? { skipCommissionsSync: true } : {}),
       _flushingDeferredCommit: true,
     });
     if (typeof onPersisted === "function") {

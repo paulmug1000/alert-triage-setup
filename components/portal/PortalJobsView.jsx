@@ -2265,7 +2265,7 @@ export default function PortalJobsView({
   const serializeAmountForSave = (val) => {
     if (val === undefined || val === null) return "";
     const s = String(val).trim();
-    if (!s || s === "—" || s === "-") return "";
+    if (!s || s === "—" || s === "-" || s.startsWith("=")) return "";
     if (s.startsWith("=")) return isSysAdmin ? s : "";
     const num = Math.round((parseMoney(s, thousandsSeparator) || 0) * 100) / 100;
     return Number.isFinite(num) ? String(num) : "";
@@ -2274,7 +2274,7 @@ export default function PortalJobsView({
   const normalizeAmount = (val) => {
     if (!val && val !== 0) return "";
     const s = String(val).trim();
-    if (!s || s === "—" || s === "-") return "";
+    if (!s || s === "—" || s === "-" || s.startsWith("=")) return "";
     const num = parseMoney(s, thousandsSeparator);
     return formatMoney(num, 2, currencySymbol, thousandsSeparator);
   };

@@ -29,6 +29,7 @@ import { scanUncheckedSupabaseMutations } from "./lib/astSupabaseMutationGuards.
 import {
   validateSqlFunctionTableReferences,
   scanAstSupabaseRpcAndExtendedChains,
+  scanCoupledSelectAndPartialConflictGuards,
 } from "./lib/sqlAndRpcStaticGuards.mjs";
 import { buildDatabaseDtsContent } from "./generate-supabase-types.mjs";
 import { runCheckJsTypeGuards } from "./lib/checkJsTypeGuards.mjs";
@@ -2260,6 +2261,7 @@ export function runStaticStageGuards({ skipTypes = false, quiet = false } = {}) 
     const relPath = path.relative(appRoot, absPath).replace(/\\/g, "/");
     pushUniqueViolations(scanSupabaseChains(src, relPath, { schema, enforcePaginationAndColumns: true }));
     pushUniqueViolations(scanAstSupabaseRpcAndExtendedChains(src, relPath, { schema, enforceColumns: true, astCache, absPath }));
+    pushUniqueViolations(scanCoupledSelectAndPartialConflictGuards(src, relPath, schema));
   }
 
   for (const absPath of scriptFiles) {
@@ -2267,6 +2269,7 @@ export function runStaticStageGuards({ skipTypes = false, quiet = false } = {}) 
     const relPath = path.relative(appRoot, absPath).replace(/\\/g, "/");
     pushUniqueViolations(scanSupabaseChains(src, relPath, { schema, enforcePaginationAndColumns: true }));
     pushUniqueViolations(scanAstSupabaseRpcAndExtendedChains(src, relPath, { schema, enforceColumns: true, astCache, absPath }));
+    pushUniqueViolations(scanCoupledSelectAndPartialConflictGuards(src, relPath, schema));
   }
 
   for (const absPath of utilFiles) {
@@ -2274,6 +2277,7 @@ export function runStaticStageGuards({ skipTypes = false, quiet = false } = {}) 
     const relPath = path.relative(appRoot, absPath).replace(/\\/g, "/");
     pushUniqueViolations(scanSupabaseChains(src, relPath, { schema, enforcePaginationAndColumns: true }));
     pushUniqueViolations(scanAstSupabaseRpcAndExtendedChains(src, relPath, { schema, enforceColumns: true, astCache, absPath }));
+    pushUniqueViolations(scanCoupledSelectAndPartialConflictGuards(src, relPath, schema));
   }
 
   for (const absPath of uiPageFiles) {
@@ -2281,6 +2285,7 @@ export function runStaticStageGuards({ skipTypes = false, quiet = false } = {}) 
     const relPath = path.relative(appRoot, absPath).replace(/\\/g, "/");
     pushUniqueViolations(scanSupabaseChains(src, relPath, { schema, enforcePaginationAndColumns: false }));
     pushUniqueViolations(scanAstSupabaseRpcAndExtendedChains(src, relPath, { schema, enforceColumns: true, astCache, absPath }));
+    pushUniqueViolations(scanCoupledSelectAndPartialConflictGuards(src, relPath, schema));
   }
 
   for (const absPath of clientFiles) {
@@ -2289,6 +2294,7 @@ export function runStaticStageGuards({ skipTypes = false, quiet = false } = {}) 
     pushUniqueViolations(scanClientBundleBoundaries(src, relPath));
     pushUniqueViolations(scanSupabaseChains(src, relPath, { schema, enforcePaginationAndColumns: false }));
     pushUniqueViolations(scanAstSupabaseRpcAndExtendedChains(src, relPath, { schema, enforceColumns: true, astCache, absPath }));
+    pushUniqueViolations(scanCoupledSelectAndPartialConflictGuards(src, relPath, schema));
   }
 
   updateStaticGuardsStamp(appRoot, { stampHash: stamp.stampHash, violations });

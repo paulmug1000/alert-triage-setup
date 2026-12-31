@@ -383,7 +383,7 @@ test("Cat20.2: Non-job external formula override warning/redaction/bridge-push +
     raw_value: 250,
     formula: "=CustomTab!C7",
     cell_note: "",
-    section_key: "cash",
+    section_key: "primary",
     semantic_line_key: "contractors_adj",
     semantic_formula: "",
   });

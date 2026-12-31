@@ -983,7 +983,7 @@ function TriageSystemContent({
         const next = prev.map(c => {
           const fromMap = allClientsMap[c.clientName];
           if (!fromMap) return c;
-          const w10 = typeof fromMap.wave10DirectCostsActive === "boolean" ? fromMap.wave10DirectCostsActive : c.wave10DirectCostsActive;
+          const w10 = typeof fromMap.wave10DirectCostsActive === "boolean" ? fromMap.wave10DirectCostsActive : (typeof fromMap.isDualDirectCostsV2 === "boolean" ? fromMap.isDualDirectCostsV2 : c.wave10DirectCostsActive);
           const uContr = typeof fromMap.useDirectContractorCosts === "boolean" ? fromMap.useDirectContractorCosts : c.useDirectContractorCosts;
           const uPt = typeof fromMap.useDirectPassthroughCosts === "boolean" ? fromMap.useDirectPassthroughCosts : c.useDirectPassthroughCosts;
           if ((!c.clientId && fromMap.clientId) || (fromMap.directCostsMode && fromMap.directCostsMode !== c.directCostsMode) || w10 !== c.wave10DirectCostsActive || uContr !== c.useDirectContractorCosts || uPt !== c.useDirectPassthroughCosts) {
@@ -1285,6 +1285,8 @@ function TriageSystemContent({
             if (sc.clientId) {
               preloadClientData?.(sc);
             }
+          } else {
+            setManagedClient((prev) => prev ? (data.clients.find((x) => x.clientName?.toLowerCase() === prev.clientName?.toLowerCase()) || prev) : prev);
           }
           setAllClientsLoaded(true);
           clientsLoadedRef.current = true;
@@ -1900,9 +1902,10 @@ function TriageSystemContent({
     const active = managedClient || outgoingsInitialClient || editStickyClient;
     const c = active?.clientName ? ((allOutgoingsClients || []).find((x) => x.clientName?.toLowerCase() === active.clientName.toLowerCase()) || active) : null;
     if (!c) return { isPassThroughFallbackToContractors: false, isContractorsFallbackToPassThrough: false };
-    const allowPt = c.wave10DirectCostsActive ? Boolean(c.useDirectPassthroughCosts) : (c.directCostsMode || "Contractors") === "Pass-through";
-    const allowContr = c.wave10DirectCostsActive ? Boolean(c.useDirectContractorCosts) : (c.directCostsMode || "Contractors") !== "Pass-through";
-    const hasMeta = Boolean(c.wave10DirectCostsActive || c.directCostsMode);
+    const isW10 = Boolean(c.wave10DirectCostsActive || c.isDualDirectCostsV2);
+    const allowPt = isW10 ? Boolean(c.useDirectPassthroughCosts) : (c.directCostsMode || "Contractors") === "Pass-through";
+    const allowContr = isW10 ? Boolean(c.useDirectContractorCosts) : (c.directCostsMode || "Contractors") !== "Pass-through";
+    const hasMeta = Boolean(isW10 || c.directCostsMode);
     return { isPassThroughFallbackToContractors: hasMeta && !allowPt && allowContr, isContractorsFallbackToPassThrough: hasMeta && !allowContr && allowPt };
   }, [managedClient, outgoingsInitialClient, editStickyClient, allOutgoingsClients]);
 

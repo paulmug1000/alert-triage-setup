@@ -31,10 +31,8 @@ import {
   flushImmediateAndScheduleBackgroundClientRecomputes,
   markClientRecentDirectEdit,
 } from "../../../services/masterEngineService.js";
-import {
-  markClientRelationalInputsDirty,
-  recalculateClientPureRelational,
-} from "../../../services/calcEngine/pureRelationalCalcEngine.js";
+import { markClientRelationalInputsDirty } from "../../../services/calcEngine/pureRelationalCalcEngine.js";
+import { scheduleOrRunInteractivePureRecalc } from "../../../services/deferredCommitAndRecalcCoordinator.js";
 import { invalidatePmaClientCache, resolvePortalCache } from "../../../services/cacheService.js";
 import { clearPortalFeatureFlagsMemoryCache } from "../../../services/portalDataService.js";
 import { logPulseActivity } from "../../../services/pulseLogger.js";
@@ -254,23 +252,16 @@ export default async function handler(req, res) {
     const shouldRecalc = !hasSyncRes || commDirtyDomains.length > 0;
     if (shouldRecalc) {
       await markClientRelationalInputsDirty(resolvedClientUuid);
-      try {
-        await recalculateClientPureRelational({
-          clientId: resolvedClientUuid,
-          clientName: resolvedClientName,
-          persist: true,
-          ...(commDirtyDomains.length > 0 ? { dirtyDomains: commDirtyDomains } : {}),
-          ...(hasSyncRes ? { skipCommissionsSync: true } : {}),
-        });
-      } finally {
-        await invalidatePmaClientCache(clientSheetId || resolvedClientUuid, null, [
-          "commissions",
-          "salaries",
-          "outgoings",
-          "cash",
-          "views",
-        ]).catch(() => {});
-      }
+      const commScopes = ["commissions", "salaries", "outgoings", "cash", "views"];
+      const effDomains = commDirtyDomains.length > 0 ? commDirtyDomains : ["confirmed", "pipeline", "salaries", "outgoings"];
+      await scheduleOrRunInteractivePureRecalc({
+        clientId: resolvedClientUuid,
+        clientName: resolvedClientName,
+        dirtyDomains: effDomains,
+        skipCommissionsSync: hasSyncRes,
+        onPersisted: () => invalidatePmaClientCache(clientSheetId || resolvedClientUuid, null, commScopes).catch(() => {}),
+      });
+      await invalidatePmaClientCache(clientSheetId || resolvedClientUuid, null, commScopes).catch(() => {});
     }
     const [payload] = await Promise.all([
       loadClientCommissionsPayload({

@@ -2,6 +2,17 @@ import { sanitizeCsvCell, downloadCsv } from "./csvDownload.js";
 export { sanitizeCsvCell, downloadCsv };
 import { toPositiveRowNum, toOptionalInt, toNonNegativeColIdx } from "./rowNumHelpers.js";
 export { toPositiveRowNum, toOptionalInt, toNonNegativeColIdx };
+
+/**
+ * Strictly returns a trimmed string if `val` is a primitive string, otherwise `""`.
+ * Rejects arrays (`["victim-uuid"]`), objects, numbers, and booleans to prevent
+ * JSON type-confusion across auth/tenant-binding boundaries.
+ * @param {any} val
+ * @returns {string}
+ */
+export function asCleanString(val) {
+  return typeof val === "string" ? val.trim() : "";
+}
 import { stripRowInfo, cleanUserFacingText, sanitizeSpreadsheetTerms } from "./sanitizeSpreadsheetTerms.js";
 export { stripRowInfo, cleanUserFacingText, sanitizeSpreadsheetTerms };
 import { isNoEndDateSentinel, parseSheetDate, toSheetDateFormat } from "./helpersJobsAndAlerts.js";

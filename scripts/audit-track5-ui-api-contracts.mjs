@@ -885,6 +885,7 @@ export function run() {
     console.log(`Raw non-admin UI err.message hits: ${summary.rawNonAdminUiErrorHits.length}`);
     console.log(`Unscoped pulse_cached_* localStorage hits: ${summary.unscopedCachedLocalStorageHits.length}`);
     console.log(`Broadened isAdmin w/o isSysAdmin hits: ${summary.broadenedIsAdminWithoutSysAdminHits.length}`);
+    console.log(`New modals missing isReadOnly hits: ${(summary.modalMissingReadOnlyHits || []).length}`);
     if (summary.missingRoutes.length > 0) console.log("Missing routes:", summary.missingRoutes);
     if (summary.methodMismatches.length > 0) console.log("Method mismatches:", summary.methodMismatches);
     if (summary.actionMismatches.length > 0) console.log("Action mismatches:", summary.actionMismatches);
@@ -896,6 +897,7 @@ export function run() {
     if (summary.rawNonAdminUiErrorHits.length > 0) console.log("Raw non-admin UI err.message hits:", summary.rawNonAdminUiErrorHits);
     if (summary.unscopedCachedLocalStorageHits.length > 0) console.log("Unscoped pulse_cached_* localStorage hits:", summary.unscopedCachedLocalStorageHits);
     if (summary.broadenedIsAdminWithoutSysAdminHits.length > 0) console.log("Broadened isAdmin w/o isSysAdmin hits:", summary.broadenedIsAdminWithoutSysAdminHits);
+    if ((summary.modalMissingReadOnlyHits || []).length > 0) console.log("New modals missing isReadOnly hits:", summary.modalMissingReadOnlyHits);
     console.log(`Report written to: ${reportPath}`);
   };
   if (canUseTrack5Cache) {
@@ -1169,9 +1171,43 @@ export function run() {
   const SCOPED_CACHE_HELPERS = new Set([
     "utils/pmaClientCacheStore.js",
   ]);
+  const LEGACY_MODALS_MISSING_READONLY = new Set([
+    "components/AccountSecurityModal.jsx",
+    "components/ActualTaxBillModal.jsx",
+    "components/AssignAccountingItemsModal.jsx",
+    "components/budget/ImportBudgetSpreadsheetModal.jsx",
+    "components/cash/CashAdjustmentModal.jsx",
+    "components/ClientSheetModal.jsx",
+    "components/DeleteExpenseFromPulseModal.jsx",
+    "components/DeleteInvoiceFromPulseModal.jsx",
+    "components/expenses/ImportExpensesSpreadsheetModal.jsx",
+    "components/ExploreJobsModal.jsx",
+    "components/ExternalSheetLinkModal.jsx",
+    "components/integrations/CrmSourcePickerModal.jsx",
+    "components/integrations/ExcelLinkModal.jsx",
+    "components/integrations/GoogleSheetLinkModal.jsx",
+    "components/OnboardClientModal.jsx",
+    "components/portal/AddContractorModal.jsx",
+    "components/portal/AddExpenseModal.jsx",
+    "components/ReconSheetModal.jsx",
+    "components/ReportStyleEditorModal.jsx",
+    "components/salaries/OneOffBonusesModal.jsx",
+    "components/setup/AccountingSettingsSuggestionModal.jsx",
+    "components/setup/CashOpeningModal.jsx",
+    "components/setup/CategoryMappingSuggestionModal.jsx",
+    "components/setup/CreateBudgetModal.jsx",
+    "components/setup/CrmMappingSuggestionModal.jsx",
+    "components/setup/InitialInvoiceSetupModal.jsx",
+    "components/setup/InitialTaxPaymentsModal.jsx",
+    "components/setup/MatchCrmPipelineModal.jsx",
+    "components/setup/SelectBankAccountsModal.jsx",
+    "components/setup/StarterPlModal.jsx",
+    "components/setup/Year0SetupModal.jsx",
+  ]);
   const rawNonAdminUiErrorHits = [];
   const unscopedCachedLocalStorageHits = [];
   const broadenedIsAdminWithoutSysAdminHits = [];
+  const modalMissingReadOnlyHits = [];
 
   for (const f of uiFiles) {
     const rel = path.relative(APP_ROOT, f).replace(/\\/g, "/");
@@ -1203,6 +1239,16 @@ export function run() {
     if (rel.startsWith("components/") && /const\s+isAdmin\s*=[\s\S]{0,160}ClientManager/.test(src) && !/\bisSysAdmin\b/.test(src)) {
       broadenedIsAdminWithoutSysAdminHits.push({ file: rel });
     }
+
+    if (
+      rel.startsWith("components/") &&
+      rel.endsWith("Modal.jsx") &&
+      !LEGACY_MODALS_MISSING_READONLY.has(rel) &&
+      /fetch\s*\([\s\S]{0,200}method\s*:\s*["'`](?:POST|PUT|PATCH|DELETE)["'`]/i.test(src) &&
+      !/\bisReadOnly\b|\breadOnly\b/.test(src)
+    ) {
+      modalMissingReadOnlyHits.push({ file: rel });
+    }
   }
 
   const out = {
@@ -1222,6 +1268,7 @@ export function run() {
     rawNonAdminUiErrorHits,
     unscopedCachedLocalStorageHits,
     broadenedIsAdminWithoutSysAdminHits,
+    modalMissingReadOnlyHits,
   };
 
   const outFile = path.join(APP_ROOT, "scratch/track5-ui-api-report.json");
@@ -1242,7 +1289,8 @@ export function run() {
     pmaSpreadLeaks.length > 0 ||
     rawNonAdminUiErrorHits.length > 0 ||
     unscopedCachedLocalStorageHits.length > 0 ||
-    broadenedIsAdminWithoutSysAdminHits.length > 0;
+    broadenedIsAdminWithoutSysAdminHits.length > 0 ||
+    modalMissingReadOnlyHits.length > 0;
   if (canUseTrack5Cache) {
     if (!hasViolations && track5Fingerprint) {
       writeJsonCacheAtomic(track5CachePath, { v: 1, appRoot: APP_ROOT, fingerprint: track5Fingerprint, report: out });

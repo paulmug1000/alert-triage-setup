@@ -457,7 +457,7 @@ export async function applySandboxAccountingFixtures({
         source_record_key: `sbx-y0-${ym}-${idx}`,
         account_name: e.acct,
         section: e.sec,
-        basis: "Accrual",
+        basis: "accrual",
         month_date: monthDate,
         net_amount: e.net,
         vat_amount: 0,

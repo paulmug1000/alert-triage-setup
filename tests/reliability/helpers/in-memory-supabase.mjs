@@ -374,11 +374,14 @@ function buildConflictTupleKey(row, cols) {
 export function createInMemorySupabase(seedTables = {}, options = {}) {
   const maxRows = Number.isFinite(options.maxRows) ? options.maxRows : DEFAULT_MAX_ROWS;
   const strictSchema = Boolean(options.strictSchema);
+  const strictConstraints = options.strictConstraints !== false;
   const allowUnmigratedRpc = Boolean(options.allowUnmigratedRpc);
-  const schemaObj = strictSchema ? getMigrationSchema() : null;
-  const schemaTables = schemaObj ? schemaObj.tables : null;
+  const schemaObj = strictSchema || strictConstraints ? getMigrationSchema() : null;
+  const schemaTables = strictSchema && schemaObj ? schemaObj.tables : null;
   const schemaColumnTypes = schemaObj ? schemaObj.columnTypes : null;
-  const schemaFunctions = schemaObj ? schemaObj.functions : null;
+  const schemaFunctions = strictSchema && schemaObj ? schemaObj.functions : null;
+  const schemaEnumChecks = strictConstraints && schemaObj ? schemaObj.enumChecks : null;
+  const schemaPartialUnique = strictConstraints && schemaObj ? schemaObj.partialUniqueIndexes : null;
   const tables = new Map();
   const conflictIndexes = new Map();
   const scopeBuckets = new Map();
@@ -607,6 +610,100 @@ export function createInMemorySupabase(seedTables = {}, options = {}) {
         }
       }
 
+      if (strictConstraints && (state.op === "insert" || state.op === "update" || state.op === "upsert") && state.payload && typeof state.payload === "object") {
+        const tblLower = String(state.table || "").toLowerCase();
+        const colTypesMap = schemaColumnTypes?.get(tblLower) || null;
+        const enumMap = schemaEnumChecks?.get(tblLower) || null;
+        const itemsArr = Array.isArray(state.payload) ? state.payload : [state.payload];
+
+        if (state.op === "upsert") {
+          const conflictCols = normalizeConflictCols(state.upsertOpts?.onConflict);
+          if (conflictCols.length > 0 && schemaPartialUnique?.get(tblLower)?.has(conflictCols.map((c) => c.toLowerCase()).join(","))) {
+            return {
+              data: null,
+              error: {
+                message: "there is no unique or exclusion constraint matching the ON CONFLICT specification",
+                code: "42P10",
+              },
+              count: null,
+              status: 400,
+            };
+          }
+        }
+
+        // Single-row & multi-row explicit null on NOT NULL columns + CHECK (col IN (...)) enum validation
+        for (let i = 0; i < itemsArr.length; i++) {
+          const item = itemsArr[i];
+          if (!item || typeof item !== "object") continue;
+          if (colTypesMap) {
+            for (const [k, v] of Object.entries(item)) {
+              if (v === null && colTypesMap.get(String(k).toLowerCase())?.nullable === false) {
+                return {
+                  data: null,
+                  error: {
+                    message: `null value in column "${k}" of relation "${state.table}" violates not-null constraint`,
+                    code: "23502",
+                  },
+                  count: null,
+                  status: 400,
+                };
+              }
+            }
+          }
+          if (enumMap) {
+            for (const [colLower, allowedVals] of enumMap.entries()) {
+              if (Object.prototype.hasOwnProperty.call(item, colLower)) {
+                const ev = item[colLower];
+                if (ev !== null && ev !== undefined && !allowedVals.has(String(ev))) {
+                  return {
+                    data: null,
+                    error: {
+                      message: `new row for relation "${state.table}" violates check constraint on "${colLower}"`,
+                      code: "23514",
+                    },
+                    count: null,
+                    status: 400,
+                  };
+                }
+              }
+            }
+          }
+        }
+
+        // PostgREST multi-row batch-key union NOT NULL check (defaultToNull !== false)
+        if ((state.op === "insert" || state.op === "upsert") && itemsArr.length > 1) {
+          const mutOpts = state.op === "upsert" ? state.upsertOpts : state.insertOpts;
+          if (mutOpts?.defaultToNull !== false) {
+            const unionKeys = new Set();
+            for (const item of itemsArr) {
+              if (!item || typeof item !== "object") continue;
+              for (const k of Object.keys(item)) {
+                if (item[k] !== undefined) unionKeys.add(k);
+              }
+            }
+            for (const key of unionKeys) {
+              const keyLower = String(key).trim().toLowerCase();
+              const isNotNull = keyLower === "id" || (colTypesMap ? colTypesMap.get(keyLower)?.nullable === false : false);
+              if (!isNotNull) continue;
+              const missing = itemsArr.some(
+                (x) => !x || typeof x !== "object" || !Object.prototype.hasOwnProperty.call(x, key) || x[key] === undefined || x[key] === null
+              );
+              if (missing) {
+                return {
+                  data: null,
+                  error: {
+                    message: `null value in column "${key}" of relation "${state.table}" violates not-null constraint`,
+                    code: "23502",
+                  },
+                  count: null,
+                  status: 400,
+                };
+              }
+            }
+          }
+        }
+      }
+
       const rows = ensureTable(state.table);
       const filters = state.filters;
       const filterLen = filters.length;
@@ -795,11 +892,20 @@ export function createInMemorySupabase(seedTables = {}, options = {}) {
 
       if (state.op === "insert") {
         const items = Array.isArray(state.payload) ? state.payload : [state.payload];
+        const unionKeys =
+          items.length > 1 && state.insertOpts?.defaultToNull !== false
+            ? new Set(items.flatMap((it) => (it && typeof it === "object" ? Object.keys(it).filter((k) => it[k] !== undefined) : [])))
+            : null;
         const inserted = [];
         for (let i = 0; i < items.length; i++) {
           const item = items[i];
           if (!item || typeof item !== "object") continue;
           const record = clone(item);
+          if (unionKeys) {
+            for (const uk of unionKeys) {
+              if (record[uk] === undefined) record[uk] = null;
+            }
+          }
           if (record.id === undefined) record.id = crypto.randomUUID();
           if (record.created_at === undefined) record.created_at = new Date().toISOString();
           rows.push(record);
@@ -868,10 +974,19 @@ export function createInMemorySupabase(seedTables = {}, options = {}) {
         };
         let indexMap = tblIdx.bySpec.get(specKey) || buildSpecIndex();
 
+        const upsertUnionKeys =
+          items.length > 1 && state.upsertOpts?.defaultToNull !== false
+            ? new Set(items.flatMap((it) => (it && typeof it === "object" ? Object.keys(it).filter((k) => it[k] !== undefined) : [])))
+            : null;
         for (let i = 0; i < items.length; i++) {
           const item = items[i];
           if (!item || typeof item !== "object") continue;
           const incoming = clone(item);
+          if (upsertUnionKeys) {
+            for (const uk of upsertUnionKeys) {
+              if (incoming[uk] === undefined) incoming[uk] = null;
+            }
+          }
           let existingIdx = -1;
           let conflictKey = null;
           let hasConflictLookup = false;
@@ -1225,6 +1340,18 @@ export function createInMemorySupabase(seedTables = {}, options = {}) {
               };
             }
           }
+        }
+      }
+      if (strictConstraints && String(fnName || "").trim().replace(/^public\./i, "").toLowerCase() === "commit_recalc_core_outputs_tx" && args && typeof args === "object" && !Array.isArray(args)) {
+        const totalRows = Object.values(args).reduce((acc, v) => acc + (Array.isArray(v) ? v.length : 0), 0);
+        if (totalRows > 8000) {
+          return {
+            data: null,
+            error: {
+              message: `canceling statement due to statement timeout (RPC batch ${totalRows} rows exceeds 8000 cap)`,
+              code: "57014",
+            },
+          };
         }
       }
       if (rpcHandlers.has(fnName)) {

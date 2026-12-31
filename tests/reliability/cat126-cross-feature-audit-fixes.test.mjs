@@ -173,7 +173,7 @@ test("Cat126.2 (Issues 2 & 3): relinkCommissionsForJobTransition and propagateCo
           rate_pct: 10,
           retainer_duration_mode: "first_x_months",
           retainer_duration_months: 6,
-          payment_trigger: "invoice_sent",
+          payment_trigger: "on_client_invoice",
         },
       ],
       pulse_job_commission_instalments: [

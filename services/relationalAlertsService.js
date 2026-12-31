@@ -1016,17 +1016,20 @@ const ALERT_ENTITY_FK_COLUMNS = [
   "crm_deal_id",
 ];
 
+function normalizePulseAlertNotNullDefaults_(row) {
+  if (!row || typeof row !== "object") return row;
+  for (const col of ["handled_condition_hash", "legacy_fingerprint_hash", "legacy_alert_key", "alert_summary", "ignore_reason", "review_after_date", "task_note", "further_notes", "period_ym", "auto_resolved_reason", "actioned_by_email", "actioned_by_name", "action_kind", "action_taken"]) { if (row[col] == null) row[col] = ""; }
+  for (const col of ["beyond_legacy_grid_cap", "was_accepted", "permanently_ignored_in_inbox"]) { if (row[col] == null) row[col] = false; }
+  if (row.payload == null) row.payload = {}; if (row.history == null) row.history = [];
+  const fb = new Date().toISOString();
+  if (row.first_seen_at == null) row.first_seen_at = row.last_seen_at || fb; if (row.last_seen_at == null) row.last_seen_at = row.first_seen_at || fb; if (row.last_rechecked_at == null) row.last_rechecked_at = row.last_seen_at || fb;
+  return row;
+}
 function sanitizeAlertRowFks_(row, lookups) {
   const liveIds = lookups?.liveIds;
   if (!row || !liveIds) return row;
-  for (const col of ALERT_ENTITY_FK_COLUMNS) {
-    const val = row[col];
-    const set = liveIds[col];
-    if (val && set instanceof Set && !set.has(val)) {
-      row[col] = null;
-    }
-  }
-  return row;
+  for (const col of ALERT_ENTITY_FK_COLUMNS) { if (row[col] && liveIds[col] instanceof Set && !liveIds[col].has(row[col])) row[col] = null; }
+  return normalizePulseAlertNotNullDefaults_(row);
 }
 
 function parseSalaryNum_(val) {

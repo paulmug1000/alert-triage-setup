@@ -77,13 +77,22 @@ function stripBodyComments(sql) {
 
 /**
  * Validate explicit `public.<table_or_view>` references inside final live SQL functions.
- * @param {{ tables: Map<string, Set<string>>, views: Set<string>, functions?: Map<string, { params: string[], hasVariadic: boolean, fileName: string, bodySql: string }> }} schema
+ * @param {{ tables: Map<string, Set<string>>, views: Set<string>, functions?: Map<string, { params: string[], hasVariadic: boolean, fileName: string, bodySql: string }>, rpcInsertColumnsRegressions?: Array<{ fnName: string, fileName: string, prevFileName: string, table: string, droppedColumn: string }> }} schema
  * @returns {Array<{ rule: string, file: string, line: number, message: string }>}
  */
 export function validateSqlFunctionTableReferences(schema) {
   /** @type {Array<{ rule: string, file: string, line: number, message: string }>} */
   const violations = [];
   if (!(schema?.functions instanceof Map)) return violations;
+
+  for (const reg of Array.isArray(schema?.rpcInsertColumnsRegressions) ? schema.rpcInsertColumnsRegressions : []) {
+    violations.push({
+      rule: "SQL_RPC_DROPPED_INSERT_COLUMN",
+      file: `supabase/migrations/${reg.fileName}`,
+      line: 1,
+      message: `CREATE OR REPLACE FUNCTION "public.${reg.fnName}" dropped column "${reg.droppedColumn}" from INSERT INTO public.${reg.table} (was present in ${reg.prevFileName}).`,
+    });
+  }
 
   for (const [fnName, meta] of schema.functions.entries()) {
     const cleanBody = stripBodyComments(meta?.bodySql || "");
@@ -667,5 +676,90 @@ export function scanAstSupabaseRpcAndExtendedChains(src, relPath, options) {
   };
 
   walkScope(sf, new Map(), new Map(), new Map());
+  return violations;
+}
+
+const DIRECT_COSTS_COUPLED_TABLES = new Set([
+  "pulse_jobs",
+  "pulse_retainer_series",
+  "pulse_retainer_rate_tiers",
+]);
+const FX_COUPLED_TABLES = new Set([
+  "accounting_invoices",
+  "accounting_direct_costs",
+]);
+
+/**
+ * Scans a source file for:
+ *   1. Coupled Wave 10 direct-cost `.select(...)` omissions
+ *   2. Coupled FX `.select(...)` omissions on accounting invoice/bill tables
+ *   3. `.upsert(..., { onConflict })` targeting a partial unique index (`42P10`)
+ * @param {string} src
+ * @param {string} relPath
+ * @param {{ partialUniqueIndexes?: Map<string, Set<string>> }} [schema]
+ * @returns {Array<{ rule: string, file: string, line: number, message: string }>}
+ */
+export function scanCoupledSelectAndPartialConflictGuards(src, relPath, schema = null) {
+  /** @type {Array<{ rule: string, file: string, line: number, message: string }>} */
+  const violations = [];
+  if (!src || relPath.startsWith("scripts/") || relPath.startsWith("tests/")) return violations;
+  const lines = String(src).split(/\r?\n/);
+  const chainRe = /\.from\(\s*["']([a-z0-9_]+)["']\s*\)([\s\S]{0,420}?)(?:;|\n\s*\n)/g;
+  let m;
+  while ((m = chainRe.exec(src)) !== null) {
+    const tbl = m[1].toLowerCase();
+    const body = m[2];
+    const lineIdx = src.slice(0, m.index).split(/\r?\n/).length - 1;
+    const prevLine = lineIdx > 0 ? lines[lineIdx - 1] || "" : "";
+    const curLine = lines[lineIdx] || "";
+    const windowTxt = `${prevLine}\n${curLine}\n${body}`;
+
+    const selM = body.match(/\.select\(\s*["'`]([^"'`]+)["'`]/);
+    if (selM) {
+      const colsRaw = selM[1];
+      if (!colsRaw.includes("*")) {
+        if (
+          DIRECT_COSTS_COUPLED_TABLES.has(tbl) &&
+          /\bdirect_costs\b/.test(colsRaw) &&
+          (!/\bjc_contractor_costs\b/.test(colsRaw) || !/\bjc_external_costs\b/.test(colsRaw)) &&
+          !/coupled-select-ok:/i.test(windowTxt)
+        ) {
+          violations.push({
+            rule: "COUPLED_DIRECT_COSTS_SELECT_MISSING",
+            file: relPath,
+            line: lineIdx + 1,
+            message: `.from("${tbl}").select(...) selects "direct_costs" without both "jc_contractor_costs" and "jc_external_costs". Include both Wave 10 bucket columns or annotate // coupled-select-ok: <reason>.`,
+          });
+        }
+        if (
+          FX_COUPLED_TABLES.has(tbl) &&
+          /\b(?:sub_total|total|net_amount|gross_amount)\b/.test(colsRaw) &&
+          !/\bcurrency_code\b/.test(colsRaw) &&
+          !/\bcurrency_rate\b/.test(colsRaw) &&
+          !/fx-columns-not-needed:/i.test(windowTxt)
+        ) {
+          violations.push({
+            rule: "COUPLED_FX_COLUMNS_SELECT_MISSING",
+            file: relPath,
+            line: lineIdx + 1,
+            message: `.from("${tbl}").select(...) selects monetary totals without "currency_code" or "currency_rate". Include FX columns or annotate // fx-columns-not-needed: <reason>.`,
+          });
+        }
+      }
+    }
+
+    const upsM = body.match(/\.upsert\([\s\S]*?onConflict\s*:\s*["']([^"']+)["']/);
+    if (upsM && schema?.partialUniqueIndexes instanceof Map) {
+      const normConflict = upsM[1].split(",").map((c) => c.trim().toLowerCase()).filter(Boolean).join(",");
+      if (normConflict && schema.partialUniqueIndexes.get(tbl)?.has(normConflict)) {
+        violations.push({
+          rule: "PARTIAL_UNIQUE_INDEX_ON_CONFLICT",
+          file: relPath,
+          line: lineIdx + 1,
+          message: `.from("${tbl}").upsert(..., { onConflict: "${upsM[1]}" }) targets a partial unique index and will fail with Postgres 42P10. Upsert by primary key "id" instead.`,
+        });
+      }
+    }
+  }
   return violations;
 }

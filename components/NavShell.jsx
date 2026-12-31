@@ -754,10 +754,11 @@ export default function NavShell({
     ? (portalClients.find((c) => c.clientName?.toLowerCase() === contextClient.clientName.toLowerCase()) || contextClient)
     : null;
   const effectiveContextDcMode = matchedContextClient?.directCostsMode || contextClient?.directCostsMode;
-  const showContractorsNav = matchedContextClient?.wave10DirectCostsActive
+  const ctxWave10Active = Boolean(matchedContextClient?.wave10DirectCostsActive || matchedContextClient?.isDualDirectCostsV2);
+  const showContractorsNav = ctxWave10Active
     ? Boolean(matchedContextClient.useDirectContractorCosts)
     : !matchedContextClient || effectiveContextDcMode !== "Pass-through";
-  const showPassThroughNav = matchedContextClient?.wave10DirectCostsActive
+  const showPassThroughNav = ctxWave10Active
     ? Boolean(matchedContextClient.useDirectPassthroughCosts)
     : !matchedContextClient || effectiveContextDcMode === "Pass-through";
 

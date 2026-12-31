@@ -27,10 +27,8 @@ import {
   upsertClientCommissionPayeeAlias,
   upsertClientJobCommission,
 } from "../../../services/commissionsService.js";
-import {
-  markClientRelationalInputsDirty,
-  recalculateClientPureRelational,
-} from "../../../services/calcEngine/pureRelationalCalcEngine.js";
+import { markClientRelationalInputsDirty } from "../../../services/calcEngine/pureRelationalCalcEngine.js";
+import { scheduleOrRunInteractivePureRecalc } from "../../../services/deferredCommitAndRecalcCoordinator.js";
 import {
   flushImmediateAndScheduleBackgroundClientRecomputes,
   markClientRecentDirectEdit,
@@ -260,17 +258,15 @@ export default async function handler(req, res) {
     ];
     if (shouldRecalc) {
       await markClientRelationalInputsDirty(clientId);
-      try {
-        await recalculateClientPureRelational({
-          clientId,
-          clientName,
-          persist: true,
-          ...(commDirtyDomains.length > 0 ? { dirtyDomains: commDirtyDomains } : {}),
-          ...(hasSyncRes ? { skipCommissionsSync: true } : {}),
-        });
-      } finally {
-        await invalidatePmaClientCache(clientSheetId || clientId, null, cacheScopes).catch(() => {});
-      }
+      const effDomains = commDirtyDomains.length > 0 ? commDirtyDomains : ["confirmed", "pipeline", "salaries", "outgoings"];
+      await scheduleOrRunInteractivePureRecalc({
+        clientId,
+        clientName,
+        dirtyDomains: effDomains,
+        skipCommissionsSync: hasSyncRes,
+        onPersisted: () => invalidatePmaClientCache(clientSheetId || clientId, null, cacheScopes).catch(() => {}),
+      });
+      await invalidatePmaClientCache(clientSheetId || clientId, null, cacheScopes).catch(() => {});
     }
     const [payload] = await Promise.all([
       loadClientCommissionsPayload({ clientId, clientName }),

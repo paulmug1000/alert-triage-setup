@@ -631,23 +631,27 @@ export default async function handler(req, res) {
         spreadsheetId: clientSheetId ? unwrapSheetId(clientSheetId) : undefined,
         clientName: clientName || existing?.client_name || undefined,
       }).catch(() => null);
+      const rawSheetIdForCache = sbCtx?.clientSheetId || (clientSheetId ? unwrapSheetId(clientSheetId) : "");
+      const cashAdjScopes = ["cash", "views", "settings", "keyinfo", "all"];
       if (sbCtx?.clientId && body.accountRolesByAccount) {
-        const { markClientRelationalInputsDirty, recalculateClientPureRelational } = await import(
+        const { markClientRelationalInputsDirty } = await import(
           "../../../services/calcEngine/pureRelationalCalcEngine.js"
         );
+        const { scheduleOrRunInteractivePureRecalc } = await import(
+          "../../../services/deferredCommitAndRecalcCoordinator.js"
+        );
         await markClientRelationalInputsDirty(sbCtx.clientId);
-        await recalculateClientPureRelational({
+        await scheduleOrRunInteractivePureRecalc({
           clientId: sbCtx.clientId,
           clientName: sbCtx.clientName || clientName || existing?.client_name || "",
-          persist: true,
           dirtyDomains: ["keyinfo", "cash"],
+          onPersisted: () => invalidatePmaClientCache(rawSheetIdForCache || clientId, sbCtx?.masterSheetId || null, cashAdjScopes).catch(() => {}),
         });
       }
-      const rawSheetIdForCache = sbCtx?.clientSheetId || (clientSheetId ? unwrapSheetId(clientSheetId) : "");
       await invalidatePmaClientCache(
         rawSheetIdForCache || clientId,
         sbCtx?.masterSheetId || null,
-        ["cash", "views", "settings", "keyinfo", "all"]
+        cashAdjScopes
       ).catch(() => {});
       return res.status(200).json({
         success: true,

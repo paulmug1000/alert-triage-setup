@@ -12,7 +12,7 @@
  *
  * Approved 13-client matrix:
  *   - Beyond the Blueprint: Yes / Yes, job_costing_pct = 2000/2750 (0.72727273)
- *   - Ayefour Design: No / Yes, 0% (jobs & CRM -> pass-through)
+ *   - Ayefour Design: No / Yes, 0% (jobs, retainers, NBtoFind & CRM -> pass-through)
  *   - Orinoco Communications (Option A): Yes / No, 0%, jobs & Capsule CRM ->
  *     contractor, clear "327 - Project Location Hire" from passthrough_categories,
  *     keep "Project Location Hire" in accounting_category_mappings.otherCostOfSale
@@ -28,6 +28,8 @@
 import fs from "node:fs";
 import path from "node:path";
 import { classifyExpenseCostCategoryFromCoa } from "../utils/directCostCategoryHelper.js";
+import { WAVE10_TEMPLATE_VERSION } from "../services/calcEngine/wave10DirectCostsVersion.js";
+import { buildWave10JobRowFormulas } from "../services/sheetBridge/wave10SheetFormulas.js";
 
 function loadEnvLocalIfNeeded() {
   if (process.env.SUPABASE_URL && process.env.SUPABASE_SERVICE_ROLE_KEY) return;
@@ -65,12 +67,42 @@ const ZERO_DC_NO_NO_CLIENTS = new Set([
   "measurable marketing consultancy",
 ]);
 
-function planClientMigration(tki, jobs, exps, accDcById) {
+function isFormulaStr(v) {
+  return typeof v === "string" && v.trim().startsWith("=");
+}
+
+function isLegacyDayRateColKFormula(f) {
+  if (!isFormulaStr(f)) return false;
+  const s = f.trim().replace(/\s+/g, "").toLowerCase();
+  return /^=m\d+\*keyinfo!\$?d\$?13$/.test(s) || /^=@\{job\.jc_equiv_days\}\*@\{keyinfo\.contractor_day_rate\}$/.test(s);
+}
+
+function isLegacySumAhFormula(f) {
+  if (!isFormulaStr(f)) return false;
+  const s = f.trim().replace(/\s+/g, "").toLowerCase();
+  return /k\d+\+.*q\d+/.test(s) || /@\{job\.jc_contractor_costs\}.*\+.*@\{job\.jc_external_costs\}/.test(s);
+}
+
+function isZeroPctStr(raw) {
+  if (raw === null || raw === undefined || raw === "") return true;
+  const s = String(raw).replace(/%/g, "").trim();
+  if (!s) return true;
+  const n = Number(s);
+  return !Number.isFinite(n) || Math.abs(n) <= 1e-9;
+}
+
+function planClientMigration(tki, jobs, exps, accDcById, retSeries, retTiers, nbRow, layoutRows) {
   const nameLower = String(tki.client_name || "").trim().toLowerCase();
+  const alreadyMigrated = Boolean(tki.key_info_extra?.wave10DirectCostsMigrated);
   const isLegacyJc = String(tki.job_costing_style || "").trim().toLowerCase() === "jobcosting";
   const isIncome = String(tki.revenue_or_income_mode || "Revenue").trim().toLowerCase() === "income";
   const isLegacyPt = isIncome || String(tki.direct_costs_mode || "Contractors").trim().toLowerCase() === "pass-through";
-  const dcJobs = jobs.filter((j) => Math.abs(Number(j.direct_costs) || 0) > 0.005 || Math.abs(Number(j.jc_contractor_costs) || 0) > 0.005 || Math.abs(Number(j.jc_external_costs) || 0) > 0.005);
+  const dcJobs = jobs.filter(
+    (j) =>
+      Math.abs(Number(j.direct_costs) || 0) > 0.005 ||
+      Math.abs(Number(j.jc_contractor_costs) || 0) > 0.005 ||
+      Math.abs(Number(j.jc_external_costs) || 0) > 0.005
+  );
 
   let useContr = "Yes";
   let usePt = "No";
@@ -83,8 +115,8 @@ function planClientMigration(tki, jobs, exps, accDcById) {
     usePt = "Yes";
     const std = Number(tki.standard_charge_out_rate || 0);
     const con = Number(tki.contractor_day_rate || 0);
-    jcPct = std > 0 && con > 0 ? Math.round((con / std) * 1e8) / 1e8 : 0;
-    note = `JobCosting -> dual Yes/Yes, pct=${con}/${std}`;
+    jcPct = std > 0 && con > 0 ? Math.round((con / std) * 1e8) / 1e8 : Number(tki.job_costing_pct || 0);
+    note = `JobCosting -> dual Yes/Yes, pct=${con}/${std} (${jcPct})`;
   } else if (nameLower === "orinoco communications") {
     useContr = "Yes";
     usePt = "No";
@@ -96,8 +128,8 @@ function planClientMigration(tki, jobs, exps, accDcById) {
     usePt = "Yes";
     jcPct = 0;
     defaultJobBucket = "passthrough";
-    note = "Pass-through -> No/Yes, jobs & CRM -> pass-through";
-  } else if (ZERO_DC_NO_NO_CLIENTS.has(nameLower) || (dcJobs.length === 0 && (tki.passthrough_categories || []).length === 0)) {
+    note = "Pass-through -> No/Yes, jobs/retainers/NBtoFind/CRM -> pass-through";
+  } else if (ZERO_DC_NO_NO_CLIENTS.has(nameLower) || (dcJobs.length === 0 && (tki.passthrough_categories || []).length === 0 && !isLegacyJc)) {
     useContr = "No";
     usePt = "No";
     jcPct = 0;
@@ -129,20 +161,176 @@ function planClientMigration(tki, jobs, exps, accDcById) {
   let crmAction = "none";
   if (rawCrm.directCosts && typeof rawCrm.directCosts === "object" && String(rawCrm.directCosts.crmField || "").trim()) {
     const targetKey = defaultJobBucket === "passthrough" ? "directPassthroughCosts" : "directContractorCosts";
-    rawCrm[targetKey] = { ...rawCrm.directCosts };
-    crmAction = `directCosts ("${rawCrm.directCosts.crmField}") -> ${targetKey}`;
+    if (!alreadyMigrated || !rawCrm[targetKey]?.crmField) {
+      rawCrm[targetKey] = { ...rawCrm.directCosts };
+      crmAction = `directCosts ("${rawCrm.directCosts.crmField}") -> ${targetKey}`;
+    } else {
+      crmAction = `already mapped (${targetKey})`;
+    }
   }
 
-  // Job row patches
+  // Job row patches (values, opt-outs, and formula migrations)
   const jobPatches = [];
-  for (const j of dcJobs) {
-    if (isLegacyJc) continue; // preserve existing dual jc_contractor_costs + jc_external_costs
-    const dc = Number(j.direct_costs) || 0;
-    if (defaultJobBucket === "passthrough") {
-      jobPatches.push({ id: j.id, jc_contractor_costs: 0, jc_external_costs: dc });
+  let optOutCount = 0;
+  let formulaRewrites = 0;
+  let movedAhFormulas = 0;
+  const targetColKey = defaultJobBucket === "passthrough" ? "0:16" : "0:10";
+  const targetFieldKey = defaultJobBucket === "passthrough" ? "jc_external_costs" : "jc_contractor_costs";
+
+  for (const j of jobs) {
+    const cf = j.custom_formulas && typeof j.custom_formulas === "object" ? { ...j.custom_formulas } : {};
+    const ff = j.field_formulas && typeof j.field_formulas === "object" ? { ...j.field_formulas } : {};
+    const sf = j.semantic_formulas && typeof j.semantic_formulas === "object" ? { ...j.semantic_formulas } : {};
+    const extra = j.extra_fields && typeof j.extra_fields === "object" ? { ...j.extra_fields } : {};
+    const rowNum = Number(j.sheet_row_num) || 2;
+    const rowF = buildWave10JobRowFormulas(rowNum);
+    let dirty = false;
+    const update = {};
+
+    if (isLegacyJc) {
+      const kForm = cf["0:10"] || cf["10"] || ff.jc_contractor_costs || sf.jc_contractor_costs || "";
+      const hasColKFormula = isFormulaStr(kForm);
+      const isNullK = j.jc_contractor_costs === null || j.jc_contractor_costs === undefined;
+
+      // Preserve 24 cleared-Col-K opt-out jobs at £0
+      if (!alreadyMigrated && isNullK && !hasColKFormula) {
+        if (j.job_costing_opt_out !== true || extra.job_costing_opt_out !== true) {
+          update.job_costing_opt_out = true;
+          extra.job_costing_opt_out = true;
+          update.extra_fields = extra;
+          optOutCount++;
+          dirty = true;
+        }
+      }
+
+      // Rewrite legacy day-rate formulas -> job_costing_pct formulas; keep custom formulas (=BY173) intact
+      let cfDirty = false;
+      let ffDirty = false;
+      let sfDirty = false;
+      if (isLegacyDayRateColKFormula(cf["0:10"])) {
+        cf["0:10"] = rowF.autoContractorFormula;
+        cfDirty = true;
+        formulaRewrites++;
+      }
+      if (isLegacyDayRateColKFormula(cf["10"])) {
+        cf["10"] = rowF.autoContractorFormula;
+        cfDirty = true;
+      }
+      if (isLegacyDayRateColKFormula(ff.jc_contractor_costs)) {
+        ff.jc_contractor_costs = rowF.autoContractorFormula;
+        ffDirty = true;
+      }
+      if (isLegacyDayRateColKFormula(sf.jc_contractor_costs)) {
+        sf.jc_contractor_costs = "=IF(@{job.revenue}=\"\",\"\",@{job.revenue}*@{keyinfo.job_costing_pct})";
+        sfDirty = true;
+      }
+
+      // Delete retired Col M (idx 12) formulas and update N/O/AH
+      for (const mk of ["0:12", "12", "fg:0:12"]) {
+        if (Object.prototype.hasOwnProperty.call(cf, mk)) {
+          delete cf[mk];
+          cfDirty = true;
+        }
+      }
+      if (Object.prototype.hasOwnProperty.call(ff, "jc_equiv_days")) {
+        delete ff.jc_equiv_days;
+        ffDirty = true;
+      }
+      if (Object.prototype.hasOwnProperty.call(sf, "jc_equiv_days")) {
+        delete sf.jc_equiv_days;
+        sfDirty = true;
+      }
+      if (Object.prototype.hasOwnProperty.call(cf, "0:13") && cf["0:13"] !== rowF.equivContractorFormula) {
+        cf["0:13"] = rowF.equivContractorFormula;
+        cfDirty = true;
+      }
+      if (Object.prototype.hasOwnProperty.call(cf, "0:14") && cf["0:14"] !== rowF.contractorCheckFormula) {
+        cf["0:14"] = rowF.contractorCheckFormula;
+        cfDirty = true;
+      }
+      if (Object.prototype.hasOwnProperty.call(cf, "0:33") && cf["0:33"] !== rowF.totalDirectCostsFormula) {
+        cf["0:33"] = rowF.totalDirectCostsFormula;
+        cfDirty = true;
+      }
+      if (cfDirty) { update.custom_formulas = cf; dirty = true; }
+      if (ffDirty) { update.field_formulas = ff; dirty = true; }
+      if (sfDirty) { update.semantic_formulas = sf; dirty = true; }
     } else {
-      jobPatches.push({ id: j.id, jc_contractor_costs: dc, jc_external_costs: 0 });
+      // Standard client: migrate non-zero direct_costs -> K (contractor) or Q (passthrough)
+      const dc = Number(j.direct_costs) || 0;
+      const curK = Number(j.jc_contractor_costs) || 0;
+      const curQ = Number(j.jc_external_costs) || 0;
+      if (!alreadyMigrated && Math.abs(dc) > 0.005) {
+        const wantK = defaultJobBucket === "passthrough" ? 0 : dc;
+        const wantQ = defaultJobBucket === "passthrough" ? dc : 0;
+        if (Math.abs(curK - wantK) > 0.005 || Math.abs(curQ - wantQ) > 0.005 || j.jc_contractor_costs === null || j.jc_external_costs === null) {
+          update.jc_contractor_costs = wantK;
+          update.jc_external_costs = wantQ;
+          dirty = true;
+        }
+      }
+
+      // Move any user (non-sum) Col AH formula onto K (0:10) or Q (0:16)
+      let cfDirty = false;
+      let ffDirty = false;
+      let sfDirty = false;
+      for (const ahKey of ["0:33", "33"]) {
+        if (isFormulaStr(cf[ahKey]) && !isLegacySumAhFormula(cf[ahKey])) {
+          if (!isFormulaStr(cf[targetColKey])) cf[targetColKey] = cf[ahKey];
+          delete cf[ahKey];
+          cfDirty = true;
+          movedAhFormulas++;
+        }
+      }
+      if (isFormulaStr(ff.direct_costs) && !isLegacySumAhFormula(ff.direct_costs)) {
+        if (!isFormulaStr(ff[targetFieldKey])) ff[targetFieldKey] = ff.direct_costs;
+        delete ff.direct_costs;
+        ffDirty = true;
+      }
+      if (isFormulaStr(sf.direct_costs) && !isLegacySumAhFormula(sf.direct_costs)) {
+        if (!isFormulaStr(sf[targetFieldKey])) sf[targetFieldKey] = sf.direct_costs;
+        delete sf.direct_costs;
+        sfDirty = true;
+      }
+      if (cfDirty) { update.custom_formulas = cf; dirty = true; }
+      if (ffDirty) { update.field_formulas = ff; dirty = true; }
+      if (sfDirty) { update.semantic_formulas = sf; dirty = true; }
     }
+
+    if (dirty) jobPatches.push({ id: j.id, update });
+  }
+
+  // Sheet Bridge layout_map sheet_cell_formulas cleanup
+  const layoutPatches = [];
+  for (const lm of layoutRows || []) {
+    const scf = lm.sheet_cell_formulas && typeof lm.sheet_cell_formulas === "object" ? { ...lm.sheet_cell_formulas } : null;
+    if (!scf || Object.keys(scf).length === 0) continue;
+    const rowNum = Number(lm.sheet_row_num) || 2;
+    const rowF = buildWave10JobRowFormulas(rowNum);
+    let lmDirty = false;
+    if (isLegacyJc) {
+      if (isLegacyDayRateColKFormula(scf["0:10"])) { scf["0:10"] = rowF.autoContractorFormula; lmDirty = true; }
+      for (const mk of ["0:12", "12", "fg:0:12"]) {
+        if (Object.prototype.hasOwnProperty.call(scf, mk)) { delete scf[mk]; lmDirty = true; }
+      }
+      if (Object.prototype.hasOwnProperty.call(scf, "0:13") && scf["0:13"] !== rowF.equivContractorFormula) {
+        scf["0:13"] = rowF.equivContractorFormula;
+        lmDirty = true;
+      }
+      if (Object.prototype.hasOwnProperty.call(scf, "0:14") && scf["0:14"] !== rowF.contractorCheckFormula) {
+        scf["0:14"] = rowF.contractorCheckFormula;
+        lmDirty = true;
+      }
+      if (Object.prototype.hasOwnProperty.call(scf, "0:33") && scf["0:33"] !== rowF.totalDirectCostsFormula) {
+        scf["0:33"] = rowF.totalDirectCostsFormula;
+        lmDirty = true;
+      }
+    } else if (isFormulaStr(scf["0:33"]) && !isLegacySumAhFormula(scf["0:33"])) {
+      if (!isFormulaStr(scf[targetColKey])) scf[targetColKey] = scf["0:33"];
+      delete scf["0:33"];
+      lmDirty = true;
+    }
+    if (lmDirty) layoutPatches.push({ id: lm.id, sheet_cell_formulas: scf });
   }
 
   // Expense row category patches
@@ -158,20 +346,80 @@ function planClientMigration(tki, jobs, exps, accDcById) {
           defaultCategory: defaultJobBucket,
         })
       : defaultJobBucket;
-    expPatches.push({ id: ex.id, cost_category: cat });
+    if (!alreadyMigrated || ex.cost_category !== cat) {
+      expPatches.push({ id: ex.id, cost_category: cat });
+    }
   }
+
+  // Retainer series & rate tiers backfill
+  const retSeriesPatches = [];
+  for (const rs of retSeries || []) {
+    const baseDc = Number(rs.base_direct_costs) || 0;
+    const baseC = Number(rs.base_contractor_costs) || 0;
+    const baseP = Number(rs.base_passthrough_costs) || 0;
+    if (Math.abs(baseDc) > 0.005 && Math.abs(baseC) <= 0.005 && Math.abs(baseP) <= 0.005) {
+      retSeriesPatches.push({
+        id: rs.id,
+        base_contractor_costs: defaultJobBucket === "passthrough" ? 0 : baseDc,
+        base_passthrough_costs: defaultJobBucket === "passthrough" ? baseDc : 0,
+      });
+    }
+  }
+  const retTierPatches = [];
+  for (const rt of retTiers || []) {
+    const mDc = Number(rt.monthly_direct_costs) || 0;
+    const mC = Number(rt.monthly_contractor_costs) || 0;
+    const mP = Number(rt.monthly_passthrough_costs) || 0;
+    if (Math.abs(mDc) > 0.005 && Math.abs(mC) <= 0.005 && Math.abs(mP) <= 0.005) {
+      retTierPatches.push({
+        id: rt.id,
+        monthly_contractor_costs: defaultJobBucket === "passthrough" ? 0 : mDc,
+        monthly_passthrough_costs: defaultJobBucket === "passthrough" ? mDc : 0,
+      });
+    }
+  }
+
+  // NBtoFind direct_costs_pct backfill (e.g. Ayefour Design 0.04 -> direct_passthrough_costs_pct)
+  let nbPatch = null;
+  if (nbRow && !isZeroPctStr(nbRow.direct_costs_pct) && isZeroPctStr(nbRow.direct_contractor_costs_pct) && isZeroPctStr(nbRow.direct_passthrough_costs_pct)) {
+    const pctVal = String(nbRow.direct_costs_pct).trim();
+    nbPatch = {
+      id: nbRow.id,
+      direct_contractor_costs_pct: defaultJobBucket === "passthrough" ? "0%" : pctVal,
+      direct_passthrough_costs_pct: defaultJobBucket === "passthrough" ? pctVal : "0%",
+    };
+  }
+
+  const prevExtra = tki.key_info_extra && typeof tki.key_info_extra === "object" ? { ...tki.key_info_extra } : {};
+  const nextExtra = {
+    ...prevExtra,
+    use_direct_contractor_costs: useContr,
+    use_direct_passthrough_costs: usePt,
+    job_costing_pct: jcPct,
+    wave10DirectCostsMigrated: true,
+    templateVersion: WAVE10_TEMPLATE_VERSION,
+    wave10MigratedAt: prevExtra.wave10MigratedAt || new Date().toISOString(),
+  };
 
   return {
     clientName: tki.client_name,
     clientId: tki.client_id,
+    alreadyMigrated,
     useContr,
     usePt,
     jcPct,
     note,
     crmAction,
     dcJobsCount: dcJobs.length,
+    optOutCount,
+    formulaRewrites,
+    movedAhFormulas,
     jobPatchCount: jobPatches.length,
+    layoutPatchCount: layoutPatches.length,
     expPatchCount: expPatches.length,
+    retSeriesPatchCount: retSeriesPatches.length,
+    retTierPatchCount: retTierPatches.length,
+    nbPatch,
     ptCatsBefore: (tki.passthrough_categories || []).length,
     ptCatsAfter: nextPtCats.length,
     tkiUpdate: {
@@ -181,9 +429,13 @@ function planClientMigration(tki, jobs, exps, accDcById) {
       passthrough_categories: nextPtCats,
       accounting_category_mappings: nextAccMappings,
       crm_field_mappings: rawCrm,
+      key_info_extra: nextExtra,
     },
     jobPatches,
+    layoutPatches,
     expPatches,
+    retSeriesPatches,
+    retTierPatches,
   };
 }
 
@@ -217,45 +469,174 @@ async function main() {
   console.log(`\nWave 10 Unified Direct Costs Backfill (${opts.apply ? "APPLY" : "DRY-RUN"}) — schemaReady=${schemaSt.schemaReady} — ${selected.length} client(s)\n`);
 
   for (const c of selected) {
-    const [{ data: tki }, jobsRes, expsRes, accDcsRes] = await Promise.all([
-      sb.from("tenant_key_info").select("client_id, client_name, revenue_or_income_mode, direct_costs_mode, job_costing_style, standard_charge_out_rate, contractor_day_rate, contractor_categories, passthrough_categories, accounting_category_mappings, crm_field_mappings").eq("client_id", c.id).single(),
-      fetchAllPagedRows((from, to) => sb.from("pulse_jobs").select("id, direct_costs, jc_contractor_costs, jc_external_costs").eq("client_id", c.id).order("id", { ascending: true }).range(from, to)),
-      fetchAllPagedRows((from, to) => sb.from("pulse_job_expenses").select("id, accounting_direct_cost_id").eq("client_id", c.id).order("id", { ascending: true }).range(from, to)),
-      fetchAllPagedRows((from, to) => sb.from("accounting_direct_costs").select("id, account_name, account_code").eq("client_id", c.id).order("id", { ascending: true }).range(from, to)),
+    const [
+      { data: tki },
+      jobsRes,
+      expsRes,
+      accDcsRes,
+      retSeriesRes,
+      retTiersRes,
+      nbRes,
+      layoutRes,
+    ] = await Promise.all([
+      sb
+        .from("tenant_key_info")
+        .select("client_id, client_name, revenue_or_income_mode, direct_costs_mode, job_costing_style, job_costing_pct, standard_charge_out_rate, contractor_day_rate, contractor_categories, passthrough_categories, accounting_category_mappings, crm_field_mappings, key_info_extra")
+        .eq("client_id", c.id)
+        .single(),
+      fetchAllPagedRows((from, to) =>
+        sb
+          .from("pulse_jobs")
+          .select("id, sheet_row_num, direct_costs, jc_contractor_costs, jc_external_costs, job_costing_opt_out, extra_fields, field_formulas, custom_formulas, semantic_formulas")
+          .eq("client_id", c.id)
+          .order("id", { ascending: true })
+          .range(from, to)
+      ),
+      fetchAllPagedRows((from, to) =>
+        sb
+          .from("pulse_job_expenses")
+          .select("id, accounting_direct_cost_id, cost_category")
+          .eq("client_id", c.id)
+          .order("id", { ascending: true })
+          .range(from, to)
+      ),
+      fetchAllPagedRows((from, to) =>
+        sb
+          .from("accounting_direct_costs")
+          .select("id, account_name, account_code")
+          .eq("client_id", c.id)
+          .order("id", { ascending: true })
+          .range(from, to)
+      ),
+      fetchAllPagedRows((from, to) =>
+        sb
+          .from("pulse_retainer_series")
+          .select("id, base_direct_costs, base_contractor_costs, base_passthrough_costs")
+          .eq("client_id", c.id)
+          .order("id", { ascending: true })
+          .range(from, to)
+      ),
+      fetchAllPagedRows((from, to) =>
+        sb
+          .from("pulse_retainer_rate_tiers")
+          .select("id, monthly_direct_costs, monthly_contractor_costs, monthly_passthrough_costs")
+          .eq("client_id", c.id)
+          .order("id", { ascending: true })
+          .range(from, to)
+      ),
+      sb
+        .from("pulse_nb_to_find")
+        .select("id, direct_costs_pct, direct_contractor_costs_pct, direct_passthrough_costs_pct")
+        .eq("client_id", c.id)
+        .maybeSingle(),
+      fetchAllPagedRows((from, to) =>
+        sb
+          .from("pulse_sheet_bridge_layout_map")
+          .select("id, sheet_row_num, sheet_cell_formulas")
+          .eq("client_id", c.id)
+          .eq("entity_type", "job")
+          .order("id", { ascending: true })
+          .range(from, to)
+      ),
     ]);
     if (jobsRes.error) throw new Error(`Failed loading pulse_jobs for ${c.client_name}: ${jobsRes.error.message}`);
     if (expsRes.error) throw new Error(`Failed loading pulse_job_expenses for ${c.client_name}: ${expsRes.error.message}`);
     if (accDcsRes.error) throw new Error(`Failed loading accounting_direct_costs for ${c.client_name}: ${accDcsRes.error.message}`);
-    const jobs = jobsRes.data || [];
-    const exps = expsRes.data || [];
-    const accDcs = accDcsRes.data || [];
+    if (retSeriesRes.error) throw new Error(`Failed loading pulse_retainer_series for ${c.client_name}: ${retSeriesRes.error.message}`);
+    if (retTiersRes.error) throw new Error(`Failed loading pulse_retainer_rate_tiers for ${c.client_name}: ${retTiersRes.error.message}`);
+    if (layoutRes.error) throw new Error(`Failed loading pulse_sheet_bridge_layout_map for ${c.client_name}: ${layoutRes.error.message}`);
     if (!tki) continue;
-    const accDcById = new Map(accDcs.map((a) => [a.id, a]));
-    const plan = planClientMigration(tki, jobs, exps, accDcById);
+
+    const accDcById = new Map((accDcsRes.data || []).map((a) => [a.id, a]));
+    const plan = planClientMigration(
+      tki,
+      jobsRes.data || [],
+      expsRes.data || [],
+      accDcById,
+      retSeriesRes.data || [],
+      retTiersRes.data || [],
+      nbRes?.data || null,
+      layoutRes.data || []
+    );
     console.log(
-      `  [${plan.clientName}] ${plan.useContr}/${plan.usePt} jcPct=${plan.jcPct} | dcJobs=${plan.dcJobsCount} jobPatches=${plan.jobPatchCount} expPatches=${plan.expPatchCount} ptCats=${plan.ptCatsBefore}->${plan.ptCatsAfter} crm=${plan.crmAction}\n      ${plan.note}`
+      `  [${plan.clientName}] ${plan.alreadyMigrated ? "(re-check) " : ""}${plan.useContr}/${plan.usePt} jcPct=${plan.jcPct} | dcJobs=${plan.dcJobsCount} jobPatches=${plan.jobPatchCount} (optOut=${plan.optOutCount} fRewrite=${plan.formulaRewrites} ahMoved=${plan.movedAhFormulas}) layoutPatches=${plan.layoutPatchCount} expPatches=${plan.expPatchCount} retSeries=${plan.retSeriesPatchCount} retTiers=${plan.retTierPatchCount} nbPatch=${plan.nbPatch ? `${plan.nbPatch.direct_contractor_costs_pct}/${plan.nbPatch.direct_passthrough_costs_pct}` : "none"} ptCats=${plan.ptCatsBefore}->${plan.ptCatsAfter} crm=${plan.crmAction}\n      ${plan.note}`
     );
 
     if (opts.apply) {
       const { error: tkiErr } = await sb.from("tenant_key_info").update(plan.tkiUpdate).eq("client_id", c.id);
       if (tkiErr) throw new Error(`Failed updating tenant_key_info for ${c.client_name}: ${tkiErr.message}`);
       for (const jp of plan.jobPatches) {
-        const { error: jErr } = await sb.from("pulse_jobs").update({ jc_contractor_costs: jp.jc_contractor_costs, jc_external_costs: jp.jc_external_costs }).eq("client_id", c.id).eq("id", jp.id);
+        const { error: jErr } = await sb.from("pulse_jobs").update(jp.update).eq("client_id", c.id).eq("id", jp.id);
         if (jErr) throw new Error(`Failed updating job ${jp.id}: ${jErr.message}`);
+      }
+      for (const lp of plan.layoutPatches) {
+        const { error: lErr } = await sb.from("pulse_sheet_bridge_layout_map").update({ sheet_cell_formulas: lp.sheet_cell_formulas }).eq("client_id", c.id).eq("id", lp.id);
+        if (lErr) throw new Error(`Failed updating layout ${lp.id}: ${lErr.message}`);
       }
       for (const ep of plan.expPatches) {
         const { error: eErr } = await sb.from("pulse_job_expenses").update({ cost_category: ep.cost_category }).eq("client_id", c.id).eq("id", ep.id);
         if (eErr) throw new Error(`Failed updating expense ${ep.id}: ${eErr.message}`);
       }
-      console.log(`      APPLIED cleanly for ${c.client_name}.`);
+      for (const rsp of plan.retSeriesPatches) {
+        const { error: rsErr } = await sb
+          .from("pulse_retainer_series")
+          .update({ base_contractor_costs: rsp.base_contractor_costs, base_passthrough_costs: rsp.base_passthrough_costs })
+          .eq("client_id", c.id)
+          .eq("id", rsp.id);
+        if (rsErr) throw new Error(`Failed updating retainer series ${rsp.id}: ${rsErr.message}`);
+      }
+      for (const rtp of plan.retTierPatches) {
+        const { error: rtErr } = await sb
+          .from("pulse_retainer_rate_tiers")
+          .update({ monthly_contractor_costs: rtp.monthly_contractor_costs, monthly_passthrough_costs: rtp.monthly_passthrough_costs })
+          .eq("client_id", c.id)
+          .eq("id", rtp.id);
+        if (rtErr) throw new Error(`Failed updating retainer tier ${rtp.id}: ${rtErr.message}`);
+      }
+      if (plan.nbPatch) {
+        const { error: nbErr } = await sb
+          .from("pulse_nb_to_find")
+          .update({
+            direct_contractor_costs_pct: plan.nbPatch.direct_contractor_costs_pct,
+            direct_passthrough_costs_pct: plan.nbPatch.direct_passthrough_costs_pct,
+          })
+          .eq("client_id", c.id)
+          .eq("id", plan.nbPatch.id);
+        if (nbErr) throw new Error(`Failed updating pulse_nb_to_find ${plan.nbPatch.id}: ${nbErr.message}`);
+      }
+
+      const [
+        { invalidateTenantKeyInfoCache },
+        { recalculateClientPureRelational },
+        { computeAndPersistNativeMasterComparisons },
+        { invalidatePmaClientCache },
+      ] = await Promise.all([
+        import("../services/tenantKeyInfoService.js"),
+        import("../services/calcEngine/pureRelationalCalcEngine.js"),
+        import("../services/nativeMasterComparisonService.js"),
+        import("../services/cacheService.js"),
+      ]);
+      invalidateTenantKeyInfoCache(c.client_name, c.id);
+      await recalculateClientPureRelational({
+        clientId: c.id,
+        clientName: c.client_name,
+        persist: true,
+        dirtyDomains: null,
+        forceRefreshHeaders: true,
+      });
+      await computeAndPersistNativeMasterComparisons(c.client_name, { source: "wave10_backfill" }).catch((err) => {
+        console.warn(`      (non-fatal master comparison warning for ${c.client_name}: ${err?.message || err})`);
+      });
+      await invalidatePmaClientCache(c.client_name).catch(() => {});
+      console.log(`      APPLIED & recalculated cleanly for ${c.client_name}.`);
     }
   }
   console.log(`\nDone (${opts.apply ? "applied" : "dry-run only — 0 writes performed"}).\n`);
 }
 
 main()
-  .then(() => process.exit(0))
+  .then(() => setTimeout(() => process.exit(0), 50))
   .catch((err) => {
     console.error("FATAL:", err?.message || err);
-    process.exit(1);
+    setTimeout(() => process.exit(1), 50);
   });

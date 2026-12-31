@@ -84,6 +84,90 @@ function buildScheduledSendDate_({ period, periodYm, isUnifiedAnchor, timingMont
   return "";
 }
 
+function isInvoicePresent_(inv) {
+  if (!inv) return false;
+  const cls = classifyInvoiceEntityTier(inv, true);
+  const hasCustomFormula0 = Boolean(
+    typeof inv?.custom_formulas?.["0"] === "string" && inv.custom_formulas["0"].trim()
+  );
+  return (
+    !cls.isEmpty ||
+    Math.abs(parseMoney_(inv.amount)) > 0.005 ||
+    Boolean(String(inv.invoice_ref || "").trim()) ||
+    Boolean(String(inv.status || "").trim()) ||
+    hasCustomFormula0
+  );
+}
+
+function isExpensePresent_(exp) {
+  if (!exp) return false;
+  return (
+    Math.abs(parseMoney_(exp?.amount)) > 0.005 ||
+    Boolean(String(exp?.description || "").trim()) ||
+    Boolean(String(exp?.received_date || "").trim()) ||
+    Boolean(String(exp?.status || "").trim())
+  );
+}
+
+/**
+ * Computes monotonic canonical starting `row_offset` per retainer period,
+ * honouring multi-row overflow spans from linked invoices/expenses so periods
+ * never collide with earlier shifted child rows.
+ */
+export function computeCanonicalRetainerPeriodRowOffsets({
+  periods = [],
+  existingInvoices = [],
+  existingExpenses = [],
+} = {}) {
+  const offsetByPeriodId = new Map();
+  if (!Array.isArray(periods) || periods.length === 0) return offsetByPeriodId;
+
+  const sortedPeriods = [...periods].sort(
+    (a, b) => (Number(a?.period_index) || 0) - (Number(b?.period_index) || 0)
+  );
+  const linkedInvsByPeriodId = new Map();
+  const linkedExpsByPeriodId = new Map();
+
+  for (const inv of existingInvoices || []) {
+    if (!isInvoicePresent_(inv) || !inv.retainer_period_id) continue;
+    if (!linkedInvsByPeriodId.has(inv.retainer_period_id)) {
+      linkedInvsByPeriodId.set(inv.retainer_period_id, []);
+    }
+    linkedInvsByPeriodId.get(inv.retainer_period_id).push(inv);
+  }
+  for (const exp of existingExpenses || []) {
+    if (!isExpensePresent_(exp) || !exp.retainer_period_id) continue;
+    if (!linkedExpsByPeriodId.has(exp.retainer_period_id)) {
+      linkedExpsByPeriodId.set(exp.retainer_period_id, []);
+    }
+    linkedExpsByPeriodId.get(exp.retainer_period_id).push(exp);
+  }
+
+  let nextCursor = 1;
+  for (const period of sortedPeriods) {
+    if (!period) continue;
+    const metaOff = resolvePeriodRowOffset_(period);
+    const linkedInvs = period?.id ? linkedInvsByPeriodId.get(period.id) || [] : [];
+    const linkedExps = period?.id ? linkedExpsByPeriodId.get(period.id) || [] : [];
+    const validLinkedOffsets = [...linkedInvs, ...linkedExps]
+      .map((it) => Number(it?.row_offset))
+      .filter((ro) => Number.isInteger(ro) && ro >= nextCursor);
+    const startOff =
+      validLinkedOffsets.length > 0
+        ? Math.min(...validLinkedOffsets)
+        : Math.max(nextCursor, metaOff);
+    const maxValidOff =
+      validLinkedOffsets.length > 0 ? Math.max(...validLinkedOffsets) : startOff;
+    const chunkSpan = Math.max(1, Math.ceil(Math.max(linkedInvs.length, linkedExps.length) / 3));
+    if (period?.id) {
+      offsetByPeriodId.set(period.id, startOff);
+    }
+    nextCursor = Math.max(startOff + chunkSpan, maxValidOff + 1);
+  }
+
+  return offsetByPeriodId;
+}
+
 /**
  * Restores missing automatic placeholder invoices onto active unbilled retainer periods.
  * Does NOT mutate `periods` or `existingInvoices`.
@@ -94,6 +178,7 @@ export function healMissingRetainerPeriodPlaceholders({
   job = /** @type {any} */ ({}),
   periods = [],
   existingInvoices = [],
+  existingExpenses = [],
   rateTiers = [],
   intervalMonths = 1,
   sendDay = 28,
@@ -107,26 +192,29 @@ export function healMissingRetainerPeriodPlaceholders({
     (a, b) => (Number(a?.period_index) || 0) - (Number(b?.period_index) || 0)
   );
   const isUnifiedAnchor = sortedPeriods.some((p) => p?.metadata?.unifiedPeriodAnchor === true);
+  const periodIdSet = new Set(sortedPeriods.map((p) => p?.id).filter(Boolean));
+  const canonicalOffsetByPeriodId = computeCanonicalRetainerPeriodRowOffsets({
+    periods: sortedPeriods,
+    existingInvoices,
+    existingExpenses,
+  });
 
   const invoicedPeriodIds = new Set();
-  const invoicedOffsets = new Set();
+  const unlinkedInvoicedOffsets = new Set();
   for (const inv of existingInvoices || []) {
-    if (!inv) continue;
-    const cls = classifyInvoiceEntityTier(inv, true);
-    const hasCustomFormula0 = Boolean(
-      typeof inv?.custom_formulas?.["0"] === "string" && inv.custom_formulas["0"].trim()
-    );
-    const isPresent =
-      !cls.isEmpty ||
-      Math.abs(parseMoney_(inv.amount)) > 0.005 ||
-      Boolean(String(inv.invoice_ref || "").trim()) ||
-      Boolean(String(inv.status || "").trim()) ||
-      hasCustomFormula0;
-    if (!isPresent) continue;
-    if (inv.retainer_period_id) invoicedPeriodIds.add(inv.retainer_period_id);
+    if (!isInvoicePresent_(inv)) continue;
+    if (inv.retainer_period_id && periodIdSet.has(inv.retainer_period_id)) {
+      invoicedPeriodIds.add(inv.retainer_period_id);
+      continue;
+    }
     const ro = Number(inv.row_offset);
-    if (Number.isInteger(ro) && ro >= 1) invoicedOffsets.add(ro);
+    if (Number.isInteger(ro) && ro >= 1) unlinkedInvoicedOffsets.add(ro);
   }
+
+  const resolveEffectiveRowOff_ = (p) =>
+    (p?.id && canonicalOffsetByPeriodId.get(p.id)) || resolvePeriodRowOffset_(p);
+  const isPeriodInvoiced_ = (p, rowOff) =>
+    Boolean((p?.id && invoicedPeriodIds.has(p.id)) || unlinkedInvoicedOffsets.has(rowOff));
 
   const anchorPeriodIdByBg = new Map();
   const countByBg = new Map();
@@ -136,8 +224,8 @@ export function healMissingRetainerPeriodPlaceholders({
     if (!bgKey) continue;
     if (!anchorPeriodIdByBg.has(bgKey)) anchorPeriodIdByBg.set(bgKey, p.id);
     countByBg.set(bgKey, (countByBg.get(bgKey) || 0) + 1);
-    const rowOff = resolvePeriodRowOffset_(p);
-    if (invoicedPeriodIds.has(p.id) || invoicedOffsets.has(rowOff)) {
+    const rowOff = resolveEffectiveRowOff_(p);
+    if (isPeriodInvoiced_(p, rowOff)) {
       hasInvByBg.set(bgKey, true);
     }
   }
@@ -145,8 +233,8 @@ export function healMissingRetainerPeriodPlaceholders({
   const created = [];
   for (const period of sortedPeriods) {
     if (!period) continue;
-    const rowOff = resolvePeriodRowOffset_(period);
-    if (invoicedPeriodIds.has(period.id) || invoicedOffsets.has(rowOff)) continue;
+    const rowOff = resolveEffectiveRowOff_(period);
+    if (isPeriodInvoiced_(period, rowOff)) continue;
 
     const pStatus = String(period.period_status || "").trim().toLowerCase();
     if (pStatus === "paused" || pStatus === "closed_pin") continue;
@@ -201,11 +289,18 @@ export function healMissingRetainerPeriodPlaceholders({
       timingMonthAdjust,
       sendDay: effSendDay,
     });
+    const periodWithCanonicalOffset = {
+      ...period,
+      metadata: {
+        ...(period?.metadata && typeof period.metadata === "object" ? period.metadata : {}),
+        sourceRowOffset: rowOff,
+      },
+    };
     const inv = buildRetainerPeriodPlaceholderInvoice({
       clientId: clientId || job?.client_id || null,
       clientName: clientName || job?.client_name || "",
       job,
-      period,
+      period: periodWithCanonicalOffset,
       previousSendDate: sendDateStr,
       defaultDaysToPay,
       slotOrder: Number(period.period_index) || 0,
@@ -213,8 +308,8 @@ export function healMissingRetainerPeriodPlaceholders({
       intervalMonths: effInterval,
     });
     created.push(inv);
-    invoicedPeriodIds.add(period.id);
-    invoicedOffsets.add(rowOff);
+    if (period.id) invoicedPeriodIds.add(period.id);
+    else unlinkedInvoicedOffsets.add(rowOff);
     if (bgKey) hasInvByBg.set(bgKey, true);
   }
 

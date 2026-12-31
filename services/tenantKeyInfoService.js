@@ -37,6 +37,7 @@ import {
   applyDirectCostsV2ToKeyInfoGrid,
   checkDirectCostsV2SchemaStatus,
   DIRECT_COSTS_V2_TKI_COLUMNS,
+  extractDirectCostsV2FromKeyInfoGrid,
   mirrorDirectCostsV2ToKeyInfoExtra,
   projectTenantKeyInfoDirectCostsV2,
 } from "./directCostsV2SchemaStatus.js";
@@ -801,9 +802,8 @@ export function extractTypedKeyInfoFromGrids({
   const fyStartDate = formattedFyStart || existing.fy_start_date || "";
 
   const revenueFocus = cell(15, "B") || existing.revenue_or_income_mode || "Revenue";
-  const rawDcMode = cell(8, "D") || existing.direct_costs_mode || "Contractors";
-  const directCostsMode =
-    revenueFocus === "Income" ? "Pass-through" : rawDcMode === "Pass-through" ? "Pass-through" : "Contractors";
+  const dcV2Parsed = extractDirectCostsV2FromKeyInfoGrid(primary, fallback, existing, getGridCellStr_, getGridCellRaw_, parsePercentOrDecimal_);
+  const directCostsMode = dcV2Parsed.direct_costs_mode;
 
   const trackedBankAccounts = [];
   const bankAccountDetails = [];
@@ -1218,15 +1218,12 @@ export function extractTypedKeyInfoFromGrids({
         ? parseNumberLoose_(rawCell(22, "B"), 7.5)
         : Number(existing.hours_per_workday ?? 7.5),
     thousands_separator: cell(5, "D") || existing.thousands_separator || ",",
-    job_costing_style: cell(11, "D") || existing.job_costing_style || "Standard",
-    standard_charge_out_rate:
-      hasAnyGrid && (!preserveMasterOnlyFields || hasRaw(12, "D"))
-        ? parseNumberLoose_(rawCell(12, "D"), 0)
-        : Number(existing.standard_charge_out_rate ?? 0),
-    contractor_day_rate:
-      hasAnyGrid && (!preserveMasterOnlyFields || hasRaw(13, "D"))
-        ? parseNumberLoose_(rawCell(13, "D"), 0)
-        : Number(existing.contractor_day_rate ?? 0),
+    job_costing_style: dcV2Parsed.isV10Grid ? (existing.job_costing_style || "Standard") : (cell(11, "D") || existing.job_costing_style || "Standard"),
+    standard_charge_out_rate: !dcV2Parsed.isV10Grid && hasAnyGrid && (!preserveMasterOnlyFields || hasRaw(12, "D")) ? parseNumberLoose_(rawCell(12, "D"), 0) : Number(existing.standard_charge_out_rate ?? 0),
+    contractor_day_rate: !dcV2Parsed.isV10Grid && hasAnyGrid && (!preserveMasterOnlyFields || hasRaw(13, "D")) ? parseNumberLoose_(rawCell(13, "D"), 0) : Number(existing.contractor_day_rate ?? 0),
+    ...(dcV2Parsed.use_direct_contractor_costs !== undefined ? { use_direct_contractor_costs: dcV2Parsed.use_direct_contractor_costs } : {}),
+    ...(dcV2Parsed.use_direct_passthrough_costs !== undefined ? { use_direct_passthrough_costs: dcV2Parsed.use_direct_passthrough_costs } : {}),
+    ...(dcV2Parsed.job_costing_pct !== undefined ? { job_costing_pct: dcV2Parsed.job_costing_pct } : {}),
     revenue_spread_method: cell(15, "D") || existing.revenue_spread_method || "EvenByMonth",
     uneven_split: cell(16, "D") || existing.uneven_split || "Yes",
     no_end_date_retainer_months:

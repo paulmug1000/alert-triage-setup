@@ -71,13 +71,15 @@ function parseArgs(argv) {
   let apply = false;
   let client = null;
   let forceRecalc = false;
+  let skipBridgeSync = false;
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === "--apply") apply = true;
     else if (argv[i] === "--dry-run") apply = false;
     else if (argv[i] === "--force-recalc") forceRecalc = true;
+    else if (argv[i] === "--skip-bridge-sync") skipBridgeSync = true;
     else if (argv[i] === "--client" && argv[i + 1]) client = String(argv[++i]).trim();
   }
-  return { apply, client, forceRecalc };
+  return { apply, client, forceRecalc, skipBridgeSync };
 }
 
 function resolveTierForYm(tiers, ym) {
@@ -94,7 +96,7 @@ function resolveTierForYm(tiers, ym) {
 
 async function run() {
   loadEnvLocalIfNeeded();
-  const { apply, client: clientFilter, forceRecalc } = parseArgs(process.argv.slice(2));
+  const { apply, client: clientFilter, forceRecalc, skipBridgeSync } = parseArgs(process.argv.slice(2));
   const supabase = getSupabaseAdmin();
   if (!supabase) throw new Error("Supabase admin client unavailable.");
 
@@ -130,14 +132,14 @@ async function run() {
     const clientName = c.client_name;
     const isLiveBridge = String(c.metadata?.sheet_bridge_mode || "").trim().toLowerCase() === "live";
 
-    if (apply && isLiveBridge) {
+    if (apply && isLiveBridge && !skipBridgeSync) {
       await checkAndSyncClientSheetBridge(clientName, {
         direction: "inbound",
         dirtyTabsHint: ["Confirmed"],
       });
     }
 
-    const [jobs, seriesRows, tierRows, periodRows, invRows] = await Promise.all([
+    const [jobs, seriesRows, tierRows, periodRows, invRows, expRows] = await Promise.all([
       fetchAllPagedRowsOrThrow(
         (from, to) =>
           supabase
@@ -189,6 +191,16 @@ async function run() {
             .range(from, to),
         { label: `pulse_job_invoices(${clientName})` }
       ),
+      fetchAllPagedRowsOrThrow(
+        (from, to) =>
+          supabase
+            .from("pulse_job_expenses")
+            .select("id, job_id, row_offset, slot_index, retainer_period_id, description, received_date, amount, status, is_placeholder")
+            .eq("client_id", clientId)
+            .order("id", { ascending: true })
+            .range(from, to),
+        { label: `pulse_job_expenses(${clientName})` }
+      ),
     ]);
 
     const seriesById = new Map(seriesRows.map((s) => [s.id, s]));
@@ -209,6 +221,11 @@ async function run() {
       if (!invsByJob.has(inv.job_id)) invsByJob.set(inv.job_id, []);
       invsByJob.get(inv.job_id).push(inv);
     }
+    const expsByJob = new Map();
+    for (const exp of expRows) {
+      if (!expsByJob.has(exp.job_id)) expsByJob.set(exp.job_id, []);
+      expsByJob.get(exp.job_id).push(exp);
+    }
 
     const toUpdate = [];
     const toInsert = [];
@@ -218,7 +235,10 @@ async function run() {
       const seriesRec = job.retainer_series_id ? seriesById.get(job.retainer_series_id) || null : null;
       if (!isFixedScheduleRetainerEntity(job, seriesRec)) continue;
 
-      const jobInvs = invsByJob.get(job.id) || [];
+      const jobInvs = [...(invsByJob.get(job.id) || [])].sort(
+        (a, b) => (Number(a.row_offset) || 0) - (Number(b.row_offset) || 0) || (Number(a.slot_index) || 0) - (Number(b.slot_index) || 0)
+      );
+      const jobExps = expsByJob.get(job.id) || [];
       const jobPeriods = [...(periodsByJob.get(job.id) || [])].sort(
         (a, b) => (Number(a.period_index) || 0) - (Number(b.period_index) || 0)
       );
@@ -337,6 +357,7 @@ async function run() {
           job,
           periods: jobPeriods,
           existingInvoices: jobInvs,
+          existingExpenses: jobExps,
           rateTiers: seriesTiers,
           intervalMonths: detectedInterval,
           sendDay,
@@ -416,7 +437,7 @@ async function run() {
       }
       if (dom === "cash") bridgeTabs.add("Cash");
     }
-    if (isLiveBridge) {
+    if (isLiveBridge && !skipBridgeSync) {
       const bridgeRes = await checkAndSyncClientSheetBridge(clientName, {
         direction: "both",
         dirtyTabsHint: [...bridgeTabs],

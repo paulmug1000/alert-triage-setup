@@ -3125,10 +3125,14 @@ export async function provisionNewClientSystem({
   if (isSupabaseConfigured()) {
     try {
       const sb = getSupabaseAdmin();
+      const alertsSchema = await import("./pulseAlertsSchemaStatus.js")
+        .then(({ checkPulseAlertsSchemaStatus }) => checkPulseAlertsSchemaStatus(sb))
+        .catch(() => null);
       const clientRowPayload = {
         client_name: cleanClientName,
         normalized_key: norm,
         status: "live",
+        ...(alertsSchema?.clientsModeColReady ? { alerts_exec_mode: "relational_read" } : {}),
         client_sheet_id: clientSheetId,
         client_sheet_url: clientUrl,
         master_sheet_id: masterSheetId,
@@ -3148,6 +3152,7 @@ export async function provisionNewClientSystem({
           stage1_read_mode: "pure_entity",
           stage2_write_mode: "pure_entity",
           stage3_automator_mode: "pure_entity",
+          alerts_exec_mode: "relational_read",
           ...(isSelfServe
             ? {
                 selfServeEdition: true,

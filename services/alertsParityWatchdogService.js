@@ -376,6 +376,7 @@ function buildCanonicalLegacyProjection_(clientRow, memRows = [], lookups = null
   for (const r of memRows) {
     if (r.alert_type === "flag_cleared") continue;
     const snap = safeJsonParse_(r.data_snapshot, {});
+    if (snap?.beyondLegacyGridCap) continue;
     const status = mapLegacyStatusToPulseAlertStatus(r.status || "cached");
     const ignoreReason = String(r.ignore_reason || "").trim();
     const derived = deriveAlertSubjectAndCondition(
@@ -827,8 +828,12 @@ export async function collectAndPersistAlertsBurnInTelemetry({
 
     activeIncidentFingerprint = incidentFingerprint;
     if (isNewIncident || cooldownElapsed) {
-      emailSubject = `Pulse alerts shadow parity: ${failedCount} client ${failedCount === 1 ? "issue" : "issues"} detected`;
-      const intro = `Parity verification between legacy alert memory and relational pulse_alerts reported issues for ${failedCount} client${failedCount === 1 ? "" : "s"}. The 21-day burn-in streak has been reset to 0. Live reads remain on legacy.`;
+      const hasRelReadChecked = shadowProdResults.some((r) => r.mode === "relational_read" || r.mode === "relational_only");
+      const readModeNote = hasRelReadChecked
+        ? "Live reads are served from relational pulse_alerts while legacy alert_memory continues running in parallel for discrepancy monitoring."
+        : "The 21-day burn-in streak has been reset to 0. Live reads remain on legacy.";
+      emailSubject = `Pulse alerts ${hasRelReadChecked ? "parity" : "shadow parity"}: ${failedCount} client ${failedCount === 1 ? "issue" : "issues"} detected`;
+      const intro = `Parity verification between legacy alert memory and relational pulse_alerts reported issues for ${failedCount} client${failedCount === 1 ? "" : "s"}. ${readModeNote}`;
       const items = sampleMismatches.slice(0, 10).map((m) => ({
         severity: "error",
         heading: m.error
@@ -876,8 +881,12 @@ export async function collectAndPersistAlertsBurnInTelemetry({
     }
   } else if (failedCount === 0 && shadowProdResults.length > 0) {
     if (prevFp && prevEmailAt) {
-      emailSubject = "Pulse alerts shadow parity: all parity issues resolved";
-      const intro = `All ${shadowProdResults.length} active shadow client(s) now match between legacy alert memory and relational pulse_alerts. The 21-day burn-in streak is now ${nextTelemetry.consecutiveCleanDays}/${nextTelemetry.requiredCleanDays} clean day(s).`;
+      const hasRelReadChecked = shadowProdResults.some((r) => r.mode === "relational_read" || r.mode === "relational_only");
+      const recoveryNote = hasRelReadChecked
+        ? "Live reads continue on relational pulse_alerts with legacy alert_memory running in parallel for discrepancy monitoring."
+        : `The 21-day burn-in streak is now ${nextTelemetry.consecutiveCleanDays}/${nextTelemetry.requiredCleanDays} clean day(s).`;
+      emailSubject = `Pulse alerts ${hasRelReadChecked ? "parity" : "shadow parity"}: all parity issues resolved`;
+      const intro = `All ${shadowProdResults.length} active client(s) now match between legacy alert memory and relational pulse_alerts. ${recoveryNote}`;
       const emailText = `${intro}\n\nTrigger: ${triggerSource}\nChecked at: ${nowIso}\nOpen Pulse Management Area: ${appUrl}/pma`;
       const emailHtml = buildAlertsParityEmailHtml_({
         title: "Pulse alerts shadow parity recovered",

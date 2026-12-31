@@ -3266,9 +3266,10 @@ export async function syncAlertMemoryRowsToPulseAlerts({
       const byFp = new Map();
       for (const ex of existingRows) {
         byTypeSubject.set(`${ex.alert_type}|${ex.subject_key}`, ex);
-        if (ex.legacy_fingerprint_hash) {
-          byTypeFp.set(`${ex.alert_type}|${ex.legacy_fingerprint_hash}`, ex);
-          if (!byFp.has(ex.legacy_fingerprint_hash)) byFp.set(ex.legacy_fingerprint_hash, ex);
+        const effFp = ex.legacy_fingerprint_hash || buildCompatFingerprintForPulseRow_(ex);
+        if (effFp) {
+          byTypeFp.set(`${ex.alert_type}|${effFp}`, ex);
+          if (!byFp.has(effFp)) byFp.set(effFp, ex);
         }
       }
 
@@ -3291,9 +3292,11 @@ export async function syncAlertMemoryRowsToPulseAlerts({
           const matchedByFp = item.fp
             ? (byTypeFp.get(`${item.derived.alertType}|${item.fp}`) || byFp.get(item.fp) || null)
             : null;
-          if (!matchedByFp && item.derived.alertType && item.derived.subjectKey) {
+          const osKey = String(item.outerSnap?.subjectKey || "").trim();
+          if (!matchedByFp && item.derived.alertType && (item.derived.subjectKey || osKey)) {
             missingTypes.add(item.derived.alertType);
-            missingSubjects.add(item.derived.subjectKey);
+            if (item.derived.subjectKey) missingSubjects.add(item.derived.subjectKey);
+            if (osKey) missingSubjects.add(osKey);
           }
         }
         if (missingTypes.size > 0 && missingSubjects.size > 0) {
@@ -3330,7 +3333,7 @@ export async function syncAlertMemoryRowsToPulseAlerts({
         // Match existing canonical row by bridged (alert_type, legacy_fingerprint_hash) first,
         // matching alertsParityWatchdogService.js verbatim so dual-key rows update in place.
         const matchedByFp = fp ? (byTypeFp.get(`${derived.alertType}|${fp}`) || byFp.get(fp) || null) : null;
-        const matchedBySubject = byTypeSubject.get(`${derived.alertType}|${derived.subjectKey}`) || null;
+        const matchedBySubject = byTypeSubject.get(`${derived.alertType}|${derived.subjectKey}`) || (outerSnap?.subjectKey ? byTypeSubject.get(`${derived.alertType}|${String(outerSnap.subjectKey).trim()}`) : null) || null;
         const existing = matchedByFp || matchedBySubject || null;
 
         if (existing) seedLiveIdsFromExistingAlert_(lookups, existing);
@@ -3439,6 +3442,7 @@ export async function syncAlertMemoryRowsToPulseAlerts({
           action_taken: actionTaken,
         });
 
+        if (existing?.beyond_legacy_grid_cap && !existing?.legacy_fingerprint_hash) rowPayload.legacy_fingerprint_hash = "";
         preserveExistingAlertFks_(rowPayload, existing);
         applyCachedOptionsToPulseRow_(
           rowPayload,
@@ -3908,7 +3912,7 @@ export async function compactPulseAlerts({
 
   const shadowClientNames = [];
   for (const entry of modeMap.byClientId.values()) {
-    if (entry.mode === "shadow") shadowClientNames.push(entry.clientName);
+    if (entry.mode === "shadow" || entry.mode === "relational_read") shadowClientNames.push(entry.clientName);
   }
   const activeLegacyShadowHashes = new Set();
   if (shadowClientNames.length > 0) {
@@ -3938,7 +3942,7 @@ export async function compactPulseAlerts({
     const tsMs = Date.parse(String(r.last_rechecked_at || r.last_seen_at || r.first_seen_at || ""));
     const ageDays = Number.isFinite(tsMs) ? (nowMs - tsMs) / DAY_MS : NaN;
     const clEntry = modeMap.byClientId.get(r.client_id);
-    const isShadowClient = clEntry?.mode === "shadow";
+    const isShadowClient = clEntry?.mode === "shadow" || clEntry?.mode === "relational_read";
 
     let keep = false;
     if (

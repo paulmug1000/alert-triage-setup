@@ -351,6 +351,12 @@ function mapSupabaseAlertMemoryRow_(r) {
  * scans on interactive single-alert or client-scoped actions. Falls back to readAlertMemory
  * in Sheets mode or on query error.
  */
+function isBeyondLegacyGridCapRow_(rowOrPayload, dataSnapshotStr = "") {
+  if (rowOrPayload && Boolean(rowOrPayload.beyondLegacyGridCap)) return true;
+  const raw = typeof dataSnapshotStr === "string" ? dataSnapshotStr : (typeof rowOrPayload?.dataSnapshot === "string" ? rowOrPayload.dataSnapshot : "");
+  return Boolean(raw && /"beyondLegacyGridCap"\s*:\s*true/.test(raw));
+}
+
 export async function queryAlertMemoryTargeted(
   sheets,
   automationCommanderSheetId,
@@ -364,12 +370,13 @@ export async function queryAlertMemoryTargeted(
     statuses = [],
     category = "",
     includeJson = true,
+    rawLegacyOnly = false,
   } = {}
 ) {
   const supabaseActive = await isSupabaseControlPlaneActive();
   const sb = supabaseActive ? getSupabaseAdmin() : null;
   if (!sb) {
-    return readAlertMemory(sheets, automationCommanderSheetId);
+    return readAlertMemory(sheets, automationCommanderSheetId, { rawLegacyOnly });
   }
 
   const cleanHashes = [...new Set((Array.isArray(hashes) ? hashes : [hashes]).filter(Boolean))];
@@ -379,7 +386,7 @@ export async function queryAlertMemoryTargeted(
   const hasSecondaryFilters = Boolean(cleanClients.length > 0 || cleanTypes.length > 0 || cleanStatuses.length > 0 || category);
 
   if (cleanHashes.length === 0 && !hasSecondaryFilters) {
-    return readAlertMemory(sheets, automationCommanderSheetId);
+    return readAlertMemory(sheets, automationCommanderSheetId, { rawLegacyOnly });
   }
 
   const selectCols = includeJson
@@ -401,7 +408,7 @@ export async function queryAlertMemoryTargeted(
   try {
     const { loadClientsAlertsExecModeMap, queryPulseAlertsAsCompatMemoryRows } = await import("./relationalAlertsService.js");
     const modeMap = await loadClientsAlertsExecModeMap(sb);
-    const hasRelRead = modeMap.relationalReadClients.length > 0;
+    const hasRelRead = !rawLegacyOnly && modeMap.relationalReadClients.length > 0;
 
     if (hasRelRead) {
       const relClientNamesLower = new Set(
@@ -537,6 +544,7 @@ export async function queryAlertMemoryTargeted(
     const out = [];
     for (const rows of resultSets) {
       for (const r of rows || []) {
+        if (rawLegacyOnly && modeMap.relationalOnlyClientNamesLower.has(String(r.client_name || "").trim().toLowerCase())) continue;
         const dedupKey = r.fingerprint_hash || `row:${r.sheet_row_index}`;
         if (seen.has(dedupKey)) continue;
         seen.add(dedupKey);
@@ -546,17 +554,18 @@ export async function queryAlertMemoryTargeted(
     return out;
   } catch (sbErr) {
     console.warn("⚠️ Supabase queryAlertMemoryTargeted fallback:", sbErr.message);
-    return readAlertMemory(sheets, automationCommanderSheetId);
+    return readAlertMemory(sheets, automationCommanderSheetId, { rawLegacyOnly });
   }
 }
 
 export async function readAlertMemory(sheets, automationCommanderSheetId, options = {}) {
   const bypassCache = Boolean(options?.bypassCache);
+  const rawLegacyOnly = Boolean(options?.rawLegacyOnly);
   const now = Date.now();
   const supabaseActive = await isSupabaseControlPlaneActive();
   const memoryTtlMs = supabaseActive ? 5000 : 60000;
 
-  if (!bypassCache && _alertMemoryMemoryCache && (now - _alertMemoryCachedAt < memoryTtlMs)) {
+  if (!bypassCache && !rawLegacyOnly && _alertMemoryMemoryCache && (now - _alertMemoryCachedAt < memoryTtlMs)) {
     return [..._alertMemoryMemoryCache];
   }
 
@@ -568,7 +577,7 @@ export async function readAlertMemory(sheets, automationCommanderSheetId, option
       const sb = getSupabaseAdmin();
       const { loadClientsAlertsExecModeMap, queryPulseAlertsAsCompatMemoryRows } = await import("./relationalAlertsService.js");
       const modeMap = await loadClientsAlertsExecModeMap(sb);
-      if (modeMap.relationalReadClients.length > 0) {
+      if (!rawLegacyOnly && modeMap.relationalReadClients.length > 0) {
         const relClientIds = modeMap.relationalReadClients.map((c) => c.id);
         const relClientNamesLower = new Set(
           modeMap.relationalReadClients.map((c) => String(c.clientName || "").trim().toLowerCase()).filter(Boolean)
@@ -604,9 +613,14 @@ export async function readAlertMemory(sheets, automationCommanderSheetId, option
           .order("fingerprint_hash", { ascending: true })
       );
       if (Array.isArray(dbRows)) {
-        const parsed = dbRows.map((r) => mapSupabaseAlertMemoryRow_(r));
-        _alertMemoryMemoryCache = parsed;
-        _alertMemoryCachedAt = now;
+        const parsed = (rawLegacyOnly
+          ? dbRows.filter((r) => !modeMap.relationalOnlyClientNamesLower.has(String(r.client_name || "").trim().toLowerCase()))
+          : dbRows
+        ).map((r) => mapSupabaseAlertMemoryRow_(r));
+        if (!rawLegacyOnly) {
+          _alertMemoryMemoryCache = parsed;
+          _alertMemoryCachedAt = now;
+        }
         return [...parsed];
       }
     } catch (sbErr) {
@@ -1329,8 +1343,9 @@ export async function appendAlertMemoryRow(sheets, automationCommanderSheetId, p
         const { loadClientsAlertsExecModeMap, syncAlertMemoryRowsToPulseAlerts } = await import("./relationalAlertsService.js");
         const modeMap = await loadClientsAlertsExecModeMap(sb);
         const isRelOnly = modeMap.relationalOnlyClientNamesLower.has(String(clientName || "").trim().toLowerCase());
+        const skipLegacyWrite = isRelOnly || isBeyondLegacyGridCapRow_(payload, dataSnapshot);
 
-        if (!isRelOnly && (targetStatus === "cached" || targetStatus === "pending_automation")) {
+        if (!skipLegacyWrite && (targetStatus === "cached" || targetStatus === "pending_automation")) {
           const { data: existingRow } = await sb
             .from("alert_memory")
             .select("status, ignore_reason, first_seen, sheet_row_index")
@@ -1363,7 +1378,7 @@ export async function appendAlertMemoryRow(sheets, automationCommanderSheetId, p
           data_snapshot: dataSnapshot || "",
           category: normalizedCategory,
         };
-        if (!isRelOnly) {
+        if (!skipLegacyWrite) {
           const [{ error: upsertErr }] = await Promise.all([
             sb.from("alert_memory").upsert(sbRow, { onConflict: "fingerprint_hash" }),
             syncPmaTaskRowsToSupabase_(sb, [sbRow]),
@@ -1549,7 +1564,7 @@ export async function appendAlertMemoryRowsBatch(sheets, automationCommanderShee
           const { loadClientsAlertsExecModeMap, syncAlertMemoryRowsToPulseAlerts } = await import("./relationalAlertsService.js");
           const modeMap = await loadClientsAlertsExecModeMap(sb);
           const legacyWriteRows = sbRows.filter(
-            (r) => !modeMap.relationalOnlyClientNamesLower.has(String(r.client_name || "").trim().toLowerCase())
+            (r) => !modeMap.relationalOnlyClientNamesLower.has(String(r.client_name || "").trim().toLowerCase()) && !isBeyondLegacyGridCapRow_(null, r.data_snapshot)
           );
           if (legacyWriteRows.length > 0) {
             const { error: sbUpsertErr } = await sb.from("alert_memory").upsert(legacyWriteRows, { onConflict: "fingerprint_hash" });
@@ -1704,6 +1719,7 @@ export async function updateAlertMemoryRow(sheets, automationCommanderSheetId, r
           const { loadClientsAlertsExecModeMap, syncAlertMemoryRowsToPulseAlerts } = await import("./relationalAlertsService.js");
           const modeMap = await loadClientsAlertsExecModeMap(sb);
           const isRelOnly = modeMap.relationalOnlyClientNamesLower.has(String(cleanUpdates.clientName || "").trim().toLowerCase());
+          const skipLegacyWrite = isRelOnly || isBeyondLegacyGridCapRow_(cleanUpdates, cleanUpdates.dataSnapshot);
           const subTasks = [];
           let sbRow = null;
           if (cleanUpdates.fingerprintHash) {
@@ -1722,13 +1738,13 @@ export async function updateAlertMemoryRow(sheets, automationCommanderSheetId, r
               category: targetCategory,
               ...(rowIndex != null ? { sheet_row_index: rowIndex } : {}),
             };
-            if (!isRelOnly) {
+            if (!skipLegacyWrite) {
               subTasks.push(sb.from("alert_memory").upsert(sbRow, { onConflict: "fingerprint_hash" }));
             }
             subTasks.push(syncPmaTaskRowsToSupabase_(sb, [sbRow]));
           }
           if (oldHash) {
-            if (!isRelOnly) {
+            if (!skipLegacyWrite) {
               subTasks.push(
                 sb
                   .from("alert_memory")
@@ -1907,7 +1923,7 @@ export async function updateAlertMemoryRowsBatch(sheets, automationCommanderShee
           const { loadClientsAlertsExecModeMap, syncAlertMemoryRowsToPulseAlerts } = await import("./relationalAlertsService.js");
           const modeMap = await loadClientsAlertsExecModeMap(sb);
           const legacyWriteRows = sbRows.filter(
-            (r) => !modeMap.relationalOnlyClientNamesLower.has(String(r.client_name || "").trim().toLowerCase())
+            (r) => !modeMap.relationalOnlyClientNamesLower.has(String(r.client_name || "").trim().toLowerCase()) && !isBeyondLegacyGridCapRow_(null, r.data_snapshot)
           );
           const subTasks = [];
           if (legacyWriteRows.length > 0) {
@@ -1973,7 +1989,7 @@ export async function compactAlertMemory(sheets, automationCommanderSheetId, opt
   const { dryRun = false, force = false } = options;
   console.log(`[compactAlertMemory] Starting compaction for Automation Commander ${automationCommanderSheetId} (dryRun=${dryRun})...`);
 
-  const existingRows = await readAlertMemory(sheets, automationCommanderSheetId);
+  const existingRows = await readAlertMemory(sheets, automationCommanderSheetId, { bypassCache: true, rawLegacyOnly: true });
 
   if (existingRows.length === 0) {
     console.log(`[compactAlertMemory] AlertMemory is empty. Nothing to compact.`);
@@ -2178,45 +2194,69 @@ export async function compactAlertMemory(sheets, automationCommanderSheetId, opt
     }
   }
 
-  // Synchronize in-memory and Redis caches immediately
-  _alertMemoryMemoryCache = kept;
-  _alertMemoryCachedAt = Date.now();
-
-  try {
-    if (redisClient?.isOpen && automationCommanderSheetId) {
-      await redisClient.set(
-        `pulse:alert_memory:${automationCommanderSheetId}`,
-        JSON.stringify(kept),
-        { EX: 86400 * 7 }
-      );
-      console.log(`[compactAlertMemory] Updated Redis pulse:alert_memory:${automationCommanderSheetId} with ${kept.length} rows.`);
-    }
-  } catch (rErr) {
-    console.warn(`[compactAlertMemory] Redis alert_memory update error:`, rErr.message);
+  let hasRelReadClients = false;
+  if (isSupabaseConfigured()) {
+    try {
+      const sb = getSupabaseAdmin();
+      if (sb) {
+        const { loadClientsAlertsExecModeMap } = await import("./relationalAlertsService.js");
+        const modeMap = await loadClientsAlertsExecModeMap(sb);
+        hasRelReadClients = modeMap.relationalReadClients.length > 0;
+      }
+    } catch { }
   }
 
-  // Synchronize handled hashes map
-  const handledMap = {};
-  for (const r of kept) {
-    if (r.status && r.status !== "cached" && r.status !== "pending_automation") {
-      handledMap[r.fingerprintHash] = r.status;
-    }
-  }
-  _handledHashesMemoryCache = handledMap;
-  _handledHashesCachedAt = Date.now();
-
-  try {
+  if (hasRelReadClients) {
+    // Under relational_read/only, do not overwrite live caches with raw alert_memory-only rows.
+    await invalidateAlertMemoryCache(automationCommanderSheetId);
     if (redisClient?.isOpen && automationCommanderSheetId) {
-      await redisClient.set(
-        `pulse:alert_memory_handled:${automationCommanderSheetId}`,
-        JSON.stringify(handledMap),
-        { EX: 86400 * 7 }
-      );
+      await redisClient.del(`pulse:alert_memory_handled:${automationCommanderSheetId}`).catch(() => {});
       await bumpHandledHashesVersion_(automationCommanderSheetId);
-      console.log(`[compactAlertMemory] Updated Redis handled hashes map with ${Object.keys(handledMap).length} entries.`);
     }
-  } catch (rErr) {
-    console.warn(`[compactAlertMemory] Redis handled map update error:`, rErr.message);
+    _handledHashesMemoryCache = null;
+    _handledHashesCachedAt = 0;
+    await readHandledAlertHashes(sheets, automationCommanderSheetId, true).catch(() => {});
+  } else {
+    // Synchronize in-memory and Redis caches immediately
+    _alertMemoryMemoryCache = kept;
+    _alertMemoryCachedAt = Date.now();
+
+    try {
+      if (redisClient?.isOpen && automationCommanderSheetId) {
+        await redisClient.set(
+          `pulse:alert_memory:${automationCommanderSheetId}`,
+          JSON.stringify(kept),
+          { EX: 86400 * 7 }
+        );
+        console.log(`[compactAlertMemory] Updated Redis pulse:alert_memory:${automationCommanderSheetId} with ${kept.length} rows.`);
+      }
+    } catch (rErr) {
+      console.warn(`[compactAlertMemory] Redis alert_memory update error:`, rErr.message);
+    }
+
+    // Synchronize handled hashes map
+    const handledMap = {};
+    for (const r of kept) {
+      if (r.status && r.status !== "cached" && r.status !== "pending_automation") {
+        handledMap[r.fingerprintHash] = r.status;
+      }
+    }
+    _handledHashesMemoryCache = handledMap;
+    _handledHashesCachedAt = Date.now();
+
+    try {
+      if (redisClient?.isOpen && automationCommanderSheetId) {
+        await redisClient.set(
+          `pulse:alert_memory_handled:${automationCommanderSheetId}`,
+          JSON.stringify(handledMap),
+          { EX: 86400 * 7 }
+        );
+        await bumpHandledHashesVersion_(automationCommanderSheetId);
+        console.log(`[compactAlertMemory] Updated Redis handled hashes map with ${Object.keys(handledMap).length} entries.`);
+      }
+    } catch (rErr) {
+      console.warn(`[compactAlertMemory] Redis handled map update error:`, rErr.message);
+    }
   }
 
   let pulseAlertsCompact = { skipped: true, originalRows: 0, keptRows: 0, prunedRows: 0, optionsClearedCount: 0 };

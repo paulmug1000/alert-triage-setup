@@ -1,3 +1,4 @@
+import { resetOfflineHarness } from "./helpers/offline-harness.mjs";
 import { readModuleFamilySource } from "./helpers/readSplitSource.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -443,6 +444,7 @@ test("Cat168.6: Wiring contract assertions across alertMemory, alertState, triag
   const sweepSrc = readSource("services/triageSweepService.js");
   assert.match(sweepSrc, /includeUncappedAdditions:\s*clItems\.some/);
   assert.match(sweepSrc, /skipPulseAlertsMirror:\s*true/);
+  assert.match(sweepSrc, /rawLegacyOnly:\s*true/);
 
   const yeSrc = readSource("services/yeJournalTreatmentsService.js");
   assert.match(yeSrc, /loadActiveClientProactiveRowsForYe_/);
@@ -450,4 +452,142 @@ test("Cat168.6: Wiring contract assertions across alertMemory, alertState, triag
   const cronSrc = readSource("pages/api/cron.js");
   assert.match(cronSrc, /pulseAlertsPrunedRows/);
   assert.match(cronSrc, /pulseAlertsOptionsCleared/);
+});
+
+test("Cat168.7: relational_read preserves independent raw alert_memory reads, protects >90d active rows in compaction, keeps beyond_legacy_grid_cap out of alert_memory, and updates watchdog copy", async () => {
+  resetPulseAlertsSchemaStatusCache();
+  invalidateClientsAlertsExecModeCache();
+  const { readAlertMemory, queryAlertMemoryTargeted, updateAlertMemoryRow } = await import("../../services/alertMemory.js");
+  const { collectAndPersistAlertsBurnInTelemetry } = await import("../../services/alertsParityWatchdogService.js");
+  const daysAgo = (d) => new Date(Date.now() - d * 86_400_000).toISOString();
+
+  const h = resetOfflineHarness({
+    supabaseSeed: {
+      clients: [
+        { id: CLIENT_REL_READ, client_name: "RelRead Co", normalized_key: "relread_co", status: "live", alerts_exec_mode: "relational_read", metadata: { alerts_exec_mode: "relational_read", pulseLive: true } },
+        { id: CLIENT_REL_ONLY, client_name: "RelOnly Co", normalized_key: "relonly_co", status: "live", alerts_exec_mode: "relational_only", metadata: { alerts_exec_mode: "relational_only", pulseLive: true } },
+      ],
+      client_setup_state: [],
+      pulse_jobs: [],
+      pulse_job_invoices: [],
+      pulse_job_expenses: [],
+      pulse_retainer_series: [],
+      pulse_retainer_periods: [],
+      pulse_outgoing_items: [],
+      pulse_contractor_entries: [],
+      pulse_employees: [],
+      accounting_invoices: [],
+      accounting_direct_costs: [],
+      crm_deals_raw: [],
+      pma_tasks: [],
+      system_config: [
+        { key: "control_plane_mode", value: "supabase" },
+        { key: "pulse_alerts_burnin_telemetry", value: { lastRunStatus: "mismatch", activeIncidentFingerprint: "prevfp", lastAlertEmailSentAt: daysAgo(1), cleanDaysHistory: [] } },
+      ],
+      alert_memory: [
+        { fingerprint_hash: "leg_only_fp_1", client_name: "RelRead Co", alert_type: "uninvoiced_revenue", status: "cached", category: "proactive", alert_summary: "Legacy row", data_snapshot: JSON.stringify({ stableJobKey: "job-1" }), first_seen: daysAgo(120), last_seen: daysAgo(120), last_rechecked: daysAgo(120), ignore_reason: "", cached_options_json: "" },
+        { fingerprint_hash: "relonly_leg_1", client_name: "RelOnly Co", alert_type: "uninvoiced_revenue", status: "cached", category: "proactive", alert_summary: "Should be filtered", data_snapshot: "{}", first_seen: daysAgo(1), last_seen: daysAgo(1), last_rechecked: daysAgo(1), ignore_reason: "", cached_options_json: "" },
+      ],
+      pulse_alerts: [
+        {
+          id: "20000000-0000-4000-8000-000000000001",
+          client_id: CLIENT_REL_READ,
+          client_name: "RelRead Co",
+          category: "proactive",
+          alert_type: "uninvoiced_revenue",
+          subject_key: "job:job-1",
+          condition_hash: "cond-1",
+          legacy_fingerprint_hash: "leg_only_fp_1",
+          status: "active",
+          alert_summary: "Relational row (old >90d)",
+          cached_options_json: "",
+          beyond_legacy_grid_cap: false,
+          ignore_reason: "",
+          payload: { stableJobKey: "job-1" },
+          history: [],
+          first_seen_at: daysAgo(120),
+          last_seen_at: daysAgo(120),
+          last_rechecked_at: daysAgo(120),
+        },
+        {
+          id: "20000000-0000-4000-8000-000000000002",
+          client_id: CLIENT_REL_READ,
+          client_name: "RelRead Co",
+          category: "proactive",
+          alert_type: "salary_forecast_in_actual_month",
+          subject_key: "emp_ym:overflow-55:2026-12",
+          condition_hash: "ovf-cond-2",
+          legacy_fingerprint_hash: "",
+          status: "active",
+          alert_summary: "Overflow employee 55",
+          cached_options_json: "",
+          beyond_legacy_grid_cap: true,
+          ignore_reason: "",
+          payload: { monthKey: "2026-12" },
+          history: [],
+          first_seen_at: daysAgo(2),
+          last_seen_at: daysAgo(2),
+          last_rechecked_at: daysAgo(2),
+        },
+      ],
+    },
+    redisOpen: true,
+    controlPlaneSource: "supabase",
+  });
+  const sb = h.supabase;
+
+  try {
+    // 1. Default live read serves pulse_alerts (including beyond_legacy_grid_cap row)
+    const liveRows = await readAlertMemory(null, "ac-test", { bypassCache: true });
+    assert.equal(liveRows.length, 2);
+    const ovfLive = liveRows.find((r) => r.beyondLegacyGridCap);
+    assert.ok(ovfLive, "Live read under relational_read must surface beyond_legacy_grid_cap row");
+
+    // 2. rawLegacyOnly read returns raw alert_memory for relational_read, excluding relational_only
+    const rawRows = await readAlertMemory(null, "ac-test", { bypassCache: true, rawLegacyOnly: true });
+    assert.equal(rawRows.length, 1);
+    assert.equal(rawRows[0].fingerprintHash, "leg_only_fp_1");
+
+    const rawTargeted = await queryAlertMemoryTargeted(null, "ac-test", { clientName: "RelRead Co", rawLegacyOnly: true });
+    assert.equal(rawTargeted.length, 1);
+    assert.equal(rawTargeted[0].fingerprintHash, "leg_only_fp_1");
+
+    // 3. Updating a beyond_legacy_grid_cap row updates pulse_alerts and skips alert_memory
+    await updateAlertMemoryRow(null, "ac-test", null, {
+      ...ovfLive,
+      status: "ignored",
+      ignoreReason: "Overflow acknowledged",
+    });
+    const { data: legAfter } = await sb.from("alert_memory").select("fingerprint_hash").eq("client_name", "RelRead Co");
+    assert.equal(legAfter.length, 1, "beyond_legacy_grid_cap row must NOT be written into alert_memory");
+    const { data: paOvfAfter } = await sb
+      .from("pulse_alerts")
+      .select("status, ignore_reason, legacy_fingerprint_hash, beyond_legacy_grid_cap")
+      .eq("id", "20000000-0000-4000-8000-000000000002")
+      .single();
+    assert.equal(paOvfAfter.status, "ignored");
+    assert.equal(paOvfAfter.ignore_reason, "Overflow acknowledged");
+    assert.equal(paOvfAfter.legacy_fingerprint_hash, "");
+    assert.equal(paOvfAfter.beyond_legacy_grid_cap, true);
+
+    // 4. compactPulseAlerts preserves >90d active rows for relational_read clients when still in alert_memory
+    const compactRes = await compactPulseAlerts({ supabase: sb });
+    assert.equal(compactRes.prunedRows, 0, "compactPulseAlerts must keep >90d active row tracked in alert_memory under relational_read");
+
+    // 5. Parity check remains green (beyond_legacy_grid_cap ignored row does not cause false drift)
+    const parity = await verifyRelationalAlertsParity({ clientName: "RelRead Co", onlyActive: false, supabase: sb });
+    assert.equal(parity.parityReport.results[0].matched, true);
+
+    // 6. Parity recovery/alert email copy reflects relational_read live reads
+    const sent = [];
+    await collectAndPersistAlertsBurnInTelemetry({
+      triggerSource: "test_rel_read",
+      supabase: sb,
+      sendMailFn: async (msg) => { sent.push(msg); },
+    });
+    assert.equal(sent.length, 1);
+    assert.match(sent[0].text, /relational pulse_alerts/);
+  } finally {
+    invalidateClientsAlertsExecModeCache();
+  }
 });

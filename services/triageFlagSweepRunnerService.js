@@ -893,8 +893,8 @@ export async function handleRunFlagSweep(req, res, sheets) {
               if (activeStaleEntries.length > 0) {
                 if (!sweepShared.memoryRows && acIdSweep) {
                   sweepShared.memoryRows = isSingleClientSweep && clientRows.length === 1 && clientRows[0]?.clientName
-                    ? await queryAlertMemoryTargeted(sheets, acIdSweep, { clientName: clientRows[0].clientName })
-                    : await readAlertMemory(sheets, acIdSweep, { bypassCache: true });
+                    ? await queryAlertMemoryTargeted(sheets, acIdSweep, { clientName: clientRows[0].clientName, rawLegacyOnly: true })
+                    : await readAlertMemory(sheets, acIdSweep, { bypassCache: true, rawLegacyOnly: true });
                 }
                 const delayDays = autoLogType === "invoiceStaleUnsentChanges" ? clientInvPushDays : clientExpPushDays;
                 const selectedAlerts = selectEligibleStaleAutoLogAlerts_({
@@ -1160,8 +1160,8 @@ export async function handleRunFlagSweep(req, res, sheets) {
       }
       if (!sweepShared.memoryRows) {
         sweepShared.memoryRows = isSingleClientSweep && clientRows.length === 1 && clientRows[0]?.clientName
-          ? await queryAlertMemoryTargeted(sheets, acIdSweep, { clientName: clientRows[0].clientName })
-          : await readAlertMemory(sheets, acIdSweep, { bypassCache: true });
+          ? await queryAlertMemoryTargeted(sheets, acIdSweep, { clientName: clientRows[0].clientName, rawLegacyOnly: true })
+          : await readAlertMemory(sheets, acIdSweep, { bypassCache: true, rawLegacyOnly: true });
       }
       const memoryRows = sweepShared.memoryRows;
       const handledHashes = getHandledFingerprintHashes_(memoryRows);

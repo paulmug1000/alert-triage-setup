@@ -40,6 +40,7 @@ import { buildRetainerChildRowsWritePlan } from "../../services/retainersFixedSe
 import { auditInvoiceGapsOnRepo, auditRetainerInvoicesOnRepo_ } from "../../services/automators/pureInvoiceAutomatorService.js";
 import { findSlotWithTolerance_ } from "../../services/nativeInvoiceAutomatorService.js";
 import { inspectInboundRetainerInvoiceEdits_ } from "../../services/sheetBridge/retainerInboundGuard.js";
+import { healMissingRetainerPeriodPlaceholders } from "../../services/utils/retainerPeriodPlaceholderHealer.js";
 import { classifyRevenueMismatchInvoiceSlot } from "../../utils/helpers.js";
 
 const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1")), "../..");
@@ -437,4 +438,72 @@ test("Cat270.6: auditRetainerInvoicesOnRepo_ restores missing PLACE-INV placehol
   assert.equal(healedUni.some((i) => i.retainer_period_id === "up1" || i.retainer_period_id === "up2"), false, "Non-anchor bg_q1 months must stay blank");
   assert.equal(healedUni.some((i) => i.retainer_period_id === "up3"), false, "Paused period must stay blank");
   assert.equal(perByJob.get(unifiedJob.id).length, 5, "Must not duplicate unified periods");
+});
+
+test("Cat270.7: healMissingRetainerPeriodPlaceholders ignores row_offset collisions from linked earlier invoices and aligns to shifted expense offsets", () => {
+  const job = {
+    id: "j-yondr-shift",
+    customer_name: "Yondr | Editorial",
+    job_name: "Editorial work",
+    job_type: "Retainer",
+    revenue: 4170,
+    direct_costs: 2250,
+    vat_applicable: "Yes",
+    start_date: "1-Feb-26",
+    end_date: "31-Dec-2050",
+    no_end_date: true,
+    sheet_child_row_count: 17,
+    extra_fields: {},
+  };
+  // Earlier months had expense overflow (+3 child-row shift), so 2026-10..2026-12 sit on row_offset 12..14
+  // while 2027-01..2027-03 still carry unshifted metadata.sourceRowOffset = 12..14 and expenses sit on 15..17.
+  const periods = [
+    { id: "p-mar", period_index: 1, period_ym: "2026-03", revenue: 7420.8, period_status: "active", metadata: { sourceRowOffset: 2, unifiedPeriodAnchor: true } },
+    { id: "p-oct", period_index: 8, period_ym: "2026-10", revenue: 2539, period_status: "active", metadata: { sourceRowOffset: 9, unifiedPeriodAnchor: true } },
+    { id: "p-nov", period_index: 9, period_ym: "2026-11", revenue: 3246, period_status: "active", metadata: { sourceRowOffset: 10, unifiedPeriodAnchor: true } },
+    { id: "p-dec", period_index: 10, period_ym: "2026-12", revenue: 4195.88, period_status: "active", metadata: { sourceRowOffset: 11, unifiedPeriodAnchor: true } },
+    { id: "p-jan", period_index: 11, period_ym: "2027-01", revenue: 4170, period_status: "active", metadata: { sourceRowOffset: 12, unifiedPeriodAnchor: true } },
+    { id: "p-feb", period_index: 12, period_ym: "2027-02", revenue: 4170, period_status: "active", metadata: { sourceRowOffset: 13, unifiedPeriodAnchor: true } },
+    { id: "p-mar27", period_index: 13, period_ym: "2027-03", revenue: 4170, period_status: "active", metadata: { sourceRowOffset: 14, unifiedPeriodAnchor: true } },
+  ];
+  const existingInvoices = [
+    { id: "inv-mar", job_id: job.id, retainer_period_id: "p-mar", row_offset: 2, slot_index: 0, amount: 7420.8, invoice_ref: "T305879552", send_date: "31-Mar-26", status: "Paid", is_placeholder: false },
+    { id: "inv-oct", job_id: job.id, retainer_period_id: "p-oct", row_offset: 12, slot_index: 0, amount: 2539, invoice_ref: "T305879583", send_date: "28-Oct-26", status: "Paid", is_placeholder: false },
+    { id: "inv-nov", job_id: job.id, retainer_period_id: "p-nov", row_offset: 13, slot_index: 0, amount: 3246, invoice_ref: "T305879586", send_date: "30-Nov-26", status: "Paid", is_placeholder: false },
+    { id: "inv-dec", job_id: job.id, retainer_period_id: "p-dec", row_offset: 14, slot_index: 0, amount: 4195.88, invoice_ref: "T305879590", send_date: "29-Dec-26", status: "Sent", is_placeholder: false },
+  ];
+  const existingExpenses = [
+    { id: "exp-jan", job_id: job.id, retainer_period_id: "p-jan", row_offset: 15, slot_index: 0, amount: 2250, description: "Placeholder Entry - Project Direct Cost", received_date: "26-Jan-27", status: "", is_placeholder: true },
+    { id: "exp-feb", job_id: job.id, retainer_period_id: "p-feb", row_offset: 16, slot_index: 0, amount: 2250, description: "Placeholder Entry - Project Direct Cost", received_date: "26-Feb-27", status: "", is_placeholder: true },
+    { id: "exp-mar27", job_id: job.id, retainer_period_id: "p-mar27", row_offset: 17, slot_index: 0, amount: 2250, description: "Placeholder Entry - Project Direct Cost", received_date: "26-Mar-27", status: "", is_placeholder: true },
+  ];
+  const rateTiers = [
+    { effective_from_ym: "2026-02", effective_to_ym: null, monthly_revenue: 4170, billing_interval_months: 1, invoice_send_day: 26, tier_status: "active" },
+  ];
+
+  const healed = healMissingRetainerPeriodPlaceholders({
+    clientId: "c-inc",
+    clientName: "Incredibble",
+    job,
+    periods,
+    existingInvoices,
+    existingExpenses,
+    rateTiers,
+    intervalMonths: 1,
+    sendDay: 26,
+    defaultDaysToPay: 28,
+  });
+
+  assert.equal(healed.length, 3, "All 3 unbilled Jan-Mar 2027 periods must be restored despite row_offset 12..14 collision");
+  assert.deepEqual(
+    healed.map((i) => ({ pid: i.retainer_period_id, roff: i.row_offset, date: i.send_date, amt: i.amount })),
+    [
+      { pid: "p-jan", roff: 15, date: "26-Jan-27", amt: 4170 },
+      { pid: "p-feb", roff: 16, date: "26-Feb-27", amt: 4170 },
+      { pid: "p-mar27", roff: 17, date: "26-Mar-27", amt: 4170 },
+    ]
+  );
+  assert.match(healed[0].invoice_ref, /^PLACE-INV-Jan-27-\d{4}$/);
+  assert.match(healed[1].invoice_ref, /^PLACE-INV-Feb-27-\d{4}$/);
+  assert.match(healed[2].invoice_ref, /^PLACE-INV-Mar-27-\d{4}$/);
 });

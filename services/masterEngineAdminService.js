@@ -3798,10 +3798,15 @@ export async function seedNewClientTemplatesToSupabase(
     existingClientRow?.metadata && typeof existingClientRow.metadata === "object"
       ? existingClientRow.metadata
       : {};
+  const nextAlertsExecMode = String(existingMetaObj.alerts_exec_mode || "relational_read").trim().toLowerCase() || "relational_read";
+  const alertsSchema = await import("./pulseAlertsSchemaStatus.js")
+    .then(({ checkPulseAlertsSchemaStatus }) => checkPulseAlertsSchemaStatus(supabase))
+    .catch(() => null);
   const { error: flagStampErr } = await supabase
     .from("clients")
     .update({
       updated_at: nowIso,
+      ...(alertsSchema?.clientsModeColReady ? { alerts_exec_mode: nextAlertsExecMode } : {}),
       metadata: {
         ...existingMetaObj,
         phase9_calc_mode: "pure_relational",
@@ -3811,6 +3816,7 @@ export async function seedNewClientTemplatesToSupabase(
         stage1_read_mode: "pure_entity",
         stage2_write_mode: "pure_entity",
         stage3_automator_mode: "pure_entity",
+        alerts_exec_mode: nextAlertsExecMode,
         ...(clientUrl ? { clientUrl } : {}),
         ...(masterUrl ? { masterUrl } : {}),
         ...(reconUrl ? { reconUrl } : {}),
@@ -3879,16 +3885,22 @@ export async function promoteClientThroughPhase7And8(clientName, { triggeredBy =
     if (!row?.id) return { skipped: true };
     const nowIso = new Date().toISOString();
     const existingMeta = row.metadata && typeof row.metadata === "object" ? row.metadata : {};
+    const nextAlertsExecMode = String(existingMeta.alerts_exec_mode || "relational_read").trim().toLowerCase() || "relational_read";
+    const alertsSchema = await import("./pulseAlertsSchemaStatus.js")
+      .then(({ checkPulseAlertsSchemaStatus }) => checkPulseAlertsSchemaStatus(supabase))
+      .catch(() => null);
     const { error: stampErr } = await supabase
       .from("clients")
       .update({
         updated_at: nowIso,
+        ...(alertsSchema?.clientsModeColReady ? { alerts_exec_mode: nextAlertsExecMode } : {}),
         metadata: {
           ...existingMeta,
           bridge_codec_mode: "direct_sql",
           stage1_read_mode: "pure_entity",
           stage2_write_mode: "pure_entity",
           stage3_automator_mode: "pure_entity",
+          alerts_exec_mode: nextAlertsExecMode,
         },
       })
       .eq("id", row.id);

@@ -3,11 +3,17 @@
  * PULSE CLI — WAVE 10 UNIFIED DUAL DIRECT COSTS SHEET MIGRATION (`v9.1` -> `v10.0`)
  * ============================================================================
  * Coordinated upgrade of paired Client Google Sheets (`AGENTS.md` Rules 8, 14, 15, 17):
+ *   - Skips virtual pure-relational sheet IDs (`sb-*`)
+ *   - Expands `Calcs` tab to >= 287 columns (`JZ:KA`) when `columnCount < 287`
  *   - Upgrades `KeyInfo` (`A1 = "v10.0"`, `D8`, `D9 = "OK"`, `D11`, `D12`, `D13 = ""`)
- *   - Upgrades `Confirmed` & `Pipeline` headers & row formulas (`Cols K, M, N, O, Q, AH`)
- *   - Upgrades `Performance` (`R30`, `R31`, `R41`) & `Outgoings` (`R111`) formulas
- *   - Applies column auto-hiding (`Col M` always; `N:O` when `job_costing_pct = 0`;
- *     `K`/`Q` when disabled & zero data)
+ *   - Upgrades `Confirmed` & `Pipeline` headers, data/formula migrations, and row formulas
+ *     (`Cols K, M, N, O, Q, AH`) across full dynamic occupied rows (no 200-row cap)
+ *   - Upgrades `ConfCalcs`, `PipeCalcs`, `Calcs` (`AH -> Q` for Income & PL cols, `JZ:KA`
+ *     for Col K contractor rollups)
+ *   - Upgrades `Performance` (`A12:A18`, `A30:A31`, `R30`, `R31`, `R41`), `Dashboard!A13:A14`,
+ *     & `Outgoings` (`R9`, `R111`) formulas
+ *   - Re-anchors `pulse_sheet_bridge_baselines` via `pushSupabaseClientToSheet` for live
+ *     bridged clients after verifying 0 formula error tokens
  *   - Strictly defaults to `--dry-run` (0 Google Sheet writes, 0 Supabase writes).
  *   - Requires explicit `--apply` to mutate; deploy to `--client "APPTEST"` first!
  *
@@ -15,6 +21,7 @@
  *   node --env-file=.env.local scripts/migrate-wave10-direct-costs-sheets.mjs --client "APPTEST"
  *   node --env-file=.env.local scripts/migrate-wave10-direct-costs-sheets.mjs --client "APPTEST" --apply
  *   node --env-file=.env.local scripts/migrate-wave10-direct-costs-sheets.mjs --all
+ *   node --env-file=.env.local scripts/migrate-wave10-direct-costs-sheets.mjs --template
  * ============================================================================
  */
 
@@ -22,6 +29,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { WAVE10_TEMPLATE_VERSION, resolveDirectCostsSettings } from "../services/calcEngine/wave10DirectCostsVersion.js";
 import {
+  WAVE10_DASHBOARD_A13_FORMULA,
+  WAVE10_DASHBOARD_A14_FORMULA,
   WAVE10_JOB_COL_HEADERS,
   WAVE10_PERFORMANCE_LABEL_FORMULAS,
   buildWave10CalcsContractorRollupFormula,
@@ -38,7 +47,8 @@ import {
 } from "../services/sheetBridge/wave10SheetFormulas.js";
 
 const DEFAULT_CLIENT_TEMPLATE_ID = "1KE0CRs8a92WMzyxy6rMZtr6d9D7cGMpUB3YLV89xjno";
-const SHEET_ERROR_RE = /^#(REF!|NAME\?|VALUE!|N\/A|DIV\/0!|ERROR!|NUM!|NULL!)(?:\s|$)/;
+const MIN_CALCS_COLS = 287; // Col KA = 287 (1-indexed)
+const SHEET_ERROR_RE = /^#(REF!|NAME\?|VALUE!|N\/A|DIV\/0!|ERROR!|NUM!|NULL!|CALC!|SPILL!)(?:\s|$)/;
 
 const FY_MONTH_BANDS = [
   { startCol: "G", count: 12 },
@@ -90,13 +100,37 @@ function loadEnvLocalIfNeeded() {
   }
 }
 
-function findFormulaErrors(values = []) {
+function isVirtualSheetId(sheetId) {
+  return String(sheetId || "").trim().toLowerCase().startsWith("sb-");
+}
+
+function isBlankCell(v) {
+  return v === undefined || v === null || String(v).trim() === "";
+}
+
+function isFormulaStr(v) {
+  return typeof v === "string" && v.trim().startsWith("=");
+}
+
+function isLegacyDayRateColKFormula(f) {
+  if (!isFormulaStr(f)) return false;
+  const s = f.trim().replace(/\s+/g, "").toLowerCase();
+  return /^=m\d+\*keyinfo!\$?d\$?13$/.test(s);
+}
+
+function isLegacySumAhFormula(f) {
+  if (!isFormulaStr(f)) return false;
+  const s = f.trim().replace(/\s+/g, "").toLowerCase();
+  return /k\d+\+.*q\d+/.test(s);
+}
+
+function findFormulaErrors(tabRange, values = []) {
   const errs = [];
   for (let r = 0; r < values.length; r++) {
     const row = Array.isArray(values[r]) ? values[r] : [];
     for (let c = 0; c < row.length; c++) {
       const s = String(row[c] ?? "").trim();
-      if (SHEET_ERROR_RE.test(s)) errs.push({ row: r + 1, col: c + 1, val: s });
+      if (SHEET_ERROR_RE.test(s)) errs.push({ range: tabRange, rOffset: r + 1, cOffset: c + 1, val: s });
     }
   }
   return errs;
@@ -115,6 +149,39 @@ function parseArgs(argv) {
   return opts;
 }
 
+function chunkArray(arr, size) {
+  const out = [];
+  for (let i = 0; i < arr.length; i += size) out.push(arr.slice(i, i + size));
+  return out;
+}
+
+async function getDbMaxJobRows(sb, clientId) {
+  if (!clientId) return { confirmed: 0, pipeline: 0 };
+  const [maxConfRes, maxPipeRes] = await Promise.all([
+    sb
+      .from("pulse_jobs")
+      .select("sheet_row_num, sheet_child_row_count")
+      .eq("client_id", clientId)
+      .eq("tab_type", "confirmed")
+      .order("sheet_row_num", { ascending: false, nullsFirst: false })
+      .limit(1),
+    sb
+      .from("pulse_jobs")
+      .select("sheet_row_num, sheet_child_row_count")
+      .eq("client_id", clientId)
+      .eq("tab_type", "pipeline")
+      .order("sheet_row_num", { ascending: false, nullsFirst: false })
+      .limit(1),
+  ]);
+  const mc = maxConfRes?.data?.[0]
+    ? (Number(maxConfRes.data[0].sheet_row_num) || 0) + (Number(maxConfRes.data[0].sheet_child_row_count) || 0)
+    : 0;
+  const mp = maxPipeRes?.data?.[0]
+    ? (Number(maxPipeRes.data[0].sheet_row_num) || 0) + (Number(maxPipeRes.data[0].sheet_child_row_count) || 0)
+    : 0;
+  return { confirmed: mc, pipeline: mp };
+}
+
 async function main() {
   loadEnvLocalIfNeeded();
   const opts = parseArgs(process.argv.slice(2));
@@ -124,8 +191,9 @@ async function main() {
   }
 
   const { getSupabaseAdmin } = await import("../services/supabaseClient.js");
-  const { getPrimaryRawGoogleClients } = await import("../services/sheetsClient.js");
+  const { getPrimaryRawGoogleClients, withRetry } = await import("../services/sheetsClient.js");
   const { loadTenantKeyInfo } = await import("../services/tenantKeyInfoService.js");
+  const { pushSupabaseClientToSheet } = await import("../services/clientSheetBridgeSyncAndParityService.js");
   const sb = getSupabaseAdmin();
   if (!sb) throw new Error("Supabase not configured.");
 
@@ -135,20 +203,29 @@ async function main() {
       label: "CLIENT_TEMPLATE",
       clientId: null,
       sheetId: process.env.CLIENT_TEMPLATE_SHEET_ID || DEFAULT_CLIENT_TEMPLATE_ID,
+      bridgeMode: "off",
+      isLegacyJc: false,
       dcCfg: { useDirectContractorCosts: false, useDirectPassthroughCosts: false, jobCostingPct: 0 },
     });
   } else {
-    let q = sb.from("clients").select("id, client_name, client_sheet_id, status").neq("status", "archived");
+    let q = sb.from("clients").select("id, client_name, client_sheet_id, status, metadata").neq("status", "archived");
     if (opts.client) q = q.eq("client_name", opts.client);
     const { data: clients, error } = await q.order("client_name", { ascending: true });
     if (error) throw new Error(`Failed loading clients: ${error.message}`);
     for (const c of clients || []) {
-      if (!c.client_sheet_id) continue;
+      if (!c.client_sheet_id || isVirtualSheetId(c.client_sheet_id)) {
+        if (c.client_sheet_id && isVirtualSheetId(c.client_sheet_id)) {
+          console.log(`  [SKIP virtual sheet] ${c.client_name} (${c.client_sheet_id})`);
+        }
+        continue;
+      }
       const tki = await loadTenantKeyInfo(c.id, { supabase: sb, bypassCache: true }).catch(() => null);
       targets.push({
         label: c.client_name,
         clientId: c.id,
         sheetId: c.client_sheet_id,
+        bridgeMode: String(c.metadata?.sheet_bridge_mode || "off").toLowerCase(),
+        isLegacyJc: String(tki?.job_costing_style || "").trim().toLowerCase() === "jobcosting",
         dcCfg: resolveDirectCostsSettings(tki || {}),
       });
     }
@@ -159,13 +236,40 @@ async function main() {
   console.log(`\nWave 10 Sheet Formula Migration (${opts.apply ? "APPLY" : "DRY-RUN"}) — ${targets.length} target(s)\n`);
 
   for (const t of targets) {
-    const meta = await sheets.spreadsheets.get({
-      spreadsheetId: t.sheetId,
-      fields: "sheets(properties(sheetId,title,gridProperties(rowCount)))",
-    });
+    const meta = await withRetry(() =>
+      sheets.spreadsheets.get({
+        spreadsheetId: t.sheetId,
+        fields: "sheets(properties(sheetId,title,gridProperties(rowCount,columnCount)))",
+      })
+    );
     const sheetByTitle = new Map((meta.data.sheets || []).map((s) => [s.properties.title, s.properties]));
+    const dbMaxRows = await getDbMaxJobRows(sb, t.clientId);
     const updates = [];
     const dimRequests = [];
+    const preWriteDimRequests = [];
+
+    // Check KeyInfo!A1 & Outgoings!A119 upfront
+    const probeRanges = [];
+    if (sheetByTitle.has("KeyInfo")) probeRanges.push("KeyInfo!A1");
+    if (sheetByTitle.has("Outgoings")) probeRanges.push("Outgoings!A119");
+    const probeRes = probeRanges.length > 0
+      ? await withRetry(() =>
+          sheets.spreadsheets.values.batchGet({
+            spreadsheetId: t.sheetId,
+            ranges: probeRanges,
+            valueRenderOption: "FORMATTED_VALUE",
+          })
+        )
+      : { data: { valueRanges: [] } };
+    let currentTplVer = "";
+    let hasRow119 = false;
+    for (const vr of probeRes.data.valueRanges || []) {
+      const rName = String(vr.range || "");
+      const val = String(vr.values?.[0]?.[0] ?? "").trim();
+      if (rName.startsWith("KeyInfo!")) currentTplVer = val;
+      if (rName.startsWith("Outgoings!")) hasRow119 = Boolean(val);
+    }
+    const isV10Already = /^v10(?:\.|$)/i.test(currentTplVer);
 
     // 1. KeyInfo upgrades
     if (sheetByTitle.has("KeyInfo")) {
@@ -179,20 +283,43 @@ async function main() {
       );
     }
 
-    // 2. Confirmed & Pipeline headers, row formulas & column visibility
+    // 2. Confirmed & Pipeline headers, data/formula migrations, row formulas & column visibility
+    const jobMaxRowsByTab = { Confirmed: 200, Pipeline: 200 };
+    let migratedAhCells = 0;
+    let rewrittenKCells = 0;
+    let clearedMCells = 0;
     for (const tabName of ["Confirmed", "Pipeline"]) {
       const props = sheetByTitle.get(tabName);
       if (!props) continue;
-      const sampleRes = await sheets.spreadsheets.values.batchGet({
-        spreadsheetId: t.sheetId,
-        ranges: [`${tabName}!K2:K500`, `${tabName}!Q2:Q500`, `${tabName}!AG2:AG500`],
-        valueRenderOption: "UNFORMATTED_VALUE",
-      });
+      const tabRowCount = Number(props.gridProperties?.rowCount || 1000);
+      const dbMax = tabName === "Confirmed" ? dbMaxRows.confirmed : dbMaxRows.pipeline;
+      const scanCap = Math.min(tabRowCount, Math.max(2000, dbMax + 100));
+
+      const sampleRes = await withRetry(() =>
+        sheets.spreadsheets.values.batchGet({
+          spreadsheetId: t.sheetId,
+          ranges: [
+            `${tabName}!K2:K${scanCap}`,
+            `${tabName}!Q2:Q${scanCap}`,
+            `${tabName}!AG2:AG${scanCap}`,
+            `${tabName}!AH2:AH${scanCap}`,
+            `${tabName}!M2:M${scanCap}`,
+          ],
+          valueRenderOption: "FORMULA",
+        })
+      );
       const kVals = sampleRes.data.valueRanges?.[0]?.values || [];
       const qVals = sampleRes.data.valueRanges?.[1]?.values || [];
-      const hasK = kVals.some((r) => Math.abs(Number(r?.[0]) || 0) > 0.005);
-      const hasQ = qVals.some((r) => Math.abs(Number(r?.[0]) || 0) > 0.005);
-      const maxRow = Math.min(200, Math.max(20, (sampleRes.data.valueRanges?.[2]?.values?.length || 0) + 1));
+      const agVals = sampleRes.data.valueRanges?.[2]?.values || [];
+      const ahVals = sampleRes.data.valueRanges?.[3]?.values || [];
+      const mVals = sampleRes.data.valueRanges?.[4]?.values || [];
+
+      const occupiedLastOffset = Math.max(kVals.length, qVals.length, agVals.length, ahVals.length, mVals.length);
+      const maxRow = Math.min(tabRowCount, Math.max(200, occupiedLastOffset + 31, dbMax + 30));
+      jobMaxRowsByTab[tabName] = maxRow;
+
+      let hasK = kVals.some((r) => !isBlankCell(r?.[0]) && Math.abs(Number(r?.[0]) || 0) > 0.005);
+      let hasQ = qVals.some((r) => !isBlankCell(r?.[0]) && Math.abs(Number(r?.[0]) || 0) > 0.005);
 
       updates.push(
         { range: `${tabName}!K1`, values: [[WAVE10_JOB_COL_HEADERS[10]]] },
@@ -202,6 +329,65 @@ async function main() {
         { range: `${tabName}!Q1`, values: [[WAVE10_JOB_COL_HEADERS[16]]] },
         { range: `${tabName}!AH1`, values: [[WAVE10_JOB_COL_HEADERS[33]]] },
       );
+
+      // Migrate physical sheet values/formulas cleanly (skip blank, canonical sum, and literal zero cells)
+      const pushColRuns = (colL, rows) => {
+        // rows: array of { r1, val } sorted ascending
+        let start = null;
+        let prev = null;
+        let buf = [];
+        const flush = () => {
+          if (start !== null && buf.length > 0) {
+            updates.push({ range: `${tabName}!${colL}${start}:${colL}${prev}`, values: buf.map((v) => [v]) });
+          }
+          start = null; prev = null; buf = [];
+        };
+        for (const item of rows) {
+          if (start === null) { start = item.r1; prev = item.r1; buf = [item.val]; }
+          else if (item.r1 === prev + 1) { prev = item.r1; buf.push(item.val); }
+          else { flush(); start = item.r1; prev = item.r1; buf = [item.val]; }
+        }
+        flush();
+      };
+
+      if (!t.isLegacyJc && !isV10Already) {
+        const destColLetter = !t.dcCfg.useDirectContractorCosts && t.dcCfg.useDirectPassthroughCosts ? "Q" : "K";
+        const runs = [];
+        for (let i = 0; i < Math.max(ahVals.length, kVals.length, qVals.length); i++) {
+          const row1 = i + 2;
+          const curK = kVals[i]?.[0];
+          const curQ = qVals[i]?.[0];
+          const curAh = ahVals[i]?.[0];
+          const isZeroVal = !isFormulaStr(curAh) && Number.isFinite(Number(curAh)) && Math.abs(Number(curAh)) <= 0.005;
+          if (!isBlankCell(curAh) && !isZeroVal && !isLegacySumAhFormula(curAh) && isBlankCell(curK) && isBlankCell(curQ)) {
+            runs.push({ r1: row1, val: curAh });
+            if (destColLetter === "Q") hasQ = true;
+            else hasK = true;
+            migratedAhCells++;
+          }
+        }
+        pushColRuns(destColLetter, runs);
+      } else if (t.isLegacyJc) {
+        const kRuns = [];
+        for (let i = 0; i < kVals.length; i++) {
+          const curK = kVals[i]?.[0];
+          if (isLegacyDayRateColKFormula(curK)) {
+            const r1 = i + 2;
+            kRuns.push({ r1, val: buildWave10JobRowFormulas(r1).autoContractorFormula });
+            rewrittenKCells++;
+          }
+        }
+        pushColRuns("K", kRuns);
+        const mClearRows = [];
+        let anyM = false;
+        for (let i = 0; i < mVals.length; i++) {
+          if (!isBlankCell(mVals[i]?.[0])) { anyM = true; clearedMCells++; }
+          mClearRows.push([""]);
+        }
+        if (anyM && mClearRows.length > 0) {
+          updates.push({ range: `${tabName}!M2:M${mClearRows.length + 1}`, values: mClearRows });
+        }
+      }
 
       const nCol = [];
       const oCol = [];
@@ -246,35 +432,70 @@ async function main() {
     }
 
     // 3. ConfCalcs, PipeCalcs & Calcs (`Income` deducts Col Q only; Calcs!JZ:KA track Col K contractor costs)
+    let calcsColExpandLen = 0;
+    let calcsPlRewrites = 0;
+    const calcsProps = sheetByTitle.get("Calcs");
+    if (calcsProps) {
+      const colCnt = Number(calcsProps.gridProperties?.columnCount || 0);
+      if (colCnt < MIN_CALCS_COLS) {
+        calcsColExpandLen = MIN_CALCS_COLS - colCnt;
+        preWriteDimRequests.push({
+          appendDimension: { sheetId: calcsProps.sheetId, dimension: "COLUMNS", length: calcsColExpandLen },
+        });
+      }
+    }
+
     if (sheetByTitle.has("ConfCalcs") || sheetByTitle.has("PipeCalcs") || sheetByTitle.has("Calcs")) {
       const fRanges = [];
-      if (sheetByTitle.has("ConfCalcs")) fRanges.push("ConfCalcs!EP2:EP200", "ConfCalcs!EU2:EU200", "ConfCalcs!IW2:JC2");
-      if (sheetByTitle.has("PipeCalcs")) fRanges.push("PipeCalcs!EP2:EP200", "PipeCalcs!IW2:JC2");
-      if (sheetByTitle.has("Calcs")) fRanges.push("Calcs!F2:F37", "Calcs!H2:H37", "Calcs!L2:L37", "Calcs!N2:N37");
-      const fRes = await sheets.spreadsheets.values.batchGet({
-        spreadsheetId: t.sheetId,
-        ranges: fRanges,
-        valueRenderOption: "FORMULA",
-      });
-      const byRange = new Map((fRes.data.valueRanges || []).map((vr) => [String(vr.range || "").split("!")[0] + "!" + String(vr.range || "").split("!")[1]?.split(":")[0], vr.values || []]));
+      if (sheetByTitle.has("ConfCalcs")) fRanges.push("ConfCalcs!IW2:JC2", "ConfCalcs!JK2:JM2");
+      if (sheetByTitle.has("PipeCalcs")) fRanges.push("PipeCalcs!IW2:JC2", "PipeCalcs!JK2:JM2");
+      if (sheetByTitle.has("Calcs")) fRanges.push("Calcs!F2:F37", "Calcs!H2:H37", "Calcs!L2:L37", "Calcs!N2:N37", "Calcs!HS2:JY37");
+      const fRes = await withRetry(() =>
+        sheets.spreadsheets.values.batchGet({
+          spreadsheetId: t.sheetId,
+          ranges: fRanges,
+          valueRenderOption: "FORMULA",
+        })
+      );
+      const byRange = new Map(
+        (fRes.data.valueRanges || []).map((vr) => {
+          const [tab, rng] = String(vr.range || "").split("!");
+          return [`${tab}!${String(rng || "").split(":")[0]}`, vr.values || []];
+        })
+      );
+
       if (sheetByTitle.has("ConfCalcs")) {
-        const epRows = Array.from({ length: 199 }, (_, i) => [buildWave10ConfCalcsEpFormula(i + 2)]);
-        const euRows = Array.from({ length: 199 }, (_, i) => [buildWave10ConfCalcsEuFormula(i + 2)]);
+        const ccRowCount = Number(sheetByTitle.get("ConfCalcs").gridProperties?.rowCount || 5002);
+        const ccMax = Math.min(ccRowCount, Math.max(500, jobMaxRowsByTab.Confirmed + 50));
+        const epRows = Array.from({ length: ccMax - 1 }, (_, i) => [buildWave10ConfCalcsEpFormula(i + 2)]);
+        const euRows = Array.from({ length: ccMax - 1 }, (_, i) => [buildWave10ConfCalcsEuFormula(i + 2)]);
         updates.push(
-          { range: "ConfCalcs!EP2:EP200", values: epRows },
-          { range: "ConfCalcs!EU2:EU200", values: euRows },
+          { range: `ConfCalcs!EP2:EP${ccMax}`, values: epRows },
+          { range: `ConfCalcs!EU2:EU${ccMax}`, values: euRows },
         );
-        const iwJc = byRange.get("ConfCalcs!IW2")?.[0] || [];
-        if (iwJc.length > 0) {
-          updates.push({ range: "ConfCalcs!IW2:JC2", values: [iwJc.map(rewriteCalcsIncomeFormulaToPassthroughColQ)] });
+        for (const [startA1, endA1] of [["IW2", "JC2"], ["JK2", "JM2"]]) {
+          const row = byRange.get(`ConfCalcs!${startA1}`)?.[0] || [];
+          if (row.length > 0) {
+            updates.push({
+              range: `ConfCalcs!${startA1}:${endA1}`,
+              values: [row.map(rewriteCalcsIncomeFormulaToPassthroughColQ)],
+            });
+          }
         }
       }
       if (sheetByTitle.has("PipeCalcs")) {
-        const epRows = Array.from({ length: 199 }, (_, i) => [buildWave10ConfCalcsEpFormula(i + 2)]);
-        updates.push({ range: "PipeCalcs!EP2:EP200", values: epRows });
-        const iwJc = byRange.get("PipeCalcs!IW2")?.[0] || [];
-        if (iwJc.length > 0) {
-          updates.push({ range: "PipeCalcs!IW2:JC2", values: [iwJc.map(rewriteCalcsIncomeFormulaToPassthroughColQ)] });
+        const pcRowCount = Number(sheetByTitle.get("PipeCalcs").gridProperties?.rowCount || 1000);
+        const pcMax = Math.min(pcRowCount, Math.max(300, jobMaxRowsByTab.Pipeline + 50));
+        const epRows = Array.from({ length: pcMax - 1 }, (_, i) => [buildWave10ConfCalcsEpFormula(i + 2)]);
+        updates.push({ range: `PipeCalcs!EP2:EP${pcMax}`, values: epRows });
+        for (const [startA1, endA1] of [["IW2", "JC2"], ["JK2", "JM2"]]) {
+          const row = byRange.get(`PipeCalcs!${startA1}`)?.[0] || [];
+          if (row.length > 0) {
+            updates.push({
+              range: `PipeCalcs!${startA1}:${endA1}`,
+              values: [row.map(rewriteCalcsIncomeFormulaToPassthroughColQ)],
+            });
+          }
         }
       }
       if (sheetByTitle.has("Calcs")) {
@@ -286,13 +507,43 @@ async function main() {
         if (hCol.length > 0) updates.push({ range: `Calcs!H2:H${hCol.length + 1}`, values: hCol.map((r) => [rewriteCalcsIncomeFormulaToPassthroughColQ(r?.[0] ?? "")]) });
         if (lCol.length > 0) updates.push({ range: `Calcs!L2:L${lCol.length + 1}`, values: lCol.map((r) => [rewriteCalcsIncomeFormulaToPassthroughColQ(r?.[0] ?? "")]) });
         if (nCol.length > 0) updates.push({ range: `Calcs!N2:N${nCol.length + 1}`, values: nCol.map((r) => [rewriteCalcsIncomeFormulaToPassthroughColQ(r?.[0] ?? "")]) });
+
+        // Rewrite Calcs!HS2:JY37 (PL1..PL4 Income cols) coalesced by column to minimize write calls
+        const hsStart0 = colLetterToIdx0("HS");
+        const plBlock = byRange.get("Calcs!HS2") || [];
+        const maxPlCols = plBlock.reduce((m, rowArr) => Math.max(m, (rowArr || []).length), 0);
+        for (let cOff = 0; cOff < maxPlCols; cOff++) {
+          let colChanged = false;
+          const colValues = plBlock.map((rowArr) => {
+            const orig = rowArr?.[cOff] ?? "";
+            if (!isFormulaStr(orig)) return [orig];
+            const rewritten = rewriteCalcsIncomeFormulaToPassthroughColQ(orig);
+            if (rewritten !== orig) {
+              colChanged = true;
+              calcsPlRewrites++;
+            }
+            return [rewritten];
+          });
+          if (colChanged && colValues.length > 0) {
+            const colL = colIdx0ToLetter(hsStart0 + cOff);
+            updates.push({ range: `Calcs!${colL}2:${colL}${colValues.length + 1}`, values: colValues });
+          }
+        }
+
         updates.push({ range: "Calcs!JZ1:KA1", values: [["Confirmed contractor costs (Wave 10)", "Pipeline contractor costs @ % (Wave 10)"]] });
-        if (nCol.length > 0) updates.push({ range: `Calcs!JZ2:JZ${nCol.length + 1}`, values: nCol.map((r, i) => [buildWave10CalcsContractorRollupFormula(r?.[0] ?? "", { row1: i + 2, isPipeline: false })]) });
-        if (hCol.length > 0) updates.push({ range: `Calcs!KA2:KA${hCol.length + 1}`, values: hCol.map((r, i) => [buildWave10CalcsContractorRollupFormula(r?.[0] ?? "", { row1: i + 2, isPipeline: true })]) });
+        const calcsMonths = Math.max(36, nCol.length, hCol.length);
+        updates.push({
+          range: `Calcs!JZ2:JZ${calcsMonths + 1}`,
+          values: Array.from({ length: calcsMonths }, (_, i) => [buildWave10CalcsContractorRollupFormula("", { row1: i + 2, isPipeline: false })]),
+        });
+        updates.push({
+          range: `Calcs!KA2:KA${calcsMonths + 1}`,
+          values: Array.from({ length: calcsMonths }, (_, i) => [buildWave10CalcsContractorRollupFormula("", { row1: i + 2, isPipeline: true })]),
+        });
       }
     }
 
-    // 4. Performance labels + R30, R31, R41 & Outgoings R9 + R111
+    // 4. Performance labels + R30, R31, R41, Dashboard A13:A14 & Outgoings R9 + R111
     if (sheetByTitle.has("Performance")) {
       for (const [cell, formulaOrLabel] of Object.entries(WAVE10_PERFORMANCE_LABEL_FORMULAS)) {
         updates.push({ range: `Performance!${cell}`, values: [[formulaOrLabel]] });
@@ -306,44 +557,82 @@ async function main() {
       }
     }
     if (sheetByTitle.has("Dashboard")) {
-      updates.push({ range: "Dashboard!A13", values: [['=IF(OR(KeyInfo!$B$15="Income",KeyInfo!$D$11="No"),"Hide",Performance!A30)']] });
+      updates.push(
+        { range: "Dashboard!A13", values: [[WAVE10_DASHBOARD_A13_FORMULA]] },
+        { range: "Dashboard!A14", values: [[WAVE10_DASHBOARD_A14_FORMULA]] },
+      );
     }
     if (sheetByTitle.has("Outgoings")) {
       for (let mi = 0; mi < monthCols36.length; mi++) {
         const col = monthCols36[mi];
         updates.push(
           { range: `Outgoings!${col}9`, values: [[buildWave10OutgoingsR9Formula(mi + 1)]] },
-          { range: `Outgoings!${col}111`, values: [[buildWave10OutgoingsR111Formula(col)]] },
+          { range: `Outgoings!${col}111`, values: [[buildWave10OutgoingsR111Formula(col, hasRow119)]] },
         );
       }
     }
 
     console.log(
-      `  [${t.label}] sheet=${t.sheetId.slice(0, 10)}... contr=${t.dcCfg.useDirectContractorCosts} pt=${t.dcCfg.useDirectPassthroughCosts} jcPct=${t.dcCfg.jobCostingPct} | ${updates.length} range update(s), ${dimRequests.length} col-visibility request(s)`
+      `  [${t.label}] ver=${currentTplVer || "?"} bridge=${t.bridgeMode} contr=${t.dcCfg.useDirectContractorCosts} pt=${t.dcCfg.useDirectPassthroughCosts} jcPct=${t.dcCfg.jobCostingPct} | confMax=${jobMaxRowsByTab.Confirmed} pipeMax=${jobMaxRowsByTab.Pipeline} expandCalcsCols=+${calcsColExpandLen} ahMigrated=${migratedAhCells} kRewritten=${rewrittenKCells} mCleared=${clearedMCells} plRewrites=${calcsPlRewrites} | ${updates.length} range update(s), ${dimRequests.length} vis req(s)`
     );
 
     if (opts.apply) {
-      await sheets.spreadsheets.values.batchUpdate({
-        spreadsheetId: t.sheetId,
-        requestBody: { valueInputOption: "USER_ENTERED", data: updates },
-      });
-      if (dimRequests.length > 0) {
-        await sheets.spreadsheets.batchUpdate({
-          spreadsheetId: t.sheetId,
-          requestBody: { requests: dimRequests },
-        });
+      if (preWriteDimRequests.length > 0) {
+        await withRetry(() =>
+          sheets.spreadsheets.batchUpdate({
+            spreadsheetId: t.sheetId,
+            requestBody: { requests: preWriteDimRequests },
+          })
+        );
       }
-      const errScan = await sheets.spreadsheets.values.batchGet({
-        spreadsheetId: t.sheetId,
-        ranges: ["KeyInfo!A1:F20", "Performance!G29:AX43", "Outgoings!G111:AX111"].filter((r) => sheetByTitle.has(r.split("!")[0])),
-        valueRenderOption: "FORMATTED_VALUE",
-      });
-      const errs = (errScan.data.valueRanges || []).flatMap((vr) => findFormulaErrors(vr.values || []));
+      for (const batch of chunkArray(updates, 100)) {
+        await withRetry(() =>
+          sheets.spreadsheets.values.batchUpdate({
+            spreadsheetId: t.sheetId,
+            requestBody: { valueInputOption: "USER_ENTERED", data: batch },
+          })
+        );
+      }
+      if (dimRequests.length > 0) {
+        await withRetry(() =>
+          sheets.spreadsheets.batchUpdate({
+            spreadsheetId: t.sheetId,
+            requestBody: { requests: dimRequests },
+          })
+        );
+      }
+
+      // Allow Google Sheets recalculation before error scan
+      await new Promise((resolve) => setTimeout(resolve, 1200));
+      const scanRanges = [
+        "KeyInfo!A1:F20",
+        `Confirmed!K1:AH${Math.min(jobMaxRowsByTab.Confirmed, 500)}`,
+        "ConfCalcs!EP1:EU20",
+        "Calcs!E1:O37",
+        "Calcs!JZ1:KA37",
+        "Performance!G29:AX43",
+        "Dashboard!A1:AX26",
+        "Outgoings!G9:AX9",
+        "Outgoings!G111:AX111",
+      ].filter((r) => sheetByTitle.has(r.split("!")[0]));
+      const errScan = await withRetry(() =>
+        sheets.spreadsheets.values.batchGet({
+          spreadsheetId: t.sheetId,
+          ranges: scanRanges,
+          valueRenderOption: "FORMATTED_VALUE",
+        })
+      );
+      const errs = (errScan.data.valueRanges || []).flatMap((vr) => findFormulaErrors(vr.range, vr.values || []));
       if (errs.length > 0) {
-        console.error(`    ERROR tokens found on ${t.label}:`, errs.slice(0, 10));
+        console.error(`    ERROR tokens found on ${t.label}:`, errs.slice(0, 12));
         process.exitCode = 1;
-      } else {
-        console.log(`    OK — 0 formula error tokens verified on ${t.label}.`);
+        continue;
+      }
+      console.log(`    OK — 0 formula error tokens verified on ${t.label}.`);
+
+      if (t.bridgeMode === "live" && t.clientId) {
+        const pushRes = await pushSupabaseClientToSheet(t.label, { waitForLockMs: 30000 });
+        console.log(`    Re-anchored Sheet Bridge baseline for ${t.label}: ${pushRes?.summary || "ok"}`);
       }
     }
   }
@@ -351,8 +640,8 @@ async function main() {
 }
 
 main()
-  .then(() => process.exit(process.exitCode || 0))
+  .then(() => setTimeout(() => process.exit(process.exitCode || 0), 50))
   .catch((err) => {
     console.error("FATAL:", err?.message || err);
-    process.exit(1);
+    setTimeout(() => process.exit(1), 50);
   });

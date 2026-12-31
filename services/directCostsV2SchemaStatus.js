@@ -269,6 +269,7 @@ export function applyDirectCostsV2ToKeyInfoGrid(grid, tki, derived, setGridCell1
   const jcPct = normalizeJobCostingPct(tki.job_costing_pct ?? tki.key_info_extra?.job_costing_pct ?? 0, 0);
   const useContr = jcPct > 0 ? "Yes" : normalizeYesNoFlag(tki.use_direct_contractor_costs ?? tki.key_info_extra?.use_direct_contractor_costs, "No");
   const usePt = normalizeYesNoFlag(tki.use_direct_passthrough_costs ?? tki.key_info_extra?.use_direct_passthrough_costs, "No");
+  setGridCell1Fn(grid, 1, "A", "v10.0");
   setGridCell1Fn(grid, 8, "C", "Use direct contractor costs?");
   setGridCell1Fn(grid, 8, "D", useContr);
   setGridCell1Fn(grid, 9, "D", "OK");
@@ -278,6 +279,43 @@ export function applyDirectCostsV2ToKeyInfoGrid(grid, tki, derived, setGridCell1
   setGridCell1Fn(grid, 12, "D", jcPct);
   setGridCell1Fn(grid, 13, "C", "");
   setGridCell1Fn(grid, 13, "D", "");
+}
+
+export function extractDirectCostsV2FromKeyInfoGrid(primary, fallback, existing, getGridCellStrFn, getGridCellRawFn, parsePercentOrDecimalFn) {
+  const hasAnyGrid = Array.isArray(primary) && primary.length > 0;
+  const tplVer = hasAnyGrid ? String(getGridCellStrFn(primary, 1, "A", fallback) || "").trim() : "";
+  const isV10Grid = /^v10(?:\.|$)/i.test(tplVer);
+  const existingExtra = existing?.key_info_extra && typeof existing.key_info_extra === "object" ? existing.key_info_extra : {};
+  if (!isV10Grid) {
+    const revFocus = (hasAnyGrid ? getGridCellStrFn(primary, 15, "B", fallback) : "") || existing?.revenue_or_income_mode || "Revenue";
+    const rawDcMode = (hasAnyGrid ? getGridCellStrFn(primary, 8, "D", fallback) : "") || existing?.direct_costs_mode || "Contractors";
+    return {
+      isV10Grid: false,
+      direct_costs_mode: revFocus === "Income" ? "Pass-through" : rawDcMode === "Pass-through" ? "Pass-through" : "Contractors",
+      ...(existing?.use_direct_contractor_costs !== undefined ? { use_direct_contractor_costs: normalizeYesNoFlag(existing.use_direct_contractor_costs, "No") } : {}),
+      ...(existing?.use_direct_passthrough_costs !== undefined ? { use_direct_passthrough_costs: normalizeYesNoFlag(existing.use_direct_passthrough_costs, "No") } : {}),
+      ...(existing?.job_costing_pct !== undefined ? { job_costing_pct: normalizeJobCostingPct(existing.job_costing_pct, 0) } : {}),
+    };
+  }
+  const rawD8 = getGridCellStrFn(primary, 8, "D", fallback);
+  const rawD11 = getGridCellStrFn(primary, 11, "D", fallback);
+  const rawD12 = getGridCellRawFn(primary, 12, "D") ?? (fallback ? getGridCellRawFn(fallback, 12, "D") : undefined);
+  const parsedPct = rawD12 !== undefined && rawD12 !== null && String(rawD12).trim() !== ""
+    ? normalizeJobCostingPct(parsePercentOrDecimalFn(rawD12, existing?.job_costing_pct ?? existingExtra.job_costing_pct ?? 0), 0)
+    : normalizeJobCostingPct(existing?.job_costing_pct ?? existingExtra.job_costing_pct ?? 0, 0);
+  const useContr = parsedPct > 0
+    ? "Yes"
+    : (rawD8 ? normalizeYesNoFlag(rawD8, "No") : normalizeYesNoFlag(existing?.use_direct_contractor_costs ?? existingExtra.use_direct_contractor_costs, "No"));
+  const usePt = rawD11
+    ? normalizeYesNoFlag(rawD11, "No")
+    : normalizeYesNoFlag(existing?.use_direct_passthrough_costs ?? existingExtra.use_direct_passthrough_costs, "No");
+  return {
+    isV10Grid: true,
+    direct_costs_mode: existing?.direct_costs_mode || "Contractors",
+    use_direct_contractor_costs: useContr,
+    use_direct_passthrough_costs: usePt,
+    job_costing_pct: parsedPct,
+  };
 }
 
 export async function mirrorDirectCostsV2ToKeyInfoExtra(sb, clientId, effectivePayload, cleanPayload, expandedReady) {

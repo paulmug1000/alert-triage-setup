@@ -2796,6 +2796,11 @@ export default function PortalInvoiceDetailModal({
                             ? "Edit payment terms (synced invoice number, amount and send date are managed in your accounting software)"
                             : "Edit invoice details"}
                         </div>
+                        {(() => {
+                          const isAutoEditLocked = Boolean(isPlaceholderInvoice(editRef, editStatus) && isAutoPlaceholder(editRef));
+                          const autoLockTitle = isAutoEditLocked ? "Automatic placeholder. Click 'Placeholder - auto' to convert to a manual placeholder to edit." : undefined;
+                          const fieldLockStyle = isAutoEditLocked ? { background: "#f1f5f9", color: "#64748b", cursor: "not-allowed" } : { background: "#ffffff" };
+                          return (
                         <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(140px, 1fr))", gap: "10px" }}>
                           {!isAccountingLocked && (
                             <>
@@ -2803,7 +2808,7 @@ export default function PortalInvoiceDetailModal({
                                 <label style={{ display: "block", fontSize: "var(--pma-text-xs, 11px)", fontWeight: 600, color: "#475569", marginBottom: "4px" }}>
                                   Invoice ref
                                 </label>
-                                {isPlaceholderInvoice(editRef, editStatus) && isAutoPlaceholder(editRef) ? (
+                                {isAutoEditLocked ? (
                                   <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
                                     <PlaceholderPill
                                       isAuto={true}
@@ -2837,7 +2842,9 @@ export default function PortalInvoiceDetailModal({
                                   step="0.01"
                                   value={editAmount}
                                   onChange={(e) => setEditAmount(e.target.value)}
-                                  style={{ width: "100%", padding: "6px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-sm, 12.5px)", boxSizing: "border-box" }}
+                                  disabled={isAutoEditLocked}
+                                  title={autoLockTitle}
+                                  style={{ width: "100%", padding: "6px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-sm, 12.5px)", boxSizing: "border-box", ...fieldLockStyle }}
                                 />
                               </div>
                               <div>
@@ -2847,7 +2854,9 @@ export default function PortalInvoiceDetailModal({
                                 <select
                                   value={editStatus}
                                   onChange={(e) => setEditStatus(e.target.value)}
-                                  style={{ width: "100%", padding: "6px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-sm, 12.5px)", boxSizing: "border-box", background: "#ffffff" }}
+                                  disabled={isAutoEditLocked}
+                                  title={autoLockTitle}
+                                  style={{ width: "100%", padding: "6px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-sm, 12.5px)", boxSizing: "border-box", ...fieldLockStyle }}
                                 >
                                   <option value="">None</option>
                                   <option value="Draft">Draft</option>
@@ -2862,7 +2871,9 @@ export default function PortalInvoiceDetailModal({
                                 <DateInput
                                   value={editSendDate}
                                   onChange={(e) => setEditSendDate(e.target.value)}
-                                  style={{ width: "100%", padding: "5px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-sm, 12.5px)", boxSizing: "border-box" }}
+                                  disabled={isAutoEditLocked}
+                                  title={autoLockTitle}
+                                  style={{ width: "100%", padding: "5px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-sm, 12.5px)", boxSizing: "border-box", ...fieldLockStyle }}
                                 />
                               </div>
                             </>
@@ -2877,7 +2888,9 @@ export default function PortalInvoiceDetailModal({
                               max="3650"
                               value={editDays}
                               onChange={(e) => setEditDays(e.target.value)}
-                              style={{ width: "100%", padding: "6px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-sm, 12.5px)", boxSizing: "border-box" }}
+                              disabled={isAutoEditLocked}
+                              title={autoLockTitle}
+                              style={{ width: "100%", padding: "6px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "var(--pma-text-sm, 12.5px)", boxSizing: "border-box", ...fieldLockStyle }}
                             />
                             {liveEditPreviewPaymentDate && (
                               <div style={{ fontSize: "var(--pma-text-xs, 11px)", color: "#64748b", marginTop: "3px" }}>
@@ -2886,6 +2899,8 @@ export default function PortalInvoiceDetailModal({
                             )}
                           </div>
                         </div>
+                          );
+                        })()}
                         <div style={{ display: "flex", gap: "8px" }}>
                           <button
                             type="button"

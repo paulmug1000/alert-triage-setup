@@ -212,8 +212,8 @@ test("S2.1 jobItemsDomainService: 3-tier order, delete 2-of-4 compaction, 50-50/
     { id: "p1", period_index: 1, start_date: "01-Jan-2027", end_date: "31-Mar-2027" },
   ];
   const retInvs = [
-    { id: "ri0", retainer_period_id: "p0", row_offset: 1, slot_index: 0, slot_order: 0, amount: 5000, invoice_ref: "", send_date: "01-Oct-2026", status: "", is_placeholder: true },
-    { id: "ri1", retainer_period_id: "p1", row_offset: 2, slot_index: 0, slot_order: 1, amount: 5000, invoice_ref: "", send_date: "01-Jan-2027", status: "", is_placeholder: true },
+    { id: "ri0", retainer_period_id: "p0", row_offset: 1, slot_index: 0, slot_order: 0, amount: 5000, invoice_ref: "PLACE-INV-QTR-Oct-26-1001", send_date: "01-Oct-2026", status: "", is_placeholder: true },
+    { id: "ri1", retainer_period_id: "p1", row_offset: 2, slot_index: 0, slot_order: 1, amount: 5000, invoice_ref: "PLACE-INV-QTR-Jan-27-1002", send_date: "01-Jan-2027", status: "", is_placeholder: true },
   ];
   const fixedRes = runRebalanceAndNormalizeJobItems({
     tabName: "Confirmed",

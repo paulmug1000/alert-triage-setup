@@ -49,6 +49,10 @@ import {
 } from "../../../services/relationalJobsService.js";
 import { buildPortalJobsDirectFromBundle } from "../../../services/relationalJobReadService.js";
 import {
+  enrichPortalJobsWithRetainerLifecycle,
+  hydrateJobsRetainerLifecycleForSession,
+} from "../../../services/retainerLifecyclePreloadHelper.js";
+import {
   getClientRelationalInputsLookup,
   preloadClientRelationalInputsBundle,
   reconstructRelationalTabFromBundle,
@@ -381,12 +385,22 @@ export default async function handler(req, res) {
 
   const hydrateStaffView = (data) => {
     if (!data || typeof data !== "object") return data;
+    const isCmUser = !isPulseOnlyUser(sessionUser);
+    const canManageExtPeriodLinks = Boolean(
+      !sessionUser?.isReadOnly && (isSysAdminUser(sessionUser) || (isCmUser && sessionUser?.role === "ClientManager"))
+    );
     if (!isSysAdminUser(sessionUser)) {
+      const hasStaffPeriodLinks = Boolean(
+        data.jobs &&
+          [...(data.jobs.confirmed || []), ...(data.jobs.pipeline || [])].some(
+            (j) => j && (j._staffExternalSheetLinks || j._staffRetainerPeriodExternalLinks)
+          )
+      );
       if (
         !Object.prototype.hasOwnProperty.call(data, "_staffCrmOverridesByCode") &&
         !Object.prototype.hasOwnProperty.call(data, "_staffClientMode") &&
         !Object.prototype.hasOwnProperty.call(data, "clientMode") &&
-        !(data.jobs && (data.jobs.confirmed || []).some((j) => j && j._staffExternalSheetLinks))
+        !hasStaffPeriodLinks
       ) {
         return data;
       }
@@ -397,16 +411,19 @@ export default async function handler(req, res) {
         clientMode: _dropClientMode,
         ...rest
       } = data;
-      const isCm = !isPulseOnlyUser(sessionUser);
+      const isCm = isCmUser;
       if (rest.jobs) {
         const stripStaffLinks = (arr) =>
-          Array.isArray(arr)
-            ? arr.map((j) => {
-                if (!j || !Object.prototype.hasOwnProperty.call(j, "_staffExternalSheetLinks")) return j;
-                const { _staffExternalSheetLinks: _sl, ...jr } = j;
-                return jr;
-              })
-            : arr;
+          hydrateJobsRetainerLifecycleForSession(
+            Array.isArray(arr)
+              ? arr.map((j) => {
+                  if (!j || !Object.prototype.hasOwnProperty.call(j, "_staffExternalSheetLinks")) return j;
+                  const { _staffExternalSheetLinks: _sl, ...jr } = j;
+                  return jr;
+                })
+              : arr,
+            canManageExtPeriodLinks
+          );
         const cleanConf = stripStaffLinks(rest.jobs.confirmed);
         const cleanPipe = stripStaffLinks(rest.jobs.pipeline);
         rest.jobs = {
@@ -432,15 +449,18 @@ export default async function handler(req, res) {
       ...rest
     } = data;
     const promoteStaffLinks = (arr) =>
-      Array.isArray(arr)
-        ? arr.map((j) => {
-            if (!j || !Object.prototype.hasOwnProperty.call(j, "_staffExternalSheetLinks")) return j;
-            const { _staffExternalSheetLinks, ...jr } = j;
-            return _staffExternalSheetLinks && Object.keys(_staffExternalSheetLinks).length > 0
-              ? { ...jr, externalSheetLinks: _staffExternalSheetLinks }
-              : jr;
-          })
-        : arr;
+      hydrateJobsRetainerLifecycleForSession(
+        Array.isArray(arr)
+          ? arr.map((j) => {
+              if (!j || !Object.prototype.hasOwnProperty.call(j, "_staffExternalSheetLinks")) return j;
+              const { _staffExternalSheetLinks, ...jr } = j;
+              return _staffExternalSheetLinks && Object.keys(_staffExternalSheetLinks).length > 0
+                ? { ...jr, externalSheetLinks: _staffExternalSheetLinks }
+                : jr;
+            })
+          : arr,
+        true
+      );
 
     const promotedJobs = rest.jobs
       ? (() => {
@@ -1329,7 +1349,7 @@ export async function buildPortalKeyDataPayload({
           }).catch(() => Boolean(preloadedKiCtx?.externalSheetLinkingEnabled)),
         ])
       : [null, new Map(), Boolean(preloadedKiCtx?.externalSheetLinkingEnabled)];
-    const jobsConfStaff = (confirmedJobs || []).map((j) => {
+    const jobsConfStaff = enrichPortalJobsWithRetainerLifecycle(confirmedJobs || [], relBundle).map((j) => {
       if (!j || typeof j !== "object") return j;
       const raw = (j.jobUuid && extLinksMap?.byJobId?.[j.jobUuid]) || extLinksMap?.byTabRow?.[`Confirmed:${j.rowNumber}`] || null;
       if (!raw) return j;
@@ -1338,7 +1358,7 @@ export async function buildPortalKeyDataPayload({
       if (raw.directCosts) fl.directCosts = { ...raw.directCosts };
       return Object.keys(fl).length > 0 ? { ...j, _staffExternalSheetLinks: fl } : j;
     });
-    const jobsPipeStaff = (pipelineJobs || []).map((j) => {
+    const jobsPipeStaff = enrichPortalJobsWithRetainerLifecycle(pipelineJobs || [], relBundle).map((j) => {
       if (!j || typeof j !== "object") return j;
       const raw = (j.jobUuid && extLinksMap?.byJobId?.[j.jobUuid]) || extLinksMap?.byTabRow?.[`Pipeline:${j.rowNumber}`] || null;
       if (!raw) return j;
@@ -2936,8 +2956,14 @@ export async function buildPortalKeyDataPayload({
       return Object.keys(fullLinks).length > 0 ? { ...j, _staffExternalSheetLinks: fullLinks } : j;
     });
   };
-  const confirmedJobsWithStaffLinks = enrichStaffJobExtLinks_(confirmedJobs, "Confirmed");
-  const pipelineJobsWithStaffLinks = enrichStaffJobExtLinks_(pipelineJobs, "Pipeline");
+  const confirmedJobsWithStaffLinks = enrichStaffJobExtLinks_(
+    enrichPortalJobsWithRetainerLifecycle(confirmedJobs, relBundle),
+    "Confirmed"
+  );
+  const pipelineJobsWithStaffLinks = enrichStaffJobExtLinks_(
+    enrichPortalJobsWithRetainerLifecycle(pipelineJobs, relBundle),
+    "Pipeline"
+  );
   const existingClientsPrecomputed = Array.from(
     new Set(
       [...confirmedJobsWithStaffLinks, ...pipelineJobsWithStaffLinks]

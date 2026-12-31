@@ -185,7 +185,7 @@ export function findRechargedFeeSlot_({
 
           let slotMatched = false;
           if (isAutoPlaceholder) {
-            const jobWindowOk = checkJobDateWindow_(sourceDate, effectiveJobStart, effectiveJobEnd, toleranceMonths);
+            const jobWindowOk = (!isRetainer || !slotHasDate) && checkJobDateWindow_(sourceDate, effectiveJobStart, effectiveJobEnd, toleranceMonths);
             const slotDateObj = slotHasDate ? new Date(targetDateRaw) : null;
             const slotWindowOk =
               slotHasDate &&

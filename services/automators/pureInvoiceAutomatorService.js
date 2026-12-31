@@ -1267,15 +1267,9 @@ export function auditRetainerInvoicesOnRepo_(repo, { alertGrid = [], keyInfoGrid
               : (periodRevTarget.isOverridden ? periodRevTarget.targetRevenue : perInvoiceFee);
             if (invAmt > 0 || !usePeriodTimeline) {
               const ph = buildRetainerPeriodPlaceholderInvoice({
-                clientId: repo.clientId,
-                clientName: repo.clientName,
-                job,
-                period: periodRec,
-                amount: invAmt,
-                previousSendDate: formatShortDateLocal_(pDate),
-                defaultDaysToPay: defaultDays,
-                slotOrder: periodIdx,
-                invoiceRef: "",
+                clientId: repo.clientId, clientName: repo.clientName, job, period: periodRec,
+                amount: invAmt, previousSendDate: formatShortDateLocal_(pDate),
+                defaultDaysToPay: defaultDays, slotOrder: periodIdx, intervalMonths: effInterval,
               });
               ph.id = ph.id || repo.newUuid();
               repo.syncInvoiceRawCells(ph);
@@ -1402,11 +1396,12 @@ export function auditInvoiceGapsOnRepo(
         const groupJobs = [job, ...siblings];
         if (isFixedRet) {
           for (const gJob of groupJobs) {
+            const hasCh = isConfTab && (repo.getPeriodsForJob(gJob.id).length > 0 || repo.getInvoicesForJob(gJob.id).some((x) => (Number(x.row_offset) || 0) >= 1));
             for (const inv of [...repo.getInvoicesForJob(gJob.id)]) {
-              if (classifyInvoiceEntityTier(inv, false).isAuto) {
-                repo.removeInvoice(gJob.id, inv.id);
-                repo.markJobTabDirty(tabName);
-                updateCount++;
+              const isPeriodPh = isConfTab && ((Number(inv.row_offset) || 0) >= 1 || Boolean(inv.retainer_period_id)) && (Number(inv.slot_index) || 0) === 0;
+              const isParentStray = isConfTab && !hasCh && (Number(inv.row_offset) || 0) === 0;
+              if (!isPeriodPh && !isParentStray && classifyInvoiceEntityTier(inv, false).isAuto) {
+                repo.removeInvoice(gJob.id, inv.id); repo.markJobTabDirty(tabName); updateCount++;
               }
             }
           }
@@ -1688,11 +1683,12 @@ export function auditInvoiceGapsOnRepo(
 
       if (isFixedRet) {
         if (isConfTab) {
+          const hasCh = repo.getPeriodsForJob(job.id).length > 0 || curInvs.some((x) => (Number(x.row_offset) || 0) >= 1);
           for (const inv of curInvs) {
-            if (isPlaceholderInvoice_(inv.invoice_ref)) {
-              repo.removeInvoice(job.id, inv.id);
-              repo.markJobTabDirty(tabName);
-              updateCount++;
+            const isPeriodPh = ((Number(inv.row_offset) || 0) >= 1 || Boolean(inv.retainer_period_id)) && (Number(inv.slot_index) || 0) === 0;
+            const isParentStray = hasCh && (Number(inv.row_offset) || 0) === 0 && !inv.retainer_period_id;
+            if ((isParentStray || (!isPeriodPh && (Number(inv.slot_index) || 0) > 0)) && isPlaceholderInvoice_(inv.invoice_ref)) {
+              repo.removeInvoice(job.id, inv.id); repo.markJobTabDirty(tabName); updateCount++;
             }
           }
         } else {

@@ -270,7 +270,7 @@ export function findCreditAdjustedRetainerSlot_({
 
           let slotMatched = false;
           if (isAutoPlaceholder) {
-            const jobWindowOk = checkJobDateWindow_(sourceDate, effectiveJobStart, effectiveJobEnd, toleranceMonths);
+            const jobWindowOk = !slotHasDate && checkJobDateWindow_(sourceDate, effectiveJobStart, effectiveJobEnd, toleranceMonths);
             const slotWindowOk =
               slotHasDate &&
               (checkDateWindow_(sourceDate, slotDateObj, toleranceMonths) ||

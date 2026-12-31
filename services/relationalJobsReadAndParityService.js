@@ -8,6 +8,7 @@ import { redisClient } from "./redisClient.js";
 import { loadClientPaymentTranchesBundle } from "./paymentTranchesSchemaStatus.js";
 import { loadClientJobRecognitionSchedulesBundle } from "./jobRecognitionSchedulesSchemaStatus.js";
 import { loadClientRetainerRateTiersBundle } from "./retainerLifecycleSchemaStatus.js";
+import { resolveClientReconciledThroughYm, loadSignedOffClosedMonthsSet } from "./jobRecognitionScheduleService.js";
 import { formatCellForDisplay } from "./utils/sheetValueUtils.js";
 import { buildJobDeliveryMonthsList, compileJobRecognitionSchedule } from "../utils/jobRecognitionScheduleEngine.js";
 import { canonicalizeInvoiceStatus, canonicalizeExpenseStatus, formatLikelihood, isActiveClientRow, isJobCostingStyle, normalizePeriodDirectCostOverridesMap, normalizePeriodRevenueOverridesMap, isNoEndDateSentinel, mapWithConcurrency, parseVariableRetainerTag } from "../utils/helpers.js";
@@ -950,7 +951,7 @@ export async function preloadClientRelationalJobsBundle(
   const seriesById = new Map();
   for (const s of series) seriesById.set(s.id, s);
 
-  const [paymentTranchesBundle, jobRecSchedulesBundle, retainerRateTiersBundle] = await Promise.all([
+  const [paymentTranchesBundle, jobRecSchedulesBundle, retainerRateTiersBundle, reconciledThroughYm, signedOffMonths] = await Promise.all([
     loadClientPaymentTranchesBundle(supabase, ctx.clientId, { tki: tenantKeyInfo }).catch(() => ({
       tranches: [],
       byInvoiceId: new Map(),
@@ -965,6 +966,8 @@ export async function preloadClientRelationalJobsBundle(
       tiers: [],
       tiersBySeriesId: new Map(),
     })),
+    resolveClientReconciledThroughYm(supabase, ctx.clientId).catch(() => ""),
+    loadSignedOffClosedMonthsSet(supabase, ctx.clientId).catch(() => []),
   ]);
 
   const { retainerPeriodsByJobId, retainerPeriodsByJobOffset } = buildRetainerPeriodsByJobOffsetMap_(
@@ -992,6 +995,8 @@ export async function preloadClientRelationalJobsBundle(
     jobRecognitionSchedulesByJobId: jobRecSchedulesBundle?.byJobId || new Map(),
     retainerRateTiers: retainerRateTiersBundle?.tiers || [],
     retainerRateTiersBySeriesId: retainerRateTiersBundle?.tiersBySeriesId || new Map(),
+    reconciledThroughYm: reconciledThroughYm || "",
+    signedOffMonths: Array.isArray(signedOffMonths) ? signedOffMonths : [],
     bridgeLayoutByTab,
     relLookup: {
       clientId: ctx.clientId,

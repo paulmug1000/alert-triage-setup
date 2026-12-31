@@ -15,7 +15,13 @@
  */
 
 import { parseJobDateToYmdParts, ymToMmmYyLabel } from "./jobRecognitionScheduleEngine.js";
-import { isNoEndDateSentinel, isPlaceholderInvoice } from "./helpers.js";
+import {
+  isDraftExpense,
+  isDraftInvoice,
+  isNoEndDateSentinel,
+  isPlaceholderExpense,
+  isPlaceholderInvoice,
+} from "./helpers.js";
 
 const MONTH_NAMES = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const YM_RE = /^\d{4}-\d{2}$/;
@@ -315,7 +321,7 @@ export function compileRetainerContractTimeline({
   rateTiers = [],
   existingPeriods = [],
   invoices = [],
-  expenses: _expenses = [],
+  expenses = [],
   reconciledThroughYm = "",
   horizonMonths = 18,
   todayYm = "",
@@ -355,6 +361,22 @@ export function compileRetainerContractTimeline({
     if (Number.isInteger(ro) && ro >= 1) {
       if (!invByRowOffset.has(ro)) invByRowOffset.set(ro, []);
       invByRowOffset.get(ro).push(inv);
+    }
+  }
+
+  const expByPeriodId = new Map();
+  const expByRowOffset = new Map();
+  for (const exp of Array.isArray(expenses) ? expenses : []) {
+    if (!exp) continue;
+    if (exp.retainer_period_id && knownPeriodIds.has(exp.retainer_period_id)) {
+      if (!expByPeriodId.has(exp.retainer_period_id)) expByPeriodId.set(exp.retainer_period_id, []);
+      expByPeriodId.get(exp.retainer_period_id).push(exp);
+      continue;
+    }
+    const ro = Number(exp.row_offset);
+    if (Number.isInteger(ro) && ro >= 1) {
+      if (!expByRowOffset.has(ro)) expByRowOffset.set(ro, []);
+      expByRowOffset.get(ro).push(exp);
     }
   }
 
@@ -421,9 +443,43 @@ export function compileRetainerContractTimeline({
     const realInvs = uniqInvs.filter((inv) => {
       const ref = String(inv.invoice_ref || "").trim();
       const st = String(inv.status || "").trim();
-      return !inv.is_placeholder && ref && !isPlaceholderInvoice(ref, st);
+      return !inv.is_placeholder && ref && !isPlaceholderInvoice(ref, st) && !isDraftInvoice(ref, st);
     });
     const hasRealInvoice = realInvs.length > 0;
+    const actualInvoicedNet = Math.max(
+      0,
+      ROUND2(
+        realInvs.reduce(
+          (acc, inv) =>
+            acc + (toNum(inv.amount, 0) - Math.max(0, toNum(inv.of_which_recharged ?? inv.ofWhichRechgd, 0))),
+          0
+        )
+      )
+    );
+    const pExps = [
+      ...(existing?.id ? expByPeriodId.get(existing.id) || [] : []),
+      ...(expByRowOffset.get(rowOff) || []),
+    ];
+    const seenExp = new Set();
+    const uniqExps = pExps.filter((exp) => {
+      const k = exp.id || `${exp.external_app_id}:${exp.description}:${exp.slot_index}:${exp.amount}`;
+      if (seenExp.has(k)) return false;
+      seenExp.add(k);
+      return true;
+    });
+    const realExps = uniqExps.filter((exp) => {
+      if (!exp || exp.is_placeholder === true) return false;
+      const appId = String(exp.external_app_id ?? exp.transactionId ?? exp.appId ?? "").trim();
+      const desc = String(exp.description ?? exp.desc ?? "").trim();
+      const st = String(exp.status ?? "").trim();
+      if (!appId && !desc) return false;
+      return !isPlaceholderExpense(appId, desc, st) && !isDraftExpense(exp, st);
+    });
+    const hasRealDirectCosts = realExps.length > 0;
+    const actualDirectCosts = Math.max(
+      0,
+      ROUND2(realExps.reduce((acc, exp) => acc + toNum(exp.amount, 0), 0))
+    );
     const isClosedMonth = Boolean(closedCutoff && ymCompare(ym, closedCutoff) <= 0);
     const tierRev = tier ? tier.monthlyRevenue : ROUND2(toNum(series?.base_revenue ?? job?.revenue, 0));
     const tierDc = tier ? tier.monthlyDirectCosts : ROUND2(toNum(series?.base_direct_costs ?? job?.direct_costs, 0));
@@ -508,6 +564,9 @@ export function compileRetainerContractTimeline({
       expectedGroupSendYmd: sendInfo.ymd,
       isClosedMonth,
       hasRealInvoice,
+      actualInvoicedNet,
+      hasRealDirectCosts,
+      actualDirectCosts,
       invoiceRefs: uniqInvs.map((inv) => String(inv.invoice_ref || "").trim()).filter(Boolean),
       realInvoiceRefs: realInvs.map((inv) => String(inv.invoice_ref || "").trim()).filter(Boolean),
       invoiceStatuses: uniqInvs.map((inv) => String(inv.status || "").trim()).filter(Boolean),

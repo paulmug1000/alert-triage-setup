@@ -813,7 +813,7 @@ test("I2. VAT-bearing Create new job uses Total Excl VAT (base[3]) not Gross (ba
   assert.ok(retRes.count >= 1);
   const retInvs = harness.supabase.__getRows("pulse_job_invoices").filter((i) => i.job_id === retJobId);
   assert.ok(retInvs.length >= 1);
-  assert.equal(retInvs[0].invoice_ref, "", "Retainer placeholder invoice must have empty invoice_ref");
+  assert.match(retInvs[0].invoice_ref, /^PLACE-INV-QTR-[A-Z][a-z]{2}-\d{2}-\d{4}$/, "Quarterly retainer placeholder invoice must use PLACE-INV-QTR ref");
   assert.equal(Number(retInvs[0].amount), 3000, "Quarterly retainer placeholder uses interval amount (3000)");
   const retPeriods = harness.supabase.__getRows("pulse_retainer_periods").filter((p) => p.job_id === retJobId);
   assert.ok(retPeriods.every((p) => p.vat_applicable === "No"), "Retainer audit copies parent vat_applicable='No'");

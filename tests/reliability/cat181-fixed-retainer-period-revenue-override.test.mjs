@@ -182,8 +182,8 @@ test("Cat181.2: rebalanceJobInvoicePlaceholders preserves overridden unbilled pe
     { id: P1_ID, period_index: 1, period_ym: "2026-12", revenue: 9500, metadata: { sourceRowOffset: 2, revenueOverridden: true } },
   ];
   const invoices = [
-    { id: "inv-0", job_id: JOB_ID, retainer_period_id: P0_ID, row_offset: 1, slot_index: 0, amount: 12316.25, invoice_ref: "", send_date: "2026-11-28", status: "", of_which_recharged: 0 },
-    { id: "inv-1", job_id: JOB_ID, retainer_period_id: P1_ID, row_offset: 2, slot_index: 0, amount: 9500, invoice_ref: "", send_date: "2026-12-28", status: "", of_which_recharged: 0 },
+    { id: "inv-0", job_id: JOB_ID, retainer_period_id: P0_ID, row_offset: 1, slot_index: 0, amount: 12316.25, invoice_ref: "PLACE-INV-Nov-26-1001", send_date: "2026-11-28", status: "", of_which_recharged: 0 },
+    { id: "inv-1", job_id: JOB_ID, retainer_period_id: P1_ID, row_offset: 2, slot_index: 0, amount: 9500, invoice_ref: "PLACE-INV-Dec-26-1002", send_date: "2026-12-28", status: "", of_which_recharged: 0 },
   ];
 
   const reb = rebalanceJobInvoicePlaceholders({

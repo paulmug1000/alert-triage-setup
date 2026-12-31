@@ -38,14 +38,6 @@ export default async function handler(req, res) {
     });
   }
 
-  const rl = await checkRateLimit("portal-retainer-lifecycle", sessionUser.email || getTrustedClientIp(req), 90, 60);
-  if (!rl.allowed) {
-    return res.status(429).json({
-      success: false,
-      error: "Too many requests. Please wait a moment and try again.",
-    });
-  }
-
   const isSysAdmin = Boolean(!sessionUser?.isReadOnly && (sessionUser?.isAdmin || sessionUser?.role === "Admin"));
   const src = req.method === "GET" ? req.query || {} : req.body || {};
   const {
@@ -67,13 +59,22 @@ export default async function handler(req, res) {
 
   try {
     let sheets = null;
-    let auth = await resolveAuthorizedApiTenant(sessionUser, {
-      clientId,
-      clientSheetId,
-      masterSheetId,
-      clientName,
-      sheets: null,
-    });
+    let [rl, auth] = await Promise.all([
+      checkRateLimit("portal-retainer-lifecycle", sessionUser.email || getTrustedClientIp(req), 90, 60),
+      resolveAuthorizedApiTenant(sessionUser, {
+        clientId,
+        clientSheetId,
+        masterSheetId,
+        clientName,
+        sheets: null,
+      }),
+    ]);
+    if (!rl.allowed) {
+      return res.status(429).json({
+        success: false,
+        error: "Too many requests. Please wait a moment and try again.",
+      });
+    }
     if (!auth.authorized && auth.status === 403 && !(await isSupabaseControlPlaneActive().catch(() => false))) {
       sheets = await getSheetsClient();
       auth = await resolveAuthorizedApiTenant(sessionUser, {
@@ -110,6 +111,11 @@ export default async function handler(req, res) {
         clientName: verifiedName,
         jobId: String(jobId || "").trim(),
         retainerSeriesId: String(retainerSeriesId || "").trim(),
+        verifiedContext: {
+          clientId: auth.clientId,
+          clientName: verifiedName,
+          clientSheetId: auth.clientSheetId || "",
+        },
       });
       return res.status(200).json(result);
     }

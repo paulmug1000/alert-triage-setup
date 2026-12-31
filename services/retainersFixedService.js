@@ -43,6 +43,7 @@ import {
   retDetectInvoiceTimingOffset_,
   retFindTrueLastRow,
   retFmtDate,
+  retGeneratePlaceholderInvoiceRef,
   retParseMoney,
   retParseSheetDate,
   retRowHasRealData,
@@ -833,11 +834,13 @@ export async function executeChangeRetainerEndDate(sheets, params = {}) {
       for (let m = 0; m < newRowDates.length; m++) {
         const rn = insertAfterRowNum + 1 + m;
         const formattedSent = retFmtDate(newRowDates[m]);
+        const autoRef = retGeneratePlaceholderInvoiceRef({ sendDate: formattedSent, intervalMonths: intervalMonthsForOffset });
         allWrites.push(
           { range: `Confirmed!A${rn}`, values: [[sanitizeFormulaInput(String(client || ""))]] },
           { range: `Confirmed!B${rn}`, values: [[sanitizeFormulaInput(String(jobName || ""))]] },
           { range: `Confirmed!AI${rn}`, values: [[sanitizeFormulaInput(String(vat || ""))]] },
           { range: `Confirmed!AP${rn}`, values: [[perInvoiceAmount]] },
+          { range: `Confirmed!AQ${rn}`, values: [[autoRef]] },
           { range: `Confirmed!AS${rn}`, values: [[defaultDaysToPay]] },
           { range: `Confirmed!AR${rn}`, values: [[formattedSent]] }
         );
@@ -851,6 +854,7 @@ export async function executeChangeRetainerEndDate(sheets, params = {}) {
             amount: perInvoiceAmount,
             sentDate: formattedSent,
             daysToPay: defaultDaysToPay,
+            ref: autoRef,
           })
         );
       }
@@ -1478,11 +1482,13 @@ export async function executeChangeRetainerStartDate(sheets, params = {}) {
       };
       const pushNewChildRowWrites = (rn, ym) => {
         const formattedSent = retFmtDate(makeInvDateForPeriodYm(ym));
+        const autoRef = retGeneratePlaceholderInvoiceRef({ sendDate: formattedSent, intervalMonths });
         allUpdates.push(
           { range: `Confirmed!A${rn}`, values: [[sanitizeFormulaInput(String(client || ""))]] },
           { range: `Confirmed!B${rn}`, values: [[sanitizeFormulaInput(String(jobName || ""))]] },
           { range: `Confirmed!AI${rn}`, values: [[sanitizeFormulaInput(String(vat || ""))]] },
           { range: `Confirmed!AP${rn}`, values: [[perInvoiceAmount]] },
+          { range: `Confirmed!AQ${rn}`, values: [[autoRef]] },
           { range: `Confirmed!AS${rn}`, values: [[defaultDaysToPay]] },
           { range: `Confirmed!AR${rn}`, values: [[formattedSent]] }
         );
@@ -1496,6 +1502,7 @@ export async function executeChangeRetainerStartDate(sheets, params = {}) {
             amount: perInvoiceAmount,
             sentDate: formattedSent,
             daysToPay: defaultDaysToPay,
+            ref: autoRef,
           })
         );
       };
@@ -1870,11 +1877,13 @@ export async function executeChangeRetainerStartDate(sheets, params = {}) {
         const rn = insertAfterRowNum + 1 + m;
         const dateIdx = currentCount + m;
         const formattedSent = retFmtDate(newRowDates[dateIdx]);
+        const autoRef = retGeneratePlaceholderInvoiceRef({ sendDate: formattedSent, intervalMonths });
         allUpdates.push(
           { range: `Confirmed!A${rn}`, values: [[sanitizeFormulaInput(String(client || ""))]] },
           { range: `Confirmed!B${rn}`, values: [[sanitizeFormulaInput(String(jobName || ""))]] },
           { range: `Confirmed!AI${rn}`, values: [[sanitizeFormulaInput(String(vat || ""))]] },
           { range: `Confirmed!AP${rn}`, values: [[perInvoiceAmount]] },
+          { range: `Confirmed!AQ${rn}`, values: [[autoRef]] },
           { range: `Confirmed!AS${rn}`, values: [[defaultDaysToPay]] },
           { range: `Confirmed!AR${rn}`, values: [[formattedSent]] }
         );
@@ -1888,6 +1897,7 @@ export async function executeChangeRetainerStartDate(sheets, params = {}) {
             amount: perInvoiceAmount,
             sentDate: formattedSent,
             daysToPay: defaultDaysToPay,
+            ref: autoRef,
           })
         );
       }
@@ -3372,10 +3382,11 @@ export async function provisionRetainerChildRows_(sheets, params = {}) {
             matchedReal.ofWhichRechgd ? sanitizeFormulaInput(matchedReal.costMonth || "") : "",
           ]);
         } else {
+          const sentStr = retFmtDate(newRowDates[m]);
           invBlock.push([
             perInvoiceAmount,
-            "",
-            retFmtDate(newRowDates[m]),
+            formatInvoiceRefForSheet(retGeneratePlaceholderInvoiceRef({ sendDate: sentStr, intervalMonths })),
+            sentStr,
             defaultDaysToPay,
             "",
             "",
@@ -3716,10 +3727,12 @@ export function buildRetainerChildRowsWritePlan({
 
     const matchedReal = matchedRealInvoicesByChildIdx.get(m);
     const rowAmt = matchedReal ? (matchedReal.amount || perInvoiceAmount) : perInvoiceAmount;
-    const rowRef = matchedReal ? formatInvoiceRefForSheet(matchedReal.ref) : "";
     const rowSent = matchedReal
       ? (matchedReal.sentDateFormatted || retFmtDate(newRowDates[m]))
       : retFmtDate(newRowDates[m]);
+    const rowRef = matchedReal
+      ? formatInvoiceRefForSheet(matchedReal.ref)
+      : formatInvoiceRefForSheet(retGeneratePlaceholderInvoiceRef({ sendDate: rowSent, intervalMonths }));
     const rowDays = matchedReal ? matchedReal.daysToPay : resolvedDefaultDays;
     const rowStatus = matchedReal ? formatTextForSheetUserEntered(matchedReal.status) : "";
     const rowRech = matchedReal && matchedReal.ofWhichRechgd ? matchedReal.ofWhichRechgd : "";
@@ -3752,6 +3765,7 @@ export function buildRetainerChildRowsWritePlan({
           slotNum: 1,
           amount: `£${Number(rowAmt || 0).toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
           invoiceNo: stripSheetTextEscape(rowRef),
+          ref: stripSheetTextEscape(rowRef),
           sentDate: rowSent,
           daysToPay: String(rowDays),
           dueDate: "",

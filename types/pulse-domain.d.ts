@@ -369,6 +369,9 @@ export interface CompiledRetainerPeriodPlan {
   expectedGroupSendYmd: string;
   isClosedMonth: boolean;
   hasRealInvoice: boolean;
+  actualInvoicedNet?: number;
+  hasRealDirectCosts?: boolean;
+  actualDirectCosts?: number;
   invoiceRefs: string[];
   realInvoiceRefs?: string[];
   invoiceStatuses: string[];

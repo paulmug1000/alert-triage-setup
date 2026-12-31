@@ -5,6 +5,14 @@ import path from "node:path";
 import { compileRetainerContractTimeline } from "../../utils/retainerLifecycleEngine.js";
 import { formatInvoiceRefForDisplay } from "../../utils/helpers.js";
 import { parseOptionalSplitDirectCosts } from "../../services/retainerSplitDirectCostsHelper.js";
+import {
+  enrichPortalJobsWithRetainerLifecycle,
+  hydrateJobsRetainerLifecycleForSession,
+} from "../../services/retainerLifecyclePreloadHelper.js";
+import {
+  partitionRetainerDisplayItems,
+  resolveRetainerDisplayItemYm,
+} from "../../utils/retainerModalItemsGrouping.js";
 
 const ROOT = process.cwd();
 const readRel = (rel) => fs.readFileSync(path.join(ROOT, rel), "utf8");
@@ -251,4 +259,110 @@ test("Cat263.5: compileRetainerContractTimeline treats retainer_period_id as aut
   assert.deepEqual(dec.realInvoiceRefs, ["T305879590"]);
   assert.equal(jan.hasRealInvoice, false);
   assert.deepEqual(jan.realInvoiceRefs, []);
+});
+
+test("Cat263.6: retainer items 3-month window/grouping and cache-safe retainerLifecycle preload redaction", () => {
+  const lookups = {
+    periodYmById: new Map([["p-dec", "2026-12"]]),
+    periodYmByRowOffset: new Map([[11, "2026-12"]]),
+  };
+  assert.equal(
+    resolveRetainerDisplayItemYm(
+      { retainerPeriodYm: "2026-11", recDate: "05-Dec-26" },
+      { isInvoice: false, lookups }
+    ),
+    "2026-11",
+    "retainerPeriodYm must take precedence over cross-month bill date"
+  );
+  const part = partitionRetainerDisplayItems(
+    [
+      { originalIndex: 0, retainerPeriodYm: "2026-09", sendDate: "28-Sep-26" },
+      { originalIndex: 1, retainerPeriodYm: "2026-11", sendDate: "28-Nov-26" },
+      { originalIndex: 2, retainerPeriodYm: "2026-12", sendDate: "28-Dec-26" },
+      { originalIndex: 3, retainerPeriodYm: "2027-01", sendDate: "28-Jan-27" },
+      { originalIndex: 4, retainerPeriodYm: "2027-04", sendDate: "28-Apr-27" },
+      { originalIndex: 5, sendDate: "" },
+    ],
+    { isInvoice: true, todayYmd: "2026-12-31", showAll: false, lookups }
+  );
+  assert.equal(part.prevYm, "2026-11");
+  assert.equal(part.nextYm, "2027-01");
+  assert.equal(part.earlierCount, 1);
+  assert.equal(part.laterCount, 1);
+  assert.equal(part.hiddenCount, 2);
+  assert.equal(part.hiddenSuffix, "(1 earlier, 1 later)");
+  assert.deepEqual(
+    part.monthGroups.map((g) => g.monthLabel),
+    ["Nov 26", "Dec 26", "Jan 27", "Unscheduled"]
+  );
+  const partAll = partitionRetainerDisplayItems(
+    [
+      { originalIndex: 0, retainerPeriodYm: "2026-09", sendDate: "28-Sep-26" },
+      { originalIndex: 1, retainerPeriodYm: "2027-04", sendDate: "28-Apr-27" },
+    ],
+    { isInvoice: true, todayYmd: "2026-12-31", showAll: true, lookups }
+  );
+  assert.deepEqual(partAll.monthGroups.map((g) => g.monthLabel), ["Sep 26", "Apr 27"]);
+
+  const relBundle = {
+    tenantKeyInfo: { no_end_date_retainer_months: 12 },
+    reconciledThroughYm: "2026-11",
+    signedOffMonths: ["2026-11"],
+    relLookup: {
+      jobsByUuid: new Map([["j-1", { id: "j-1", retainer_series_id: "s-1", job_type: "Retainer", revenue: 1000, direct_costs: 500, start_date: "1-Dec-26", end_date: "31-Dec-26", no_end_date: false }]]),
+      seriesById: new Map([["s-1", { id: "s-1", series_type: "unified", base_revenue: 1000, base_direct_costs: 500, start_date: "1-Dec-26", end_date: "31-Dec-26", no_end_date: false }]]),
+    },
+    retainerPeriodsByJobId: new Map([["j-1", [{ id: "p-1", period_index: 0, period_ym: "2026-12", revenue: 1000, direct_costs: 600, metadata: { _externalLinks: { directCosts: { spreadsheetId: "sheet-secret-123", sheetName: "TabA", cellRef: "B2", lastSyncedAt: "2026-12-31T10:00:00Z", lastStatus: "ok" } } } }]]]),
+    invoicesByJobId: new Map([["j-1", [{ id: "i-1", retainer_period_id: "p-1" }]]]),
+    expensesByJobId: new Map([["j-1", [{ id: "e-1", retainer_period_id: "p-1" }]]]),
+    retainerRateTiersBySeriesId: new Map(),
+  };
+  const enriched = enrichPortalJobsWithRetainerLifecycle(
+    [{ jobUuid: "j-1", projectRetainer: "Retainer", invoices: [{ invoiceUuid: "i-1" }], directExpenses: [{ expenseUuid: "e-1" }] }],
+    relBundle
+  );
+  assert.equal(enriched[0].invoices[0].retainerPeriodYm, "2026-12");
+  assert.equal(enriched[0].directExpenses[0].retainerPeriodYm, "2026-12");
+  assert.equal(enriched[0].retainerLifecycle.compiled.periods[0].externalLinks.directCosts.spreadsheetId, undefined);
+  assert.equal(enriched[0].retainerLifecycle.compiled.periods[0].externalLinks.directCosts.linked, true);
+  assert.equal(enriched[0]._staffRetainerPeriodExternalLinks["2026-12"].directCosts.spreadsheetId, "sheet-secret-123");
+
+  const forNonAdmin = hydrateJobsRetainerLifecycleForSession(enriched, false);
+  assert.equal(forNonAdmin[0]._staffRetainerPeriodExternalLinks, undefined);
+  assert.equal(forNonAdmin[0].retainerLifecycle.compiled.periods[0].externalLinks.directCosts.spreadsheetId, undefined);
+
+  const forAdmin = hydrateJobsRetainerLifecycleForSession(enriched, true);
+  assert.equal(forAdmin[0]._staffRetainerPeriodExternalLinks, undefined);
+  assert.equal(forAdmin[0].retainerLifecycle.compiled.periods[0].externalLinks.directCosts.spreadsheetId, "sheet-secret-123");
+});
+
+test("Cat263.7: per-month actualInvoicedNet, actualDirectCosts, Match pills, and balancing auto-placeholder reconciliation", () => {
+  const compiled = compileRetainerContractTimeline({
+    series: { id: "s-m", series_type: "unified", base_revenue: 4170, base_direct_costs: 2250, start_date: "1-Dec-26", end_date: "31-Dec-26", no_end_date: false },
+    job: { id: "j-m", revenue: 4170, direct_costs: 2250, start_date: "1-Dec-26", end_date: "31-Dec-26", no_end_date: false },
+    existingPeriods: [{ id: "p-dec", period_index: 0, period_ym: "2026-12", revenue: 4170, direct_costs: 2250 }],
+    invoices: [
+      { id: "i-real", retainer_period_id: "p-dec", invoice_ref: "T9590", amount: 3500, of_which_recharged: 250, status: "Sent", is_placeholder: false },
+      { id: "i-draft", retainer_period_id: "p-dec", invoice_ref: "T9591", amount: 900, status: "Draft", is_placeholder: false },
+      { id: "i-ph", retainer_period_id: "p-dec", invoice_ref: "PLACE-INV-Dec-26-1111", amount: 4170, status: "", is_placeholder: true },
+    ],
+    expenses: [
+      { id: "e-real1", retainer_period_id: "p-dec", external_app_id: "qb-1", description: "Supplier A", amount: 612.97, status: "Received", is_placeholder: false },
+      { id: "e-real2", retainer_period_id: "p-dec", external_app_id: "qb-2", description: "Supplier B", amount: 187.03, status: "Paid", is_placeholder: false },
+      { id: "e-draft", retainer_period_id: "p-dec", external_app_id: "qb-3", description: "Draft bill", amount: 500, status: "Draft", is_placeholder: false },
+      { id: "e-ph1", retainer_period_id: "p-dec", external_app_id: "", description: "Placeholder Entry - Project Direct Cost", amount: 1450, status: "", is_placeholder: false },
+      { id: "e-ph2", retainer_period_id: "p-dec", external_app_id: "PLACE-EXP-Dec-26-1234", description: "Placeholder - auto", amount: 100, status: "", is_placeholder: true },
+    ],
+    todayYm: "2026-12",
+  });
+  const dec = compiled.periods[0];
+  assert.equal(dec.actualInvoicedNet, 3250);
+  assert.equal(dec.hasRealDirectCosts, true);
+  assert.equal(dec.actualDirectCosts, 800);
+
+  const lifecycleSrc = readRel("components/portal/jobs/RetainerLifecycleSection.jsx");
+  assert.ok(lifecycleSrc.includes("Match invoiced ("));
+  assert.ok(lifecycleSrc.includes("Match billed ("));
+  const ursSrc = readRel("services/unifiedRetainerService.js");
+  assert.ok(ursSrc.includes("classifyExpenseEntityTier"));
 });

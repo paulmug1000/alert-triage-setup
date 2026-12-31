@@ -2226,6 +2226,7 @@ export default function PortalJobEditModal({ ctx }) {
                         clientName={clientName || ""}
                         jobUuid={editingJob.jobUuid}
                         retainerSeriesId={editingJob.retainerSeriesId || ""}
+                        initialLifecycle={editingJob.retainerLifecycle || null}
                         isPipeline={String(editingJob.type || "").toLowerCase() === "pipeline"}
                         currencySymbol={currencySymbol || "£"}
                         thousandsSeparator={thousandsSeparator}

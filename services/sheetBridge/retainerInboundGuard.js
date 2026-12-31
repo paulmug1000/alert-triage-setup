@@ -160,6 +160,7 @@ export function inspectInboundRetainerInvoiceEdits_({
     let message = "";
 
     const isNewRealRef = Boolean(newRef && !isPlaceholderInvoice(newRef, rowVals[slot.statusCol] || prevInv?.status || ""));
+    const wasOldRealRef = Boolean(oldRef && !isPlaceholderInvoice(oldRef, prevInv?.status || ""));
     const causesOverflow =
       contractMonths !== null &&
       feeBudget > 0 &&
@@ -185,7 +186,7 @@ export function inspectInboundRetainerInvoiceEdits_({
       newVal = newRef;
       const pCode = job.project_code ? ` [${job.project_code}]` : "";
       message = `${job.customer_name} | ${job.job_name}${pCode}: unmatched invoice ${newRef} (£${newAmount.toFixed(2)}) was entered directly in the Google Sheet on a retainer billing row above the monthly fee (£${feeBudget.toFixed(2)}).`;
-    } else if (refChg && oldRef && newRef && oldRef.toLowerCase() !== newRef.toLowerCase() && isNewRealRef) {
+    } else if (refChg && wasOldRealRef && newRef && oldRef.toLowerCase() !== newRef.toLowerCase() && isNewRealRef) {
       editKind = "invoice_overwritten_or_shifted";
       oldVal = oldRef;
       newVal = newRef;

@@ -4738,7 +4738,6 @@ export async function updateFixedRetainerPeriodRevenueDirect({
           defaultDaysToPay: defDays,
           slotOrder: resolvedPeriodIndex,
           amount: effectiveTargetRev,
-          invoiceRef: "",
         });
         const { error: insInvErr } = await supabase.from("pulse_job_invoices").insert(created);
         if (insInvErr) throw new Error(`Failed inserting retainer period placeholder invoice: ${insInvErr.message}`);

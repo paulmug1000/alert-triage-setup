@@ -3473,7 +3473,7 @@ export async function handleAnalyzeAlert(req, res, sheets) {
           const amtMatch = amtToleranceFn(slot.amt);
           if (!amtMatch) continue;
           const dateOk = slot.isAuto
-            ? (dateWithinTolerance(slot.slotDate) || checkInvJobDateWindow(job.startDate, job.endDate))
+            ? (dateWithinTolerance(slot.slotDate) || ((!job.isRetainer || job.isVariableRetainer || !slot.slotDate) && checkInvJobDateWindow(job.startDate, job.endDate)))
             : dateWithinTolerance(slot.slotDate);
           slotMatches.push({
             rowNum: slot.sheetRow,

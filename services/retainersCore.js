@@ -25,6 +25,29 @@ import {
 import { buildRetainerJobsDirectFromBundle } from "./relationalJobReadService.js";
 
 const RET_MONTHS_MAP = { jan: 0, feb: 1, mar: 2, apr: 3, may: 4, jun: 5, jul: 6, aug: 7, sep: 8, oct: 9, nov: 10, dec: 11 };
+const RET_MONTHS_SHORT = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+export function retGeneratePlaceholderInvoiceRef({ sendDate = "", periodYm = "", intervalMonths = 1 } = {}) {
+  const prefix = Number(intervalMonths) === 3 ? "PLACE-INV-QTR" : "PLACE-INV";
+  let monStr = "";
+  let yyStr = "";
+  const ymMatch = /^(\d{4})-(\d{2})$/.exec(String(periodYm || "").trim());
+  if (ymMatch) {
+    const moIdx = parseInt(ymMatch[2], 10) - 1;
+    if (moIdx >= 0 && moIdx < 12) {
+      monStr = RET_MONTHS_SHORT[moIdx];
+      yyStr = ymMatch[1].slice(-2);
+    }
+  }
+  if (!monStr) {
+    const parsed = sendDate ? retParseSheetDate(sendDate) : null;
+    const d = parsed instanceof Date && !Number.isNaN(parsed.getTime()) ? parsed : new Date();
+    monStr = RET_MONTHS_SHORT[d.getMonth()];
+    yyStr = String(d.getFullYear()).slice(-2);
+  }
+  const rand = Math.floor(1000 + Math.random() * 9000);
+  return `${prefix}-${monStr}-${yyStr}-${rand}`;
+}
 
 export async function flushAndInvalidateRetainerCache_(
   sheets,
@@ -387,7 +410,7 @@ export function retRowHasRealData(row) {
 }
 
 /**
- * Reconstructs the Slot 1 (AP:AT) manual retainer placeholder for a Confirmed retainer
+ * Reconstructs the Slot 1 (AP:AT) automatic retainer placeholder for a Confirmed retainer
  * child row when its last invoice is deleted or moved away and job dates do not change.
  */
 export function buildRetainerChildPlaceholderSlot({
@@ -492,15 +515,16 @@ export function buildRetainerChildPlaceholderSlot({
   const maxDaysInMonth = new Date(slotYear, slotMonth0 + 1, 0).getDate();
   const dayToUse = sendDay === "end" ? maxDaysInMonth : Math.min(Number(sendDay), maxDaysInMonth);
   const formattedSendDate = retFmtDate(new Date(slotYear, slotMonth0, dayToUse));
+  const autoRef = retGeneratePlaceholderInvoiceRef({ sendDate: formattedSendDate, intervalMonths });
 
   return {
     rowNum: Number(targetRowNum),
     slotNum: 1,
-    values: [perInvoiceAmount, "", formattedSendDate, resolvedDefaultDays, ""],
+    values: [perInvoiceAmount, autoRef, formattedSendDate, resolvedDefaultDays, ""],
     slot: {
       slotNum: 1,
       amount: String(perInvoiceAmount),
-      ref: "",
+      ref: autoRef,
       sentDate: formattedSendDate,
       daysToPay: String(resolvedDefaultDays),
       status: "",
@@ -508,7 +532,14 @@ export function buildRetainerChildPlaceholderSlot({
   };
 }
 
-export function buildRetainerUiChildRow_({ rowNum, client, jobName, vat, isJobCosting = false, amount, sentDate, daysToPay }) {
+export function buildRetainerUiChildRow_({ rowNum, client, jobName, vat, isJobCosting = false, amount, sentDate, daysToPay, ref = undefined, intervalMonths = 1 }) {
+  const hasAmt = amount !== undefined && amount !== null && amount !== "";
+  const resolvedRef =
+    ref !== undefined
+      ? String(ref)
+      : hasAmt
+        ? retGeneratePlaceholderInvoiceRef({ sendDate: sentDate, intervalMonths })
+        : "";
   return {
     rowNum,
     isParent: false,
@@ -535,8 +566,8 @@ export function buildRetainerUiChildRow_({ rowNum, client, jobName, vat, isJobCo
     invoiceSlots: [
       {
         slotNum: 1,
-        amount: amount !== undefined && amount !== null && amount !== "" ? String(amount) : "",
-        ref: "",
+        amount: hasAmt ? String(amount) : "",
+        ref: resolvedRef,
         sentDate: String(sentDate || ""),
         daysToPay: daysToPay !== undefined && daysToPay !== null ? String(daysToPay) : "30",
         status: "",

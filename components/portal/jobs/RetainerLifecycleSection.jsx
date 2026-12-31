@@ -38,6 +38,20 @@ function timingLabel(timing) {
   return "Upfront";
 }
 
+const LATEST_LIFECYCLE_CACHE_MAX = 50;
+const latestLifecycleCacheByKey = new Map();
+
+function rememberLifecycleCache(key, entry) {
+  if (!key || !entry?.compiled) return;
+  if (latestLifecycleCacheByKey.has(key)) latestLifecycleCacheByKey.delete(key);
+  latestLifecycleCacheByKey.set(key, entry);
+  while (latestLifecycleCacheByKey.size > LATEST_LIFECYCLE_CACHE_MAX) {
+    const oldestKey = latestLifecycleCacheByKey.keys().next().value;
+    if (oldestKey === undefined) break;
+    latestLifecycleCacheByKey.delete(oldestKey);
+  }
+}
+
 /**
  * Unified retainer contract timeline editor (monthly schedule with per-month
  * overrides and external field links, effective-dated rate tiers, pause ranges,
@@ -49,6 +63,7 @@ export default function RetainerLifecycleSection({
   clientName = "",
   jobUuid = "",
   retainerSeriesId = "",
+  initialLifecycle = null,
   isPipeline = false,
   currencySymbol = "£",
   thousandsSeparator = ",",
@@ -75,18 +90,21 @@ export default function RetainerLifecycleSection({
   onLifecycleMutated = null,
   onPromoted = null,
 }) {
+  const lookupKey = `${clientId}|${clientName}|${jobUuid}|${retainerSeriesId}`;
+  const seedLifecycle = latestLifecycleCacheByKey.get(lookupKey) || (initialLifecycle?.compiled ? initialLifecycle : null);
+
   const [expanded, setExpanded] = useState(true);
   const [activeTab, setActiveTab] = useState("schedule");
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(() => !seedLifecycle?.compiled);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
-  const [schemaReady, setSchemaReady] = useState(true);
-  const [isLegacyVar, setIsLegacyVar] = useState(false);
-  const [reconciledThroughYm, setReconciledThroughYm] = useState("");
-  const [signedOffMonths, setSignedOffMonths] = useState([]);
+  const [schemaReady, setSchemaReady] = useState(() => seedLifecycle?.schemaReady !== false);
+  const [isLegacyVar, setIsLegacyVar] = useState(() => Boolean(seedLifecycle?.isLegacyVariableRetainer));
+  const [reconciledThroughYm, setReconciledThroughYm] = useState(() => String(seedLifecycle?.reconciledThroughYm || ""));
+  const [signedOffMonths, setSignedOffMonths] = useState(() => (Array.isArray(seedLifecycle?.signedOffMonths) ? seedLifecycle.signedOffMonths : []));
   const [unlockClosedMonths, setUnlockClosedMonths] = useState(false);
-  const [compiled, setCompiled] = useState(null);
+  const [compiled, setCompiled] = useState(() => seedLifecycle?.compiled || null);
 
   // Add rate tier form state
   const [tierFromYm, setTierFromYm] = useState("");
@@ -119,14 +137,13 @@ export default function RetainerLifecycleSection({
   const theadRef = useRef(null);
   const didInitialScrollRef = useRef(false);
   const hasId = Boolean((clientId || clientName) && (jobUuid || retainerSeriesId));
-  const lookupKey = `${clientId}|${clientName}|${jobUuid}|${retainerSeriesId}`;
 
   const hydrateSeqRef = useRef(0);
-  const hydrate = useCallback(async () => {
+  const hydrate = useCallback(async ({ silent = false } = {}) => {
     const reqSeq = ++hydrateSeqRef.current;
     if (!hasId) return;
-    setLoading(true);
-    setError("");
+    if (!silent) setLoading(true);
+    if (!silent) setError("");
     try {
       const qs = new URLSearchParams();
       if (clientId) qs.set("clientId", clientId);
@@ -137,31 +154,52 @@ export default function RetainerLifecycleSection({
       const json = await res.json().catch(() => ({}));
       if (hydrateSeqRef.current !== reqSeq) return;
       if (!res.ok || json?.success === false) {
-        if (res.status !== 404) {
+        if (!silent && res.status !== 404) {
           setError(sanitizeSpreadsheetTerms(json?.error || "Could not load retainer timeline."));
         }
         return;
       }
-      setSchemaReady(json?.schemaReady !== false);
-      setIsLegacyVar(Boolean(json?.isLegacyVariableRetainer));
-      setReconciledThroughYm(String(json?.reconciledThroughYm || ""));
-      setSignedOffMonths(Array.isArray(json?.signedOffMonths) ? json.signedOffMonths : []);
-      setCompiled(json?.compiled || null);
+      const nextEntry = {
+        schemaReady: json?.schemaReady !== false,
+        isLegacyVariableRetainer: Boolean(json?.isLegacyVariableRetainer),
+        reconciledThroughYm: String(json?.reconciledThroughYm || ""),
+        signedOffMonths: Array.isArray(json?.signedOffMonths) ? json.signedOffMonths : [],
+        compiled: json?.compiled || null,
+      };
+      setSchemaReady(nextEntry.schemaReady);
+      setIsLegacyVar(nextEntry.isLegacyVariableRetainer);
+      setReconciledThroughYm(nextEntry.reconciledThroughYm);
+      setSignedOffMonths(nextEntry.signedOffMonths);
+      setCompiled(nextEntry.compiled);
+      rememberLifecycleCache(lookupKey, nextEntry);
     } catch (err) {
       if (hydrateSeqRef.current !== reqSeq) return;
-      setError(sanitizeSpreadsheetTerms(err?.message || "Could not load retainer timeline."));
+      if (!silent) {
+        setError(sanitizeSpreadsheetTerms(err?.message || "Could not load retainer timeline."));
+      }
     } finally {
-      if (hydrateSeqRef.current === reqSeq) setLoading(false);
+      if (hydrateSeqRef.current === reqSeq && !silent) setLoading(false);
     }
-  }, [hasId, clientId, clientName, jobUuid, retainerSeriesId]);
+  }, [hasId, clientId, clientName, jobUuid, retainerSeriesId, lookupKey]);
 
   useEffect(() => {
     if (!hasId || hydratedKeyRef.current === lookupKey) return;
     hydratedKeyRef.current = lookupKey;
     didInitialScrollRef.current = false;
     setSplitOpen(false);
-    hydrate();
-  }, [hasId, lookupKey, hydrate]);
+    const seed = latestLifecycleCacheByKey.get(lookupKey) || (initialLifecycle?.compiled ? initialLifecycle : null);
+    if (seed?.compiled) {
+      setSchemaReady(seed.schemaReady !== false);
+      setIsLegacyVar(Boolean(seed.isLegacyVariableRetainer));
+      setReconciledThroughYm(String(seed.reconciledThroughYm || ""));
+      setSignedOffMonths(Array.isArray(seed.signedOffMonths) ? seed.signedOffMonths : []);
+      setCompiled(seed.compiled);
+      setLoading(false);
+      hydrate({ silent: true });
+    } else {
+      hydrate({ silent: false });
+    }
+  }, [hasId, lookupKey, hydrate, initialLifecycle]);
 
   useEffect(() => {
     if (!hasId || externalLinkSaveSeq <= 0) return;
@@ -222,7 +260,16 @@ export default function RetainerLifecycleSection({
         setError(sanitizeSpreadsheetTerms(json?.error || "Could not save retainer change."));
         return false;
       }
-      if (json?.compiled) setCompiled(json.compiled);
+      if (json?.compiled) {
+        setCompiled(json.compiled);
+        rememberLifecycleCache(lookupKey, {
+          schemaReady: json?.schemaReady !== undefined ? json.schemaReady !== false : schemaReady,
+          isLegacyVariableRetainer: json?.isLegacyVariableRetainer !== undefined ? Boolean(json.isLegacyVariableRetainer) : isLegacyVar,
+          reconciledThroughYm: json?.reconciledThroughYm !== undefined ? String(json.reconciledThroughYm || "") : reconciledThroughYm,
+          signedOffMonths: Array.isArray(json?.signedOffMonths) ? json.signedOffMonths : signedOffMonths,
+          compiled: json.compiled,
+        });
+      }
       if (json?.isLegacyVariableRetainer !== undefined) {
         setIsLegacyVar(Boolean(json.isLegacyVariableRetainer));
       }
@@ -779,6 +826,41 @@ export default function RetainerLifecycleSection({
                               : "Active";
                     const canResetSome = (p.revenueOverridden && !isRevLinked) || (p.directCostOverridden && !isDcLinked);
                     const canOverrideSome = !isRevLinked || !isDcLinked;
+                    const isLockedClosed = Boolean(p.isClosedMonth && !unlockClosedMonths);
+                    const canMatchInvoiced = Boolean(
+                      !isPipeline &&
+                        !isReadOnly &&
+                        !isLegacyVar &&
+                        !isRevLinked &&
+                        !isLockedClosed &&
+                        p.periodStatus !== "paused" &&
+                        (Number(p.billingIntervalMonths) || 1) === 1 &&
+                        p.hasRealInvoice &&
+                        Number(p.actualInvoicedNet) > 0.005 &&
+                        Math.abs(Number(p.actualInvoicedNet) - Number(isEditing ? editRev : p.monthlyRevenue)) > 0.005
+                    );
+                    const canMatchBilled = Boolean(
+                      !isPipeline &&
+                        !isReadOnly &&
+                        !isLegacyVar &&
+                        !isDcLinked &&
+                        !isLockedClosed &&
+                        p.periodStatus !== "paused" &&
+                        p.hasRealDirectCosts &&
+                        Number(p.actualDirectCosts) > 0.005 &&
+                        Math.abs(Number(p.actualDirectCosts) - Number(isEditing ? editDc : p.monthlyDirectCosts)) > 0.005
+                    );
+                    const matchPillStyle = {
+                      padding: "2px 7px",
+                      borderRadius: "6px",
+                      border: "1px solid #93c5fd",
+                      background: "#eff6ff",
+                      color: "#1d4ed8",
+                      fontSize: "var(--pma-text-2xs, 11px)",
+                      fontWeight: 600,
+                      cursor: saving ? "wait" : "pointer",
+                      whiteSpace: "nowrap",
+                    };
                     return (
                       <tr
                         key={p.existingPeriodId || p.periodYm}
@@ -788,7 +870,7 @@ export default function RetainerLifecycleSection({
                         <td style={{ padding: "7px 8px", whiteSpace: "nowrap", fontWeight: 500 }}>{formatYmShortLabel(p.periodYm)}</td>
                         <td style={{ padding: "7px 8px", whiteSpace: "nowrap" }}>{statusLabel}</td>
                         <td style={{ padding: "7px 8px" }}>
-                          <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
+                          <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
                             {isEditing ? (
                               <input
                                 type="number"
@@ -835,10 +917,31 @@ export default function RetainerLifecycleSection({
                                 }
                               />
                             )}
+                            {canMatchInvoiced && (
+                              <button
+                                type="button"
+                                disabled={saving}
+                                title={`Set recognised fee to match ${fmtMoney(p.actualInvoicedNet, currencySymbol, thousandsSeparator)} net invoiced`}
+                                onClick={() =>
+                                  isEditing
+                                    ? setEditRev(String(p.actualInvoicedNet))
+                                    : runAction({
+                                        action: "set_period_override",
+                                        periodYm: p.periodYm,
+                                        monthlyRevenue: p.actualInvoicedNet,
+                                        monthlyDirectCosts: null,
+                                        resetToTier: false,
+                                      })
+                                }
+                                style={matchPillStyle}
+                              >
+                                Match invoiced ({fmtMoney(p.actualInvoicedNet, currencySymbol, thousandsSeparator)})
+                              </button>
+                            )}
                           </div>
                         </td>
                         <td style={{ padding: "7px 8px" }}>
-                          <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
+                          <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
                             {isEditing ? (
                               <input
                                 type="number"
@@ -884,6 +987,27 @@ export default function RetainerLifecycleSection({
                                   })
                                 }
                               />
+                            )}
+                            {canMatchBilled && (
+                              <button
+                                type="button"
+                                disabled={saving}
+                                title={`Set direct cost budget to match ${fmtMoney(p.actualDirectCosts, currencySymbol, thousandsSeparator)} in attached bills`}
+                                onClick={() =>
+                                  isEditing
+                                    ? setEditDc(String(p.actualDirectCosts))
+                                    : runAction({
+                                        action: "set_period_override",
+                                        periodYm: p.periodYm,
+                                        monthlyRevenue: null,
+                                        monthlyDirectCosts: p.actualDirectCosts,
+                                        resetToTier: false,
+                                      })
+                                }
+                                style={matchPillStyle}
+                              >
+                                Match billed ({fmtMoney(p.actualDirectCosts, currencySymbol, thousandsSeparator)})
+                              </button>
                             )}
                           </div>
                         </td>

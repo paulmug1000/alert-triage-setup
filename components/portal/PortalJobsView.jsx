@@ -1159,9 +1159,34 @@ export default function PortalJobsView({
     }
   };
 
-  // Clear optimistic jobs when fresh server data arrives
+  // Clear optimistic jobs when fresh server data arrives and sync open retainer items after lifecycle mutation
   useEffect(() => {
     setOptimisticJobs({});
+    if (!editingJob?._pendingLifecycleItemSync || !editingJob?.jobUuid) return;
+    const pool = Array.isArray(data?.jobs?.all)
+      ? data.jobs.all
+      : [...(data?.jobs?.confirmed || []), ...(data?.jobs?.pipeline || [])];
+    const fresh = pool.find((j) => j?.jobUuid === editingJob.jobUuid);
+    if (!fresh) return;
+    const nextInvs = Array.isArray(fresh.invoices)
+      ? fresh.invoices.map((inv, i) => ({ ...inv, num: i + 1, amount: normalizeAmount(inv.amount), ofWhichRechgd: normalizeAmount(inv.ofWhichRechgd), costMonth: inv.costMonth || "", status: inv.status || "" }))
+      : editingJob.invoices;
+    const nextExps = Array.isArray(fresh.directExpenses)
+      ? fresh.directExpenses.map((exp, i) => ({ ...exp, num: i + 1, amount: normalizeAmount(exp.amount), status: exp.status || "" }))
+      : editingJob.directExpenses;
+    if (!hasEditingJobChanges()) syncEditingJobBaselineRef.current = true;
+    setEditingJob((prev) =>
+      prev && prev.jobUuid === fresh.jobUuid
+        ? {
+            ...prev,
+            _pendingLifecycleItemSync: false,
+            invoices: nextInvs,
+            directExpenses: nextExps,
+            ...(fresh.retainerLifecycle ? { retainerLifecycle: fresh.retainerLifecycle } : {}),
+          }
+        : prev
+    );
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [data?.jobs]);
 
   const editClient = editingJob?.client || "";
@@ -4666,8 +4691,10 @@ export default function PortalJobsView({
           ? {
               ...prev,
               _lifecycleMutated: true,
+              _pendingLifecycleItemSync: true,
               ...(json?.anchorJobUuid ? { jobUuid: json.anchorJobUuid } : {}),
               ...(json?.compiled?.billingIntervalMonths ? { billingIntervalMonths: json.compiled.billingIntervalMonths } : {}),
+              ...(json?.compiled ? { retainerLifecycle: { ...(prev.retainerLifecycle || {}), compiled: json.compiled } } : {}),
             }
           : prev
       );

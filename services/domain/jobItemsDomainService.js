@@ -124,6 +124,29 @@ export function generateAutoPlaceholderRef(prefix = "PLACE-INV") {
   return `${prefix}-${dateStr}-${rand}`;
 }
 
+export function generateRetainerPlaceholderInvoiceRef({ sendDate = "", periodYm = "", intervalMonths = 1 } = {}) {
+  const ms = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  const prefix = Number(intervalMonths) === 3 ? "PLACE-INV-QTR" : "PLACE-INV";
+  let monStr = "";
+  let yyStr = "";
+  const ymMatch = /^(\d{4})-(\d{2})$/.exec(normalizeStr_(periodYm));
+  if (ymMatch) {
+    const moIdx = parseInt(ymMatch[2], 10) - 1;
+    if (moIdx >= 0 && moIdx < 12) {
+      monStr = ms[moIdx];
+      yyStr = ymMatch[1].slice(-2);
+    }
+  }
+  if (!monStr) {
+    const parsed = sendDate ? parseSheetDate(sendDate) : null;
+    const d = parsed instanceof Date && !Number.isNaN(parsed.getTime()) ? parsed : new Date();
+    monStr = ms[d.getMonth()];
+    yyStr = String(d.getFullYear()).slice(-2);
+  }
+  const rand = crypto.randomInt(1000, 10000);
+  return `${prefix}-${monStr}-${yyStr}-${rand}`;
+}
+
 export function isAutoInvoicePlaceholderRef(ref) {
   const r = String(ref || "").trim().toUpperCase();
   if (!r) return false;
@@ -642,9 +665,9 @@ export function rebalanceJobInvoicePlaceholders({
         periodYm: pYm,
       });
       const targetGross = round2_(revTarget.targetRevenue + rech1);
-      const isPh = !ref || isPlaceholderInvoice(ref, st);
+      const isAutoPh = isAutoInvoicePlaceholderRef(ref);
       const isSentOrPaid = ["sent", "paid"].includes(st.toLowerCase());
-      if (isPh && !isSentOrPaid && (amt > 0 || sent) && Math.abs(amt - targetGross) > 0.005) {
+      if (isAutoPh && !isSentOrPaid && (amt > 0 || sent) && Math.abs(amt - targetGross) > 0.005) {
         inv.amount = targetGross;
         inv.raw_cells = buildCompatRawCellsForInvoice(inv, true);
         changed = true;
@@ -1797,12 +1820,23 @@ export function buildRetainerPeriodPlaceholderInvoice({
   slotOrder = 0,
   amount = null,
   invoiceRef = "",
+  intervalMonths = 1,
+  preserveBlankRef = false,
 } = {}) {
   const revAmt =
     amount !== null && amount !== undefined && amount !== ""
       ? round2_(parseMoney_(amount))
       : round2_(parseMoney_(job?.revenue));
   const rowOffset = period ? (Number(period.period_index) || 0) + 1 : 1;
+  const cleanRef = normalizeStr_(invoiceRef);
+  const resolvedRef =
+    cleanRef || preserveBlankRef
+      ? cleanRef
+      : generateRetainerPlaceholderInvoiceRef({
+          sendDate: previousSendDate,
+          periodYm: period?.period_ym || "",
+          intervalMonths,
+        });
   const inv = {
     id: crypto.randomUUID(),
     client_id: clientId || job.client_id || null,
@@ -1814,7 +1848,7 @@ export function buildRetainerPeriodPlaceholderInvoice({
     row_offset: rowOffset,
     slot_index: 0,
     amount: revAmt,
-    invoice_ref: normalizeStr_(invoiceRef),
+    invoice_ref: resolvedRef,
     send_date: normalizeStr_(previousSendDate),
     days_to_pay: Number.isFinite(Number(defaultDaysToPay)) ? Number(defaultDaysToPay) : 30,
     status: "",

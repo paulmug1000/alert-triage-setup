@@ -8,6 +8,7 @@ import { CrmSyncIcon } from "../CrmSyncBadge";
 import PlaceholderPill, { isAutoPlaceholder, generatePlaceholderInvoiceRef, generatePlaceholderExpenseId } from "../PlaceholderPill";
 import PulseNoteTrigger from "./PulseNoteTrigger";
 import { buildJobNoteKey, buildInvoiceNoteKey, buildInvoiceNoteLabel, buildJobExpenseNoteKey, buildJobExpenseNoteLabel, normalizeAmountFingerprint, normalizeDateFingerprint } from "../../utils/pulseNotesKeys";
+import { buildRetainerItemMonthLookups, partitionRetainerDisplayItems } from "../../utils/retainerModalItemsGrouping";
 import { formInputStyle, formSelectStyle } from "./PortalJobEditModal";
 
 export default function PortalJobModalItemsSection({ ctx }) {
@@ -90,6 +91,13 @@ export default function PortalJobModalItemsSection({ ctx }) {
   } = ctx;
 
   const canAssignAccounting = Boolean(canAssignAccountingProp ?? canManageAdvanced);
+  const [retainerInvoicesShowAll, setRetainerInvoicesShowAll] = React.useState(false);
+  const [retainerExpensesShowAll, setRetainerExpensesShowAll] = React.useState(false);
+  const editingJobIdentityKey = `${editingJob?.jobUuid || ""}|${editingJob?.id || ""}|${editingJob?.rowNumber || ""}`;
+  React.useEffect(() => {
+    setRetainerInvoicesShowAll(false);
+    setRetainerExpensesShowAll(false);
+  }, [editingJobIdentityKey]);
 
   const resolvePaidDateLabel = (baseDateStr, daysVal, explicitPaidDate = "") => {
     if (explicitPaidDate) {
@@ -102,11 +110,89 @@ export default function PortalJobModalItemsSection({ ctx }) {
     return "";
   };
 
+  const renderMonthDivider = (grp, groupIdx) => (
+    <div
+      style={{
+        display: "flex",
+        alignItems: "center",
+        gap: "8px",
+        marginTop: groupIdx === 0 ? 0 : "4px",
+        marginBottom: "1px",
+      }}
+    >
+      <span
+        style={{
+          fontSize: "var(--pma-text-2xs, 10.5px)",
+          fontWeight: 600,
+          color: grp.isCurrentMonth ? "#0047AB" : "#64748b",
+          whiteSpace: "nowrap",
+        }}
+      >
+        {grp.monthLabel}
+      </span>
+      <div style={{ flex: 1, height: "1px", background: "#e2e8f0" }} />
+    </div>
+  );
+
   return (
     <>
                   {/* Invoices & Direct Costs Sections */}
                   {(() => {
                     const isPipelineModalJob = String(editingJob?.type || "").toLowerCase() === "pipeline";
+                    const isRetainerItemsJob = Boolean(
+                      String(editingJob?.projectRetainer || "").toLowerCase() === "retainer" ||
+                        editingJob?.isVariableRetainerSeries
+                    );
+                    const bypassRetainerWindow = Boolean(
+                      editingJob?.isVariableRetainerSeries &&
+                        varItemMonthFilter &&
+                        String(varItemMonthFilter) !== "all"
+                    );
+                    const retainerItemMonthLookups = isRetainerItemsJob
+                      ? buildRetainerItemMonthLookups(editingJob)
+                      : null;
+                    const pinnedInvIndices = new Set(
+                      [deletePromptInvoice, movingPromptInvoice]
+                        .flatMap((p) => (p ? (Array.isArray(p.slotIndices) ? p.slotIndices : [p.idx]) : []))
+                        .filter((n) => Number.isInteger(n))
+                    );
+                    const pinnedExpIndices = new Set(
+                      [deletePromptExpense, movingPromptExpense]
+                        .flatMap((p) => (p ? (Array.isArray(p.slotIndices) ? p.slotIndices : [p.idx]) : []))
+                        .filter((n) => Number.isInteger(n))
+                    );
+                    const filteredGroupedInvs = groupInvoicesForDisplay(editingJob.invoices || []).filter((inv) => {
+                      if (!editingJob.isVariableRetainerSeries || !varItemMonthFilter || varItemMonthFilter === "all") return true;
+                      const src = inv.isComposite ? (inv.receivedTranches?.[0] ?? inv.balanceTranche) : inv;
+                      const itemKey = String(src?.monthJobUuid || src?.monthKey || src?.monthRowNumber || "");
+                      return itemKey === String(varItemMonthFilter);
+                    });
+                    const invPartition = isRetainerItemsJob
+                      ? partitionRetainerDisplayItems(filteredGroupedInvs, {
+                          isInvoice: true,
+                          todayYmd,
+                          showAll: retainerInvoicesShowAll || bypassRetainerWindow,
+                          lookups: retainerItemMonthLookups,
+                          parseDateFn: parseDate,
+                          pinnedOriginalIndices: pinnedInvIndices,
+                        })
+                      : null;
+                    const filteredGroupedExps = groupExpensesForDisplay(editingJob.directExpenses || []).filter((exp) => {
+                      if (!editingJob.isVariableRetainerSeries || !varItemMonthFilter || varItemMonthFilter === "all") return true;
+                      const src = exp.isComposite ? (exp.paidTranches?.[0] ?? exp.balanceTranche) : exp;
+                      const itemKey = String(src?.monthJobUuid || src?.monthKey || src?.monthRowNumber || "");
+                      return itemKey === String(varItemMonthFilter);
+                    });
+                    const expPartition = isRetainerItemsJob
+                      ? partitionRetainerDisplayItems(filteredGroupedExps, {
+                          isInvoice: false,
+                          todayYmd,
+                          showAll: retainerExpensesShowAll || bypassRetainerWindow,
+                          lookups: retainerItemMonthLookups,
+                          parseDateFn: parseDate,
+                          pinnedOriginalIndices: pinnedExpIndices,
+                        })
+                      : null;
                     const isPipelineFixedRetainerModal = Boolean(
                       isPipelineModalJob &&
                       String(editingJob?.projectRetainer || "").toLowerCase() === "retainer" &&
@@ -439,6 +525,25 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                       Change send dates
                                     </button>
                                   )}
+                                {isRetainerItemsJob && !bypassRetainerWindow && invPartition && invPartition.hiddenCount > 0 && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setRetainerInvoicesShowAll((v) => !v)}
+                                    style={{
+                                      background: retainerInvoicesShowAll ? "#eff6ff" : "#f8fafc",
+                                      border: `1px solid ${retainerInvoicesShowAll ? "#bfdbfe" : "#cbd5e1"}`,
+                                      color: retainerInvoicesShowAll ? "#0047AB" : "#475569",
+                                      fontSize: "var(--pma-text-xs, 11px)",
+                                      fontWeight: 600,
+                                      padding: "4px 9px",
+                                      borderRadius: "5px",
+                                      cursor: "pointer",
+                                      whiteSpace: "nowrap",
+                                    }}
+                                  >
+                                    {retainerInvoicesShowAll ? "Show 3-month window" : `Show all (${invPartition.totalCount})`}
+                                  </button>
+                                )}
                                 {!isReadOnly && canAssignAccounting && hasAccounting && editingJob.type === "Confirmed" && (
                                   <button
                                     type="button"
@@ -613,16 +718,8 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                     </div>
                                   )}
                                   <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
-                      {groupInvoicesForDisplay(editingJob.invoices || [])
-                        .filter((inv) => {
-                          if (!editingJob.isVariableRetainerSeries || !varItemMonthFilter || varItemMonthFilter === "all") return true;
-                          const src = inv.isComposite
-                            ? (inv.receivedTranches?.[0] ?? inv.balanceTranche)
-                            : inv;
-                          const itemKey = String(src?.monthJobUuid || src?.monthKey || src?.monthRowNumber || "");
-                          return itemKey === String(varItemMonthFilter);
-                        })
-                        .map((inv, displayIdx) => {
+                      {(() => {
+                        const renderInvoiceDisplayCard = (inv, displayIdx) => {
                         if (inv.isComposite) {
                           const isLocked = Boolean(hasAccounting && inv.ref && String(inv.ref).trim() !== "");
                           const compMonthLabel = inv.receivedTranches?.[0]?.monthLabel || inv.balanceTranche?.monthLabel || "";
@@ -1457,7 +1554,48 @@ export default function PortalJobModalItemsSection({ ctx }) {
                             </div>
                           </div>
                         );
-                      })}
+                        };
+                        if (!isRetainerItemsJob || !invPartition) {
+                          return filteredGroupedInvs.map(renderInvoiceDisplayCard);
+                        }
+                        if (!retainerInvoicesShowAll && !bypassRetainerWindow && invPartition.monthGroups.length === 0 && invPartition.hiddenCount > 0) {
+                          return (
+                            <div style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#64748b", padding: "6px 8px", background: "#f8fafc", border: "1px dashed #cbd5e1", borderRadius: "6px" }}>
+                              No invoices in {invPartition.prevLabel} – {invPartition.nextLabel}
+                            </div>
+                          );
+                        }
+                        return invPartition.monthGroups.map((grp, groupIdx) => (
+                          <React.Fragment key={`inv_grp_${grp.key}`}>
+                            {renderMonthDivider(grp, groupIdx)}
+                            {grp.items.map(({ item, displayIdx }) => renderInvoiceDisplayCard(item, displayIdx))}
+                          </React.Fragment>
+                        ));
+                      })()}
+
+                      {isRetainerItemsJob && !bypassRetainerWindow && invPartition && invPartition.hiddenCount > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setRetainerInvoicesShowAll((v) => !v)}
+                          style={{
+                            display: "flex",
+                            alignItems: "center",
+                            justifyContent: "center",
+                            padding: "5px 10px",
+                            borderRadius: "6px",
+                            border: "1px solid #e2e8f0",
+                            background: "#f8fafc",
+                            color: "#475569",
+                            fontSize: "var(--pma-text-xs, 11.5px)",
+                            fontWeight: 600,
+                            cursor: "pointer",
+                          }}
+                        >
+                          {retainerInvoicesShowAll
+                            ? `Show 3-month window (${invPartition.prevLabel} – ${invPartition.nextLabel})`
+                            : `Show all ${invPartition.totalCount} invoices ${invPartition.hiddenSuffix}`}
+                        </button>
+                      )}
 
                       {/* Read-only live preview of placeholder invoice(s) to be created on save when extending a fixed retainer end date */}
                       {isPersistedEditingJob &&
@@ -1965,6 +2103,25 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                       </>
                                     );
                                   })()}
+                                  {isRetainerItemsJob && !bypassRetainerWindow && expPartition && expPartition.hiddenCount > 0 && (
+                                    <button
+                                      type="button"
+                                      onClick={() => setRetainerExpensesShowAll((v) => !v)}
+                                      style={{
+                                        background: retainerExpensesShowAll ? "#eff6ff" : "#f8fafc",
+                                        border: `1px solid ${retainerExpensesShowAll ? "#bfdbfe" : "#cbd5e1"}`,
+                                        color: retainerExpensesShowAll ? "#0047AB" : "#475569",
+                                        fontSize: "var(--pma-text-xs, 11px)",
+                                        fontWeight: 600,
+                                        padding: "4px 9px",
+                                        borderRadius: "5px",
+                                        cursor: "pointer",
+                                        whiteSpace: "nowrap",
+                                      }}
+                                    >
+                                      {retainerExpensesShowAll ? "Show 3-month window" : `Show all (${expPartition.totalCount})`}
+                                    </button>
+                                  )}
                                   {!isReadOnly && canAssignAccounting && hasAccounting && editingJob.type === "Confirmed" && (
                                     <button
                                       type="button"
@@ -2151,16 +2308,8 @@ export default function PortalJobModalItemsSection({ ctx }) {
                                       </div>
                                     )}
                                     <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
-                      {groupExpensesForDisplay(editingJob.directExpenses || [])
-                        .filter((exp) => {
-                          if (!editingJob.isVariableRetainerSeries || !varItemMonthFilter || varItemMonthFilter === "all") return true;
-                          const src = exp.isComposite
-                            ? (exp.paidTranches?.[0] ?? exp.balanceTranche)
-                            : exp;
-                          const itemKey = String(src?.monthJobUuid || src?.monthKey || src?.monthRowNumber || "");
-                          return itemKey === String(varItemMonthFilter);
-                        })
-                        .map((exp, displayIdx) => {
+                      {(() => {
+                        const renderExpenseDisplayCard = (exp, displayIdx) => {
                         if (exp.isComposite) {
                           const isActual = Boolean(
                             hasAccounting &&
@@ -2970,7 +3119,48 @@ export default function PortalJobModalItemsSection({ ctx }) {
                             </div>
                           </div>
                         );
-                      })}
+                        };
+                        if (!isRetainerItemsJob || !expPartition) {
+                          return filteredGroupedExps.map(renderExpenseDisplayCard);
+                        }
+                        if (!retainerExpensesShowAll && !bypassRetainerWindow && expPartition.monthGroups.length === 0 && expPartition.hiddenCount > 0) {
+                          return (
+                            <div style={{ fontSize: "var(--pma-text-xs, 11.5px)", color: "#64748b", padding: "6px 8px", background: "#f8fafc", border: "1px dashed #cbd5e1", borderRadius: "6px" }}>
+                              No direct costs in {expPartition.prevLabel} – {expPartition.nextLabel}
+                            </div>
+                          );
+                        }
+                        return expPartition.monthGroups.map((grp, groupIdx) => (
+                          <React.Fragment key={`exp_grp_${grp.key}`}>
+                            {renderMonthDivider(grp, groupIdx)}
+                            {grp.items.map(({ item, displayIdx }) => renderExpenseDisplayCard(item, displayIdx))}
+                          </React.Fragment>
+                        ));
+                      })()}
+
+                      {isRetainerItemsJob && !bypassRetainerWindow && expPartition && expPartition.hiddenCount > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setRetainerExpensesShowAll((v) => !v)}
+                          style={{
+                            display: "flex",
+                            alignItems: "center",
+                            justifyContent: "center",
+                            padding: "5px 10px",
+                            borderRadius: "6px",
+                            border: "1px solid #e2e8f0",
+                            background: "#f8fafc",
+                            color: "#475569",
+                            fontSize: "var(--pma-text-xs, 11.5px)",
+                            fontWeight: 600,
+                            cursor: "pointer",
+                          }}
+                        >
+                          {retainerExpensesShowAll
+                            ? `Show 3-month window (${expPartition.prevLabel} – ${expPartition.nextLabel})`
+                            : `Show all ${expPartition.totalCount} direct costs ${expPartition.hiddenSuffix}`}
+                        </button>
+                      )}
 
                       {!isReadOnly && !(isPipelineFixedRetainerModal && modalHasAnyNonEmptyExps) && (
                         <button

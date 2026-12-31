@@ -676,13 +676,15 @@ export async function changeRetainerEndDateDirect({
         const vRowNum = baseNewVRow + k;
         const r0 = vRowNum - 1;
         const sentStr = retMod.retFmtDate(newRowDates[k]);
+        const autoRef = retMod.retGeneratePlaceholderInvoiceRef({ sendDate: sentStr, intervalMonths: intervalMonthsForOffset });
         writeCell(r0, 0, sanitizeFormulaInput(effClient));
         writeCell(r0, 1, sanitizeFormulaInput(effJobName));
         writeCell(r0, 34, sanitizeFormulaInput(vat));
         writeCell(r0, 41, perInvoiceAmount);
+        writeCell(r0, 42, autoRef);
         writeCell(r0, 43, sentStr);
         writeCell(r0, 44, defaultDaysToPay);
-        newChildInfos.push({ vRowNum, sentStr });
+        newChildInfos.push({ vRowNum, sentStr, ref: autoRef });
       }
       return { newChildInfos, groupAllRows: group.allRowNums.length };
     },
@@ -734,6 +736,7 @@ export async function changeRetainerEndDateDirect({
       amount: perInvoiceAmount,
       sentDate: ci.sentStr,
       daysToPay: defaultDaysToPay,
+      ref: ci.ref,
     })
   );
 
@@ -1084,13 +1087,15 @@ export async function changeRetainerStartDateDirect({
           const v = new Array(Math.max(headerRow.length, 108)).fill("");
           const f = new Array(Math.max(headerRow.length, 108)).fill("");
           const sentStr = retMod.retFmtDate(makeInvDateForPeriodYm(ym));
+          const autoRef = retMod.retGeneratePlaceholderInvoiceRef({ sendDate: sentStr, periodYm: ym, intervalMonths });
           v[0] = f[0] = sanitizeFormulaInput(effClient);
           v[1] = f[1] = sanitizeFormulaInput(effJobName);
           v[34] = f[34] = sanitizeFormulaInput(vat);
           v[41] = f[41] = perInvoiceAmount;
+          v[42] = f[42] = autoRef;
           v[43] = f[43] = sentStr;
           v[44] = f[44] = defaultDaysToPay;
-          return { v, f, sentStr };
+          return { v, f, sentStr, ref: autoRef };
         };
 
         const finalChildEntries = [];
@@ -1130,7 +1135,7 @@ export async function changeRetainerStartDateDirect({
           } else {
             const fresh = makeFreshPlaceholderRow(leadingPeriods[k]);
             finalChildEntries.push({ v: fresh.v, f: fresh.f, notes: {}, vRowNum });
-            newChildVInfos.push({ vRowNum, sentStr: fresh.sentStr });
+            newChildVInfos.push({ vRowNum, sentStr: fresh.sentStr, ref: fresh.ref });
           }
         }
 
@@ -1198,7 +1203,7 @@ export async function changeRetainerStartDateDirect({
           } else {
             const fresh = makeFreshPlaceholderRow(trailingPeriods[k]);
             finalChildEntries.push({ v: fresh.v, f: fresh.f, notes: {}, vRowNum });
-            newChildVInfos.push({ vRowNum, sentStr: fresh.sentStr });
+            newChildVInfos.push({ vRowNum, sentStr: fresh.sentStr, ref: fresh.ref });
           }
         }
 
@@ -1336,6 +1341,7 @@ export async function changeRetainerStartDateDirect({
           amount: perInvoiceAmount,
           sentDate: ci.sentStr,
           daysToPay: defaultDaysToPay,
+          ref: ci.ref,
         })
       ),
       updatedChildSlots: (reconcRes.mutRes?.updatedChildSlots || []).map((u) => ({
@@ -1401,22 +1407,29 @@ export async function changeRetainerStartDateDirect({
         const r0 = vRowNum - 1;
         const sentStr = retMod.retFmtDate(newRowDates[i]);
         if (i < currentCount) {
+          const curRef = String(valuesGrid[r0]?.[42] ?? "").trim();
+          const curStatus = String(valuesGrid[r0]?.[45] ?? "").trim();
+          const isManualBlank = !curRef && !curStatus;
           writeCell(r0, 43, sentStr);
-          writeCell(r0, 41, perInvoiceAmount);
+          if (!isManualBlank) {
+            writeCell(r0, 41, perInvoiceAmount);
+          }
           updatedChildSlots.push({
             rowNum: vRowNum,
             slotNum: 1,
-            amount: String(perInvoiceAmount),
+            ...(isManualBlank ? {} : { amount: String(perInvoiceAmount) }),
             sentDate: sentStr,
           });
         } else {
+          const autoRef = retMod.retGeneratePlaceholderInvoiceRef({ sendDate: sentStr, intervalMonths });
           writeCell(r0, 0, sanitizeFormulaInput(effClient));
           writeCell(r0, 1, sanitizeFormulaInput(effJobName));
           writeCell(r0, 34, sanitizeFormulaInput(vat));
           writeCell(r0, 41, perInvoiceAmount);
+          writeCell(r0, 42, autoRef);
           writeCell(r0, 43, sentStr);
           writeCell(r0, 44, defaultDaysToPay);
-          newChildVInfos.push({ vRowNum, sentStr });
+          newChildVInfos.push({ vRowNum, sentStr, ref: autoRef });
         }
       }
 
@@ -1485,6 +1498,7 @@ export async function changeRetainerStartDateDirect({
         amount: perInvoiceAmount,
         sentDate: ci.sentStr,
         daysToPay: defaultDaysToPay,
+        ref: ci.ref,
       })
     ),
     updatedChildSlots: (reconcRes.mutRes?.updatedChildSlots || []).map((u) => ({

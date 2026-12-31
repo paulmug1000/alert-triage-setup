@@ -54,10 +54,10 @@ import {
 import { parseJobDateToYmdParts } from "../utils/jobRecognitionScheduleEngine.js";
 import {
   isNoEndDateSentinel,
-  isPlaceholderExpense,
   isPlaceholderInvoice,
   parseVariableRetainerTag,
 } from "../utils/helpers.js";
+import { classifyExpenseEntityTier } from "./domain/jobItemsDomainService.js";
 import { consolidateLegacyVariableRetainerInPlaceImpl } from "./unifiedRetainerConsolidationHelper.js";
 
 if (typeof window !== "undefined") {
@@ -101,15 +101,6 @@ function isRealInvoiceRow_(inv) {
   const st = String(inv.status || "").trim().toLowerCase();
   if (!inv.is_placeholder && ref && !isPlaceholderInvoice(ref, st)) return true;
   if (!isPlaceholderInvoice(ref, st) && (st.includes("sent") || st.includes("paid"))) return true;
-  return false;
-}
-
-function isRealExpenseRow_(exp) {
-  if (!exp) return false;
-  const ext = String(exp.external_app_id || "").trim();
-  const desc = String(exp.description || "").trim();
-  const st = String(exp.status || "").trim().toLowerCase();
-  if (!exp.is_placeholder && (ext || desc) && !isPlaceholderExpense(ext, desc, st)) return true;
   return false;
 }
 
@@ -266,26 +257,78 @@ async function saveSeriesRateTiersFallback_(supabase, clientId, seriesRow, tiers
 }
 
 async function loadRetainerState_(supabase, sbCtx, { jobId = "", retainerSeriesId = "" }) {
-  const status = await checkRetainerLifecycleSchemaStatus({ supabase });
+  const cleanJobId = String(jobId || "").trim();
+  const cleanSeriesId = String(retainerSeriesId || "").trim();
+
+  let status;
   let jobRow = null;
-  if (jobId) {
-    const { data, error } = await supabase
-      .from("pulse_jobs")
-      .select("*")
-      .eq("client_id", sbCtx.clientId)
-      .eq("id", jobId)
-      .maybeSingle();
-    if (error) throw new Error(`Failed loading retainer job: ${error.message}`);
-    jobRow = data || null;
+  let preloadedSeriesRow = null;
+  let preloadedRawTiers = null;
+  let periodsRes = null;
+  let invRes = null;
+  let expRes = null;
+  let tki = null;
+  let reconciledThroughYm = "";
+  let signedOffMonths = [];
+
+  if (cleanJobId) {
+    // Wave 1: collapse schema probe + job + series + tiers + periods + children + metadata into one parallel round-trip
+    const fetchJobPeriods_ = (jid) => fetchAllPagedRows((from, to) =>
+      supabase.from("pulse_retainer_periods").select("*").eq("client_id", sbCtx.clientId).eq("job_id", jid).order("period_index", { ascending: true }).range(from, to));
+    const fetchJobInvs_ = (jids) => fetchAllPagedRows((from, to) =>
+      supabase.from("pulse_job_invoices").select("*").eq("client_id", sbCtx.clientId).in("job_id", jids).order("slot_order", { ascending: true }).range(from, to));
+    const fetchJobExps_ = (jids) => fetchAllPagedRows((from, to) =>
+      supabase.from("pulse_job_expenses").select("*").eq("client_id", sbCtx.clientId).in("job_id", jids).order("slot_order", { ascending: true }).range(from, to));
+
+    const [
+      w1Status,
+      w1JobRes,
+      w1PeriodsRes,
+      w1InvRes,
+      w1ExpRes,
+      w1Tki,
+      w1ReconYm,
+      w1SignedOff,
+      w1SeriesRes,
+      w1TiersRes,
+    ] = await Promise.all([
+      checkRetainerLifecycleSchemaStatus({ supabase }),
+      supabase.from("pulse_jobs").select("*").eq("client_id", sbCtx.clientId).eq("id", cleanJobId).maybeSingle(),
+      fetchJobPeriods_(cleanJobId),
+      fetchJobInvs_([cleanJobId]),
+      fetchJobExps_([cleanJobId]),
+      loadTenantKeyInfo(sbCtx.clientId, { supabase }).catch(() => null),
+      resolveClientReconciledThroughYm(supabase, sbCtx.clientId),
+      loadSignedOffClosedMonthsSet(supabase, sbCtx.clientId),
+      cleanSeriesId
+        ? supabase.from("pulse_retainer_series").select("*").eq("client_id", sbCtx.clientId).eq("id", cleanSeriesId).maybeSingle()
+        : Promise.resolve({ data: null, error: null }),
+      cleanSeriesId
+        ? supabase.from("pulse_retainer_rate_tiers").select("*").eq("client_id", sbCtx.clientId).eq("retainer_series_id", cleanSeriesId).order("effective_from_ym", { ascending: true })
+        : Promise.resolve({ data: null, error: null }),
+    ]);
+
+    status = w1Status;
+    if (w1JobRes?.error) throw new Error(`Failed loading retainer job: ${w1JobRes.error.message}`);
+    jobRow = w1JobRes?.data || null;
+    periodsRes = w1PeriodsRes;
+    invRes = w1InvRes;
+    expRes = w1ExpRes;
+    tki = w1Tki;
+    reconciledThroughYm = w1ReconYm;
+    signedOffMonths = w1SignedOff;
+    if (jobRow && w1SeriesRes?.data && (!jobRow.retainer_series_id || jobRow.retainer_series_id === w1SeriesRes.data.id)) {
+      preloadedSeriesRow = w1SeriesRes.data;
+    }
+    if (preloadedSeriesRow && w1TiersRes && !w1TiersRes.error && Array.isArray(w1TiersRes.data)) {
+      preloadedRawTiers = w1TiersRes.data;
+    }
+  } else {
+    status = await checkRetainerLifecycleSchemaStatus({ supabase });
   }
-  if (!jobRow && retainerSeriesId) {
-    const { data } = await supabase
-      .from("pulse_jobs")
-      .select("*")
-      .eq("client_id", sbCtx.clientId)
-      .eq("retainer_series_id", retainerSeriesId)
-      .order("start_date", { ascending: true })
-      .limit(1);
+
+  if (!jobRow && cleanSeriesId) {
+    const { data } = await supabase.from("pulse_jobs").select("*").eq("client_id", sbCtx.clientId).eq("retainer_series_id", cleanSeriesId).order("start_date", { ascending: true }).limit(1);
     jobRow = data?.[0] || null;
   }
   if (!jobRow) throw new Error("Retainer job not found.");
@@ -293,55 +336,40 @@ async function loadRetainerState_(supabase, sbCtx, { jobId = "", retainerSeriesI
     throw new Error("Lifecycle schedules are only available for retainers.");
   }
 
-  const seriesRow = await ensureRetainerSeriesForJob_(supabase, sbCtx, jobRow);
+  const seriesRow = preloadedSeriesRow || (await ensureRetainerSeriesForJob_(supabase, sbCtx, jobRow));
   const isLegacyVarFlag = String(seriesRow.series_type || "").toLowerCase() === "variable" || Boolean(parseVariableRetainerTag(jobRow.uneven_split));
 
   let siblingVarJobs = [];
   if (isLegacyVarFlag) {
-    const { data: sibs } = await supabase
-      .from("pulse_jobs")
-      .select("*")
-      .eq("client_id", sbCtx.clientId)
-      .eq("tab_type", jobRow.tab_type)
-      .eq("retainer_series_id", seriesRow.id)
-      .order("sheet_row_num", { ascending: true });
+    const { data: sibs } = await supabase.from("pulse_jobs").select("*").eq("client_id", sbCtx.clientId).eq("tab_type", jobRow.tab_type).eq("retainer_series_id", seriesRow.id).order("sheet_row_num", { ascending: true });
     siblingVarJobs = Array.isArray(sibs) && sibs.length > 0 ? sibs : [jobRow];
   }
 
   const targetJobIds = isLegacyVarFlag ? siblingVarJobs.map((j) => j.id) : [jobRow.id];
-  const [rawTiers, periodsRes, invRes, expRes, tki, reconciledThroughYm, signedOffMonths] = await Promise.all([
-    readSeriesRateTiers_(supabase, sbCtx.clientId, seriesRow, status),
-    fetchAllPagedRows((from, to) =>
-      supabase
-        .from("pulse_retainer_periods")
-        .select("*")
-        .eq("client_id", sbCtx.clientId)
-        .eq("job_id", jobRow.id)
-        .order("period_index", { ascending: true })
-        .range(from, to)
-    ),
-    fetchAllPagedRows((from, to) =>
-      supabase
-        .from("pulse_job_invoices")
-        .select("*")
-        .eq("client_id", sbCtx.clientId)
-        .in("job_id", targetJobIds)
-        .order("slot_order", { ascending: true })
-        .range(from, to)
-    ),
-    fetchAllPagedRows((from, to) =>
-      supabase
-        .from("pulse_job_expenses")
-        .select("*")
-        .eq("client_id", sbCtx.clientId)
-        .in("job_id", targetJobIds)
-        .order("slot_order", { ascending: true })
-        .range(from, to)
-    ),
-    loadTenantKeyInfo(sbCtx.clientId, { supabase }).catch(() => null),
-    resolveClientReconciledThroughYm(supabase, sbCtx.clientId),
-    loadSignedOffClosedMonthsSet(supabase, sbCtx.clientId),
-  ]);
+  const needChildReload = !cleanJobId || jobRow.id !== cleanJobId || (isLegacyVarFlag && targetJobIds.length > 1);
+  let rawTiers = preloadedRawTiers;
+
+  if (needChildReload || rawTiers === null) {
+    const [rTiers, rPeriods, rInv, rExp, rTki, rReconYm, rSigned] = await Promise.all([
+      rawTiers !== null ? Promise.resolve(rawTiers) : readSeriesRateTiers_(supabase, sbCtx.clientId, seriesRow, status),
+      periodsRes && jobRow.id === cleanJobId ? Promise.resolve(periodsRes) : fetchAllPagedRows((from, to) =>
+        supabase.from("pulse_retainer_periods").select("*").eq("client_id", sbCtx.clientId).eq("job_id", jobRow.id).order("period_index", { ascending: true }).range(from, to)),
+      !needChildReload && invRes ? Promise.resolve(invRes) : fetchAllPagedRows((from, to) =>
+        supabase.from("pulse_job_invoices").select("*").eq("client_id", sbCtx.clientId).in("job_id", targetJobIds).order("slot_order", { ascending: true }).range(from, to)),
+      !needChildReload && expRes ? Promise.resolve(expRes) : fetchAllPagedRows((from, to) =>
+        supabase.from("pulse_job_expenses").select("*").eq("client_id", sbCtx.clientId).in("job_id", targetJobIds).order("slot_order", { ascending: true }).range(from, to)),
+      cleanJobId ? Promise.resolve(tki) : loadTenantKeyInfo(sbCtx.clientId, { supabase }).catch(() => null),
+      cleanJobId ? Promise.resolve(reconciledThroughYm) : resolveClientReconciledThroughYm(supabase, sbCtx.clientId),
+      cleanJobId ? Promise.resolve(signedOffMonths) : loadSignedOffClosedMonthsSet(supabase, sbCtx.clientId),
+    ]);
+    rawTiers = rTiers;
+    periodsRes = rPeriods;
+    invRes = rInv;
+    expRes = rExp;
+    tki = rTki;
+    reconciledThroughYm = rReconYm;
+    signedOffMonths = rSigned;
+  }
 
   let existingPeriods = Array.isArray(periodsRes?.data) ? periodsRes.data : [];
   // Already-consolidated single-master variable retainers (1 pulse_jobs row + materialized
@@ -564,12 +592,13 @@ async function materializeCompiledSchedule_(supabase, sbCtx, state, nextRawTiers
     const prevId = prev?.id || null;
     const pInvs = prevId ? invoices.filter((inv) => inv.retainer_period_id === prevId) : [];
     const pExps = prevId ? expenses.filter((exp) => exp.retainer_period_id === prevId) : [];
+    const nonAutoExps = pExps.filter((exp) => { const c = classifyExpenseEntityTier(exp); return !c.isAuto && !c.isEmpty; });
+    const nonAutoFilled = ROUND2(Math.max(0, nonAutoExps.reduce((s, e) => s + (Number(e.amount) || 0), 0)));
+    const targetDcPre = tabType === "confirmed" && cp.expectsInvoice ? cp.expectedGroupDirectCosts : 0;
     const keptInvsCount = pInvs.some(isRealInvoiceRow_)
       ? pInvs.filter(isRealInvoiceRow_).length
       : (tabType === "confirmed" && cp.expectsInvoice && cp.expectedGroupInvoiceNet > 0.005 ? 1 : 0);
-    const keptExpsCount = pExps.some(isRealExpenseRow_)
-      ? pExps.filter((exp) => !exp.is_placeholder).length
-      : (tabType === "confirmed" && cp.expectsInvoice && cp.expectedGroupDirectCosts > 0.005 ? 1 : 0);
+    const keptExpsCount = nonAutoExps.length + (targetDcPre - nonAutoFilled > 0.005 ? 1 : 0);
     const chunkCount = Math.max(1, Math.ceil(Math.max(keptInvsCount, keptExpsCount) / 3));
     rowOffsetByYm.set(cp.periodYm, nextRowCursor);
     nextRowCursor += chunkCount;
@@ -715,18 +744,22 @@ async function materializeCompiledSchedule_(supabase, sbCtx, state, nextRawTiers
       (exp) => (pId && exp.retainer_period_id === pId) || (cp.existingPeriodId && exp.retainer_period_id === cp.existingPeriodId)
     );
     const hasRealInv = pInvs.some(isRealInvoiceRow_);
-    const hasRealExp = pExps.some(isRealExpenseRow_);
     const phInvs = pInvs.filter((inv) => !isRealInvoiceRow_(inv));
-    const phExps = pExps.filter((exp) => !isRealExpenseRow_(exp));
 
     if (!hasRealInv && tabType === "confirmed") {
+      const autoPhInvs = phInvs.filter((inv) => /^PLACE-INV/i.test(String(inv.invoice_ref || "").trim()));
+      const manualPhInvs = phInvs.filter((inv) => !/^PLACE-INV/i.test(String(inv.invoice_ref || "").trim()));
       if (!cp.expectsInvoice || cp.expectedGroupInvoiceNet <= 0.005) {
-        for (const ph of phInvs) if (ph.id) placeholderInvDeletes.push(ph.id);
+        for (const ph of autoPhInvs) if (ph.id) placeholderInvDeletes.push(ph.id);
+      } else if (manualPhInvs.length > 0) {
+        // Respect user-converted manual placeholders: keep them intact and drop redundant auto placeholders
+        for (const extra of autoPhInvs) if (extra.id) placeholderInvDeletes.push(extra.id);
       } else {
         const prefix = cp.billingIntervalMonths === 3 ? "PLACE-INV-QTR" : "PLACE-INV";
-        const keepPh = phInvs[0] || null;
-        for (const extra of phInvs.slice(1)) if (extra.id) placeholderInvDeletes.push(extra.id);
+        const keepPh = autoPhInvs[0] || null;
+        for (const extra of autoPhInvs.slice(1)) if (extra.id) placeholderInvDeletes.push(extra.id);
         const sendInfo = cp.expectedGroupSendDate || computeSendDateForMonth(cp.periodYm, 28).sheetDate;
+        const resolvedInvRef = keepPh?.invoice_ref || makePlaceholderRef_(prefix, cp.periodYm);
         placeholderInvUpserts.push({
           ...(keepPh?.id ? { id: keepPh.id } : { id: crypto.randomUUID() }),
           client_id: sbCtx.clientId,
@@ -736,46 +769,54 @@ async function materializeCompiledSchedule_(supabase, sbCtx, state, nextRawTiers
           row_offset: rowOff,
           slot_index: 0,
           slot_order: 0,
-          invoice_ref: keepPh?.invoice_ref || makePlaceholderRef_(prefix, cp.periodYm),
+          invoice_ref: resolvedInvRef,
           amount: cp.expectedGroupInvoiceNet,
           of_which_recharged: 0,
           send_date: sendInfo,
           days_to_pay: keepPh?.days_to_pay ?? defaultDaysToPay,
           status: "",
           is_placeholder: true,
-          raw_cells: [cp.expectedGroupInvoiceNet, keepPh?.invoice_ref || makePlaceholderRef_(prefix, cp.periodYm), sendInfo, keepPh?.days_to_pay ?? defaultDaysToPay, "", 0, ""],
+          raw_cells: [cp.expectedGroupInvoiceNet, resolvedInvRef, sendInfo, keepPh?.days_to_pay ?? defaultDaysToPay, "", 0, ""],
         });
       }
     }
 
-    if (!hasRealExp && tabType === "confirmed") {
-      // Only anchor billing-group months emit grouped placeholder direct costs (B02c-01)
+    if (tabType === "confirmed") {
+      // Reconcile balancing auto-placeholders against (targetDc - nonAutoFilled); never touch real bills or manual placeholders
+      const nonAutoExps = pExps.filter((exp) => { const c = classifyExpenseEntityTier(exp); return !c.isAuto && !c.isEmpty; });
+      const autoPhExps = pExps.filter((exp) => classifyExpenseEntityTier(exp).isAuto);
+      const nonAutoFilled = ROUND2(Math.max(0, nonAutoExps.reduce((s, e) => s + (Number(e.amount) || 0), 0)));
       const targetDc = cp.expectsInvoice ? cp.expectedGroupDirectCosts : 0;
-      if (targetDc <= 0.005) {
-        for (const ph of phExps) if (ph.id) placeholderExpDeletes.push(ph.id);
+      const gapNeeded = ROUND2(targetDc - nonAutoFilled);
+      if (gapNeeded <= 0.005) {
+        for (const ph of autoPhExps) if (ph.id) placeholderExpDeletes.push(ph.id);
       } else {
-        const keepExp = phExps[0] || null;
-        for (const extra of phExps.slice(1)) if (extra.id) placeholderExpDeletes.push(extra.id);
-        const expDate = cp.expectedGroupSendDate || computeSendDateForMonth(cp.periodYm, 28).sheetDate;
+        const keepExp = autoPhExps[0] || null;
+        for (const extra of autoPhExps.slice(1)) if (extra.id) placeholderExpDeletes.push(extra.id);
+        const occupiedSlots = new Set(nonAutoExps.map((e) => `${Number(e.row_offset) || rowOff}:${Number(e.slot_index) || 0}`));
+        let targetOff = keepExp?.row_offset != null ? Number(keepExp.row_offset) : null;
+        let targetSlot = keepExp?.slot_index != null ? Number(keepExp.slot_index) : null;
+        if (targetOff === null || targetSlot === null || targetOff < 1 || occupiedSlots.has(`${targetOff}:${targetSlot}`)) {
+          targetOff = rowOff;
+          targetSlot = 0;
+          outer: for (let o = rowOff; o <= rowOff + 10; o++) {
+            for (let s = 0; s < 3; s++) {
+              if (!occupiedSlots.has(`${o}:${s}`)) { targetOff = o; targetSlot = s; break outer; }
+            }
+          }
+        }
+        const expDate = keepExp?.received_date || cp.expectedGroupSendDate || computeSendDateForMonth(cp.periodYm, 28).sheetDate;
         const extId = keepExp?.external_app_id || makePlaceholderRef_("PLACE-EXP", cp.periodYm);
+        const descStr = keepExp?.description || "Placeholder - auto";
+        const vatStr = keepExp?.vat_applicable || jobRow.vat_applicable || "Yes";
+        const daysVal = keepExp?.days_to_pay ?? defaultDaysToPay;
         placeholderExpUpserts.push({
           ...(keepExp?.id ? { id: keepExp.id } : { id: crypto.randomUUID() }),
-          client_id: sbCtx.clientId,
-          client_name: sbCtx.clientName || jobRow.client_name || "",
-          job_id: jobRow.id,
-          retainer_period_id: pId,
-          row_offset: rowOff,
-          slot_index: 0,
-          slot_order: 0,
-          description: keepExp?.description || "Placeholder - auto",
-          amount: targetDc,
-          vat_applicable: keepExp?.vat_applicable || jobRow.vat_applicable || "Yes",
-          received_date: expDate,
-          days_to_pay: keepExp?.days_to_pay ?? defaultDaysToPay,
-          status: "",
-          external_app_id: extId,
-          is_placeholder: true,
-          raw_cells: [keepExp?.description || "Placeholder - auto", targetDc, keepExp?.vat_applicable || jobRow.vat_applicable || "Yes", expDate, keepExp?.days_to_pay ?? defaultDaysToPay, "", extId],
+          client_id: sbCtx.clientId, client_name: sbCtx.clientName || jobRow.client_name || "", job_id: jobRow.id, retainer_period_id: pId,
+          row_offset: targetOff, slot_index: targetSlot, slot_order: (targetOff - rowOff) * 3 + targetSlot,
+          description: descStr, amount: gapNeeded, vat_applicable: vatStr, received_date: expDate, days_to_pay: daysVal,
+          status: "", external_app_id: extId, is_placeholder: true,
+          raw_cells: [descStr, gapNeeded, vatStr, expDate, daysVal, "", extId],
         });
       }
     }
@@ -812,7 +853,7 @@ async function materializeCompiledSchedule_(supabase, sbCtx, state, nextRawTiers
 
 /**
  * Returns the full compiled unified retainer lifecycle timeline for UI hydration.
- * @param {{ sessionUser?: any, clientId?: string, clientSheetId?: string, clientName?: string, jobId?: string, retainerSeriesId?: string }} params
+ * @param {{ sessionUser?: any, clientId?: string, clientSheetId?: string, clientName?: string, jobId?: string, retainerSeriesId?: string, verifiedContext?: any }} params
  */
 export async function getRetainerLifecycleTimeline({
   sessionUser = null,
@@ -821,8 +862,17 @@ export async function getRetainerLifecycleTimeline({
   clientName = "",
   jobId = "",
   retainerSeriesId = "",
+  verifiedContext = null,
 }) {
-  const { supabase, sbCtx } = await resolveContext_(clientId, clientSheetId, clientName);
+  let supabase;
+  let sbCtx;
+  if (verifiedContext?.clientId) {
+    supabase = getSupabaseAdmin();
+    if (!supabase) throw new Error("Database is not configured.");
+    sbCtx = verifiedContext;
+  } else {
+    ({ supabase, sbCtx } = await resolveContext_(clientId, clientSheetId, clientName));
+  }
   const state = await loadRetainerState_(supabase, sbCtx, { jobId, retainerSeriesId });
   const horizonMonths = Math.max(12, Math.min(120, Math.round(Number(state.tki?.no_end_date_retainer_months) || 18)));
   const compiledRaw = compileRetainerContractTimeline({
